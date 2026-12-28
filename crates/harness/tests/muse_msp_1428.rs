@@ -325,7 +325,7 @@ async fn a_quota_failure_says_its_limit_and_reset_time() {
     let error = error.unwrap();
     assert_eq!(
         error,
-        "Muse Code hit its plan usage limit; it resets at 2026-12-11T12:00:00Z. Muse said: \
+        "Muse hit its plan usage limit; it resets at 2026-12-11T12:00:00Z. Muse said: \
          You've reached your Muse limit"
     );
     assert_eq!(
@@ -581,7 +581,7 @@ async fn a_session_in_use_elsewhere_is_kept_and_said_plainly() {
     assert_eq!(status, DoneStatus::Errored);
     assert_eq!(session, None);
     let error = error.unwrap();
-    assert!(error.starts_with("Muse Code has this session open somewhere else"), "{error}");
+    assert!(error.starts_with("Muse has this session open somewhere else"), "{error}");
     assert!(!error.contains("kept-session"));
     ends(stream, controls).await;
     assert!(sent(&log(dir.path(), "inbound.ndjson"), "session/start").is_empty());

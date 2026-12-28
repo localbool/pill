@@ -1400,6 +1400,10 @@ describe("pill-pdf-wasm, the real engine", { skip: !existsSync(WASM) && "the pre
     }
   });
 
+  test("the module ships without its functions' names (pill/crates/pdf-wasm/symbols has them)", () => {
+    assert.equal(WebAssembly.Module.customSections(new WebAssembly.Module(readFileSync(WASM)), "name").length, 0);
+  });
+
   /** The engine as a fresh worker has it: an instance of its own, the stamps' faces not in. */
   const freshEngine = async (name) => {
     const g = await import(`${pathToFileURL(GLUE).href}?${name}`);

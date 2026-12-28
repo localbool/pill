@@ -1,18 +1,24 @@
 // What a role is set to, in the words its page says them in. No page here, so the unit tests read it.
 
 import type { Row } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/roles";
+import { joinList } from "../i18n/join";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
 /** How much a role's harness asks before it acts, least first, as Settings names each (Settings, Agents, Approvals). */
-export const APPROVALS: ReadonlyArray<readonly [value: string, name: string]> = [
-  ["nothing", "Accept everything"],
-  ["escalated", "Ask when escalated"],
-  ["commands", "Ask before commands"],
-  ["everything", "Ask before everything"],
-];
+export const APPROVALS = [
+  ["nothing", "roles.ask.nothing"],
+  ["escalated", "roles.ask.escalated"],
+  ["commands", "roles.ask.commands"],
+  ["everything", "roles.ask.everything"],
+] as const;
 
-const approvalName = (v: string): string => APPROVALS.find(([value]) => value === v)?.[1] ?? "";
+const approvalName = (v: string): string => {
+  const name = APPROVALS.find(([value]) => value === v)?.[1];
+  return name ? t(name) : "";
+};
 
 /** What a role with no approval level of its own asks: the workspace's level, by name. */
 export const inheritedApprovals = (workspace: Row | null | undefined): string => approvalName(str(workspace?.asks_first) || "nothing");
@@ -24,10 +30,10 @@ export const approvalArgs = (role: string, v: string): Record<string, unknown> =
 const tokens = (n: number): string => (n % 1000 ? String(n) : `${n / 1000}k`);
 
 /** The source a role runs its model on (`Role::source`), by name. */
-const sourceName = (v: string): string => (v === "account" ? "Account" : v === "pill_router" ? "pill-router" : v.replace(/^api:/, ""));
+const sourceName = (v: string): string => (v === "account" ? t("roles.account") : v === "pill_router" ? "pill-router" : v.replace(/^api:/, ""));
 
 /** How long its prompt cache is kept (`Role::prompt_cache_ttl`). An hour's costs more to write, so it is never left unsaid. */
-const CACHED: Readonly<Record<string, string>> = { "5m": "5 minutes", "1h": "1 hour" };
+const CACHED: Readonly<Record<string, string>> = { get "5m"() { return t("roles.minutes5"); }, get "1h"() { return t("roles.hour1"); } };
 
 /** The settings that belong to a role's model, by field: another model picked for a copy leaves them behind. */
 const OF_MODEL: ReadonlySet<string> = new Set(["source", "context_window", "prompt_cache_ttl"]);
@@ -52,15 +58,15 @@ export const TUNED: readonly Tuned[] = ["prompt_cache_ttl", "auto_rotate_over"];
  */
 function modelFacts(role: Row, sourced = false, drawn: readonly Tuned[] = []): Fact[] {
   const out: Fact[] = [];
-  if (str(role.source) && !sourced) out.push(["Source", sourceName(str(role.source))]);
+  if (str(role.source) && !sourced) out.push([t("roles.source"), sourceName(str(role.source))]);
   const window = str(role.context_window);
-  if (window && window !== "default") out.push(["Context window", `${window} tokens`]);
+  if (window && window !== "default") out.push([t("roles.contextWindow"), t("roles.tokens", { n: window })]);
   const cache = str(role.prompt_cache_ttl);
-  if (cache && !drawn.includes("prompt_cache_ttl")) out.push(["Prompt cache lifetime", CACHED[cache] ?? cache]);
+  if (cache && !drawn.includes("prompt_cache_ttl")) out.push([t("roles.cacheLifetime"), CACHED[cache] ?? cache]);
   return out;
 }
 
-const only = (list: unknown, one: string, many: string) => (Array.isArray(list) && list.length ? `${list.length} ${list.length === 1 ? one : many}` : "");
+const only = (list: unknown, one: "roles.n.outcome" | "roles.n.integration" | "roles.n.place", many: "roles.n.outcomes" | "roles.n.integrations" | "roles.n.places") => (Array.isArray(list) && list.length ? t(list.length === 1 ? one : many, { n: list.length }) : "");
 
 /**
  * What a role is set to that its page has no control for, as the hub names each (`asks/proposalFacts.ts`): said, so
@@ -71,23 +77,23 @@ const only = (list: unknown, one: string, many: string) => (Array.isArray(list) 
  */
 export function factsOf(role: Row, sourced = false, drawn: readonly Tuned[] = []): Facts {
   const engine = modelFacts(role, sourced, drawn);
-  if (role.compact === "ask" || role.compact === "never") engine.push(["Context compaction", role.compact === "ask" ? "Asks first" : "Never"]);
-  if (typeof role.auto_compact_cold_over === "number") engine.push(["Compact when idle over", `${tokens(role.auto_compact_cold_over)} tokens`]);
-  if (typeof role.auto_rotate_over === "number" && !drawn.includes("auto_rotate_over")) engine.push(["Fresh session when idle over", `${tokens(role.auto_rotate_over)} tokens`]);
+  if (role.compact === "ask" || role.compact === "never") engine.push([t("roles.compaction"), role.compact === "ask" ? t("roles.asksFirst") : t("roles.never")]);
+  if (typeof role.auto_compact_cold_over === "number") engine.push([t("roles.compactOver"), t("roles.tokens", { n: tokens(role.auto_compact_cold_over) })]);
+  if (typeof role.auto_rotate_over === "number" && !drawn.includes("auto_rotate_over")) engine.push([t("roles.freshOver"), t("roles.tokens", { n: tokens(role.auto_rotate_over) })]);
   const execution: Fact[] = [];
-  if (typeof role.stuck_if_silent === "number") execution.push(["Quiet timeout", `${role.stuck_if_silent} min`]);
+  if (typeof role.stuck_if_silent === "number") execution.push([t("roles.quietTimeout"), t("roles.minutes", { n: String(role.stuck_if_silent) })]);
   const picks = (role.picks_up ?? {}) as Row;
-  const from = only(picks.outcomes, "outcome", "outcomes");
-  if (from) execution.push(["Takes tasks from", from]);
+  const from = only(picks.outcomes, "roles.n.outcome", "roles.n.outcomes");
+  if (from) execution.push([t("roles.takesFrom"), from]);
   const closes = Array.isArray(picks.closes_on) ? picks.closes_on.filter((k): k is string => typeof k === "string" && !!k) : [];
-  if (closes.length) execution.push(["Takes tasks closing on", closes.join(", ")]);
+  if (closes.length) execution.push([t("roles.takesClosing"), joinList(closes)]);
   const access: Fact[] = [];
-  if (role.drafts_outward === true) access.push(["Drafts outward messages", "On"]);
+  if (role.drafts_outward === true) access.push([t("roles.draftsOutward"), t("roles.w.on")]);
   const gates = Array.isArray(role.may_decide) ? role.may_decide.filter((g) => typeof g === "string" && g) : [];
-  if (gates.length) access.push(["Can approve", gates.map((g) => String(g).replace(/_/g, " ")).join(", ")]);
+  if (gates.length) access.push([t("roles.canApprove"), joinList(gates.map((g) => String(g).replace(/_/g, " ")))]);
   const may = (role.may_use ?? {}) as Row;
-  const use = [only(may.connections, "integration", "integrations"), only(may.places, "place", "places")].filter(Boolean).join(", ");
-  if (use) access.push(["Limited to", use]);
+  const use = [only(may.connections, "roles.n.integration", "roles.n.integrations"), only(may.places, "roles.n.place", "roles.n.places")].filter(Boolean).join(t("roles.listComma"));
+  if (use) access.push([t("roles.limitedTo"), use]);
   return { engine, execution, access };
 }
 
@@ -101,7 +107,7 @@ const COPIED = ["source", "picks_up", "may_use", "drafts_outward", "compact", "c
 export function alsoCopied(role: Row, sameModel = true, sourced = false, drawn: readonly Tuned[] = []): Facts {
   const { engine, execution, access } = factsOf(role, sourced, drawn);
   const left = new Set(sameModel ? [] : modelFacts(role).map(([label]) => label));
-  return { engine: engine.filter(([k]) => !left.has(k)), execution, access: access.filter(([k]) => k !== "Can approve") };
+  return { engine: engine.filter(([k]) => !left.has(k)), execution, access: access.filter(([k]) => k !== t("roles.canApprove")) };
 }
 
 /**
@@ -127,7 +133,7 @@ export function carried(role: Row | null | undefined, sameModel = true, drawn: r
 /** A copy's name: `Reviewer copy`, then `Reviewer copy 2`, never one the project's roles have, whatever its case. */
 export function copyName(name: string, taken: readonly string[]): string {
   const has = new Set(taken.map((n) => n.toLowerCase()));
-  const first = `${name} copy`;
+  const first = t("roles.copyOf", { role: name });
   for (let i = 1; ; i++) {
     const next = i === 1 ? first : `${first} ${i}`;
     if (!has.has(next.toLowerCase())) return next;

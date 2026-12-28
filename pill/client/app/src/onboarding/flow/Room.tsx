@@ -10,6 +10,8 @@ import { LOCKUP } from "../../ui";
 import { I, openOnboarding } from "../parts";
 import { Backdrop } from "./Backdrop";
 import type { Take } from "./take";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 
 const MARK = LOCKUP.replace(/(id="|url\(#)(lk[dl][bc])/g, "$1ofl-$2");
 /** Wide enough for the words to stand beside the capsule; flow.css has the same width. */
@@ -79,20 +81,20 @@ export function Bar(props: { first: boolean; still?: boolean; onBack: () => void
         when={props.first || wide()}
         fallback={
           <Show when={!props.still}>
-            <button type="button" class="ofl-ib" aria-label="Back" onClick={() => props.onBack()}>
+            <button type="button" class="ofl-ib" aria-label={t("common.back")} onClick={() => props.onBack()}>
               <I i="i-back" />
             </button>
           </Show>
         }
       >
-        <button type="button" class="onb-logo" data-tips="off" aria-label="Pill setup, back to the start" onClick={() => openOnboarding("welcome")}>
+        <button type="button" class="onb-logo" data-tips="off" aria-label={t("onboarding.toStart")} onClick={() => openOnboarding("welcome")}>
           <span class="wmk" innerHTML={MARK} />
         </button>
       </Show>
       {props.children}
       <span class="ofl-sp" />
       <Show when={props.first || wide()}>
-        <button type="button" class="ofl-ib" aria-label={mode() === "paper" ? "Switch to dark theme" : "Switch to light theme"} onClick={() => setTheme(mode() === "paper" ? "dark" : "light")}>
+        <button type="button" class="ofl-ib" aria-label={mode() === "paper" ? t("onboarding.toDark") : t("onboarding.toLight")} onClick={() => setTheme(mode() === "paper" ? "dark" : "light")}>
           <I i={mode() === "paper" ? "i-moon" : "i-sun"} />
         </button>
       </Show>

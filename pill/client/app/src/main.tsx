@@ -192,7 +192,7 @@ const stopTextKeys = installTextKeys(window, () => document.activeElement, isApp
   offered: () => untrack(appearanceListed) && (getPlatform().kind === "desktop" || window.matchMedia("(display-mode: standalone)").matches),
   now: () => untrack(device).fontScale,
   set: (fontScale) => changeDevice({ fontScale }),
-  say: (percent) => void toast({ id: "text-size", text: `Text size ${percent}%` }),
+  say: (percent) => void toast({ id: "text-size", text: t("common.app.textSize", { percent: String(percent) }) }),
 });
 import.meta.hot?.dispose(stopTextKeys);
 // For the tests: the choices, made with no screen.

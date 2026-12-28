@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "../../test/i18n-english.mjs";
 import { loadMany } from "../../test/ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2138,12 +2139,12 @@ test("N6 P2-4: staged files that can't be read back are counted, so the share sa
     shareFileRelease: {},
   });
   assert.deepEqual(await native.createNativeBridge("android", gone.plugin).share.pending(), { destination: { kind: "assistant" }, missingFiles: 1 });
-  const runtime = readFileSync(resolve(HERE, "../shell/BridgeRuntime.tsx"), "utf8");
+  const runtime = asEnglish(readFileSync(resolve(HERE, "../shell/BridgeRuntime.tsx"), "utf8"));
   assert.match(runtime, /if \(\(s\.missingFiles \?\? 0\) > 0\) toast\(\{ id: SHARE_MISSING_TOAST, text: "Some shared files couldn't be attached\.", tone: "neutral" \}\);/);
 });
 
 test("N6 M9 + M10: a paused In-app chat says its files weren't added; only the right mic starts a Shortcut's dictation", () => {
-  const chat = readFileSync(resolve(HERE, "../chat/InAppChat.tsx"), "utf8");
+  const chat = asEnglish(readFileSync(resolve(HERE, "../chat/InAppChat.tsx"), "utf8"));
   assert.match(chat, /if \(got\.files\.length && paused\(\)\) toast\(\{ text: "In-app chat is paused\. Attachments weren't added\.", tone: "neutral" \}\);/);
   assert.match(chat, /<VoiceButton id=\{voice\.mic\} class="iac-mic" quiet handoff="in-app"/);
   assert.doesNotMatch(readFileSync(resolve(HERE, "../thread/SelectionMenu.tsx"), "utf8"), /handoff=/, "a selection's mic asks for no hand-off");
@@ -2172,6 +2173,22 @@ test("the system's edit menu: said and heard through the app, refused by one fro
   const unimplemented = Object.assign(new Error("not implemented on ios"), { code: "UNIMPLEMENTED" });
   for (const answer of [unimplemented, {}, { supported: "true" }]) assert.equal(await native.createNativeBridge("ios", mockPlugin({ setSelectionActions: answer }).plugin).selectionMenu.setActions({ cite: true, vocab: true }), false);
   for (const b of [native.createNativeBridge("ios", null), native.createNativeBridge("android", mockPlugin().plugin), web.createWebBridge({}), native.createDesktopBridge({}, web.createWebBridge({}))]) assert.equal(b.selectionMenu, undefined);
+});
+
+test("the licence texts an Android app carries: each whole, and what is not one left out", async () => {
+  const good = { file: "THIRD_PARTY_NOTICES-app.txt", name: "App libraries", text: "Words\n" };
+  const read = (answer) => native.createNativeBridge("android", mockPlugin({ buildNotices: answer }).plugin).notices();
+  assert.deepEqual(await read({ notices: [good] }), [good]);
+  for (const bad of [null, "x", {}, { ...good, file: "../NOTICE.txt" }, { ...good, file: "a/b.txt" }, { ...good, file: "NOTICE.md" }, { ...good, name: " " }, { ...good, text: "" }, { ...good, text: 1 }]) {
+    assert.deepEqual(await read({ notices: [bad, good] }), [good], JSON.stringify(bad));
+  }
+  // foss has none; an app that answers something else, or refuses, has none to list.
+  for (const answer of [{ notices: [] }, {}, { notices: "x" }]) assert.deepEqual(await read(answer), []);
+  assert.deepEqual(await native.createNativeBridge("android", null).notices(), []);
+  for (const code of ["UNIMPLEMENTED", undefined]) assert.deepEqual(await read(Object.assign(new Error("no"), { code })), [], String(code));
+  // One that has them and could not read them says so, and is not taken for one with none.
+  await assert.rejects(read(Object.assign(new Error("The notices could not be read"), { code: "UNREADABLE" })), { code: "UNREADABLE" });
+  assert.equal(native.createNativeBridge("ios", mockPlugin({}).plugin).notices, undefined);
 });
 
 test("the device's clipboard by the app: a sensitive write said so; a read's words, none there and refused told apart; an older app's words alone", async () => {

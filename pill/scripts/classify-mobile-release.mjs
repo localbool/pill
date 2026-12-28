@@ -63,7 +63,7 @@ const NOT_NATIVE = [
   /^scripts\/[^/]+\.test\.mjs$/,
   /^scripts\/(?:swift-source|kotlin-source|gradle-libraries|transport-rules|gen-push-vectors)\.mjs$/,
   /^scripts\/gen-ota-zip-vectors\.py$/,
-  /^scripts\/(?:boat-mobile-check|check-elf-alignment|check-foss-apk|check-ota-channel|check-release-dex|publish-fdroid-repo)\.sh$/,
+  /^scripts\/(?:boat-mobile-check|check-elf-alignment|check-foss-apk|check-ota-channel|check-play-notices|check-release-dex|publish-fdroid-repo)\.sh$/,
 ];
 
 /** What the web UI is built from: the client, and the few files outside it that it takes in. */

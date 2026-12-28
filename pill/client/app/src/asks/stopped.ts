@@ -11,7 +11,7 @@ const [stopped, setStopped] = createSignal<{ ask: string; part: string } | null>
 
 /** Says why on the change that stopped the others, and leaves it to be gone to. */
 export function stopAt(ask: string, part: string): void {
-  hold(ask, part, { why: THIS_STOPPED });
+  hold(ask, part, { why: THIS_STOPPED() });
   setStopped({ ask, part });
 }
 

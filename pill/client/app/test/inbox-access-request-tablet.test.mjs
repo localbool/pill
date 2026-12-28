@@ -44,7 +44,7 @@ const REASON = "To open a pull request with the fix and read its checks as they 
 // The classes each row is drawn with, as its component writes them: the injected rows below are these.
 test("the injected rows are the components' own", () => {
   const desk = readFileSync(resolve(here, "../src/settings/integrations/AccessRequestCard.tsx"), "utf8");
-  for (const c of ['<li class={{ akr: true, "um-int-rq": true, tk: true, swept: props.swept }}', 'class="ar akr"', 'class="akr-pi"', 'class="l1 akr-t"', 'class="pal-t"', 'class="akr-an"', 'class="akr-a1"', 'class="rt"', 'class="l2"', '<span class="akr-by" dir="auto">', 'class="akr-c"', 'class="akr-who"', 'class="akr-at num"', 'class="u-ib ib apr"', 'class="gp um-int-rqs"', 'class="al akrl"']) {
+  for (const c of ['<li class={{ akr: true, "um-int-rq": true, tk: true, swept: props.swept, "akr-op": openHere() }}', 'class="ar akr"', 'class="akr-pi"', 'class="l1 akr-t"', 'class="pal-t"', 'class="akr-an"', 'class="akr-a1"', 'class="rt"', 'class="l2"', '<span class="akr-by" dir="auto">', 'class="akr-c"', 'class="akr-who"', 'class="akr-at num"', 'class="u-ib ib apr"', 'class="gp um-int-rqs"', 'class="al akrl"']) {
     assert.ok(desk.includes(c), `AccessRequestCard.tsx no longer draws ${c}: update this test's row`);
   }
   const prov = readFileSync(resolve(here, "../src/asks/Provenance.tsx"), "utf8");

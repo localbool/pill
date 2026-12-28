@@ -14,9 +14,10 @@ import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { load } from "./ts.mjs";
 import { openApp } from "./browser.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(import.meta.dirname, "../src");
-const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const J = JSON.stringify;
 
 const ROUTE_STUB = `const phone = () => false; const place = () => ({ project: null, screen: { kind: "none" } }); const back = () => {}; const canGoBack = () => false; const go = () => {}; const openThread = () => {};`;
@@ -255,6 +256,12 @@ test("desktop: the split from its picker, its focus cue and ⌘F's pane, the div
     await app.until(`!!document.querySelector('.app.r27.sp-on>.sp-pick-slot .sp-pick-q') && document.activeElement?.classList.contains('sp-pick-q')`, 10_000);
     await app.send("Input.insertText", { text: tb });
     await app.until(`document.querySelector('.sp-opt[aria-selected=true] .sp-opt-t')?.textContent === ${J(tb)}`, 10_000);
+    // An input method's Enter picks a word and opens nothing: while it composes, and WebKit's after it, told by its code alone.
+    for (const ime of ["{ isComposing: true }", "{ keyCode: 229 }"]) {
+      const took = await app.run(`(() => { const e = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }); for (const [k, v] of Object.entries(${ime})) Object.defineProperty(e, k, { value: v }); document.querySelector('.sp-pick-slot .sp-pick-q').dispatchEvent(e); return e.defaultPrevented; })()`);
+      assert.equal(took, false, `${ime}: left to the input method`);
+      assert.ok(await app.run(`!!document.querySelector('.app.r27.sp-on>.sp-pick-slot .sp-pick-q')`), `${ime}: the picker stays`);
+    }
     await key(app, "Enter", "Enter", 13);
     await app.until(`document.querySelector(${J(`${SECONDARY} .th-title-tx`)})?.textContent === ${J(tb)}`, 20_000);
     const two = await app.run(`(() => {

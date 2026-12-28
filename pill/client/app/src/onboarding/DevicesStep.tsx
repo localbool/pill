@@ -3,7 +3,7 @@
 // QR code, the link to copy, its fifteen minutes, and Approve or Deny for a device that opened it). The other ways
 // (Tailscale, an address, Local) are folded under it. The devices listed are the workspace's own.
 
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
@@ -21,6 +21,8 @@ import { setViaPick, viaPick } from "./pick";
 import { PAIR_MOVE, fallbackWay, pairMove } from "./state";
 import { I, Pane, openOnboarding } from "./parts";
 import { ModeBand } from "./ModeBand";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 /** A device's icon: a phone or a tablet as a phone, anything else as a computer. */
 export function DeviceIcon(props: { os: string }): JSX.Element {
@@ -32,7 +34,7 @@ export function DeviceIcon(props: { os: string }): JSX.Element {
 /** The pill.link switch, its live state, and why it cannot be turned on yet. */
 export function RelayRow(props: { s: Setup }): JSX.Element {
   const s = props.s;
-  const { why, busy, act } = useAct("Not changed", (r) => hubWords(r, "Not changed"));
+  const { why, busy, act } = useAct(untrack(() => t("onboarding.notChanged")), (r) => hubWords(r, t("onboarding.notChanged")));
   const c = () => s.conn();
   return (
     <div class="onb-relay" data-on={c().relayOn ? "" : undefined}>
@@ -54,7 +56,7 @@ export function RelayRow(props: { s: Setup }): JSX.Element {
       </Toggle>
       <Show when={!c().relayKeyed && !c().relayOn}>
         <p class="onb-note onb-fault" id="onb-relay-k">
-          Pill hasn't made its pill.link key yet. Restart it on a version with pill.link.
+          {t("onboarding.phone.noKey")}
         </p>
       </Show>
       <Show when={why()}>
@@ -72,7 +74,7 @@ export function PairRequests(props: { s: Setup }): JSX.Element {
   return (
     <Show when={props.s.waiting().length}>
       <div class="plc onb-pairw onb-real">
-        <ul class="ppas" aria-label="Waiting to sign in">
+        <ul class="ppas" aria-label={t("onboarding.phone.waiting")}>
           <For each={props.s.waiting()} keyed={(r) => str(r.id)}>
             {(r) => <Asking request={r()} maker={maker(r())} onDenied={() => {}} />}
           </For>
@@ -99,9 +101,9 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
   const [ways, setWays] = createSignal(false, { ownedWrite: true });
   const relayWay = () => w.via() === "relay";
   const paired = () => s.others().length > 0;
-  const turnOn = useAct("Not turned on", (r) => hubWords(r, "Not turned on"));
+  const turnOn = useAct(untrack(() => t("onboarding.phone.notTurnedOn")), (r) => hubWords(r, t("onboarding.phone.notTurnedOn")));
   const shown = createMemo((): Via | null => (w.canPair() ? w.via() : null));
-  const way = () => WAYS.find((x) => x[0] === w.via()) ?? WAYS[0]!;
+  const way = () => WAYS.find((x) => x[0] === w.via()) ?? WAYS[0];
   // pill.link without its key cannot be turned on here (its switch says why); held, never `disabled`, so focus stays.
   const moveOff = () => turnOn.busy() || (w.move() === "relay-on" && !s.conn().relayKeyed);
   // The primary button swaps (the move for Continue once the way is ready, and back): focus follows to the new one when
@@ -129,8 +131,8 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
   };
   return (
     <Pane
-      h="Add your phone"
-      lede="pill.link reaches your Pill from anywhere, end-to-end encrypted."
+      h={t("onboarding.phone.title")}
+      lede={t("onboarding.phone.ledeLong")}
       band={<ModeBand agent={false} />}
       acts={
         <>
@@ -141,12 +143,12 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
                  be made ready here) back to pill.link, or to Local while pill.link has no key to turn on with. One
                  button whatever the move, so focus stays on it as the move changes. */
               <button type="button" class="onb-btn pri" ref={keep} aria-disabled={moveOff() ? "true" : undefined} aria-describedby={w.move() === "relay-on" && !s.conn().relayKeyed && !s.conn().relayOn ? "onb-relay-k" : undefined} onClick={doMove}>
-                {turnOn.busy() ? "Turning on" : PAIR_MOVE[w.move()]}
+                {turnOn.busy() ? t("onboarding.phone.turningOn") : PAIR_MOVE[w.move()]}
               </button>
             }
           >
             <button type="button" class="onb-btn pri" ref={keep} aria-disabled={paired() ? undefined : "true"} aria-describedby={paired() ? undefined : "onb-why"} onClick={() => paired() && openOnboarding("ready")}>
-              Continue
+              {t("common.continue")}
             </button>
           </Show>
           <button
@@ -157,11 +159,11 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
               openOnboarding("ready");
             }}
           >
-            Skip for now
+            {t("onboarding.skip")}
           </button>
           <Show when={w.canPair() && !paired()}>
             <p class="onb-why" id="onb-why">
-              Pair a phone to continue, or skip for now.
+              {t("onboarding.phone.why")}
             </p>
           </Show>
           <Show when={turnOn.why()}>
@@ -176,8 +178,8 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
       <Show when={!relayWay()}>
         <div class="onb-relay onb-way">
           <div>
-            <b>{way()[1]}</b>
-            <small>{way()[2]}</small>
+            <b>{t(way()[1])}</b>
+            <small>{t(way()[2])}</small>
           </div>
         </div>
       </Show>
@@ -190,13 +192,13 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
               <Show when={w.via() === "tailscale"}>
                 <Show
                   when={s.conn().tsOn && s.conn().tsSetup}
-                  fallback={<p class="onb-note">{s.conn().tsFound ? "Turn on Tailscale to pair through it." : "Tailscale isn't on the hub's computer."}</p>}
+                  fallback={<p class="onb-note">{s.conn().tsFound ? t("onboarding.phone.tailscaleOff") : t("onboarding.phone.tailscaleNone")}</p>}
                 >
                   <TailscaleSetup line={s.conn().tsSetup} />
                 </Show>
               </Show>
               <Show when={w.via() === "custom"}>
-                <p class="onb-note">No address of your own is set for Pill. Add one in Settings, Places.</p>
+                <p class="onb-note">{t("onboarding.phone.noAddress")}</p>
               </Show>
             </div>
           </Show>
@@ -214,17 +216,17 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
       </Show>
       <Collapsible class="onb-grp" open={ways()} onOpenChange={(o: boolean) => setWays(o)}>
         <CollapsibleTrigger class="onb-lk">
-          Other ways to connect
+          {t("onboarding.phone.waysLong")}
           <I i={ways() ? "i-down" : "i-chev"} s />
         </CollapsibleTrigger>
         <CollapsiblePanel>
-          <SegmentedControl class="onb-opts two" orientation="vertical" aria-label="How devices reach Pill" value={w.via()} onValueChange={(v: string | null) => v && w.pick(v as Via)}>
+          <SegmentedControl class="onb-opts two" orientation="vertical" aria-label={t("onboarding.phone.waysLabel")} value={w.via()} onValueChange={(v: string | null) => v && w.pick(v as Via)}>
             <For each={WAYS}>
               {(x) => (
                 <SegmentedControlItem value={x[0]}>
                   <I i="i-check" s />
-                  <span>{x[1]}</span>
-                  <small>{x[2]}</small>
+                  <span>{t(x[1])}</span>
+                  <small>{t(x[2])}</small>
                 </SegmentedControlItem>
               )}
             </For>
@@ -232,17 +234,17 @@ export function DevicesStep(props: { s: Setup }): JSX.Element {
         </CollapsiblePanel>
       </Collapsible>
       <div class="onb-grp">
-        <span class="onb-lab">Devices</span>
+        <span class="onb-lab">{t("onboarding.step.devices")}</span>
         <div class="onb-dev" data-device={s.self() || undefined}>
           <I i="i-laptop" />
-          <span>This computer</span>
-          <small>Here</small>
+          <span>{t("onboarding.phone.thisComputer")}</span>
+          <small>{t("onboarding.phone.here")}</small>
         </div>
         <For each={s.others()}>
           {(d: Row) => (
             <div class="onb-dev" data-device={str(d.id)}>
               <DeviceIcon os={str(d.os)} />
-              <span>{str(d.name) || "A device"}</span>
+              <span>{str(d.name) || t("onboarding.aDevice")}</span>
               <small>{str(d.os)}</small>
             </div>
           )}

@@ -53,6 +53,9 @@ import type { PickerData } from "../thread/pickerData";
 import { isOpen, onNewProject, openNewProject, setArriving, setOpen } from "./newProjectState";
 import "../design/new-project.css";
 import { lessMotion } from "../appearance/motion";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
+import { joinFacts } from "../i18n/join";
 
 export { arrived, arriving, openNewProject } from "./newProjectState";
 
@@ -60,8 +63,8 @@ type RoleKey = "hive" | "workhorse";
 
 /** The two roles a project starts with, and their words. Each one's limit as the sheet opens is `startLimits`. */
 const ROLES: ReadonlyArray<{ key: RoleKey; name: string; help: string }> = [
-  { key: "hive", name: "Hive", help: "The one you talk to. It plans the work." },
-  { key: "workhorse", name: "Workhorse", help: "Does the work Hive hands out." },
+  { key: "hive", name: "Hive", get help() { return t("project.new.hive"); } },
+  { key: "workhorse", name: "Workhorse", get help() { return t("project.new.workhorse"); } },
 ];
 
 /** A pal's height here: the smallest that still wears its Crown Halo (cut.ts HALO_FROM), 51 wide on the 52px rail. */
@@ -163,7 +166,7 @@ function useStart(): () => PickValue {
 /** The refusal line: "Not created." then why, in the hub's words. */
 const refusal = (why: string) => {
   const w = why.trim().replace(/^Not created\.?\s*/i, "");
-  return w ? `Not created. ${/[.!?]$/.test(w) ? w : `${w}.`}` : "Not created.";
+  return w ? t("project.new.notCreatedWhy", { why: /[.!?。？]$/.test(w) ? w : `${w}.` }) : t("project.new.notCreated");
 };
 
 /** A role's model as `project.create` takes it, its source only where several are offered; none chosen, left out. */
@@ -189,7 +192,7 @@ function IconChoice(props: { busy: boolean; icon: Row | null; onChange: (icon: R
   const [open, setOpenPick] = createSignal(false);
   return (
     <Popover open={open()} onOpenChange={(o: boolean) => setOpenPick(o)} modal={phone() ? true : "trap-focus"} presentation={phone() ? "sheet" : "popover"}>
-      <PopoverTrigger class="np-tile" aria-label="Choose an icon" title="Choose an icon" aria-haspopup="dialog" disabled={props.busy}>
+      <PopoverTrigger class="np-tile" aria-label={t("project.new.chooseIcon")} title={t("project.new.chooseIcon")} aria-haspopup="dialog" disabled={props.busy}>
         <Face icon={props.icon} />
       </PopoverTrigger>
       <PopoverContent
@@ -199,12 +202,12 @@ function IconChoice(props: { busy: boolean; icon: Row | null; onChange: (icon: R
         sideOffset={4}
         collisionPadding={8}
         initialFocus={'.ikc[aria-pressed="true"]'}
-        aria-label="Icon"
+        aria-label={t("project.new.icon")}
       >
         <Show when={phone()}>
           <div class="np-ik-h">
-            <h2>Icon</h2>
-            <PopoverClose class="u-ib" aria-label="Close" title="Close">
+            <h2>{t("project.new.icon")}</h2>
+            <PopoverClose class="u-ib" aria-label={t("project.w.close")} title={t("project.w.close")}>
               <Ic i="i-x" class="u-ic" />
             </PopoverClose>
           </div>
@@ -270,10 +273,10 @@ function RoleLine(props: { role: (typeof ROLES)[number]; start: () => PickValue;
             favs={props.data.favs}
             iconOf={props.data.iconOf}
             value={choice()}
-            none="Choose a model"
+            none={t("project.w.chooseModel")}
             allowSource={sourcesOn()}
             disabled={props.busy}
-            label={(v, r) => `Model, ${props.role.name}: ${v.model ? (r ? (r.name ?? r.model) : v.model) : "Choose a model"}${v.model && v.effort ? `, ${v.effort}` : ""}${v.model && speedWord(v.speed) ? `, ${speedWord(v.speed)}` : ""}`}
+            label={(v, r) => `${t("project.new.modelFor", { role: props.role.name })} ${joinFacts([v.model ? (r ? (r.name ?? r.model) : v.model) : t("project.w.chooseModel"), v.model && v.effort ? v.effort : "", v.model ? speedWord(v.speed) : ""].filter(Boolean))}`}
             onChange={(v) => setModels((prev) => ({ ...prev, [key]: v }))}
           />
           <AtOnceStepper label={props.role.name} value={limits()[key]} disabled={props.busy} onChange={(n) => setLimits((prev) => ({ ...prev, [key]: n }))} />
@@ -292,7 +295,7 @@ function Team(props: { start: () => PickValue; busy: boolean }): JSX.Element {
   return (
     <section class="np-team" aria-labelledby="np-team-h">
       <h3 class="np-h" id="np-team-h">
-        Starts with
+        {t("project.new.startsWith")}
       </h3>
       <ul class="np-roles">
         <For each={ROLES}>{(r, i) => <RoleLine role={r} start={props.start} data={data} busy={props.busy} clip={r.key === "hive" ? hiveClip() : "spawn"} delay={i() === 0 ? 0 : 160} />}</For>
@@ -309,10 +312,10 @@ async function createOn(args: Record<string, unknown>): Promise<{ ok: boolean; w
   try {
     const a = await send("project.create", args).answer;
     if (a.ok) return { ok: true, why: "" };
-    return { ok: false, why: plainWords(str((a as { reason?: unknown }).reason), "Not created") };
+    return { ok: false, why: plainWords(str((a as { reason?: unknown }).reason), t("project.new.notCreatedShort")) };
   } catch {
     // Never reached the hub, or its answer was lost: said, not left busy.
-    return { ok: false, why: "Not created" };
+    return { ok: false, why: t("project.new.notCreatedShort") };
   }
 }
 
@@ -402,7 +405,7 @@ export function NewProjectSheet(): JSX.Element {
   return (
     <Sheet
       open={isOpen()}
-      title="New project"
+      title={t("project.new.title")}
       wide
       class="np-sh"
       onClose={close}
@@ -413,7 +416,7 @@ export function NewProjectSheet(): JSX.Element {
         <>
           <button type="button" class="u-btn np-agent" disabled={busy()} onClick={agent}>
             <Ic i="i-compose" class="u-ic" />
-            <span>Set up with an agent</span>
+            <span>{t("project.new.withAgent")}</span>
           </button>
           <button
             ref={(el) => (createBtn = el)}
@@ -425,7 +428,7 @@ export function NewProjectSheet(): JSX.Element {
             aria-disabled={busy() ? "true" : undefined}
             onClick={(e) => busy() && e.preventDefault()}
           >
-            <span>{busy() ? "Creating" : "Create"}</span>
+            <span>{busy() ? t("project.new.creating") : t("project.new.create")}</span>
           </button>
         </>
       }
@@ -454,8 +457,8 @@ export function NewProjectSheet(): JSX.Element {
             class="u-input np-name"
             type="text"
             value={name()}
-            placeholder="Project name"
-            aria-label="Project name"
+            placeholder={t("project.new.name")}
+            aria-label={t("project.new.name")}
             required
             enterkeyhint="done"
             autocomplete="off"

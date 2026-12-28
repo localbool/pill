@@ -9,6 +9,7 @@
 
 import type { Row } from "@pill/sync";
 import { outsideOrDeleting } from "../asks/quick";
+import { t } from "../i18n/t";
 import { assistantFor, canRunOn, startFrom } from "../thread/startOn";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
@@ -50,8 +51,8 @@ export type CaptureTarget =
 export function captureTargets(inAppOn: boolean, assistantName: string, projects: ReadonlyArray<{ id: string; name: string }>): CaptureTarget[] {
   const out: CaptureTarget[] = [];
   if (inAppOn) out.push({ value: ASSISTANT_VALUE, name: assistantName, kind: "in-app" });
-  out.push({ value: "", name: "Home", kind: "thread", project: null });
-  for (const p of projects) if (p.id) out.push({ value: p.id, name: p.name || "Project", kind: "thread", project: p.id });
+  out.push({ value: "", name: t("common.home"), kind: "thread", project: null });
+  for (const p of projects) if (p.id) out.push({ value: p.id, name: p.name || t("common.project"), kind: "thread", project: p.id });
   return out;
 }
 

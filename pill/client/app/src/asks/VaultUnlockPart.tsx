@@ -32,6 +32,8 @@ import { Facts, answerOnce } from "./PreflightApprovalPart";
 import type { Fact } from "./preflightApproval";
 import { readVaultUnlock, unlockDone, unlockHeading } from "./vaultUnlock";
 import "../design/ni-p3-asks.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 let drawn = 0;
 
@@ -115,13 +117,13 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
       <Show when={props.live || props.trail}>
         <div class="nip-acts">
           <Show when={props.live}>
-            <Show when={owner()} fallback={<Chip icon="i-lock">Owner unlocks</Chip>}>
+            <Show when={owner()} fallback={<Chip icon="i-lock">{t("asks.unl.owner")}</Chip>}>
               <Btn kind="pri" class="vpf-pri" icon="i-lock" aria-busy={busy() === "yes" ? "true" : undefined} aria-disabled={busy() || (vaultLockOn() && !filled()) ? "true" : undefined} onClick={(e) => void go(true, e)}>
-                {vaultLockOn() ? (busy() === "yes" ? "Unlocking" : props.yes) : busy() === "yes" ? "Allowing" : "Allow"}
+                {vaultLockOn() ? (busy() === "yes" ? t("asks.lease.unlocking") : props.yes) : busy() === "yes" ? t("asks.unl.allowing") : t("asks.w.allow")}
               </Btn>
             </Show>
             <Btn kind="quiet" aria-busy={busy() === "no" ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={(e) => void go(false, e)}>
-              {busy() === "no" ? "Denying" : "Deny"}
+              {busy() === "no" ? t("asks.lease.denying") : t("asks.w.deny")}
             </Btn>
           </Show>
           {props.trail}
@@ -149,7 +151,7 @@ export function VaultUnlockPart(props: VaultUnlockPartProps): JSX.Element {
   const label = () => vaultLabel(x().secret) || x().label;
   const facts = createMemo((): Fact[] => {
     const f = (label: string, value: string): Fact | null => (value ? { label, value, tone: "normal" } : null);
-    return [f("Used for", actionWords(x().action)), f("Used on", x().target), f("Reason", x().reason)].filter((v): v is Fact => !!v);
+    return [f(t("asks.unl.usedFor"), actionWords(x().action)), f(t("asks.unl.usedOn"), x().target), f(t("asks.reason"), x().reason)].filter((v): v is Fact => !!v);
   });
   return (
     <section class={{ nip: true, "nip-sl": true, "nip-inl": !!props.inline, "u-on-panel": !!props.inline }} data-part={str(props.part.id)} data-kind="vault_unlock" data-state={answered() ? done().state : "open"} aria-label={unlockHeading({ secret: x().secret, label: label() })}>
@@ -165,7 +167,7 @@ export function VaultUnlockPart(props: VaultUnlockPartProps): JSX.Element {
             <p class="nip-done">
               <Chip icon={done().state === "allowed" ? "i-check" : undefined}>{done().word}</Chip>
               <Show when={done().state === "allowed" && vaultLockOn()}>
-                <Chip icon="i-lock">Vault locked</Chip>
+                <Chip icon="i-lock">{t("asks.lease.locked")}</Chip>
               </Show>
             </p>
             <Show when={props.trail}>
@@ -174,7 +176,7 @@ export function VaultUnlockPart(props: VaultUnlockPartProps): JSX.Element {
           </>
         }
       >
-        <VaultAnswer ask={props.ask} part={props.part} yes="Unlock & Allow" live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} />
+        <VaultAnswer ask={props.ask} part={props.part} yes={t("asks.unl.unlockAllow")} live={props.live} trail={props.trail} beforeSend={props.beforeSend} ensureActive={props.ensureActive} />
       </Show>
     </section>
   );

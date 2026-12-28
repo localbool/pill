@@ -1447,6 +1447,11 @@ mod tests {
             normalized(tool, &mut args).unwrap_or_else(|why| panic!("{tool} {sent}: {why}"));
             assert_eq!(args, sent, "{tool}: left as sent");
         }
+        // A question sent both ways is still asked, as its `question`: a
+        // serde alias for `query` would refuse it as sent twice (Hill-Climb
+        // 8C).
+        let both: pill_proto::reads::RecallAskArgs = from_args(json!({ "question": "a", "query": "b" })).expect("a recall question");
+        assert_eq!(both.question, "a");
         // A registration whose words are left so is refused for the field it
         // wants, naming what was sent: never kept as it was, unsaid.
         for sent in [json!({ "title": "t", "description": "a", "summary": "b" }), json!({ "title": "t", "description": "a", "summary": "b", "focus": "c" }), json!({ "title": "t", "focus": ["pill/crates/hub/src"] })] {

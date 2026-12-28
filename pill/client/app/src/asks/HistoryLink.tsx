@@ -9,6 +9,8 @@ import { go } from "../route";
 import { Btn, IconBtn } from "../kit/Button";
 import { inboxPlace, type InboxScopeId } from "./inboxScope";
 import "./inbox-history.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /**
  * The History link the Inbox's head carries, on every frame: there even with nothing in the Inbox, and nothing at all
@@ -22,10 +24,10 @@ export function HistoryLink(props: { where: InboxScopeId; class?: string; iconOn
     <Show when={hasFeature("inbox_history")}>
       <Show
         when={!props.iconOnly}
-        fallback={<IconBtn icon="i-clock" label="Inbox history" class={cls()} onClick={to} />}
+        fallback={<IconBtn icon="i-clock" label={t("asks.hist.name")} class={cls()} onClick={to} />}
       >
-        <Btn kind="quiet" icon="i-clock" class={cls()} title="Inbox history" aria-label="Inbox history" onClick={to}>
-          History
+        <Btn kind="quiet" icon="i-clock" class={cls()} title={t("asks.hist.name")} aria-label={t("asks.hist.name")} onClick={to}>
+          {t("asks.hist.short")}
         </Btn>
       </Show>
     </Show>

@@ -13,7 +13,7 @@
   "built_in": true,
   "icon": "icon.svg",
   "summary": "Passwords and keys from your team's Vault server",
-  "about": "Reads and writes team secrets, issues TLS certificates and encrypts data; works with HashiCorp Vault too.",
+  "about": "Reads one approved secret, then drops the token. Works with HashiCorp Vault too.",
   "tags": [
     "secrets",
     "vault",
@@ -122,6 +122,7 @@
   "profiles": {
     "multi_profile": true,
     "isolation": "xdg_env",
+    "isolate_home": true,
     "default_profile": "default"
   },
   "auth": {
@@ -159,18 +160,17 @@
     "permissions": {
       "read_only": [
         "Use one secret you approve in Inbox",
-        "The token is dropped after each secret",
-        "See names, not values, with a Mac's saved Vault token"
+        "The token is dropped after each secret"
       ],
       "standard": [
         "Use one secret you approve in Inbox",
         "The token is dropped after each secret",
-        "Do all a Mac's saved Vault token allows, without asking"
+        "Set up the server if new, and unseal it with its keys"
       ],
       "admin": [
         "Use one secret you approve in Inbox",
         "The token is dropped after each secret",
-        "Do all a Mac's saved Vault token allows, without asking"
+        "Set up the server if new, and unseal it with its keys"
       ]
     }
   },
@@ -233,7 +233,7 @@
       "Never print a secret's value into a chat: pass it straight to where it is needed.",
       "Read-only lists names and settings and never reads a secret or a token. `kv list` is refused there: use `list secret/metadata/` (KV v2) or `list secret/` (KV v1).",
       "Writing or deleting secrets, changing policies, `operator` commands and revoking leases change shared infrastructure: confirm first.",
-      "TLS verification always stays on. Blocked: `server`, `agent` and `proxy` (long-running listeners) and `login` (writes the shared ~/.vault-token)."
+      "TLS verification always stays on. Blocked: `server`, `agent` and `proxy` (long-running listeners) and `login` (keeps a token on disk, past the one-secret approval)."
     ]
   },
   "subcategory": "vaults_network"

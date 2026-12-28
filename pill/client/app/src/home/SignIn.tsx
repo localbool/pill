@@ -25,6 +25,8 @@ import type { Config, Fault, Link } from "./pair";
 import { pairingLinkIn, shortHub } from "./relayLink";
 import type { RelayAsk } from "./relayLink";
 import { UNREAD_MS, oneTry, usePairing } from "./usePairing";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/panels";
 
 export * from "./pair";
 
@@ -124,21 +126,21 @@ export function Pairing(props: {
                   // under the words, never a dot. The name is the one the approval shows (Settings, Devices).
                   <div class="gpg" role="status" aria-live="polite">
                     <h1 class="gpw" data-pairing={at() === "waiting" ? "waiting" : "asking"}>
-                      {at() === "waiting" ? "Waiting for approval" : "Connecting"}
+                      {at() === "waiting" ? t("panels.pairing.waiting") : t("panels.pairing.connecting")}
                     </h1>
                     <Show when={at() === "waiting"}>
-                      <p class="gph">Approve this screen on a signed-in device</p>
+                      <p class="gph">{t("panels.pairing.approve")}</p>
                       <p class="si-as">
-                        It shows there as <b>{deviceName()}</b>
+                        {t("panels.pairing.showsAs")} <b>{deviceName()}</b>
                       </p>
                     </Show>
                     <Sweep />
                   </div>
                 }
               >
-                <h1>{CHECK_LINK}</h1>
+                <h1>{t("panels.relay.check")}</h1>
                 <p class="gph" id="rc-d">
-                  {CHECK_LEAD}
+                  {t("panels.relay.lead")}
                 </p>
               </Show>
             }
@@ -146,7 +148,7 @@ export function Pairing(props: {
             <div role="alert">
               <h1 id="si-e">{saidApart(fault()!).head}</h1>
             </div>
-            <Show when={fault() === "unreachable" ? "Check that Pill is open on your other device and this one is online" : saidApart(fault()!).rest}>{(rest) => <p class="gph">{rest()}</p>}</Show>
+            <Show when={fault() === "unreachable" ? t("panels.pairing.checkBoth") : saidApart(fault()!).rest}>{(rest) => <p class="gph">{rest()}</p>}</Show>
           </Show>
         </div>
         <PairCapsule at={cap()} name={deviceName()} />
@@ -154,14 +156,14 @@ export function Pairing(props: {
           {/* Not for a link that could never work from here: another is what it takes. */}
           <Show when={fault() && !linkSpent(fault()!)}>
             <button type="button" class="btn pri si-b" onClick={() => p.again()}>
-              Retry
+              {t("panels.pairing.retry")}
             </button>
           </Show>
           {/* One button from connecting to a fault, so it keeps its place and the focus a person gave it. Never focused as
               it comes: a stray Enter or Space gives nothing up. */}
           <Show when={at() !== "confirm"}>
             <button type="button" class="btn si-b" onClick={cancel}>
-              Cancel
+              {t("common.cancel")}
             </button>
           </Show>
           <Show when={relay()}>{(r) => <RelayConfirm relay={r()} onConnect={() => p.confirm()} onCancel={cancel} />}</Show>
@@ -187,20 +189,16 @@ export function relayPieces(origin: string): { scheme: string; host: string[] } 
 export function PairAt(props: { class?: string }): JSX.Element {
   return (
     <span class={props.class ? `si-at ${props.class}` : "si-at"}>
-      <b>Settings</b>
+      <b>{t("common.settings")}</b>
       <Ic i="i-chev" />
-      <span class="sr">, then </span>
-      <b>Devices</b>
+      <span class="sr">{t("panels.pairAt.then")}</span>
+      <b>{t("panels.pairAt.devices")}</b>
       <Ic i="i-chev" />
-      <span class="sr">, then </span>
-      <b>Pair a device</b>
+      <span class="sr">{t("panels.pairAt.then")}</span>
+      <b>{t("panels.pairAt.pair")}</b>
     </span>
   );
 }
-
-/** The relay's question, as it is asked wherever a link is paired with. */
-export const CHECK_LINK = "Check this link";
-export const CHECK_LEAD = "This link goes through a server other than pill.link. Continue only if you know it.";
 
 /**
  * A relay other than pill.link, before it pairs: the relay's canonical origin and the hub its key names, both as
@@ -235,7 +233,7 @@ export function RelayConfirm(props: {
     <div class="grc" data-relay-confirm="" role="group" aria-labelledby="rc-d" tabindex="-1" ref={(el) => (box = el)}>
       <div class="gkv">
         <div class="gkr">
-          <span class="gkk">Server</span>
+          <span class="gkk">{t("panels.relay.server")}</span>
           <span class="gkw">
             <code class="grv" id="rc-r" data-relay={props.relay.relay}>
               <span class="grs">{relayPieces(props.relay.relay).scheme}</span>
@@ -261,10 +259,10 @@ export function RelayConfirm(props: {
       <Show when={!props.hold}>
         <div class="gra">
           <button type="button" class="btn pri si-b" aria-describedby="rc-d rc-r" onClick={connect}>
-            Connect
+            {t("panels.relay.connect")}
           </button>
           <button type="button" class="btn si-b" onClick={(e) => props.onCancel(e)}>
-            Cancel
+            {t("common.cancel")}
           </button>
         </div>
       </Show>
@@ -292,16 +290,18 @@ export function scannedLink(text: string | null): { link: Link; at: string } | n
   return t?.kind === "pair" ? linkIn(t.link) : null;
 }
 
-/** What the sign-in page says of a code that is no pairing link, and of a pairing link that can't be used from here. */
-export const NOT_A_LINK = "That code isn't a pairing link. Try again.";
-export const NEAR_CODE = "This code only works on that computer. Choose pill.link there.";
+/** What the sign-in page says of a code that is no pairing link, and of a pairing link that can't be used from here: by key. */
+export const NOT_A_LINK = "panels.scan.notALink";
+export const NEAR_CODE = "panels.scan.near";
+/** Why a code is not paired with. */
+export type CodeFault = typeof NOT_A_LINK | typeof NEAR_CODE;
 
 /**
  * A scanned code: the pairing link to pair with, or what to say of it. One that only works on the computer it came from,
  * or on its own network, is said here, as a pasted one is, and nothing is sent: a code is another screen's, so this
  * machine's own address in it is never this one's, unless this page came from there too.
  */
-export function readCode(text: string | null): { link: Link; at: string } | string {
+export function readCode(text: string | null): { link: Link; at: string } | CodeFault {
   const got = scannedLink(text);
   // A home network's plain address is no link that is ever followed (`scannedLink`), but it is known for what it is.
   const named = got ?? (text ? linkIn(text) : null);
@@ -312,18 +312,20 @@ export function readCode(text: string | null): { link: Link; at: string } | stri
 
 /** What the sign-in page says when the camera can't scan. `web`: in a browser, whose settings and tabs are not the device's. */
 export function scanFaultWords(why: QrScanFault, web = !isConnectOnly()): string {
-  if (why === "denied") return `Pill can't use the camera. Allow it in ${web ? "your browser's settings, or paste the" : `this ${thisDevice()}'s settings, or use a`} pairing link.`;
-  if (why === "unavailable") return "This device has no camera to scan with. Paste the pairing link instead.";
+  if (why === "denied") return web ? t("panels.scan.deniedBrowser") : t("panels.scan.deniedDevice", { device: thisDevice() });
+  if (why === "unavailable") return t("panels.scan.noCamera");
   // A scan already open, a share sheet of the app's up, or the scanner's present dropped by the system; in a browser,
   // another app or tab has the camera.
-  if (why === "busy") return web ? "Something else is using the camera. Close it and try again." : "Couldn't open the camera while something else is open. Close it and try again.";
-  return "Couldn't open the camera. Try again, or paste the pairing link.";
+  if (why === "busy") return web ? t("panels.scan.busyBrowser") : t("panels.scan.busyDevice");
+  return t("panels.scan.failed");
 }
 
 /** What the phone app pairs, as its first screen names it. */
 function thisDevice(): string {
   const name = deviceName();
-  return /^(iPhone|iPad|Android)/.test(name) ? name : "device";
+  if (name === "Android phone") return t("panels.signIn.androidPhone");
+  if (name === "Android tablet") return t("panels.signIn.androidTablet");
+  return /^(iPhone|iPad|Android)/.test(name) ? name : t("panels.signIn.device");
 }
 
 /**
@@ -388,7 +390,7 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
     const read = texts.map(readCode);
     const got = read.find((r) => typeof r !== "string");
     if (got && props.onLink) return () => (setScanner(null), props.onLink!(got.link, got.at));
-    return read.includes(NEAR_CODE) ? NEAR_CODE : NOT_A_LINK;
+    return t(read.includes(NEAR_CODE) ? NEAR_CODE : NOT_A_LINK);
   };
   const scan = async () => {
     // What was said of the last try, or of an address, is not said of this one.
@@ -405,7 +407,7 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
     // Cancelled: nothing to say.
     if (text === null) return;
     const got = readCode(text);
-    if (typeof got === "string" || !props.onLink) return void setScanWhy(typeof got === "string" ? got : NOT_A_LINK);
+    if (typeof got === "string" || !props.onLink) return void setScanWhy(t(typeof got === "string" ? got : NOT_A_LINK));
     props.onLink(got.link, got.at);
   };
   let input: HTMLInputElement | undefined;
@@ -459,19 +461,22 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
     <Frame phone={props.phone} mode={props.mode}>
       <form class="gc" onSubmit={submit}>
         <div class={{ "si-w": true, "si-t": !scans() && !hint() }}>
-          <h1>{scans() ? `Pair this ${thisDevice()}` : "Sign in"}</h1>
+          <h1>{scans() ? t("panels.signIn.pairThis", { device: thisDevice() }) : t("common.signIn")}</h1>
           <Show
             when={scans()}
             fallback={
               <Show when={hint()}>
                 <p class="gph si-mk" id="si-h">
-                  Make a pairing link in <b>Settings, Devices</b> <span>on a signed-in screen</span>
+                  {t("panels.signIn.makeIn")}
+                  <b>{t("panels.signIn.makeAt")}</b>
+                  <span>{t("panels.signIn.makeOn")}</span>
                 </p>
               </Show>
             }
           >
             <p class="gph" id="si-h">
-              On a signed-in device, open <PairAt />
+              {t("panels.scan.openAt")}
+              <PairAt />
             </p>
           </Show>
         </div>
@@ -495,16 +500,16 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
                 </Show>
                 <button type="button" class={{ btn: true, "si-b": true, pri: camera() !== "denied" }} aria-describedby="si-h" onClick={() => void scan()}>
                   <Ic i="i-qr" />
-                  Scan QR code
+                  {t("panels.scan.code")}
                 </button>
                 <button type="button" class={{ btn: true, "si-b": true, pri: camera() === "denied" }} onClick={() => type()}>
-                  Use a pairing link
+                  {t("panels.signIn.useLink")}
                 </button>
               </>
             }
           >
             <label class="si-l" for="si-i">
-              Pairing link or address
+              {t("panels.signIn.field")}
             </label>
             <div class="fld si-f">
               <input
@@ -541,14 +546,14 @@ export function SignIn(props: { address: string; fault: Fault | null; phone: boo
               </Show>
             </div>
             <button type="submit" class="btn pri si-b" disabled={busy()} aria-busy={busy() ? "true" : undefined}>
-              {busy() ? "Connecting" : fault() === "unreachable" ? "Try again" : "Continue"}
+              {busy() ? t("panels.pairing.connecting") : fault() === "unreachable" ? t("common.tryAgain") : t("common.continue")}
             </button>
             <Show when={scansToo()}>
               {/* It scans, as on the page before, and a scan given up comes back to the field with what was typed. Not
                   while an address is asked: its answer would land on the scan. */}
               <button type="button" class="btn si-b" ref={(el) => (scanButton = el)} disabled={busy()} onClick={() => void scan()}>
                 <Ic i="i-qr" />
-                Scan QR code
+                {t("panels.scan.code")}
               </button>
             </Show>
           </Show>

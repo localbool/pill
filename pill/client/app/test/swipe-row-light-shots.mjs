@@ -8,7 +8,7 @@
 // What each shows is checked beside it: a fault is said at the end, and the script exits 1. Beside the pictures, a sheet
 // of each size (`<size>.html`, and `<size>.png` of it), captioned.
 //
-//   CHROME=… node test/swipe-row-light-shots.mjs <folder>
+//   CHROME=… node test/swipe-row-light-shots.mjs <folder> [phone] [landscape] [tablet] [desktop]      (all four, by default)
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -17,10 +17,24 @@ import { LIT, fidelityApp, inView, leftRows, openLeft, openLeftRows, showRow, sl
 const J = JSON.stringify;
 const out = resolve(process.argv[2] ?? "shots/swipe-row-light");
 mkdirSync(out, { recursive: true });
+const only = process.argv.slice(3);
 const faults = [];
 let count = 0;
 
+/**
+ * What a swipe back from there writes while it is under the finger: the pane, the list's parts and, from a discussion
+ * (which has none of its own), the dock, each moved; and the app's own marks.
+ */
+const carried = (name, dir) => {
+  const talk = name === "Discussion";
+  return [
+    ...[talk ? "th" : "main", "sh", "rail", "col", ...(talk ? ["u-dock"] : [])].map((part) => [part, "transform"]),
+    ...["swbPeek", ...(talk ? ["swbDock"] : []), "swbActive", ...(dir === "rtl" ? ["swbRtl"] : [])].map((mark) => ["app", mark]),
+  ];
+};
+
 for (const [size, label, wide] of [["phone", "Phone 390×844, touch", 230], ["landscape", "Phone on its side 844×390, touch, 59px cutouts", 560], ["tablet", "Tablet 834×1194, touch", 400], ["desktop", "Desktop 1440×900, mouse", 640]]) {
+  if (only.length && !only.includes(size)) continue;
   const { app, v, load, touch, drag } = await fidelityApp(size);
   const taken = [];
   try {
@@ -30,7 +44,7 @@ for (const [size, label, wide] of [["phone", "Phone 390×844, touch", 230], ["la
       await load(`?mode=${mode}`);
       await app.run(`document.fonts.ready.then(() => true)`);
       const shot = async (group, name, caption, want) => {
-        const got = await app.run(`({ lit: ${LIT}, plate: Math.round(document.querySelector('.u-swb-plate')?.getBoundingClientRect().left ?? 0), layers: __f.layers(), styles: __f.styles().length })`);
+        const got = await app.run(`({ lit: ${LIT}, plate: Math.round(document.querySelector('.u-swb-plate')?.getBoundingClientRect().left ?? 0), layers: __f.layers(), styles: __f.styles() })`);
         if (J(got) !== J(want)) faults.push(`${size} ${theme}, ${group}, ${caption}: ${J(got)}, not ${J(want)}`);
         const { data } = await app.send("Page.captureScreenshot", { format: "png" });
         const file = `${size}-${theme.toLowerCase()}-${name}.png`;
@@ -39,7 +53,7 @@ for (const [size, label, wide] of [["phone", "Phone 390×844, touch", 230], ["la
         count++;
         console.log(`SHOT ${file} ${J(got)}`);
       };
-      const clean = { lit: [], plate: 0, layers: 0, styles: 0 };
+      const clean = { lit: [], plate: 0, layers: 0, styles: [] };
       const slug = (name) => name.toLowerCase().replaceAll(" ", "-");
       if (size === "phone" || size === "landscape") {
         const y = Math.round(v.h / 2);
@@ -58,7 +72,7 @@ for (const [size, label, wide] of [["phone", "Phone 390×844, touch", 230], ["la
               await drag(from + way * far, { from, y });
               await sleep(250);
               if (!(await app.run(inView(id)))) faults.push(`${size} ${theme}, ${group}, ${name}: its row is out of view`);
-              if (!short) await shot(group, `${dir}-${slug(name)}-1-swipe`, `${name}, 55% of the way`, { lit: [id], plate: way * far, layers: 4, styles: await app.run(`__f.styles().length`) });
+              if (!short) await shot(group, `${dir}-${slug(name)}-1-swipe`, `${name}, 55% of the way`, { lit: [id], plate: way * far, layers: 4, styles: carried(name, dir) });
               else await drag(from + way * 40, { from: from + way * far, y, begin: false });
               if (short) await sleep(200);
               await touch("touchEnd");

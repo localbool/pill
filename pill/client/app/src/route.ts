@@ -1763,6 +1763,8 @@ export interface Brief {
   /** What it is about, when it is about one thing: the role's or playbook's name. */
   subject?: string;
   title: string;
+  /** Its kind and subject as its chip says them, where the words sent are not in the member's language (a Status fix). */
+  chip?: { kind: string; subject: string };
   /** What it is now, as label and value pairs, shown on the card. */
   facts: Array<[string, string]>;
   /** What Hive is asked to do, sent with the member's words. */

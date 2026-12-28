@@ -2,6 +2,8 @@
 // snapshot of each thread's state and snooze: the pure part of `settle.tsx`.
 
 import type { MemberUiPrefs, Row } from "@pill/sync";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 
 /** Whether a thread is snoozed now: a time to wake that has not come yet. */
 export function snoozedUntil(t: Row | null | undefined, at: number): number | null {
@@ -192,7 +194,7 @@ export function sidebarSections(member: Row | null | undefined, resolved?: Secti
 export type Half = "outcomes" | "discussions";
 
 /** The halves' names, as the heads and the move say them. */
-export const HALF_NAMES: Readonly<Record<Half, string>> = { outcomes: "Outcomes", discussions: "Discussions" };
+export const halfName = (half: Half): string => t(half === "outcomes" ? "common.outcomes" : "common.discussions");
 
 /**
  * The halves a sidebar draws, in the member's order (`sidebar_order`, Outcomes on top at first). A list with no
@@ -222,7 +224,7 @@ export function moveHalf(order: readonly Half[], half: Half, by: -1 | 1): { orde
 }
 
 /** The words a move is said in, the app's own form. */
-export const movedWords = (half: Half, at: number, of: number): string => `${HALF_NAMES[half]} moved to ${at + 1} of ${of}`;
+export const movedWords = (half: Half, at: number, of: number): string => t("shell.side.moved", { name: halfName(half), n: String(at + 1), of: String(of) });
 
 /** A half shows its head alone while it is folded, and both do while a head is lifted to move. */
 export const headAlone = (folded: boolean, lifted: boolean): boolean => folded || lifted;

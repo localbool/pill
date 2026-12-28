@@ -7,6 +7,8 @@ import { runningOnPlace } from "./placeLoad";
 // Its type only: the resolver itself is handed in (`RunContext.sandboxOf`), so this module still loads with no
 // `@pill/sync` (which execLocation reads its targets from) for the tests that read it with no page.
 import type { RunningSandbox, runningSandboxOf } from "../thread/execLocation";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/outcomes";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const cap = (name: string): string => (name ? name.charAt(0).toUpperCase() + name.slice(1) : name);
@@ -57,16 +59,16 @@ export function sandboxRoom(now: Row | null | undefined, id?: string): { used: n
  */
 export function jobRoom(now: Row | null | undefined, id?: string): string {
   const at = id ? ((now?.providers as Row[] | undefined) ?? []).find((p) => p.id === id) : now;
-  if (!at) return "Jobs";
+  if (!at) return t("outcomes.queue.jobs");
   const count = (v: unknown) => Math.max(0, Number(v ?? 0) || 0);
   const left = (used: number, most: unknown) => (typeof most === "number" ? Math.max(0, most - used) : Infinity);
   const [jobs, live, both] = [count(at.running), count(at.live_sandboxes), id ? at.max_sandboxes : at.sandboxes_max];
-  if (left(live, both) < left(jobs, at.max)) return `${live} of ${both as number}`;
-  return typeof at.max === "number" ? `${jobs} of ${at.max} jobs` : `${jobs} jobs`;
+  if (left(live, both) < left(jobs, at.max)) return t("outcomes.queue.of", { used: live, limit: both as number });
+  return typeof at.max === "number" ? t("outcomes.queue.ofJobs", { used: jobs, limit: at.max }) : t("outcomes.queue.nJobs", { n: jobs });
 }
 
 /** What a wait for a cloud sandbox is for: its provider's name, or "Cloud sandboxes" for the limit across them all. */
-const sandboxName = (f: Pick<WaitFacts, "sandboxes">, id: unknown): string => (id ? str((f.sandboxes ?? []).find((p) => p.id === id)?.name) : "") || "Cloud sandboxes";
+const sandboxName = (f: Pick<WaitFacts, "sandboxes">, id: unknown): string => (id ? str((f.sandboxes ?? []).find((p) => p.id === id)?.name) : "") || t("outcomes.queue.sandboxes");
 
 /** Entries waiting for the same thing share this key (a place, a role, a model, a resource, a reach). */
 export const waitsKey = (e: Row): string => {
@@ -132,9 +134,9 @@ export function entryOf(entries: Row[], thread: string): Row | undefined {
  */
 export function placeKind(p: Row | undefined): string {
   if (!p) return "";
-  if (str(p.kind) === "hub") return "Hub";
+  if (str(p.kind) === "hub") return t("outcomes.queue.hub");
   if (str(p.where) === "vm") return "VM";
-  return "Machine";
+  return t("outcomes.queue.machine");
 }
 
 /** How full a place is, as the hub counts it (`queue/placeLoad.ts`): every running thread but an assistant main thread. */
@@ -201,19 +203,19 @@ export function groupRunning(visible: Row[], allRunning: Row[], ctx: RunContext,
   const sandboxOf = (t: Row): RunningSandbox | null => ctx.sandboxOf({ thread: t, role: ctx.roles?.get(str(t.role)), project: ctx.projects.get(str(t.project)), workspace: ctx.workspace, nodes: ctx.nodes });
   const keyOf = (t: Row) => sandboxOf(t)?.key ?? `place:${str(t.place)}`;
   const groups = new Map<string, RunGroup>();
-  for (const t of visible) {
-    const sb = sandboxOf(t);
-    const key = sb?.key ?? `place:${str(t.place)}`;
+  for (const x of visible) {
+    const sb = sandboxOf(x);
+    const key = sb?.key ?? `place:${str(x.place)}`;
     let g = groups.get(key);
     if (!g) {
-      if (sb) g = { key, sandbox: true, place: "", name: sb.name, kind: sb.key === "sandbox" ? "" : "Sandbox", threads: [], used: 0, slots: 0 };
+      if (sb) g = { key, sandbox: true, place: "", name: sb.name, kind: sb.key === "sandbox" ? "" : t("outcomes.queue.sandbox"), threads: [], used: 0, slots: 0 };
       else {
-        const p = ctx.places.get(str(t.place));
-        g = { key, sandbox: false, place: str(t.place), name: str(p?.name) || "A place", kind: placeKind(p), threads: [], used: 0, slots: Number(p?.at_once ?? 0) };
+        const p = ctx.places.get(str(x.place));
+        g = { key, sandbox: false, place: str(x.place), name: str(p?.name) || t("outcomes.queue.aPlace"), kind: placeKind(p), threads: [], used: 0, slots: Number(p?.at_once ?? 0) };
       }
       groups.set(key, g);
     }
-    g.threads.push(t);
+    g.threads.push(x);
   }
   // By where each runs, only when a group counts so: a sandbox's, or the no-place group's.
   const byKey = new Map<string, number>();
@@ -287,14 +289,14 @@ function modelSaid(f: WaitFacts, model: string): string {
   const m = f.models.find((x) => x.name === model);
   const st = (m?.state ?? {}) as Row;
   const at = (ms: number) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  const said: Record<string, string> = { down: st.since ? `Down since ${at(Number(st.since))}` : "Model down", limited: "At rate limit", sign_in: "Needs sign-in", off: "Model disabled" };
+  const said: Record<string, string> = { down: st.since ? t("outcomes.queue.downSince", { time: at(Number(st.since)) }) : t("outcomes.queue.down"), limited: t("outcomes.queue.limited"), sign_in: t("outcomes.queue.signIn"), off: t("outcomes.queue.disabled") };
   return said[str(st.state)] ?? "";
 }
 
 /** Nothing it may use reaches its compartment or project: said as "No place reaches CBP". */
 function reachSaid(f: WaitFacts, w: Row): string {
-  const of = w.compartment ? str(f.compartments.find((c) => c.id === w.compartment)?.name) : w.project ? f.projectName(w.project) : "Personal & Home";
-  return `No ${w.needs === "account" ? "account" : "place"} reaches ${of}`;
+  const of = w.compartment ? str(f.compartments.find((c) => c.id === w.compartment)?.name) : w.project ? f.projectName(w.project) : t("outcomes.queue.personal");
+  return t(w.needs === "account" ? "outcomes.queue.noAccount" : "outcomes.queue.noPlace", { name: of });
 }
 
 /** An account a wait names, by its name (the capacity carries its id). */
@@ -308,15 +310,15 @@ export function waitsFor(e: Row, f: WaitFacts): [string, string, boolean] {
   const w = (e.waits_for ?? {}) as Row;
   if (w.kind === "place") {
     const p = f.places.get(str(w.place));
-    return [str(p?.name), `${usedOn(f, str(w.place))} of ${Number(p?.at_once ?? 0)}`, false];
+    return [str(p?.name), t("outcomes.queue.of", { used: usedOn(f, str(w.place)), limit: Number(p?.at_once ?? 0) }), false];
   }
   if (w.kind === "role") return [cap(str(f.roles.get(str(w.role))?.name)), "", false];
   if (w.kind === "model") return [str(w.model), modelSaid(f, str(w.model)), true];
   if (w.kind === "reach") return [reachSaid(f, w), "", true];
-  if (w.kind === "account") return [accountName(f, w) || "An account", "", false];
+  if (w.kind === "account") return [accountName(f, w) || t("outcomes.queue.anAccount"), "", false];
   if (w.kind === "sandbox") {
     const room = sandboxRoom(f.sandboxNow, str(w.provider));
-    return [sandboxName(f, w.provider), room ? `${room.used} of ${room.limit}` : "", false];
+    return [sandboxName(f, w.provider), room ? t("outcomes.queue.of", { used: room.used, limit: room.limit }) : "", false];
   }
   if (w.kind === "sandbox_job") return [sandboxName(f, w.provider), jobRoom(f.sandboxNow, str(w.provider)), false];
   return [str(f.resources.find((r) => r.id === w.resource)?.name), "", false];
@@ -334,7 +336,7 @@ export interface SlotWords {
 }
 
 /** Said while nothing it waits for is full: the hub holds it for a reason the client cannot see (no place it may use). */
-export const WAITING = "Waiting to start";
+export const WAITING = (): string => t("outcomes.queue.waiting");
 
 /**
  * What holds a turn back, as its entry says (`held`): the hub paused or off, or its project paused or stopped. An
@@ -344,8 +346,8 @@ export const WAITING = "Waiting to start";
 function heldSaid(e: Row, f: WaitFacts): SlotWords | null {
   const held = (e.held ?? null) as Row | null;
   const hub = held?.by === "hub" ? str(held.state) : str(f.hubState) || "running";
-  if (hub !== "running") return { reason: hub === "off" ? "Hub off" : "Hub paused", what: "", runNext: false };
-  const said = (state: unknown, project: unknown): SlotWords => ({ reason: state === "stopped" ? "Project stopped" : "Project paused", what: f.projectName(project), runNext: false });
+  if (hub !== "running") return { reason: hub === "off" ? t("outcomes.queue.hubOff") : t("outcomes.queue.hubPaused"), what: "", runNext: false };
+  const said = (state: unknown, project: unknown): SlotWords => ({ reason: state === "stopped" ? t("outcomes.queue.projectStopped") : t("outcomes.queue.projectPaused"), what: f.projectName(project), runNext: false });
   if (held?.by === "project") return said(held.state, held.project);
   if (str(e.why) || !str(e.project)) return null;
   const state = f.projectState(e.project);
@@ -369,19 +371,19 @@ export function slotWords(e: Row, f: WaitFacts): SlotWords {
     const name = w.kind === "place" ? str(row?.name) : cap(str(row?.name));
     const { used, limit } = fullness(f, w.kind, id);
     const full = limit !== null && used >= limit;
-    const what = name ? (limit === null ? name : `${name} (${used} of ${limit})`) : "";
-    return full ? { reason: "Waiting for a slot", what, runNext: true } : { reason: WAITING, what: "", runNext: false };
+    const what = name ? (limit === null ? name : t("outcomes.queue.nameOf", { name, used, limit })) : "";
+    return full ? { reason: t("outcomes.queue.forSlot"), what, runNext: true } : { reason: WAITING(), what: "", runNext: false };
   }
   if (w.kind === "model") {
     const said = modelSaid(f, str(w.model));
-    return said ? { reason: said, what: str(w.model), runNext: true } : { reason: WAITING, what: "", runNext: false };
+    return said ? { reason: said, what: str(w.model), runNext: true } : { reason: WAITING(), what: "", runNext: false };
   }
   if (w.kind === "reach") return { reason: reachSaid(f, w), what: "", runNext: false };
   if (w.kind === "sandbox") {
     const room = sandboxRoom(f.sandboxNow, str(w.provider));
     const name = sandboxName(f, w.provider);
-    return { reason: "Waiting for a sandbox slot", what: room ? `${name} (${room.used} of ${room.limit})` : name, runNext: true };
+    return { reason: t("outcomes.queue.forSandbox"), what: room ? t("outcomes.queue.nameOf", { name, used: room.used, limit: room.limit }) : name, runNext: true };
   }
-  if (w.kind === "account") return { reason: "Waiting for an account", what: accountName(f, w), runNext: true };
-  return { reason: "Waiting for a resource", what: str(f.resources.find((r) => r.id === w.resource)?.name), runNext: true };
+  if (w.kind === "account") return { reason: t("outcomes.queue.forAccount"), what: accountName(f, w), runNext: true };
+  return { reason: t("outcomes.queue.forResource"), what: str(f.resources.find((r) => r.id === w.resource)?.name), runNext: true };
 }

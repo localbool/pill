@@ -162,7 +162,7 @@ impl World {
     async fn ran(&self, line: &mut Dialled) {
         self.running(line).await;
         line.piece(2, Some(EntryBody::Text { text: "Asked them.".into() }), None).await;
-        line.piece(3, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })).await;
+        line.piece(3, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
         self.row_is("its first turn over", |row| row.last_turn.is_some() && row.turn.is_none()).await;
         self.hub.settle().await;
     }
@@ -324,7 +324,7 @@ impl Dialled {
     /// Takes `turn` and begins it, its start at piece `seq`.
     async fn begin(&mut self, turn: &StartTurn, seq: u64) {
         self.applied(&turn.id).await;
-        self.piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None })).await;
+        self.piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
     }
 
     async fn turn(&mut self) -> StartTurn {
@@ -742,7 +742,7 @@ async fn a_message_waiting_is_never_handed_for_a_turn_whose_end_is_untold() {
         // Its last piece so far.
         let begun = if by_itself {
             world.ran(&mut line).await;
-            line.piece(4, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None })).await;
+            line.piece(4, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
             world.row_is("the turn its node began is let in", |row| row.state == ThreadState::Running && row.turn.is_some()).await;
             world.hub.settle().await;
             4
@@ -753,7 +753,7 @@ async fn a_message_waiting_is_never_handed_for_a_turn_whose_end_is_untold() {
         let over = world.row().await.turn.expect("its turn runs").to_string();
         world.command("next", "thread.send", world.tagged("And now?")).await;
         world.hub.nodes.outbox().drop_ends_of(&world.thread, true);
-        let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         line.piece(begun + 1, None, Some(ended.clone())).await;
         world.shows_open(false).await;
         world.hub.settle().await;
@@ -892,7 +892,7 @@ async fn a_steer_made_again_or_handed_back_counts_its_files_once() {
         // for the message it goes in next.
         line.say(NodeFrame::Applied(Applied { id: again.id, ok: false, error: Some("no turn runs".into()), stopped: false, rotated: false })).await;
         world.hub.settle().await;
-        line.piece(2, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })).await;
+        line.piece(2, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
         let next = line.turn().await;
         assert_eq!(native(&next.message).0, 1, "{name}: natively in the next message: {:?}", next.message);
         line.begin(&next, 3).await;
@@ -1049,7 +1049,7 @@ async fn a_turn_to_take_up_a_draining_slot_starts_afresh_only_where_its_frame_ne
         assert!(away.handoff.as_ref().is_some_and(|handoff| handoff.drains), "the premise: its slot drains: {:?}", away.handoff);
         old.begin(&away, 4).await;
         old.piece(5, Some(EntryBody::Text { text: "Done in b.".into() }), None).await;
-        old.piece(6, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })).await;
+        old.piece(6, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
         world.row_is("its turn in b over", |row| row.turn.is_none() && row.rotation.session_generation == 1).await;
         world.hub.settle().await;
         world.command("rotate", "thread.rotate", json!({ "thread": world.thread, "handoff": "Export half done." })).await;
@@ -1505,7 +1505,7 @@ async fn a_turn_refused_as_it_runs_again_is_held_by_the_id_its_message_is_put_ba
     world.shows_open(true).await;
     // Found to be a pill-router that is not the connected one meanwhile.
     remember_probe(address, None, RouterProbe::PillRouter);
-    line.piece(2, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("503 Service Unavailable".into()), how: None, grant: None, prompt_persisted: false })).await;
+    line.piece(2, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("503 Service Unavailable".into()), how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
     let why = world.failed(&thread, 1, "refused as it ran again").await;
     assert!(why[0].contains(crate::codex_security::ANTIGRAVITY_MODEL_BLOCKED), "{why:?}");
     let row = world.row().await;

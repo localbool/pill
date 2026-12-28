@@ -7,6 +7,8 @@ import { isCardApprovalPart } from "./cardApproval";
 import { pluginAsked, primaryLabel } from "./native";
 import { isLockedSpendPart } from "./vaultLocked";
 import { initialOf, modelAnswer, modelAnswerWords, setupTicks } from "./askEdits";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -78,11 +80,11 @@ export function recommendationOf(p: Row): { value: Row; label: string } | null {
   const r = str(rec);
   const options = (spec.options as Row[] | undefined) ?? [];
   // A choice's answer is an option's id: shown by its label, never the id.
-  if (kind === "choice" || kind === "pick") return { value: { kind: "chosen", options: [r] }, label: optionLabel(str(options.find((o) => o.id === r)?.label), true) || (kind === "pick" ? r : "Option") };
+  if (kind === "choice" || kind === "pick") return { value: { kind: "chosen", options: [r] }, label: optionLabel(str(options.find((o) => o.id === r)?.label), true) || (kind === "pick" ? r : t("inbox.option")) };
   if (kind === "text") return { value: { kind: "text", text: r }, label: r };
   // A yes or a no reads as its button does: "Approve", "Not now".
   const no = r === "no";
-  return { value: { kind: no ? "no" : "yes" }, label: (no ? NO[kind] : YES[kind]) ?? (no ? "No" : "Yes") };
+  return { value: { kind: no ? "no" : "yes" }, label: (no ? NO[kind] : YES[kind]) ?? (no ? t("inbox.w.no") : t("inbox.w.yes")) };
 }
 
 /** The part the A key approves: the first asked now and still to answer that a yes answers, unless that yes would
@@ -99,8 +101,8 @@ export function approvablePart(ask: Row): Row | null {
 export type Choice = { id: string; label: string; consequence: string; value: Row };
 
 /** What a yes and a no read as, by the kind of part. */
-const YES: Record<string, string> = { approve: "Approve", spend: "Approve", draft: "Send", sign_off: "Sign off", change: "Make it" };
-const NO: Record<string, string> = { approve: "Decline", spend: "Not now", draft: "Not now", sign_off: "Not now", change: "Not now" };
+const YES: Record<string, string> = { get approve() { return t("inbox.w.approve"); }, get spend() { return t("inbox.w.approve"); }, get draft() { return t("inbox.w.send"); }, get sign_off() { return t("inbox.signOff"); }, get change() { return t("inbox.makeIt"); } };
+const NO: Record<string, string> = { get approve() { return t("inbox.w.decline"); }, get spend() { return t("inbox.w.notNow"); }, get draft() { return t("inbox.w.notNow"); }, get sign_off() { return t("inbox.w.notNow"); }, get change() { return t("inbox.w.notNow"); } };
 
 /**
  * Every answer a part offers, each with the value it sends: a choice's options (with their consequence), a pick's
@@ -114,7 +116,7 @@ export function choicesOf(p: Row): Choice[] {
     const rec = str(p.recommended);
     return ((spec.options as Row[] | undefined) ?? []).map((o) => ({
       id: str(o.id),
-      label: optionLabel(str(o.label), !!rec && rec === str(o.id)) || "Option",
+      label: optionLabel(str(o.label), !!rec && rec === str(o.id)) || t("inbox.option"),
       consequence: str(o.consequence),
       value: { kind: "chosen", options: [str(o.id)] },
     }));
@@ -164,7 +166,7 @@ export function quickPlan(ask: Row): { label: string; steps: QuickStep[] } | nul
   }
   const planned = new Map(steps.map((step) => [str(step.part.id), step.how === "draft" ? { kind: "yes" } : step.value] as const));
   if (!branchesStay(ask, planned)) return null;
-  return { label: recommendedUsed ? "Take recommended" : "Approve", steps };
+  return { label: recommendedUsed ? t("inbox.takeRecommended") : t("inbox.w.approve"), steps };
 }
 
 /**

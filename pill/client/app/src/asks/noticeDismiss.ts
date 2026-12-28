@@ -16,6 +16,8 @@ import { forgetNotice } from "./noticeRow";
 import { HOME_SCOPE, inboxPlace, inboxScopeOf, isHomeScope } from "./inboxScope";
 import { andMore } from "../kit/andMore";
 import { plainMarkdownTitle } from "../kit/plainMarkdown";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -34,7 +36,7 @@ export type NoticeAbout = { id: string; title: string; thread: string | null; pr
 export function noticeAbout(n: Row, names: { project?: string | null; threadTitle?: string; projectName?: string } = {}): NoticeAbout {
   return {
     id: str(n.id),
-    title: noticeTitle(str(n.text)) || "Notice",
+    title: noticeTitle(str(n.text)) || t("inbox.notice"),
     thread: str((n.from as Row | undefined)?.thread) || str(n.thread) || null,
     project: names.project ?? (str(n.project) || null),
     // A thread's title in words alone, as the notice's own is (an agent may title a thread in markdown).
@@ -49,9 +51,9 @@ export function noticeAbout(n: Row, names: { project?: string | null; threadTitl
  */
 export function noticeAboutNamed(n: Row, threadRow?: Row | null): NoticeAbout {
   const thread = str((n.from as Row | undefined)?.thread) || str(n.thread);
-  const t = threadRow && str(threadRow.id) === thread ? threadRow : thread ? the().row("thread", thread) : null;
-  const project = str(n.project) || str(t?.project) || null;
-  return noticeAbout(n, { project, threadTitle: str(t?.title) || undefined, projectName: project ? str(the().row("project", project)?.name) || undefined : "Home" });
+  const x = threadRow && str(threadRow.id) === thread ? threadRow : thread ? the().row("thread", thread) : null;
+  const project = str(n.project) || str(x?.project) || null;
+  return noticeAbout(n, { project, threadTitle: str(x?.title) || undefined, projectName: project ? str(the().row("project", project)?.name) || undefined : t("inbox.home") });
 }
 
 /** The Inbox on screen names its notices for their toast (`NeedsYou`): by id, as it lists them. */
@@ -70,18 +72,19 @@ type Batch = { ids: string[]; word: "dismissed" | "cleared"; timer?: ReturnType<
 let batch: Batch | null = null;
 
 /** Said when a dismissal did not reach the hub: the notice is back in the list. */
-export const NOTICE_NOT_DISMISSED = "The notice was not dismissed. Check the connection and try again.";
+export const NOTICE_NOT_DISMISSED = (): string => t("inbox.notice.notDismissed");
 
 /** The notices' card in the kit's stack: dismissals in a row change it in place. */
 const NOTICE_TOAST = "notice-dismiss";
 const noticeToast = (b: Batch) => {
   const one = b.ids.length === 1 ? known.get(b.ids[0]!) : undefined;
-  if (one) return `Dismissed “${one.title}”`;
-  return b.ids.length === 1 ? `Notice ${b.word}` : `${b.ids.length} notices ${b.word}`;
+  if (one) return t("inbox.dismissedWhat", { title: one.title });
+  if (b.word === "cleared") return b.ids.length === 1 ? t("inbox.notice.cleared") : t("inbox.notice.clearedN", { n: b.ids.length });
+  return b.ids.length === 1 ? t("inbox.notice.dismissed") : t("inbox.notice.dismissedN", { n: b.ids.length });
 };
 
 /** Where a notice lives, in words: `<Thread> in <Project>`, or what of it is known. */
-const whereOf = (a: NoticeAbout | undefined): string | undefined => (a?.threadTitle && a.projectName ? `${a.threadTitle} in ${a.projectName}` : a?.threadTitle || a?.projectName || undefined);
+const whereOf = (a: NoticeAbout | undefined): string | undefined => (a?.threadTitle && a.projectName ? t("inbox.whereIn", { thread: a.threadTitle, project: a.projectName }) : a?.threadTitle || a?.projectName || undefined);
 const openThread = (a: NoticeAbout) => () => go({ project: a.project, screen: { kind: "thread", id: a.thread! } });
 const openNotice = (a: NoticeAbout) => () => go(inboxPlace(a.home ? HOME_SCOPE : a.project, { notice: a.id }));
 
@@ -95,16 +98,16 @@ function noticeParts(b: Batch): { subtitle?: string; actions: ToastAction[]; ite
     // In that thread already: no Open thread, and View takes the left slot.
     const inThread = !!a.thread && s.kind === "thread" && s.id === a.thread;
     const acts: ToastAction[] = [];
-    if (a.thread && !inThread) acts.push({ label: "Open thread", phoneLabel: "Thread", primary: true, run: openThread(a) });
+    if (a.thread && !inThread) acts.push({ label: t("inbox.w.openThread"), phoneLabel: t("inbox.w.thread"), primary: true, run: openThread(a) });
     // View, even from the notice's own screen: dismissing it there goes back to the Inbox.
-    acts.push(acts.length ? { label: "View", quiet: true, run: openNotice(a) } : { label: "View notice", primary: true, run: openNotice(a) });
+    acts.push(acts.length ? { label: t("inbox.w.view"), quiet: true, run: openNotice(a) } : { label: t("inbox.viewNotice"), primary: true, run: openNotice(a) });
     return { subtitle: whereOf(a), actions: acts };
   }
   const first = all[0]?.title;
   return {
     subtitle: first ? andMore(first, b.ids.length - 1) : undefined,
     actions: [],
-    items: all.flatMap((a) => (a ? [{ label: a.title, actions: [...(a.thread ? [{ label: "Thread", primary: true, run: openThread(a) }] : []), { label: "View", run: openNotice(a) }] }] : [])),
+    items: all.flatMap((a) => (a ? [{ label: a.title, actions: [...(a.thread ? [{ label: t("inbox.w.thread"), primary: true, run: openThread(a) }] : []), { label: t("inbox.w.view"), run: openNotice(a) }] }] : [])),
   };
 }
 
@@ -125,7 +128,7 @@ function flushNotices(b: Batch | null = batch): void {
     if (!failed.length) return;
     backInList(failed);
     // Said in the one toast, unless a later dismissal's Undo stands there: the notices are back in the list either way.
-    if (!batch) toast({ text: NOTICE_NOT_DISMISSED, tone: "fault" });
+    if (!batch) toast({ text: NOTICE_NOT_DISMISSED(), tone: "fault" });
   };
   for (const id of b.ids) {
     try {
@@ -197,7 +200,7 @@ export function dropNotices(ids: string[], word: Batch["word"], focusBack: (firs
     actions: [
       ...actions,
       {
-        label: b.ids.length === 1 ? "Undo" : "Undo all",
+        label: b.ids.length === 1 ? t("inbox.w.undo") : t("inbox.undoAll"),
         undo: true,
         run: () => {
           if (batch !== b) return;

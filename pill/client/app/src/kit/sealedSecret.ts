@@ -1,6 +1,9 @@
 // The sealed secret field's pure half (`SealedSecretField.tsx`): how a pasted value is cleaned, how much of it arrived
 // (said without the value), and the size a secret holds here. No page: tested on its own.
 
+import "../i18n/catalogs/en/panels";
+import { t, tIn } from "../i18n/t";
+
 /** The most bytes a secret's value holds here: the hub's own limit too (`SECRET_VALUE_MOST`, 64 KiB). */
 export const MAX_SECRET_BYTES = 64 * 1024;
 
@@ -36,21 +39,22 @@ export function measureSecret(s: string): { empty: boolean; bytes: number; lines
   return { empty: false, bytes: secretBytes(s), lines: s.replace(/\n+$/, "").split("\n").length, chars: [...s].length };
 }
 
-const plural = (n: number, one: string) => `${n.toLocaleString("en-US")} ${n === 1 ? one : `${one}s`}`;
-
 /** "32 characters", or "7 lines, 425 characters" for several lines; empty for an empty value. */
 export function countSecret(s: string): string {
   const m = measureSecret(s);
   if (m.empty) return "";
-  return m.lines > 1 ? `${plural(m.lines, "line")}, ${plural(m.chars, "character")}` : plural(m.chars, "character");
+  const chars = t(m.chars === 1 ? "panels.kit.secret.character" : "panels.kit.secret.characters", { n: m.chars });
+  return m.lines > 1 ? `${t("panels.kit.secret.lines", { n: m.lines })}${t("common.kit.comma")}${chars}` : chars;
 }
 
 /** A size limit in words: `64 KB`, `1.5 KB`, `512 bytes`. */
 export function sizeWords(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
+  if (bytes < 1024) return t("panels.kit.secret.bytes", { n: String(bytes) });
   const kb = bytes / 1024;
   return `${Number.isInteger(kb) ? kb : kb.toFixed(1)} KB`;
 }
 
 /** What is said when a paste (or a move) would be more than the field takes, from its own limit. */
-export const tooBigLine = (maxBytes: number = MAX_SECRET_BYTES): string => `That is more than a secret holds here (${sizeWords(maxBytes)}). Check what was pasted.`;
+export const tooBigLine = (maxBytes: number = MAX_SECRET_BYTES): string => t("panels.kit.secret.tooBig", { size: sizeWords(maxBytes) });
+/** The same at the default limit, in English: a constant follows no language. */
+export const TOO_BIG_ENGLISH = tIn("en", "panels.kit.secret.tooBig", { size: `${MAX_SECRET_BYTES / 1024} KB` });

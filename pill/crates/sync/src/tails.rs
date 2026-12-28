@@ -981,7 +981,7 @@ mod tests {
 
     fn ended(seq: u64) -> EntryFrame {
         use pill_proto::wire::TurnOutcome;
-        EntryFrame { entry: None, turn: Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }), ..said(seq) }
+        EntryFrame { entry: None, turn: Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }), ..said(seq) }
     }
 
     fn a_tail(read: bool) -> Arc<Tail> {

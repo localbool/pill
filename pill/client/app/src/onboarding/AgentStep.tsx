@@ -16,6 +16,8 @@ import { Go, I, Pane, narrow, openOnboarding } from "./parts";
 import { ModeBand } from "./ModeBand";
 import { HarnessAuth } from "./HarnessesStep";
 import { PairRequests } from "./DevicesStep";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 const COPIED_MS = 1800;
 
@@ -56,7 +58,7 @@ export function AgentStep(props: { s: Setup }): JSX.Element {
       named: s.named(),
       relayOn: s.conn().relayOn,
       relayReady: s.conn().relayReady,
-      paired: s.others().map((d) => str(d.name) || "A device"),
+      paired: s.others().map((d) => str(d.name) || t("onboarding.aDevice")),
       pairWaiting: s.waiting().length > 0,
     }),
   );
@@ -64,50 +66,50 @@ export function AgentStep(props: { s: Setup }): JSX.Element {
   // Every line ticked: said once.
   let said = false;
   createEffect(allDone, (done) => {
-    if (done && !said) announce("Your agent is done");
+    if (done && !said) announce(t("onboarding.agent.done"));
     said = done;
   });
   // The harness the person signs in now: one whose sign-in waits on them, else one added that cannot run yet.
   const waitingHarness = () => s.signInHarnesses()[0] ?? s.unready()[0] ?? "";
   return (
     <Pane
-      h="Hand it to your agent"
-      lede="Paste this into any coding agent on the computer Pill runs on."
+      h={t("onboarding.agent.title")}
+      lede={t("onboarding.agent.ledeLong")}
       band={<ModeBand agent />}
       acts={
         <button type="button" class={allDone() ? "onb-btn pri" : "onb-btn"} onClick={() => openOnboarding("ready")}>
-          Continue
+          {t("common.continue")}
         </button>
       }
     >
       <div class="onb-try">
         <div class="onb-field">
           <label class="onb-lab" for="onb-aname">
-            Assistant name
+            {t("onboarding.name.label")}
           </label>
           <input class="onb-in" id="onb-aname" type="text" value={want()} maxlength={40} autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="off" onInput={(e) => setTyped(e.currentTarget.value)} />
         </div>
       </div>
       <Show when={remote()}>
-        <p class="onb-note onb-where">{s.machine() ? `Run this on ${s.machine()}, where Pill runs.` : "Run this on the computer Pill runs on."}</p>
+        <p class="onb-note onb-where">{s.machine() ? t("onboarding.agent.runOn", { machine: s.machine() }) : t("onboarding.agent.runOnComputer")}</p>
       </Show>
       <div class="onb-prompt">
-        <pre ref={(el: HTMLPreElement) => (pre = el)} tabindex="0" aria-label="The prompt to paste">
+        <pre ref={(el: HTMLPreElement) => (pre = el)} tabindex="0" aria-label={t("onboarding.agent.promptLabel")}>
           {prompt()}
         </pre>
         <div class="row">
           <button type="button" class="onb-btn sm pri onb-copy" onClick={() => void copy()}>
             <I i={copied() === "yes" ? "i-check" : "i-copy"} s />
-            {copied() === "yes" ? "Copied" : "Copy prompt"}
+            {copied() === "yes" ? t("common.copied") : t("onboarding.agent.copy")}
           </button>
           <span class="onb-status" role="status">
-            {copied() === "yes" ? "Paste it into your agent." : copied() === "no" ? "Copying is not allowed here. The prompt is selected." : ""}
+            {copied() === "yes" ? t("onboarding.agent.paste") : copied() === "no" ? t("onboarding.agent.notCopied") : ""}
           </span>
         </div>
       </div>
       <div class="onb-grp">
         <span class="onb-lab" id="onb-l-live">
-          What your agent does, live
+          {t("onboarding.agent.live")}
         </span>
         <ul class="onb-ck" aria-labelledby="onb-l-live">
           <For each={rows()} keyed={(r) => r.id}>
@@ -119,7 +121,7 @@ export function AgentStep(props: { s: Setup }): JSX.Element {
                   <small>{r().state}</small>
                 </div>
                 <Go step={r().id === "name" ? "assistant" : r().id === "harness" ? "harnesses" : "devices"} class="onb-lk">
-                  By hand
+                  {t("onboarding.agent.byHand")}
                 </Go>
                 <Show when={r().need === "sign-in" && waitingHarness()}>
                   <div class="sub onb-hx">

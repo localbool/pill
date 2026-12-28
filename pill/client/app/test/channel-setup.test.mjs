@@ -9,6 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { loadMany, load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const UI = { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' };
 const [W, M] = await loadMany(["assistant/setup/setupWords", "assistant/setup/setupModel"], UI);
@@ -245,7 +246,7 @@ test("Done: its heading, how to write to it, the new-senders rules and the plan"
   assert.equal(W.doneLine(E.whatsapp, { own: "+14155550132" }), "Message your agent and your assistant answers.");
   assert.equal(W.doneLine(E.telegram, { account: "@sams_helper_bot" }), "Message @sams_helper_bot and your assistant answers.");
   assert.equal(W.doneLine(E.telegram, {}), "Send a message and your assistant answers.");
-  assert.deepEqual(W.NEW_SENDER_RULES.map((r) => r.name), ["Text me to approve", "Hold in Requests", "Ignore"]);
+  assert.deepEqual(W.NEW_SENDER_RULES().map((r) => r.name), ["Text me to approve", "Hold in Requests", "Ignore"]);
   assert.equal(W.ruleAnnounce("hold_silent"), "New senders: Hold in Requests. Waits here. No text to you.");
   assert.deepEqual(W.planLines({ tier: { label: "Hobby", unavailable: [{ feature: "group_reply", label: "Group replies", reason: "" }] } }), { label: "Hobby", missing: [{ label: "Group replies", reason: "Not on this plan." }] });
   assert.equal(W.planLines({}), null);
@@ -642,7 +643,7 @@ test("entriesOf keeps the catalog's built_in and channels; Remove plugin and its
 });
 
 test("one word for a read the line failed, not the hub (sync.ts lineDown): the wizard and Updates both ask it; the Channels catalog reads on each line", () => {
-  const src = (rel) => readFileSync(new URL(`../src/${rel}`, import.meta.url), "utf8");
+  const src = (rel) => asEnglish(readFileSync(new URL(`../src/${rel}`, import.meta.url), "utf8"));
   const sync = src("sync.ts");
   const from = sync.indexOf("const LINE_DOWN");
   const block = sync.slice(from, sync.indexOf("\n}\n", sync.indexOf("export function lineDown")) + 3);

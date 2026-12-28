@@ -426,7 +426,8 @@ test("a notice stepped to on a slow line has the keyboard at once, and its files
 });
 
 test("the keys' hint on a notice beside the list is an ask's own, and comes and goes as notices do; the open row stands clear", { skip: !live && "needs CHROME and a built pill-hub" }, async (t) => {
-  const app = await openApp({ width: 1440, height: 900, signal: t.signal });
+  // The hint is a mouse's alone (ask-view.css).
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
   try {
     const project = madeId(cmd(app.hub, "project.create", { name: "Hinted" }), "prj");
     const thread = madeId(cmd(app.hub, "thread.create", { project, title: "Tell the news" }), "thr");

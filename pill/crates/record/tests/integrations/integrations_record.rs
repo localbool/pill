@@ -2428,6 +2428,45 @@ fn a_plugins_device_sign_in_says_every_address_it_calls() {
     assert_eq!((fact_of(&blocks, "Sign-in", "Client"), fact_of(&blocks, "Sign-in", "Redirect URI")), (Some("Client ID from setup\n{client_id} starts as:\n  weather-cli"), Some("Address from setup")));
 }
 
+/// A hosted server's address that a choice fills in says every value the
+/// manifest gives it; and its sign-in says where else it may go. All of it is the manifest's text: nothing in it is
+/// hidden, or drawn as the hub's.
+#[test]
+fn a_hosted_plugins_ask_says_what_fills_its_address_in_and_where_else_it_signs_in() {
+    let mut w = World::new();
+    let studio = node(&mut w, "Studio", 1);
+    let home = w.thread(None, "Set Weatherdesk up");
+    let value = |name: &str, chosen: bool, values: &[&str]| PluginSetupValue { name: name.into(), chosen, values: words_of(values) };
+    let hosted = |url: &str, remote_mcp_values: Vec<PluginSetupValue>, sign_ins: Vec<PluginSignIn>| PluginExecution { mode: "remote_mcp".into(), remote_mcp_url: Some(url.into()), remote_mcp_values, sign_ins, ..PluginExecution::default() };
+    let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
+    for command in [plugin_add, approve] {
+        let mut said = |run: PluginExecution| {
+            let (_, after, blocks, _) = asked(&mut w, &home, command(&studio, preview(&studio, run)));
+            let of = |title: &str, label: &str| titles_of(&blocks).contains(&title).then(|| fact_of(&blocks, title, label)).flatten().map(str::to_owned);
+            (of("What it runs", "Address").unwrap(), of("Sign-in", "Addresses"), after)
+        };
+        let books = "https://books.example.{region.tld}/mcp";
+        let (address, sign_in, after) = said(hosted(books, vec![value("region.tld", true, &["com", "e\u{202E}u"])], Vec::new()));
+        assert_eq!((address.as_str(), sign_in), ("  https://books.example.{region.tld}/mcp\n{region.tld} is one of:\n  com e\\u{202e}u", None));
+        assert!(after.contains(&format!("; Address: {address}; ")), "{after}");
+        // A name that would read as the hub's own line stays on the head's.
+        let (address, ..) = said(hosted(books, vec![value("region\u{200B}.tld", true, &["com"]), value("sub\ndomain", false, &["acme"])], Vec::new()));
+        assert_eq!(address, "  https://books.example.{region.tld}/mcp\n{region\\u{200b}.tld} is one of:\n  com\n{sub\\u{a}domain} starts as:\n  acme");
+
+        let signs = |provider: Option<&str>, hosts: &[&str]| PluginSignIn { provider: provider.map(Into::into), hosted: true, sign_in_hosts: words_of(hosts), ..PluginSignIn::default() };
+        let staff = "https://{subdomain}.example.com/mcp";
+        let (address, sign_in, after) = said(hosted(staff, Vec::new(), vec![signs(None, &["login.example.net", "id\u{2060}.example.org"])]));
+        assert_eq!((address.as_str(), sign_in.as_deref()), ("  https://{subdomain}.example.com/mcp", Some("Besides the server's own:\n  login.example.net id\\u{2060}.example.org")));
+        assert!(after.contains("; Sign in addresses: Besides the server's own:\n  login.example.net id\\u{2060}.example.org; "), "{after}");
+        let (_, sign_in, _) = said(hosted(staff, Vec::new(), vec![signs(Some("work"), &["login.example.net"]), signs(Some("home"), &[])]));
+        assert_eq!(sign_in.as_deref(), Some("Besides the server's own · work:\n  login.example.net"));
+        // Beside a region's address too, a wildcard as it is written.
+        let (address, sign_in, _) = said(hosted(books, vec![value("region.tld", true, &["com"])], vec![signs(None, &["accounts.example.org", "*.example.net"])]));
+        assert!(address.ends_with("{region.tld} is one of:\n  com"), "{address}");
+        assert_eq!(sign_in.as_deref(), Some("Besides the server's own:\n  accounts.example.org *.example.net"));
+    }
+}
+
 /// The fixed headers a plugin sends are never said in its ask, whatever its
 /// mode: no fact, no block, no words name one or its value
 /// (`ask_01MAR196A1S6CW6QFRBFQZ3C0E`). All else it runs is said the same.

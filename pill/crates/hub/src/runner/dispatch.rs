@@ -1627,18 +1627,15 @@ impl Runner {
         self.end_turn_of_upto(thread, None, id, how, reason, None).await
     }
 
-    /// [`Runner::end_turn`] with the end it tells, at piece `upto`: only
-    /// ends up to it are accounted for ([`Runner::account_ends_upto`]).
-    pub(super) async fn end_turn_upto(&mut self, thread: &ThreadId, id: String, how: HowEnded, reason: Option<String>, upto: u64) -> bool {
-        self.end_turn_of_upto(thread, None, id, how, reason, Some(upto)).await
-    }
-
     /// [`Runner::end_turn`] for `turn` alone: nothing is done when the
     /// thread runs another turn now, or none.
     pub(super) async fn end_turn_of(&mut self, thread: &ThreadId, turn: Option<pill_proto::TurnId>, id: String, how: HowEnded, reason: Option<String>) -> bool {
         self.end_turn_of_upto(thread, turn, id, how, reason, None).await
     }
 
+    /// [`Runner::end_turn_of`] with the end it tells, at piece `upto`: only
+    /// ends up to it are accounted for ([`Runner::account_ends_upto`]). With
+    /// no `turn`, whichever the thread runs.
     pub(super) async fn end_turn_of_upto(&mut self, thread: &ThreadId, turn: Option<pill_proto::TurnId>, id: String, how: HowEnded, reason: Option<String>, upto: Option<u64>) -> bool {
         Box::pin(self.end_turn_of_upto_inner(thread, turn, id, how, reason, upto)).await
     }
@@ -3754,6 +3751,12 @@ impl Runner {
         // with now, the same each time it is read for this turn, and only on
         // a node that takes the hub's handoffs.
         let handoff_opening_tokens = if speaks.cross_harness { crate::handoff::opening_tokens(&serde_json::to_string(&opening).unwrap_or_default()) + HANDOFF_OPENING_MARGIN } else { 0 };
+        // What a handoff an earlier run of the hub left running noted is put
+        // right first: the brief, and whether this turn is a handoff at all,
+        // are read from it.
+        if let Some(harness) = runs.harness.clone().or_else(|| self.config.harness.clone()) {
+            Box::pin(self.put_back_before_dispatch(thread, &harness)).await;
+        }
         if self.handoff_brief_held(thread, &row, &message, (speaks.cross_harness, in_sandbox, share == PathShare::Hub, reads_only, host_changed), &runs, workspace.as_ref(), &accounts, &models, handoff_opening_tokens).await {
             return None;
         }
@@ -5534,7 +5537,7 @@ impl Runner {
             self.busy.remove(thread);
         }
         if view.last_host.is_none() {
-            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Node(node)));
+            self.transcripts.set(thread, Meta::LastHost(crate::transcripts::Host::Node(node.clone())));
         }
         self.transcripts.set(thread, Meta::NoNode);
         if view.turn_open {
@@ -5542,6 +5545,10 @@ impl Runner {
         }
         self.tokens.clear_holds_work_for([thread]);
         self.slots_moved_away(thread);
+        // Nor is anything noted as given to a turn of it there: what one
+        // was made ready with, and never sent, included.
+        self.skill_grants.give(&node, thread, None, &[]);
+        self.mcp_hub.give(&node, thread, None, None, &[]);
         if let Err(why) = self.tokens.forget(thread) {
             eprintln!("pill-hub: the token thread {thread} had on the server it left is no longer taken, but was not dropped from disk: {why}");
         }
@@ -5729,10 +5736,10 @@ impl Runner {
     }
 
     /// The thread's pending handoff settles: done, once the new harness
-    /// took its turn and made progress there (or the turn completed, or the
-    /// member stopped it after its node took it); failed otherwise (refused,
-    /// its sign-in failed, its session never started), its message kept at
-    /// the head of the queue by the turn's own end. Said once, on the node
+    /// took its turn and made progress there (or the turn completed);
+    /// failed otherwise (refused, its sign-in failed, its session never
+    /// started, stopped before it wrote anything), its message kept at
+    /// the head of the queue by the turn's own end, unless it was stopped. Said once, on the node
     /// or link its running entry was said on; nothing when none is pending.
     /// Failed, the hub notes the thread as running where it ran before
     /// (only while its note still says this handoff's target: a newer one
@@ -6026,9 +6033,12 @@ impl Runner {
 
     /// A turn of `thread` ended `how`: the handoff sent with it settles
     /// ([`Runner::settle_handoff`]), by what its new harness wrote since it
-    /// was dispatched: done once it completed, once it wrote anything of its
-    /// own (even where its node's word that it took the turn was lost on a
-    /// reconnect), or once it was stopped after its node took it. With none
+    /// was dispatched: done once it completed, or once it wrote anything of
+    /// its own (even where its node's word that it took the turn was lost on
+    /// a reconnect). Its node's word that it took the turn is not enough:
+    /// stopped before its harness wrote anything, no session there may hold
+    /// the history, and the start says the harness it was meant for, so only
+    /// `runs_on`, put back, has the next turn carry it again. With none
     /// pending, any handoff entry of the thread its transcript still shows
     /// running is closed ([`Runner::sweep_orphan_handoffs`]). A turn that
     /// ended well or was stopped ends a run once more after an overflow.
@@ -6047,13 +6057,13 @@ impl Runner {
         if matches!(self.handoff_briefs.get(thread), Some(crate::handoff::BriefState::Distilling { .. })) {
             self.handoff_briefs.remove(thread);
         }
-        let pending = self.handoffs.get(thread).filter(|pending| pending.turn.is_none() || pending.turn.as_ref() == turn).map(|pending| (pending.phase == crate::handoff::Phase::Accepted, pending.dispatched_seq));
-        if let Some((accepted, after)) = pending {
+        let pending = self.handoffs.get(thread).filter(|pending| pending.turn.is_none() || pending.turn.as_ref() == turn).map(|pending| pending.dispatched_seq);
+        if let Some(after) = pending {
             let progressed = how != HowEnded::Completed && {
                 let (transcripts, id) = (self.transcripts.clone(), thread.clone());
                 tokio::task::spawn_blocking(move || transcripts.read(&id, after, 2_000, false).map(|pieces| crate::handoff::progressed(&pieces)).unwrap_or(false)).await.unwrap_or(false)
             };
-            self.settle_handoff(thread, how == HowEnded::Completed || progressed || (accepted && how == HowEnded::Interrupted));
+            self.settle_handoff(thread, how == HowEnded::Completed || progressed);
             return;
         }
         if !self.handoffs_swept.contains(thread) {
@@ -6088,7 +6098,57 @@ impl Runner {
                 self.transcripts.set(thread, Meta::HandoffSwept(looked.through));
             }
         }
+        // As a turn is handed, where it runs is noted already: what an
+        // earlier try noted is no longer there to put back.
+        if handing.is_none() {
+            self.put_back_orphaned(thread, &open);
+        }
         self.settle_orphan_handoffs(thread, &node, link, pinned.is_some(), open);
+    }
+
+    /// The hub notes `thread` as running where it ran before the handoffs in
+    /// `open` (as a sweep found them, oldest first) that settle failed, as
+    /// [`Runner::settle_handoff`] does for one of this run: what those noted
+    /// at their dispatch is kept on disk, past the restart that lost them.
+    /// Only while the note still says that handoff's target. Newest first, so
+    /// a chain of them goes back to where the thread last got anywhere.
+    pub(super) fn put_back_orphaned(&self, thread: &ThreadId, open: &[(u64, pill_proto::transcript::EntryBody)]) {
+        use pill_proto::transcript::{EntryBody, HandoffEnd, Progress};
+        for (_, settled) in open.iter().rev() {
+            let EntryBody::Handoff { state: Progress::Failed, from: HandoffEnd::Model { model, harness: Some(from), .. }, to: HandoffEnd::Model { harness: Some(to), .. }, .. } = settled else { return };
+            let still_target = self.transcripts.runs_on_harness(thread).is_some_and(|noted| !harness_moved(Some(noted.as_str()), to));
+            if !still_target {
+                return;
+            }
+            self.transcripts.runs_on(thread, Some(from.clone()), Some(model.clone()).filter(|model| !model.is_empty()));
+        }
+    }
+
+    /// [`Runner::put_back_orphaned`] for a turn of `thread` about to be
+    /// handed in `harness`, where no sweep has looked at the thread in this
+    /// run yet (its node was away as that turn ended, or it is handed before
+    /// its node's sweep comes to it): without it the turn would go on in the
+    /// new harness, which was given nothing of the conversation. Nothing is
+    /// said here: the sweep the turn's own dispatch makes closes the entry.
+    /// Nothing is read unless the hub's note names `harness` already, the
+    /// turn a handoff in any case where it does not.
+    pub(super) async fn put_back_before_dispatch(&mut self, thread: &ThreadId, harness: &str) {
+        if self.handoffs_swept.contains(thread) || self.handoffs.contains_key(thread) {
+            return;
+        }
+        if !self.transcripts.runs_on_harness(thread).is_some_and(|noted| !harness_moved(Some(noted.as_str()), harness)) {
+            return;
+        }
+        let Some(look) = self.transcripts.view(thread).filter(|view| !view.turn_open).and_then(|view| crate::transcripts::HandoffLook::of(thread, &view)) else { return };
+        // Pieces taken and not written yet may say it got somewhere.
+        if self.transcripts.unwritten(thread) {
+            let _ = tokio::time::timeout(PULSE_FLUSH_MOST, self.transcripts.flush()).await;
+        }
+        let transcripts = self.transcripts.clone();
+        let looked = tokio::task::spawn_blocking(move || transcripts.orphan_handoffs(&[look], || false)).await.unwrap_or_default();
+        if let Some(looked) = looked.first() {
+            self.put_back_orphaned(thread, &looked.open);
+        }
     }
 
     /// What a sweep of `thread` found still running (`open`, each settled by
@@ -6433,8 +6493,10 @@ impl Runner {
         self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
-        let Some(view) = self.transcripts.view(thread) else { return };
-        let Some(node) = view.runner() else { return };
+        // An Agent-Managed server that does not take its work (it left that
+        // project) is told nothing, and is let go of.
+        let withheld = self.leave_refusing_server(thread).await;
+        let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()).filter(|_| !withheld) else { return };
         let rev = self.record.revision();
         if interrupt {
             let id = format!("interrupt:{thread}:parked:{rev}");
@@ -6476,8 +6538,24 @@ impl Runner {
         });
     }
 
+    /// Whether `node` is an Agent-Managed server that did not take
+    /// `thread`'s work as it was removed. [`server_refuses_in`] has every
+    /// server refuse a removed thread; its own project's still has what it
+    /// placed for it to take away, so its kept row and reach
+    /// ([`crate::reach::reaching_any`]) are weighed here. Fails closed.
+    async fn server_refused_removed(&self, thread: &ThreadId, node: &NodeId) -> bool {
+        let (of, on) = (thread.clone(), node.clone());
+        let read = self.record.read_fast(move |store| {
+            let Some(server) = store.find::<pill_proto::Node>(on.as_str())?.filter(|node| node.agent_managed.is_some()) else { return Ok(false) };
+            let Some(row) = store.find_any_thread(of.as_str())? else { return Ok(true) };
+            Ok(server_turns_away(&server, &row, &crate::reach::reaching_any(store, &row)?))
+        });
+        read.await.unwrap_or(true)
+    }
+
     /// A thread the record removed: its node stops its turn, if one runs,
-    /// and takes away everything it placed for it.
+    /// and takes away everything it placed for it. An Agent-Managed server
+    /// it had left is told nothing.
     pub(super) async fn remove_thread(&mut self, thread: &ThreadId) {
         self.asks_of_ended_turn(thread).await;
         if let Some(gone) = self.chunked.preps.take(thread) {
@@ -6544,8 +6622,10 @@ impl Runner {
         self.stop_standalone_compaction(thread).await;
         self.pre_expiry_due.remove(thread);
         self.observed_cache_ttl.remove(thread);
-        let Some(view) = self.transcripts.view(thread) else { return };
-        let Some(node) = view.runner() else { return };
+        let Some(node) = self.transcripts.view(thread).and_then(|view| view.runner()) else { return };
+        if self.server_refused_removed(thread, &node).await {
+            return;
+        }
         let rev = self.record.revision();
         let id = format!("interrupt:{thread}:removed:{rev}");
         self.transcripts.send_after(&node, &HubFrame::Interrupt(ThreadOrder { id, thread: thread.clone() }));

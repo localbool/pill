@@ -12,9 +12,11 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
 import { splitList } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (path) => readFileSync(resolve(SRC, path), "utf8");
+/** A source in English; `say` is the toast's name for `t`, which is its card there. */
+const read = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"), { say: "" });
 const css = read("design/unified.css");
 const T = await load("kit/toastModel");
 const { letterIs } = await load("shell/shortcuts");
@@ -302,7 +304,7 @@ test("the drawn deck: top-right, transform-origin top, unscaled heights watched,
   assert.match(src, /offsetHeight/, "unscaled heights");
   assert.match(src, /new ResizeObserver\(/, "a card that grows (Details, a morph) lays the deck out again");
   assert.match(src, /const rawTy = front - h \* scale \+ n \* PEEK;/, "each card's foot 10px under the one in front");
-  assert.match(src, /Clear all \(\{live\(\)\.length\}\)/);
+  assert.match(src, /\{`Clear all \(\$\{live\(\)\.length\}\)`\}/);
   assert.match(src, /role="region"\s+aria-label="Notifications"/);
   assert.match(src, /aria-label="Dismiss"/);
   assert.match(src, /if \(e\.key === "Escape" && !e\.isComposing\) \{\s*if \(!host\?\.contains\(document\.activeElement\)\) return;/, "Escape only from inside the toasts: the page keeps its own (P2-1)");
@@ -1005,7 +1007,7 @@ test("P2-2: a batch's Details list five rows at most, then how many more; the li
   assert.equal(v.more, 7);
   assert.deepEqual(T.detailsShown(rows.slice(0, 3)), { shown: rows.slice(0, 3), more: 0 });
   const src = read("kit/Toast.tsx");
-  assert.match(src, /<For each=\{view\(\)\.shown\}>[\s\S]*?<li class="u-toast-det-row u-toast-det-more">and \{view\(\)\.more\} more<\/li>/);
+  assert.match(src, /<For each=\{view\(\)\.shown\}>[\s\S]*?<li class="u-toast-det-row u-toast-det-more">\{`and \$\{view\(\)\.more\} more`\}<\/li>/);
 });
 
 test("M14: past four parts, those still asked come first; four or fewer keep their order", () => {

@@ -4,6 +4,8 @@
 // then). Here, the pure reading of such a part: whether it is one, its facts, its status and its step-up. Pure.
 
 import { currencyCode, minorWords } from "./currency";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -114,22 +116,22 @@ export const SETTLED = new Set(["approved", "denied", "expired", "cancelled", "c
 export const settled = (status: string): boolean => SETTLED.has(status);
 
 const WORDS: Record<string, string> = {
-  created: "Created",
-  pending_approval: "Waiting for approval",
-  requires_action: "Verification needed",
-  approved: "Approved",
-  completed: "Completed",
-  settled: "Settled",
-  denied: "Denied",
-  expired: "Expired",
-  cancelled: "Cancelled",
-  canceled: "Cancelled",
-  failed: "Failed",
+  get created() { return t("inbox.spend.created"); },
+  get pending_approval() { return t("inbox.spend.waiting"); },
+  get requires_action() { return t("inbox.spend.verify"); },
+  get approved() { return t("inbox.approved"); },
+  get completed() { return t("inbox.spend.completed"); },
+  get settled() { return t("inbox.spend.settled"); },
+  get denied() { return t("inbox.lease.denied"); },
+  get expired() { return t("inbox.expired"); },
+  get cancelled() { return t("inbox.spend.cancelled"); },
+  get canceled() { return t("inbox.spend.cancelled"); },
+  get failed() { return t("inbox.w.failed"); },
 };
 
 /** A status as its chip says it; a fault where it ended without a payment. */
 export function statusWord(status: string): { word: string; fault: boolean } {
-  const w = WORDS[status] ?? (status ? status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " ") : "Waiting for approval");
+  const w = WORDS[status] ?? (status ? status.charAt(0).toUpperCase() + status.slice(1).replace(/_/g, " ") : t("inbox.spend.waiting"));
   return { word: w, fault: status === "denied" || status === "expired" || status === "failed" };
 }
 
@@ -141,29 +143,29 @@ export const HELD_KINDS: readonly string[] = ["currency_unreadable", "amount_unr
 export const heldYes = (x: Pick<LinkSpend, "status" | "next">): boolean => x.status === "requires_action" && HELD_KINDS.includes(x.next?.kind ?? "");
 
 /** The chip of a held yes: as an outside result Pill could not confirm reads anywhere (`outwardDraft.ts`). */
-export const HELD_WORD = "Not confirmed";
+export const HELD_WORD = (): string => t("inbox.notConfirmed");
 
 /** The heading of a spend approved in Link, wherever it is drawn. */
-export const SPEND_PART_HEADING = "Approve this spend in Link";
+export const SPEND_PART_HEADING = (): string => t("inbox.spend.heading");
 /** The same, once Link approved it and Pill could not take that as a yes. */
-export const HELD_PART_HEADING = "Check this spend in Link";
+export const HELD_PART_HEADING = (): string => t("inbox.spend.heldHeading");
 /** A Link spend's heading, answered or not: a no to a held one never turns it back into something to approve. */
-export const spendHeading = (part: unknown): string => (heldYes(readLinkSpend(o(part).spec)) ? HELD_PART_HEADING : SPEND_PART_HEADING);
+export const spendHeading = (part: unknown): string => (heldYes(readLinkSpend(o(part).spec)) ? HELD_PART_HEADING() : SPEND_PART_HEADING());
 
 /** What a check says it found, in passing. A step-up or a held yes is only "Checked": the hub's answer says the same status
  *  for both, and the card says which. So is an ending the ask did not take (`settled` false): it still waits. */
-export const checkedWord = (status: string, done: boolean): string => (status && status !== "requires_action" && (done || !settled(status)) ? statusWord(status).word : "Checked");
+export const checkedWord = (status: string, done: boolean): string => (status && status !== "requires_action" && (done || !settled(status)) ? statusWord(status).word : t("inbox.spend.checked"));
 
 /** The step-ups Link names, in words a person reads. */
 const ACTIONS: Record<string, string> = {
-  redirect_to_url: "Browser verification",
-  ssn_verification: "Identity verification",
-  identity_verification: "Identity verification",
-  verify_with_microdeposits: "Bank verification",
-  use_stripe_sdk: "Card verification",
-  three_d_secure: "Card verification",
-  "3ds": "Card verification",
-  terms_changed: "Amount or currency changed",
+  get redirect_to_url() { return t("inbox.spend.browser"); },
+  get ssn_verification() { return t("inbox.spend.identity"); },
+  get identity_verification() { return t("inbox.spend.identity"); },
+  get verify_with_microdeposits() { return t("inbox.spend.bank"); },
+  get use_stripe_sdk() { return t("inbox.spend.cardCheck"); },
+  get three_d_secure() { return t("inbox.spend.cardCheck"); },
+  get "3ds"() { return t("inbox.spend.cardCheck"); },
+  get terms_changed() { return t("inbox.spend.changed"); },
 };
 
 /** Words that are acronyms, said as such in a step-up's name. */
@@ -173,7 +175,7 @@ const ACRONYMS: Record<string, string> = { url: "URL", ssn: "SSN", "3ds": "3DS",
  *  from its words with acronyms kept (`verify_3ds_url` reads `Verify 3DS URL`). */
 export function actionWord(kind: string): string {
   const k = kind.trim().toLowerCase();
-  if (!k) return "Verification";
+  if (!k) return t("inbox.spend.check");
   if (ACTIONS[k]) return ACTIONS[k];
   const words = k.split(/[_\s-]+/).filter(Boolean).map((w) => ACRONYMS[w] ?? w);
   const said = words.join(" ");
@@ -181,13 +183,13 @@ export function actionWord(kind: string): string {
 }
 
 /** The chip of a step-up. */
-export const resumesChip = (n: Pick<NextAction, "resumes">): string => (n.resumes ? "Auto-resumes" : "New request required");
+export const resumesChip = (n: Pick<NextAction, "resumes">): string => (n.resumes ? t("inbox.spend.resumes") : t("inbox.spend.newRequest"));
 
 /** Time left, as a clock: `4:05`, `1:02:09`; `Expired` once it ran out; none with no end. */
 export function countdown(expiresAt: number | null, now: number): string {
   if (expiresAt === null) return "";
   const left = Math.floor((expiresAt - now) / 1000);
-  if (left <= 0) return "Expired";
+  if (left <= 0) return t("inbox.expired");
   const h = Math.floor(left / 3600);
   const m = Math.floor((left % 3600) / 60);
   const sec = left % 60;
@@ -195,7 +197,8 @@ export function countdown(expiresAt: number | null, now: number): string {
 }
 
 /** How often, in words: `once`, `monthly`. */
-export const howOften = (v: string): string => (v ? v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, " ") : "");
+export const howOften = (v: string): string => OFTEN[v] ?? (v ? v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, " ") : "");
+const OFTEN: Readonly<Record<string, string>> = { get once() { return t("inbox.spend.once"); }, get daily() { return t("inbox.spend.daily"); }, get weekly() { return t("inbox.spend.weekly"); }, get monthly() { return t("inbox.spend.monthly"); }, get yearly() { return t("inbox.spend.yearly"); } };
 
 /** The endings that paid, or may yet: a yes. */
 const PAID = new Set(["approved", "completed", "settled"]);

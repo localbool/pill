@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 // The browser build of Solid (the package's `node` export is its server build, which tracks nothing).
@@ -221,7 +222,7 @@ test("a conversation's Back with nothing behind it says the page it goes up to: 
   assert.equal(said(P(null, { kind: "assistant", tab: "approved" })), "Back to Approved", "removed: where Back lands, never 'Removed contact'");
   delete globalThis.__copy;
 
-  const cc = readFileSync(resolve(SRC, "chat/ChannelChat.tsx"), "utf8");
+  const cc = asEnglish(readFileSync(resolve(SRC, "chat/ChannelChat.tsx"), "utf8"));
   assert.match(cc, /const back = \(\) => void goBack\(contactPlace\(\)\);/, "Back goes back, else up to the contact's page");
   assert.match(cc, /const backWhere = \(\) => placeLabel\(previousPlace\(\) \?\? contactPlace\(\), liveNames\);/, "and says the very place it goes to");
   assert.doesNotMatch(cc, /backNames/, "no local stand-in for the copy's names: they are kept current");
@@ -260,12 +261,12 @@ test("a Back to a group's page says its name as the page draws it: Group chat fo
   delete globalThis.__copy;
 
   // One rule, one home: the chat's parts pass on the pure module's, and the Back reads that module, never the UI's.
-  const parts = readFileSync(resolve(SRC, "chat/parts.ts"), "utf8");
+  const parts = asEnglish(readFileSync(resolve(SRC, "chat/parts.ts"), "utf8"));
   assert.match(parts, /export \{ GROUP_CHAT, chatTitle, isGroup, nameShown \} from "\.\/names";/);
   assert.doesNotMatch(parts, /const numberLike =|export function nameShown\(|export function chatTitle\(/, "no twin left in parts.ts");
-  const bl = readFileSync(resolve(SRC, "shell/backLabel.ts"), "utf8");
+  const bl = asEnglish(readFileSync(resolve(SRC, "shell/backLabel.ts"), "utf8"));
   assert.match(bl, /import \{ chatTitle \} from "\.\.\/chat\/names";/);
-  assert.doesNotMatch(readFileSync(resolve(SRC, "chat/names.ts"), "utf8"), /from "\.\.?\/(ui|chat\/parts)"/, "names.ts pulls in no screen");
+  assert.doesNotMatch(asEnglish(readFileSync(resolve(SRC, "chat/names.ts"), "utf8")), /from "\.\.?\/(ui|chat\/parts)"/, "names.ts pulls in no screen");
 });
 
 test("an ask by its title, a notice by its first line, in plain words; a kind's word while neither is here", async () => {
@@ -349,7 +350,7 @@ test("a surface names what it shows by the row's own id: said again as either ch
   flush();
   assert.equal(name("del_2"), "Budget v2", "kept once it is gone");
   const says = { "deliverables/DeliverableView.tsx": /\(\) => \[record\(\)\?\.id \?\? "", record\(\)\?\.name \?\? ""\]/, "asks/AskView.tsx": /\(\) => \[str\(ask\(\)\?\.id\), ask\(\) \?/, "asks/NoticeView.tsx": /\(\) => \[str\(notice\(\)\?\.id\), parts\(\)\.title\]/, "outcome/Task.tsx": /\(\) => \[str\(i\(\)\?\.id\), parseTaskTitle\(str\(i\(\)\?\.title\)\)\.title\]/ };
-  for (const [path, rule] of Object.entries(says)) assert.match(readFileSync(resolve(SRC, path), "utf8"), rule, path);
+  for (const [path, rule] of Object.entries(says)) assert.match(asEnglish(readFileSync(resolve(SRC, path), "utf8")), rule, path);
 });
 
 test("a task by its title without the code it opens with, as its page's own title is", async () => {

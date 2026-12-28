@@ -15,10 +15,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { FEATURES_STUB, load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 // The real `@pill/sync` targets (isMachine, allTargets, vmOf), in place of the package import the bundler resolves.
 const targetsJs = ts

@@ -23,6 +23,8 @@ import { integrationRows } from "../settings/integrations/api";
 import { asksSaid, inboxPlace, inboxScope, isHomeScope, scopeHere } from "./inboxScope";
 import type { ScopeOption } from "./inboxScope";
 import "./inbox-scope.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** The shortcut's modifier as this device writes it. */
 const modKey = () => (typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent) ? "\u2318" : "Ctrl");
@@ -175,7 +177,7 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
         <span class="sr">{asksSaid(o.asks)}</span>
       </Show>
       <Show when={o.id === props.project}>
-        <span class="sr">, current</span>
+        <span class="sr">{t("asks.scope.current")}</span>
       </Show>
     </button>
   );
@@ -195,8 +197,8 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
           aria-autocomplete="list"
           aria-controls="isp-l"
           aria-activedescendant={options().length ? `isp-o-${at()}` : undefined}
-          placeholder={"Filter\u2026"}
-          aria-label="Filter Inboxes"
+          placeholder={t("asks.scope.filter")}
+          aria-label={t("asks.scope.filterName")}
           value={query()}
           onInput={(e) => search(e.currentTarget.value)}
           onKeyDown={onKey}
@@ -208,21 +210,21 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
           <Kbd keys={[modKey(), "J"]} />
         </Show>
       </div>
-      <div class="ntp-l" id="isp-l" role="listbox" aria-label="Inbox">
-        <Show when={options().length} fallback={<p class="ntp-none">No match</p>}>
+      <div class="ntp-l" id="isp-l" role="listbox" aria-label={t("asks.inbox")}>
+        <Show when={options().length} fallback={<p class="ntp-none">{t("asks.scope.none")}</p>}>
           <For each={top()}>{(o, i) => optionOf(o, i(), true)}</For>
           <Show when={withAsks().length}>
-            <div class="ntp-g" role="group" aria-label="With asks">
+            <div class="ntp-g" role="group" aria-label={t("asks.scope.withAsks")}>
               <span class="ntp-lbl" aria-hidden="true">
-                With asks
+                {t("asks.scope.withAsks")}
               </span>
               <For each={withAsks()}>{(o, i) => optionOf(o, i() + lead(), true)}</For>
             </div>
           </Show>
           <Show when={withoutAsks().length}>
-            <div class="ntp-g" role="group" aria-label={withAsks().length ? "Other projects" : "Projects"}>
+            <div class="ntp-g" role="group" aria-label={withAsks().length ? t("asks.scope.others") : t("asks.w.projects")}>
               <span class="ntp-lbl" aria-hidden="true">
-                {withAsks().length ? "Other projects" : "Projects"}
+                {withAsks().length ? t("asks.scope.others") : t("asks.w.projects")}
               </span>
               <For each={withoutAsks()}>{(o, i) => optionOf(o, i() + lead() + withAsks().length, false)}</For>
             </div>
@@ -241,7 +243,7 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
       <Ic i="i-down" class="ic s ntp-chev" />
     </>
   );
-  const label = () => `Inbox: ${here().name}`;
+  const label = () => t("asks.scope.here", { name: here().name });
 
   return (
     <Show
@@ -251,17 +253,17 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
           <button type="button" class={{ "ntp-pill": true, "isp-pill": true, open: open() }} aria-haspopup="dialog" aria-expanded={open() ? "true" : "false"} aria-label={label()} onClick={() => setOpen(true)}>
             {pill()}
           </button>
-          <Sheet open={open()} title="Inbox" onClose={() => setOpen(false)} class="ntp-sheet isp-sheet" initialFocus={toField() ? FIELD : "content"}>
+          <Sheet open={open()} title={t("asks.inbox")} onClose={() => setOpen(false)} class="ntp-sheet isp-sheet" initialFocus={toField() ? FIELD : "content"}>
             <div class="ntp isp">{list()}</div>
           </Sheet>
         </>
       }
     >
       <Popover open={open()} onOpenChange={(o: boolean) => setOpen(o)}>
-        <PopoverTrigger class={open() ? "ntp-pill isp-pill open" : "ntp-pill isp-pill"} aria-label={label()} title={`Switch Inbox (${modKey()}J)`}>
+        <PopoverTrigger class={open() ? "ntp-pill isp-pill open" : "ntp-pill isp-pill"} aria-label={label()} title={t("asks.scope.switch", { key: modKey() })}>
           {pill()}
         </PopoverTrigger>
-        <PopoverContent class="ntp ntp-pop upop isp" side="bottom" align="start" sideOffset={6} collisionPadding={8} initialFocus={toField() ? FIELD : "content"} aria-label="Inbox">
+        <PopoverContent class="ntp ntp-pop upop isp" side="bottom" align="start" sideOffset={6} collisionPadding={8} initialFocus={toField() ? FIELD : "content"} aria-label={t("asks.inbox")}>
           {list()}
         </PopoverContent>
       </Popover>

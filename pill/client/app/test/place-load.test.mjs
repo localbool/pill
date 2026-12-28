@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 // Compiled together: one copy of placeLoad, which waits re-exports.
@@ -63,7 +64,7 @@ test("the Queue never says a place is fuller than the record counts it", () => {
   const facts = { places, roles: new Map(), models: [], resources: [], compartments: [], accounts: [], hubState: "running", projectState: () => "active", running: all, ownAssistant: OWN, projectName: () => "Home" };
   const entry = { id: "qe_1", who: { kind: "thread", thread: "thr_q" }, waits_for: { kind: "place", place: MAC } };
   assert.deepEqual(waits.waitsFor(entry, facts), ["This Mac", "1 of 2", false], "Queued's heading: 1 of 2, never 3 of 2");
-  assert.deepEqual(waits.slotWords(entry, facts), { reason: waits.WAITING, what: "", runNext: false }, "room left: not said to wait for a slot");
+  assert.deepEqual(waits.slotWords(entry, facts), { reason: waits.WAITING(), what: "", runNext: false }, "room left: not said to wait for a slot");
   const unaware = { ...facts, ownAssistant: undefined };
   assert.deepEqual(waits.waitsFor(entry, unaware), ["This Mac", "2 of 2", false], "with the owner's assistant unknown it still counts");
 
@@ -75,12 +76,12 @@ test("the Queue never says a place is fuller than the record counts it", () => {
 });
 
 test("a place's page and the picker's room count with the same predicate", () => {
-  const places = readFileSync(resolve(SRC, "settings/Places.tsx"), "utf8");
+  const places = asEnglish(readFileSync(resolve(SRC, "settings/Places.tsx"), "utf8"));
   assert.match(places, /import \{ runningOnPlace, takesPlaceRoom \} from "\.\.\/queue\/placeLoad";/);
   assert.match(places, /return pl \? runningOnPlace\(running\(\), str\(pl\.id\), str\(ws\(\)\?\.assistant_thread\) \|\| null\) : busyOn\(n\(\)\);/, "a machine's row: its place's N of M reads the record's count");
   assert.doesNotMatch(places, /running\(\)\.filter\(\(t\) => t\.place === pl\.id\)\.length/, "no raw count of a place's running threads");
   assert.match(places, /const runningOn = \(p: Row\) => \{[\s\S]{0,200}running\(\)\.filter\(\(t\) => takesPlaceRoom\(t, own\)\)/, "Full and N of M on a place read the record's count");
-  const picker = readFileSync(resolve(SRC, "thread/Picker.tsx"), "utf8");
+  const picker = asEnglish(readFileSync(resolve(SRC, "thread/Picker.tsx"), "utf8"));
   assert.match(picker, /import \{ takesPlaceRoom \} from "\.\.\/queue\/placeLoad";/);
   assert.match(picker, /const busy = running\(\)\.filter\(\(t\) => [^\n]*takesPlaceRoom\(t, own\)\)\.length;/, "N free reads the record's count");
   for (const [name, src] of [["Places.tsx", places], ["Picker.tsx", picker]]) assert.match(src, /str\(m\.workspace\(\)\?\.assistant_thread\) \|\| null/, `${name} names the owner's assistant`);

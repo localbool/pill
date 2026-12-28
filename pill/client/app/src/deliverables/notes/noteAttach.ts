@@ -218,7 +218,7 @@ export function canSendNote(body: string, h: Pick<NoteHeld, "files" | "refs"> | 
 
 /** The send's words while a file is still going up ("Uploading…"), else its own. */
 export function sendWord(word: string, going: number): string {
-  return going > 0 ? NOTE_UPLOADING : word;
+  return going > 0 ? NOTE_UPLOADING() : word;
 }
 
 /**

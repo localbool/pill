@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ids::{AskId, AttachmentId, JobId, Millis, NodeId, ProjectId, RoutineId, RunId, ThreadId};
+use crate::ids::{AskId, AttachmentId, JobId, Millis, NodeId, ProjectId, RoutineId, RunId, ThreadId, TurnId};
 use crate::routine_script::{GateEvaluation, GateMode, RoutineScript, RoutineWatchReport};
 use crate::transcript::{EntryBody, MessageFrom};
 
@@ -1961,6 +1961,12 @@ pub enum TurnMark {
         /// than this field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grant: Option<TurnGrant>,
+        /// The record's turn the hub started it for ([`StartTurn::turn_id`]):
+        /// a mark sent again after another turn began is known for its own
+        /// turn's. Absent for a turn the node began by itself, and from a
+        /// node older than this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
     },
     Ended {
         outcome: TurnOutcome,
@@ -1982,6 +1988,10 @@ pub enum TurnMark {
         /// absent, otherwise and from a node older than this field.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         prompt_persisted: bool,
+        /// The record's turn it ends, as at its start. Absent for a turn the
+        /// node began by itself, and from a node older than this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<TurnId>,
     },
 }
 
@@ -4716,6 +4726,16 @@ pub struct StartTurn {
     /// [`HUB_COMPACT_FEATURE`]; left out by an older hub.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<CompactTurn>,
+}
+
+impl StartTurn {
+    /// The record's turn this starts, as the hub named it in [`Self::id`]
+    /// (`turn:<thread>:<turn>:<message>`). None for one of no turn of the
+    /// record's (a compaction of an idle thread), or whose id does not say.
+    pub fn turn_id(&self) -> Option<TurnId> {
+        let turn = self.id.strip_prefix("turn:")?.split(':').nth(1)?;
+        TurnId::parse(turn).ok()
+    }
 }
 
 /// What a hub-initiated compaction turn ([`StartTurn::compact`]) asks.
@@ -10204,7 +10224,7 @@ mod tests {
             NodeFrame::Entry(EntryFrame {
                 entry: None,
                 open: false,
-                turn: Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("why".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }),
+                turn: Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("why".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }),
                 ..piece.clone()
             }),
             NodeFrame::Entry(EntryFrame {
@@ -10239,7 +10259,7 @@ mod tests {
                 open: false,
                 entry: None,
                 detail: None,
-                turn: Some(TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+                turn: Some(TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
                 ask: None,
                 retract: false,
             }),
@@ -12726,16 +12746,55 @@ mod tests {
     /// (none said) reads as false.
     #[test]
     fn a_persisted_prompt_rides_the_end_mark_and_false_is_left_out() {
-        let ended = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("provider error".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: true };
+        let ended = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("provider error".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: true, turn_id: None };
         let json = serde_json::to_value(&ended).unwrap();
         assert_eq!(json["prompt_persisted"], serde_json::json!(true), "{json}");
         assert_eq!(serde_json::from_value::<TurnMark>(json).unwrap(), ended);
-        let not = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("provider error".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false };
+        let not = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("provider error".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
         let json = serde_json::to_value(&not).unwrap();
         assert!(json.get("prompt_persisted").is_none(), "{json}");
         assert_eq!(serde_json::from_value::<TurnMark>(json).unwrap(), not);
         let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "ended", "outcome": "failed", "error": "provider error", "how": "failed" })).unwrap();
         assert_eq!(old, not, "an older node's mark: not persisted");
+    }
+
+    /// A turn's marks name the record's turn they are of; one that names none
+    /// says nothing of it, and a mark from an older node reads as naming none,
+    /// so either side reads the other's.
+    #[test]
+    fn a_turns_marks_name_the_records_turn_and_an_older_nodes_name_none() {
+        let turn = TurnId::parse("trn_01M97WB894DPXTHJX8MZNCYCZY").unwrap();
+        let started = |turn_id: Option<TurnId>| TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id };
+        let ended = |turn_id: Option<TurnId>| TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: Some(TurnEnd::Done), grant: None, prompt_persisted: false, turn_id };
+        for mark in [started(Some(turn.clone())), ended(Some(turn.clone()))] {
+            let json = serde_json::to_value(&mark).unwrap();
+            assert_eq!(json["turn_id"], serde_json::json!(turn.as_str()), "{json}");
+            assert_eq!(serde_json::from_value::<TurnMark>(json).unwrap(), mark);
+        }
+        for mark in [started(None), ended(None)] {
+            let json = serde_json::to_value(&mark).unwrap();
+            assert!(json.get("turn_id").is_none(), "{json}");
+            assert_eq!(serde_json::from_value::<TurnMark>(json).unwrap(), mark);
+        }
+        let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "started", "harness": null, "model": null })).unwrap();
+        assert_eq!(old, started(None));
+        let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "ended", "outcome": "completed", "error": null, "how": "done" })).unwrap();
+        assert_eq!(old, ended(None));
+    }
+
+    /// The record's turn is read from the frame's id, and from nothing that
+    /// only looks like one.
+    #[test]
+    fn a_turns_start_names_the_records_turn_by_its_id() {
+        let (thread, turn) = ("thr_01M90GF409V5KE71TTKBFF6900", "trn_01M97WB894DPXTHJX8MZNCYCZY");
+        let start = |id: String| -> StartTurn {
+            serde_json::from_value(serde_json::json!({ "id": id, "thread": thread, "message": { "id": "m1", "from": { "kind": "thread", "thread": thread }, "text": "Go" }, "token": "" })).unwrap()
+        };
+        assert_eq!(start(format!("turn:{thread}:{turn}:m1")).turn_id().unwrap().as_str(), turn);
+        assert_eq!(start(format!("turn:{thread}:{turn}:again:12")).turn_id().unwrap().as_str(), turn, "a message id may hold a colon");
+        for none in [format!("turn:{thread}::compact-9-1"), format!("turn:{thread}:compact-9-1"), format!("turn:{thread}"), format!("turn:{thread}:trn_no:m1"), format!("steer:{thread}:{turn}:m1"), "turn-7".to_owned(), String::new()] {
+            assert_eq!(start(none.clone()).turn_id(), None, "{none:?}");
+        }
     }
 
     /// P0 (grant-feedback misattribution): the grant a turn ran on rides
@@ -12751,8 +12810,8 @@ mod tests {
         assert_ne!(TurnGrant::token_digest_of("ya29.other"), grant.token_digest);
         assert_eq!(TurnGrant::token_digest_of("  ya29.secret\n"), grant.token_digest, "white space around it changes nothing");
         assert!(is_leased_account(&grant.account) && !is_leased_account("Antigravity"));
-        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()) };
-        let ended = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: Some(TurnEnd::Failed), grant: Some(grant.clone()), prompt_persisted: false };
+        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()), turn_id: None };
+        let ended = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: Some(TurnEnd::Failed), grant: Some(grant.clone()), prompt_persisted: false, turn_id: None };
         for mark in [&started, &ended] {
             let text = serde_json::to_string(mark).unwrap();
             assert!(!text.contains("ya29.secret"), "never the token: {text}");
@@ -12760,11 +12819,11 @@ mod tests {
         }
         // From an older node: no grant.
         let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "ended", "outcome": "failed", "error": "429", "how": "failed" })).unwrap();
-        assert_eq!(old, TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false });
+        assert_eq!(old, TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None });
         let old: TurnMark = serde_json::from_value(serde_json::json!({ "mark": "started", "harness": null, "model": null })).unwrap();
-        assert_eq!(old, TurnMark::Started { harness: None, model: None, member: false, grant: None });
+        assert_eq!(old, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None });
         // None: not said, so an older side reads exactly what it did before.
-        let none = serde_json::to_value(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }).unwrap();
+        let none = serde_json::to_value(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }).unwrap();
         assert!(none.get("grant").is_none(), "{none}");
         // An older side reading a newer mark passes over the field.
         #[derive(Deserialize)]

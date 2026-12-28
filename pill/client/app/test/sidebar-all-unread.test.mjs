@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 const S = await load("seen", {
   "./sync": "const send = () => ({}), status = () => null, usePicks = () => () => ({ keys: [], picked: {} }), useRows = () => () => [];",
@@ -438,15 +439,19 @@ test("Threads watches the folded threads only while some are folded, and says ho
   assert.match(threads, /less=\{all\(\) && canFold\(\) \? \(\) => setAll\(false\) : null\}/, "the head's Less while drawn in full");
   // The more row says its count in words ("2 unread"), never as a dot or a badge.
   const row = src.slice(src.indexOf("function MoreRow("), src.indexOf("\n}\n", src.indexOf("function MoreRow(")));
-  assert.match(row, /<span class="sr">, <\/span>\s*<span class="sb-unread num">\s*<bdi>\{n\(\)\} unread<\/bdi>\s*<\/span>/, "said as its own phrase after the words");
+  assert.match(row, /<span class="sr">, <\/span>\s*<span class="sb-unread num">\s*<bdi>\{`\$\{n\(\)\} unread`\}<\/bdi>\s*<\/span>/, "said as its own phrase after the words");
   assert.match(row, /<span class="sr">, <\/span>\s*<span class="sb-meta num">\s*<bdi>\{m\(\)\}<\/bdi>\s*<\/span>/);
   assert.doesNotMatch(row, /dot|badge|class="nda"/);
   // A hub page's label in the column with no mid-dot: "Load more" and its "1,234 left" (Review 1 M5).
   assert.match(threads, /<MoreRow name=\{pageWords\(listedMore\.label\(\)\)\.name\} meta=\{pageWords\(listedMore\.label\(\)\)\.meta\} icon="i-arrow-d" onClick=\{\(\) => listedMore\.more\(\)\}/);
   // Less: its visible word first in its name, never an aria-label over it (WCAG 2.5.3); the focus goes on (P2-4).
   assert.doesNotMatch(src, /class="(hh|og)-less"[^>]*aria-label=/);
-  assert.match(src, /<span>Less<\/span>\s*<span class="sr">, show fewer \{name\(\)\.toLowerCase\(\)\}<\/span>/);
-  assert.match(src, /<span>Less<\/span>\s*<span class="sr">, show fewer \{props\.noun\}<\/span>/);
+  assert.equal(src.match(/<span>Less<\/span>\s*<span class="sr">\{props\.fewer\}<\/span>/g)?.length, 2, "a half's head and a page of outcomes");
+  // Each head and each page says its own: read off the call itself, so one that says nothing is never met by another's.
+  const calls = (name) => [...src.matchAll(new RegExp(`<${name}\\b[\\s\\S]*?\\n?\\s*/>`, "g"))].map((m) => /\bfewer=("[^"]*"|\{[^{}]*\})/.exec(m[0])?.[1] ?? "none");
+  assert.deepEqual(calls("HalfHead").sort(), ['", show fewer outcomes"', '{props.project ? ", show fewer discussions" : ", show fewer threads"}'], "the two halves' heads");
+  assert.deepEqual(calls("OutcomePager"), ['", show fewer outcomes"', '", show fewer settled outcomes"'], "and the two pages of outcomes");
+  assert.match(src, /function HalfHead\(props: \{[^)]*\bfewer: string;/, "asked of every head");
   assert.match(src, /class="hh-less" data-more-toggle="collapse" onClick=\{\(e\) => lessThenFocus\(/);
   // The groups' snapshot is left as it was: a new line in a running thread regroups nothing.
   const settle = read("shell/settle.tsx");

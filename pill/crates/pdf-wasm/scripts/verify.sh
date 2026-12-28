@@ -2,7 +2,8 @@
 # Build pill-pdf-wasm for wasm32-unknown-unknown, generate the web and Node
 # bindings, check the module is single-threaded (no shared memory, no atomics,
 # nothing in the glue that needs SharedArrayBuffer or COOP/COEP), report its
-# sizes, and run it in Node: inspect → apply → diff on a hand-written PDF.
+# sizes, and run it in Node: inspect → apply → diff on a hand-written PDF, and
+# a crash's trace read back by the names kept outside the module.
 # Run from pill/crates/pdf-wasm (its own workspace). Heavy: run it on Boat.
 #   CARGO_TARGET_DIR=<dir>      where cargo builds, and where wasm-bindgen-cli
 #                               is kept (default: target)
@@ -36,8 +37,16 @@ raw="$target_dir/wasm32-unknown-unknown/release/pill_pdf_wasm.wasm"
 bg="$out/web/pill_pdf_wasm_bg.wasm"
 if [ -n "${WASM_OPT:-}" ]; then
   flags=(--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-reference-types --enable-exception-handling --enable-multivalue --enable-mutable-globals)
-  "$WASM_OPT" -Oz "${flags[@]}" "$bg" -o "$bg.opt" && mv "$bg.opt" "$bg"
+  # -g: the names stay, for the map below.
+  "$WASM_OPT" -Oz -g "${flags[@]}" "$bg" -o "$bg.opt" && mv "$bg.opt" "$bg"
 fi
+
+# The functions' names go into a map kept beside the source, never downloaded:
+# a fifth of the module, read only to follow a crash (CONTRACT.md, "Crash
+# traces"). Taken out after wasm-bindgen, which renumbers the functions.
+map="$out/pill_pdf_wasm.symbols.txt.xz"
+python3 -I "$here/symbols.py" split "$bg" "$map"
+python3 -I "$here/symbols.py" split "$out/node/pill_pdf_wasm_bg.wasm"
 
 python3 "$here/../../office-wasm/scripts/check_wasm.py" "$bg"
 if grep -E "SharedArrayBuffer|Atomics\.|crossOriginIsolated" "$out/web/pill_pdf_wasm.js" "$out/node/pill_pdf_wasm.js"; then
@@ -71,3 +80,4 @@ mkdir -p "$out/web/fonts"
 cp assets/stamp-fonts/*.ttf.z assets/stamp-fonts/LICENSE-*.txt "$out/web/fonts/"
 echo "fonts: $(ls "$out/web/fonts" | grep -c '\.ttf\.z$') bundled faces"
 node tests/node_smoke.mjs "$PWD/$out/node/pill_pdf_wasm.js" "$PWD/$out/web/fonts"
+node tests/trace_smoke.mjs "$PWD/$out/web/pill_pdf_wasm.js" "$PWD/$bg" "$PWD/$map"

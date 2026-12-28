@@ -8185,8 +8185,8 @@ mod silent_cut_tests {
     fn a_node_is_learnt_to_say_its_grants_from_a_turns_end_alone() {
         use pill_proto::wire::{TurnGrant, TurnMark, TurnOutcome};
         let grant = TurnGrant { account: "pill-router:ag-a".into(), token_digest: TurnGrant::token_digest_of("tok-a"), auth_rejected: false };
-        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()) };
-        let ended = |grant| TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: None, grant, prompt_persisted: false };
+        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()), turn_id: None };
+        let ended = |grant| TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: None, grant, prompt_persisted: false, turn_id: None };
         assert_eq!(super::grant_said_at_end(Some(&started)), None, "a start");
         assert_eq!(super::grant_said_at_end(Some(&ended(None))), None, "an end with none");
         assert_eq!(super::grant_said_at_end(Some(&ended(Some(grant.clone())))), Some(&grant));
@@ -12726,7 +12726,7 @@ mod silent_cut_tests {
     /// that it is on no machine, connected or away, never which, and the
     /// server is asked nothing. Nor does another project's thread read the
     /// diff of one that does run there. Its own project's is read, and told
-    /// it is away.
+    /// it is away. The member's app asks for one as the tool does.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_thread_noted_on_a_server_it_left_reads_no_diff_and_hands_off_no_branch_there() {
         use crate::transcripts::Meta;
@@ -12747,6 +12747,17 @@ mod silent_cut_tests {
                 crate::reads::read(record, &with, &actor, "thread.changes", args).await
             }
         };
+        let app = crate::clients::needs(record.clone(), world.hub.transcripts.clone(), world.hub.keys.clone(), way.clone(), files.clone(), Arc::new(crate::setup::Setup::with_forges(Vec::new())), world.hub.usage.clone(), 16).rows;
+        let in_app = |of: &ThreadId| {
+            let wanted = pill_proto::client::Wanted::Changes { thread: of.clone(), scope: Default::default(), base: None, turn_seq: None };
+            let asked = app.ask(world.owner.clone(), 1, wanted);
+            async move {
+                match asked.await? {
+                    pill_proto::client::FeedFrame::Changes(got) => Ok(got.branch),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
         let publish = |thread: &ThreadId| {
             let thread = thread.clone();
             async move { crate::git_handoff::call(way, &thread, "branch_publish", &serde_json::json!({})).await.1 }
@@ -12763,6 +12774,7 @@ mod silent_cut_tests {
                 for actor in [as_thread(left), me.clone()] {
                     assert_eq!(changes(actor.clone(), left).await, Err(on_none(left)), "connected: {connected}, {actor:?}");
                 }
+                assert_eq!(in_app(left).await, Err(on_none(left)), "connected: {connected}");
                 assert_eq!(publish(left).await, Some(format!("{}: send it a message first", on_none(left))), "connected: {connected}");
             }
             // One that does run there, asked of by another project's thread.
@@ -12776,6 +12788,7 @@ mod silent_cut_tests {
             if !connected {
                 let away = changes(as_thread(&walled.ours), &walled.ours).await.unwrap_err();
                 assert_eq!(away, crate::files::MACHINE_WENT_AWAY, "its own is told as ever");
+                assert_eq!(in_app(&walled.ours).await, Err(crate::files::MACHINE_WENT_AWAY.to_owned()), "and in the app");
                 let old = publish(&walled.ours).await.unwrap();
                 assert!(old.starts_with(&format!("{SERVER} is away or runs")), "{old}");
                 continue;
@@ -12783,6 +12796,7 @@ mod silent_cut_tests {
             // Its own project's thread, and the member of it: read there.
             let answers = async {
                 let (own, members, published) = (changes(as_thread(&walled.ours), &walled.ours).await, changes(me.clone(), &walled.ours).await, publish(&walled.ours).await);
+                assert_eq!(in_app(&walled.ours).await, Ok(Some("site".to_owned())));
                 (own.unwrap(), members.unwrap(), published.unwrap())
             };
             tokio::pin!(answers);
@@ -12804,6 +12818,59 @@ mod silent_cut_tests {
             .expect("answered in time");
             assert_eq!((own["branch"].as_str(), members["branch"].as_str()), (Some("site"), Some("site")));
             assert!(published.contains("nothing to hand off"), "asked of the server: {published}");
+        }
+        world.end().await;
+    }
+
+    /// A rewind's preview for a thread noted on a server it left says it is
+    /// on no machine, the server asked nothing. Where the record cannot say
+    /// whether the server takes its work, the preview fails, as the rewind
+    /// itself does: it never says there are no files to put back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_rewinds_preview_fails_where_the_record_cannot_say_whether_a_server_takes_the_thread() {
+        use pill_proto::transcript::{EntryBody, MessageFrom};
+        use pill_proto::wire::{EntryFrame, TurnMark, TurnOutcome};
+        let world = World::start("server-preview").await;
+        let walled = Walled::start(&world).await;
+        let (thread, transcripts) = (&walled.other, &world.hub.transcripts);
+        let entry = EntryBody::Message { from: MessageFrom::Member { member: world.owner.clone() }, text: "First".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None };
+        let pieces = [
+            (Some(entry), None),
+            (None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })),
+            (None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })),
+        ];
+        for (seq, (entry, turn)) in (1..).zip(pieces) {
+            let piece = EntryFrame { thread: thread.clone(), seq, at: 1_000, block: seq, open: false, entry, detail: None, turn, ask: None, retract: false };
+            let _ = transcripts.take(&walled.amn, &piece);
+            transcripts.write(&walled.amn, piece).await;
+        }
+        // Heard by the runner first, which lets go of the server as it hears
+        // of a turn begun there: noted on it only after.
+        transcripts.flush().await;
+        world.hub.settle().await;
+        transcripts.set(thread, crate::transcripts::Meta::Node(walled.amn.clone()));
+        transcripts.flush().await;
+        let noted = || transcripts.view(thread).and_then(|view| view.runner());
+        let mut sent = walled.up(&world, 1).await;
+        let preview = || async {
+            let with = crate::registry::ReadWith { now: crate::now_ms(), transcripts: None, past: None, places: None, way: Some(&world.hub.way), stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+            crate::reads::read(&world.hub.record, &with, &Actor::Member { member: world.owner.clone() }, "thread.rewind_preview", serde_json::json!({ "thread": thread, "message_seq": 1 })).await
+        };
+        assert_eq!(preview().await.unwrap()["restore_unavailable"], "no_machine");
+
+        let raw = rusqlite::Connection::open(world.hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        raw.execute_batch("ALTER TABLE r_node RENAME TO r_node_away").unwrap();
+        let failed = preview().await;
+        raw.execute_batch("ALTER TABLE r_node_away RENAME TO r_node").unwrap();
+        assert_eq!(noted().as_ref(), Some(&walled.amn), "the premise: still noted on the server");
+        let why = failed.unwrap_err();
+        assert!(why.contains("r_node") && !why.contains("no machine"), "{why}");
+        assert_eq!(preview().await.unwrap()["restore_unavailable"], "no_machine", "read again, it answers");
+        while let Ok(out) = sent.try_recv() {
+            if let Out::Frame(text) = out {
+                assert!(!matches!(serde_json::from_str(&text).unwrap(), HubFrame::ReadRewind(_)), "asked of it: {text}");
+            }
         }
         world.end().await;
     }

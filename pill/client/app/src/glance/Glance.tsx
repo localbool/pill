@@ -28,6 +28,8 @@ import { setEverywhere } from "../queue/scope";
 import { go, openThread } from "../route";
 import { shortAgo, threadTitle } from "../shell/threadOrder";
 import { useRow, useRows } from "../sync";
+import "../i18n/catalogs/en/home";
+import { t } from "../i18n/t";
 import { Ic, ProjectIcon, cap, now, str } from "../ui";
 import { atWork, doing } from "./model";
 import "./glance.css";
@@ -56,9 +58,9 @@ export function Part(props: { id: string; name: string; more?: string; onMore?: 
 function Mark(props: { project: string | null }): JSX.Element {
   const project = useRow("project", () => props.project);
   return (
-    <span class="gl-m" title={props.project ? str(project()?.name) : "Home"}>
+    <span class="gl-m" title={props.project ? str(project()?.name) : t("common.home")}>
       <Show when={props.project} fallback={<Ic i="i-home" class="ic s" />}>
-        <ProjectIcon name={str(project()?.name) || "Project"} icon={project()?.icon} />
+        <ProjectIcon name={str(project()?.name) || t("common.project")} icon={project()?.icon} />
       </Show>
     </span>
   );
@@ -77,8 +79,8 @@ function oneTapOf(a: Row): Extract<RowAnswer, { ok: true }> | null {
 function Behind(props: { n: number }): JSX.Element {
   return (
     <Show when={props.n > 0}>
-      <span class="gl-k num" title={`${props.n} waiting on this answer`}>
-        <bdi>{props.n} behind</bdi>
+      <span class="gl-k num" title={t("home.glance.waitingOn", { n: String(props.n) })}>
+        <bdi>{t("home.glance.behind", { n: String(props.n) })}</bdi>
       </span>
     </Show>
   );
@@ -129,13 +131,13 @@ function AskLine(props: { ask: Row; everywhere: boolean }): JSX.Element {
       <Show
         when={ready()}
         fallback={
-          <button type="button" class="btn gl-do" aria-label={`Review: ${titleOf(props.ask)}`} onClick={() => openAsk(id(), { project: m.projectOf(props.ask) || null })}>
-            Review
+          <button type="button" class="btn gl-do" aria-label={t("home.glance.review", { title: titleOf(props.ask) })} onClick={() => openAsk(id(), { project: m.projectOf(props.ask) || null })}>
+            {t("common.review")}
           </button>
         }
       >
         {(r) => (
-          <button type="button" class="btn gl-do" data-hold="" data-long={r().says[0]!.length > 12 || r().says.length > 1 ? "" : undefined} aria-label={`${r().label}: ${titleOf(props.ask)}`} disabled={answering().has(id())} onClick={press}>
+          <button type="button" class="btn gl-do" data-hold="" data-long={r().says[0]!.length > 12 || r().says.length > 1 ? "" : undefined} aria-label={t("common.kit.pair", { what: r().label, value: titleOf(props.ask) })} disabled={answering().has(id())} onClick={press}>
             <span class="one" dir="auto">{r().says[0]}</span>
             <Show when={r().says.length > 1}>
               <span class="gl-x num">
@@ -163,7 +165,7 @@ export function WaitingOnYou(props: { project: string | null; most?: number }): 
   // a new ask landed, another answer) is held a moment before its press counts, and every row of a list just drawn.
   let placed: Map<string, string> | null = null;
   createEffect(
-    () => new Map(shown().map((a, i) => [str(a.id), rowSignature(i, oneTapOf(a)?.says.join("\u0001") ?? "Review")])),
+    () => new Map(shown().map((a, i) => [str(a.id), rowSignature(i, oneTapOf(a)?.says.join("\u0001") ?? t("common.review"))])),
     (now) => {
       const keys = shiftedRows(placed, now);
       placed = now;
@@ -172,7 +174,7 @@ export function WaitingOnYou(props: { project: string | null; most?: number }): 
   );
   return (
     <Show when={asks().length}>
-      <Part id="gl-you" name="Waiting on you" more="Inbox" onMore={() => go({ project: props.project, screen: { kind: "needs" } })}>
+      <Part id="gl-you" name={t("home.glance.waitingOnYou")} more={t("common.inbox")} onMore={() => go({ project: props.project, screen: { kind: "needs" } })}>
         <ul class="gl-l">
           <For each={shown()} keyed={(a) => str(a.id)}>
             {(a) => <AskLine ask={a()} everywhere={!props.project} />}
@@ -219,10 +221,10 @@ export function WorkingNow(props: { project: string | null; most?: number }): JS
   };
   return (
     <Show when={working().length}>
-      <Part id="gl-now" name="Working now" more="Queue" onMore={toQueue}>
+      <Part id="gl-now" name={t("home.glance.workingNow")} more={t("common.queue")} onMore={toQueue}>
         <ul class="gl-l">
-          <For each={working().slice(0, props.most ?? 4)} keyed={(t) => str(t.id)}>
-            {(t) => <WorkLine thread={t()} everywhere={!props.project} />}
+          <For each={working().slice(0, props.most ?? 4)} keyed={(row) => str(row.id)}>
+            {(row) => <WorkLine thread={row()} everywhere={!props.project} />}
           </For>
         </ul>
       </Part>
@@ -268,7 +270,7 @@ export function Notices(props: { project: string | null; most?: number }): JSX.E
   const told = createMemo(() => rows().filter((n) => listedNotice(n) && !heldNotices().has(str(n.id)) && (!props.project || projectOf(n) === props.project)));
   return (
     <Show when={told().length}>
-      <Part id="gl-told" name="Notices" more="Inbox" onMore={() => go({ project: props.project, screen: { kind: "needs" } })}>
+      <Part id="gl-told" name={t("common.notices")} more={t("common.inbox")} onMore={() => go({ project: props.project, screen: { kind: "needs" } })}>
         <ul class="gl-l">
           <For each={told().slice(0, props.most ?? 3)} keyed={(n) => str(n.id)}>
             {(n) => <NoticeLine notice={n()} project={projectOf(n())} everywhere={!props.project} />}

@@ -11,9 +11,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 import { SRC, labServer } from "./cua-lab.mjs";
 
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 /** A file's source without its comments. */
 const code = (path) => source(path).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 
@@ -95,7 +96,7 @@ test("the words: none says Node or Needs you, none has a mid-dot or a full stop 
     A.RESTART_LINE,
     A.ASKED_LINE,
     A.DRIVER_FALLBACK,
-    RA.CUA_ROW,
+    RA.CUA_ROW(),
     RA.cuaRowWords("Mac Studio"),
   ].filter(Boolean);
   for (const w of all) {
@@ -306,13 +307,13 @@ test("the ask: drawn by its own part on the card and on the page, never through 
 test("the ask's row: a laptop and Computer use on its Machine where the answer would be, never a tick (C-P2-7)", () => {
   const ask = F.cuaAsk("open");
   const r = RA.rowAnswer(ask, () => ({}));
-  assert.deepEqual(r, { ok: false, why: RA.CUA_ROW });
-  assert.equal(RA.CUA_ROW, "Computer use");
+  assert.deepEqual(r, { ok: false, why: RA.CUA_ROW() });
+  assert.equal(RA.CUA_ROW(), "Computer use");
   assert.equal(RA.cuaRowWords("Mac Studio"), "Computer use on Mac Studio");
   assert.equal(RA.cuaRowWords(""), "Computer use", "a machine not read yet");
   assert.equal(A.askMachineNode(ask), F.CUA_NODE);
   const ny = code("asks/NeedsYou.tsx");
-  assert.match(ny, /if \(r && !r\.ok && r\.why === CUA_ROW\)\s*return \(\s*<>\s*<Ic i="i-laptop" class="ic s akr-key" \/>\s*\{cuaRowWords\(str\(cuaMachine\(\)\?\.name\)\)\}/);
+  assert.match(ny, /if \(r && !r\.ok && r\.why === CUA_ROW\(\)\)\s*return \(\s*<>\s*<Ic i="i-laptop" class="ic s akr-key" \/>\s*\{cuaRowWords\(str\(cuaMachine\(\)\?\.name\)\)\}/);
 });
 
 test("Accept all and a drag across ticks pass over computer use, as the record does (`outside_or_deleting`)", () => {

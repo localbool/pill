@@ -8,6 +8,8 @@
 import { messageSender } from "../../../sync/src/frames";
 import type { ChannelAddress, GroupMember, MessageSender, ResolvedGroupMember } from "../../../sync/src/frames";
 import { SOMEONE, opaqueAddress } from "./names";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/chat";
 
 export type { ChannelAddress, GroupMember, MessageSender, ResolvedGroupMember };
 
@@ -74,7 +76,7 @@ export function groupName(contact: Bag | null | undefined): string {
 export function peopleWords(n: number): string {
   const count = Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
   if (count === 0) return "";
-  return count === 1 ? "1 person" : `${count} people`;
+  return count === 1 ? t("chat.person.one") : t("chat.person.many", { n: count });
 }
 
 /**
@@ -83,7 +85,7 @@ export function peopleWords(n: number): string {
  */
 export function groupBadge(n: number): string {
   const people = peopleWords(n);
-  return people ? `Group, ${people}` : "Group";
+  return people ? t("chat.groupOf", { people }) : t("chat.group");
 }
 
 /**
@@ -166,7 +168,7 @@ export function resolveSender(group: Bag | null | undefined, contacts: readonly 
   const [display, source]: [string, SenderSource] = named(member?.name)
     ? [named(member?.name)!, "member_name"]
     : isOwner
-      ? ["You", "owner"]
+      ? [t("chat.w.you"), "owner"]
       : known && named(known.name)
         ? [named(known.name)!, "contact"]
         : said
@@ -241,7 +243,7 @@ export function senderLabel(group: Bag | null | undefined, contacts: readonly Ba
   const said = who.display_name || from.address;
   // A line that gives the id itself as their name names no one.
   const nameless = opaque && sameHandle(said, from.address);
-  const name = nameless ? SOMEONE : said;
+  const name = nameless ? SOMEONE() : said;
   const source = nameless ? "address" : who.source;
   const target: GroupMember = { channel, address: member?.address ?? from.address, ...(kind ? { kind } : {}) };
   return { key: senderKey(from), name, shown: source === "provider" ? `~${name}` : name, handle: opaque ? "" : from.address, is_owner: who.is_owner, source, nameless, target };
@@ -251,10 +253,10 @@ export function senderLabel(group: Bag | null | undefined, contacts: readonly Ba
  * What a header shows, in two: the name, cut where it is too long for its line, and the mark on an SMS nothing proves,
  * which never is. The sender may choose the name, and a long one would push the mark out of sight.
  */
-export const senderParts = (l: SenderLabel): [name: string, mark: string] => (l.source === "sms" ? [l.shown.slice(0, -UNPROVEN_MARK.length).trimEnd(), UNPROVEN_MARK] : [l.shown, ""]);
+export const senderParts = (l: SenderLabel): [name: string, mark: string] => (l.source === "sms" ? [l.shown.slice(0, -UNPROVEN_MARK.length).trimEnd(), t("chat.unproven")] : [l.shown, ""]);
 
 /** What a screen reader hears after a name they gave themselves: unverified, and their handle where it may be shown. */
-export const senderAside = (l: SenderLabel): string => (l.source !== "provider" ? "" : l.handle ? ` (unverified, ${l.handle})` : " (unverified)");
+export const senderAside = (l: SenderLabel): string => (l.source !== "provider" ? "" : ` ${l.handle ? t("chat.asideHandle", { handle: l.handle }) : t("chat.aside")}`);
 
 /** What a header says on hover: the handle beside a name they gave themselves, where it may be shown; else nothing. */
 export const senderHover = (l: SenderLabel | null | undefined): string | undefined => (l?.source === "provider" && l.handle ? l.handle : undefined);

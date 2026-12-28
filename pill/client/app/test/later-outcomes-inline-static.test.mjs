@@ -8,10 +8,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 // ------------------------------------------------------------------ the rule and the wiring, no page
 
@@ -109,8 +110,8 @@ test("pickers: a Later outcome is named so in a task's Move to and a routine's o
   const task = source("outcome/Task.tsx");
   const menu = task.slice(task.indexOf("export function TaskMenu"));
   assert.match(task, /import \{ outcomeLabel, pickableOutcomes \} from "\.\/pickable";/);
-  assert.match(menu, /Move to \{outcomeLabel\(str\(o\(\)\.title\), o\(\)\.state\)\}/);
-  assert.doesNotMatch(menu, /Move to \{str\(o\(\)\.title\)\}/, "no bare title left in Move to");
+  assert.match(menu, /`Move to \$\{outcomeLabel\(str\(o\(\)\.title\), o\(\)\.state\)\}`/);
+  assert.doesNotMatch(menu, /Move to \$?\{str\(o\(\)\.title\)\}/, "no bare title left in Move to");
   const runs = source("runs/Runs.tsx");
   assert.match(runs, /import \{ outcomeLabel, pickableOutcomes \} from "\.\.\/outcome\/pickable";/);
   assert.match(runs, /pickableOutcomes\(outcomes\(\)\)\.map\(\(o\) => \(\{ value: str\(o\.id\), name: outcomeLabel\(str\(o\.title\), o\.state\) \}\)\)/);

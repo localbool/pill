@@ -30,11 +30,14 @@ import { answerFelt } from "./answerFelt";
 import { expectRev } from "./expect";
 import { refusedAsRewritten, release } from "./held";
 import { ANSWER_EARLIER, REWRITTEN, isInactiveRefusal, isRewrittenRefusal } from "./refusal";
-import { CONNECT_PART_HEADING, affectedOf, answeredHeading, connectAnswer, connectFix, connectHeading, connectTargetOf, opensSheet } from "./connect";
+import { CONNECT_PART_HEADING, affectedOf, answeredHeading, connectActionWords, connectAnswer, connectFix, connectHeading, connectTargetOf, opensSheet } from "./connect";
 import type { ConnectAction } from "./connect";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import "../design/connect-part.css";
 import "../design/integrations.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import { joinList } from "../i18n/join";
 
 export { CONNECT_PART_HEADING, drawsAsConnect, isConnectPart } from "./connect";
 
@@ -90,22 +93,22 @@ export function useConnect(part: () => Row) {
    * catalog is still on its way (M4), never a generic word for a moment.
    */
   const name = () => {
-    const t = target();
-    if (t.kind === "profile") return entry()?.name ?? "";
-    if (t.kind === "connection") return connRow() === undefined ? "" : str(connRow()?.name) || t.account || "Connection";
-    return t.account;
+    const x = target();
+    if (x.kind === "profile") return entry()?.name ?? "";
+    if (x.kind === "connection") return connRow() === undefined ? "" : str(connRow()?.name) || x.account || t("asks.con.connection");
+    return x.account;
   };
   /** Its state now, as one word and a tone; "" while its rows are still on their way. */
   const status = createMemo((): { word: string; tone: Tone; state: string } => {
-    const t = target();
-    if (t.kind === "profile") {
+    const x = target();
+    if (x.kind === "profile") {
       const p = profile();
-      if (!p) return rows.profilesLoaded() ? { word: "Removed", tone: "quiet", state: "" } : { word: "", tone: "quiet", state: "" };
+      if (!p) return rows.profilesLoaded() ? { word: t("asks.con.removed"), tone: "quiet", state: "" } : { word: "", tone: "quiet", state: "" };
       const st = authStateOf(p);
       // Settings' own word for how it signs in (M1): Not allowed, Not paired, Locked, else Signed out.
       return { word: stateWordFor(str(entry()?.auth), st), tone: authTone(st), state: st };
     }
-    if (t.kind === "connection") {
+    if (x.kind === "connection") {
       const c = connRow();
       if (!c) return { word: "", tone: "quiet", state: "" };
       const h = connHealth(c);
@@ -154,25 +157,25 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
     return status().state === "missing_binary" || !machines().some((m) => m.id === at) ? machineName(machines(), at) : "";
   });
   const facts = createMemo((): Array<[string, string, string?]> => {
-    const t = target();
+    const x = target();
     const out: Array<[string, string, string?]> = [];
     const p = profile();
-    if (t.kind === "profile") {
-      if (p?.name) out.push(["Profile", p.name]);
-      if (p?.account_label) out.push(["Account", p.account_label]);
-      if (p && machine()) out.push(["Machine", machine()]);
-      if (p) out.push(["Last checked", checkedSays(checkedAt(p))]);
+    if (x.kind === "profile") {
+      if (p?.name) out.push([t("asks.con.profile"), p.name]);
+      if (p?.account_label) out.push([t("asks.con.account"), p.account_label]);
+      if (p && machine()) out.push([t("asks.machine"), machine()]);
+      if (p) out.push([t("asks.con.lastChecked"), checkedSays(checkedAt(p))]);
       const err = p ? healthError(p) : "";
       // What the check said in full, folded under Details beside its plain line (Wave 2C).
-      if (err) out.push(["Last error", err, p ? healthErrorDetails(p) : ""]);
-    } else if (t.kind === "connection") {
-      if (t.account) out.push(["Account", t.account]);
+      if (err) out.push([t("asks.con.lastError"), err, p ? healthErrorDetails(p) : ""]);
+    } else if (x.kind === "connection") {
+      if (x.account) out.push([t("asks.con.account"), x.account]);
       const c = connRow();
       const at = typeof c?.last_checked === "number" ? c.last_checked : 0;
-      if (c) out.push(["Last checked", checkedSays(at)]);
-    } else if (t.account) out.push(["Account", t.account]);
+      if (c) out.push([t("asks.con.lastChecked"), checkedSays(at)]);
+    } else if (x.account) out.push([t("asks.con.account"), x.account]);
     const scope = affectedOf(props.part.spec);
-    if (scope.length) out.push(["Affects", scope.join(", ")]);
+    if (scope.length) out.push([t("asks.con.affects"), joinList(scope)]);
     return out;
   });
 
@@ -180,15 +183,15 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
   const [hosting, setHosting] = createSignal(false);
   const [testing, setTesting] = createSignal(false);
   const act = async () => {
-    const t = target();
+    const x = target();
     const a = fix();
-    if (t.kind === "connection") return openIntegrations(t.connection);
-    if (t.kind !== "profile") return;
+    if (x.kind === "connection") return openIntegrations(x.connection);
+    if (x.kind !== "profile") return;
     if (opensSheet(a)) {
       setHosting(true);
-      return openSetup({ integration: t.integration, again: t.profile });
+      return openSetup({ integration: x.integration, again: x.profile });
     }
-    if (a === "Open integration") return openIntegrations(t.integration, profile()?.slug || t.profile);
+    if (a === "Open integration") return openIntegrations(x.integration, profile()?.slug || x.profile);
     if (a === "Test connection") {
       const e = entry();
       const p = profile();
@@ -197,8 +200,8 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
       setWhy("");
       const failed = await testProfiles(e, connectionOf(rows.connections(), e.id), [p]);
       setTesting(false);
-      if (failed.length) setWhy(plainWords(failed[0]!.reason, "Test failed") || "Test failed");
-      else toast("Test passed");
+      if (failed.length) setWhy(plainWords(failed[0]!.reason, t("asks.con.testFailed")) || t("asks.con.testFailed"));
+      else toast(t("asks.con.testPassed"));
     }
   };
 
@@ -219,12 +222,12 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
       if (a.ok) release(ask, part);
       else if (isRewrittenRefusal(reason)) {
         // Rewritten since it was read: the refusal is the look, and the next Not now goes with the revision drawn now.
-        refusedAsRewritten(ask, part, REWRITTEN);
-        setWhy(REWRITTEN);
-      } else if (isInactiveRefusal(reason)) setWhy(ANSWER_EARLIER);
-      else setWhy(plainWords(reason, "Not sent"));
+        refusedAsRewritten(ask, part, REWRITTEN());
+        setWhy(REWRITTEN());
+      } else if (isInactiveRefusal(reason)) setWhy(ANSWER_EARLIER());
+      else setWhy(plainWords(reason, t("asks.notSent")));
     } catch {
-      setWhy("Not sent");
+      setWhy(t("asks.notSent"));
     } finally {
       setBusy(false);
     }
@@ -272,7 +275,7 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
             {([k, v, more]) => (
               <div>
                 <dt>{k}</dt>
-                <dd class={k === "Last error" ? "cnp-err" : undefined}>
+                <dd class={k === t("asks.con.lastError") ? "cnp-err" : undefined}>
                   {v}
                   <WhyDetails details={more} />
                 </dd>
@@ -290,7 +293,7 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
             <Ic i={done().no ? "i-minus" : "i-check"} class="ic s" />
             <Chip class={done().no ? "cnp-st" : "cnp-st cnp-st-ok"}>{done().word}</Chip>
             <Show when={done().verified}>
-              <Chip class="cnp-st cnp-st-ok">Verified</Chip>
+              <Chip class="cnp-st cnp-st-ok">{t("asks.con.verified")}</Chip>
             </Show>
           </p>
         }
@@ -300,11 +303,11 @@ export function ConnectPart(props: ConnectPartProps): JSX.Element {
             <Show when={props.live}>
               <Show when={fix()}>
                 <Btn kind="pri" aria-haspopup={opensSheet(fix()) ? "dialog" : undefined} aria-busy={testing() ? "true" : undefined} disabled={testing()} onClick={() => void act()}>
-                  {testing() ? "Testing" : fix()}
+                  {testing() ? t("asks.con.testing") : connectActionWords(fix())}
                 </Btn>
               </Show>
               <button type="button" class="u-btn" data-hold="" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={(e) => void notNow(e)}>
-                <span>Not now</span>
+                <span>{t("asks.w.notNow")}</span>
               </button>
             </Show>
             {props.trail}

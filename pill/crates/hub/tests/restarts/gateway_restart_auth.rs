@@ -36,7 +36,7 @@ const MOST: usize = pill_hub::runner::MAX_TRANSIENT_RESUMES as usize;
 const WAITS: &[(&str, &str)] = &[("PILL_HUB_RETRY_LEAST_MS", "100"), ("PILL_HUB_RETRY_MS", "400")];
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn) -> StartTurn {

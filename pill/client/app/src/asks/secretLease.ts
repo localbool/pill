@@ -12,6 +12,8 @@
 
 import { clean } from "./preflightApproval";
 import type { PlatformKind } from "../platform/types";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -120,27 +122,27 @@ export function runningUntil(l: Pick<SecretLease, "vaultUnlockedUntil" | "leaseE
 export function phaseWord(phase: LeasePhase): { word: string; tone: "ok" | "fault" | "quiet" } {
   switch (phase) {
     case "locked":
-      return { word: "Vault locked", tone: "quiet" };
+      return { word: t("inbox.lease.locked"), tone: "quiet" };
     case "unlocking":
-      return { word: "Unlocking", tone: "quiet" };
+      return { word: t("inbox.lease.unlocking"), tone: "quiet" };
     case "unlocked":
-      return { word: "Vault unlocked", tone: "ok" };
+      return { word: t("inbox.lease.unlocked"), tone: "ok" };
     case "error":
-      return { word: "Vault unreachable", tone: "fault" };
+      return { word: t("inbox.lease.unreachable"), tone: "fault" };
     case "pending":
-      return { word: "Issuing lease", tone: "quiet" };
+      return { word: t("inbox.lease.issuing"), tone: "quiet" };
     case "active":
-      return { word: "Lease active", tone: "ok" };
+      return { word: t("inbox.lease.active"), tone: "ok" };
     case "used":
-      return { word: "Used", tone: "ok" };
+      return { word: t("inbox.lease.used"), tone: "ok" };
     case "expired":
-      return { word: "Expired", tone: "fault" };
+      return { word: t("inbox.expired"), tone: "fault" };
     case "revoked":
-      return { word: "Revoked", tone: "fault" };
+      return { word: t("inbox.lease.revoked"), tone: "fault" };
     case "denied":
-      return { word: "Denied", tone: "fault" };
+      return { word: t("inbox.lease.denied"), tone: "fault" };
     case "words":
-      return { word: "Answered in words", tone: "quiet" };
+      return { word: t("inbox.inWords"), tone: "quiet" };
   }
 }
 
@@ -154,8 +156,8 @@ export function ttlWords(secs: number): string {
   const all = Math.round(secs / 60);
   const h = Math.floor(all / 60);
   const m = all % 60;
-  if (!h) return `${m} min`;
-  return m ? `${h} h ${m} min` : `${h} h`;
+  if (!h) return t("inbox.lease.min", { m });
+  return m ? t("inbox.lease.hours", { h, m }) : t("inbox.lease.h", { h });
 }
 
 /**
@@ -199,8 +201,8 @@ export function verifiedVia(v: Verifier): VerifiedVia | undefined {
 export type UnlockPlan = { prompt: boolean; via: VerifiedVia | undefined } | { refuse: string };
 
 export function unlockPlan(v: Verifier): UnlockPlan {
-  if (v.via === "checking") return { refuse: "Checking this device" };
-  if (v.via === "none") return { refuse: "Set a device passcode first" };
+  if (v.via === "checking") return { refuse: t("inbox.lease.checking") };
+  if (v.via === "none") return { refuse: t("inbox.lease.setPasscode") };
   if (v.via === "session") return { prompt: false, via: undefined };
   return { prompt: true, via: verifiedVia(v) };
 }
@@ -208,26 +210,26 @@ export function unlockPlan(v: Verifier): UnlockPlan {
 /** After the device's prompt: send the unlock, or stay refused (never a quieter way in; the next press prompts again). */
 export function afterPrompt(plan: UnlockPlan, verified: boolean): { send: true; via: VerifiedVia | undefined } | { send: false; why: string } {
   if ("refuse" in plan) return { send: false, why: plan.refuse };
-  if (plan.prompt && !verified) return { send: false, why: "Not verified" };
+  if (plan.prompt && !verified) return { send: false, why: t("inbox.lease.notVerified") };
   return { send: true, via: plan.via };
 }
 
 /** The unlock button's full name, as the way this device proves its owner says it (its words read `Unlock`). */
 export function unlockLabel(v: Verifier): string {
-  if (v.via === "biometric") return v.name === "Biometrics" ? "Unlock with biometrics" : `Unlock with ${v.name}`;
-  if (v.via === "passcode") return "Unlock with passcode";
-  return "Unlock";
+  if (v.via === "biometric") return v.name === "Biometrics" ? t("inbox.lease.biometrics") : t("inbox.lease.unlockWith", { what: v.name });
+  if (v.via === "passcode") return t("inbox.lease.withPasscode");
+  return t("inbox.lease.unlock");
 }
 
 /** The device's own check, as a chip beside the credential on a native shell: `Face ID`, `Passcode`; none elsewhere. */
 export function verifierChip(v: Verifier): string {
-  if (v.via === "biometric") return v.name;
-  if (v.via === "passcode") return "Passcode";
+  if (v.via === "biometric") return v.name === "Biometrics" ? t("inbox.lease.biometricsChip") : v.name;
+  if (v.via === "passcode") return t("inbox.lease.passcode");
   return "";
 }
 
 /** What is said in place of a vault's unlock where the hub does not offer it (`vault_lease` in `features.ts`). */
-export const NOT_OFFERED = "Cannot unlock yet";
+export const NOT_OFFERED = (): string => t("inbox.lease.cannot");
 
 /** The vaults whose unlock is a token (`BAO_TOKEN`), not a master password. */
 const TOKEN_VAULTS: readonly string[] = ["openbao"];
@@ -249,7 +251,7 @@ export function vaultProfileName(l: Pick<SecretLease, "vaultIntegration" | "vaul
 }
 
 /** What the vault is unlocked with, as the field names it: OpenBao's `Unlock token`, else a `Master password`. */
-export const credentialWord = (vaultIntegration: string): string => (TOKEN_VAULTS.includes(vaultIntegration.trim().toLowerCase()) ? "Unlock token" : "Master password");
+export const credentialWord = (vaultIntegration: string): string => (TOKEN_VAULTS.includes(vaultIntegration.trim().toLowerCase()) ? t("inbox.lease.token") : t("inbox.lease.master"));
 
 /** The longest credential the field takes: a vault's master password or token is never longer. */
 export const CREDENTIAL_MAX = 4096;
@@ -258,17 +260,17 @@ export const CREDENTIAL_MAX = 4096;
 export const credentialReady = (credential: string): boolean => credential.length > 0 && credential.length <= CREDENTIAL_MAX;
 
 /** The chip an open lease part carries: the vault locks again as soon as the one item is fetched. */
-export const AUTO_LOCK = "Auto-locks after approval";
+export const AUTO_LOCK = (): string => t("inbox.lease.autoLock");
 
 /** Whether the vault stands locked now: anything but an unlock whose end is still ahead. */
 export const vaultShut = (l: Pick<SecretLease, "vaultState" | "vaultUnlockedUntil">, now: number): boolean =>
   !(l.vaultState === "unlocked" && l.vaultUnlockedUntil !== null && l.vaultUnlockedUntil > now);
 
 /** What a row in Inbox prints for one: no tick, it is unlocked and approved on its ask. */
-export const LEASE_ROW = "Vault lease";
+export const LEASE_ROW = (): string => t("inbox.lease.row");
 
 /** Its heading where the asker gave no question of their own. */
-export const leaseHeading = (l: Pick<SecretLease, "itemName">): string => (l.itemName ? `Lease ${l.itemName}?` : "Lease one vault item?");
+export const leaseHeading = (l: Pick<SecretLease, "itemName">): string => (l.itemName ? t("inbox.lease.ask", { item: l.itemName }) : t("inbox.lease.askOne"));
 
 /** What a settled one's answer says, in the card's one line. */
 export function leaseDoneLine(part: unknown, now = Date.now()): string {

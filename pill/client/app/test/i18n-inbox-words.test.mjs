@@ -1,0 +1,83 @@
+// The Inbox, the assistant, the board, the wiki and the roles in Chinese (wave I3), where a sentence is more than a key
+// looked up: one with a name drawn in it, a toast's verb, a refusal the app acts on by its words, a move's fault.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadMany } from "./ts.mjs";
+
+const [Current, Said, Toast, Refusal, Words, Ago, Facts, Row, Logic, InApp, Setup, Simplified, Traditional] = await loadMany(
+  ["i18n/current", "asks/saidWith", "asks/askToast", "asks/refusal", "wiki/words", "hive/agoSaid", "asks/factWords", "asks/rowAnswer", "assistant/logic", "chat/inApp", "assistant/setup/setupWords", "i18n/catalogs/zh-CN/index", "i18n/catalogs/zh-TW/index"],
+  // The Chinese is a chunk of the build's; here it is the catalogs themselves.
+  { "./catalogs": "const wordsOf = (locale, namespace) => globalThis.__words[locale]?.[namespace];" },
+);
+globalThis.__words = { "zh-CN": Simplified.words, "zh-TW": Traditional.words };
+let locale = "en";
+Current.localeReadBy(() => locale);
+/** What `say` says in each language. */
+const each = (say) => ["en", "zh-CN", "zh-TW"].map((l) => ((locale = l), say()));
+
+test("a sentence keeps what is drawn in it wherever the language puts it, and more than one apart", () => {
+  const sentence = `Move ${Said.marked(0, "a.pdf")} to ${Said.marked(1, "发布")}.`;
+  assert.deepEqual(Said.piecesOf(sentence), [
+    { at: null, text: "Move " }, { at: 0, text: "a.pdf" }, { at: null, text: " to " }, { at: 1, text: "发布" }, { at: null, text: "." },
+  ]);
+  const turned = `到${Said.marked(1, "b")}：${Said.marked(0, "a")}`;
+  assert.deepEqual(Said.piecesOf(turned).filter((p) => p.at !== null), [{ at: 1, text: "b" }, { at: 0, text: "a" }]);
+  // A name that holds the mark itself loses it, and never splits its sentence.
+  assert.deepEqual(Said.piecesOf(Said.marked(0, "x\ufeffy")), [{ at: 0, text: "xy" }]);
+  assert.deepEqual(Said.piecesOf("plain"), [{ at: null, text: "plain" }]);
+});
+
+test("a hub's field and plain value are said in words, and what it does not know as the hub said it", () => {
+  locale = "en";
+  for (const label of ["When to use", "At once", "Prompt cache lifetime", "A newer field"]) assert.equal(Facts.factLabel(label), label);
+  for (const value of ["None", "On", "default model", "toString", "gpt-6.1"]) assert.equal(Facts.factValue(value), value);
+  assert.deepEqual(each(() => Facts.factLabel("When to use")), ["When to use", "使用场景", "使用時機"]);
+  assert.deepEqual(each(() => Facts.factLabel("A newer field")), ["A newer field", "A newer field", "A newer field"]);
+});
+
+test("what acts on a refusal by its words does so in every language", () => {
+  for (const [reason, kind] of [["the ask was withdrawn", "conflict"], ["timed out", "offline"], ["this part was updated while you were answering", "rewritten"], ["nonsense", "refused"]])
+    assert.deepEqual(each(() => Refusal.faultKindOf(Refusal.refusalWords(reason))), [kind, kind, kind], reason);
+  assert.deepEqual(each(() => Refusal.secretRefusal("this ask is for another member", null, { name: "KEY", who: "Hive", exists: false }).keep), [false, false, false]);
+});
+
+test("a toast names what was answered, its quotes the region's, a verb the title opens with said once", () => {
+  const said = (title, approve = true) => each(() => Toast.toastText([{ title, approve, kind: "approval" }]));
+  assert.deepEqual(said("Approve the brief"), ["Approved “the brief”", "已批准“the brief”", "已核准「the brief」"]);
+  assert.deepEqual(said("Deploy", false), ["Declined “Deploy”", "已拒绝“Deploy”", "已拒絕「Deploy」"]);
+  assert.deepEqual(each(() => Toast.toastText([{ title: "a", approve: true }, { title: "b", approve: true }])), ["Approved 2 asks", "已批准 2 个请求", "已核准 2 個請求"]);
+});
+
+test("a time is said once: Chinese has no second word for ago, and days are the region's", () => {
+  assert.deepEqual(each(() => Ago.agoSaid("now")), ["just now", "刚刚", "剛剛"]);
+  assert.equal(((locale = "en"), Ago.agoSaid("9 min")), "9 min ago");
+  assert.equal(((locale = "zh-CN"), Ago.agoSaid("9 分钟前")), "9 分钟前");
+  const now = new Date(2026, 11, 28, 12).getTime();
+  const day = 86_400_000;
+  assert.deepEqual(each(() => InApp.dayWord(now - day, now)), ["Yesterday", "昨天", "昨天"]);
+  assert.deepEqual(each(() => InApp.dayWord(now - 3 * day, now)), ["Friday", "周五", "週五"]);
+  assert.deepEqual(each(() => Logic.dayMonth(now)), ["28 Dec", "12月28日", "12月28日"]);
+});
+
+test("the channel wizard's sentences stand on their own: no English article, no space after a Chinese full stop", () => {
+  const e = { name: "Telegram", via: null, auth: [{ name: "token", kind: "secret", label: "Bot token", required: true }], settings: [], line_setting: null };
+  assert.deepEqual(each(() => Setup.emptyField(e.auth[0])), ["Paste the bot token first.", "先粘贴“Bot token”。", "先貼上「Bot token」。"]);
+  assert.deepEqual(each(() => Setup.checkTrouble(e, { ok: false, error_kind: "unreachable" }).under), [
+    "Telegram did not answer. Check the connection, then try again.", "Telegram 没有回应。请检查连接，然后重试。", "Telegram 沒有回應。請檢查連線，然後再試一次。",
+  ]);
+});
+
+test("a row that cannot be answered says why, and is told by those words in every language", () => {
+  const ask = { id: "ask_1", parts: [{ id: "p", spec: { kind: "secret", name: "KEY" } }] };
+  each(() => assert.equal(Row.rowAnswer(ask, () => ({})).why, Row.SECRET_ROW()));
+});
+
+test("a move is refused by what is wrong with it, not by its English", () => {
+  const pages = [{ slug: "a" }, { slug: "b/c" }];
+  each(() => assert.equal(Words.moveFault("a", "b/c", pages).kind, "taken"));
+  assert.equal(Words.moveFault("b", "b/d", pages, true).kind, "itself");
+  assert.equal(Words.moveFault("a", "x".repeat(400), pages).kind, "too_far");
+  assert.equal(Words.moveFault("a", "z", pages), null);
+  assert.equal(Words.pickProblem("a", "b", "c", pages).off, true);
+});

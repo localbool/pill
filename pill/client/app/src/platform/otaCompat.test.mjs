@@ -69,6 +69,7 @@ const ANSWERS = {
   otaRollbackToBundled: { rolledBack: true },
   clipboardWrite: { ok: true },
   clipboardRead: { status: "ok", text: "words" },
+  buildNotices: { notices: [{ file: "NOTICES-app.txt", name: "App", text: "words" }] },
 };
 ANSWERS.otaCheckNow = ANSWERS.otaGetState;
 
@@ -164,6 +165,8 @@ const FALLBACK = {
   otaRollbackToBundled: [(b) => b.otaRollbackToBundled(), { rolledBack: false }],
   clipboardWrite: [async (b) => (await b.clipboard?.write("words", true)) ?? null, null],
   clipboardRead: [async (b) => (await b.clipboard?.read()) ?? null, null],
+  // No row for them in Open Source Licenses, and nothing said.
+  buildNotices: [async (b) => (await b.notices?.()) ?? [], []],
 };
 /** `fallback_safe`, and called by nothing in the web app: a case is needed as soon as one is. */
 const UNUSED = [];

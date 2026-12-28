@@ -50,10 +50,12 @@ import type { About } from "./askToast";
 import { ALREADY_ANSWERED, ALREADY_WITHDRAWN, NOT_DISMISSED, dismissRefusal, faultKindOf } from "./refusal";
 import { noteToSend, sendWithdraw } from "./withdrawAsk";
 import "./dismiss.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export { ALREADY_ANSWERED, ALREADY_WITHDRAWN, dismissRefusal };
 export const NOT_SENT = NOT_DISMISSED;
-export const DONE = "Ask dismissed";
+export const DONE = (): string => t("asks.dis.done");
 /** The note the hub keeps on an ask withdrawn because its thread was archived (`thread.archive`). */
 const ARCHIVED = "its thread was archived";
 
@@ -62,8 +64,8 @@ const ARCHIVED = "its thread was archived";
  * member viewed it (`raised.by.kind == "page"`, Sidebar Pages S4) is the View's: no thread, no role.
  */
 export function askerName(thread: Row | null | undefined, role: Row | null | undefined, ask?: Row | null): string {
-  if (str((((ask?.raised ?? {}) as Row).by as Row | null | undefined)?.kind) === "page") return "The view";
-  return cap(str(role?.name)) || (str(thread?.project) ? "Hive" : "The assistant");
+  if (str((((ask?.raised ?? {}) as Row).by as Row | null | undefined)?.kind) === "page") return t("asks.dis.theView");
+  return cap(str(role?.name)) || (str(thread?.project) ? "Hive" : t("asks.dis.assistant"));
 }
 
 /**
@@ -90,11 +92,11 @@ type DismissFacts = { asker: string; blocking: boolean; settled: boolean; midTur
 /** What dismissing does for this ask, said before it is done, then that it cannot be undone. What a note does is
  * the hint's to say (`dismissHint`), never this line's too. */
 export function dismissLine(f: DismissFacts): string {
-  const asker = f.asker || "The assistant";
-  if (f.settled) return "Its thread was settled. If the thread is restored, this ask does not come back. This cannot be undone.";
-  if (f.midTurn) return `${asker} is working and waiting on this. Dismissing lets it carry on with no answer: a permission counts as not given. This cannot be undone.`;
-  if (f.blocking) return `${asker} is waiting on this. Dismissing ends the wait with no answer. This cannot be undone.`;
-  return "It leaves your Inbox with no answer. This cannot be undone.";
+  const asker = f.asker || t("asks.dis.assistant");
+  if (f.settled) return t("asks.dis.settled");
+  if (f.midTurn) return t("asks.dis.midTurn", { who: asker });
+  if (f.blocking) return t("asks.dis.blocking", { who: asker });
+  return t("asks.dis.leaves");
 }
 
 /**
@@ -102,14 +104,14 @@ export function dismissLine(f: DismissFacts): string {
  * or a reference), so what it does, and never that blank dismisses quietly.
  */
 export function dismissHint(f: DismissFacts, has = false): string {
-  const asker = f.asker || "The assistant";
+  const asker = f.asker || t("asks.dis.assistant");
   // Inside a sentence the assistant is not a name.
-  const inLine = asker === "The assistant" || asker === "The view" ? asker.toLowerCase() : asker;
-  if (f.settled) return "Kept with the ask.";
-  if (has) return f.midTurn ? "Steers the running turn." : f.blocking ? "Wakes the thread with this note." : `Wakes ${inLine} with this note.`;
-  if (f.midTurn) return "Add a note to steer the running turn, or leave blank to dismiss quietly.";
-  if (f.blocking) return "Add a note to wake the thread with instructions, or leave blank to dismiss quietly.";
-  return `Add a note to wake ${inLine}, or leave blank to dismiss quietly.`;
+  const inLine = asker === t("asks.dis.assistant") || asker === t("asks.dis.theView") ? asker.toLowerCase() : asker;
+  if (f.settled) return t("asks.dis.kept");
+  if (has) return f.midTurn ? t("asks.dis.steers") : f.blocking ? t("asks.dis.wakesThread") : t("asks.dis.wakes", { who: inLine });
+  if (f.midTurn) return t("asks.dis.hintSteer");
+  if (f.blocking) return t("asks.dis.hintThread");
+  return t("asks.dis.hintWho", { who: inLine });
 }
 
 /**
@@ -125,8 +127,8 @@ export function isDismissal(withdrawn: Row | null | undefined): boolean {
 /** The word for a closed ask's state: one state on the wire (`withdrawn`), two words on screen. */
 export function stateWord(ask: Row | null | undefined): string {
   const s = str(ask?.state);
-  if (s === "answered") return "Answered";
-  if (s === "withdrawn") return isDismissal(ask?.withdrawn as Row | undefined) ? "Dismissed" : "Withdrawn";
+  if (s === "answered") return t("asks.answered");
+  if (s === "withdrawn") return isDismissal(ask?.withdrawn as Row | undefined) ? t("asks.dis.dismissed") : t("asks.dis.withdrawn");
   return "";
 }
 
@@ -145,15 +147,15 @@ export function withdrawnWords(
   const by = (w.by ?? {}) as Row;
   const note = str(w.note).trim();
   // Withdrawn with its thread, whoever settled it: said in the app's words.
-  if (w.explicit !== true && note === ARCHIVED) return { who: "", note: "Its thread was settled, so this ask was withdrawn.", label: "" };
+  if (w.explicit !== true && note === ARCHIVED) return { who: "", note: t("asks.dis.settledNote"), label: "" };
   if (!isDismissal(w)) return { who: "", note, label: "" };
   const member = str(by.member);
   const mine = !!member && member === me;
-  const named = mine ? "You" : name(member) || "A member";
+  const named = mine ? t("asks.w.you") : name(member) || t("asks.aMember");
   // "2 min ago", "just now"; past a week a bare date, said "on 9 Dec".
   const when = agoWords(Number(w.at) || null, now);
-  const said = !when ? "" : when === "just now" || when.endsWith(" ago") ? ` ${when}` : ` on ${when}`;
-  return { who: `${named} dismissed this ask${said}`, note, label: mine ? "Your note" : `${named}\u2019s note` };
+  const relative = when === "just now" || /(?: ago|前|刚刚|剛剛)$/.test(when);
+  return { who: !when ? t("asks.dis.by", { who: named }) : t(relative ? "asks.dis.byAgo" : "asks.dis.byOn", { who: named, when }), note, label: mine ? t("asks.dis.yourNote") : t("asks.dis.noteOf", { who: named }) };
 }
 
 // ---- The window, mounted once ----
@@ -188,16 +190,16 @@ export interface Dismissing {
 export function dismissAbout(a: Row, thread: Row | null | undefined): About {
   // The ask's project, else its thread's (as the copy holds it), so Open thread never lands at Home by mistake.
   const threadId = str(a.thread) || null;
-  const t = thread ?? (threadId ? the().row("thread", threadId) : null);
-  const project = str(a.project) || str(t?.project) || null;
+  const x = thread ?? (threadId ? the().row("thread", threadId) : null);
+  const project = str(a.project) || str(x?.project) || null;
   return {
-    title: str(a.title) || "Ask",
+    title: str(a.title) || t("asks.ask"),
     approve: false,
     ask: str(a.id) || undefined,
     thread: threadId,
-    threadTitle: str(t?.title) || undefined,
+    threadTitle: str(x?.title) || undefined,
     project,
-    projectName: project ? str(the().row("project", project)?.name) || undefined : "Home",
+    projectName: project ? str(the().row("project", project)?.name) || undefined : t("asks.home"),
   };
 }
 
@@ -333,7 +335,7 @@ function closing(d: { cancel: () => void }): void {
  * which comes after the screen moved on: it waits for a toast with a live Undo to go, never takes it away (`sayFault`).
  */
 function said(text: string, about: About[]): void {
-  if (text === DONE) showToast({ text, taken: [], asks: [], reopen: null, ticks: false, dismissed: true }, about);
+  if (text === DONE()) showToast({ text, taken: [], asks: [], reopen: null, ticks: false, dismissed: true }, about);
   else sayFault({ text, taken: [], asks: [], reopen: null, ticks: false, tone: "fault", fault: faultKindOf(text) }, about);
 }
 
@@ -350,7 +352,7 @@ function dismiss(): void {
   setWhy("");
   // No line: sent now it would wait, unanswered, for the line to come back. Nothing is sent; the note stays.
   if (!lineOpen()) {
-    setWhy(NOT_SENT);
+    setWhy(NOT_SENT());
     // With a phone's keys up it is said under the pinned buttons: brought over them.
     requestAnimationFrame(() => document.querySelector(".akd-er")?.scrollIntoView({ block: "nearest" }));
     return;
@@ -371,7 +373,7 @@ function dismiss(): void {
   const at = typeof document !== "undefined" ? document.activeElement : null;
   if (places && at instanceof HTMLElement && at.closest(".akd")) at.blur();
   setDismissing(null);
-  said(DONE, about);
+  said(DONE(), about);
   d.onDone?.();
   void pending.then((res) => {
     flying.delete(d.ask);
@@ -457,11 +459,11 @@ function Question(props: { d: Dismissing }): JSX.Element {
   );
   return (
     <div class="akd-in" onDragEnter={zone.onDragEnter} onDragOver={zone.onDragOver} onDragLeave={zone.onDragLeave} onDrop={zone.onDrop} onPaste={zone.onPaste}>
-      <DialogTitle class="akd-t">Dismiss this ask?</DialogTitle>
+      <DialogTitle class="akd-t">{t("asks.dis.askTitle")}</DialogTitle>
       <DialogDescription class="q akd-q">{dismissLine(props.d)}</DialogDescription>
       <div class="akd-f">
         <label class="akd-l" for="akd-n">
-          Note (optional)
+          {t("asks.dis.note")}
         </label>
         <div ref={(el) => (row = el)} class={{ "akd-r": true, "vcb-rec": mic.on() }} style={{ "min-height": tall() ? `${tall()}px` : undefined }} data-voice-phase={mic.on() ? mic.phase() : undefined} data-drag={carries() && zone.over() ? "" : undefined}>
           <textarea
@@ -501,7 +503,7 @@ function Question(props: { d: Dismissing }): JSX.Element {
           <VoiceBar host={mic} field={() => field} />
         </div>
         <VoiceNotice host={mic} />
-        <NoteChips ask={id()} part={DISMISS_NOTE} said={notTaken()} back={() => field} class="akd-ch" label="Attached to your note" still />
+        <NoteChips ask={id()} part={DISMISS_NOTE} said={notTaken()} back={() => field} class="akd-ch" label={t("asks.dis.attached")} still />
       </div>
       <p class="q akd-h" id="akd-h">
         {dismissHint(props.d, !!held().note?.trim() || carriesNote(held()) || going())}
@@ -513,10 +515,10 @@ function Question(props: { d: Dismissing }): JSX.Element {
       </Show>
       <div class="akd-b">
         <button type="button" class="btn akd-keep" onClick={() => keep()}>
-          Keep ask
+          {t("asks.dis.keep")}
         </button>
         <button type="button" class="btn pri dng akd-go" disabled={going() || mic.on()} onClick={() => dismiss()}>
-          {going() ? NOTE_UPLOADING : "Dismiss ask"}
+          {going() ? NOTE_UPLOADING() : t("asks.dis.do")}
         </button>
       </div>
     </div>
@@ -600,29 +602,29 @@ export function AskMoreMenu(props: MoreArgs & {
           }
         }}
       >
-        <MenuTrigger class={`ib akd-more ${props.class ?? ""}`.trim()} aria-label={props.label ?? "More"} title="More" ref={(el: HTMLElement) => (trigger = el)}>
+        <MenuTrigger class={`ib akd-more ${props.class ?? ""}`.trim()} aria-label={props.label ?? t("asks.w.more")} title={t("asks.w.more")} ref={(el: HTMLElement) => (trigger = el)}>
           <Ic i="i-more" class="ic s" />
         </MenuTrigger>
         <MenuContent class={sheet() ? "u-menu u-menu-sheet u-on-float akd-menu" : "pop upop akd-menu"} side="bottom" align="end" sideOffset={4} collisionPadding={8}>
           <Show when={props.restore}>
             <MenuItem class={line()} value="restore">
-              <span class="u-menu-l">Restore thread</span>
+              <span class="u-menu-l">{t("asks.dis.restore")}</span>
             </MenuItem>
           </Show>
           {/* Its own window (Wave N3): never on a phone, nor in its own pop-out. */}
           <Show when={offersPopout(`ask:${str(props.ask.id)}`)}>
             <MenuItem class={line()} value="popout">
               <Ic i="i-open-app" class="u-ic" />
-              <span class="u-menu-l">Open in new window</span>
+              <span class="u-menu-l">{t("asks.openWindow")}</span>
               <span class="mt num">{popoutShortcutLabel()}</span>
             </MenuItem>
           </Show>
           <MenuItem class={line()} value="copy">
             <Ic i="i-copy" class="u-ic" />
-            <span class="u-menu-l">Copy ID</span>
+            <span class="u-menu-l">{t("asks.copyId")}</span>
           </MenuItem>
           <MenuItem class={`${line()} sep`} value="dismiss">
-            <span class="u-menu-l">Dismiss ask</span>
+            <span class="u-menu-l">{t("asks.dis.do")}</span>
           </MenuItem>
         </MenuContent>
       </Menu>
@@ -646,7 +648,7 @@ export function Dismissed(props: { ask: Row | null | undefined; id?: string; cla
   const carried = () => !!savedNoteFiles(withdrawn()) || savedRefs(withdrawn()).length > 0;
   return (
     <Show when={str(props.ask?.state) === "withdrawn" && (words().who || note() || carried())}>
-      <div id={props.id} ref={(el: HTMLElement) => props.ref?.(el)} class={`${props.class ?? "akd-wd"} akd-blk`} role="note" aria-label={words().who ? "Dismissed" : undefined} tabindex="-1">
+      <div id={props.id} ref={(el: HTMLElement) => props.ref?.(el)} class={`${props.class ?? "akd-wd"} akd-blk`} role="note" aria-label={words().who ? t("asks.dis.dismissed") : undefined} tabindex="-1">
         <Show when={words().who}>
           <p class="akd-by">{words().who}</p>
         </Show>

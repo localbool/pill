@@ -6,6 +6,7 @@ import { Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { rootBack, rootBackTo } from "../shell/wideBack";
+import { t } from "../i18n/t";
 import { Ic } from "../ui";
 import { Notices, WaitingOnYou, WorkingNow } from "./Glance";
 
@@ -16,12 +17,12 @@ export function HomeOverview(): JSX.Element {
     <div class="main nar dk s10e pjo" aria-labelledby="ho-t" onScroll={(e) => setUnder(e.currentTarget.scrollTop > 2)}>
       <header class="pgh wrh ho-bar" data-under={under() ? "1" : undefined}>
         <Show when={rootBack()}>
-          <button type="button" class="ib" aria-label={`Back to ${rootBackTo()}`} title={`Back to ${rootBackTo()}`} onClick={() => rootBack()?.()}>
+          <button type="button" class="ib" aria-label={t("common.kit.backTo", { place: rootBackTo() })} title={t("common.kit.backTo", { place: rootBackTo() })} onClick={() => rootBack()?.()}>
             <Ic i="i-back" />
           </button>
         </Show>
         <h1 class="tt who" id="ho-t">
-          Overview
+          {t("common.overview")}
         </h1>
         <SyncChromeStatus />
       </header>

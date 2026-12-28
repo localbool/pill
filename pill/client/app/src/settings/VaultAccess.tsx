@@ -173,7 +173,8 @@ function Cap(props: { id: string; name: string; grant: PolicyGrant; onChange: (c
   return (
     <span class="vt-cap">
       <span class="vt-cap-in">
-        <label class="vt-cap-n" for={`${props.id}-cap`}>
+        {/* Its press keeps the focus where it is: the amount left for a moment would save itself half typed. */}
+        <label class="vt-cap-n" for={`${props.id}-cap`} onMouseDown={(e) => e.preventDefault()}>
           Limit <span>per use</span>
         </label>
         <input

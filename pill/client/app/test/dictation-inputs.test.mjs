@@ -15,9 +15,10 @@ import assert from "node:assert/strict";
 import { readFileSync, statSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const SRC = (p) => readFileSync(resolve(HERE, "../src", p), "utf8");
+const SRC = (p) => asEnglish(readFileSync(resolve(HERE, "../src", p), "utf8"));
 const HUB = resolve(HERE, "../../../target/release/pill-hub");
 const canDrive =
   !!process.env.CHROME &&

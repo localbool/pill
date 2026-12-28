@@ -58,6 +58,11 @@ const SENTENCE = /\b[a-z]{5,}/;
 /** Marks what a text is found by: its own name where it `opens` with it, a title between two rules or set in the middle,
  * and each part's name. */
 function markHeads({ lines }: Paragraph, opens: boolean): void {
+  // One text under several names (the notices in Google's libraries): between two rules, a short line for each.
+  if (lines.length > 3 && lines[0]!.kind === "rule" && lines.at(-1)!.kind === "rule") {
+    const names = lines.slice(1, -1);
+    if (names.every((l) => l.kind === "text" && l.text.trim().length <= 72 && !/[.,;:]$/.test(l.text.trim()))) for (const l of names) l.head = l.text.length;
+  }
   lines.forEach((l, i) => {
     if (l.kind === "rule" || (i > 0 && lines[i - 1]!.kind !== "rule")) return;
     const said = l.text.trim();

@@ -4,6 +4,8 @@
 import { giveSharedWords } from "../platform/shareHandoff";
 import { seedNewDraft } from "../deliverables/threadBrief";
 import type { ProjectChoice } from "./order";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 
 /** One offer: its row's words and where its thread starts (a project's Hive, or null for the assistant at Home). */
 export interface StartOffer {
@@ -28,8 +30,8 @@ export function startOffers(o: {
   const project = o.choice.kind === "project" ? o.choice.id : o.choice.kind === "home" ? null : o.here;
   const named = project ? o.projectName(project) : "";
   return [
-    ...(project && named ? [{ id: project, name: `Message Hive in ${named}`, to: project }] : []),
-    { id: "home", name: `Message ${o.assistant}`, to: null },
+    ...(project && named ? [{ id: project, name: t("panels.search.start.hive", { project: named }), to: project }] : []),
+    { id: "home", name: t("panels.search.start.assistant", { assistant: o.assistant }), to: null },
   ];
 }
 

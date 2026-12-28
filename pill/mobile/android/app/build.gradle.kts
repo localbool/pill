@@ -1,3 +1,7 @@
+import java.nio.ByteBuffer
+import java.util.TreeSet
+import java.util.zip.ZipFile
+
 // Kotlin: AGP 9 compiles Kotlin itself (built-in Kotlin, on by default, with its bundled Kotlin Gradle plugin), so
 // 'org.jetbrains.kotlin.android' is not applied; applying it alongside AGP 9 is a build error.
 plugins {
@@ -113,6 +117,8 @@ android {
     if (chinese) sourceSets.getByName("main").res.directories.add("src/chinese/res")
     // JVM tests live in src/test/kotlin; main code stays in src/main/java, which Kotlin compiles too.
     sourceSets.getByName("test").kotlin.directories.add("src/test/kotlin")
+    // The JVM tests read what each flavor's APK gets as its assets (`BuildNoticesTest`).
+    testOptions.unitTests.isIncludeAndroidResources = true
     signingConfigs {
         if (releaseKeystore != null) {
             create("release") {
@@ -130,6 +136,76 @@ android {
             if (releaseKeystore != null) signingConfig = signingConfigs.getByName("release")
             vcsInfo.include = false
         }
+    }
+}
+
+/**
+ * Writes the open-source notices Google ships inside its own libraries (`third_party_licenses.txt`, and the `.json` that says
+ * where in it each one is) as one text. Every library is looked in, whoever's it is: Firebase brings in some under other
+ * names than its own (`com.google.android.datatransport`), and the next one is not to be missed. Each licence is given once, whole, under every name that has it: two libraries may
+ * give one name different texts (Kotlin's), and then both are there. The same libraries always give the same file.
+ */
+@CacheableTask
+abstract class GoogleNotices : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val libraries: ConfigurableFileCollection
+
+    @get:OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val order = String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder<String>())
+        val namesOf = HashMap<String, TreeSet<String>>()
+        for (library in libraries.files) for ((name, text) in noticesIn(library)) namesOf.getOrPut(text) { TreeSet(order) } += name
+        if (namesOf.isEmpty()) throw GradleException("None of the libraries has a third-party notice: is third_party_licenses.txt still where Google keeps them?")
+        val rule = "=".repeat(80)
+        val sections = namesOf.entries.sortedWith(compareBy<Map.Entry<String, TreeSet<String>>, String>(order) { it.value.first() }.thenBy { it.key })
+        val file = assets.get().file("play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt").asFile
+        file.parentFile.mkdirs()
+        file.writeText(
+            "Upstream third-party open-source notices extracted verbatim from Google Play services and Firebase SDK archives bundled in the Google Play build of Pill.\n" +
+                sections.joinToString("") { (text, names) -> "\n$rule\n${names.joinToString("\n")}\n$rule\n\n$text\n" },
+        )
+    }
+
+    /** Each notice in one library, by name: its words as they are, less the blank lines around them. Most libraries have none. */
+    private fun noticesIn(library: File): List<Pair<String, String>> = ZipFile(library).use { zip ->
+        fun bytes(name: String): ByteArray? = zip.getEntry(name)?.let { entry -> zip.getInputStream(entry).use { it.readBytes() } }
+        fun bad(why: String): Nothing = throw GradleException("${library.name}: $why")
+        val index = bytes("third_party_licenses.json")
+        val texts = bytes("third_party_licenses.txt")
+        if (index == null && texts == null) return@use emptyList()
+        if (index == null || texts == null) bad("only one of third_party_licenses.json and third_party_licenses.txt is there")
+        val entries = groovy.json.JsonSlurper().parse(index, "UTF-8") as? Map<*, *> ?: bad("third_party_licenses.json is not a list of names")
+        if (entries.isEmpty() && texts.isNotEmpty()) bad("third_party_licenses.json names none of the notices in third_party_licenses.txt")
+        entries.map { (name, at) ->
+            // Counted in bytes, not characters.
+            val start = ((at as? Map<*, *>)?.get("start") as? Number)?.toInt() ?: -1
+            val length = ((at as? Map<*, *>)?.get("length") as? Number)?.toInt() ?: -1
+            if (start < 0 || length <= 0 || length > texts.size - start) bad("$name is not where third_party_licenses.json says")
+            val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(texts, start, length)).toString()
+            val words = text.replace("\r\n", "\n").replace('\r', '\n').replace(Regex("^(?:[ \\t]*\n)+"), "").trimEnd()
+            if (words.isEmpty()) bad("$name has no words")
+            name.toString() to words
+        }
+    }
+}
+
+// In the play flavor alone, and never under `public/`: an in-app UI update brings a web client of its own, which has none of
+// this, so the app reads the text out to the page itself (`BuildNotices`).
+androidComponents {
+    onVariants(selector().withFlavor("store" to "play")) { variant ->
+        val notices = tasks.register<GoogleNotices>("generate${variant.name.replaceFirstChar { it.uppercase() }}GoogleNotices") {
+            libraries.from(
+                variant.runtimeConfiguration.incoming.artifactView {
+                    attributes { attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "aar") }
+                    componentFilter { it is ModuleComponentIdentifier }
+                }.files,
+            )
+        }
+        variant.sources.assets!!.addGeneratedSourceDirectory(notices, GoogleNotices::assets)
     }
 }
 

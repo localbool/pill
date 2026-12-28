@@ -7,9 +7,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const NEEDS = readFileSync(resolve(SRC, "asks/NeedsYou.tsx"), "utf8");
+const NEEDS = asEnglish(readFileSync(resolve(SRC, "asks/NeedsYou.tsx"), "utf8"));
 
 // A top-level function's source, from its `function` line to the next top-level declaration.
 const fn = (name) => {
@@ -38,7 +39,7 @@ for (const row of ["AskRowItem", "NoticeRow"]) {
 }
 
 test("an access request always draws its plug, in a narrowed Inbox too", () => {
-  const src = readFileSync(resolve(SRC, "settings/integrations/AccessRequestCard.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(SRC, "settings/integrations/AccessRequestCard.tsx"), "utf8"));
   assert.match(mark(src.slice(src.indexOf("function RequestRow("))), /^\s*<Ic i="i-plug" class="ic s" \/>\s*$/);
 });
 
@@ -56,7 +57,7 @@ test("NoticeRow still names the project in who() only outside a project's own In
   assert.match(src, /<span class="akr-who">\s*<bdi>\{from\.who\(\)\}<\/bdi>\s*<\/span>/);
   // There, the project (or Home) leads only when showProject is on: "{where}, {who}", else the sender alone. A row leaves
   // a project's Hive unsaid beside its project (`rowWho`); the open notice names it.
-  const sheet = readFileSync(resolve(SRC, "asks/NoticeDetailSheet.tsx"), "utf8");
+  const sheet = asEnglish(readFileSync(resolve(SRC, "asks/NoticeDetailSheet.tsx"), "utf8"));
   assert.match(sheet, /const where = project\(\) \? str\(m\.projects\(\)\.find\(\(p\) => str\(p\.id\) === project\(\)\)\?\.name\) \|\| "Project" : "Home";/);
   assert.match(sheet, /return metaWords\(showProject\(\) && where, row \? rowWho\(r, showProject\(\) && !!project\(\)\) : r\);/);
 });

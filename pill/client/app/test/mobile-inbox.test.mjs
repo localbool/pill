@@ -10,9 +10,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inTime } from "./in-time.mjs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
 
 const M = await load("asks/mobileInbox");
@@ -561,7 +562,7 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   // A tab list, its tabs and its panel.
   assert.match(src, /role="tablist"/);
   assert.match(src, /role="tab"/);
-  assert.match(src, /aria-selected=\{tab\(\) === t \? "true" : "false"\}/);
+  assert.match(src, /aria-selected=\{tab\(\) === x \? "true" : "false"\}/);
   assert.match(src, /role="tabpanel"/);
   // The bar holds History's clock alone; the picked tab's own action stands at the tabs' end, beside the tab list and
   // never in it (a tab list holds tabs alone).
@@ -572,7 +573,7 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   const after = strip.slice(strip.indexOf("</For>"));
   assert.match(after, /<\/div>\s*<Show when=\{tab\(\) === "asks" && waits\(\) > 0\}>\s*<Btn kind="quiet" class="mbi-rq"/);
   assert.match(after, /<Show when=\{tab\(\) === "notices" && props\.notices\.length > 0\}>\s*<Btn kind="quiet" class="mbi-clear"/);
-  for (const w of ['"Asks"', '"Notices"', "Clear all", "Open thread", "Dismiss", "Snoozed", "Settled", "Access requests", "Show {fold().hidden} more"]) assert.ok(src.includes(w), w);
+  for (const w of ['"Asks"', '"Notices"', "Clear all", "Open thread", "Dismiss", "Snoozed", "Settled", "Access requests", "{`Show ${fold().hidden} more`}"]) assert.ok(src.includes(w), w);
   // Flat rows: no legacy card, no file drawn in the list, nothing from the desktop's row grid.
   assert.ok(!/class="[^"]*\bsec\b/.test(src), "no .sec");
   assert.ok(!/\bng\b"/.test(src), "no .ng");

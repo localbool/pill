@@ -4,25 +4,35 @@
 import { inboxHistoryActive } from "../asks/historyOffered";
 import { terminalAway } from "../terminal/offered";
 import type { Place } from "../route";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 
 /** The dock's places, in order: Home, the Inbox with its count (ruling 45), New (the one primary action), Search and More. */
 export type DockTab = "home" | "needs" | "new" | "search" | "more";
-export const DOCK_TABS: ReadonlyArray<{ tab: DockTab; label: string; icon: string }> = [
-  { tab: "home", label: "Home", icon: "i-home" },
-  { tab: "needs", label: "Inbox", icon: "h-inbox" },
-  { tab: "new", label: "New", icon: "i-compose" },
-  { tab: "search", label: "Search", icon: "i-search" },
-  { tab: "more", label: "More", icon: "i-more" },
+/** One place by its name in the app's language now: read as it is drawn, so it follows a switch. */
+const dockPlace = (tab: DockTab, name: "common.home" | "common.inbox" | "common.new" | "common.search" | "common.more", icon: string) => ({
+  tab,
+  icon,
+  get label(): string {
+    return t(name);
+  },
+});
+export const DOCK_TABS: ReadonlyArray<{ tab: DockTab; readonly label: string; icon: string }> = [
+  dockPlace("home", "common.home", "i-home"),
+  dockPlace("needs", "common.inbox", "h-inbox"),
+  dockPlace("new", "common.new", "i-compose"),
+  dockPlace("search", "common.search", "i-search"),
+  dockPlace("more", "common.more", "i-more"),
 ];
 
 /** New's name, for where it starts one: a thread at Home, a discussion in a project. */
-export const newName = (project: string | null): string => (project ? "New discussion" : "New thread");
+export const newName = (project: string | null): string => (project ? t("common.newDiscussion") : t("common.newThread"));
 
 /** Home's name, with the assistant's unread In-app messages when there are any ("Home, 3 unread messages"). */
-export const homeName = (n: number): string => (n > 0 ? `Home, ${n} unread ${n === 1 ? "message" : "messages"}` : "Home");
+export const homeName = (n: number): string => (n > 0 ? t(n === 1 ? "shell.side.homeUnread.one" : "shell.side.homeUnread.many", { n: String(n) }) : t("common.home"));
 
 /** The Inbox's name, with its count when there is one ("Inbox, 13"). */
-export const needsName = (n: number): string => (n > 0 ? `Inbox, ${n}` : "Inbox");
+export const needsName = (n: number): string => (n > 0 ? t("shell.dock.inboxCount", { n: String(n) }) : t("common.inbox"));
 
 /** The count drawn on the Inbox: none at zero, "99+" past 99. */
 export const dockCount = (n: number): string | null => (n > 0 ? (n > 99 ? "99+" : String(n)) : null);
@@ -124,7 +134,7 @@ export function homeOf(p: Place): Place {
  * `signal`: what the row says beyond its name, as the sidebar's row says it at desktop width (`MoreSignals`).
  */
 export interface MorePlace {
-  label: string;
+  readonly label: string;
   icon: string;
   to: Place | "settings";
   signal?: keyof MoreSignals;
@@ -132,17 +142,17 @@ export interface MorePlace {
 // Adding a channel is the Assistant's Channels' own (7.1, BUILD_DELTAS 6), never a destination of its own here.
 export const MORE_PLACES: readonly MorePlace[] = [
   // Home's overview, the page a desktop shows beside its list; a project's stays a row of the project's own list.
-  { label: "Overview", icon: "i-overview", to: { project: null, screen: { kind: "overview" } } },
-  { label: "Assistant", icon: "i-bubble", to: { project: null, screen: { kind: "assistant" } }, signal: "waiting" },
-  { label: "Routines", icon: "i-rout", to: { project: null, screen: { kind: "runs" } }, signal: "failed" },
-  { label: "Files", icon: "i-folder", to: { project: null, screen: { kind: "files" } } },
-  { label: "Terminal", icon: "i-term", to: { project: null, screen: { kind: "terminal" } } },
-  { label: "Usage", icon: "i-chart", to: { project: null, screen: { kind: "usage" } } },
+  { get label() { return t("common.overview"); }, icon: "i-overview", to: { project: null, screen: { kind: "overview" } } },
+  { get label() { return t("common.assistant"); }, icon: "i-bubble", to: { project: null, screen: { kind: "assistant" } }, signal: "waiting" },
+  { get label() { return t("common.routines"); }, icon: "i-rout", to: { project: null, screen: { kind: "runs" } }, signal: "failed" },
+  { get label() { return t("common.files"); }, icon: "i-folder", to: { project: null, screen: { kind: "files" } } },
+  { get label() { return t("common.terminal"); }, icon: "i-term", to: { project: null, screen: { kind: "terminal" } } },
+  { get label() { return t("common.usage"); }, icon: "i-chart", to: { project: null, screen: { kind: "usage" } } },
   // Home's All views (Sidebar Pages S4, Hive #22269): the phone's Home column draws no list until a View is pinned, so
   // a hidden or suggested Home View is reached from here (or Search), as a project's is from its sidebar's
   // `All views (N)`, drawn when the project holds a hidden, suggested or past-the-cap row.
-  { label: "Views", icon: "i-layers", to: { project: null, screen: { kind: "views" } } },
-  { label: "Settings", icon: "i-gear", to: "settings" },
+  { get label() { return t("common.views"); }, icon: "i-layers", to: { project: null, screen: { kind: "views" } } },
+  { get label() { return t("common.settings"); }, icon: "i-gear", to: "settings" },
 ];
 
 /** What the More sheet lists now: every place it holds, the Terminal only where the hub offers it. */
@@ -159,15 +169,15 @@ export interface MoreSignals {
 }
 
 /** "1 routine failed", "3 routines failed". */
-const routinesFailed = (n: number): string => `${n} ${n === 1 ? "routine" : "routines"} failed`;
+const routinesFailed = (n: number): string => t(n === 1 ? "shell.dock.routinesFailed.one" : "shell.dock.routinesFailed.many", { n: String(n) });
 
 /**
  * What a More row shows at its end, and its name for a screen reader: a plain count of the senders waiting (the
  * Assistant), or how many routines failed with the outline fault mark (Routines). Null for a row with none, or none now.
  */
 export function moreRowSignal(p: MorePlace, s: MoreSignals): { kind: "count" | "failed"; text: string; name: string } | null {
-  if (p.signal === "waiting" && s.waiting > 0) return { kind: "count", text: dockCount(s.waiting)!, name: `${p.label}, ${s.waiting} waiting for approval` };
-  if (p.signal === "failed" && s.failed > 0) return { kind: "failed", text: `${s.failed} failed`, name: `${p.label}, ${s.failed} failed` };
+  if (p.signal === "waiting" && s.waiting > 0) return { kind: "count", text: dockCount(s.waiting)!, name: t("shell.dock.rowWaiting", { place: p.label, n: String(s.waiting) }) };
+  if (p.signal === "failed" && s.failed > 0) return { kind: "failed", text: t("shell.dock.failed", { n: String(s.failed) }), name: t("shell.dock.rowFailed", { place: p.label, n: String(s.failed) }) };
   return null;
 }
 
@@ -179,8 +189,8 @@ export const moreCount = (s: MoreSignals): string | null => dockCount(s.waiting 
  * ("More, Assistant 2 waiting for approval, 1 routine failed, Home server offline"). Plain "More" when all is quiet.
  */
 export function moreName(s: MoreSignals, health: { well: boolean; fault: string }): string {
-  const said = [...(s.waiting > 0 ? [`Assistant ${s.waiting} waiting for approval`] : []), ...(s.failed > 0 ? [routinesFailed(s.failed)] : []), ...(health.well ? [] : [health.fault || "health issue"])];
-  return said.length ? `More, ${said.join(", ")}` : "More";
+  const said = [...(s.waiting > 0 ? [t("shell.dock.assistantWaiting", { n: String(s.waiting) })] : []), ...(s.failed > 0 ? [routinesFailed(s.failed)] : []), ...(health.well ? [] : [health.fault || t("shell.dock.healthIssue")])];
+  return said.length ? t("shell.dock.moreSaid", { what: said.join(t("shell.dock.and")) }) : t("common.more");
 }
 
 /** The keyboard covers more than this much of the foot: it is up, and the dock steps aside (spec 3.5). */

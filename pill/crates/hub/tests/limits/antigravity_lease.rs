@@ -183,7 +183,7 @@ async fn run(node: &mut StandIn, thread: &ThreadId, turn: &StartTurn, seq: u64, 
 }
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 struct Setup {
@@ -357,7 +357,7 @@ async fn a_turn_turned_away_is_reported_and_tried_again_on_another_account() {
     router.answer(vec![leased("ag-2", "ya29.two")]);
     client.done("thread.send", json!({ "thread": thread, "text": "Once more" }));
     let third = a_turn(&mut node, QUICK).await;
-    let stopped = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false };
+    let stopped = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None };
     run(&mut node, &tid, &third, 5, stopped).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(router.feedback().len(), 1, "a stopped turn was reported");
@@ -382,7 +382,7 @@ async fn a_turn_a_grant_reporting_node_says_no_grant_for_moves_on_unreported() {
     let first = a_turn(&mut node, QUICK).await;
     assert_eq!(token_of(&first), ("pill-router:ag-1".to_owned(), "ya29.one".to_owned()));
     let grant = TurnGrant { account: "pill-router:ag-1".into(), token_digest: TurnGrant::token_digest_of("ya29.one"), auth_rejected: false };
-    run(&mut node, &tid, &first, 1, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: Some(TurnEnd::Done), grant: Some(grant), prompt_persisted: false }).await;
+    run(&mut node, &tid, &first, 1, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: Some(TurnEnd::Done), grant: Some(grant), prompt_persisted: false, turn_id: None }).await;
     wait("the first turn's end", QUICK, || (client.thread(&thread).0["state"] != "running").then_some(()));
     // The next, handed ag-1 again, fails with no grant said, at a limit
     // hours away.
@@ -1605,7 +1605,7 @@ async fn lapsed_on_its_node_runs_again(name: &str, says_grant: bool) {
         let asked = router.leases().len();
         // The broker leases the same account a fresh token once asked.
         router.answer(vec![leased("ag-1", fresh)]);
-        run(&mut node, &tid, &turn, seq, TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: said(&held), prompt_persisted: false }).await;
+        run(&mut node, &tid, &turn, seq, TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: said(&held), prompt_persisted: false, turn_id: None }).await;
         seq += 2;
         let again = a_turn(&mut node, QUICK).await;
         assert_eq!(again.thread, tid, "{error}");
@@ -1614,7 +1614,7 @@ async fn lapsed_on_its_node_runs_again(name: &str, says_grant: bool) {
         assert_eq!(leases.len(), asked + 1, "asked once for the run again: {error}: {leases:?}");
         assert_eq!(leases.last().map(left_out), Some(Vec::<String>::new()), "no account left out: {error}");
         assert!(router.feedback().is_empty(), "never reported: {error}: {:?}", router.feedback());
-        run(&mut node, &tid, &again, seq, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: said(fresh), prompt_persisted: false }).await;
+        run(&mut node, &tid, &again, seq, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: said(fresh), prompt_persisted: false, turn_id: None }).await;
         seq += 2;
         let row = wait("the run again's end", QUICK, || {
             let (row, _) = client.thread(&thread);

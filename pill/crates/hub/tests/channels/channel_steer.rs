@@ -565,7 +565,7 @@ async fn an_owner_line_steer_held_by_a_limit_runs_right_after_the_turn_run_again
     line.says("@owner", "m1", "Plan my day", Vec::new()).await;
     let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
     begun(line.node(), &home, &first, 1).await;
-    let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 2, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 2)).await;
     wait("the turn held at its end", SOON, || (line.client.thread(home.as_str()).1["retry"]["seq"] == 2).then_some(()));
@@ -791,7 +791,7 @@ async fn a_contacts_message_held_by_a_limit_runs_again_as_hers() {
     let said = hers.message.context.clone().unwrap_or_default();
     assert!(said.contains(&format!("[Incoming message from Dana on {LINE}")), "{said}");
     begun(line.node(), &home, &hers, 3).await;
-    let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 4, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 4)).await;
     assert_eq!((hers.message.via.as_deref(), hers.message.in_app), (Some(LINE), false));
@@ -837,7 +837,7 @@ async fn a_contacts_turn_run_again_after_writing_says_no_line_and_her_next_messa
     writes_to_dana(&mut line, &home, 2).await;
     line.node().send(&NodeFrame::Entry(text_piece(&home, 4, 4, false, "Checking the calendar"))).await;
     line.node().until("the words, acknowledged", |frame| acked(frame, &home, 4)).await;
-    let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 5, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 5)).await;
     wait("the turn held at its end", SOON, || (line.client.thread(home.as_str()).1["retry"]["seq"] == 5).then_some(()));
@@ -887,7 +887,7 @@ async fn a_contacts_turn_run_again_after_writing_says_no_line_and_her_next_messa
 async fn a_line_message_refused_a_sign_in_waits_and_runs_once_an_account_changes() {
     let mut line = Line::open("signin-incident", |_| {}, &["durable_steer"]).await;
     let home = line.home.clone();
-    let refused = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("Antigravity isn't signed in. Sign in on the node and try again.".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let refused = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("Antigravity isn't signed in. Sign in on the node and try again.".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.says("@owner", "m1", "Plan my day", Vec::new()).await;
     let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
     begun(line.node(), &home, &first, 1).await;
@@ -932,7 +932,7 @@ async fn a_line_message_refused_a_sign_in_waits_and_runs_once_an_account_changes
 async fn a_refused_line_message_never_swallows_the_senders_next_one() {
     let mut line = Line::open("signin-follow-up", |_| {}, &["durable_steer"]).await;
     let home = line.home.clone();
-    let refused = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("Antigravity isn't signed in. Sign in on the node and try again.".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let refused = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("Antigravity isn't signed in. Sign in on the node and try again.".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     let mut seq = 1;
     // Runs the next turn of `home`, which must say `text`, to `end`.
     async fn next(line: &mut Line, home: &ThreadId, seq: &mut u64, text: &str, end: TurnMark) {
@@ -1014,7 +1014,7 @@ async fn a_members_file_steer_held_by_a_limit_goes_with_the_turn_run_again() {
     line.says("@owner", "m1", "Plan my day", Vec::new()).await;
     let first = turn_for(line.node(), Some(&home), "his message as a turn").await;
     begun(line.node(), &home, &first, 1).await;
-    let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limited = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     line.node().send(&NodeFrame::Entry(mark_piece(&home, 2, limited))).await;
     line.node().until("the end, acknowledged", |frame| acked(frame, &home, 2)).await;
     wait("the turn held at its end", SOON, || (line.client.thread(home.as_str()).1["retry"]["seq"] == 2).then_some(()));

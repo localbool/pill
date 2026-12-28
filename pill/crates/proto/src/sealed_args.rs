@@ -3944,7 +3944,7 @@ mod tests {
             assert_eq!(text, ERROR_HIDDEN);
             assert!(!seal_error(&mut text), "once");
             // As the end of a turn, alone in its piece.
-            let ended = |error: &str| TurnMark::Ended { outcome: crate::wire::TurnOutcome::Failed, error: Some(error.to_owned()), how: None, grant: None, prompt_persisted: false };
+            let ended = |error: &str| TurnMark::Ended { outcome: crate::wire::TurnOutcome::Failed, error: Some(error.to_owned()), how: None, grant: None, prompt_persisted: false, turn_id: None };
             let mut piece = action("x", ActionDetail::default());
             (piece.entry, piece.detail, piece.turn) = (None, None, Some(ended(&said)));
             assert!(seal_piece(&mut piece), "{said}");

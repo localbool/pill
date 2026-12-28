@@ -9,7 +9,10 @@ import { sessionsWord } from "../../memory/count";
 import { Pg } from "../../ui";
 import type { MemoryRow, Setup } from "../live";
 import { I } from "../parts";
+import { listOf } from "../state";
 import { Pane, SAME_PRESS_MS, useSamePress } from "./parts";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 
 export function Memory(props: { s: Setup; /** On to the step after this one. */ onNext: () => void }): JSX.Element {
   const m = props.s.memory;
@@ -18,10 +21,10 @@ export function Memory(props: { s: Setup; /** On to the step after this one. */ 
   /** What the main button does: import them `all`, or the `one` there is, or go `on` once anything was pressed. */
   const does = createMemo(() => (m.took() || rows().some((r) => !open(r)) ? "on" : rows().length > 1 ? "all" : "one"));
   const same = useSamePress(does, true);
-  const nameOf = (r: MemoryRow) => [r.name, r.via, m.several() ? r.machine : ""].filter(Boolean).join(", ");
+  const nameOf = (r: MemoryRow) => listOf([r.name, r.via, m.several() ? r.machine : ""].filter(Boolean));
   const add = (which: readonly MemoryRow[]) => {
     if (!which.length) return;
-    announce(`Importing ${which.length > 1 ? sessionsWord(which.reduce((n, r) => n + r.now.left, 0)) : nameOf(which[0]!)}`);
+    announce(t("onboarding.memory.importing", { what: which.length > 1 ? sessionsWord(which.reduce((n, r) => n + r.now.left, 0)) : nameOf(which[0]!) }));
     void m.add(which);
   };
   const main = () => {
@@ -51,26 +54,26 @@ export function Memory(props: { s: Setup; /** On to the step after this one. */ 
   };
 
   /** How far one that was pressed has come; "" where there is something to press, or its machine is away. */
-  const come = (r: MemoryRow) => (r.pressed || r.now.state === "reading" ? "Importing" : r.now.state === "read" ? "Imported" : "");
-  const fault = (r: MemoryRow) => (r.pressed ? "" : r.now.state === "failed" ? "Couldn't be read" : r.now.state === "new" ? m.whyFor(r) : "");
+  const come = (r: MemoryRow): "" | "coming" | "in" => (r.pressed || r.now.state === "reading" ? "coming" : r.now.state === "read" ? "in" : "");
+  const fault = (r: MemoryRow) => (r.pressed ? "" : r.now.state === "failed" ? t("onboarding.memory.unread") : r.now.state === "new" ? m.whyFor(r) : "");
   return (
     <Pane
-      h="Import your past sessions"
-      lede="So agents can look up what you did before Pill."
+      h={t("onboarding.memory.title")}
+      lede={t("onboarding.memory.lede")}
       acts={
         <>
-          <button type="button" class="onb-btn pri" aria-label={does() === "one" && rows()[0] ? `Import ${nameOf(rows()[0]!)}` : undefined} onClick={main}>
-            {does() === "on" ? "Continue" : does() === "all" ? "Import all" : "Import"}
+          <button type="button" class="onb-btn pri" aria-label={does() === "one" && rows()[0] ? t("onboarding.memory.importOne", { what: nameOf(rows()[0]!) }) : undefined} onClick={main}>
+            {does() === "on" ? t("common.continue") : does() === "all" ? t("onboarding.memory.importAll") : t("onboarding.memory.import")}
           </button>
           <Show when={does() !== "on"}>
             <button type="button" class="onb-btn q" onClick={() => !same() && props.onNext()}>
-              Skip for now
+              {t("onboarding.skip")}
             </button>
           </Show>
         </>
       }
     >
-      <ul class="ofl-list ofl-mem" aria-label="Past sessions found" ref={(el: HTMLUListElement) => (list = el)}>
+      <ul class="ofl-list ofl-mem" aria-label={t("onboarding.memory.found")} ref={(el: HTMLUListElement) => (list = el)}>
         <For each={rows()} keyed={(r) => r.key}>
           {(r, i) => (
             <li class="onb-hr" data-row={i()} data-state={r().pressed ? "pressed" : r().now.state}>
@@ -103,24 +106,24 @@ export function Memory(props: { s: Setup; /** On to the step after this one. */ 
               </span>
               <Show when={come(r())}>
                 {/* the check comes once it is in Memory; its place is kept from the press on, so nothing makes room for it */}
-                <span class="ok" data-wait={come(r()) === "Importing" ? "" : undefined}>
+                <span class="ok" data-wait={come(r()) === "coming" ? "" : undefined}>
                   <I i="i-check" s />
-                  {come(r())}
+                  {come(r()) === "coming" ? t("onboarding.memory.importingState") : t("onboarding.memory.imported")}
                 </span>
               </Show>
               <Show when={!r().pressed && r().now.state === "offline"}>
                 <span class="ofl-end">
-                  <span>Offline</span>
+                  <span>{t("common.offline")}</span>
                 </span>
               </Show>
               <Show when={!r().pressed && r().now.state === "failed"}>
-                <button type="button" class="onb-btn sm" aria-label={`Try again, ${nameOf(r())}`} onClick={(e) => press(e, i(), () => (announce(`Importing ${nameOf(r())}`), void m.again(r())))}>
-                  Try again
+                <button type="button" class="onb-btn sm" aria-label={t("onboarding.memory.againOne", { what: nameOf(r()) })} onClick={(e) => press(e, i(), () => (announce(t("onboarding.memory.importing", { what: nameOf(r()) })), void m.again(r())))}>
+                  {t("common.tryAgain")}
                 </button>
               </Show>
               <Show when={open(r()) && does() !== "one"}>
-                <button type="button" class="onb-btn sm" aria-label={`Import ${nameOf(r())}`} onClick={(e) => press(e, i(), () => add([r()]))}>
-                  Import
+                <button type="button" class="onb-btn sm" aria-label={t("onboarding.memory.importOne", { what: nameOf(r()) })} onClick={(e) => press(e, i(), () => add([r()]))}>
+                  {t("onboarding.memory.import")}
                 </button>
               </Show>
             </li>
@@ -132,7 +135,7 @@ export function Memory(props: { s: Setup; /** On to the step after this one. */ 
         <Show when={m.apps()}>
           <span>{m.apps()}</span>{" "}
         </Show>
-        <span>New ones are added as you work.</span>
+        <span>{t("onboarding.memory.new")}</span>
       </p>
     </Pane>
   );

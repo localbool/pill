@@ -144,7 +144,7 @@ html[data-mode="paper"] .dlv .dlv-docs-menubar{--dlv-over:color-mix(in srgb,var(
 .dlv-docs-wc-title{margin:0 0 8px;font:var(--u-t-name);color:var(--u-text)}
 .dlv-docs-wc-rows{display:grid;grid-template-columns:1fr auto;gap:6px 24px;margin:0}
 .dlv-docs-wc-rows dt{color:var(--u-text-2);font:var(--u-t-ui)}
-.dlv-docs-wc-rows dd{margin:0;text-align:right;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums}
+.dlv-docs-wc-rows dd{margin:0;text-align:end;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums}
 
 /* --------------------------------------------------------------------------------------------- narrower surfaces */
 

@@ -317,7 +317,8 @@ test("projects: only those always allowed are listed, each with its way back; th
   assert.equal([...v.matchAll(/<Seg\b/g)].length, 1);
   assert.equal([...v.matchAll(/<Cap\b/g)].length, 1);
   const css = src("design/vault.css");
-  assert.ok(!/\.vt-set-r[^{]*\[data-sub\][^{]*\{[^}]*(padding|margin)/.test(css), "nothing is set in under a grant");
+  assert.match(css, /\.vt-set > li\[data-limit\] \{/);
+  assert.doesNotMatch(css, /li\[data-limit\][^{]*\{[^}]*(padding|margin)(?!-(top|bottom|block))/, "nothing is set in under a grant");
   // That a password holds them is said once over the list, never under each name.
   assert.equal([...v.matchAll(/<PausedRow\b/g)].length, 2, "an entry's list and a project's");
   assert.match(src("design/vault-password.css"), /li\[data-paused\] \.vt-seg\.u-seg > button\[aria-checked="true"\] \{[^}]*background-color: /, "its colour alone, or the fill leaves its track under a finger");

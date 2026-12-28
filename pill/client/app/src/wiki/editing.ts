@@ -3,6 +3,8 @@
 // sent as one, and what the hub answered an upload, read. Pure: `WikiEditor.tsx` uses it, on a page; the tests, without.
 
 import { WIKI_ASSET_SCHEME, WIKI_RASTER_MOST, WIKI_SVG_MOST, wikiAssetOf } from "../md/imageRef";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 /** The text with `insert` put in place of `start`..`end`, and where the caret lands: just after it, or on `select`. */
 export function insertAt(value: string, start: number, end: number, insert: string, select?: { from: number; to: number }): { value: string; from: number; to: number } {
@@ -45,18 +47,19 @@ export function linkSnippet(slug = ""): Snippet {
 }
 
 /** A callout, GitHub's way: its words chosen to type over. */
-export const CALLOUT: Snippet = chosen("> [!NOTE]\n> Something worth knowing", "Something worth knowing", true);
+export const CALLOUT = (): Snippet => chosen(`> [!NOTE]\n> ${t("wiki.snip.callout")}`, t("wiki.snip.callout"), true);
 
 /** A palette of two swatches, a line each: a name, a colour, an optional token and what it is for. */
-export const PALETTE: Snippet = chosen("```palette\nInk #121311 --ink | Body text\nPaper #F4F4F1 --paper | Page background\n```", "Ink", true);
+export const PALETTE = (): Snippet =>
+  chosen(["```palette", `${t("wiki.snip.ink")} #121311 --ink | ${t("wiki.snip.inkFor")}`, `${t("wiki.snip.paper")} #F4F4F1 --paper | ${t("wiki.snip.paperFor")}`, "```"].join("\n"), t("wiki.snip.ink"), true);
 
 /**
  * A gallery in two columns of the wiki's own pictures (at least one): a line a picture, with a caption to type over
  * and Do. A gallery shows only the wiki's pictures, so there is never a placeholder for one in it.
  */
 export function gallerySnippet(assets: readonly string[]): Snippet {
-  const lines = assets.slice(0, GALLERY_PICK).map((a, i) => `${WIKI_ASSET_SCHEME}${a} | Caption ${i + 1} | do`);
-  return chosen(["```gallery", "columns: 2", ...lines, "```"].join("\n"), "Caption 1", true);
+  const lines = assets.slice(0, GALLERY_PICK).map((a, i) => `${WIKI_ASSET_SCHEME}${a} | ${t("wiki.snip.caption", { n: i + 1 })} | do`);
+  return chosen(["```gallery", "columns: 2", ...lines, "```"].join("\n"), t("wiki.snip.caption", { n: 1 }), true);
 }
 
 /** The most pictures a gallery the toolbar writes starts with. */
@@ -83,7 +86,7 @@ export function altFrom(filename: string): string {
   const base = filename.replace(/^.*[\\/]/, "").replace(/\.[a-z0-9]{1,5}$/i, "");
   const words = base.replace(/[-_.]+/g, " ").replace(/\s+/g, " ").trim();
   // By code point, so a cut never leaves half an emoji: a lone surrogate the hub could not read in the frame.
-  return [...(words || "Picture")].slice(0, 120).join("");
+  return [...(words || t("wiki.snip.picture"))].slice(0, 120).join("");
 }
 
 /** A wiki picture's Markdown: `![alt](pill-wiki-asset://was_…)`, the alt text's brackets escaped. */
@@ -105,7 +108,7 @@ const IMAGE_EXT: Readonly<Record<string, "svg" | "raster">> = { png: "raster", j
 /** What the file picker offers. */
 export const IMAGE_ACCEPT = "image/png,image/jpeg,image/webp,image/gif,image/avif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.avif,.svg";
 /** What is said of a file that isn't a picture the wiki keeps. */
-export const NOT_A_PICTURE = "Only PNG, JPEG, WebP, GIF, AVIF or SVG pictures can go in a doc";
+export const NOT_A_PICTURE = (): string => t("wiki.pic.only");
 
 /** The files of a paste or a drop that are pictures the wiki keeps (by their type, or by their name when they say none). */
 export function imageFiles<F extends { name: string; type: string }>(files: readonly F[]): F[] {
@@ -121,12 +124,12 @@ const sizeWords = (n: number) => `${Math.round(n / (1 << 20))} MB`;
 export function imageProblem(file: { name: string; type: string; size: number }): string {
   const ext = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? "";
   const kind = IMAGE_TYPES[file.type.toLowerCase()] ?? (file.type ? undefined : IMAGE_EXT[ext]);
-  if (!kind) return NOT_A_PICTURE;
+  if (!kind) return NOT_A_PICTURE();
   // The hub keeps an SVG only from a file named `.svg`.
-  if (kind === "svg" && ext !== "svg") return "An SVG needs a name ending in .svg";
-  if (file.size === 0) return "That picture is empty";
+  if (kind === "svg" && ext !== "svg") return t("wiki.pic.svgName");
+  if (file.size === 0) return t("wiki.pic.empty");
   const most = kind === "svg" ? WIKI_SVG_MOST : WIKI_RASTER_MOST;
-  if (file.size > most) return `That picture is too big: ${kind === "svg" ? "an SVG" : "a picture"} can be up to ${sizeWords(most)}`;
+  if (file.size > most) return t(kind === "svg" ? "wiki.pic.bigSvg" : "wiki.pic.big", { size: sizeWords(most) });
   return "";
 }
 
@@ -183,13 +186,13 @@ export function uploadedAsset(output: unknown): string | null {
  * An upload's refusal said plainly: what the hub said about room, the file's name, size or type, in everyday words;
  * anything else, `fallback`. Room and the name come first: their refusals say "at most" too.
  */
-export function uploadRefusal(reason: unknown, fallback = "The picture didn’t upload. Try again."): string {
+export function uploadRefusal(reason: unknown, fallback = t("wiki.pic.notUploaded")): string {
   const r = typeof reason === "string" ? reason.toLowerCase() : "";
-  if (/\bkeeps at most \d+ pictures|no room|too many|\b2,?000\b/.test(r)) return "This wiki has no room for more pictures";
-  if (/file name is at most|name is too long/.test(r)) return "That filename is too long. Rename it and try again.";
-  if (/invisible|control character|no folders in it/.test(r)) return "That filename contains unsupported characters. Rename it and try again.";
-  if (/8 mib|2 mib|too (big|large)|at most/.test(r)) return "That picture is too big: a picture can be up to 8 MB, an SVG up to 2 MB";
-  if (/svg/.test(r) && /named/.test(r)) return "An SVG needs a name ending in .svg";
-  if (/not a picture|png|jpeg|webp|picture itself|what it is/.test(r)) return "That file isn’t a picture the wiki can keep";
+  if (/\bkeeps at most \d+ pictures|no room|too many|\b2,?000\b/.test(r)) return t("wiki.pic.noRoom");
+  if (/file name is at most|name is too long/.test(r)) return t("wiki.pic.longName");
+  if (/invisible|control character|no folders in it/.test(r)) return t("wiki.pic.badName");
+  if (/8 mib|2 mib|too (big|large)|at most/.test(r)) return t("wiki.pic.bigBoth");
+  if (/svg/.test(r) && /named/.test(r)) return t("wiki.pic.svgName");
+  if (/not a picture|png|jpeg|webp|picture itself|what it is/.test(r)) return t("wiki.pic.cantKeep");
   return fallback;
 }

@@ -45,6 +45,7 @@ import "./features";
 import { inboxHistoryActive } from "./asks/historyOffered";
 import { inboxScopeOf } from "./asks/inboxScope";
 import { terminalAway, terminalOffered } from "./terminal/offered";
+import { t } from "./i18n/t";
 import { ASSISTANT_NAME, Ic, now, str } from "./ui";
 import { lastTurnAt, lastTurnTitle, shortAgo, threadTitle } from "./shell/threadOrder";
 import { hasDraft } from "./drafts";
@@ -294,7 +295,7 @@ function NewThread(props: { project: string | null }): JSX.Element {
         </Show>
         {/* Where it starts, switched in place beside the title (Cmd+J): the draft goes along. */}
         <div class="who nt-who">
-          <h1 id="nt-t">{props.project ? "New discussion" : "New thread"}</h1>
+          <h1 id="nt-t">{props.project ? t("common.newDiscussion") : t("common.newThread")}</h1>
           <NewTargetPicker project={props.project} />
         </div>
         <SyncChromeStatus />
@@ -367,7 +368,7 @@ function HomeThreads(): JSX.Element {
         </div>
         <SyncChromeStatus />
         <button type="button" class="btn" aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: null, screen: { kind: "new" } })}>
-          New thread
+          {t("common.newThread")}
         </button>
       </header>
       <SyncOfflineBar />
@@ -380,16 +381,16 @@ function HomeThreads(): JSX.Element {
           <Notices project={null} />
         </div>
         <Show when={keys().length > 0}>
-          <h2 class="ht-h">Threads</h2>
+          <h2 class="ht-h">{t("common.threads")}</h2>
         </Show>
         <BulkBar ids={pickedNow()} onClear={clearPicked} />
         {/* With Getting started on screen (no thread at all yet), it says what comes next. */}
-        <Show when={keys().length > 0} fallback={anyThread().length > 0 ? <p class="nil">No threads yet</p> : null}>
+        <Show when={keys().length > 0} fallback={anyThread().length > 0 ? <p class="nil">{t("common.app.noThreads")}</p> : null}>
           <Windowed class="htl" keys={keys()} rowHeight={56}>
               {(key, sits) => {
-                const t = useRow("thread", () => key);
+                const held = useRow("thread", () => key);
                 return (
-                  <Show when={t()} fallback={<PendingRow at={sits} />}>
+                  <Show when={held()} fallback={<PendingRow at={sits} />}>
                     {(row) => {
                       const live = () => row().state === "running";
                       const needs = () => m.needsThread().has(key);
@@ -408,7 +409,7 @@ function HomeThreads(): JSX.Element {
                               off: () => sweep.active(),
                               full: () => settleSaid(key),
                               // Swiped right: Pin and Unread; a long swipe pins (or unpins), with Undo.
-                              fullLead: () => swipeLeadFull({ thread: key, name: str(row().title) || "New thread", pinned: pinned(), row: row() }),
+                              fullLead: () => swipeLeadFull({ thread: key, name: str(row().title) || t("common.newThread"), pinned: pinned(), row: row() }),
                             });
                           }}
                         >
@@ -431,10 +432,10 @@ function HomeThreads(): JSX.Element {
                             <span class="ht-top">
                               <span class="ht-name one" dir={nameDir(threadTitle(row().title))}>{threadTitle(row().title)}</span>
                               <Show when={hasDraft(key)}>
-                                <span class="dft">Draft</span>
+                                <span class="dft">{t("common.draft")}</span>
                               </Show>
                               <Show when={pinned()}>
-                                <span class="sr">, pinned</span>
+                                <span class="sr">{t("common.app.pinned")}</span>
                               </Show>
                               <Show when={live() || needs()}>
                                 <span class="mk" aria-hidden="true">
@@ -457,11 +458,11 @@ function HomeThreads(): JSX.Element {
                               {(line) => <span class="ht-line one" dir={nameDir(line())}>{line()}</span>}
                             </Show>
                           </button>
-                          <SwipeLead thread={key} name={str(row().title) || "New thread"} pinned={pinned()} row={row()} />
+                          <SwipeLead thread={key} name={str(row().title) || t("common.newThread")} pinned={pinned()} row={row()} />
                           <ThreadActions
                             id={key}
                             project={null}
-                            name={str(row().title) || "New thread"}
+                            name={str(row().title) || t("common.newThread")}
                             pinned={pinned()}
                             noAutoSettle={row().no_auto_settle === true}
                             onSettlePointerDown={(e) => sweep.startTick(key, e)}

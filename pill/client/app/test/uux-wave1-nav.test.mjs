@@ -9,9 +9,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
 import { splitList } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 /** `route.ts` with what it reads of the page stood in for. */
 async function loadRoute() {
@@ -266,7 +267,7 @@ test("S3/S4: the Inbox's count is the Inbox's own: never an ask from a channel's
   assert.match(source("shell/Dock.tsx"), /inboxCountAt\(inbox\(\), place\(\)\.project\)/, "the dock");
   assert.doesNotMatch(sb + source("shell/Dock.tsx"), /m\.needs\(\)/, "no count of its own anywhere in the shell");
   assert.match(sb, /<SideRow name="Inbox" /, "the sidebar's row reads Inbox");
-  assert.match(source("search/Search.tsx"), /\["Inbox", \{ kind: "needs" \}\]/, "and Search's Go to");
+  assert.match(source("search/Search.tsx"), /\["common\.inbox", \{ kind: "needs" \}\]/, "and Search's Go to");
 });
 
 test("S3: wiring: the dock and More on the kit, the frame keeps the dock's room, the keyboard hides it", () => {

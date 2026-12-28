@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 // What `route.ts` reads of the page: an address, a window (phone-wide or not), and a browser's history as a stack of
 // entries that `go(n)` moves through, telling of it as a popstate and a hash change (every write logged in `entries`).
@@ -395,7 +396,7 @@ test("on a hub that does not offer it, its address is the Inbox: Back's words, t
 test("wired on every frame: the Inbox's head on desktop, tablet and phone, Cmd+K's Go to, and the app's screens", () => {
   assert.match(source("asks/NeedsYou.tsx"), /<HistoryLink where=\{where\}/);
   assert.match(source("asks/MobileInbox.tsx"), /<HistoryLink where=\{props\.where \?\? null\}/);
-  assert.match(source("search/Search.tsx"), /\["Inbox history", \{ kind: "needs", history: true \}\]/);
+  assert.match(source("search/Search.tsx"), /\["panels\.search\.inboxHistory", \{ kind: "needs", history: true \}\]/);
   assert.match(source("App.tsx"), /<Match when=\{inboxHistoryActive\(shown\(\)\)\}>[\s\S]{0,200}<InboxHistory\b/);
   assert.match(source("asks/inboxHistory.ts"), /"inbox\.history"|inbox\.history/);
   assert.match(source("asks/InboxHistory.tsx"), /const where = untrack\(\(\) => \(props\.project === undefined \? inboxScopeOf\(place\(\)\) : props\.project\)\);/, "the Inbox it is given, never the place being moved to");
@@ -468,7 +469,7 @@ test("a next page the hub refused says why under its button, which is Retry then
   for (const down of ["offline", "the line dropped"]) assert.equal(H.moreReason(new Error(down)), null, `${down}: the app says Offline`);
   const page = source("asks/InboxHistory.tsx");
   assert.match(page, /if \(mine !== turn\) return;\s*setMore\(false\);\s*setMoreFailed\(moreReason\(e\)\);\s*seeWhy\(\);/, "said for the list it was read for, which stays as it is");
-  assert.match(page, /\{moreFailed\(\) \? RETRY_WORDS : moreWords\(left\(\)\)\}/);
+  assert.match(page, /\{moreFailed\(\) \? RETRY_WORDS\(\) : moreWords\(left\(\)\)\}/);
   assert.match(page, /sayAfter\(again \? RETRY_SEEN_MS - \(Date\.now\(\) - from\) : 0,/, "pressed again there, its reading is seen");
   assert.match(page, /aria-disabled=\{loading\(\) \|\| more\(\) \? "true" : undefined\}\s*onClick=\{loadMore\}/, "dimmed, never disabled: the keyboard stays on it");
   assert.match(page, /b\.top >= p\.bottom \|\| b\.bottom <= p\.top\) return;/, "brought into sight only by a button still in sight");
@@ -541,10 +542,10 @@ test("a list the hub would not read again says so in the count's place, with Ret
   assert.equal(H.staleReason(new Error("`inbox.history` is not one of the reads")), "Update your hub to view Inbox history");
   assert.equal(H.staleReason(new Error("")), "Couldn't update Inbox history", "refused with no reason: still said, and never as a list that is not there");
   for (const down of ["offline", "the line dropped"]) assert.equal(H.staleReason(new Error(down)), null, `${down}: the app says Offline, and the next line reads it`);
-  assert.equal(H.STALE_WORDS, "Not updated");
+  assert.equal(H.STALE_WORDS(), "Not updated");
   const page = source("asks/InboxHistory.tsx");
   assert.match(page, /const outdated = \(\) => !!stale\(\) && !failed\(\) && !!list\(\);/, "only of the list on screen, never over a failure said whole");
-  assert.match(page, /\{outdated\(\) \? \(loading\(\) \? UPDATING_WORDS : STALE_WORDS\) : countWords\(shownTotal\(\)\)\}/);
+  assert.match(page, /\{outdated\(\) \? \(loading\(\) \? UPDATING_WORDS\(\) : STALE_WORDS\(\)\) : countWords\(shownTotal\(\)\)\}/);
   assert.match(page, /aria-disabled=\{loading\(\) \? "true" : undefined\}\s*onClick=\{retry\}/, "the focus kept while it reads");
   assert.match(page, /const retry = \(\) => \{\s*if \(!untrack\(loading\)\) reload\(true\);\s*\};/, "one read at a time");
   assert.match(page, /const stopHub = onHubSwitch\(\(\) => \{[\s\S]*?setStale\(null\);\s*setRefused\(false\);[\s\S]*?\}\);/, "another hub's refusal is not this one's");
@@ -571,8 +572,8 @@ test("why the hub refused is read on the page by a finger, a key and a screen re
 
 test("one word reads again what failed, all over the page: Retry", () => {
   const page = source("asks/InboxHistory.tsx");
-  assert.equal(H.RETRY_WORDS, "Retry");
-  assert.equal((page.match(/<Fail [^>]*label=\{RETRY_WORDS\} onRetry=\{retry\}/g) ?? []).length, 2);
+  assert.equal(H.RETRY_WORDS(), "Retry");
+  assert.equal((page.match(/<Fail [^>]*label=\{RETRY_WORDS\(\)\} onRetry=\{retry\}/g) ?? []).length, 2);
   assert.ok(!/Try again/.test(page));
 });
 

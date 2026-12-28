@@ -307,7 +307,7 @@ fn state(thread: &ThreadId, state: LiveState, last_seq: u64) -> NodeFrame {
 }
 
 fn stopped() -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// Still running, and no turn of it ended.
@@ -619,7 +619,7 @@ async fn a_cut_turn_whose_carry_on_a_restart_lost_is_picked_up_again() {
 }
 
 fn failed_at_a_limit() -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// A message its node took and never began, whose node then goes away for

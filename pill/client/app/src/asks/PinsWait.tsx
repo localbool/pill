@@ -3,6 +3,8 @@
 // `pinsShown` (askPin.ts); their words, `askPinsWords` or `NOTICE_PIN_WORDS`.
 
 import type { JSX } from "@solidjs/web";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /**
  * The files' place while they are read: bars that hold still under reduced motion. `focus`: Try again was pressed, so
@@ -39,7 +41,7 @@ export function PinsFailed(props: { label: string; onRetry: () => void }): JSX.E
       <div class="akp-fail">
         <p class="akp-fail-h">{props.label}</p>
         <button type="button" class="btn" onClick={() => props.onRetry()}>
-          Try again
+          {t("asks.w.tryAgain")}
         </button>
       </div>
     </section>

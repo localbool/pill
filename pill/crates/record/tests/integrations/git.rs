@@ -871,7 +871,7 @@ fn a_key_that_reads_as_a_repository_is_never_said_back() {
     for bad in keys.iter().flat_map(|key| [(*key).to_owned(), format!("owner/{key}"), format!("https://u:{key}@github.com/acme/site")]) {
         let sent = Command::ItemFile(ItemFile { repo: Some(bad.clone()), ..item_under(&outcome, "Ship the page") });
         match w.refused(w.member(), sent) {
-            Rejected::Invalid { reason } => assert_eq!(reason, "`repo` is not one of Spring launch's repositories"),
+            Rejected::Invalid { reason } => assert_eq!(reason, "`repo` is not one of Spring launch's repositories; configured: acme/site"),
             other => panic!("{bad}: {other:?}"),
         }
     }
@@ -879,6 +879,65 @@ fn a_key_that_reads_as_a_repository_is_never_said_back() {
     assert!(!kept.contains("SECRET") && !kept.contains("5ec2e7a1"), "a refused repository was kept");
     let (item, _) = w.file(w.member(), ItemFile { repo: Some("ACME/site".into()), ..item_under(&outcome, "Ship the page") });
     assert_eq!(w.item(&item).repo.as_deref(), Some("ACME/site"));
+}
+
+/// Hill-Climb 8C: an item refused for a repository its project has not is
+/// told those it has (at most eight, the rest counted) or that it has none,
+/// so the next call names one. A thread across a sealed wall is told
+/// neither the project nor its repositories.
+#[test]
+fn an_unknown_repository_is_answered_with_those_the_project_has() {
+    let mut w = World::new();
+    let studio = node(&mut w, "The studio", 1);
+    let github = made::<GitAccountId>(&w.ok(w.member(), account(Forge::Github, "", None, "dana", cli(&studio))));
+    let launch = w.project("Spring launch");
+    let outcome = w.outcome(&launch, "The launch");
+    let worker = w.discussion(&launch, "The page");
+    let office = w.project("Office");
+    let elsewhere = w.discussion(&office, "The van");
+    let set = |repos: &[String]| {
+        let repos = repos.iter().map(|repo| RepoLink { repo: repo.clone(), git_account: Some(github.clone()), profile: None, no_ai_attribution: false }).collect();
+        Command::ProjectSetRepos(ProjectSetRepos { project: launch.clone(), repos })
+    };
+    let under = |repo: &str| Command::ItemFile(ItemFile { repo: Some(repo.into()), ..item_under(&outcome, "Ship the page") });
+    let in_project = |repo: &str| Command::ItemFile(ItemFile { outcome: None, project: Some(launch.clone()), repo: Some(repo.into()), ..item_under(&outcome, "Ship the page") });
+    let said = |w: &mut World, by: Actor, command: Command| match w.refused(by, command) {
+        Rejected::Invalid { reason } => reason,
+        other => panic!("{other:?}"),
+    };
+
+    let none = "`repo` is not one of Spring launch's repositories; this project has no configured repositories";
+    assert_eq!(said(&mut w, World::agent(&worker), under("acme/web")), none);
+
+    w.ok(w.member(), set(&["acme/site".into(), "ssh://git@git.example.com/acme/app".into()]));
+    let two = "`repo` is not one of Spring launch's repositories; configured: acme/site, ssh://git@git.example.com/acme/app";
+    // Its own thread, an open project's, and the member, by outcome or project.
+    for by in [World::agent(&worker), World::agent(&elsewhere), w.member()] {
+        assert_eq!(said(&mut w, by.clone(), under("acme/web")), two);
+        assert_eq!(said(&mut w, by, in_project("acme/web")), two);
+    }
+    // One of those told is taken.
+    let (item, _) = w.file(World::agent(&worker), ItemFile { repo: Some("acme/site".into()), ..item_under(&outcome, "Ship the page") });
+    assert_eq!(w.item(&item).repo.as_deref(), Some("acme/site"));
+
+    let many: Vec<String> = (1..=10).map(|n| format!("acme/r{n}")).collect();
+    w.ok(w.member(), set(&many));
+    assert_eq!(
+        said(&mut w, World::agent(&worker), under("acme/web")),
+        format!("`repo` is not one of Spring launch's repositories; configured: {} and 2 more", many[..8].join(", "))
+    );
+
+    // Sealed in, its account left out of the vault: it has none again.
+    w.ok(w.member(), set(&[]));
+    let vault: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Vault".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: launch.clone(), compartment: Some(vault) }));
+    for command in [under("acme/web"), in_project("acme/web")] {
+        assert_eq!(said(&mut w, World::agent(&worker), command.clone()), none);
+        let refused = w.refused(World::agent(&elsewhere), command);
+        assert!(matches!(refused, Rejected::NotFound { .. }), "{refused:?}");
+        let told = format!("{refused:?} {refused}");
+        assert!(!told.contains("repositories") && !told.contains("Spring launch"), "{told}");
+    }
 }
 
 /// A pull request's address, the thread it is tied to, what counts as the

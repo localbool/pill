@@ -2170,7 +2170,8 @@ async fn answer_thread_changes(record: &Record, with: &ReadWith<'_>, sight: Box<
     // An Agent-Managed server that does not take the thread's work
     // (it left that project), or the caller's, is asked nothing and
     // never named, connected or away.
-    if withheld_server(record, &sight, &thread, &node).await {
+    // Where the record cannot say, it is asked nothing either.
+    if withheld_server(record, &sight, &thread, &node).await.unwrap_or(true) {
         return Err(on_none());
     }
     // What changed is the files' own lines.
@@ -2225,9 +2226,10 @@ async fn answer_thread_rewind_preview(record: &Record, with: &ReadWith<'_>, sigh
     // machine (a Home thread, one never run) has no folder: either
     // way its conversation alone is rewound.
     // Nor is one on an Agent-Managed server that does not take its
-    // work, or the caller's: asked nothing and never named.
+    // work, or the caller's: asked nothing and never named. Where the
+    // record cannot say, the preview fails, as the rewind would.
     let runner = match way.transcripts.view(&thread).and_then(|view| view.runner()) {
-        Some(node) if withheld_server(record, &sight, &thread, &node).await => None,
+        Some(node) if withheld_server(record, &sight, &thread, &node).await? => None,
         runner => runner,
     };
     let (files, unavailable) = match runner {
@@ -3375,14 +3377,20 @@ async fn seen_thread(record: &Record, sight: &Sight, thread: &ThreadId) -> Resul
 
 /// Whether `node`, where `thread` is noted, is an Agent-Managed server that
 /// does not take its work, or that of the thread that asks
-/// ([`crate::runner::server_refuses`]): read as no machine then.
-async fn withheld_server(record: &Record, sight: &Sight, thread: &ThreadId, node: &pill_proto::NodeId) -> bool {
-    for of in std::iter::once(thread).chain(sight.thread.as_ref().map(|me| &me.id).filter(|me| *me != thread)) {
-        if crate::runner::server_refuses(record, of, node).await {
-            return true;
+/// ([`crate::runner::server_refuses_in`]): read as no machine then. An error
+/// where the record cannot be read.
+async fn withheld_server(record: &Record, sight: &Sight, thread: &ThreadId, node: &pill_proto::NodeId) -> Result<bool, String> {
+    let of: Vec<ThreadId> = std::iter::once(thread).chain(sight.thread.as_ref().map(|me| &me.id).filter(|me| *me != thread)).cloned().collect();
+    let node = node.clone();
+    let read = record.read_fast(move |store| {
+        for thread in &of {
+            if crate::runner::server_refuses_in(store, thread, &node)? {
+                return Ok(true);
+            }
         }
-    }
-    false
+        Ok(false)
+    });
+    read.await.map_err(store_err)
 }
 
 /// The usage dashboard, kept for a thread to the projects it sees: in a
@@ -9939,9 +9947,9 @@ mod thread_member_messages_callers {
         let thread: ThreadId = row.id.parse().unwrap();
         let node: NodeId = IdGen::new().id(1);
         let bare = |seq: u64| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry: None, detail: None, turn: None, ask: None, retract: false };
-        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         for piece in [
-            EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }), ..bare(1) },
+            EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }), ..bare(1) },
             EntryFrame { entry: Some(EntryBody::Text { text: "All tests green".into() }), ..bare(2) },
             EntryFrame { turn: Some(done), ..bare(3) },
         ] {
@@ -16427,7 +16435,7 @@ mod rows_by_key {
         assert_eq!(row["last_at"], json!(old), "{row}");
         // Its turn ends past the cutoff, with no line said: still untold,
         // though its last piece is new. The member is told it all along.
-        hand(piece(2, from + 10, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }))).await;
+        hand(piece(2, from + 10, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }))).await;
         let view = transcripts.view(&peer).unwrap();
         assert_eq!((view.last_at, view.last_line_at), (Some(from + 10), Some(old)), "the premise: {view:?}");
         let row = told(&agent, &peer).await;
@@ -17012,8 +17020,8 @@ mod rewind_targets {
         let (node, member, thread): (NodeId, MemberId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
         let piece = |seq: u64, entry: Option<EntryBody>, turn: Option<TurnMark>| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry, detail: None, turn, ask: None, retract: false };
         let said = |seq: u64, words: &str| piece(seq, Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: words.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }), None);
-        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-        let ended = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }));
+        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+        let ended = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
         let mut pieces = vec![said(1, "First"), started(2), piece(3, Some(EntryBody::Text { text: "one".into() }), None), ended(4), said(5, "Second"), started(6)];
         for seq in 7..2_199 {
             pieces.push(piece(seq, Some(EntryBody::Text { text: "working".into() }), None));
@@ -17068,8 +17076,8 @@ mod rewind_targets {
         let said = |seq: u64, words: &str| piece(seq, Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: words.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }), None);
         let text = |seq: u64| piece(seq, Some(EntryBody::Text { text: "done".into() }), None);
         let compacted = |seq: u64| piece(seq, Some(EntryBody::Compaction { before: 900_000, after: 40_000, state: pill_proto::transcript::Progress::Done, summary: String::new(), trigger: Some("manual".into()) }), None);
-        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-        let ended = |seq: u64, outcome: TurnOutcome| piece(seq, None, Some(TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false }));
+        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+        let ended = |seq: u64, outcome: TurnOutcome| piece(seq, None, Some(TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
         let done = |seq: u64| ended(seq, TurnOutcome::Completed);
         let counts = |at: u64| {
             let target = rewind_target(&transcripts, &thread, at, &[], None).unwrap();

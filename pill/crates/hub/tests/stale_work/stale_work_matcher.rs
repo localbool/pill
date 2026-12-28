@@ -2055,7 +2055,7 @@ async fn a_harness_write_flags_the_pages_watching_it_and_nothing_else_does() {
     // was given is let go, and its end names nothing.
     let lingering = w.piece(&open, 8, Some(action(ActionState::Running, "edit_file")), Some(ActionDetail { tool: "edit_file".into(), input: Some(json!({ "kind": "editFile", "path": "/docs/lingering.md" })), ..ActionDetail::default() }), None);
     w.send(&lingering).await;
-    let restarted = w.piece(&open, 0, None, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
+    let restarted = w.piece(&open, 0, None, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
     w.send(&restarted).await;
     let late = w.piece(&open, 8, Some(action(ActionState::Done, "edit_file")), None, None);
     w.send(&late).await;

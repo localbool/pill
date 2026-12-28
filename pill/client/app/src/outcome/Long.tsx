@@ -4,6 +4,8 @@
 import { Show, createEffect, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Words } from "../md/Words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
 
 /**
  * A title as it is drawn: each line trimmed and empty ones dropped, so a title written over two lines shows as two
@@ -67,7 +69,7 @@ export function LongText(props: { text: string; class: string; reset?: string; f
       </div>
       <Show when={long()}>
         <button type="button" class="lk ltxm" aria-expanded={open() ? "true" : "false"} aria-controls={id} ref={(el) => (toggle = el)} onClick={flip}>
-          {open() ? "Show less" : "Show more"}
+          {open() ? t("project.w.showLess") : t("project.w.showMore")}
         </button>
       </Show>
     </div>

@@ -13,7 +13,8 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { copyText } from "../clipboard";
 import { Ic } from "../ui";
-import { AFTER_MS, COPIED, COPY_FAILED, cutLines, showAllLines } from "./say";
+import { t } from "../i18n/t";
+import { AFTER_MS, copiedWord, copyFailedWord, cutLines, showAllLines } from "./say";
 
 export { cutLines, showAllLines };
 import { toast } from "./Toast";
@@ -33,21 +34,21 @@ export function CopyButton(props: { text: () => string; label?: string; class?: 
   const copy = async () => {
     const ok = await copyText(props.text());
     if (!ok) {
-      toast(COPY_FAILED);
+      toast(copyFailedWord());
       return;
     }
     setDone(true);
-    if (props.say) props.say(COPIED);
-    else setSaid(COPIED);
+    if (props.say) props.say(copiedWord());
+    else setSaid(copiedWord());
     clearTimeout(timer);
     timer = setTimeout(() => {
       setDone(false);
       setSaid("");
     }, AFTER_MS);
   };
-  const name = () => props.label ?? "Copy code";
+  const name = () => props.label ?? t("common.kit.copyCode");
   return (
-    <button type="button" class={props.class ? `u-ib u-copy ${props.class}` : "u-ib u-copy"} aria-label={name()} title={done() ? COPIED : name()} data-done={done() ? "" : undefined} onClick={() => void copy()}>
+    <button type="button" class={props.class ? `u-ib u-copy ${props.class}` : "u-ib u-copy"} aria-label={name()} title={done() ? copiedWord() : name()} data-done={done() ? "" : undefined} onClick={() => void copy()}>
       <Ic i={done() ? "i-check" : "i-copy"} class="u-ic" />
       <Show when={!props.say}>
         <span class="u-sr" role="status" aria-live="polite">
@@ -111,7 +112,7 @@ export function Code(props: CodeProps): JSX.Element {
           <CopyButton text={() => props.code} label={props.copyLabel} />
         </div>
       </Show>
-      <div class="u-code-b" tabindex={0} role="group" aria-label={props.title ?? props.label ?? "Code"}>
+      <div class="u-code-b" tabindex={0} role="group" aria-label={props.title ?? props.label ?? t("common.kit.code")}>
         <pre>
           <code>
             {/* Each line inline, ended by a real newline: a block copied by hand is the code and nothing else. */}
@@ -133,7 +134,7 @@ export function Code(props: CodeProps): JSX.Element {
       <Show when={cut().cut || open()}>
         <div class="u-code-more">
           <Btn kind="quiet" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}>
-            {open() ? "Show less" : showAllLines(lines().length)}
+            {open() ? t("common.showLess") : showAllLines(lines().length)}
           </Btn>
         </div>
       </Show>
@@ -150,9 +151,9 @@ export function WrapButton(props: { wrapped: () => boolean; onToggle: () => void
     <button
       type="button"
       class={props.class ? `u-ib u-wrap ${props.class}` : "u-ib u-wrap"}
-      aria-label={props.label ?? "Wrap lines"}
+      aria-label={props.label ?? t("common.kit.wrapLines")}
       aria-pressed={props.wrapped() ? "true" : "false"}
-      title={props.wrapped() ? "Unwrap lines" : "Wrap lines"}
+      title={props.wrapped() ? t("common.kit.unwrapLines") : t("common.kit.wrapLines")}
       data-on={props.wrapped() ? "" : undefined}
       onClick={() => props.onToggle()}
     >

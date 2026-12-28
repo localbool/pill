@@ -29,6 +29,8 @@ import { Acts } from "./Step";
 import type { SetupEvent, SetupState } from "./setupModel";
 import { WORDS, askingButton, cantRemove, keysOf, movingNote, rateLimitText, who } from "./setupWords";
 import type { Checked, Entry, Trouble } from "./setupWords";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/assistant";
 
 /** What the page gives step 2: the typed settings, the troubles to show, and what its buttons do. */
 export interface ConnectCtl {
@@ -83,12 +85,12 @@ export function ConnectStep(props: { entry: Entry; state: SetupState; ctl: Conne
   const keys = () => keysOf(e());
   const main = () => e().settings.filter((f) => f.required);
   const rest = () => e().settings.filter((f) => !f.required);
-  const t = () => c().trouble;
+  const x = () => c().trouble;
   // The sentence under the button: the rate limit with its time left, any other trouble's own, or a refused save.
   const under = () => {
-    const tr = t();
+    const tr = x();
     if (busy() || !tr) return c().saveWhy;
-    if (tr.waitMs > 0) return rateLimitText(c().rateFirst || `${who(e())} asked to slow down.`, left());
+    if (tr.waitMs > 0) return rateLimitText(c().rateFirst || t("assistant.set.slow", { provider: who(e()) }), left());
     return tr.under;
   };
   const [removeAsk, setRemoveAsk] = createSignal(false);
@@ -162,7 +164,7 @@ export function ConnectStep(props: { entry: Entry; state: SetupState; ctl: Conne
         <form
           class="uw-form"
           novalidate
-          aria-label={`Connect ${who(e())}`}
+          aria-label={t("assistant.set.connectWhat", { service: who(e()) })}
           onSubmit={(ev) => {
             ev.preventDefault();
             c().connect();
@@ -208,16 +210,16 @@ export function ConnectStep(props: { entry: Entry; state: SetupState; ctl: Conne
                     <Show when={waiting()} fallback={under()}>
                       {/* The countdown is for the eye; read out it would speak every second. */}
                       <span aria-hidden="true">{under()}</span>
-                      <span class="u-sr">{`${c().rateFirst} You can try again in ${Math.ceil((t()?.waitMs ?? 0) / 1000)} seconds.`}</span>
+                      <span class="u-sr">{t("assistant.set.rateWait", { first: c().rateFirst, n: Math.ceil((x()?.waitMs ?? 0) / 1000) })}</span>
                     </Show>
                   </span>
                 </p>
               </Show>
             </Show>
           </div>
-          <Show when={!busy() && t()?.detail}>
+          <Show when={!busy() && x()?.detail}>
             <Fold summary={WORDS.details} class="uw-said-f">
-              <pre class="uw-raw">{t()!.detail}</pre>
+              <pre class="uw-raw">{x()!.detail}</pre>
             </Fold>
           </Show>
           <Show when={phone()}>{removeRow()}</Show>
@@ -232,7 +234,7 @@ export function ConnectStep(props: { entry: Entry; state: SetupState; ctl: Conne
               >
                 {asking() ? askingButton(e()) : WORDS.connect}
               </Btn>
-              <Show when={!busy() && t()?.save}>
+              <Show when={!busy() && x()?.save}>
                 <Btn kind={phone() ? "quiet" : ""} onClick={() => c().saveWithoutChecking()}>
                   {WORDS.saveWithoutChecking}
                 </Btn>
@@ -257,7 +259,7 @@ export function ConnectStep(props: { entry: Entry; state: SetupState; ctl: Conne
       </div>
       <Confirm
         open={removeAsk()}
-        title={blocked() ? cantRemove(who(e())) : `Remove ${who(e())}?`}
+        title={blocked() ? cantRemove(who(e())) : t("assistant.approved.removeAsk", { name: who(e()) })}
         lead={blocked() ? "" : WORDS.removePluginLead}
         ok={blocked() ? "" : WORDS.removePlugin}
         safe={blocked() ? WORDS.close : undefined}

@@ -29,28 +29,30 @@ import { addNoteFiles, addNoteRef, removeNoteFile, removeNoteRef } from "./noteA
 import { openKind, savedNoteFiles, savedRefs } from "./noteWords";
 import "../design/asks-files.css";
 import "../design/asks-note-attach.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** Words a kind of reference reads as when it has no title yet. */
 const KIND_WORDS: Record<string, string> = {
-  thread: "A thread",
-  discussion: "A discussion",
-  project: "A project",
-  outcome: "An outcome",
-  item: "A task",
-  task: "A task",
-  ask: "An ask",
-  page: "A deliverable",
-  routine: "A routine",
-  wiki: "A wiki doc",
-  board_post: "A board post",
-  notice: "A notice",
-  view: "A view",
+  get thread() { return t("asks.ref.thread"); },
+  get discussion() { return t("asks.ref.discussion"); },
+  get project() { return t("asks.ref.project"); },
+  get outcome() { return t("asks.ref.outcome"); },
+  get item() { return t("asks.ref.task"); },
+  get task() { return t("asks.ref.task"); },
+  get ask() { return t("asks.ref.ask"); },
+  get page() { return t("asks.ref.deliverable"); },
+  get routine() { return t("asks.ref.routine"); },
+  get wiki() { return t("asks.ref.wiki"); },
+  get board_post() { return t("asks.ref.post"); },
+  get notice() { return t("asks.ref.notice"); },
+  get view() { return t("asks.ref.view"); },
 };
 
-const refTitle = (r: { kind: string; id: string; title: string }) => r.title || titleNow(r.id) || KIND_WORDS[r.kind] || "A reference";
+const refTitle = (r: { kind: string; id: string; title: string }) => r.title || titleNow(r.id) || KIND_WORDS[r.kind] || t("asks.ref.any");
 
 /** Said when a note cannot carry one of the assistant's conversations (`heldFromNote`): the asker may not read it. */
-const HELD_THREAD = "The thread that asked can't read assistant conversations. Attach something else.";
+const HELD_THREAD = (): string => t("asks.ref.noAssistant");
 
 /**
  * Adds a reference to a part's comment as `addNoteRef` does, but one of the assistant's conversations its asker may not
@@ -58,7 +60,7 @@ const HELD_THREAD = "The thread that asked can't read assistant conversations. A
  * thread referred to is read once, as it is picked or dropped.
  */
 function addRefTo(ask: string, part: string, r: PendingRef, asker: { id: string | null; row: Row | null | undefined }, own: string | null): string {
-  if (r.kind === "thread" && heldFromNote(the().row("thread", r.id), asker.row, own, r.id)) return HELD_THREAD;
+  if (r.kind === "thread" && heldFromNote(the().row("thread", r.id), asker.row, own, r.id)) return HELD_THREAD();
   return addNoteRef(ask, part, r, asker.id);
 }
 
@@ -166,8 +168,8 @@ export function NoteClip(props: { ask: string; part: string; disabled?: boolean;
       <button
         type="button"
         class={`ib akna-clip${props.class ? ` ${props.class}` : ""}`}
-        aria-label="Attach files or references"
-        title="Attach"
+        aria-label={t("asks.attachWhat")}
+        title={t("asks.attach")}
         aria-haspopup="dialog"
         disabled={props.disabled}
         onClick={() => (props.onOpen ? props.onOpen() : setOpen(true))}
@@ -276,7 +278,7 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
           </p>
         </Show>
         <Show when={files().length || going().length || refs().length}>
-          <ul class="akfu-l" aria-label={props.label ?? "Attached to your comment"}>
+          <ul class="akfu-l" aria-label={props.label ?? t("asks.attachedTo")}>
             <For each={files()} keyed={(f) => f.id}>
               {(f) => (
                 <li class="akfu-f" data-state="done" data-file={f().id}>
@@ -288,8 +290,8 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
                   <button
                     type="button"
                     class="ib akfu-x"
-                    data-tip="Remove"
-                    aria-label={`Remove ${f().name}`}
+                    data-tip={t("asks.removeTip")}
+                    aria-label={t("asks.removeWhat", { name: f().name })}
                     disabled={props.disabled}
                     onClick={(e) => {
                       refocus(e.currentTarget);
@@ -315,17 +317,17 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
                           <>
                             <span class="akfu-s num">
                               <bdi>
-                                {sizeWords(u().loaded)} of {sizeWords(u().size)}
+                                {t("asks.up.loaded", { done: sizeWords(u().loaded), size: sizeWords(u().size) })}
                               </bdi>
                             </span>
                             <span
                               class="akfu-p"
                               role="progressbar"
-                              aria-label={`Uploading ${u().name}`}
+                              aria-label={t("asks.up.uploading", { name: u().name })}
                               aria-valuemin="0"
                               aria-valuemax={String(u().size)}
                               aria-valuenow={String(u().loaded)}
-                              aria-valuetext={`${sizeWords(u().loaded)} of ${sizeWords(u().size)}`}
+                              aria-valuetext={t("asks.up.loaded", { done: sizeWords(u().loaded), size: sizeWords(u().size) })}
                               style={{ "--akfu-p": String(share()) }}
                             >
                               <span />
@@ -342,20 +344,20 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
                       <button
                         type="button"
                         class="btn akfu-r"
-                        aria-label={`Try again: ${u().name}`}
+                        aria-label={t("asks.up.tryAgain", { name: u().name })}
                         onClick={(e) => {
                           refocusRetry(e.currentTarget, u().key);
                           retryUpload(u().key, true);
                         }}
                       >
-                        Try again
+                        {t("asks.w.tryAgain")}
                       </button>
                     </Show>
                     <button
                       type="button"
                       class="ib akfu-x"
-                      data-tip={u().state === "failed" ? "Remove" : "Stop upload"}
-                      aria-label={u().state === "failed" ? `Remove ${u().name}` : `Stop uploading ${u().name}`}
+                      data-tip={u().state === "failed" ? t("asks.removeTip") : t("asks.up.stopTip")}
+                      aria-label={u().state === "failed" ? t("asks.removeWhat", { name: u().name }) : t("asks.up.stop", { name: u().name })}
                       onClick={(e) => {
                         refocus(e.currentTarget);
                         if (u().state === "failed") dismissUpload(u().key);
@@ -388,8 +390,8 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
                   <button
                     type="button"
                     class="ib akfu-x"
-                    data-tip="Remove"
-                    aria-label={`Remove ${refTitle(r())}`}
+                    data-tip={t("asks.removeTip")}
+                    aria-label={t("asks.removeWhat", { name: refTitle(r()) })}
                     disabled={props.disabled}
                     onClick={(e) => {
                       refocus(e.currentTarget);
@@ -423,9 +425,9 @@ export function SavedCarried(props: { of: Row | null | undefined; id: string; wh
   const what = () => props.what ?? "comment";
   return (
     <>
-      <Show when={files()}>{(v) => <AnsweredFiles value={v() as unknown as Row} id={`${props.id}-f`} label={`Files with the ${what()}`} />}</Show>
+      <Show when={files()}>{(v) => <AnsweredFiles value={v() as unknown as Row} id={`${props.id}-f`} label={t(what() === "note" ? "asks.ref.filesNote" : "asks.ref.filesComment")} />}</Show>
       <Show when={refs().length}>
-        <ul class="akfu-l akfu-sent akna-sent" id={`${props.id}-r`} aria-label={`References with the ${what()}`}>
+        <ul class="akfu-l akfu-sent akna-sent" id={`${props.id}-r`} aria-label={t(what() === "note" ? "asks.ref.refsNote" : "asks.ref.refsComment")}>
           <For each={refs()} keyed={(r) => `${r.kind}:${r.id}`}>
             {(r) => (
               <li class="akfu-f" data-state="sent">

@@ -24,6 +24,7 @@ describe("Office: an open box saves itself and stays open (#43660 Design Read A)
   test("a Docs paragraph, a slide's text box and a sheet's cell, each typed into and never left", { timeout: 300_000 }, async (t) => {
     const { openApp } = await import("./browser.mjs");
     const { seedShowcase } = await import("../demo/deliverables-showcase.mjs");
+    const { hubRead } = await import("./deliverables-seed.mjs");
     const app = await openApp({ width: 1440, height: 900, signal: t.signal });
     try {
       const w = await seedShowcase(app.hub, { log: () => {} });
@@ -196,20 +197,39 @@ describe("Office: an open box saves itself and stays open (#43660 Design Read A)
       await click(barAt);
       await app.until(`document.activeElement === document.querySelector(${J(BAR)})`, 8_000);
       await app.run(`(() => { document.activeElement.select(); return true; })()`);
+      // Told by the hub's head, not by "Rev N" moving on: a person's held autosave over their own just before it replaces
+      // it in the same slot (`squash_target`, crates/record/src/reduce/deliverable.rs), a new id and sha256 at the same
+      // number. Everything typed before is saved first, so a head that moves from here is the bar's.
+      const sheetHead = () => hubRead(app.hub, "deliverables.get", { deliverable: w.files.xlsx.deliverable })?.head;
+      const headAfter = async (was, what) => {
+        for (const end = Date.now() + 15_000; ; await sleep(250)) {
+          const head = sheetHead();
+          if (head && head.id !== was.id && head.sha256 !== was.sha256) return head;
+          assert.ok(Date.now() < end, `${what}: the hub's head did not move in 15 s: ${J({ was, head })}`);
+        }
+      };
+      await app.until(`(() => { const e = new Event("beforeunload", { cancelable: true }); dispatchEvent(e); return !e.defaultPrevented; })()`, 15_000);
       const barRev = await rev();
+      const barHeadBefore = sheetHead();
+      assert.ok(barHeadBefore?.id && barHeadBefore.sha256, `the sheet's head in the hub: ${J(barHeadBefore)}`);
       const barTyped = String(5000 + (Date.now() % 900));
       assert.notEqual(barTyped, barBefore);
       await app.send("Input.insertText", { text: barTyped });
-      await app.until(`(() => { const m = (document.querySelector(${J(`${MAIN} .dlv-rev`)})?.textContent ?? "").match(/Rev (\\d+)/); return !!m && Number(m[1]) > ${barRev}; })()`, 15_000);
+      const barHead = await headAfter(barHeadBefore, "the formula bar's pause");
       await sleep(400);
+      assert.ok((await rev()) >= barRev, "the revision shown never goes back");
       assert.equal(await app.run(`document.activeElement === document.querySelector(${J(BAR)})`), true, "saved by the pause, the bar still focused");
       assert.notEqual(await shown(), cellBefore, "the pause's save reached the cell");
+      assert.equal(await shown(), barTyped, "the cell shows the bar's words");
       await app.send("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
       await sleep(2_500);
       assert.equal(await barValue(), barBefore, "the bar shows what the cell held before its edit began");
       assert.equal(await shown(), cellBefore, "and the cell holds it again");
       await app.until(`(() => { const e = new Event("beforeunload", { cancelable: true }); dispatchEvent(e); return !e.defaultPrevented; })()`, 15_000);
+      // What Escape put back is saved too, over the pause's save.
+      await headAfter(barHead, "Escape's restore");
+      assert.equal(await notices(), "", "nothing refused, nothing to restore");
     } finally {
       await app.close();
     }

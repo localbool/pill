@@ -435,12 +435,12 @@ function whyFailed(err: unknown): Exclude<Why, "none"> {
   // is read again by itself once the line is back.
   if (lineDown(err)) return "away";
   // The asks' own reading of an away source (askMedia's AWAY), not a second one.
-  return mediaErrorText(err, "image") === SOURCE_OFFLINE ? "away" : "unavailable";
+  return mediaErrorText(err, "image") === SOURCE_OFFLINE() ? "away" : "unavailable";
 }
 
 /** The tile's status token for each reason: two words at most, never a sentence. */
 const WHY_WORDS: Record<Why, string> = {
-  away: SOURCE_OFFLINE,
+  get away() { return SOURCE_OFFLINE(); },
   large: "Picture",
   unavailable: "Preview unavailable",
   none: "Preview unavailable",

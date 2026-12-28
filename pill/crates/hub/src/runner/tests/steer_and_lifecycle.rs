@@ -1575,8 +1575,8 @@ fn a_turn_a_node_began_is_for_a_person_only_when_it_took_a_members_message() {
     let member = pill_proto::MemberId::parse("mem_01M90DMF1XHGBMYFXVJ7MR53FB").unwrap();
     let piece = |seq: u64, entry: Option<EntryBody>, turn: Option<TurnMark>| wire::EntryFrame { thread: thread.clone(), seq, at: 0, block: seq, open: false, entry, detail: None, turn, ask: None, retract: false };
     let said = |seq: u64, from: MessageFrom| piece(seq, Some(EntryBody::Message { from, text: "more".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }), None);
-    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }));
+    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
     let text = |seq: u64| piece(seq, Some(EntryBody::Text { text: "done".into() }), None);
     let by_member = MessageFrom::Member { member: member.clone() };
     let by_thread = MessageFrom::Thread { thread: thread.clone() };
@@ -1598,7 +1598,7 @@ fn a_turn_a_node_began_is_for_a_person_only_when_it_took_a_members_message() {
     // A member's steer the node wrote mid-turn, above that turn's end, and
     // the next turn takes it up (a harness that reads it only at a turn's
     // end, or one held past it): the start says a person waits.
-    let start_for = |seq: u64, member: bool| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member, grant: None }));
+    let start_for = |seq: u64, member: bool| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member, grant: None, turn_id: None }));
     assert!(member_began(&[start(1), text(2), said(3, by_member.clone()), text(4), end(5), start_for(6, true)], 6));
     // Said so by the start alone, with nothing else in reach.
     assert!(member_began(&[start_for(6, true)], 6));
@@ -1796,8 +1796,8 @@ fn a_turn_whose_only_words_were_taken_back_wrote_nothing() {
     let piece = |seq: u64, block: u64, entry: Option<EntryBody>, turn: Option<TurnMark>, retract: bool| wire::EntryFrame { thread: thread.clone(), seq, at: 0, block, open: false, entry, detail: None, turn, ask: None, retract };
     let member = pill_proto::MemberId::parse("mem_01M90DMF1XHGBMYFXVJ7MR53FB").unwrap();
     let message = piece(2, 1, Some(EntryBody::Message { from: MessageFrom::Member { member }, text: "Count the files".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }), None, false);
-    let start = piece(1, 0, None, Some(TurnMark::Started { harness: None, model: None, member: true, grant: None }), false);
-    let end = |seq: u64| piece(seq, 0, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("overloaded".into()), how: None, grant: None, prompt_persisted: false }), false);
+    let start = piece(1, 0, None, Some(TurnMark::Started { harness: None, model: None, member: true, grant: None, turn_id: None }), false);
+    let end = |seq: u64| piece(seq, 0, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("overloaded".into()), how: None, grant: None, prompt_persisted: false, turn_id: None }), false);
     // As the hub keeps them once taken back: the thinking (block 2) and
     // the words (block 3) in place, then the two pieces that took them.
     let kept = [start.clone(), message.clone(), piece(3, 2, None, None, true), piece(4, 3, None, None, true), piece(5, 2, None, None, true), piece(6, 3, None, None, true), end(7)];
@@ -1817,8 +1817,8 @@ fn a_turn_whose_only_words_were_its_streamed_error_wrote_nothing() {
     use pill_proto::transcript::EntryBody;
     let thread: ThreadId = "thr_01JD0000000000000000000001".parse().unwrap();
     let piece = |seq: u64, block: u64, entry: Option<EntryBody>| wire::EntryFrame { thread: thread.clone(), seq, at: 0, block, open: false, entry, detail: None, turn: None, ask: None, retract: false };
-    let start = |seq: u64| wire::EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }), ..piece(seq, seq, None) };
-    let end = |seq: u64| wire::EntryFrame { turn: Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false }), ..piece(seq, seq, None) };
+    let start = |seq: u64| wire::EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }), ..piece(seq, seq, None) };
+    let end = |seq: u64| wire::EntryFrame { turn: Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false, turn_id: None }), ..piece(seq, seq, None) };
     let words = |seq: u64, block: u64, text: &str| piece(seq, block, Some(EntryBody::Text { text: text.into() }));
     let said = "The MCP server 'docs' failed to initialize: calling \"initialize\": rejected by transport: Post \"http://127.0.0.1:7001/mcp/docs\": EOF. Fix the MCP server, or remove it from your configuration and start a new session, to continue.";
     let error = format!("Antigravity ended the turn on a provider error: {said}");
@@ -3741,6 +3741,23 @@ impl Orphaned {
         tokio::time::timeout(Duration::from_secs(20), swept).await.expect("the loop takes messages").expect("answered");
     }
 
+    /// A turn of `thread` is about to be handed in `harness`.
+    async fn hands(&self, thread: &ThreadId, harness: &str) {
+        let (answer, looked) = oneshot::channel();
+        self.tell(Msg::PutBackBeforeDispatch { thread: thread.clone(), harness: harness.into(), answer });
+        tokio::time::timeout(Duration::from_secs(20), looked).await.expect("the loop takes messages").expect("answered");
+    }
+
+    /// What the hub noted `thread` runs on, as a handoff to `b-harness` notes
+    /// it at its dispatch.
+    fn noted_on_b(&self, thread: &ThreadId) {
+        self.hub.transcripts.runs_on(thread, Some("b-harness".into()), Some("m-2".into()));
+    }
+
+    fn noted(&self, thread: &ThreadId) -> (Option<String>, Option<String>) {
+        (self.hub.transcripts.runs_on_harness(thread), self.hub.transcripts.runs_on_model(thread))
+    }
+
     /// The loop, answering in time whatever is read off it.
     async fn probe(&self) -> ChunkedProbe {
         let (answer, probe) = oneshot::channel();
@@ -4066,6 +4083,66 @@ async fn a_look_at_a_turns_end_starts_where_the_last_one_found_none_open() {
     assert_eq!([&running, &handed, &done].map(swept), [0, 0, 0], "never past one found running");
     assert_eq!([&known, &clear, &done].map(|thread| rig.view(thread).handoff_owed), [true, true, false], "paid by the one found done alone");
     assert_eq!(rig.probe().await.handoffs_swept, [known, partly, clear, running, handed, done].into_iter().collect());
+    rig.stop().await;
+}
+
+/// Review 1 P1 (#84620): a handoff an earlier run of the hub left running,
+/// its new harness having written nothing, puts back what the hub notes the
+/// thread runs on, whichever finds it: the sweep of its node's idle threads,
+/// its turn's end, or the next turn about to be handed there, so that turn is
+/// a handoff again. One that got somewhere stays where it is, as does a note
+/// that names another harness since, a turn still open, and what a dispatch
+/// under way has noted already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handoff_an_earlier_run_left_failed_puts_back_where_its_thread_runs() {
+    let was = (Some("a-harness".to_owned()), Some("m-1".to_owned()));
+    let moved = (Some("b-harness".to_owned()), Some("m-2".to_owned()));
+    let mut rig = Orphaned::new("put-back").await;
+
+    // About to be handed a turn, its node not even connected.
+    let (next, wrote, open, elsewhere) = (rig.orphan(1).await, rig.orphan(2).await, rig.orphan(3).await, rig.orphan(4).await);
+    rig.says(&wrote, 3).await;
+    for thread in [&next, &wrote, &open] {
+        rig.noted_on_b(thread);
+    }
+    rig.hub.transcripts.runs_on(&elsewhere, Some("c-harness".into()), Some("m-3".into()));
+    let began = wire::EntryFrame { thread: open.clone(), seq: 3, at: 3, block: 0, open: false, entry: None, detail: None, turn: Some(wire::TurnMark::Started { harness: Some("b-harness".into()), model: None, member: false, grant: None, turn_id: None }), ask: None, retract: false };
+    assert_eq!(rig.hub.transcripts.take(&rig.node, &began), crate::transcripts::Taken::Next);
+    rig.hub.transcripts.write(&rig.node, began).await;
+    rig.hub.transcripts.flush().await;
+    for thread in [&next, &wrote, &open, &elsewhere] {
+        rig.hands(thread, "b-harness").await;
+    }
+    assert_eq!(rig.noted(&next), was, "its next turn is a handoff again");
+    assert_eq!(rig.noted(&wrote), moved, "it got somewhere there");
+    assert_eq!(rig.noted(&open), moved, "its turn still runs there");
+    rig.hands(&elsewhere, "c-harness").await;
+    assert_eq!(rig.noted(&elsewhere).0.as_deref(), Some("c-harness"), "a newer note is never clobbered");
+
+    // As its turn ends, and as a turn is being handed.
+    let (ended, handed) = (rig.orphan(5).await, rig.orphan(6).await);
+    rig.noted_on_b(&ended);
+    rig.noted_on_b(&handed);
+    // Two in a row, neither got anywhere: back to where it last ran.
+    let chained = rig.orphan(7).await;
+    let on = |model: &str, harness: &str| crate::handoff::end(Some(model), Some(harness), None);
+    let second = pill_proto::transcript::EntryBody::Handoff { from: on("m-2", "b-harness"), to: on("m-3", "c-harness"), state: pill_proto::transcript::Progress::Running, carried: Vec::new(), left_out: Vec::new(), mode: None, carried_tokens: None, target_window: None, generation: Some(8), from_slot: None, to_slot: None };
+    rig.writes(&chained, 3, second).await;
+    rig.hub.transcripts.runs_on(&chained, Some("c-harness".into()), Some("m-3".into()));
+    let _heard = rig.opens(1);
+    rig.sweeps(&ended, false).await;
+    rig.sweeps(&handed, true).await;
+    rig.sweeps(&chained, false).await;
+    assert_eq!(rig.noted(&ended), was);
+    assert_eq!(rig.noted(&handed), moved, "what the turn being handed noted stands");
+    assert_eq!(rig.noted(&chained), was, "past both");
+
+    // Idle, as its node is back.
+    let idle = rig.orphan(9).await;
+    rig.noted_on_b(&idle);
+    let heard = rig.connects(2);
+    rig.settled(&heard).await;
+    assert_eq!(rig.noted(&idle), was);
     rig.stop().await;
 }
 

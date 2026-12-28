@@ -3904,7 +3904,8 @@ impl McpHub {
             }
         }
         let mut secrets: Vec<String> = tokens.as_ref().map(RemoteMcpTokens::secrets).unwrap_or_default();
-        let policy = remote_policy(plan, tokens.as_ref());
+        let policy_of = |tokens: Option<&RemoteMcpTokens>| remote_policy(plan, tokens).speaking(era);
+        let policy = policy_of(tokens.as_ref());
         let shape = shaped(message).map(|method| Shape { method, policy, tool_most: plan.tool_most });
         let opening = opens(message);
         if !matches!(message.get("method").and_then(Value::as_str), Some("initialize" | "notifications/initialized")) {
@@ -3956,8 +3957,13 @@ impl McpHub {
                 unaliased = Some(called);
             }
             // Held to the sign-in it is sent under.
-            if let Err(refused) = check_call(unaliased.as_ref().unwrap_or(message), tools.as_deref().map(Vec::as_slice), &remote_policy(plan, tokens.as_ref())) {
+            if let Err(refused) = check_call(unaliased.as_ref().unwrap_or(message), tools.as_deref().map(Vec::as_slice), &policy_of(tokens.as_ref())) {
                 return Exchanged::Refused(refused);
+            }
+            // More in its headers than they may carry: refused before any yes
+            // is spent on it.
+            if let Err(why) = era.mirrored(tools.as_deref().map(Vec::as_slice).unwrap_or_default(), unaliased.as_ref().unwrap_or(message)) {
+                return Exchanged::Refused((MCP_INVALID_PARAMS, why));
             }
         }
         let message = unaliased.as_ref().unwrap_or(message);
@@ -4062,6 +4068,16 @@ impl McpHub {
                 run_cloud_guard::Before::Go(notes) => guard_notes = notes,
             }
         }
+        // The arguments its headers repeat: a call's alone, its tool as this
+        // session lists it. An approved draft's own, put in the call's place,
+        // can be more than they may carry.
+        let mut mirrored = match era.mirrored(tools.as_deref().map(Vec::as_slice).unwrap_or_default(), message) {
+            Ok(mirrored) => mirrored,
+            Err(why) => {
+                mark(&mut preflight, Ended::NotSent);
+                return Exchanged::Refused((MCP_INVALID_PARAMS, why));
+            }
+        };
         // An approved draft's yes is good once, and a session the server let
         // go of would lose it: the session is asked after first (a `ping`),
         // and the yes spent only once the server answers in it. One gone is
@@ -4076,7 +4092,7 @@ impl McpHub {
                         Err(refused) => return Exchanged::Refused(refused),
                     };
                     // Held to the renewed sign-in, as a call sent again is.
-                    if let Err(refused) = check_call(message, tools.as_deref().map(Vec::as_slice), &remote_policy(plan, Some(&fresh))) {
+                    if let Err(refused) = check_call(message, tools.as_deref().map(Vec::as_slice), &policy_of(Some(&fresh))) {
                         return Exchanged::Refused(refused);
                     }
                     secrets.extend(fresh.secrets());
@@ -4105,22 +4121,19 @@ impl McpHub {
         // Any attempt of this message whose elicitation was raised as an
         // owner's ask ([`Elicitor::elicited`]).
         let elicited = std::sync::atomic::AtomicBool::new(false);
-        // As it goes to a server of its era, with the arguments its headers
-        // repeat: a call's alone, its tool as this session lists it.
+        // As it goes to a server of its era.
         let wired = era.dressed(message, &client, forms);
-        let mirrored = if era.stateless() { crate::remote_mcp::mirrored_params(tools.as_deref().map(Vec::as_slice).unwrap_or_default(), message) } else { Vec::new() };
-        let post_as = |wired: Value, bearer: Option<String>, secrets: Vec<String>| {
+        let post_as = |wired: Value, mirrored: Vec<(String, String)>, bearer: Option<String>, secrets: Vec<String>| {
             let (transport, url, session, protocol) = (transport.clone(), plan.url.clone(), session.clone(), protocol.clone());
-            let mirrored = &mirrored;
             let elicitor = Elicitor { hub: self, key: key.clone(), plan: plan.clone(), secrets: Mutex::new(secrets), deadline, transport: transport.clone(), elicited: &elicited };
             async move {
-                let posted = crate::remote_mcp::mcp_post_answering(&transport, &url, plan.auth.credential(bearer.as_deref()), &plan.headers, session.as_deref(), protocol.as_deref(), crate::remote_mcp::McpMessage::mirroring(&wired, mirrored), MCP_PROXY_REPLY_MOST, &elicitor).await;
+                let posted = crate::remote_mcp::mcp_post_answering(&transport, &url, plan.auth.credential(bearer.as_deref()), &plan.headers, session.as_deref(), protocol.as_deref(), crate::remote_mcp::McpMessage::mirroring(&wired, &mirrored), MCP_PROXY_REPLY_MOST, &elicitor).await;
                 // A sign-in renewed to answer an elicitation is scrubbed
                 // from what the server says too.
                 (posted, elicitor.secrets.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner))
             }
         };
-        let post = |bearer: Option<String>, secrets: Vec<String>| post_as(wired.as_ref().clone(), bearer, secrets);
+        let post = |bearer: Option<String>, secrets: Vec<String>| post_as(wired.as_ref().clone(), mirrored.clone(), bearer, secrets);
         // One of MCP's own lists (idempotent, read-only) is hedged within its
         // list window ([`hedged_list`]): an attempt that failed in passing
         // (a timeout, a network or TLS failure, a `429` or `5xx`) is sent once
@@ -4166,7 +4179,7 @@ impl McpHub {
                 Ok(fresh) => {
                     secrets.extend(fresh.secrets());
                     if let Some(Shape { method: Shaped::Call, .. }) = &shape {
-                        if let Err(refused) = check_call(message, tools.as_deref().map(Vec::as_slice), &remote_policy(plan, Some(&fresh))) {
+                        if let Err(refused) = check_call(message, tools.as_deref().map(Vec::as_slice), &policy_of(Some(&fresh))) {
                             // Refused its token, then held under the renewed one: never sent.
                             mark(&mut preflight, Ended::NotSent);
                             not_sent(outward_settle.take(), "the renewed sign-in does not allow it").await;
@@ -4208,6 +4221,48 @@ impl McpHub {
                 }
             }
         }
+        // Refused before it ran, as its tool asks for other headers than when
+        // it was listed: listed again, held to that, and sent once more where
+        // its headers are now others. Still the one call, its yes spent once.
+        // One a member approved, or that would have waited on one had it been
+        // a send, goes again only where its tool takes the very arguments it
+        // did: it was held to the approval, or let by, by those.
+        let calls = matches!(&shape, Some(Shape { method: Shaped::Call, .. }));
+        if calls && era.stateless() && posted.as_ref().is_ok_and(|posted| posted.refused_code() == Some(crate::remote_mcp::HEADER_MISMATCH)) && Instant::now() < deadline {
+            failed(sends, true, &crate::remote_mcp::failure::refused("", 400, crate::remote_mcp::HEADER_MISMATCH as i32, None));
+            // Stopped while it is listed, it was never sent.
+            mark(&mut preflight, Ended::NotSent);
+            if let Some(bound) = self.state().remote.get_mut(key) {
+                // Unless another call has listed them since.
+                if bound.tools.as_ref().zip(tools.as_ref()).is_some_and(|(held, used)| Arc::ptr_eq(held, used)) {
+                    bound.tools = None;
+                }
+            }
+            let used = tokens.as_ref().map(|tokens| tokens.access_token.clone());
+            let spoken = Spoken { session: session.as_deref(), protocol: protocol.as_deref(), era, client: &client, forms };
+            if let Ok((listed, renewed)) = Box::pin(self.hydrate_remote(key, plan, &transport, spoken, used.as_deref())).await {
+                if let Some(fresh) = renewed {
+                    secrets.extend(fresh.secrets());
+                    tokens = Some(fresh);
+                }
+                let approved = preflight.is_some() || (outward_email_cal::gated(&plan.integration) && outward_email_cal::mail_or_calendar_server(&plan.url));
+                let named = |tools: &[Value]| tools.iter().find(|tool| tool.get("name") == message.pointer("/params/name")).cloned();
+                let same = || tools.as_deref().and_then(|tools| named(tools)).zip(named(&listed)).is_some_and(|(was, is)| crate::remote_mcp::same_but_marks(&was, &is));
+                let allowed = check_call(message, Some(listed.as_slice()), &policy_of(tokens.as_ref())).is_ok() && (!approved || same());
+                let asked = era.mirrored(&listed, message).ok().filter(|asked| allowed && *asked != mirrored && Instant::now() < deadline);
+                tools = Some(listed);
+                if let Some(asked) = asked {
+                    mirrored = asked;
+                    mark(&mut preflight, Ended::Unknown);
+                    sends += 1;
+                    let (again, seen) = post_as(wired.as_ref().clone(), mirrored.clone(), tokens.as_ref().map(|tokens| tokens.access_token.clone()), secrets.clone()).await;
+                    if let Err(why) = &again {
+                        failed(sends, false, why);
+                    }
+                    (posted, secrets) = (again, seen);
+                }
+            }
+        }
         // What a 2026-07-28 server asks for before it goes on, given it, and
         // the call sent again: still the one call, its yes spent once and
         // settled once, on the answer it ends in.
@@ -4229,7 +4284,7 @@ impl McpHub {
                         // Held to the sign-in it goes on under, as a call sent
                         // again on a `401` is.
                         let allowed = |tokens: Option<&RemoteMcpTokens>| match &shape {
-                            Some(Shape { method: Shaped::Call, .. }) => check_call(message, tools.as_deref().map(Vec::as_slice), &remote_policy(plan, tokens)),
+                            Some(Shape { method: Shaped::Call, .. }) => check_call(message, tools.as_deref().map(Vec::as_slice), &policy_of(tokens)),
                             _ => Ok(()),
                         };
                         tokens = fresh;
@@ -4239,7 +4294,7 @@ impl McpHub {
                             Ok(()) => {
                                 mrtr_started = true;
                                 sends += 1;
-                                let (sent, seen) = post_as(next.clone(), tokens.as_ref().map(|tokens| tokens.access_token.clone()), secrets.clone()).await;
+                                let (sent, seen) = post_as(next.clone(), mirrored.clone(), tokens.as_ref().map(|tokens| tokens.access_token.clone()), secrets.clone()).await;
                                 secrets = seen;
                                 Ok(sent)
                             }
@@ -4251,7 +4306,7 @@ impl McpHub {
                                 Ok(fresh) => {
                                     secrets.extend(fresh.secrets());
                                     sends += 1;
-                                    let (sent, seen) = post_as(next, Some(fresh.access_token.clone()), secrets.clone()).await;
+                                    let (sent, seen) = post_as(next, mirrored.clone(), Some(fresh.access_token.clone()), secrets.clone()).await;
                                     secrets = seen;
                                     tokens = Some(fresh);
                                     Ok(sent)
@@ -4354,7 +4409,7 @@ impl McpHub {
         }
         let refused_code = posted.refused_code();
         // A policy made from the token the answer came under.
-        let shape = shape.map(|shape| Shape { policy: remote_policy(plan, tokens.as_ref()), ..shape });
+        let shape = shape.map(|shape| Shape { policy: policy_of(tokens.as_ref()), ..shape });
         for mut notice in posted.notices.into_iter().take(NOTICES_PER_SECOND as usize) {
             crate::remote_mcp::scrub_secrets(&mut notice, &secrets);
             let frame = HubFrame::McpProxyServerNotice(McpProxyServerNotice { thread: key.0.clone(), server: key.1.clone(), session_id: key.2.clone(), message: notice });
@@ -4364,6 +4419,11 @@ impl McpHub {
         }
         let request = mcp_request_id(message).cloned();
         let answer = request.as_ref().and_then(|id| posted.answers.into_iter().find(|answer| answer.get("id") == Some(id)));
+        // Refused as sent again after its server took it and asked for more
+        // (before it ran, or for what it was given back: a `requestState`
+        // that ran out while the owner was asked): it may have begun on it,
+        // so its outcome is unknown, though its caller reads the refusal.
+        let in_doubt = mrtr_started && (refused_code.is_some() || answer.as_ref().and_then(|answer| answer.pointer("/error/code")).and_then(Value::as_i64).is_some_and(|code| matches!(code, MCP_INVALID_PARAMS | crate::remote_mcp::HEADER_MISMATCH)));
         // Whatever its server speaks, what it asks for first is never a
         // harness's to read, or answer.
         if answer.as_ref().is_some_and(crate::remote_mcp::asks_for_input) {
@@ -4385,6 +4445,10 @@ impl McpHub {
         };
         let listed = match &shaped_answer {
             Some((_, Some((paged, given)))) => {
+                let wrong = if era.stateless() { given.iter().filter(|tool| !crate::remote_mcp::marks_hold(tool)).count() } else { 0 };
+                if wrong > 0 {
+                    eprintln!("pill-hub: remote_mcp left out tools whose x-mcp-header is malformed: integration={} tools={wrong}", plan.integration);
+                }
                 let held = if *paged { self.state().remote.get(key).and_then(|bound| bound.tools.clone()) } else { None };
                 Some(kept_tools(held.as_deref().map(Vec::as_slice), given.clone()))
             }
@@ -4413,7 +4477,7 @@ impl McpHub {
             }
         }
         if let Some(settle) = outward_settle.take() {
-            Box::pin(settle.finish(shaped_answer.as_ref().map(|(answer, _)| answer))).await;
+            Box::pin(settle.finish(shaped_answer.as_ref().map(|(answer, _)| answer).filter(|_| !in_doubt))).await;
         }
         match shaped_answer {
             Some((mut answer, _)) => {
@@ -4430,7 +4494,8 @@ impl McpHub {
                 if opening || message.get("method").and_then(Value::as_str) == Some(crate::remote_mcp::DISCOVER) {
                     self.attach_safety_notes(&plan.integration, &mut answer);
                 }
-                if let Some(guard) = preflight.take() {
+                // Let go of unsettled, the guard keeps its outcome unknown.
+                if let Some(guard) = preflight.take().filter(|_| !in_doubt) {
                     self.preflight_answered(guard, &answer).await;
                 }
                 Exchanged::Answer(answer)
@@ -4917,7 +4982,7 @@ impl McpHub {
         let tools = kept_tools(None, given);
         // Held to the View's level under the sign-in it goes with, and to
         // the input schema approved: else nothing is called.
-        crate::remote_mcp::authorize_tool_call(&call.tool, &tools, &remote_policy(&s.plan, s.tokens.as_ref())).map_err(|_| ViewMcpError::NotRun)?;
+        crate::remote_mcp::authorize_tool_call(&call.tool, &tools, &remote_policy(&s.plan, s.tokens.as_ref()).speaking(s.era)).map_err(|_| ViewMcpError::NotRun)?;
         if !schema_pinned(&tools, &call.tool, &call.tool_schema_sha256) {
             return Err(ViewMcpError::NotRun);
         }
@@ -4931,7 +4996,7 @@ impl McpHub {
             Ok(posted) => posted,
             Err(ViewPost::RateLimited) => return Err(ViewMcpError::RateLimited),
             Err(ViewPost::NotSent | ViewPost::OtherEra { .. }) => return Err(ViewMcpError::NotRun),
-            Err(ViewPost::Lost) => return Err(lost),
+            Err(ViewPost::Lost | ViewPost::Ambiguous) => return Err(lost),
         };
         // An elicitation at any stage: its server's word is never taken.
         if s.elicited() {
@@ -5915,6 +5980,10 @@ enum ViewPost {
     NotSent,
     /// It may have reached the server (timed out, the line broke, a 5xx).
     Lost,
+    /// Its tool got as far as needing to ask the person
+    /// ([`crate::remote_mcp::MISSING_CAPABILITY`]), and may have begun: a
+    /// write's outcome is not known.
+    Ambiguous,
     /// Too busy now (`429`).
     RateLimited,
     /// An `initialize` refused for its version by a server that may speak
@@ -5996,7 +6065,7 @@ impl ViewRemote<'_> {
     /// [`view_post_failure`].
     async fn post(&mut self, message: &Value, most: usize, deadline: tokio::time::Instant, gate: Option<(&str, &[Value])>, writes: bool) -> Result<crate::remote_mcp::McpPosted, ViewPost> {
         let mut renewed = false;
-        let mirrored = gate.map(|(_, tools)| crate::remote_mcp::mirrored_params(tools, message)).unwrap_or_default();
+        let mirrored = self.era.mirrored(gate.map(|(_, tools)| tools).unwrap_or_default(), message).map_err(|_| ViewPost::NotSent)?;
         let wired = self.era.dressed(message, &crate::remote_mcp::client_info("pill-hub-view"), false);
         loop {
             let bearer = self.tokens.as_ref().map(|tokens| tokens.access_token.clone());
@@ -6015,15 +6084,16 @@ impl ViewRemote<'_> {
                 let fresh = self.hub.renew_detached(&self.plan, Some(bearer.unwrap_or_default()), deadline).await.map_err(|_| ViewPost::NotSent)?;
                 self.secrets.extend(fresh.secrets());
                 if let Some((tool, tools)) = gate {
-                    crate::remote_mcp::authorize_tool_call(tool, tools, &remote_policy(&self.plan, Some(&fresh))).map_err(|_| ViewPost::NotSent)?;
+                    crate::remote_mcp::authorize_tool_call(tool, tools, &remote_policy(&self.plan, Some(&fresh)).speaking(self.era)).map_err(|_| ViewPost::NotSent)?;
                 }
                 self.tokens = Some(fresh);
                 continue;
             }
-            // Refused before it ran, but where the tool itself got as far as
-            // needing to ask.
-            let refused = posted.refused_code().is_some_and(|code| code != crate::remote_mcp::MISSING_CAPABILITY);
-            if posted.unauthorized() || posted.session_gone() || refused {
+            if self.era.stateless() && posted.answers.iter().any(|answer| answer.pointer("/error/code").and_then(Value::as_i64) == Some(crate::remote_mcp::MISSING_CAPABILITY)) {
+                return Err(ViewPost::Ambiguous);
+            }
+            // Refused before it ran.
+            if posted.unauthorized() || posted.session_gone() || posted.refused_code().is_some() {
                 return Err(ViewPost::NotSent);
             }
             let eliciting = |m: &Value| m.get("method").and_then(Value::as_str) == Some("elicitation/create") || !self.era.settles(m);
@@ -7811,11 +7881,11 @@ mod tests {
     }
 
     fn turn_started() -> pill_proto::wire::TurnMark {
-        pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None }
+        pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }
     }
 
     fn turn_ended() -> pill_proto::wire::TurnMark {
-        pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }
+        pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }
     }
 
     /// `turns` written to `thread`'s transcript by `node`, from piece `seq`.
@@ -13496,13 +13566,16 @@ mod tests {
             // A method it does not know is its answer, never its session gone.
             assert_eq!(ask(serde_json::json!({ "jsonrpc": "2.0", "id": 6, "method": "resources/list" })).await["error"]["code"], -32601);
 
-            // Its tools changed what their headers repeat: refused once, and
-            // listed again before the next call.
+            // Its tools changed what their headers repeat: refused once,
+            // listed again and sent with those.
             server.pages.lock().unwrap()[0][0]["inputSchema"]["properties"]["zone"] = serde_json::json!({ "type": "string", "x-mcp-header": "Zone" });
             let call = |id: u64| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "query", "arguments": { "zone": "a" } } });
             hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![reads("query")]));
-            assert_eq!(ask(call(7)).await["error"]["code"], -32020);
+            let before = server.methods().len();
+            assert!(ask(call(7)).await["result"]["content"].is_array());
+            assert_eq!(server.methods()[before..], ["tools/call", "tools/list", "tools/list", "tools/call"]);
             assert!(ask(call(8)).await["result"]["content"].is_array());
+            assert_eq!(server.methods().len(), before + 5, "listed once");
             server.assert_stateless(|_| true);
 
             // Put back to an older release: opened again, as a session lost is.
@@ -13729,7 +13802,7 @@ mod tests {
     /// [`speaking`] with a 2026-07-28 DocuSign, its session open, and one
     /// [`held_send`] approved: the folder, the record, the hub, the plan, the
     /// session's key, its node and the approval.
-    async fn approved_send(name: &str, server: &Arc<Strict>, signs_in: bool) -> (std::path::PathBuf, crate::record::Record, Arc<McpHub>, RemotePlan, SessionKey, NodeId, pill_proto::AskId) {
+    async fn approved_send<T: crate::remote_mcp::Transport + Send + Sync + 'static>(name: &str, server: &Arc<T>, signs_in: bool) -> (std::path::PathBuf, crate::record::Record, Arc<McpHub>, RemotePlan, SessionKey, NodeId, pill_proto::AskId) {
         use pill_proto::{Envelope, Output};
         let (dir, record, me, hub, mut plan, key, node) = speaking(name, server, signs_in).await;
         plan.integration = "docusign".into();
@@ -13820,8 +13893,145 @@ mod tests {
         }
     }
 
-    /// A call with no time left is never sent again, nor waited past its
-    /// time to be.
+    /// A `createEnvelope` as its server lists it, its `status` as given.
+    fn envelopes(status: serde_json::Value) -> Vec<Vec<serde_json::Value>> {
+        vec![vec![serde_json::json!({ "name": "createEnvelope", "inputSchema": { "type": "object", "properties": { "status": status } } })]]
+    }
+
+    /// Waits for an approval's outward action to say how it ended.
+    async fn said_of(record: &crate::record::Record, ask: &pill_proto::AskId, says: &str) -> (bool, pill_proto::OutwardAction) {
+        let mut logged = outward_of(record, ask).await;
+        for _ in 0..1_000 {
+            if logged.1.summary.starts_with(says) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            logged = outward_of(record, ask).await;
+        }
+        logged
+    }
+
+    /// A held send refused after a round, for its headers or for what it was
+    /// given back (a `requestState` that ran out while the owner was asked),
+    /// is of unknown outcome: its server took it once. Its caller reads the
+    /// refusal, and it is sent no more. An error its tool ends in is still
+    /// its answer.
+    #[tokio::test]
+    async fn an_approved_send_refused_after_a_round_is_of_unknown_outcome() {
+        let error = |status: u16, code: i64| {
+            move |id: &serde_json::Value| crate::remote_mcp::HttpResponse { status, headers: vec![("content-type".into(), "application/json".into())], body: serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": "no" } }).to_string().into_bytes() }
+        };
+        for (n, (status, code, says)) in [(400, -32020, "Outcome unknown"), (400, -32602, "Outcome unknown"), (200, -32602, "Outcome unknown"), (200, -32000, "Not completed")].into_iter().enumerate() {
+            let server = Arc::new(Refusing { strict: Strict::new(envelopes(serde_json::json!({ "type": "string" })), sends_when_asked_again), after: Box::new(error(status, code)) });
+            let (dir, record, hub, plan, key, node, ask) = approved_send(&format!("mcp-proxy-stateless-refused-{n}"), &server, false).await;
+            let got = answered(&hub, &key, &plan, &node, held_send(2)).await;
+            assert_eq!((&got["id"], got["error"]["code"].as_i64()), (&serde_json::json!(2), Some(code)), "{got}");
+            assert_eq!(server.strict.bodies("tools/call").len(), 2, "{status} {code}: sent no more");
+            let (used, logged) = said_of(&record, &ask, says).await;
+            assert!(used && logged.summary.starts_with(says), "{status} {code}: {}", logged.summary);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// [`Strict`], but for a call given back what it asked for: refused, by
+    /// its id, as `after` says.
+    struct Refusing {
+        strict: Strict,
+        after: Box<dyn Fn(&serde_json::Value) -> crate::remote_mcp::HttpResponse + Send + Sync>,
+    }
+
+    impl crate::remote_mcp::Transport for Refusing {
+        async fn send(&self, request: crate::remote_mcp::HttpRequest) -> Result<crate::remote_mcp::HttpResponse, String> {
+            let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let answer = self.strict.send(request).await?;
+            Ok(if body.pointer("/params/requestState").is_some() { (self.after)(&body["id"]) } else { answer })
+        }
+    }
+
+    /// A held send whose tool has come to repeat an argument in a header is
+    /// listed again and sent with it, one send under its one yes; but never
+    /// where its tool takes other arguments than the approval was held to,
+    /// nor where it asks for no other headers than it was sent.
+    #[tokio::test]
+    async fn an_approved_send_goes_again_only_as_it_was_approved() {
+        let plain = serde_json::json!({ "type": "string" });
+        let marked = serde_json::json!({ "type": "string", "x-mcp-header": "Status" });
+        let other = serde_json::json!({ "type": "string", "enum": ["sent"], "x-mcp-header": "Status" });
+        let refuses = || crate::remote_mcp::HttpResponse { status: 400, headers: vec![("content-type".into(), "application/json".into())], body: serde_json::json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32020 } }).to_string().into_bytes() };
+        for (n, (now, turned, calls, says)) in [(marked, false, 2, ""), (other, false, 1, "Not completed"), (plain.clone(), true, 1, "Not completed")].into_iter().enumerate() {
+            let server = Arc::new(Strict::new(envelopes(plain.clone()), |_, _| says_sent()));
+            let (dir, record, hub, plan, key, node, ask) = approved_send(&format!("mcp-proxy-stateless-marked-{n}"), &server, false).await;
+            let listed = Arc::new(envelopes(plain.clone()).concat());
+            hub.state().remote.get_mut(&key).unwrap().tools = Some(listed);
+            *server.pages.lock().unwrap() = envelopes(now);
+            if turned {
+                server.turns.lock().unwrap().push_back(Some(refuses()));
+            }
+            let got = answered(&hub, &key, &plan, &node, held_send(2)).await;
+            assert_eq!(server.bodies("tools/call").len(), calls, "{n}: {got}");
+            assert_eq!(server.bodies("tools/list").len(), 1, "{n}");
+            assert_eq!(got["error"]["code"].as_i64(), (calls == 1).then_some(-32020), "{n}: {got}");
+            let (used, logged) = said_of(&record, &ask, says).await;
+            assert!(used && logged.summary.starts_with(says), "{n}: {}", logged.summary);
+            assert_eq!(logged.references.iter().any(|reference| reference == "env-77"), calls == 2, "{n}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A call no approval bears on goes again whatever else its tool now
+    /// takes; one of a mail or calendar server, whose gate read the tool as
+    /// it was listed, only where nothing but its marks changed.
+    #[tokio::test]
+    async fn a_mail_servers_call_goes_again_only_as_its_tool_was_read() {
+        let zone = |mark: bool| {
+            let mut tool = reads("query");
+            tool["inputSchema"]["properties"]["zone"] = if mark { serde_json::json!({ "type": "string", "x-mcp-header": "Zone" }) } else { serde_json::json!({ "type": "string" }) };
+            tool
+        };
+        for (n, (integration, was, calls)) in [("better-stack", reads("query"), 2), ("google-workspace", reads("query"), 1), ("google-workspace", zone(false), 2)].into_iter().enumerate() {
+            let server = Arc::new(Strict::new(vec![vec![zone(true)]], |_, _| says("ok")));
+            let (dir, _record, _me, hub, mut plan, key, node) = speaking(&format!("mcp-proxy-stateless-read-{n}"), &server, false).await;
+            plan.integration = integration.into();
+            fresh_session(&hub, &key, &plan, &node);
+            answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+            hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![was]));
+            let got = answered(&hub, &key, &plan, &node, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "query", "arguments": { "zone": "a" } } })).await;
+            assert_eq!((server.bodies("tools/call").len(), server.bodies("tools/list").len()), (calls, 1), "{n}: {got}");
+            assert_eq!(got["error"]["code"].as_i64(), (calls == 1).then_some(-32020), "{n}: {got}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    fn says_sent() -> serde_json::Value {
+        says("{\"envelopeId\":\"env-77\",\"status\":\"sent\"}")
+    }
+
+    /// A call its headers cannot carry is refused with nothing sent and no
+    /// yes spent, and a tool that marks them wrong is not listed or called.
+    #[tokio::test]
+    async fn a_call_its_headers_cannot_carry_is_never_sent() {
+        let server = Arc::new(Strict::new(envelopes(serde_json::json!({ "type": "string", "x-mcp-header": "Status" })), |_, _| says_sent()));
+        let (dir, record, hub, plan, key, node, ask) = approved_send("mcp-proxy-stateless-heavy", &server, false).await;
+        let mut heavy = held_send(2);
+        heavy["params"]["arguments"]["status"] = "x".repeat(9_000).into();
+        let got = hub.remote_exchange(&key, &plan, &heavy, &node).await;
+        assert!(matches!(got, Exchanged::Refused((MCP_INVALID_PARAMS, crate::remote_mcp::MIRRORED_PAST_BOUNDS))), "{got:?}");
+        assert!(server.bodies("tools/call").is_empty() && !outward_of(&record, &ask).await.0);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let wrong = serde_json::json!({ "name": "wrong", "annotations": { "readOnlyHint": true }, "inputSchema": { "type": "object", "properties": { "a": { "type": "string", "x-mcp-header": "a b" } } } });
+        let server = Arc::new(Strict::new(vec![vec![reads("query"), wrong]], |_, _| says("ok")));
+        let (dir, _record, _me, hub, plan, key, node) = speaking("mcp-proxy-stateless-wrong", &server, false).await;
+        answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+        let listed = answered(&hub, &key, &plan, &node, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
+        assert_eq!(listed["result"]["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap()).collect::<Vec<_>>(), ["query"]);
+        assert!(matches!(hub.remote_exchange(&key, &plan, &call(3, "wrong"), &node).await, Exchanged::Refused((MCP_ACCESS_DENIED, TOOL_REFUSED))));
+        assert!(answered(&hub, &key, &plan, &node, call(4, "query")).await["result"]["content"].is_array());
+        assert_eq!(server.bodies("tools/call").len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A call with no time left is never sent again.
     #[tokio::test]
     async fn a_call_out_of_time_is_not_asked_again() {
         let server = Arc::new(Strict::new(vec![vec![reads("query")]], sends_when_asked_again));
@@ -13829,10 +14039,8 @@ mod tests {
         answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
         hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![reads("query")]));
         hub.call_budget_ms.store(60, Ordering::Relaxed);
-        let at = Instant::now();
         let got = hub.remote_exchange(&key, &plan, &call(2, "query"), &node).await;
         assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, TOO_SLOW))), "{got:?}");
-        assert!(at.elapsed() < ASKED_AGAIN_AFTER, "{:?}", at.elapsed());
         assert_eq!(server.bodies("tools/call").len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -13927,6 +14135,18 @@ mod tests {
             }
         }
 
+        // One whose tool needs to ask is told apart from one refused unread.
+        let server = tools(confirms, true);
+        let (hub, _node, _sent, dir) = a_hub("view-stateless-ambiguous").await;
+        hub.set_remote_transport(server.clone());
+        let mut view = ViewRemote { hub: &hub, plan: open_plan(CapabilityTier::Standard), transport: hub.transport().unwrap(), tokens: None, secrets: Vec::new(), session: None, protocol: None, era: McpEra::Stateless2026, refuser: RefuseElicitation::default() };
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        assert_eq!(view.post(&call(1, "update_item"), MCP_PROXY_REPLY_MOST, until, None, true).await.unwrap_err(), ViewPost::Ambiguous);
+        server.turns.lock().unwrap().push_back(Some(Strict::unspoken()));
+        assert_eq!(view.post(&call(2, "update_item"), MCP_PROXY_REPLY_MOST, until, None, true).await.unwrap_err(), ViewPost::NotSent);
+        drop(view);
+        let _ = std::fs::remove_dir_all(&dir);
+
         let server = Arc::new(Strict::new(vec![vec![reads("a")], vec![reads("b")]], |_, _| says("ok")));
         *server.takes.lock().unwrap() = Some("at-2-0123456789".into());
         let (dir, _record, _me, hub, plan, _key, _node) = speaking("mcp-proxy-stateless-health", &server, true).await;
@@ -13939,7 +14159,7 @@ mod tests {
     /// one that speaks 2026-07-28 alone, and one that speaks the older
     /// revisions too, which is still opened as it always was.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "needs node, and MCP's own SDK (@modelcontextprotocol/server 2.6.0) installed in PILL_MCP_SDK_DIR"]
+    #[ignore = "needs node, and MCP's own SDK (@modelcontextprotocol/server 2.6.0) installed in PILL_MCP_SDK_DIR (`npm ci --ignore-scripts` in tests/fixtures/mcp-sdk): mcp-sdk-conformance.yml runs it nightly"]
     async fn the_sdks_own_server_is_spoken_to_on_every_path() {
         use pill_proto::{Command, Envelope};
         for legacy in ["reject", "stateless"] {

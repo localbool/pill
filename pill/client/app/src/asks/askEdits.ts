@@ -12,6 +12,9 @@
 import type { Row } from "@pill/sync";
 import { refusalWords } from "./refusal";
 import { pickedSpeed, speedWord } from "../kit/modelPick";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
+import { joinFacts } from "../i18n/join";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const isObj = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
@@ -48,7 +51,7 @@ export function roleModelOf(v: ModelPick | null | undefined): Row | null {
 export function modelWords(rm: unknown): string {
   const p = pickOf(rm);
   if (!p) return "";
-  return [p.model!, p.effort ?? "", speedWord(p.speed)].filter(Boolean).join(", ");
+  return joinFacts([p.model!, p.effort ?? "", speedWord(p.speed)].filter(Boolean));
 }
 
 // ── What a part proposes ─────────────────────────────────────────────────────────────────────────────────────────
@@ -230,7 +233,7 @@ export function setupMade(part: Row | null | undefined): { project: string; thre
 export type SetupDraft = { setup: Row };
 
 /** Said on a project proposed from a sealed side (the record's `NEW_PROJECT_IS_OPEN`, word for word). */
-export const NEW_PROJECT_IS_OPEN = "An open project, outside any sealed compartment: every open thread can read its name.";
+export const NEW_PROJECT_IS_OPEN = (): string => t("inbox.edit.openProject");
 
 
 // ── Drafts and their patches ─────────────────────────────────────────────────────────────────────────────────────
@@ -366,7 +369,7 @@ export function editedByMember(part: Row | null | undefined, edit: { draft?: unk
 
 /** The main button of a proposed project: "Create project", "Create project (edited)" once the member edited it. */
 export function createProjectLabel(edited: boolean): string {
-  return edited ? "Create project (edited)" : "Create project";
+  return edited ? t("inbox.edit.createEdited") : t("inbox.createProject");
 }
 
 // ── A `text` part's editable proposal (`initial`) ────────────────────────────────────────────────────────────────
@@ -409,23 +412,23 @@ export function modelAnswer(part: Row, held: ModelPick | null | undefined): Row 
 /** How a `model` answer reads on a row or in the bar: the model and its effort, or "Use default". */
 export function modelAnswerWords(value: Row | null | undefined): string {
   if (!value || str(value.kind) !== "model") return "";
-  return value.model ? modelWords(value.model) : "Use default";
+  return value.model ? modelWords(value.model) : t("inbox.edit.useDefault");
 }
 
 // ── Why an edit was not taken ────────────────────────────────────────────────────────────────────────────────────
 
 /** The fields `named()` refuses empty, as the member reads what to do. */
 const EMPTY: Record<string, string> = {
-  "a project's name": "Name the project.",
-  "a role's name": "Name every role.",
-  "a rule's text": "A rule can't be empty.",
-  "an outcome's title": "Give every outcome a title.",
-  "a routine's name": "Name the routine.",
-  "a routine's prompt": "Say what the routine does.",
+  get "a project's name"() { return t("inbox.edit.nameProject"); },
+  get "a role's name"() { return t("inbox.edit.nameRoles"); },
+  get "a rule's text"() { return t("inbox.edit.ruleEmpty"); },
+  get "an outcome's title"() { return t("inbox.edit.outcomeTitles"); },
+  get "a routine's name"() { return t("inbox.edit.nameRoutine"); },
+  get "a routine's prompt"() { return t("inbox.edit.sayRoutine"); },
 };
 
 /** Said when an edit did not reach the hub: the same press later may well be taken. */
-export const EDIT_NOT_SENT = "Not sent: no connection to the hub. Try again.";
+export const EDIT_NOT_SENT = (): string => t("inbox.noConnection");
 
 /**
  * Why the hub did not take the member's edit, in words that say what to change, never "Try again" for a refusal the
@@ -434,18 +437,18 @@ export const EDIT_NOT_SENT = "Not sent: no connection to the hub. Try again.";
 export function editRefusalWords(reason: string): string {
   const r = reason.trim();
   const low = r.toLowerCase();
-  if (low.includes("connection") || low.includes("offline") || low.includes("timed out") || low.includes("network")) return EDIT_NOT_SENT;
+  if (low.includes("connection") || low.includes("offline") || low.includes("timed out") || low.includes("network")) return EDIT_NOT_SENT();
   // About the ask, not the edit (answered or withdrawn meanwhile, another member's, Hive's): said as any answer's is.
   // The hub's own words for those, matched whole.
   if (/answered or withdrawn|answered already|already answered|was withdrawn|another member|is for hive|member's to answer/.test(low)) return refusalWords(r);
   const empty = /^(.+?) cannot be empty/i.exec(r);
-  if (empty) return EMPTY[empty[1]!.trim()] ?? `${cap(empty[1]!.trim())} can't be empty.`;
-  if (/pick a model/i.test(r)) return "Pick a model from the list.";
+  if (empty) return EMPTY[empty[1]!.trim()] ?? t("inbox.edit.empty", { field: cap(empty[1]!.trim()) });
+  if (/pick a model/i.test(r)) return t("inbox.edit.pickModel");
   // Any other: never the hub's own words (a command's or a field's names), only what to do.
-  return EDIT_NOT_TAKEN;
+  return EDIT_NOT_TAKEN();
 }
 
 /** Said for an edit refused for a reason not named above: the same edit is refused again, so check the fields. */
-export const EDIT_NOT_TAKEN = "Couldn't save those changes. Check the fields.";
+export const EDIT_NOT_TAKEN = (): string => t("inbox.edit.notTaken");
 
 const cap = (w: string): string => (w ? w.charAt(0).toUpperCase() + w.slice(1) : w);

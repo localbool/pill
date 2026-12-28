@@ -5,5 +5,22 @@
 import type { SupportedLocale } from "./types";
 
 let read: () => SupportedLocale = () => "en";
-export const localeNow = (): SupportedLocale => read();
+/** Whether what is said now is for an agent (`inEnglish`). */
+let english = false;
+export const localeNow = (): SupportedLocale => (english ? "en" : read());
+/** The language the app's words are said in now: the one it speaks (`spoken`), or English inside `inEnglish`. */
+export const saidIn = (spoken: () => SupportedLocale): SupportedLocale => (english ? "en" : spoken());
+/**
+ * What `say` gives, every word of it in English whatever the app speaks: words written for an agent, which answers in the
+ * language it is written to (a Fix's brief). For words put together at once, never for what is drawn or awaited.
+ */
+export function inEnglish<T>(say: () => T): T {
+  const was = english;
+  english = true;
+  try {
+    return say();
+  } finally {
+    english = was;
+  }
+}
 export const localeReadBy = (from: () => SupportedLocale): void => void (read = from);

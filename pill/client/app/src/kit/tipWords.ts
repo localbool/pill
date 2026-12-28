@@ -33,14 +33,16 @@ export function keysOf(text: string, letter = false): string | null {
   return words ? [...words[1]!.split(/[\s+]+/).filter(Boolean), words[2]!].join("+") : null;
 }
 
-/** Words that end in the name of a place, which people give: `Back to Plan (B)`, `Back to Layout (Home)`. */
-const TO_A_PLACE = /^Back to /;
+/** Words that end in the name of a place, which people give: `Back to Plan (B)`, `Back to Layout (Home)`, `返回 Plan (B)`. */
+const TO_A_PLACE = /^(?:Back to |返回)/;
 
-/** `Close (Esc)` as its words and its keys; words that end in anything else (`Notes (3)`, `Local (auto)`) whole. */
+/** `Close (Esc)` as its words and its keys; words that end in anything else (`Notes (3)`, `Local (auto)`) whole. Chinese sets its
+ * own brackets round the keys: `关闭（Esc）`. */
 export function splitKeys(text: string, letter = false): { words: string; keys: string | null } {
-  const m = /^([\s\S]*\S)\s*\(([^()]+)\)$/.exec(text.trim());
+  const m = /^([\s\S]*\S)\s*(?:\(([^()]+)\)|（([^（）]+)）)$/.exec(text.trim());
+  const end = m?.[2] ?? m?.[3] ?? "";
   const named = !!m && TO_A_PLACE.test(m[1]!);
-  const keys = m && !(named && ALONE.test(m[2]!.trim())) ? keysOf(m[2]!, letter && !named) : null;
+  const keys = m && !(named && ALONE.test(end.trim())) ? keysOf(end, letter && !named) : null;
   return m && keys ? { words: m[1]!, keys } : { words: text.trim(), keys: null };
 }
 

@@ -12,6 +12,8 @@ import { Popover, PopoverClose, PopoverContent, PopoverTitle, PopoverTrigger, cr
 import { Ic, str } from "../ui";
 import type { Scope } from "./words";
 import { ALL, inScope, num } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/board";
 
 export interface Listing {
   head: number;
@@ -19,7 +21,7 @@ export interface Listing {
 }
 
 type Item = { kind: "item"; row: number; value: Scope; name: string; depth: number; channel: Row | null; count: number; unread: number };
-type Label = { kind: "label"; row: number; text: string };
+type Label = { kind: "label"; row: number; text: string; pinned?: boolean };
 type Group = { label: Label | null; items: Item[] };
 
 const pathOf = (c: Row) => str(c.path);
@@ -28,16 +30,16 @@ function build(list: Row[], current: Scope): Group[] {
   let row = 1;
   const live = list.filter((c) => !c.archived);
   const unreadOf = (c: Row) => (c.muted || inScope(pathOf(c), current) ? 0 : Number(c.unread ?? 0));
-  const all: Item = { kind: "item", row: row++, value: ALL, name: "All channels", depth: 0, channel: null, count: live.reduce((s, c) => s + Number(c.threads ?? 0), 0), unread: 0 };
+  const all: Item = { kind: "item", row: row++, value: ALL, name: t("board.allChannels"), depth: 0, channel: null, count: live.reduce((s, c) => s + Number(c.threads ?? 0), 0), unread: 0 };
   const groups: Group[] = [{ label: null, items: [all] }];
   const pinned = live.filter((c) => c.pinned);
   if (pinned.length) {
-    const label: Label = { kind: "label", row: row++, text: "Pinned" };
+    const label: Label = { kind: "label", row: row++, text: t("board.pinned"), pinned: true };
     groups.push({ label, items: pinned.map((c) => ({ kind: "item", row: row++, value: pathOf(c), name: `#${pathOf(c)}`, depth: 0, channel: c, count: Number(c.threads ?? 0), unread: unreadOf(c) })) });
   }
   const rest = live.filter((c) => !c.pinned).sort((a, b) => pathOf(a).localeCompare(pathOf(b)));
   if (rest.length) {
-    const label: Label = { kind: "label", row: row++, text: "Channels" };
+    const label: Label = { kind: "label", row: row++, text: t("board.channels") };
     const items: Item[] = [];
     const seen = new Set<string>();
     for (const c of rest) {
@@ -56,7 +58,7 @@ function build(list: Row[], current: Scope): Group[] {
   }
   const archived = list.filter((c) => c.archived);
   if (archived.length) {
-    const label: Label = { kind: "label", row: row++, text: "Archived" };
+    const label: Label = { kind: "label", row: row++, text: t("board.archived") };
     groups.push({ label, items: archived.map((c) => ({ kind: "item", row: row++, value: pathOf(c), name: `#${pathOf(c)}`, depth: 0, channel: c, count: Number(c.threads ?? 0), unread: 0 })) });
   }
   return groups;
@@ -77,7 +79,7 @@ export function Tree(props: { listing: Listing | null; scope: Scope; pick: (scop
   const items = createMemo(() => groups().flatMap((g) => g.items));
   return (
     <div class="ab-tree-list">
-      <Listbox class="ab-lb" aria-label="Channels" activation="manual" value={props.scope} onValueChange={(v: string | null) => v && props.pick(v)}>
+      <Listbox class="ab-lb" aria-label={t("board.channels")} activation="manual" value={props.scope} onValueChange={(v: string | null) => v && props.pick(v)}>
         <For each={groups()}>
           {(g) => (
             <ListboxGroup class="ab-lg">
@@ -93,14 +95,14 @@ export function Tree(props: { listing: Listing | null; scope: Scope; pick: (scop
                     onPointerLeave={() => setHot("")}
                   >
                     <span class="ab-nm" dir="auto">{it().name}</span>
-                    <Show when={it().channel?.pinned && g.label?.text !== "Pinned"}>
+                    <Show when={it().channel?.pinned && !g.label?.pinned}>
                       <Ic i="i-pin" class="ab-i ab-pin" />
                     </Show>
                     <span class={{ "ab-ct": true, num: true, unread: it().unread > 0 }}>
                       {it().unread > 0 ? (it().unread > 999 ? "999+" : num(it().unread)) : it().count ? num(it().count) : ""}
                     </span>
                     <Show when={it().unread > 0}>
-                      <span class="sr"> unread</span>
+                      <span class="sr">{" "}{t("board.unread")}</span>
                     </Show>
                   </ListboxItem>
                 )}
@@ -116,8 +118,8 @@ export function Tree(props: { listing: Listing | null; scope: Scope; pick: (scop
             payload={it().value}
             class={hot() === it().value ? "ab-more on" : "ab-more"}
             style={{ "grid-row": String(it().row) }}
-            data-tip="Options"
-            aria-label={`Options for #${it().value}`}
+            data-tip={t("board.options")}
+            aria-label={t("board.optionsFor", { path: it().value })}
             onPointerEnter={() => setHot(it().value)}
             onPointerLeave={() => setHot("")}
           >
@@ -135,18 +137,18 @@ export function Tree(props: { listing: Listing | null; scope: Scope; pick: (scop
                   when={!c().archived}
                   fallback={
                     <PopoverClose class="ab-mi" onClick={() => props.actions.archive(menuFor(), false)}>
-                      Restore
+                      {t("board.w.restore")}
                     </PopoverClose>
                   }
                 >
                   <PopoverClose class="ab-mi" onClick={() => props.actions.pin(menuFor(), !c().pinned)}>
-                    {c().pinned ? "Unpin" : "Pin"}
+                    {c().pinned ? t("board.unpin") : t("board.pin")}
                   </PopoverClose>
                   <PopoverClose class="ab-mi" onClick={() => props.actions.mute(menuFor(), !c().muted)}>
-                    {c().muted ? "Unmute" : "Mute"}
+                    {c().muted ? t("board.unmute") : t("board.mute")}
                   </PopoverClose>
                   <PopoverClose class="ab-mi" onClick={() => props.actions.archive(menuFor(), true)}>
-                    Archive
+                    {t("board.w.archive")}
                   </PopoverClose>
                 </Show>
               </>

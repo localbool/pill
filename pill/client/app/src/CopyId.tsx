@@ -3,12 +3,14 @@
 
 import { Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { t } from "./i18n/t";
 import { Ic } from "./ui";
 import { toast } from "./kit/Toast";
-import { copiedWords, copyEntityId, onCopied } from "./clipboard";
+import { wordsBy } from "./kit/wordsBy";
+import { copyEntityId, onCopied } from "./clipboard";
 import type { EntityKind } from "./clipboard";
 
-const LABEL: Record<EntityKind, string> = { thread: "Copy thread ID", task: "Copy task ID", outcome: "Copy outcome ID", ask: "Copy ask ID", notice: "Copy notice ID" };
+const LABEL: Record<EntityKind, string> = wordsBy({ thread: "common.app.copyId.thread", task: "common.app.copyId.task", outcome: "common.app.copyId.outcome", ask: "common.app.copyId.ask", notice: "common.app.copyId.notice" });
 
 /** How long the button shows its tick after a copy, and the toast stays. */
 const TICK_MS = 1600;
@@ -64,7 +66,7 @@ export function CopyIdButton(props: {
       type="button"
       class={`${props.class ?? "ib"} cpi`}
       aria-label={props.label ?? name()}
-      title={copied() ? "Copied" : name()}
+      title={copied() ? t("common.copied") : name()}
       data-copied={copied() ? "true" : undefined}
       onPointerDown={(e: PointerEvent) => {
         holdDrag(e);
@@ -78,7 +80,7 @@ export function CopyIdButton(props: {
       <Ic i={copied() ? "i-check" : "i-copy"} class={props.small || props.tile ? "ic s" : "ic"} />
       <Show when={props.tile}>
         <span class="ral" aria-hidden="true">
-          {copied() ? "Copied" : "Copy ID"}
+          {copied() ? t("common.copied") : t("common.copyId")}
         </span>
       </Show>
     </button>
@@ -90,9 +92,8 @@ export function CopyIdButton(props: {
  * Copies in a row change the one card in place. Mounted once, in `App`; it draws nothing of its own.
  */
 export function CopyToast(): JSX.Element {
-  const stop = onCopied((text) => {
-    const failed = text === copiedWords("thread", false);
-    toast({ id: "copy-id", text, icon: failed ? "i-fault" : "i-copy", tone: failed ? "fault" : "neutral", duration: TOAST_MS });
+  const stop = onCopied((text, ok) => {
+    toast({ id: "copy-id", text, icon: ok ? "i-copy" : "i-fault", tone: ok ? "neutral" : "fault", duration: TOAST_MS });
   });
   onCleanup(stop);
   return null;

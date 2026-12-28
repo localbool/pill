@@ -179,7 +179,7 @@ test("a rename sent: done, or refused in plain words", async () => {
   assert.equal(await R.sendRename("thr_1", "Fine"), null);
   assert.deepEqual(sent, [{ name: "thread.rename", args: { thread: "thr_1", title: "Fine" } }]);
   assert.equal(await R.sendRename("thr_1", "refuse"), "The member named this thread; only the member renames it");
-  assert.equal(await R.sendRename("thr_1", "raw"), R.RENAME_REFUSED, "no id, no path, no stack on screen");
+  assert.equal(await R.sendRename("thr_1", "raw"), R.renameRefused(), "no id, no path, no stack on screen");
 });
 
 test("the click after a rename's second press: swallowed once, never the next press's, a key's or a script's", (t) => {

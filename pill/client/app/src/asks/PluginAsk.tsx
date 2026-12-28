@@ -23,11 +23,13 @@ import { Facts } from "../kit";
 import type { Fact } from "../kit";
 import { useCatalog, useMachines } from "../settings/integrations/api";
 import { pluginShut } from "../settings/integrations/pluginMachine";
-import { DetailGroups, DetailsFold, Lines, NETWORK_OFFLINE, NEVER, SETUP_HELP, called, code, hashed, named, otherMachinesSays, portLine, setting, slashed, spaced, worded } from "../settings/integrations/PluginRuns";
+import { DetailGroups, DetailsFold, Lines, SETUP_HELP, called, code, hashed, named, otherMachinesSays, portLine, setting, slashed, spaced, worded } from "../settings/integrations/PluginRuns";
 import type { DetailGroup, Line } from "../settings/integrations/PluginRuns";
 import { splitFields } from "./fields";
 import { TRUNCATED, commandOf, hasTruncated, pluginAsked } from "./native";
 import "../design/integrations.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
 const rowsOf = (v: unknown): Row[] => (Array.isArray(v) ? (v.filter((b) => b && typeof b === "object") as Row[]) : []);
@@ -94,8 +96,8 @@ export function inFull(f: SaidFact, run: string | undefined): SaidFact {
 /** The ask's words as they are, but for what stands unfolded already: for blocks cut in a way those words do not fill in. */
 function everything(after: string, shown: readonly SaidFact[]): SaidGroup {
   const stands = (k: string, v: string) => shown.some((f) => (k === f.k || k.startsWith(`${f.k} (`)) && v === f.lines.join("\n"));
-  const said: Array<[string, string]> = splitFields(after) ?? [["Full change", after]];
-  return { name: "Everything it says", facts: said.filter(([k, v]) => !stands(k, v)).map(([k, v]): SaidFact => ({ k, lines: v.split("\n"), help: "", asIs: true })) };
+  const said: Array<[string, string]> = splitFields(after) ?? [[t("asks.fullChange"), after]];
+  return { name: t("asks.plugin.all"), facts: said.filter(([k, v]) => !stands(k, v)).map(([k, v]): SaidFact => ({ k, lines: v.split("\n"), help: "", asIs: true })) };
 }
 
 /**
@@ -132,7 +134,7 @@ export function pluginSaid(part: Row): PluginSaid {
 export type SaidLine = { by: "hub" | "head" | "manifest" | "call"; text: string };
 
 /** The facts whose lines may stand under what they belong to: in any other, a colon at the end is the text's own. */
-export const HEADED: ReadonlySet<string> = new Set(["Variables for each way in", "Installs", "Triggers", "Steps", "Addresses", "Parameters", "Scopes", "Client", "Redirect URI", "Read-only limits", "Accepts tokens for"]);
+export const HEADED: ReadonlySet<string> = new Set(["Address", "Variables for each way in", "Installs", "Triggers", "Steps", "Addresses", "Parameters", "Scopes", "Client", "Redirect URI", "Read-only limits", "Accepts tokens for"]);
 
 /** Reads one line of a fact's value. A tool is called only by a trigger or a step: anywhere else the words are the hub's. */
 export function saidLine(k: string, line: string): SaidLine {
@@ -157,7 +159,7 @@ function written(k: string, text: string): JSX.Element {
   if (k === "Command" || k === "Triggers" || k === "Steps") return worded(text.split(" "));
   if (k === "Checksum") return hashed(text);
   // Scopes, or what fills a setup field in: words, each whole.
-  if (k === "Scopes" || k === "Addresses" || k === "Client" || k === "Redirect URI") return text.includes(" ") ? spaced(text.split(" "), slashed) : slashed(text);
+  if (k === "Scopes" || k === "Address" || k === "Addresses" || k === "Client" || k === "Redirect URI") return text.includes(" ") ? spaced(text.split(" "), slashed) : slashed(text);
   return text.includes("/") ? slashed(text) : code(text);
 }
 
@@ -183,6 +185,9 @@ export function detailFact(f: SaidFact): Fact {
 /** The labels that say whether other machines may use it: among the facts that decide it, and in the details. */
 const OTHERS = "Other machines";
 const ACCESS = "Access";
+/** The record's own words, in English whatever the app speaks: that no other machine may use it, and that it reaches no network. */
+const CANNOT = "Cannot use it";
+const OFFLINE = "None";
 
 /**
  * How the plugin runs, as far as its machine's gate asks (`pluginShut`), read from the record's words for it: none for a
@@ -192,11 +197,11 @@ const ACCESS = "Access";
 export function gateOf(said: PluginSaid): { mode: "cli" | "stdio_mcp"; offline: boolean } | null {
   const of = (facts: readonly SaidFact[], k: string) => facts.find((f) => f.k === k)?.lines.join("\n");
   const others = of(said.shown, OTHERS);
-  if (others === undefined || others === NEVER || of(said.groups.flatMap((g) => g.facts), "Address") !== undefined) return null;
+  if (others === undefined || others === CANNOT || of(said.groups.flatMap((g) => g.facts), "Address") !== undefined) return null;
   const kind = of(said.shown, "Kind");
   const mode = kind === "Command-line tool" ? "cli" : kind === "MCP server" ? "stdio_mcp" : null;
   if (!mode) return null;
-  return { mode, offline: of(said.groups.find((g) => g.name === OTHERS)?.facts ?? [], "Network") === NETWORK_OFFLINE };
+  return { mode, offline: of(said.groups.find((g) => g.name === OTHERS)?.facts ?? [], "Network") === OFFLINE };
 }
 
 /** `older`: draws the blocks of a hub from before the groups, folded away. */
@@ -223,7 +228,7 @@ export function PluginAsk(props: { part: Row; live: boolean; older: (blocks: Row
   return (
     <div class="rbk-plg">
       <Show when={facts().length}>
-        <Facts label="Plugin" facts={facts()} />
+        <Facts label={t("asks.plugin.name")} facts={facts()} />
       </Show>
       <Show when={groups().length || said().older.length}>
         <DetailsFold>

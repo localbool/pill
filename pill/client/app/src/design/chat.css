@@ -32,9 +32,9 @@
 /* Renaming, the name's place keeps a field's room (150) beside Cancel and the bar's tools. */
 .s10k .ccwho:has(>.ccrn){min-width:min(150px,100%)}
 /* While it renames, the bar's other tools step aside for the field (main's S2 rule: the picture, People and Full thread
-   came back once it closed); Cancel stays beside it. A wide bar has room for all of them. The bar says it renames
+   came back once it closed); Cancel (`.ccno`) stays beside it. A wide bar has room for all of them. The bar says it renames
    (`data-renaming`, ChannelChat.tsx): a `:has(.ccrn)` here re-ran for every node a streaming reply appended. */
-@media (max-width:1199.98px){.s10k .ccbar[data-renaming] .cctools>:not([aria-label="Cancel"]){display:none}}
+@media (max-width:1199.98px){.s10k .ccbar[data-renaming] .cctools>:not(.ccno){display:none}}
 .s10k .ccwhy{margin:0;color:var(--u-fault);font:var(--u-t-small)}
 .s10k .ccwhy.cctop{padding:8px var(--u-gutter);border-bottom:1px solid var(--u-rule)}
 

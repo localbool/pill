@@ -846,9 +846,9 @@ impl TurnFailure {
     pub fn said(&self) -> String {
         let lead = if let Some(quota) = &self.quota {
             let which = match quota.limit_kind.as_str() {
-                "tierLimit" => "plan".to_owned(),
-                "" => "its".to_owned(),
-                other => other.to_owned(),
+                "tierLimit" => "plan ".to_owned(),
+                "" => String::new(),
+                other => format!("{other} "),
             };
             let resets = quota
                 .resets_at_ms
@@ -861,24 +861,24 @@ impl TurnFailure {
                     )
                 })
                 .unwrap_or_default();
-            Some(format!("Muse Code hit its {which} usage limit{resets}"))
+            Some(format!("Muse hit its {which}usage limit{resets}"))
         } else {
             match self.kind.as_str() {
                 "authRequired" => Some(
                     "Muse Code isn't signed in. Run `muse` and sign in with /login".to_owned(),
                 ),
                 "contextOverflow" => Some(
-                    "Muse Code's context window is full: compact the thread or start a new one"
+                    "Muse's context window is full: compact the thread or start a new one"
                         .to_owned(),
                 ),
                 "reasoningReplayRefused" => Some(
-                    "Muse Code's model refused to replay this session's earlier reasoning"
+                    "Muse's model refused to replay this session's earlier reasoning"
                         .to_owned(),
                 ),
-                "mcpLinkError" => Some("Muse Code couldn't reach an MCP server".to_owned()),
-                "stepLimit" => Some("Muse Code stopped at its step limit".to_owned()),
+                "mcpLinkError" => Some("Muse couldn't reach an MCP server".to_owned()),
+                "stepLimit" => Some("Muse stopped at its step limit".to_owned()),
                 _ if self.request_denied => {
-                    Some("Muse Code's model provider refused this request".to_owned())
+                    Some("Muse's model provider refused this request".to_owned())
                 }
                 _ => None,
             }
@@ -1783,13 +1783,25 @@ mod tests {
         assert_eq!(status, DoneStatus::Errored);
         assert_eq!(
             said.as_deref(),
-            Some("Muse Code hit its plan usage limit; it resets at 2026-12-11T12:00:00Z. Muse said: You've reached your limit")
+            Some("Muse hit its plan usage limit; it resets at 2026-12-11T12:00:00Z. Muse said: You've reached your limit")
         );
         let quota = TurnFailure::parse(&json!({"kind":"modelError","message":"","retryable":false,
             "quota":{"limitKind":"weeklyLimit","resetsAtMs":0}})).unwrap();
         assert_eq!(quota.quota.as_ref().unwrap().limit_kind, "weeklyLimit");
         // A reset time of 0 says none: never "resets at 1970-01-01".
-        assert_eq!(quota.said(), "Muse Code hit its weeklyLimit usage limit");
+        assert_eq!(quota.said(), "Muse hit its weeklyLimit usage limit");
+        // A limit of no kind, empty or left out, is just the usage limit.
+        for (limit, said) in [
+            (json!({"limitKind":""}), "Muse hit its usage limit"),
+            (
+                json!({"resetsAtMs":1796990400000_i64}),
+                "Muse hit its usage limit; it resets at 2026-12-11T12:00:00Z",
+            ),
+        ] {
+            let quota = TurnFailure::parse(&json!({"kind":"modelError","message":"","retryable":false,
+                "quota":limit})).unwrap();
+            assert_eq!(quota.said(), said);
+        }
         // Sign-in, a full context, a refused replay, a denied request.
         let auth = failed(json!({"kind":"authRequired","message":"no credential","retryable":false})).1.unwrap();
         assert!(auth.starts_with("Muse Code isn't signed in."), "{auth}");
@@ -1797,9 +1809,10 @@ mod tests {
         let full = failed(json!({"kind":"contextOverflow","message":"too many tokens","retryable":false})).1.unwrap();
         assert!(full.contains("context window is full"), "{full}");
         let replay = failed(json!({"kind":"reasoningReplayRefused","message":"","retryable":false})).1.unwrap();
-        assert_eq!(replay, "Muse Code's model refused to replay this session's earlier reasoning");
+        assert_eq!(replay, "Muse's model refused to replay this session's earlier reasoning");
+        assert!(zeron_proto::is_poisoned_session_error_for(zeron_proto::HarnessId::Muse, &replay));
         let denied = failed(json!({"kind":"modelError","message":"blocked","retryable":false,"requestDenied":true})).1.unwrap();
-        assert_eq!(denied, "Muse Code's model provider refused this request. Muse said: blocked");
+        assert_eq!(denied, "Muse's model provider refused this request. Muse said: blocked");
         // Any other kind is Muse's own message; an empty one names the kind.
         assert_eq!(
             failed(json!({"kind":"launchError","message":"could not launch","retryable":true})).1.as_deref(),

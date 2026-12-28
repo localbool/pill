@@ -19,6 +19,8 @@ import { render } from "@solidjs/web";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { onPark, useParked } from "../thread/parked";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { drawer, openThread, phone, place } from "../route";
 import { Ic } from "../ui";
 import { sidebarOff } from "./SidebarResize";
@@ -54,6 +56,9 @@ function useSlot(at: ChromeAt): Accessor<boolean> {
   return () => chromeAt() === at && slots().find((x) => x.at === at)?.token === token;
 }
 
+/** What a reader hears of a session in one go, joined as the language joins it. */
+const saidTogether = (...said: Array<string | null>): string => said.filter(Boolean).join(t("common.kit.comma"));
+
 /** The pill itself: drawn by whichever slot holds it. `except`: a thread whose own sessions its preview says. */
 function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.Element {
   const now = useClock(props.live);
@@ -81,8 +86,8 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
   const spoken = () => {
     const s = summary();
     if (!s) return "";
-    const failed = s.failed > 0 && !s.pending ? `, ${FAILED_WORD}${s.single?.error ? `: ${s.single.error}` : ""}` : "";
-    return `${s.name}, ${s.pending ? onItsWay(s) : s.timer}${failed}`;
+    const failed = s.failed > 0 && !s.pending ? (s.single?.error ? t("common.kit.pair", { what: FAILED_WORD, value: s.single.error }) : FAILED_WORD) : null;
+    return saidTogether(s.name, s.pending ? onItsWay(s) : s.timer, failed);
   };
   // The capsule's face: the kind's icon, the name, the timer on the right (a muted `Stopping` while a stop is on its
   // way, the capsule still a live target), a quiet `Failed`, and the list's chevron.
@@ -106,11 +111,11 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
   return (
     <Show when={summary()}>
       {(s) => (
-        <div class="scp" data-at={props.at} role="group" aria-label="Live sessions">
+        <div class="scp" data-at={props.at} role="group" aria-label={t("shell.session.live")}>
           <Show
             when={s().count > 1 || !s().single?.thread_id}
             fallback={
-              <button type="button" class="scp-b" aria-label={`${spoken()}, open its thread`} onClick={() => jump(s().single!.thread_id ?? null, s().single!.project_id ?? null)}>
+              <button type="button" class="scp-b" aria-label={t("shell.session.openThread", { said: spoken() })} onClick={() => jump(s().single!.thread_id ?? null, s().single!.project_id ?? null)}>
                 {body(false)}
               </button>
             }
@@ -119,7 +124,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
               <PopoverTrigger class="scp-b" aria-label={spoken()}>
                 {body(true)}
               </PopoverTrigger>
-              <PopoverContent class={phone() ? "scp-pop pop upop pksh" : "scp-pop pop upop"} aria-label="Live sessions" side={props.at === "side" ? "top" : "bottom"} align={props.at === "side" ? "start" : "end"} sideOffset={4} collisionPadding={8}>
+              <PopoverContent class={phone() ? "scp-pop pop upop pksh" : "scp-pop pop upop"} aria-label={t("shell.session.live")} side={props.at === "side" ? "top" : "bottom"} align={props.at === "side" ? "start" : "end"} sideOffset={4} collisionPadding={8}>
                 <ul class="scp-list">
                   <For each={rows()} keyed={(r) => r.id}>
                     {(r) => {
@@ -146,7 +151,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
                       return (
                         <li class="scp-row">
                           <Show when={r().thread} fallback={<div class="scp-go scp-static">{meta()}</div>}>
-                            <button type="button" class="scp-go" aria-label={`${r().name}, ${r().kindWord}, ${r().timer}${r().failed && !r().pending ? `, ${FAILED_WORD}` : ""}, open its thread`} onClick={() => jump(r().thread, r().project)}>
+                            <button type="button" class="scp-go" aria-label={t("shell.session.openThread", { said: saidTogether(r().name, r().kindWord, r().timer, r().failed && !r().pending ? FAILED_WORD : null) })} onClick={() => jump(r().thread, r().project)}>
                               {meta()}
                             </button>
                           </Show>
@@ -167,7 +172,7 @@ function ChromePill(props: { at: ChromeAt; live: Accessor<SessionRow[]> }): JSX.
                 </ul>
                 <Show when={s().count > 1}>
                   <div class="scp-foot">
-                    <span class="scp-cnt num">{`${s().count} active`}</span>
+                    <span class="scp-cnt num">{t("shell.session.active", { n: String(s().count) })}</span>
                     <button type="button" class="scp-all" aria-disabled={s().pending ? "true" : undefined} aria-busy={s().pending ? "true" : undefined} onClick={() => !s().pending && stopAll(props.live())}>
                       {s().pending ? s().bulkPending : s().bulk}
                     </button>

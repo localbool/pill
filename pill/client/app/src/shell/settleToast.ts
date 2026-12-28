@@ -4,6 +4,8 @@
 // Details, a row a thread with its own Open and Restore. A toast that became a batch stays one as its threads are
 // restored one by one from Details, so the drawer the member is in never folds under them.
 
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { andMore } from "../kit/andMore";
 import { plainMarkdownTitle } from "../kit/plainMarkdown";
 
@@ -36,7 +38,7 @@ export function settledFromHub(
 ): SettledThread[] {
   return hub.threads.map((id) => {
     const row = local(id);
-    const title = (typeof row?.title === "string" ? row.title.trim() : "") || hub.titles.get(id) || "New thread";
+    const title = (typeof row?.title === "string" ? row.title.trim() : "") || hub.titles.get(id) || t("common.untitledThread");
     const place = typeof row?.project === "string" && row.project ? row.project : project;
     return { id, title, project: place };
   });
@@ -52,27 +54,25 @@ export const settleExclude = (ids: readonly string[]): string[] => [...new Set(i
 export type SettlePlan = {
   text: string;
   subtitle?: string;
-  undo: "Undo" | "Undo all";
+  undo: string;
   /** A batch's Details: one row a thread, in the order settled. */
   rows?: SettledThread[];
 };
 
-const q = (s: string): string => `“${s}”`;
 /** A thread's title as a toast says it: in plain words, as its head and its row do (an agent may title one in markdown). */
-export const settledTitle = (title: string): string => plainMarkdownTitle(title) || title.trim() || "Thread";
-const said = (t: SettledThread): SettledThread => ({ ...t, title: settledTitle(t.title) });
-const threads = (n: number): string => `${n} ${n === 1 ? "thread" : "threads"}`;
+export const settledTitle = (title: string): string => plainMarkdownTitle(title) || title.trim() || t("common.thread");
+const said = (it: SettledThread): SettledThread => ({ ...it, title: settledTitle(it.title) });
 
 /** The toast for the threads still settled in a run (`batch`: it has shown two or more). Null when none is left. */
 export function planSettleToast(all: readonly SettledThread[], batch = all.length > 1): SettlePlan | null {
   const items = all.map(said);
   const first = items[0];
   if (!first) return null;
-  if (!batch) return { text: `Settled ${q(first.title)}`, undo: "Undo" };
+  if (!batch) return { text: t("shell.settle.settled.one", { title: first.title }), undo: t("common.undo") };
   return {
-    text: `Settled ${threads(items.length)}`,
+    text: items.length === 1 ? t("shell.settle.settled.batchOne") : t("shell.settle.settled.many", { n: String(items.length) }),
     subtitle: items.length > 1 ? andMore(first.title, items.length - 1) : first.title,
-    undo: "Undo all",
+    undo: t("shell.settle.undoAll"),
     rows: items,
   };
 }

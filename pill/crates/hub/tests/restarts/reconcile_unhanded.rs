@@ -153,7 +153,7 @@ async fn an_earlier_turns_failure_at_a_limit_never_holds_the_next_turn_waiting_f
     let mut node = with_vm(&hub, &mut client, &node_id, &key).await;
     let thread = client.created("thread.create", json!({ "title": "Count the files", "harness": "a-harness" }));
     let tid = thread_id(&thread);
-    let limit = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(LIMIT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limit = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(LIMIT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
 
     // The first turn stops at a limit, is tried again once, and stops at
     // it again: it fails for good, and the record is told.

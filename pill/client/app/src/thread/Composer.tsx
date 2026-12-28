@@ -54,6 +54,8 @@ import { hiveSeed } from "../board/pillPal/traits";
 import { Picker } from "./Picker";
 import { CONNECT_HARNESS, NoModel, connectWords, noModelWords } from "./NoModel";
 import { rememberModel, useStartModel } from "./startModel";
+import { handOff, handingOff, onceHandedOff } from "./handingOff";
+import { waitingWords } from "./waitingWords";
 import { announce } from "../shell/Announcer";
 import type { Choice } from "./Picker";
 import { createdOn, effectiveEffort, effectiveSpeed, handoffOf, shownChoice, unaskedSpeed } from "./effortChoice";
@@ -2488,6 +2490,20 @@ export function Composer(props: {
       };
     }
     const { value, handles, caret } = field.detachForSend();
+    // A handoff picked before it, not answered yet: sent once the thread moved, never on what it ran before. Refused, it is
+    // not sent: its bubble says why, with Retry and Edit. Until then its words are on the device, unless they look like a
+    // secret asked for here.
+    const words = thread ? waitingWords(thread) : null;
+    const behind = words && {
+      waitsFor: () => onceHandedOff(thread!),
+      kept: {
+        put: (text: string) =>
+          looksSecret(withoutVaultChips(expandInlinePastes(text, pasted).text)) && untrack(m.asks).some((a) => str(a.thread) === thread && hasOpenSecret(a))
+            ? words.drop()
+            : words.put({ words: text, dictated: spoken, cites: citedNow, notes: x.notes, refs: x.refs, pastes: pasted }),
+        drop: words.drop,
+      },
+    };
     // Told where the member may no longer be: a dictation that failed, or came back as spoken, after they went on.
     const here = () => draftShown(key);
     sendWhenUploaded({
@@ -2511,6 +2527,7 @@ export function Composer(props: {
       brief: b,
       carriesMore: citedNow.length + x.notes.length + x.refs.length > 0 || !!b,
       dispatch,
+      ...behind,
     });
     if (placement === "bubble") props.onSent?.();
     if (b && brief() === b) setBrief(null);
@@ -2629,8 +2646,9 @@ export function Composer(props: {
     const b = carried();
     const x = extras();
     const citedNow = editing() ? [] : cites();
-    // A file still on its way, or a message sent before this one still waiting on its own: the composer empties at once
-    // and the message waits, drawn where it will land, until every file it carries is kept (`uploadSend.ts`).
+    // A file still on its way, a message sent before this one still waiting on its own, or the thread's handoff to what
+    // was just picked not answered yet (`handingOff.ts`): the composer empties at once and the message waits, drawn where
+    // it will land, until every file it carries is kept and the thread has moved (`uploadSend.ts`).
     const uploading = !editing() && !!field?.serialized().pending;
     // A new discussion's send already on its way to the hub: one at a time, deferred or not.
     if (!props.thread && inFlight) return;
@@ -2652,7 +2670,7 @@ export function Composer(props: {
       sendLater(how, { spoken, citedNow, x, b, pasted, dictation });
       return true;
     }
-    if (!editing() && field && (uploading || (lane !== null && waitsBehind(lane)))) {
+    if (!editing() && field && (uploading || (lane !== null && (waitsBehind(lane) || handingOff(lane))))) {
       if (!said0 && !b && !hasExtras() && !uploading) return;
       return void sendLater(how, { spoken, citedNow, x, b, pasted });
     }
@@ -3168,8 +3186,21 @@ export function Composer(props: {
   const [whyTarget, setWhyTarget] = createSignal("");
   // Why its model, harness or effort did not change (a thread that has run keeps its harness), until the next change.
   // Only the latest handoff's answer is said.
-  const [whyHandoff, setWhyHandoff] = createSignal("");
+  const [whyHandoff, setWhyHandoff] = createSignal("", { ownedWrite: true });
   let handoffs = 0;
+  // Counts the handoffs refused: an open picker goes back to what the thread runs on.
+  const [handoffsRefused, setHandoffsRefused] = createSignal(0);
+  // Another thread shown: what was said of the last one's goes with it, and no answer still to come is said here.
+  createEffect(
+    () => props.thread,
+    () => (handoffs++, void setWhyHandoff("")),
+  );
+  /** Says why the handoff `sent` of `thread` did not happen, while that thread shows and no later one was picked. */
+  const sayHandoff = (thread: string, sent: number, why: string): boolean => {
+    if (!mounted || props.thread !== thread || sent !== handoffs) return false;
+    setWhyHandoff(why);
+    return true;
+  };
   const change = (c: Choice) => {
     if (!props.thread) {
       // The default's speed shown until a model is picked is never carried onto the new thread unasked: a pick that
@@ -3203,18 +3234,27 @@ export function Composer(props: {
     // An effort alone is a handoff too; none goes back to the model's own default.
     const handoff = handoffOf(props.thread, c, from, inProject());
     if (handoff) {
-      if (!inProject()) rememberModel(c);
+      const remembers = !inProject();
+      const thread = props.thread;
       const sent = ++handoffs;
       setWhyHandoff("");
       const fallback = "Model did not change";
-      const said = (why: string) => {
-        if (sent === handoffs) setWhyHandoff(why);
+      const refused = (why: string) => {
+        if (sayHandoff(thread, sent, why)) setHandoffsRefused((n) => n + 1);
+        return why;
       };
-      send("thread.handoff", handoff)
-        .answer.then((a) => {
-          if (!a.ok) said(cap(str((a as { reason?: unknown }).reason)) || fallback);
-        })
-        .catch(() => said(fallback));
+      handOff(
+        thread,
+        send("thread.handoff", handoff).answer.then(
+          (a) => {
+            if (!a.ok) return refused(cap(str((a as { reason?: unknown }).reason)) || fallback);
+            // What new work starts on (`startModel.ts`): only a model the hub took.
+            if (remembers) rememberModel(c);
+            return null;
+          },
+          () => refused(fallback),
+        ),
+      );
     }
     setTarget(c, was);
   };
@@ -3223,14 +3263,15 @@ export function Composer(props: {
     if (!props.thread) return;
     const moved = (c.place ?? null) !== (was.place ?? null) ? handoffOf(props.thread, { ...was, place: c.place }, was, inProject()) : null;
     if (moved) {
+      const thread = props.thread;
       const sent = ++handoffs;
       setWhyHandoff("");
       const fallback = "Place did not change";
       send("thread.handoff", moved)
         .answer.then((a) => {
-          if (!a.ok && sent === handoffs) setWhyHandoff(cap(str((a as { reason?: unknown }).reason)) || fallback);
+          if (!a.ok) sayHandoff(thread, sent, cap(str((a as { reason?: unknown }).reason)) || fallback);
         })
-        .catch(() => sent === handoffs && setWhyHandoff(fallback));
+        .catch(() => void sayHandoff(thread, sent, fallback));
     }
     setTarget(c, was);
   };
@@ -3801,6 +3842,7 @@ export function Composer(props: {
             <div class={dictated() && !voiceOn() && !browsingNow() ? "comp-r has-vcd" : "comp-r"}>
               <Picker
                 value={current()}
+                revert={handoffsRefused()}
                 onChange={change}
                 allowSource={sourcesOn()}
                 modelless={inProject()}

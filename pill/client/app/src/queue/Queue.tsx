@@ -24,6 +24,8 @@ import { runningSandboxOf } from "../thread/execLocation";
 import { CopyIdButton } from "../CopyId";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import type { WaitFacts } from "./waits";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/outcomes";
 
 const SHOWN = 5;
 
@@ -54,7 +56,7 @@ function More<T>(props: { items: T[]; by: (t: T) => string; children: (t: () => 
       <Show when={!all() && props.items.length > SHOWN}>
         <li class="qe mo">
           <button type="button" class="qm" onClick={() => setAll(true)}>
-            All {props.items.length.toLocaleString("en-US")}
+            {t("outcomes.queue.all", { n: props.items.length })}
           </button>
         </li>
       </Show>
@@ -78,51 +80,51 @@ function Entry(props: { e: Row; thread: Row | undefined; outcome: string; projec
       <button type="button" class="qeb" aria-expanded={open() ? "true" : "false"} aria-controls={props.id} onClick={() => setOpen(!open())}>
         <span class="qn">
           <Ic i="i-chev" class="ic s cv" />
-          <span class="one">{iso(str(props.thread?.title) || str(props.e.title) || "A job")}</span>
+          <span class="one">{iso(str(props.thread?.title) || str(props.e.title) || t("outcomes.queue.aJob"))}</span>
         </span>
         <span class="qw one">
           <Show
             when={props.project === undefined}
             fallback={
               <>
-                <span class="sr">, in </span>
+                <span class="sr">{t("outcomes.queue.in")}{" "}</span>
                 {iso(props.project)}
               </>
             }
           >
-            <Show when={props.outcome} fallback={<span class="q">No outcome</span>}>
-              <span class="sr">, for </span>
+            <Show when={props.outcome} fallback={<span class="q">{t("outcomes.queue.noOutcome")}</span>}>
+              <span class="sr">{t("outcomes.queue.for")}{" "}</span>
               {iso(props.outcome)}
             </Show>
           </Show>
         </span>
         <span class="qa num">
-          <span class="sr">, queued for </span>
+          <span class="sr">{t("outcomes.queue.queuedFor")}{" "}</span>
           <bdi>{ran(queued())}</bdi>
         </span>
       </button>
-      <Show when={thread()}>{(id) => <CopyIdButton id={id()} kind="thread" class="ib cpr" small label={str(props.thread?.title) ? `Copy ID for ${str(props.thread?.title)}` : undefined} />}</Show>
+      <Show when={thread()}>{(id) => <CopyIdButton id={id()} kind="thread" class="ib cpr" small label={str(props.thread?.title) ? t("outcomes.copyIdFor", { title: str(props.thread?.title) }) : undefined} />}</Show>
       <Show when={open()}>
         <div class="qd" id={props.id}>
           <Show when={props.outcome || props.project !== undefined}>
             <dl class="lv qdo">
               <Show when={props.project !== undefined}>
-                <dt class="qnf">Project</dt>
+                <dt class="qnf">{t("outcomes.w.project")}</dt>
                 <dd class="qnf">{iso(props.project)}</dd>
               </Show>
               <Show when={props.outcome}>
-                <dt>Outcome</dt>
+                <dt>{t("outcomes.w.outcome")}</dt>
                 <dd>{iso(props.outcome)}</dd>
               </Show>
             </dl>
           </Show>
           <p class="qda">
             {/* One button, as a thread's own wait has it (thread/SlotWait.tsx): the focus stays on it once it is said. */}
-            <button type="button" class="btn ton qb" aria-disabled={props.e.run_next ? "true" : undefined} onClick={() => !props.e.run_next && sendSaid("queue.run_next", { who: who() }, "Couldn't run it next")}>
-              {props.e.run_next ? "Up next" : "Run next"}
+            <button type="button" class="btn ton qb" aria-disabled={props.e.run_next ? "true" : undefined} onClick={() => !props.e.run_next && sendSaid("queue.run_next", { who: who() }, t("outcomes.queue.couldntNext"))}>
+              {props.e.run_next ? t("outcomes.queue.upNext") : t("outcomes.queue.runNext")}
             </button>
-            <button type="button" class="btn ton qx" onClick={() => sendSaid("queue.cancel", { who: who() }, "Couldn't take it out of the queue")}>
-              Take out of the queue
+            <button type="button" class="btn ton qx" onClick={() => sendSaid("queue.cancel", { who: who() }, t("outcomes.queue.couldntTake"))}>
+              {t("outcomes.queue.take")}
             </button>
           </p>
         </div>
@@ -159,7 +161,7 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
   // How full the providers are: only while a thread runs or work waits in one.
   const sandboxNow = useSandboxNow(() => ((workspace()[0]?.sandbox_providers as Row[] | undefined) ?? []).length > 0 && (jobs().some((j) => j.sandbox) || entries().some((e) => (e.waits_for as Row | undefined)?.kind === "sandbox") || threads().some((t) => t.state === "running" && !t.place)));
   const compartments = useRows("compartment", () => ({ kind: "compartment" }));
-  const projectName = (id: unknown) => str(projects().find((p) => p.id === id)?.name) || "Home";
+  const projectName = (id: unknown) => str(projects().find((p) => p.id === id)?.name) || t("outcomes.queue.home");
   const running = createMemo(() => threads().filter((t) => t.state === "running"));
   // Running now, by place with how full each place is (every project's threads count), and in cloud sandboxes by
   // provider, where the badge says it runs. With All projects a group's threads take turns by project, so its first
@@ -197,11 +199,11 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
     sandboxNow: sandboxNow(),
   });
   const waitsFor = (e: Row) => waitsForOf(e, facts());
-  const where = () => (project() ? str(projects().find((p) => p.id === project())?.name) : "Home");
+  const where = () => (project() ? str(projects().find((p) => p.id === project())?.name) : t("outcomes.queue.home"));
   const everyProject = () => (
     <Show when={!project()}>
       <span class="mhs">
-        <span id="q-all-l">All projects</span>
+        <span id="q-all-l">{t("outcomes.queue.allProjects")}</span>
         <Switch class="u-switch" checked={everywhere()} aria-labelledby="q-all-l" onCheckedChange={(v: boolean) => setEverywhere(v)}>
           <i />
         </Switch>
@@ -209,7 +211,7 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
     </Show>
   );
   // What the middle column says: the role in a project; from Home its model, or with every project the project.
-  const middle = () => (all() ? "Project" : project() ? "Role" : "Model");
+  const middle = () => (all() ? t("outcomes.w.project") : project() ? t("outcomes.w.role") : t("outcomes.w.model"));
   // A flat ledger section's head: one h2 on desktop and phone alike, its count beside it in tabular figures.
   const heading = (id: string, name: string, n: number) => (
     <h2 id={id} class="q-sh">
@@ -229,7 +231,7 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
               <Ic i="i-back" />
             </button>
             <div class="who">
-              <h1>Queue</h1>
+              <h1>{t("outcomes.queue.name")}</h1>
               <p class="sub">
                 <span>{where()}</span>
               </p>
@@ -243,15 +245,15 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
         }
       >
         <header class="mh">
-          <h1>Queue</h1>
+          <h1>{t("outcomes.queue.name")}</h1>
           <SyncChromeStatus />
           {everyProject()}
         </header>
       </Show>
       <SyncOfflineBar />
       <section class="q-sec" aria-labelledby="q-rh">
-        {heading("q-rh", "Running", runs().reduce((n, g) => n + g.threads.length, 0))}
-        <Show when={runs().length} fallback={<p class="nil">Nothing running</p>}>
+        {heading("q-rh", t("outcomes.w.running"), runs().reduce((n, g) => n + g.threads.length, 0))}
+        <Show when={runs().length} fallback={<p class="nil">{t("outcomes.queue.noneRunning")}</p>}>
           <ul class="qgs qrn">
             <For each={runs()} keyed={(g) => g.key}>
               {(g, n) => (
@@ -270,45 +272,45 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                         <span class="qf q one">{g().kind}</span>
                       </Show>
                       <span class="ct num">
-                        <bdi>{g().sandbox && !g().slots ? `${g().threads.length.toLocaleString("en-US")} running` : `${g().used} of ${g().slots} slots`}</bdi>
+                        <bdi>{g().sandbox && !g().slots ? t("outcomes.queue.nRunning", { n: g().threads.length }) : t("outcomes.queue.slots", { used: g().used, slots: g().slots })}</bdi>
                       </span>
                     </>
                   }
                 >
                   <li class="qhd" aria-hidden="true">
-                    <span>Thread</span>
+                    <span>{t("outcomes.w.thread")}</span>
                     <span>{middle()}</span>
-                    <span>Running</span>
+                    <span>{t("outcomes.w.running")}</span>
                   </li>
                   <More items={g().threads} by={(t) => str(t.id)}>
-                    {(t) => (
+                    {(x) => (
                       <li class="qe rn cpw">
                         <span class="qn">
-                          <button type="button" class="qo one" onClick={() => openThread(str(t().id), str(t().project) || null)}>
-                            {iso(str(t().title))}
+                          <button type="button" class="qo one" onClick={() => openThread(str(x().id), str(x().project) || null)}>
+                            {iso(str(x().title))}
                           </button>
                         </span>
                         <Show
                           when={!all()}
                           fallback={
                             <span class="qr q one">
-                              <span class="sr">, in </span>
-                              {iso(projectName(t().project))}
+                              <span class="sr">{t("outcomes.queue.in")}{" "}</span>
+                              {iso(projectName(x().project))}
                             </span>
                           }
                         >
                           <span class="qr one">
-                            <Pg harness={str(t().harness)} />
-                            {iso((project() && cap(str(roleOf().get(str(t().role))?.name))) || str(t().model) || "Agent")}
+                            <Pg harness={str(x().harness)} />
+                            {iso((project() && cap(str(roleOf().get(str(x().role))?.name))) || str(x().model) || t("outcomes.w.agent"))}
                           </span>
                         </Show>
                         <span class="qa num">
-                          <Show when={t().running_since}>
-                            <span class="sr">, for </span>
-                            <bdi>{ran(now() - Number(t().running_since))}</bdi>
+                          <Show when={x().running_since}>
+                            <span class="sr">{t("outcomes.queue.runningFor")}{" "}</span>
+                            <bdi>{ran(now() - Number(x().running_since))}</bdi>
                           </Show>
                         </span>
-                        <CopyIdButton id={str(t().id)} kind="thread" class="ib cpr" small label={str(t().title) ? `Copy ID for ${str(t().title)}` : undefined} />
+                        <CopyIdButton id={str(x().id)} kind="thread" class="ib cpr" small label={str(x().title) ? t("outcomes.copyIdFor", { title: str(x().title) }) : undefined} />
                       </li>
                     )}
                   </More>
@@ -319,8 +321,8 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
         </Show>
       </section>
       <section class="q-sec" aria-labelledby="q-qh">
-        {heading("q-qh", "Queued", count())}
-        <Show when={count()} fallback={<p class="nil">Nothing queued</p>}>
+        {heading("q-qh", t("outcomes.w.queued"), count())}
+        <Show when={count()} fallback={<p class="nil">{t("outcomes.queue.noneQueued")}</p>}>
           <ol class="qgs">
             <For each={queued()} keyed={(g) => waitsKey(g[0]!)}>
               {(g, n) => {
@@ -340,15 +342,15 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
                           <span class={w()[2] ? "qf ms one" : "qf q one"}>{iso(w()[1])}</span>
                         </Show>
                         <span class="ct num">
-                          <bdi>{g().length.toLocaleString("en-US")} queued</bdi>
+                          <bdi>{t("outcomes.queue.nQueued", { n: g().length })}</bdi>
                         </span>
                       </>
                     }
                   >
                     <li class="qhd" aria-hidden="true">
-                      <span>{(g()[0]!.who as Row).kind === "job" ? "Job" : "Thread"}</span>
-                      <span>{all() ? "Project" : "Outcome"}</span>
-                      <span>Waiting</span>
+                      <span>{(g()[0]!.who as Row).kind === "job" ? t("outcomes.queue.job") : t("outcomes.w.thread")}</span>
+                      <span>{all() ? t("outcomes.w.project") : t("outcomes.w.outcome")}</span>
+                      <span>{t("outcomes.w.waiting")}</span>
                     </li>
                     <More items={g()} by={whoOf}>
                       {(e) => {

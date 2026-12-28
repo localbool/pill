@@ -44,6 +44,11 @@ import { Facts, answerOnce } from "./PreflightApprovalPart";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import { onPark, useParked } from "../thread/parked";
 import "../design/ni-p3-asks.css";
+import { midSentence } from "./saidWith";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import "../i18n/catalogs/en/inbox";
+import { joinList } from "../i18n/join";
 
 export { isSecretLeasePart } from "./secretLease";
 
@@ -154,11 +159,12 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
   // Who approves, by name, for anyone else.
   const members = useRows("member", () => ({ kind: "member" }));
   const approver = () =>
-    members()
-      .filter((m) => m.role === "owner" && !m.revoked)
-      .map((m) => str(m.name).trim())
-      .filter(Boolean)
-      .join(", ");
+    joinList(
+      members()
+        .filter((m) => m.role === "owner" && !m.revoked)
+        .map((m) => str(m.name).trim())
+        .filter(Boolean),
+    );
   // The vault's profiles as Settings has them: the one drawn on is said by its own name there.
   const profiles = useRows("integration_profile", () => ({ kind: "integration_profile" }));
   const manage = () => (props.manage ?? props.live) && owner();
@@ -204,7 +210,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
     // Sent only to a hub that says, now, that it offers this: never to one that does not, nor before one has said.
     if (!hasFeatureIn(untrack(status), "vault_lease")) {
       forget();
-      return void setWhy(NOT_OFFERED);
+      return void setWhy(NOT_OFFERED());
     }
     // Out of the field at once: from here the one copy is this call's, and it goes with it.
     forget();
@@ -212,7 +218,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
     if ("refuse" in plan) return void setWhy(plan.refuse);
     setBusy("unlock");
     setWhy("");
-    const verified = plan.prompt ? await promptOwner((r) => getPlatform().biometrics.authenticate(r), "Unlock vault") : true;
+    const verified = plan.prompt ? await promptOwner((r) => getPlatform().biometrics.authenticate(r), t("asks.lease.unlock")) : true;
     const go = afterPrompt(plan, verified);
     if (!go.send) {
       setBusy("");
@@ -221,7 +227,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
     const over = said();
     const r = await secretLeaseUnlock({ ask: askId(), part: pid(), credential, ...(go.via ? { verified_via: go.via } : {}) });
     setBusy("");
-    if (!r.ok) return fail(r.reason, "Not unlocked");
+    if (!r.ok) return fail(r.reason, t("asks.lease.notUnlocked"));
     const st = str(r.output.vault_state) as VaultState;
     const until = typeof r.output.vault_unlocked_until === "number" ? r.output.vault_unlocked_until : null;
     if (st) setLocal({ state: st, until, over });
@@ -235,7 +241,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
     const over = said();
     const r = await secretLeaseLock({ ask: askId(), part: pid() });
     setBusy("");
-    if (!r.ok) return fail(r.reason, "Not locked");
+    if (!r.ok) return fail(r.reason, t("asks.lease.notLocked"));
     // Locked at once here: an active lease goes with the vault.
     setLocal({ state: "locked", until: null, ...(x().leaseStatus === "active" ? { lease: "revoked" as const } : {}), over });
   };
@@ -248,7 +254,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
     const over = said();
     const r = await secretLeaseRevoke({ ask: askId(), part: pid(), lease_id: x().leaseId });
     setBusy("");
-    if (!r.ok) return fail(r.reason, "Not revoked");
+    if (!r.ok) return fail(r.reason, t("asks.lease.notRevoked"));
     setLocal({ ...(local()?.over === over ? local()! : {}), lease: "revoked", over });
   };
 
@@ -274,14 +280,14 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
     const s = x();
     const f = (label: string, value: string, tone: Fact["tone"] = "normal"): Fact | null => (value ? { label, value, tone } : null);
     return [
-      f("Vault", [vaultName(s.vaultIntegration), vaultProfileName(s, profiles())].filter(Boolean).join(" ")),
-      f("Entry", s.itemRef),
-      f("Destination", s.targetHost),
-      f("Used by", s.targetIntegration),
-      f("Variable", s.env, "code"),
-      f("Lease length", ttlWords(s.ttlSecs)),
-      f("Reason", s.why),
-      f("Approver", other() && !answer() && !tooLate() ? approver() : ""),
+      f(t("asks.w.vault"), [vaultName(s.vaultIntegration), vaultProfileName(s, profiles())].filter(Boolean).join(" ")),
+      f(t("asks.lease.entry"), s.itemRef),
+      f(t("asks.lease.destination"), s.targetHost),
+      f(t("asks.lease.usedBy"), s.targetIntegration),
+      f(t("asks.lease.variable"), s.env, "code"),
+      f(t("asks.lease.length"), ttlWords(s.ttlSecs)),
+      f(t("asks.reason"), s.why),
+      f(t("asks.lease.approver"), other() && !answer() && !tooLate() ? approver() : ""),
     ].filter((v): v is Fact => !!v);
   });
   /** The hub offers a vault's unlock for one lease (`FeatureStage`): the credential is asked for nowhere else. */
@@ -309,7 +315,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
   const named = () => !!x().itemName && (!!props.inline || !!str(props.part.question).trim());
   const settled = () => settledPhase(phase());
   const credWhy = () => (whyAt() === "cred" ? why() : "");
-  const clockWords = () => (phase() === "unlocked" ? `Vault locks in ${left()}` : `Lease ends in ${left()}`);
+  const clockWords = () => (phase() === "unlocked" ? t("asks.lease.locksIn", { time: left() }) : t("asks.lease.endsIn", { time: left() }));
 
   const H = (p: { children: JSX.Element }) =>
     props.heading === "h3" ? (
@@ -352,21 +358,21 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
             {word().word}
           </span>
           <Show when={left()}>
-            <span class={`u-chip nip-clock${left() === "Expired" ? " nip-fault" : ""}`} title={left() === "Expired" ? undefined : clockWords()}>
+            <span class={`u-chip nip-clock${left() === t("inbox.expired") ? " nip-fault" : ""}`} title={left() === t("inbox.expired") ? undefined : clockWords()}>
               <Ic i="i-clock" class="u-ic" />
               <span class="num">{left()}</span>
             </span>
           </Show>
           <Show when={relocked()}>
             <Chip class="nip-relocked" icon="i-lock">
-              Vault locked
+              {t("asks.lease.locked")}
             </Chip>
           </Show>
           <Show when={!answer() && !tooLate()}>
-            <Show when={!withheld()} fallback={<Chip class="nip-before">{NOT_OFFERED}</Chip>}>
+            <Show when={!withheld()} fallback={<Chip class="nip-before">{NOT_OFFERED()}</Chip>}>
               {/* What the owner's yes does to their vault: said to no one who cannot give it. */}
               <Show when={!other()}>
-                <Chip class="nip-auto">{AUTO_LOCK}</Chip>
+                <Chip class="nip-auto">{AUTO_LOCK()}</Chip>
               </Show>
             </Show>
           </Show>
@@ -381,14 +387,14 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
               <div class="nip-acts">
                 <Show when={manage()}>
                   <Show when={phase() === "active"}>
-                    <Act kind="danger" icon="i-stop" going={busy() === "revoke"} says="Revoking" disabled={busy() !== ""} onClick={() => void revoke()}>
-                      Revoke
+                    <Act kind="danger" icon="i-stop" going={busy() === "revoke"} says={t("asks.lease.revoking")} disabled={busy() !== ""} onClick={() => void revoke()}>
+                      {t("asks.lease.revoke")}
                     </Act>
                   </Show>
                   {/* Locked already once the item is fetched: Lock is offered only while a vault still stands open. */}
                   <Show when={!vaultShut(x(), now())}>
-                    <Act icon="i-lock" going={busy() === "lock"} says="Locking" disabled={busy() !== ""} onClick={() => void lock()}>
-                      Lock
+                    <Act icon="i-lock" going={busy() === "lock"} says={t("asks.lease.locking")} disabled={busy() !== ""} onClick={() => void lock()}>
+                      {t("asks.lease.lock")}
                     </Act>
                   </Show>
                 </Show>
@@ -406,7 +412,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
         {/* Why there is no Approve, before what there is. */}
         <Show when={props.live && tooLate()}>
           <p class="nip-why nip-quiet" role="status">
-            The vault can't be unlocked once an ask is answered.
+            {t("asks.lease.tooLate")}
           </p>
         </Show>
         {/* The vault's credential, for this one lease: one field with Show and Unlock inside it. Unlocking is the
@@ -457,12 +463,12 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
                 class="u-btn quiet nip-cred-eye"
                 aria-pressed={reveal() ? "true" : "false"}
                 aria-controls={`${id}-cred`}
-                aria-label={reveal() ? `Hide ${credentialWord(x().vaultIntegration).toLowerCase()}` : `Show ${credentialWord(x().vaultIntegration).toLowerCase()}`}
+                aria-label={reveal() ? t("asks.lease.hide", { what: midSentence(credentialWord(x().vaultIntegration)) }) : t("asks.lease.show", { what: midSentence(credentialWord(x().vaultIntegration)) })}
                 disabled={unlocking() || !cred()}
                 onClick={() => setReveal(!reveal())}
               >
                 <Ic i="i-eye" class="u-ic" />
-                <span>{reveal() ? "Hide" : "Show"}</span>
+                <span>{reveal() ? t("asks.lease.hideWord") : t("asks.lease.showWord")}</span>
               </button>
               <Act
                 kind="pri"
@@ -470,12 +476,12 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
                 icon={verifier().via === "biometric" || verifier().via === "passcode" ? "i-shield" : "i-lock"}
                 label={unlockLabel(verifier())}
                 going={unlocking()}
-                says="Unlocking"
+                says={t("asks.lease.unlocking")}
                 busy={verifier().via === "checking"}
                 disabled={busy() !== "" || phase() === "unlocking" || verifier().via === "checking" || !credentialReady(cred())}
                 onClick={() => void unlock()}
               >
-                Unlock
+                {t("asks.lease.unlockDo")}
               </Act>
             </div>
             {/* An unlock that failed is said with the field it is about, never under the other answers. */}
@@ -493,16 +499,16 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
                   field stands instead; where there is none (the hub offers no unlock, this device has no passcode),
                   Approve waits, disabled. Never where it is too late to unlock. Any member may deny. */}
               <Show when={lends() && !asking() && !tooLate()}>
-                <Act kind={canApprove(phase()) ? "pri" : undefined} icon="i-key" going={busy() === "yes"} says="Approving" disabled={busy() !== "" || !owner() || !canApprove(phase())} onClick={(e) => void act("yes", e)}>
-                  Approve lease
+                <Act kind={canApprove(phase()) ? "pri" : undefined} icon="i-key" going={busy() === "yes"} says={t("asks.lease.approving")} disabled={busy() !== "" || !owner() || !canApprove(phase())} onClick={(e) => void act("yes", e)}>
+                  {t("asks.lease.approve")}
                 </Act>
               </Show>
-              <Act going={busy() === "no"} says="Denying" disabled={busy() !== ""} onClick={(e) => void act("no", e)}>
-                Deny
+              <Act going={busy() === "no"} says={t("asks.lease.denying")} disabled={busy() !== ""} onClick={(e) => void act("no", e)}>
+                {t("asks.w.deny")}
               </Act>
               <Show when={phase() === "unlocked" && owner()}>
-                <Act icon="i-lock" going={busy() === "lock"} says="Locking" disabled={busy() !== ""} onClick={() => void lock()}>
-                  Lock
+                <Act icon="i-lock" going={busy() === "lock"} says={t("asks.lease.locking")} disabled={busy() !== ""} onClick={() => void lock()}>
+                  {t("asks.lease.lock")}
                 </Act>
               </Show>
             </Show>
@@ -510,7 +516,7 @@ export function SecretLeasePart(props: SecretLeasePartProps): JSX.Element {
           </div>
         </Show>
         <Show when={verifier().via === "none" && props.live && unlockable() && owner() && !tooLate()}>
-          <p class="nip-why">Set a device passcode first</p>
+          <p class="nip-why">{t("asks.lease.setPasscode")}</p>
         </Show>
         <Show when={(!asking() || whyAt() === "acts") && why()}>
           <p class="nip-why" role="alert">

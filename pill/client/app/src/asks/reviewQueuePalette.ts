@@ -8,6 +8,8 @@ import { registerPaletteCommandProvider, waitingWord } from "../search/commands"
 import type { PaletteCommand, PaletteContext } from "../search/commands";
 import { HOME_SCOPE, type InboxScopeId } from "./inboxScope";
 import { isQueueActedOn, isReviewQueueActive, startReviewQueue, waitingQueueIds } from "./reviewQueue";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /** What the command reads of the model. */
 export interface QuickReviewReads {
@@ -49,7 +51,7 @@ export function quickReviewCommands(read: QuickReviewReads, ctx: PaletteContext)
   return [
     {
       id: QUICK_REVIEW_ID,
-      title: "Quick review",
+      title: t("inbox.queue.quick"),
       keywords: QUICK_REVIEW_KEYWORDS,
       icon: "i-ask",
       meta: waitingWord(count),
@@ -58,7 +60,7 @@ export function quickReviewCommands(read: QuickReviewReads, ctx: PaletteContext)
       // The asks read again as it runs: never a list the palette drew a moment before.
       run: (c, fx) => {
         const at = quickReviewTarget(read, shownIn(c));
-        if (!startReviewQueue(at.project, at.ids)) fx.toast("No asks waiting");
+        if (!startReviewQueue(at.project, at.ids)) fx.toast(t("inbox.queue.none"));
       },
     },
   ];

@@ -552,7 +552,7 @@ function FormSurface() {
       : state === "confirm"
         ? { at: "confirm", relay: "https://relay.example.org" }
         : state === "fault"
-          ? { at: "fault", word: "Link expired", retry: false }
+          ? { at: "fault", over: "expired", retry: false }
           : state === "loading"
             ? { at: "loading" }
             : { at: "form", spec: FORM_SPEC(kind) as never };

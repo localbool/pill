@@ -1065,14 +1065,14 @@ async fn a_vault_key_changed_under_a_run_drops_nothing_it_owes() {
 
     let delete = || v::VaultSourceDelete { id: id.clone(), keep_items: true, ..serde_json::from_value(json!({ "id": id })).unwrap() };
     let gone = |n: u8| Envelope::new(format!("rekey-delete-{n}"), h.member.clone(), Command::VaultSourceDelete(delete()));
-    let refused = h.hub.way.vault_source_delete(gone(1), delete(), Some(&old)).await.expect_err("the vault is locked to it");
+    let refused = h.hub.way.vault_source_let_go(gone(1), delete(), Some(&old)).await.expect_err("the vault is locked to it");
     assert_eq!(refused, Rejected::not_allowed(crate::vault_unlock::SETTINGS_LOCKED));
     assert!(keys.provenance(&name).is_some() && keys.writeback_of(&id, &name).is_some(), "nothing let go");
 
     let report = h.hub.way.run_source(&source, v::SyncRunMode::Push, Asked::Owner { allow_mass: false }, Some(&new)).await;
     assert_eq!((report.pushed, report.failed), (1, 0), "{:?}", report.error);
     assert!(keys.writeback_of(&id, &name).is_none());
-    h.hub.way.vault_source_delete(gone(2), delete(), Some(&new)).await.expect("unlocked");
+    h.hub.way.vault_source_let_go(gone(2), delete(), Some(&new)).await.expect("unlocked");
     assert!(keys.provenance(&name).is_none() && keys.secret_for_upkeep(&name, Some(&new)).unwrap().unwrap().contains("local-edit"));
 }
 
@@ -3016,4 +3016,454 @@ async fn a_moved_proton_login_keeps_its_access_and_its_edit() {
         assert_eq!(there, if mode == "mirror" { "Mover (mine)" } else { "Mover" }, "{mode}");
         assert!(h.owner("secret.totp_code", json!({ "name": "pp/mover" })).await.is_ok(), "{mode}: its code is still read");
     }
+}
+
+// ------------------------------------------------------- the hub's own move
+
+/// All `keys.db` has of the sources and what they synced: each secret's name
+/// and version, each item's provenance and each write-back owed.
+fn vault_now(h: &Hub) -> String {
+    let keys = &h.hub.way.keys;
+    let mut names = keys.secret_names();
+    names.sort();
+    let items: std::collections::BTreeMap<_, _> = keys.provenances().into_iter().collect();
+    let owed: Vec<_> = items.values().map(|prov| prov.source_id.clone()).collect::<BTreeSet<_>>().iter().map(|id| keys.writebacks(id)).collect();
+    let sources = keys.secret_names_under("pill.vault_source.").unwrap();
+    format!("{names:?} {items:?} {owed:?} {sources:?}")
+}
+
+/// Whether `refused` is the hub's, being copied for its move.
+fn frozen_out(refused: Result<Applied, Rejected>) -> bool {
+    refused.is_err_and(|why| crate::record::is_frozen_out(&why))
+}
+
+/// What a source syncs is in `keys.db` alone, so none of it is written once a
+/// move copies that file: each command of a source, and each change of what
+/// it synced, overtaken by the freeze or sent after it, is refused with
+/// nothing written, and is done once the copy is called off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_of_a_source_is_written_while_a_move_copies_the_vault() {
+    let h = Hub::start("move-sources").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "MoveCopies", &["Edited", "Deleted", "Conflicted", "Pulled"]).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let upstream = |label: &str| {
+        let item = login(&format!("MoveCopies-{label}"), label, "upstream-two").with(|i| i.vault = Some("MoveCopies".to_owned()));
+        adapters().onepassword.put_upstream(&salt, item);
+    };
+    edit(&h, &names[2], "local-edit").await.unwrap();
+    upstream("Conflicted");
+    sync(&h, &id, "pull").await;
+    assert_eq!(keys.provenance(&names[2]).unwrap().sync_state, SyncState::Conflict, "the premise");
+    upstream("Pulled");
+
+    let local = json!({ "username": "alice@example.com", "password": "local-edit", "urls": ["https://example.com/login"] }).to_string();
+    let commands = [
+        ("secret.save", json!({ "name": names[0], "kind": "password", "value": local, "replace": true })),
+        ("secret.delete", json!({ "name": names[1] })),
+        ("vault.conflict_resolve", json!({ "name": names[2], "resolution": "push_local" })),
+        ("vault.source_sync", json!({ "id": id, "mode": "pull" })),
+        ("vault.source_add", json!({ "provider": "onepassword", "label": "Another", "locality": "hub", "schedule": { "every": "manual" }, "scope": { "vaults": ["MoveCopiesAnother"] }, "credential": "ops_another" })),
+        ("vault.source_update", json!({ "id": id, "credential": "ops_changed" })),
+        ("vault.source_delete", json!({ "id": id, "keep_items": false })),
+    ];
+    let was = vault_now(&h);
+    for (name, args) in &commands {
+        // Overtaken: as far as the write, which the move holds off.
+        let copying = keys.vault_rekey.write().await;
+        let (way, member, sent, command) = (h.hub.way.clone(), h.member.clone(), args.clone(), *name);
+        let asked = tokio::spawn(async move { way.send(member, None, command, sent, vec![]).await });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!asked.is_finished(), "the premise: {name} waits for the move");
+        h.hub.record.freeze(true).await;
+        drop(copying);
+        assert!(frozen_out(asked.await.unwrap()), "{name}: overtaken");
+        assert!(frozen_out(h.owner(name, args.clone()).await), "{name}: sent as it is copied");
+        assert_eq!(vault_now(&h), was, "{name} wrote nothing");
+        h.hub.record.freeze(false).await;
+    }
+    // Nor by the schedule, which is told nothing of it.
+    h.hub.record.freeze(true).await;
+    let source = h.hub.way.vault_source(&id).await.unwrap();
+    let report = h.hub.way.run_source(&source, v::SyncRunMode::Both, Asked::Schedule, None).await;
+    assert!(report.moving.is_some() && report.error.is_none(), "{report:?}");
+    assert_eq!(vault_now(&h), was);
+    h.hub.record.freeze(false).await;
+
+    for (name, args) in &commands {
+        let before = vault_now(&h);
+        h.owner(name, args.clone()).await.unwrap_or_else(|why| panic!("{name}: {why:?}"));
+        assert_ne!(vault_now(&h), before, "{name}");
+    }
+}
+
+/// A move is not held up by a manager being asked, and what it answers after
+/// the freeze is not kept: a pull is read again, and an edit sent is still
+/// owed, found done by the next pull and never sent over it or in conflict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_waits_for_no_manager_and_keeps_nothing_it_answers() {
+    use pill_vault_sync::memory::{MEMORY_PULL_MS, MEMORY_PUSH_MS};
+    let h = Hub::start("move-mid-run").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "MoveMidRun", &["Edited", "Pulled"]).await;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    let overtaken = async |mode: &'static str| {
+        let was = vault_now(&h);
+        let (way, member, args) = (h.hub.way.clone(), h.member.clone(), json!({ "id": id, "mode": mode }));
+        let asked = tokio::spawn(async move { way.send(member, None, "vault.source_sync", args, vec![]).await });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        h.hub.record.freeze(true).await;
+        drop(tokio::time::timeout(std::time::Duration::from_millis(500), keys.vault_rekey.write()).await.expect("no manager is waited for"));
+        assert!(!asked.is_finished(), "the premise: its manager is still being asked: {mode}");
+        assert!(frozen_out(asked.await.unwrap()), "{mode}");
+        assert_eq!(vault_now(&h), was, "{mode} kept nothing");
+        h.hub.record.freeze(false).await;
+    };
+
+    set(&h, &id, json!({ MEMORY_PULL_MS: "2000" })).await;
+    let changed = login("MoveMidRun-Pulled", "Pulled", "upstream-two").with(|i| i.vault = Some("MoveMidRun".to_owned()));
+    adapters().onepassword.put_upstream(&salt, changed);
+    overtaken("pull").await;
+
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    set(&h, &id, json!({ MEMORY_PUSH_MS: "2000" })).await;
+    overtaken("push").await;
+    assert_eq!(upstream_password("MoveMidRun", "Edited"), "local-edit", "the premise: its manager took it");
+    assert_eq!(owed(&h, &id), [(names[0].clone(), 0)], "still owed, no try of it spent");
+
+    // Wherever the hub is next.
+    set(&h, &id, json!({})).await;
+    let ran = sync(&h, &id, "both").await;
+    assert_eq!((ran["conflicts"].as_u64(), ran["error"].as_str()), (Some(0), None), "{ran}");
+    assert!(owed(&h, &id).is_empty());
+    assert!(names.iter().all(|name| keys.provenance(name).unwrap().sync_state == SyncState::Synced));
+    assert!(keys.try_secret_raw(&names[1]).unwrap().unwrap().0.contains("upstream-two"));
+}
+
+/// A source's change the record refuses leaves the credential it had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_change_of_a_source_keeps_its_credential() {
+    let h = Hub::start("refused-credential").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "RefusedCredential", &[]).await;
+    let credential = || open_source(keys, &id).unwrap().credential.as_deref().map(|kept| kept.to_string());
+    h.owner("vault.source_update", json!({ "id": id, "credential": "ops_first" })).await.unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "credential": "ops_second", "label": "two\nlines" })).await.expect_err("no such label");
+    assert_eq!(credential().as_deref(), Some("ops_first"));
+}
+
+/// Sends `name` as the owner, in a task of its own.
+fn sent(h: &Hub, id: Option<&str>, name: &'static str, args: Value) -> tokio::task::JoinHandle<Result<Applied, Rejected>> {
+    let (way, member, id) = (h.hub.way.clone(), h.member.clone(), id.map(str::to_owned));
+    tokio::spawn(async move { way.send(member, id, name, args, vec![]).await })
+}
+
+async fn later(ms: u64) {
+    tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+}
+
+/// The credential kept for source `id`.
+fn credential_of(h: &Hub, id: &str) -> Option<String> {
+    open_source(&h.hub.way.keys, id).unwrap().credential.as_deref().map(|kept| kept.to_string())
+}
+
+/// #84908 Minor 3: on the copy a move left behind, nothing of a source is
+/// written, whoever asks, and it is refused for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_of_a_source_is_written_once_the_hub_moved() {
+    let h = Hub::start("moved-sources").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "MovedSources", &["Edited", "Deleted", "Owed"]).await;
+    edit(&h, &names[2], "local-edit").await.unwrap();
+    let to = scratch("moved-sources-snapshot").join("hub");
+    h.owner("workspace.move_hub", json!({ "dest": { "kind": "new", "mode": "standalone" } })).await.unwrap();
+    crate::mobility::export(&h.hub.record, keys, None, &h._dir, &to, &h.member, std::time::Duration::from_secs(5)).await.unwrap();
+    assert!(h.hub.record.is_demoted(), "the premise");
+
+    let was = vault_now(&h);
+    let local = json!({ "username": "alice@example.com", "password": "too-late", "urls": ["https://example.com/login"] }).to_string();
+    for (name, args) in [
+        ("secret.save", json!({ "name": names[0], "kind": "password", "value": local, "replace": true })),
+        ("secret.delete", json!({ "name": names[1] })),
+        ("vault.source_sync", json!({ "id": id, "mode": "both" })),
+        ("vault.source_add", json!({ "provider": "onepassword", "label": "Another", "locality": "hub", "schedule": { "every": "manual" }, "scope": { "vaults": ["MovedSourcesAnother"] }, "credential": "ops_another" })),
+        ("vault.source_update", json!({ "id": id, "credential": "ops_changed" })),
+        ("vault.source_delete", json!({ "id": id, "keep_items": false })),
+        ("vault.source_delete", json!({ "id": id, "keep_items": true })),
+    ] {
+        let refused = h.owner(name, args).await.expect_err(name);
+        assert!(refused.to_string().contains("moved to another machine"), "{name}: {refused:?}");
+        assert_eq!(vault_now(&h), was, "{name} wrote nothing");
+    }
+    let source = h.hub.way.vault_source(&id).await.unwrap();
+    let report = h.hub.way.run_source(&source, v::SyncRunMode::Both, Asked::Schedule, None).await;
+    assert!(report.moving.is_some() && report.error.is_none(), "{report:?}");
+    assert_eq!((vault_now(&h), upstream_password("MovedSources", "Owed")), (was, "upstream".to_owned()));
+}
+
+/// #84908 P1-2: a source's credential is changed by one at a time, never
+/// beside a run or a delete of it. Refused, or told again, a change leaves
+/// the one the record's last change gave; and none is kept for a source let
+/// go as it waited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_changed_credential_waits_its_turn_and_leaves_none_behind() {
+    let h = Hub::start("credential-turns").await;
+    let keys = &h.hub.way.keys;
+    let (id, _) = synced_vault(&h, "CredentialTurns", &[]).await;
+    let change = |credential: &str| json!({ "id": id, "credential": credential });
+    h.owner("vault.source_update", change("ops_first")).await.unwrap();
+
+    let run = Running::take(&id).unwrap();
+    let asked = sent(&h, None, "vault.source_update", change("ops_second"));
+    later(400).await;
+    assert!(!asked.is_finished(), "it waits for the run");
+    assert_eq!(credential_of(&h, &id).as_deref(), Some("ops_first"), "with nothing written");
+    drop(run);
+    asked.await.unwrap().unwrap();
+    assert_eq!(credential_of(&h, &id).as_deref(), Some("ops_second"));
+
+    // Refused both, whichever is written and put back first.
+    for _ in 0..5 {
+        let refused = |credential: &str| sent(&h, None, "vault.source_update", json!({ "id": id, "credential": credential, "label": "two\nlines" }));
+        let (one, other) = tokio::join!(refused("ops_one"), refused("ops_other"));
+        assert!(one.unwrap().is_err() && other.unwrap().is_err(), "no such label");
+        assert_eq!(credential_of(&h, &id).as_deref(), Some("ops_second"));
+    }
+
+    // Told again after another change: answered as it was, and not done.
+    sent(&h, Some("told-twice"), "vault.source_update", change("ops_third")).await.unwrap().unwrap();
+    h.owner("vault.source_update", change("ops_fourth")).await.unwrap();
+    let again = sent(&h, Some("told-twice"), "vault.source_update", change("ops_third")).await.unwrap().unwrap();
+    assert!(again.replayed, "the premise: {again:?}");
+    assert_eq!(credential_of(&h, &id).as_deref(), Some("ops_fourth"));
+
+    // Let go as the change waited, as its delete holds it.
+    let run = Running::take(&id).unwrap();
+    let asked = sent(&h, None, "vault.source_update", change("ops_late"));
+    later(400).await;
+    let delete: Command = serde_json::from_value(json!({ "name": "vault.source_delete", "args": { "id": id } })).unwrap();
+    h.hub.record.apply(Envelope::new("let-go", h.member.clone(), delete)).await.unwrap();
+    keys.drop_secret(&v::source_secret_name(&id)).unwrap();
+    drop(run);
+    asked.await.unwrap().expect_err("no such source any more");
+    assert!(!keys.secret_kept(&v::source_secret_name(&id)), "no key is left of it");
+}
+
+/// #84908 P2-1: a source is let go by the record first. Refused there, by a
+/// move that began since or for what it is, all it synced is as it was;
+/// taken, its items go, and their policies with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_the_record_keeps_loses_nothing() {
+    let h = Hub::start("delete-refused").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "DeleteRefused", &["Edited", "Kept"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    h.owner("vault.source_update", json!({ "id": id, "credential": "ops_kept" })).await.unwrap();
+    sent(&h, Some("had-already"), "secret.set_policy", json!({ "secret": names[1], "assistant": { "mode": "blanket" } })).await.unwrap().unwrap();
+    let policy = policy_of(&h, &names[1]).await;
+    let was = vault_now(&h);
+    let intact = async || {
+        assert_eq!(vault_now(&h), was);
+        assert_eq!(credential_of(&h, &id).as_deref(), Some("ops_kept"));
+        assert_eq!(policy_of(&h, &names[1]).await, policy);
+        h.hub.way.vault_source(&id).await.expect("still there");
+    };
+
+    // Past the hub's own check of the move, as the record is told.
+    for keep_items in [false, true] {
+        let (way, member, args) = (h.hub.way.clone(), h.member.clone(), json!({ "id": id, "keep_items": keep_items }));
+        let refused = crate::vault_unlock::moving::frozen_at_the_record(&h.hub, &h.member, async move { way.send(member, None, "vault.source_delete", args, vec![]).await }).await;
+        assert!(frozen_out(refused));
+        intact().await;
+        h.hub.record.freeze(false).await;
+    }
+    // Under an id another command had.
+    sent(&h, Some("had-already"), "vault.source_delete", json!({ "id": id })).await.unwrap().expect_err("the id is another's");
+    intact().await;
+
+    let gone = h.owner("vault.source_delete", json!({ "id": id })).await.unwrap();
+    assert!(matches!(gone.output, Output::VaultSourceDeleted { items_dropped: 2, .. }), "{:?}", gone.output);
+    assert!(names.iter().all(|name| !keys.secret_kept(name)) && !keys.secret_kept(&v::source_secret_name(&id)));
+    assert!(keys.writebacks(&id).is_empty());
+    assert!(h.workspace().await.vault_policies.iter().all(|policy| policy.secret != names[1]), "its policy goes with it");
+}
+
+/// #85052 P2: a source's delete whose caller is gone (its line closed) as the
+/// record takes it, or before its turn, is done to its end: its key and
+/// write-backs go, its items go or are kept as the owner's own, and the
+/// policies of those that go with them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_source_whose_deleter_is_gone_leaves_nothing_behind() {
+    let h = Hub::start("deleter-gone").await;
+    let keys = &h.hub.way.keys;
+    for (vault, keep_items, in_line) in [("GoneDrop", false, false), ("GoneKeep", true, false), ("GoneInLine", false, true)] {
+        let (id, names) = synced_vault(&h, vault, &["Edited", "Granted"]).await;
+        edit(&h, &names[0], "local-edit").await.unwrap();
+        h.owner("vault.source_update", json!({ "id": id, "credential": "ops_kept" })).await.unwrap();
+        h.owner("secret.set_policy", json!({ "secret": names[1], "assistant": { "mode": "blanket" } })).await.unwrap();
+        policy_of(&h, &names[1]).await;
+        assert!(credential_of(&h, &id).is_some() && !keys.writebacks(&id).is_empty(), "the premise");
+        let args = json!({ "id": id, "keep_items": keep_items });
+
+        let gone = if in_line {
+            // Waiting for a run of it to end.
+            let run = Running::wait(&id).await.unwrap();
+            let asked = sent(&h, None, "vault.source_delete", args);
+            later(500).await;
+            assert!(!asked.is_finished(), "the premise: it waits its turn");
+            asked.abort();
+            let gone = asked.await;
+            drop(run);
+            gone
+        } else {
+            // The record's writer busy, so the delete waits in its queue.
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            let (held, holding) = tokio::sync::oneshot::channel();
+            let record = h.hub.record.clone();
+            let busy = tokio::spawn(async move {
+                let hold = move |_: &pill_record::SqliteStore| {
+                    let _ = held.send(());
+                    let _ = wait.recv();
+                    Ok(())
+                };
+                record.maintain(hold).await
+            });
+            holding.await.expect("the writer is held");
+            let queued = h.hub.record.write_queue_depth();
+            let asked = sent(&h, None, "vault.source_delete", args);
+            let waits = || h.hub.record.write_queue_depth() > queued && keys.vault_rekey.try_write().is_err();
+            for _ in 0..500 {
+                if waits() {
+                    break;
+                }
+                later(20).await;
+            }
+            assert!(waits() && !asked.is_finished(), "the premise: it waits for the record, the vault held");
+            asked.abort();
+            let gone = asked.await;
+            assert!(credential_of(&h, &id).is_some(), "the premise: nothing let go before the record's word");
+            drop(go);
+            let _ = busy.await;
+            gone
+        };
+        assert!(gone.is_err_and(|err| err.is_cancelled()), "gone before it was answered");
+
+        // Its policies are the last to go.
+        let mut left = true;
+        for _ in 0..500 {
+            left = keys.secret_kept(&v::source_secret_name(&id)) || (!keep_items && h.workspace().await.vault_policies.iter().any(|policy| policy.secret == names[1]));
+            if !left {
+                break;
+            }
+            later(20).await;
+        }
+        assert!(!left, "{vault}: its key or a policy was left behind");
+        h.hub.way.vault_source(&id).await.expect_err("the record let it go");
+        assert!(keys.writebacks(&id).is_empty() && keys.synced_items(&id).is_empty(), "{vault}");
+        assert!(names.iter().all(|name| keys.secret_kept(name) == keep_items), "{vault}");
+        // Let go of too: its run, and the vault.
+        assert!(Running::wait(&id).await.is_ok());
+        drop(keys.vault_rekey.write().await);
+    }
+}
+
+/// #84835 Minor 2: a move that begins once the record has a source's new
+/// direction leaves its items as they were; the change stands, and is told on
+/// each when the direction is next set.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_direction_changed_as_the_hub_moves_writes_nothing_on_its_items() {
+    let h = Hub::start("move-direction").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "MoveDirection", &["One", "Two"]).await;
+    let read_only = || names.iter().map(|name| keys.provenance(name).unwrap().read_only).collect::<Vec<_>>();
+    assert_eq!(read_only(), [false, false], "the premise");
+    let was = vault_now(&h);
+    let copying = keys.vault_rekey.write().await;
+    let asked = sent(&h, None, "vault.source_update", json!({ "id": id, "direction": "pull_only" }));
+    for _ in 0..500 {
+        if h.hub.way.vault_source(&id).await.unwrap().direction == SyncDirection::PullOnly {
+            break;
+        }
+        later(20).await;
+    }
+    later(300).await;
+    assert!(!asked.is_finished(), "the premise: the record has it, and its items wait");
+    h.hub.record.freeze(true).await;
+    drop(copying);
+    asked.await.unwrap().expect("the record's already");
+    assert_eq!(vault_now(&h), was, "nothing written on them");
+    h.hub.record.freeze(false).await;
+    h.owner("vault.source_update", json!({ "id": id, "direction": "pull_only" })).await.unwrap();
+    assert_eq!(read_only(), [true, true]);
+}
+
+/// #84835 Minor 2 and #84908 Minor 2: write-backs owed to a manager that
+/// takes none any more are not let go as the hub moves, and the run ends
+/// there: its manager is not asked for a pull that would not be kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stale_writebacks_are_not_let_go_as_the_hub_moves() {
+    use pill_vault_sync::memory::{MEMORY_MODE, MEMORY_PULL_MS};
+    let h = Hub::start("move-stale-writebacks").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "MoveStale", &["Edited"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    // Past the hub's own check, as one kept from before it.
+    let settings = [(MEMORY_MODE.to_owned(), "read_only".to_owned()), (MEMORY_PULL_MS.to_owned(), "20000".to_owned())];
+    let before = v::VaultSourceUpdate { id: id.clone(), settings: Some(settings.into()), ..Default::default() };
+    h.hub.way.apply_now(Envelope::new("kept-before", h.member.clone(), Command::VaultSourceUpdate(before))).await.unwrap();
+    let was = vault_now(&h);
+
+    let copying = keys.vault_rekey.write().await;
+    let asked = sent(&h, None, "vault.source_sync", json!({ "id": id, "mode": "both" }));
+    later(500).await;
+    let copying = crate::vault_unlock::moving::one_step(keys, copying).await;
+    later(300).await;
+    assert_eq!(vault_now(&h), was, "the premise: it waits to let them go");
+    h.hub.record.freeze(true).await;
+    drop(copying);
+    let refused = tokio::time::timeout(std::time::Duration::from_secs(10), asked).await.expect("its manager is not asked").unwrap();
+    assert!(frozen_out(refused));
+    assert_eq!(vault_now(&h), was);
+    assert_eq!(owed(&h, &id), [(names[0].clone(), 0)]);
+    h.hub.record.freeze(false).await;
+
+    // Let go by its next run, wherever the hub is.
+    let settings = [(MEMORY_MODE.to_owned(), "read_only".to_owned())];
+    let before = v::VaultSourceUpdate { id: id.clone(), settings: Some(settings.into()), ..Default::default() };
+    h.hub.way.apply_now(Envelope::new("kept-before-too", h.member.clone(), Command::VaultSourceUpdate(before))).await.unwrap();
+    sync(&h, &id, "both").await;
+    assert!(owed(&h, &id).is_empty());
+}
+
+/// #84835 Minor 2: a vault a push finds read alone is not told so on each of
+/// its items as the hub moves.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_vault_found_read_alone_as_the_hub_moves_is_not_told_on_its_items() {
+    use pill_vault_sync::memory::MEMORY_FILE;
+    let h = Hub::start("move-found-read-only").await;
+    let keys = &h.hub.way.keys;
+    let (id, names) = synced_vault(&h, "MoveFoundReadOnly", &["Edited", "Other"]).await;
+    edit(&h, &names[0], "local-edit").await.unwrap();
+    set(&h, &id, json!({ MEMORY_FILE: "read_only" })).await;
+    let mut copying = keys.vault_rekey.write().await;
+    let asked = sent(&h, None, "vault.source_sync", json!({ "id": id, "mode": "push" }));
+    for _ in 0..40 {
+        later(300).await;
+        if keys.provenance(&names[0]).unwrap().sync_state == SyncState::Failed {
+            break;
+        }
+        copying = crate::vault_unlock::moving::one_step(keys, copying).await;
+    }
+    assert_eq!(keys.provenance(&names[0]).unwrap().sync_state, SyncState::Failed, "the premise: its manager refused it for good");
+    // Past its look for a next batch, to what it says of the vault.
+    copying = crate::vault_unlock::moving::one_step(keys, copying).await;
+    later(500).await;
+    assert!(!asked.is_finished(), "the premise: it waits for the move");
+    let was = vault_now(&h);
+    h.hub.record.freeze(true).await;
+    drop(copying);
+    assert!(frozen_out(asked.await.unwrap()));
+    assert_eq!(vault_now(&h), was);
+    assert!(names.iter().all(|name| !keys.provenance(name).unwrap().read_only));
+    h.hub.record.freeze(false).await;
 }

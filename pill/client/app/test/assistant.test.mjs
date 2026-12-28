@@ -112,10 +112,10 @@ test("access: two presets, Fine-tune seeded from the one it came from, and what 
   assert.equal(L.tierOf({ access: { tier: "blocked" } }), "blocked");
   assert.equal(L.capsFrom({ memory: "everything" }).memory, "off");
   // The three choices, in the owner's words.
-  assert.deepEqual(L.ACCESS_CHOICES.map((c) => c.name), ["Read only", "Trusted", "Fine-tune"]);
-  assert.equal(L.CAPS_META.find((m) => m.key === "memory").sub, "Sessions tagged by contact");
-  assert.deepEqual(L.DEBOUNCE_OPTIONS.map((o) => o[1]), ["None", "1.5s", "2s, waits while typing", "5s"]);
-  assert.deepEqual(L.DEBOUNCE_OPTIONS.map((o) => o[0]), ["none", "quiet1500", "typing2000", "quiet5000"]);
+  assert.deepEqual(L.ACCESS_CHOICES().map((c) => c.name), ["Read only", "Trusted", "Fine-tune"]);
+  assert.equal(L.CAPS_META().find((m) => m.key === "memory").sub, "Sessions tagged by contact");
+  assert.deepEqual(L.DEBOUNCE_OPTIONS().map((o) => o[1]), ["None", "1.5s", "2s, waits while typing", "5s"]);
+  assert.deepEqual(L.DEBOUNCE_OPTIONS().map((o) => o[0]), ["none", "quiet1500", "typing2000", "quiet5000"]);
 });
 
 test("a line's name as it reads: a bare service word in its spelling, a provider's line by its own name", () => {
@@ -1104,7 +1104,8 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     step("matched by a plain handle: two senders have it, each told apart by what they write from");
     for (const [n, kind] of [[4, "username"], [5, "account ID"]]) {
       await fresh(app, { opts: { claim: "handle" }, tab: "requests", sel: asId("arq", n) });
-      await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+      // This sender's own: the one before may still be on the page, with a banner alike.
+      await app.until(`document.querySelector('.asx .adp .aflag dl>div')?.textContent.includes(${J(`From ${kind}`)})`).catch(() => {});
       assert.ok((await claimSays()).includes("Could be Sara. Yes gives them Trusted access."), await claimSays());
       assert.deepEqual(await factsSaid(), [[`From ${kind}`, "100002"], ["You pre-approved", "100002, kind not given"], runsOn]);
       // Said in the list too, where both read "Could be Sara", and never bare in the page's head as well.
@@ -1187,6 +1188,25 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     for (const sms of [false, true]) {
       await fresh(app, { opts: { claim: "moved", sms }, tab: "requests", sel: asId("arq", 4) });
       assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0, sms ? "nor by SMS" : "");
+    }
+
+    step("her pre-approval, by name only, was given another name since: a sender with the old one is no match");
+    await fresh(app, { opts: { claim: "renamed" }, tab: "requests", sel: asId("arq", 4) });
+    assert.equal(await app.run(`document.querySelector('.asx .adp .adh h2')?.textContent.trim()`), "Sara");
+    assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0);
+
+    step("a pre-approval by a blank name is no one's, not even who gives none");
+    await fresh(app, { opts: { claim: "blank" }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .adh h2')`);
+    assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0);
+
+    step("Not them stands though the request still names the match, unless said of an SMS, and they wrote from the handle itself since");
+    for (const [claim, notThem, shown] of [["exact", "sms", false], ["exact", "since", true], ["exact", "proven", false], ["username", "since", true], [true, "since", false]]) {
+      await fresh(app, { opts: { claim, notThem }, tab: "requests", sel: asId("arq", 4) });
+      const flags = `['.asx .adp .aflag', '.asx .alp .atb.k-claim'].map((s) => document.querySelectorAll(s).length)`;
+      const want = shown ? [1, 1] : [0, 0];
+      await app.until(`document.querySelector('.asx .adp .adh h2')?.textContent.trim() === 'Sara' && ${flags}.join() === ${J(want.join())}`).catch(() => {});
+      assert.deepEqual(await app.run(flags), want, `${claim}, ${notThem}`);
     }
 
     step("a match gone while its page is open: the banner and the badge go, and the page still follows");

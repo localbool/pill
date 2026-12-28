@@ -21,14 +21,16 @@ import { putDraft, resetDraft, shownDraft } from "./askEditSend";
 import { CapsuleHead } from "./CapsuleHead";
 import { AtOnceField, EditedMark, IconChoice, LineField, ModelField } from "./ProposalEditor";
 import "../design/asks-interactive.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const isObj = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
 
 /** The two roles every project starts with, and what each is for. */
 const TEAM = [
-  { key: "hive", name: "Hive", help: "The one you talk to. It plans the work.", usual: null },
-  { key: "workhorse", name: "Workhorse", help: "Does the work Hive hands out.", usual: 3 },
+  { key: "hive", name: "Hive", get help() { return t("asks.setup.hive"); }, usual: null },
+  { key: "workhorse", name: "Workhorse", get help() { return t("asks.setup.workhorse"); }, usual: 3 },
 ] as const;
 
 export function ProjectSetupEditor(props: { ask: string; part: Row; id: string; disabled?: boolean }): JSX.Element {
@@ -52,42 +54,42 @@ export function ProjectSetupEditor(props: { ask: string; part: Row; id: string; 
   const name = () => str(setup().name);
   const fid = (f: string) => `${props.id}-${f}`;
   /** A team member: its pal beside its name and what it is for, then its model and how many at once. */
-  const teamRow = (t: (typeof TEAM)[number]) => {
-    const value = () => (isObj(setup()[t.key]) ? (setup()[t.key] as Row) : null);
+  const teamRow = (x: (typeof TEAM)[number]) => {
+    const value = () => (isObj(setup()[x.key]) ? (setup()[x.key] as Row) : null);
     const model = () => pickOf(value()?.model);
     const atOnce = () => {
       const n = value()?.at_once;
-      return typeof n === "number" ? n : t.usual;
+      return typeof n === "number" ? n : x.usual;
     };
     const set = (next: { model?: ModelPick | null; at_once?: number | null }) => {
       const m = next.model !== undefined ? next.model : model();
       const n = next.at_once !== undefined ? next.at_once : atOnce();
       const rm = roleModelOf(m);
       // No model picked: the workspace's default, at the role's usual limit.
-      if (!rm) return setField(t.key, null);
+      if (!rm) return setField(x.key, null);
       const was = value() ?? {};
       const out: Row = { model: rm };
       if (str(was.why)) out.why = str(was.why);
       // No limit is the role's usual: a number set is kept, none left out.
       if (n !== null) out.at_once = n;
-      setField(t.key, out);
+      setField(x.key, out);
     };
     return (
-      <li class="aki-role" data-role={t.key}>
+      <li class="aki-role" data-role={x.key}>
         <span class="aki-pal" aria-hidden="true">
-          <RoleBotAvatar role={t.key} harness={model()?.harness ?? null} size={44} edge />
+          <RoleBotAvatar role={x.key} harness={model()?.harness ?? null} size={44} edge />
         </span>
-        <div class="aki-role-b" role="group" aria-labelledby={fid(`${t.key}-n`)}>
-          <b class="aki-role-n" id={fid(`${t.key}-n`)}>
-            {t.name}
+        <div class="aki-role-b" role="group" aria-labelledby={fid(`${x.key}-n`)}>
+          <b class="aki-role-n" id={fid(`${x.key}-n`)}>
+            {x.name}
           </b>
           <p class="aki-role-h">
-            <bdi>{str(value()?.why) || t.help}</bdi>
+            <bdi>{str(value()?.why) || x.help}</bdi>
           </p>
           <div class="aki-ctl">
-            <ModelField label="Model" hideLabel value={model()} data={data} clear="Default model" disabled={props.disabled} allowSpeed={false} onChange={(m) => set({ model: m })} />
+            <ModelField label={t("asks.w.model")} hideLabel value={model()} data={data} clear={t("asks.fact.defaultModel")} disabled={props.disabled} allowSpeed={false} onChange={(m) => set({ model: m })} />
             {/* The workhorse's limit left out reads back as its usual (3): it has no "No limit" to offer, so 1 is its floor. */}
-            <AtOnceField label="At once" role={t.name} value={atOnce()} floor={t.usual === null ? undefined : 1} disabled={props.disabled || !model()} onChange={(n) => set({ at_once: n })} />
+            <AtOnceField label={t("asks.fact.atOnce")} role={x.name} value={atOnce()} floor={x.usual === null ? undefined : 1} disabled={props.disabled || !model()} onChange={(n) => set({ at_once: n })} />
           </div>
         </div>
       </li>
@@ -97,22 +99,22 @@ export function ProjectSetupEditor(props: { ask: string; part: Row; id: string; 
   return (
     <section class="aki-ps" data-edited={edited() ? "" : undefined} aria-labelledby={fid("h")}>
       <h3 class="sr" id={fid("h")}>
-        New project
+        {t("asks.setup.newProject")}
       </h3>
       <CapsuleHead ask={props.ask} part={pid()} name={name()} icon={isObj(setup().icon) ? (setup().icon as Row) : null} disabled={props.disabled} onIcon={(icon) => setField("icon", icon)} />
       <section class="aki-sec" aria-labelledby={fid("project-h")}>
         <div class="aki-sec-h">
           <h4 class="aki-h" id={fid("project-h")}>
-            Project
+            {t("asks.w.project")}
           </h4>
-          <EditedMark edited={edited()} dirty={dirty()} label="project" onReset={() => resetDraft(props.ask, pid())} />
+          <EditedMark edited={edited()} dirty={dirty()} label={t("asks.setup.project")} onReset={() => resetDraft(props.ask, pid())} />
         </div>
         <div class="aki-ps-h">
           <IconChoice name={name()} value={isObj(setup().icon) ? (setup().icon as Row) : null} disabled={props.disabled} onChange={(icon) => setField("icon", icon)} />
-          <LineField id={fid("name")} label="Name" hideLabel placeholder="Project name" describedBy={proposal()?.sealed ? fid("open") : undefined} value={name()} disabled={props.disabled} onInput={(v) => setField("name", v)} />
+          <LineField id={fid("name")} label={t("asks.w.name")} hideLabel placeholder={t("asks.setup.name")} describedBy={proposal()?.sealed ? fid("open") : undefined} value={name()} disabled={props.disabled} onInput={(v) => setField("name", v)} />
           <Show when={proposal()?.sealed}>
             <p class="aki-note" role="note" id={fid("open")}>
-              {NEW_PROJECT_IS_OPEN}
+              {NEW_PROJECT_IS_OPEN()}
             </p>
           </Show>
         </div>
@@ -121,7 +123,7 @@ export function ProjectSetupEditor(props: { ask: string; part: Row; id: string; 
       <section class="aki-sec" aria-labelledby={fid("team-h")}>
         <div class="aki-sec-h">
           <h4 class="aki-h" id={fid("team-h")}>
-            Team
+            {t("asks.setup.team")}
           </h4>
         </div>
         <ul class="aki-roles">

@@ -499,6 +499,8 @@ html[data-u-at="phone"] .plc2 .prl-p{display:inline}
 .plc2 .prc-id-c{color:var(--u-text-2);font:var(--u-t-small)}
 /* An approval's use: its runs and when it last ran, in the value's quiet colour. */
 .plc2 .prc-use{color:var(--u-text-2)}
+/* Under the name (the phone), the facts start where the name does, wrapped or not. */
+.plc2 .us-row-s .rcf{justify-content:flex-start}
 /* Revoke is the quiet one: words in the second colour on no fill, the fault colour under the pointer or the keys. */
 .plc2 .u-btn.quiet.prc-rv{color:var(--u-text-2)}
 @media (hover:hover){.plc2 .u-btn.quiet.prc-rv:hover:not(:disabled){background:color-mix(in srgb,var(--u-fault) 10%,transparent);color:var(--u-fault)}}

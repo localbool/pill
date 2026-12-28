@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { splitList } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const noComments = (css) => css.replace(/\/\*[\s\S]*?\*\//g, "");
 /** The declarations of the rule whose selector list is exactly `sel` (comments out). */
 const ruleOf = (css, sel) => {

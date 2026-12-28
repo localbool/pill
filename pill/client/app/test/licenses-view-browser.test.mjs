@@ -109,3 +109,74 @@ test("a text that does not load says so, and loads when asked again", async (t) 
     await app.close();
   }
 });
+
+/** The Android app as the page meets it: `notices` is what it answers `buildNotices`, null in one from before it. */
+const ANDROID = (notices) => `(() => {
+  const own = {
+    addListener: () => Promise.resolve({ remove() {} }),
+    ...(${J(notices)} ? { buildNotices: async () => ((window.__asked = (window.__asked ?? 0) + 1), await new Promise((r) => setTimeout(r, 300)), (window.__answered = true), { notices: ${J(notices)} }) } : {}),
+    clipboardWrite: async ({ text }) => ((window.__copied = text), { ok: true }),
+    clipboardRead: async () => ({ status: "empty" }),
+  };
+  const plugin = new Proxy(own, { get: (t, k) => t[k] ?? (k === "then" ? undefined : async () => { throw Object.assign(new Error("not implemented"), { code: "UNIMPLEMENTED" }); }) });
+  window.Capacitor = { isNativePlatform: () => true, getPlatform: () => "android", registerPlugin: () => plugin };
+})();`;
+
+test("in an Android app with licence texts of its own: listed with the notices, found, opened, copied; in one from before, not there and nothing said", async (t) => {
+  const rule = "=".repeat(80);
+  // As the app writes it (`GoogleNotices` in pill/mobile/android/app/build.gradle.kts).
+  const text = `Upstream notices.\n\n${rule}\nDagger\nError Prone\n${rule}\n\n${readFileSync(resolve(LICENSES, "LICENSE-Apache-2.0.txt"), "utf8").trim()}\n\n${rule}\nJSR 305\n${rule}\n\nCopyright (c) 2007-2009, JSR305 expert group\nAll rights reserved.\n`;
+  const notice = { file: "THIRD_PARTY_NOTICES-app-libraries.txt", name: "App libraries", text };
+  const id = "third_party_notices-app-libraries";
+  const app = await openApp({ width: 390, height: 844, signal: t.signal });
+  const names = `[...document.querySelectorAll('.lic-list section[data-sec-name="Notices"] button.us-row')].map((b) => b.dataset.detailKey)`;
+  const shared = licenseSections("")[0].texts.map((x) => `license:${x.id}`);
+  let script = null;
+  const open = async (notices, hash) => {
+    if (script) await app.send("Page.removeScriptToEvaluateOnNewDocument", { identifier: script });
+    ({ identifier: script } = await app.send("Page.addScriptToEvaluateOnNewDocument", { source: `window.__said = []; addEventListener("error", (e) => __said.push(e.message)); addEventListener("unhandledrejection", (e) => __said.push(String(e.reason)));\n${ANDROID(notices)}` }));
+    await app.run(`(location.hash = ${J(hash)}, true)`);
+    await app.send("Page.reload");
+    await app.until(`!!window.Capacitor && !!document.querySelector('.us-page #us-t')`, 30_000);
+  };
+  try {
+    await app.until(`typeof __pill !== 'undefined' && __pill.the().status?.line === 'open'`, 30_000);
+    // Opened at its own address, before the app has said it has it: waited for, never "Not found".
+    await open([notice], `#/settings/general/licenses/${id}`);
+    assert.notEqual(await app.run(title), "Not found");
+    await app.until(`${title} === "App libraries" && !!document.querySelector('.lic-doc[data-license=${J(id)}]')`, 10_000);
+    assert.equal(await app.run(`document.querySelector('.lic-doc .lic-text').textContent`), text);
+    assert.deepEqual(await app.run(`[...document.querySelectorAll('.lic-doc .lic-text b')].map((b) => b.textContent.trim()).filter((s) => ["Dagger", "Error Prone", "JSR 305"].includes(s))`), ["Dagger", "Error Prone", "JSR 305"]);
+    assert.equal(await app.run(`document.documentElement.scrollWidth <= innerWidth && document.querySelector('.lic-doc').scrollWidth <= document.querySelector('.lic-doc').clientWidth`), true, "scrolls sideways");
+    await app.run(`(document.querySelector('.us-page .us-sec-a').click(), true)`);
+    await app.until(`window.__copied === ${J(text)}`, 5_000);
+    await app.run(`(document.querySelector('.us-page .u-bar-back').click(), true)`);
+    await app.until(`${title} === 'Open Source Licenses' && document.querySelectorAll('.lic-list button.us-row').length > 3`, 10_000);
+    assert.deepEqual(await app.run(names), [...shared, `license:${id}`]);
+    await app.run(`(() => { const i = document.querySelector('.lic-list .u-search-in'); i.value = 'app libraries'; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+    await app.until(`document.querySelectorAll('.lic-list button.us-row').length === 1`, 5_000);
+    assert.deepEqual(await app.run(names), [`license:${id}`]);
+    assert.deepEqual(await app.run(`performance.getEntriesByType('resource').map((e) => e.name).filter((u) => u.includes(${J(notice.file)}))`), [], "never asked for as a file");
+    // Asked as General opens, so the list is drawn with it: once, though the pages open after it.
+    await open([notice], "#/settings/general");
+    await app.until(`window.__answered === true && !!document.querySelector('button.us-row[data-detail-key="general:licenses"]')`, 30_000);
+    const first = await app.run(`new Promise((done) => {
+      const look = () => document.querySelector('.lic-list button.us-row') && (seen.disconnect(), done(${names}));
+      const seen = new MutationObserver(look);
+      seen.observe(document.body, { childList: true, subtree: true });
+      document.querySelector('button.us-row[data-detail-key="general:licenses"]').click();
+    })`);
+    assert.deepEqual(first, [...shared, `license:${id}`], "in the list as it is first drawn");
+    assert.equal(await app.run(`window.__asked`), 1);
+    // An app from before it.
+    await open(null, "#/settings/general/licenses");
+    await app.until(`document.querySelectorAll('.lic-list button.us-row').length === ${LICENSE_TEXTS.length}`, 10_000);
+    await new Promise((r) => setTimeout(r, 500));
+    assert.deepEqual(await app.run(names), shared);
+    assert.deepEqual(await app.run(`window.__said`), []);
+    await app.run(`(location.hash = '#/settings/general/licenses/${id}', true)`);
+    await app.until(`${title} === 'Not found'`, 10_000);
+  } finally {
+    await app.close();
+  }
+});

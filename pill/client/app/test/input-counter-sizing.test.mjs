@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const src = join(dirname(fileURLToPath(import.meta.url)), "..", "src");
 const read = (p) => readFileSync(join(src, p), "utf8");
@@ -97,7 +98,7 @@ test("LCount and At once draw what the box holds, aria-hidden, right after it", 
   const form = read("settings/Form.tsx");
   const lcount = form.slice(form.indexOf("export function LCount("), form.indexOf("export function", form.indexOf("export function LCount(") + 10));
   assert.match(lcount, /class="u-input us-step-n"[\s\S]*?\/>\s*\{\/\*[^*]*\*\/\}\s*<span class="us-step-v" aria-hidden="true">\s*\{String\(props\.value\)\}\s*<\/span>\s*<button type="button" class="u-ib" aria-label="One more"/);
-  const kit = read("kit/AtOnceStepper.tsx");
+  const kit = asEnglish(read("kit/AtOnceStepper.tsx"));
   // At once draws the number as ui-sdk's box writes it ("1,500"), its placeholder (the floor, or "No limit") when empty.
   assert.match(kit, /const countFormat = new Intl\.NumberFormat\(\);\s*export const countText = \(n: number\): string => countFormat\.format\(n\);/);
   assert.match(kit, /const empty = \(\) => \(props\.floor \? String\(props\.floor\) : "No limit"\);\s*const atRest = \(\) => \{\s*const n = shown\(\);\s*return n === null \? empty\(\) : countText\(n\);/);

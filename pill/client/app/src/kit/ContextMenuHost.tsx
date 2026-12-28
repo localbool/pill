@@ -18,6 +18,8 @@ import { getPlatform } from "../platform";
 import { go, hashOf, openThread, phone, place } from "../route";
 import type { Place } from "../route";
 import { the, useRow, useRows } from "../sync";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 import { str } from "../ui";
 import { useModel } from "../model";
 import { copyEntityId, copyText } from "../clipboard";
@@ -35,6 +37,7 @@ import { KIND_LABEL, agoWords } from "../attach/entityMeta";
 import { useViews } from "../views/data";
 import { pinOf } from "../views/model";
 import { toggleDeliverablePin } from "../views/pins";
+import { copiedWord, copyFailedWord } from "./say";
 import { toast } from "./Toast";
 import { ContextMenuLayer, POPOVER_MENU, closeContextMenu, contextMenuState, isRtl, openContextMenu, registerSplitOpener, splitOpenerNow, updateContextPreview } from "./ContextMenu";
 import type { CtxLine, CtxOpenSpec, CtxPreview } from "./ContextMenu";
@@ -53,7 +56,6 @@ interface Built {
   later?: () => Promise<CtxPreview | null>;
 }
 
-const COPY_FAILED = "Copying did not work. Select it and copy by hand.";
 /** A held target taller than this (a long file's card) gives no little shrink: px. */
 const PRESS_SHRINK_MAX = 280;
 /** How long after a held finger lifts, or the system takes it, the words its long press picked may still come: ms. */
@@ -130,7 +132,7 @@ function openWindow(url: string): void {
 }
 
 async function copyLinkOf(p: Place): Promise<void> {
-  toast((await copyText(urlOf(p))) ? "Link copied" : COPY_FAILED);
+  toast((await copyText(urlOf(p))) ? t("panels.kit.menu.linkCopied") : copyFailedWord());
 }
 
 /**
@@ -139,13 +141,13 @@ async function copyLinkOf(p: Place): Promise<void> {
  * it too: never settled, two panes fit, a thread is on screen and this is another.
  */
 function linkRows(p: Place, split?: { kind: "thread" | "deliverable"; id: string; settled?: boolean }, also: CtxLine[] = []): CtxLine[] {
-  const rows: CtxLine[] = [{ id: "copy-link", label: "Copy link", icon: "i-link", run: () => void copyLinkOf(p) }, ...also];
-  if (canOpenWindow()) rows.push({ id: "new-window", label: "Open in new window", icon: "i-open", run: () => openWindow(urlOf(p)) });
+  const rows: CtxLine[] = [{ id: "copy-link", label: t("panels.kit.menu.copyLink"), icon: "i-link", run: () => void copyLinkOf(p) }, ...also];
+  if (canOpenWindow()) rows.push({ id: "new-window", label: t("panels.kit.menu.newWindow"), icon: "i-open", run: () => openWindow(urlOf(p)) });
   const opener = split ? splitOpenerNow() : null;
-  if (opener && split) rows.push({ id: "split", label: "Open in split pane", icon: "i-beside", run: () => opener({ kind: split.kind, id: split.id, project: p.project }) });
+  if (opener && split) rows.push({ id: "split", label: t("panels.kit.menu.split"), icon: "i-beside", run: () => opener({ kind: split.kind, id: split.id, project: p.project }) });
   else if (split?.kind === "thread" && !split.settled && canSplitPane() && !!primary() && primary()!.id !== split.id) {
     const id = split.id;
-    rows.push({ id: "split", label: "Open in split pane", icon: "i-beside", run: () => void openInSplitPane(id, p.project) });
+    rows.push({ id: "split", label: t("panels.kit.menu.split"), icon: "i-beside", run: () => void openInSplitPane(id, p.project) });
   }
   return rows;
 }
@@ -166,8 +168,8 @@ function wordsOf(el: HTMLElement): string {
     c.querySelectorAll("h3, .sr, .txs, .ag-tl, button, time, svg, [aria-hidden='true'], .dlc-list, .act, .sys, style, script").forEach((n) => n.remove());
     c.querySelectorAll("p, li, div, pre, h1, h2, h4, h5, h6, tr, blockquote").forEach((n) => n.append("\n"));
     c.querySelectorAll("br").forEach((n) => n.replaceWith("\n"));
-    const t = (c.textContent ?? "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-    if (t) out.push(t);
+    const text = (c.textContent ?? "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+    if (text) out.push(text);
   }
   return out.join("\n\n");
 }
@@ -211,7 +213,7 @@ export function ContextMenuHost(): JSX.Element {
     const id = el.dataset.rowId || el.dataset.threadId || "";
     if (!id) return null;
     const row = the().row("thread", id);
-    const title = str(row?.title).trim() || el.querySelector(".tt, .ttl, .name")?.textContent?.trim() || el.textContent?.trim().split("\n")[0] || "Thread";
+    const title = str(row?.title).trim() || el.querySelector(".tt, .ttl, .name")?.textContent?.trim() || el.textContent?.trim().split("\n")[0] || t("common.thread");
     const project = str(row?.project) || null;
     const settled = str(row?.state) === "archived";
     const pinned = row?.pinned === true;
@@ -222,11 +224,11 @@ export function ContextMenuHost(): JSX.Element {
     const lines: CtxLine[] = [];
     // From the sidebar's list, no step down from the screen beside it (`GoOpts.under`).
     const inPane = !!el.closest?.(".main");
-    if (!at) lines.push({ id: "open", label: "Open", icon: "i-go", run: () => openThread(id, project, inPane ? undefined : { under: null }) });
-    if (!settled) lines.push({ id: "pin", label: pinned ? "Unpin" : "Pin", icon: "i-pin", run: () => void pin(id, !pinned) });
+    if (!at) lines.push({ id: "open", label: t("common.open"), icon: "i-go", run: () => openThread(id, project, inPane ? undefined : { under: null }) });
+    if (!settled) lines.push({ id: "pin", label: pinned ? t("common.unpin") : t("common.pin"), icon: "i-pin", run: () => void pin(id, !pinned) });
     lines.push({
       id: "move",
-      label: "Move to project…",
+      label: t("panels.kit.menu.move"),
       icon: "i-swap",
       run: () => {
         setMoveFor({ thread: id, title, current: project });
@@ -236,48 +238,48 @@ export function ContextMenuHost(): JSX.Element {
     if (!settled) {
       // Snooze's times, as the row's More has them: Unsnooze first while it sleeps, then a time to sleep it again.
       const times: CtxLine[] = presets(Date.now()).map((c) => ({ id: `snooze:${c.id}`, label: c.label, hint: wakeLabel(c.until), run: () => snoozeSaid([id], presets(Date.now()).find((x) => x.id === c.id)?.until ?? c.until, title) }));
-      const wake: CtxLine[] = until ? [{ id: "unsnooze", label: "Unsnooze", hint: wakeLabel(until), run: () => void snooze(id, null) }, "-"] : [];
-      lines.push({ id: "snooze", label: "Snooze", icon: "i-clock", hint: until ? wakeLabel(until) : undefined, sub: [...wake, ...times] });
-      lines.push({ id: "settle", label: "Settle", icon: "i-check", run: () => settleSaid(id, title) });
+      const wake: CtxLine[] = until ? [{ id: "unsnooze", label: t("panels.kit.menu.unsnooze"), hint: wakeLabel(until), run: () => void snooze(id, null) }, "-"] : [];
+      lines.push({ id: "snooze", label: t("common.snooze"), icon: "i-clock", hint: until ? wakeLabel(until) : undefined, sub: [...wake, ...times] });
+      lines.push({ id: "settle", label: t("common.settle"), icon: "i-check", run: () => settleSaid(id, title) });
       if (autoSettles(id, row)) {
         const kept = row?.no_auto_settle === true;
-        lines.push({ id: "no-auto-settle", label: "Don’t auto settle", icon: "i-pause", checked: kept, run: () => setAutoSettleSaid(id, kept) });
+        lines.push({ id: "no-auto-settle", label: t("panels.kit.menu.noAutoSettle"), icon: "i-pause", checked: kept, run: () => setAutoSettleSaid(id, kept) });
       }
-    } else lines.push({ id: "restore", label: "Restore", icon: "i-undo", run: () => void restore(id) });
-    const copyId: CtxLine = { id: "copy-id", label: "Copy ID", icon: "i-copy", run: () => void copyEntityId("thread", id) };
+    } else lines.push({ id: "restore", label: t("common.restore"), icon: "i-undo", run: () => void restore(id) });
+    const copyId: CtxLine = { id: "copy-id", label: t("common.copyId"), icon: "i-copy", run: () => void copyEntityId("thread", id) };
     lines.push("-", ...linkRows(p, { kind: "thread", id, settled }, [copyId]));
-    const state = settled ? "Settled" : until ? "Snoozed" : working ? "Working" : pinned ? "Pinned" : "";
+    const state = settled ? t("common.settled") : until ? t("common.snoozed") : working ? t("common.working") : pinned ? t("panels.kit.menu.pinned") : "";
     const last = row ? lastTurnAt(row) : 0;
     return {
-      label: `${title}, thread actions`,
+      label: t("panels.kit.menu.ofThread", { title }),
       lines,
       target: { kind: "thread", id },
-      preview: { kind: project ? "Discussion" : "Thread", title, chips: [projectName(project), state].filter(Boolean), time: until ? wakeLabel(until) : agoWords(last) },
+      preview: { kind: project ? t("common.discussion") : t("common.thread"), title, chips: [projectName(project), state].filter(Boolean), time: until ? wakeLabel(until) : agoWords(last) },
     };
   };
 
   const forProject = (el: HTMLElement): Built | null => {
     const id = el.dataset.project ?? "";
     if (!id) return null;
-    const name = projectName(id) || el.getAttribute("title") || "Project";
+    const name = projectName(id) || el.getAttribute("title") || t("common.project");
     const p: Place = { project: id, screen: { kind: "none" } };
     const counts = (): CtxPreview["counts"] => {
       const c = entityDetail(id)?.counts;
       if (!c) return undefined;
       const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
       const cells = [
-        { label: "Open outcomes", value: n(c.outcomes_open) },
-        { label: "Running", value: n(c.threads_running) },
-        { label: "Inbox", value: n(c.asks_open) },
+        { label: t("panels.kit.menu.openOutcomes"), value: n(c.outcomes_open) },
+        { label: t("panels.kit.menu.working"), value: n(c.threads_running) },
+        { label: t("common.inbox"), value: n(c.asks_open) },
       ].filter((x): x is { label: string; value: number } => x.value !== null);
       return cells.length ? cells : undefined;
     };
-    const preview = (): CtxPreview => ({ kind: "Project", title: name, counts: counts() });
+    const preview = (): CtxPreview => ({ kind: t("common.project"), title: name, counts: counts() });
     return {
-      label: `${name}, project actions`,
+      label: t("panels.kit.menu.ofProject", { name }),
       lines: [
-        { id: "open", label: "Open project", icon: "i-go", run: () => go(p) },
-        { id: "new", label: "New discussion", icon: "i-compose", run: () => go({ project: id, screen: { kind: "new" } }) },
+        { id: "open", label: t("panels.kit.menu.openProject"), icon: "i-go", run: () => go(p) },
+        { id: "new", label: t("common.newDiscussion"), icon: "i-compose", run: () => go({ project: id, screen: { kind: "new" } }) },
         "-",
         ...linkRows(p),
       ],
@@ -290,23 +292,23 @@ export function ContextMenuHost(): JSX.Element {
   const forDeliverable = (el: HTMLElement): Built | null => {
     const id = el.dataset.deliverable ?? "";
     if (!id) return null;
-    const name = el.querySelector(".dlc-name, .dlc-folded-n")?.textContent?.trim() || "Deliverable";
-    const rev = el.querySelector(".dlc-rev")?.textContent?.trim() || (el.querySelector(".dlc-folded-r") ? "Earlier revision" : "");
+    const name = el.querySelector(".dlc-name, .dlc-folded-n")?.textContent?.trim() || t("common.deliverable");
+    const rev = el.querySelector(".dlc-rev")?.textContent?.trim() || (el.querySelector(".dlc-folded-r") ? t("panels.kit.menu.earlier") : "");
     const notes = el.querySelector(".dlc-notes")?.textContent?.trim() ?? "";
     const thread = threadOnScreen();
     const project = place().project;
     const p: Place = { project, screen: { kind: "deliverable", id } };
     const pinned = pinOf(views(), id, project)?.status === "pinned";
     const lines: CtxLine[] = [];
-    if (thread && !phone()) lines.push({ id: "beside", label: "Open beside", icon: "i-beside", run: () => void openBeside(thread, { target: { kind: "deliverable", id } }) });
+    if (thread && !phone()) lines.push({ id: "beside", label: t("panels.kit.menu.beside"), icon: "i-beside", run: () => void openBeside(thread, { target: { kind: "deliverable", id } }) });
     lines.push(
-      { id: "expanded", label: "Open expanded", icon: "i-full", run: () => go(p) },
-      { id: "pin", label: pinned ? "Unpin from sidebar" : "Pin to sidebar", icon: "i-pin", run: () => void toggleDeliverablePin(views, id, project, !pinned) },
+      { id: "expanded", label: t("panels.kit.menu.expanded"), icon: "i-full", run: () => go(p) },
+      { id: "pin", label: pinned ? t("panels.kit.menu.unpinSidebar") : t("panels.kit.menu.pinSidebar"), icon: "i-pin", run: () => void toggleDeliverablePin(views, id, project, !pinned) },
       "-",
       ...linkRows(p, { kind: "deliverable", id }),
     );
     return {
-      label: `${name}, file actions`,
+      label: t("panels.kit.menu.ofFile", { name }),
       lines,
       target: { kind: "deliverable", id },
       preview: { kind: fileKind(name), title: name, chips: [rev, notes].filter(Boolean) },
@@ -320,30 +322,30 @@ export function ContextMenuHost(): JSX.Element {
     const words = wordsOf(el);
     const mine = el.matches("article.me");
     const head = el.querySelector("h3.hd");
-    const sender = mine ? "You" : [...(head?.childNodes ?? [])].filter((n) => n.nodeType === 3).map((n) => n.textContent ?? "").join("").trim() || "Agent";
+    const sender = mine ? t("common.you") : [...(head?.childNodes ?? [])].filter((n) => n.nodeType === 3).map((n) => n.textContent ?? "").join("").trim() || t("panels.kit.menu.agent");
     const project = str(activeThread()?.project) || place().project;
     const p: Place = { project, screen: { kind: "thread", id: thread } };
     // Quote in reply only where the thread takes a message: its composer is on screen.
     const composer = () => el.closest(".th")?.querySelector<HTMLElement>(".cmp [contenteditable='true'], .cmp textarea") ?? null;
     const lines: CtxLine[] = [];
-    if (words) lines.push({ id: "copy", label: "Copy message", icon: "i-copy", run: () => void copyText(words).then((ok) => toast(ok ? "Copied" : COPY_FAILED)) });
+    if (words) lines.push({ id: "copy", label: t("panels.kit.menu.copyMessage"), icon: "i-copy", run: () => void copyText(words).then((ok) => toast(ok ? copiedWord() : copyFailedWord())) });
     if (words && composer())
       lines.push({
         id: "quote",
-        label: "Quote in reply",
+        label: t("panels.kit.menu.quote"),
         icon: "i-bubble",
         run: () => {
           addCite(thread, excerpt(words, 600), "");
           composer()?.focus({ preventScroll: true });
         },
       });
-    lines.push({ id: "copy-link", label: "Copy link", icon: "i-link", run: () => void copyLinkOf(p) });
+    lines.push({ id: "copy-link", label: t("panels.kit.menu.copyLink"), icon: "i-link", run: () => void copyLinkOf(p) });
     const at = timeIn(el);
     return {
-      label: `${sender}'s message, actions`,
+      label: t("panels.kit.menu.ofMessage", { sender }),
       lines,
       target: { kind: "message", id: key },
-      preview: { kind: "Message", title: sender, time: agoWords(at), excerpt: excerpt(words, 240) },
+      preview: { kind: t("panels.kit.menu.message"), title: sender, time: agoWords(at), excerpt: excerpt(words, 240) },
     };
   };
 
@@ -353,28 +355,28 @@ export function ContextMenuHost(): JSX.Element {
     if (!id || !raw) return null;
     const kind = raw === "task" ? "item" : raw;
     const known = entityDetail(id) ?? entityOf(id) ?? null;
-    const title = str(known?.title) || titleNow(id) || el.textContent?.trim() || KIND_LABEL[kind] || "Reference";
+    const title = str(known?.title) || titleNow(id) || el.textContent?.trim() || KIND_LABEL[kind] || t("panels.kit.menu.reference");
     const project = known?.project || (kind === "thread" ? str(the().row("thread", id)?.project) || null : null);
     const where: Place | null =
       kind === "project" ? { project: id, screen: { kind: "none" } } : kind === "thread" ? { project, screen: { kind: "thread", id } } : kind === "outcome" && project ? { project, screen: { kind: "outcome", id } } : null;
-    const lines: CtxLine[] = [{ id: "open", label: "Open", icon: "i-go", run: () => void openEntity(kind, id) }];
-    if (where && canOpenWindow()) lines.push({ id: "new-window", label: "Open in new window", icon: "i-open", run: () => openWindow(urlOf(where)) });
+    const lines: CtxLine[] = [{ id: "open", label: t("common.open"), icon: "i-go", run: () => void openEntity(kind, id) }];
+    if (where && canOpenWindow()) lines.push({ id: "new-window", label: t("panels.kit.menu.newWindow"), icon: "i-open", run: () => openWindow(urlOf(where)) });
     lines.push("-", {
       id: "copy-id",
-      label: "Copy ID",
+      label: t("common.copyId"),
       icon: "i-copy",
       run: () => {
         const as = kind === "item" ? "task" : kind === "thread" || kind === "outcome" || kind === "ask" || kind === "notice" ? kind : null;
         if (as) void copyEntityId(as, id);
-        else void copyText(id).then((ok) => toast(ok ? "ID copied" : "Couldn't copy ID"));
+        else void copyText(id).then((ok) => toast(ok ? t("panels.kit.menu.idCopied") : t("common.kit.menu.idNotCopied")));
       },
     });
-    if (where) lines.push({ id: "copy-link", label: "Copy link", icon: "i-link", run: () => void copyLinkOf(where) });
+    if (where) lines.push({ id: "copy-link", label: t("panels.kit.menu.copyLink"), icon: "i-link", run: () => void copyLinkOf(where) });
     return {
-      label: `${title}, actions`,
+      label: t("panels.kit.menu.of", { title }),
       lines,
       target: { kind: "entity", id },
-      preview: { kind: KIND_LABEL[kind] ?? "Reference", title, chips: [str(known?.project_name) || projectName(project)].filter(Boolean), badge: shortId(id) },
+      preview: { kind: KIND_LABEL[kind] ?? t("panels.kit.menu.reference"), title, chips: [str(known?.project_name) || projectName(project)].filter(Boolean), badge: shortId(id) },
     };
   };
 
@@ -385,11 +387,11 @@ export function ContextMenuHost(): JSX.Element {
     if (!kind || !id) return null;
     const title = entityOf(id)?.title || titleNow(id) || KIND_LABEL[kind]!;
     return {
-      label: `${title}, actions`,
+      label: t("panels.kit.menu.of", { title }),
       lines: [
-        { id: "open", label: "Open", icon: "i-go", run: () => el.click() },
+        { id: "open", label: t("common.open"), icon: "i-go", run: () => el.click() },
         "-",
-        { id: "copy-id", label: "Copy ID", icon: "i-copy", run: () => void copyEntityId(kind, id) },
+        { id: "copy-id", label: t("common.copyId"), icon: "i-copy", run: () => void copyEntityId(kind, id) },
       ],
       target: { kind: "inbox", id },
       preview: null,

@@ -1131,7 +1131,8 @@ const FLOORS_EXPR = (phone) => `(() => {
   const round = (v, w) => { const n = parseFloat(v) || 0; return /%$/.test(String(v).trim().split(' ')[0]) ? n >= 45 : n >= w * 0.45; };
   for (const el of document.querySelectorAll('body *')) {
     // A switch's knob is drawn by its ::after: the switch's own state, not a status dot.
-    if (el instanceof SVGElement || el.matches('[role=switch], [data-slot=switch]') || el.closest('.sr, .run') || brand(el) || !shown(el)) continue;
+    // Nor is an option's ring or tick (Options.tsx, .aop-m), drawn in place of its own radio or checkbox: the control's state.
+    if (el instanceof SVGElement || el.matches('[role=switch], [data-slot=switch], .aop-o > input ~ .aop-m') || el.closest('.sr, .run') || brand(el) || !shown(el)) continue;
     const r = el.getBoundingClientRect();
     if (!inView(r, el)) continue;
     for (const pe of ['::before', '::after']) {
@@ -1248,8 +1249,11 @@ const FLOORS_EXPR = (phone) => `(() => {
     if (!inView(r, el)) continue;
     const f = fade(el);
     if (f === 0) continue;
-    const g = groundOf(el.parentElement || el);
+    let g = groundOf(el.parentElement || el);
     if (!g) continue;
+    // An option's tick is drawn on its mark's own disc (.aop-m::before, asks-fixes.css), not on the row under the mark.
+    const mark = el.parentElement && el.parentElement.matches('.aop-o > input ~ .aop-m') ? rgba(getComputedStyle(el.parentElement, '::before').backgroundColor) : null;
+    if (mark && mark[3] > 0) g = over(mark, g);
     const c = rgba(getComputedStyle(el).color);
     const icon = over([c[0], c[1], c[2], c[3] * f], g);
     const got = ratio(icon, g);
@@ -1820,7 +1824,7 @@ export const UUX_EXPR = String.raw`(() => {
   // pane's bottom edge, not a card near it: at the end of a tall ask's scroll (or an ask that just fills its pane) it
   // stands 0px from the window's foot by design. Its bottom edge, and its sides too only when it runs the pane's
   // whole width (dockedWide, below); otherwise it is measured as any card: a bar a few pixels up (rows peeking under
-  // it), one with round foot corners, one not sticky (the phone's), one outside an ask's own pane (a thread's script ask), or one flush on a pane that itself ends 1-7px short of the window's foot (the
+  // it), one with round foot corners, one not sticky (but the phone's own, phoneFoot below), one outside an ask's own pane (a thread's script ask), or one flush on a pane that itself ends 1-7px short of the window's foot (the
   // bar then a card near the edge, #34348) is said; and nothing else in the pane (a composer, a card, a dialog's
   // button) is ever let off.
   const DOCKED_FOOT = '.main.akv :is(.akb, .akn-foot, .um-secret-bar)';
@@ -1841,6 +1845,17 @@ export const UUX_EXPR = String.raw`(() => {
     const p = el.closest('.main.akv');
     const left = p.getBoundingClientRect().left + p.clientLeft;
     return Math.abs(r.left - left) <= 1 && Math.abs(r.right - (left + p.clientWidth)) <= 1;
+  };
+  // The phone's own (asks-focus.css, test/ask-phone-bar-foot.test.mjs): an ask's or a notice's own bar that ends the page
+  // edge to edge. Let off only while its foot corners are square and all three of its sides are the pane's to the pixel,
+  // the foot the window's too: one short of a side, off the foot, or round at the foot is a card and is said. How it is
+  // laid (in the flow, or sticky as a notice's) and its top corners are not asked. Its controls are measured below.
+  const phoneFoot = (el, r) => {
+    if (!el.matches('.app.phn > .main.akv > .akv-a > :is(.akb, .akn-foot)')) return false;
+    const s = getComputedStyle(el);
+    if (parseFloat(s.borderBottomLeftRadius) > 0 || parseFloat(s.borderBottomRightRadius) > 0) return false;
+    const p = el.closest('.main.akv'), pr = p.getBoundingClientRect(), left = pr.left + p.clientLeft;
+    return Math.abs(r.left - left) <= 1 && Math.abs(r.right - (left + p.clientWidth)) <= 1 && Math.abs(pr.bottom - r.bottom) <= 1 && H - r.bottom <= 1;
   };
   // The scroller that moves it along an axis: none past a fixed box (the document's scroll does not move what is fixed).
   const scrollerOf = (el, axis) => {
@@ -1905,7 +1920,8 @@ export const UUX_EXPR = String.raw`(() => {
     const k = keyOf(el);
     const flush = (g) => g > -1 && g < 7.5;
     const flag = (edge, g) => say('uux-edge-clearance', k + '@' + edge, labelOf(el) + ' is ' + px(g) + 'px from the ' + edge.replace('-', ' ') + ' edge (needs 8px)');
-    const wide = dockedWide(el, r);
+    const foot = phoneFoot(el, r);
+    const wide = foot || dockedWide(el, r);
     if (!wide && flush(r.left)) flag('viewport-left', r.left);
     if (!wide && flush(W - r.right)) flag('viewport-right', W - r.right);
     const sc = scrollerOf(el, 'y');
@@ -1920,16 +1936,17 @@ export const UUX_EXPR = String.raw`(() => {
     const br = bar && !(pop && bar.contains(pop)) && bar.getBoundingClientRect();
     const barred = !!br && r.top >= br.top - 1 && r.bottom <= br.bottom + 1 && r.left >= br.left - 1 && r.right <= br.right + 1;
     if (!barred && whole && (!sc || sc.scrollTop <= 0.5) && flush(r.top)) flag('viewport-top', r.top);
-    if (!barred && whole && (!sc || sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 0.5) && flush(H - r.bottom) && !dockedFoot(el, r)) flag('viewport-bottom', H - r.bottom);
+    if (!barred && whole && (!sc || sc.scrollTop >= sc.scrollHeight - sc.clientHeight - 0.5) && flush(H - r.bottom) && !foot && !dockedFoot(el, r)) flag('viewport-bottom', H - r.bottom);
     let edge = -Infinity;
     for (const { p, r: pr } of panes) if (!p.contains(el) && pr.right <= r.left + 1 && pr.bottom > r.top && pr.top < r.bottom) edge = Math.max(edge, pr.right);
     if (!wide && edge > 0 && flush(r.left - edge)) flag('pane-left', r.left - edge);
   }
-  // The controls of a docked foot that runs its pane's whole width: 8px clear of every edge of the bar, whatever their size.
+  // The controls of a foot that runs its pane's whole width, docked or the phone's own: 8px clear of every edge of the bar,
+  // whatever their size.
   for (const bar of document.querySelectorAll(DOCKED_FOOT)) {
     if (!vis(bar)) continue;
     const b = bar.getBoundingClientRect();
-    if (!dockedWide(bar, b)) continue;
+    if (!dockedWide(bar, b) && !phoneFoot(bar, b)) continue;
     for (const el of bar.querySelectorAll('button, a[href], input, select, textarea')) {
       if (!vis(el) || !shown(el)) continue;
       const r = el.getBoundingClientRect();

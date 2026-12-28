@@ -233,32 +233,49 @@ fn seed_paths_of(manifest: &IntegrationManifest) -> Vec<String> {
 }
 
 /// What the manifest gives each setup field that `named` (a sign-in's
-/// addresses, client id and redirect address) say in braces, once each: a
-/// select's options (or the part of each that is named), else what fills a
-/// field in, its default and what a chosen option sets it to. An address
-/// says no host of its own where one of these does, so the owner is shown
-/// them.
-fn setup_values_of(way: &AuthWay<'_>, named: &[&Option<String>]) -> Vec<PluginSetupValue> {
+/// addresses, client id and redirect address, or a hosted server's address)
+/// say in braces, once each: a select's options (or the part of each that is
+/// named), else what fills a field, or a host field's port, in: its default
+/// and what a chosen option sets it to. An address says no host of its own
+/// where one of these does, so the owner is shown them.
+fn setup_values_of(way: &AuthWay<'_>, named: &[Option<&str>]) -> Vec<PluginSetupValue> {
     let mut out: Vec<PluginSetupValue> = Vec::new();
-    for (input, part) in named.iter().filter_map(|text| text.as_deref()).flat_map(placeholders) {
+    for (input, part) in named.iter().copied().flatten().flat_map(placeholders) {
         let name = part.as_ref().map_or_else(|| input.clone(), |part| format!("{input}.{part}"));
-        let Some(field) = way.fields.iter().find(|field| field.name == input).filter(|_| out.iter().all(|said| said.name != name)) else { continue };
-        let chosen = field.field_type == FieldType::Select;
+        if out.iter().any(|said| said.name == name) {
+            continue;
+        }
+        let field = way.fields.iter().find(|field| field.name == input);
+        let port = way.fields.iter().filter_map(|field| field.port.as_ref()).find(|port| port.name == input);
+        if field.is_none() && port.is_none() {
+            continue;
+        }
+        let select = field.filter(|field| field.field_type == FieldType::Select);
         let mut values: Vec<String> = Vec::new();
-        if chosen {
+        if let Some(field) = select {
             values.extend(field.options.iter().filter_map(|option| part.as_ref().map_or_else(|| Some(option.value.clone()), |part| option.vars.get(part).cloned())));
         } else {
-            values.extend(field.default.clone());
+            values.extend(field.map_or_else(|| port.map(|port| port.default.to_string()), |field| field.default.clone()));
             let sets = way.fields.iter().flat_map(|other| &other.options).filter_map(|option| option.set.get(&input));
             values.extend(sets.map(|value| value.as_str().map_or_else(|| value.to_string(), str::to_owned)));
         }
         let mut once = std::collections::BTreeSet::new();
         values.retain(|value| !value.is_empty() && once.insert(value.clone()));
         if !values.is_empty() {
-            out.push(PluginSetupValue { name, chosen, values });
+            out.push(PluginSetupValue { name, chosen: select.is_some(), values });
         }
     }
     out
+}
+
+/// What the manifest gives each setup field a hosted server's address names
+/// ([`setup_values_of`]), so the owner is shown every host a choice sends it
+/// to. Its one way in asks for them: a hosted server has no
+/// `auth.providers` (`IntegrationManifest::check`).
+fn remote_mcp_values_of(manifest: &IntegrationManifest) -> Vec<PluginSetupValue> {
+    let runtime = &manifest.runtime;
+    let urls: Vec<Option<&str>> = std::iter::once(runtime.remote_mcp_url.as_deref()).chain(runtime.remote_mcp_servers.iter().map(|server| Some(server.url.as_str()))).collect();
+    manifest.auth.ways().first().map(|way| setup_values_of(way, &urls)).unwrap_or_default()
 }
 
 /// What the manifest sets of each browser sign-in Pill makes, each way in's
@@ -273,7 +290,9 @@ fn setup_values_of(way: &AuthWay<'_>, named: &[&Option<String>]) -> Vec<PluginSe
 /// `login_args` is never used, and saying it would show the owner addresses
 /// and scopes that are not the sign-in's. `device_url` and `revoke_url` are
 /// a device sign-in's alone: nothing else calls them. A level offered that
-/// names no scopes is said with none, never passed over.
+/// names no scopes is said with none, never passed over. The hosts a hosted
+/// server may sign in at besides its own are said as the hub holds the
+/// sign-in to them ([`IntegrationManifest::sign_in_hosts`]).
 fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
     let scopes_of = |scopes: Option<&OauthScopes>| match scopes {
         None => vec![PluginSignInScopes::default()],
@@ -286,7 +305,7 @@ fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
     let mut sign_ins = Vec::new();
     for way in manifest.auth.ways() {
         let mut said = if way.flow == AuthFlow::RemoteMcpOauth {
-            let mut said = PluginSignIn { hosted: true, scopes: scopes_of(way.remote_mcp_oauth.map(|hosted| &hosted.scopes)), ..PluginSignIn::default() };
+            let mut said = PluginSignIn { hosted: true, scopes: scopes_of(way.remote_mcp_oauth.map(|hosted| &hosted.scopes)), sign_in_hosts: manifest.sign_in_hosts(), ..PluginSignIn::default() };
             if let Some(hosted) = way.remote_mcp_oauth {
                 said.extra_params = hosted.extra_params.clone();
                 said.registration = (hosted.registration != RemoteMcpClientRegistration::Auto).then(|| hosted.registration.as_str().to_owned());
@@ -320,7 +339,7 @@ fn sign_ins_of(manifest: &IntegrationManifest) -> Vec<PluginSignIn> {
         } else {
             continue;
         };
-        said.setup_values = setup_values_of(&way, &[&said.authorize_url, &said.token_url, &said.client_id, &said.redirect_uri]);
+        said.setup_values = setup_values_of(&way, &[said.authorize_url.as_deref(), said.token_url.as_deref(), said.client_id.as_deref(), said.redirect_uri.as_deref()]);
         said.provider = way.provider.map(str::to_owned);
         sign_ins.push(said);
     }
@@ -375,8 +394,8 @@ fn egress_ports_of(manifest: &IntegrationManifest) -> Vec<PluginEgressPort> {
 }
 
 /// What a plugin runs, from its checked manifest: its program and fixed
-/// arguments, a hosted server's address and the fixed headers sent to it,
-/// the variables set on every run, whether other machines may
+/// arguments, a hosted server's address, what fills it in and the fixed
+/// headers sent to it, the variables set on every run, whether other machines may
 /// call it, which hosts and ports they may reach and which helper programs
 /// a command-line tool may start for them, what installing it downloads or
 /// installs, each trigger's arguments, its setup steps, what each
@@ -398,6 +417,7 @@ pub fn execution_of(manifest: &IntegrationManifest) -> PluginExecution {
         args: runtime.args.clone(),
         remote_mcp_url: runtime.remote_mcp_url.clone().or_else(|| runtime.remote_mcp_servers.first().map(|server| server.url.clone())),
         remote_mcp_servers: runtime.remote_mcp_servers.iter().map(|server| server.url.clone()).collect(),
+        remote_mcp_values: remote_mcp_values_of(manifest),
         remote_mcp_headers: runtime.remote_mcp_headers.clone(),
         env_overrides: runtime.env_overrides.clone(),
         provider_env_overrides: manifest.auth.providers.iter().filter(|provider| !provider.env_overrides.is_empty()).map(|provider| (provider.id.clone(), provider.env_overrides.clone())).collect(),
@@ -1282,7 +1302,7 @@ mod tests {
 
     /// A hosted MCP server of the owner's: Notion's manifest, made a
     /// custom one under `id`.
-    fn remote_manifest(id: &str) -> Value {
+    pub(crate) fn remote_manifest(id: &str) -> Value {
         let at = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/notion/pill-plugin.json");
         let mut manifest: Value = serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap();
         manifest["id"] = json!(id);
@@ -1886,6 +1906,74 @@ mod tests {
         cli["auth"]["oauth"]["extra_params"] = json!({});
         cli["auth"]["oauth"]["authorize_url"] = json!("https://api.example.com/authorize?request_uri=x");
         assert!(custom_entry(&cli.to_string(), &built_ins).unwrap_err().contains("auth.oauth.authorize_url has a query or a fragment"));
+    }
+
+    /// `itm_01MAS6EYAC467GECEYCXX9KKEQ`: an address that takes part of its
+    /// host from a choice says every value the manifest gives that choice;
+    /// and each says which other hosts its sign-in may use.
+    #[test]
+    fn a_hosted_servers_address_says_what_fills_it_in_and_where_else_it_signs_in() {
+        let built_ins = Catalog::default();
+        let run = |manifest: &Value| execution_of(&custom_entry(&manifest.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}")).manifest);
+        let value = |name: &str, chosen: bool, values: &[&str]| PluginSetupValue { name: name.into(), chosen, values: values.iter().map(|value| (*value).to_owned()).collect() };
+        let region = json!([{ "name": "region", "label": "Region", "type": "select", "options": [{ "value": "us", "label": "United States", "vars": { "tld": "com" } }, { "value": "eu", "label": "Europe", "vars": { "tld": "eu" } }] }]);
+
+        // An address with nothing to fill in says nothing more.
+        let plain = remote_manifest("com.example.books");
+        let said = run(&plain);
+        assert!(said.remote_mcp_values.is_empty() && said.sign_ins.iter().all(|sign_in| sign_in.sign_in_hosts.is_empty()), "{said:?}");
+
+        // A part of the option chosen, then the option itself.
+        let mut books = plain.clone();
+        books["runtime"]["remote_mcp_url"] = json!("https://books.example.{region.tld}/mcp");
+        books["auth"] = json!({ "flow": "remote_mcp_oauth", "fields": region });
+        books["permissions"]["network"] = json!(["books.example.com", "books.example.eu"]);
+        let said = run(&books);
+        assert_eq!(said.remote_mcp_values, [value("region.tld", true, &["com", "eu"])]);
+        assert!(said.sign_ins[0].sign_in_hosts.is_empty(), "its regions' hosts are its own: {said:?}");
+        // Any other host `permissions.network` names is one its sign-in may
+        // use, and the hosts a call reaches are said nowhere else of it.
+        books["permissions"]["network"] = json!(["books.example.com", "books.example.eu", "accounts.example.org", "*.example.net"]);
+        assert_eq!(run(&books).sign_ins[0].sign_in_hosts, ["accounts.example.org", "*.example.net"]);
+        let mut whole = books.clone();
+        whole["runtime"]["remote_mcp_url"] = json!("https://{region}.example.com/mcp");
+        assert_eq!(run(&whole).remote_mcp_values, [value("region", true, &["us", "eu"])]);
+
+        // A company's own subdomain: typed, so only a default is said of it;
+        // its sign-in's other hosts are those written out whole.
+        let mut staff = plain.clone();
+        staff["runtime"]["remote_mcp_url"] = json!("https://{subdomain}.example.com/mcp");
+        staff["auth"] = json!({ "flow": "remote_mcp_oauth", "fields": [{ "name": "subdomain", "label": "Company subdomain", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" }] });
+        staff["permissions"]["network"] = json!(["*.example.com", "login.example.net", "id.example.org"]);
+        let said = run(&staff);
+        assert!(said.remote_mcp_values.is_empty(), "the member's to type: {said:?}");
+        assert_eq!(said.sign_ins[0].sign_in_hosts, ["login.example.net", "id.example.org"]);
+        staff["auth"]["fields"][0]["default"] = json!("acme");
+        assert_eq!(run(&staff).remote_mcp_values, [value("subdomain", false, &["acme"])]);
+
+        // The member's own server: its port, where the manifest gives one.
+        let mut own = plain.clone();
+        for polled in ["triggers", "triggers_policy"] {
+            own.as_object_mut().unwrap().remove(polled);
+        }
+        own["runtime"]["remote_mcp_url"] = json!("https://{host}:{port}/mcp");
+        own["profiles"]["isolation"] = json!("keychain_namespace");
+        own["auth"] = json!({
+            "flow": "api_key_guided",
+            "fields": [{ "name": "host", "label": "Server", "type": "host", "port": { "name": "port", "default": 8089 } }],
+            "secrets": [{ "name": "token", "env": "EXAMPLE_TOKEN", "label": "Token" }],
+            "test_mcp_tool": { "name": "get_info", "arguments": {} },
+            "remote_mcp_api_key": { "allow_custom_host": true, "read_only_enforcement": "tool_annotations" }
+        });
+        let said = run(&own);
+        assert_eq!(said.remote_mcp_values, [value("port", false, &["8089"])]);
+        assert!(said.sign_ins.is_empty(), "it signs in with a key: {said:?}");
+
+        // The owner's row says both; nobody else's does.
+        let text = staff.to_string();
+        let (plugin, entry) = (stored("com.example.books", &text), custom_entry(&text, &built_ins).unwrap());
+        assert_eq!(plugin_row(&plugin, &entry, true)["execution"]["sign_ins"][0]["sign_in_hosts"], json!(["login.example.net", "id.example.org"]));
+        assert!(plugin_row(&plugin, &entry, false).get("execution").is_none());
     }
 
     /// Review 2 P1-1, P1-2: what is said of a sign-in is what it does. A

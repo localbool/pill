@@ -10,10 +10,11 @@ import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 /** The code alone: comments taken out, so a comment that names a thing is never read as doing it. */
 const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
 const J = JSON.stringify;
@@ -26,7 +27,7 @@ describe("Notice Focus's head (source)", () => {
   test("Open thread and Copy ID in the title's row, then one kit Menu with the More icon", () => {
     assert.match(view, /import \{ Menu, type MenuLine \} from "\.\.\/kit\/Menu";/);
     assert.match(head, /<Show when=\{menuItems\(\)\.length > 0\}>\s*<span class="akn-ways">\s*<Menu label="Notice actions" trigger=\{<Ic i="i-more" class="u-ic" \/>\} align="end" items=\{menuItems\(\)\} onSelect=\{onMenuSelect\} \/>\s*<\/span>\s*<\/Show>/);
-    assert.match(head, /<Show when=\{fromThread\(\)\}>\s*\{\(t\) => \(\s*<button type="button" class="btn ask-src" aria-label="Open thread" title="Open thread" onClick=\{\(\) => openThread\(t\(\)\)\}>/);
+    assert.match(head, /<Show when=\{fromThread\(\)\}>\s*\{\(x\) => \(\s*<button type="button" class="btn ask-src" aria-label="Open thread" title="Open thread" onClick=\{\(\) => openThread\(x\(\)\)\}>/);
     assert.ok(head.indexOf('class="btn ask-src"') < head.indexOf('class="akn-ways"'), "Open thread first, More last");
     assert.match(head, /<CopyIdButton id=\{props\.id\} kind="notice" class="ib" \/>\s*<Show when=\{menuItems\(\)\.length > 0\}>/, "Copy ID between them, on every notice");
     // The same row on every frame: the phone's bar, the title's row elsewhere.

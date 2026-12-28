@@ -9,6 +9,8 @@
 // A pop-out is the app again on the same origin, so it shares the hub, the sign-in and the theme; `?popout=1` draws it
 // as one focused surface (`App.tsx`, `PopoutBar.tsx`, `design/popout.css`): no sidebar, rail, dock or onboarding.
 
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { getPlatform, isConnectOnly } from "../platform";
 import { phone } from "../route";
 import { toast } from "../kit/Toast";
@@ -80,7 +82,7 @@ export function isPopoutClick(e: Pick<MouseEvent, "button" | "metaKey" | "ctrlKe
 
 /** The shortcut as a menu says it beside "Open in new window". */
 export function popoutShortcutLabel(apple: boolean = isApplePlatform()): string {
-  return apple ? "⌘⇧Click" : "Ctrl+Shift+Click";
+  return t(apple ? "shell.popout.shortcutApple" : "shell.popout.shortcut");
 }
 
 const enc = encodeURIComponent;
@@ -88,13 +90,13 @@ const within = (project: string | null | undefined) => (project ? `p/${enc(proje
 const named = (title: string | null | undefined, fallback: string) => (title ?? "").trim() || fallback;
 
 export function deliverablePopoutTarget(id: string, project?: string | null, title?: string | null): PopoutTarget {
-  return { kind: "deliverable", id, key: `deliverable:${id}`, hash: `#/${within(project)}deliverable/${enc(id)}`, title: named(title, "Deliverable"), project: project ?? null };
+  return { kind: "deliverable", id, key: `deliverable:${id}`, hash: `#/${within(project)}deliverable/${enc(id)}`, title: named(title, t("common.deliverable")), project: project ?? null };
 }
 export function askPopoutTarget(id: string, project?: string | null, title?: string | null): PopoutTarget {
-  return { kind: "ask", id, key: `ask:${id}`, hash: `#/${within(project)}inbox/${enc(id)}`, title: named(title, "Inbox Ask"), project: project ?? null };
+  return { kind: "ask", id, key: `ask:${id}`, hash: `#/${within(project)}inbox/${enc(id)}`, title: named(title, t("shell.popout.inboxAsk")), project: project ?? null };
 }
 export function threadPopoutTarget(id: string, project?: string | null, title?: string | null): PopoutTarget {
-  return { kind: "thread", id, key: `thread:${id}`, hash: `#/${within(project)}t/${enc(id)}`, title: named(title, "Thread"), project: project ?? null };
+  return { kind: "thread", id, key: `thread:${id}`, hash: `#/${within(project)}t/${enc(id)}`, title: named(title, t("common.thread")), project: project ?? null };
 }
 
 /** What a route shows as a pop-out would key it (`thread:<id>`), or null: the route a pop-out is on now. */
@@ -148,7 +150,7 @@ const storedTheme = (): "dark" | "light" | "system" => {
 /** What a refusal from the shell says: the cap in its own words, anything else as one line. */
 export function popoutRefusal(err: unknown): string {
   const said = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  return /at most \d+ windows/i.test(said) ? "Close a window to open another" : "Couldn't open a new window";
+  return /at most \d+ windows/i.test(said) ? t("shell.popout.tooMany") : t("shell.popout.failed");
 }
 
 /**
@@ -203,7 +205,7 @@ export async function openInMainWindow(hash: string = typeof location === "undef
     try {
       await env.desktop.focusMainWindow(route);
     } catch {
-      toast("Couldn't open the main window");
+      toast(t("shell.popout.mainFailed"));
     }
     return;
   }
@@ -227,7 +229,17 @@ export function usePopoutNavigation(go: (hash: string) => void, d: DesktopWindow
 }
 
 /** The structured words the pop-out's bar shows for its target's kind. */
-export const POPOUT_KIND_WORD: Readonly<Record<PopoutKind, string>> = { deliverable: "Deliverable", ask: "Inbox Ask", thread: "Thread" };
+export const POPOUT_KIND_WORD: Readonly<Record<PopoutKind, string>> = {
+  get deliverable() {
+    return t("common.deliverable");
+  },
+  get ask() {
+    return t("shell.popout.inboxAsk");
+  },
+  get thread() {
+    return t("common.thread");
+  },
+};
 
 /** The kind a pop-out's route shows, for its bar; null for a route that is none of them (a pop-out moved elsewhere). */
 export function popoutKindOf(hash: string): PopoutKind | null {

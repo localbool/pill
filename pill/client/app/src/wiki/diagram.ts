@@ -14,6 +14,9 @@
 // Pure: `refusal`, `plainSource` and `diagramTitle` read text only; `cleanSvg` works on a parsed drawing, with the
 // DOM's own calls.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
+
 /**
  * The settings no diagram may change with its own `%%{init: …}%%` or front matter (Mermaid's `secure`): the ones Mermaid
  * keeps for whoever runs it (said here too, so a later Mermaid cannot open one), pictures in labels and the schemes a link
@@ -354,19 +357,19 @@ export function diagramTitle(source: string): string {
     kind = (cut < 0 ? bare : bare.slice(0, cut)).toLowerCase();
   }
   const KINDS: Record<string, string> = {
-    graph: "Flowchart",
-    flowchart: "Flowchart",
-    sequencediagram: "Sequence diagram",
-    classdiagram: "Class diagram",
-    statediagram: "State diagram",
-    "statediagram-v2": "State diagram",
-    erdiagram: "Entity relationship diagram",
-    gantt: "Gantt chart",
-    pie: "Pie chart",
-    journey: "User journey",
-    gitgraph: "Git graph",
-    mindmap: "Mind map",
-    timeline: "Timeline",
+    graph: t("wiki.dia.flowchart"),
+    flowchart: t("wiki.dia.flowchart"),
+    sequencediagram: t("wiki.dia.sequence"),
+    classdiagram: t("wiki.dia.class"),
+    statediagram: t("wiki.dia.state"),
+    "statediagram-v2": t("wiki.dia.state"),
+    erdiagram: t("wiki.dia.er"),
+    gantt: t("wiki.dia.gantt"),
+    pie: t("wiki.dia.pie"),
+    journey: t("wiki.dia.journey"),
+    gitgraph: t("wiki.dia.git"),
+    mindmap: t("wiki.dia.mind"),
+    timeline: t("wiki.dia.timeline"),
   };
-  return KINDS[kind] ?? "Diagram";
+  return KINDS[kind] ?? t("wiki.dia.name");
 }

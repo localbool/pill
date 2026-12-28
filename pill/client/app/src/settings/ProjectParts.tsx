@@ -20,7 +20,7 @@ import { Confirm as KitConfirm, Sheet } from "../kit/Sheet";
 import { Field } from "../kit/Field";
 import { Btn } from "../kit/Button";
 import { toast } from "../kit/Toast";
-import { CADENCES, cadenceOf } from "../wiki/words";
+import { cadenceOptions, cadenceOf } from "../wiki/words";
 import { CHECK_INS, DESCRIPTION, FOLDER_WORDS, INTEREST_MODES, LIFE_PAGE, QUIET, WORDS, archivedToast, checkInName, descriptionFault, descriptionSent, firstMachine, folderFault, folderRefusal, folderResnap, folderSnap, folderWord, foldersAfter, machineChoices, memoryAsk, mins, nameFault, oneLine, onUnlessOff, pickedWords, projectCanNotify, projectFolders, sentWire, stateWord, takes, withSaved } from "./projectPage";
 import type { FolderSnap, SentFolder } from "./projectPage";
 import { plainWords } from "../shell/refusals";
@@ -38,7 +38,7 @@ import type { Presets } from "./advancedWords";
 import { Confirm } from "./Overlay";
 import { StopsList } from "../shell/Stops";
 import { useReaching } from "./Reach";
-import { keepAsking } from "./nameFocus";
+import { keepAsking, overlayOpen } from "./nameFocus";
 import { useTargets } from "./PlaceTargetPicker";
 import { machineLabel } from "./placesWords";
 import { offeredChain } from "../thread/failover";
@@ -62,9 +62,7 @@ import { openIntegrations } from "./integrations/launch";
 import { gitLeft, gitState } from "./integrations/Area";
 import type { Badge, Kept, PlaceLine } from "./projectPlaces";
 
-/** Wiki review's "How often", made once: never a new list for the select while a choice is on its way. */
-const CADENCE_OPTIONS = CADENCES.map(([value, name]) => ({ value, name }));
-/** Memory interests' modes, made once, for the same reason. */
+/** Memory interests' modes, made once: never a new list for the select while a choice is on its way. */
 const INTEREST_OPTIONS = INTEREST_MODES.map(([value, name]) => ({ value, name }));
 
 /** What a refused choice goes back to: the select changed, and what stands now (read when the refusal comes). */
@@ -1020,7 +1018,8 @@ export function ProjectPage(props: { project: Row; settings: Row[]; back?: strin
     queueMicrotask(() => {
       if (!title?.isConnected) return;
       const on = document.activeElement;
-      title.focus({ preventScroll: true });
+      // Never from an overlay open over it (⌘K, the browser's Back drawing the page under it): `keepAsking` waits for that one to close.
+      if (!overlayOpen()) title.focus({ preventScroll: true });
       keepAsking(() => title, on, () => pid() === shown, onFrame);
     }),
   );
@@ -1081,8 +1080,8 @@ export function ProjectPage(props: { project: Row; settings: Row[]; back?: strin
             it). */}
         <Show when={cardsOnHub()}>
           <Part id="pj-sh" title="Sharing">
-            <Line name={PUBLIC_LINKS_NAME} id="pj-shp" second={PUBLIC_LINKS_HINT}>
-              <Switched label={PUBLIC_LINKS_NAME} checked={publicLinks()} onChange={setPublic} />
+            <Line name={PUBLIC_LINKS_NAME()} id="pj-shp" second={PUBLIC_LINKS_HINT()}>
+              <Switched label={PUBLIC_LINKS_NAME()} checked={publicLinks()} onChange={setPublic} />
             </Line>
             <ActiveLinks scope={{ project: id() }} class="pj-shl" />
           </Part>
@@ -1118,7 +1117,7 @@ export function ProjectPage(props: { project: Row; settings: Row[]; back?: strin
               <Choice
                 label="How often, Wiki review"
                 value={cadence()}
-                options={CADENCE_OPTIONS}
+                options={cadenceOptions()}
                 onPick={(v, back) => void save("wiki.review_schedule_set", { project: id(), cadence: v }, back)}
               />
             </Line>

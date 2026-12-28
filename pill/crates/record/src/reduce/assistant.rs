@@ -1237,21 +1237,72 @@ fn target_gone(conn: &rusqlite::Connection, target: &RunsAt) -> R<bool> {
     Ok(ctx::get::<Node>(conn, node.as_str())?.is_none_or(|n| n.revoked || n.agent_managed.is_some()))
 }
 
-/// Whether the pre-approval a request may be is live, but where it runs is
-/// gone: it is confirmed only with another place chosen (`approve`). Never
-/// one given another handle since: it is not confirmed for them at all.
+/// The pre-approval a waiting request may be, where it is one to confirm: it
+/// is live, still stands for this sender ([`match_stands`]), and they are not
+/// reached as someone already ([`still_reached`]). What a request names beside
+/// that is only kept, and is told to no one as their match.
+pub(crate) fn standing_match(conn: &rusqlite::Connection, request: &AssistantRequest, now: Millis) -> R<Option<Preapproval>> {
+    let Some(maybe) = request.maybe.as_ref().filter(|_| request.state == RequestState::Waiting) else { return Ok(None) };
+    let Some(pre) = ctx::get::<Preapproval>(conn, maybe.as_str())?.filter(|p| p.live(now)) else { return Ok(None) };
+    Ok(if match_stands(conn, now, &pre, request)? && !still_reached(conn, request)? { Some(pre) } else { None })
+}
+
+/// Whether where a request's match ([`standing_match`]) runs is gone: it is
+/// confirmed only with another place chosen (`approve`).
 pub(crate) fn match_place_gone(conn: &rusqlite::Connection, request: &AssistantRequest, now: Millis) -> R<bool> {
-    let Some(maybe) = &request.maybe else { return Ok(false) };
-    match ctx::get::<Preapproval>(conn, maybe.as_str())?.filter(|p| p.live(now) && !for_another(p, request)) {
+    match standing_match(conn, request, now)? {
         Some(pre) => target_gone(conn, &pre.runs_at),
         None => Ok(false),
     }
 }
 
-/// Whether a pre-approval has a handle and a request's sender is not shown to
-/// have it: it is for whoever does, never for someone who only shares the name.
+/// Whether a pre-approval is not this request's sender's: they are not shown
+/// to have its handle, whoever shares the name, or it has none and they give
+/// another name. The app's `claimOf` (`assistant/Requests.tsx`) must agree.
 fn for_another(pre: &Preapproval, request: &AssistantRequest) -> bool {
-    pre.handle.as_ref().is_some_and(|h| !written_as_theirs(h, &request.from) && !same_handle(h, &request.from) && !same_username(h, request.from_handle.as_deref()))
+    match &pre.handle {
+        Some(h) => !written_as_theirs(h, &request.from) && !same_handle(h, &request.from) && !same_username(h, request.from_handle.as_deref()),
+        None => !named_as(pre, request),
+    }
+}
+
+/// Whether a request's sender goes by the name a pre-approval was given.
+fn named_as(pre: &Preapproval, request: &AssistantRequest) -> bool {
+    pre.name_hint.as_ref().zip(request.name.as_ref()).is_some_and(|(hint, name)| hint.trim().eq_ignore_ascii_case(name.trim()))
+}
+
+/// Whether a request's match still stands, the pre-approval or what was said
+/// of it having changed since it was offered. It is for this sender
+/// ([`for_another`]); and, as `hold_for`, one Not them was said of stands only
+/// where that was of an SMS alone, they have written by more since, and its
+/// handle is theirs as the gate finds it. The app's `claimOf` must agree.
+fn match_stands(conn: &rusqlite::Connection, now: Millis, pre: &Preapproval, request: &AssistantRequest) -> R<bool> {
+    if for_another(pre, request) {
+        return Ok(false);
+    }
+    if !request.not_them.contains(&pre.id) {
+        return Ok(true);
+    }
+    let since = request.held.iter().any(|m| m.transport != Some(Transport::Basic));
+    if !since || request.not_them_proven.contains(&pre.id) || !pre.live(now) {
+        return Ok(false);
+    }
+    let Some(line) = ctx::get::<Channel>(conn, &request.line)? else { return Ok(false) };
+    let only = only_kind(super::channel::plugin_on(conn, &line)?.as_ref());
+    let by_handle = pre.handle.as_ref().is_some_and(|h| same_handle(&of_only_kind(h, only.as_deref()), &request.from));
+    Ok(by_handle || by_username(std::slice::from_ref(pre), request.from_handle.as_deref(), || blocked_request(conn, &line.name, &request.from))?.is_some())
+}
+
+/// Whether the contact a request was let in as is still reached at its
+/// address: what waits there since is theirs, and is offered as no one else.
+fn still_reached(conn: &rusqlite::Connection, request: &AssistantRequest) -> R<bool> {
+    Ok(reached_as(conn, request)?.is_some())
+}
+
+/// The contact [`still_reached`] is of.
+fn reached_as(conn: &rusqlite::Connection, request: &AssistantRequest) -> R<Option<Contact>> {
+    let Some(id) = &request.contact else { return Ok(None) };
+    Ok(ctx::get::<Contact>(conn, id.as_str())?.filter(|c| holds(c, &request.line, &request_address(request))))
 }
 
 /// Refuses a target that is not one Places offers, or that is gone.
@@ -1417,13 +1468,34 @@ const NOT_THEM: [&str; 2] = ["not_them", "not_them_proven"];
 /// request, Not them stands apart from what its sender writes and how it is
 /// answered: a change of the one alone (another handle for a pre-approval,
 /// which lifts it from anyone it was said of) is undone whatever they wrote
-/// since, and leaves the other as it is now. A change of both, both.
-fn undo_fields(row: &UndoRow) -> Option<Vec<&'static str>> {
+/// since, and leaves the other as it is now. A change of both, both. A match
+/// that change took from them is in neither ([`match_taken`]). (`command`:
+/// what made the change.)
+fn undo_fields(command: &str, row: &UndoRow) -> Option<Vec<&'static str>> {
     let fields = policy_fields(row.row.kind)?;
     let (RowKind::AssistantRequest, Some(before), Some(after)) = (row.row.kind, &row.before, &row.after) else { return Some(fields.to_vec()) };
-    let (said, rest): (Vec<&str>, Vec<&str>) = fields.iter().copied().partition(|f| NOT_THEM.contains(f));
+    let (said, mut rest): (Vec<&str>, Vec<&str>) = fields.iter().copied().partition(|f| NOT_THEM.contains(f));
+    if match_taken(command, row).is_some() {
+        rest.clear();
+    }
     let changed = |part: &Vec<&str>| part.iter().any(|f| at_path(before, f) != at_path(after, f));
     Some([said, rest].into_iter().filter(changed).flatten().collect())
+}
+
+/// What a change of a pre-approval is audited as.
+const UPDATE_PREAPPROVAL: &str = "assistant.contact.update_preapproval";
+
+/// The match a changed pre-approval took from a request (`update_preapproval`,
+/// which changes nothing else of how it stands). Never what any other change
+/// took: the owner said it is not them, or let them in, and that is put back
+/// as it was.
+fn match_taken(command: &str, row: &UndoRow) -> Option<PreapprovalId> {
+    if command != UPDATE_PREAPPROVAL || row.row.kind != RowKind::AssistantRequest {
+        return None;
+    }
+    let read = |row: &Option<Value>| row.clone().and_then(|v| serde_json::from_value::<AssistantRequest>(v).ok());
+    let (before, after) = (read(&row.before)?, read(&row.after)?);
+    before.maybe.filter(|_| after.maybe.is_none())
 }
 
 fn at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
@@ -1526,37 +1598,48 @@ fn merged(kind: RowKind, fields: Option<&[&str]>, now: Option<Value>, before: &V
     now
 }
 
-/// Not them put back takes with it a match offered while it was lifted: as
-/// `hold_for`, one it was said of is offered only where it was said of an SMS
-/// alone, they have written by more since, and its handle is theirs as the
-/// gate finds it. Called once every row is back, the pre-approval's too.
-fn withdraw_stale_match(ctx: &mut Ctx, request: &str) -> R<()> {
-    let Some(mut request) = ctx.get::<AssistantRequest>(request)?.filter(|r| r.state == RequestState::Waiting) else { return Ok(()) };
-    let Some(maybe) = request.maybe.clone().filter(|id| request.not_them.contains(id)) else { return Ok(()) };
-    let since = request.held.iter().any(|m| m.transport != Some(Transport::Basic));
-    if since && !request.not_them_proven.contains(&maybe) {
-        let pre = ctx.get::<Preapproval>(maybe.as_str())?.filter(|p| p.live(ctx.now));
-        if let (Some(pre), Some(line)) = (pre, ctx.get::<Channel>(&request.line)?) {
-            let only = only_kind(super::channel::plugin_of(ctx, &line)?.as_ref());
-            let by_handle = pre.handle.as_ref().is_some_and(|h| same_handle(&of_only_kind(h, only.as_deref()), &request.from));
-            if by_handle || by_username(&[pre], request.from_handle.as_deref(), || blocked_request(ctx, &line.name, &request.from))?.is_some() {
-                return Ok(());
-            }
-        }
+/// Offers a request again the match a change took from it ([`match_taken`]),
+/// that change being undone: unless another was found since, or they were let
+/// in. What no longer stands goes again ([`withdraw_stale_match`]).
+fn offer_again(ctx: &mut Ctx, request: &str, pre: PreapprovalId) -> R<()> {
+    let Some(mut request) = ctx.get::<AssistantRequest>(request)?.filter(|r| r.state == RequestState::Waiting && r.maybe.is_none()) else { return Ok(()) };
+    if still_reached(ctx.conn, &request)? {
+        return Ok(());
     }
-    request.maybe = None;
-    ctx.put(&mut request)?;
+    request.maybe = Some(pre);
+    ctx.put(&mut request)
+}
+
+/// Whether a waiting request names a match that no longer stands. One left
+/// waiting by a contact reached there keeps it: it is offered to no one, and
+/// taken away it would pass for a later change to the approval that left it,
+/// which could then not be undone. A pre-approval that is gone is no match to
+/// confirm or show.
+fn stale_match(ctx: &Ctx, request: &AssistantRequest) -> R<bool> {
+    let Some(maybe) = request.maybe.as_ref().filter(|_| request.state == RequestState::Waiting) else { return Ok(false) };
+    let Some(pre) = ctx.get::<Preapproval>(maybe.as_str())? else { return Ok(false) };
+    Ok(!match_stands(ctx.conn, ctx.now, &pre, request)? && !still_reached(ctx.conn, request)?)
+}
+
+/// Takes from a request a match an undo leaves it that no longer stands.
+/// Called once every row is back, the pre-approval's too.
+fn withdraw_stale_match(ctx: &mut Ctx, request: &str) -> R<()> {
+    let Some(mut request) = ctx.get::<AssistantRequest>(request)? else { return Ok(()) };
+    if stale_match(ctx, &request)? {
+        request.maybe = None;
+        ctx.put(&mut request)?;
+    }
     Ok(())
 }
 
-/// Puts a row back as it was, or removes one a change made.
-fn put_back(ctx: &mut Ctx, undo: &UndoRow) -> R<()> {
+/// Puts a row back as it was, or removes one a change (`command`) made.
+fn put_back(ctx: &mut Ctx, command: &str, undo: &UndoRow) -> R<()> {
     let row = &undo.row;
     let Some(before) = &undo.before else {
         ctx.remove(row.kind, &row.id)?;
         return Ok(());
     };
-    let before = merged(row.kind, undo_fields(undo).as_deref(), row_json(ctx.conn, row)?, before);
+    let before = merged(row.kind, undo_fields(command, undo).as_deref(), row_json(ctx.conn, row)?, before);
     let any = AnyRow::from_json(row.kind, &before.to_string())?;
     macro_rules! back {
         ($($kind:ident),*) => {
@@ -1652,7 +1735,7 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
     // first, or not at all.
     for row in &undo.rows {
         let kind = row.row.kind;
-        let fields = undo_fields(row);
+        let fields = undo_fields(&entry.command, row);
         let fields = fields.as_deref();
         let moved = match &row.after {
             Some(after) => match row_json(ctx.conn, &row.row)? {
@@ -1695,17 +1778,20 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
     // target (an upsert by id, or a retarget, already makes a second), so
     // none is checked here; handles are (`still_one_per_handle`).
     for row in &undo.rows {
-        put_back(ctx, row)?;
+        put_back(ctx, &entry.command, row)?;
     }
     for row in undo.rows.iter().filter(|r| r.row.kind == RowKind::AssistantRequest) {
+        if let Some(pre) = match_taken(&entry.command, row) {
+            offer_again(ctx, &row.row.id, pre)?;
+        }
         withdraw_stale_match(ctx, &row.row.id)?;
     }
-    // A change of a pre-approval holds only the requests it lifted Not them
-    // from. One it was said of since the change, and offered it again, is in
-    // no row of it: each that names a pre-approval put back is looked at too.
+    // A change of a pre-approval holds only the requests it lifted Not them or
+    // took the match from. One offered it since the change is in no row of it:
+    // each that names a pre-approval put back is looked at too.
     for row in undo.rows.iter().filter(|r| r.row.kind == RowKind::Preapproval) {
         let Some(pre) = ctx.get::<Preapproval>(&row.row.id)? else { continue };
-        for request in ctx.list::<AssistantRequest>("line = ?", &[Sql::Text(pre.line.clone())])?.into_iter().filter(|r| r.maybe.as_ref() == Some(&pre.id)) {
+        for request in ctx.list::<AssistantRequest>("line = ? AND state = 'waiting'", &[Sql::Text(pre.line.clone())])?.into_iter().filter(|r| r.maybe.as_ref() == Some(&pre.id)) {
             withdraw_stale_match(ctx, request.id.as_str())?;
         }
     }
@@ -2436,7 +2522,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
     let only = only_kind(super::channel::plugin_of(ctx, line)?.as_ref());
     let mut found = preapprovals.iter().find(|p| p.handle.as_ref().is_some_and(|h| same_handle(&of_only_kind(h, only.as_deref()), &a.from))).cloned();
     if found.is_none() {
-        found = by_username(&preapprovals, a.from_handle.as_deref(), || blocked_request(ctx, &line.name, &a.from))?.cloned();
+        found = by_username(&preapprovals, a.from_handle.as_deref(), || blocked_request(ctx.conn, &line.name, &a.from))?.cloned();
     }
     let plain = |p: &&Preapproval| p.handle.as_ref().is_some_and(|h| written_as_theirs(h, &a.from));
     // Read only where one may be theirs, which few unknown senders' are.
@@ -2507,8 +2593,8 @@ fn blocks(request: &AssistantRequest, from: &ChannelAddress) -> bool {
 }
 
 /// Whether the owner blocked a 1:1 request from this address on the line.
-fn blocked_request(ctx: &Ctx, line: &str, from: &ChannelAddress) -> R<bool> {
-    Ok(ctx.list::<AssistantRequest>("line = ?", &[Sql::Text(line.to_owned())])?.iter().any(|r| blocks(r, from)))
+fn blocked_request(conn: &rusqlite::Connection, line: &str, from: &ChannelAddress) -> R<bool> {
+    Ok(ctx::list::<AssistantRequest>(conn, "line = ?", &[Sql::Text(line.to_owned())])?.iter().any(|r| blocks(r, from)))
 }
 
 /// Makes the contact a pre-approval names, now that they wrote. A request
@@ -2743,12 +2829,7 @@ fn hold_for(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived, known: bool, the
         // more, or this came by SMS. A file of what was released then may
         // still be on its way to one who does (`attached`).
         request.state = RequestState::Waiting;
-        let at = request_address(&request);
-        let still = match &request.contact {
-            Some(id) => ctx.get::<Contact>(id.as_str())?.is_some_and(|c| holds(&c, &line.name, &at)),
-            None => false,
-        };
-        if !still {
+        if !still_reached(ctx.conn, &request)? {
             request.contact = None;
         }
     }
@@ -2781,9 +2862,7 @@ fn hold_for(ctx: &mut Ctx, line: &Channel, a: &ChannelReceived, known: bool, the
             .collect();
         let sms = request.held.iter().any(|m| m.transport == Some(Transport::Basic));
         let by_handle = |p: &&Preapproval| p.handle.as_ref().is_some_and(|h| written_as_theirs(h, &a.from) || (sms && same_handle(h, &a.from)));
-        let by_name = |p: &&Preapproval| {
-            p.handle.is_none() && p.name_hint.as_ref().zip(request.name.as_ref()).is_some_and(|(hint, name)| hint.trim().eq_ignore_ascii_case(name.trim()))
-        };
+        let by_name = |p: &&Preapproval| p.handle.is_none() && named_as(p, &request);
         let pre = waiting.iter().find(|p| Some(&p.id) == theirs).or_else(|| waiting.iter().find(by_handle)).or_else(|| waiting.iter().find(by_name)).map(|p| p.id.clone());
         request.maybe = pre;
     }
@@ -2925,9 +3004,14 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         if !pre.live(ctx.now) {
             return conflict("that pre-approval has expired or was revoked");
         }
-        // Given a handle since it was suggested by its name.
-        if for_another(&pre, &request) {
-            return conflict(format!("{} is pre-approved by another handle: this sender is not shown to be them", preapproval_name(&pre)));
+        // Changed since it was suggested: given another's handle, or left with
+        // a name that is not this sender's.
+        if !match_stands(ctx.conn, ctx.now, &pre, &request)? {
+            return conflict(if pre.handle.is_some() && for_another(&pre, &request) {
+                format!("{} is pre-approved by another handle: this sender is not shown to be them", preapproval_name(&pre))
+            } else {
+                "this could be someone else now: look again".into()
+            });
         }
         changed.push(snap(&pre));
         let runs_at = (pre.runs_at.clone(), preapproval_name(&pre));
@@ -3625,6 +3709,9 @@ pub(crate) fn revealed(ctx: &mut Ctx, a: &RequestRevealed) -> R<Output> {
 /// them in by itself. Said of an SMS alone, that holds for the SMS alone:
 /// whoever writes from the handle itself may still be them (`gate`). Given
 /// another handle, that pre-approval is not held to it (`update_preapproval`).
+/// Never of someone reached already, whom none is suggested for: what their
+/// request still names belongs to the approval that left it, and taken away it
+/// would keep that approval from being undone ([`stale_match`]).
 pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output> {
     ctx.member("assistant.request.dismiss_match")?;
     let mut request: AssistantRequest = ctx.need(a.request.as_str())?;
@@ -3639,13 +3726,24 @@ pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output>
     let Some(pre) = request.maybe.clone() else {
         return Ok(Output::Skipped { reason: "no pre-approval is suggested for them".into() });
     };
+    if let Some(contact) = reached_as(ctx.conn, &request)? {
+        return conflict(whose(ctx, &request_address(&request), &contact, &request.line)?);
+    }
+    let first = !request.not_them.contains(&pre);
+    // Kept now: what they wrote goes in time, his word does not.
+    let proven = request.held.iter().any(|m| m.transport != Some(Transport::Basic)) && !request.not_them_proven.contains(&pre);
+    // Said of all they wrote already, so it is suggested no more: what the
+    // request still names is left, as for someone reached (their handle may be
+    // given back to them).
+    if !first && !proven {
+        return Ok(Output::Skipped { reason: "no pre-approval is suggested for them".into() });
+    }
     let before = snap(&request);
     request.maybe = None;
-    if !request.not_them.contains(&pre) {
+    if first {
         request.not_them.push(pre.clone());
     }
-    // Kept now: what they wrote goes in time, his word does not.
-    if request.held.iter().any(|m| m.transport != Some(Transport::Basic)) && !request.not_them_proven.contains(&pre) {
+    if proven {
         request.not_them_proven.push(pre.clone());
     }
     ctx.put(&mut request)?;
@@ -3900,7 +3998,7 @@ pub(crate) fn update_preapproval(ctx: &mut Ctx, a: &PreapprovalUpdate) -> R<Outp
     }
     let mut changed = vec![snap(&row)];
     let mut lifted = false;
-    let (had, was_live) = (row.handle.clone(), row.live(ctx.now));
+    let (had, had_name, was_live) = (row.handle.clone(), row.name_hint.clone(), row.live(ctx.now));
     let line = line_named(ctx, &row.line)?;
     reaches_others(ctx, &line, "this pre-approval is never used there: revoke it instead")?;
     // Each field: left out, kept; `null` or empty, cleared.
@@ -3957,30 +4055,47 @@ pub(crate) fn update_preapproval(ctx: &mut Ctx, a: &PreapprovalUpdate) -> R<Outp
     }
     // Pointed at another handle, or live again after it expired: held to
     // what `preapprove` holds a new one to. One left as it was keeps it.
+    let mut moved = false;
     if let Some(handle) = &row.handle {
-        let moved = had.as_ref().is_none_or(|h| !same_handle(h, handle));
+        moved = had.as_ref().is_none_or(|h| !same_handle(h, handle));
         if moved || (!was_live && row.live(ctx.now)) {
             preapproval_free(ctx, &line.name, handle, Some(&row.id))?;
         }
-        // Not them was said of the match as it was. Whose handle this is now
-        // is his newer word, so it stops no one who writes from it. Undone,
-        // it stands again: the handle they had may be back with it.
-        if moved {
-            for mut request in ctx.list::<AssistantRequest>("line = ?", &[Sql::Text(line.name.clone())])?.into_iter().filter(|r| r.not_them.contains(&row.id)) {
-                changed.push(snap(&request));
+    }
+    ctx.put(&mut row)?;
+    // Not them was said of the match as it was. Whose handle this is now is his
+    // newer word, so it stops no one who writes from it. Undone, it stands
+    // again: the handle they had may be back with it. And whoever is waiting
+    // is offered it no more once neither its handle nor its name is theirs.
+    if had != row.handle || had_name != row.name_hint {
+        // Not them is lifted from every request; a match is only a waiting one's.
+        let of = if moved { "line = ?" } else { "line = ? AND state = 'waiting'" };
+        for mut request in ctx.list::<AssistantRequest>(of, &[Sql::Text(line.name.clone())])? {
+            let lifts = moved && request.not_them.contains(&row.id);
+            if !lifts && request.maybe.as_ref() != Some(&row.id) {
+                continue;
+            }
+            let before = snap(&request);
+            if lifts {
                 request.not_them.retain(|id| id != &row.id);
                 request.not_them_proven.retain(|id| id != &row.id);
-                ctx.put(&mut request)?;
                 lifted = true;
+            }
+            let goes = request.maybe.as_ref() == Some(&row.id) && stale_match(ctx, &request)?;
+            if goes {
+                request.maybe = None;
+            }
+            if lifts || goes {
+                changed.push(before);
+                ctx.put(&mut request)?;
             }
         }
     }
-    ctx.put(&mut row)?;
     let mut summary = format!("Changed the pre-approval for {}", preapproval_name(&row));
     if lifted {
         summary.push_str(", which lifts Not them");
     }
-    let audit_id = audit(ctx, summary, AuditSubject { kind: "preapproval".into(), id: row.id.to_string(), name: preapproval_name(&row) }, "assistant.contact.update_preapproval", changed)?;
+    let audit_id = audit(ctx, summary, AuditSubject { kind: "preapproval".into(), id: row.id.to_string(), name: preapproval_name(&row) }, UPDATE_PREAPPROVAL, changed)?;
     ctx.emit(EventKind::AssistantPreapprovalChanged, ctx::row_ref(&row), json!({ "preapproval": row.id }));
     Ok(Output::Audited { audit_id, row: None })
 }

@@ -9,6 +9,8 @@ import { createEffect, createMemo, createSignal, onCleanup, untrack, type Access
 import type { PageNote, PageText } from "@pill/sync";
 import { link, the } from "../sync";
 import { openSince } from "./askReviewNotes";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /** Each page's reads, by version (`latest` for the newest), until the page is read again. */
 const kept = new Map<string, Map<string, Promise<PageText>>>();
@@ -264,7 +266,7 @@ export function usePageText(page: () => string | null, version: () => number | u
 /** The reasons the hub gives for a page it cannot read, as a person reads them. */
 export function pageWhy(why: string): string {
   if (!why) return "";
-  if (/no such page|no such version/i.test(why)) return "This deliverable is no longer there.";
-  if (/not kept on this hub/i.test(why)) return "This version of the deliverable is not on this hub.";
-  return "The deliverable could not be read.";
+  if (/no such page|no such version/i.test(why)) return t("inbox.page.gone");
+  if (/not kept on this hub/i.test(why)) return t("inbox.page.version");
+  return t("inbox.page.unread");
 }

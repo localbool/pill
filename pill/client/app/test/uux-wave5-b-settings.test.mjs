@@ -14,9 +14,10 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { appSheets } from "./app-sheets.mjs";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const FILES = ["Harnesses", "Auth", "PillRouter", "Dictation", "ReadAloud", "Devices", "Reach"];
 const tsx = Object.fromEntries(FILES.map((f) => [f, read(`settings/${f}.tsx`)]));
 const accounts = read("design/accounts.css");
@@ -322,14 +323,24 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
 });
 
 /** `since` and the `ago` it hands over to from a minute on, as the app has them. */
-const [{ since, saysDate }, { ago }] = await loadMany(["settings/since", "kit/say"]);
+const [{ since, saysDate, lastSince }, { ago }, { ruleUse }, { localeReadBy }] = await loadMany(["settings/since", "kit/say", "settings/remoteCommands", "i18n/current"]);
+
+/** What is read while the app speaks `locale`. */
+const speaking = (locale, read) => {
+  localeReadBy(() => locale);
+  try {
+    return read();
+  } finally {
+    localeReadBy(() => "en");
+  }
+};
 
 /** `deviceState.ts`'s own words of when devices were last active, run as they are over the app's own `ago`. */
 const deviceSays = () => {
   const state = read("settings/deviceState.ts");
   const body = `${read("attach/entityMeta.ts").match(/export function fullTime[\s\S]*?\n\}/)[0]}\n${state.slice(state.indexOf("/** What a device runs"))}`;
-  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, deviceActivityOf, deviceLineOf, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function("ago", js)(ago);
+  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, deviceActivityOf, deviceLineOf, deviceSaidAsDate, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  return new Function("ago", "saysDate", js)(ago, saysDate);
 };
 
 test("how long ago in Settings: the seconds of the first minute, then the words every other screen says", () => {
@@ -362,9 +373,43 @@ test("how long ago in Settings: the seconds of the first minute, then the words 
   for (const at of [undefined, null, 0, -1, Number.NaN, Infinity, "soon", String(now)]) assert.equal(since(at, now), "", String(at));
 });
 
-test("a time said as a date is told from how long ago it was", () => {
-  for (const date of ["13 Dec", "1 Jan", "13 Dec 2025"]) assert.equal(saysDate(date), true, date);
-  for (const said of ["", "Just now", "0 s ago", "14 min ago", "3 h ago", "6 d ago"]) assert.equal(saysDate(said), false, said);
+test("a time said as a date is told from how long ago it was by the time itself, in every language", () => {
+  const [S, MIN, H, D] = [1000, 60_000, 3_600_000, 86_400_000];
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  for (const gone of [-5 * S, 0, 59 * S, MIN, 3 * H, 6 * D, 7 * D - 1]) assert.equal(saysDate(now - gone, now), false, `${gone / S} s`);
+  for (const gone of [7 * D, 14 * D, 379 * D]) assert.equal(saysDate(now - gone, now), true, `${gone / S} s`);
+  for (const at of [undefined, null, 0, -1, Number.NaN, Infinity, "soon", String(now - 14 * D)]) assert.equal(saysDate(at, now), false, String(at));
+  // It turns when `ago`'s and `since`'s words do, to the millisecond and at every minute of eight days.
+  const dated = { en: /^\d+ [A-Z][a-z]{2}( \d{4})?$/, "zh-CN": /^(\d{4}年)?\d+月\d+日$/, "zh-TW": /^(\d{4}年)?\d+月\d+日$/ };
+  for (const [locale, date] of Object.entries(dated)) {
+    const same = (gone) => {
+      for (const say of [ago, since]) assert.equal(date.test(say(now - gone, now, locale)), saysDate(now - gone, now), `${locale} ${say(now - gone, now, locale)}`);
+    };
+    for (const gone of [7 * D - 1, 7 * D, 7 * D + 1, 379 * D]) same(gone);
+    for (let gone = 0; gone <= 8 * D; gone += MIN) same(gone);
+  }
+});
+
+test("Settings' times in Chinese: the first minute's seconds, and a date beside a count said as the last", () => {
+  const [S, MIN, H, D] = [1000, 60_000, 3_600_000, 86_400_000];
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  for (const [gone, en, cn, tw] of [
+    [0, "0 s ago", "0 秒前", "0 秒前"],
+    [5 * S, "5 s ago", "5 秒前", "5 秒前"],
+    [MIN - 1, "59 s ago", "59 秒前", "59 秒前"],
+    [5 * MIN, "5 min ago", "5 分钟前", "5 分鐘前"],
+    [3 * H, "3 h ago", "3 小时前", "3 小時前"],
+    [7 * D - 1, "6 d ago", "6 天前", "6 天前"],
+    [7 * D, "last 20 Dec", "上次 12月20日", "上次 12月20日"],
+    [379 * D, "last 13 Dec 2025", "上次 2025年12月13日", "上次 2025年12月13日"],
+  ])
+    for (const [locale, said] of [["en", en], ["zh-CN", cn], ["zh-TW", tw]]) {
+      assert.equal(lastSince(now - gone, now, locale), said);
+      assert.equal(since(now - gone, now, locale), said.replace(/^(last|上次) /, ""));
+      // The language the app speaks now, with none given: a standing approval's use.
+      speaking(locale, () => assert.equal(ruleUse(3, now - gone, now).ago, said));
+    }
+  for (const locale of ["en", "zh-CN", "zh-TW"]) assert.equal(lastSince(0, now, locale), "", "not known");
 });
 
 /** `Devices.tsx`'s own name for a device's More, run as it is. */
@@ -416,15 +461,21 @@ test("two devices with a More that would be called the same: when each was last 
 });
 
 test("a device's own page: how long ago over the moment in full, and from a week on that moment alone", () => {
-  const { deviceActivityOf } = deviceSays();
+  const { deviceActivityOf, deviceSaidAsDate } = deviceSays();
   const js = ts.transpileModule(tsx.Devices.match(/export function devicePageLastActive[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const page = new Function("deviceActivityOf", "saysDate", `${js}\nreturn devicePageLastActive;`)(deviceActivityOf, saysDate);
+  const page = new Function("deviceActivityOf", "deviceSaidAsDate", `${js}\nreturn devicePageLastActive;`)(deviceActivityOf, deviceSaidAsDate);
   const now = new Date(2026, 11, 27, 11, 34).getTime();
   const [MIN, D] = [60_000, 86_400_000];
   const gone = (ms) => page({ id: "a", last_seen: now - ms }, false, now, true);
   for (const [ms, text, full] of [[5_000, "Just now", "27 Dec 2026, 11:33"], [14 * MIN, "14 min ago", "27 Dec 2026, 11:20"], [3 * 60 * MIN, "3 h ago", "27 Dec 2026, 08:34"], [7 * D - MIN, "6 d ago", "20 Dec 2026, 11:35"]])
     assert.deepEqual(gone(ms), { active: false, text, title: full, second: full }, text);
   for (const [ms, text] of [[7 * D, "20 Dec 2026, 11:34"], [14 * D, "13 Dec 2026, 11:34"], [361 * D, "31 Dec 2025, 11:34"]]) assert.deepEqual(gone(ms), { active: false, text }, "no second line and no tooltip that say the day again");
+  // In Chinese too: how long ago is never taken for the date.
+  for (const [locale, min, days] of [["zh-CN", "14 分钟前", "6 天前"], ["zh-TW", "14 分鐘前", "6 天前"]])
+    speaking(locale, () => {
+      for (const [ms, text, full] of [[14 * MIN, min, "27 Dec 2026, 11:20"], [7 * D - MIN, days, "20 Dec 2026, 11:35"]]) assert.deepEqual(gone(ms), { active: false, text, title: full, second: full }, text);
+      assert.deepEqual(gone(14 * D), { active: false, text: "13 Dec 2026, 11:34" });
+    });
   assert.deepEqual(page({ id: "a", last_seen: now }, true, now, true), { active: true, text: "Active now" });
   assert.deepEqual(page({ id: "a", connected: true, last_seen: now - 14 * D }, false, now, true), { active: true, text: "Active now" });
   assert.deepEqual(page({ id: "a" }, false, now, true), { active: false, text: "" }, "never seen: the row's dash");

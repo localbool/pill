@@ -46,6 +46,13 @@ test("a way back ends in a place's name, which people give: a key there has its 
   assert.deepEqual(W.splitKeys("Back to Payments (Alt+←)", true), { words: "Back to Payments", keys: "Alt+←" });
 });
 
+test("Chinese sets its own brackets round the keys, and its own words before a place", () => {
+  assert.deepEqual(W.splitKeys("关闭（Esc）"), { words: "关闭", keys: "Esc" });
+  assert.deepEqual(W.splitKeys("延後（S）", true), { words: "延後", keys: "S" });
+  for (const text of ["维生素（B）", "笔记（3）", "关闭（Esc)"]) assert.deepEqual(W.splitKeys(text), { words: text, keys: null }, text);
+  assert.deepEqual(W.splitKeys("返回 Plan (B)", true), { words: "返回 Plan (B)", keys: null });
+});
+
 // ------------------------------------------------------------------ styles
 test("no stylesheet asks what a title says: the host blanks it under the pointer, and the page would move", () => {
   const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");

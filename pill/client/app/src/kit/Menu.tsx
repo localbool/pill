@@ -9,6 +9,7 @@ import { For, Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Menu as UiMenu, MenuContent, MenuGroup, MenuGroupLabel, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import { onAddressChange, phone } from "./frame";
 
 /** One choice. `sub`: its second line (K15). `checked`: the one in force, with a check at the row's end. */
@@ -74,11 +75,11 @@ export function Menu(props: MenuProps): JSX.Element {
       <span class="u-menu-l">
         {it().label}
         <Show when={it().sub}>
-          <span class="u-sr">, </span>
+          <span class="u-sr">{t("common.kit.comma")}</span>
           <small class="u-menu-s">{it().sub}</small>
         </Show>
         <Show when={it().checked}>
-          <span class="u-sr">, chosen</span>
+          <span class="u-sr">{`${t("common.kit.comma")}${t("common.kit.chosen")}`}</span>
         </Show>
       </span>
       <Show when={it().hint}>

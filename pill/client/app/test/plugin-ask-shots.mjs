@@ -46,7 +46,7 @@ for (const frame of FRAMES) {
   try {
     await app.listen();
     const project = app.world.projects[0];
-    const { asks } = seedPluginAsks(app.hub, project, [], !UNCONFINED);
+    const { asks } = seedPluginAsks(app.hub, project, UNCONFINED ? [] : ["regionbooks", "staffdesk", "loghouse"], !UNCONFINED);
     const where = rows(app.hub, "ask").find((a) => a.id === asks.add.id)?.project ?? null;
     for (const mode of MODES) {
       const tag = `${frame.name}-${mode === "ink" ? "dark" : "light"}`;
@@ -116,7 +116,7 @@ for (const frame of FRAMES) {
         await shot(`ask-${name}-end`);
       }
       if (!UNCONFINED) {
-        for (const [name, ask] of [["add", asks.add], ["shipyard", asks.shipyard]]) {
+        for (const [name, ask] of [["add", asks.add], ["shipyard", asks.shipyard], ["regionbooks", asks.regionbooks]]) {
           const el = `[...document.querySelectorAll('article.ask')].find((c) => c.querySelector('h3 span')?.textContent === ${J(ask.title)})`;
           await go({ project: where, screen: { kind: "thread", id: ask.thread } });
           await app.until(`!!(${el})?.querySelector('.um-int-tech')`, 20_000).catch(() => find(`${name}: no card in its thread`));

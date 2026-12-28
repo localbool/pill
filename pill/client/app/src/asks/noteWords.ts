@@ -6,13 +6,15 @@
 import type { Held } from "./held";
 import type { PendingRef } from "../attach/format";
 import { viewRefOffered, withoutViewRefs } from "../attach/viewRef";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /** How many references one comment carries (`pill-proto` `attach::REFS_MOST`). */
 export const NOTE_REFS_MOST = 12;
 /** How many files one comment carries (`pill-proto` `ask::FILE_PART_MOST`). */
 export const NOTE_FILES_MOST = 24;
 /** What holds an answer back while its comment's files are still going up. */
-export const NOTE_UPLOADING = "Uploading…";
+export const NOTE_UPLOADING = (): string => t("inbox.uploading");
 
 /** A reference as an answer sends it: what it names, by its kind on the wire and its id. */
 export type WireRef = { kind: string; id: string };
@@ -51,7 +53,7 @@ export function noteGoing(h: Held): boolean {
  */
 export function withRef(list: readonly PendingRef[], r: PendingRef): { list: PendingRef[]; said: string } {
   if (list.some((x) => x.kind === r.kind && x.id === r.id)) return { list: [...list], said: "" };
-  if (list.length >= NOTE_REFS_MOST) return { list: [...list], said: `Up to ${NOTE_REFS_MOST} references. Remove one to add another.` };
+  if (list.length >= NOTE_REFS_MOST) return { list: [...list], said: t("inbox.refs.upTo", { n: NOTE_REFS_MOST }) };
   return { list: [...list, r], said: "" };
 }
 
@@ -61,10 +63,10 @@ export function withRef(list: readonly PendingRef[], r: PendingRef): { list: Pen
  * post. "" when it can. Said before the answer goes, so one dropped never fails the whole answer.
  */
 export function refRefused(r: { kind: string; id: string }, asker: string | null): string {
-  if (asker && (r.kind === "thread" || r.kind === "discussion") && r.id === asker) return "That's the thread that asked. Attach something else.";
-  if (r.kind === "view" && !viewRefOffered()) return "Views can't go on this comment.";
-  if (!asker && r.kind === "routine") return "Routines can't go on this comment: no thread asked this.";
-  if (!asker && r.kind === "board_post") return "Board posts can't go on this comment: no thread asked this.";
+  if (asker && (r.kind === "thread" || r.kind === "discussion") && r.id === asker) return t("inbox.refs.asker");
+  if (r.kind === "view" && !viewRefOffered()) return t("inbox.refs.view");
+  if (!asker && r.kind === "routine") return t("inbox.refs.routine");
+  if (!asker && r.kind === "board_post") return t("inbox.refs.board");
   return "";
 }
 

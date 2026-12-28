@@ -21,6 +21,8 @@ import { NoteChips, NoteClip, SavedAttached, noteZone } from "./NoteAttach";
 import { putNoteAway } from "./noteAttach";
 import { carriesNote, savedNoteFiles, savedRefs } from "./noteWords";
 import { isLockedSpendPart } from "./vaultLocked";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** Whether the part's note field is open (set, even empty), or its comment carries a file or a reference. */
 export const noting = (ask: string, part: string) => heldOf(ask, part).note !== undefined || carriesNote(heldOf(ask, part));
@@ -46,7 +48,7 @@ export function NoteToggle(props: { ask: string; part: Row }): JSX.Element {
         }}
       >
         <Ic i="i-note" class="ic s" />
-        Add a comment
+        {t("asks.view.addComment")}
       </button>
     </Show>
   );
@@ -114,8 +116,8 @@ function NoteBox(props: { ask: string; part: string }): JSX.Element {
       >
         <textarea
           rows="1"
-          aria-label="Comment with your answer"
-          placeholder="Comment with your answer"
+          aria-label={t("asks.note.with")}
+          placeholder={t("asks.note.with")}
           ref={(el) => (field = el)}
           onInput={(e) => (grow(e.currentTarget), keep(e.currentTarget.value), voice.clearNotice())}
         />
@@ -128,7 +130,7 @@ function NoteBox(props: { ask: string; part: string }): JSX.Element {
           project={str(ask()?.project) || undefined}
           scoped
         />
-        <button type="button" class="ib" aria-label="Remove the comment" onClick={() => (setSaid(""), putNoteAway(props.ask, props.part))}>
+        <button type="button" class="ib" aria-label={t("asks.note.remove")} onClick={() => (setSaid(""), putNoteAway(props.ask, props.part))}>
           <Ic i="i-x" class="ic s" />
         </button>
         <VoiceBar host={voice} field={() => field} />
@@ -148,7 +150,7 @@ export function SavedNote(props: { part: Row; id: string }): JSX.Element {
   return (
     <Show when={note() || carried()}>
       <div class="anote-s">
-        <span class="q">Comment</span>
+        <span class="q">{t("asks.comment")}</span>
         <Show when={note()}>
           <MdWords text={note()} id={props.id} class="akm" />
         </Show>
@@ -211,7 +213,7 @@ function LeadBox(props: { text: string; id: string }): JSX.Element {
             if (!open()) queueMicrotask(measure);
           }}
         >
-          {open() ? "Show less" : "Show more"}
+          {open() ? t("asks.w.showLess") : t("asks.w.showMore")}
         </button>
       </Show>
     </>

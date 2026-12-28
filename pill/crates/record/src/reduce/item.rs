@@ -815,7 +815,8 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
             };
             if !project.settings.repos.iter().any(|r| r.repo.eq_ignore_ascii_case(repo)) {
                 // Never said back: nothing has checked it, and it may be a key.
-                return invalid(format!("`repo` is not one of {}'s repositories", project.name));
+                let has = repos_told(ctx, &project)?;
+                return invalid(format!("`repo` is not one of {}'s repositories{has}", project.name));
             }
             Some(repo.to_owned())
         }
@@ -1200,6 +1201,47 @@ pub(crate) fn paths_the_caller_holds(ctx: &Ctx, paths: &[String]) -> R<()> {
         }
         _ => not_allowed("only the member, the hub or a thread passing on its own paths names the files a task needs"),
     }
+}
+
+/// The most repositories [`repos_told`] names.
+const REPOS_TOLD_MOST: usize = 8;
+
+/// The end of the refusal of a `repo` that is none of `project`'s: those it
+/// has, so the caller names one next. Told only to the member and to a
+/// thread that sees the project's work (a contact's conversation files
+/// nothing): anyone else is told no more than that it is not one of them.
+/// One that reads as holding a key ([`super::git::repo_ok`],
+/// [`crate::redact`]) is counted, not named.
+fn repos_told(ctx: &Ctx, project: &Project) -> R<String> {
+    let told = match &ctx.actor {
+        Actor::Member { .. } => true,
+        Actor::Thread { thread } => match ctx.get::<Thread>(thread.as_str())? {
+            Some(row) => Viewer::thread(ctx, &row)?.sees_project(ctx, &project.id)?,
+            None => false,
+        },
+        _ => false,
+    };
+    if !told {
+        return Ok(String::new());
+    }
+    let all = &project.settings.repos;
+    if all.is_empty() {
+        return Ok("; this project has no configured repositories".into());
+    }
+    let named: Vec<&str> = all
+        .iter()
+        .map(|link| link.repo.trim())
+        .filter(|repo| super::git::repo_ok(repo).is_ok() && crate::redact::secrets(repo) == *repo)
+        .take(REPOS_TOLD_MOST)
+        .collect();
+    if named.is_empty() {
+        return Ok(String::new());
+    }
+    let more = match all.len() - named.len() {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    Ok(format!("; configured: {}{more}", named.join(", ")))
 }
 
 /// The machine `thread` runs on: its own, else its place's.

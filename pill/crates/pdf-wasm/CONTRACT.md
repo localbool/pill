@@ -197,3 +197,46 @@ Graphics-only changes are not compared in Phase 1 (`graphics: false`).
   "summary": { "changed_pages": 1, "added_pages": 1, "removed_pages": 0, "changes": 5 }
 }
 ```
+
+## Crash traces
+
+The module ships without its functions' names (the wasm `name` section), so a
+trap's stack has numbers: `wasm-function[1234]:0xabcdef`. The names are in
+`symbols/`, made with the module and never downloaded. The worker writes the
+stack to the browser's console ("The PDF engine stopped") and nowhere else:
+Pill sends no crash reports. To read one, check out the commit the app was
+built from, then:
+
+```sh
+python3 -I crates/pdf-wasm/scripts/symbols.py trace trace.txt
+```
+
+It needs no build. The names are taken out after wasm-bindgen, which renumbers
+the functions, and sit after the code: every number and offset stays what it
+was. `tests/trace_smoke.mjs` forces a trap on each build and reads it back.
+`client-wasm-sources.sh --check` fails if the map is not the module's.
+
+Why, measured at Darkline 1.7.9 (`735171a1166b`), wasm-bindgen's output each
+time, against a budget of 4,194,304 bytes of brotli-11:
+
+| Build | Raw bytes | Brotli-11 | Room left | Inspect | Highlight | Redact | Diff |
+|---|---|---|---|---|---|---|---|
+| `s`, names in (before) | 21,446,868 | 3,701,567 | 11.7% | 22 ms | 17 ms | 213 ms | 3.2 s |
+| **`s`, names out (shipped)** | 17,065,053 | 3,428,022 | 18.3% | 25 ms | 20 ms | 225 ms | 3.3 s |
+| `z`, names out | 16,738,462 | 3,275,505 | 21.9% | 43 ms | 29 ms | 328 ms | 5.4 s |
+| `s`, names out, `wasm-opt -Oz` | 15,559,611 | 3,595,642 | 14.3% | 24 ms | 19 ms | 227 ms | 3.6 s |
+| `z`, names out, `wasm-opt -Oz` | 15,058,918 | 3,429,274 | 18.2% | 39 ms | 26 ms | 311 ms | 5.0 s |
+
+Times are medians in Node 24, on 600-page files, of 15 runs in 5 processes on a
+shared machine. The first two rows run the same code: the gap between them is
+noise. Reading and compiling the module took 55 ms without the names and 74 ms
+with them, with ranges that overlap.
+
+- `opt-level = "z"` saves 152,517 bytes more and is 1.4 to 1.7 times slower.
+  It is what to reach for if the budget runs out.
+- `wasm-opt -Oz` makes the module smaller but its brotli larger, and takes
+  about half an hour. Left off.
+- LTO is already `fat`, with one codegen unit and `panic = "abort"`.
+- `strip = "symbols"` in Cargo.toml saves the same, but leaves no names to make
+  the map from, and drops the section wasm-bindgen reads the target's features
+  from. Keep `strip = "debuginfo"`.

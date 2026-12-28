@@ -1694,6 +1694,22 @@ class PillNativePlugin : Plugin() {
         call.resolve(JSObject().put("ok", true))
     }
 
+    // --- Licences -----------------------------------------------------------------------------------------------------
+
+    /** The licence texts this build carries beside the web client's own ([BuildNotices]): `{ notices: [{ file, name, text }] }`. */
+    @PluginMethod
+    fun buildNotices(call: PluginCall) {
+        fileIo.execute {
+            val notices = JSArray()
+            try {
+                for (n in BuildNotices.read(context.assets::open)) notices.put(JSObject().put("file", n.file).put("name", n.name).put("text", n.text))
+            } catch (e: IOException) {
+                return@execute call.reject("The notices could not be read", "UNREADABLE", e)
+            }
+            call.resolve(JSObject().put("notices", notices))
+        }
+    }
+
     // --- In-app UI update --------------------------------------------------------------------------------------------
 
     private fun emitOtaChanged(state: JSObject) = notifyListeners("otaStateChanged", state)

@@ -16,6 +16,8 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { cellKind, focusScroller } from "../md/Words";
 import { str } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export function Figures(props: { figures: Row[]; caption: string; class?: string }): JSX.Element {
   // One watcher, let go when the table goes (a ref has no scope to clean up in); a box drawn again replaces it.
@@ -27,7 +29,7 @@ export function Figures(props: { figures: Row[]; caption: string; class?: string
   const watch = (box: HTMLDivElement) => {
     sizes?.disconnect();
     if (typeof ResizeObserver !== "function") return;
-    sizes = new ResizeObserver(() => focusScroller(box, "Scrollable figures"));
+    sizes = new ResizeObserver(() => focusScroller(box, t("asks.figures")));
     sizes.observe(box);
     const table = box.querySelector("table");
     if (table) sizes.observe(table);

@@ -468,6 +468,8 @@ export interface PluginRuns {
   remote_mcp_url?: string;
   /** Every address of several servers behind one sign-in, each sent it; none for one server. */
   remote_mcp_servers?: string[];
+  /** What the manifest gives each setup field a hosted server's address names; none from a hub that does not say it. */
+  remote_mcp_values?: PluginSetupValue[];
   /** Variables set on every run. */
   env_overrides: Record<string, string>;
   /** Variables a way in sets on every run of its own profiles, by the way's id. Their names are in `extra_envs` too. */
@@ -512,6 +514,13 @@ export interface PluginEgressPort {
   security: string;
 }
 
+/** What a manifest gives one setup field an address or a client names in braces: the only choices (`chosen`), or what fills it in. */
+export interface PluginSetupValue {
+  name: string;
+  chosen: boolean;
+  values: string[];
+}
+
 /** What a plugin's manifest sets of one browser sign-in, as written (never a secret); each left out where it is. */
 export interface PluginSignIn {
   /** The way in it belongs to, where there are several. */
@@ -526,8 +535,8 @@ export interface PluginSignIn {
   token_url?: string;
   /** Where a device sign-in's token is sent as it is signed out. */
   revoke_url?: string;
-  /** What the manifest gives each setup field named above: the only choices (`chosen`), or what fills it in. */
-  setup_values: { name: string; chosen: boolean; values: string[] }[];
+  /** What the manifest gives each setup field named above. */
+  setup_values: PluginSetupValue[];
   /** Added to the address the sign-in opens. */
   extra_params: Record<string, string>;
   /** The scopes asked for: one entry for every level (no `level`), or one a level; of none, the server's default, or whatever a hosted one lists. */
@@ -544,6 +553,8 @@ export interface PluginSignIn {
   /** Read-only is refused where the server does not say what it granted. */
   require_granted_scope: boolean;
   token_audiences: string[];
+  /** The hosts a hosted one may use besides the server's own (a `*.` as written); none from a hub that does not say it. */
+  sign_in_hosts?: string[];
 }
 
 /** A member's own plugin, as the area lists it. */

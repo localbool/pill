@@ -2503,7 +2503,7 @@ async fn end_as(world: &mut World, thread: &str, words: Option<&str>, mark: Turn
 }
 
 fn failed_at(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// A rate limit: held, and run again.
@@ -3010,7 +3010,7 @@ async fn ended_claims_are_read_from_the_claims_alone() {
 // ============================================ HM-15b Step 4 (Review 1)
 
 fn cut_under() -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 fn quick_cut(config: &mut Config) {
@@ -4148,7 +4148,7 @@ async fn a_members_message_cut_before_writing_read_by_a_reconcile_has_its_carry_
     world.stop().await;
 }
 
-/// M4 (reconcile `end_turn_upto`): a hub carry-on told the delta, which
+/// M4 (reconcile `end_turn_of_upto`): a hub carry-on told the delta, which
 /// ran to its end while its end mark never reached the runner, is ended by
 /// the reconcile that reads that end: no carry-on is kept for it. A turn
 /// its node then begins by itself (no message of the hub's handed), cut

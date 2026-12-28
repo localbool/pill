@@ -91,6 +91,9 @@ import {
 } from "./setupWords";
 import type { Checked, Entry, FoldedPlugin, Trouble } from "./setupWords";
 import "./setup.css";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/assistant";
+import { labelled } from "../../i18n/join";
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 const later = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -242,7 +245,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
     if (!alive) return;
     if (!out.ok) return void toast(out.reason);
     const row = (out.output.row ?? {}) as Row;
-    say("In-app is on");
+    say(t("assistant.set.inAppOn"));
     toLines(str(row.name) || "In-app");
   }
 
@@ -256,20 +259,20 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
   }
 
   /** The channel made, by name, as a toast says it. */
-  const madeName = (s: SetupState) => entryOf({ ...s, entry: s.saved })?.name ?? "The channel";
+  const madeName = (s: SetupState) => entryOf({ ...s, entry: s.saved })?.name ?? t("assistant.set.theChannel");
 
   /** A channel made and left before Done: it stays, to finish from its row or the toast's Resume setup. */
   function leftUnfinished(s: SetupState) {
     const channel = s.channel;
     if (!channel) return;
-    toast({ text: "Setup incomplete", subtitle: `${madeName(s)} is saved`, action: { label: "Resume setup", run: () => toSetup(channel) } });
+    toast({ text: t("assistant.set.incomplete"), subtitle: t("assistant.set.isSaved", { channel: madeName(s) }), action: { label: t("assistant.set.resume"), run: () => toSetup(channel) } });
   }
 
   /** Out of the wizard. A channel that was made and not finished stays, to finish from its row. */
   function leave() {
     const s = cur;
     if (s.open === "done") {
-      if (s.channel) toast(`${madeName(s)} saved`);
+      if (s.channel) toast(t("assistant.set.savedName", { channel: madeName(s) }));
       return toLines(s.channel);
     }
     leftUnfinished(s);
@@ -303,7 +306,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
       if (p.chat_url) setChatUrl(p.chat_url);
       if (p.own_address?.address) setPairedOwn(p.own_address.address);
       dispatch({ t: "paired", answer: p });
-      if (cur.open === "done" && entryOf(cur)) say(`${entryOf(cur)!.name} is connected.`);
+      if (cur.open === "done" && entryOf(cur)) say(t("assistant.set.isConnectedEnd", { channel: entryOf(cur)!.name }));
       return;
     }
     if (name === "channel.pair_cancel") pairGen++;
@@ -384,14 +387,14 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
       if (gen === attachGen) closeAttach();
       return;
     }
-    const name = attached || "The plugin";
+    const name = attached || t("assistant.lines.thePlugin");
     // The toast host is a polite live region already: said once, with what replaces it when it was folded away.
     let told = false;
     const tell = (folded?: Folded | null) => {
       if (told) return;
       told = true;
-      if (folded) toast({ text: `${attached || folded.plugin.name} attached`, subtitle: foldedNote(folded.host) });
-      else toast(`${name} attached`);
+      if (folded) toast({ text: t("assistant.lines.attached", { plugin: attached || folded.plugin.name }), subtitle: foldedNote(folded.host) });
+      else toast(t("assistant.lines.attached", { plugin: name }));
     };
     if (!alive || gen !== attachGen) {
       tell();
@@ -463,7 +466,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
   async function removeFolded(plugin: FoldedPlugin, name: string = plugin.name): Promise<string | null> {
     const out = await act("plugin.remove", { plugin: plugin.id });
     // Said as soon as the hub has removed it: a wizard left meanwhile (Back while busy) still tells it, as step 2's does.
-    if (out.ok) toast(`${name} removed`);
+    if (out.ok) toast(t("assistant.set.removed", { name }));
     if (!alive) return null;
     if (!out.ok) {
       // The refusal and the list read behind it land together: the question never says "Remove" and then flips.
@@ -471,7 +474,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
       if (!alive) return null;
       // Gone from the list read behind it, bare or folded: removed elsewhere, never "Can't remove" (unread, still listed).
       if (!ents.some((e) => e.id === plugin.id || e.folded_plugins.some((f) => f.id === plugin.id))) {
-        toast(`${name} was already removed`);
+        toast(t("assistant.set.alreadyRemoved", { name }));
         return null;
       }
       return out.reason;
@@ -529,7 +532,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
     if (!e || !pluginRemovable(cur, e)) return null;
     const out = await act("plugin.remove", { plugin: e.id });
     // Said as soon as the hub has removed it: a wizard left while the list is read again still tells it.
-    if (out.ok) toast(`${who(e)} removed`);
+    if (out.ok) toast(t("assistant.set.removed", { name: who(e) }));
     if (!alive) return null;
     // Asked after the removal: no list asked before it is taken over this one.
     const seq = ++asked;
@@ -545,7 +548,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
       return out.reason;
     }
     // Refused, but gone from the list: removed elsewhere meanwhile, said so as step 1 opens without it.
-    if (!out.ok) toast(`${who(e)} was already removed`);
+    if (!out.ok) toast(t("assistant.set.alreadyRemoved", { name: who(e) }));
     gone = { id: e.id, answer, seq };
     return null;
   }
@@ -581,14 +584,14 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
     }
   };
 
-  function showTrouble(e: Entry, t: Trouble, a: Checked) {
-    setFields(t.fields);
-    setTrouble(t);
-    if (t.waitMs > 0) {
-      setRetryAt(Date.now() + t.waitMs);
-      setRateFirst((a.reason ?? "").trim() || `${who(e)} asked to slow down.`);
+  function showTrouble(e: Entry, x: Trouble, a: Checked) {
+    setFields(x.fields);
+    setTrouble(x);
+    if (x.waitMs > 0) {
+      setRetryAt(Date.now() + x.waitMs);
+      setRateFirst((a.reason ?? "").trim() || t("assistant.set.slow", { provider: who(e) }));
     } else setRetryAt(0);
-    if (t.focus.to === "field") focusField(t.focus.name, t.focus.more);
+    if (x.focus.to === "field") focusField(x.focus.name, x.focus.more);
     else focusConnect();
   }
 
@@ -612,7 +615,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
     const cmd = checkCommand(s, e, values);
     dispatch({ t: "check_sent" });
     const n = cur.check;
-    say(`${who(e)}: ${WORDS.asking}`);
+    say(labelled(who(e), WORDS.asking));
     // The client waits longer than the hub does, and still takes an answer that comes after it gave up.
     clearTimeout(checkTimer);
     const timer = (checkTimer = setTimeout(() => {
@@ -845,7 +848,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
       dispatch({ t: "change", step: "choose" });
       dispatch({ t: "pick", entry: saved });
       const e = entryOf(cur);
-      if (e) say(`Kept ${e.via ? `${e.name} with ${e.via}` : e.name}.`);
+      if (e) say(t("assistant.set.kept", { channel: e.via ? t("assistant.set.with", { service: e.name, provider: e.via }) : e.name }));
     },
     dispatch,
   };
@@ -929,7 +932,7 @@ export function ChannelSetup(props: { start: SetupStart }): JSX.Element {
               }
             >
               <Show when={ready() && phoneClose(st())}>
-                <IconBtn icon="i-x" label="Close" onClick={() => dispatch({ t: "leave" })} />
+                <IconBtn icon="i-x" label={t("assistant.w.close")} onClick={() => dispatch({ t: "leave" })} />
               </Show>
             </Show>
           </Show>

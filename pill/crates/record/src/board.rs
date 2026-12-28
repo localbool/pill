@@ -1284,44 +1284,64 @@ pub(crate) fn read_row(conn: &Connection, reader: &Actor, project: &ProjectId) -
     ctx::get(conn, &board_read_key(reader, project))
 }
 
-/// Search: words in bodies and labels, newest first. The scope is part of
-/// the query, so hits outside it never crowd out the ones inside before
-/// the limit; `before` pages on from the last seq a page gave.
-pub(crate) fn search(conn: &Connection, project: &ProjectId, words: &str, within: &BoardScope, before: Option<u64>, limit: u32) -> R<Vec<BoardPost>> {
+/// Words as [`search`] asks the board's index for them: each whole, all of
+/// them wanted.
+fn whole_words(words: &str) -> Option<String> {
     let terms: Vec<String> = words
         .split_whitespace()
         .map(|w| w.replace('"', ""))
         .filter(|w| !w.is_empty())
         .map(|w| format!("\"{}\"", w.to_lowercase()))
         .collect();
-    if terms.is_empty() {
-        return ctx::invalid("search for at least one word");
-    }
-    let mut cond = String::from("board_post_fts MATCH ? AND m.project = ?");
-    let mut params = vec![Sql::Text(terms.join(" ")), Sql::Text(project.to_string())];
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
+
+/// What reads the messages of a scope that `query` matches, newest first,
+/// each as its id and seq, and its parameters.
+///
+/// `CROSS JOIN` is what keeps SQLite from turning the join round: it has no
+/// statistics here, and takes `board_fts_project` for the shorter way in
+/// (from the second page on, `before`, if not on the first), then runs the
+/// whole `MATCH` again for each message of the project: many seconds on a
+/// large board. `+` keeps SQLite from reading that index for each match
+/// instead. The words are matched once, and each match's row read by its key.
+pub(crate) fn matched_read(query: String, project: &ProjectId, within: &BoardScope, before: Option<u64>, limit: u32) -> (String, Vec<Sql>) {
+    let mut cond = String::from("board_post_fts MATCH ? AND +m.project = ?");
+    let mut values = vec![Sql::Text(query), Sql::Text(project.to_string())];
     match within {
         BoardScope::All => {}
         BoardScope::Channel(path) => {
             cond.push_str(" AND m.path = ?");
-            params.push(Sql::Text(path.clone()));
+            values.push(Sql::Text(path.clone()));
         }
         BoardScope::Subtree(base) => {
             let under = format!("{base}/");
             cond.push_str(" AND (m.path = ? OR substr(m.path, 1, ?) = ?)");
-            params.push(Sql::Text(base.clone()));
-            params.push(Sql::Integer(under.chars().count() as i64));
-            params.push(Sql::Text(under));
+            values.push(Sql::Text(base.clone()));
+            values.push(Sql::Integer(under.chars().count() as i64));
+            values.push(Sql::Text(under));
         }
     }
     if let Some(before) = before {
-        cond.push_str(" AND m.seq < ?");
-        params.push(Sql::Integer(before as i64));
+        cond.push_str(" AND +m.seq < ?");
+        values.push(Sql::Integer(before as i64));
     }
-    let limit = read_limit(Some(limit));
-    let sql = format!(
-        "SELECT m.post FROM board_post_fts f JOIN board_fts m ON m.fts = f.rowid \
-         WHERE {cond} ORDER BY m.seq DESC LIMIT {limit}"
-    );
+    let sql = format!("SELECT m.post, m.seq FROM board_post_fts f CROSS JOIN board_fts m ON m.fts = f.rowid WHERE {cond} ORDER BY m.seq DESC LIMIT {limit}");
+    (sql, values)
+}
+
+/// What [`search`] reads, and its parameters: nothing for no words.
+pub(crate) fn search_read(project: &ProjectId, words: &str, within: &BoardScope, before: Option<u64>, limit: u32) -> Option<(String, Vec<Sql>)> {
+    Some(matched_read(whole_words(words)?, project, within, before, read_limit(Some(limit))))
+}
+
+/// Search: words in bodies and labels, newest first. The scope is part of
+/// the query, so hits outside it never crowd out the ones inside before
+/// the limit; `before` pages on from the last seq a page gave.
+pub(crate) fn search(conn: &Connection, project: &ProjectId, words: &str, within: &BoardScope, before: Option<u64>, limit: u32) -> R<Vec<BoardPost>> {
+    let Some((sql, params)) = search_read(project, words, within, before, limit) else {
+        return ctx::invalid("search for at least one word");
+    };
     let mut stmt = conn.prepare_cached(&sql)?;
     let hits: Vec<String> = stmt.query_map(params_from_iter(params.iter()), |row| row.get(0))?.collect::<Result<_, _>>()?;
     let mut out = Vec::new();

@@ -194,7 +194,7 @@ async function seedScreens(app) {
   return [
     { name: "notice, a file", screen: { kind: "needs", notice: file.notice }, scope: `.main.akv[data-notice="${file.notice}"]`, ready: "section.dlv" },
     { name: "notice, words", screen: { kind: "needs", notice: words }, scope: `.main.akv[data-notice="${words}"]`, ready: ".akn-words table" },
-    { name: "access request", screen: { kind: "needs", ask: request }, scope: `.main.akv.um-int-rqp[data-ask="${request}"]`, ready: ".um-int-picks" },
+    { name: "access request", screen: { kind: "needs", ask: request }, scope: `.main.akv.um-int-rqp[data-ask="${request}"]`, ready: ".aop" },
   ];
 }
 

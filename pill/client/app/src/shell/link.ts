@@ -1,6 +1,9 @@
 // The hub line's state in a word, for the health mark: what the sync client's line says, never a guess from
 // whether a health row is held (the device keeps its last one while the line is down).
 
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
 import { desktopWorkspace } from "./workspace";
 import type { DesktopWorkspace, HubEntry } from "./workspace";
 
@@ -14,7 +17,19 @@ export interface LineSeen {
   first?: boolean;
 }
 
+/** The line's state by its English word, which the app tells it by; `linkWordSaid` is what is shown. */
 export type LinkWord = "Connected" | "Syncing" | "Connecting" | "Reconnecting" | "Offline" | "Signed out";
+
+const SAID = {
+  Connected: "shell.link.connected",
+  Syncing: "shell.link.syncing",
+  Connecting: "shell.link.connecting",
+  Reconnecting: "shell.health.reconnecting",
+  Offline: "common.offline",
+  "Signed out": "shell.link.signedOut",
+} as const satisfies Record<LinkWord, Key>;
+/** The line's state as it is shown, in the app's language. */
+export const linkWordSaid = (word: LinkWord): string => t(SAID[word]);
 
 /**
  * `Signed out` once the hub said the device is not paired (signed out, or never paired): the hub answered, so it is
@@ -37,9 +52,9 @@ export function linkWord(s: LineSeen | null | undefined, long: boolean, online: 
  * `Hub offline`), nothing while it connects or reconnects (`""`, still well: the health row held is not now), and
  * `null` while the line is open (connected or syncing), where the hub's health row says.
  */
-export function lineFault(word: LinkWord): "Signed out" | "Hub offline" | "" | null {
-  if (word === "Signed out") return "Signed out";
-  if (word === "Offline") return "Hub offline";
+export function lineFault(word: LinkWord): string | null {
+  if (word === "Signed out") return linkWordSaid(word);
+  if (word === "Offline") return t("shell.link.hubOffline");
   if (word === "Reconnecting" || word === "Connecting") return "";
   return null;
 }
@@ -49,10 +64,10 @@ export function lineFault(word: LinkWord): "Signed out" | "Hub offline" | "" | n
  * `Reconnecting`, `Syncing` (with how far, when the hub said how much there is). Null when there is nothing to say.
  */
 export function lineNote(word: LinkWord, progress?: SyncProgress | null): string | null {
-  if (word === "Connecting" || word === "Reconnecting") return word;
+  if (word === "Connecting" || word === "Reconnecting") return linkWordSaid(word);
   if (word !== "Syncing") return null;
   const pct = progress ? syncPercent(progress) : null;
-  return pct === null ? "Syncing" : `Syncing ${pct}%`;
+  return pct === null ? linkWordSaid(word) : t("shell.link.syncingPct", { pct });
 }
 
 // ---------------------------------------------------------------------------------------------------------- syncing
@@ -154,7 +169,7 @@ const n = (v: number) => v.toLocaleString("en-US");
 /** The rows come so far, in words: `1,420 of 10,175 synced`, `1,420 synced` with no total, or nothing before the first. */
 export function syncCount(p: SyncProgress): string {
   if (p.rows <= 0) return "";
-  return p.totalRows ? `${n(Math.min(p.rows, p.totalRows))} of ${n(p.totalRows)} synced` : `${n(p.rows)} synced`;
+  return p.totalRows ? t("shell.sync.countOf", { n: Math.min(p.rows, p.totalRows), total: p.totalRows }) : t("shell.sync.count", { n: p.rows });
 }
 
 /** The rows come so far, short, for a narrow strip: `64%` when the hub said how many there are, else `4,200`, or nothing. */
@@ -167,26 +182,26 @@ export function syncShort(p: SyncProgress): string {
 /** The first sync's screen, its heading: what it waits on now (`updating`: the hub said it is updating; `other`: the computer it is on, where that is another and has a name). */
 export function syncStage(p: SyncProgress, down: boolean, updating = false, other = ""): string {
   // The hub swaps its binary: it is away on purpose and comes back by itself, never "can't reach".
-  if (updating) return "Updating Pill";
-  if (down || p.phase === "offline") return `Can't reach ${other || "your Pill"}`;
-  if (p.phase === "connecting" || p.phase === "reconnecting") return "Connecting";
-  if (p.phase === "first") return "Syncing threads";
-  return "Syncing workspace";
+  if (updating) return t("shell.health.updatingPill");
+  if (down || p.phase === "offline") return other ? t("shell.sync.cantReach", { name: other }) : t("shell.sync.cantReachYours");
+  if (p.phase === "connecting" || p.phase === "reconnecting") return linkWordSaid("Connecting");
+  if (p.phase === "first") return t("shell.sync.threads");
+  return t("shell.sync.workspace");
 }
 
 /** The first sync's line under its heading: why it waits (`slow`), how far it is, or which way it goes. */
 export function syncDetail(p: SyncProgress, slow: boolean): string {
   const dialling = p.phase === "connecting" || p.phase === "reconnecting";
-  if (dialling && slow) return "Taking longer than usual";
+  if (dialling && slow) return t("shell.sync.slow");
   const got = syncCount(p);
   if (got) return got;
-  return dialling && p.viaRelay ? "Via pill.link" : "";
+  return dialling && p.viaRelay ? t("shell.sync.viaRelay") : "";
 }
 
 /** The Hub row's lines while the line is not settled: how far the sync is, and the way it goes through pill.link. */
 export function hubLines(word: LinkWord, p: SyncProgress | null | undefined): string[] {
   if (!p || (word !== "Syncing" && word !== "Connecting" && word !== "Reconnecting")) return [];
-  return [word === "Syncing" ? syncCount(p) : "", p.viaRelay ? "Via pill.link" : ""].filter(Boolean);
+  return [word === "Syncing" ? syncCount(p) : "", p.viaRelay ? t("shell.sync.viaRelay") : ""].filter(Boolean);
 }
 
 /**

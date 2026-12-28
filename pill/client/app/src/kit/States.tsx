@@ -5,6 +5,7 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import { Btn } from "./Button";
 import "./frame";
 
@@ -39,7 +40,7 @@ export function Fail(props: { text: string; onRetry?: () => void; label?: string
       <p>{props.text}</p>
       <Show when={props.onRetry}>
         <Btn aria-busy={props.busy ? "true" : undefined} aria-disabled={props.busy ? "true" : undefined} onClick={() => props.onRetry!()}>
-          {props.label ?? "Try again"}
+          {props.label ?? t("common.tryAgain")}
         </Btn>
       </Show>
     </div>

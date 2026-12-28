@@ -4,6 +4,8 @@
 // here, so the unit tests read it.
 
 import type { Row } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
 
 export interface RoleLoad {
   role: string;
@@ -98,9 +100,8 @@ export function starved(roles: Row[], loads: Map<string, RoleLoad>, name: (role:
     const load = loads.get(s(r.id));
     if (!load || load.waiting === 0) continue;
     waiting += load.waiting;
-    const wait = `${load.waiting} waiting`;
-    shown.push(`${name(r)} ${load.atOnce === null ? `${load.used} active` : `${load.used}/${load.atOnce}`}, ${wait}`);
-    spoken.push(`${name(r)} ${load.atOnce === null ? load.used : `${load.used} of ${load.atOnce}`} active, ${wait}`);
+        shown.push(load.atOnce === null ? t("project.role.open", { role: name(r), used: load.used, n: load.waiting }) : t("project.role.limited", { role: name(r), used: load.used, limit: load.atOnce, n: load.waiting }));
+    spoken.push(load.atOnce === null ? t("project.role.open", { role: name(r), used: load.used, n: load.waiting }) : t("project.role.limitedSaid", { role: name(r), used: load.used, limit: load.atOnce, n: load.waiting }));
   }
   return { waiting, title: shown.join("\n"), said: spoken.join("; ") };
 }

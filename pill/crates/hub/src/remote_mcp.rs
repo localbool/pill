@@ -2550,6 +2550,9 @@ pub struct ToolPolicy {
     /// An API key's Read-only allowlist (`tool_allowlist`): at Read-only,
     /// these tools alone ([`ToolPolicy::for_api_key`]).
     read_only_tools: Option<Arc<[String]>>,
+    /// Spoken to in 2026-07-28: a tool whose schema marks its headers wrong
+    /// ([`marks_hold`]) is none of its server's.
+    held_to_marks: bool,
 }
 
 impl ToolPolicy {
@@ -2582,7 +2585,7 @@ impl ToolPolicy {
         let read_only: HashSet<&str> = read_only_scopes.iter().map(String::as_str).collect();
         let granted_within = if require_granted_scope { granted.within_required(signed_in_with) } else { granted.within(signed_in_with) };
         let read_only_scopes_verified = !signed_in_with.is_empty() && !read_only.is_empty() && signed_in_with.iter().all(|scope| read_only.contains(scope.as_str())) && granted_within;
-        ToolPolicy { tier, enforcement, read_only_scopes_verified, read_only_tools: None }
+        ToolPolicy { tier, enforcement, read_only_scopes_verified, read_only_tools: None, held_to_marks: false }
     }
 
     /// The policy of a grant at `tier` on a profile signed in with an API
@@ -2592,12 +2595,19 @@ impl ToolPolicy {
     /// `destructiveHint: true`; else by annotations, as
     /// [`ReadOnlyEnforcement::ToolAnnotations`].
     pub fn for_api_key(tier: CapabilityTier, read_only_tools: Option<&[String]>) -> ToolPolicy {
-        ToolPolicy { tier, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes_verified: false, read_only_tools: read_only_tools.map(Arc::from) }
+        ToolPolicy { tier, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes_verified: false, read_only_tools: read_only_tools.map(Arc::from), held_to_marks: false }
     }
 
     /// A Standard grant: every tool the model may see.
     pub fn standard() -> ToolPolicy {
-        ToolPolicy { tier: CapabilityTier::Standard, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes_verified: false, read_only_tools: None }
+        ToolPolicy { tier: CapabilityTier::Standard, enforcement: ReadOnlyEnforcement::ToolAnnotations, read_only_scopes_verified: false, read_only_tools: None, held_to_marks: false }
+    }
+
+    /// It for a server spoken to as `era`: a 2026-07-28 one's tools are held
+    /// to how they mark their headers too ([`marks_hold`]). An older one's
+    /// marks mean nothing.
+    pub fn speaking(self, era: McpEra) -> ToolPolicy {
+        ToolPolicy { held_to_marks: era.stateless(), ..self }
     }
 
     pub fn tier(&self) -> CapabilityTier {
@@ -2614,10 +2624,16 @@ impl ToolPolicy {
         self.read_only_scopes_verified
     }
 
+    /// Whether `tool` marks its headers as its server's revision asks.
+    fn marked_right(&self, tool: &Value) -> bool {
+        !self.held_to_marks || marks_hold(tool)
+    }
+
     /// Whether this grant may see and call `tool`: never one hidden from
-    /// the model; at Read-only, only as `enforcement` holds it.
+    /// the model, nor one a 2026-07-28 server marks wrong; at Read-only, only
+    /// as `enforcement` holds it.
     pub fn allows(&self, tool: &Value) -> bool {
-        if tool.get("name").and_then(Value::as_str).is_none_or(str::is_empty) || !visible_to_model(tool) {
+        if tool.get("name").and_then(Value::as_str).is_none_or(str::is_empty) || !visible_to_model(tool) || !self.marked_right(tool) {
             return false;
         }
         if self.tier != CapabilityTier::ReadOnly {
@@ -2700,6 +2716,7 @@ pub fn authorize_tool_call(name: &str, tools: &[Value], policy: &ToolPolicy) -> 
     match found.as_slice() {
         [] => Err(format!("{name} is not a tool this server lists")),
         [tool] if !visible_to_model(tool) => Err(format!("{name} is the server's own app control, not a tool for agents")),
+        [tool] if !policy.marked_right(tool) => Err(format!("{name} asks for headers in a way its protocol does not allow")),
         [tool] if !policy.allows(tool) => Err(format!("{name} is not allowed at the {} level", policy.tier.as_str())),
         [_] => Ok(()),
         _ => Err(format!("{name} is listed more than once by this server: refused")),
@@ -3291,6 +3308,12 @@ impl McpEra {
             McpEra::Stateless2026 => std::borrow::Cow::Owned(stateless_message(message, client, forms)),
         }
     }
+
+    /// The arguments `message`'s headers repeat to a server of this era
+    /// ([`mirrored_params`]): an older one's, none.
+    pub fn mirrored(self, tools: &[Value], message: &Value) -> Result<Vec<(String, String)>, &'static str> {
+        if self.stateless() { mirrored_params(tools, message) } else { Ok(Vec::new()) }
+    }
 }
 
 /// What a caller of the hub's own is named to a server as.
@@ -3413,12 +3436,96 @@ fn stateless_headers(message: &Value) -> Result<Vec<(String, String)>, String> {
     Ok(headers)
 }
 
+/// The key a tool's schema marks a property with, for its value to be
+/// repeated in a header (SEP-2243).
+const X_MCP_HEADER: &str = "x-mcp-header";
+/// The most headers a call repeats its arguments in, and the most bytes they
+/// are together, names and values: with a sign-in's token beside them, within
+/// the 16 KiB many servers take of headers in all.
+const MIRRORED_MOST: usize = 32;
+const MIRRORED_BYTES_MOST: usize = 8 * 1024;
+/// Why a call past either is not sent.
+pub const MIRRORED_PAST_BOUNDS: &str = "this tool asks for more of the call's arguments in its headers than the hub sends (32 headers, 8 KiB): call it with shorter ones";
+
+/// Whether `name` may end a header's name (RFC 9110's `token`).
+fn header_token(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// Whether a tool's `inputSchema` marks what its headers repeat
+/// (`x-mcp-header`) only as SEP-2243 lets it, as MCP's own SDK reads it: on
+/// a string, an integer or a boolean, reached through `properties` alone,
+/// under a header name that is one and no other mark's, in any case. A
+/// client leaves a tool that does not out of its server's list.
+pub fn marks_hold(tool: &Value) -> bool {
+    /// Where else a schema holds schemas: one, a list of them, or some by
+    /// name.
+    const ELSEWHERE: [&str; 18] = [
+        "items",
+        "prefixItems",
+        "contains",
+        "additionalProperties",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+        "propertyNames",
+        "patternProperties",
+        "dependentSchemas",
+        "oneOf",
+        "anyOf",
+        "allOf",
+        "not",
+        "if",
+        "then",
+        "else",
+        "$defs",
+        "definitions",
+    ];
+    const BY_NAME: [&str; 4] = ["patternProperties", "dependentSchemas", "$defs", "definitions"];
+    /// `reached`: through `properties` alone; `property`: it is one.
+    fn holds(schema: &Value, reached: bool, property: bool, names: &mut HashSet<String>) -> bool {
+        let Some(schema) = schema.as_object() else { return true };
+        if let Some(mark) = schema.get(X_MCP_HEADER) {
+            let typed = matches!(schema.get("type").and_then(Value::as_str), Some("string" | "integer" | "boolean"));
+            let Some(name) = mark.as_str().filter(|name| reached && property && typed && header_token(name)) else { return false };
+            if !names.insert(name.to_ascii_lowercase()) {
+                return false;
+            }
+        }
+        if !schema.get("properties").and_then(Value::as_object).is_none_or(|properties| properties.values().all(|schema| holds(schema, reached, true, names))) {
+            return false;
+        }
+        ELSEWHERE.iter().filter_map(|key| Some((key, schema.get(*key)?))).all(|(key, within)| match within {
+            Value::Array(schemas) => schemas.iter().all(|schema| holds(schema, false, false, names)),
+            Value::Object(schemas) if BY_NAME.contains(key) => schemas.values().all(|schema| holds(schema, false, false, names)),
+            schema => holds(schema, false, false, names),
+        })
+    }
+    tool.get("inputSchema").is_none_or(|schema| holds(schema, true, false, &mut HashSet::new()))
+}
+
+/// Whether two listings of a tool take the same arguments, however each
+/// marks what its headers repeat.
+pub fn same_but_marks(one: &Value, other: &Value) -> bool {
+    fn unmarked(schema: &Value) -> Value {
+        match schema {
+            // A property that is itself named so is a schema, no mark.
+            Value::Object(object) => Value::Object(object.iter().filter(|(key, value)| *key != X_MCP_HEADER || value.is_object()).map(|(key, value)| (key.clone(), unmarked(value))).collect()),
+            Value::Array(items) => Value::Array(items.iter().map(unmarked).collect()),
+            plain => plain.clone(),
+        }
+    }
+    let schema = |tool: &Value| tool.get("inputSchema").map(unmarked);
+    schema(one) == schema(other)
+}
+
 /// The headers a `tools/call` repeats some of its arguments in, where the
 /// tool's own `inputSchema` (in `tools`, as listed) marks them
 /// `x-mcp-header` (SEP-2243): a server refuses a call without them
 /// ([`HEADER_MISMATCH`]). Only a string, a number or a boolean the call
 /// gives, under a header name that is one, and never the same one twice.
-pub fn mirrored_params(tools: &[Value], message: &Value) -> Vec<(String, String)> {
+/// Past [`MIRRORED_MOST`] or [`MIRRORED_BYTES_MOST`] the call is not sent:
+/// without all of them its server would refuse it.
+pub fn mirrored_params(tools: &[Value], message: &Value) -> Result<Vec<(String, String)>, &'static str> {
     fn text(value: &Value) -> Option<String> {
         /// The largest whole number the other side reads exactly.
         const WHOLE_MOST: f64 = 9_007_199_254_740_991.0;
@@ -3429,30 +3536,36 @@ pub fn mirrored_params(tools: &[Value], message: &Value) -> Vec<(String, String)
             _ => None,
         }
     }
-    fn walk(schema: &Value, given: &Value, out: &mut Vec<(String, String)>) {
-        let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return };
+    fn walk(schema: &Value, given: &Value, out: &mut Vec<(String, String)>, bytes: &mut usize) -> Result<(), &'static str> {
+        let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return Ok(()) };
         for (name, property) in properties {
             let Some(value) = given.get(name) else { continue };
-            let header = property.get("x-mcp-header").and_then(Value::as_str).filter(|header| !header.is_empty() && header.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)));
+            let header = property.get(X_MCP_HEADER).and_then(Value::as_str).filter(|header| header_token(header));
             let typed = matches!(property.get("type").and_then(Value::as_str), Some("string" | "integer" | "boolean" | "number"));
             if let (Some(header), true, Some(text)) = (header, typed, text(value)) {
                 let header = format!("{MCP_PARAM_PREFIX}{}", header.to_ascii_lowercase());
                 if !out.iter().any(|(on, _)| *on == header) {
-                    out.push((header, header_value(&text)));
+                    let value = header_value(&text);
+                    *bytes = bytes.saturating_add(header.len()).saturating_add(value.len());
+                    if out.len() >= MIRRORED_MOST || *bytes > MIRRORED_BYTES_MOST {
+                        return Err(MIRRORED_PAST_BOUNDS);
+                    }
+                    out.push((header, value));
                 }
             }
-            walk(property, value, out);
+            walk(property, value, out, bytes)?;
         }
+        Ok(())
     }
     let mut out = Vec::new();
     if message.get("method").and_then(Value::as_str) != Some("tools/call") {
-        return out;
+        return Ok(out);
     }
     let tool = message.pointer("/params/name").and_then(|name| tools.iter().find(|tool| tool.get("name") == Some(name)));
     if let (Some(schema), Some(given)) = (tool.and_then(|tool| tool.get("inputSchema")), message.pointer("/params/arguments")) {
-        walk(schema, given, &mut out);
+        walk(schema, given, &mut out, &mut 0)?;
     }
-    out
+    Ok(out)
 }
 
 /// A message as it is posted: a JSON-RPC one, and, for a 2026-07-28
@@ -4287,7 +4400,7 @@ pub(crate) mod strict {
             let named = NAMED_BY.iter().find(|(named, _)| *named == method).and_then(|(_, by)| params[*by].as_str());
             let mut headers = vec![(MCP_PROTOCOL_HEADER.to_owned(), STATELESS_PROTOCOL_VERSION.to_owned()), (MCP_METHOD_HEADER.to_owned(), method.to_owned())];
             headers.extend(named.map(|name| (MCP_NAME_HEADER.to_owned(), header_value(name))));
-            headers.extend(mirrored_params(&self.pages.lock().unwrap().concat(), &body));
+            headers.extend(mirrored_params(&self.pages.lock().unwrap().concat(), &body).unwrap());
             if headers.iter().any(|(name, value)| request.header(name) != Some(value.as_str())) {
                 return Strict::refuse(400, id, HEADER_MISMATCH, Value::Null);
             }
@@ -6083,17 +6196,101 @@ mod tests {
         } });
         let args = json!({ "region": "eu\nx", "limit": 5, "dry": false, "big": 9_007_199_254_740_993_i64, "null": null, "list": [1], "split": "s", "again": "z", "plain": "p", "within": { "zone": "a" } });
         let call = json!({ "method": "tools/call", "params": { "name": "t", "arguments": args } });
-        let mut headers = mirrored_params(&[json!({ "name": "t", "inputSchema": schema })], &call);
+        let mut headers = mirrored_params(&[json!({ "name": "t", "inputSchema": schema })], &call).unwrap();
         headers.sort();
         let named = |name: &str| headers.iter().find(|(on, _)| on == name).map(|(_, value)| value.as_str());
         assert_eq!((named("mcp-param-limit"), named("mcp-param-dry"), named("mcp-param-zone")), (Some("5"), Some("false"), Some("a")));
         assert!(named("mcp-param-region").is_some());
         assert_eq!(headers.len(), 4, "{headers:?}");
         assert!(headers.iter().all(|(_, value)| value.bytes().all(|b| (0x20..=0x7e).contains(&b))), "{headers:?}");
-        assert!(mirrored_params(&[], &call).is_empty());
+        assert!(mirrored_params(&[], &call).unwrap().is_empty());
         let sent = stateless_message(&call, &client_info("test"), false);
         assert_eq!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, McpMessage::mirroring(&sent, &headers)).unwrap().header("mcp-param-limit"), Some("5"));
         assert_eq!(mcp_post_request(AT, None, &BTreeMap::new(), None, None, McpMessage::mirroring(&call, &headers)).unwrap().header("mcp-param-limit"), None, "2026-07-28's alone");
+    }
+
+    /// A call whose marked arguments are more than its headers may carry, by
+    /// how many or by their bytes as sent, is not sent; to an older server,
+    /// which reads none, it is.
+    #[test]
+    fn a_call_past_what_its_headers_may_carry_is_refused() {
+        let tool = |many: usize| {
+            let properties: Map<String, Value> = (0..many).map(|n| (format!("p{n}"), json!({ "type": "string", "x-mcp-header": format!("P{n}") }))).collect();
+            json!({ "name": "t", "inputSchema": { "type": "object", "properties": properties } })
+        };
+        let call = |given: Map<String, Value>| json!({ "method": "tools/call", "params": { "name": "t", "arguments": given } });
+        let all = |many: usize| call((0..many).map(|n| (format!("p{n}"), json!("v"))).collect());
+        assert_eq!(mirrored_params(&[tool(MIRRORED_MOST)], &all(MIRRORED_MOST)).unwrap().len(), MIRRORED_MOST);
+        assert_eq!(mirrored_params(&[tool(MIRRORED_MOST + 1)], &all(MIRRORED_MOST + 1)), Err(MIRRORED_PAST_BOUNDS));
+        assert_eq!(mirrored_params(&[tool(MIRRORED_MOST + 1)], &all(1)).unwrap().len(), 1, "what the call gives, not what its tool could take");
+        let long = |text: String| call(Map::from_iter([("p0".to_owned(), json!(text))]));
+        let room = MIRRORED_BYTES_MOST - "mcp-param-p0".len();
+        assert_eq!(mirrored_params(&[tool(1)], &long("x".repeat(room))).unwrap().len(), 1);
+        for past in ["x".repeat(room + 1), "\u{e9}".repeat(room / 2)] {
+            assert_eq!(mirrored_params(&[tool(1)], &long(past.clone())), Err(MIRRORED_PAST_BOUNDS));
+            assert_eq!(McpEra::Stateless2026.mirrored(&[tool(1)], &long(past.clone())), Err(MIRRORED_PAST_BOUNDS));
+            assert_eq!(McpEra::Legacy.mirrored(&[tool(1)], &long(past)), Ok(Vec::new()));
+        }
+    }
+
+    /// A tool that marks its headers in a way SEP-2243 does not allow is
+    /// neither listed nor called where its server speaks 2026-07-28, and
+    /// still counts as listed: a second one of its name is not let through.
+    /// An older server's marks mean nothing.
+    #[test]
+    fn a_tool_that_marks_its_headers_wrong_is_left_out() {
+        let marked = |mark: Value| json!({ "type": "string", "x-mcp-header": mark });
+        let of = |schema: Value| json!({ "name": "t", "inputSchema": schema });
+        let props = |properties: Value| of(json!({ "type": "object", "properties": properties }));
+        for right in [
+            json!({ "name": "t" }),
+            props(json!({ "a": marked(json!("A")), "b": { "type": "integer", "x-mcp-header": "b" }, "c": { "type": "object", "properties": { "d": { "type": "boolean", "x-mcp-header": "D" } } } })),
+            props(json!({ "x-mcp-header": { "type": "string" } })),
+            of(json!({ "type": "object", "anyOf": [{ "required": ["a"] }], "additionalProperties": false, "$defs": { "e": { "type": "string" } } })),
+        ] {
+            assert!(marks_hold(&right), "{right}");
+        }
+        let wrong = [
+            props(json!({ "a": marked(json!("")) })),
+            props(json!({ "a": marked(json!("a: b")) })),
+            props(json!({ "a": marked(json!("a\r\nb")) })),
+            props(json!({ "a": marked(json!("\u{e9}")) })),
+            props(json!({ "a": marked(json!(1)) })),
+            props(json!({ "a": marked(json!("Same")), "b": marked(json!("SAME")) })),
+            props(json!({ "a": { "type": "number", "x-mcp-header": "A" } })),
+            props(json!({ "a": { "type": "array", "x-mcp-header": "A" } })),
+            props(json!({ "a": { "type": ["string", "null"], "x-mcp-header": "A" } })),
+            props(json!({ "a": { "x-mcp-header": "A" } })),
+            props(json!({ "a": { "type": "array", "items": marked(json!("A")) } })),
+            of(json!({ "type": "string", "x-mcp-header": "Root" })),
+            of(json!({ "type": "object", "oneOf": [{ "properties": { "a": marked(json!("A")) } }] })),
+            of(json!({ "type": "object", "$defs": { "a": marked(json!("A")) } })),
+            of(json!({ "type": "object", "patternProperties": { "^a": marked(json!("A")) } })),
+            of(json!({ "type": "object", "additionalProperties": marked(json!("A")) })),
+        ];
+        let (older, held) = (ToolPolicy::standard().speaking(McpEra::Legacy), ToolPolicy::standard().speaking(McpEra::Stateless2026));
+        for wrong in wrong {
+            assert!(!marks_hold(&wrong), "{wrong}");
+            let tools = [wrong.clone(), json!({ "name": "other" })];
+            let names = |policy: &ToolPolicy| tools_for_model(&json!({ "tools": tools }), policy).unwrap()["tools"].as_array().unwrap().iter().map(|tool| tool["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+            assert_eq!((names(&older), names(&held)), (vec!["t".to_owned(), "other".to_owned()], vec!["other".to_owned()]), "{wrong}");
+            assert!(authorize_tool_call("t", &tools, &older).is_ok() && authorize_tool_call("other", &tools, &held).is_ok());
+            assert!(authorize_tool_call("t", &tools, &held).unwrap_err().contains("headers"), "{wrong}");
+            assert!(authorize_tool_call("t", &[wrong, json!({ "name": "t" })], &held).is_err(), "listed twice");
+        }
+    }
+
+    /// Two listings of a tool are the same but for their marks, wherever
+    /// those are, and never where anything else of its arguments is not.
+    #[test]
+    fn a_tool_marked_anew_takes_the_same_arguments() {
+        let tool = |property: Value| json!({ "name": "t", "description": property.to_string(), "inputSchema": { "type": "object", "properties": { "a": property } } });
+        let plain = tool(json!({ "type": "string" }));
+        assert!(same_but_marks(&plain, &tool(json!({ "type": "string", "x-mcp-header": "A" }))));
+        assert!(!same_but_marks(&plain, &tool(json!({ "type": "integer", "x-mcp-header": "A" }))));
+        let named = |schema: Value| json!({ "name": "t", "inputSchema": { "type": "object", "properties": { "x-mcp-header": schema } } });
+        assert!(!same_but_marks(&named(json!({ "type": "string" })), &named(json!({ "type": "integer" }))), "a property of that name");
+        assert!(!same_but_marks(&json!({ "name": "t" }), &plain));
     }
 
     /// What each failure the transport and [`mcp_post_answering`] give is

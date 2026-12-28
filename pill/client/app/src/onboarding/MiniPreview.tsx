@@ -10,7 +10,7 @@ import type { Row } from "@pill/sync";
 import { RoleBotAvatar, StaticAvatar } from "../board/RoleBotAvatar";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
 import { Pg, harnessName, str } from "../ui";
-import { DISCS, FACTS, HOME_THREADS, MODELS, OUTCOMES, PLUGS, ROLES, RUNS_ON, shippedHarness } from "./data";
+import { DISCS, FACTS, HOME_THREADS, MODELS, OUTCOMES, PLUGS, ROLES, RUNS_ON, factWords, shippedHarness } from "./data";
 import type { ASKS } from "./data";
 import type { PalClip } from "../board/pillPal/Stage";
 import { PAIR_MOVE, asksNow, pendingAsks } from "./state";
@@ -20,13 +20,15 @@ import { progress } from "./live";
 import type { Setup } from "./live";
 import { act, clipOf, heard, sending } from "./tour";
 import { I, narrow } from "./parts";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 const tour = (): Tour => progress().tour;
 const FACT_SLOTS = FACTS.map((_, i) => i);
 /** The outcomes, numbered by rank (a closed one has none). */
 const RANKED = (() => {
   let n = 0;
-  return OUTCOMES.map(([lane, items]) => [lane, items.map((t) => [t, lane === "Closed" ? "" : String(++n)] as const)] as const);
+  return OUTCOMES.map(([lane, items]) => [lane, items.map((item) => [item, lane === "onboarding.lane.closed" ? "" : String(++n)] as const)] as const);
 })();
 
 // ---------- frame pieces ----------
@@ -48,7 +50,7 @@ function Rail(props: { cur: "home" | "project"; act?: boolean }): JSX.Element {
   );
   return (
     <div class="onb-rail" aria-hidden={props.act ? undefined : "true"}>
-      {it("home", "i-home", "Home")}
+      {it("home", "i-home", t("common.home"))}
       {deco("i-folder")}
       {it("project", "i-harbor", "Harbor")}
       <span class="onb-sp" />
@@ -124,11 +126,11 @@ function SbProject(props: { cur?: string; act?: boolean }): JSX.Element {
   return (
     <div class="onb-sb" aria-hidden={props.act ? undefined : "true"}>
       <SbHead title="Harbor" more />
-      <MRow label="Inbox" n={pendingAsks(tour()).length} cur={props.cur === "needs"} onPress={press("needs")} />
-      <MRow label="Routines" />
-      <MRow label="Wiki" />
-      <MRow label="Roles" cur={props.cur === "roles"} />
-      <SbSec t="Discussions" />
+      <MRow label={t("common.inbox")} n={pendingAsks(tour()).length} cur={props.cur === "needs"} onPress={press("needs")} />
+      <MRow label={t("common.routines")} />
+      <MRow label={t("common.wiki")} />
+      <MRow label={t("common.roles")} cur={props.cur === "roles"} />
+      <SbSec t={t("common.discussions")} />
       <For each={Object.entries(DISCS)}>{([id, d]) => <MRow label={d.t} cur={props.cur === id} onPress={press(id)} />}</For>
       <SbFoot who="Sam" />
     </div>
@@ -138,15 +140,15 @@ function SbProject(props: { cur?: string; act?: boolean }): JSX.Element {
 function SbHome(props: { sample?: boolean; cur?: string; threads: string[]; who: string }): JSX.Element {
   return (
     <div class="onb-sb" aria-hidden="true">
-      <SbHead title="Home" />
-      <MRow label="Inbox" n={props.sample ? pendingAsks(tour()).length : undefined} />
-      <MRow label="Assistant" cur={props.cur === "assistant"} />
-      <MRow label="Routines" />
-      <MRow label="Files" />
-      <MRow label="Usage" />
-      <SbSec t="Threads" />
-      <Show when={props.threads.length} fallback={<div class="onb-sbe">No threads yet</div>}>
-        <For each={props.threads}>{(t) => <MRow label={t} />}</For>
+      <SbHead title={t("common.home")} />
+      <MRow label={t("common.inbox")} n={props.sample ? pendingAsks(tour()).length : undefined} />
+      <MRow label={t("common.assistant")} cur={props.cur === "assistant"} />
+      <MRow label={t("common.routines")} />
+      <MRow label={t("common.files")} />
+      <MRow label={t("common.usage")} />
+      <SbSec t={t("common.threads")} />
+      <Show when={props.threads.length} fallback={<div class="onb-sbe">{t("onboarding.mini.noThreads")}</div>}>
+        <For each={props.threads}>{(title) => <MRow label={title} />}</For>
       </Show>
       <SbFoot who={props.who} />
     </div>
@@ -195,7 +197,7 @@ function Composer(props: { ph: string; tag?: string; chip?: string; chipOff?: bo
             </span>
           }
         >
-          <textarea class="onb-cpt" aria-label="Draft message" rows={3} value={tour().plugDraft} onInput={(e) => act.draft(e.currentTarget.value)} />
+          <textarea class="onb-cpt" aria-label={t("onboarding.mini.draftField")} rows={3} value={tour().plugDraft} onInput={(e) => act.draft(e.currentTarget.value)} />
         </Show>
         <div class="onb-cpr">
           <span class="onb-ib" aria-hidden="true">
@@ -234,7 +236,7 @@ function Composer(props: { ph: string; tag?: string; chip?: string; chipOff?: bo
               </span>
             }
           >
-            <button type="button" class="onb-ib onb-snd" aria-label="Send" aria-disabled={tour().plugDraft.trim() && !sending() ? undefined : "true"} onClick={() => act.plugSend()}>
+            <button type="button" class="onb-ib onb-snd" aria-label={t("common.send")} aria-disabled={tour().plugDraft.trim() && !sending() ? undefined : "true"} onClick={() => act.plugSend()}>
               <I i="i-up" />
             </button>
           </Show>
@@ -252,7 +254,7 @@ export function resetMini(): void {
 }
 function AtButton(): JSX.Element {
   return (
-    <button type="button" class="onb-ib" aria-label="Pick who answers" aria-expanded={atOpen() ? "true" : "false"} onClick={() => setAtOpen(!atOpen())}>
+    <button type="button" class="onb-ib" aria-label={t("onboarding.mini.pickWho")} aria-expanded={atOpen() ? "true" : "false"} onClick={() => setAtOpen(!atOpen())}>
       <I i="i-at" />
     </button>
   );
@@ -263,7 +265,7 @@ function AtMenu(props: { options: ReadonlyArray<readonly [string, string]> }): J
       <div
         class="onb-menu"
         role="group"
-        aria-label="Who answers"
+        aria-label={t("onboarding.mini.whoAnswers")}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             e.stopPropagation();
@@ -331,7 +333,7 @@ function Main(props: { head: JSX.Element; children: JSX.Element; composer?: JSX.
   return (
     <div class="onb-mm">
       {props.head}
-      <div class="onb-mb" ref={(el: HTMLDivElement) => (body = el)} role={props.log && !props.quiet ? "log" : undefined} aria-label={props.log && !props.quiet ? "Thread" : undefined}>
+      <div class="onb-mb" ref={(el: HTMLDivElement) => (body = el)} role={props.log && !props.quiet ? "log" : undefined} aria-label={props.log && !props.quiet ? t("common.thread") : undefined}>
         {props.children}
       </div>
       {props.composer}
@@ -354,10 +356,10 @@ function Dock(props: { cur: string; act?: boolean }): JSX.Element {
     );
   return (
     <div class="onb-dock" aria-hidden={props.act ? undefined : "true"}>
-      {it("home", "i-home", "Home")}
-      {it("needs", "i-help", "Inbox")}
-      {it("search", "i-search", "Search")}
-      {it("more", "i-more", "More")}
+      {it("home", "i-home", t("common.home"))}
+      {it("needs", "i-help", t("common.inbox"))}
+      {it("search", "i-search", t("common.search"))}
+      {it("more", "i-more", t("common.more"))}
     </div>
   );
 }
@@ -371,19 +373,19 @@ function VMemory(): JSX.Element {
     { role: "assistant", name: "Pill-E", n: heard().a, harness: null },
   ];
   return (
-    <Main head={<Head title="Memory" />}>
-      <Gh t="What Pill knows" />
-      <Show when={tour().facts.length} fallback={<div class="onb-empty">Nothing here yet. Tell an agent something.</div>}>
+    <Main head={<Head title={t("common.memory")} />}>
+      <Gh t={t("onboarding.mini.knows")} />
+      <Show when={tour().facts.length} fallback={<div class="onb-empty">{t("onboarding.mini.empty")}</div>}>
         <For each={tour().facts}>
           {(i) => (
             <div class="onb-fact">
               <I i="i-memory" s />
-              <span>{FACTS[i]}</span>
+              <span>{factWords(i)}</span>
             </div>
           )}
         </For>
       </Show>
-      <Gh t="Who knows" />
+      <Gh t={t("onboarding.mini.whoKnows")} />
       <For each={who()}>
         {(w) => (
           <div class="onb-who">
@@ -392,7 +394,7 @@ function VMemory(): JSX.Element {
             <span class="trk" aria-hidden="true">
               <For each={FACT_SLOTS}>{(i) => <i class={i < w.n ? "k" : undefined} />}</For>
             </span>
-            <small class="num">{w.n === 0 ? "Knows nothing yet" : w.n === 1 ? "Knows 1 thing" : `Knows ${w.n} things`}</small>
+            <small class="num">{w.n === 0 ? t("onboarding.mini.knowsNone") : w.n === 1 ? t("onboarding.mini.knowsOne") : t("onboarding.mini.knowsMany", { n: w.n })}</small>
           </div>
         )}
       </For>
@@ -408,9 +410,7 @@ function AskCard(props: { a: (typeof ASKS)[number] }): JSX.Element {
       fallback={
         <div class="onb-ask done">
           <div>
-            <b>
-              {res() === "approved" ? "Approved" : "Denied"}: {props.a.t}
-            </b>
+            <b>{t("onboarding.mini.answeredAs", { answer: res() === "approved" ? t("onboarding.approved") : t("onboarding.denied"), ask: props.a.t })}</b>
           </div>
         </div>
       }
@@ -418,16 +418,14 @@ function AskCard(props: { a: (typeof ASKS)[number] }): JSX.Element {
       <div class="onb-ask">
         <div>
           <b>{props.a.t}</b>
-          <small>
-            {props.a.by}. {props.a.why}.
-          </small>
+          <small>{t("onboarding.mini.byWhy", { who: props.a.by, why: props.a.why })}</small>
         </div>
         <div class="ar">
-          <button type="button" class="onb-btn sm q" aria-label={`Deny: ${props.a.t}`} onClick={() => act.ask(props.a.id, "denied")}>
-            Deny
+          <button type="button" class="onb-btn sm q" aria-label={t("onboarding.mini.denyAsk", { ask: props.a.t })} onClick={() => act.ask(props.a.id, "denied")}>
+            {t("onboarding.deny")}
           </button>
-          <button type="button" class="onb-btn sm" aria-label={`Approve: ${props.a.t}`} onClick={() => act.ask(props.a.id, "approved")}>
-            Approve
+          <button type="button" class="onb-btn sm" aria-label={t("onboarding.mini.approveAsk", { ask: props.a.t })} onClick={() => act.ask(props.a.id, "approved")}>
+            {t("common.approve")}
           </button>
         </div>
       </div>
@@ -443,12 +441,12 @@ function VNeeds(): JSX.Element {
   return (
     <Switch
       fallback={
-        <Main head={<Head title="Inbox" tag={open().length ? `${open().length} waiting` : undefined} />}>
-          <Show when={open().length} fallback={<div class="onb-empty"><b>Nothing needs you</b>Agents carry on by themselves.</div>}>
+        <Main head={<Head title={t("common.inbox")} tag={open().length ? t("onboarding.mini.nWaiting", { n: open().length }) : undefined} />}>
+          <Show when={open().length} fallback={<div class="onb-empty"><b>{t("onboarding.mini.nothingNeeds")}</b>{t("onboarding.mini.carryOn")}</div>}>
             <For each={open()}>{(a) => <AskCard a={a} />}</For>
           </Show>
           <Show when={closed().length}>
-            <Gh t="Answered" />
+            <Gh t={t("onboarding.mini.answered")} />
             <For each={closed()}>{(a) => <AskCard a={a} />}</For>
           </Show>
         </Main>
@@ -456,7 +454,7 @@ function VNeeds(): JSX.Element {
     >
       <Match when={view() === "list"}>
         <Main head={<Head title="Harbor" />}>
-          <Gh t="Discussions" />
+          <Gh t={t("common.discussions")} />
           <For each={Object.entries(DISCS)}>{([id, d]) => <MRow label={d.t} onPress={() => act.b2(id)} />}</For>
         </Main>
       </Match>
@@ -468,14 +466,14 @@ function VNeeds(): JSX.Element {
               title={disc()!.t}
               back={
                 narrow() ? (
-                  <button type="button" class="onb-ib" aria-label="Back to discussions" onClick={() => act.b2("list")}>
+                  <button type="button" class="onb-ib" aria-label={t("onboarding.mini.backToDiscussions")} onClick={() => act.b2("list")}>
                     <I i="i-back" />
                   </button>
                 ) : undefined
               }
             />
           }
-          composer={<Composer ph="Message Hive" chip="Any place" />}
+          composer={<Composer ph={t("onboarding.mini.hiveMessage")} chip={t("onboarding.mini.anyPlace")} />}
         >
           <For each={disc()!.say}>{(m) => <Msg who={m[0]} text={m[1]} />}</For>
           <Show
@@ -503,15 +501,15 @@ function VHome(): JSX.Element {
   const model = () => (who() ? who().slice(1) : "Claude");
   return (
     <Main
-      head={<Head title="Home" tag="New thread" />}
-      composer={<Composer ph={`Message ${model()}`} tag={who()} chip={model()} at menu={<AtMenu options={HOME_AT} />} />}
+      head={<Head title={t("common.home")} tag={t("common.newThread")} />}
+      composer={<Composer ph={t("onboarding.mini.message", { who: model() })} tag={who()} chip={model()} at menu={<AtMenu options={HOME_AT} />} />}
     >
-      <Gh t="Threads" />
+      <Gh t={t("common.threads")} />
       <For each={HOME_THREADS}>
-        {(t) => (
+        {(thread) => (
           <div class="onb-li">
-            <b>{t[0]}</b>
-            <small>{t[1]}</small>
+            <b>{t(thread[0])}</b>
+            <small>{thread[1]}</small>
           </div>
         )}
       </For>
@@ -523,18 +521,18 @@ function VProject(props: { at?: boolean }): JSX.Element {
   const who = () => (tour().place === "project" ? tour().mention : "");
   return (
     <Main
-      head={<Head title="Harbor" tag="New discussion" />}
-      composer={<Composer ph="Message Hive" tag={who()} chip="Any place" at={props.at} menu={props.at ? <AtMenu options={PROJECT_AT} /> : undefined} />}
+      head={<Head title="Harbor" tag={t("common.newDiscussion")} />}
+      composer={<Composer ph={t("onboarding.mini.hiveMessage")} tag={who()} chip={t("onboarding.mini.anyPlace")} at={props.at} menu={props.at ? <AtMenu options={PROJECT_AT} /> : undefined} />}
     >
       <For each={RANKED}>
         {([lane, items]) => (
           <>
-            <Gh t={lane} />
+            <Gh t={t(lane)} />
             <For each={items}>
-              {([t, rank]) => (
+              {([item, rank]) => (
                 <div class="onb-li">
                   <span class="rk num">{rank}</span>
-                  <b>{t}</b>
+                  <b>{t(item)}</b>
                 </div>
               )}
             </For>
@@ -556,7 +554,7 @@ const runsLabel = (id: string) => RUNS_ON.find((r) => r[0] === id)?.[1] ?? harne
 function addRole(id: string): void {
   act.role(id);
   requestAnimationFrame(() => {
-    const next = [...document.querySelectorAll<HTMLButtonElement>(".onb .onb-rr button.onb-chip")].find((b) => b.getAttribute("aria-label") !== `Add ${ROLES.find((r) => r.id === id)?.name}`);
+    const next = [...document.querySelectorAll<HTMLButtonElement>(".onb .onb-rr button.onb-chip")].find((b) => b.closest<HTMLElement>(".onb-rr")?.dataset.role !== id);
     (next ?? (document.querySelector(".onb .onb-acts .onb-btn.pri") as HTMLElement | null))?.focus();
   });
 }
@@ -575,9 +573,9 @@ function VRoles(): JSX.Element {
         <Show
           when={added()}
           fallback={
-            <button type="button" class="onb-chip" aria-label={`Add ${r.name}`} onClick={() => addRole(r.id)}>
+            <button type="button" class="onb-chip" aria-label={t("onboarding.harness.addOne", { name: r.name })} onClick={() => addRole(r.id)}>
               <I i="i-plus" s />
-              Add
+              {t("common.add")}
             </button>
           }
         >
@@ -590,9 +588,9 @@ function VRoles(): JSX.Element {
     );
   };
   return (
-    <Main head={<Head title="Roles" />}>
+    <Main head={<Head title={t("common.roles")} />}>
       <For each={ROLES.filter((r) => r.core)}>{one}</For>
-      <Gh t="Add when you need them" />
+      <Gh t={t("onboarding.mini.whenNeeded")} />
       <For each={ROLES.filter((r) => !r.core)}>{one}</For>
     </Main>
   );
@@ -603,11 +601,11 @@ function VPlug(): JSX.Element {
   return (
     <Main
       log
-      head={<Head title="Harbor" tag="New discussion" />}
-      composer={drafting() ? <Composer ph="" area note="Not sent" chip="Any place" /> : <Composer ph="Message Hive" chip="Any place" />}
+      head={<Head title="Harbor" tag={t("common.newDiscussion")} />}
+      composer={drafting() ? <Composer ph="" area note={t("onboarding.mini.notSent")} chip={t("onboarding.mini.anyPlace")} /> : <Composer ph={t("onboarding.mini.hiveMessage")} chip={t("onboarding.mini.anyPlace")} />}
     >
-      <Gh t="Connected" />
-      <Show when={tour().plugged.length} fallback={<div class="onb-empty">Nothing connected yet</div>}>
+      <Gh t={t("onboarding.mini.connected")} />
+      <Show when={tour().plugged.length} fallback={<div class="onb-empty">{t("onboarding.mini.nothingConnected")}</div>}>
         <For each={tour().plugged}>
           {(id) => (
             <div class="onb-li">
@@ -622,7 +620,7 @@ function VPlug(): JSX.Element {
       <Show when={sending()}>
         <p class="onb-msg">
           <b>Hive</b>
-          <span class="onb-wait">Working on it</span>
+          <span class="onb-wait">{t("onboarding.mini.workingOnIt")}</span>
         </p>
       </Show>
     </Main>
@@ -641,8 +639,8 @@ function VYours(props: { s: Setup; quiet?: boolean }): JSX.Element {
   const name = () => props.s.name();
   const model = () => firstModel(props.s);
   return (
-    <Main log quiet={props.quiet} head={<Head title={name()} tag="New thread" />} composer={<Composer ph={`Message ${name()}`} chip={model() || "No model yet"} chipOff={!model()} />}>
-      <Msg who={name()} pic={props.s.picture()} text={`Hi, I'm ${name()}. Ask me anything, or tell me what to remember.`} />
+    <Main log quiet={props.quiet} head={<Head title={name()} tag={t("common.newThread")} />} composer={<Composer ph={t("onboarding.mini.message", { who: name() })} chip={model() || t("onboarding.mini.noModel")} chipOff={!model()} />}>
+      <Msg who={name()} pic={props.s.picture()} text={t("onboarding.mini.hi", { name: name() })} />
     </Main>
   );
 }
@@ -650,7 +648,7 @@ function VYours(props: { s: Setup; quiet?: boolean }): JSX.Element {
 /** Where a model runs and how that stands. A harness called what its model is (Claude) is named once, by the row. */
 const stands = (id: string, sh: ReturnType<typeof shippedHarness>, state: string) => {
   const label = sh?.label ?? harnessName(id);
-  return label === (sh?.model ?? label) ? state : `${label}: ${state}`;
+  return label === (sh?.model ?? label) ? state : t("common.kit.pair", { what: label, value: state });
 };
 
 function VModels(props: { s: Setup }): JSX.Element {
@@ -663,22 +661,22 @@ function VModels(props: { s: Setup }): JSX.Element {
       if (seen.has(id)) continue;
       seen.add(id);
       const ready = props.s.isReady(id);
-      out.push({ id, model: sh?.model ?? harnessName(id), how: stands(id, sh, ready ? "Ready" : "Not ready"), ready });
+      out.push({ id, model: sh?.model ?? harnessName(id), how: stands(id, sh, ready ? t("onboarding.harness.ready") : t("onboarding.mini.notReady")), ready });
     }
     for (const i of props.s.installed()) {
       const sh = shippedHarness(i.harness);
       const id = sh?.id ?? i.harness;
       if (seen.has(id)) continue;
       seen.add(id);
-      out.push({ id, model: sh?.model ?? harnessName(id), how: stands(id, sh, "Not added"), ready: false });
+      out.push({ id, model: sh?.model ?? harnessName(id), how: stands(id, sh, t("onboarding.mini.notAdded")), ready: false });
     }
     return out;
   };
   const model = () => firstModel(props.s);
   return (
-    <Main head={<Head title="New thread" />} composer={<Composer ph={model() ? `Message ${model()}` : "Add a harness to start a thread"} chip={model() || "No model yet"} chipOff={!model()} />}>
-      <Gh t="Models you can use" />
-      <Show when={rows().length} fallback={<div class="onb-empty">No harness yet</div>}>
+    <Main head={<Head title={t("common.newThread")} />} composer={<Composer ph={model() ? t("onboarding.mini.message", { who: model() }) : t("onboarding.mini.addHarness")} chip={model() || t("onboarding.mini.noModel")} chipOff={!model()} />}>
+      <Gh t={t("onboarding.mini.models")} />
+      <Show when={rows().length} fallback={<div class="onb-empty">{t("onboarding.mini.noHarness")}</div>}>
         <For each={rows()}>
           {(r) => (
             <div class="onb-li" data-model={r.id}>
@@ -700,7 +698,7 @@ function PhoneFrame(props: { s: Setup; canPair: boolean; move: PairMove }): JSX.
   const s = props.s;
   const last = (): Row | undefined => s.others()[s.others().length - 1];
   return (
-    <div class="onb-phone" role="group" aria-label="The device being paired">
+    <div class="onb-phone" role="group" aria-label={t("onboarding.mini.pairing")}>
       <Switch
         fallback={
           <div class="onb-pstate">
@@ -710,16 +708,16 @@ function PhoneFrame(props: { s: Setup; canPair: boolean; move: PairMove }): JSX.
               <i />
               <i />
             </div>
-            <b>{props.canPair ? "Scan to pair" : "Your phone"}</b>
-            <p>{props.canPair ? "Point the camera at the code." : `${PAIR_MOVE[props.move]} to add it.`}</p>
+            <b>{props.canPair ? t("onboarding.mini.scan") : t("onboarding.mini.yourPhone")}</b>
+            <p>{props.canPair ? t("onboarding.mini.point") : t("onboarding.mini.toAdd", { move: PAIR_MOVE[props.move] })}</p>
           </div>
         }
       >
         <Match when={s.waiting().length}>
           <div class="onb-pstate">
             <I i="i-phone" />
-            <b>Pairing</b>
-            <p>Approve {str(s.waiting()[0]?.name) || "it"} on this computer.</p>
+            <b>{t("onboarding.mini.pairingNow")}</b>
+            <p>{t("onboarding.mini.approveOn", { name: str(s.waiting()[0]?.name) || t("onboarding.mini.it") })}</p>
           </div>
         </Match>
         <Match when={last()}>
@@ -780,16 +778,16 @@ export function Side(props: { step: OnboardingStep; beat: number; s: Setup; canP
   };
   const railCur = () => (isTour() && props.beat === 3 && tour().place === "project") || (isTour() && props.beat !== 1 && props.beat !== 3) ? "project" : "home";
   const sb = (): JSX.Element => {
-    if (!isTour()) return <SbHome cur="assistant" threads={[]} who="You" />;
-    if (props.beat === 1) return <SbHome sample threads={HOME_THREADS.map((t) => t[0])} who="Sam" />;
+    if (!isTour()) return <SbHome cur="assistant" threads={[]} who={t("common.you")} />;
+    if (props.beat === 1) return <SbHome sample threads={HOME_THREADS.map((thread) => t(thread[0]))} who="Sam" />;
     if (props.beat === 2) return <SbProject cur={tour().b2 === "list" ? "" : tour().b2} act />;
-    if (props.beat === 3 && tour().place === "home") return <SbHome sample threads={HOME_THREADS.map((t) => t[0])} who="Sam" />;
+    if (props.beat === 3 && tour().place === "home") return <SbHome sample threads={HOME_THREADS.map((thread) => t(thread[0]))} who="Sam" />;
     if (props.beat === 4) return <SbProject cur="roles" />;
     return <SbProject />;
   };
   const dockCur = () => (isTour() && props.beat === 2 && tour().b2 === "needs" ? "needs" : "home");
   return (
-    <aside class="onb-side" aria-label={isTour() ? "A sample workspace" : "Your Pill"}>
+    <aside class="onb-side" aria-label={isTour() ? t("onboarding.mini.sample") : t("onboarding.mini.yours")}>
       <Desk tour={isTour()} beat={props.beat} s={props.s} />
       <Show
         when={devices() && narrow()}
@@ -821,10 +819,10 @@ export function Side(props: { step: OnboardingStep; beat: number; s: Setup; canP
         </div>
       </Show>
       <div class="onb-foot">
-        <span>{isTour() ? "A sample workspace" : "Your Pill"}</span>
+        <span>{isTour() ? t("onboarding.mini.sample") : t("onboarding.mini.yours")}</span>
         <span class="onb-sp" />
         <Show when={isTour()}>
-          <span>Nothing here is sent anywhere.</span>
+          <span>{t("onboarding.mini.nothingSent")}</span>
         </Show>
       </div>
     </aside>

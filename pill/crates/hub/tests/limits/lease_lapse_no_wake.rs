@@ -46,7 +46,7 @@ const LIMITED_LONG: &str = "429 Too Many Requests: rate limit reached. Retry-Aft
 const AIMED: usize = 120;
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// The next turn of `thread`, any other frame passed over.

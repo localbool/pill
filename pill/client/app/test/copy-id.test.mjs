@@ -171,7 +171,7 @@ test("copyEntityId: the toast's words for each kind and for a failure, never the
   assert.equal(copiedWords("notice", true), "Notice ID copied");
   assert.equal(copiedWords("task", false), "Couldn't copy ID");
   const said = [];
-  const stop = onCopied((w) => said.push(w));
+  const stop = onCopied((w, ok) => said.push([w, ok]));
   await withPage({ clipboard: { writeText: async () => {} }, dom: fakeDom() }, async () => {
     assert.equal(await copyEntityId("outcome", "out_01M97GYS9KY5JD5NDSYWK33WG4"), true);
   });
@@ -180,7 +180,7 @@ test("copyEntityId: the toast's words for each kind and for a failure, never the
   });
   stop();
   await withPage({ clipboard: { writeText: async () => {} }, dom: fakeDom() }, () => copyEntityId("task", "itm_x"));
-  assert.deepEqual(said, ["Outcome ID copied", "Couldn't copy ID"], "and none once the listener stopped");
+  assert.deepEqual(said, [["Outcome ID copied", true], ["Couldn't copy ID", false]], "and none once the listener stopped");
 });
 
 // ------------------------------------------------------------------ the screens

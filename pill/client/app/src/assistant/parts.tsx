@@ -27,6 +27,8 @@ import { focusRename, holdRestHeight } from "../shell/inlineRename";
 import { ACCESS_CHOICES, CAPS_META, HIVE_MIND_OPTIONS, MEMORY_OPTIONS, PRESETS, PRIVATE_STILL_SEES, TIER_ICON, TIER_NAME, WIKI_MODE_OPTIONS, missingTarget, stamp, stillSees } from "./logic";
 import type { CapKey, CapValue, Caps, Choice, ContactWikiMode, HiveMind, Memory, Tier, TargetGroup } from "./logic";
 import { act } from "./data";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/assistant";
 
 /** A person's picture: their initial, a group's people, or a stranger's outline. */
 export function Pic(props: { name?: string | null; group?: boolean; icon?: string; size?: "lg" | "xl" }): JSX.Element {
@@ -231,10 +233,10 @@ export function Pending(props: { live: Live }): JSX.Element {
     <Show when={props.live.waiting()}>
       <div class="aacts aapply">
         <button type="button" class="btn pri" onClick={props.live.apply}>
-          Apply
+          {t("assistant.parts.apply")}
         </button>
         <button type="button" class="btn ghost" onClick={props.live.cancel}>
-          Cancel
+          {t("assistant.w.cancel")}
         </button>
       </div>
     </Show>
@@ -274,43 +276,43 @@ export function DoNow(props: { label: string; "aria-label"?: string; onAct: () =
 // words:start
 
 /** A held attachment's kind in words: "photo", "video", "audio", "file". */
-export const partWordOf = (kind: string): string => (kind === "image" ? "photo" : kind === "video" ? "video" : kind === "audio" ? "audio" : "file");
+export const partWordOf = (kind: string): string => kind === "image" ? t("assistant.held.photo") : kind === "video" ? t("assistant.held.video") : kind === "audio" ? t("assistant.held.audio") : t("assistant.held.file");
 /** The visible line over an attachment from someone not yet approved. */
-export const heldWarning = (kind: string): string => `Untrusted ${partWordOf(kind)}. It could be harmful.`;
+export const heldWarning = (kind: string): string => t("assistant.held.warning", { kind: partWordOf(kind) });
 /** Its button: "Show photo", then "Hide photo". */
-export const heldButton = (kind: string, open: boolean): string => `${open ? "Hide" : "Show"} ${partWordOf(kind)}`;
+export const heldButton = (kind: string, open: boolean): string => t(open ? "assistant.held.hide" : "assistant.held.show", { kind: partWordOf(kind) });
 
 /** The one filled button of a request: it names the choice; under Fine-tune, "Approve". */
-export const approveWord = (tier: "read_only" | "trusted" | "custom"): string => (tier === "custom" ? "Approve" : `Approve as ${tier === "trusted" ? "Trusted" : "Read only"}`);
+export const approveWord = (tier: "read_only" | "trusted" | "custom"): string => (tier === "custom" ? t("assistant.w.approve") : t("assistant.parts.approveAs", { tier: t(tier === "trusted" ? "assistant.tier.trusted" : "assistant.tier.readOnly") }));
 
 /** The comparison's rows: one for each capability, in the order Fine-tune keeps. */
-export const CMP_ROWS: ReadonlyArray<{ key: "auto_reply" | "public_lookups" | "memory" | "run_tools" | "a2a_enabled" | "wiki" | "hive_mind"; name: string }> = [
-  { key: "auto_reply", name: "Auto-reply" },
-  { key: "public_lookups", name: "Public lookups" },
-  { key: "memory", name: "Memory" },
-  { key: "run_tools", name: "Run tools and tasks" },
-  { key: "a2a_enabled", name: "Agent-to-agent communication" },
-  { key: "wiki", name: "Contact wiki" },
-  { key: "hive_mind", name: "Hive mind" },
+export const CMP_ROWS = (): ReadonlyArray<{ key: "auto_reply" | "public_lookups" | "memory" | "run_tools" | "a2a_enabled" | "wiki" | "hive_mind"; name: string }> => [
+  { key: "auto_reply", name: t("assistant.cap.autoReply") },
+  { key: "public_lookups", name: t("assistant.cap.lookups") },
+  { key: "memory", name: t("assistant.cap.memory") },
+  { key: "run_tools", name: t("assistant.cap.tools") },
+  { key: "a2a_enabled", name: t("assistant.a2a") },
+  { key: "wiki", name: t("assistant.cap.wiki") },
+  { key: "hive_mind", name: t("assistant.hiveMind") },
 ];
-export const CMP_CAPTION = "What Read only and Trusted allow";
-const MEMORY_WORDS: Readonly<Record<string, string>> = { off: "Off", read: "Read past memory", store: "Store sessions", read_store: "Read and store" };
+export const CMP_CAPTION = (): string => t("assistant.cap.compare");
+const MEMORY_WORDS: Readonly<Record<string, string>> = { get off() { return t("assistant.w.off"); }, get read() { return t("assistant.cap.memRead"); }, get store() { return t("assistant.cap.memStore"); }, get read_store() { return t("assistant.cap.memBoth"); } };
 /**
  * The contact wiki choices as the comparison says them, beside the presets' other cells: Trusted's "Trusted wikis,
  * edit own" is Fine-tune's "Read trusted, edit own" (`WIKI_MODE_OPTIONS`; this block is read on its own).
  */
-const WIKI_WORDS: Readonly<Record<string, string>> = { off: "Off", own: "Own wiki", all_read_own_write: "Trusted wikis, edit own", all_read_write: "Read & edit trusted" };
+const WIKI_WORDS: Readonly<Record<string, string>> = { get off() { return t("assistant.w.off"); }, get own() { return t("assistant.cap.wikiOwn"); }, get all_read_own_write() { return t("assistant.cap.wikiTrusted"); }, get all_read_write() { return t("assistant.cap.wikiAll"); } };
 /** The hive mind choices' words, as Fine-tune's `HIVE_MIND_OPTIONS` says them. */
-const HIVE_WORDS: Readonly<Record<string, string>> = { off: "Off", with_owner: "With you", trusted_circle: "Trusted circle" };
+const HIVE_WORDS: Readonly<Record<string, string>> = { get off() { return t("assistant.w.off"); }, get with_owner() { return t("assistant.cap.hiveYou"); }, get trusted_circle() { return t("assistant.cap.hiveCircle"); } };
 /** A cell of the comparison: Yes (drawn as a check, read "Yes"), or a word ("No", "Off", "Read and store", "Own wiki"). */
 export function cmpCell(key: string, v: unknown): { yes: boolean; text: string } {
-  if (key === "memory") return { yes: false, text: MEMORY_WORDS[String(v)] ?? "Off" };
-  if (key === "wiki") return { yes: false, text: WIKI_WORDS[String(v)] ?? "Off" };
-  if (key === "hive_mind") return { yes: false, text: HIVE_WORDS[String(v)] ?? "Off" };
-  return v ? { yes: true, text: "Yes" } : { yes: false, text: "No" };
+  if (key === "memory") return { yes: false, text: MEMORY_WORDS[String(v)] ?? t("assistant.w.off") };
+  if (key === "wiki") return { yes: false, text: WIKI_WORDS[String(v)] ?? t("assistant.w.off") };
+  if (key === "hive_mind") return { yes: false, text: HIVE_WORDS[String(v)] ?? t("assistant.w.off") };
+  return v ? { yes: true, text: t("assistant.w.yes") } : { yes: false, text: t("assistant.w.no") };
 }
 /** Whether a cell says the preset does not allow it ("No", "Off"): the quiet ones, in the table and the phone's facts. */
-export const cmpNone = (cell: { text: string }): boolean => cell.text === "No" || cell.text === "Off";
+export const cmpNone = (cell: { text: string }): boolean => cell.text === t("assistant.w.no") || cell.text === t("assistant.w.off");
 
 /** Where it runs, as it stands: the places loading, failed, none to offer, or ready. */
 export type PlacesState = "loading" | "failed" | "none" | "ready";
@@ -320,31 +322,41 @@ export function placesState(groups: number, loading?: boolean, failed?: boolean)
   return groups > 0 ? "ready" : "none";
 }
 export const PLACES_WORDS = {
-  lead: "The machine or sandbox its work runs on.",
-  loading: "Loading places",
-  failed: "Places did not load.",
-  none: "Add a sandbox provider or a machine in Places first.",
-  choose: "Choose",
-  another: "Choose another",
-  add: "Add a place",
-  manage: "Manage in Places",
-  unset: "Choose where it runs.",
+  get lead() { return t("assistant.where.lead"); },
+  get loading() { return t("assistant.where.loading"); },
+  get failed() { return t("assistant.where.failed"); },
+  get none() { return t("assistant.where.none"); },
+  get choose() { return t("assistant.where.choose"); },
+  get another() { return t("assistant.where.another"); },
+  get add() { return t("assistant.where.add"); },
+  get manage() { return t("assistant.where.manage"); },
+  get unset() { return t("assistant.where.unset"); },
 } as const;
 
 /** A pre-approval's page head: "Pre-approved, 6 d left", "Pre-approved, No expiry". */
-export const preapprovedLine = (left: string): string => `Pre-approved, ${left.charAt(0).toLowerCase()}${left.slice(1)}`;
+export const preapprovedLine = (left: string): string => t("assistant.parts.preapproved", { left: `${left.charAt(0).toLowerCase()}${left.slice(1)}` });
 /** An expiry as a button sets it from now: "48 hours from now"; "No expiry" stays. */
-export const expiryWord = (label: string, ms: number | null): string => (ms === null ? label : `${label} from now`);
+export const expiryWord = (label: string, ms: number | null): string => (ms === null ? label : t("assistant.parts.fromNow", { time: label }));
 /** Neither a handle nor a name: the refusal names the channel's own handle ("Add a phone number or a name."). */
 export function noHandleWords(kind: string): string {
-  const what: Record<string, string> = { phone: "a phone number", phone_or_apple_id: "a phone number, an Apple ID", username: "a Telegram username", email: "an email address", any: "a handle" };
-  return `Add ${what[kind] ?? "a handle"} or a name.`;
+  switch (kind) {
+    case "phone":
+      return t("assistant.parts.needPhone");
+    case "phone_or_apple_id":
+      return t("assistant.parts.needApple");
+    case "username":
+      return t("assistant.parts.needTelegram");
+    case "email":
+      return t("assistant.parts.needEmail");
+    default:
+      return t("assistant.parts.needHandle");
+  }
 }
 
 /** A chat row's name: "Open chat with Mara on Telegram"; the owner's own, "Open your chat on Telegram". */
-export const openChatName = (name: string, channel: string, you = false): string => (you ? `Open your chat on ${channel}` : `Open chat with ${name} on ${channel}`);
-export const NO_CHAT = "No chat to open";
-export const PEOPLE_HINT = "A name here only labels them in this group. It does not let them message your assistant one to one.";
+export const openChatName = (name: string, channel: string, you = false): string => (you ? t("assistant.parts.openYours", { channel }) : t("assistant.parts.openChat", { name, channel }));
+export const NO_CHAT = (): string => t("assistant.chat.none");
+export const PEOPLE_HINT = (): string => t("assistant.chat.nameHint");
 
 // words:end
 
@@ -379,12 +391,12 @@ export function AccessChoice(props: { name: string; tier: Choice; caps: Caps; wh
       <div ref={keys} onPointerDown={live.onPointerDown}>
         <SegmentedControl
           class="aseg aacs"
-          aria-label={props.label ?? "Access"}
+          aria-label={props.label ?? t("assistant.access")}
           value={shown()}
           disabled={props.disabled}
           onValueChange={(v: string | null) => v && v !== shown() && (props.live ? live.pick(v) : void props.onTier(v as Choice))}
         >
-          <For each={ACCESS_CHOICES}>{(c) => <SegmentedControlItem value={c.tier}>{c.name}</SegmentedControlItem>}</For>
+          <For each={ACCESS_CHOICES()}>{(c) => <SegmentedControlItem value={c.tier}>{c.name}</SegmentedControlItem>}</For>
         </SegmentedControl>
       </div>
       <Show when={props.live}>
@@ -392,8 +404,8 @@ export function AccessChoice(props: { name: string; tier: Choice; caps: Caps; wh
       </Show>
       <Switch>
         <Match when={props.tier === "custom"}>
-          <ul class="acapl" aria-label="Capabilities">
-            <For each={CAPS_META}>
+          <ul class="acapl" aria-label={t("assistant.cap.name")}>
+            <For each={CAPS_META()}>
               {(m) => (
                 <>
                   <li data-cap={m.key}>
@@ -404,15 +416,15 @@ export function AccessChoice(props: { name: string; tier: Choice; caps: Caps; wh
                       </Show>
                       {/* Kept private is outbound alone: while they still read others (the hive mind, or other wikis), say so. */}
                       <Show when={m.key === "private_from_contacts" && stillSees(props.caps)}>
-                        <span class="aq">{PRIVATE_STILL_SEES}</span>
+                        <span class="aq">{PRIVATE_STILL_SEES()}</span>
                       </Show>
                     </span>
-                    <Switch fallback={<Toggle class="u-switch" checked={!!props.caps[m.key]} disabled={props.disabled} aria-label={`${m.name} for ${props.who}`} onCheckedChange={(on: boolean) => void props.onCap(m.key, on)}><i /></Toggle>}>
+                    <Switch fallback={<Toggle class="u-switch" checked={!!props.caps[m.key]} disabled={props.disabled} aria-label={t("assistant.parts.capFor", { what: m.name, who: props.who })} onCheckedChange={(on: boolean) => void props.onCap(m.key, on)}><i /></Toggle>}>
                       <Match when={m.key === "memory"}>
-                        <Sel value={props.caps.memory} options={MEMORY_OPTIONS} label={`Memory for ${props.who}`} disabled={props.disabled} onChange={(v) => props.onCap("memory", v as Memory)} />
+                        <Sel value={props.caps.memory} options={MEMORY_OPTIONS()} label={t("assistant.parts.memoryFor", { who: props.who })} disabled={props.disabled} onChange={(v) => props.onCap("memory", v as Memory)} />
                       </Match>
                       <Match when={m.key === "wiki"}>
-                        <Sel value={props.caps.wiki} options={WIKI_MODE_OPTIONS} label={`Contact wiki for ${props.who}`} disabled={props.disabled} onChange={(v) => props.onCap("wiki", v as ContactWikiMode)} />
+                        <Sel value={props.caps.wiki} options={WIKI_MODE_OPTIONS()} label={t("assistant.parts.wikiFor", { who: props.who })} disabled={props.disabled} onChange={(v) => props.onCap("wiki", v as ContactWikiMode)} />
                       </Match>
                       <Match when={m.key === "hive_mind"}>
                         <HiveMindChoice value={props.caps.hive_mind} who={props.who} disabled={props.disabled} live={props.live} onPick={(v) => props.onCap("hive_mind", v)} />
@@ -426,8 +438,8 @@ export function AccessChoice(props: { name: string; tier: Choice; caps: Caps; wh
           </ul>
         </Match>
         <Match when={phone()}>
-          <dl class="u-facts acmpf" aria-label={`What ${shown() === "trusted" ? "Trusted" : "Read only"} allows`}>
-            <For each={CMP_ROWS}>
+          <dl class="u-facts acmpf" aria-label={t("assistant.cap.allows", { tier: t(shown() === "trusted" ? "assistant.tier.trusted" : "assistant.tier.readOnly") })}>
+            <For each={CMP_ROWS()}>
               {(r) => {
                 const cell = () => cmpCell(r.key, PRESETS[preset()][r.key]);
                 return (
@@ -442,18 +454,18 @@ export function AccessChoice(props: { name: string; tier: Choice; caps: Caps; wh
         </Match>
         <Match when={true}>
           <table class="us-table acmt">
-            <caption class="u-sr">{CMP_CAPTION}</caption>
+            <caption class="u-sr">{CMP_CAPTION()}</caption>
             <thead>
               <tr>
                 <th scope="col">
-                  <span class="u-sr">Capability</span>
+                  <span class="u-sr">{t("assistant.cap.one")}</span>
                 </th>
                 <For each={["read_only", "trusted"] as const}>
                   {(k) => (
                     <th scope="col" data-on={preset() === k ? "" : undefined}>
-                      {k === "trusted" ? "Trusted" : "Read only"}
+                      {k === "trusted" ? t("assistant.tier.trusted") : t("assistant.tier.readOnly")}
                       <Show when={preset() === k}>
-                        <span class="u-sr">, chosen</span>
+                        <span class="u-sr">{t("assistant.parts.chosen")}</span>
                       </Show>
                     </th>
                   )}
@@ -461,7 +473,7 @@ export function AccessChoice(props: { name: string; tier: Choice; caps: Caps; wh
               </tr>
             </thead>
             <tbody>
-              <For each={CMP_ROWS}>
+              <For each={CMP_ROWS()}>
                 {(r) => (
                   <tr>
                     <th scope="row">{r.name}</th>
@@ -472,7 +484,7 @@ export function AccessChoice(props: { name: string; tier: Choice; caps: Caps; wh
                           <td data-on={preset() === k ? "" : undefined}>
                             <Show when={cell().yes} fallback={<span class={cmpNone(cell()) ? "ano" : undefined}>{cell().text}</span>}>
                               <Ic i="i-check" class="ic" />
-                              <span class="u-sr">Yes</span>
+                              <span class="u-sr">{t("assistant.w.yes")}</span>
                             </Show>
                           </td>
                         );
@@ -509,12 +521,12 @@ function HiveMindChoice(props: { value: HiveMind; who: string; onPick: (v: HiveM
       <div ref={keys} onPointerDown={live.onPointerDown}>
         <SegmentedControl
           class="aseg ahms"
-          aria-label={`Hive mind for ${props.who}`}
+          aria-label={t("assistant.parts.hiveFor", { who: props.who })}
           value={shown()}
           disabled={props.disabled}
           onValueChange={(v: string | null) => v && v !== shown() && (props.live ? live.pick(v) : void props.onPick(v as HiveMind))}
         >
-          <For each={HIVE_MIND_OPTIONS}>{([k, name]) => <SegmentedControlItem value={k}>{name}</SegmentedControlItem>}</For>
+          <For each={HIVE_MIND_OPTIONS()}>{([k, name]) => <SegmentedControlItem value={k}>{name}</SegmentedControlItem>}</For>
         </SegmentedControl>
       </div>
       <Show when={props.live}>
@@ -550,16 +562,16 @@ export function WhereItRuns(props: { name: string; value: string | null; groups:
     <div class={{ awir: true, awrow: !!props.row, awcmp: compact() }} data-state={state()}>
       <Switch>
         <Match when={props.row}>
-          <span class="awrl">{props.heading ?? "Where it runs"}</span>
+          <span class="awrl">{props.heading ?? t("assistant.where.runs")}</span>
         </Match>
         <Match when={compact()}>
           <div class="awir-h">
-            <h3 id={`${id}-h`}>{props.heading ?? "Where it runs"}</h3>
+            <h3 id={`${id}-h`}>{props.heading ?? t("assistant.where.runs")}</h3>
             <Show when={state() !== "none"}>{manage()}</Show>
           </div>
         </Match>
         <Match when={true}>
-          <h3 id={`${id}-h`}>{props.heading ?? "Where it runs"}</h3>
+          <h3 id={`${id}-h`}>{props.heading ?? t("assistant.where.runs")}</h3>
           <p class="aq" id={`${id}-d`}>
             <bdi>{PLACES_WORDS.lead}</bdi>
           </p>
@@ -573,7 +585,7 @@ export function WhereItRuns(props: { name: string; value: string | null; groups:
           </p>
           <div class="aacts">
             <button type="button" class="btn" onClick={() => props.onRetry?.()}>
-              Try again
+              {t("assistant.w.tryAgain")}
             </button>
           </div>
         </Match>
@@ -590,7 +602,7 @@ export function WhereItRuns(props: { name: string; value: string | null; groups:
               missing={missing()}
               options={[]}
               placeholder={state() === "loading" ? PLACES_WORDS.loading : PLACES_WORDS.choose}
-              label={state() === "loading" ? `${props.heading ?? "Where it runs"}: loading places` : (props.heading ?? "Where it runs")}
+              label={state() === "loading" ? t("assistant.where.loadingAt", { heading: props.heading ?? t("assistant.where.runs") }) : (props.heading ?? t("assistant.where.runs"))}
               disabled={props.disabled || state() === "loading"}
               onChange={(v) => (v ? props.onPick(v) : false)}
             />
@@ -667,7 +679,7 @@ export function NameInPlace(props: { shown: string; value: string; save: (text: 
                 <bdi>{props.shown}</bdi>
               </h2>
             </Show>
-            <button type="button" class="ib arn-b" aria-label="Rename" title="Rename" ref={(el) => (pencil = el)} onClick={open}>
+            <button type="button" class="ib arn-b" aria-label={t("assistant.w.rename")} title={t("assistant.w.rename")} ref={(el) => (pencil = el)} onClick={open}>
               <Ic i="i-edit" class="ic" />
             </button>
           </>
@@ -677,7 +689,7 @@ export function NameInPlace(props: { shown: string; value: string; save: (text: 
           ref={(el) => (input = el)}
           class="ainp arn-in"
           type="text"
-          aria-label={props.field ?? "Name"}
+          aria-label={props.field ?? t("assistant.w.name")}
           aria-describedby={why() ? `${wid}-w` : undefined}
           aria-invalid={why() ? "true" : undefined}
           placeholder={props.hold}
@@ -692,7 +704,7 @@ export function NameInPlace(props: { shown: string; value: string; save: (text: 
             else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), close());
           }}
         />
-        <button type="button" class="ib arn-x" aria-label="Cancel" title="Cancel" onPointerDown={(e) => e.preventDefault()} onClick={close}>
+        <button type="button" class="ib arn-x" aria-label={t("assistant.w.cancel")} title={t("assistant.w.cancel")} onPointerDown={(e) => e.preventDefault()} onClick={close}>
           <Ic i="i-x" class="ic" />
         </button>
         <Show when={why()}>
@@ -708,9 +720,9 @@ export function NameInPlace(props: { shown: string; value: string; save: (text: 
 /** Who made a change, as a person reads it. */
 function byWords(by: unknown): string {
   const b = (by ?? {}) as Row;
-  if (b.kind === "member") return "You";
-  if (b.kind === "thread") return "Your agent";
-  if (b.kind === "routine") return "A routine";
+  if (b.kind === "member") return t("assistant.w.you");
+  if (b.kind === "thread") return t("assistant.yourAgent");
+  if (b.kind === "routine") return t("assistant.parts.aRoutine");
   return "";
 }
 
@@ -718,7 +730,7 @@ function byWords(by: unknown): string {
 export function Changes(props: { entries: Row[]; nodes: readonly Row[]; localNode: string | null }): JSX.Element {
   const words = createMemo(() => changeWords(props.nodes, props.localNode));
   return (
-    <Show when={props.entries.length > 0} fallback={<p class="aq"><bdi>None yet.</bdi></p>}>
+    <Show when={props.entries.length > 0} fallback={<p class="aq"><bdi>{t("assistant.noneYet")}</bdi></p>}>
       <ul class="aaud">
         <For each={props.entries} keyed={(e) => str(e.id)}>
           {(e) => (
@@ -730,11 +742,11 @@ export function Changes(props: { entries: Row[]; nodes: readonly Row[]; localNod
                 </Show>
                 <span>{stamp(Number(e().at))}</span>
               </span>
-              <Show when={!e().undone_at} fallback={<span class="aq">Undone</span>}>
+              <Show when={!e().undone_at} fallback={<span class="aq">{t("assistant.undone")}</span>}>
                 <Show when={e().undo && !e().undoes}>
                   <button type="button" class="btn" onClick={() => void undo(str(e().id))}>
                     <Ic i="i-undo" class="ic" />
-                    Undo
+                    {t("assistant.w.undo")}
                   </button>
                 </Show>
               </Show>
@@ -752,12 +764,13 @@ export function Changes(props: { entries: Row[]; nodes: readonly Row[]; localNod
 // Undo when the change can be undone (⌘Z presses it too). Words alone stay 5 seconds; with Undo, 10. Pointed at or
 // focused, it stays until they leave. Only `sayWithUndo` moves the focus to Undo.
 import { focusToastAction, toast as kitToast, updateToast as kitUpdateToast } from "../kit/Toast";
+import { noteAfter } from "../i18n/join";
 
 const ASSISTANT_TOAST = "assistant-status";
 /** The entry an Undo is being sent for: one at a time, so a double press or ⌘Z then a click sends it once. */
 let undoing: string | null = null;
 
-const undoAction = (entry: string) => ({ label: "Undo", keepOpen: true, disabled: undoing === entry, run: () => void undo(entry) });
+const undoAction = (entry: string) => ({ label: t("assistant.w.undo"), keepOpen: true, disabled: undoing === entry, run: () => void undo(entry) });
 
 /**
  * Says what happened, with Undo when the change can be undone, and under it (`note`) what else the change did. A
@@ -774,7 +787,7 @@ export function say(text: string, undoEntry?: string, note?: string): void {
     // One Undo a change: its result replaces this toast.
     actions: undoEntry ? [undoAction(undoEntry)] : [],
   });
-  if (note) announce(`${text}. ${note}`);
+  if (note) announce(noteAfter(text, note));
 }
 /**
  * After a choice on a request (Approve, Block, Revoke, Not them): the result is said (`role="status"`) with Undo, and
@@ -794,9 +807,9 @@ export async function undo(entry: string): Promise<void> {
   let words = "";
   try {
     const r = await act("assistant.audit.undo", { entry });
-    words = r.ok ? "Undone" : r.reason;
+    words = r.ok ? t("assistant.undone") : r.reason;
   } catch {
-    words = "That didn't go through. Try again.";
+    words = t("assistant.parts.failed");
   } finally {
     undoing = null;
   }

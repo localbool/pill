@@ -6,6 +6,10 @@
 // test/secret-bundle.test.mjs builds it and checks it holds nothing of the app.
 //
 //   npx vite build -c vite.secrets.config.ts
+//
+// English alone. With `VITE_PILL_SECRETS_I18N=1` it speaks the app's languages too, by the device's own, each a chunk that
+// comes only where it is spoken. The page has no hub to ask for `feat:i18n_chinese`, so the build says it: off until the
+// app's languages are offered to everyone.
 
 import solid from "@solidjs/vite-plugin";
 import { readFileSync, readdirSync } from "node:fs";
@@ -32,10 +36,14 @@ function ownSprite(): Plugin {
   };
 }
 
+/** Each Chinese whole, by its catalog's name: the page asks for its two namespaces as one file. Neither is in a build that offers none. */
+const CHINESE = ["zh-CN", "zh-TW"].map((l) => ({ name: `secretForm-${l}`, test: new RegExp(`[\\\\/]i18n[\\\\/]catalogs[\\\\/]${l}[\\\\/]`) }));
+
 export default defineConfig({
   root: here("./secrets"),
   publicDir: here("./secrets/public"),
   plugins: [ownSprite(), solid(), buildStamp()],
+  define: { __PILL_SECRETS_I18N__: JSON.stringify(process.env.VITE_PILL_SECRETS_I18N === "1") },
   resolve: {
     alias: [
       { find: /^@pill\/sync\/(.+)$/, replacement: `${here("../sync/src/")}$1.ts` },
@@ -43,6 +51,6 @@ export default defineConfig({
       { find: /^@pill\/sync$/, replacement: here("./secrets/no-sync-index.ts") },
     ],
   },
-  build: { target: "es2022", outDir: here("./dist-secrets"), emptyOutDir: true, sourcemap: false, modulePreload: { polyfill: false } },
+  build: { target: "es2022", outDir: here("./dist-secrets"), emptyOutDir: true, sourcemap: false, modulePreload: { polyfill: false }, rolldownOptions: { output: { codeSplitting: { groups: CHINESE } } } },
   server: { fs: { allow: [here(".."), here("../sync")] } },
 });

@@ -12,6 +12,8 @@ import { isSlowRelay, lineTakesBytes, mayCrossRelay, send } from "../sync";
 import { directUpload, hubPipelinesUploads, relayFragment } from "../files/stream";
 import { altFrom, cleanFilename, imageProblem, uploadRefusal, uploadedAsset } from "./editing";
 import { wikiOfKey } from "../md/imageRef";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 /** A picture the wiki keeps now: its asset and the words it was given. */
 export interface Uploaded {
@@ -24,8 +26,8 @@ export class UploadError extends Error {}
 
 export { UploadStopped };
 
-const LOST = "The picture didn’t upload. Check your connection and try again.";
-const FAILED = "The picture didn’t upload. Try again.";
+const LOST = (): string => t("wiki.pic.connection");
+const FAILED = (): string => t("wiki.pic.notUploaded");
 
 /**
  * How a picture goes up: the line's `send`, whether it may cross a relay now, whether the line carries a file's bytes
@@ -63,16 +65,16 @@ const live: Via = {
 export async function uploadWikiImage(wiki: string, file: File, filename = file.name, opts: { stopped?: () => boolean } = {}, given: Partial<Via> = {}): Promise<Uploaded> {
   const via: Via = { ...live, ...given };
   const of = wikiOfKey(wiki);
-  if (!of) throw new UploadError(FAILED);
+  if (!of) throw new UploadError(FAILED());
   // Nothing invisible and at most the hub's 255 bytes, its extension kept: a name the hub would refuse is never sent.
   filename = cleanFilename(filename, file.type);
   const why = imageProblem({ name: filename, type: file.type, size: file.size });
   if (why) throw new UploadError(why);
-  if (typeof navigator !== "undefined" && navigator.onLine === false) throw new UploadError("You’re offline. Try again once you’re connected.");
+  if (typeof navigator !== "undefined" && navigator.onLine === false) throw new UploadError(t("wiki.pic.offline"));
   // A send that fails (the line gone) is said as such, never as the line's own words.
   const sent: Send = (name, args) =>
     via.send(name, args).catch(() => {
-      throw new UploadError(LOST);
+      throw new UploadError(LOST());
     });
   let kept: string;
   try {
@@ -93,13 +95,13 @@ export async function uploadWikiImage(wiki: string, file: File, filename = file.
   } catch (e) {
     if (e instanceof UploadStopped || e instanceof UploadError) throw e;
     const said = e instanceof Error ? e.message : "";
-    throw new UploadError(/^Couldn't read /.test(said) ? "That picture couldn’t be read" : said || FAILED);
+    throw new UploadError(/^Couldn't read /.test(said) ? t("wiki.pic.unreadable") : said || FAILED());
   }
   if (opts.stopped?.()) throw new UploadStopped(filename);
   const alt = altFrom(filename);
   const a = await sent("wiki.asset_upload", { ...of, attachment: kept, filename, alt });
   if (!a.ok) throw new UploadError(uploadRefusal(a.reason));
   const asset = uploadedAsset(a.output);
-  if (!asset) throw new UploadError(FAILED);
+  if (!asset) throw new UploadError(FAILED());
   return { asset, alt };
 }

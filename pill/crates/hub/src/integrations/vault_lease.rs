@@ -1118,7 +1118,8 @@ pub(crate) mod lent {
             Lent::made(name, thread, &Lent::numbered(items), true).await
         }
 
-        /// As [`Lent::new`], one lease given as each of `envs`.
+        /// As [`Lent::new`], one lease given as each of `envs` (empty: its
+        /// card names no variable).
         pub(crate) async fn given_as(name: &str, thread: &ThreadId, envs: &[&str]) -> Lent {
             let lent = Lent::made(name, thread, &envs.iter().map(|env| (*env).to_owned()).collect::<Vec<_>>(), true).await;
             for lease in &lent.leases {
@@ -1144,10 +1145,11 @@ pub(crate) mod lent {
             let member = Actor::Member { member: owner };
             way.send(member.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
             way.send(member.clone(), None, "thread.create", json!({ "id": thread, "title": "Deploy", "harness": "a-harness" }), vec![]).await.unwrap();
+            let named = |env: &String| (!env.is_empty()).then(|| env.clone());
             let parts: Vec<Value> = envs
                 .iter()
                 .enumerate()
-                .map(|(n, env)| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": format!("Key {n}"), "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": env }))
+                .map(|(n, env)| json!({ "kind": "secret_lease", "vault_integration": "keeper", "item_name": format!("Key {n}"), "target_host": "api.example.com", "ttl_secs": 600, "why": "Rotate the key", "env": named(env) }))
                 .collect();
             let raised = way.send(Actor::Thread { thread: thread.clone() }, None, "ask.raise", json!({ "thread": thread, "title": "Lend the app keys?", "context": "Rotating the app key needs it for a minute; approving lends it to this thread alone.", "blocking": false, "parts": parts }), vec![]).await.unwrap();
             let Output::Raised { ask } = raised.output else { panic!() };
@@ -1160,7 +1162,7 @@ pub(crate) mod lent {
                 secret_leases::admit_answered(&way, &ask).await;
                 let row = secret_leases::ask_of(&way, &ask).await.unwrap();
                 let PartSpec::SecretLease { lease_id: Some(lease_id), .. } = &row.part(&part).unwrap().spec else { panic!() };
-                leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: Some(env.clone()), target_host: Some("api.example.com".into()) });
+                leases.push(LeaseAsk { ask: ask.clone(), lease_id: lease_id.clone(), env: named(env), target_host: Some("api.example.com".into()) });
             }
             Lent { hub, way, member, thread: thread.clone(), leases, dir }
         }
@@ -1883,6 +1885,26 @@ mod tests {
         w.end();
     }
 
+    /// `itm_01MAV3NFW57EHHTM8DWCGA0K3D`: an unlock, a read and a lock of
+    /// OpenBao's all run in the profile's own `HOME`, never the person's,
+    /// where `bao` would find their `~/.vault-token`: a machine too old to
+    /// move it is sent none of them.
+    #[test]
+    fn openbaos_vault_runs_ask_for_the_profiles_own_home() {
+        let entry = catalog().get("openbao").unwrap().clone();
+        let node = NodeId::parse("nod_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
+        let run = vault_run(&VaultHost { kind: VaultKind::OpenBao, entry, profile: None, node, planned: Planned::Unconnected }).unwrap();
+        assert!(run.isolate_home, "{run:?}");
+        for op in [
+            IntegrationOp::VaultUnlock { run: run.clone(), vault_kind: VaultKind::OpenBao, credential: SecretString::new("s.token"), ttl_secs: 1, server: None },
+            IntegrationOp::VaultFetchItem { run: run.clone(), vault_kind: VaultKind::OpenBao, item_name: "secret/app".into(), item_ref: None },
+            IntegrationOp::VaultLock { run: run.clone(), vault_kind: VaultKind::OpenBao },
+        ] {
+            assert!(crate::files::isolate_home_gate(&op, false, "Studio").unwrap_err().contains("update Pill on that machine"));
+            assert!(crate::files::isolate_home_gate(&op, true, "Studio").is_ok());
+        }
+    }
+
     /// F5: locked by the owner while its machine was still opening it: never
     /// shown open after, and locked there again once it did open.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2127,7 +2149,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_jobs_lease_is_given_no_variable_twice_in_any_case() {
         let thread = ThreadId::parse("thr_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
-        let w = Lent::given_as("twice", &thread, &["GH_TOKEN", "GH_TOKEN", "OTHER_TOKEN", "gh_token"]).await;
+        let w = Lent::given_as("twice", &thread, &["GH_TOKEN", "GH_TOKEN", "OTHER_TOKEN", ""]).await;
         // Beside a kept secret.
         for kept in ["GH_TOKEN", "gh_token", "Gh_Token"] {
             let mut args = json!({ "command": "env", "sandbox": {}, "secrets": { kept: "github-token" } });
@@ -2138,8 +2160,10 @@ mod tests {
         // Beside another lease.
         let why = stage_job_leases(&w.way, &thread, "call-1", &w.leases[..2], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
         assert_eq!(why, "`GH_TOKEN` is given twice");
-        // One in small letters is no lease's, whatever is beside it.
-        let why = stage_job_leases(&w.way, &thread, "call-1", &w.leases[3..], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
+        // One in small letters is no lease's, whatever is beside it: a card
+        // naming one is never raised, nor does a job name one of its own.
+        let small = LeaseAsk { env: Some("gh_token".into()), ..w.leases[3].clone() };
+        let why = stage_job_leases(&w.way, &thread, "call-1", &[small], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
         assert!(why.contains("not a variable a leased value may be given as"), "{why}");
         // None was held by those: another command takes them, under names
         // that differ by more than their case.

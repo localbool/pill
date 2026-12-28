@@ -15,6 +15,8 @@ import { Acts } from "./Step";
 import type { Hello, SetupEvent } from "./setupModel";
 import { WORDS, addressWords, newShowButton, openButton, pairNoAnswer, showLeft, startingText, stoppedText, waitingText } from "./setupWords";
 import type { Entry, PairingShow } from "./setupWords";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/assistant";
 
 /** Where "Open ..." goes while waiting: the link itself, Messages with the phrase, or the app's chat. Only a safe scheme. */
 export function openLink(mode: Entry["pairing"]["mode"], show: PairingShow | null, chatUrl: string | null): string | null {
@@ -35,7 +37,7 @@ function stopped(h: Extract<Hello, { kind: "stopped" }>, e: Entry): { text: stri
 export function HelloStep(props: { entry: Entry; hello: Hello; now: number; chatUrl: string | null; dispatch: (ev: SetupEvent) => void; onCancel: () => void; say: (text: string) => void }): JSX.Element {
   const e = () => props.entry;
   const mode = () => e().pairing.mode;
-  const app = () => (mode() === "link_or_code" ? "Telegram" : mode() === "code" ? "Messages" : e().name);
+  const app = () => (mode() === "link_or_code" ? "Telegram" : mode() === "code" ? t("assistant.set.messagesApp") : e().name);
   const cancel = () => (
     <Btn kind={phone() ? "quiet" : ""} onClick={() => props.onCancel()}>
       {WORDS.cancelSetup}
@@ -95,16 +97,16 @@ export function HelloStep(props: { entry: Entry; hello: Hello; now: number; chat
                   <Show when={show()!.to}>
                     {(to) => (
                       <div class="uw-copy">
-                        <span class="uw-copy-l">Text to</span>
-                        <CopyBox value={to()} shown={addressWords(to())} label="Copy the number" />
+                        <span class="uw-copy-l">{t("assistant.set.textTo")}</span>
+                        <CopyBox value={to()} shown={addressWords(to())} label={t("assistant.set.copyNumber")} />
                       </div>
                     )}
                   </Show>
                   <Show when={code()}>
                     {(c) => (
                       <div class="uw-copy">
-                        <span class="uw-copy-l">Phrase</span>
-                        <CopyBox value={c()} label="Copy the phrase" />
+                        <span class="uw-copy-l">{t("assistant.set.phrase")}</span>
+                        <CopyBox value={c()} label={t("assistant.set.copyPhrase")} />
                       </div>
                     )}
                   </Show>
@@ -114,7 +116,7 @@ export function HelloStep(props: { entry: Entry; hello: Hello; now: number; chat
                     {(to) => (
                       <dl class="u-facts uw-fact">
                         <div>
-                          <dt>Bot</dt>
+                          <dt>{t("assistant.set.bot")}</dt>
                           <dd>{to()}</dd>
                         </div>
                       </dl>
@@ -123,8 +125,8 @@ export function HelloStep(props: { entry: Entry; hello: Hello; now: number; chat
                   <Show when={show()!.code}>
                     {(c) => (
                       <div class="uw-copy">
-                        <span class="uw-copy-l">Or send</span>
-                        <CopyBox value={c()} label="Copy the command" />
+                        <span class="uw-copy-l">{t("assistant.set.orSend")}</span>
+                        <CopyBox value={c()} label={t("assistant.set.copyCommand")} />
                       </div>
                     )}
                   </Show>

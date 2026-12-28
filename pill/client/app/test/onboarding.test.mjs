@@ -117,7 +117,10 @@ test("the agent's prompt: the `pill-hub` commands Pill ships, with the hub's own
 
 test("the guide's copy: no mid-dot, em dash or en dash, and pill.dev only as a domain", async () => {
   const d = await load("onboarding/data");
-  const words = JSON.stringify([d.STEPS, d.BEATS, d.FACTS, d.DIAL, d.ASKS, d.DISCS, d.HOME_THREADS, d.OUTCOMES, d.ROLES, d.PLUGS, d.HARNESSES, d.WAYS, d.CHECKS]);
+  // Every word of the guide is the catalog's; the tables hold some by their key.
+  const { onboarding } = await load("i18n/catalogs/en/onboarding");
+  assert.ok(Object.keys(onboarding).length > 300);
+  const words = JSON.stringify([onboarding, d.STEPS, d.BEATS, d.FACTS, d.DIAL, d.ASKS, d.DISCS, d.HOME_THREADS, d.OUTCOMES, d.ROLES, d.PLUGS, d.HARNESSES, d.WAYS, d.CHECKS]);
   assert.doesNotMatch(words, BAD_COPY);
   assert.doesNotMatch(words, /pill\.dev/);
   // The screens' own words too.

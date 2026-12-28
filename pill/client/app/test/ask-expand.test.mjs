@@ -9,6 +9,10 @@
 //   answer, a snooze and a dismissal back to the list, never on into another ask; from a thread's card and back to it,
 //   answered in between; on a finger 44px and no keys; an access request the same; ended by a Quick review and by
 //   leaving.
+// - Home's own Inbox (`#/inbox/home`) kept all the way: the ask opened, expanded, put back, expanded again and closed.
+// - A picked Recommended option: its keycap and its chip one tone, read at AA, in Dark and in Light, as in a Quick review.
+// - An access request's answer bar docked on the pane's foot, as an ask's; another project's row written draws none of its
+//   answers again, and the one under the keyboard keeps the focus.
 // - One way out per view (Back where one is drawn, else Exit), Snooze in the title's row, the title at one height beside
 //   the list and expanded, and the hints dropped whole beside the sync's words.
 // - The keys after an option is clicked with the mouse, here and in a Quick review; S while an answer settles does
@@ -650,6 +654,7 @@ test("an access request: Close and Expand beside the Inbox; expanded, Show besid
   try {
     const { hub } = app;
     const project = world(app, "Access");
+    const other = world(app, "Elsewhere");
     const studio = rows(hub, "node").find((x) => /studio/i.test(String(x.name))) ?? rows(hub, "node")[0];
     cmd(hub, "integration.connect", { integration_id: "github", default_node: studio?.id });
     cmd(hub, "integration.profile_add", { integration_id: "github", name: "Work", account_label: "octo-work", capability_tier: "standard", git: { forge: "github", clone_mode: "ssh", prs_enabled: true } });
@@ -667,17 +672,36 @@ test("an access request: Close and Expand beside the Inbox; expanded, Show besid
       await app.until(`!!${FACE}`, 20_000);
       await app.run(`${FACE}.click()`);
       await app.until(`${BESIDE(id)} && !!${view(id)}.querySelector('.akv-x')`, 10_000);
+      assert.equal(await app.run(`${FACE}.closest('li').classList.contains('akr-op')`), true, "its row marked in the list, as an ask's is");
     };
     await open();
-    await app.run(`(${view(id)}.__was = true, ${view(id)}.querySelectorAll('.um-int-pick input')[1].click(), true)`);
-    const held = async () => assert.deepEqual(await app.run(`({ same: ${view(id)}.__was === true, pick: [...${view(id)}.querySelectorAll('.um-int-pick input')].map((i) => i.checked) })`), { same: true, pick: [false, true, false] });
+    step("its answers an ask's options, the bar docked on the pane's foot and following the answer picked");
+    const bar = `(() => { const v = ${view(id)}, b = v.querySelector(':scope > .akv-a > .akb'), r = b?.getBoundingClientRect(), m = v.getBoundingClientRect(); return b && { foot: Math.round(m.bottom - r.bottom), wide: v.clientWidth - Math.round(r.width), says: b.querySelector('.btn.pri').textContent.trim(), all: v.querySelectorAll('.btn.pri').length, rec: [...v.querySelectorAll('.akq-card .aop-o')].map((o) => !!o.querySelector('.aop-r')) }; })()`;
+    const docked = { foot: 0, wide: 0, all: 1, rec: [true, false, false] };
+    assert.deepEqual(await app.run(bar), { ...docked, says: "Grant to Access" });
+    await app.run(`(${view(id)}.__was = true, ${view(id)}.querySelectorAll('.aop-o input')[1].click(), true)`);
+    await app.until(`${bar}.says === 'Allow once'`, 3_000);
+    const held = async () => assert.deepEqual(await app.run(`({ same: ${view(id)}.__was === true, pick: [...${view(id)}.querySelectorAll('.aop-o input')].map((i) => i.checked) })`), { same: true, pick: [false, true, false] });
+    step("another project's row written twice: the same answers, the second still under the keyboard");
+    await app.run(`(() => { window.__answers = [...${view(id)}.querySelectorAll('.aop-o input')]; window.__answers[1].focus(); return true; })()`);
+    const answers = `(() => { const now = [...${view(id)}.querySelectorAll('.aop-o input')]; return { same: now.map((e, i) => e === window.__answers[i] && e.isConnected), focus: document.activeElement === window.__answers[1] }; })()`;
+    const kept = { same: [true, true, true], focus: true };
+    assert.deepEqual(await app.run(answers), kept, "focused");
+    for (const name of ["Elsewhere again", "Elsewhere still"]) {
+      cmd(hub, "project.rename", { project: other, name });
+      await app.until(`document.querySelector(${J(`.rail button[data-project="${other}"]`)})?.getAttribute('aria-label')?.startsWith(${J(name)})`, 10_000);
+      await app.run(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`);
+      assert.deepEqual(await app.run(answers), kept, `after ${name}`);
+    }
+    await held();
     await expand(app, id);
     await held();
+    assert.deepEqual(await app.run(bar), { ...docked, says: "Allow once" }, "docked as well expanded");
     assert.deepEqual(await app.run(`[...${view(id)}.querySelectorAll('.akv-nav button')].map((b) => b.getAttribute('aria-label'))`), ["Close", "Show beside Inbox"]);
     await app.run(`${view(id)}.querySelector('.akv-col').click()`);
     await app.until(BESIDE(id), 5_000);
     await expand(app, id);
-    await app.run(`(${view(id)}.querySelectorAll('.um-int-pick input')[1].focus(), true)`);
+    await app.run(`(${view(id)}.querySelectorAll('.aop-o input')[1].focus(), true)`);
     await press(app, "Escape");
     await app.until(BESIDE(id), 5_000);
     await held();
@@ -701,6 +725,95 @@ test("an access request: Close and Expand beside the Inbox; expanded, Show besid
     await press(app, "Escape");
     await app.until(ONLY_LIST, 5_000);
     assert.deepEqual(errorsOf(app), []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("from Home's own Inbox: opened, expanded, put back, expanded again and closed, always at #/inbox/home, its list Home's alone", { skip }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  await app.listen();
+  try {
+    const home = made(cmd(app.hub, "thread.create", { title: "House errands", harness: "claude-code" }));
+    const mine = [raise(app, home, "Pick the plumber's day"), raise(app, home, "Pick the piano tuner")];
+    const other = raise(app, newThread(app, world(app, "Elsewhere"), "Launch"), "Pick the launch day");
+    const [id] = mine;
+    const at = async (hash, what) => assert.equal(await app.run(`location.hash`), hash, what);
+    /** Home's two in the list on screen, and never the project's. */
+    const listed = async (what) => assert.deepEqual(await app.run(`${J([...mine, other])}.map((a) => !!${LIST}?.querySelector('li[data-ask-id="' + a + '"]')?.getClientRects().length)`), [true, true, false], what);
+    await app.run(`__pill.go({ project: null, screen: { kind: "needs", home: true } })`);
+    await app.until(`${ONLY_LIST} && !!${LIST}.querySelector(${J(`li[data-ask-id="${id}"]`)})`, 20_000);
+    await at("#/inbox/home", "Home's own Inbox");
+    await listed("Home's alone");
+    step("its row pressed: beside Home's list");
+    await openBeside(app, id);
+    await at(`#/inbox/home/${id}`, "opened");
+    await listed("beside it");
+    step("Expand");
+    await expand(app, id);
+    await at(`#/inbox/home/${id}`, "expanded");
+    step("Show beside Inbox");
+    await app.run(`${view(id)}.querySelector('.akv-col').click()`);
+    await app.until(BESIDE(id), 5_000);
+    await at(`#/inbox/home/${id}`, "put back");
+    await listed("beside it again");
+    step("Expand again, and Close");
+    await expand(app, id);
+    await at(`#/inbox/home/${id}`, "expanded again");
+    await app.run(`${view(id)}.querySelector('.akv-x').click()`);
+    await app.until(ONLY_LIST, 5_000);
+    await at("#/inbox/home", "closed");
+    await listed("Home's list as it was");
+    step("the next one opens beside the list: nothing left expanded");
+    await openBeside(app, mine[1]);
+    await at(`#/inbox/home/${mine[1]}`, "the next");
+    assert.deepEqual(errorsOf(app), []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("a picked Recommended option: its keycap and its chip one tone, a step past the row's, read at AA in Dark and in Light; expanded and in a Quick review", { skip }, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    for (const mode of ["ink", "paper"]) {
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/?mode=${mode}` });
+      await app.until(`typeof __pill !== 'undefined' && document.documentElement.dataset.mode === ${J(mode)} && !!document.querySelector('.col, .main')`, 30_000);
+      const project = world(app, `Tones ${mode}`);
+      const ids = [1, 2].map((n) => raise(app, newThread(app, project, `Tones ${n}`), `Pick the ${mode} day ${n}`));
+      const id = ids[0];
+      // Each colour as the screen paints it, whatever space it is said in.
+      const tones = `(() => {
+        const o = ${view(id)}.querySelector('.akq[data-rq-opt-target] label.aop-o'), cap = getComputedStyle(o, '::after'), rec = getComputedStyle(o.querySelector('.aop-r'));
+        const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+        const px = (v) => { c.clearRect(0, 0, 1, 1); c.fillStyle = v; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data]; };
+        const lum = (p) => p.slice(0, 3).map((x) => (x /= 255) <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4).reduce((s, x, i) => s + x * [0.2126, 0.7152, 0.0722][i], 0);
+        const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+        const row = px(getComputedStyle(o).backgroundColor), cb = px(cap.backgroundColor), rb = px(rec.backgroundColor), ct = px(cap.color), rt = px(rec.color);
+        return { on: o.querySelector('input').checked, key: cap.content, cap: [cb, ct], rec: [rb, rt], row, contrast: ratio(ct, cb), solid: cb[3] };
+      })()`;
+      const check = async (where) => {
+        await blur(app);
+        await press(app, "1");
+        await app.until(`${tones}.on`, 3_000);
+        await sleep(250);
+        const s = await app.run(tones);
+        const say = `${mode}, ${where}: ${J(s)}`;
+        assert.notEqual(s.key, "none", `a keycap: ${say}`);
+        assert.deepEqual(s.cap, s.rec, `one tone, one ink: ${say}`);
+        assert.notDeepEqual(s.cap[0], s.row, `a step off the row: ${say}`);
+        assert.ok(s.solid === 255 && s.contrast >= 4.5, `AA: ${say}`);
+        console.log(`tones: ${say}`);
+      };
+      await inbox(app, project);
+      await openBeside(app, id);
+      await expand(app, id);
+      await check("expanded");
+      assert.equal(await app.run(`__pillReviewQueue.startReviewQueue(${J(project)}, ${J(ids)})`), true);
+      await app.until(`!!${view(id)}?.hasAttribute('data-review-queue') && !!${view(id)}.querySelector('.akq[data-rq-opt-target] label.aop-o')`, 15_000);
+      await check("in a Quick review");
+      await app.run(`(__pillReviewQueue.exitReviewQueue(), true)`);
+    }
   } finally {
     await app.close();
   }

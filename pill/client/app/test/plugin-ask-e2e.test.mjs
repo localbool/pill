@@ -39,13 +39,13 @@ for (const [frame, width, height, finger] of [["desktop", 1440, 900, false], ["p
     try {
       await app.listen();
       if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-      const { asks } = seedPluginAsks(app.hub, app.world.projects[0]);
+      const { asks } = seedPluginAsks(app.hub, app.world.projects[0], ["regionbooks", "staffdesk"]);
       const project = rows(app.hub, "ask").find((a) => a.id === asks.add.id)?.project ?? null;
 
       await app.run(`__pill.go(${J({ project: null, screen: { kind: "needs" } })})`);
       const row = (ask) => `(() => { const e = ${rowOf(ask.id)}; return { text: e.innerText, tick: e.querySelector(${J(TICK)})?.getAttribute('aria-label') ?? null }; })()`;
-      await app.until(rowsShown([asks.add.id, asks.shipyard.id]), 20_000);
-      const [toAdd, toApprove] = [await app.run(row(asks.add)), await app.run(row(asks.shipyard))];
+      // Read as they are found, in one go: while the list still fills in, a row that stands can fold away behind Show more.
+      const [toAdd, toApprove] = await app.until(`${rowsShown([asks.add.id, asks.shipyard.id])} && [${row(asks.add)}, ${row(asks.shipyard)}]`, 20_000);
       assert.match(toApprove.text, /Approve Shipyard[\s\S]*Custom plugin/);
       assert.equal(toApprove.tick, null, "the row to approve ticks nothing");
       assert.equal(toAdd.tick, `Add in test: ${asks.add.title}`, "the row to add keeps its tick");
@@ -94,6 +94,23 @@ for (const [frame, width, height, finger] of [["desktop", 1440, 900, false], ["p
       // A hosted server runs on no machine: its host, and that every machine may use it.
       await open(asks.relaynotes);
       assert.deepEqual((await app.run(read(page(asks.relaynotes.id)))).facts, [["Kind", "MCP server"], ["Runs on", "mcp.example.com"], ["Can do", "Reads and makes changes"], ["Other machines", "Can use it"]]);
+
+      // An address a region fills in says every host's part, and each where else its sign-in goes.
+      for (const [ask, facts] of [
+        [asks.regionbooks, { Address: ["https://books.example.{region.tld}/mcp", "{region.tld} is one of", "com eu com.au"], Addresses: ["Besides the server's own", "accounts.example.org *.example.net"] }],
+        [asks.staffdesk, { Addresses: ["Besides the server's own", "login.example.net id.example.org"] }],
+      ]) {
+        await open(ask);
+        const el = page(ask.id);
+        assert.deepEqual((await app.run(read(el))).facts[1], ["Runs on", "Hosted server"]);
+        await press(el, true);
+        for (const [k, lines] of Object.entries(facts)) {
+          const drawn = await app.run(`[...[...${el}.querySelectorAll('.um-int-tech dt')].find((d) => d.textContent === ${J(k)}).parentElement.querySelectorAll('.um-int-runs-l')].map((l) => l.innerText.replace(/\\s+/g, ' ').trim())`);
+          assert.deepEqual(drawn, lines, k);
+        }
+        assert.equal((await app.run(read(el))).past, 0);
+        assert.deepEqual(await app.run(factsMisread(el)), []);
+      }
 
       // Its card in the thread says the same.
       await app.run(`__pill.go(${J({ project, screen: { kind: "thread", id: asks.shipyard.thread } })})`);

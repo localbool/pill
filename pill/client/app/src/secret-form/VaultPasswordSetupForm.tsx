@@ -8,12 +8,14 @@ import { SecretIntakeError } from "@pill/sync/secretIntake";
 import { Ic } from "./bits";
 import { NewPasswordFields, RecoveryKey } from "./VaultPassword";
 import type { NewPasswordHandle } from "./VaultPassword";
+import { say } from "./say";
 import { vaultRefusal } from "./vaultWords";
+import type { LinkEnd } from "./words";
 
 export function VaultPasswordSetupForm(props: {
   send: (password: string) => Promise<{ recoveryKey: string }>;
-  /** The link is good no more: why, in a title's words. */
-  onOver: (word: string) => void;
+  /** The link is good no more: why. */
+  onOver: (end: LinkEnd) => void;
 }): JSX.Element {
   let fields: NewPasswordHandle | undefined;
   let gone = false;
@@ -53,11 +55,11 @@ export function VaultPasswordSetupForm(props: {
     } catch (e) {
       if (gone) return;
       if (!(e instanceof SecretIntakeError) || !e.refused) setUnsure(true);
-      else if (/on already/i.test(e.message)) props.onOver("Vault password is already on");
-      else if (/expired|was used/i.test(e.message)) props.onOver("Link expired");
+      else if (/on already/i.test(e.message)) props.onOver({ word: say("setup.alreadyOn") });
+      else if (/expired|was used/i.test(e.message)) props.onOver({ over: "expired" });
       else {
         const no = vaultRefusal(e.message);
-        setWhy(no.why === "wait" ? no.words : "Not set. Enter it again");
+        setWhy(no.why === "wait" ? no.words : say("setup.notSet"));
       }
     } finally {
       if (!gone) setBusy(false);
@@ -72,9 +74,9 @@ export function VaultPasswordSetupForm(props: {
         <section class="vf-card u-on-panel" data-state="fault" data-mode="vault_password_setup" aria-labelledby="vf-h">
           <h1 class="vf-t vf-fault" id="vf-h">
             <Ic i="i-fault" class="u-ic" />
-            No answer from your hub
+            {say("setup.noAnswer")}
           </h1>
-          <p class="vf-what">The password may be on. Check Vault in Pill's settings, and make a new recovery key there if it is.</p>
+          <p class="vf-what">{say("setup.mayBeOn")}</p>
         </section>
       }
     >
@@ -86,7 +88,7 @@ export function VaultPasswordSetupForm(props: {
               <Ic i="i-check" class="u-ic" />
             </div>
             <h1 class="vf-t" id="vf-h">
-              Vault password on
+              {say("setup.on")}
             </h1>
           </section>
         }
@@ -96,9 +98,9 @@ export function VaultPasswordSetupForm(props: {
           fallback={
             <section class="vf-card u-on-panel" data-state="form" data-mode="vault_password_setup" aria-labelledby="vf-h">
               <h1 class="vf-t" id="vf-h">
-                Set a Vault password
+                {say("setup.title")}
               </h1>
-              <p class="vf-what">Agents will need it each time they use something in your vault.</p>
+              <p class="vf-what">{say("setup.what")}</p>
               <form
                 class="vf-form"
                 novalidate
@@ -116,7 +118,7 @@ export function VaultPasswordSetupForm(props: {
                 <div class="vf-acts vf-send">
                   <button type="submit" class="u-btn pri wide vpf-pri" aria-disabled={busy() || !filled() ? "true" : undefined} aria-busy={busy() ? "true" : undefined}>
                     <Ic i="i-lock" class="u-ic" />
-                    <span>{busy() ? "Enabling" : "Enable Vault password"}</span>
+                    <span>{say(busy() ? "setup.enabling" : "setup.enable")}</span>
                   </button>
                 </div>
               </form>
@@ -125,7 +127,7 @@ export function VaultPasswordSetupForm(props: {
         >
           <section class="vf-card u-on-panel" data-state="recovery" data-mode="vault_password_setup" aria-labelledby="vf-h" tabindex="-1" ref={focused}>
             <h1 class="vf-t" id="vf-h">
-              Recovery key
+              {say("vault.recoveryKey")}
             </h1>
             <RecoveryKey id="vf-rk" value={key()} saved={saved()} onSaved={setSaved} />
             <div class="vf-acts vf-send">
@@ -139,7 +141,7 @@ export function VaultPasswordSetupForm(props: {
                   setKey("");
                 }}
               >
-                <span>Done</span>
+                <span>{say("done")}</span>
               </button>
             </div>
           </section>

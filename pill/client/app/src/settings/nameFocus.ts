@@ -10,18 +10,35 @@ export const overlayOpen = () =>
  * while (longer while inert), until the name holds it, and only while its page is `still` shown, no overlay is open and
  * the focus is where it was (`on`, before the name was first asked): one the member moved is theirs. `onFrame` keeps the
  * one frame waited for, so whoever draws the page can call it off.
+ *
+ * An overlay open already as it is first asked (⌘K, the browser's Back drawing the page under it; the menu the page was
+ * opened from) keeps the keyboard for as long as it is open, and the while starts once it has closed: the name takes it
+ * from wherever the overlay gave it back to, unless that is on the page itself (`.u-page`), which was drawn after the
+ * overlay opened: a control there is one the member pressed, closing it.
  */
 export function keepAsking(name: () => HTMLElement | undefined, on: Element | null, still: () => boolean, onFrame: (fn: () => void) => void): void {
   if (document.activeElement === name()) return;
-  const start = performance.now();
+  let start = performance.now();
   let end = start + 1500;
+  let under = overlayOpen();
   const hold = () => {
     const el = name();
     const at = document.activeElement;
-    if (at === el || !still() || !el?.isConnected || overlayOpen()) return;
+    if (at === el || !still() || !el?.isConnected) return;
+    if (overlayOpen()) {
+      if (under) onFrame(hold);
+      return;
+    }
+    const now = performance.now();
+    if (under) {
+      under = false;
+      if (at && el.closest(".u-page")?.contains(at)) return;
+      on = at;
+      start = now;
+      end = now + 1500;
+    }
     if (at && at !== document.body && at.isConnected && at !== on) return;
     el.focus({ preventScroll: true });
-    const now = performance.now();
     if (el.closest("[inert]")) end = Math.min(start + 15_000, Math.max(end, now + 1500));
     if (document.activeElement !== el && now < end) onFrame(hold);
   };

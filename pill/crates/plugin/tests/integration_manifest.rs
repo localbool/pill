@@ -9663,6 +9663,22 @@ fn a_kept_profiles_ports_stay_and_a_secrets_name_never_does() {
 /// sits in Everyday & Personal but is a public places API under a key.)
 const PERSONAL: [&str; 11] = ["emails", "vdirsyncer", "wacli", "imessage", "slack", "whoop", "inbody", "uber", "bitwarden", "openbao", "stripe-link"];
 
+/// `itm_01MAV3NFW57EHHTM8DWCGA0K3D`: `bao` given no token uses the one in
+/// `~/.vault-token`, or what a token helper `~/.bao` names prints. OpenBao
+/// lends one approved secret at a time, so its runs have a `HOME` of the
+/// profile's own on macOS too, and `login`, which would keep a token there,
+/// is no agent's. What each level says no longer speaks of a Mac's token.
+#[test]
+fn openbao_never_finds_a_token_kept_on_the_machine() {
+    let openbao = shipped().into_iter().find(|(folder, _)| folder == "openbao").expect("openbao is bundled").1;
+    assert_eq!(openbao.check(None, true), Ok(()));
+    assert_eq!(openbao.auth.flow, Some(integ::AuthFlow::SessionVault));
+    assert!(openbao.profile_spec().isolate_home, "else a run on a Mac acts as the person's own `bao login`, unasked");
+    assert!(openbao.runtime.blocked_subcommands.contains(&vec!["login".to_owned()]));
+    let said = raw_manifest("openbao")["auth"]["permissions"].to_string();
+    assert!(!said.contains("Mac") && !said.contains("saved"), "{said}");
+}
+
 /// A hosted server's triggers, there being any just where `some`: each polls
 /// one of its tools (`mcp_poll`) and runs no command, so none is a CLI's left
 /// over, a stream or a webhook (`mcp_triggers_w2b.rs` and `mcp_triggers_w3g5.rs` hold what each polls).

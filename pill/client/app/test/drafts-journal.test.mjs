@@ -1287,6 +1287,7 @@ const js = (name) => ts.transpileModule(readFileSync(new URL(`../src/${name}.ts`
 const DRAFTS = js("drafts")
   .replace(/from "solid-js"/, `from "${import.meta.resolve("solid-js")}"`)
   .replace(/^import .* from "\.\/attach\/.*$/gm, "")
+  .replace(/^import .* from "\.\/i18n\/t".*$/m, "const t = (key) => key;")
   .replace(/^import .* from "\.\/thread\/slash\/snippets".*$/m, "const clearAllSnippets = () => {};")
   .replace(/from "\.\/draftJournal"/, 'from "./journal.mjs"');
 const JOURNAL = js("draftJournal");

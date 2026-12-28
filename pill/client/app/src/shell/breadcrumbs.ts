@@ -11,6 +11,8 @@
 // It registers itself with the router as it loads (`registerStructure`), so a Back with nothing behind it, a phone's pop
 // and what a move opens under read the same rules. `route.ts` never imports it.
 
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { createSignal, untrack } from "solid-js";
 import type { Row } from "@pill/sync";
 import { UNDER_MAX, beforeFlow, closeTo, hashOf, parentOf, registerStructure, saidUp, type Place, type Under } from "../route";
@@ -338,31 +340,31 @@ function kindWord(p: Place): string {
   const c = p.screen;
   switch (c.kind) {
     case "none":
-      return p.project ? "Project" : "Home";
+      return p.project ? t("common.project") : t("common.home");
     case "thread":
-      return c.lineage ? "Lineage" : c.run ? "Sub-agent" : "Thread";
+      return c.lineage ? t("common.lineage") : c.run ? t("shell.crumb.subAgent") : t("common.thread");
     case "needs":
-      return c.ask ? "Ask" : c.notice ? "Notice" : c.history ? "Inbox history" : "Inbox";
+      return c.ask ? t("common.ask") : c.notice ? t("common.notice") : c.history ? t("shell.crumb.inboxHistory") : t("common.inbox");
     case "runs":
-      return c.id ? "Routine" : "Routines";
+      return c.id ? t("common.routine") : t("common.routines");
     case "outcome":
-      return c.item ? "Task" : "Outcome";
+      return c.item ? t("common.task") : t("common.outcome");
     case "board":
-      return c.post ? "Post" : c.channel ? "Channel" : "Board";
+      return c.post ? t("common.post") : c.channel ? t("shell.crumb.channel") : t("common.board");
     case "wiki":
-      return c.slug ? "Wiki doc" : c.folder ? "Folder" : "Wiki";
+      return c.slug ? t("common.wikiDoc") : c.folder ? t("shell.crumb.folder") : t("common.wiki");
     case "files":
-      return c.path ? "Folder" : c.node ? "Machine" : "Files";
+      return c.path ? t("shell.crumb.folder") : c.node ? t("common.machine") : t("common.files");
     case "deliverable":
-      return "Deliverable";
+      return t("common.deliverable");
     case "assistant":
-      return !c.sel ? "Assistant" : c.tab === "approved" ? "Contact" : c.tab === "lines" ? "Channel" : "Request";
+      return !c.sel ? t("common.assistant") : c.tab === "approved" ? t("common.contact") : c.tab === "lines" ? t("shell.crumb.channel") : t("shell.crumb.request");
     case "chat":
-      return "Chat";
+      return t("shell.crumb.chat");
     case "view":
-      return "View";
+      return t("common.view");
     case "settings-page":
-      return c.area ? "Page" : "Settings";
+      return c.area ? t("shell.crumb.page") : t("common.settings");
     default:
       return placeLabel(p);
   }
@@ -375,33 +377,33 @@ function nameOf(p: Place, rows: Rows): string {
   const said = (): string => rows.saidName?.(p) ?? "";
   switch (c.kind) {
     case "none":
-      return p.project ? (names.project?.(p.project) ?? "") : "Home";
+      return p.project ? (names.project?.(p.project) ?? "") : t("common.home");
     case "thread":
-      if (c.lineage) return "Lineage";
+      if (c.lineage) return t("common.lineage");
       return (c.run ? names.run?.(c.id, c.run) : names.thread?.(c.id)) || said();
     case "needs":
       if (c.ask) return names.ask?.(c.ask) || said();
       if (c.notice) return names.notice?.(c.notice) || said();
-      return inboxHistoryActive(c) ? "Inbox history" : "Inbox";
+      return inboxHistoryActive(c) ? t("shell.crumb.inboxHistory") : t("common.inbox");
     case "runs":
-      return c.id ? names.routine?.(c.id) || said() : "Routines";
+      return c.id ? names.routine?.(c.id) || said() : t("common.routines");
     case "outcome":
       if (c.item) return names.item?.(c.item) || said();
-      return c.id === "other" ? "Other" : names.outcome?.(c.id) || said();
+      return c.id === "other" ? t("common.other") : names.outcome?.(c.id) || said();
     case "deliverable":
       return names.deliverable?.(c.id) || said();
     case "wiki":
       // Under its contact the wiki is just that: the crumb before it says whose.
-      return c.slug || c.folder ? placeLabel(p, names) : "Wiki";
+      return c.slug || c.folder ? placeLabel(p, names) : t("common.wiki");
     case "files":
       if (c.path || !c.node) return placeLabel(p, names);
       return s(rows.row("node", c.node)?.name).trim();
     case "assistant":
-      if (!c.sel) return "Assistant";
-      if (/^you-\d+$/.test(c.sel)) return "You";
+      if (!c.sel) return t("common.assistant");
+      if (/^you-\d+$/.test(c.sel)) return t("common.you");
       return (c.tab === "approved" && names.contact?.(c.sel)) || said();
     case "chat":
-      return /^you-\d+$/.test(c.contact) ? "You" : (names.contact?.(c.contact) ?? "");
+      return /^you-\d+$/.test(c.contact) ? t("common.you") : (names.contact?.(c.contact) ?? "");
     case "view":
       return names.view?.(c.slug, p.project) ?? "";
     default:
@@ -470,7 +472,7 @@ function crumbOf(x: Above, i: number, rows: Rows): Crumb {
     key: x.key ?? (x.to ? hashOf(x.to) : `step ${i}`),
     to: x.to,
     ...(x.run ? { run: x.run } : {}),
-    label: name || (x.to ? kindWord(x.to) : "Back"),
+    label: name || (x.to ? kindWord(x.to) : t("common.back")),
     icon: x.icon ?? (x.to ? iconOf(x.to, rows) : sprite("i-doc")),
     pending: !name,
   };

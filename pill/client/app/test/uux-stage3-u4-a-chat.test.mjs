@@ -18,12 +18,13 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SYNC_FRAMES, load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const UI = { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' };
 const { read } = await load("thread/blocks", SYNC_FRAMES);
 const P = await load("chat/parts", UI);
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const CHAT = source("chat/ChannelChat.tsx");
 const STYLE = source("chat/StyleField.tsx");
 const CSS = source("design/chat.css");
@@ -110,7 +111,7 @@ test("a group member known only by a provider's id: Someone, never the id, as th
   const contacts = [{ id: "ctc_sam", name: "Sam", addresses: [{ channel: "Telegram", address: "5550001", kind: "user_id" }] }];
   const n = { names: new Map([["5550003", "Coach"]]), own: [OWNER_ADDR], contacts };
   // Unnamed, and a Telegram numeric id (kind `user_id`) or WhatsApp's `user:…` (whatever kind): Someone, nothing else.
-  assert.deepEqual(P.memberShown("7123456789", "user_id", n), { name: P.SOMEONE, known: false, handle: "", hold: "" });
+  assert.deepEqual(P.memberShown("7123456789", "user_id", n), { name: P.SOMEONE(), known: false, handle: "", hold: "" });
   assert.deepEqual(P.memberShown("user:4242", "", n), { name: "Someone", known: false, handle: "", hold: "" });
   // Named here, a known contact, or the name the channel sent: that name alone, never the id under it.
   assert.deepEqual(P.memberShown("5550003", "user_id", n), { name: "Coach", known: true, handle: "", hold: "" });
@@ -137,7 +138,7 @@ test("Assistant 3 a group is told apart and is never named by one member's numbe
   assert.equal(P.isGroup(g("Padel"), "Telegram"), false, "a group on the channel this chat is on");
   assert.equal(P.isGroup({ addresses: [{ channel: "iMessage", address: "+1", kind: "phone" }] }), false);
   assert.equal(P.chatTitle(g("Padel Sat 8am"), "iMessage"), "Padel Sat 8am");
-  assert.equal(P.GROUP_CHAT, "Group chat");
+  assert.equal(P.GROUP_CHAT(), "Group chat");
   assert.equal(P.chatTitle(g(""), "iMessage"), "Group chat");
   assert.equal(P.chatTitle(g("chat123456"), "iMessage"), "Group chat", "its own id");
   assert.equal(P.chatTitle(g("+1 (555) 010-0101"), "iMessage"), "Group chat", "a member's number");
@@ -324,7 +325,7 @@ test("Assistant 3 a contact's name and a group's title are renamed in place, nev
   assert.match(CHAT, /const args = renameArgs\(props\.contact, text, was\);\s*if \(!args\) return stopRename\(\);\s*const out = done\(await act\("assistant\.contact\.update", args\)/);
   assert.match(CHAT, /<Show when=\{contact\(\) && !owner\(\) && !blocked\(\)\}>/, "no pencil for the owner");
   assert.match(CHAT, /icon="i-edit"\s+label=\{CHAT_WORDS\.rename\}/);
-  assert.match(CHAT, /<IconBtn icon="i-x" label=\{CHAT_WORDS\.cancel\} onClick=\{\(\) => stopRename\(\)\} \/>/);
+  assert.match(CHAT, /<IconBtn icon="i-x" class="ccno" label=\{CHAT_WORDS\.cancel\} onClick=\{\(\) => stopRename\(\)\} \/>/);
   assert.match(CHAT, /e\.key === "Enter"[^\n]*props\.onSave/);
   assert.match(CHAT, /e\.key === "Escape"[^\n]*props\.onCancel/);
   // A refused save keeps the field and its words, and says the hub's reason.
@@ -338,16 +339,16 @@ test("Assistant 3 a contact's name and a group's title are renamed in place, nev
 // ------------------------------------------------------------ K15: the style menus' second lines
 
 test("K15 How it writes: each choice's sample under its name; As channel, {style} carries its sample; Instructions", () => {
-  assert.match(STYLE, /export const NOT_IN_USE = "Not in use until it has words\.";/);
+  assert.match(STYLE, /export const NOT_IN_USE = \(\): string => "Not in use until it has words\.";/);
   assert.match(STYLE, /export const asChannel = \(inherits: Style \| null \| undefined\): string => `As channel, \$\{presetName\(inherits\?\.preset\)\}`;/);
   assert.match(STYLE, /<span class="pkn">\{asChannel\(props\.inherits\)\}<\/span>\s*<span class="sr">, <\/span>\s*<span class="styx">\{sampleOf\(props\.inherits\?\.preset\)\}<\/span>/);
   assert.match(STYLE, /<span class="pkn">\{p\.name\}<\/span>\s*<span class="sr">, <\/span>\s*<span class="styx">\{p\.example\}<\/span>/);
   assert.match(STYLE, /<span class="styk" aria-hidden="true">\s*Instructions\s*<\/span>/);
-  assert.match(STYLE, /<Show when=\{!words\(\)\}>\s*<p class="styh" id=\{hintId\}>\s*\{NOT_IN_USE\}/);
+  assert.match(STYLE, /<Show when=\{!words\(\)\}>\s*<p class="styh" id=\{hintId\}>\s*\{NOT_IN_USE\(\)\}/);
   // The presets and their samples, as shipped (chat/chat.ts): Custom reads "Your own instructions".
   const chat = source("chat/chat.ts");
-  for (const name of ["Texting", "Casual", "Direct", "Custom"]) assert.match(chat, new RegExp(`name: "${name}"`));
-  assert.match(chat, /value: "custom", name: "Custom", example: "Your own instructions"/);
+  for (const name of ["Texting", "Casual", "Direct", "Custom"]) assert.match(chat, new RegExp(`get name\\(\\) \\{ return "${name}"; \\}`));
+  assert.match(chat, /value: "custom", get name\(\) \{ return "Custom"; \}, get example\(\) \{ return "Your own instructions"; \}/);
 });
 
 // ------------------------------------------------------------ the owner's conversation: only conversations, his own thread current (#32663)

@@ -21,6 +21,10 @@ import type { ModelPick } from "./askEdits";
 import { contextOf } from "./lead";
 import { TRUNCATED, commandOf } from "./native";
 import { effortWord, pickedSpeed, speedWord } from "../kit/modelPick";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import { joinFacts } from "../i18n/join";
+import { factValue } from "./factWords";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const isObj = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
@@ -320,9 +324,9 @@ export function modelWas(f: CardFacts, nameOf: (model: string) => string, harnes
   const then = (l: string) => (f.was[l] && f.was[l] !== f.now[l] && !BY_ITSELF.test(f.was[l]) ? f.was[l] : "");
   // The same model as now, where its row says so; with no row, only what changes is said.
   const model = f.was.Model || f.now.Model || "";
-  const name = !model ? "" : NO_MODEL.test(model) ? "Default model" : NOTHING.test(model) ? "No model" : nameOf(model);
+  const name = !model ? "" : NO_MODEL.test(model) ? t("asks.fact.defaultModel") : NOTHING.test(model) ? t("asks.fact.noModel") : nameOf(model);
   const harness = then("Harness");
-  return [name, harness && harnessOf(harness), effortWord(then("Effort")), then("Speed")].filter(Boolean).join(", ");
+  return joinFacts([name, harness && harnessOf(harness), effortWord(then("Effort")), speedWord(then("Speed")) || factValue(then("Speed"))].filter(Boolean));
 }
 
 /**

@@ -8,6 +8,13 @@ import type { PlainWay } from "../../../sync/src/plainWay";
 /** Where the screens run. */
 export type PlatformKind = "web" | "ios" | "android" | "desktop";
 
+/** A licence text of the app's own: its file's name, what it is listed as, and all its words. */
+export interface AppNotice {
+  file: string;
+  name: string;
+  text: string;
+}
+
 /** A permission as the device reports it: `prompt` when it has not been asked yet (or may be asked again). */
 export type PermissionState = "granted" | "denied" | "prompt";
 
@@ -353,6 +360,13 @@ export interface PlatformBridge {
    * when it could not start; left out where the page asks a hub itself.
    */
   plainWay?(): Promise<PlainWay | null>;
+
+  /**
+   * The licence texts the app carries beside the web client's own (Android: Google Play's app has those inside Google's
+   * libraries). None from an app that has none, or is too old to say; refused by one that could not read its own just then;
+   * left out where there is no such app.
+   */
+  notices?(): Promise<AppNotice[]>;
 
   /** Small secrets (keys, tokens) kept by the device: the Keychain / Keystore on mobile, local storage on the web. */
   vault: {

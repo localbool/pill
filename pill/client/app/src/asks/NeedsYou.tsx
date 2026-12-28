@@ -76,6 +76,9 @@ import { spendAmount } from "./Questions";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { useViews } from "../views/data";
 import { pageAttribution, viaWords } from "../views/model";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import { joinFacts, labelled } from "../i18n/join";
 
 const behind = (a: Row) => Number(a.behind ?? 0);
 /** Most the Inbox waits for its first page of notices (a working set's older ones) before it counts what it holds. */
@@ -102,22 +105,22 @@ function AskRowItem(props: {
   const m = useModel();
   const a = () => props.ask;
   const id = () => str(a().id);
-  const t = () => m.askThreads().get(str(a().thread));
-  const role = useRow("role", () => str(t()?.role) || null);
+  const each = () => m.askThreads().get(str(a().thread));
+  const role = useRow("role", () => str(each()?.role) || null);
   // An ask a View raised is the View's (Sidebar Pages S4): no thread, no role, its title said instead.
   const views = useViews();
   const viaPage = () => pageAttribution(a().raised as Row | null | undefined, views());
-  const who = () => (viaPage() ? viaWords(viaPage()!.title) : cap(str(role()?.name)) || (t()?.project ? "Hive" : ""));
+  const who = () => (viaPage() ? viaWords(viaPage()!.title) : cap(str(role()?.name)) || (each()?.project ? "Hive" : ""));
   const pid = () => m.projectOf(a());
   const proj = () => m.projects().find((p) => str(p.id) === pid());
   /** The ask in a window of its own (Wave N3). */
   const popout = () => askPopoutTarget(id(), pid() || null, str(a().title));
-  const wake = () => snoozedUntil(t(), wakeNow());
+  const wake = () => snoozedUntil(each(), wakeNow());
   const thread = () => str(a().thread);
-  const threadName = () => str(t()?.title) || str(a().title);
+  const threadName = () => str(each()?.title) || str(a().title);
   const settled = () => props.away === "settled";
   /** Its thread pinned now; unknown (no Pin offered) until the thread's row has come, so Undo never unpins a pin. */
-  const pinnedNow = (): boolean | undefined => (t() ? t()?.pinned === true : undefined);
+  const pinnedNow = (): boolean | undefined => (each() ? each()?.pinned === true : undefined);
   /** A long swipe left on an open ask's row: its thread snoozed by Snooze's first preset, said with Undo. */
   const snoozeFirst = () => {
     const p = presets(Date.now())[0];
@@ -142,7 +145,7 @@ function AskRowItem(props: {
   // Computer use to set up: the machine it is on, named where the answer would be.
   const cuaMachine = useRow("node", () => {
     const r = ans();
-    return r && !r.ok && r.why === CUA_ROW ? askMachineNode(a()) || null : null;
+    return r && !r.ok && r.why === CUA_ROW() ? askMachineNode(a()) || null : null;
   });
   const ready = () => {
     const r = ans();
@@ -156,7 +159,7 @@ function AskRowItem(props: {
   const updated = () => ((a().updates as unknown[] | undefined) ?? []).length > 0;
   const waiting = () => updated() || behind(a()) > 0;
   // A Snoozed row says when its thread wakes, after who asked.
-  const l2 = () => [rowWho(who() || (props.showProject || wake() ? "" : unnamedWho(a(), t(), settled())), props.showProject), wake() ? `Until ${wakeLabel(wake()!, wakeNow())}` : ""].filter(Boolean).join(", ");
+  const l2 = () => joinFacts([rowWho(who() || (props.showProject || wake() ? "" : unnamedWho(a(), each(), settled())), props.showProject), wake() ? t("asks.until", { time: wakeLabel(wake()!, wakeNow()) }) : ""].filter(Boolean));
   // When it reached the member (`surfaced_at`), as the list orders it; a row an older hub wrote: when it was raised.
   const when = () => ago(Number(a().surfaced_at ?? (a().raised as Row | undefined)?.at ?? 0) || null);
   let fromTick = false;
@@ -214,7 +217,7 @@ function AskRowItem(props: {
         swipeable(li, {
           off: () => !thread() || fromTick || props.swept,
           full: () => (settled() ? restore(thread()) : snoozeFirst()),
-          fullLead: () => (settled() ? undefined : swipeLeadFull({ thread: thread(), name: threadName(), pinned: pinnedNow(), row: t(), canRead: false })),
+          fullLead: () => (settled() ? undefined : swipeLeadFull({ thread: thread(), name: threadName(), pinned: pinnedNow(), row: each(), canRead: false })),
         });
       }}
     >
@@ -231,16 +234,16 @@ function AskRowItem(props: {
             <bdi>{titleOf(a())}</bdi>
           </span>
           <Show when={madeAt(a()) > props.before(pid())}>
-            <span class="sr">, new</span>
+            <span class="sr">{t("asks.newSr")}</span>
           </Show>
           {/* What waits on it stands with the name it is about, on its baseline: a cell of its own stood on neither line. */}
           <Show when={waiting()}>
             <span class="akr-wt num">
               {/* One isolate for all it says, so right to left it still reads "Updated, 3 behind". */}
               <bdi>
-                <Show when={updated()}>Updated</Show>
+                <Show when={updated()}>{t("asks.updated")}</Show>
                 <Show when={updated() && behind(a()) > 0}>{", "}</Show>
-                <Show when={behind(a()) > 0}>{behind(a())} behind</Show>
+                <Show when={behind(a()) > 0}>{t("asks.behind", { n: behind(a()) })}</Show>
               </bdi>
             </span>
           </Show>
@@ -258,49 +261,49 @@ function AskRowItem(props: {
               <span class="akr-an akr-no">
                 {(() => {
                   // A Settled row names its thread where the answer would be: both of its actions are about that thread.
-                  if (settled()) return thread() && str(t()?.title) ? `In ${str(t()?.title)}` : "";
+                  if (settled()) return thread() && str(each()?.title) ? t("asks.inThread", { thread: str(each()?.title) }) : "";
                   const r = ans();
-                  if (r && !r.ok && r.why === SECRET_ROW)
+                  if (r && !r.ok && r.why === SECRET_ROW())
                     return (
                       <>
                         <Ic i="i-key" class="ic s akr-key" />
-                        {SECRET_ROW}
+                        {SECRET_ROW()}
                       </>
                     );
                   // A sign-in to make: on the ask, or answered by itself once a check passes; never by a tick.
-                  if (r && !r.ok && r.why === CONNECT_ROW)
+                  if (r && !r.ok && r.why === CONNECT_ROW())
                     return (
                       <>
                         <Ic i="i-lock" class="ic s akr-key" />
-                        {CONNECT_ROW}
+                        {CONNECT_ROW()}
                       </>
                     );
                   // What the Vault password answers: typed on the ask, never by a tick.
-                  if (r && !r.ok && r.why === UNLOCK_ROW)
+                  if (r && !r.ok && r.why === UNLOCK_ROW())
                     return (
                       <>
                         <Ic i="i-lock" class="ic s akr-key" />
-                        {UNLOCK_ROW}
+                        {UNLOCK_ROW()}
                       </>
                     );
                   // A card to share as a public link: its terms are read on the ask, never allowed by a tick.
-                  if (r && !r.ok && r.why === SHARE_ROW)
+                  if (r && !r.ok && r.why === SHARE_ROW())
                     return (
                       <>
                         <Ic i="i-link" class="ic s akr-key" />
-                        {SHARE_ROW}
+                        {SHARE_ROW()}
                       </>
                     );
                   // A plugin of the member's own to approve: what it may do is read on the ask, never passed by a tick.
-                  if (r && !r.ok && r.why === PLUGIN_ROW)
+                  if (r && !r.ok && r.why === PLUGIN_ROW())
                     return (
                       <>
                         <Ic i="i-plugin" class="ic s akr-key" />
-                        {PLUGIN_ROW}
+                        {PLUGIN_ROW()}
                       </>
                     );
                   // Computer use to set up on a machine: answered by itself once it is ready, never by a tick.
-                  if (r && !r.ok && r.why === CUA_ROW)
+                  if (r && !r.ok && r.why === CUA_ROW())
                     return (
                       <>
                         <Ic i="i-laptop" class="ic s akr-key" />
@@ -324,7 +327,7 @@ function AskRowItem(props: {
                 </span>
                 <RowCarries answer={r()} />
                 <Show when={props.passed}>
-                  <span class="akr-x akr-solo">One at a time</span>
+                  <span class="akr-x akr-solo">{t("asks.oneAtATime")}</span>
                 </Show>
               </span>
             )}
@@ -360,25 +363,25 @@ function AskRowItem(props: {
       </Show>
       {/* Swiped right: Pin and Unread for the ask's thread (never on a Settled row). */}
       <Show when={thread() && !settled()}>
-        <SwipeLead thread={thread()} name={threadName()} pinned={pinnedNow()} row={t()} canRead={false} />
+        <SwipeLead thread={thread()} name={threadName()} pinned={pinnedNow()} row={each()} canRead={false} />
       </Show>
       <Show when={thread()}>
         <Show when={!settled()} fallback={<ThreadActions id={thread()} project={pid() || null} name={threadName()} wake={wake()} settled />}>
           <span class="ra">
             {/* Its own window (Wave N3), first in the strip: a mouse's on the row's hover or focus, a finger's always. */}
             <Show when={canOpenNewWindow()}>
-              <button type="button" class="u-ib ib akr-pop" aria-label={`Open in new window: ${str(a().title)}`} title="Open in new window" onClick={() => void openInNewWindow(popout())}>
+              <button type="button" class="u-ib ib akr-pop" aria-label={t("asks.openWindowWhat", { title: str(a().title) })} title={t("asks.openWindow")} onClick={() => void openInNewWindow(popout())}>
                 <Ic i="i-open" class="ic s" />
               </button>
             </Show>
-            <SnoozeMenu thread={thread()} until={wake() ?? null} label={`Snooze ${threadName()}`} tile />
+            <SnoozeMenu thread={thread()} until={wake() ?? null} label={t("asks.snoozeWhat", { name: threadName() })} tile />
           </span>
         </Show>
       </Show>
       {/* A Settled row's More, in the tick's slot: "Restore thread", a rule, "Dismiss ask", as its thread will not come
           back to it by itself. */}
       <Show when={settled()}>
-        <AskMoreMenu ask={a()} thread={t()} role={role()} settled restore={thread() || undefined} label={`More: ${str(a().title)}`} onOpen={noteNeighbours} onDone={focusNeighbour} onRestore={focusAfterRestore} focuses={() => true} />
+        <AskMoreMenu ask={a()} thread={each()} role={role()} settled restore={thread() || undefined} label={t("asks.moreWhat", { title: str(a().title) })} onOpen={noteNeighbours} onDone={focusNeighbour} onRestore={focusAfterRestore} focuses={() => true} />
       </Show>
       <Show when={ready()}>
         {(r) => (
@@ -387,7 +390,7 @@ function AskRowItem(props: {
             class="u-ib ib apr"
             data-hold=""
             ref={(el: HTMLButtonElement) => sweepableTick(el)}
-            aria-label={`${r().label}: ${str(a().title)}`}
+            aria-label={labelled(r().label, str(a().title))}
             title={r().label}
             disabled={answering().has(id())}
             onPointerDown={(e) => props.onTickDown(e)}
@@ -450,7 +453,7 @@ function GroupList(props: {
           </ul>
           <Show when={fold().hidden > 0}>
             <button type="button" class="lk sa num" onClick={() => showWhole(props.where, k())}>
-              Show {fold().hidden} more
+              {t("asks.showN", { n: fold().hidden })}
             </button>
           </Show>
         </div>
@@ -509,7 +512,7 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
           <span class="akno-t">
             <bdi>{parts().title || noticeLead(n())}</bdi>
             <Show when={fresh()}>
-              <span class="sr">, new</span>
+              <span class="sr">{t("asks.newSr")}</span>
             </Show>
           </span>
           <Show when={parts().preview}>
@@ -541,7 +544,7 @@ function NoticeRow(props: { where: InboxScopeId; notice: Row; project: string; s
           <bdi>{ago(Number(n().at ?? 0) || null)}</bdi>
         </span>
       </button>
-      <button type="button" class="u-ib ib akno-x" aria-label={`Dismiss: ${noticeLead(n())}`} title="Dismiss" data-k={`x-${id()}`} onClick={() => props.onDismiss(id())}>
+      <button type="button" class="u-ib ib akno-x" aria-label={t("asks.dismissNotice", { notice: noticeLead(n()) })} title={t("asks.w.dismiss")} data-k={`x-${id()}`} onClick={() => props.onDismiss(id())}>
         <Ic i="i-x" class="ic s" />
       </button>
     </li>
@@ -605,13 +608,13 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: (pro
           <button type="button" class="fw" aria-expanded={isOpen() ? "true" : "false"} aria-controls="g-notices" onClick={() => setFold(props.where, k, isOpen())}>
             <Ic i="i-chev" class="ic s" />
             <span class="one">
-              Notices
+              {t("asks.notices")}
               <span class="q num">{props.notices.length}</span>
             </span>
           </button>
         </h2>
         <button type="button" class="btn akno-ca" onClick={clear}>
-          Clear all
+          {t("asks.clearAll")}
         </button>
       </div>
       <Show when={isOpen()}>
@@ -623,7 +626,7 @@ function NoticeGroup(props: { where: string | null; notices: Row[]; before: (pro
           </ul>
           <Show when={fold().hidden > 0}>
             <button type="button" class="lk sa num" onClick={() => showWhole(props.where, k)}>
-              Show {fold().hidden} more
+              {t("asks.showN", { n: fold().hidden })}
             </button>
           </Show>
           {/* Every notice read is shown and the hub holds older ones (a working set): the next page. */}
@@ -660,7 +663,7 @@ function SweepCount(props: { sweep: InboxSweep }): JSX.Element {
                       <Show when={i() > 0}>
                         <span class="swp-s"> · </span>
                       </Show>
-                      <span class="swp-v">{w().verb}</span> <span class="swp-n num">{w().n}</span>
+                      <span class="swp-v">{t(({ Approve: "asks.w.approve", Decline: "asks.w.decline", Answer: "asks.answer" } as const)[w().verb])}</span> <span class="swp-n num">{w().n}</span>
                     </>
                   )}
                 </For>
@@ -718,7 +721,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
     return noticeAbout(n, {
       project,
       threadTitle: str(untrack(m.askThreads).get(thread)?.title) || undefined,
-      projectName: project ? str(untrack(m.projects).find((x) => str(x.id) === project)?.name) || undefined : "Home",
+      projectName: project ? str(untrack(m.projects).find((x) => str(x.id) === project)?.name) || undefined : t("asks.home"),
     });
   });
   // The notices listed here: not dismissed (nor held back for an Undo), in this scope.
@@ -878,7 +881,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   ]);
   // Heard as well as seen. A Quick review's own end takes the focus instead (`ReviewQueueComplete`).
   createEffect(() => clear() && !cleared(), (on, was) => {
-    if (on && !was) announce("All clear");
+    if (on && !was) announce(t("asks.allClear"));
   });
   /** The Inbox says it is cleared, by All clear or by the queue's own panel. */
   const saysClear = () => clear() || !!cleared();
@@ -1077,7 +1080,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
   // Rows that move under the pointer (one answered above them, back with Undo, a group shown whole, a new ask) wait
   // before a press on their tick counts: measured after each change to the list, against where each row stood.
   // Back from what was opened here finds the list where it was scrolled; opened afresh, it is at its top.
-  const kept = keepListScroll(`needs ${where ?? ""}`);
+  const kept = keepListScroll(t("asks.needs", { what: where ?? "" }));
   // All clear, or a cleared queue's panel, stands where the asks were, under the notices: as it comes, on the list come
   // back to or on the one here all along, the list is at its top, wherever it was scrolled, or as little under it as shows
   // all of that where the notices are many (the phone's stands first in a tab of its own). Once for each, as it is first in
@@ -1198,7 +1201,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
               shell puts in a head (the live sessions' pill, `placeIn`) stands after it, never between the two. */}
           <div class="who akn-who">
             <h1 class="tt" tabindex="-1">
-              Inbox
+              {t("asks.inbox")}
             </h1>
             <InboxScopePicker project={where} away={props.away} />
           </div>
@@ -1206,7 +1209,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           <HistoryLink where={where} class="mh-hist" />
           <Show when={waits() > 0}>
             <button type="button" class="btn rq-go" onClick={startQueue}>
-              Quick review
+              {t("asks.queue.quick")}
               <span class="num rq-cnt">{waits()}</span>
             </button>
           </Show>
@@ -1214,7 +1217,7 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
         <SyncOfflineBar />
         <ShownOnce />
         <div class="akn-l" data-pops={canOpenNewWindow() ? "" : undefined} style={{ opacity: comingIn() ? "0" : undefined }} ref={(el: HTMLDivElement) => (setListEl(el), kept(el))}>
-          <Show when={waits() + notices().length + requests().length > 0 || saysClear()} fallback={<p class="nil">{where ? "Nothing here" : <>Nothing in your Inbox</>}</p>}>
+          <Show when={waits() + notices().length + requests().length > 0 || saysClear()} fallback={<p class="nil">{where ? t("asks.nothingHere") : <>{t("asks.nothingInbox")}</>}</p>}>
             <div class="ng">
               {/* Always first (owner, 24 Dec 2026: "Always keep notice at the top"), and first to J and K. */}
               <Show when={notices().length > 0}>
@@ -1258,10 +1261,10 @@ export function NeedsYou(props: { project?: string | null; away?: boolean } = {}
           <Show when={snoozed().length > 0 || settled().length > 0}>
             <div class="ng nya">
               <Show when={snoozed().length > 0}>
-                <GroupList where={where} group={{ k: "snoozed", title: "Snoozed", asks: snoozed() }} open={false} before={before} showProject={!where} cursor={cursor()} sweep={sweep} away="snoozed" />
+                <GroupList where={where} group={{ k: "snoozed", title: t("asks.snoozed"), asks: snoozed() }} open={false} before={before} showProject={!where} cursor={cursor()} sweep={sweep} away="snoozed" />
               </Show>
               <Show when={settled().length > 0}>
-                <GroupList where={where} group={{ k: "settled", title: "Settled", asks: settled() }} open={false} before={before} showProject={!where} cursor={cursor()} sweep={sweep} away="settled" />
+                <GroupList where={where} group={{ k: "settled", title: t("asks.settled"), asks: settled() }} open={false} before={before} showProject={!where} cursor={cursor()} sweep={sweep} away="settled" />
               </Show>
             </div>
           </Show>

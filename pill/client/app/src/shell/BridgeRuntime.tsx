@@ -7,6 +7,8 @@
 import { Show, createEffect, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Json, Row } from "@pill/sync";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { getPlatform, hashFor, setHashOpener } from "../platform";
 import { IN_APP_SURFACE, appLockOn, askSaidHere, createAppLock, followAppLock, pinsReadUnknown, pushWantedFrom, startBridgeRuntime } from "../platform/bridgeRuntime";
 import type { AppLockState, AskLike, BridgeRuntime as Runtime } from "../platform/bridgeRuntime";
@@ -219,7 +221,7 @@ function openShare(s: PendingShare): void {
   placeWhenKnown(s.destination, destinationReads, (to) => {
     handOff(to, shareDraft(s), s.files ?? []);
     // Files the share sheet staged that could not be read back: said once, never silently gone.
-    if ((s.missingFiles ?? 0) > 0) toast({ id: SHARE_MISSING_TOAST, text: "Some shared files couldn't be attached.", tone: "neutral" });
+    if ((s.missingFiles ?? 0) > 0) toast({ id: SHARE_MISSING_TOAST, text: t("shell.share.filesMissing"), tone: "neutral" });
   });
 }
 
@@ -315,10 +317,10 @@ function sayHere(text: string, target?: DeepLinkTarget, body?: string): void {
     // An ask the copy does not hold yet still goes once its ask is on screen (the Inbox), as its full toast would.
     if (id) {
       shownAsks.set(`push-ask-${id}`, { target: target!, thread: null });
-      toast({ id: `push-ask-${id}`, icon: "i-ask", text, subtitle: body, heard, actions: [{ label: "Answer", primary: true, run: () => openTarget(target!) }] });
+      toast({ id: `push-ask-${id}`, icon: "i-ask", text, subtitle: body, heard, actions: [{ label: t("common.answer"), primary: true, run: () => openTarget(target!) }] });
       return;
     }
-    toast({ text, subtitle: body, heard, actions: target ? [{ label: "Open", run: () => openTarget(target) }] : [] });
+    toast({ text, subtitle: body, heard, actions: target ? [{ label: t("common.open"), run: () => openTarget(target) }] : [] });
     return;
   }
   // Read once, as the push comes: the toast is said then and never again, so a thread or role the copy does not hold
@@ -335,8 +337,7 @@ function sayHere(text: string, target?: DeepLinkTarget, body?: string): void {
   const where = project ? str(p.row("project", project)?.name) : "";
   // The ask's own title in plain words, as the notification said it (`kit/plainMarkdown`).
   const title = plainMarkdownTitle(str(ask.title)) || text;
-  const lead = blocks(ask) ? "Blocking ask" : "Ask";
-  const subtitle = who || where ? `${lead}${via ? ` ${who}` : who ? ` from ${who}` : ""}${where ? ` in ${where}` : ""}` : body;
+  const subtitle = who || where ? askLine(blocks(ask), who, !!via, where) : body;
   const src = sourceThread(ask, thread);
   shownAsks.set(`push-ask-${id}`, { target, thread: str(ask.thread) || null });
   toast({
@@ -345,10 +346,18 @@ function sayHere(text: string, target?: DeepLinkTarget, body?: string): void {
     text: title,
     subtitle,
     actions: [
-      { label: "Answer", primary: true, run: () => openTarget(target) },
-      ...(src ? [{ label: "Open thread", phoneLabel: "Thread", quiet: true, run: () => openThread(src.id, src.project, { under: null }) }] : []),
+      { label: t("common.answer"), primary: true, run: () => openTarget(target) },
+      ...(src ? [{ label: t("shell.settle.openThread"), phoneLabel: t("common.thread"), quiet: true, run: () => openThread(src.id, src.project, { under: null }) }] : []),
     ],
   });
+}
+
+/** An ask's second line: whether it blocks, who asked (`via`: the words of the View it came through), and the project. */
+function askLine(blocking: boolean, who: string, via: boolean, where: string): string {
+  const lead = blocking ? "blocking" : "ask";
+  if (!who) return t(`shell.push.${lead}In`, { where });
+  if (via) return where ? t(`shell.push.${lead}ViaIn`, { via: who, where }) : t(`shell.push.${lead}Via`, { via: who });
+  return where ? t(`shell.push.${lead}FromIn`, { who, where }) : t(`shell.push.${lead}From`, { who });
 }
 
 const mobileKind = (k: string) => k === "ios" || k === "android";
@@ -501,9 +510,9 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       open: openTarget,
       askHasPins,
       // One toast however many answers were held back: said again, it stands in for the last, never stacked.
-      onPinnedQuickAnswer: () => toast({ id: PINNED_QUICK_ANSWER_TOAST, text: "Review the pinned file before answering.", tone: "neutral", icon: "i-ask" }),
+      onPinnedQuickAnswer: () => toast({ id: PINNED_QUICK_ANSWER_TOAST, text: t("shell.push.reviewFile"), tone: "neutral", icon: "i-ask" }),
       reply: replyToAssistant,
-      onReplyRefused: (reason) => toast({ id: QUICK_REPLY_REFUSED_TOAST, text: "Reply not sent", subtitle: reason, tone: "fault" }),
+      onReplyRefused: (reason) => toast({ id: QUICK_REPLY_REFUSED_TOAST, text: t("shell.push.replyNotSent"), subtitle: reason, tone: "fault" }),
       // Prefilled, never sent: the composer (or the In-app chat) holds it until the person presses Send.
       openShare,
       // The lock's own state, never the signal (as `isLocked` below): a dictation asked for behind it never starts.
@@ -570,15 +579,15 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     <Show when={lockState().locked}>
       <div class="pd alk" data-mode={mode()} role="dialog" aria-modal="true" aria-labelledby="alk-t">
         <span class="wmk alk-mk" role="img" aria-label="pill.dev" innerHTML={LOCK_LOCKUP} />
-        <h1 id="alk-t">Pill is locked</h1>
+        <h1 id="alk-t">{t("shell.lock.title")}</h1>
         <Show when={lockState().failed}>
           <p class="alk-why" role="status">
-            Couldn't verify it's you. Try again.
+            {t("shell.lock.failed")}
           </p>
         </Show>
         <button type="button" class="btn pri alk-go" disabled={lockState().busy} onClick={() => void lock.unlock()}>
           <Ic i="i-lock" />
-          {lockState().failed ? "Try again" : "Unlock"}
+          {t(lockState().failed ? "common.tryAgain" : "shell.lock.unlock")}
         </button>
       </div>
     </Show>

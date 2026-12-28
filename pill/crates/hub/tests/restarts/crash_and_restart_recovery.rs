@@ -63,11 +63,11 @@ const SIGKILLED: &str = "Claude exited unexpectedly (killed by signal 9)";
 const OUT_OF_MEMORY: &str = "Codex exited unexpectedly (exit code 137): out of memory";
 
 fn crashed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 fn cut() -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 fn entry(thread: &ThreadId, seq: u64, block: u64, body: EntryBody) -> pill_proto::wire::EntryFrame {
@@ -2145,7 +2145,7 @@ async fn a_carry_on_handed_before_a_restart_keeps_the_boot_loop_cap_and_a_stop()
 
 /// The end a node writes for a turn it cut as the hub stopped it.
 fn stopped_by_the_hub() -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the hub stopped the node: the hub is stopping".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the hub stopped the node: the hub is stopping".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// Track C P1-1: a stop's cut that a node replays to a hub started since

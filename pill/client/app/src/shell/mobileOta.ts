@@ -4,6 +4,8 @@
 
 import { createSignal } from "solid-js";
 import { phase as dictation } from "../dictation/record";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 import { toast } from "../kit/Toast";
 import { getPlatform, isConnectOnly } from "../platform";
 import type { OtaState } from "../platform";
@@ -47,7 +49,7 @@ const newPrompter = () =>
     held: () => !byHand && (paused() || dictation() !== "idle" || whatsNewHeld() !== null || wait() !== null),
     apply: () => getPlatform().otaApplyStaged(),
     changed: setPrompt,
-    lost: () => void toast({ text: "Couldn't update", icon: "i-fault" }),
+    lost: () => void toast({ text: t("panels.ota.failed"), icon: "i-fault" }),
     later,
   });
 let prompter = newPrompter();

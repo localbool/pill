@@ -15,6 +15,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { SECRET_FORM, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 
@@ -151,7 +152,10 @@ export function iconControls(text, file = "x.tsx") {
 }
 
 const sources = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? sources(join(dir, e.name)) : e.name.endsWith(".tsx") ? [join(dir, e.name)] : []));
-const every = () => sources(SRC).flatMap((p) => iconControls(readFileSync(p, "utf8"), relative(SRC, p).replaceAll("\\", "/")));
+const named = (p) => relative(SRC, p).replaceAll("\\", "/");
+/** A source with its keys said in English, so a label from a catalog is read as the words it is (`i18n-english.mjs`). */
+const english = (p) => asEnglish(readFileSync(p, "utf8"), named(p).startsWith("secret-form/") ? SECRET_FORM : {});
+const every = () => sources(SRC).flatMap((p) => iconControls(english(p), named(p)));
 const exempt = (c) => EXEMPT.find(([file, cls]) => file === c.file && cls.split(" ").every((w) => new RegExp(`(^|[^\\w-])${w}($|[^\\w-])`).test(c.class)));
 
 test("the guard sees an icon with no words, and tells it from one that shows some", () => {

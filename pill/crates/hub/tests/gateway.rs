@@ -1210,7 +1210,7 @@ async fn a_turn_a_jobs_end_woke_keeps_why_with_its_usage_and_the_next_turn_does_
     // Then a turn the node begins by itself on Claude Code, with no member
     // waiting (Claude Code waking itself when its background work is done):
     // the record makes it a turn, and its usage says so (5.1b).
-    let own = TurnMark::Started { harness: Some("claude-code".into()), model: None, member: false, grant: None };
+    let own = TurnMark::Started { harness: Some("claude-code".into()), model: None, member: false, grant: None, turn_id: None };
     piece(&mut node, mark_piece(&id, 7, own)).await;
     let own_turn = wait("the node's own turn, open in the record", QUICK, || {
         client.thread(&thread).0["turn"].as_str().filter(|turn| *turn != woke_turn && *turn != members_turn).map(str::to_owned)

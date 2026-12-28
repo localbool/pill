@@ -2,6 +2,9 @@
 // (versions, and a release's notes: `releaseNotes.ts`). However many releases a person skipped, they read as one update: one headline, at most four
 // highlights up top, and the rest folded by section, each item once.
 
+import "../i18n/catalogs/en/panels";
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
 import { compareVersions, normalizeVersion, parseVersion } from "./releaseNotes";
 
 export * from "./releaseNotes";
@@ -203,7 +206,7 @@ function synthesize(channel: ReleaseChannel, spanned: WhatsNewRelease[], version
         placed.get(sec.id)!.push(words.get(item.id)!);
       }
   const sections: ComposedSection[] = [];
-  if (overflow.length) sections.push({ id: MORE_HIGHLIGHTS_ID, title: "More highlights", items: overflow, count: overflow.length });
+  if (overflow.length) sections.push({ id: MORE_HIGHLIGHTS_ID, title: t("panels.whatsNew.moreHighlights"), items: overflow, count: overflow.length });
   for (const id of sectionOrder) {
     const items = placed.get(id)!;
     if (items.length) sections.push({ id, title: titles.get(id)!, items, count: items.length });
@@ -280,8 +283,8 @@ export function composeWhatsNew(feed: WhatsNewFeedResponse, opts: ComposeOptions
 /** `v1.6.0`, `v0.1.0-redpill.6`. */
 export const vLabel = (version: string): string => `v${normalizeVersion(version) ?? version}`;
 
-/** A feed's day (`2026-12-09`, or an ISO time) in the reader's words, or "" when it is not one. */
-export function dayLabel(releasedAt: string, locale?: string): string {
+/** A feed's day (`2026-12-09`, or an ISO time) in the reader's words, or "" when it is not one: as the app's language writes it, English as the device does. */
+export function dayLabel(releasedAt: string, locale: string | undefined = localeNow() === "en" ? undefined : localeNow()): string {
   if (!releasedAt) return "";
   const d = /^\d{4}-\d{2}-\d{2}$/.test(releasedAt) ? new Date(`${releasedAt}T12:00:00Z`) : new Date(releasedAt);
   if (Number.isNaN(d.getTime())) return "";
@@ -290,7 +293,7 @@ export function dayLabel(releasedAt: string, locale?: string): string {
 
 /** The line under the headline: the jump it spans, else the day it was released. */
 export function subtitle(view: WhatsNewView, locale?: string): string {
-  if (view.fromVersion && view.releaseCount > 1) return `Updated from ${vLabel(view.fromVersion)} to ${vLabel(view.version)}`;
+  if (view.fromVersion && view.releaseCount > 1) return t("panels.whatsNew.updatedFrom", { from: vLabel(view.fromVersion), to: vLabel(view.version) });
   return dayLabel(view.releasedAt, locale);
 }
 

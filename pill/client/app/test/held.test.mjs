@@ -224,8 +224,8 @@ test("a rewrite while the part is drawn nowhere: the row loses its tick and a se
     globalThis.__copy = { [ask]: row };
     assert.ok(!H.heldNow(ask, "c").changed, "no draw has marked it");
     assert.deepEqual([H.heldAt(ask, "c", 7).changed, H.heldAt(ask, "c", 7).before], [true, 1], "read against the part's own revision");
-    assert.deepEqual(tick(row), { ok: false, why: R.REWRITTEN_ROW }, "no tick: the pick was made on words since rewritten");
-    assert.equal(R.REWRITTEN_ROW, "Check your answer");
+    assert.deepEqual(tick(row), { ok: false, why: R.REWRITTEN_ROW() }, "no tick: the pick was made on words since rewritten");
+    assert.equal(R.REWRITTEN_ROW(), "Check your answer");
     assert.deepEqual(E.expectRev(ask, "c"), { expect_rev: 1 }, "a send never goes with a revision not seen: the hub refuses it");
     assert.deepEqual(E.expectRev(ask, "d"), { expect_rev: 7 }, "a part not rewritten goes as it is");
 
@@ -236,7 +236,7 @@ test("a rewrite while the part is drawn nowhere: the row loses its tick and a se
     H.rowRewrites(row);
     await settle();
     assert.equal(H.heldNow(ask, "c").before, 1, "drawn again: still the revision read before");
-    assert.deepEqual(tick(row), { ok: false, why: R.REWRITTEN_ROW });
+    assert.deepEqual(tick(row), { ok: false, why: R.REWRITTEN_ROW() });
     assert.deepEqual(E.expectRev(ask, "c"), { expect_rev: 1 });
 
     // Refused as rewritten (`sendRow`): the refusal, said on the part, is the look. The next answer goes as it is now.
@@ -287,7 +287,7 @@ test("a file part rewritten while drawn nowhere and its upload going: landed, th
     globalThis.__ups.shift().ok();
     await flush();
     assert.deepEqual([(H.heldNow(ask, "f").files ?? []).map((f) => f.id), H.heldNow(ask, "f").uploading], [["att_seating.pdf"], 0]);
-    assert.deepEqual(tick(rowOf(4)), { ok: false, why: R.REWRITTEN_ROW }, "never \"Your upload\" ticked on words not read");
+    assert.deepEqual(tick(rowOf(4)), { ok: false, why: R.REWRITTEN_ROW() }, "never \"Your upload\" ticked on words not read");
     assert.deepEqual(E.expectRev(ask, "f"), { expect_rev: 1 });
     // The row drawn: marked, the file kept for when the member looks.
     H.rowRewrites(rowOf(4));

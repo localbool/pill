@@ -12,6 +12,8 @@ import "./review-queue.css";
 import { rqEnterHint, rqMatters, rqOptionInputs } from "./reviewQueue";
 import { AllClear } from "./AllClear";
 import { plays } from "../kit/pieces";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 // Kept beside the queue's other selectors (`reviewQueue.ts`, pure, so its tests need no page); said here too.
 export { RQ_KEYS_IGNORED, rqMatters } from "./reviewQueue";
@@ -44,7 +46,7 @@ export function QueueSnooze(props: { thread: string; name: string; menu: SnoozeM
       }}
       presentation={props.phone ? "sheet" : "popover"}
     >
-      <MenuTrigger class={props.class ?? "ib rq-snz"} aria-label="Snooze" title="Snooze (S)">
+      <MenuTrigger class={props.class ?? "ib rq-snz"} aria-label={t("asks.snooze")} title={t("asks.rq.snoozeKey")}>
         <Ic i="i-clock" class="ic s" />
       </MenuTrigger>
       <MenuContent class={props.phone ? "u-menu u-menu-sheet u-on-float rq-snz-m" : "pop upop snz rq-snz-m"} side="bottom" align="end" sideOffset={4} collisionPadding={8}>
@@ -81,23 +83,23 @@ export function ReviewQueueBar(props: {
 }): JSX.Element {
   const share = () => (props.total > 0 ? Math.min(1, Math.max(0, props.current / props.total)) : 0);
   return (
-    <span class="rq-bar" role="group" aria-label="Quick review" data-phone={props.phone ? "" : undefined}>
+    <span class="rq-bar" role="group" aria-label={t("asks.queue.quick")} data-phone={props.phone ? "" : undefined}>
       <Show when={!props.phone}>
-        <span class="rq-name">Quick review</span>
+        <span class="rq-name">{t("asks.queue.quick")}</span>
       </Show>
       <span class="num rq-pos">
-        <span class="sr">Ask </span>
+        <span class="sr">{t("asks.ask")}{" "}</span>
         {props.current}
         <span aria-hidden="true"> / </span>
-        <span class="sr"> of </span>
+        <span class="sr">{" "}{t("asks.rq.of")}{" "}</span>
         {props.total}
       </span>
       <Show when={!props.phone}>
         <span class="rq-step">
-          <button type="button" class="ib rq-prev" aria-label="Previous ask" title="Previous" disabled={!props.canPrev} onClick={() => props.onStep(-1)}>
+          <button type="button" class="ib rq-prev" aria-label={t("asks.view.previous")} title={t("asks.rq.previous")} disabled={!props.canPrev} onClick={() => props.onStep(-1)}>
             <Ic i="i-back" class="ic s" />
           </button>
-          <button type="button" class="ib rq-next" aria-label="Next ask" title="Next" disabled={!props.canNext} onClick={() => props.onStep(1)}>
+          <button type="button" class="ib rq-next" aria-label={t("asks.view.next")} title={t("asks.rq.next")} disabled={!props.canNext} onClick={() => props.onStep(1)}>
             <Ic i="i-forward" class="ic s" />
           </button>
         </span>
@@ -108,12 +110,12 @@ export function ReviewQueueBar(props: {
       <Show
         when={props.phone}
         fallback={
-          <button type="button" class="btn rq-exit" title="Exit (Esc)" onClick={() => props.onExit()}>
-            Exit
+          <button type="button" class="btn rq-exit" title={t("asks.rq.exitKey")} onClick={() => props.onExit()}>
+            {t("asks.rq.exit")}
           </button>
         }
       >
-        <button type="button" class="ib rq-exit" aria-label="Exit quick review" title="Exit" onClick={() => props.onExit()}>
+        <button type="button" class="ib rq-exit" aria-label={t("asks.rq.exitName")} title={t("asks.rq.exit")} onClick={() => props.onExit()}>
           <Ic i="i-x" class="ic s" />
         </button>
       </Show>
@@ -135,14 +137,14 @@ export function SingleAskFocusBar(props: { beside: boolean; onBeside: () => void
       <Show
         when={props.beside}
         fallback={
-          <button type="button" class="btn rq-exit" title="Exit (Esc)" onClick={() => props.onExit()}>
-            Exit
+          <button type="button" class="btn rq-exit" title={t("asks.rq.exitKey")} onClick={() => props.onExit()}>
+            {t("asks.rq.exit")}
           </button>
         }
       >
-        <button type="button" class="btn akv-col" aria-label="Show beside Inbox" title="Show beside Inbox (Esc)" onClick={() => props.onBeside()}>
+        <button type="button" class="btn akv-col" aria-label={t("asks.rq.beside")} title={t("asks.rq.besideKey")} onClick={() => props.onBeside()}>
           <Ic i="i-beside" class="ic s" />
-          <span class="akv-col-w">Show beside Inbox</span>
+          <span class="akv-col-w">{t("asks.rq.beside")}</span>
         </button>
       </Show>
     </span>
@@ -196,7 +198,7 @@ export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; an
           <Show when={seen().options > 1}>
             –<kbd>{seen().options}</kbd>
           </Show>{" "}
-          Pick
+          {t("asks.rq.pick")}
         </span>
       </Show>
       <Show when={props.answerable ? seen().enter : null}>
@@ -208,21 +210,21 @@ export function ReviewQueueKeys(props: { root: () => HTMLElement | undefined; an
       </Show>
       <Show when={props.snoozable}>
         <span>
-          <kbd>S</kbd> Snooze
+          <kbd>S</kbd>{" "}{t("asks.snooze")}
         </span>
       </Show>
       <Show when={props.answerable && seen().note}>
         <span>
-          <kbd>N</kbd> Comment
+          <kbd>N</kbd>{" "}{t("asks.comment")}
         </span>
       </Show>
       <Show when={!props.single}>
         <span>
-          <kbd>←</kbd> <kbd>→</kbd> Move
+          <kbd>←</kbd> <kbd>→</kbd>{" "}{t("asks.view.move")}
         </span>
       </Show>
       <span>
-        <kbd>Esc</kbd> {props.beside ? "Beside Inbox" : "Exit"}
+        <kbd>Esc</kbd> {props.beside ? t("asks.rq.besideShort") : t("asks.rq.exit")}
       </span>
     </p>
   );
@@ -249,9 +251,9 @@ export function ReviewQueueComplete(props: {
   onDone: () => void;
 }): JSX.Element {
   const tokens = createMemo(() => [
-    ...(props.answered > 0 ? [`${props.answered} answered`] : []),
-    ...(props.snoozed > 0 ? [`${props.snoozed} snoozed`] : []),
-    ...(props.dismissed > 0 ? [`${props.dismissed} dismissed`] : []),
+    ...(props.answered > 0 ? [t("asks.rq.answered", { n: props.answered })] : []),
+    ...(props.snoozed > 0 ? [t("asks.rq.snoozed", { n: props.snoozed })] : []),
+    ...(props.dismissed > 0 ? [t("asks.rq.dismissed", { n: props.dismissed })] : []),
   ]);
   // The heading takes the focus once the Inbox has placed its own (two frames on), so the end is read out: whichever one
   // is drawn (an ask that comes meanwhile turns All clear into what is left to review).
@@ -265,16 +267,16 @@ export function ReviewQueueComplete(props: {
     <>
       <Show when={props.waiting > 0}>
         <button type="button" class="btn pri" onClick={() => props.onReview()}>
-          Review {props.waiting} new
+          {t("asks.rq.reviewNew", { n: props.waiting })}
         </button>
       </Show>
       <Show when={props.notices > 0}>
         <button type="button" class="btn" onClick={() => props.onNotices()}>
-          {props.notices === 1 ? "View 1 notice" : `View ${props.notices} notices`}
+          {props.notices === 1 ? t("asks.rq.notice1") : t("asks.rq.notices", { n: props.notices })}
         </button>
       </Show>
       <button type="button" class="btn" onClick={() => props.onDone()}>
-        Done
+        {t("asks.finish")}
       </button>
     </>
   );
@@ -294,10 +296,10 @@ export function ReviewQueueComplete(props: {
       </span>
       <div class="rq-done-b">
         <h2 class="rq-done-h" id="rq-done-h" tabindex="-1" ref={said}>
-          Quick review complete
+          {t("asks.rq.complete")}
         </h2>
         <Show when={tokens().length > 0}>
-          <ul class="rq-done-t" aria-label="Summary">
+          <ul class="rq-done-t" aria-label={t("asks.summary")}>
             <For each={tokens()}>{(t) => <li class="num">{t}</li>}</For>
           </ul>
         </Show>

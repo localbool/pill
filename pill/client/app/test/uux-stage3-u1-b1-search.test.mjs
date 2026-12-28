@@ -7,11 +7,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 import { load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
-const search = read("search/Search.tsx");
+const search = asEnglish(read("search/Search.tsx"));
 const css = read("search/search.css");
 
 // `order.ts` reads the sidebar's rules (`thread/messageable`): compiled with its relative imports.
@@ -311,10 +312,10 @@ test("Discussions and Threads are split by the one rule, then the thread text af
 
 test("Go to Settings opens #/settings at Home and a project's own page in a project; no window", () => {
   assert.doesNotMatch(search, /openSystem/);
-  assert.match(search, /\["Settings", \{ kind: "settings-page" \}\]/);
+  assert.match(search, /\["common\.settings", \{ kind: "settings-page" \}\]/);
   assert.match(search, /go\(project \? settingsAt\("projects", project\) : settingsAt\(\)\)/);
   // Roles is still the project's own page.
-  assert.match(search, /\["Roles", \{ kind: "roles" \}\]/);
+  assert.match(search, /\["common\.roles", \{ kind: "roles" \}\]/);
 });
 
 test("P2-1: a drop that lifted a head by the mouse does not fold it; the click after it is ignored", () => {

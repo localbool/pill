@@ -1169,7 +1169,7 @@ fn recall_terms(query: &str) -> Vec<String> {
 /// Whether a word's last part (`v1.2`: `2`) is matched as the start of a
 /// longer one: at least [`RECALL_PREFIX_FEWEST`] characters, and never a
 /// number (`731` never finds `7311`, nor `2026` every timestamp in it).
-fn prefixes(term: &str) -> bool {
+pub(crate) fn prefixes(term: &str) -> bool {
     let last = term.rsplit(|c: char| !c.is_alphanumeric()).find(|part| !part.is_empty()).unwrap_or("");
     last.chars().count() >= RECALL_PREFIX_FEWEST && !last.chars().all(|c| c.is_ascii_digit())
 }

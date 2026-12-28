@@ -64,6 +64,8 @@ pub const MEMORY_SESSION_FAILS: &str = "memory_session_fails";
 pub const MEMORY_HANGS_ON: &str = "memory_hangs_on";
 /// The setting a stand-in takes so many ms over each write-back under.
 pub const MEMORY_PUSH_MS: &str = "memory_push_ms";
+/// The setting a stand-in takes so many ms over each pull under.
+pub const MEMORY_PULL_MS: &str = "memory_pull_ms";
 
 /// The error `key` names: `code`, `code:detail`, or a provider's own detail.
 fn named_error(settings: &BTreeMap<String, String>, key: &str) -> Option<SyncError> {
@@ -163,6 +165,9 @@ impl VaultSyncAdapter for MemoryAdapter {
     }
 
     async fn pull(&self, req: &PullRequest) -> Result<PullBatch, SyncError> {
+        if let Some(ms) = req.settings.get(MEMORY_PULL_MS).and_then(|ms| ms.parse().ok()) {
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        }
         let mut vault = self.lock();
         if let Some(err) = &vault.fail_with {
             return Err(err.clone());

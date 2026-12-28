@@ -11,13 +11,14 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { atRuleHolding } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 import { load } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
 const SRC = resolve(APP, "src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 const notes = await load("deliverables/notes/notesModel");
 
 // A sheet's style-rule selectors, one per entry: comments out (a quoted `/*` stays), balanced `{…}` blocks rather than

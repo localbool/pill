@@ -217,7 +217,7 @@ async fn a_silent_mid_turn_hang_ends_the_turn_and_retires_the_app_server() {
     );
     assert_watchdog_ended(
         &events,
-        "Codex stopped responding for 0.5 s, so the turn was ended.",
+        "ChatGPT stopped responding for 0.5 s, so the turn was ended.",
     );
     assert!(took >= Duration::from_millis(500), "after the bound: {took:?}");
     assert!(took < Duration::from_secs(3), "{took:?}");
@@ -237,7 +237,7 @@ async fn bookkeeping_without_progress_ends_the_turn_as_stalled() {
     let took = began.elapsed();
     assert_watchdog_ended(
         &events,
-        "Codex stalled without progress for 1.5 s, so the turn was ended.",
+        "ChatGPT stalled without progress for 1.5 s, so the turn was ended.",
     );
     // The keepalives arrived every 0.2 s: the idle bound alone never ran out.
     assert!(took >= Duration::from_millis(1500), "{took:?}");

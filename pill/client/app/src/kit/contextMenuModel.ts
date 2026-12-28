@@ -2,6 +2,7 @@
 // browser's own menu alone, where a menu and its submenu sit inside the window, how the keys walk it, and the long
 // press's clock. No page, no store: `ContextMenu.tsx` draws, `ContextMenuHost.tsx` listens and wires the actions.
 
+import { t } from "../i18n/t";
 import type { CtxKind } from "./contextMenuTargets";
 
 export * from "./contextMenuTargets";
@@ -321,7 +322,7 @@ export function shortId(id: string): string {
 /** A file's kind for its chip, from its name: `PDF`, `DOCX`; `File` with no extension. */
 export function fileKind(name: string): string {
   const m = /\.([A-Za-z0-9]{1,6})$/.exec(name.trim());
-  return m ? m[1]!.toUpperCase() : "File";
+  return m ? m[1]!.toUpperCase() : t("common.file");
 }
 
 /** Words cut to `max` characters at a word's end, with an ellipsis when cut; whitespace runs made one space. */

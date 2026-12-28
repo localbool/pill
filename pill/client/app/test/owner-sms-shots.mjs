@@ -5,7 +5,8 @@
 // and a group's chat with two nothing proves (`group`). Someone pre-approved, where they were to run gone: `gone`;
 // `gone-name`, by name only; `gone-username`, by the username Telegram vouched for; `gone-sms`, by SMS from a number given
 // with no kind, which says the most; `gone-named`, that place's name still known; `gone-chosen`, another chosen;
-// `gone-none`, no other to choose. Not them said of a match another has replaced: `moved`. On the demo's own hub: the same in a group's channel chat (`live-group`, one under a
+// `gone-none`, no other to choose. Not them said of a match another has replaced: `moved`. One by a name
+// the pre-approval has no more, so none: `renamed`. On the demo's own hub: the same in a group's channel chat (`live-group`, one under a
 // name too long for a phone's line), and one in the owner's name, posted to its iMessage channel as a provider would, and
 // held (`live-owner`). At a computer's 1440x900 with a mouse, a tablet's 834x1194 and a phone's 390x844 with a finger, in
 // Ink (dark) and Paper (light). Each is read for words cut or run over, anything past its pane, controls under 44px for a
@@ -55,6 +56,7 @@ const STATES = [
   { name: "gone-none", opts: { claim: "exact", noPlaces: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')` },
   { name: "gone-chosen", opts: { claim: "exact", lostPlace: true }, screen: ask(asId("arq", 4)), part: `${at(".aflag")}?.closest('.ads')`, choose: at(".aflag dd select") },
   { name: "moved", opts: { claim: true, claimMoves: true }, screen: ask(asId("arq", 4)), pick: `[...document.querySelectorAll('.asx .adp .aflag button')].find((b) => b.textContent.trim() === 'Not them')`, part: `${at(".aflag")}?.closest('.ads')`, until: `!!${at(".aflag .aerr")} && ${at(".aflag")}.innerText.includes('Sara B.')` },
+  { name: "renamed", opts: { claim: "renamed" }, screen: ask(asId("arq", 4)), part: at(".adh"), until: `!${at(".aflag")}` },
   // Trusted picked, then nothing scrolled on a phone: what Approve lets in is in sight over it.
   { name: "new-sender", opts: { sms: true }, screen: ask(asId("arq", 1)), pick: `[...document.querySelectorAll('.asx .adp .aacs [data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === 'Trusted')`, part: at('[data-note="sms"]'), also: at('[data-act="approve"]') },
   { name: "senders", opts: { stale: true, sms: true }, screen: ask("new-senders"), part: `${MINE}?.closest('.ads')` },
@@ -82,6 +84,8 @@ const READ = (s, finger) => `(() => {
       if (e.closest('.sr, .u-sr, svg, .by.sms')) continue;
       const b = e.getBoundingClientRect();
       if (!b.width || !b.height) continue;
+      // Kept for a screen reader alone: a phone's bar shows the name instead.
+      if (getComputedStyle(e).clipPath === 'inset(50%)') continue;
       if (b.left < p.left - 1 || b.right > p.right + 1) bad.push('past the pane: ' + e.className);
       if (e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== 'visible') bad.push('cut: ' + e.textContent.trim().slice(0, 40));
     }

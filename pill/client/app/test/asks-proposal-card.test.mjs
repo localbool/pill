@@ -9,9 +9,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const source = (p) => readFileSync(resolve(HERE, "../src", p), "utf8");
+const source = (p) => asEnglish(readFileSync(resolve(HERE, "../src", p), "utf8"));
 const P = await load("asks/proposalFacts");
 const N = await load("asks/native");
 const E = await load("asks/askEdits");
@@ -294,7 +295,7 @@ test("a harness is named, never told by a picture alone", () => {
   assert.match(s, /<bdi class=\{marked\(harness\(\), props\.data\) \? "sr" : "aki-m-q"\}>\{harnessName\(harness\(\)\)\}<\/bdi>/, "to a screen reader; in sight where it has no mark of its own");
   assert.match(s, /markOf\(harness\) !== "i-server" \|\| !!data\.iconOf\(harness\)/);
   assert.equal((s.match(/<HarnessMark /g) ?? []).length, 1, "the role's model and each fallback, drawn by one part");
-  assert.match(source("asks/ProposalEditor.tsx"), /label=\{\(v, r\) => `[^\n]*inHarness\(v, r\)/, "the open field's chip too");
+  assert.match(source("asks/ProposalEditor.tsx"), /label=\{\(v, r\) => labelled\([^\n]*inHarness\(v, r\)/, "the open field's chip too");
 });
 
 // ── Whose rule or role it is (#59468 P1-2) ──────────────────────────────────────────────────────────────────────
@@ -390,12 +391,12 @@ test("Edit puts the keyboard in the first field, a model's chip too; what each f
   assert.match(editor, /find\(":is\(input, textarea, \.aki-f-model button\)"\) \?\? find\("button"\)\)\?\.focus\(\)/);
   const card = source("asks/ProposalCard.tsx");
   for (const label of ["Name", "When to use", "Model", "At once"]) assert.match(card, new RegExp(`\\{ label: "${label}", was: `), label);
-  assert.match(card, /<span class="aki-was">\{w\.label\}<\/span>/);
+  assert.match(card, /<span class="aki-was">\{factLabel\(w\.label\)\}<\/span>/);
 });
 
 test("a name and what a field was keep their own direction beside the page's", () => {
   const s = source("asks/ProposalCard.tsx");
-  for (const kept of ["<bdi>{name()}</bdi>", "<bdi>{theirs().scope}</bdi>", "<bdi>{theirs().what}</bdi>", "<bdi>{w.was}</bdi>", "was <bdi>{wasWords(", "was <bdi>{facts().was.Text}</bdi>", '<bdi class="aki-m-n">{face().name}</bdi>']) assert.ok(s.includes(kept), kept);
+  for (const kept of ["<bdi>{name()}</bdi>", "<bdi>{factValue(theirs().scope)}</bdi>", "<bdi>{theirs().what}</bdi>", "<bdi>{factValue(w.was)}</bdi>", "was <bdi>{factValue(wasWords(", "was <bdi>{facts().was.Text}</bdi>", '<bdi class="aki-m-n">{face().name}</bdi>']) assert.ok(s.includes(kept), kept);
 });
 
 test("every surface draws the card once, in place of the blocks, the words and Edit under them", () => {

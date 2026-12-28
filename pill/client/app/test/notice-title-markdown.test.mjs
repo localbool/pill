@@ -12,9 +12,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"));
 /** The code alone: comments taken out, so a comment that names a thing is never read as doing it. */
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
 const J = JSON.stringify;
@@ -274,9 +275,9 @@ test("Notice Focus, its toast, its brief and its comment read the notice as its 
   assert.match(dismiss, /import \{ noticeSheetParts \} from "\.\/mobileInbox";/);
   assert.match(dismiss, /export function noticeTitle\(text: string\): string \{\s*return noticeSheetParts\(text\)\.title;\s*\}/);
   assert.match(dismiss, /title: noticeTitle\(str\(n\.text\)\) \|\| "Notice",/, "the toast's title is noticeTitle's");
-  // `mobileInbox` names no page: the Inbox's chunk boundary (App.tsx `later`) holds. Its one import is the reader of plain
-  // words, which imports nothing itself.
-  assert.deepEqual(code(read("asks/mobileInbox.ts")).match(/^import .*$/gm), ['import { BLOCK_TAGS as WORD_BLOCK_TAGS, plainMarkdownLine } from "../kit/plainMarkdown";']);
+  // `mobileInbox` names no page: the Inbox's chunk boundary (App.tsx `later`) holds. It imports the reader of plain
+  // words, which imports nothing itself, and what parts two facts in the language the app speaks (`i18n/join.ts`: no words).
+  assert.deepEqual(code(read("asks/mobileInbox.ts")).match(/^import .*$/gm), ['import { BLOCK_TAGS as WORD_BLOCK_TAGS, plainMarkdownLine } from "../kit/plainMarkdown";', 'import { joinFacts } from "../i18n/join";']);
   assert.doesNotMatch(code(read("kit/plainMarkdown.ts")), /^import /m);
 
   const view = code(read("asks/NoticeView.tsx"));

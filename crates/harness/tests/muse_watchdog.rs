@@ -199,7 +199,7 @@ async fn a_silent_mid_turn_hang_ends_the_turn_and_retires_the_host() {
     );
     assert_watchdog_ended(
         &events,
-        "Muse Code stopped responding for 1 s, so the turn was ended.",
+        "Muse stopped responding for 1 s, so the turn was ended.",
     );
     assert!(started.elapsed() >= BOUND, "only after the bound");
     assert_retired(stream, dir.path()).await;
@@ -217,7 +217,7 @@ async fn bookkeeping_alone_stalls_the_turn() {
     let events = until_done(&mut stream).await;
     assert_watchdog_ended(
         &events,
-        "Muse Code stalled without progress for 2 s, so the turn was ended.",
+        "Muse stalled without progress for 2 s, so the turn was ended.",
     );
     assert_retired(stream, dir.path()).await;
 }

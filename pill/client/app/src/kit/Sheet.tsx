@@ -23,6 +23,7 @@ import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from 
 import { refocus } from "../settings/Overlay";
 import { focusLost, focusNow, holdUndo, raisesKeyboard } from "../shell/focusBack";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import { Btn } from "./Button";
 import { fieldId } from "./Field";
 import { addressMoved, addressNow, onAddressChange, phone } from "./frame";
@@ -264,7 +265,7 @@ export function Sheet(props: SheetProps): JSX.Element {
             </Show>
             <DialogTitle id={tid}>{props.title}</DialogTitle>
             <Show when={props.canClose?.() ?? true}>
-              <DialogClose class="u-ib u-sheet-x" aria-label="Close" title="Close" data-tip-keys="Esc">
+              <DialogClose class="u-ib u-sheet-x" aria-label={t("common.close")} title={t("common.close")} data-tip-keys="Esc">
                 <Ic i="i-x" class="u-ic" />
               </DialogClose>
             </Show>
@@ -359,7 +360,7 @@ export function Confirm(props: ConfirmProps): JSX.Element {
           </div>
           <div class="u-sheet-f">
             <Btn ref={(el) => (safe = el)} onClick={() => props.onCancel()}>
-              {props.safe ?? "Cancel"}
+              {props.safe ?? t("common.cancel")}
             </Btn>
             <Show when={props.ok}>
               <Btn kind={props.danger ? "danger" : "pri"} aria-disabled={props.busy ? "true" : undefined} aria-busy={props.busy ? "true" : undefined} onClick={() => !props.busy && props.onOk()}>

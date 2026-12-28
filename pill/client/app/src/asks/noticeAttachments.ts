@@ -3,6 +3,8 @@
 // `MobileInbox`), Notice Focus (`NoticeView`) and the notice's sheet (`NoticeDetailSheet`) alike.
 
 import type { Row } from "@pill/sync";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** The most links one notice carries (`NOTICE_LINKS_MOST`, the hub's own bound). */
 export const NOTICE_LINKS_MOST = 12;
@@ -50,7 +52,7 @@ export function linkName(link: Row): string {
 }
 
 /** A count said as a token: `1 link`, `3 links`. */
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const linksSaid = (n: number) => (n === 1 ? t("asks.link1") : t("asks.links", { n }));
 
 /**
  * A notice's attachments as one line of its row: the first file's name (else the first link's) and short tokens after
@@ -64,15 +66,15 @@ export function noticeAttachLine(i: { files: readonly { name: string }[] | undef
   const files = i.files.length;
   const links = i.links.length;
   if (files > 0) {
-    const tokens = [files === 1 ? (i.cardWord ?? "") : `+${files - 1} more`];
-    if (links > 0) tokens.push(count(links, "link", "links"));
+    const tokens = [files === 1 ? (i.cardWord ?? "") : t("asks.nMore", { n: files - 1 })];
+    if (links > 0) tokens.push(linksSaid(links));
     const kept = tokens.filter(Boolean);
-    return { icon: "i-doc", name: i.files[0]!.name.trim() || "Untitled", tokens: kept, meta: kept.join(", ") };
+    return { icon: "i-doc", name: i.files[0]!.name.trim() || t("asks.w.untitled"), tokens: kept, meta: kept.join(t("asks.listComma")) };
   }
   const first = i.links[0];
   if (!first) return null;
   const name = linkName(first);
   const host = hostOf(safeWeb(first.url) ?? "");
-  const tokens = links > 1 ? [`+${links - 1} more`] : host && host !== name ? [host] : [];
-  return { icon: "i-link", name, tokens, meta: tokens.join(", ") };
+  const tokens = links > 1 ? [t("asks.nMore", { n: links - 1 })] : host && host !== name ? [host] : [];
+  return { icon: "i-link", name, tokens, meta: tokens.join(t("asks.listComma")) };
 }

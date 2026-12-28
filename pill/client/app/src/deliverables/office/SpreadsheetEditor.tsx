@@ -24,9 +24,10 @@
 // Unmerge, frozen panes (sticky rows and columns with a rule where they meet the rest), the font's family and size, and
 // Delete sheet (never the last one shown). Each is one undo step.
 
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { supportsTopLayer } from "@ui-sdk/core";
 import { Toggle } from "@ui-sdk/solid/toggle";
-import { Menu, MenuCheckboxItem, MenuContent, MenuContextTrigger, MenuGroup, MenuGroupLabel, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuShortcut, MenuTrigger } from "@ui-sdk/solid/menu";
+import { Menu, MenuCheckboxItem, MenuContent, MenuContextTrigger, MenuGroup, MenuGroupLabel, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuShortcut, MenuTrigger, createMenuController } from "@ui-sdk/solid/menu";
 import { Menubar } from "@ui-sdk/solid/menubar";
 import { saveFileData } from "../../files/download";
 import { typingIn } from "../../shell/typing";
@@ -506,8 +507,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** The view filter on the sheet in view: columns limited to some values. It hides rows; the file is never changed. */
   const [viewFilter, setViewFilter] = createSignal<ColumnFilter[]>([], { ownedWrite: true });
   const [filterDraft, setFilterDraft] = createSignal<FilterDraft | null>(null, { ownedWrite: true });
-  const [rule, setRule] = createSignal<ListRule | null>(null, { ownedWrite: true });
+  /** Read again at each redraw: the same list again never draws its items anew under the focus. */
+  const [rule, setRule] = createSignal<ListRule | null>(null, { ownedWrite: true, equals: sameData });
   const [ruleOpen, setRuleOpen] = createSignal(false, { ownedWrite: true });
+  /** Whether the cell whose list opened last is wider than the room the heads and panes leave (`listAnchor`). */
+  const [listWide, setListWide] = createSignal(false, { ownedWrite: true });
+  const listMenu = createMenuController();
   /** The cell whose entry a list rule refused last (`aria-invalid`). */
   const [invalid, setInvalid] = createSignal<{ r: number; c: number } | null>(null, { ownedWrite: true });
   const [fillPreview, setFillPreview] = createSignal<Sel | null>(null, { ownedWrite: true });
@@ -572,7 +577,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** True while Find moves to a match on another sheet: that sheet's load keeps the matches. */
   let finding = false;
   /** The latest request of each kind; an answer to an older one is dropped. */
-  const latest = { sheet: 0, cell: 0, stats: 0, list: 0, view: 0, notedLists: 0 };
+  const latest = { sheet: 0, cell: 0, stats: 0, list: 0, view: 0, notedLists: 0, filter: 0 };
 
   const sheet = () => sheets().find((s) => s.index === active()) ?? { index: active(), name: activeName() ?? "Sheet1" };
   const sheetLocked = () => props.api.locked().has(`sheet:${sheet().name}`);
@@ -934,7 +939,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     }
     setSel(next);
     setInvalid(null);
-    setRuleOpen(false);
+    closeList({ r: next.r0, c: next.c0 });
     void loadList(next);
     if (!props.compact) {
       const first = cellAt(Math.min(next.r0, next.r1), Math.min(next.c0, next.c1));
@@ -1022,16 +1027,29 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const cl = proj.client();
     const token = ++latest.list;
     const r = ordered(s);
+    asking = null;
     if (!cl || !typable() || r.r0 !== r.r1 || r.c0 !== r.c1) {
+      closeList();
       setRule(null);
       return;
     }
+    asking = { r: r.r0, c: r.c0 };
     const got = await cl.call("xlsx.listValues", untrack(active), r.r0, r.c0).catch(() => null);
     if (token !== latest.list) return;
+    asking = null;
     const next = got && got.values.length > 0 ? { r: r.r0, c: r.c0, values: got.values, inputs: got.inputs } : null;
+    const was = untrack(rule);
+    const open = untrack(ruleOpen);
+    // Open on a cell left since, or on one with no list any more: closed, never carried over to another cell's.
+    if (open && !(next && was && next.r === was.r && next.c === was.c)) closeList();
+    const inIt = open && inList(document.activeElement);
     setRule(next);
     // Its dropdown shows whole: the cell is scrolled clear of the edge.
     if (next && picked) scrollToCell(next.r, next.c);
+    if (inIt || awaited) flush();
+    // Fewer values than there were, the one with the focus gone: the focus stays in the list.
+    if (inIt && untrack(ruleOpen) && !inList(document.activeElement)) focusValue(document.querySelector<HTMLElement>(".dlv-list-menu"));
+    listRead(r.r0, r.c0, next);
   }
 
   /** What a list rule says of an entry it refuses: its own title and message, else a short summary. */
@@ -1153,13 +1171,166 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     return run;
   }
 
+  /**
+   * The cell's list opened by Alt+ArrowDown, the focus in it (`focusInList`): asked of the menu itself, as `ruleOpen` set
+   * alone opens it and leaves the focus on the cell. A wide cell of which any shows stays where it is across.
+   */
+  function openList(l: { r: number; c: number }) {
+    scrollToCell(l.r, l.c, showsClear(cellEl(l.r, l.c), grid, untrack(frozen)));
+    listKeyed = true;
+    void listMenu.open({ focus: "popup" });
+    // Not opened after all: no key waits for it.
+    setTimeout(() => {
+      if (listKeyed && !listMenu.isOpen()) dropAwaited();
+    });
+  }
+  /** Whether a key opened the list, its focus still to come. */
+  let listKeyed = false;
+  /** The cell whose list is being read (`loadList`). */
+  let asking: { r: number; c: number } | null = null;
+  /**
+   * The cell whose list Alt+ArrowDown asked for, until the focus is in it: a cell just moved to has its list read first,
+   * behind the edit before it. The keys pressed meanwhile (`holdKey`) are the list's, given to it in their order as the
+   * focus comes: left to the grid, they moved off the cell and wrote in others. As `opening`, a pick, another field taking
+   * the focus or Escape lets it go.
+   */
+  let awaited: { r: number; c: number; keys: KeyboardEvent[] } | null = null;
+  function dropAwaited() {
+    listKeyed = false;
+    awaited = null;
+  }
+  /** Alt+ArrowDown: the active cell's own list opened, now or as it is read. False where the cell is known to have none. */
+  function askList(): boolean {
+    const a = untrack(activeAt);
+    const l = untrack(rule);
+    if (!a) return false;
+    const here = !!l && l.r === a.r && l.c === a.c;
+    if (!here && !(asking?.r === a.r && asking.c === a.c)) return false;
+    awaited = { r: a.r, c: a.c, keys: [] };
+    if (here) openList(l);
+    return true;
+  }
+  /** A cell's list read: the one awaited opens; with none to open, Alt+ArrowDown moves down as it does on any other cell. */
+  function listRead(r: number, c: number, l: ListRule | null) {
+    if (!awaited || listKeyed) return;
+    const a = untrack(activeAt);
+    const { keys } = awaited;
+    const stays = awaited.r === r && awaited.c === c && a?.r === r && a.c === c && !cd.open && gridKeepsFocus();
+    if (stays && l) return openList(l);
+    dropAwaited();
+    if (!stays) return;
+    step(1, 0);
+    giveKeys(keys);
+  }
+  /** Whether a key pressed on the grid waits for the list. One with Ctrl or Cmd goes on to what it does. */
+  function holdKey(e: KeyboardEvent): boolean {
+    if (!awaited || e.metaKey || e.ctrlKey) return false;
+    if (e.key.length !== 1 && !/^(Arrow(Down|Up|Left|Right)|Home|End|PageUp|PageDown|Enter|Escape|Tab|Backspace|Delete|F2)$/.test(e.key)) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    // Nothing chosen yet and the list not opening: it never does. Else in its turn, for what was chosen before it.
+    if (e.key === "Escape" && !listKeyed && !awaited.keys.some((k) => k.key === "Enter" || k.key === " ")) dropAwaited();
+    else awaited.keys.push(e);
+    return true;
+  }
+  /**
+   * Keys that waited, each pressed again where the focus is by then: in the list, then on the cells a value chosen leads
+   * to. Those after another Alt+ArrowDown wait for that cell's list in turn; an editor one of them opened takes the rest.
+   */
+  function giveKeys(keys: KeyboardEvent[]) {
+    for (let i = 0; i < keys.length; i++) {
+      flush();
+      if (awaited) return void awaited.keys.push(...keys.slice(i));
+      const { key, code, shiftKey, altKey } = keys[i]!;
+      if (cd.open) {
+        if (key.length === 1) typeDraft(cd.text + key);
+        else if (key === "Escape") cancelInline();
+        else if (key === "Enter" || key === "Tab") {
+          void commitInline();
+          const by = shiftKey ? -1 : 1;
+          step(key === "Enter" ? by : 0, key === "Enter" ? 0 : by);
+        }
+        continue;
+      }
+      const a = untrack(activeAt);
+      const on = document.activeElement;
+      const to = on && (inList(on) || grid?.contains(on)) ? on : focusLost() && a ? cellEl(a.r, a.c) : null;
+      // Another field has the focus: the keys were never its.
+      if (!to) return;
+      to.dispatchEvent(new KeyboardEvent("keydown", { key, code, shiftKey, altKey, bubbles: true, cancelable: true }));
+    }
+  }
+  /** The focus on the value the cell holds, else on the first. */
+  function focusValue(list: HTMLElement | null) {
+    const item = list?.querySelector<HTMLElement>(".mi.is-current") ?? list?.querySelector<HTMLElement>(".mi");
+    if (!list || !item) return;
+    item.focus({ preventScroll: true });
+    // The list alone scrolls to it, never the grid it is drawn in.
+    list.scrollTop = item.offsetTop - (list.clientHeight - item.offsetHeight) / 2;
+  }
+  /** The focus come to a list a key opened goes on to its value, and the keys that waited for it follow. */
+  function focusInList(e: FocusEvent & { currentTarget: HTMLElement }) {
+    const list = e.currentTarget;
+    if (!listKeyed || e.target !== list) return;
+    const keys = awaited?.keys;
+    dropAwaited();
+    focusValue(list);
+    // Once the menu is done giving the focus, and before any other key.
+    if (keys?.length) queueMicrotask(() => giveKeys(keys));
+  }
+  const inList = (el: Element | null) => !!el?.closest(".dlv-list-menu");
+  /** The focus is on nothing, or in a list closing. */
+  const focusLost = () => {
+    const el = document.activeElement;
+    return !el || el === document.body || inList(el);
+  };
+  function onListOpen(open: boolean, how?: { reason?: string; event?: Event }) {
+    if (!open) return closeList(undefined, how);
+    // Opened by its button: the keys go to it by themselves.
+    if (!listKeyed) awaited = null;
+    setListWide(listCellWide());
+    setRuleOpen(true);
+  }
+  /**
+   * The list closed, however it was. Its menu leaves the focus in it after a press elsewhere or a window left, and it went
+   * with the list: it goes back to the cell (`to`, else the active one), nothing scrolled, before the press gives it to
+   * what was pressed; and once more after, where that was nothing that takes it. A field pressed (the formula bar) has it
+   * at once, the caret at its end: the menu keeps a mouse's press from it. A window left may have gone to a frame in the
+   * page, which has the focus only a moment later.
+   */
+  function closeList(to?: { r: number; c: number }, how?: { reason?: string; event?: Event }) {
+    dropAwaited();
+    if (!untrack(ruleOpen)) return;
+    setRuleOpen(false);
+    const pressed = how?.reason === "outside-press" ? (how.event?.target as Element | null | undefined) : null;
+    const field = pressed?.closest?.<HTMLInputElement>("input, textarea, select, [contenteditable]");
+    if (field && field !== document.activeElement) {
+      // Before the focus, whose handler reads it. A field with no caret has null here.
+      if (typeof field.selectionStart === "number") field.setSelectionRange(field.value.length, field.value.length);
+      field.focus({ preventScroll: true });
+    }
+    const back = (at = untrack(activeAt)) => {
+      if (at && !cd.open && focusLost()) cellEl(at.r, at.c)?.focus({ preventScroll: true });
+    };
+    if (how?.reason !== "window-blur") back(to);
+    setTimeout(() => {
+      if (!untrack(ruleOpen)) back();
+    });
+  }
+
   /** A value chosen from the cell's list: committed as typed. */
   function chooseFromList(i: number) {
     const l = rule();
     const input = l?.inputs[i];
     if (!l || input === undefined || !typable()) return;
-    setRuleOpen(false);
-    void commitAt(l.r, l.c, input, true).then(() => refocusCell(l.r, l.c));
+    closeList(l);
+    const index = active();
+    void commitAt(l.r, l.c, input, true).then(() => {
+      // Landed late, the next cell may be in hand, its list open, or this one's again: the focus is left to them.
+      const a = untrack(activeAt);
+      if (untrack(active) !== index || a?.r !== l.r || a.c !== l.c || cd.open || awaited || untrack(ruleOpen)) return;
+      if (focusLost() || cellEl(l.r, l.c)?.contains(document.activeElement)) refocusCell(l.r, l.c);
+    });
   }
 
   const commitBar = () => {
@@ -1367,12 +1538,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     });
   /** The focus back in the grid after a menu: a cell of which any shows is `still`; one out of sight is revealed as ever. */
   const refocusCell = (r: number, c: number) => focusGridCell(r, c, showsClear(cellEl(r, c), grid, untrack(frozen)));
-  const scrollToCell = (r: number, c: number) =>
+  /** `still`: as `focusGridCell`'s. */
+  const scrollToCell = (r: number, c: number, still = false) =>
     queueMicrotask(() => {
       const el = cellEl(r, c);
       if (!el) return;
-      if (asBefore(r, c)) return oldCall(el, () => el.scrollIntoView({ block: "nearest", inline: "nearest" }));
-      watchReveal(el, "nearest");
+      if (asBefore(r, c)) return oldCall(el, () => el.scrollIntoView({ block: "nearest", inline: "nearest" }), still);
+      watchReveal(el, "nearest", undefined, still);
     });
   /**
    * The cell a pointer pressed last (`r:c`, as `data-cell`), or let a fill go on, until a key is pressed anywhere or
@@ -1776,6 +1948,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   const onGridKey = (e: KeyboardEvent) => {
     // A key in a cell's list is the list's alone: it is drawn in the grid, and lets its keys go on to it.
     if (cd.open || (e.target instanceof Element && e.target.closest(".dlv-list-menu"))) return;
+    if (holdKey(e)) return;
     const mod = e.metaKey || e.ctrlKey;
     // Sheets' shortcuts: Cmd/Ctrl+B, I, U, Shift+X; Z, Shift+Z, Y; F; \ (clear formatting).
     // A key the grid acts on is the grid's alone (Review 1 P1-4): never also the Sidebar's Cmd/Ctrl+\, the surface's
@@ -1812,11 +1985,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       if (k) void runFill(k.source, k.target);
       return;
     }
-    if (e.altKey && e.key === "ArrowDown" && rule() && typable()) {
+    if (e.altKey && e.key === "ArrowDown" && typable() && askList()) {
       e.preventDefault();
-      const l = rule()!;
-      scrollToCell(l.r, l.c);
-      setRuleOpen(true);
       return;
     }
     if (e.key === "Escape" && opening) {
@@ -2227,49 +2397,90 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   /** Opens a column's filter list: the values it shows, those kept now (all, until filtered). */
   async function openFilter(col: number) {
     const cl = proj.client();
+    const token = ++latest.filter;
     setFilterDraft(null);
     if (!cl || !Number.isInteger(col)) return;
     const got = await cl.call("xlsx.filterValues", untrack(active), col).catch(() => null);
-    if (!got) return;
+    // Another column's list asked for meanwhile, or this one closed.
+    if (!got || token !== latest.filter) return;
     const mine = untrack(viewFilter).find((f) => f.col === col);
     const f = untrack(sheetFilter);
     const head = f ? (cellAt(f.range.r0, col)?.[1] ?? "").trim() : "";
     setFilterDraft({ col, head, values: got.values, keep: new Set(mine ? [...mine.keep] : got.values), query: "", capped: got.capped === true });
   }
 
+  function closeFilter() {
+    latest.filter++;
+    setFilterDraft(null);
+  }
+
   /**
    * What a column's filter list hangs from in WebKit 18 and before, the grid zoomed: its button's box in the viewport's px,
    * where the list is drawn (`boxOf`). Told over the zoom, it took the list up to 277px from the button. Undefined for the
-   * button itself, in every other browser and at 100%.
+   * button itself, in every other browser and at 100%. The button is looked up each time: another column's, pressed with the
+   * list open, takes it over.
    */
   const filterAnchor = () => {
     if (zoom() === 100 || boxScale(grid) === 1) return undefined;
-    const btn = grid?.querySelector(`thead th[data-col="${filterPop.getPayload()}"] .dlv-filter-btn`);
+    const button = () => grid?.querySelector(`thead th[data-col="${filterPop.getPayload()}"] .dlv-filter-btn`);
+    const btn = button();
     if (!btn) return undefined;
     return {
       getBoundingClientRect: () => {
-        const b = boxOf(btn, grid);
+        const b = boxOf(button() ?? btn, grid);
         return { x: b.left, y: b.top, width: b.width, height: b.height };
       },
     };
   };
   /**
-   * And what a cell's own list hangs from there. Drawn in the grid, the list is placed in the grid's own px, as its button's
-   * box is told; but the window is measured in the viewport's, so above 100% a list at the foot ran on past it unseen. With
-   * no room for it under the button it hangs from as far above as ends it there. From the button's end alone: held in from
-   * that window's side, it would slide along the button below 100%.
+   * Whether the cell's list is drawn outside the grid, in the page's body, where its px are the viewport's: ui-sdk puts it
+   * there in a browser with no popover of its own (iOS 16). Known before it is drawn, too.
+   */
+  const listApart = () => !grid?.querySelector(".dlv-list-menu") && !supportsTopLayer();
+  /** Whether the cell with the list is wider than the room the heads and the panes leave. */
+  const listCellWide = () => {
+    const cell = grid?.querySelector(".dlv-list-btn")?.closest("td[data-cell]");
+    const clear = grid && cell && clearRoom(grid, untrack(frozen), boxScale(grid));
+    return !!clear && boxOf(cell, grid).width > clear.right - clear.left;
+  };
+  /**
+   * The list's button in the viewport's px. A `wide` cell's stands at an end that may be out of sight: while any of the cell
+   * shows, it counts as brought along it to where the cell still shows, `LIST_EDGE` in from the window's sides.
+   */
+  const listButtonBox = (btn: Element, wide: boolean): Edges => {
+    const b = boxOf(btn, grid);
+    const cell = wide ? btn.closest("td[data-cell]") : null;
+    const port = cell && clientBox(grid?.parentElement);
+    if (!port) return b;
+    const c = boxOf(cell, grid);
+    const [left, right] = [Math.max(port.left, LIST_EDGE), Math.min(port.right, window.innerWidth - LIST_EDGE)];
+    const { top, bottom } = b;
+    const { x } = c.right > left && c.left < right ? moveInto(b, { left, top, right, bottom }) : { x: 0 };
+    // Edge by edge: `b` may be the browser's own DOMRect, of which a spread copies nothing.
+    return { left: b.left - x, top, right: b.right - x, bottom };
+  };
+  /**
+   * And what a cell's own list hangs from: a wide cell's, from where the cell shows (`listButtonBox`); in WebKit 18 and
+   * before, the grid zoomed, from its button as told below; else from the button itself (undefined). Drawn in the grid
+   * there, the list is placed in the grid's own px; but the window is measured in the viewport's, so above 100% a list at
+   * the foot ran on past it unseen. With no room for it under the button it hangs from as far above as ends it there. From
+   * the button's end alone: held in from that window's side, it would slide along the button below 100%. Drawn outside the
+   * grid (`listApart`), it is placed in the viewport's px, as the filter's is: told in the grid's, it stood up to 276px off.
    */
   const listAnchor = () => {
-    if (zoom() === 100 || boxScale(grid) === 1) return undefined;
+    const wide = listWide();
+    if (!wide && (zoom() === 100 || boxScale(grid) === 1)) return undefined;
     const btn = grid?.querySelector(".dlv-list-btn");
     if (!btn) return undefined;
     return {
       getBoundingClientRect: () => {
-        const b = btn.getBoundingClientRect();
+        const b = listButtonBox(btn, wide);
+        const k = listApart() ? 1 : boxScale(grid);
+        if (k === 1) return { x: b.left, y: b.top, width: b.right - b.left, height: b.bottom - b.top };
+        const [end, top, bottom] = [b.right / k, b.top / k, b.bottom / k];
         const high = grid?.querySelector<HTMLElement>(".dlv-list-menu")?.offsetHeight ?? 0;
-        const k = boxScale(grid);
-        const above = k > 1 && b.bottom + LIST_GAP + high > window.innerHeight / k - LIST_EDGE;
-        return above ? { x: b.right, y: b.top - 2 * LIST_GAP - high, width: 0, height: 0 } : { x: b.right, y: b.top, width: 0, height: b.height };
+        const above = k > 1 && bottom + LIST_GAP + high > window.innerHeight / k - LIST_EDGE;
+        return above ? { x: end, y: top - 2 * LIST_GAP - high, width: 0, height: 0 } : { x: end, y: top, width: 0, height: bottom - top };
       },
     };
   };
@@ -2277,7 +2488,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   const listRoom = () => {
     const btn = zoom() === 100 ? null : grid?.querySelector(".dlv-list-btn");
     const k = boxScale(grid);
-    if (!btn || k <= 1) return undefined;
+    if (!btn || k <= 1 || listApart()) return undefined;
     const b = btn.getBoundingClientRect();
     return { "--u-pop-room": `${Math.floor(Math.max(b.top, window.innerHeight / k - b.bottom) - LIST_GAP - LIST_EDGE)}px` };
   };
@@ -4966,6 +5177,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             onFocusOut={(e) => {
               // Gone to another field: the editor Enter asked for and not open yet never opens over it.
               if (e.relatedTarget instanceof Node && !e.currentTarget.contains(e.relatedTarget)) opening = null;
+              // Nor the list asked for, unless that is what has the focus (in iOS 16 it is outside the grid).
+              if (e.relatedTarget instanceof Element && !e.currentTarget.contains(e.relatedTarget) && !inList(e.relatedTarget)) dropAwaited();
             }}
             onMouseUp={() => {
               dragFrom = null;
@@ -5190,16 +5403,17 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 <Show when={editingHere() && fxWhere() === "cell" && hints().length > 0}>{hintList()}</Show>
                                 <Show when={here().length > 0 && !editingHere()}>{markerButton(here())}</Show>
                                 <Show when={listHere()}>
-                                  <Menu open={ruleOpen()} onOpenChange={(o: boolean) => setRuleOpen(o)} onAction={(v: string) => chooseFromList(Number(v))}>
+                                  <Menu controller={listMenu} open={ruleOpen()} onOpenChange={onListOpen} onAction={(v: string) => chooseFromList(Number(v))}>
                                     <MenuTrigger class="dlv-list-btn" tabindex={-1} data-tip="Choose a value" aria-label={`Choose a value for ${a1Of(r, c)}`} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
                                       <Ic i="i-down" />
                                     </MenuTrigger>
                                     {/* A press on a value is the list's alone: the cell it is drawn in, pressed too, closed it before the click. */}
-                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} anchor={listAnchor()} style={listRoom()} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={`Values for ${a1Of(r, c)}`}>
-                                      <For each={(rule()?.values ?? []).map((v, i) => ({ v, i }))}>
-                                        {(x) => (
-                                          <MenuItem class={x.v === (cell()?.[1] ?? "") ? "mi is-current" : "mi"} value={String(x.i)} aria-current={x.v === (cell()?.[1] ?? "") ? "true" : undefined}>
-                                            {x.v === "" ? "(Blank)" : x.v}
+                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} anchor={listAnchor()} style={listRoom()} finalFocus={() => cellEl(r, c)} onFocusIn={focusInList} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={`Values for ${a1Of(r, c)}`}>
+                                      {/* By place: a list read again keeps its items, and the focus on one. */}
+                                      <For each={rule()?.values ?? []} keyed={false}>
+                                        {(v, i) => (
+                                          <MenuItem class={v() === (cell()?.[1] ?? "") ? "mi is-current" : "mi"} value={String(i)} aria-current={v() === (cell()?.[1] ?? "") ? "true" : undefined}>
+                                            {v() === "" ? "(Blank)" : v()}
                                           </MenuItem>
                                         )}
                                       </For>
@@ -5231,7 +5445,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             {menuBody(contextMenu(shape(), range()))}
           </MenuContent>
         </Menu>
-        <Popover controller={filterPop} onOpenChange={(o: boolean) => (o ? void openFilter(Number(filterPop.getPayload())) : setFilterDraft(null))}>
+        {/* Another column's button pressed with the list open hands it that column alone: no `onOpenChange` comes. */}
+        <Popover controller={filterPop} onOpenChange={(o: boolean) => (o ? void openFilter(Number(filterPop.getPayload())) : closeFilter())} onPayloadChange={(c: unknown) => void (filterPop.isOpen() && openFilter(Number(c)))}>
           {/* On a phone the list is a sheet from the foot (the app's `pksh`), never a box hung from its column's edge. */}
           <PopoverContent class={props.placement === "mobile" ? "pop upop dlv-menu dlv-filter-pop pksh" : "pop upop dlv-menu dlv-filter-pop"} side="bottom" align="start" sideOffset={4} collisionPadding={8} anchor={filterAnchor()}>
             <Show when={filterDraft()}>

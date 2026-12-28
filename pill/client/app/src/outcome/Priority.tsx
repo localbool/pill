@@ -14,6 +14,9 @@ import { Help, uid } from "../settings/Tip";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { phone } from "../route";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
+import { sentenceGap } from "../i18n/join";
 
 const [isOpen, setOpen] = createSignal(false, { ownedWrite: true });
 /** Where the focus goes back to when the dialog closes: the info button it was opened from. */
@@ -29,8 +32,8 @@ export function openPriority(from?: HTMLElement | null): void {
 export function PriorityInfo(): JSX.Element {
   const id = uid("pri");
   return (
-    <Help id={id} label="Outcome priority" class={["pri-i", "pri-pop"]}>
-      <span>Changing the order of your outcomes changes their priority. </span>
+    <Help id={id} label={t("project.priority.name")} class={["pri-i", "pri-pop"]}>
+      <span>{t("project.priority.tip")}{sentenceGap()}</span>
       {/* The tip closes first (its own button toggles it), then the dialog opens; focus goes back to this tip's own
           button when it closes (the sidebar and a project page each have one). */}
       <button
@@ -43,7 +46,7 @@ export function PriorityInfo(): JSX.Element {
           openPriority(tip ?? (e.currentTarget as HTMLElement));
         }}
       >
-        Learn more
+        {t("project.w.learnMore")}
       </button>
     </Help>
   );
@@ -51,9 +54,9 @@ export function PriorityInfo(): JSX.Element {
 
 /** Three outcomes, in priority order: the agents each has working now and the tasks it has waiting. */
 const SAMPLE = [
-  { id: "a", title: "Checkout works on phones", working: 7, waiting: 5 },
-  { id: "b", title: "Weekly report by email", working: 2, waiting: 3 },
-  { id: "c", title: "Dark mode", working: 0, waiting: 2 },
+  { id: "a", get title() { return t("project.priority.sample.a"); }, working: 7, waiting: 5 },
+  { id: "b", get title() { return t("project.priority.sample.b"); }, working: 2, waiting: 3 },
+  { id: "c", get title() { return t("project.priority.sample.c"); }, working: 0, waiting: 2 },
 ];
 
 const FREED = ["2", "5", "8", "10"] as const;
@@ -93,8 +96,9 @@ export function PriorityDemo(): JSX.Element {
     const share = shareFreed(o, n, (id) => of(id).waiting);
     const got = o.filter((id) => (share.get(id) ?? 0) > 0);
     if (!got.length) return "";
-    if (got.length === 1) return `#1 takes ${n === 1 ? "it" : n === 2 ? "both" : `all ${n}`}. ${o.length === 2 ? "The other gets" : "The others get"} none while #1 has tasks waiting.`;
-    return got.map((id) => `#${o.indexOf(id) + 1} takes ${share.get(id)}`).join(", then ") + ".";
+    if (got.length === 1) return n === 1 ? t("project.priority.takesIt") : n === 2 ? t("project.priority.takesBoth") : t("project.priority.takesAll", { n });
+    const each = got.map((id) => t("project.priority.takesN", { rank: o.indexOf(id) + 1, n: share.get(id) ?? 0 }));
+    return t("project.priority.end", { story: each.reduce((first, next) => t("project.priority.then", { first, next })) });
   };
   const move = (id: string, by: -1 | 1) => {
     const o = [...order()];
@@ -103,7 +107,7 @@ export function PriorityDemo(): JSX.Element {
     if (i < 0 || j < 0 || j >= o.length) return;
     [o[i], o[j]] = [o[j]!, o[i]!];
     setOrder(o);
-    setSaid(`${of(id).title} is #${j + 1}. ${story(o)}`);
+    setSaid(t("project.priority.moved", { title: of(id).title, rank: j + 1, story: story(o) }));
     // The button pressed may now be disabled at the end of the list: keep the focus on this row.
     queueMicrotask(() => {
       const row = document.querySelector<HTMLElement>(`.pri-st li[data-id="${id}"]`);
@@ -116,7 +120,7 @@ export function PriorityDemo(): JSX.Element {
   return (
     <div class="pri-demo" style={{ "--room": String(room()), "--rows": String(order().length) }}>
       <div class="pri-room">
-        <span id="pri-room-l">Agents free up</span>
+        <span id="pri-room-l">{t("project.priority.freeUp")}</span>
         <SegmentedControl
           class="seg"
           aria-labelledby="pri-room-l"
@@ -131,7 +135,7 @@ export function PriorityDemo(): JSX.Element {
         </SegmentedControl>
       </div>
       {/* Rows keep their place in the page so a move slides rather than jumps; each says its place (posinset). */}
-      <ul class="pri-st" aria-label="Sample outcomes, in priority order">
+      <ul class="pri-st" aria-label={t("project.priority.sampleList")}>
         <For each={SAMPLE}>
           {(s) => (
             <li
@@ -144,17 +148,17 @@ export function PriorityDemo(): JSX.Element {
               <span class="pri-n num">#{at(s.id) + 1}</span>
               <span class="pri-t">{s.title}</span>
               <span class="pri-c num">
-                {s.working} working, {s.waiting} waiting
+                {t("project.priority.counts", { working: s.working, waiting: s.waiting })}
               </span>
               <span class="pri-s num">
                 <Ic i={takes(s.id) > 0 ? "i-go" : "i-clock"} class="ic s" />
-                {takes(s.id) > 0 ? `Takes ${takes(s.id)}` : "Gets none"}
+                {takes(s.id) > 0 ? t("project.priority.takes", { n: takes(s.id) }) : t("project.priority.getsNone")}
               </span>
               <span class="pri-mv">
-                <button type="button" class="ib pri-up" data-tip="Move up" aria-label={`Move ${s.title} up`} disabled={at(s.id) === 0} onClick={() => move(s.id, -1)}>
+                <button type="button" class="ib pri-up" data-tip={t("project.priority.tipUp")} aria-label={t("project.priority.up", { title: s.title })} disabled={at(s.id) === 0} onClick={() => move(s.id, -1)}>
                   <Ic i="i-upc" class="ic s" />
                 </button>
-                <button type="button" class="ib pri-dn" data-tip="Move down" aria-label={`Move ${s.title} down`} disabled={at(s.id) === order().length - 1} onClick={() => move(s.id, 1)}>
+                <button type="button" class="ib pri-dn" data-tip={t("project.priority.tipDown")} aria-label={t("project.priority.down", { title: s.title })} disabled={at(s.id) === order().length - 1} onClick={() => move(s.id, 1)}>
                   <Ic i="i-down" class="ic s" />
                 </button>
               </span>
@@ -162,7 +166,7 @@ export function PriorityDemo(): JSX.Element {
           )}
         </For>
         <li class="pri-cut" aria-hidden="true" data-on={waiting() > 0 ? "true" : "false"}>
-          <span>Waits until everything above has its agents</span>
+          <span>{t("project.priority.cut")}</span>
         </li>
       </ul>
       <p class="pri-said" aria-hidden="true">
@@ -194,26 +198,24 @@ export function PriorityDialog(): JSX.Element {
         >
           <DialogContent class="dp prd" inline tabindex="-1" initialFocus="content" finalFocus={() => back} aria-labelledby="pr-t" aria-describedby="pr-d">
             <header class="nph">
-              <h1 id="pr-t">How priority works</h1>
-              <button type="button" class="ib" aria-label="Close" onClick={close}>
+              <h1 id="pr-t">{t("project.priority.how")}</h1>
+              <button type="button" class="ib" aria-label={t("project.w.close")} onClick={close}>
                 <Ic i="i-x" />
               </button>
             </header>
             <p class="pri-lede" id="pr-d">
-              Their order is the priority. An agent that frees up goes to the highest outcome with tasks waiting, and
-              stays there until none are left.
+              {t("project.priority.lede")}
             </p>
             <PriorityDemo />
             <ul class="pri-beats">
               <li>
-                <b>Higher fills first.</b> #1 has 7 agents working and 5 tasks waiting, so the next 5 agents that free
-                up all go to #1. #2 gets one only after that.
+                <b>{t("project.priority.higher")}</b>{sentenceGap()}{t("project.priority.higherWhy")}
               </li>
               <li>
-                <b>Nothing is stopped.</b> Work already running keeps its agent.
+                <b>{t("project.priority.nothing")}</b>{sentenceGap()}{t("project.priority.nothingWhy")}
               </li>
               <li>
-                <b>Reorder any time.</b> Waiting work follows the new order.
+                <b>{t("project.priority.reorder")}</b>{sentenceGap()}{t("project.priority.reorderWhy")}
               </li>
             </ul>
           </DialogContent>

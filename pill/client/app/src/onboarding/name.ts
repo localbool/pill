@@ -5,6 +5,8 @@
 import { createSignal } from "solid-js";
 import { send } from "../sync";
 import { plainWords } from "../shell/refusals";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 /**
  * The assistant's name, as typed and as the workspace carries it. Saved on Enter, on leaving the field, on Continue,
@@ -58,7 +60,7 @@ export function saveName(): Promise<boolean> {
         setNameState("saved");
         return true;
       }
-      setNameWhy(plainWords((a as { reason?: unknown }).reason, "Couldn't rename it"));
+      setNameWhy(plainWords((a as { reason?: unknown }).reason, t("onboarding.name.failed")));
       setNameState("failed");
       return false;
     });

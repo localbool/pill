@@ -5,7 +5,7 @@
 // connected. Every account harness (Muse Code and OpenCode too) signs in once, at the hub, as Settings, Harnesses has
 // it: never on each machine as well. Ready is what the hub says can run (`runnable`), never a guess.
 
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
 import { Ic, Pg, harnessName, str } from "../ui";
@@ -18,13 +18,16 @@ import { apiSays } from "./providers";
 import { picksModels } from "../settings/picksModels";
 import { captureOffered } from "../settings/accountCapture";
 import { AddressProblem, useRouterConnect } from "../settings/PillRouter";
-import { accountCapable, apiProvidersFor, harnessRowWords, hasToggle, isCodexSecurity, isLeased, offWords, ownSignInOnly, pillRouterMeta, pillRouterRoutable, providerNameFor, setAuthArgs, severalAuths, signInOf, wayInCommand } from "../settings/harnessAuth";
+import { accountCapable, apiProvidersFor, harnessRowWords, hasToggle, isCodexSecurity, isLeased, offWords, ownSignInOnly, pillRouterMeta, pillRouterRoutable, pillRouterState, providerNameFor, setAuthArgs, severalAuths, signInOf, wayInCommand } from "../settings/harnessAuth";
 import { HARNESSES, shippedHarness } from "./data";
 import { squash } from "../home/installedHarnesses";
 import type { Setup } from "./live";
 import { setProgress } from "./live";
+import { listOf } from "./state";
 import { I, Pane, Seg, openOnboarding } from "./parts";
 import { ModeBand } from "./ModeBand";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 /**
  * Connecting pill-router inside the guide, as Settings connects it (`useRouterConnect`): its address checked as typed,
@@ -37,12 +40,12 @@ export function RouterForm(props: { route: () => string[]; /** What one on sever
   // said in a toast, which outlives it.
   const connect = async () => {
     const done = await c.connect(props.route(), props.sourcesOf);
-    if (done.ok && done.missed.length) toast({ text: `${done.missed.map(labelOf).join(", ")} not moved to pill-router`, tone: "fault" });
+    if (done.ok && done.missed.length) toast({ text: t("onboarding.router.notMoved", { names: listOf(done.missed.map(labelOf)) }), tone: "fault" });
   };
   return (
     <form
       class="onb-prf"
-      aria-label="Connect pill-router"
+      aria-label={t("onboarding.router.connectLabel")}
       onSubmit={(e) => {
         e.preventDefault();
         if (c.ready() && !c.busy()) void connect();
@@ -50,26 +53,26 @@ export function RouterForm(props: { route: () => string[]; /** What one on sever
     >
       <div class="onb-field">
         <label class="onb-lab" for={`${id}-u`}>
-          Address
+          {t("onboarding.router.address")}
         </label>
         <input class="onb-in onb-cd" id={`${id}-u`} type="text" inputmode="url" value={c.url()} autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="off" onInput={(e) => c.setUrl(e.currentTarget.value)} />
         <AddressProblem url={c.url()} class="onb-fault onb-prw" />
       </div>
       <div class="onb-field">
         <label class="onb-lab" for={`${id}-k`}>
-          API key
+          {t("onboarding.router.key")}
         </label>
-        <input class="onb-in onb-cd" id={`${id}-k`} type="password" value={c.key()} placeholder="Leave blank if none" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="off" onInput={(e) => c.setKey(e.currentTarget.value)} />
+        <input class="onb-in onb-cd" id={`${id}-k`} type="password" value={c.key()} placeholder={t("onboarding.router.noKey")} autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="off" onInput={(e) => c.setKey(e.currentTarget.value)} />
       </div>
       <div class="row">
         <button type="submit" class="onb-btn sm pri" disabled={c.busy() || !c.ready()}>
-          {c.connecting() ? "Connecting" : "Connect"}
+          {c.connecting() ? t("onboarding.join.connecting") : t("onboarding.step.connect")}
         </button>
         <button type="button" class="onb-btn sm" disabled={c.testing() || !c.ready()} onClick={() => void c.test()}>
-          Test connection
+          {t("onboarding.router.test")}
         </button>
         <span class={c.found()?.bad ? "onb-prs onb-fault" : "onb-prs"} role="status" aria-live="polite">
-          {c.testing() ? "Testing" : (c.found()?.words ?? "")}
+          {c.testing() ? t("onboarding.router.testing") : (c.found()?.words ?? "")}
         </span>
       </div>
       <Why why={c.why()} />
@@ -95,7 +98,7 @@ export function HarnessAuth(props: {
   const s = props.s;
   const name = () => str(s.rowOf(props.harness)?.name) || props.harness;
   const auth = () => s.authOf(name());
-  const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
+  const { why, busy, act } = useAct(untrack(() => t("onboarding.notChanged")), (r) => plainWords(r, ""));
   const own = () => ownSignInOnly(name(), s.rowOf(props.harness)?.settings);
   const account = () => accountCapable(name());
   const router = () => pillRouterRoutable(name(), s.rowOf(props.harness)?.settings) && routerOffered(s, name());
@@ -120,9 +123,9 @@ export function HarnessAuth(props: {
   // Each way it can take: Account and API provider for a harness with an account, API provider alone for one without
   // (Pi, no control to draw); pill-router between them only where it is offered.
   const ways = (): Array<readonly [Way, string]> => [
-    ...(account() && hasToggle(name()) ? [["account", "Account"] as const] : []),
-    ...(router() ? [["pill_router", "pill-router"] as const] : []),
-    ["api", "API provider"] as const,
+    ...(account() && hasToggle(name()) ? [["account", t("onboarding.way.account")] as const] : []),
+    ...(router() ? [["pill_router", t("onboarding.way.router")] as const] : []),
+    ["api", t("onboarding.way.api")] as const,
   ];
   // Direct: what a key pressed goes as its panel comes, so the keyboard goes on to the first thing in that panel, never
   // back to the top of the page. A finger or a pointer needs none of it (and a field would bring a phone's keys up).
@@ -173,7 +176,7 @@ export function HarnessAuth(props: {
     <For each={props.direct ? ways().filter(([w]) => w !== shown()) : []} keyed={(w) => w[0]}>
       {(w) => (
         <button type="button" class="onb-btn q sm onb-way" aria-disabled={busy() ? "true" : undefined} onClick={() => !busy() && choose(w()[0])}>
-          {w()[0] === "account" ? `Use your ${accountName()} account` : w()[0] === "api" ? "Use an API key" : "Use pill-router"}
+          {w()[0] === "account" ? t("onboarding.way.useAccount", { account: accountName() }) : w()[0] === "api" ? t("onboarding.way.useKey") : t("onboarding.way.useRouter")}
         </button>
       )}
     </For>
@@ -227,18 +230,18 @@ export function HarnessAuth(props: {
             fallback={
               <>
                 <button type="button" class="onb-btn sm" disabled={busy()} onClick={ownSignIn}>
-                  Use its own sign-in
+                  {t("onboarding.way.useOwn")}
                 </button>
                 <Why why={why()} />
               </>
             }
           >
-            <p class="q hx-own">Runs on its own sign-in on each machine.</p>
+            <p class="q hx-own">{t("onboarding.way.ownNote")}</p>
           </Show>
         }
       >
         <Show when={!props.direct && ways().length > 1}>
-          <Seg label={`How ${props.label} gets in`} value={shown()} options={ways()} disabled={busy()} onPick={choose} />
+          <Seg label={t("onboarding.way.how", { name: props.label })} value={shown()} options={ways()} disabled={busy()} onPick={choose} />
         </Show>
         <Show when={shown() === "pill_router" && router()}>
           <Show
@@ -250,12 +253,12 @@ export function HarnessAuth(props: {
               fallback={
                 <div class="onb-pra">
                   <button type="button" class="onb-btn sm" disabled={busy()} onClick={onRouter}>
-                    Use pill-router
+                    {t("onboarding.way.useRouter")}
                   </button>
                 </div>
               }
             >
-              <p class={routerOff() ? "onb-prst onb-fault" : "onb-prst"}>{routerOff() || `On pill-router, ${pillRouterMeta(s.pillRouter()).words}`}</p>
+              <p class={routerOff() ? "onb-prst onb-fault" : "onb-prst"}>{routerOff() || t("onboarding.router.on", { state: pillRouterMeta(s.pillRouter()).words })}</p>
             </Show>
           </Show>
         </Show>
@@ -263,9 +266,9 @@ export function HarnessAuth(props: {
           <Show when={s.api.missed(props.harness)}>
             {(provider) => (
               <div class="onb-missed" role="alert">
-                <p class="onb-prst onb-fault">{`${props.label} didn't switch to ${provider()}`}</p>
+                <p class="onb-prst onb-fault">{t("onboarding.api.missed", { name: props.label, provider: provider() })}</p>
                 <button type="button" class="onb-btn sm" disabled={s.api.connecting()} onClick={s.api.retry}>
-                  Try again
+                  {t("common.tryAgain")}
                 </button>
               </div>
             )}
@@ -315,7 +318,7 @@ export function RouterSection(props: { s: Setup }): JSX.Element {
   const s = props.s;
   const [open, setOpen] = createSignal(false, { ownedWrite: true });
   const [moving, setMoving] = createSignal(false, { ownedWrite: true });
-  const { why, act } = useAct("Not moved", (r) => plainWords(r, ""));
+  const { why, act } = useAct(untrack(() => t("onboarding.router.notMovedShort")), (r) => plainWords(r, ""));
   const pr = () => s.pillRouter();
   const id = (h: string) => shippedHarness(h)?.id ?? h;
   // Installed here and not added yet, that pill-router serves: added first.
@@ -341,7 +344,7 @@ export function RouterSection(props: { s: Setup }): JSX.Element {
       for (const h of adds) {
         if (await s.addHarness(h)) continue;
         failed.add(h);
-        fault ||= s.whyFor(h) ?? `Couldn't add ${labelOf(h)}`;
+        fault ||= s.whyFor(h) ?? t("onboarding.harness.notAdded", { name: labelOf(h) });
       }
       for (const h of route) {
         if (failed.has(h)) continue;
@@ -356,24 +359,24 @@ export function RouterSection(props: { s: Setup }): JSX.Element {
   };
   const meta = () => pillRouterMeta(pr());
   const sub = () => {
-    if (!pr()) return "Not connected";
+    if (!pr()) return t("onboarding.router.off");
     const on = onIt();
-    return [meta().words, on ? (on === 1 ? "1 harness on it" : `${on} harnesses on it`) : ""].filter(Boolean).join(", ");
+    return listOf([meta().words, on ? (on === 1 ? t("onboarding.router.oneOnIt") : t("onboarding.router.manyOnIt", { n: on })) : ""].filter(Boolean));
   };
   return (
     <div class="onb-prg">
       <div class={{ "onb-hr": true, "onb-pr": true, open: open() && !pr() }} data-router="">
         <Ic i="i-rout" class="ic pg" />
         <div class="onb-hb">
-          <span class="nm">pill-router</span>
+          <span class="nm">{t("onboarding.way.router")}</span>
           <span class={pr() && meta().bad ? "st2 onb-fault" : "st2"}>{sub()}</span>
         </div>
         <Show
           when={pr()}
           fallback={
             <Show when={!open()}>
-              <button type="button" class="onb-btn sm" aria-label="Connect pill-router" onClick={() => setOpen(true)}>
-                Connect
+              <button type="button" class="onb-btn sm" aria-label={t("onboarding.router.connectLabel")} onClick={() => setOpen(true)}>
+                {t("onboarding.step.connect")}
               </button>
             </Show>
           }
@@ -384,13 +387,13 @@ export function RouterSection(props: { s: Setup }): JSX.Element {
               <Show when={onIt()}>
                 <span class="ok">
                   <I i="i-check" s />
-                  Ready
+                  {t("onboarding.harness.ready")}
                 </span>
               </Show>
             }
           >
-            <button type="button" class="onb-btn sm pri" aria-label={!moving() && all().length > 1 ? `Use for ${all().length} harnesses: ${named().join(", ")}` : undefined} title={named().join(", ")} disabled={moving()} onClick={() => void useIt()}>
-              {moving() ? "Moving" : all().length === 1 ? `Use for ${named()[0]}` : `Use for ${all().length} harnesses`}
+            <button type="button" class="onb-btn sm pri" aria-label={!moving() && all().length > 1 ? t("onboarding.router.useForLabel", { n: all().length, names: listOf(named()) }) : undefined} title={listOf(named())} disabled={moving()} onClick={() => void useIt()}>
+              {moving() ? t("onboarding.router.moving") : all().length === 1 ? t("onboarding.router.useFor", { name: named()[0]! }) : t("onboarding.router.useForMany", { n: all().length })}
             </button>
           </Show>
         </Show>
@@ -441,14 +444,14 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
     return apiSays(name(), ways, s.api, (p) => providerNameFor(p, { harness: name(), accounts: s.accounts() }));
   };
   const sub = () => {
-    if (ready()) return auth().mode === "api" ? "On an API provider" : auth().mode === "pill_router" ? "On pill-router" : "Signed in";
+    if (ready()) return auth().mode === "api" ? t("onboarding.harness.onApi") : auth().mode === "pill_router" ? t("onboarding.harness.onRouter") : t("onboarding.harness.signedIn");
     if (switchedOff()) return harnessRowWords(auth(), s.pillRouter(), null, { harness: name(), accounts: s.accounts() }).words;
-    if (added()) return waiting() ? (props.open && captureOffered() ? "" : "Waiting for you to sign in") : ownSignInOnly(h().id) ? "Signs in on each machine" : "Not set up";
-    if (h().here) return h().signedInHere ? "Installed and signed in here" : "Installed here";
-    if (ownSignInOnly(h().id)) return "Signs in on each machine";
+    if (added()) return waiting() ? (props.open && captureOffered() ? "" : t("onboarding.harness.waitsSignIn")) : ownSignInOnly(h().id) ? t("onboarding.harness.eachMachine") : t("onboarding.harness.notSetUp");
+    if (h().here) return h().signedInHere ? t("onboarding.harness.installedSignedIn") : t("onboarding.harness.installed");
+    if (ownSignInOnly(h().id)) return t("onboarding.harness.eachMachine");
     // Every way in it can take, none pushed over the others; pill-router only once it is connected.
-    if (s.pillRouter() && pillRouterRoutable(h().id)) return accountCapable(h().id) ? "pill-router, account, or API" : "pill-router or API";
-    return accountCapable(h().id) ? "Account or API" : "API provider";
+    if (s.pillRouter() && pillRouterRoutable(h().id)) return accountCapable(h().id) ? t("onboarding.harness.waysAll") : t("onboarding.harness.waysRouterApi");
+    return accountCapable(h().id) ? t("onboarding.harness.waysAccountApi") : t("onboarding.way.api");
   };
   const busy = () => s.busy() === h().id;
   // Added: its way in opens at once (unless it can run already), so the next step is right there.
@@ -470,16 +473,16 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
       <Show
         when={ready()}
         fallback={
-          <Show when={!added()} fallback={<Show when={!props.open && !says()?.looking}><Show when={says()?.none} fallback={<button type="button" class="onb-btn sm" aria-label={`Set up ${h().label}`} onClick={props.onToggle}>Set up</button>}><button type="button" class="onb-btn sm onb-pick" aria-haspopup="dialog" aria-label={`Add models to ${h().label}`} onClick={() => s.api.pick({ harness: name(), label: h().label, setup: true })}>Add models</button></Show></Show>}>
-            <button type="button" class="onb-btn sm onb-add" aria-label={`Add ${h().label}`} disabled={busy()} onClick={add}>
-              {busy() ? "Adding" : "Add"}
+          <Show when={!added()} fallback={<Show when={!props.open && !says()?.looking}><Show when={says()?.none} fallback={<button type="button" class="onb-btn sm" aria-label={t("onboarding.harness.setUpOne", { name: h().label })} onClick={props.onToggle}>{t("onboarding.harness.setUp")}</button>}><button type="button" class="onb-btn sm onb-pick" aria-haspopup="dialog" aria-label={t("onboarding.api.addModelsTo", { name: h().label })} onClick={() => s.api.pick({ harness: name(), label: h().label, setup: true })}>{t("common.kit.pick.add")}</button></Show></Show>}>
+            <button type="button" class="onb-btn sm onb-add" aria-label={t("onboarding.harness.addOne", { name: h().label })} disabled={busy()} onClick={add}>
+              {busy() ? t("onboarding.harness.adding") : t("common.add")}
             </button>
           </Show>
         }
       >
         <span class="ok">
           <I i="i-check" s />
-          Ready
+          {t("onboarding.harness.ready")}
         </span>
       </Show>
       <Show when={s.whyFor(h().id)}>
@@ -496,7 +499,7 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
       </Show>
       <Show when={props.open && !added()}>
         <div class="onb-hx">
-          <p>{h().here ? `Add ${h().label} and Pill can run agents in it.` : `Adds ${h().label} to Pill, installed on your machines.`}</p>
+          <p>{h().here ? t("onboarding.harness.addHere", { name: h().label }) : t("onboarding.harness.addFar", { name: h().label })}</p>
         </div>
       </Show>
     </div>
@@ -506,7 +509,7 @@ export function HarnessRow(props: { h: RowItem; s: Setup; open: boolean; onToggl
 /** How a connected pill-router stands, on Advanced while it is folded: what stops it where something does. */
 export const routerTag = (pr: ReturnType<Setup["pillRouter"]>): string => {
   const { words, bad } = pillRouterMeta(pr);
-  return `pill-router ${bad || words === "Off" ? words.toLowerCase() : "connected"}`;
+  return t("onboarding.router.tag", { state: bad || pillRouterState(pr) === "off" ? words.toLowerCase() : t("onboarding.router.connected") });
 };
 
 /** What to start with where no machine has a harness yet, in this order. */
@@ -564,17 +567,17 @@ export function HarnessesStep(props: { s: Setup }): JSX.Element {
   const [more, setMore] = createSignal(false, { ownedWrite: true });
   const [advanced, setAdvanced] = createSignal(false, { ownedWrite: true });
   // The first group says what it holds: harnesses this machine has, or those added that it has not.
-  const heading = () => (items().mine.every((h) => h.here) ? "On this machine" : "Your harnesses");
+  const heading = () => (items().mine.every((h) => h.here) ? t("onboarding.harness.here") : t("onboarding.harness.yours"));
   const ok = () => s.ready().length > 0;
   return (
     <Pane
-      h="Connect your harnesses"
-      lede="A harness is the app an agent runs in, like Claude or ChatGPT. Sign in with an account or an API provider."
+      h={t("onboarding.harness.titleLong")}
+      lede={t("onboarding.harness.ledeLong")}
       band={<ModeBand agent={false} />}
       acts={
         <>
           <button type="button" class="onb-btn pri" aria-disabled={ok() ? undefined : "true"} aria-describedby={ok() ? undefined : "onb-why"} onClick={() => ok() && openOnboarding("devices")}>
-            Continue
+            {t("common.continue")}
           </button>
           <button
             type="button"
@@ -584,11 +587,11 @@ export function HarnessesStep(props: { s: Setup }): JSX.Element {
               openOnboarding("devices");
             }}
           >
-            Skip for now
+            {t("onboarding.skip")}
           </button>
           <Show when={!ok()}>
             <p class="onb-why" id="onb-why">
-              Add one harness to continue, or skip for now.
+              {t("onboarding.harness.whyLong")}
             </p>
           </Show>
         </>
@@ -597,7 +600,7 @@ export function HarnessesStep(props: { s: Setup }): JSX.Element {
       <Show when={items().mine.length || !items().suggested.length}>
         <div class="onb-grp">
           <span class="onb-lab">{heading()}</span>
-          <Show when={items().mine.length} fallback={<p class="onb-note">Looking for harnesses on this machine</p>}>
+          <Show when={items().mine.length} fallback={<p class="onb-note">{t("onboarding.harness.lookingLong")}</p>}>
             <For each={items().mine} keyed={(h) => h.id}>
               {(h) => <HarnessRow h={h()} s={s} open={open() === h().id} onToggle={() => toggle(h().id)} onAdded={(id) => added(id, false)} />}
             </For>
@@ -606,7 +609,7 @@ export function HarnessesStep(props: { s: Setup }): JSX.Element {
       </Show>
       <Show when={items().suggested.length}>
         <div class="onb-grp">
-          <span class="onb-lab">Suggested</span>
+          <span class="onb-lab">{t("onboarding.harness.suggested")}</span>
           <For each={items().suggested} keyed={(h) => h.id}>
             {(h) => <HarnessRow h={h()} s={s} open={open() === h().id} onToggle={() => toggle(h().id)} onAdded={(id) => added(id, false)} />}
           </For>
@@ -614,7 +617,7 @@ export function HarnessesStep(props: { s: Setup }): JSX.Element {
       </Show>
       <Collapsible class="onb-grp" open={more()} onOpenChange={(o: boolean) => setMore(o)}>
         <CollapsibleTrigger class="onb-lk">
-          More harnesses
+          {t("onboarding.harness.more")}
           <I i={more() ? "i-down" : "i-chev"} s />
         </CollapsibleTrigger>
         <CollapsiblePanel>
@@ -625,7 +628,7 @@ export function HarnessesStep(props: { s: Setup }): JSX.Element {
       </Collapsible>
       <Collapsible class="onb-grp onb-adv" open={advanced()} onOpenChange={(o: boolean) => setAdvanced(o)}>
         <CollapsibleTrigger class="onb-lk">
-          Advanced
+          {t("onboarding.harness.advanced")}
           <I i={advanced() ? "i-down" : "i-chev"} s />
           <Show when={s.pillRouter()}>
             <span class={pillRouterMeta(s.pillRouter()).bad ? "onb-tag onb-fault" : "onb-tag"}>{routerTag(s.pillRouter())}</span>

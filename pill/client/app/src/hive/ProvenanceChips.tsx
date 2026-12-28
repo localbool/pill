@@ -13,14 +13,15 @@ import { decisionSpec } from "./decisions";
 import { ageWords, chipTitle, isProjectDiscussion, nameDir, provenanceChips, sourceName } from "./provenance";
 import type { ProvenanceChip } from "./provenance";
 import { moreEnds } from "./moreEnds";
+import { agoSaid } from "./agoSaid";
 import { focusClear } from "./focusClear";
 import "./legibility.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
 
 /** "2m ago", "just now": the app's short clock words, said as a time past. */
 export function agoWords(at: number | null | undefined, nowMs = now()): string {
-  const s = shortAgo(at ?? null, nowMs);
-  if (!s) return "";
-  return s === "now" ? "just now" : `${s} ago`;
+  return agoSaid(shortAgo(at ?? null, nowMs));
 }
 
 /** The hover, focus and press handlers that warm a Discussion before it is opened. */
@@ -85,9 +86,9 @@ function SourceWords(props: { name: string; when: string }): JSX.Element {
     <>
       <Ic i="i-from" class="ic s hv-ic" />
       <span class="hv-src-t" dir="auto">
-        <span class="hv-src-w">{"from '"}</span>
+        <span class="hv-src-w">{t("project.source.open")}</span>
         <bdi class="hv-src-n" dir={nameDir(props.name)}>{props.name}</bdi>
-        <span class="hv-src-w">{props.when ? `', ${props.when}` : "'"}</span>
+        <span class="hv-src-w">{props.when ? t("project.source.shutWhen", { when: props.when }) : t("project.source.shut")}</span>
       </span>
     </>
   );
@@ -157,7 +158,7 @@ export function ProvenanceChips(props: { thread: Row | null | undefined; project
   return (
     <Show when={chips().length > 0}>
       {/* One line: chips side by side, the strip scrolling sideways when they run past the pane (never down). */}
-      <ul class="hv-chips" aria-label="From other discussions" data-scroll-x="" ref={setStrip}>
+      <ul class="hv-chips" aria-label={t("project.source.list")} data-scroll-x="" ref={setStrip}>
         <For each={chips()} keyed={(c) => c.key}>
           {(c) => <Chip chip={c()} project={props.project} />}
         </For>

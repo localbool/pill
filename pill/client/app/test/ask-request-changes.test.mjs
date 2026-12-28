@@ -14,12 +14,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
 const HUB = resolve(here, "../../../target/release/pill-hub");
 const J = JSON.stringify;
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const SHOTS = process.env.PILL_SHOTS || "";
 if (SHOTS) mkdirSync(SHOTS, { recursive: true });

@@ -22,7 +22,7 @@ import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
 import { vaultLockedBy, vaultLockOn } from "../asks/vaultLocked";
 import type { Proof } from "../secret-form/VaultPassword";
-import { vaultRefusal } from "../secret-form/vaultWords";
+import { vaultRefusal } from "../secret-form/early";
 
 export { vaultLockOn };
 

@@ -33,15 +33,17 @@ import { Bar, Room, wide } from "./Room";
 import { sampled } from "./sample";
 import { Take } from "./take";
 import type { Act } from "./take";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 
 const ACT: Readonly<Record<OnboardingStep, Act>> = { welcome: "meet", how: "meet", join: "join", assistant: "name", harnesses: "power", memory: "memory", permissions: "mac", devices: "phone", agent: "agent", ready: "ready" };
-/** The things setup does, in order: what the bar lists, those of {@link Extra} only where they are in the guide. */
+/** The things setup does, in order: what the bar lists (its words by key), those of {@link Extra} only where they are in the guide. */
 const STEPS = [
-  { id: "assistant", label: "Name", h: "Name your assistant" },
-  { id: "harnesses", label: "Connect", h: "Connect what you already use" },
-  { id: "memory", label: "Memory", h: "Import your past sessions" },
-  { id: "permissions", label: "Permissions", h: "Let Pill use this Mac" },
-  { id: "devices", label: "Phone", h: "Add your phone" },
+  { id: "assistant", label: "common.name", h: "onboarding.name.title" },
+  { id: "harnesses", label: "onboarding.step.connect", h: "onboarding.harness.title" },
+  { id: "memory", label: "common.memory", h: "onboarding.memory.title" },
+  { id: "permissions", label: "onboarding.step.permissions", h: "onboarding.mac.title" },
+  { id: "devices", label: "onboarding.step.phone", h: "onboarding.phone.title" },
 ] as const;
 type Step = (typeof STEPS)[number]["id"];
 /** The steps that are not in every guide. */
@@ -109,8 +111,8 @@ export function Flow(): JSX.Element {
       if (!waits) return;
       const [id, ms] = waits.split(" ") as [ExtraId, string];
       if (ms === "0") return void openOnboarding(untrack(() => next(id, false)), undefined, { replace: true });
-      const t = setTimeout(() => setTold((was) => ({ ...was, [id]: was[id] ?? false })), Number(ms));
-      return () => clearTimeout(t);
+      const timer = setTimeout(() => setTold((was) => ({ ...was, [id]: was[id] ?? false })), Number(ms));
+      return () => clearTimeout(timer);
     },
   );
   // Nor is connecting to another device's, where this screen is on one already: the first screen.
@@ -166,8 +168,8 @@ export function Flow(): JSX.Element {
         take={take}
         step={step()}
         shown={shown}
-        title={(st) => `${st === "welcome" ? "Welcome to Pill" : st === "join" ? "Connect to another device" : st === "agent" ? "Hand it to your agent" : st === "ready" ? "Ready" : STEPS.find((x) => x.id === st)!.h} - Set up Pill`}
-        said={() => (at() < 0 ? "" : `${steps()[at()]!.label}, step ${at() + 1} of ${steps().length}`)}
+        title={(st) => t("onboarding.title", { screen: st === "welcome" ? t("onboarding.welcome") : st === "join" ? t("onboarding.join.title") : st === "agent" ? t("onboarding.agent.title") : st === "ready" ? t("onboarding.step.ready") : t(STEPS.find((x) => x.id === st)!.h) })}
+        said={() => (at() < 0 ? "" : t("onboarding.stepOf", { step: t(steps()[at()]!.label), n: at() + 1, of: steps().length }))}
       >
         <Switch>
           <Match when={step() === "welcome"}>
@@ -206,26 +208,26 @@ export function Flow(): JSX.Element {
         end={
           <Show when={step() !== "ready" && step() !== "join"}>
             <button type="button" class="ofl-later onb-later" onClick={() => void closeOnboarding()}>
-              Later
+              {t("onboarding.later")}
             </button>
           </Show>
         }
       >
         <Show when={step() !== "welcome" && step() !== "join"}>
-          <nav class="ofl-steps" aria-label="Setup steps" data-n={steps().length}>
+          <nav class="ofl-steps" aria-label={t("onboarding.steps")} data-n={steps().length}>
             <For each={steps()}>
               {(x) => (
                 <Go step={x.id} class="ofl-st" current={step() === x.id}>
                   <Show when={done(x.id)}>
                     <I i="i-check" s />
                   </Show>
-                  <span>{x.label}</span>
+                  <span>{t(x.label)}</span>
                   {/* more than three do not fit every window: the one it is on, and how far that is (flow.css) */}
                   <Show when={steps().length > 3 && step() === x.id}>
-                    <span class="ofl-n" dir="auto">{`${at() + 1} of ${steps().length}`}</span>
+                    <span class="ofl-n" dir="auto">{t("onboarding.nOf", { n: at() + 1, of: steps().length })}</span>
                   </Show>
                   <Show when={done(x.id)}>
-                    <span class="onb-vh">, done</span>
+                    <span class="onb-vh">{t("onboarding.done")}</span>
                   </Show>
                 </Go>
               )}

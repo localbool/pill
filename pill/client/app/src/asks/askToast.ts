@@ -17,6 +17,8 @@ import { choicesOf } from "./quick";
 import { routineOf } from "./sweepApprove";
 import { andMore } from "../kit/andMore";
 import { plainMarkdownLine, plainMarkdownTitle } from "../kit/plainMarkdown";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /** What kind of ask an answer was to, as far as its toast tells them apart. */
 export type AskKind = "approval" | "choice" | "draft" | "signoff" | "notes" | "secret" | "files" | "partial" | "answer";
@@ -98,8 +100,7 @@ export type ToastData = {
   retry?: boolean;
 };
 
-const q = (s: string): string => `“${s}”`;
-const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+const q = (s: string): string => t("inbox.quoted", { text: s });
 
 /** The answers Undo takes back: all but those to an ask whose answer cannot be recalled (a message already out, a routine made). */
 export function recallableTaken<T extends { ask: string }>(taken: readonly T[], about: readonly About[] | undefined): T[] {
@@ -119,15 +120,16 @@ const LABEL = /^\s*(?:[:—–]|-+(?=\s))\s*/u;
 const GOES_ON = /^(?:[&/,]|(?:and|or|then|if|whether|that|to|before|after|when|with|without)(?![\w-]))/i;
 
 /** `Approved “<title>”`, less a leading `verb` that says the same again; `Approved` alone when the title says no more. */
-function did(done: string, verb: RegExp, title: string): string {
+function did(done: "approved" | "declined" | "signedOff", verb: RegExp, title: string): string {
+  const say = (what: string): string => t(`inbox.did.${done}`, { title: what });
   const said = verb.exec(title.trim())?.[0];
-  if (!said) return `${done} ${q(title)}`;
+  if (!said) return say(title);
   const rest = title.trim().slice(said.length);
-  if (!/[^\p{P}\s]/u.test(rest)) return done;
+  if (!/[^\p{P}\s]/u.test(rest)) return t(`inbox.${done}`);
   const label = LABEL.exec(rest)?.[0];
-  if (label) return `${done} ${q(rest.slice(label.length))}`;
+  if (label) return say(rest.slice(label.length));
   const object = rest.trimStart();
-  return `${done} ${q(object === rest || GOES_ON.test(object) ? title : object)}`;
+  return say(object === rest || GOES_ON.test(object) ? title : object);
 }
 
 /** What an answer says in its toast: what was done to the one ask, or how many and whether all were approvals. */
@@ -136,36 +138,38 @@ export function toastText(about: About[]): string {
     const a = about[0]!;
     switch (a.kind) {
       case "approval":
-        return a.approve ? did("Approved", APPROVE, a.title) : did("Declined", DECLINE, a.title);
+        return a.approve ? did("approved", APPROVE, a.title) : did("declined", DECLINE, a.title);
       case "choice":
-        if (a.choiceLabel) return `Chose ${q(a.choiceLabel)}`;
+        if (a.choiceLabel) return t("inbox.toast.chose", { choice: a.choiceLabel });
         break;
       case "draft":
-        if (a.approve) return a.recipient ? `Sending draft to ${a.recipient}` : `Sending ${q(a.title)}`;
-        return did("Declined", DECLINE, a.title);
+        if (a.approve) return a.recipient ? t("inbox.toast.sendingTo", { who: a.recipient }) : t("inbox.toast.sending", { title: a.title });
+        return did("declined", DECLINE, a.title);
       case "signoff":
-        if (a.approve) return did("Signed off", SIGN_OFF, a.title);
+        if (a.approve) return did("signedOff", SIGN_OFF, a.title);
         break;
       case "notes":
-        if (a.noteCount) return `Sent ${plural(a.noteCount, "note")} on ${q(a.title)}`;
+        if (a.noteCount) return a.noteCount === 1 ? t("inbox.toast.note", { title: a.title }) : t("inbox.toast.notes", { n: a.noteCount, title: a.title });
         break;
       case "secret":
-        if (a.secretName) return `Saved secret ${q(a.secretName)}`;
+        if (a.secretName) return t("inbox.toast.secret", { name: a.secretName });
         break;
       case "files":
-        if (a.fileCount) return `Sent ${plural(a.fileCount, "file")} for ${q(a.title)}`;
+        if (a.fileCount) return a.fileCount === 1 ? t("inbox.toast.file", { title: a.title }) : t("inbox.toast.files", { n: a.fileCount, title: a.title });
         break;
       case "partial":
         return a.title;
     }
-    return a.approve ? did("Approved", APPROVE, a.title) : `Answered ${q(a.title)}`;
+    return a.approve ? did("approved", APPROVE, a.title) : t("inbox.toast.answered", { title: a.title });
   }
-  return `${about.every((a) => a.approve) ? "Approved" : "Answered"} ${plural(about.length, "ask")}`;
+  const n = about.length;
+  if (about.every((a) => a.approve)) return n === 1 ? t("inbox.toast.approved1") : t("inbox.toast.approvedN", { n });
+  return n === 1 ? t("inbox.toast.answered1") : t("inbox.toast.answeredN", { n });
 }
 
 /** Where an ask lives, in words: `<Thread> in <Project>`, or what of it is known. */
 export function whereOf(a: About): string | undefined {
-  if (a.threadTitle && a.projectName) return `${a.threadTitle} in ${a.projectName}`;
+  if (a.threadTitle && a.projectName) return t("inbox.whereIn", { thread: a.threadTitle, project: a.projectName });
   return a.threadTitle || a.projectName || undefined;
 }
 
@@ -174,8 +178,8 @@ export function subtitleOf(about: About[]): string | undefined {
   if (about.length > 1) return andMore(about[0]!.title, about.length - 1);
   const a = about[0];
   if (!a) return undefined;
-  if (a.kind === "secret" && a.secretScope) return `Scoped to ${a.secretScope}`;
-  if (a.kind === "draft" && a.approve && a.channelName) return `${a.channelName} via ${a.projectName || "Home"}`;
+  if (a.kind === "secret" && a.secretScope) return t("inbox.toast.scoped", { where: a.secretScope });
+  if (a.kind === "draft" && a.approve && a.channelName) return t("inbox.toast.via", { channel: a.channelName, where: a.projectName || t("inbox.home") });
   if (a.kind === "partial") return undefined;
   return whereOf(a);
 }
@@ -183,13 +187,13 @@ export function subtitleOf(about: About[]): string | undefined {
 /** Open thread, unless the member is in it already. */
 function threadAct(a: About | undefined, here: Here, phone = true): PlannedAct | null {
   if (!a?.thread || here.thread === a.thread) return null;
-  return { kind: "thread", label: "Open thread", ...(phone ? { phoneLabel: "Thread" } : {}), thread: a.thread, project: a.project ?? null };
+  return { kind: "thread", label: t("inbox.w.openThread"), ...(phone ? { phoneLabel: t("inbox.w.thread") } : {}), thread: a.thread, project: a.project ?? null };
 }
 
 /** View: the ask itself, unless it is the one open. */
 function viewAct(a: About | undefined, here: Here): PlannedAct | null {
   if (!a?.ask || here.ask === a.ask) return null;
-  return { kind: "view", label: "View", ask: a.ask };
+  return { kind: "view", label: t("inbox.w.view"), ask: a.ask };
 }
 
 /**
@@ -200,36 +204,36 @@ function goActs(a: About | undefined, here: Here): PlannedAct[] {
   const thread = threadAct(a, here);
   const view = viewAct(a, here);
   if (thread) return [{ ...thread, primary: true }, ...(view ? [{ ...view, quiet: true }] : [])];
-  return view ? [{ ...view, label: "View ask", primary: true }] : [];
+  return view ? [{ ...view, label: t("inbox.viewAsk"), primary: true }] : [];
 }
 
-const undoAct = (label = "Undo"): PlannedAct => ({ kind: "undo", label, undo: true });
+const undoAct = (label = t("inbox.w.undo")): PlannedAct => ({ kind: "undo", label, undo: true });
 
 /** The whole toast for an answer, a dismissal or a failure, as the member is placed now. */
-export function planAskToast(t: ToastData, here: Here): Plan {
-  const about = t.about ?? [];
+export function planAskToast(x: ToastData, here: Here): Plan {
+  const about = x.about ?? [];
   const one = about.length === 1 ? about[0] : undefined;
 
-  if (t.tone === "fault") {
-    const plan: Plan = { text: t.text, tone: "fault", icon: "i-fault", actions: [] };
-    const fault = t.fault ?? "refused";
+  if (x.tone === "fault") {
+    const plan: Plan = { text: x.text, tone: "fault", icon: "i-fault", actions: [] };
+    const fault = x.fault ?? "refused";
     if (fault === "conflict") {
       const view = viewAct(one, here);
       const thread = threadAct(one, here);
       plan.actions = [...(view ? [{ ...view, primary: true }] : []), ...(thread ? [thread] : [])];
     } else if (fault === "rewritten") {
-      if (one?.ask) plan.actions = [{ kind: "review", label: "Review changes", primary: true, ask: one.ask }];
+      if (one?.ask) plan.actions = [{ kind: "review", label: t("inbox.reviewChanges"), primary: true, ask: one.ask }];
     } else if (fault === "offline") {
-      if (t.retry) plan.actions = [{ kind: "retry", label: "Retry", primary: true }];
-      plan.summary = "The hub did not answer in time. Nothing changed: check the connection, then try again.";
+      if (x.retry) plan.actions = [{ kind: "retry", label: t("inbox.w.retry"), primary: true }];
+      plan.summary = t("inbox.offlineLong");
     }
     if (one) plan.subtitle = whereOf(one);
     return plan;
   }
 
-  if (t.dismissed) {
+  if (x.dismissed) {
     return {
-      text: one ? `Dismissed ${q(one.title)}` : t.text,
+      text: one ? t("inbox.dismissedWhat", { title: one.title }) : x.text,
       subtitle: one ? whereOf(one) : undefined,
       tone: "neutral",
       icon: "i-check",
@@ -238,7 +242,7 @@ export function planAskToast(t: ToastData, here: Here): Plan {
   }
 
   // No ask named (an older caller): the words it gave, with Undo when there is something to take back.
-  if (!about.length) return { text: t.text, tone: "neutral", icon: "i-check", actions: t.taken ? [undoAct()] : [] };
+  if (!about.length) return { text: x.text, tone: "neutral", icon: "i-check", actions: x.taken ? [undoAct()] : [] };
 
   if (about.length > 1) {
     return {
@@ -248,21 +252,21 @@ export function planAskToast(t: ToastData, here: Here): Plan {
       icon: "i-check",
       // Undo all when any answer in it can be taken back; it takes back those alone (`recallableTaken`), never a message
       // already out.
-      actions: t.taken && about.some((a) => a.recallable !== false) ? [undoAct("Undo all")] : [],
+      actions: x.taken && about.some((a) => a.recallable !== false) ? [undoAct(t("inbox.undoAll"))] : [],
       rows: about.map((a) => {
-        const thread = a.thread ? { kind: "thread" as const, label: "Thread", primary: true, thread: a.thread, project: a.project ?? null } : null;
-        const view = a.ask ? { kind: "view" as const, label: "View", ask: a.ask } : null;
+        const thread = a.thread ? { kind: "thread" as const, label: t("inbox.w.thread"), primary: true, thread: a.thread, project: a.project ?? null } : null;
+        const view = a.ask ? { kind: "view" as const, label: t("inbox.w.view"), ask: a.ask } : null;
         return { label: a.title, actions: [...(thread ? [thread] : []), ...(view ? [view] : [])] };
       }),
     };
   }
 
   const a = one!;
-  const undo = t.taken > 0 && a.recallable !== false ? [undoAct()] : [];
+  const undo = x.taken > 0 && a.recallable !== false ? [undoAct()] : [];
   if (a.kind === "partial" && a.parts?.length) {
     const done = a.parts.filter((p) => p.done).length;
     // Continue opens the ask on its next open part: none when it is open already.
-    const go: PlannedAct[] = a.ask && here.ask !== a.ask ? [{ kind: "continue", label: "Continue", primary: true, ask: a.ask }] : [];
+    const go: PlannedAct[] = a.ask && here.ask !== a.ask ? [{ kind: "continue", label: t("inbox.w.continue"), primary: true, ask: a.ask }] : [];
     return { text: a.title, tone: "neutral", ring: { done, total: a.parts.length }, parts: a.parts, actions: [...go, ...undo] };
   }
   return { text: toastText(about), subtitle: subtitleOf(about), tone: "neutral", icon: iconOf(a), actions: [...goActs(a, here), ...undo] };
@@ -281,7 +285,7 @@ const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v
 const specOf = (p: Row) => (p.spec ?? {}) as Row;
 const kindOf = (p: Row) => str(specOf(p).kind);
 
-const CHANNEL_NAMES: Record<string, string> = { imessage: "iMessage", sendblue: "iMessage", linq: "iMessage", photon: "iMessage", whatsapp: "WhatsApp", telegram: "Telegram", slack: "Slack", discord: "Discord", email: "Email", sms: "SMS" };
+const CHANNEL_NAMES: Record<string, string> = { imessage: "iMessage", sendblue: "iMessage", linq: "iMessage", photon: "iMessage", whatsapp: "WhatsApp", telegram: "Telegram", slack: "Slack", discord: "Discord", get email() { return t("inbox.out.email"); }, sms: "SMS" };
 /** A channel's name as people say it. */
 export const channelName = (c: string): string => CHANNEL_NAMES[c.trim().toLowerCase()] ?? c.trim();
 
@@ -310,7 +314,7 @@ export function aboutAsk(
 ): About {
   // Its words as the toast says them: plain, never an agent's markdown (`**`, a code tick, a link's target).
   const base: About = {
-    title: plainMarkdownTitle(str(ask.title)) || "Ask",
+    title: plainMarkdownTitle(str(ask.title)) || t("inbox.ask"),
     approve: ctx.approve,
     ask: str(ask.id) || undefined,
     thread: str(ask.thread) || null,

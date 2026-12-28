@@ -25,7 +25,7 @@
       content:counter(rq-opt);position:absolute;inset-inline-end:12px;top:50%;display:grid;place-items:center;box-sizing:border-box;min-width:18px;height:18px;padding:0 4px;
       border:none;border-radius:5px;background:var(--u-control-g);color:var(--u-text-2);font:500 11px/16px var(--u-sans);font-variant-numeric:tabular-nums;transform:translateY(-50%);pointer-events:none
     }
-    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o:is(:hover,:has(>input:checked))::after{background:var(--u-surf)}
+    .bd .main.akv[data-single-expand] .akq[data-rq-opt-target] fieldset.aop .aop-o:is(:hover,:has(>input:checked))::after{background:color-mix(in srgb,var(--u-text) 8%,var(--step));color:var(--u-text)}
   }
 }
 

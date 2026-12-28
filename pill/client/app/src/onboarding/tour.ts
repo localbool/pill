@@ -4,10 +4,12 @@
 import { createSignal } from "solid-js";
 import { announce } from "../shell/Announcer";
 import type { PalClip } from "../board/pillPal/Stage";
-import { FACTS, PLUGS, ROLES, RUNS_ON } from "./data";
+import { PLUGS, ROLES, RUNS_ON, factWords } from "./data";
 import { pendingAsks } from "./state";
 import type { Tour } from "./state";
 import { progress, setProgress } from "./live";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 const tour = () => progress().tour;
 const setTour = (change: (t: Tour) => Partial<Tour>) => setProgress((p) => ({ ...p, tour: { ...p.tour, ...change(p.tour) } }));
@@ -52,7 +54,7 @@ export const act = {
     const n = tour().facts.length + 1;
     setTour((t) => ({ facts: [...t.facts, i] }));
     playClip("hive", "post");
-    announce(`Hive knows: ${FACTS[i]}`);
+    announce(t("onboarding.say.knows", { fact: factWords(i) }));
     later(350, () => {
       setHeard((h) => ({ ...h, w: n }));
       playClip("workhorse", "post");
@@ -62,7 +64,7 @@ export const act = {
   dial(id: string) {
     setTour(() => ({ dial: id }));
     const n = pendingAsks({ dial: id, asks: tour().asks }).length;
-    announce(n === 1 ? "1 thing needs you" : `${n} things need you`);
+    announce(n === 1 ? t("onboarding.say.needsOne") : t("onboarding.say.needsMany", { n }));
   },
   b2(id: string) {
     setTour(() => ({ b2: id }));
@@ -70,7 +72,7 @@ export const act = {
   ask(id: string, res: "approved" | "denied") {
     setTour((t) => ({ asks: { ...t.asks, [id]: res } }));
     playClip("hive", res === "approved" ? "merged" : "error");
-    announce(res === "approved" ? "Approved" : "Denied");
+    announce(res === "approved" ? t("onboarding.approved") : t("onboarding.denied"));
   },
   steer(id: string) {
     setTour((t) => ({ steered: { ...t.steered, [id]: true } }));
@@ -82,22 +84,22 @@ export const act = {
   },
   mention(who: string) {
     setTour(() => ({ mention: who }));
-    announce(`${who} answers the next message`);
+    announce(t("onboarding.say.answersNext", { who }));
   },
   runs(role: "hive" | "workhorse", harness: string) {
     setTour((t) => ({ runsOn: { ...t.runsOn, [role]: harness } }));
-    announce(`${role === "hive" ? "Hive" : "Workhorse"} runs on ${RUNS_ON.find((r) => r[0] === harness)?.[1] ?? harness}`);
+    announce(t("onboarding.say.runsOn", { role: role === "hive" ? "Hive" : "Workhorse", harness: RUNS_ON.find((r) => r[0] === harness)?.[1] ?? harness }));
   },
   role(id: string) {
     if (tour().roles.includes(id)) return;
     setTour((t) => ({ roles: [...t.roles, id] }));
-    announce(`${ROLES.find((r) => r.id === id)?.name ?? id} added`);
+    announce(t("onboarding.say.roleAdded", { role: ROLES.find((r) => r.id === id)?.name ?? id }));
   },
   plug(id: string) {
     if (sending() || tour().plugged.includes(id)) return;
     if (tour().plug === id) return void setTour(() => ({ plug: "", plugDraft: "" }));
     setTour(() => ({ plug: id, plugDraft: PLUGS[id]!.draft }));
-    announce("Draft ready in the composer. Not sent.");
+    announce(t("onboarding.say.draftReady"));
   },
   draft(text: string) {
     setTour(() => ({ plugDraft: text }));
@@ -112,7 +114,7 @@ export const act = {
     // to the step's own Set up Pill.
     const left = Object.keys(PLUGS).filter((p) => p !== id && !tour().plugged.includes(p));
     requestAnimationFrame(() => {
-      const chip = left.length ? [...document.querySelectorAll<HTMLButtonElement>(".onb .onb-try .onb-chip")].find((b) => b.textContent?.trim() === PLUGS[left[0]!]!.label) : null;
+      const chip = left.length ? document.querySelector<HTMLElement>(`.onb .onb-try .onb-chip[data-plug="${left[0]}"]`) : null;
       (chip ?? (document.querySelector(".onb .onb-acts .onb-btn.pri") as HTMLElement | null))?.focus();
     });
     playClip("hive", "thinking", 900);

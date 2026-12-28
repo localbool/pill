@@ -14,6 +14,8 @@ import { readKept, readWhole, readWholeBlob, nodeFor, extOf, PICTURE, MEDIA, saf
 import { SVG, SVG_MOST, blobUrl, dropUrl, fileUrl, pictureType } from "../md/imageRef";
 import { blobOfDataUrl } from "../deliverables/overlayStore";
 import type { DeliverableTarget } from "../deliverables/DeliverableView";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 export type MediaKind = "image" | "video" | "pdf" | "audio";
 
@@ -59,15 +61,15 @@ export function mediaKindFromMime(mime: string | null | undefined): MediaKind | 
 }
 
 /** Why a `src` is not read at all (`mayShow`): asking again changes nothing. Two words, as a row's own faults. */
-export const NOT_SHOWN = "Preview unsupported";
+export const NOT_SHOWN = (): string => t("inbox.media.unsupported");
 
 /** Why a `src` that may be shown could not be read, in a row's two words (`AskAttached.tsx`): played, or looked at. */
 export function unavailable(kind: MediaKind | null): string {
-  return kind === "audio" || kind === "video" ? "Playback unavailable" : "Preview unavailable";
+  return kind === "audio" || kind === "video" ? t("inbox.media.noPlayback") : t("inbox.media.noPreview");
 }
 
 /** Why a source could not be read when its machine or sandbox is away, not the file: the person can try again later. */
-export const SOURCE_OFFLINE = "Source offline";
+export const SOURCE_OFFLINE = (): string => t("inbox.media.offline");
 
 const AWAY = /sandbox is away|\bis away\b|went away|did not answer|\bis offline\b|no machine is connected|not connected/i;
 
@@ -79,7 +81,7 @@ const AWAY = /sandbox is away|\bis away\b|went away|did not answer|\bis offline\
  */
 export function mediaErrorText(err: unknown, kind: MediaKind | null): string {
   const said = err instanceof Error ? err.message : typeof err === "string" ? err : "";
-  return AWAY.test(said) ? SOURCE_OFFLINE : unavailable(kind);
+  return AWAY.test(said) ? SOURCE_OFFLINE() : unavailable(kind);
 }
 
 /** Whether a `src` is one an ask may show: a kept picture, an attachment or a path; never a web address or a script. */
@@ -91,7 +93,7 @@ export function mayShow(src: string): boolean {
 }
 
 /** What a piece of media is called on screen: its title, else its file's name; never a hash or an attachment's id. */
-export function mediaName(m: { src?: unknown; title?: unknown }, fallback = "Picture"): string {
+export function mediaName(m: { src?: unknown; title?: unknown }, fallback = t("inbox.media.picture")): string {
   const title = typeof m.title === "string" ? m.title.trim() : "";
   if (title) return title;
   const src = typeof m.src === "string" ? m.src : "";
@@ -103,7 +105,7 @@ export function mediaName(m: { src?: unknown; title?: unknown }, fallback = "Pic
  * What a piece of media is called on screen, and in the notes on it: its title, else its caption, else its file's name
  * (`mediaName`). The hub names a file it keeps for an ask by its file's name when the ask gave neither.
  */
-export function mediaTitle(m: { src?: unknown; title?: unknown; caption?: unknown }, fallback = "Picture"): string {
+export function mediaTitle(m: { src?: unknown; title?: unknown; caption?: unknown }, fallback = t("inbox.media.picture")): string {
   const caption = typeof m.caption === "string" ? m.caption.trim() : "";
   const title = typeof m.title === "string" ? m.title.trim() : "";
   return title || caption || mediaName(m, fallback);
@@ -111,7 +113,7 @@ export function mediaTitle(m: { src?: unknown; title?: unknown; caption?: unknow
 
 /** What a piece of media of a kind is called when nothing names it: a clip, a recording, a document, a picture. */
 export function mediaFallback(kind: MediaKind | null): string {
-  return kind === "video" ? "Clip" : kind === "audio" ? "Recording" : kind === "pdf" ? "Document" : "Picture";
+  return kind === "video" ? t("inbox.media.clip") : kind === "audio" ? t("inbox.media.recording") : kind === "pdf" ? t("inbox.media.document") : t("inbox.media.picture");
 }
 
 /**
@@ -173,7 +175,7 @@ export function mediaTarget(
  * address (`pill-att://`, `sha256:`), so two untitled ones never share their pins; a file where its thread runs by its
  * name, as its notes always were.
  */
-export function mediaSubject(m: { src?: unknown; title?: unknown }, fallback = "Picture"): string {
+export function mediaSubject(m: { src?: unknown; title?: unknown }, fallback = t("inbox.media.picture")): string {
   const src = typeof m.src === "string" ? m.src.trim() : "";
   return HASH.test(src) || ATT.test(src) ? src : mediaName(m, fallback);
 }
@@ -475,7 +477,7 @@ export function useAskMedia(
     };
   };
   const retry = () => {
-    if (!got && why() && why() !== NOT_SHOWN) setAgain((n) => n + 1);
+    if (!got && why() && why() !== NOT_SHOWN()) setAgain((n) => n + 1);
   };
   // Scrolled near the screen while its read waits its turn: it goes ahead of those further away.
   createEffect(
@@ -514,7 +516,7 @@ export function useAskMedia(
       setWhy("");
       if (!s) return;
       const at = s.trim();
-      if (!mayShow(at)) return void setWhy(NOT_SHOWN);
+      if (!mayShow(at)) return void setWhy(NOT_SHOWN());
       const fail = (e: unknown) => mine === asked && setWhy(mediaErrorText(e, k));
       if (HASH.test(at)) {
         // Kept by the shared picture cache, which holds its address.

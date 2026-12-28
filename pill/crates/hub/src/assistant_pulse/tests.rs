@@ -167,7 +167,7 @@ impl World {
 
     async fn begins(&mut self, thread: &ThreadId, member: bool) {
         self.open.insert(thread.clone());
-        self.piece(thread, None, Some(TurnMark::Started { harness: None, model: None, member, grant: None })).await;
+        self.piece(thread, None, Some(TurnMark::Started { harness: None, model: None, member, grant: None, turn_id: None })).await;
     }
 
     /// `who` writes in conversation `at`: the owner in the app or on his
@@ -198,7 +198,7 @@ impl World {
 
     async fn ends(&mut self, thread: &ThreadId) {
         self.open.remove(thread);
-        self.piece(thread, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })).await;
+        self.piece(thread, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
     }
 
     fn went_out(&mut self, thread: &ThreadId, to: ChannelAddress, text: &str) {

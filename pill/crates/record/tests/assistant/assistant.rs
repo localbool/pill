@@ -6470,8 +6470,9 @@ fn undoing_an_earlier_change_never_puts_back_an_agents_old_kind() {
 
 /// A pre-approval suggested by its name, then given the person's real
 /// handle, is never confirmed for the stranger it was suggested for: nothing
-/// is let in or changed, and it is offered no more once they write again. By
-/// SMS too, which is offered only one for the very number it came from.
+/// is let in or changed, and it is offered no more, then or once they write
+/// again. By SMS too, which is offered only one for the very number it came
+/// from.
 #[test]
 fn a_preapproval_given_a_handle_since_is_not_confirmed_for_another_sender() {
     for transport in [None, Some(Transport::Basic)] {
@@ -6492,11 +6493,9 @@ fn a_preapproval_given_a_handle_since_is_not_confirmed_for_another_sender() {
             s.w.member(),
             Command::AssistantContactUpdatePreapproval(PreapprovalUpdate { preapproval: pre.clone(), handle: Some(Some("+12025550177".into())), name_hint: None, note: None, expires_at: None, access: None, runs_at: None }),
         );
-        let refused = s.w.refused(
-            s.w.member(),
-            Command::AssistantContactApprove(ContactApprove { request: held.id.clone(), access: AccessChoice::preset(Tier::ReadOnly), runs_at: None, name: None, contact: None, confirm_preapproval: true, preapproval: None, messages: Vec::new(), change_access: false }),
-        );
-        assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("Sara is pre-approved by another handle"), "{refused:?}");
+        assert_eq!(request(&s.w, &held.id).maybe, None, "gone with the change");
+        let refused = s.w.refused(s.w.member(), confirm(&held.id, None));
+        assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
         let row = s.w.store.find::<Preapproval>(pre.as_str()).unwrap().unwrap();
         assert_eq!((row.state, row.handle), (PreapprovalState::Waiting, Some(at("phone", "+12025550177"))), "hers still");
         assert!(contacts(&s.w).iter().all(|c| c.name != "Sara"));
@@ -6916,6 +6915,32 @@ fn a_handle_given_is_undone_though_a_sender_it_cleared_wrote_since() {
     assert!(contacts(&s.w).iter().all(|c| c.name != "Sara"));
 }
 
+/// A handle given lifts Not them from one let in as someone else since, too,
+/// not from those waiting alone; and it stands of them again once undone.
+#[test]
+fn a_handle_given_lifts_not_them_from_one_let_in_since() {
+    let mut s = setup();
+    let place = s.place.clone();
+    s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
+    let pre = preapproval_named(&s.w, "Sara").id;
+    s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
+    dismissed(&mut s, "+15550120");
+    let said = waiting_from(&s.w, "+15550120");
+    s.w.ok(s.w.member(), adds(&said, None, Tier::ReadOnly, &place, &[]));
+    let let_in = request(&s.w, &said.id);
+    assert_eq!((let_in.state, &let_in.not_them, &let_in.not_them_proven), (RequestState::Approved, &vec![pre.clone()], &vec![pre.clone()]), "the premise");
+
+    s.w.ok(s.w.member(), update_preapproval(&pre, Some("+15550199"), None, None));
+    let lifted = request(&s.w, &said.id);
+    assert_eq!((lifted.state, lifted.not_them, lifted.not_them_proven), (RequestState::Approved, vec![], vec![]));
+    assert!(latest_audit(&s.w, |e| e.command == "assistant.contact.update_preapproval").unwrap().summary.ends_with("lifts Not them"));
+
+    let undo = undo_of(&s.w, "assistant.contact.update_preapproval");
+    s.w.ok(s.w.member(), undo);
+    let back = request(&s.w, &said.id);
+    assert_eq!((back.state, back.not_them, back.not_them_proven), (RequestState::Approved, vec![pre.clone()], vec![pre]));
+}
+
 /// Offered as her by the handle while it was hers, they are not once it is
 /// taken back.
 #[test]
@@ -6947,13 +6972,13 @@ fn a_handle_undone_keeps_the_match_not_them_was_not_said_of() {
 }
 
 /// Not them said of an SMS alone, of a pre-approval that was not this
-/// sender's by its handle: by name only, or stale since it was given
-/// another's. Offered while it had theirs, it goes when that is undone,
-/// whatever they have written: none of it shows them to be her.
+/// sender's by its handle, but by name only. Offered while it had theirs, it
+/// goes when that is undone, whatever they have written: none of it shows
+/// them to be her.
 #[test]
 fn a_handle_undone_offers_no_one_a_match_that_was_not_theirs_by_it() {
-    for (gone, was) in [(false, None), (true, None), (false, Some("+15550199")), (true, Some("+15550199"))] {
-        let which = format!("place gone: {gone}, handle: {was:?}");
+    for gone in [false, true] {
+        let which = format!("place gone: {gone}");
         let mut s = if gone { sara_with_her_place_gone(0) } else { setup() };
         if gone {
             let pre = preapproval_named(&s.w, "Sara").id;
@@ -6965,9 +6990,6 @@ fn a_handle_undone_offers_no_one_a_match_that_was_not_theirs_by_it() {
         }
         let pre = preapproval_named(&s.w, "Sara").id;
         s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
-        if was.is_some() {
-            s.w.ok(s.w.member(), update_preapproval(&pre, was, None, None));
-        }
         assert_eq!(waiting_from(&s.w, "+15550120").maybe.as_ref(), Some(&pre), "{which}: the premise");
         dismissed(&mut s, "+15550120");
         s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
@@ -7058,6 +7080,372 @@ fn a_change_undone_keeps_a_match_still_theirs_by_the_handle() {
         let Command::AssistantContactApprove(yes) = confirm(&offered.id, Some(&pre)) else { unreachable!() };
         s.w.ok(s.w.member(), Command::AssistantContactApprove(ContactApprove { runs_at: Some(target(&place)), ..yes }));
         assert_eq!(contact_named(&s.w, "Sara").tier(), Tier::Trusted, "{which}");
+    }
+}
+
+fn preapproval_renamed(pre: &PreapprovalId, name: &str) -> Command {
+    let Command::AssistantContactUpdatePreapproval(update) = update_preapproval(pre, None, None, None) else { unreachable!() };
+    Command::AssistantContactUpdatePreapproval(PreapprovalUpdate { name_hint: Some(Some(name.into())), ..update })
+}
+
+fn handle_cleared(pre: &PreapprovalId) -> Command {
+    let Command::AssistantContactUpdatePreapproval(update) = update_preapproval(pre, None, None, None) else { unreachable!() };
+    Command::AssistantContactUpdatePreapproval(PreapprovalUpdate { handle: Some(None), ..update })
+}
+
+fn named(transport: Transport, phone: &str, name: &str, text: &str) -> Command {
+    Command::HubChannelReceived(ChannelReceived { from_name: Some(name.into()), ..by(transport, at("phone", phone), text) })
+}
+
+/// Sara, pre-approved by name, is given Bob's number, and he writes from it by
+/// SMS. The number taken back, by Undo or by hand, he is offered as her no
+/// more, though Not them was never said: neither her handle nor her name is
+/// his. Someone of her name still is.
+#[test]
+fn a_match_goes_with_the_handle_it_was_offered_by_unless_the_name_is_theirs() {
+    for by_undo in [true, false] {
+        for (name, kept) in [("Bob", false), (" SARA ", true)] {
+            let which = format!("undone: {by_undo}, from {name:?}");
+            let (mut s, pre) = sara_given_a_handle(&[], "+15550120");
+            let given = undo_of(&s.w, "assistant.contact.update_preapproval");
+            s.w.ok(Actor::Hub, named(Transport::Basic, "+15550120", name, "hi"));
+            let offered = waiting_from(&s.w, "+15550120");
+            assert_eq!((offered.maybe.as_ref(), offered.not_them.len()), (Some(&pre), 0), "{which}: the premise");
+
+            s.w.ok(s.w.member(), if by_undo { given } else { handle_cleared(&pre) });
+            let row = preapproval_named(&s.w, "Sara");
+            assert_eq!((&row.handle, row.state), (&None, PreapprovalState::Waiting), "{which}");
+            let now = waiting_from(&s.w, "+15550120");
+            assert_eq!((now.maybe.as_ref(), now.held.len()), (kept.then_some(&pre), 1), "{which}");
+            if !kept {
+                let refused = s.w.refused(s.w.member(), confirm(&now.id, Some(&pre)));
+                assert!(matches!(refused, Rejected::Invalid { .. }), "{which}: {refused:?}");
+                assert!(contacts(&s.w).iter().all(|c| c.tier() != Tier::Trusted), "{which}");
+            }
+        }
+    }
+}
+
+/// Given another name, a pre-approval by name alone is offered no more to who
+/// gives the old one. Undone, it is again, whatever they wrote since: that is
+/// no later change. Not over another match found since, nor once he let them in.
+#[test]
+fn a_match_a_change_took_comes_back_as_it_is_undone() {
+    for since in ["nothing", "wrote", "another", "approved", "approved in part"] {
+        let mut s = setup();
+        let place = s.place.clone();
+        s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
+        let pre = preapproval_named(&s.w, "Sara").id;
+        s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
+        s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "and another"));
+        assert_eq!(waiting_from(&s.w, "+15550120").maybe.as_ref(), Some(&pre), "{since}: the premise");
+        s.w.ok(s.w.member(), preapproval_renamed(&pre, "Sara B"));
+        let asked = waiting_from(&s.w, "+15550120");
+        assert_eq!(asked.maybe, None, "{since}");
+        let entry = latest_audit(&s.w, |e| e.command == "assistant.contact.update_preapproval").unwrap();
+        assert!(!entry.summary.contains("Not them"), "{since}: {}", entry.summary);
+
+        let mut other = None;
+        match since {
+            "wrote" => {
+                s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "me again"));
+            }
+            "another" => {
+                s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
+                other = Some(preapproval_named(&s.w, "Sara").id);
+                s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "me again"));
+            }
+            "approved" => {
+                s.w.ok(s.w.member(), adds(&asked, None, Tier::ReadOnly, &place, &[]));
+            }
+            "approved in part" => {
+                s.w.ok(s.w.member(), adds(&asked, None, Tier::ReadOnly, &place, &["hi it's Sara"]));
+            }
+            _ => {}
+        }
+        s.w.ok(s.w.member(), Command::AssistantAuditUndo(AuditUndo { entry: entry.id }));
+        let now = request(&s.w, &asked.id);
+        let expected = match since {
+            "another" => other,
+            "approved" | "approved in part" => None,
+            _ => Some(pre.clone()),
+        };
+        assert_eq!(now.maybe, expected, "{since}");
+        assert_eq!(now.held.len(), match since { "nothing" => 2, "approved" => 0, "approved in part" => 1, _ => 3 }, "{since}: what they wrote stays");
+        if since.starts_with("approved") {
+            let undo = undo_of(&s.w, "assistant.contact.approve");
+            s.w.ok(s.w.member(), undo);
+            assert_eq!(waiting_from(&s.w, "+15550120").held.len(), 2, "{since}: undone too");
+        }
+    }
+}
+
+/// Not them undone offers them again only what is still theirs: not one whose
+/// handle was cleared since.
+#[test]
+fn not_them_undone_offers_no_match_that_is_not_theirs_since() {
+    for cleared in [false, true] {
+        let (mut s, pre) = sara_given_a_handle(&[], "+15550120");
+        s.w.ok(Actor::Hub, named(Transport::Basic, "+15550120", "Bob", "hi"));
+        dismissed(&mut s, "+15550120");
+        if cleared {
+            s.w.ok(s.w.member(), handle_cleared(&pre));
+        }
+        let undo = undo_of(&s.w, "assistant.request.dismiss_match");
+        s.w.ok(s.w.member(), undo);
+        let back = waiting_from(&s.w, "+15550120");
+        assert_eq!((back.not_them, back.maybe), (vec![], (!cleared).then_some(pre)), "cleared: {cleared}");
+    }
+}
+
+/// Let in with a message left waiting, a sender is someone already: a change
+/// to the pre-approval they were offered, or its undo, leaves their request
+/// alone, so the approval can still be undone. It confirms them as no one
+/// meanwhile, and what comes back with the approval is offered only if theirs.
+#[test]
+fn an_approval_in_part_is_undone_after_the_preapproval_changed() {
+    for by_undo in [true, false] {
+        for said in [true, false] {
+            let which = format!("undone: {by_undo}, Not them said: {said}");
+            let mut s = sara_with_her_place_gone(0);
+            let place = s.place.clone();
+            let pre = preapproval_named(&s.w, "Sara").id;
+            s.w.ok(s.w.member(), handle_cleared(&pre));
+            s.w.ok(s.w.member(), update_preapproval(&pre, Some("+15550120"), None, None));
+            let given = undo_of(&s.w, "assistant.contact.update_preapproval");
+            let name = if said { "Sara" } else { "Bob" };
+            s.w.ok(Actor::Hub, named(Transport::Basic, "+15550120", name, "by SMS"));
+            if said {
+                dismissed(&mut s, "+15550120");
+            }
+            s.w.ok(Actor::Hub, named(Transport::Rich, "+15550120", name, "hi"));
+            s.w.ok(Actor::Hub, named(Transport::Rich, "+15550120", name, "just before the tap"));
+            let asked = waiting_from(&s.w, "+15550120");
+            assert_eq!((asked.maybe.as_ref(), asked.not_them.len()), (Some(&pre), usize::from(said)), "{which}: the premise");
+            let someone = made(&s.w.ok(s.w.member(), adds(&asked, None, Tier::ReadOnly, &place, &["hi"])));
+            let left = waiting_from(&s.w, "+15550120");
+            assert_eq!((left.contact.as_ref(), left.held.len()), (Some(&someone), 2), "{which}: the premise");
+
+            s.w.ok(s.w.member(), if by_undo { given } else { handle_cleared(&pre) });
+            assert_eq!(waiting_from(&s.w, "+15550120"), left, "{which}: left alone");
+            let Command::AssistantContactApprove(yes) = confirm(&left.id, Some(&pre)) else { unreachable!() };
+            let refused = s.w.refused(s.w.member(), Command::AssistantContactApprove(ContactApprove { contact: Some(someone.clone()), change_access: true, runs_at: Some(target(&place)), ..yes }));
+            assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("this could be someone else now"), "{which}: {refused:?}");
+
+            let undo = undo_of(&s.w, "assistant.contact.approve");
+            s.w.ok(s.w.member(), undo);
+            let back = waiting_from(&s.w, "+15550120");
+            assert_eq!((back.contact, back.maybe, back.held.len()), (None, None, 3), "{which}");
+            assert!(contacts(&s.w).iter().all(|c| c.id != someone), "{which}");
+        }
+    }
+}
+
+/// Sara, whose place is gone, let in as someone new for what she wrote from
+/// the number itself: her SMS, Not them said of it where `said`, is left
+/// waiting beside it. The request as it was offered, as it is left, and whom
+/// she was let in as.
+fn sara_let_in_but_for_her_sms(said: bool) -> (Setup, PreapprovalId, AssistantRequest, AssistantRequest, ContactId) {
+    let mut s = sara_with_her_place_gone(0);
+    let place = s.place.clone();
+    let pre = preapproval_named(&s.w, "Sara").id;
+    s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
+    if said {
+        dismissed(&mut s, "+15550120");
+    }
+    s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
+    let offered = waiting_from(&s.w, "+15550120");
+    assert_eq!((offered.maybe.as_ref(), offered.not_them.len(), offered.not_them_proven.len()), (Some(&pre), usize::from(said), 0), "the premise");
+    let someone = made(&s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &["hi it's Sara"])));
+    let left = waiting_from(&s.w, "+15550120");
+    assert_eq!((left.maybe.as_ref(), left.contact.as_ref(), left.held.len()), (Some(&pre), Some(&someone), 1), "the premise");
+    (s, pre, offered, left, someone)
+}
+
+fn handle_taken_off(contact: &ContactId, phone: &str) -> Command {
+    by_name("assistant.contact.update", serde_json::json!({ "contact": contact, "remove_addresses": [{ "channel": "imessage", "address": phone, "kind": "phone" }] }))
+}
+
+/// Not them is no word on someone let in already, nor on a match it was said
+/// of before: it takes nothing from their request, so the approval that left
+/// it waiting can still be undone, also once their handle was taken off them
+/// and given back.
+#[test]
+fn not_them_after_an_approval_in_part_leaves_it_to_be_undone() {
+    for (said, taken_off) in [(true, false), (false, false), (true, true)] {
+        let which = format!("Not them said: {said}, handle taken off: {taken_off}");
+        let (mut s, pre, offered, left, someone) = sara_let_in_but_for_her_sms(said);
+        if taken_off {
+            s.w.ok(s.w.member(), handle_taken_off(&someone, "+15550120"));
+        }
+        let audited = s.w.store.all::<AuditEntry>().unwrap().len();
+        for shown in [None, Some(pre.clone())] {
+            let not_them = Command::AssistantRequestDismissMatch(RequestDismissMatch { request: left.id.clone(), preapproval: shown });
+            if taken_off {
+                let applied = s.w.ok(s.w.member(), not_them);
+                assert!(matches!(&applied.output, Output::Skipped { reason } if reason.contains("no pre-approval is suggested")), "{which}: {:?}", applied.output);
+            } else {
+                let refused = s.w.refused(s.w.member(), not_them);
+                assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("+15550120 is Sara's on iMessage"), "{which}: {refused:?}");
+            }
+        }
+        assert_eq!(waiting_from(&s.w, "+15550120"), left, "{which}: left alone");
+        assert_eq!(s.w.store.all::<AuditEntry>().unwrap().len(), audited, "{which}: nothing to undo");
+
+        if taken_off {
+            let undo = undo_of(&s.w, "assistant.contact.update");
+            s.w.ok(s.w.member(), undo);
+        }
+        let undo = undo_of(&s.w, "assistant.contact.approve");
+        s.w.ok(s.w.member(), undo);
+        let back = waiting_from(&s.w, "+15550120");
+        assert_eq!((&back.maybe, &back.not_them, &back.contact, back.held.len()), (&offered.maybe, &offered.not_them, &None, 2), "{which}");
+        assert!(contacts(&s.w).iter().all(|c| c.id != someone), "{which}");
+    }
+}
+
+/// One such Not them kept in Changes from before it was refused is undone as
+/// itself, never as a match a pre-approval's change took: what it took is put
+/// back, and the approval before it can be undone after.
+#[test]
+fn a_not_them_kept_from_before_is_undone_with_the_approval_before_it() {
+    let dir = std::env::temp_dir().join(format!("pill-assistant-old-not-them-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut s = setup_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
+    let place = s.place.clone();
+    s.w.ok(s.w.member(), preapprove("imessage", Some("+15550120"), Some("Sara"), &place));
+    let pre = preapproval_named(&s.w, "Sara").id;
+    let node = machine(&mut s.w, "Studio", 0x51, false);
+    s.w.ok(s.w.member(), runs_at(&pre, RunsAt::Node(node.clone())));
+    s.w.ok(s.w.member(), Command::NodeRevoke(OnNode { node }));
+    s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
+    dismissed(&mut s, "+15550120");
+    let kept = latest_audit(&s.w, |e| e.command == "assistant.request.dismiss_match").unwrap();
+    s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
+    let offered = waiting_from(&s.w, "+15550120");
+    s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &["hi it's Sara"]));
+    let left = waiting_from(&s.w, "+15550120");
+    assert_eq!((left.maybe.as_ref(), &left.not_them, left.contact.is_some()), (Some(&pre), &vec![pre.clone()], true), "the premise");
+
+    // As it was written then: the match gone, and nothing else changed.
+    let after = AssistantRequest { maybe: None, ..left.clone() };
+    let json = |row: &AssistantRequest| serde_json::to_string(row).unwrap();
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    let changed = raw.execute("UPDATE r_assistant_request SET body = ? WHERE id = ?", rusqlite::params![json(&after), left.id.as_str()]).unwrap()
+        + raw
+            .execute("UPDATE r_audit_entry SET body = json_set(body, '$.undo.rows[0].before', json(?), '$.undo.rows[0].after', json(?)) WHERE id = ?", rusqlite::params![json(&left), json(&after), kept.id.as_str()])
+            .unwrap();
+    assert_eq!(changed, 2);
+    drop(raw);
+    assert_eq!(waiting_from(&s.w, "+15550120"), after, "the premise, taken");
+
+    s.w.ok(s.w.member(), Command::AssistantAuditUndo(AuditUndo { entry: kept.id }));
+    assert_eq!(waiting_from(&s.w, "+15550120").maybe.as_ref(), Some(&pre), "put back");
+    let undo = undo_of(&s.w, "assistant.contact.approve");
+    s.w.ok(s.w.member(), undo);
+    let back = waiting_from(&s.w, "+15550120");
+    assert_eq!((&back.maybe, &back.not_them, &back.contact, back.held.len()), (&offered.maybe, &offered.not_them, &None, 2));
+    drop(s);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a request is told to match, as it is listed, is what a yes would
+/// confirm: no one while they are reached as someone let in, nor what Not them
+/// stands against, though the request still names it; its place is told as gone
+/// only with it.
+#[test]
+fn a_match_only_kept_is_listed_as_none() {
+    let listed = |s: &Setup, id: &RequestId| {
+        let mut rows = requests(&s.w);
+        s.w.store.assistant_matches_standing(&mut rows, s.w.now).unwrap();
+        let gone = s.w.store.assistant_places_gone(&requests(&s.w), s.w.now).unwrap();
+        let row = rows.into_iter().find(|r| &r.id == id).unwrap();
+        assert_eq!(AssistantRequest { maybe: request(&s.w, id).maybe, ..row.clone() }, request(&s.w, id), "nothing else of it changes");
+        (row.maybe, gone.contains(id))
+    };
+    for said in [false, true] {
+        for cleared in [false, true] {
+            let which = format!("Not them said: {said}, handle cleared: {cleared}");
+            let (mut s, pre, _, left, someone) = sara_let_in_but_for_her_sms(said);
+            let id = left.id.clone();
+            assert_eq!(listed(&s, &id), (None, false), "{which}: let in");
+            if cleared {
+                s.w.ok(s.w.member(), handle_cleared(&pre));
+            }
+            assert_eq!(waiting_from(&s.w, "+15550120"), left, "{which}: the premise, still named");
+            assert_eq!(listed(&s, &id), (None, false), "{which}: let in, the pre-approval changed");
+            // No one's again: hers to confirm, unless Not them was said of the
+            // SMS, which is all that is left.
+            s.w.ok(s.w.member(), handle_taken_off(&someone, "+15550120"));
+            assert_eq!(request(&s.w, &id).maybe.as_ref(), Some(&pre), "{which}: the premise, still named");
+            assert_eq!(listed(&s, &id), if said { (None, false) } else { (Some(pre.clone()), true) }, "{which}: no one's again");
+        }
+    }
+    // Offered: told, until the pre-approval has expired; and none once they
+    // are waiting no more.
+    let mut s = sara_with_her_place_gone(0);
+    let place = s.place.clone();
+    let pre = preapproval_named(&s.w, "Sara").id;
+    let ends = s.w.now + 60_000;
+    s.w.ok(s.w.member(), update_preapproval(&pre, None, Some(ends), None));
+    s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
+    let offered = waiting_from(&s.w, "+15550120");
+    assert_eq!(listed(&s, &offered.id), (Some(pre.clone()), true));
+    let now = std::mem::replace(&mut s.w.now, ends + 1);
+    assert_eq!(listed(&s, &offered.id), (None, false), "expired");
+    s.w.now = now;
+    s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &[]));
+    assert_eq!(request(&s.w, &offered.id).maybe.as_ref(), Some(&pre), "the premise, still named");
+    assert_eq!(listed(&s, &offered.id), (None, false), "let in");
+    // Nor once their handle is taken off them: nothing of theirs waits.
+    let someone = request(&s.w, &offered.id).contact.expect("let in");
+    s.w.ok(s.w.member(), handle_taken_off(&someone, "+15550120"));
+    let answered = request(&s.w, &offered.id);
+    assert_eq!((answered.state, answered.maybe), (RequestState::Approved, Some(pre)), "the premise, still named");
+    assert_eq!(listed(&s, &offered.id), (None, false), "no one's again, and not waiting");
+}
+
+/// A request kept from before a change took the match from it still names
+/// one that is not its sender's: it is confirmed for no one, nor is its place
+/// told as gone, whether the pre-approval has another's handle or a name
+/// alone that is not theirs.
+#[test]
+fn a_stale_match_kept_from_before_is_never_confirmed() {
+    for (handle, name, says) in [(Some("+15550199"), "Sara", "Sara is pre-approved by another handle"), (None, "Bob", "this could be someone else now: look again")] {
+        let dir = std::env::temp_dir().join(format!("pill-assistant-stale-match-{}-{}", handle.is_some(), std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut s = setup_in(World::with(pill_record::SqliteStore::open(&path).unwrap()));
+        let place = s.place.clone();
+        s.w.ok(s.w.member(), preapprove("imessage", handle, Some("Sara"), &place));
+        let pre = preapproval_named(&s.w, "Sara");
+        let node = machine(&mut s.w, "Studio", 0x51, false);
+        s.w.ok(s.w.member(), runs_at(&pre.id, RunsAt::Node(node.clone())));
+        s.w.ok(s.w.member(), Command::NodeRevoke(OnNode { node }));
+        s.w.ok(Actor::Hub, named(Transport::Rich, "+15550120", name, "hi"));
+        let id = waiting_from(&s.w, "+15550120").id;
+        assert_eq!(request(&s.w, &id).maybe, None, "{name}: the premise, none offered");
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        let changed = raw.execute("UPDATE r_assistant_request SET body = json_set(body, '$.maybe', ?) WHERE id = ?", rusqlite::params![pre.id.as_str(), id.as_str()]);
+        assert_eq!(changed.unwrap(), 1);
+        drop(raw);
+        assert_eq!(request(&s.w, &id).maybe.as_ref(), Some(&pre.id), "{name}: the premise, named");
+
+        assert!(s.w.store.assistant_places_gone(&requests(&s.w), s.w.now).unwrap().is_empty(), "{name}");
+        let mut listed = requests(&s.w);
+        s.w.store.assistant_matches_standing(&mut listed, s.w.now).unwrap();
+        assert!(listed.iter().all(|r| r.maybe.is_none()), "{name}: listed as no one's");
+        let Command::AssistantContactApprove(yes) = confirm(&id, Some(&pre.id)) else { unreachable!() };
+        let refused = s.w.refused(s.w.member(), Command::AssistantContactApprove(ContactApprove { runs_at: Some(target(&place)), ..yes }));
+        assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains(says), "{name}: {refused:?}");
+        assert_eq!(preapproval_named(&s.w, "Sara").state, PreapprovalState::Waiting, "{name}: hers still");
+        s.w.ok(Actor::Hub, named(Transport::Rich, "+15550120", name, "hello?"));
+        assert_eq!(request(&s.w, &id).maybe, None, "{name}: gone as they write");
+        drop(s);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -7165,8 +7553,7 @@ fn a_yes_undone_keeps_the_match_not_them_was_not_said_of() {
 }
 
 /// A sender held with a match whose place is gone is said to be so only while
-/// the match could be confirmed for them: not once it was given another's
-/// handle, though their request still names it.
+/// the match could be confirmed for them: not while it has another's handle.
 #[test]
 fn a_place_gone_is_said_only_of_a_match_that_may_be_theirs() {
     let mut s = sara_with_her_place_gone(0);
@@ -7176,10 +7563,11 @@ fn a_place_gone_is_said_only_of_a_match_that_may_be_theirs() {
     let request = waiting_from(&s.w, "+15550120").id;
     assert_eq!(gone(&s), std::slice::from_ref(&request));
     s.w.ok(s.w.member(), update_preapproval(&pre, Some("+15550199"), None, None));
-    assert_eq!(waiting_from(&s.w, "+15550120").maybe, Some(pre.clone()), "the premise: named still");
+    assert_eq!(waiting_from(&s.w, "+15550120").maybe, None);
     assert!(gone(&s).is_empty());
-    s.w.ok(s.w.member(), update_preapproval(&pre, Some("+1 555 0120"), None, None));
-    assert_eq!(gone(&s), [request]);
+    let undo = undo_of(&s.w, "assistant.contact.update_preapproval");
+    s.w.ok(s.w.member(), undo);
+    assert_eq!(gone(&s), [request], "theirs again, and said again");
 }
 
 /// What he changed since still comes first: Not them said again, or the
@@ -7443,10 +7831,13 @@ fn a_username_preapproval_whose_place_is_gone_is_confirmed_by_the_username_vouch
             let maya: ContactId = made(&s.w.ok(s.w.member(), confirm(&request.id, Some(&pre))));
             assert_eq!(s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().addresses[0].address, "7123456789");
         } else {
-            // The pre-approval is given another username since: not theirs.
+            // The pre-approval is given another username since: not theirs, so
+            // the match goes with the change.
             s.w.ok(s.w.member(), update_preapproval(&pre, Some("@maya_kay"), None, None));
+            assert_eq!(waiting_from(&s.w, "7123456789").maybe, None);
             let refused = s.w.refused(s.w.member(), confirm(&request.id, Some(&pre)));
-            assert!(matches!(&refused, Rejected::Conflict { .. }) && refused.to_string().contains("another handle"), "{refused:?}");
+            assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
+            assert!(contacts(&s.w).iter().all(|c| c.name != "Maya"));
         }
     }
 }

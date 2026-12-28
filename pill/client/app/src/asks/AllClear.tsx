@@ -7,6 +7,8 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
 import { exhale } from "../kit/lockIn";
 import { POP_MS, phoneTransitionRunning } from "../shell/spatialTransition";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export function AllClear(props: {
   /** What was done, as counts; none for one ask answered by itself. */
@@ -42,10 +44,10 @@ export function AllClear(props: {
         </span>
       </span>
       <h2 class="rq-done-h" id="rq-done-h" tabindex="-1" ref={(e: HTMLHeadingElement) => props.heading?.(e)}>
-        All clear
+        {t("asks.allClear")}
       </h2>
       <Show when={(props.tokens?.length ?? 0) > 0}>
-        <ul class="rq-done-t" aria-label="Summary">
+        <ul class="rq-done-t" aria-label={t("asks.summary")}>
           <For each={props.tokens ?? []}>{(t) => <li class="num">{t}</li>}</For>
         </ul>
       </Show>

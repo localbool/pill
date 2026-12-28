@@ -260,9 +260,10 @@ fn access_within(ctx: &Ctx, new: &AccessPolicy, old: &AccessPolicy) -> R<bool> {
         (AudienceScope::All, AudienceScope::All) => true,
         (AudienceScope::All, AudienceScope::Scoped { .. }) => false,
         (AudienceScope::Scoped { projects, .. }, AudienceScope::All) => {
+            // Each one is there (`access_checked`): none was named before.
             let mut open = true;
             for project in projects {
-                open &= open_project(ctx, project)?;
+                open &= super::assistant::open_work_on(ctx.conn, Some(project))?;
             }
             open
         }
@@ -295,13 +296,6 @@ fn runtime_parts(runtime: &RuntimeScope) -> (&NodeScope, bool, bool) {
         RuntimeScope::All => (&NodeScope::All, true, true),
         RuntimeScope::Scoped { nodes, sandboxes, vms } => (nodes, *sandboxes, *vms),
     }
-}
-
-/// A project in no sealed compartment; one that cannot be told is not.
-fn open_project(ctx: &Ctx, project: &ProjectId) -> R<bool> {
-    let Some(project) = ctx.get::<Project>(project.as_str())? else { return Ok(false) };
-    let Some(compartment) = project.compartment else { return Ok(true) };
-    Ok(ctx.get::<Compartment>(compartment.as_str())?.is_some_and(|c| !c.sealed))
 }
 
 fn secret_names(secrets: &[SecretName]) -> Vec<&str> {

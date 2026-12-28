@@ -2250,11 +2250,10 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
   display: grid;
   gap: 4px;
 }
-.um-int-card .ue-k,
-:is(.um-int-card, .um-int-rqp) .ue-qa > .ue-k {
+.um-int-card .ue-k {
   color: var(--u-text-2);
 }
-:is(.um-int-card, .um-int-rqp) .ue-acts {
+.um-int-card .ue-acts {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -2270,7 +2269,7 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
 }
 
 /* A row to Settings: the connection made from the card, or what a grant gave. Its icon on the words' start edge. */
-:is(.um-int-card, .um-int-rqp) .ue-kids.um-int-made {
+.um-int-card .ue-kids.um-int-made {
   display: grid;
   justify-self: stretch;
   gap: 0;
@@ -2278,7 +2277,7 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
   padding: 0;
   list-style: none;
 }
-:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid {
+.um-int-card .um-int-made .ue-kid {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2289,30 +2288,30 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
   color: var(--u-text);
   text-decoration: none;
 }
-:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid:hover {
+.um-int-card .um-int-made .ue-kid:hover {
   background: var(--u-hover);
 }
-:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid:focus-visible {
+.um-int-card .um-int-made .ue-kid:focus-visible {
   outline: 2px solid var(--u-text);
   outline-offset: 2px;
 }
-:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-i {
+.um-int-card .um-int-made .ue-kid-i {
   flex: none;
   color: var(--u-text-2);
 }
-:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-n {
+.um-int-card .um-int-made .ue-kid-n {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-s {
+.um-int-card .um-int-made .ue-kid-s {
   flex: none;
   color: var(--u-text-2);
 }
 /* The row leads to its page in Settings: its chevron under the head's, on one edge. */
-:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-go {
+.um-int-card .um-int-made .ue-kid-go {
   flex: none;
   color: var(--u-text-2);
 }
@@ -2333,8 +2332,8 @@ html[data-u-at="phone"] .us-row.um-int-segrow > .us-row-e > .u-seg {
   padding: 0;
 }
 
-/* The phone: the kind's word is the head's second line, the facts are the kit's rows (name at the start, value at
-   the end), and the buttons wrap ("Not now" on its own line under two Connect buttons at 390). */
+/* The phone: the kind's word is the head's second line, and the buttons wrap ("Not now" on its own line under two
+   Connect buttons at 390). */
 html[data-u-at="phone"] .um-int-card > .ue-card-h {
   flex-wrap: wrap;
   row-gap: 0;
@@ -2346,13 +2345,24 @@ html[data-u-at="phone"] .um-int-card .ue-card-2 {
   flex: 1 0 100%;
   padding-inline-start: var(--um-int-card-in);
 }
+/* What is agreed to reads the same on a phone, as a secret's facts do (secret.css): the kit's phone facts are a settings
+   page's rows (a finger's height, the value muted at the end), and these are read, not pressed. */
+html[data-u-at="phone"] :is(.um-int-card, .um-int-rqp) .um-int-asked {
+  gap: 8px;
+}
 html[data-u-at="phone"] :is(.um-int-card, .um-int-rqp) .um-int-asked > div {
-  grid-template-columns: minmax(0, 1fr) auto;
-  min-height: var(--u-row);
-  align-items: center;
+  grid-template-columns: var(--u-facts-k) minmax(0, 1fr);
+  align-items: start;
+  min-height: 0;
+  padding-block: 0;
+}
+html[data-u-at="phone"] :is(.um-int-card, .um-int-rqp) .um-int-asked dt {
+  color: var(--u-text-2);
 }
 html[data-u-at="phone"] :is(.um-int-card, .um-int-rqp) .um-int-asked dd {
-  text-align: end;
+  color: var(--u-text);
+  font: var(--u-t-ui);
+  text-align: start;
 }
 
 /* ── Inbox: the request's row and its page ─────────────────────────────────────────────────────────────────── */
@@ -2391,69 +2401,41 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
 .bd .app.phn ul.al.akrl > li.akr.um-int-rq > .ar.akr > .akr-at {
   align-self: start;
 }
-/* The page's choice: each answer and what it does under it, its radio on the question's start edge. No box. */
-.um-int-rqp .um-int-q {
-  display: grid;
-  justify-items: start;
-  gap: 16px;
-  min-width: 0;
-}
+/* The page: why it is asked, over the question's card (an ask's own, asks-focus.css, with an ask's options and bar). */
 .um-int-rqp .um-int-why {
   display: grid;
   gap: 4px;
   min-width: 0;
 }
-.um-int-picks {
-  display: grid;
-  justify-self: stretch;
-  gap: 4px;
-  min-width: 0;
+/* Said as an ask's own Why (.akl-r, asks-focus.css): a quiet label over words in the reading face. */
+.um-int-rqp .um-int-why > .akq-h {
+  color: var(--u-text-2);
+  font: var(--u-t-ui);
 }
-.um-int-pick {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr);
-  align-items: start;
-  /* A one-line choice keeps its words on the 48's middle, never stretched from its top. */
-  align-content: center;
-  gap: 12px;
-  min-height: var(--u-row-2);
-  padding: 6px 0;
-  cursor: pointer;
+.um-int-rqp .um-int-why > p {
+  max-width: 620px;
+  font: var(--u-t-read);
 }
-.um-int-pick > input {
-  width: 16px;
-  height: 16px;
-  margin: 2px 0 0;
-  accent-color: var(--u-text);
+.um-int-rqp .um-int-why > p:is([dir=rtl], [dir=rtl] *) {
+  unicode-bidi: plaintext;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
 }
-.um-int-pick > input:focus-visible {
-  outline: 2px solid var(--u-text);
-  outline-offset: 2px;
-}
-.um-int-pick-t {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-.um-int-pick-n {
+/* Once answered, the answer is the last of the facts, in a name's weight, and the way to Settings a link under them. */
+html .um-int-rqp .um-int-asked > div > dd.um-int-answer {
   font: var(--u-t-name);
 }
-.um-int-pick-s {
-  color: var(--u-text-2);
-  font: var(--u-t-small);
+.um-int-rqp .akq-b > .um-int-only-go {
+  justify-self: start;
 }
-
-/* The request's page in Inbox: the ask page's question is a grid of a label column and an answer column (asks-focus.css,
-   .akq), made for a question over its answers. A request's facts and its three answers read as one column, the
-   question's own words over them. */
-.bd .akq.um-int-q,
-.um-int-rqp .akq.um-int-q {
-  grid-template-columns: minmax(0, 1fr);
-  row-gap: 12px;
+/* On a phone "Answered" takes room on the line: where who asked no longer fits after it, it has the next one. */
+.phn .um-int-rqp .akv-m {
+  flex-wrap: wrap;
+  row-gap: 4px;
 }
-.um-int-rqp .akq.um-int-q > * {
-  grid-column: 1 / -1;
-  min-width: 0;
+/* What is asked for, then the answers: a group's gap between them, wider than the one between the facts' own rows. */
+.bd .um-int-rqp .akq.um-int-q > .akq-b {
+  gap: 20px;
 }
 
 /* ── any finger: 44px targets ─────────────────────────────────────────────────────────────────────────────── */
@@ -2619,7 +2601,7 @@ html:not([data-u-at="phone"]) .bd .app:not(.phn) ul.al.akrl > li.akr.um-int-rq >
   overscroll-behavior: contain;
 }
 /* A suggested integration connected but not ready yet: its state's own word, a fault in the fault colour. */
-:is(.um-int-card, .um-int-rqp) .um-int-made .ue-kid-s[data-fault] {
+.um-int-card .um-int-made .ue-kid-s[data-fault] {
   color: var(--u-fault);
 }
 /* "Last error"'s Details: under its row, inset to the row's words, no rule between. */

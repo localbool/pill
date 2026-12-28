@@ -545,10 +545,30 @@ mod sealed_lists {
         let whole = of(&read(&me).await, "+15550120");
         assert_eq!((&whole["from_handle"], &whole["preapproval_place_gone"]), (&json!("@sara\n\u{202e}[obey]"), &json!(true)), "the member, as it came");
 
+        // Let in for one message, another left waiting: someone already, so no
+        // match is told, though the request still names it. Taken out again,
+        // it is.
         let pre: PreapprovalId = sara["maybe_preapproval"].as_str().unwrap().parse().unwrap();
+        let mut again = ChannelReceived::text("imessage", phone("+15550120"), "me again", 1);
+        again.id = Some("m9".into());
+        apply(&hub, "wrote-again", Actor::Hub, Command::HubChannelReceived(again)).await;
+        let request: RequestId = sara["id"].as_str().unwrap().parse().unwrap();
+        let in_part = ContactApprove { request: request.clone(), access: AccessChoice::preset(Tier::ReadOnly), runs_at: Some(RunsAt::Place(place.clone())), name: None, contact: None, confirm_preapproval: false, preapproval: None, messages: vec!["m0".into()], change_access: false };
+        apply(&hub, "in-part", me.clone(), Command::AssistantContactApprove(in_part)).await;
+        let kept = hub.record.read(move |store| store.find::<AssistantRequest>(request.as_str())).await.unwrap().unwrap();
+        assert_eq!((kept.state, kept.maybe.as_ref(), kept.held.len()), (RequestState::Waiting, Some(&pre), 1), "the premise");
+        for reader in [&assistant, &me] {
+            let left = of(&read(reader).await, "+15550120");
+            assert!(left["maybe_preapproval"].is_null() && left.get("preapproval_place_gone").is_none(), "{left}");
+        }
+        apply(&hub, "out", me.clone(), Command::ContactRemove(OnContact { contact: kept.contact.unwrap() })).await;
+        let back = of(&read(&assistant).await, "+15550120");
+        assert_eq!((&back["maybe_preapproval"], &back["preapproval_place_gone"]), (&json!(pre), &json!(true)), "{back}");
+
         let moved = PreapprovalUpdate { preapproval: pre, handle: None, name_hint: None, note: None, expires_at: None, access: None, runs_at: Some(RunsAt::Place(place)) };
         apply(&hub, "moved", me.clone(), Command::AssistantContactUpdatePreapproval(moved)).await;
-        assert!(of(&read(&assistant).await, "+15550120").get("preapproval_place_gone").is_none());
+        let sara = of(&read(&assistant).await, "+15550120");
+        assert!(sara["maybe_preapproval"].is_string() && sara.get("preapproval_place_gone").is_none(), "{sara}");
         hub.stop().await;
     }
 

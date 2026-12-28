@@ -1044,6 +1044,12 @@ pub struct PluginExecution {
     /// one server.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub remote_mcp_servers: Vec<String>,
+    /// What the manifest gives each setup field a hosted server's address
+    /// names in braces: an address says no host of its own there. A field it
+    /// gives nothing is left out: the member's to type. Left out by a hub
+    /// from before it was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remote_mcp_values: Vec<PluginSetupValue>,
     /// The fixed headers sent to a hosted MCP server with every call
     /// (`runtime.remote_mcp_headers`), by name, their values as written: a
     /// manifest's own text, never a secret.
@@ -1207,10 +1213,17 @@ pub struct PluginSignIn {
     /// The audiences a token may name besides the server's own address.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_audiences: Vec<String>,
+    /// The hosts a hosted server's sign-in may use besides the server's own,
+    /// from `permissions.network` (`IntegrationManifest::sign_in_hosts`): at
+    /// one company's typed subdomain those written out whole, else each, a
+    /// `*.` as it is written. Left out where there are none, and by a hub
+    /// from before it was said.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sign_in_hosts: Vec<String>,
 }
 
-/// What a manifest gives one setup field that a sign-in's address or client
-/// names in braces.
+/// What a manifest gives one setup field that a hosted server's address, or
+/// a sign-in's address or client, names in braces.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PluginSetupValue {
     /// As it is named in the braces: `host`, or `region.domain` for a part
@@ -2797,6 +2810,27 @@ mod tests {
         let said = serde_json::to_value(&run).unwrap();
         assert_eq!(said["egress_ports"], serde_json::json!([{ "port": 993, "security": "tls" }, { "port_field": "smtp_port", "default_ports": [587, 2587], "security": "smtp_starttls" }]));
         assert_eq!(said["exec_helpers"], serde_json::json!(["printenv"]));
+        assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
+    }
+
+    /// What fills a hosted server's address in, and the other hosts its
+    /// sign-in may use: left out where there are none, and read as none from
+    /// a hub that says neither.
+    #[test]
+    fn a_hosted_plugins_address_values_and_sign_in_hosts_are_left_out_when_none_and_read_back() {
+        let bare = PluginExecution { mode: "remote_mcp".into(), sign_ins: vec![PluginSignIn { hosted: true, ..PluginSignIn::default() }], ..PluginExecution::default() };
+        let said = serde_json::to_value(&bare).unwrap();
+        assert!(said.get("remote_mcp_values").is_none() && said["sign_ins"][0].get("sign_in_hosts").is_none(), "{said}");
+        assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), bare);
+
+        let run = PluginExecution {
+            remote_mcp_values: vec![PluginSetupValue { name: "region.tld".into(), chosen: true, values: vec!["com".into(), "eu".into()] }],
+            sign_ins: vec![PluginSignIn { hosted: true, sign_in_hosts: vec!["login.example.com".into()], ..PluginSignIn::default() }],
+            ..bare
+        };
+        let said = serde_json::to_value(&run).unwrap();
+        assert_eq!(said["remote_mcp_values"], serde_json::json!([{ "name": "region.tld", "chosen": true, "values": ["com", "eu"] }]));
+        assert_eq!(said["sign_ins"][0]["sign_in_hosts"], serde_json::json!(["login.example.com"]));
         assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
     }
 

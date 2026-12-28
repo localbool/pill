@@ -9,6 +9,8 @@ import type { Row } from "@pill/sync";
 import { link, read, the } from "../sync";
 import { droppedHere } from "../thread/pending";
 import { str } from "../ui";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 /** The most closed asks kept; the one read longest ago goes first. */
 export const KEPT_MOST = 100;
@@ -139,7 +141,7 @@ export interface AskRow {
 const AGAIN = 3;
 const AGAIN_MS = 400;
 
-const failed = (e: unknown) => (e instanceof Error ? e.message || "Could not read it" : String(e || "Could not read it"));
+const failed = (e: unknown) => (e instanceof Error ? e.message || t("inbox.couldNotRead") : String(e || t("inbox.couldNotRead")));
 
 export function useAskRow(id: Accessor<string>): AskRow {
   const [live, setLive] = createSignal<Row | null | undefined>(undefined, { ownedWrite: true });
@@ -209,7 +211,7 @@ export function useAskRow(id: Accessor<string>): AskRow {
             return;
           }
           setLoading(false);
-          setError("Not confirmed yet");
+          setError(t("inbox.notConfirmedYet"));
         },
         (e: unknown) => {
           if (mine !== turn) return;

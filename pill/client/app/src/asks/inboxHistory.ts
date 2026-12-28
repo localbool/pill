@@ -7,6 +7,8 @@ import { inboxPlace, isHomeScope, type InboxScopeId } from "./inboxScope";
 import { lineDown } from "../sync";
 import { onHubSwitch } from "../shell/hubSwitch";
 import { plainWords } from "../shell/refusals";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /** Which of the Inbox's kinds are listed: asks take integration access requests with them. */
 export type HistoryKind = "all" | "asks" | "notices";
@@ -62,26 +64,26 @@ export const HISTORY_READ_MOST = 100;
 /** How long typing rests before the list is read again. */
 export const QUERY_REST_MS = 180;
 
-export const KIND_OPTIONS: ReadonlyArray<readonly [HistoryKind, string]> = [
-  ["all", "All"],
-  ["asks", "Asks"],
-  ["notices", "Notices"],
+export const KIND_OPTIONS = (): ReadonlyArray<readonly [HistoryKind, string]> => [
+  ["all", t("asks.find.all")],
+  ["asks", t("asks.view.asks")],
+  ["notices", t("asks.notices")],
 ];
 
-export const RANGE_OPTIONS: ReadonlyArray<{ value: HistoryRange; name: string }> = [
-  { value: "any", name: "Any time" },
-  { value: "today", name: "Today" },
-  { value: "7d", name: "Last 7 days" },
-  { value: "30d", name: "Last 30 days" },
-  { value: "90d", name: "Last 90 days" },
+export const RANGE_OPTIONS = (): ReadonlyArray<{ value: HistoryRange; name: string }> => [
+  { value: "any", name: t("asks.hist.any") },
+  { value: "today", name: t("asks.hist.today") },
+  { value: "7d", name: t("asks.hist.d7") },
+  { value: "30d", name: t("asks.hist.d30") },
+  { value: "90d", name: t("asks.hist.d90") },
 ];
 
 /** The statuses a kind offers, each in its own word: a notice is Active, never Open; an ask is never Dismissed. */
 export function statusOptions(kind: HistoryKind): Array<{ value: HistoryStatus; name: string }> {
-  const all = { value: "all" as const, name: "All statuses" };
-  if (kind === "asks") return [all, { value: "open", name: "Open" }, { value: "answered", name: "Answered" }, { value: "withdrawn", name: "Withdrawn" }];
-  if (kind === "notices") return [all, { value: "open", name: "Active" }, { value: "dismissed", name: "Dismissed" }];
-  return [all, { value: "open", name: "Open" }, { value: "answered", name: "Answered" }, { value: "withdrawn", name: "Withdrawn" }, { value: "dismissed", name: "Dismissed" }];
+  const all = { value: "all" as const, name: t("asks.hist.allStatuses") };
+  if (kind === "asks") return [all, { value: "open", name: t("asks.hist.openState") }, { value: "answered", name: t("asks.answered") }, { value: "withdrawn", name: t("asks.dis.withdrawn") }];
+  if (kind === "notices") return [all, { value: "open", name: t("asks.hist.active") }, { value: "dismissed", name: t("asks.dis.dismissed") }];
+  return [all, { value: "open", name: t("asks.hist.openState") }, { value: "answered", name: t("asks.answered") }, { value: "withdrawn", name: t("asks.dis.withdrawn") }, { value: "dismissed", name: t("asks.dis.dismissed") }];
 }
 
 /** Whether a status is one the kind offers. */
@@ -107,7 +109,7 @@ export function sinceOf(range: HistoryRange, now: number = Date.now()): number |
 
 /** The filters beside the search, in their order. The kind is no filter: it is the page's tabs. */
 export type FilterKey = "status" | "project" | "range";
-export const FILTER_LABELS: Readonly<Record<FilterKey, string>> = { status: "Status", project: "Project", range: "When" };
+export const FILTER_LABELS: Readonly<Record<FilterKey, string>> = { get status() { return t("asks.hist.status"); }, get project() { return t("asks.w.project"); }, get range() { return t("asks.hist.when"); } };
 
 /** The filters a list has: a project's own list, and Home's, has no project to pick. */
 export const filterKeys = (scoped: boolean): FilterKey[] => (scoped ? ["status", "range"] : ["status", "project", "range"]);
@@ -142,8 +144,8 @@ export const narrowed = (f: HistoryFilters, scoped: boolean): boolean => !!f.que
 
 /** What an empty list says, and what its button clears, when something narrows it. */
 export function emptyHistory(f: HistoryFilters, scoped: boolean): { title: string; clear: string | null } {
-  if (!narrowed(f, scoped)) return { title: f.kind === "asks" ? "No asks yet" : f.kind === "notices" ? "No notices yet" : "No history yet", clear: null };
-  return { title: "No matches", clear: !f.query.trim() ? "Clear filters" : filtersOn(f, scoped).length > 0 ? "Clear all" : "Clear search" };
+  if (!narrowed(f, scoped)) return { title: f.kind === "asks" ? t("asks.hist.noAsks") : f.kind === "notices" ? t("asks.hist.noNotices") : t("asks.hist.none"), clear: null };
+  return { title: t("asks.hist.noMatches"), clear: !f.query.trim() ? t("asks.hist.clearFilters") : filtersOn(f, scoped).length > 0 ? t("asks.clearAll") : t("asks.hist.clearSearch") };
 }
 
 /** Where a key moves along `n` tabs from the one at `at`: the arrows (as the page reads), Home and End; -1 for any other. */
@@ -164,7 +166,7 @@ export function tabKeyStep(e: Pick<KeyboardEvent, "key" | "altKey" | "metaKey" |
 }
 
 /** A list that could not be read, and no reason worth a member's time. */
-const LOAD_FAILED = "Couldn't load Inbox history";
+const LOAD_FAILED = (): string => t("asks.hist.couldnt");
 
 /** The hub's own workings in a refusal: its store's errors as they are (`sqlite: …`, `json: …`), its record, its caller. */
 const HUB_INTERNAL = /\b(?:sqlite|json):|\bthe record\b|\bthis caller\b/i;
@@ -174,21 +176,21 @@ const HUB_INTERNAL = /\b(?:sqlite|json):|\bthe record\b|\bthis caller\b/i;
  * (`plainWords`); anything else (a line that is down, the store's own errors, code, ids) as `fallback`, what did not
  * happen. Never in the engine's, the protocol's or the store's words, and never asking for what Retry beside it does.
  */
-export function failWords(e: unknown, fallback: string = LOAD_FAILED): string {
+export function failWords(e: unknown, fallback: string = LOAD_FAILED()): string {
   const said = e instanceof Error ? e.message : typeof e === "string" ? e : "";
-  if (/inbox\.history.*not one of the reads/i.test(said)) return "Update your hub to view Inbox history";
+  if (/inbox\.history.*not one of the reads/i.test(said)) return t("asks.hist.updateHub");
   if (lineDown(e) || HUB_INTERNAL.test(said)) return fallback;
   return plainWords(said, fallback).replace(/\. Try again\.?$/i, "");
 }
 
 /** The count's place while the list on screen could not be read again: what it counted may have changed since. */
-export const STALE_WORDS = "Not updated";
+export const STALE_WORDS = (): string => t("asks.hist.stale");
 /** And while it is read once more. */
-export const UPDATING_WORDS = "Updating";
+export const UPDATING_WORDS = (): string => t("asks.hist.updating");
 /** While a list that could not be read at all, or its next page, is read once more. */
-export const LOADING_WORDS = "Loading";
+export const LOADING_WORDS = (): string => t("asks.w.loading");
 /** The page's one word for reading again what failed: beside the count, by a list not read at all, and in Load more's place. */
-export const RETRY_WORDS = "Retry";
+export const RETRY_WORDS = (): string => t("asks.w.retry");
 /** How long a pressed Retry reads at the least before it says it was refused again: one refused at once is still seen. */
 export const RETRY_SEEN_MS = 400;
 
@@ -197,13 +199,13 @@ export const RETRY_SEEN_MS = 400;
  * down: the app says Offline itself, and the list is read again as the line comes back. Refused with no reason, it is
  * the update that failed: the list is there.
  */
-export const staleReason = (e: unknown): string | null => (lineDown(e) ? null : failWords(e, "Couldn't update Inbox history"));
+export const staleReason = (e: unknown): string | null => (lineDown(e) ? null : failWords(e, t("asks.hist.couldntUpdate")));
 
 /**
  * Why the next page did not come, when the hub refused it: said under Load more, which is Retry then. None for a line
  * that is down, as above.
  */
-export const moreReason = (e: unknown): string | null => (lineDown(e) ? null : failWords(e, "Couldn't load more"));
+export const moreReason = (e: unknown): string | null => (lineDown(e) ? null : failWords(e, t("asks.hist.couldntMore")));
 
 /**
  * The `inbox.history` read the filters make. `scope`: whose list it is, a project's or Home's own, or null for every
@@ -226,34 +228,34 @@ export function historyArgs(f: HistoryFilters, scope: InboxScopeId, opts: { now?
 
 /** What an entry is, in one word. */
 export function kindWord(e: Pick<HistoryEntry, "kind">): string {
-  return e.kind === "notice" ? "Notice" : e.kind === "access_request" ? "Access" : "Ask";
+  return e.kind === "notice" ? t("asks.notice") : e.kind === "access_request" ? t("asks.hist.accessKind") : t("asks.ask");
 }
 
 /** How an entry stands, in one word. */
 export function statusWord(e: Pick<HistoryEntry, "status">): string {
   switch (e.status) {
     case "open":
-      return "Open";
+      return t("asks.hist.openState");
     case "answered":
-      return "Answered";
+      return t("asks.answered");
     case "withdrawn":
-      return "Withdrawn";
+      return t("asks.dis.withdrawn");
     case "active":
-      return "Active";
+      return t("asks.hist.active");
     case "dismissed":
-      return "Dismissed";
+      return t("asks.dis.dismissed");
   }
   return "";
 }
 
 /** The count at the end of the tabs: `1 result`, `148 results`. */
-export const countWords = (n: number): string => `${n} ${n === 1 ? "result" : "results"}`;
+export const countWords = (n: number): string => (n === 1 ? t("asks.hist.result") : t("asks.hist.results", { n }));
 
 /** Load more's words: what is left, in parentheses, never a mid-dot. */
-export const moreWords = (left: number): string => (left > 0 ? `Load more (${left})` : "Load more");
+export const moreWords = (left: number): string => (left > 0 ? t("asks.hist.moreN", { n: left }) : t("asks.w.loadMore"));
 
 /** Where an entry's project is said: its name, else Home's. */
-export const placeWords = (e: Pick<HistoryEntry, "project" | "project_name">): string => (e.project ? e.project_name?.trim() || "Project" : "Home");
+export const placeWords = (e: Pick<HistoryEntry, "project" | "project_name">): string => (e.project ? e.project_name?.trim() || t("asks.w.project") : t("asks.home"));
 
 /**
  * Where an entry opens, in the place the list is shown in: an ask, and an access request, on the Inbox's own screen

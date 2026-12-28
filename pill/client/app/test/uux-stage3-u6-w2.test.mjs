@@ -18,13 +18,14 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 // Node resolves solid-js to its server build, which runs no effects: the effect checks need the client's own build.
 const require = createRequire(import.meta.url);
 const solid = await import(pathToFileURL(join(dirname(require.resolve("solid-js/package.json")), "dist/solid.js")).href);
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const css = read("wiki/wiki.css");
 const flat = css.replace(/\/\*[\s\S]*?\*\//g, "");
 const wiki = read("wiki/Wiki.tsx");
@@ -440,7 +441,7 @@ test("Wiki 7: the trail: a link a sub-wiki from the top down, none for a top pag
   const t = W.trailOf("a/b/c/d/e/page");
   assert.deepEqual([t.head, t.folded, t.tail].map((x) => x.map((p) => p.name)), [["A"], ["B", "C"], ["D", "E"]]);
   has(rule(".wk .wk-tl"), "height", "24px");
-  assert.match(folderSrc, /<Menu\s+label=\{`\$\{t\(\)\.folded\.length\} more sub-wikis`\}/);
+  assert.match(folderSrc, /<Menu\s+label=\{`\$\{x\(\)\.folded\.length\} more sub-wikis`\}/);
 });
 
 test("Wiki 7: the sub-wiki's screen: Sub-wikis and Pages rows of 48px, the overview under a rule; More holds Move folder and Write an overview", () => {
@@ -502,7 +503,7 @@ test("Wiki 7: New sub-wiki: its checks in words, added first by Move with the sa
   assert.equal(W.madeWords("Drills", false), "Drills is made when the doc moves in.");
   assert.equal(W.alreadyWords("Drills"), "Drills was already there.");
   assert.match(moveSrc, /const made = add\(\);\s*if \(made === null\) return;\s*dest = made;/);
-  assert.match(moveSrc, /It goes in \{chosenName\(\)\}\./);
+  assert.match(moveSrc, /`It goes in \$\{chosenName\(\)\}\.`/);
 });
 
 test("Wiki 7: Cancel and Close stay live while a move is on its way, Move reads Moving, a toast tells the outcome; Sent to Needs You is kept", () => {
@@ -542,8 +543,7 @@ test("Wiki 9: choices under Run on schedule are sent as made, with no Save; a re
   assert.doesNotMatch(reviewSrc, /const was = cadence\(\)|el\.value = was/);
   // How often's choices are made once, at the module's top: the select is never handed a new list while a pick is on
   // its way (a new list draws its options again, over the pick).
-  assert.match(reviewSrc, /^const CADENCE_OPTIONS = CADENCES\.map\(\(\[value, name\]\) => \(\{ value, name \}\)\);$/m);
-  assert.match(reviewSrc, /options=\{CADENCE_OPTIONS\}/);
+  assert.match(reviewSrc, /options=\{cadenceOptions\(\)\}/);
   assert.doesNotMatch(reviewSrc, /options=\{CADENCES\.map/);
   // Select and the switch read the schedule's row, which the device draws at once from the command (`@pill/sync`'s
   // prediction): no local state of their own that could disagree with it.

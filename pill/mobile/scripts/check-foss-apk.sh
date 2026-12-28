@@ -7,7 +7,8 @@
 # Fails on: a dex that names any class under com.google.firebase, com.google.mlkit, or com.google.android's gms, play or
 # datatransport (a mention is enough, not only a class it defines); a dex that names any of the in-app updater's classes
 # (src/play's `Ota*`) or an address it asks, which a minified build still says where it renames the class; the
-# firebase-*.properties and play-services-*.properties those libraries leave in an APK; the dependency list (0x504b4453 in the APK's signing block, dependencies.pb in a
+# firebase-*.properties and play-services-*.properties those libraries leave in an APK; the notices play gathers from
+# inside them (scripts/check-play-notices.sh), by their name or their words; the dependency list (0x504b4453 in the APK's signing block, dependencies.pb in a
 # bundle); the Git commit (version-control-info); a signing block that cannot be read, or that holds no signature of
 # scheme v2 or v3 (the older v1 does not cover the whole file). An unsigned APK has no signing block, so only a signed one
 # proves the dependency list is off, and the report says which.
@@ -23,6 +24,7 @@ BANNED = re.compile(rb"L(com/google/(?:firebase|mlkit|android/gms|android/play|a
 # All of src/play's `Ota*`, whatever it gains: main's own seam (`OtaBridge`) is the only one a foss build has.
 UPDATER = re.compile(rb"L(dev/pill/app/Ota(?!Bridge(?:Kt)?[;$])[\w/$]*);")
 ADDRESSES = [b"releases.pill.dev", b"release-assets.githubusercontent.com", b"objects.githubusercontent.com", b"pill-tech/pill/releases/download"]
+NOTICES = b"Upstream third-party open-source notices extracted verbatim from Google Play services"
 problems = []
 try:
     archive = zipfile.ZipFile(path)
@@ -53,6 +55,8 @@ with archive:
             problems.append(f"build metadata: {name}")
         if re.search(r"(^|/)(firebase|play-services)-[^/]*\.properties$", name):
             problems.append(f"a Google library's file: {name}")
+        if "play-licenses/" in name or "google-play-services" in name or NOTICES in archive.read(name):
+            problems.append(f"the notices of Google's libraries: {name}")
 
 
 def signing_blocks(path):

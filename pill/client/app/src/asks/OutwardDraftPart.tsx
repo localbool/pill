@@ -42,6 +42,8 @@ import { OutwardDraftPartLegacy } from "./OutwardDraftPartLegacy";
 import { outwardDraftsOffered } from "./outwardDraftOffered";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import "../design/ni-p3-asks.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 export { isOutwardDraftPart } from "./outwardDraft";
 
@@ -72,7 +74,7 @@ export interface OutwardDraftPartProps {
 }
 
 /** Said when edits begun can no longer be saved: the ask was answered under them. Nothing goes until they are reset. */
-const EDITS_LATE = "Your edits can't be saved now. Reset them to send the original.";
+const EDITS_LATE = (): string => t("asks.out.cantSave");
 
 /** A fact longer than this takes the whole row instead of half of it. */
 const HALF_ROW = 34;
@@ -238,7 +240,7 @@ function People(props: { id: string; label: string; list: string[]; edit: boolea
               </For>
             </div>
             <Show when={props.edit}>
-              <button type="button" class="od-round od-plus" aria-label={`Edit ${props.label}`} title={`Edit ${props.label}`} disabled={props.held} onClick={start}>
+              <button type="button" class="od-round od-plus" aria-label={t("asks.editWhat", { what: props.label })} title={t("asks.editWhat", { what: props.label })} disabled={props.held} onClick={start}>
                 <Ic i="i-plus" class="u-ic" />
               </button>
             </Show>
@@ -253,7 +255,7 @@ function People(props: { id: string; label: string; list: string[]; edit: boolea
                   <PersonWords entry={r} />
                 </span>
                 {/* The press leaves the caret in the field, so the row stays open under it. */}
-                <button type="button" class="od-round od-x" data-tip="Remove" aria-label={`Remove ${r}`} disabled={props.held} onMouseDown={(e) => e.preventDefault()} onClick={() => off(r)}>
+                <button type="button" class="od-round od-x" data-tip={t("asks.removeTip")} aria-label={t("asks.removeWhat", { name: r })} disabled={props.held} onMouseDown={(e) => e.preventDefault()} onClick={() => off(r)}>
                   <Ic i="i-x" class="u-ic" />
                 </button>
               </li>
@@ -270,8 +272,8 @@ function People(props: { id: string; label: string; list: string[]; edit: boolea
               autocapitalize="off"
               spellcheck="false"
               enterkeyhint="done"
-              aria-label={`Add to ${props.label}`}
-              placeholder="Add an address"
+              aria-label={t("asks.out.addTo", { field: props.label })}
+              placeholder={t("asks.out.addAddress")}
               disabled={props.held}
               value={props.typed}
               onInput={(e) => {
@@ -421,10 +423,10 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
       if (!r.ok) {
         const reason = str((r as { reason?: unknown }).reason);
         if (isRewrittenRefusal(reason) || /updated while you were editing/i.test(reason)) {
-          refusedAsRewritten(askId(), pid(), REWRITTEN);
-          return { why: REWRITTEN, rev: {} };
+          refusedAsRewritten(askId(), pid(), REWRITTEN());
+          return { why: REWRITTEN(), rev: {} };
         }
-        return { why: plainWords(reason, "Edits not saved") || "Edits not saved", rev: {} };
+        return { why: plainWords(reason, t("asks.out.notSaved")) || t("asks.out.notSaved"), rev: {} };
       }
       // Taken: drawn as saved, and held, until the part reads it. The answer that follows goes with its revision.
       const at = answeredRev(r);
@@ -432,7 +434,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
       setSaved({ edit: e, rev: at, at: Date.now() });
       return { why: "", rev: at !== undefined ? { expect_rev: at } : {} };
     } catch {
-      return { why: "Edits not saved", rev: {} };
+      return { why: t("asks.out.notSaved"), rev: {} };
     }
   };
 
@@ -536,7 +538,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
   const Envelope = () => (
     <div class="od-env">
       <div class="od-f od-row">
-        <span class="od-k">From</span>
+        <span class="od-k">{t("asks.out.from")}</span>
         {/* The integration at the far edge, on the first line of who it is from. In a narrow column the name keeps that
             line with it and the address takes the next one, on an email and an invite alike. */}
         <p class="od-v od-from">
@@ -604,7 +606,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
             <Title />
           </div>
           <Show when={x().eventMeta.length}>
-            <dl class="od-when" aria-label="Schedule">
+            <dl class="od-when" aria-label={t("asks.out.schedule")}>
               <For each={x().eventMeta}>
                 {(f) => (
                   <div data-wide={f.value.length > HALF_ROW ? "" : undefined}>
@@ -623,7 +625,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
           </Show>
         </div>
         <Show when={shown().length}>
-          <ul class="od-files" aria-label="Attached">
+          <ul class="od-files" aria-label={t("asks.attached")}>
             {/* Over the part's own list (one object each, kept while the part is the same), so taking one off keeps the
                 others, and the focus, where they are. */}
             <For each={x().attachments}>
@@ -639,13 +641,13 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
                         </span>
                       }
                     >
-                      <button type="button" class="od-file-o" aria-label={`Open ${a.name}`} onClick={() => openPinned({ deliverable: a.deliverable, title: a.name, revision: "", mediaType: a.mediaType }, props.ask)}>
+                      <button type="button" class="od-file-o" aria-label={t("asks.openWhat", { name: a.name })} onClick={() => openPinned({ deliverable: a.deliverable, title: a.name, revision: "", mediaType: a.mediaType }, props.ask)}>
                         <Ic i="i-doc" class="u-ic" />
                         {fileWords(a)}
                       </button>
                     </Show>
                     <Show when={editing()}>
-                      <button type="button" class="od-round od-x" data-tip="Remove" aria-label={`Remove ${a.name}`} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
+                      <button type="button" class="od-round od-x" data-tip={t("asks.removeTip")} aria-label={t("asks.removeWhat", { name: a.name })} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
                         <Ic i="i-x" class="u-ic" />
                       </button>
                     </Show>
@@ -663,12 +665,12 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
                 {done().word}
               </Chip>
               <Show when={x().editedByMember}>
-                <Chip icon="i-edit">Edited</Chip>
+                <Chip icon="i-edit">{t("asks.out.edited")}</Chip>
               </Show>
               {/* Its outward action is kept as sent: named, never shown by its id. */}
               <Show when={done().logged}>
                 <Chip icon="i-check" class="nip-ok">
-                  Logged
+                  {t("asks.out.logged")}
                 </Chip>
               </Show>
             </p>
@@ -676,7 +678,7 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
         >
           <Show when={stranded() || (editing() && fault()) || why()}>
             <p class="nip-why" role={stranded() || why() ? "alert" : undefined}>
-              {stranded() ? EDITS_LATE : why() || fault()}
+              {stranded() ? EDITS_LATE() : why() || fault()}
             </p>
           </Show>
           <Show when={props.live || props.trail || x().editedByMember}>
@@ -690,18 +692,18 @@ function OutwardDraftCard(props: OutwardDraftPartProps): JSX.Element {
                     {sendLabel(x().channel)}
                   </Btn>
                   <Btn aria-busy={busy() === "no" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void onNo(e)}>
-                    Not now
+                    {t("asks.w.notNow")}
                   </Btn>
                   {/* After the two answers, so the first edit never moves one of them under a press. */}
                   <Show when={dirty() || typing()}>
                     <button type="button" class="lk od-reset" disabled={busy() !== ""} onClick={reset}>
-                      Reset edits
+                      {t("asks.out.reset")}
                     </button>
                   </Show>
                 </Show>
                 {/* Open: edited (saved) before. Settled, Edited is said once, with the outcome in this place. */}
                 <Show when={!answer() && !dirty() && (x().editedByMember || !!saved())}>
-                  <Chip icon="i-edit">Edited</Chip>
+                  <Chip icon="i-edit">{t("asks.out.edited")}</Chip>
                 </Show>
               </span>
               {props.trail}

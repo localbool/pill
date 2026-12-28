@@ -45,7 +45,7 @@ use pill_proto::{
 use zeroize::Zeroizing;
 
 use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, Tries, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
-use crate::keys::Keys;
+use crate::keys::{Keys, Typed};
 use crate::record::Record;
 use crate::vault::{gone_upstream, SPEND_CHECKOUT_MS, SPEND_FILLS_MOST, SPEND_PRE_ENTRY_REFUSALS_MOST};
 use crate::way_in::WayIn;
@@ -749,6 +749,21 @@ impl From<NotOpened> for Rejected {
             NotOpened::Other(rejected) => rejected,
             why => Rejected::not_allowed(why.said()),
         }
+    }
+}
+
+/// An item its asker may not know of, or that is not there: told alike.
+fn not_kept(secret: &str) -> Rejected {
+    Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"))
+}
+
+/// The item `part` asks to unlock, and for what use: a `vault_unlock`'s, or
+/// a spend's card.
+pub(crate) fn unlocks_item(part: &pill_proto::ask::Part) -> Option<(&str, VaultUnlockAction)> {
+    match &part.spec {
+        PartSpec::VaultUnlock { secret, action, .. } => Some((secret.trim(), *action)),
+        PartSpec::Spend { card: Some(card), .. } => Some((card.trim(), VaultUnlockAction::CardFill)),
+        _ => None,
     }
 }
 
@@ -1618,16 +1633,50 @@ impl WayIn {
     /// from no thread (none with a `vault_unlock` part is: the record
     /// refuses it) is read by its project's, so it is weighed as theirs.
     async fn vault_unlock_told(&self, ask: &Ask, secret: &str) -> Result<bool, Rejected> {
+        Ok(!self.vault_unlock_hidden(ask, secret).await? && self.vault_unlock_known(ask.thread.as_ref(), secret).await?)
+    }
+
+    /// Whether the owner keeps the item under `secret` from the lists of
+    /// `ask`'s asker. Refused for an ask from no thread whose project does
+    /// not reach it.
+    async fn vault_unlock_hidden(&self, ask: &Ask, secret: &str) -> Result<bool, Rejected> {
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
         let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == secret));
-        let hidden = match &ask.thread {
+        Ok(match &ask.thread {
             Some(thread) => self.kept_from(&self.vault_caller(&Actor::Thread { thread: thread.clone() }).await?, secret, policy),
             None => {
                 self.vault_unlock_reached(ask.project.as_ref(), secret).await?;
                 self.kept_from_project(ask.project.as_ref(), secret, policy)
             }
+        })
+    }
+
+    /// The item under `secret`, `typed` as it was read, as whoever holds a
+    /// link to unlock it for `part` of `ask` may be told of it: only while
+    /// its asker may ([`WayIn::vault_unlock_told`]), as the asker has its own
+    /// link too. A card hidden from the asker still pays on the owner's yes:
+    /// a spend's link that is the `owners` own, or his assistant's, tells of
+    /// it, the asker having neither, while no sealed compartment holds the
+    /// ask. Hidden, given away, let go or never kept, it is else refused in
+    /// the same words, so a link tells none of these apart. The item is read
+    /// before any of this is weighed, so what is told is only ever of one
+    /// that might be told of after that; whatever else is read of it goes
+    /// unsaid until this is.
+    pub(crate) async fn vault_unlock_for_link(&self, ask: &Ask, part: &str, secret: &str, typed: Option<Typed>, owners: bool) -> Result<Typed, Rejected> {
+        let pays = || typed.as_ref().is_some_and(|typed| typed.kind == SecretKind::Card) && ask.part(part).is_some_and(|part| matches!(&part.spec, PartSpec::Spend { card: Some(card), .. } if card.trim() == secret));
+        // Hidden from the asker, it is from those two only behind a wall.
+        let hidden = match self.vault_unlock_hidden(ask, secret).await {
+            Ok(true) if owners && pays() => crate::cards::approve_link::walled(self, ask).await.map_err(failed),
+            hidden => hidden,
         };
-        Ok(!hidden && self.vault_unlock_known(ask.thread.as_ref(), secret).await?)
+        let told = match hidden {
+            Ok(false) => self.vault_unlock_known(ask.thread.as_ref(), secret).await,
+            hidden => hidden.map(|_| false),
+        };
+        match told {
+            Err(unread @ Rejected::Failed { .. }) => Err(unread),
+            told => typed.filter(|_| told.unwrap_or(false)).ok_or_else(|| not_kept(secret)),
+        }
     }
 
     /// The use `action` is of the item under `secret`, and the item's kind,
@@ -1637,11 +1686,17 @@ impl WayIn {
     /// raise). `ws`: whose sources say which locked logins are fetched live,
     /// so may have a TOTP key nothing here tells of.
     async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<(VaultUnlockAction, SecretKind), Rejected> {
-        let not_kept = || Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"));
-        let typed = self.keys.secret_typed(secret).ok_or_else(not_kept)?;
+        let typed = self.keys.secret_typed(secret).ok_or_else(|| not_kept(secret))?;
         if hidden == Some(true) || !self.vault_unlock_known(thread, secret).await? {
-            return Err(not_kept());
+            return Err(not_kept(secret));
         }
+        Ok((self.vault_unlock_use(secret, &typed, action, ws)?, typed.kind))
+    }
+
+    /// The use `action` is of the item under `secret`, `typed` as it was
+    /// read: refused where its kind has none, or its owner keeps it from
+    /// that use.
+    pub(crate) fn vault_unlock_use(&self, secret: &str, typed: &Typed, action: VaultUnlockAction, ws: Option<&Workspace>) -> Result<VaultUnlockAction, Rejected> {
         let has_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true)) || (typed.kind == SecretKind::Password && self.is_synced_jit(secret, ws));
         // A login's password is a job's variable only where this hub gives one.
         let taken = action.of_kind(typed.kind, has_totp).filter(|action| typed.kind != SecretKind::Password || *action != VaultUnlockAction::SecretEnv || self.keys.gives_logins_anywhere());
@@ -1659,7 +1714,7 @@ impl WayIn {
         if typed.kind == SecretKind::Password && action == VaultUnlockAction::SecretEnv && kept_to_sites() {
             return Err(Rejected::not_allowed(crate::vault::kept_to_sites(secret, "given to no command")));
         }
-        Ok((action, typed.kind))
+        Ok(action)
     }
 
     /// Refuses an unlock that `thread`, in an Isolated VM, could never use:
@@ -1872,12 +1927,93 @@ impl Keys {
     }
 }
 
+/// What tests, here and in other modules, have a hub's move overtake a step
+/// with, in an order that is always the same.
+#[cfg(test)]
+pub(crate) mod moving {
+    use super::*;
+    use std::time::Duration;
+    use tokio::sync::RwLockWriteGuard;
+
+    /// `held` let go for whoever waits to write the vault, and held again
+    /// before any of them writes a second time: the lock is given in the
+    /// order it was asked for.
+    pub(crate) async fn one_step<'a>(keys: &'a Keys, held: RwLockWriteGuard<'a, ()>) -> RwLockWriteGuard<'a, ()> {
+        let mut next = Box::pin(keys.vault_rekey.write());
+        assert!(tokio::time::timeout(Duration::from_millis(20), &mut next).await.is_err(), "it is held");
+        drop(held);
+        next.await
+    }
+
+    /// What `one` answers when a move's freeze begins as its first write of
+    /// the record waits its turn: whatever it held or wrote before that
+    /// stands. The record is left frozen. `owner`: who sends the write it
+    /// waits behind.
+    pub(crate) async fn frozen_at_the_record<T: Send + 'static>(hub: &crate::Hub, owner: &Actor, one: impl std::future::Future<Output = T> + Send + 'static) -> T {
+        let db = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let policy: Command = serde_json::from_value(serde_json::json!({ "name": "secret.set_policy", "args": { "secret": "in-line", "assistant": { "mode": "blanket" } } })).unwrap();
+        let first = Envelope::new(format!("in-line-{}", crate::keys::random_hex(8).unwrap()), owner.clone(), policy);
+        let record = hub.record.clone();
+        let first = tokio::spawn(async move { record.apply(first).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let asked = tokio::spawn(one);
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert!(!asked.is_finished() && !first.is_finished(), "the premise: the record is written by neither yet");
+        let record = hub.record.clone();
+        let frozen = tokio::spawn(async move { record.freeze(true).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        db.execute_batch("ROLLBACK").unwrap();
+        frozen.await.unwrap();
+        let _ = first.await.unwrap();
+        asked.await.unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::Clock as _;
 
     const NOW: Millis = 1_900_000_000_000;
+
+    /// `pill-hub secret`, as `member` sends it on the hub's own socket.
+    fn on_the_socket(hub: &crate::Hub, member: &MemberId, mut request: serde_json::Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+        let path = hub.config.socket.clone();
+        request["do"] = "secret".into();
+        request["as"] = serde_json::json!({ "kind": "member", "member": member, "key": hub.keys.local_key() });
+        Box::pin(async move {
+            let mut line = tokio::io::BufReader::new(tokio::net::UnixStream::connect(path).await.unwrap());
+            line.get_mut().write_all(format!("{request}\n").as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            line.read_line(&mut answer).await.unwrap();
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            if answer["ok"] == true { Ok(()) } else { Err(answer.to_string()) }
+        })
+    }
+
+    /// A form's answer, on the link `token` is of.
+    async fn on_a_form(way: Arc<WayIn>, token: String, typed: &str, deny: bool) -> Result<(), String> {
+        let form = pill_proto::vault::SecretIntake::Submit { token, hub_key: None, label: None, payload: serde_json::json!(typed), deny, use_recovery_key: false };
+        let reply = crate::secret_intake::Intake::new(way).answer(form, None).await;
+        if reply.ok { Ok(()) } else { Err(reply.error.unwrap_or_default()) }
+    }
+
+    /// The token of a link `by` makes with `secret.intake_link`.
+    async fn a_link(hub: &crate::Hub, by: &Actor, args: serde_json::Value) -> String {
+        match hub.way.send(by.clone(), None, "secret.intake_link", args, vec![]).await.unwrap().output {
+            Output::SecretIntakeLink { url, .. } => url.split("&t=").nth(1).expect("a token in the link").to_owned(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Moves `hub`, kept in `dir`'s `hub`, to a snapshot beside it.
+    async fn moved(hub: &crate::Hub, by: &Actor, dir: &std::path::Path) {
+        hub.way.send(by.clone(), None, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" } }), vec![]).await.unwrap();
+        crate::mobility::export(&hub.record, &hub.keys, None, &dir.join("hub"), &dir.join("snapshot"), by, std::time::Duration::from_secs(5)).await.unwrap();
+    }
 
     fn ask(n: u8) -> AskId {
         AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap()
@@ -2655,6 +2791,325 @@ mod tests {
         assert!(refused.to_string().contains("moved to another machine"), "{refused:?}");
         assert!(sent(&agent, "secret.store", key("acme", "value-four", true)).await.is_err());
         assert_eq!(now(), was);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The other ways a secret is kept or let go hold to a move as the
+    /// commands do: `pill-hub secret` on the socket, a secret form (its link
+    /// good again once the copy is called off) and an ask's answer (never
+    /// written and put back, which would leave a newer version behind).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_form_the_socket_and_an_answer_write_nothing_while_a_move_copies_the_vault() {
+        let dir = scratch("move-other-ways");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(dir.join("hub"));
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let by = Actor::Member { member: owner.clone() };
+        for name in ["own", "gone", "asked"] {
+            hub.way.send(by.clone(), None, "secret.save", serde_json::json!({ "name": name, "kind": "api_key", "value": format!("{name}-before") }), vec![]).await.unwrap();
+        }
+        let ask = |name: &'static str| {
+            let (way, by) = (hub.way.clone(), by.clone());
+            async move {
+                let parts = serde_json::json!([{ "id": "key", "kind": "secret", "name": name, "what": "The API key", "secret_kind": "api_key" }]);
+                match way.send(by, None, "ask.raise", serde_json::json!({ "title": "A key", "parts": parts }), vec![]).await.unwrap().output {
+                    Output::Raised { ask } => ask.id.to_string(),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let link = |args: serde_json::Value| {
+            let (way, by) = (hub.way.clone(), by.clone());
+            async move {
+                match way.send(by, None, "secret.intake_link", args, vec![]).await.unwrap().output {
+                    Output::SecretIntakeLink { url, .. } => url.split("&t=").nth(1).expect("a token in the link").to_owned(),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+
+        // One way each, with what it is told when refused.
+        enum Way {
+            Socket(serde_json::Value),
+            Form(String),
+            Answer(String),
+        }
+        let told = |one: &Way| -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+            match one {
+                Way::Socket(request) => on_the_socket(&hub, &owner, request.clone()),
+                Way::Form(token) => Box::pin(on_a_form(hub.way.clone(), token.clone(), "a-form-value", false)),
+                Way::Answer(ask) => {
+                    let (way, by) = (hub.way.clone(), by.clone());
+                    let args = serde_json::json!({ "ask": ask, "part": "key", "value": { "kind": "given", "secret": "an-answer-value", "replace": true } });
+                    Box::pin(async move { way.send(by, None, "ask.answer", args, vec![]).await.map(drop).map_err(|why| why.to_string()) })
+                }
+            }
+        };
+        let now = || {
+            let mut names = hub.keys.secret_names();
+            names.sort();
+            names.into_iter().map(|(name, version)| (hub.keys.secret(&name).map(|(value, _)| value.to_string()), hub.keys.secret_history(&name).unwrap().len(), name, version)).collect::<Vec<_>>()
+        };
+
+        let ways = [
+            Way::Socket(serde_json::json!({ "name": "by-socket", "value": "a-socket-value" })),
+            Way::Socket(serde_json::json!({ "name": "own", "value": "a-socket-value" })),
+            Way::Socket(serde_json::json!({ "name": "gone", "drop": true })),
+            Way::Form(link(serde_json::json!({ "name": "by-form", "secret_kind": "api_key" })).await),
+            Way::Form(link(serde_json::json!({ "ask": ask("by-ask-form").await, "part": "key" })).await),
+            Way::Answer(ask("asked").await),
+        ];
+        // Each once more, for the copy left behind.
+        let after = [
+            Way::Socket(serde_json::json!({ "name": "late", "value": "a-socket-value" })),
+            Way::Socket(serde_json::json!({ "name": "own", "drop": true })),
+            Way::Form(link(serde_json::json!({ "name": "late-form", "secret_kind": "api_key" })).await),
+            Way::Form(link(serde_json::json!({ "ask": ask("late-ask-form").await, "part": "key" })).await),
+            Way::Answer(ask("asked").await),
+        ];
+
+        let was = now();
+        for (n, one) in ways.iter().enumerate() {
+            // Overtaken: as far as the write, which the move holds off.
+            let copying = hub.keys.vault_rekey.write().await;
+            let asked = tokio::spawn(told(one));
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            assert!(!asked.is_finished(), "the premise: {n} waits for the move");
+            hub.record.freeze(true).await;
+            drop(copying);
+            let refused = asked.await.unwrap().expect_err("overtaken");
+            assert!(refused.contains("being copied for its move"), "{n}: {refused}");
+            // Sent as it is copied.
+            let refused = told(one).await.expect_err("frozen");
+            assert!(refused.contains("being copied for its move"), "{n}: {refused}");
+            assert_eq!(now(), was, "{n} wrote nothing");
+            hub.record.freeze(false).await;
+        }
+        // The copy called off, each is done, a form by the same link.
+        for (n, one) in ways.iter().enumerate() {
+            let before = now();
+            told(one).await.unwrap_or_else(|why| panic!("{n}: {why}"));
+            assert_ne!(now(), before, "{n}");
+        }
+
+        hub.way.send(by.clone(), None, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" } }), vec![]).await.unwrap();
+        crate::mobility::export(&hub.record, &hub.keys, None, &dir.join("hub"), &dir.join("snapshot"), &by, std::time::Duration::from_secs(5)).await.unwrap();
+        let was = now();
+        for (n, one) in after.iter().enumerate() {
+            let refused = told(one).await.expect_err("moved");
+            assert!(refused.contains("moved to another machine"), "{n}: {refused}");
+        }
+        assert_eq!(now(), was, "nothing is written on the copy left behind");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Vault password's forms hold to a move as a secret's does (#84908
+    /// P1-1): the one that sets it up, and the one that unlocks an item for
+    /// an ask. Refused, the link is as good as it was, no try is counted and
+    /// the ask is unanswered; and the move never waits for a password being
+    /// checked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_password_form_spends_nothing_while_a_move_copies_the_vault() {
+        const PASSWORD: &str = "a vault password";
+        let later = |ms: u64| tokio::time::sleep(std::time::Duration::from_millis(ms));
+        let dir = scratch("move-password-forms");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let mut config = crate::Config::at(dir.join("hub"));
+        config.features_override = Some("agent_vault_writes".into());
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let owner = Actor::Member { member: owner };
+        hub.way.send(owner.clone(), None, "harness.add", serde_json::json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+        let thread = match hub.way.send(owner.clone(), None, "thread.create", serde_json::json!({ "title": "Asks", "harness": "a-harness" }), vec![]).await.unwrap().output {
+            Output::Created { row } => ThreadId::parse(&row.id).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let agent = Actor::Thread { thread };
+        hub.way.send(agent.clone(), None, "secret.store", serde_json::json!({ "name": "acme", "kind": "api_key", "value": "value-one" }), vec![]).await.unwrap();
+
+        // What a link has of it: whether it is good, and the tries it had.
+        let link_now = |token: &str| {
+            let digest = crate::keys::digest(token);
+            (hub.keys.intake_spec(&digest, NOW).is_some(), hub.keys.intake_tries(&digest))
+        };
+        let frozen_out = |told: Result<(), String>, what: &str| {
+            let refused = told.expect_err(what);
+            assert!(refused.contains("being copied for its move"), "{what}: {refused}");
+        };
+        // Overtaken as it waits to write, then sent as the hub is copied.
+        let refused_whole = async |token: &str, typed: &'static str, deny: bool| {
+            let copying = hub.keys.vault_rekey.write().await;
+            let asked = tokio::spawn(on_a_form(hub.way.clone(), token.to_owned(), typed, deny));
+            later(500).await;
+            assert!(!asked.is_finished(), "the premise: it waits for the move");
+            hub.record.freeze(true).await;
+            drop(copying);
+            frozen_out(asked.await.unwrap(), "overtaken");
+            frozen_out(on_a_form(hub.way.clone(), token.to_owned(), typed, deny).await, "as it is copied");
+            assert_eq!(link_now(token), (true, 0), "the link is as it was");
+            hub.record.freeze(false).await;
+        };
+
+        let setup = a_link(&hub, &owner, serde_json::json!({ "mode": "vault_password_setup" })).await;
+        refused_whole(&setup, PASSWORD, false).await;
+        assert!(!hub.keys.vault_lock_on());
+        on_a_form(hub.way.clone(), setup, PASSWORD, false).await.expect("set, by the same link");
+        assert!(hub.keys.vault_lock_on());
+
+        let unlock = async || {
+            let part = serde_json::json!({ "id": "u", "kind": "vault_unlock", "secret": "acme", "action": "secret_env", "reason": "Run the job" });
+            let raise = serde_json::json!({ "title": "The key", "context": "The nightly job needs a key the owner keeps locked in the vault.", "parts": [part] });
+            let ask = match hub.way.send(agent.clone(), None, "ask.raise", raise, vec![]).await.unwrap().output {
+                Output::Raised { ask } => ask.id,
+                other => panic!("{other:?}"),
+            };
+            let token = a_link(&hub, &agent, serde_json::json!({ "mode": "vault_unlock", "ask": ask, "part": "u" })).await;
+            (ask, token)
+        };
+        let answered = async |ask: &AskId| {
+            let id = ask.clone();
+            let row = hub.record.read(move |store| store.find::<Ask>(id.as_str())).await.unwrap().unwrap();
+            row.part("u").unwrap().answer.is_some()
+        };
+        let (ask, token) = unlock().await;
+        refused_whole(&token, PASSWORD, false).await;
+        refused_whole(&token, "", true).await;
+        assert!(!answered(&ask).await);
+
+        // Overtaken as its password is checked: its try is counted, and that
+        // is all.
+        let copying = hub.keys.vault_rekey.write().await;
+        let asked = tokio::spawn(on_a_form(hub.way.clone(), token.clone(), PASSWORD, false));
+        later(500).await;
+        let copying = moving::one_step(&hub.keys, copying).await;
+        assert_eq!(link_now(&token), (true, 1), "the premise: its try is counted");
+        hub.record.freeze(true).await;
+        drop(copying);
+        frozen_out(asked.await.unwrap(), "as its password is checked");
+        assert_eq!(link_now(&token), (true, 1), "right, and the link not spent on it");
+        assert!(!answered(&ask).await);
+        assert_eq!(hub.keys.unlocks_unused(), 0);
+        hub.record.freeze(false).await;
+        on_a_form(hub.way.clone(), token.clone(), PASSWORD, false).await.expect("unlocked, by the same link");
+        assert!(answered(&ask).await && !link_now(&token).0);
+
+        // On the copy left behind, for good.
+        let (ask, token) = unlock().await;
+        moved(&hub, &owner, &dir).await;
+        for (typed, deny) in [(PASSWORD, false), ("a wrong password", false), ("", true)] {
+            let refused = on_a_form(hub.way.clone(), token.clone(), typed, deny).await.expect_err("moved");
+            assert!(refused.contains("moved to another machine"), "{refused}");
+        }
+        assert_eq!(link_now(&token), (true, 0));
+        assert!(!answered(&ask).await);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Nor is a setup link spent on the copy a move left behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_setup_form_spends_nothing_once_the_hub_moved() {
+        let dir = scratch("moved-setup-form");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(dir.join("hub"));
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let owner = Actor::Member { member: owner };
+        let token = a_link(&hub, &owner, serde_json::json!({ "mode": "vault_password_setup" })).await;
+        moved(&hub, &owner, &dir).await;
+        let refused = on_a_form(hub.way.clone(), token.clone(), "a vault password", false).await.expect_err("moved");
+        assert!(refused.contains("moved to another machine"), "{refused}");
+        assert!(hub.keys.intake_spec(&crate::keys::digest(&token), NOW).is_some() && !hub.keys.vault_lock_on());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A new secret's link is spent last (#84908 P2-2): a move that begins
+    /// as a policy left under its name is let go leaves the link good, and
+    /// so does its name being taken meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_new_secrets_link_is_spent_only_as_it_is_kept() {
+        let dir = scratch("move-stale-policy");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(dir.join("hub"));
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        let owner = Actor::Member { member: owner };
+        let good = |token: &str| hub.keys.intake_spec(&crate::keys::digest(token), NOW).is_some();
+        let link = async |name: &str| a_link(&hub, &owner, serde_json::json!({ "name": name, "secret_kind": "api_key" })).await;
+
+        let token = link("stale").await;
+        // Straight into the record, as one left by a secret gone before it.
+        let policy: Command = serde_json::from_value(serde_json::json!({ "name": "secret.set_policy", "args": { "secret": "stale", "assistant": { "mode": "blanket" } } })).unwrap();
+        hub.record.apply(Envelope::new("left-behind", owner.clone(), policy)).await.unwrap();
+        assert!(hub.way.vault_policy("stale").await.unwrap().is_some(), "the premise");
+        let (way, sent) = (hub.way.clone(), token.clone());
+        let refused = moving::frozen_at_the_record(&hub, &owner, async move { on_a_form(way, sent, "a-form-value", false).await }).await.expect_err("frozen");
+        assert!(refused.contains("being copied for its move"), "{refused}");
+        assert!(good(&token) && !hub.keys.secret_kept("stale"));
+        hub.record.freeze(false).await;
+        on_a_form(hub.way.clone(), token.clone(), "a-form-value", false).await.expect("kept, by the same link");
+        assert!(!good(&token) && hub.keys.secret_kept("stale"));
+        assert!(hub.way.vault_policy("stale").await.unwrap().is_none());
+
+        // Taken as it waited to be kept.
+        let token = link("taken").await;
+        let copying = hub.keys.vault_rekey.write().await;
+        let asked = tokio::spawn(on_a_form(hub.way.clone(), token.clone(), "a-form-value", false));
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        hub.keys.put_secret("taken", "the first", NOW).unwrap();
+        drop(copying);
+        let refused = asked.await.unwrap().expect_err("taken");
+        assert!(refused.contains("kept under `taken` already"), "{refused}");
+        assert!(good(&token));
+        assert_eq!(hub.keys.secret("taken").unwrap().0, "the first");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The socket asks whether the Vault password locks a secret as it
+    /// writes it (#84908 P2-4): one set as the write waits is held to.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_socket_writes_over_nothing_locked_as_it_waited() {
+        let dir = scratch("socket-sealed");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = crate::Config::at(&dir);
+        let member = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        for name in ["written", "dropped"] {
+            hub.keys.put_secret(name, "the owner's own", NOW).unwrap();
+        }
+        // As `vault.password_enable` holds it, both sent before it is done.
+        let enabling = hub.keys.vault_rekey.write().await;
+        let sent = async {
+            tokio::join!(
+                on_the_socket(&hub, &member, serde_json::json!({ "name": "written", "value": "a-socket-value" })),
+                on_the_socket(&hub, &member, serde_json::json!({ "name": "dropped", "drop": true })),
+            )
+        };
+        let enabled = async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let (lock, key, _) = LockRow::make("a vault password", NOW).unwrap();
+            hub.keys.vault_lock_enable(&lock, &Default::default(), TypedIn::App).unwrap();
+            drop(enabling);
+            key
+        };
+        let ((written, dropped), key) = tokio::join!(sent, enabled);
+        for refused in [written, dropped] {
+            let refused = refused.expect_err("locked by then");
+            assert!(refused.contains("locked by the Vault password"), "{refused}");
+        }
+        for name in ["written", "dropped"] {
+            assert!(hub.keys.vault_sealed(name));
+            assert_eq!(hub.keys.open_vault_secret(name, &key).unwrap().expect("kept").0.as_str(), "the owner's own");
+        }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

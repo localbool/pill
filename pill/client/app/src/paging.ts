@@ -8,6 +8,7 @@
 // drop the rows outright), so a read asked then waits for the ready edge (`ready()`), where every list and row still
 // wanted is read. On a copy that holds every row (an older hub, or no working set) every call here is a no-op.
 
+import { t } from "./i18n/t";
 import { isThreadId, isTypedId } from "./ids";
 import type { ItemsPageQuery, NoticesPageQuery, PageResult, Row, ThreadsPageQuery } from "@pill/sync";
 
@@ -112,7 +113,7 @@ export function pageKey(kind: PageKind, query: PageQuery): string {
  */
 export function loadMoreLabel(state: Pick<PageState, "total" | "loaded">, held = 0, count = true): string {
   const left = state.total === null ? 0 : state.total - Math.max(state.loaded, held);
-  return count && left > 0 ? `Load more · ${left.toLocaleString("en-US")}` : "Load more";
+  return count && left > 0 ? t("common.kit.loadMoreOf", { n: left }) : t("common.kit.loadMore");
 }
 
 /**

@@ -106,9 +106,9 @@ export function answerStart(ask: string, part: string, value: Record<string, unk
   otherAnswer(ask);
   // A file of the comment still on its way up: nothing is sent until it is (the buttons say Uploading…).
   if (noteGoing(heldNow(ask, part))) {
-    hold(ask, part, { why: NOTE_UPLOADING });
+    hold(ask, part, { why: NOTE_UPLOADING() });
     warn();
-    return { sent: false, settle: Promise.resolve(NOTE_UPLOADING) };
+    return { sent: false, settle: Promise.resolve(NOTE_UPLOADING()) };
   }
   let carried: NoteCarried;
   ({ value, note, ...carried } = joinNotes(ask, part, value, note));
@@ -141,7 +141,7 @@ export function answerStart(ask: string, part: string, value: Record<string, unk
     };
     return sent.answer.then(
       // Itself what stopped its ask's others: said as that, never as one of the rest.
-      (a) => refused(finish(a.ok ? null : stoppedPart(a.rejected) === part ? THIS_STOPPED : refusalWords(a.reason), !a.ok && isRewrittenRefusal(a.reason))),
+      (a) => refused(finish(a.ok ? null : stoppedPart(a.rejected) === part ? THIS_STOPPED() : refusalWords(a.reason), !a.ok && isRewrittenRefusal(a.reason))),
       (e: unknown) => refused(finish(refusalWords(e instanceof Error ? e.message : "connection"), false)),
     );
   };

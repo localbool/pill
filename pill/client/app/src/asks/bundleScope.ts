@@ -12,6 +12,9 @@ import type { Row } from "@pill/sync";
 import { modelAnswerWords, pickOf, roleModelOf } from "./askEdits";
 import { changeQuestion, commandOf } from "./native";
 import { bundleLead } from "./proposalFacts";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
+import { joinFacts, joinList, labelled } from "../i18n/join";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const isObj = (v: unknown): v is Row => !!v && typeof v === "object" && !Array.isArray(v);
@@ -42,6 +45,8 @@ export interface Bundle {
 }
 
 export const WORKSPACE: Scope = { key: "workspace", kind: "workspace", id: "", name: "Workspace" };
+/** A place's name as a page says it: a project's own; the workspace and the rest in the app's words (`name` is matched against the hub's). */
+export const scopeShown = (s: Scope): string => (s.kind === "workspace" ? t("asks.workspace") : s.kind === "unknown" ? t("asks.otherChanges") : s.name);
 const UNKNOWN: Scope = { key: "unknown", kind: "unknown", id: "", name: "Other changes" };
 
 /** What a bundle may hold (`command.rs` `ProposedChange`), as its parts carry it. */
@@ -78,7 +83,7 @@ function placeIn(what: string, projects: readonly Row[]): Scope | null {
 
 function projectScope(id: string, projects: readonly Row[], said = ""): Scope {
   const name = str(projects.find((p) => str(p.id) === id)?.name).trim();
-  return { key: `project:${id}`, kind: "project", id, name: name || said || "Project" };
+  return { key: `project:${id}`, kind: "project", id, name: name || said || t("asks.w.project") };
 }
 
 /** The Scope row the hub drew for a new rule or role: its project by name, for one not read here. */
@@ -169,11 +174,12 @@ const endCounts = (parts: readonly Row[]): Array<{ n: number; end: End }> => END
 export function endedWords(parts: readonly Row[], state: string): string {
   if (state !== "answered" || parts.some((p) => !endOf(p))) return "";
   const counts = endCounts(parts);
-  return counts.length === 1 ? cap(counts[0]!.end) : counts.map((x) => `${x.n} ${x.end}`).join(", ");
+  return counts.length === 1 ? t(ENDED[counts[0]!.end]) : counts.map(endSaid).join(t("asks.listComma"));
 }
 
-const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
-const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const ENDED = { approved: "asks.approved", "not now": "asks.w.notNow", "in words": "asks.end.inWords", "not made": "asks.notMade" } as const;
+const ENDED_N = { approved: "asks.end.approvedN", "not now": "asks.bundle.no", "in words": "asks.bundle.words", "not made": "asks.end.notMadeN" } as const;
+const endSaid = (x: { n: number; end: End }): string => t(ENDED_N[x.end], { n: x.n });
 
 /**
  * The ask's facts, the first its count of changes: over how many projects, then, while it is open, whether its yeses are
@@ -181,15 +187,15 @@ const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
  */
 export function bundleFacts(bundle: Bundle, ask: { state: string; together: boolean }): string[] {
   return [
-    count(bundle.changes, "change"),
-    ...(bundle.crossScope && bundle.projects ? [count(bundle.projects, "project")] : []),
-    ...(ask.state === "open" && ask.together ? ["Applied together"] : []),
-    ...(ask.state === "answered" ? endCounts(bundle.laidOut).map((x) => `${x.n} ${x.end}`) : []),
+    bundle.changes === 1 ? t("asks.end.change") : t("asks.bundle.changes", { n: bundle.changes }),
+    ...(bundle.crossScope && bundle.projects ? [bundle.projects === 1 ? t("asks.end.project") : t("asks.end.projects", { n: bundle.projects })] : []),
+    ...(ask.state === "open" && ask.together ? [t("asks.end.together")] : []),
+    ...(ask.state === "answered" ? endCounts(bundle.laidOut).map(endSaid) : []),
   ];
 }
 
 /** The places a thread's card leaves out, counted: projects, where they all are. */
-export const morePlaces = (hidden: ReadonlyArray<Scope | null>): string => (hidden.every((s) => s?.kind === "project") ? `${hidden.length} more ${hidden.length === 1 ? "project" : "projects"}` : `${hidden.length} more`);
+export const morePlaces = (hidden: ReadonlyArray<Scope | null>): string => (hidden.every((s) => s?.kind === "project") ? hidden.length === 1 ? t("asks.end.moreProject") : t("asks.end.moreProjects", { n: hidden.length }) : t("asks.end.more", { n: hidden.length }));
 
 /** What is picked for a bundle's open changes, as its actions read it: a change with Answer in words open is picked. */
 export type Picks = { state: "none" | "some" | "yes" | "mix"; left: number; yes: number; no: number; words: number };
@@ -217,8 +223,8 @@ function roleChanged(what: string, name: string, model: string): string {
   const said = /^Change the role (.+): ([^:]+)$/.exec(what);
   const role = name || said?.[1] || (/^Change the role (.+)$/.exec(what)?.[1] ?? "");
   const fields = said?.[2] ?? "";
-  const beside = model ? fields.split(/, | and /).filter((f) => f !== "model").join(", ") : fields;
-  return role && beside ? `${role}: ${beside}` : role;
+  const beside = model ? joinList(fields.split(/, | and /).filter((f) => f !== "model")) : fields;
+  return role && beside ? labelled(role, beside) : role;
 }
 
 /** A change as it is named: what it changes, the model it moves a role to, where it is, and all three in a line. */
@@ -239,7 +245,7 @@ export function partIndexLabel(part: Row, look: Look, scope: Scope, crossScope: 
   const words = first.length > WORDS_MOST ? `${first.slice(0, WORDS_MOST - 1).trimEnd()}…` : first;
   const roleModel = c?.name === "role.create" || c?.name === "role.update" ? roleModelOf(pickOf(args)) : null;
   const model = roleModel ? modelAnswerWords({ kind: "model", model: roleModel }) : "";
-  const fresh = (kind: string, name: string) => (name.trim() ? `New ${kind}: ${name.trim()}` : "");
+  const fresh = (kind: "role" | "routine" | "outcome", name: string) => (name.trim() ? t(({ role: "asks.end.newRole", routine: "asks.end.newRoutine", outcome: "asks.end.newOutcome" } as const)[kind], { name: name.trim() }) : "");
   const byKind =
     c?.name === "role.create"
       ? fresh("role", str(args.name))
@@ -252,9 +258,9 @@ export function partIndexLabel(part: Row, look: Look, scope: Scope, crossScope: 
             : str(of.kind) === "outcome"
               ? fresh("outcome", str(of.title))
               : str(of.kind) === "memory"
-                ? `Memory ${of.on ? "on" : "off"}`
+                ? t(of.on ? "asks.end.memoryOn" : "asks.end.memoryOff")
                 : "";
-  const name = byKind.trim() || what || (changeQuestion(part) ?? "Change").replace(/\?$/, "");
-  const place = crossScope && scope.kind !== "unknown" ? scope.name : "";
-  return { name, model, scope: place, text: [place, name, model].filter(Boolean).join(", ") };
+  const name = byKind.trim() || what || (changeQuestion(part) ?? t("asks.kind.change")).replace(/[?？]$/, "");
+  const place = crossScope && scope.kind !== "unknown" ? scopeShown(scope) : "";
+  return { name, model, scope: place, text: joinFacts([place, name, model].filter(Boolean)) };
 }

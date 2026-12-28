@@ -12,6 +12,8 @@ import { phone } from "../../kit/frame";
 import { Ic } from "../../ui";
 import { WORDS, who } from "./setupWords";
 import type { Entry } from "./setupWords";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/assistant";
 
 /** Where a link out goes, by its site: "Open dashboard.linqapp.com". Only an https address is ever linked. */
 export function hostOf(url: string): string {
@@ -47,12 +49,12 @@ export function HowTo(props: { entry: Entry }): JSX.Element {
             {(s) => (
               <li>
                 <p class="uw-how-t">{s.text}</p>
-                <Show when={s.copy}>{(c) => <CopyBox value={c()} label={`Copy ${c()}`} />}</Show>
+                <Show when={s.copy}>{(c) => <CopyBox value={c()} label={t("assistant.set.copyWhat", { what: c() })} />}</Show>
                 <Show when={s.url && hostOf(s.url) ? s.url : null}>
                   {(url) => (
                     <a class="u-btn uw-out" href={url()} target="_blank" rel="noreferrer noopener">
                       <Ic i="i-open" class="u-ic" />
-                      <span>Open {hostOf(url())}</span>
+                      <span>{t("assistant.openWho", { name: hostOf(url()) })}</span>
                     </a>
                   )}
                 </Show>
@@ -67,7 +69,7 @@ export function HowTo(props: { entry: Entry }): JSX.Element {
 
 /** The catalog's tips as facts: a name and what it means, with the words to copy in a box where one is given. */
 export function Tips(props: { tips: Entry["tips"] }): JSX.Element {
-  return <Facts facts={props.tips.map((t) => ({ k: t.title, v: t.copy ? <><span>{t.text}</span> <CopyBox value={t.copy} label={`Copy ${t.copy}`} /></> : t.text, long: true }))} />;
+  return <Facts facts={props.tips.map((x) => ({ k: x.title, v: x.copy ? <><span>{x.text}</span> <CopyBox value={x.copy} label={t("assistant.set.copyWhat", { what: x.copy })} /></> : x.text, long: true }))} />;
 }
 
 /** "Good to know": open under the step's action on the desktop, folded before the foot on the phone. */

@@ -10,6 +10,8 @@
 // Pure: rows and text in, chips out.
 
 import { Corpus, like, wordsOf } from "./collisions";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/project";
 
 type R = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -59,7 +61,7 @@ export function supersedingChips(thread: string, decisions: readonly R[]): Prove
     const old = byId.get(s(d.supersedes));
     const from = s(old?.thread);
     if (!old || !from || from === thread) continue;
-    out.push({ key: `sup:${s(d.id)}`, kind: "supersedes", thread: from, what: `Replaces '${s(old.title)}'`, at: num(old.at) || undefined, decision: s(d.id) });
+    out.push({ key: `sup:${s(d.id)}`, kind: "supersedes", thread: from, what: t("project.source.replaces", { title: s(old.title) }), at: num(old.at) || undefined, decision: s(d.id) });
   }
   return out;
 }
@@ -217,7 +219,7 @@ const plain = (words: string): string => {
 
 /** A source's name as every part of its chip says it (its words, their direction, its tooltip): trimmed, never blank. */
 export function sourceName(title: string | null | undefined): string {
-  return plain(title ?? "") || "another discussion";
+  return plain(title ?? "") || t("project.source.another");
 }
 
 /**
@@ -244,8 +246,8 @@ export function nameDir(words: string): "ltr" | "rtl" {
  * the time's number across it, nor the words around it out of order.
  */
 export function chipWords(sourceTitle: string, ago: string): string {
-  const name = `'${isolate(sourceName(sourceTitle))}'`;
-  return ago ? `from ${name}, ${ago}` : `from ${name}`;
+  const name = isolate(sourceName(sourceTitle));
+  return ago ? t("project.source.fromWhen", { name, ago }) : t("project.source.from", { name });
 }
 
 /** A chip's tooltip: what it is, then where it came from; what it is isolated too (a decision's title may be RTL). */
@@ -258,7 +260,7 @@ export function chipTitle(what: string | undefined, sourceTitle: string, ago: st
 export function ageWords(age: string | undefined): string {
   const a = (age ?? "").trim();
   if (!a) return "";
-  return /\bago$|^just now$|^now$/i.test(a) ? a : `${a} ago`;
+  return /\bago$|^just now$|^now$/i.test(a) ? a : t("project.source.ago", { time: a });
 }
 
 /** The words a transcript entry holds: its `text`, or its parts' (`content[].text`). */

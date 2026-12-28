@@ -10,9 +10,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 const L = await load("thread/lineage");
 const C = await load("thread/cua");
@@ -339,7 +340,7 @@ test("C5: the head keeps CU's words on every machine: the app in the head, Offli
   assert.doesNotMatch(pv, /is offline"|` on \$\{props\.machine\}`/, "no head or pill names the machine");
   assert.match(pv, /onCuaPip\(/);
   assert.match(source("sync.ts"), /export function onCuaPip\(/);
-  assert.match(readFileSync(resolve(SRC, "../../sync/src/engine.ts"), "utf8"), /case "cua_pip":/, "the worker hands the frame to the page");
+  assert.match(asEnglish(readFileSync(resolve(SRC, "../../sync/src/engine.ts"), "utf8")), /case "cua_pip":/, "the worker hands the frame to the page");
   assert.match(source("thread/cua-preview.css"), /\.th\.pane\{isolation:isolate\}/);
 });
 
@@ -513,10 +514,10 @@ test("N5: a script approval in a thread answers through N4's card, the same answ
   assert.match(card, /scriptApproval\(ask\(\)\)/);
   assert.match(card, /<ScriptCard routine=\{props\.routine\} programs=\{props\.programs\}/);
   // #17930: the label gives way to the comment's upload while a file of it is on its way up.
-  assert.match(card, /\{going\(\) \? NOTE_UPLOADING : "Approve and turn on"\}/);
+  assert.match(card, /\{going\(\) \? NOTE_UPLOADING\(\) : "Approve and turn on"\}/);
   assert.match(card, />\s*Decline\s*</);
   const part = card.slice(card.indexOf("function ScriptPart("), card.indexOf("export function AskCard("));
-  assert.match(part, /<button type="button" class="btn pri" disabled=\{busy\(\) \|\| going\(\)\} onClick=\{\(\) => void submit\("yes"\)\}>\s*\{going\(\) \? NOTE_UPLOADING : "Approve and turn on"\}/, "on from the start: only off while sending or a comment's file is going up");
+  assert.match(part, /<button type="button" class="btn pri" disabled=\{busy\(\) \|\| going\(\)\} onClick=\{\(\) => void submit\("yes"\)\}>\s*\{going\(\) \? NOTE_UPLOADING\(\) : "Approve and turn on"\}/, "on from the start: only off while sending or a comment's file is going up");
   assert.match(part, /if \(busy\(\) \|\| going\(\)\) return;/);
   for (const gone of ["readingReason", "aria-disabled", "notRead", "readKey", "akv-scr", "Read the script to answer"]) assert.ok(!part.includes(gone), gone);
   assert.match(part, /\{question\(props\.part\) \|\| "Approve routine"\}/, "the heading's fallback");
@@ -532,7 +533,7 @@ test("U3-N1 note 1: Restore thread is sent whether or not anyone listens for its
 
 // ── Step 4: Review 1 (#10635) and Hive's audit (#10649) ─────────────────────────────────────────────────────────────
 
-const css = (path) => readFileSync(resolve(SRC, path), "utf8");
+const css = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 test("P1-1: the frame's subscription and the stop's reset are keyed on memos, so a row or a step never clears them", () => {
   const pv = source("thread/CuaPreview.tsx");

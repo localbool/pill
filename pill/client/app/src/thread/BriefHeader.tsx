@@ -20,11 +20,11 @@ export function BriefHeader(props: { brief: Brief; fallbackTitle: string; forHiv
     <section class="brc" aria-label="Brief">
       <Collapsible class="brcc" open={open()} onOpenChange={(o: boolean) => setOpen(o)}>
         <header class="brh">
-          <span class="brk">{props.brief.kind}</span>
+          <span class="brk">{props.brief.chip?.kind ?? props.brief.kind}</span>
           {/* No overflow clip here: the trigger's box starts on the heading's start edge (no negative pull), so its hover fill shows whole and never reaches into the kind pill's gap. */}
           <h2>
             <CollapsibleTrigger class="brt">
-              <span class="one">{props.brief.subject ?? props.fallbackTitle}</span>
+              <span class="one">{props.brief.chip?.subject ?? props.brief.subject ?? props.fallbackTitle}</span>
               <Ic i="i-chev" class="ic s brv" />
             </CollapsibleTrigger>
           </h2>

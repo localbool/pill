@@ -2,10 +2,10 @@
 // `Custom`). A token, never a sentence. Drawn by a `secret` part and by Settings' list of what is kept.
 
 import type { JSX } from "@solidjs/web";
-import { KIND_NAMES } from "@pill/sync/vault";
 import type { SecretKind } from "@pill/sync/vault";
 import { Ic } from "../ui";
 import { KIND_ICON } from "./kindIcon";
+import { kindName } from "./kindName";
 
 export { KIND_ICON };
 
@@ -14,7 +14,7 @@ export function KindChip(props: { kind: SecretKind }): JSX.Element {
   return (
     <span class="u-chip vt-kind" data-kind={props.kind}>
       <Ic i={KIND_ICON[props.kind]} class="u-ic" />
-      {KIND_NAMES[props.kind]}
+      {kindName(props.kind)}
     </span>
   );
 }

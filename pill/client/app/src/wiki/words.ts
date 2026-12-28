@@ -4,6 +4,11 @@
 // refusal said without the record's names in it.
 
 import type { Freshness } from "./freshness";
+import { agoSaid } from "../hive/agoSaid";
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
+import { joinList } from "../i18n/join";
 
 export { AGING_AFTER, STALE_AFTER, freshness, wantsLook } from "./freshness";
 export type { Dated, Freshness } from "./freshness";
@@ -52,30 +57,39 @@ export const SUMMARY_MOST = 120;
 export const TITLE_MOST = 120;
 
 export const FRESHNESS_WORDS: Readonly<Record<Freshness, string>> = {
-  fresh: "Fresh",
-  aging: "Aging",
-  stale: "Stale",
-  needs_review: "Needs review",
+  get fresh() { return t("wiki.fresh.fresh"); },
+  get aging() { return t("wiki.fresh.aging"); },
+  get stale() { return t("wiki.fresh.stale"); },
+  get needs_review() { return t("wiki.fresh.review"); },
 };
 
 /** Hive Review's cadences, in the order the picker lists them, each with its words. */
-export const CADENCES: ReadonlyArray<readonly [key: string, words: string]> = [
-  ["off", "Off"],
-  ["every_15m", "Every 15 minutes"],
-  ["every_1h", "Every hour"],
-  ["every_6h", "Every 6 hours"],
-  ["every_day", "Every day"],
-  ["every_week", "Every week"],
+export const CADENCES = (): ReadonlyArray<readonly [key: string, words: string]> => [
+  ["off", t("wiki.w.off")],
+  ["every_15m", t("wiki.every.m15")],
+  ["every_1h", t("wiki.every.h1")],
+  ["every_6h", t("wiki.every.h6")],
+  ["every_day", t("wiki.every.day")],
+  ["every_week", t("wiki.every.week")],
 ];
+
+const cadenceLists = new Map<string, ReadonlyArray<{ value: string; name: string }>>();
+/** The cadences as a select's options, one list for each language: never a new one while a choice is on its way. */
+export function cadenceOptions(): ReadonlyArray<{ value: string; name: string }> {
+  const locale = localeNow();
+  let list = cadenceLists.get(locale);
+  if (!list) cadenceLists.set(locale, (list = CADENCES().map(([value, name]) => ({ value, name }))));
+  return list;
+}
 
 /** A cadence as the record keeps it: one it does not know, or none, is off. */
 export function cadenceOf(v: unknown): string {
-  return typeof v === "string" && CADENCES.some(([k]) => k === v) ? v : "off";
+  return typeof v === "string" && CADENCES().some(([k]) => k === v) ? v : "off";
 }
 
 export function cadenceWords(v: unknown): string {
   const k = cadenceOf(v);
-  return CADENCES.find(([key]) => key === k)![1];
+  return CADENCES().find(([key]) => key === k)![1];
 }
 
 /** A slug from a title, while the slug has not been typed: `Testing and offbox` is `testing-and-offbox`. */
@@ -94,11 +108,11 @@ export function slugFrom(title: string): string {
 /** What is wrong with a slug, in words; empty when it is fine. `folder`: the folder it is made in, said apart. */
 export function slugProblem(slug: string, folder = ""): string {
   const full = folder ? `${folder}/${slug}` : slug;
-  if (!slug) return "Give the doc a slug";
+  if (!slug) return t("wiki.slug.need");
   if (SLUG.test(full)) return "";
-  if (full.length > SLUG_MOST) return `At most ${SLUG_MOST - (folder ? folder.length + 1 : 0)} characters`;
-  if (full.split("/").length > SLUG_DEPTH) return `At most ${SLUG_DEPTH - 1} folders deep`;
-  return "Lowercase letters, digits, dashes and dots, starting and ending with a letter or digit";
+  if (full.length > SLUG_MOST) return t("wiki.slug.most", { n: SLUG_MOST - (folder ? folder.length + 1 : 0) });
+  if (full.split("/").length > SLUG_DEPTH) return t("wiki.slug.deep", { n: SLUG_DEPTH - 1 });
+  return t("wiki.slug.shape");
 }
 
 /**
@@ -239,8 +253,7 @@ export function withoutTitle(body: string, title: string): string {
 
 /** When, as a person says it: `just now`, `9 min ago`, `2 d ago`. `ago` is the boards' short form. */
 export function when(short: string): string {
-  if (!short) return "";
-  return short === "now" ? "just now" : `${short} ago`;
+  return agoSaid(short);
 }
 
 /** A page matches the words in its title, summary, slug or body; every word must be found. */
@@ -267,13 +280,13 @@ export function whoWrote(actor: unknown, names: { member: (id: string) => string
   const s = (v: unknown) => (typeof v === "string" ? v : "");
   switch (a.kind) {
     case "member":
-      return names.member(s(a.member)) || "A member";
+      return names.member(s(a.member)) || t("wiki.by.member");
     case "thread":
-      return names.thread(s(a.thread)) || "An agent";
+      return names.thread(s(a.thread)) || t("wiki.by.agent");
     case "routine":
-      return names.routine(s(a.routine)) || "A routine";
+      return names.routine(s(a.routine)) || t("wiki.by.routine");
     case "outside":
-      return s(a.name) || "Someone outside";
+      return s(a.name) || t("wiki.by.outside");
     case "hub":
       return "Hive";
     default:
@@ -310,11 +323,11 @@ export function holdsWords(f: Pick<FolderFacts, "pages" | "folders"> | undefined
   const pages = f?.pages ?? 0;
   const folders = f?.folders ?? 0;
   const parts = [pages ? plural(pages, "doc") : "", folders ? plural(folders, "sub-wiki") : ""].filter(Boolean);
-  return parts.length ? parts.join(", ") : "No docs yet";
+  return parts.length ? parts.join(t("wiki.comma")) : t("wiki.noDocs");
 }
 
 /** `1 doc`, `3 docs`. */
-export const plural = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+export const plural = (n: number, one: "doc" | "sub-wiki"): string => (one === "doc" ? t(n === 1 ? "wiki.n.doc" : "wiki.n.docs", { n }) : t(n === 1 ? "wiki.n.sub" : "wiki.n.subs", { n }));
 
 /**
  * Each folder's facts, by path, worked out once for the whole tree. `look`: whether a page wants someone to look at it
@@ -394,36 +407,44 @@ export function opened(shut: ReadonlySet<string>, path: string, isFolder = false
 
 // ------------------------------------------------------------------ moving a page or a folder
 
+/** What stops a move: what it is, for a screen that says it its own way, and the sentence. */
+export type MoveFault = { kind: "taken" | "too_far" | "itself" | "other"; why: string };
+
+export function moveProblem(from: string, to: string, pages: readonly Topic[], folder = false, rules = true): string {
+  return moveFault(from, to, pages, folder, rules)?.why ?? "";
+}
+
 /**
- * What is wrong with a move, in words; empty when it may be sent. `from`: the page's slug, or with `folder` the folder
+ * What is wrong with a move; null when it may be sent. `from`: the page's slug, or with `folder` the folder
  * moved; `to`: where it goes. `pages`: the wiki's pages, archived ones too (none may be written over). `rules`: the
  * wiki keeps a fixed Rules page (a project's); in a contact's, `rules` moves like any page.
  */
-export function moveProblem(from: string, to: string, pages: readonly Topic[], folder = false, rules = true): string {
-  const t = to.trim().replace(/\/+$/, "");
-  if (!t) return folder ? "Say where the folder goes" : "Say where the doc goes";
-  if (rules && isRules(from)) return "The Rules doc stays where it is";
-  if (rules && isRules(t)) return "That’s the Rules doc’s place";
-  if (t === from) return "That’s where it is now";
-  const shape = slugProblem(t);
-  if (shape) return shape;
-  if (folder && (t + "/").startsWith(from + "/")) return "A folder can’t move into itself";
+export function moveFault(from: string, to: string, pages: readonly Topic[], folder = false, rules = true): MoveFault | null {
+  const other = (why: string): MoveFault => ({ kind: "other", why });
+  const x = to.trim().replace(/\/+$/, "");
+  if (!x) return other(folder ? t("wiki.move.whereFolder") : t("wiki.move.whereDoc"));
+  if (rules && isRules(from)) return other(t("wiki.move.rulesStay"));
+  if (rules && isRules(x)) return other(t("wiki.move.rulesPlace"));
+  if (x === from) return other(t("wiki.move.isNow"));
+  const shape = slugProblem(x);
+  if (shape) return { kind: /[^/]/.test(x) && (x.length > SLUG_MOST || x.split("/").length > SLUG_DEPTH) ? "too_far" : "other", why: shape };
+  if (folder && (x + "/").startsWith(from + "/")) return { kind: "itself", why: t("wiki.move.itself") };
   const slugs = new Set(pages.map((p) => text(p.slug)));
-  if (!folder) return slugs.has(t) ? "A doc already uses that slug" : "";
+  if (!folder) return slugs.has(x) ? { kind: "taken", why: t("wiki.move.taken") } : null;
   // Each page under the folder lands at the same place under the new one (`pill_proto::wiki::wiki_move_targets`):
   // none on any page there now, archived ones and pages this same move takes away included, and none at a slug a new
   // page may not take.
   const moving = [...slugs].filter((s) => s === from || s.startsWith(`${from}/`));
-  if (!moving.length) return "Nothing to move in that folder";
-  if (moving.length > MOVE_MOST) return `A move takes at most ${MOVE_MOST} docs, and ${moving.length} are in this folder. Move its folders one at a time.`;
+  if (!moving.length) return other(t("wiki.move.nothing"));
+  if (moving.length > MOVE_MOST) return other(t("wiki.move.most", { most: MOVE_MOST, n: moving.length }));
   for (const s of moving) {
-    const next = t + s.slice(from.length);
-    if (slugs.has(next)) return `A doc already uses ${next}`;
+    const next = x + s.slice(from.length);
+    if (slugs.has(next)) return { kind: "taken", why: t("wiki.move.takenAt", { slug: next }) };
     if (SLUG.test(next)) continue;
-    if (next.length > SLUG_MOST || next.split("/").length > SLUG_DEPTH) return `${next} would be too long or too deep`;
-    return `${s} has a name docs can’t take any more. Rename it first.`;
+    if (next.length > SLUG_MOST || next.split("/").length > SLUG_DEPTH) return { kind: "too_far", why: t("wiki.move.tooFar", { slug: next }) };
+    return other(t("wiki.move.oldName", { slug: s }));
   }
-  return "";
+  return null;
 }
 
 /** The most pages one move takes (`pill_record::reduce::wiki::WIKI_MOVE_MOST`). */
@@ -439,7 +460,7 @@ export type MoveOutcome =
 
 /** A move's answer, read: moved, sent to Needs You, or refused (said plainly, never as the record wrote it). */
 export function moveOutcome(answer: { ok: boolean; reason?: unknown; output?: unknown }, from: string, to: string, folder = false): MoveOutcome {
-  const fallback = "It wasn’t moved. Try again.";
+  const fallback = t("wiki.move.notMoved");
   if (!answer.ok) return { kind: "refused", why: plain(answer.reason, fallback) };
   const o = (answer.output ?? {}) as Record<string, unknown>;
   if (o.kind === "raised") {
@@ -526,9 +547,9 @@ export const placeNames = (path: string): string[] => (path ? path.split("/").ma
  */
 export function placeWords(path: string): { shown: string; whole: string } {
   const names = placeNames(path);
-  if (!names.length) return { shown: "Top of the wiki", whole: "Top of the wiki" };
-  const whole = names.join(", ");
-  return { shown: names.length > 3 ? `${names[0]}, …, ${names[names.length - 1]}` : whole, whole };
+  if (!names.length) return { shown: t("wiki.move.top"), whole: t("wiki.move.top") };
+  const whole = joinList(names);
+  return { shown: names.length > 3 ? joinList([names[0]!, "…", names[names.length - 1]!]) : whole, whole };
 }
 
 /** What a hit or a place says under its name: the page's place, or for a sub-wiki `Sub-wiki in Runbooks`. */
@@ -536,7 +557,7 @@ export function hitPlace(path: string, isFolder: boolean): { shown: string; whol
   const where = folderOf(path);
   if (!isFolder || !where) return placeWords(where);
   const p = placeWords(where);
-  return { shown: `Sub-wiki in ${p.shown}`, whole: `Sub-wiki in ${p.whole}` };
+  return { shown: t("wiki.move.subIn", { place: p.shown }), whole: t("wiki.move.subIn", { place: p.whole }) };
 }
 
 const folderOf = (slug: string): string => (slug.includes("/") ? slug.slice(0, slug.lastIndexOf("/")) : "");
@@ -557,7 +578,7 @@ export function searchWiki<P extends Topic & { summary?: unknown; body?: unknown
   subs.sort((a, b) => subName(a).localeCompare(subName(b)) || a.localeCompare(b));
   const found = pages.filter((p) => !isOverview(p.slug) && matches(p, query)).sort((a, b) => text(a.title).localeCompare(text(b.title)));
   const hits: Hit<P>[] = [...subs.map((path) => ({ kind: "folder" as const, path, name: subName(path) })), ...found.map((page) => ({ kind: "page" as const, page }))];
-  const status = !hits.length ? "No docs match." : [found.length ? plural(found.length, "doc") : "", subs.length ? plural(subs.length, "sub-wiki") : ""].filter(Boolean).join(", ");
+  const status = !hits.length ? t("wiki.noMatch") : [found.length ? plural(found.length, "doc") : "", subs.length ? plural(subs.length, "sub-wiki") : ""].filter(Boolean).join(t("wiki.comma"));
   return { hits, status };
 }
 
@@ -603,38 +624,41 @@ export const PLACES_SEARCH_FROM = 12;
  * Every place, in list order: the top of the wiki, then every sub-wiki (Playbooks first, then by name, each followed
  * by its own). `folder`: a sub-wiki being moved, so neither it nor what is inside it is offered.
  */
-export function placesOf<P extends Topic>(t: Tree<P>, folder?: string): Place[] {
-  const out: Place[] = [{ path: "", name: "Top of the wiki", depth: 0, within: "" }];
+export function placesOf<P extends Topic>(x: Tree<P>, folder?: string): Place[] {
+  const out: Place[] = [{ path: "", name: t("wiki.move.top"), depth: 0, within: "" }];
   const walk = (f: Folder<P>, depth: number) => {
     if (folder && (f.path === folder || f.path.startsWith(folder + "/"))) return;
     const up = folderOf(f.path);
-    out.push({ path: f.path, name: f.name, depth, within: up ? `In ${placeNames(up).join(", ")}` : "" });
+    out.push({ path: f.path, name: f.name, depth, within: up ? t("wiki.move.in", { places: joinList(placeNames(up)) }) : "" });
     f.folders.forEach((s) => walk(s, depth + 1));
   };
-  t.folders.forEach((f) => walk(f, 1));
+  x.folders.forEach((f) => walk(f, 1));
   return out;
 }
 
 /** A place's whole name for its radio: `Drills, in Runbooks, Recovery`. */
-export const placeLabel = (p: Place): string => (p.within ? `${p.name}, ${p.within.charAt(0).toLowerCase()}${p.within.slice(1)}` : p.name);
+export const placeLabel = (p: Place): string => (p.within ? t("wiki.placeIn", { name: p.name, place: `${p.within.charAt(0).toLowerCase()}${p.within.slice(1)}` }) : p.name);
 
 /**
  * What is wrong with a new sub-wiki's name under a place, in words; empty when it may be added. The address part is
  * made from the words as a page's is (`slugFrom`).
  */
-export function newSubProblem(name: string, under: string): string {
-  if (placeNames(under).length >= DEPTH_MOST) return "A sub-wiki can sit at most 5 deep. Pick a place higher up.";
-  if (!name.trim()) return "Give it a name.";
-  if (!slugFrom(name)) return "Use letters and numbers.";
-  return "";
+export const newSubProblem = (name: string, under: string): string => newSubFault(name, under)?.why ?? "";
+
+/** The same, with which it is, so nothing is told by its words: `deep` is wrong before anything is typed. */
+export function newSubFault(name: string, under: string): { kind: "deep" | "name"; why: string } | null {
+  if (placeNames(under).length >= DEPTH_MOST) return { kind: "deep", why: t("wiki.move.deepMost") };
+  if (!name.trim()) return { kind: "name", why: t("wiki.move.needName") };
+  if (!slugFrom(name)) return { kind: "name", why: t("wiki.move.useLetters") };
+  return null;
 }
 
 /** A new sub-wiki's path under a place. */
 export const newSubPath = (name: string, under: string): string => (under ? `${under}/${slugFrom(name)}` : slugFrom(name));
 
 /** What the picker's own line says of a place just made: `Drills is made when the doc moves in.` */
-export const madeWords = (name: string, folder: boolean): string => `${name} is made when ${folder ? "the docs move" : "the doc moves"} in.`;
-export const alreadyWords = (name: string): string => `${name} was already there.`;
+export const madeWords = (name: string, folder: boolean): string => t(folder ? "wiki.move.madeDocs" : "wiki.move.madeDoc", { name });
+export const alreadyWords = (name: string): string => t("wiki.move.already", { name });
 
 /**
  * Whether a move may go, and what the picker says when not: `off` while nothing would change or the place already
@@ -643,32 +667,32 @@ export const alreadyWords = (name: string): string => `${name} was already there
  */
 export function pickProblem(from: string, place: string, name: string, pages: readonly Topic[], folder = false, rules = true): { off: boolean; why: string } {
   const n = name.trim().toLowerCase();
-  if (!n) return { off: true, why: folder ? "Give the sub-wiki a name in the address." : "Give the doc a name in the address." };
-  if (n.includes("/") || !NAME.test(n) || n.includes("..")) return { off: true, why: "Use lowercase letters, digits, dashes and dots, starting and ending with a letter or digit." };
+  if (!n) return { off: true, why: folder ? t("wiki.move.subAddress") : t("wiki.move.docAddress") };
+  if (n.includes("/") || !NAME.test(n) || n.includes("..")) return { off: true, why: t("wiki.move.shape") };
   const to = place ? `${place}/${n}` : n;
   if (to === from) return { off: true, why: "" };
-  const p = moveProblem(from, to, pages, folder, rules);
+  const p = moveFault(from, to, pages, folder, rules);
   if (!p) return { off: false, why: "" };
-  if (p === "A doc already uses that slug" || p.startsWith("A doc already uses ")) return { off: true, why: "This place already has a doc with this address. Move that one first, or pick another place." };
-  if (p.includes("too long or too deep") || p.startsWith("At most")) {
+  if (p.kind === "taken") return { off: true, why: t("wiki.move.placeTaken") };
+  if (p.kind === "too_far") {
     // Which of the two: an address longer than the record takes, or one more parts deep than it takes.
     const moving = folder ? pages.map((x) => text(x.slug)).filter((x) => x === from || x.startsWith(`${from}/`)) : [from];
     const deep = moving.some((x) => (to + x.slice(from.length)).split("/").length > SLUG_DEPTH);
-    return { off: true, why: deep ? "That would sit too deep. Pick a place higher up." : "That address would be too long. Use a shorter name or a place higher up." };
+    return { off: true, why: deep ? t("wiki.move.tooDeep") : t("wiki.move.tooLong") };
   }
-  if (p === "A folder can’t move into itself") return { off: true, why: "A sub-wiki cannot move into itself." };
-  return { off: true, why: p };
+  if (p.kind === "itself") return { off: true, why: t("wiki.move.subItself") };
+  return { off: true, why: p.why };
 }
 
 /** The picker's title: `Move to`, or for a sub-wiki how many pages move (A19 point 13). */
-export const pickerTitle = (folder: boolean, pages: number): string => (folder ? `Move ${plural(pages, "doc")} to` : "Move to");
+export const pickerTitle = (folder: boolean, pages: number): string => (folder ? t("wiki.move.nTo", { docs: plural(pages, "doc") }) : t("wiki.moveTo"));
 
 /** A move's outcome as its toast says it (A19 point 16): `Moved to Recovery`, `The doc did not move`. */
 export function moveToast(ok: boolean, to: string, folder = false): string {
-  if (!ok) return folder ? "The docs did not move" : "The doc did not move";
+  if (!ok) return folder ? t("wiki.move.docsNot") : t("wiki.move.docNot");
   // A page or a sub-wiki is now at `to`: the place it moved into is everything before its last part.
   const into = folderOf(to);
-  return into ? `Moved to ${subName(into)}` : "Moved to the top of the wiki";
+  return into ? t("wiki.move.movedTo", { place: subName(into) }) : t("wiki.move.movedTop");
 }
 
 // ------------------------------------------------------------------ Hive Review (slice Wiki 9; R16)
@@ -678,17 +702,17 @@ export function scheduleTitle(cadence: unknown): string {
   const k = cadenceOf(cadence);
   if (k === "off") return "";
   const w = cadenceWords(k);
-  return `Scheduled ${w.charAt(0).toLowerCase()}${w.slice(1)}`;
+  return t("wiki.scheduled", { cadence: `${w.charAt(0).toLowerCase()}${w.slice(1)}` });
 }
 
 /** What became of a start, as the line under the buttons says it. */
 export type StartSaid = "" | "starting" | "started" | "running" | "failed";
 
 export const START_WORDS: Readonly<Record<Exclude<StartSaid, "">, string>> = {
-  starting: "Starting",
-  started: "Started",
-  running: "Already running",
-  failed: "Hive Review did not start. Try again.",
+  get starting() { return t("wiki.start.starting"); },
+  get started() { return t("wiki.start.started"); },
+  get running() { return t("wiki.start.running"); },
+  get failed() { return t("wiki.start.failed"); },
 };
 
 /** A start's answer, read: started now, already under way, or failed (with the hub's plain reason when it gave one). */
@@ -700,7 +724,7 @@ export function startOutcome(answer: { ok: boolean; reason?: unknown; output?: u
 
 /** The toast for a start that answered after the sheet was left. */
 export const startToast = (said: Exclude<StartSaid, "" | "starting">): string =>
-  said === "started" ? "Hive Review started" : said === "running" ? "Hive Review is already running" : "Hive Review did not start";
+  said === "started" ? t("wiki.start.reviewStarted") : said === "running" ? t("wiki.start.reviewRunning") : t("wiki.start.reviewNot");
 
 /**
  * A typed "New sub-wiki" name under the chosen place, resolved as Add resolves it (A19 point 17): the new place's
@@ -749,18 +773,18 @@ export function subWikiMore(o: {
 }): MoreLine[] {
   const off = !o.online;
   const out: MoreLine[] = [];
-  if (o.movable) out.push({ value: "move", label: "Move folder", disabled: off }, "-");
-  if (!o.overview) out.push({ value: "overview", label: "Write an overview", disabled: off });
+  if (o.movable) out.push({ value: "move", label: t("wiki.ov.moveFolder"), disabled: off }, "-");
+  if (!o.overview) out.push({ value: "overview", label: t("wiki.ov.write"), disabled: off });
   else if (o.overview.archived === true) {
-    out.push({ value: "ov-history", label: o.history ? "Hide the overview's history" : "History of the overview", sub: `Version ${Number(o.overview.version ?? 0)}` });
-    out.push({ value: "ov-unarchive", label: "Unarchive the overview", disabled: off });
+    out.push({ value: "ov-history", label: o.history ? t("wiki.ov.hideHistory") : t("wiki.ov.history"), sub: t("wiki.version", { n: String(Number(o.overview.version ?? 0)) }) });
+    out.push({ value: "ov-unarchive", label: t("wiki.ov.unarchive"), disabled: off });
   } else {
-    out.push({ value: "ov-edit", label: "Edit the overview", disabled: off });
-    out.push({ value: "ov-history", label: o.history ? "Hide the overview's history" : "History of the overview", sub: `Version ${Number(o.overview.version ?? 0)}` });
-    out.push({ value: "ov-about", label: o.about ? "Hide About the overview" : "About the overview" }, "-");
-    out.push({ value: "ov-verify", label: "Mark the overview as checked", disabled: off }, { value: "ov-flag", label: "Flag the overview as out of date", disabled: off });
-    out.push("-", { value: "ov-archive", label: "Archive the overview", disabled: off });
+    out.push({ value: "ov-edit", label: t("wiki.ov.edit"), disabled: off });
+    out.push({ value: "ov-history", label: o.history ? t("wiki.ov.hideHistory") : t("wiki.ov.history"), sub: t("wiki.version", { n: String(Number(o.overview.version ?? 0)) }) });
+    out.push({ value: "ov-about", label: o.about ? t("wiki.ov.hideAbout") : t("wiki.ov.about") }, "-");
+    out.push({ value: "ov-verify", label: t("wiki.ov.check"), disabled: off }, { value: "ov-flag", label: t("wiki.ov.flag"), disabled: off });
+    out.push("-", { value: "ov-archive", label: t("wiki.ov.archive"), disabled: off });
   }
-  out.push("-", { value: "new", label: o.playbooks !== false && o.folder === PLAYBOOKS ? "New playbook" : "New doc here", disabled: off });
+  out.push("-", { value: "new", label: o.playbooks !== false && o.folder === PLAYBOOKS ? t("wiki.newPlaybook") : t("wiki.ov.newDoc"), disabled: off });
   return out;
 }

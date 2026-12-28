@@ -14,6 +14,8 @@ import { inboxScopeOf, isHomeScope, matchesInboxScope, type InboxScopeId } from 
 import { onAskOpenedFromList, openAsk } from "./openAsk";
 import { collapseExpandedAsk } from "./askExpand";
 import { place } from "../route";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -392,7 +394,10 @@ export function rqEnterHint(root: ParentNode): string | null {
   const pri = root.querySelector<HTMLButtonElement>(RQ_PRIMARY);
   if (!pri || pri.disabled) return null;
   const says = (pri.textContent ?? "").trim();
-  return /^Compare\b/.test(says) ? "Compare" : /^Approve all \d+$/.test(says) ? says : "Answer";
+  // The buttons' own words, in the language they are drawn in.
+  const n = /\d[\d,]*/.exec(says)?.[0];
+  if (says.startsWith(t("inbox.queue.compare"))) return t("inbox.queue.compare");
+  return n && says === t("inbox.queue.approveAll", { n }) ? says : t("inbox.answer");
 }
 
 // For the tests only.

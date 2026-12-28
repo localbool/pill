@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const src = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const src = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const css = src("design/polish.css").replace(/\/\*[\s\S]*?\*\//g, "");
 const H = await load("kit/handoff");
 const P = await load("kit/pullAway");

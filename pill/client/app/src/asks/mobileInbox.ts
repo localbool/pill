@@ -3,6 +3,9 @@
 // short time a row's meta line ends with. No page, no model: the tests run these as they are.
 
 import { BLOCK_TAGS as WORD_BLOCK_TAGS, plainMarkdownLine } from "../kit/plainMarkdown";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
+import { joinFacts } from "../i18n/join";
 
 export type InboxTab = "asks" | "notices";
 
@@ -61,12 +64,12 @@ export function tabCounts(i: { asks: number; requests: number; notices: number }
 }
 
 /** A tab's accessible name: its word, and how many it holds. */
-export const tabLabel = (tab: InboxTab, n: number): string => `${tab === "asks" ? "Asks" : "Notices"}, ${n}`;
+export const tabLabel = (tab: InboxTab, n: number): string => t("inbox.tab.label", { tab: t(tab === "asks" ? "inbox.asks" : "inbox.notices"), n: String(n) });
 
 /** What the Inbox says when the tab shown is empty: the whole Inbox's words when both are. */
 export function emptyWords(tab: InboxTab, counts: { asks: number; notices: number }, narrowed = false): string {
-  if (counts.asks === 0 && counts.notices === 0) return narrowed ? "Nothing here" : "Nothing in your Inbox";
-  return tab === "asks" ? "No open asks" : "No notices";
+  if (counts.asks === 0 && counts.notices === 0) return narrowed ? t("inbox.nothingHere") : t("inbox.nothingInbox");
+  return tab === "asks" ? t("inbox.noOpenAsks") : t("inbox.noNotices");
 }
 
 // ---- A notice's words, for its row ----
@@ -543,4 +546,4 @@ export function noticeThreadOf(n: { from?: unknown; thread?: unknown }): string 
 }
 
 /** The meta line's words on the left: who it is from, joined by commas only (never a mid-dot). */
-export const metaWords = (...parts: Array<string | null | undefined | false>): string => parts.filter((p): p is string => !!p && !!p.trim()).join(", ");
+export const metaWords = (...parts: Array<string | null | undefined | false>): string => joinFacts(parts.filter((p): p is string => !!p && !!p.trim()));

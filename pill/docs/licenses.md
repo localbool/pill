@@ -188,6 +188,16 @@ Settings, General, About, Open Source Licenses lists every text in that folder a
 app, from its own files; a text added there is listed at the next build. A font's text is listed by where
 the app uses the font (App, Office or PDF), which `pill/client/app/src/settings/licenses/catalog.ts` says.
 
+The Android app's `play` build also carries, whole, the open-source notices inside Google's libraries
+(`third_party_licenses.txt` in an `.aar`). The Google Play services ones are proprietary, and the Android SDK License (3.5 and
+3.8) leaves the notices in them in force; Firebase and what it brings in (`com.google.android.datatransport`) are Apache-2.0.
+`GoogleNotices` in `pill/mobile/android/app/build.gradle.kts` looks in every library the build resolved, by no list of names,
+and gathers each text once under every name that has it, into the app's own assets
+(`play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt`). The app reads that out to the page (`buildNotices`, from app
+1.0.5), so Open Source Licenses lists it under Notices whether the screens are the app's own or an in-app UI update's. It is
+in no other build and never in the repository: not `foss` (`pill/mobile/scripts/check-foss-apk.sh` refuses it), iOS, the
+desktop app, the web app or a UI update's bundle. `pill/mobile/scripts/check-play-notices.sh` fails a `play` build without it.
+
 The desktop app's files are listed in `pill/desktop/tauri.macos.conf.json` and
 `pill/desktop/tauri.linux.conf.json`. `pill/e2e/test/desktop-licenses.test.mjs` checks that every
 file they name is in the repository or staged by the release workflow. `LICENSES-pill-vm-net.txt`
@@ -202,8 +212,6 @@ Still to do:
    `cargo about generate`), with clarifications for `libgit2-sys` and `lmdb-master-sys`, whose
    license fields don't name the C code they bundle.
 2. The license texts of the web client's other npm packages (MIT, ISC and BSD-3-Clause ones not in
-   `THIRD_PARTY_NOTICES.md`), of the Rust crates in the WebAssembly it bundles (IronCalc's are in its
-   package's `THIRD-PARTY-NOTICES.md`), and, for the Android app's `play` build, the whole of the
-   `third_party_licenses.txt` in Google Play services' libraries (`THIRD_PARTY_NOTICES.md` has only
-   the parts it names), among its bundled licenses.
+   `THIRD_PARTY_NOTICES.md`), and of the Rust crates in the WebAssembly it bundles (IronCalc's are in its
+   package's `THIRD-PARTY-NOTICES.md`), among its bundled licenses.
 3. `cargo deny check licenses` in CI, so a crate under an unlisted license fails the build.

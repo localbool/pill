@@ -57,7 +57,8 @@ html[data-u-at="phone"] .nsp-g {
   unicode-bidi: isolate;
 }
 .nsp-p:is([dir=rtl] *) {
-  text-align: right;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
 }
 /* One kept indexed, or not there to be excluded, is as quiet as its words, wherever it came from. */
 .nsp [data-dim] .nsp-p {

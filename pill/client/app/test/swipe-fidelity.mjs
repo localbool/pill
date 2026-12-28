@@ -70,14 +70,15 @@ const PAGE = String.raw`window.__f = {
 
 export const SIZES = { phone: { w: 390, h: 844, touch: true }, landscape: { w: 844, h: 390, touch: true }, tablet: { w: 834, h: 1194, touch: true }, desktop: { w: 1440, h: 900, touch: false } };
 
-/** The app at a size, its demo at rest: a finger's `drag` and `press`, and `load` (the page again, in a mode). `reduced`: less motion asked. */
-export async function fidelityApp(size, { threads = 0, reduced = false, signal = null } = {}) {
+/** The app at a size, its demo at rest: a finger's `drag` and `press`, and `load` (the page again, in a mode). `reduced`: less motion asked; `motion`: the app's own motion on, which a suite is otherwise without. */
+export async function fidelityApp(size, { threads = 0, reduced = false, motion = false, signal = null } = {}) {
   const v = SIZES[size];
   const app = await openApp({ quiet: true, threads, width: v.w, height: v.h, hover: !v.touch, signal });
   try {
     const media = [...(v.touch ? [["hover", "none"], ["pointer", "coarse"], ["any-hover", "none"], ["any-pointer", "coarse"]] : []), ...(reduced ? [["prefers-reduced-motion", "reduce"]] : [])];
     if (v.touch) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     if (media.length) await app.send("Emulation.setEmulatedMedia", { features: media.map(([name, value]) => ({ name, value })) });
+    if (motion) await app.send("Page.addScriptToEvaluateOnNewDocument", { source: "globalThis.__PILL_MOTION__ = true;" });
     // Loaded again under the finger: the swipe back is put in as the shell starts.
     const load = async (query = "") => {
       await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${query}` });

@@ -1172,6 +1172,63 @@ mod tests {
         }
     }
 
+    /// A run's errors name the harness its person picked, as its approvals do:
+    /// a refused command, a session that could not be restored, and a turn the
+    /// watchdog ended, whose words the engine still reads as a silence.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_runs_errors_say_which_harness_failed() {
+        let quiet = || RunControls {
+            realtime: None,
+            execution_lease: None,
+            request_input: Box::new(|_| tokio::sync::oneshot::channel().1),
+            steering: tokio::sync::mpsc::channel(1).1,
+            interrupt: CancellationToken::new(),
+            turn: crate::TurnControl::default(),
+        };
+        let mut f = fixture();
+        let fake = |name: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+            path
+        };
+        f.install.codex = fake("fake-codex.sh");
+        let security = harness(&f, sandbox_probe::Nesting::Available);
+        let chatgpt = CodexHarness::new().with_executable(&f.install.codex).with_codex_version(f.install.codex_version.clone());
+        for (h, name) in [(&security as &dyn Harness, NAME), (&chatgpt, "ChatGPT")] {
+            let refused = |prompt: &str, attached: bool| {
+                let mut request = run_in(&f);
+                request.prompt = prompt.into();
+                request.attachments.extend(attached.then(|| "/tmp/image.png".to_owned()));
+                h.run(request, quiet())
+            };
+            let said = refused("/compact", false).await.err().unwrap().to_string();
+            assert!(said.contains(&format!("/compact needs an existing {name} conversation")), "{said}");
+            let said = refused("/review", true).await.err().unwrap().to_string();
+            assert!(said.contains(&format!("{name} commands cannot include attachments")), "{said}");
+            let said = refused("/model", false).await.err().unwrap().to_string();
+            assert!(said.contains(&format!("not mapped in Pill's {name} integration")), "{said}");
+        }
+        for (engine, name) in [(CodexHarness::new().with_asker(NAME), NAME), (CodexHarness::new(), "ChatGPT")] {
+            let engine = engine.with_executable(fake("fake-codex.sh"));
+            let mut request = run_in(&f);
+            request.resume = Some("resume-fail".into());
+            let events: Vec<AgentEvent> = engine.run(request, quiet()).await.unwrap().map(|e| e.unwrap()).collect().await;
+            let lost = format!("{name} couldn't restore the earlier session (");
+            assert!(events.iter().any(|e| matches!(e, AgentEvent::Error { message } if message.starts_with(&lost))), "{name}: {events:?}");
+
+            let engine = engine.with_executable(fake("fake-codex-watchdog.sh")).with_turn_silence(Some(std::time::Duration::from_millis(500)));
+            let mut request = run_in(&f);
+            request.prompt = "scenario:silent-hang".into();
+            let events: Vec<AgentEvent> = engine.run(request, quiet()).await.unwrap().map(|e| e.unwrap()).collect().await;
+            let ended = format!("{name} stopped responding for 0.5 s, so the turn was ended.");
+            assert!(events.iter().any(|e| matches!(e, AgentEvent::Error { message } if message.starts_with(&ended))), "{name}: {events:?}");
+            assert!(matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Errored, error: Some(error), .. }) if *error == ended), "{name}: {events:?}");
+            assert!(zeron_proto::is_turn_silence_error(&ended));
+        }
+    }
+
     fn h_models() -> Vec<Model> {
         CodexSecurityHarness::new().fallback_models()
     }

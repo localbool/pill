@@ -1,18 +1,22 @@
 // What a `file` part of an ask says in words (Asks v2, slice 5b): the kinds of file it takes, how many, a file's size,
 // and how files read back as an answer. Pure, so the control, the answer bar, a row of Needs you and the tests share it.
 
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/inbox";
+import { joinList } from "../i18n/join";
+
 /** How many files one `file` part takes, at most (`pill-proto` `ask::FILE_PART_MOST`). */
 export const FILE_PART_MOST = 24;
 
 /** Words for a type or an extension a part names in `accept`. */
 const NAMED: Record<string, string> = {
-  "image/*": "Images",
-  "video/*": "Videos",
-  "audio/*": "Audio",
-  "text/*": "Text files",
+  get "image/*"() { return t("inbox.files.images"); },
+  get "video/*"() { return t("inbox.files.videos"); },
+  get "audio/*"() { return t("inbox.files.audio"); },
+  get "text/*"() { return t("inbox.files.textFiles"); },
   "application/pdf": "PDF",
   "text/csv": "CSV",
-  "text/plain": "Text",
+  get "text/plain"() { return t("inbox.files.text"); },
   "text/markdown": "Markdown",
   "application/json": "JSON",
   "application/zip": "ZIP",
@@ -29,7 +33,7 @@ const NAMED: Record<string, string> = {
   ".doc": "Word",
   ".docx": "Word",
   ".md": "Markdown",
-  ".txt": "Text",
+  get ".txt"() { return t("inbox.files.text"); },
 };
 
 /** One `accept` entry in words: `.pdf` is PDF, `image/*` Images, `image/png` PNG. */
@@ -40,7 +44,7 @@ function acceptWord(entry: string): string {
   if (named) return named;
   if (e.startsWith(".")) return e.slice(1).toUpperCase();
   const sub = e.split("/")[1] ?? e;
-  if (sub === "*") return `${e.split("/")[0]!.replace(/^./, (c) => c.toUpperCase())} files`;
+  if (sub === "*") return t("inbox.files.ofKind", { kind: e.split("/")[0]!.replace(/^./, (c) => c.toUpperCase()) });
   // `application/vnd.foo+xml`: its last word, as a person reads a file's kind.
   const last = sub.split(/[.+]/).filter(Boolean).at(-1) ?? sub;
   return last.toUpperCase();
@@ -50,12 +54,12 @@ function acceptWord(entry: string): string {
 export function acceptWords(accept: unknown): string {
   const list = Array.isArray(accept) ? accept.filter((x): x is string => typeof x === "string") : [];
   const words = [...new Set(list.map(acceptWord).filter(Boolean))];
-  return words.length ? words.join(", ") : "Any file";
+  return words.length ? joinList(words) : t("inbox.files.any");
 }
 
 /** The hint under the upload control: what it takes, and how many. */
 export function uploadHint(accept: unknown, several: boolean): string {
-  return several ? `${acceptWords(accept)} · up to ${FILE_PART_MOST} files` : acceptWords(accept);
+  return several ? t("inbox.files.hint", { kinds: acceptWords(accept), n: FILE_PART_MOST }) : acceptWords(accept);
 }
 
 /** The `accept` a file picker is given: advisory, as the record keeps it (a drop or a paste is never held to it). */
@@ -77,8 +81,8 @@ export function sizeWords(bytes: unknown): string {
 
 /** Files read back as an answer: one by its name, several by how many. */
 export function filesLabel(names: string[], count = names.length): string {
-  if (count === 1) return names[0]?.trim() || "1 file";
-  return `${count} files`;
+  if (count === 1) return names[0]?.trim() || t("inbox.files.one");
+  return t("inbox.files.many", { n: count });
 }
 
 /** What `stored` (what the hub kept of an answer's files) says of each: its id, name, size and type. */

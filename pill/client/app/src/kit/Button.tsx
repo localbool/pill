@@ -6,6 +6,7 @@
 import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import "./frame";
 
 export type BtnKind = "" | "pri" | "quiet" | "danger";
@@ -103,7 +104,7 @@ export function Kbd(props: { keys: readonly string[] }): JSX.Element {
 /** The spinner, named for a screen reader. */
 export function Spin(props: { label?: string }): JSX.Element {
   return (
-    <span class="u-spin" role="status" aria-label={props.label ?? "Loading"}>
+    <span class="u-spin" role="status" aria-label={props.label ?? t("common.loading")}>
       <i />
     </span>
   );

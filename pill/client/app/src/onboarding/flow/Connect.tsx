@@ -12,6 +12,8 @@ import { HarnessRow, RouterSection, SUGGESTED, useHarnessList } from "../Harness
 import type { RowItem } from "../HarnessesStep";
 import { I } from "../parts";
 import { Pane } from "./parts";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 
 const rank = (id: string): number => {
   const i = HARNESS_IDS.indexOf(id);
@@ -69,12 +71,12 @@ export function Connect(props: { s: Setup; /** On to the step after this one. */
   );
   return (
     <Pane
-      h="Connect what you already use"
-      lede="Your Claude, ChatGPT or Google plan, or an API key."
+      h={t("onboarding.harness.title")}
+      lede={t("onboarding.harness.lede")}
       acts={
         <>
           <button type="button" class="onb-btn pri" aria-disabled={ok() ? undefined : "true"} aria-describedby={ok() ? undefined : "onb-why"} onClick={() => ok() && props.onNext()}>
-            Continue
+            {t("common.continue")}
           </button>
           <Show when={!ok()}>
             <button
@@ -85,10 +87,10 @@ export function Connect(props: { s: Setup; /** On to the step after this one. */
                 props.onNext();
               }}
             >
-              Skip for now
+              {t("onboarding.skip")}
             </button>
             <span class="onb-vh" id="onb-why">
-              Add one to continue, or skip for now.
+              {t("onboarding.harness.why")}
             </span>
           </Show>
         </>
@@ -100,13 +102,13 @@ export function Connect(props: { s: Setup; /** On to the step after this one. */
         </div>
       </Show>
       <div class="ofl-list">
-        <Show when={first().length} fallback={<p class="onb-note">Looking for what this machine has</p>}>
+        <Show when={first().length} fallback={<p class="onb-note">{t("onboarding.harness.looking")}</p>}>
           <Rows of={first()} />
         </Show>
       </div>
       <Collapsible class="ofl-list ofl-more" open={more()} onOpenChange={(o: boolean) => setMore(o)}>
         <CollapsibleTrigger class="onb-lk">
-          More
+          {t("common.more")}
           <I i={more() ? "i-down" : "i-chev"} s />
         </CollapsibleTrigger>
         <CollapsiblePanel>

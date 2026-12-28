@@ -28,6 +28,8 @@ import type { Fact } from "./preflightApproval";
 import { Facts, answerOnce, openPinned } from "./PreflightApprovalPart";
 import type { OutwardDraftPartProps } from "./OutwardDraftPart";
 import "../design/ni-p3-asks.css";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 let drawn = 0;
 
@@ -35,7 +37,7 @@ let drawn = 0;
 const SAVED_HOLD_MS = 10_000;
 
 /** Said when edits begun can no longer be saved: the ask was answered under them. Nothing goes until they are dropped. */
-const EDITS_LATE = "Your edits can't be saved now. Discard them to send the original.";
+const EDITS_LATE = (): string => t("asks.out.cantSaveOld");
 
 /** A change to one list of recipients, applied to the list as written so far (`change`). */
 type ListChange = (was: string[]) => string[];
@@ -63,7 +65,7 @@ function Recipients(props: { id: string; label: string; list: string[]; edit: bo
               <li class="u-chip nip-to-r">
                 <span class="nip-to-n">{r}</span>
                 <Show when={props.edit}>
-                  <button type="button" class="nip-x" data-tip="Remove" aria-label={`Remove ${r}`} disabled={props.held} onClick={() => props.onChange((was) => was.filter((x) => x !== r))}>
+                  <button type="button" class="nip-x" data-tip={t("asks.removeTip")} aria-label={t("asks.removeWhat", { name: r })} disabled={props.held} onClick={() => props.onChange((was) => was.filter((x) => x !== r))}>
                     <Ic i="i-x" class="u-ic" />
                   </button>
                 </Show>
@@ -80,8 +82,8 @@ function Recipients(props: { id: string; label: string; list: string[]; edit: bo
                 autocomplete="off"
                 autocorrect="off"
                 spellcheck="false"
-                aria-label={`Add to ${props.label}`}
-                placeholder={props.list.length ? "Add" : "Add recipient"}
+                aria-label={t("asks.out.addTo", { field: props.label })}
+                placeholder={props.list.length ? t("asks.add") : t("asks.out.addRecipient")}
                 disabled={props.held}
                 value={props.typed}
                 onInput={(e) => {
@@ -204,10 +206,10 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
       if (!r.ok) {
         const reason = str((r as { reason?: unknown }).reason);
         if (isRewrittenRefusal(reason) || /updated while you were editing/i.test(reason)) {
-          refusedAsRewritten(askId(), pid(), REWRITTEN);
-          return { why: REWRITTEN, rev: {} };
+          refusedAsRewritten(askId(), pid(), REWRITTEN());
+          return { why: REWRITTEN(), rev: {} };
         }
-        return { why: plainWords(reason, "Edits not saved") || "Edits not saved", rev: {} };
+        return { why: plainWords(reason, t("asks.out.notSaved")) || t("asks.out.notSaved"), rev: {} };
       }
       // Taken: drawn as saved, and held, until the part reads it. The answer that follows goes with its revision.
       const at = answeredRev(r);
@@ -215,7 +217,7 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
       setSaved({ edit: e, rev: at, at: Date.now() });
       return { why: "", rev: at !== undefined ? { expect_rev: at } : {} };
     } catch {
-      return { why: "Edits not saved", rev: {} };
+      return { why: t("asks.out.notSaved"), rev: {} };
     }
   };
 
@@ -267,7 +269,7 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
   };
 
   const done = () => draftDone(props.part);
-  const fromFacts = createMemo((): Fact[] => (x().fromLabel || x().profile ? [{ label: "From", value: x().fromLabel || x().profile, tone: "normal" }] : []));
+  const fromFacts = createMemo((): Fact[] => (x().fromLabel || x().profile ? [{ label: t("asks.out.from"), value: x().fromLabel || x().profile, tone: "normal" }] : []));
   const removed = (i: number) => now().removed.includes(i);
   const shownCount = () => x().attachments.filter((a) => !removed(a.index)).length;
 
@@ -301,21 +303,21 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
         <Chip>{channelWord(x().channel)}</Chip>
         {/* Open: unsaved edits, or edited (saved). Settled, Edited is said once, with the outcome below. */}
         <Show when={editing() && dirty()}>
-          <Chip class="nip-emphasis">Unsaved edits</Chip>
+          <Chip class="nip-emphasis">{t("asks.out.unsaved")}</Chip>
         </Show>
         <Show when={!answer() && !dirty() && (x().editedByMember || !!saved())}>
-          <Chip icon="i-edit">Edited</Chip>
+          <Chip icon="i-edit">{t("asks.out.edited")}</Chip>
         </Show>
       </div>
       <Facts facts={fromFacts()} />
       <div class="nip-form">
-        <Recipients id={`${id}-to`} label="To" list={now().to} edit={editing()} held={holding()} typed={typedTo()} onTyped={setTypedTo} onChange={(to) => change((was) => ({ to: to(was.to) }))} />
+        <Recipients id={`${id}-to`} label={t("asks.out.to")} list={now().to} edit={editing()} held={holding()} typed={typedTo()} onTyped={setTypedTo} onChange={(to) => change((was) => ({ to: to(was.to) }))} />
         <Show when={editing() || now().cc.length}>
-          <Recipients id={`${id}-cc`} label="Cc" list={now().cc} edit={editing()} held={holding()} typed={typedCc()} onTyped={setTypedCc} onChange={(cc) => change((was) => ({ cc: cc(was.cc) }))} />
+          <Recipients id={`${id}-cc`} label={t("asks.out.cc")} list={now().cc} edit={editing()} held={holding()} typed={typedCc()} onTyped={setTypedCc} onChange={(cc) => change((was) => ({ cc: cc(was.cc) }))} />
         </Show>
         <div class="nip-f">
           <label class="nip-f-k" for={editing() ? `${id}-sub` : undefined}>
-            Subject
+            {t("asks.out.subject")}
           </label>
           <div class="nip-f-v">
             <Show when={editing()} fallback={<strong class="nip-sub">{now().subject}</strong>}>
@@ -325,15 +327,15 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
         </div>
       </div>
       <Show when={x().eventMeta.length}>
-        <Facts facts={x().eventMeta} label="Schedule" />
+        <Facts facts={x().eventMeta} label={t("asks.out.schedule")} />
       </Show>
       <div class="nip-body">
         <Show when={editing()} fallback={<p class="nip-body-t">{now().body}</p>}>
-          <textarea id={`${id}-body`} class="u-input nip-ta" aria-label="Message" rows={8} disabled={holding()} value={now().body} onInput={(e) => change({ body: e.currentTarget.value })} />
+          <textarea id={`${id}-body`} class="u-input nip-ta" aria-label={t("asks.out.message")} rows={8} disabled={holding()} value={now().body} onInput={(e) => change({ body: e.currentTarget.value })} />
         </Show>
       </div>
       <Show when={shownCount()}>
-        <ul class="nip-files" aria-label="Attachments">
+        <ul class="nip-files" aria-label={t("asks.out.attachments")}>
           {/* Over the part's own list (one object each, kept while the part is the same), so taking one off keeps the
               others, and the focus, where they are. */}
           <For each={x().attachments}>
@@ -352,7 +354,7 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
                       </span>
                     }
                   >
-                    <button type="button" class="nip-file" aria-label={`Open ${a.name}`} onClick={() => openPinned({ deliverable: a.deliverable, title: a.name, revision: "", mediaType: a.mediaType }, props.ask)}>
+                    <button type="button" class="nip-file" aria-label={t("asks.openWhat", { name: a.name })} onClick={() => openPinned({ deliverable: a.deliverable, title: a.name, revision: "", mediaType: a.mediaType }, props.ask)}>
                       <Ic i="i-doc" class="ic s" />
                       <span class="nip-file-n">{a.name}</span>
                       <Show when={a.size !== null} fallback={<Show when={mimeWord(a.mediaType)}>{(m) => <span class="nip-file-m">{m()}</span>}</Show>}>
@@ -361,7 +363,7 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
                     </button>
                   </Show>
                   <Show when={editing()}>
-                    <button type="button" class="nip-x" data-tip="Remove" aria-label={`Remove ${a.name}`} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
+                    <button type="button" class="nip-x" data-tip={t("asks.removeTip")} aria-label={t("asks.removeWhat", { name: a.name })} disabled={holding()} onClick={() => change((was) => ({ removed: [...was.removed, a.index] }))}>
                       <Ic i="i-x" class="u-ic" />
                     </button>
                   </Show>
@@ -378,13 +380,13 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
             <Ic i={done().no ? "i-minus" : "i-check"} class="ic s" />
             <Chip class={done().no ? undefined : "nip-ok"}>{done().word}</Chip>
             <Show when={x().editedByMember}>
-              <Chip icon="i-edit">Edited</Chip>
+              <Chip icon="i-edit">{t("asks.out.edited")}</Chip>
             </Show>
             {/* Its outward action is kept: named, never shown by its id (which reads on hover alone). */}
             <Show when={x().outwardActionId}>
               <span class="u-chip nip-ok" title={x().outwardActionId}>
                 <Ic i="i-check" class="u-ic" />
-                Logged
+                {t("asks.out.logged")}
               </span>
             </Show>
           </p>
@@ -402,23 +404,23 @@ export function OutwardDraftPartLegacy(props: OutwardDraftPartProps): JSX.Elemen
               <Show when={dirty() || !!typedTo().trim() || !!typedCc().trim()}>
                 <Show when={canEdit() && props.canSaveEdits !== false}>
                   <Btn aria-busy={busy() === "save" ? "true" : undefined} disabled={busy() !== "" || !!fault()} onClick={() => void onSave()}>
-                    Save edits
+                    {t("asks.out.save")}
                   </Btn>
                 </Show>
                 <Btn kind="quiet" disabled={busy() !== ""} onClick={forget}>
-                  Discard
+                  {t("asks.out.discard")}
                 </Btn>
               </Show>
               <Btn aria-busy={busy() === "no" ? "true" : undefined} disabled={busy() !== ""} onClick={(e) => void onNo(e)}>
-                Not now
+                {t("asks.w.notNow")}
               </Btn>
             </Show>
             {props.trail}
           </div>
         </Show>
-        <Show when={stranded() ? EDITS_LATE : why()}>
+        <Show when={stranded() ? EDITS_LATE() : why()}>
           <p class="nip-why" role="alert">
-            {stranded() ? EDITS_LATE : why()}
+            {stranded() ? EDITS_LATE() : why()}
           </p>
         </Show>
       </Show>

@@ -25,6 +25,7 @@
 // worked out once for every picker on the screen): its rows, their lookups (`index`), the stars and the pictures.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { t } from "../i18n/t";
 import { isImeComposing } from "./ime";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
@@ -179,6 +180,8 @@ export interface ModelPickerProps {
   /** Whether `rows` is the whole catalogue: opened before it is, the picker has no rows until then. Left out, it is. */
   ready?: () => boolean;
   value: Partial<PickValue> | null | undefined;
+  /** Counts the picks refused: each new count puts an open picker back on `value`, which a refusal leaves as it was. */
+  revert?: number;
   /** Called once for every settled change, with a new value. A press on the row already chosen calls it with an equal one. */
   onChange: (v: PickValue) => void;
   /** The chip's words with no model: "Choose a model", "Auto", "Default model", "Add". */
@@ -407,6 +410,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
           <PickPanel
             rows={rows()}
             value={value()}
+            revert={props.revert}
             onChange={props.onChange}
             clear={props.clear}
             unset={props.unset}
@@ -442,6 +446,8 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
 interface PanelProps {
   rows: readonly PickRow[];
   value: PickValue;
+  /** Counts the picks refused (`ModelPicker`'s `revert`). */
+  revert?: number;
   onChange: (v: PickValue) => void;
   clear?: string;
   unset?: string;
@@ -465,10 +471,10 @@ interface PanelProps {
 export function PickPanel(props: PanelProps): JSX.Element {
   const rows = () => props.rows;
   const [v, setV] = createSignal<PickValue>(untrack(() => props.value));
-  // A value given from outside is drawn, and calls nothing.
+  // A value given from outside is drawn, and calls nothing. So is the same one again once a pick was refused.
   createEffect(
-    () => props.value,
-    (nv) => {
+    () => ({ nv: props.value, refused: props.revert }),
+    ({ nv }) => {
       if (!sameValue(nv, untrack(v))) setV(nv);
     },
   );
@@ -732,7 +738,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
                     data-c="bar"
                     tabindex={-1}
                     data-tip={effortWord(e)}
-                    aria-label={`${effortFor(rowName(r))}: ${effortWord(e)}`}
+                    aria-label={t("common.kit.pair", { what: effortFor(rowName(r)), value: effortWord(e) })}
                     style={{ "--u-mp-bh": `${barHeight(i(), es.length)}px` }}
                     onPointerEnter={() => setLit(i())}
                     onFocus={() => setLit(i())}
@@ -785,7 +791,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
           class="u-mp-pick"
           data-c="pick"
           tabindex={tabStop() === "" ? 0 : -1}
-          aria-label={on() ? `${props.clear}, ${W.chosen}` : props.clear}
+          aria-label={on() ? `${props.clear}${t("common.kit.comma")}${W.chosen}` : props.clear}
           aria-current={on() ? "true" : undefined}
           onFocus={() => setStop("")}
           onClick={(e) => {

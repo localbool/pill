@@ -668,7 +668,7 @@ pub fn plan_for(harness: &str, vars: &BTreeMap<String, String>, endpoint: &str, 
             out.routes.push(made.route);
         }
         // It does hold a key, which it would not read on the machine either.
-        Err(why) if openai_key.is_some() => out.without = Some(format!("{why} (ChatGPT does not read {OPENAI_KEY_VAR} unless its config.toml names it)")),
+        Err(why) if openai_key.is_some() => out.without = Some(format!("{why} (ChatGPT uses {OPENAI_KEY_VAR} only if its config.toml picks a provider with env_key = \"{OPENAI_KEY_VAR}\")")),
         Err(why) => out.without = Some(why),
     }
     out
@@ -1938,7 +1938,7 @@ mod tests {
             let plan = plan_for("codex", &signed, GUEST_ENDPOINT, Some(&homes(its_own)));
             assert!(plan.without.is_none() && plan.routes.iter().any(|route| route.name == CODEX_ROUTE && route.sign_in.is_some()), "on its account: {plan:?}");
             let plan = plan_for("codex", &unsigned, GUEST_ENDPOINT, Some(&homes(its_own)));
-            assert!(plan.without.is_some_and(|why| why.contains("not signed in") && why.contains("OPENAI_API_KEY")), "{its_own}");
+            assert!(plan.without.is_some_and(|why| why.contains("not signed in") && why.contains("picks a provider with env_key = \"OPENAI_API_KEY\"")), "{its_own}");
         }
         let _ = std::fs::remove_dir_all(&home);
     }

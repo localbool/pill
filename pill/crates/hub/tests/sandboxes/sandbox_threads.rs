@@ -2299,7 +2299,7 @@ async fn a_carry_on_that_is_a_fresh_sandboxs_first_turn_ends_its_carryover() {
     // The fresh sandbox says the turn was cut under it: run again, as a
     // carry-on, its first turn there.
     let base = conn.have.iter().find(|a| a.thread == thread).map(|a| a.seq).expect("welcomed with where the thread is");
-    let cut = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the sandbox was lost".into()), how: Some(pill_proto::wire::TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the sandbox was lost".into()), how: Some(pill_proto::wire::TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     conn.send(&NodeFrame::Entry(mark_piece(&thread, base + 1, cut))).await;
     let again = conn.until("the carry-on", |f| if let HubFrame::StartTurn(t) = f { Some(t.clone()) } else { None }).await;
     assert!(again.message.id.starts_with("again-"), "the cut turn's carry-on: {}", again.message.id);

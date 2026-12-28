@@ -19,7 +19,6 @@ import { asked, read, send, status, useRows, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { Why, uid, useAct } from "./Form";
 import { Cmd, clock, plural, useSecond } from "./Overlay";
-import { saysDate } from "./since";
 import { makerOf } from "./pairing";
 import { hubWords } from "./AttachPlugin";
 import { DeviceConnections, connectionWord } from "./DeviceConnections";
@@ -41,7 +40,7 @@ import { signOutThisDevice } from "../shell/leave";
 import { desktopMode } from "../shell/workspace";
 import { DisconnectOther } from "../shell/DisconnectOther";
 import { ConnectedTo } from "./ConnectedTo";
-import { connectionOf, defaultVia, deviceActivityOf, deviceLineOf, runsOf, selfDevice, sortDevices } from "./deviceState";
+import { connectionOf, defaultVia, deviceActivityOf, deviceLineOf, deviceSaidAsDate, runsOf, selfDevice, sortDevices } from "./deviceState";
 import type { Via } from "./deviceState";
 import "../design/r5b-ops.css";
 
@@ -924,7 +923,7 @@ function HubSection(props: { go: SettingsGo; c: ReturnType<typeof connectionOf> 
 export function devicePageLastActive(d: Row, here: boolean, now: number, kept: boolean): { active: boolean; text: string; title?: string; second?: string } {
   const { active, text, title } = deviceActivityOf(d, here, now, kept);
   if (active || !title) return { active, text };
-  return saysDate(text) ? { active, text: title } : { active, text, title, second: title };
+  return deviceSaidAsDate(d, now) ? { active, text: title } : { active, text, title, second: title };
 }
 
 /** When a device was last active, as a row's value (`page`: its own page's): a dash for one the hub has not seen since it began to keep it. */

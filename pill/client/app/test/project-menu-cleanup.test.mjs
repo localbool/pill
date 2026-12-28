@@ -9,9 +9,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 const sidebar = source("shell/Sidebar.tsx");
 const headStart = sidebar.indexOf("function ProjectHead(");
@@ -91,7 +92,7 @@ test("a project's All views stays reachable from its sidebar slot, not its menu"
   assert.match(slot, /slotOf\(props\.views\(\), props\.project, viewCap\(phone\(\)\), open\(\), !phone\(\) && props\.project === null, props\.project !== null\)/, "a project's slot draws All views (N) for hidden or suggested rows");
   assert.match(source("App.tsx"), /shown\(\)\.kind === "views"/, "the All views screen is still mounted");
   const search = source("search/Search.tsx");
-  assert.ok(search.includes('["Views", { kind: "views" }]'), "Search (⌘K) goes to Views by name");
+  assert.ok(search.includes('["common.views", { kind: "views" }]'), "Search (⌘K) goes to Views by name");
   const only = search.slice(search.indexOf("const goTo"), search.indexOf("const goTo") + 1500);
   assert.doesNotMatch(only, /screen\.kind === "views"/, "offered for the project and for Home alike");
 });
@@ -108,7 +109,7 @@ test("Wiki and Usage stay reachable outside the menu", () => {
   assert.match(column, /<SideRow name="Usage"[^\n]*screen: \{ kind: "usage" \}/, "Home's Usage row");
   const dock = source("shell/dock.ts");
   const more = dock.slice(dock.indexOf("export const MORE_PLACES"));
-  assert.match(more, /\{[^{}]*label: "Usage"[^\n]*screen: \{ kind: "usage" \}/, "the phone's More sheet");
+  assert.match(more, /\{ get label\(\) \{ return "Usage"; \}[^\n]*screen: \{ kind: "usage" \}/, "the phone's More sheet");
 });
 
 test("the Terminal is in Home's menu, never a row of the list nor of the rail; a phone has it in More; Search goes to it", () => {
@@ -123,6 +124,6 @@ test("the Terminal is in Home's menu, never a row of the list nor of the rail; a
   assert.doesNotMatch(head, /value="terminal"/, "never in the project's menu");
   const dock = source("shell/dock.ts");
   const more = dock.slice(dock.indexOf("export const MORE_PLACES"));
-  assert.match(more, /\{ label: "Files"[^\n]*\n\s*\{ label: "Terminal", icon: "i-term", to: \{ project: null, screen: \{ kind: "terminal" \} \} \},/, "the phone's More sheet, after Files");
-  assert.match(source("search/Search.tsx"), /\["Files", \{ kind: "files" \}\],\n\s*\["Terminal", \{ kind: "terminal" \}\],/, "Search's Go to, after Files");
+  assert.match(more, /\{ get label\(\) \{ return "Files"; \}[^\n]*\n\s*\{ get label\(\) \{ return "Terminal"; \}, icon: "i-term", to: \{ project: null, screen: \{ kind: "terminal" \} \} \},/, "the phone's More sheet, after Files");
+  assert.match(source("search/Search.tsx"), /\["common\.files", \{ kind: "files" \}\],\n\s*\["common\.terminal", \{ kind: "terminal" \}\],/, "Search's Go to, after Files");
 });

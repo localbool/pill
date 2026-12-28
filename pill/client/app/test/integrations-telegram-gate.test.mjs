@@ -226,7 +226,7 @@ test("the password's field keeps its spaces, no other does, and nothing opens a 
   const FIELD = source("kit/SealedSecretField.tsx");
   assert.match(FIELD, /const clean = \(raw: unknown\): string => \(props\.preserveWhitespace \? exactSecretValue\(raw\) : cleanSecretValue\(raw\)\);/);
   assert.match(FIELD, /read: \(\) => clean\(ta\?\.value \?\? ""\)/);
-  assert.match(FIELD, /let t = props\.preserveWhitespace \? clean\(raw\) : normalizeBreaks\(raw\);/);
+  assert.match(FIELD, /let text = props\.preserveWhitespace \? clean\(raw\) : normalizeBreaks\(raw\);/);
   assert.doesNotMatch(KINDS, /Open in Telegram|or open it in|telegramLogin|tg:/);
   assert.doesNotMatch(readFileSync(resolve(here, "../../../desktop/src/main.rs"), "utf8"), /telegram|"tg"/i);
 });

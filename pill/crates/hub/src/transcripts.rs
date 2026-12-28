@@ -43,7 +43,7 @@ use std::time::{Duration, Instant};
 
 use pill_proto::transcript::{ActionCategory, EntryBody, MessageFile, MessageFrom, Progress};
 use pill_proto::wire::{Ack, ActionDetail, AskDetail, AskState, EntryFrame, HubFrame, LiveState, SubagentTraceItem, SubagentTraceKind, TurnEnd, TurnMark, TurnOutcome};
-use pill_proto::{AskId, IntegrationProfileId, Millis, NodeId, RetentionSource, RetentionThread, ThreadId, REDACTED_RECORD_TEXT};
+use pill_proto::{AskId, IntegrationProfileId, Millis, NodeId, RetentionSource, RetentionThread, ThreadId, TurnId, REDACTED_RECORD_TEXT};
 use pill_record::Said;
 use pill_sync::{Listening, Rewrites};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -216,6 +216,16 @@ pub struct ThreadView {
     /// (`TurnMark::Ended::how`), kept on disk: both a stop and a cut are
     /// `TurnOutcome::Interrupted`, and only a cut is taken up again.
     pub ended_how: Option<TurnEnd>,
+    /// The record's turn the end at [`ThreadView::ended_seq`] is of, as its
+    /// node said ([`TurnMark::Ended`]): one sent again of an earlier turn is
+    /// never the running one's. None where it did not say (an older node, a
+    /// turn the node began by itself).
+    pub ended_turn_id: Option<TurnId>,
+    /// The turn the record last let in for one of its own it had ended
+    /// already, whose marks name that one ([`AdoptedTurn`]), kept on disk:
+    /// read only against the turn that runs now, so it is of no later one.
+    /// Boxed, as [`ThreadView::user_stopped_turn`] is.
+    pub adopted: Option<Box<AdoptedTurn>>,
     /// A turn the hub ended while its node was away past `node_away_ms`,
     /// kept on disk (HC-R2 C6): taken up again by itself when the node is
     /// back, unless it was stopped meanwhile; or a turn the hub cut and
@@ -500,6 +510,8 @@ pub enum Meta {
     ForkCarry(bool),
     /// The record's turn a member stopped ([`ThreadView::user_stopped_turn`]).
     UserStopped(Option<String>),
+    /// [`ThreadView::adopted`].
+    Adopted(AdoptedTurn),
     /// A turn to take up again once its node is back
     /// ([`ThreadView::pending_recovery`]); `None` once it is.
     PendingRecovery(Option<Box<PendingRecovery>>),
@@ -516,6 +528,27 @@ pub enum Meta {
     /// It lives on no machine now: it moved to a cloud sandbox of its own,
     /// and no piece of it is a machine's any more.
     NoNode,
+}
+
+/// A turn of the record's its node began after the record had ended it, let
+/// in under a turn of its own ([`ThreadView::adopted`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptedTurn {
+    /// The record's turn it runs as.
+    pub turn: TurnId,
+    /// The turn its marks name.
+    pub named: TurnId,
+}
+
+impl ThreadView {
+    /// The record's turn a mark that names `named` is of: that one, or the
+    /// one it was let in as.
+    pub fn record_turn<'a>(&'a self, named: Option<&'a TurnId>) -> Option<&'a TurnId> {
+        match self.adopted.as_deref() {
+            Some(adopted) if named == Some(&adopted.named) => Some(&adopted.turn),
+            _ => named,
+        }
+    }
 }
 
 impl Meta {
@@ -1599,6 +1632,9 @@ CREATE TABLE IF NOT EXISTS thread (\
     tools TEXT NOT NULL DEFAULT '',\
     user_stopped_turn TEXT NOT NULL DEFAULT '',\
     ended_how TEXT NOT NULL DEFAULT '',\
+    ended_turn_id TEXT NOT NULL DEFAULT '',\
+    ended_turn_seq INTEGER NOT NULL DEFAULT 0,\
+    adopted_turn TEXT NOT NULL DEFAULT '',\
     pending_recovery TEXT NOT NULL DEFAULT '',\
     handoff_owed INTEGER NOT NULL DEFAULT 0,\
     last_host TEXT NOT NULL DEFAULT '',\
@@ -2646,7 +2682,7 @@ fn add_left_generation(conn: &Connection) -> rusqlite::Result<()> {
 /// The columns of `thread` added after it was first made, as a store made
 /// before each gains it. [`SCHEMA`] makes a new store with every one, the
 /// same, so a new store is made with no `ALTER TABLE`.
-const THREAD_COLUMNS_ADDED: [(&str, &str); 14] = [
+const THREAD_COLUMNS_ADDED: [(&str, &str); 17] = [
     ("cut_seq", "INTEGER NOT NULL DEFAULT 0"),
     ("tools", "TEXT NOT NULL DEFAULT ''"),
     ("compacted_seq", "INTEGER NOT NULL DEFAULT 0"),
@@ -2661,6 +2697,9 @@ const THREAD_COLUMNS_ADDED: [(&str, &str); 14] = [
     ("rotation_sent", "TEXT NOT NULL DEFAULT ''"),
     ("sent_to_vm", "TEXT NOT NULL DEFAULT ''"),
     ("handoff_swept", "INTEGER NOT NULL DEFAULT 0"),
+    ("ended_turn_id", "TEXT NOT NULL DEFAULT ''"),
+    ("ended_turn_seq", "INTEGER NOT NULL DEFAULT 0"),
+    ("adopted_turn", "TEXT NOT NULL DEFAULT ''"),
 ];
 
 /// Runs `sql` under a savepoint of the transaction open: if it fails, what
@@ -2900,7 +2939,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
         .prepare(
             "SELECT id, thread, node, created, last_seq, last_line, last_at, turn_open, started_seq, ended_seq, \
              outcome, error, live, nudged_seq, stuck_seq, opening, gap_at, sent, cut_seq, tools, compacted_seq, retry, resumed, told_seq, \
-             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept FROM thread",
+             user_stopped_turn, ended_how, pending_recovery, handoff_owed, last_host, fork_carry, rotation_sent, last_line_at, sent_to_vm, handoff_swept, ended_turn_id, ended_turn_seq, adopted_turn FROM thread",
         )
         .map_err(|err| err.to_string())?;
     let mut rows = stmt.query([]).map_err(|err| err.to_string())?;
@@ -2918,6 +2957,12 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
             let resumed = serde_json::from_str::<KeptResume>(&row.get::<_, String>(22)?).ok();
             let user_stopped_turn = Some(row.get::<_, String>(24)?).filter(|turn| !turn.is_empty()).map(String::into_boxed_str);
             let ended_how = ended_how_of(&row.get::<_, String>(25)?);
+            // Empty: none said. One kept for another end than the last is an
+            // earlier turn's: an older hub that ran on this store since wrote
+            // that end and knew no such column.
+            let (ended_seq, ended_turn_seq): (i64, i64) = (row.get(9)?, row.get(35)?);
+            let ended_turn_id = TurnId::parse(&row.get::<_, String>(34)?).ok().filter(|_| ended_turn_seq == ended_seq);
+            let adopted = serde_json::from_str::<AdoptedTurn>(&row.get::<_, String>(36)?).ok().map(Box::new);
             let pending_recovery = serde_json::from_str::<PendingRecovery>(&row.get::<_, String>(26)?).ok().map(Box::new);
             // An opening kept on disk was sent after the last compaction.
             let opening_at = if opening.is_empty() { 0 } else { compacted_seq };
@@ -2934,7 +2979,7 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     last_line_at: row.get(31)?,
                     turn_open: row.get::<_, i64>(7)? != 0,
                     started_seq: row.get::<_, i64>(8)? as u64,
-                    ended_seq: row.get::<_, i64>(9)? as u64,
+                    ended_seq: ended_seq as u64,
                     told_seq: row.get::<_, i64>(23)? as u64,
                     outcome: outcome.as_deref().and_then(outcome_of),
                     error: row.get(11)?,
@@ -2958,6 +3003,8 @@ fn load(conn: &Connection) -> Result<(HashMap<ThreadId, Mem>, HashMap<ThreadId, 
                     resumed,
                     user_stopped_turn,
                     ended_how,
+                    ended_turn_id,
+                    adopted,
                     pending_recovery,
                     handoff_owed: row.get::<_, i64>(27)? != 0,
                     handoff_swept: row.get::<_, i64>(33)?.max(0) as u64,
@@ -3622,6 +3669,7 @@ impl Transcripts {
             Meta::Told(seq) => view.told_seq = view.told_seq.max(*seq),
             Meta::ForkCarry(owed) => view.fork_carry = *owed,
             Meta::UserStopped(turn) => view.user_stopped_turn = turn.as_deref().map(Into::into),
+            Meta::Adopted(adopted) => view.adopted = Some(Box::new(adopted.clone())),
             Meta::PendingRecovery(pending) => view.pending_recovery = pending.clone(),
             Meta::HandoffOwed(owed) => view.handoff_owed = *owed,
             Meta::HandoffSwept(seq) => view.handoff_swept = view.handoff_swept.max(*seq),
@@ -5045,7 +5093,7 @@ fn fork_prepare(conn: &Connection, order: &ForkOrder, limits: &ForkLimits) -> Re
         at,
         block: 0,
         open: false,
-        body: Body { entry: None, turn: Some(TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: None, grant: None, prompt_persisted: false }), retract: false },
+        body: Body { entry: None, turn: Some(TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }), retract: false },
         beside: None,
     };
     let mut whole: Vec<ForkPiece> = Vec::with_capacity(kept.len() + 1);
@@ -5552,6 +5600,8 @@ struct Derived {
     error: Option<String>,
     /// See [`ThreadView::ended_how`].
     ended_how: Option<TurnEnd>,
+    /// See [`ThreadView::ended_turn_id`].
+    ended_turn_id: Option<TurnId>,
     /// See [`ThreadView::cut_seq`].
     cut_seq: u64,
     /// This write saw the end of the turn the hub had cut.
@@ -5943,6 +5993,7 @@ impl Writer {
                 // How the source's turn ended is never the fork's: nothing
                 // of it is taken up again.
                 ended_how: None,
+                ended_turn_id: None,
                 compacted: false,
                 compacted_seq: 0,
                 nudge_at: 0,
@@ -6138,6 +6189,7 @@ impl Writer {
                                 outcome: view.outcome,
                                 error: view.error,
                                 ended_how: view.ended_how,
+                                ended_turn_id: view.ended_turn_id,
                                 cut_seq: view.cut_seq,
                                 cut_ended: false,
                                 told_seq: view.told_seq,
@@ -6226,20 +6278,22 @@ impl Writer {
                                 derived.cut_ended = true;
                             }
                         }
-                        Some(TurnMark::Ended { .. }) if cut_end => {
+                        Some(TurnMark::Ended { turn_id, .. }) if cut_end => {
                             derived.turn_open = false;
                             derived.ended_seq = piece.seq;
+                            derived.ended_turn_id = turn_id.clone();
                             derived.told_seq = derived.told_seq.max(piece.seq);
                             derived.cut_seq = 0;
                             derived.cut_ended = true;
                             self.tails.remove(&piece.thread);
                         }
-                        Some(TurnMark::Ended { outcome, error, how, .. }) => {
+                        Some(TurnMark::Ended { outcome, error, how, turn_id, .. }) => {
                             derived.turn_open = false;
                             derived.ended_seq = piece.seq;
                             derived.outcome = Some(*outcome);
                             derived.error = error.clone();
                             derived.ended_how = *how;
+                            derived.ended_turn_id = turn_id.clone();
                             self.tails.remove(&piece.thread);
                         }
                         None => {}
@@ -6327,6 +6381,7 @@ impl Writer {
                         }
                         Meta::ForkCarry(owed) => ("UPDATE thread SET fork_carry = ?1 WHERE id = ?2", (*owed as i64).into()),
                         Meta::UserStopped(turn) => ("UPDATE thread SET user_stopped_turn = ?1 WHERE id = ?2", turn.clone().unwrap_or_default().into()),
+                        Meta::Adopted(adopted) => ("UPDATE thread SET adopted_turn = ?1 WHERE id = ?2", serde_json::to_string(adopted).unwrap_or_default().into()),
                         Meta::PendingRecovery(pending) => {
                             let pending = pending.as_ref().and_then(|pending| serde_json::to_string(pending).ok()).unwrap_or_default();
                             ("UPDATE thread SET pending_recovery = ?1 WHERE id = ?2", pending.into())
@@ -6456,7 +6511,7 @@ impl Writer {
                 .prepare_cached(
                     "UPDATE thread SET node = ?1, last_seq = ?2, last_line = ?3, last_at = ?4, turn_open = ?5, \
                      started_seq = ?6, ended_seq = ?7, outcome = ?8, error = ?9, cut_seq = ?10, \
-                     told_seq = MAX(told_seq, ?11), ended_how = ?13, last_line_at = ?14 WHERE id = ?12",
+                     told_seq = MAX(told_seq, ?11), ended_how = ?13, last_line_at = ?14, ended_turn_id = ?15, ended_turn_seq = ?16 WHERE id = ?12",
                 )?
                 .execute(params![
                     derived.node.as_ref().map(|node| node.to_string()),
@@ -6473,6 +6528,8 @@ impl Writer {
                     derived.id,
                     ended_how_name(derived.ended_how),
                     derived.last_line_at,
+                    derived.ended_turn_id.as_ref().map(TurnId::as_str).unwrap_or_default(),
+                    derived.ended_turn_id.as_ref().map_or(0, |_| derived.ended_seq as i64),
                 ])?;
             if derived.compacted {
                 self.conn
@@ -7504,6 +7561,7 @@ impl Writer {
                         view.outcome = derived.outcome;
                         view.error = derived.error.clone();
                         view.ended_how = derived.ended_how;
+                        view.ended_turn_id = derived.ended_turn_id.clone();
                         view.reply_block = derived.reply_block;
                         view.moved = derived.moved;
                         if derived.cut_ended {
@@ -7726,8 +7784,8 @@ pub fn seed(path: &Path, node: &NodeId, threads: &[ThreadId], pieces_each: u64, 
         serde_json::to_string(&BodyRef { entry: &entry, turn: &turn, retract: &false }).unwrap_or_default()
     };
     let message = piece_body(Some(EntryBody::Message { from: MessageFrom::Member { member }, text: "Say where things stand.".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }), None);
-    let started = piece_body(None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-    let ended = piece_body(None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }));
+    let started = piece_body(None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+    let ended = piece_body(None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
     let text = piece_body(Some(EntryBody::Text { text: "a few words of an answer that goes on, ".into() }), None);
     let pieces_each = pieces_each.max(4);
     let mut written = 0u64;
@@ -11672,8 +11730,8 @@ mod tests {
         let node: NodeId = ids.id(1);
         let (thread, other): (ThreadId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let bare = || TurnMark::Started { harness: None, model: None, member: false, grant: None };
-        let on = |h: &str, m: &str| TurnMark::Started { harness: Some(h.into()), model: Some(m.into()), member: false, grant: None };
+        let bare = || TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
+        let on = |h: &str, m: &str| TurnMark::Started { harness: Some(h.into()), model: Some(m.into()), member: false, grant: None, turn_id: None };
 
         // Before the hub has started a turn of it, a start stays as the node sent it.
         assert_eq!(store.runs_on_harness(&thread), None, "never started: no harness to compare a turn's with");
@@ -11699,7 +11757,7 @@ mod tests {
         let mut said = mark(&thread, 9, on("codex", "gpt-6.1-sol"));
         store.stamp(&mut said);
         assert_eq!(said.turn, Some(on("codex", "gpt-6.1-sol")));
-        let mut half = mark(&thread, 10, TurnMark::Started { harness: Some("pi".into()), model: None, member: false, grant: None });
+        let mut half = mark(&thread, 10, TurnMark::Started { harness: Some("pi".into()), model: None, member: false, grant: None, turn_id: None });
         store.stamp(&mut half);
         assert_eq!(half.turn, Some(on("pi", "Haiku 5.5")));
 
@@ -11707,7 +11765,7 @@ mod tests {
         let mut elsewhere = mark(&other, 1, bare());
         store.stamp(&mut elsewhere);
         assert_eq!(elsewhere.turn, Some(bare()));
-        let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         let mut ended = mark(&thread, 11, end.clone());
         store.stamp(&mut ended);
         assert_eq!(ended.turn, Some(end));
@@ -11755,7 +11813,7 @@ mod tests {
         };
         let given = serde_json::json!({ "kind": "exec", "command": "cargo test" });
         let pieces = [
-            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None }),
+            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }),
             action(2, 2, ActionState::Running, ActionDetail { tool: "exec".into(), input: Some(given.clone()), ..ActionDetail::default() }),
             // Another call runs beside it, and returns first.
             action(3, 3, ActionState::Running, ActionDetail { tool: "readFile".into(), input: Some(serde_json::json!({ "kind": "readFile", "path": "a" })), ..ActionDetail::default() }),
@@ -11795,7 +11853,7 @@ mod tests {
         };
         let asked = serde_json::json!({ "kind": "unknown", "name": "Agent: Scan", "input": { "prompt": "Scan the repo" } });
         let mut pieces = vec![
-            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None }),
+            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }),
             spawn(2, Some(ActionDetail { tool: "unknown".into(), input: Some(asked.clone()), ..ActionDetail::default() })),
         ];
         // 300 steps of progress, nothing beside them, and asks between them.
@@ -11866,7 +11924,7 @@ mod tests {
         let traced = |trace: Vec<SubagentTraceItem>| Some(ActionDetail { tool: "unknown".into(), subagent_trace: trace, ..ActionDetail::default() });
         let asked = serde_json::json!({ "kind": "unknown", "name": "Agent: Audit", "input": { "prompt": "Audit the sync layer" } });
         let mut pieces = vec![
-            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None }),
+            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }),
             piece(2, 2, "Agent: Audit", ActionState::Running, Some(ActionDetail { tool: "unknown".into(), input: Some(asked.clone()), ..ActionDetail::default() })),
         ];
         let mut seq = 3;
@@ -12028,7 +12086,7 @@ mod tests {
         };
         let asked = serde_json::json!({ "kind": "unknown", "name": "Agent: Long", "input": { "prompt": "Work a long time" } });
         let mut pieces = vec![
-            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None }),
+            mark(&thread, 1, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }),
             piece(2, 2, ActionState::Running, ActionDetail { tool: "unknown".into(), input: Some(asked.clone()), subagent_trace: vec![step(0)], ..ActionDetail::default() }),
         ];
         // More than ACTION_LOOKBACK details of other calls between its first piece and its last.
@@ -12072,7 +12130,7 @@ mod tests {
         };
         assert_eq!(store.take(&node, &first), Taken::Next);
         store.write(&node, first.clone()).await;
-        let second = mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None });
+        let second = mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None });
         assert_eq!(store.take(&node, &second), Taken::Next);
         store.write(&node, second).await;
         // Nothing is acknowledged before it is written.
@@ -12113,7 +12171,7 @@ mod tests {
         // Another node may not write into this thread.
         assert_eq!(store.take(&other, &text(&thread, 7, 4, false, "not mine")), Taken::Foreign);
 
-        let end = mark(&thread, 7, TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("cut".into()), how: None, grant: None, prompt_persisted: false });
+        let end = mark(&thread, 7, TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("cut".into()), how: None, grant: None, prompt_persisted: false, turn_id: None });
         assert_eq!(store.take(&node, &end), Taken::Next);
         store.write(&node, end).await;
         store.flush().await;
@@ -12162,7 +12220,7 @@ mod tests {
         let ask: AskId = "ask_01ARZ3NDEKTSV4RRFFQ69G5FB2".parse().unwrap();
         let pieces = vec![
             said(1, "Write the release notes", vec![file]),
-            mark(thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+            mark(thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
             text(thread, 3, 3, true, "The release notes:\n"),
             text(thread, 4, 3, false, "- forks ship"),
             EntryFrame {
@@ -12171,9 +12229,9 @@ mod tests {
                 ..text(thread, 5, 5, false, "")
             },
             EntryFrame { entry: Some(EntryBody::Ask { ask }), ask: Some(AskDetail { state: AskState::Open, ..AskDetail::default() }), ..text(thread, 6, 6, false, "") },
-            mark(thread, 7, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }),
+            mark(thread, 7, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }),
             said(8, "Shorter please", Vec::new()),
-            mark(thread, 9, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+            mark(thread, 9, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
             text(thread, 10, 10, true, "Shorter notes"),
         ];
         for piece in &pieces {
@@ -12354,8 +12412,8 @@ mod tests {
             entry: Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: words.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }),
             ..text(&source, seq, 0, false, "")
         };
-        let start = |seq: u64| mark(&source, seq, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None });
-        let end = |seq: u64| mark(&source, seq, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false });
+        let start = |seq: u64| mark(&source, seq, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None, turn_id: None });
+        let end = |seq: u64| mark(&source, seq, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None });
         // Version 1: a turn (1..=4), then a turn opened by the member's
         // message at 6, its start written first (5..=8). The message at 6
         // is edited: version 2 runs from 9.
@@ -12425,7 +12483,7 @@ mod tests {
             ..text(&source, seq, seq, false, "")
         };
         let pieces = vec![
-            mark(&source, 1, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+            mark(&source, 1, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
             action(2, 2, ActionState::Running, Some(run.clone())),
             action(3, 3, ActionState::Done, Some(SubagentRun { state: Some(ActionState::Running), ..run.clone() })),
             consult(4, ConsultState::Running),
@@ -12538,7 +12596,7 @@ mod tests {
                     entry: Some(EntryBody::Message { from: MessageFrom::Member { member }, text: "Sum the invoices".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }),
                     ..text(&thread, 1, 1, false, "")
                 },
-                mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None }),
+                mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None, turn_id: None }),
                 text(&thread, 3, 2, false, "Looked at the ledger.\n"),
                 EntryFrame { entry: Some(EntryBody::Action { label: label.into(), state: ActionState::Done, output: None, job: None, subagent: None, category: None, tool_id: None, visibility: None, integration: None, inner_tools: Vec::new(), inner_calls: Vec::new(), created_entities: Vec::new(), inner_past: 0, images: Vec::new() }), ..text(&thread, 4, 3, false, "") },
                 thinking(5, true, "hmm"),
@@ -12558,7 +12616,7 @@ mod tests {
         assert_eq!(store.view(&thread).unwrap().last_line, label);
         assert!(found(&store, "PARTIAL").is_empty(), "words taken back are never found");
         assert_eq!(found(&store, "ledger").len(), 1, "words that stand are still found");
-        hand(&store, &node, vec![text(&thread, 13, 6, false, "1241"), retract(&thread, 14, 5), mark(&thread, 15, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })]).await;
+        hand(&store, &node, vec![text(&thread, 13, 6, false, "1241"), retract(&thread, 14, 5), mark(&thread, 15, TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })]).await;
         store.flush().await;
         assert_eq!(store.view(&thread).unwrap().last_line, "1241");
         // Said again: the hub has it, and takes nothing more.
@@ -12617,7 +12675,7 @@ mod tests {
             &store,
             &node,
             vec![
-                mark(&thread, 1, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None }),
+                mark(&thread, 1, TurnMark::Started { harness: Some("p".into()), model: None, member: false, grant: None, turn_id: None }),
                 text(&thread, 2, 1, false, "Checked the ledger.\n"),
                 text(&thread, 3, 2, true, "PARTIAL-ONE\n"),
                 text(&thread, 4, 2, false, ""),
@@ -12654,7 +12712,7 @@ mod tests {
                         entry: Some(EntryBody::Message { from: MessageFrom::Member { member }, text: "Sum the invoices\nby month".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }),
                         ..text(&thread, 1, 1, false, "")
                     },
-                    mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None }),
+                    mark(&thread, 2, TurnMark::Started { harness: Some("p".into()), model: None, member: true, grant: None, turn_id: None }),
                     text(&thread, 3, 2, true, "Adding them up: PARTIAL"),
                 ],
             )
@@ -12968,7 +13026,7 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false };
+        let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 1, started()), text(&thread, 2, 1, false, "working"), mark(&thread, 3, failed)]).await;
         store.flush().await;
         assert_eq!(harness_output_read(&store, &thread, 1, 3, Some("no")), Some(true));
@@ -12990,6 +13048,69 @@ mod tests {
         stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap().map(Result::unwrap).collect()
     }
 
+    /// The turn the last end is of, as its node named it, is kept with that
+    /// end across a restart; an end that names none leaves none of the last
+    /// one's, and what is kept but reads as no turn is none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_turn_the_last_end_names_is_kept_with_it_across_a_restart() {
+        let dir = scratch("kept-ended-turn");
+        let mut ids = IdGen::new();
+        let (node, thread, turn): (NodeId, ThreadId, TurnId) = (ids.id(1), ids.id(1), ids.id(1));
+        let (mut store, _out, _marks) = store(&dir, &node);
+        let done = |turn_id: Option<TurnId>| TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id };
+        for (seq, named) in [(1, Some(turn.clone())), (3, None)] {
+            hand(&store, &node, vec![mark(&thread, seq, started()), mark(&thread, seq + 1, done(named.clone()))]).await;
+            store.flush().await;
+            let view = store.view(&thread).unwrap();
+            assert_eq!((view.ended_seq, view.ended_turn_id), (seq + 1, named.clone()));
+            drop(store);
+            store = self::store(&dir, &node).0;
+            assert_eq!(store.view(&thread).unwrap().ended_turn_id, named, "kept across a restart");
+        }
+        // An older hub that ran on this store since wrote an end and left the
+        // name of the one before: not that end's.
+        let reopened = |store: Transcripts, sql: &str| {
+            drop(store);
+            Connection::open(dir.join("transcripts.db")).unwrap().execute(sql, []).unwrap();
+            self::store(&dir, &node).0
+        };
+        hand(&store, &node, vec![mark(&thread, 5, started()), mark(&thread, 6, done(Some(turn.clone())))]).await;
+        store.flush().await;
+        let store = reopened(store, "UPDATE thread SET ended_seq = 8, last_seq = 8");
+        assert_eq!((store.view(&thread).unwrap().ended_seq, store.view(&thread).unwrap().ended_turn_id), (8, None));
+        let store = reopened(store, "UPDATE thread SET ended_turn_seq = 8");
+        assert_eq!(store.view(&thread).unwrap().ended_turn_id, Some(turn), "the premise");
+        let store = reopened(store, "UPDATE thread SET ended_turn_id = 'no turn'");
+        assert_eq!(store.view(&thread).unwrap().ended_turn_id, None);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The turn one the record had ended was let in as is kept across a
+    /// restart: marks that name the first are the second's, and no other's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_turn_a_late_one_was_let_in_as_is_kept_across_a_restart() {
+        let dir = scratch("kept-adopted-turn");
+        let mut ids = IdGen::new();
+        let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
+        let [named, turn, other]: [TurnId; 3] = std::array::from_fn(|n| ids.id(1 + n as i64));
+        let (store, _out, _marks) = store(&dir, &node);
+        hand(&store, &node, vec![mark(&thread, 1, started())]).await;
+        store.set(&thread, Meta::Adopted(AdoptedTurn { turn: turn.clone(), named: named.clone() }));
+        store.flush().await;
+        let is_kept = |store: &Transcripts, when: &str| {
+            let view = store.view(&thread).unwrap();
+            assert_eq!(view.record_turn(Some(&named)), Some(&turn), "{when}");
+            assert_eq!((view.record_turn(Some(&other)), view.record_turn(None)), (Some(&other), None), "{when}");
+        };
+        is_kept(&store, "at once");
+        drop(store);
+        let (store, _out, _marks) = self::store(&dir, &node);
+        is_kept(&store, "after a restart");
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// #4166 P2-1: the last end the hub accounted for is kept on disk, so
     /// a hub restarted meanwhile never acts on it again; an earlier one
     /// told late never lowers it.
@@ -12999,7 +13120,7 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 1, started()), text(&thread, 2, 1, false, "working"), mark(&thread, 3, done.clone())]).await;
         store.flush().await;
         assert_eq!((store.view(&thread).unwrap().ended_seq, store.view(&thread).unwrap().told_seq), (3, 0), "an end, not told yet");
@@ -13021,7 +13142,7 @@ mod tests {
     }
 
     fn started() -> TurnMark {
-        TurnMark::Started { harness: None, model: None, member: false, grant: None }
+        TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }
     }
 
     /// HC-R2: a member's stop, how the node said the last turn ended (a cut
@@ -13034,7 +13155,7 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, thread): (NodeId, ThreadId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+        let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 1, started()), text(&thread, 2, 1, false, "working"), mark(&thread, 3, cut)]).await;
         store.flush().await;
         let view = store.view(&thread).unwrap();
@@ -13053,7 +13174,7 @@ mod tests {
         assert_eq!(view.pending_recovery.as_deref(), Some(&pending));
         assert_eq!(store.pending_recoveries(), vec![(thread.clone(), pending.clone())]);
         assert_eq!(view.resumed, Some(kept));
-        let stop = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Interrupted by user".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false };
+        let stop = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Interrupted by user".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 4, started()), mark(&thread, 5, stop)]).await;
         store.flush().await;
         store.set_durable(&thread, Meta::PendingRecovery(None)).await;
@@ -13083,7 +13204,7 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, thread, other): (NodeId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 1, started()), text(&thread, 2, 1, false, "working"), mark(&thread, 3, done.clone()), mark(&thread, 4, started())]).await;
         store.flush().await;
         assert_eq!(store.turn_end_at(&thread, 3), Ok(Some(1_003)), "its own end mark");
@@ -13118,7 +13239,7 @@ mod tests {
         store.set_durable(&thread, Meta::Cut(1)).await;
         store.set_durable(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some("away".into()) }).await;
         // Its own end comes late.
-        let late = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let late = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&thread, 3, late)]).await;
         store.flush().await;
         // Nobody is told of the late end as an end: the runner only hears
@@ -13146,7 +13267,7 @@ mod tests {
         let node: NodeId = ids.id(1);
         let (ended, open, fresh): (ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let done = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&ended, 1, started()), mark(&ended, 2, done.clone()), mark(&ended, 3, started()), mark(&ended, 4, done)]).await;
         hand(&store, &node, vec![mark(&open, 1, started()), text(&open, 2, 1, true, "still going")]).await;
         hand(&store, &node, vec![text(&fresh, 1, 1, false, "nothing ran")]).await;
@@ -13166,7 +13287,7 @@ mod tests {
         }
         assert!(store.view(&open).unwrap().turn_open, "the rest of the row is as it was");
         // A later end, accounted for after the upgrade, survives the next open.
-        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         hand(&store, &node, vec![mark(&open, 3, done.clone())]).await;
         store.set_durable(&open, Meta::Told(3)).await;
         // And one never accounted for stays so: the backfill runs once, at
@@ -13314,7 +13435,7 @@ mod tests {
         let theirs: ThreadId = ids.id(1);
         give(&store, ran(&theirs)).await;
         store.set(&theirs, idle(8));
-        give(&store, vec![mark(&theirs, 5, TurnMark::Started { harness: None, model: None, member: true, grant: None })]).await;
+        give(&store, vec![mark(&theirs, 5, TurnMark::Started { harness: None, model: None, member: true, grant: None, turn_id: None })]).await;
         assert_eq!(last_at(&store, &theirs), Some(1_005));
         give(&store, vec![text(&theirs, 6, 6, false, "Right away."), mark(&theirs, 7, ended())]).await;
         assert_eq!(last_at(&store, &theirs), Some(1_007), "every piece of it");
@@ -15304,8 +15425,8 @@ mod tests {
         let mut ids = IdGen::new();
         let (node, member): (NodeId, pill_proto::MemberId) = (ids.id(1), ids.id(1));
         let (store, _out, _marks) = store(&dir, &node);
-        let start = || TurnMark::Started { harness: None, model: None, member: false, grant: None };
-        let end = |outcome: TurnOutcome| TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false };
+        let start = || TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
+        let end = |outcome: TurnOutcome| TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         for later in [TurnOutcome::Failed, TurnOutcome::Interrupted, TurnOutcome::Completed] {
             let thread: ThreadId = ids.id(1);
             let last = |store: &Transcripts| store.last_reply(&thread, &[], 1, 2_000).unwrap();
@@ -15522,7 +15643,7 @@ mod tests {
     }
 
     fn ended() -> TurnMark {
-        TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }
+        TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }
     }
 
     fn run_seqs(runs: &[TurnTextBlock]) -> Vec<(u64, Vec<u64>)> {
@@ -19743,7 +19864,7 @@ mod tests {
             let head = format!("heron {}", "reed water ".repeat(4_000));
             let more = format!("{} egret", "mud bank ".repeat(4_000));
             let far = || said::match_all("heron egret").unwrap();
-            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
             {
                 let (store, _out, _marks) = store(&dir, &node);
                 for thread in [&ended, &cut] {
@@ -19876,7 +19997,7 @@ mod tests {
             let mut ids = IdGen::new();
             let node: NodeId = ids.id(1);
             let thread: ThreadId = ids.id(1);
-            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
             let (store, _out, _marks) = store(&dir, &node);
             hand(&store, &node, vec![text(&thread, 1, 7, true, &format!("heron {}", "reed water ".repeat(4_000)))]).await;
             store.flush().await;
@@ -19898,7 +20019,7 @@ mod tests {
             let threads: Vec<ThreadId> = (0..10).map(|_| ids.id(1)).collect();
             let head = format!("heron {}", "reed water ".repeat(4_000));
             let more = format!("{} egret", "mud bank ".repeat(4_000));
-            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+            let end = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
             let (store, _out, _marks) = store(&dir, &node);
             for thread in &threads {
                 hand(&store, &node, vec![text(thread, 1, 7, true, &head)]).await;

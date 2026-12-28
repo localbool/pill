@@ -9,6 +9,8 @@ import type { Row as SyncRow } from "@pill/sync";
 import { defaultChannelName } from "../../settings/channelPlugins";
 import { CHANGE_NAME, connectedResult, firstLine, fullName, helloResult, keysOf, offered, pairedState, pickable, stepHeading, stepLabel } from "./setupWords";
 import type { AccountLine, AuthField, Checked, Entry, FoldedPlugin, Paired, PairingMode, PairingShow, SettingField, StepId } from "./setupWords";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/assistant";
 
 type Row = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === "string" ? v : "");
@@ -45,7 +47,7 @@ export function entryOf(p: Row): Entry {
   const mode = MODES.includes(str(pairing?.mode) as PairingMode) ? (str(pairing?.mode) as PairingMode) : "none";
   return {
     id: str(p.id),
-    name: str(p.name) || "A channel",
+    name: str(p.name) || t("assistant.set.aChannel"),
     via: str(p.via) || null,
     summary: str(p.summary) || null,
     icon_svg: str(p.icon_svg) || null,
@@ -280,7 +282,7 @@ export function start(address: string, entries: readonly Entry[]): SetupState {
  */
 export function resume(entries: readonly Entry[], channel: { name: string; plugin: string }, health?: { state?: string | null } | null): Step {
   const e = entries.find((x) => x.id === channel.plugin);
-  const state: SetupState = { ...BLANK, entry: channel.plugin, channel: channel.name, saved: channel.plugin, passed: true, result: "Connected" };
+  const state: SetupState = { ...BLANK, entry: channel.plugin, channel: channel.name, saved: channel.plugin, passed: true, result: t("assistant.connected") };
   const good = !health?.state || health.state === "good";
   if (!good || !e) return { state: { ...state, open: "connect", passed: false, result: "" }, effects: [] };
   return enterHello(state, e);
@@ -437,7 +439,7 @@ export function next(s: SetupState, ev: SetupEvent, entries: readonly Entry[]): 
       return { state: { ...s, phase: "saving", savingFrom: "line", result: connectedResult({ ok: true, account_label: s.account }, line) }, effects: [{ save: saveKind(s) }] };
     }
     case "save_without_checking":
-      return s.open === "connect" && s.phase === "keys" ? { state: { ...s, phase: "saving", savingFrom: "keys", lost: 0, result: "Saved without checking" }, effects: [{ save: saveKind(s) }] } : same;
+      return s.open === "connect" && s.phase === "keys" ? { state: { ...s, phase: "saving", savingFrom: "keys", lost: 0, result: t("assistant.set.savedUnchecked") }, effects: [{ save: saveKind(s) }] } : same;
     case "saved": {
       if (s.open !== "connect" || s.phase !== "saving" || !e) return same;
       const saved: SetupState = { ...s, channel: ev.channel, saved: e.id, moving: null, back: null, passed: true, typed: false, phase: "keys" };
@@ -647,18 +649,18 @@ export const pluginRemovable = (s: SetupState, e: Pick<Entry, "built_in" | "chan
   !!e && !e.built_in && e.channels.length === 0 && !s.channel && !s.changing && s.open === "connect" && s.phase === "keys";
 
 /** The desktop bar's one quiet tool: "Cancel" before the channel exists, "Finish later" once it does; none on Done. */
-export const leaveWord = (s: SetupState): string | null => (s.open === "done" ? null : s.channel ? "Finish later" : "Cancel");
+export const leaveWord = (s: SetupState): string | null => (s.open === "done" ? null : s.channel ? t("assistant.set.finishLater") : t("assistant.w.cancel"));
 
 /** The phone's bar, one screen a step: the step's name (the service while its providers are listed), then Done's own. */
 export function phoneTitle(s: SetupState, entries: readonly Entry[], channel: string): string {
   const e = entryIn(entries, s.entry);
-  if (s.open === "done") return `${channel || e?.name || "The channel"} is connected`;
+  if (s.open === "done") return t("assistant.set.isConnected", { channel: channel || e?.name || t("assistant.set.theChannel") });
   if (s.open === "choose") return s.service ?? stepHeading("choose");
   return stepHeading(s.open, s.open === "connect" ? e : null);
 }
 
 /** The phone's second line in the bar: "Step 2 of 3"; none on Done. */
-export const phoneStep = (s: SetupState): string => (s.open === "done" ? "" : `Step ${s.open === "choose" ? 1 : s.open === "connect" ? 2 : 3} of 3`);
+export const phoneStep = (s: SetupState): string => (s.open === "done" ? "" : t("assistant.set.stepOf", { n: s.open === "choose" ? 1 : s.open === "connect" ? 2 : 3 }));
 
 /** The least time between two `channel.pair_finish` sent for one pairing: a hub that answers at once is never asked in a tight loop. */
 export const PAIR_GAP_MS = 2_000;

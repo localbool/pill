@@ -8057,7 +8057,7 @@ pub(crate) mod tests {
         assert_eq!(router.took().len(), before, "a report with no token is never sent");
 
         // What a node says of it carries a digest, never the token.
-        let frame = serde_json::to_string(&pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Failed, error: Some(LIMIT_A.into()), how: None, grant: Some(a.clone()), prompt_persisted: false }).unwrap();
+        let frame = serde_json::to_string(&pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Failed, error: Some(LIMIT_A.into()), how: None, grant: Some(a.clone()), prompt_persisted: false, turn_id: None }).unwrap();
         assert!(!frame.contains("tok-a-secret") && !format!("{a:?}").contains("tok-a-secret"), "{frame}");
         assert!(!format!("{:?}", lock(&grants.lease_ledger).values().collect::<Vec<_>>()).contains("tok-a-secret"));
     }

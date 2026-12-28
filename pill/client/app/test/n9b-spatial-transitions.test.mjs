@@ -516,10 +516,16 @@ function nameFocus(which, { inert = false } = {}) {
   const page = el("page", { querySelector: (q) => (q === ".u-bar" ? bar : null) });
   const w = { t: 1000, seen: true, inert, overlay: false, active: body, asks: 0, frames: new Map(), last: 0 };
   const heading = el("heading", {
-    closest: (q) => (q === ".us-page" ? page : q === "[inert]" && w.inert ? page : null),
+    closest: (q) => (q === ".us-page" || q === ".u-page" ? page : q === "[inert]" && w.inert ? page : null),
     focus: () => (w.asks++, w.seen && !w.inert && (w.active = heading)),
   });
-  page.contains = (e) => e === heading || e === bar;
+  const inside = new Set([heading, bar]);
+  page.contains = (e) => inside.has(e);
+  const inPage = (name) => {
+    const e = el(name);
+    inside.add(e);
+    return e;
+  };
   bar.contains = (e) => e === heading;
   const doc = { body, get activeElement() { return w.active; }, querySelector: () => (w.overlay ? el("overlay") : null) };
   const shared = ts.transpileModule(source("settings/nameFocus.ts"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export /gm, "");
@@ -536,7 +542,7 @@ function nameFocus(which, { inert = false } = {}) {
     w.frames.clear();
     for (const fn of now) fn();
   };
-  return { ...made, w, el, body, heading, frame, at: () => w.active.name, waiting: () => w.frames.size };
+  return { ...made, w, el, inPage, body, heading, frame, at: () => w.active.name, waiting: () => w.frames.size };
 }
 
 for (const which of Object.keys(NAMED)) test(`Settings, ${which}: one not to be seen yet as it is drawn (its code came in part way through a phone's slide) has its name given the keyboard as soon as it is (#80428 Minor 1)`, () => {
@@ -610,6 +616,80 @@ for (const which of Object.keys(NAMED)) test(`Settings, ${which}: the name asks 
   Object.assign(back.w, { inert: false, seen: true });
   back.frame();
   assert.equal(back.at(), "heading", "3s under the first sync's screen, then the name has it");
+});
+
+test("Settings, a project's settings: an overlay open already as the page is drawn keeps the keyboard; once it closes the name takes it, wherever the overlay gave it back to (#81543 Minor 1)", () => {
+  const under = () => {
+    const f = nameFocus("a project's settings");
+    f.w.active = f.el("the overlay's field");
+    f.w.overlay = true;
+    f.open("prj_one");
+    for (let i = 0; i < 3; i++) f.frame();
+    assert.deepEqual([f.at(), f.w.asks, f.waiting()], ["the overlay's field", 0, 1], "never asked for while it is open");
+    return f;
+  };
+  // Closed, it gives the keyboard back to what opened it (a menu's button), or to nothing.
+  for (const back of ["the menu's button", null]) {
+    const f = under();
+    f.w.overlay = false;
+    f.w.active = back ? f.el(back) : f.body;
+    f.frame();
+    assert.deepEqual([f.at(), f.w.asks, f.waiting()], ["heading", 1, 0], `given back to ${back ?? "nothing"}`);
+  }
+  // Closed while the name cannot take it yet: a control the member moves to meanwhile is theirs.
+  const moved = under();
+  moved.w.overlay = false;
+  moved.w.seen = false;
+  moved.w.active = moved.el("the menu's button");
+  moved.frame();
+  assert.equal(moved.waiting(), 1);
+  moved.w.active = moved.el("a field");
+  moved.w.seen = true;
+  moved.frame();
+  assert.deepEqual([moved.at(), moved.waiting()], ["a field", 0]);
+  // A field of the page itself, drawn under the overlay, which the member closed by pressing there: theirs at once.
+  const pressed = under();
+  pressed.w.overlay = false;
+  pressed.w.active = pressed.inPage("the page's own field");
+  pressed.frame();
+  assert.deepEqual([pressed.at(), pressed.w.asks, pressed.waiting()], ["the page's own field", 0, 0]);
+  // Another opened after it closed ends the asking, as ever.
+  const again = under();
+  again.w.overlay = false;
+  again.w.seen = false;
+  again.frame();
+  again.w.overlay = true;
+  again.frame();
+  assert.equal(again.waiting(), 0);
+  // Left open however long, it keeps the keyboard, and the name's moment starts as it closes: long enough for a page not
+  // seen yet, and no longer than any other's.
+  const long = (seen) => {
+    const f = under();
+    for (let t = 0; t < 20_000; t += 16) f.frame();
+    assert.deepEqual([f.at(), f.w.asks, f.waiting()], ["the overlay's field", 0, 1], "20s open: still waited for");
+    Object.assign(f.w, { overlay: false, active: f.el("the menu's button"), seen });
+    f.frame();
+    return f;
+  };
+  assert.deepEqual([long(true).at()], ["heading"], "closed after 20s: the name has it");
+  const late = long(false);
+  for (let t = 0; t < 1200; t += 16) late.frame();
+  assert.equal(late.waiting(), 1);
+  late.w.seen = true;
+  late.frame();
+  assert.equal(late.at(), "heading");
+  const never = long(false);
+  const t0 = never.w.t;
+  while (never.waiting() && never.w.t - t0 < 30_000) never.frame();
+  assert.ok(never.w.t - t0 >= 1400 && never.w.t - t0 <= 1600, `closed, and never to be seen: ${never.w.t - t0}ms`);
+  // One closed over an inert page has the longer while from then.
+  const inert = long(false);
+  inert.w.inert = true;
+  for (let t = 0; t < 10_000; t += 16) inert.frame();
+  assert.equal(inert.waiting(), 1);
+  Object.assign(inert.w, { inert: false, seen: true });
+  inert.frame();
+  assert.equal(inert.at(), "heading");
 });
 
 test("Settings: each page calls off the frame it waits for as it is taken away, and asks once a project, never at each of its row's updates", () => {

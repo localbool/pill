@@ -33,8 +33,8 @@ test("it says what it asks and what a yes does, and what it is about", () => {
   assert.equal(N.primaryLabel(add(), "Make it"), "Add in test");
   assert.equal(N.primaryLabel(approve(), "Make it"), "Approve");
   // One name for it: its chip on the ask and its card, and its row in the list.
-  for (const p of [add(), approve(), part("integration.plugin_remove")]) assert.equal(N.categoryOf(ask(p)), R.PLUGIN_ROW);
-  assert.equal(R.PLUGIN_ROW, "Custom plugin");
+  for (const p of [add(), approve(), part("integration.plugin_remove")]) assert.equal(N.categoryOf(ask(p)), R.PLUGIN_ROW());
+  assert.equal(R.PLUGIN_ROW(), "Custom plugin");
   for (const p of [part("integration.install"), part("integration.set_access"), part("connection.make")]) assert.equal(N.categoryOf(ask(p)), "Integration");
   assert.equal(N.categoryOf(ask(part("workspace.set_asks_first"))), "Setting", "any other setting as it was");
   assert.deepEqual([add(), approve(), part("integration.plugin_remove"), part("rule.add"), { spec: { kind: "approve", action: "integration.plugin_approve" } }, null].map((p) => N.pluginAsked(p)), ["add", "approve", null, null, null, null]);
@@ -43,7 +43,7 @@ test("it says what it asks and what a yes does, and what it is about", () => {
 
 test("approving a plugin always means opening its ask: no tick, no sweep, no key, no menu", () => {
   const a = ask(approve());
-  assert.deepEqual(R.rowAnswer(a, nothingHeld), { ok: false, why: R.PLUGIN_ROW });
+  assert.deepEqual(R.rowAnswer(a, nothingHeld), { ok: false, why: R.PLUGIN_ROW() });
   // Nor with an answer the member already picked on the open ask, nor beside another question.
   assert.equal(R.rowAnswer(a, () => ({ picked: ["yes"] })).ok, false);
   assert.equal(R.rowAnswer(ask(null, { parts: [{ id: "p0", required: true, spec: { kind: "approve", does: "x" } }, approve()] }), nothingHeld).ok, false);
@@ -57,7 +57,7 @@ test("approving a plugin always means opening its ask: no tick, no sweep, no key
   assert.deepEqual([added.ok, added.says], [true, ["Add in test"]]);
   assert.equal(Q.reviewFirst(add()), false);
   // Both lists give it its own sign.
-  for (const f of ["asks/NeedsYou.tsx", "asks/MobileInbox.tsx"]) assert.match(source(f), /why(?:\(\))? === PLUGIN_ROW\)?[\s\S]{0,80}<Ic i="i-plugin"|why\(\) === PLUGIN_ROW\}>\s*<Ic i="i-plugin"/, f);
+  for (const f of ["asks/NeedsYou.tsx", "asks/MobileInbox.tsx"]) assert.match(source(f), /why(?:\(\))? === PLUGIN_ROW\(\)[)}][\s\S]{0,80}<Ic i="i-plugin"/, f);
 });
 
 const meta = (title, items) => ({ kind: "meta", ...(title ? { title } : {}), items: items.map(([label, value, note]) => ({ label, value, ...(note ? { note } : {}) })) });
@@ -192,10 +192,17 @@ test("opened first, it asks for what its machine can do; its card, which holds e
   assert.match(source("asks/AskCard.tsx"), /if \(parts\[0\] && pluginPart\(ask, parts\[0\]\)\) return false;\n  return words\(ask\) > LARGE;/);
 });
 
+test("a hosted server's address says what fills it in, and its sign-in where else it goes, each line by whose words it is", () => {
+  const said = P.pluginSaid(approve([meta("", [["Kind", "MCP server"]]), meta("What it runs", [["Address", "  https://books.example.{region.tld}/mcp\n{region.tld} is one of:\n  com eu"]]), meta("Sign-in", [["Addresses", "Besides the server's own:\n  login.example.net"]])]));
+  const by = (f) => f.lines.map((l) => P.saidLine(f.k, l)).map((l) => [l.by, l.text]);
+  assert.deepEqual(by(said.groups[0].facts[0]), [["manifest", "https://books.example.{region.tld}/mcp"], ["head", "{region.tld} is one of"], ["manifest", "com eu"]]);
+  assert.deepEqual(by(said.groups[1].facts[0]), [["head", "Besides the server's own"], ["manifest", "login.example.net"]]);
+});
+
 test("its groups, labels and notes are Settings' own", () => {
   const plain = readFileSync(resolve(HERE, "../../../crates/record/src/reduce/plain.rs"), "utf8");
   const runs = source("settings/integrations/PluginRuns.tsx");
-  for (const word of ["What it runs", "Sign-in", "Other machines", "Plugin file", "Command", "Address", "Variables", "Installs", "Triggers", "Profile files", "More variables", "Secret variables", "Steps", "Addresses", "Parameters", "Scopes", "Client", "Redirect URI", "Read-only limits", "Accepts tokens for", "Access", "Helper programs", "Network", "Extra ports", "File", "Checksum", "Machine", "Names only. Values stay in the keystore.", "Only when signed in this way.", "Added to the address the sign-in opens.", "Besides the server's own address.", "Client secret, form field", "Client secret, HTTP Basic", "Registered beforehand", "Server must confirm the scopes it granted"]) {
+  for (const word of ["What it runs", "Sign-in", "Other machines", "Plugin file", "Command", "Address", "Variables", "Installs", "Triggers", "Profile files", "More variables", "Secret variables", "Steps", "Addresses", "Parameters", "Scopes", "Client", "Redirect URI", "Read-only limits", "Accepts tokens for", "Access", "Helper programs", "Network", "Extra ports", "File", "Checksum", "Machine", "Names only. Values stay in the keystore.", "Only when signed in this way.", "Added to the address the sign-in opens.", "Besides the server's own", "is one of", "starts as", "Besides the server's own address.", "Client secret, form field", "Client secret, HTTP Basic", "Registered beforehand", "Server must confirm the scopes it granted"]) {
     assert.ok(plain.includes(`"${word}"`), `the record: ${word}`);
     assert.ok(runs.includes(`"${word}"`) || runs.includes(`${word}"`), `Settings: ${word}`);
   }

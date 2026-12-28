@@ -1631,11 +1631,11 @@ pub fn mark_piece(thread: &ThreadId, seq: u64, turn: TurnMark) -> EntryFrame {
 }
 
 pub fn started() -> TurnMark {
-    TurnMark::Started { harness: None, model: None, member: false, grant: None }
+    TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }
 }
 
 pub fn ended(outcome: TurnOutcome) -> TurnMark {
-    TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// The acknowledgement of `seq` in `thread`, or of a later piece.

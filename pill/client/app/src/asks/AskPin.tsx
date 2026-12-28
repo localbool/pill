@@ -38,6 +38,8 @@ import { commentHeld } from "./commentFold";
 import { forgetRequest, recallRequest, rememberRequest, shouldPromptForChanges, type RequestComposerProps } from "./requestChanges";
 import { PinsFailed, PinsWait } from "./PinsWait";
 import { useParked, whileShown } from "../thread/parked";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/asks";
 
 /**
  * Pins compared from their ask, at the head compared (`<ask>|<deliverable>|<head>`): Approve then names the revision
@@ -371,7 +373,7 @@ export function AskPin(props: {
     try {
       fresh = (await readPins({ ask: props.ask })).deliverables ?? [];
     } catch {
-      toast({ text: "Couldn't check the file is up to date. Try again.", tone: "neutral", icon: "i-warn" });
+      toast({ text: t("asks.pin.couldntCheck"), tone: "neutral", icon: "i-warn" });
       return false;
     }
     // The newest read: it settles the block's own (`reading`), which it took the place of.
@@ -384,7 +386,7 @@ export function AskPin(props: {
     if (!hold) return true;
     const p = fresh.find((x) => x.deliverable === hold.deliverable);
     if (hold.compare && p) compare(p);
-    else toast({ text: "The file changed since it loaded. Review the latest revision, then approve.", tone: "neutral", icon: "i-warn" });
+    else toast({ text: t("asks.pin.changed"), tone: "neutral", icon: "i-warn" });
     return false;
   };
 
@@ -604,7 +606,7 @@ export function AskPin(props: {
   const answers = (oneLine: boolean) => (
     <Show when={answerable() && model()}>
       {(m) => (
-        <div class={["akp-answers", { "is-line": oneLine, "is-req": requesting() && prompts() }]} role="group" aria-label="Your answer">
+        <div class={["akp-answers", { "is-line": oneLine, "is-req": requesting() && prompts() }]} role="group" aria-label={t("asks.yourAnswer")}>
           <Show
             when={requesting() && prompts()}
             fallback={
@@ -653,7 +655,7 @@ export function AskPin(props: {
         </>
       }
     >
-      <section class="akpin" ref={(el) => (section = el)} aria-label={pins().length > 1 ? "Pinned files" : "Pinned file"}>
+      <section class="akpin" ref={(el) => (section = el)} aria-label={pins().length > 1 ? t("asks.pin.files") : t("asks.pin.file")}>
         {/* The cue's place is always drawn, the cue only when there is one: put in ahead of the file, it set off the
             sheets' sibling and `:first-child` rules (`>*+*`, `tr+tr>*`), which mark everything beside it, and the browser
             styled the whole file (a sheet's 1,600 cells) again before the next frame
@@ -787,7 +789,7 @@ function PinnedFile(props: {
               onBack={props.open !== "panel" && expanded() ? collapse : undefined}
               closeCheck={closeCheck}
               saveCheck={saveCheck}
-              backLabel="Back to the ask"
+              backLabel={t("asks.pin.back")}
               // Expanded and Compare carry the ask's answers in one line; nothing when there are none to give.
               foot={props.open !== "panel" ? props.foot : undefined}
               onLoaded={props.onLoaded}

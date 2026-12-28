@@ -18,8 +18,10 @@ import { Ic, str } from "../ui";
 import { Help } from "../settings/Form";
 import { WORDS, onUnlessOff, takes } from "../settings/projectPage";
 import { useSettings } from "../settings/state";
-import { CADENCES, START_WORDS, cadenceOf, scheduleTitle, startOutcome, startToast } from "./words";
+import { cadenceOptions, START_WORDS, cadenceOf, scheduleTitle, startOutcome, startToast } from "./words";
 import type { StartSaid } from "./words";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/wiki";
 
 const [isOpen, setOpen] = createSignal<string | null>(null, { ownedWrite: true });
 
@@ -27,7 +29,6 @@ const [isOpen, setOpen] = createSignal<string | null>(null, { ownedWrite: true }
  * "How often"'s choices, made once: the same list on every read, so the select is never handed a new one (and never
  * drawn again over the member's pick) while a choice is on its way.
  */
-const CADENCE_OPTIONS = CADENCES.map(([value, name]) => ({ value, name }));
 
 /** Opens Hive Review for a project. The kit's sheet gives the focus back to what opened it. */
 export function openHiveReview(project: string): void {
@@ -35,11 +36,11 @@ export function openHiveReview(project: string): void {
 }
 
 /** What a review does: four lines, each after a small check. */
-export const DOES = [
-  "Reviews stale and flagged docs, and outcomes closed lately",
-  "Merges duplicates and removes facts that no longer hold",
-  "Archives docs nobody needs",
-  "Checks what the docs say against Recall and current work",
+export const DOES = () => [
+  t("wiki.review.does1"),
+  t("wiki.review.does2"),
+  t("wiki.review.does3"),
+  t("wiki.review.does4"),
 ] as const;
 
 /** The control in the Wiki's bar: one button, a loop before its words and how often in its title while scheduled. */
@@ -59,7 +60,7 @@ export function HiveReviewButton(props: { project: string; class?: string; onOpe
       <Show when={cadence() !== "off"}>
         <Ic i="i-loop" class="ic wk-loop" />
       </Show>
-      Hive Review
+      {t("wiki.review.name")}
       <Show when={title()}>
         <span class="sr">, {title()}</span>
       </Show>
@@ -102,10 +103,10 @@ function Review(props: { project: string; close: () => void }): JSX.Element {
   /** A start's outcome once the sheet is left: started, with Open thread where the hub named the review's thread. */
   const goneToast = (out: ReturnType<typeof startOutcome>) => {
     if (out.said === "failed") return { text: startToast(out.said), tone: "fault" as const };
-    const t = out.thread;
+    const x = out.thread;
     return {
-      text: out.said === "started" ? "Wiki review started" : startToast(out.said),
-      actions: t ? [{ label: "Open thread", run: () => openThread(t, props.project, { under: null }) }] : undefined,
+      text: out.said === "started" ? t("wiki.review.started") : startToast(out.said),
+      actions: x ? [{ label: t("wiki.w.openThread"), run: () => openThread(x, props.project, { under: null }) }] : undefined,
     };
   };
   const last = () => thread() || str(schedule()?.last_thread);
@@ -124,13 +125,13 @@ function Review(props: { project: string; close: () => void }): JSX.Element {
       /* said below */
     }
     back?.();
-    toast({ text: "Not saved", tone: "fault" });
+    toast({ text: t("wiki.w.notSaved"), tone: "fault" });
   };
 
   return (
     <div class="wkr">
-      <ul class="wkr-does" aria-label="What a review does">
-        <For each={DOES}>
+      <ul class="wkr-does" aria-label={t("wiki.review.what")}>
+        <For each={DOES()}>
           {(line) => (
             <li>
               <Ic i="i-check" class="ic" />
@@ -147,10 +148,10 @@ function Review(props: { project: string; close: () => void }): JSX.Element {
           aria-describedby="wkr-said"
           onClick={() => void start()}
         >
-          Start
+          {t("wiki.start")}
         </button>
         <button type="button" class="wk-btn sec wkr-open" aria-disabled={last() ? undefined : "true"} onClick={openLast}>
-          {thread() ? "Open the review thread" : "Open the last review"}
+          {thread() ? t("wiki.review.openThread") : t("wiki.review.openLast")}
         </button>
       </div>
       {/* Keeps its room while it says nothing, so nothing under it moves when it speaks. */}
@@ -161,17 +162,17 @@ function Review(props: { project: string; close: () => void }): JSX.Element {
         {said() === "failed" ? why() || START_WORDS.failed : said() ? START_WORDS[said() as Exclude<StartSaid, "">] : ""}
       </p>
       <section class="wkr-sch" aria-labelledby="wkr-st">
-        <h2 id="wkr-st">Run on schedule</h2>
+        <h2 id="wkr-st">{t("wiki.review.schedule")}</h2>
         <div class="wkr-row">
           <span class="wkr-n" id="wkr-often">
-            How often
+            {t("wiki.review.howOften")}
           </span>
           <Select
             class="wkr-cad"
             aria-labelledby="wkr-often"
             value={cadence()}
             disabled={!online()}
-            options={CADENCE_OPTIONS}
+            options={cadenceOptions()}
             onChange={(v, el) => {
               if (v === cadence()) return;
               // Drawn at once from the device's copy (the command's prediction) until the hub's row comes. Refused, it
@@ -193,8 +194,8 @@ function Review(props: { project: string; close: () => void }): JSX.Element {
             }}
           >
             <span class="wkr-n">
-              <span id="wkr-skip">Disable when inactive</span>
-              <Help id="wkr-skip-h" label="Disable Wiki review when inactive" class={["wkr-inf", "wkr-tip"]}>
+              <span id="wkr-skip">{t("wiki.review.disable")}</span>
+              <Help id="wkr-skip-h" label={t("wiki.review.disableName")} class={["wkr-inf", "wkr-tip"]}>
                 {WORDS.reviewSkip}
               </Help>
             </span>
@@ -218,7 +219,7 @@ function Review(props: { project: string; close: () => void }): JSX.Element {
 export function HiveReviewModal(): JSX.Element {
   const close = () => setOpen(null);
   return (
-    <Sheet open={!!isOpen()} title="Hive Review" onClose={close} class="wkr-sheet" initialFocus=".wkr-start">
+    <Sheet open={!!isOpen()} title={t("wiki.review.name")} onClose={close} class="wkr-sheet" initialFocus=".wkr-start">
       <Show when={isOpen()} keyed>
         {(project) => <Review project={project} close={close} />}
       </Show>
