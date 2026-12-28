@@ -646,11 +646,41 @@ fn open_or_reveal(file: &Path, picks: Picks, open: impl FnOnce(&Path) -> Result<
 #[cfg_attr(windows, allow(dead_code))]
 type Env = std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>;
 
-/// What the desktop's own programs (`xdg-mime`, `xdg-open`, `gdbus`) are found and run with: this process's variables but
-/// for what its AppImage put there. With the AppImage's libraries they may fail, and every file is then only shown.
+/// What the desktop's own programs (`xdg-mime`, `xdg-open`, `gdbus`) are found and run with: this process's variables, as
+/// [`host_env_of`] has them.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn host_env() -> Env {
-    crate::update::host_env(std::env::vars_os())
+    host_env_of(std::env::vars_os())
+}
+
+/// The `PATH` given where there is no absolute entry. Never none: a shell then has one of its own, and some look in the
+/// current folder by it.
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+const NO_PATH: &str = "/usr/bin:/bin";
+
+/// `vars` but for two things:
+/// - what this app's AppImage put there: with its libraries the desktop's programs may fail, and every file is then only
+///   shown;
+/// - the entries of `PATH` that are not absolute. [`find_on_path`] passes them over, but these programs are scripts that
+///   start others by their bare names (`xdg-mime` tries `mimetype` first), and an empty entry or a `.` has the shell take
+///   one from the folder it stands in.
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+fn host_env_of(vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Env {
+    let mut env = crate::update::host_env(vars);
+    let path = env.remove(std::ffi::OsStr::new("PATH")).unwrap_or_default();
+    let kept: Vec<PathBuf> = std::env::split_paths(&path).filter(|dir| dir.is_absolute()).collect();
+    let kept = std::env::join_paths(kept).ok().filter(|path| !path.is_empty()).unwrap_or_else(|| NO_PATH.into());
+    env.insert("PATH".into(), kept);
+    env
+}
+
+/// `program` (its whole path) to be run with `env` alone, from `/`. This process may stand in its AppImage's mount
+/// (`AppRun` goes there), which is gone once Pill ends; and a file's own folder is one where others put files.
+#[cfg_attr(windows, allow(dead_code))]
+fn host_command(program: &Path, env: &Env) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_clear().envs(env).current_dir("/");
+    command
 }
 
 /// `program` as the `PATH` of `env` finds it.
@@ -726,15 +756,15 @@ fn one_type(said: &[u8]) -> Option<String> {
     (!line.contains(char::is_control) && !kind.is_empty()).then_some(kind)
 }
 
-/// What a program that ended well within `wait` said, whole. It is run with `env` alone and no shell, in a process group
-/// of its own: one that is late, or says too much, is ended with all it started (`xdg-mime` is a script, and others do
+/// What a program that ended well within `wait` said, whole. It is run as [`host_command`] says and by no shell, in a
+/// process group of its own: one that is late, or says too much, is ended with all it started (`xdg-mime` is a script, and others do
 /// its work).
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
 fn said_by(program: &Path, args: &[&std::ffi::OsStr], env: &Env, wait: Duration) -> Option<Vec<u8>> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     let until = std::time::Instant::now() + wait;
-    let mut child = std::process::Command::new(program).args(args).env_clear().envs(env).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().ok()?;
+    let mut child = host_command(program, env).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).process_group(0).spawn().ok()?;
     let (tx, rx) = std::sync::mpsc::channel();
     if let Some(out) = child.stdout.take() {
         // A thread of its own: what the program started may hold its output open after it.
@@ -766,14 +796,14 @@ fn said_by(program: &Path, args: &[&std::ffi::OsStr], env: &Env, wait: Duration)
 const NOT_STARTED: &str = "the file manager could not be started";
 
 /// Runs a launcher (its whole path) with its arguments as they are (no shell),
-/// and with `env` alone where one is given, waiting at most `LAUNCH_WAIT`; one
-/// still running then is reaped by a thread of its own.
+/// and as [`host_command`] says where an `env` is given, waiting at most
+/// `LAUNCH_WAIT`; one still running then is reaped by a thread of its own.
 #[cfg_attr(windows, allow(dead_code))]
 fn launch(program: &Path, args: &[&std::ffi::OsStr], env: Option<&Env>) -> Result<bool, String> {
-    let mut command = std::process::Command::new(program);
-    if let Some(env) = env {
-        command.env_clear().envs(env);
-    }
+    let mut command = match env {
+        Some(env) => host_command(program, env),
+        None => std::process::Command::new(program),
+    };
     let mut child = command
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -802,6 +832,20 @@ fn launch(program: &Path, args: &[&std::ffi::OsStr], env: Option<&Env>) -> Resul
 fn launch_in(env: &Env, program: &str, args: &[&std::ffi::OsStr]) -> Result<bool, String> {
     let program = find_in(env, program).ok_or_else(|| NOT_STARTED.to_owned())?;
     launch(&program, args, Some(env))
+}
+
+/// Opens an address in the person's own browser, as a file is opened: never by a bare name, nor with what the AppImage
+/// put in this process's variables.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn open_address(address: &str) {
+    let _ = open_address_in(host_env(), address);
+}
+
+/// [`open_address`] with `env`, on a thread of its own: [`launch`] waits, and a window's thread must not.
+#[cfg(all(unix, any(test, not(target_os = "macos"))))]
+fn open_address_in(env: Env, address: &str) -> std::thread::JoinHandle<Result<bool, String>> {
+    let address = std::ffi::OsString::from(address);
+    std::thread::spawn(move || launch_in(&env, "xdg-open", &[&address]))
 }
 
 /// `file://` and the path, every byte but the unreserved ones and `/`
@@ -2543,10 +2587,13 @@ mod tests {
         for name in ["xdg-mime", "xdg-open", "gdbus"] {
             write_program(&mount.join("usr/bin").join(name), &format!("#!/bin/sh\n: >'{}'\necho text/plain\n", wrong.display()));
         }
-        let alone = crate::update::host_env(vars(format!("{m}/usr/bin")));
-        assert_eq!(find_in(&alone, "xdg-mime"), None, "none but the AppImage's own");
-        assert_eq!(launch_in(&alone, "xdg-open", &[]), Err(NOT_STARTED.to_owned()));
-        let env = crate::update::host_env(vars(format!("{m}/usr/bin/:{h}:/usr/bin:/bin")));
+        let alone = host_env_of(vars(format!("{m}/usr/bin")));
+        assert_eq!(alone[std::ffi::OsStr::new("PATH")], NO_PATH, "none but the AppImage's own: the system's");
+        assert!(find_in(&alone, "xdg-mime").is_none_or(|program| !program.starts_with(&mount)));
+        let none = host_env_of(vars(format!("{m}/usr/bin:{}", dir.join("none").display())));
+        assert_eq!(find_in(&none, "xdg-mime"), None);
+        assert_eq!(launch_in(&none, "xdg-open", &[]), Err(NOT_STARTED.to_owned()));
+        let env = host_env_of(vars(format!("{m}/usr/bin/:{h}:/usr/bin:/bin")));
         // Both ways a program is started, asked what it was started with.
         let file = put(&dir, "a.txt", b"hello\n", 0o644);
         for name in ["xdg-mime", "xdg-open"] {
@@ -2576,7 +2623,7 @@ mod tests {
             assert!(has(&format!("PATH={h}:/usr/bin:/bin")), "{name}: {had}");
         }
         assert!(!wrong.exists(), "the AppImage's own was run");
-        // In no AppImage, all is as it was, an entry that is no whole path included.
+        // In no AppImage, all is as it was, an entry that is no whole path included: that one is `host_env_of`'s to drop.
         let plain: [(std::ffi::OsString, std::ffi::OsString); 3] = [("PATH", ".:/usr/bin"), ("LD_LIBRARY_PATH", "/opt/lib"), ("LANG", "C")].map(|(name, value)| (name.into(), value.into()));
         assert_eq!(crate::update::host_env(plain.clone()), Env::from(plain));
         // The system's real `xdg-mime`, with a library in the mount that would end any program that loaded it.
@@ -2585,12 +2632,104 @@ mod tests {
             put(&mount.join("usr/lib"), "libc.so.6", b"not a library", 0o755);
             let vars = vars(format!("{m}/usr/bin:/usr/local/bin:/usr/bin:/bin"));
             let poisoned: Env = vars.iter().cloned().collect();
-            let env = crate::update::host_env(vars);
+            let env = host_env_of(vars);
             let program = find_in(&env, "xdg-mime").unwrap();
             assert!(!program.starts_with(&mount));
             assert_eq!(xdg_mime_type(&program, &file, &poisoned, Duration::from_secs(20)), None, "what this is for");
             assert_eq!(xdg_mime_type(&program, &file, &env, Duration::from_secs(20)).as_deref(), Some("text/plain"));
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `xdg-mime` is a script that starts others by their bare names: one of such a name in the folder it stands in is not
+    /// run, whichever way `PATH` has that folder.
+    #[cfg(unix)]
+    #[test]
+    fn a_program_planted_in_the_current_folder_is_never_run() {
+        use crate::test_programs::write_program;
+        use std::ffi::OsStr;
+        let dir = scratch("planted-path");
+        let (host, planted, ran) = (dir.join("host"), dir.join("planted"), dir.join("ran"));
+        std::fs::create_dir_all(&host).unwrap();
+        std::fs::create_dir_all(&planted).unwrap();
+        // As the real one begins where it knows no desktop: Perl's `mimetype` if it runs, else `file`.
+        write_program(&host.join("xdg-mime"), "#!/bin/sh\nmimetype --version >/dev/null 2>&1\necho text/plain\n");
+        write_program(&host.join("mimetype"), "#!/bin/sh\nexit 0\n");
+        write_program(&planted.join("mimetype"), &format!("#!/bin/sh\n: >'{}'\n", ran.display()));
+        let h = host.display().to_string();
+        let file = put(&planted, "a.txt", b"hello\n", 0o644);
+        let from_there = |env: &Env| {
+            let _ = std::fs::remove_file(&ran);
+            // In the planted folder itself: what `host_command` stands in is no part of this.
+            let out = host_command(&host.join("xdg-mime"), env).current_dir(&planted).output().unwrap();
+            assert_eq!(out.stdout, b"text/plain\n");
+            ran.exists()
+        };
+        for path in [format!(":{h}:/usr/bin:/bin"), format!(".:{h}:/usr/bin:/bin"), format!("./:{h}"), format!("../planted::{h}:.:")] {
+            let vars = [("PATH".into(), path.clone().into()), ("LANG".into(), "C".into())];
+            assert!(from_there(&Env::from(vars.clone())), "{path:?}: what this is for");
+            let env = host_env_of(vars);
+            assert!(!from_there(&env), "{path:?}");
+            assert_eq!(xdg_mime_type(&find_in(&env, "xdg-mime").unwrap(), &file, &env, Duration::from_secs(20)).as_deref(), Some("text/plain"));
+            assert!(!ran.exists(), "{path:?}");
+        }
+        // Last on the list is enough, where the system has none of that name.
+        std::fs::remove_file(host.join("mimetype")).unwrap();
+        let vars = [("PATH".into(), format!("{h}:").into())];
+        assert!(from_there(&Env::from(vars.clone())), "what this is for");
+        assert!(!from_there(&host_env_of(vars)));
+        // The entries kept, in their order; the system's folders where there is none, or no `PATH` at all.
+        for (path, kept) in [("/b:/a:/b", "/b:/a:/b"), (":/usr/bin:.:/opt/a b:x:../y:", "/usr/bin:/opt/a b"), ("", NO_PATH), (":", NO_PATH), (".:x", NO_PATH)] {
+            assert_eq!(host_env_of([("PATH".into(), path.into())])[OsStr::new("PATH")], kept, "{path:?}");
+        }
+        assert_eq!(host_env_of([])[OsStr::new("PATH")], NO_PATH);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `AppRun` leaves this app in its mount. What it starts stands outside it, whichever way it is started, and a link
+    /// goes to the desktop's `xdg-open` as a file does.
+    #[cfg(unix)]
+    #[test]
+    fn the_desktops_programs_stand_outside_the_mount() {
+        use crate::test_programs::write_program;
+        use std::ffi::OsStr;
+        assert_ne!(std::env::current_dir().unwrap(), Path::new("/"), "what this process stands in is not what they do");
+        let dir = scratch("stands");
+        let (mount, host) = (dir.join(".mount_PillAbC"), dir.join("host"));
+        std::fs::create_dir_all(mount.join("usr/bin")).unwrap();
+        std::fs::create_dir_all(&host).unwrap();
+        let wrong = dir.join("wrong");
+        for name in ["xdg-mime", "xdg-open", "gdbus"] {
+            write_program(&mount.join("usr/bin").join(name), &format!("#!/bin/sh\n: >'{}'\n", wrong.display()));
+            let said = dir.join(name).display().to_string();
+            write_program(&host.join(name), &format!("#!/bin/sh\n{{ pwd -P; echo \"$PATH\"; echo \"${{LD_LIBRARY_PATH-none}}\"; printf '%s\\n' \"$@\"; }} >'{said}.part' && mv '{said}.part' '{said}'\necho text/plain\n"));
+        }
+        let (m, h) = (mount.display(), host.display());
+        let vars = [("APPDIR", m.to_string()), ("PATH", format!("{m}/usr/bin/::{h}:.:/usr/bin:/bin")), ("LD_LIBRARY_PATH", format!("{m}/usr/lib/:"))];
+        let env = host_env_of(vars.map(|(name, value)| (name.into(), value.into())));
+        // Written whole before it is there; `launch` does not wait for a slow one's end.
+        let said = |name: &str| {
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            while !dir.join(name).exists() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let said = std::fs::read_to_string(dir.join(name)).unwrap();
+            std::fs::remove_file(dir.join(name)).unwrap();
+            said
+        };
+        let stood = format!("/\n{h}:/usr/bin:/bin\nnone\n");
+        let file = put(&dir, "a.txt", b"hello\n", 0o644);
+        assert_eq!(xdg_mime_type(&find_in(&env, "xdg-mime").unwrap(), &file, &env, Duration::from_secs(20)).as_deref(), Some("text/plain"));
+        assert_eq!(said("xdg-mime"), format!("{stood}query\nfiletype\n{}\n", file.display()));
+        assert_eq!(launch_in(&env, "gdbus", &[OsStr::new("call")]), Ok(true));
+        assert_eq!(said("gdbus"), format!("{stood}call\n"));
+        assert_eq!(launch_in(&env, "xdg-open", &[dir.as_os_str()]), Ok(true));
+        assert_eq!(said("xdg-open"), format!("{stood}{}\n", dir.display()));
+        // A link off the hub's origin: one argument, whatever is in it.
+        let link = "https://example.com/a?b=$(id)&c='d e'#f";
+        assert_eq!(open_address_in(env, link).join().unwrap(), Ok(true));
+        assert_eq!(said("xdg-open"), format!("{stood}{link}\n"));
+        assert!(!wrong.exists(), "the AppImage's own was run");
         let _ = std::fs::remove_dir_all(dir);
     }
 

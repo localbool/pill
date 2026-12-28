@@ -3513,6 +3513,7 @@ dependencies = [
  "ignore",
  "libc",
  "memchr",
+ "pill-git-confine",
  "pill-platform",
  "pill-proto",
  "regex",

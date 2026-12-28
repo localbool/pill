@@ -893,16 +893,19 @@ fn show_failure(app: &AppHandle) {
 
 /// A link off the hub's origin opens in the person's own browser.
 fn open_outside(url: &str) {
-    let mut cmd = if cfg!(target_os = "macos") {
-        std::process::Command::new("open")
-    } else if cfg!(windows) {
-        let mut c = std::process::Command::new("rundll32");
-        c.arg("url.dll,FileProtocolHandler");
-        c
-    } else {
-        std::process::Command::new("xdg-open")
-    };
-    let _ = cmd.arg(url).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    files_native::open_address(url);
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let mut cmd = if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+        } else {
+            let mut c = std::process::Command::new("rundll32");
+            c.arg("url.dll,FileProtocolHandler");
+            c
+        };
+        let _ = cmd.arg(url).spawn();
+    }
 }
 
 /// Whether an `ExitRequested` begins the shutdown (R2-N1): only when the exit
@@ -1351,6 +1354,17 @@ mod tests {
         assert_eq!(go("https://pill.dev/docs"), NavAction::OpenOutside);
         assert_eq!(go("http://example.com/"), NavAction::OpenOutside);
         assert_eq!(go("mailto:someone@example.com"), NavAction::OpenOutside);
+    }
+
+    /// On Linux a link goes the way a file does (`files_native::open_address`, tested there): `main.rs` starts no
+    /// `xdg-open` of its own, by a bare name and with the AppImage's variables.
+    #[test]
+    fn a_link_is_opened_by_no_bare_xdg_open() {
+        let this = include_str!("main.rs");
+        let code = &this[..this.find("#[cfg(test)]\nmod boot_tests").unwrap()];
+        let body = &code[code.find("fn open_outside(").unwrap()..];
+        assert!(body[..body.find("\n}\n").unwrap()].contains("files_native::open_address(url);"));
+        assert!(!code.contains("Command::new(\"xdg-open\")"));
     }
 
     #[test]

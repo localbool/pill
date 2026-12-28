@@ -146,14 +146,18 @@ for p in "${cua_progs[@]}"; do
   [ -f "$root$p" ] && [ -x "$root$p" ] && pass ".AppImage's $p is executable" || fail ".AppImage's $p is missing or not executable"
   [ -e "$root/usr/bin/$(basename "$p")" ] && fail ".AppImage puts $(basename "$p") in /usr/bin" || pass ".AppImage keeps $(basename "$p") out of /usr/bin"
 done
-# The desktop's own programs, which say what type a file is and open it: a copy
-# in the AppImage would come before the system's on the app's PATH.
+# The desktop's own programs, which say what type a file is and open it, are the
+# system's to bring. The app already passes over the AppImage's own folders on
+# PATH when it looks for them (desktop/src/files_native.rs), so a copy in there
+# would not be run: this only keeps one from being bundled at all.
 for p in xdg-mime xdg-open; do
   if [ -e "$root/usr/bin/$p" ] || [ -L "$root/usr/bin/$p" ]; then fail ".AppImage puts $p in /usr/bin"; else pass ".AppImage keeps $p out of /usr/bin"; fi
 done
-# This system's own answer for a plain text file, as the app asks it before it
-# opens one: with none, every file is only shown. The system's folders alone,
-# since xdg-mime asks other programs (file) in turn.
+# The machine this check runs on (the build host), not the AppImage: whether its
+# own xdg-mime knows a plain text file, the question the app asks before it opens
+# one (with no answer, every file is only shown). Nothing of the AppImage is run
+# or on this PATH, so a pass says nothing of how the app asks it from in there.
+# The system's folders alone, since xdg-mime asks other programs (file) in turn.
 host_path=/usr/local/bin:/usr/bin:/bin
 if [ -f /usr/share/mime/magic ] && [ -x /usr/bin/file ] && (PATH="$host_path"; command -v xdg-mime) >/dev/null 2>&1; then
   printf 'hello\n' >"$work/probe.txt"
