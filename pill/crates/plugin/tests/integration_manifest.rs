@@ -8435,6 +8435,7 @@ fn a_built_ins_stdio_server_may_have_a_home_of_its_own_and_no_other_server_may()
         assert_eq!(checked(&server, &|_| {}), Ok(()), "{folder}");
         for (what, words, change) in [
             ("not built in", "profiles.isolate_home is for a cli or a built-in's stdio_mcp server", &(|m: &mut serde_json::Value| m["built_in"] = json!(false)) as &dyn Fn(&mut serde_json::Value)),
+            ("in a plugin's tier", "profiles.isolate_home is for a cli or a built-in's stdio_mcp server", &|m| m["tier"] = json!("custom")),
             ("remote", "profiles.isolate_home is for a cli or a built-in's stdio_mcp server", &|m| m["runtime"]["mode"] = json!("remote_mcp")),
             ("a Keychain namespace", "profiles.isolate_home and profiles.isolation keychain_namespace", &|m| m["profiles"]["isolation"] = json!("keychain_namespace")),
             ("a folder its machine's profiles share", "profiles.isolate_home and profiles.config_dir_scope per_machine", &|m| m["profiles"]["config_dir_scope"] = json!("per_machine")),
@@ -8444,6 +8445,9 @@ fn a_built_ins_stdio_server_may_have_a_home_of_its_own_and_no_other_server_may()
             let why = checked(&server, change).unwrap_err();
             assert!(why.contains(words), "{folder}, {what}: {why}");
         }
+        // Claimed by a package Pill does not ship, `built_in` opens nothing.
+        let why = server.check(None, false).unwrap_err().join("; ");
+        assert!(why.contains("profiles.isolate_home is for a cli or a built-in's stdio_mcp server"), "{folder}: {why}");
     }
     // The way in's own OS permission, wherever it is named.
     let why = checked(&track4("telegram"), &|m| m["auth"]["providers"][1]["os_permissions"] = json!(["contacts"])).unwrap_err();

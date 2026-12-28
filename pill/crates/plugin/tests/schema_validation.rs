@@ -3090,6 +3090,7 @@ fn isolate_home_reads_alike_in_the_schema_and_the_validator() {
     };
     cases.valid("a built-in's stdio MCP server", server(true), |_| {});
     cases.refused("a plugin's own stdio MCP server", server(false), |_| {}, at, "const");
+    cases.refused("a built-in's in a plugin's tier", server(true), |m| m["tier"] = json!("custom"), at, "const");
     cases.refused("one that says it is not built in", server(false), |m| m["built_in"] = json!(false), at, "const");
     cases.refused("a built-in's remote MCP server", remote(), |m| {
         m["built_in"] = json!(true);

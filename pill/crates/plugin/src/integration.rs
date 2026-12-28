@@ -5982,7 +5982,7 @@ impl IntegrationManifest {
         if !allow_built_in && !self.runtime.remote_mcp_servers.is_empty() {
             wrong.push(REMOTE_MCP_SERVERS_REFUSED.to_owned());
         }
-        self.check_profiles(&mut wrong);
+        self.check_profiles(allow_built_in, &mut wrong);
         self.check_auth(&mut wrong);
         self.check_triggers(&mut wrong);
         // A trigger runs its program unattended on words a service sends
@@ -6664,7 +6664,7 @@ impl IntegrationManifest {
         }
     }
 
-    fn check_profiles(&self, wrong: &mut Vec<String>) {
+    fn check_profiles(&self, allow_built_in: bool, wrong: &mut Vec<String>) {
         let Some(profiles) = &self.profiles else { return };
         if profiles.config_dir_scope == ConfigDirScope::PerMachine && !self.runtime.per_machine() {
             wrong.push("profiles.config_dir_scope per_machine shares one folder per machine, and runtime.per_machine is false".into());
@@ -6710,7 +6710,7 @@ impl IntegrationManifest {
             self.check_secret_config_file(profiles, config, wrong);
         }
         if profiles.isolate_home {
-            self.check_isolate_home(profiles, wrong);
+            self.check_isolate_home(profiles, allow_built_in, wrong);
         }
     }
 
@@ -6759,11 +6759,11 @@ impl IntegrationManifest {
     /// finds from the person's own `HOME`: no Keychain namespace, no folder
     /// shared by a machine's profiles, no macOS-only integration, no OS
     /// permission, the package's or a way in's.
-    fn check_isolate_home(&self, profiles: &ProfileSpec, wrong: &mut Vec<String>) {
+    fn check_isolate_home(&self, profiles: &ProfileSpec, allow_built_in: bool, wrong: &mut Vec<String>) {
         let here = "profiles.isolate_home";
         match self.runtime.mode {
             RuntimeMode::Cli => {}
-            RuntimeMode::StdioMcp if self.built_in => {}
+            RuntimeMode::StdioMcp if allow_built_in && self.built_in && self.tier != IntegrationTier::Custom => {}
             RuntimeMode::StdioMcp => wrong.push(format!("{here} is for a cli or a built-in's stdio_mcp server: a plugin's own server keeps the person's HOME on macOS")),
             RuntimeMode::RemoteMcp => wrong.push(format!("{here} is for a cli or a built-in's stdio_mcp server: a remote MCP server runs no program")),
         }

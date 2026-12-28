@@ -8606,6 +8606,7 @@
               "description": "A built-in's own `stdio_mcp` server.",
               "properties": {
                 "built_in": { "const": true },
+                "tier": { "not": { "const": "custom" } },
                 "runtime": { "type": "object", "properties": { "mode": { "const": "stdio_mcp" } } }
               },
               "required": ["built_in"]
