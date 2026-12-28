@@ -22,14 +22,15 @@ import type { GoTo } from "../areaPage";
 import { plainWords } from "../../shell/refusals";
 import { PLUGINS_NOT_HERE, connectionOf, hostBlocked, hostConnected, integrationRows, nodeCapabilities, pluginApprove, pluginRemove, profilesOf, reloadCatalog, sandboxesIntegrations, updateConnection, useListsPlugins, useMachines, usePlugins } from "./api";
 import { CAN, accessKey, accessSays, categoryOf, levelWord, machineIn, machineName, pluginHealth, policyFor, statusHint } from "./catalog";
-import type { ConnectionRow, Health, Level, Machine, PluginRow, PluginRuns } from "./types";
+import type { ConnectionRow, Health, Level, PluginRow, PluginRuns } from "./types";
 import { AccessRows } from "./AccessRows";
 import { AccessSheet, placesUsing, toolAccessSays, usePlaces, wroteOf } from "./AccessSheet";
 import type { PlaceRef } from "./AccessSheet";
 import { StopsRows, UNHEARD_HOST, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
 import type { ShutWhy } from "./Detail";
-import { TechnicalDetails, otherMachinesSays, runsOn } from "./PluginRuns";
+import { HOSTED_OTHERS, TechnicalDetails, otherMachinesSays, runsOn } from "./PluginRuns";
 import type { OthersAt } from "./PluginRuns";
+import { pluginLetsIn, pluginShut } from "./pluginMachine";
 import { IntegrationIcon } from "./parts";
 
 /** Its kind, as a member reads it. */
@@ -87,30 +88,6 @@ export const pluginProxyOn = (_p: Pick<PluginRow, "runs">, k: Pick<ConnectionRow
 export const pluginHosted = (p: Pick<PluginRow, "runs">): boolean => !!p.runs && p.runs.mode !== "remote_mcp";
 
 /**
- * Whether a call from elsewhere needs its machine to hold it in its own sandbox (Ruling 42), as the hub holds it: a
- * tool's run from another machine always is (`proxied`). An MCP server is not gated here: one its manifest keeps to its
- * own machine (Dia) runs unconfined for whoever its owner lets in, and the hub takes the owner's word on either.
- */
-export const pluginNeedsSandbox = (p: Pick<PluginRow, "runs">): boolean => p.runs?.mode !== "stdio_mcp";
-
-/**
- * Whether a call from elsewhere lets it in on its machine, as the hub decides it: a machine that is gone (no longer
- * listed, once the machines have come) never does, whatever its mode (m4); then a tool's waits on that machine's
- * sandbox (Ruling 42), and an MCP server's does not.
- */
-export function pluginLetsIn(p: Pick<PluginRow, "runs">, node: string, machines: readonly Pick<Machine, "id">[], loaded: boolean, sandboxes: (node: string, offline: boolean) => boolean | undefined): boolean {
-  if (loaded && !machines.some((m) => m.id === node)) return false;
-  return !pluginNeedsSandbox(p) || sandboxes(node, p.runs?.offline === true) === true;
-}
-
-/** Why a call from elsewhere is let in on its machine by nothing the owner says (`pluginLetsIn`), or undefined where it is let in. */
-export function pluginShut(p: Pick<PluginRow, "runs">, node: string, machines: readonly Machine[], loaded: boolean): ShutWhy | undefined {
-  if (pluginLetsIn(p, node, machines, loaded, sandboxesIntegrations)) return undefined;
-  const m = machines.find((x) => x.id === node);
-  return !m && loaded ? "gone" : hostBlocked(nodeCapabilities(node), hostConnected(m));
-}
-
-/**
  * What the details say of other machines before its machine is looked at: the owner's switch on an approved plugin (on,
  * as the hub has it by default, until its connection is read), else that approving is what lets them. Never of its
  * health: one in test on a machine that is offline or gone is still in test, and `pluginShut` says why none is let in.
@@ -120,8 +97,8 @@ export const pluginOthersAt = (p: Pick<PluginRow, "state" | "runs">, loaded: boo
 
 /**
  * What Approve's confirm says unfolded, all that decides it in plain words: its kind, where it runs, the most it can do
- * (where the hub says it), and whether approving lets other machines use it, as its machine stands (never of a hosted
- * server, which is on none).
+ * (where the hub says it), and whether approving lets other machines use it, as its machine stands (a hosted server is
+ * on none: every machine may).
  */
 export function approveFacts(p: PluginRow, machine: string, shut?: ShutWhy): Fact[] {
   const can = pluginCan(p);
@@ -129,7 +106,7 @@ export function approveFacts(p: PluginRow, machine: string, shut?: ShutWhy): Fac
     { k: "Kind", v: pluginKind(p) },
     { k: "Runs on", v: runsOn(p.runs, machine) },
     ...(can ? [{ k: "Can do", v: can }] : []),
-    ...(pluginHosted(p) ? [{ k: "Other machines", ...otherMachinesSays("on", machine, p.runs, shut) }] : []),
+    ...(p.runs ? [{ k: "Other machines", ...(pluginHosted(p) ? otherMachinesSays("on", machine, p.runs, shut) : { v: HOSTED_OTHERS }) }] : []),
   ];
 }
 

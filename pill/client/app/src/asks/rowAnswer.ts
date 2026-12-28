@@ -17,7 +17,7 @@ import { UNLOCK_ROW, takesVaultPassword } from "./vaultLocked";
 import { isCardApprovalPart } from "./cardApproval";
 import type { Value } from "./when";
 import type { Held } from "./held";
-import { primaryLabel } from "./native";
+import { pluginAsked, primaryLabel } from "./native";
 import { filesLabel } from "./fileWords";
 import { noticePreviewParts } from "./mobileInbox";
 import { askPageIds, firstOpenPart, notesAnswer, notesText, sendNotesLabel } from "./askReviewNotes";
@@ -62,6 +62,9 @@ export const LINK_SPEND_ROW = "Approve in Link";
 
 /** What a row says of a share to approve: never ticked in passing. */
 export const SHARE_ROW = "Public link";
+
+/** What a row says of a plugin of the member's own to approve: never ticked, its ask is opened first. */
+export const PLUGIN_ROW = "Custom plugin";
 
 /** What that row prints: computer use and the machine it is on, as its words say a machine ("on Mac Studio"). */
 export function cuaRowWords(machine: string): string {
@@ -202,6 +205,8 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
     if (takesVaultPassword(p)) return UNLOCK_ROW;
     // Nor a share's approval: its link's terms, and the password it may get, are on its ask alone.
     if (isCardApprovalPart(p)) return SHARE_ROW;
+    // Nor a plugin of the member's own to approve: what it may do is on its ask.
+    if (pluginAsked(p) === "approve") return PLUGIN_ROW;
     // Rewritten since the member read it, and not looked at since: nothing on it is ticked unseen.
     if (h.changed) return REWRITTEN_ROW;
     if (k === "spend" && isLinkSpendPart(p)) return LINK_SPEND_ROW;

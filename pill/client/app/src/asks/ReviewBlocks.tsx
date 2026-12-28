@@ -24,6 +24,7 @@ import { noteSinkOf, readKept, readText } from "../files/threadFile";
 import { blobOfDataUrl, openDeliverableOverlay, type OverlayNav } from "../deliverables/overlayStore";
 import type { DeliverableTarget } from "../deliverables/DeliverableView";
 import { PageReview } from "./PageReview";
+import { PluginAsk } from "./PluginAsk";
 import { bundleLead } from "./proposalFacts";
 import { createNativeVideo } from "../media/nativeVideo";
 import { addAskNote } from "./askNotes";
@@ -62,13 +63,31 @@ const sinkOf = (at: At): Sink | null => (at.live && at.part ? { kind: "ask", ask
 
 const asRows = (v: unknown): Row[] => (Array.isArray(v) ? (v.filter((b) => b && typeof b === "object") as Row[]) : []);
 
-/** The blocks an ask, a part or an option shows, in order. */
-export function ReviewBlocks(props: { blocks: unknown; ask: string; part: string | null; thread: string | null; id: string; live: boolean; watch?: () => unknown }): JSX.Element {
+/**
+ * The blocks an ask, a part or an option shows, in order. `plugin`: the part they are on, where it asks to add or approve
+ * one of the member's own plugins (`pluginPart`): its few facts, then its technical details folded away (`PluginAsk.tsx`).
+ */
+export function ReviewBlocks(props: { blocks: unknown; ask: string; part: string | null; thread: string | null; id: string; live: boolean; watch?: () => unknown; plugin?: Row | null }): JSX.Element {
   const blocks = createMemo(() => asRows(props.blocks), { equals: sameContent });
+  const plugin = createMemo(() => props.plugin ?? null, { equals: sameContent });
   return (
     <Show when={blocks().length > 0}>
+      <Show when={plugin()} fallback={<InOrder {...props} blocks={blocks()} />}>
+        {(p) => (
+          <div class="rbks">
+            <PluginAsk part={p()} live={props.live} older={(rest) => <InOrder {...props} blocks={rest} />} />
+          </div>
+        )}
+      </Show>
+    </Show>
+  );
+}
+
+function InOrder(props: { blocks: Row[]; ask: string; part: string | null; thread: string | null; id: string; live: boolean; watch?: () => unknown }): JSX.Element {
+  return (
+    <Show when={props.blocks.length > 0}>
       <div class="rbks">
-        <For each={blocks()}>
+        <For each={props.blocks}>
           {(b, i) => <Block block={b} at={{ ask: props.ask, part: props.part, thread: props.thread, id: `${props.id}-${i()}`, live: props.live, watch: props.watch }} />}
         </For>
       </div>

@@ -5469,7 +5469,7 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
     let mut role_rows = None;
     // A sandbox job's lines under its command, kept for the blocks too.
     let mut job_lines: Vec<String> = Vec::new();
-    let (title, before, after) = if let Some((was, will)) = role_change {
+    let (title, before, mut after) = if let Some((was, will)) = role_change {
         let (title, before, after, rows) = super::plain::role_words(ctx, was, will, placed)?;
         role_rows = Some(rows);
         (title, before, after)
@@ -5893,8 +5893,13 @@ pub(crate) fn asked_part(ctx: &mut Ctx, row: &Thread, command: &Command, project
         super::routine::programs_ask_blocks(ctx, command)?
     } else if let Some((_, facts)) = super::plain::plugin_facts(ctx, command)? {
         // What a plugin runs, long lists as they are, never cut as a fact's
-        // value is.
-        super::native_ask_blocks::plugin_ask(&facts)
+        // value is. What is too much for an ask's blocks is whole in its
+        // words.
+        let blocks = super::native_ask_blocks::plugin_ask(&facts);
+        if super::native_ask_blocks::facts_cut(&blocks) {
+            after = super::plain::plugin_whole(facts);
+        }
+        blocks
     } else {
         super::native_ask_blocks::setting(command, &shown, &sandbox, place.as_deref(), folder.as_deref(), job_why)
     };

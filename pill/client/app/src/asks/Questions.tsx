@@ -31,7 +31,7 @@ import { filesLabel } from "./fileWords";
 import { takesNote } from "./lead";
 import { NoteChips, NoteClip, noteZone } from "./NoteAttach";
 import { carriesNote } from "./noteWords";
-import { changeQuestion, nativeStructured, primaryLabel } from "./native";
+import { changeQuestion, nativeStructured, pluginPart, primaryLabel } from "./native";
 import { Options } from "./Options";
 import { PageReview } from "./PageReview";
 import { NOTES_NEXT, VERDICT_KINDS, sendNotesLabel } from "./askReviewNotes";
@@ -564,7 +564,7 @@ export function Question(props: {
         <Rewritten ask={askId()} part={props.part} />
         <PartLead ask={props.ask} part={props.part} id={props.id} disabled={props.disabled} words={false} placing={props.placing} />
         <Show when={!card() && blocksBeside(askId(), props.part)}>
-          <ReviewBlocks blocks={props.part.blocks} ask={askId()} part={pid()} thread={props.thread} id={`${props.id}-bk`} live watch={props.watch} />
+          <ReviewBlocks blocks={props.part.blocks} ask={askId()} part={pid()} thread={props.thread} id={`${props.id}-bk`} live watch={props.watch} plugin={pluginPart(props.ask, props.part)} />
         </Show>
         {/* Its whole words under what its blocks show, as the Inbox card has them (AskCard). */}
         <Show when={!card() && nativeStructured(props.ask, props.part) && !editorShown(askId(), props.part)}>

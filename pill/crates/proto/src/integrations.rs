@@ -1342,7 +1342,8 @@ pub struct IntegrationPluginAdd {
     /// changed since is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_sha256: Option<String>,
-    /// Where it came from, in a few words.
+    /// Where it came from, as a short name with no "the":
+    /// `example-cli repository`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// Who wrote it.
@@ -1406,8 +1407,23 @@ pub struct PluginAskPreview {
     pub file: String,
     /// `sha256:` and the 64 hex characters of the manifest's hash.
     pub manifest_sha256: String,
+    /// The most it may do of the levels it offers, as the owner's list says
+    /// it (`plugins[].level`); none where it offers none.
+    pub level: Option<CapabilityTier>,
+    /// No call of it reaches the network (`execution.offline` of the owner's
+    /// list).
+    pub offline: bool,
+    /// The hosts of a hosted server's addresses, as a browser reads each,
+    /// once; one a setup field is part of, as it is written.
+    pub hosts: Vec<String>,
     pub execution: crate::PluginExecution,
 }
+
+/// What the hub puts before a thread's own words on a plugin it asks to add
+/// (`from`, `written_by`), so no screen takes them for the hub's, and what it
+/// says where the thread said nothing of where it came from.
+pub const PLUGIN_CLAIM: &str = "agent's word: ";
+pub const PLUGIN_CLAIM_NONE: &str = "an agent's ask";
 
 /// `integration.plugin_remove`, as a thread asks for it: one of the
 /// owner's plugins, by its id.

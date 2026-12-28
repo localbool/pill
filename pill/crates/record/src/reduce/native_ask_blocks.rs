@@ -213,6 +213,9 @@ fn shrink_longest(blocks: &mut [ReviewBlock]) -> bool {
             ReviewBlock::Diff(d) => see(i, len(&d.before).max(len(&d.after)).max(len(&d.patch))),
             ReviewBlock::Code(c) => see(i, len(&c.text)),
             ReviewBlock::Quote(q) => see(i, len(&q.text)),
+            // A plugin's alone: any other fact is cut to `VALUE_MOST` as it
+            // is made ([`facts`]).
+            ReviewBlock::Meta(m) => see(i, m.items.iter().map(|item| len(&item.value)).filter(|n| *n > VALUE_MOST).max().unwrap_or(0)),
             _ => {}
         }
     }
@@ -231,6 +234,7 @@ fn shrink_longest(blocks: &mut [ReviewBlock]) -> bool {
         }
         ReviewBlock::Code(c) => cut(&mut c.text),
         ReviewBlock::Quote(q) => cut(&mut q.text),
+        ReviewBlock::Meta(m) => m.items.iter_mut().for_each(|item| cut(&mut item.value)),
         _ => {}
     }
     true
@@ -363,36 +367,23 @@ pub(crate) fn setting(command: &Command, shown: &Shown, sandbox: &[String], plac
 }
 
 /// A plugin a thread asks to add or approve ([`super::plain::plugin_facts`]):
-/// its short facts, then what else it runs in a few groups. Never more
-/// blocks than a part shows, however much a manifest holds: at most one for
-/// each [`PluginGroup`](super::plain::PluginGroup), fewer than
-/// `PART_BLOCKS_MOST`. A fact too long to stand whole as one is said
-/// with what it runs, never cut.
+/// the few facts that decide it, then its technical details, a block for each
+/// group under the group's name, which the ask folds away
+/// (`asks/PluginAsk.tsx`). Never more blocks than a part shows, however much
+/// a manifest holds: one for each [`PluginGroup`](super::plain::PluginGroup),
+/// each of fewer facts than a block holds. A value is whole, however long,
+/// unless the ask could not hold it (`fit`).
 pub(crate) fn plugin_ask(said: &[super::plain::PluginFact]) -> Vec<ReviewBlock> {
-    use super::plain::{PluginFact, PluginGroup as G};
-    let short = |fact: &PluginFact| fact.lines.len() == 1 && fact.lines[0].chars().count() <= VALUE_MOST;
-    let group_of = |fact: &PluginFact| if fact.group == G::Facts && !short(fact) { G::Runs } else { fact.group };
-    let rows = said.iter().filter(|fact| group_of(fact) == G::Facts).map(|fact| (fact.label.to_owned(), fact.lines.join("\n"), fact.note.to_owned())).collect();
-    let groups = [(G::Runs, "What it runs"), (G::Installs, ""), (G::Triggers, ""), (G::Setup, ""), (G::SignIns, "Browser sign in"), (G::Reaches, "Files and network")];
-    let lists = groups.into_iter().filter_map(|(group, title)| {
-        let held: Vec<&PluginFact> = said.iter().filter(|fact| group_of(fact) == group).collect();
-        // One alone is titled by its own label, its lines as they are;
-        // several each stand under theirs, their lines set in, so no line of
-        // a manifest's reads as a label.
-        if let [fact] = held.as_slice() {
-            let mut block = code(fact.label, "", &fact.lines.join("\n"))?;
-            if let ReviewBlock::Code(shown) = &mut block {
-                shown.caption = fact.note.to_owned();
-            }
-            return Some(block);
-        }
-        let headed = |fact: &&PluginFact| {
-            let note = if fact.note.is_empty() { String::new() } else { format!(" ({})", fact.note.trim_end_matches('.')) };
-            format!("{}{note}\n{}", fact.label, fact.lines.iter().map(|line| format!("  {line}")).collect::<Vec<_>>().join("\n"))
-        };
-        code(title, "", &held.iter().map(headed).collect::<Vec<_>>().join("\n\n"))
-    });
-    fit(facts("", rows).into_iter().chain(lists))
+    fit(super::plain::PluginGroup::ALL.into_iter().filter_map(|group| {
+        let held = said.iter().filter(|fact| fact.group == group);
+        let items: Vec<ReviewMetaItem> = held.map(|fact| ReviewMetaItem { label: fact.label.to_owned(), value: fact.value(), note: fact.note.to_owned() }).collect();
+        (!items.is_empty()).then(|| ReviewBlock::Meta(ReviewMeta { title: group.title().to_owned(), items }))
+    }))
+}
+
+/// Whether any fact of `blocks` was cut to fit.
+pub(crate) fn facts_cut(blocks: &[ReviewBlock]) -> bool {
+    blocks.iter().any(|block| matches!(block, ReviewBlock::Meta(m) if m.items.iter().any(|item| item.value.ends_with(TRUNCATED))))
 }
 
 /// An outcome Hive proposes: where, what, and what it says it is.

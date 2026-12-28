@@ -4,7 +4,7 @@ import type { Row } from "@pill/sync";
 import { activePartIds } from "./when";
 import { isLinkSpendPart } from "./spendApproval";
 import { isCardApprovalPart } from "./cardApproval";
-import { primaryLabel } from "./native";
+import { pluginAsked, primaryLabel } from "./native";
 import { isLockedSpendPart } from "./vaultLocked";
 import { initialOf, modelAnswer, modelAnswerWords, setupTicks } from "./askEdits";
 
@@ -32,10 +32,11 @@ export const APPROVABLE = ["approve", "sign_off", "draft", "change", "spend"];
 export const REVIEW_FIRST: readonly string[] = ["outward_draft", "preflight_approval", "secret_lease", "vault_unlock"];
 
 /**
- * Whether a part is one of those, a purchase whose yes is the Vault password (`vaultLocked.ts`), or a share's approval: a
- * public link's terms, and its password, are read on its ask.
+ * Whether a part is one of those, a purchase whose yes is the Vault password (`vaultLocked.ts`), a share's approval (a
+ * public link's terms, and its password, are read on its ask), or a plugin of the member's own to approve: what it may
+ * do is read first (the owner's word, 26 Dec 2026). Adding one in test lets no agent use it, so that is ticked.
  */
-export const reviewFirst = (p: Row): boolean => REVIEW_FIRST.includes(str((p.spec as Row | undefined)?.kind)) || isLockedSpendPart(p) || isCardApprovalPart(p);
+export const reviewFirst = (p: Row): boolean => REVIEW_FIRST.includes(str((p.spec as Row | undefined)?.kind)) || isLockedSpendPart(p) || isCardApprovalPart(p) || pluginAsked(p) === "approve";
 
 const kindOf = (p: Row) => str((p.spec as Row | undefined)?.kind);
 
@@ -88,7 +89,7 @@ export function recommendationOf(p: Row): { value: Row; label: string } | null {
  * open or close a follow-up (the card opens instead). */
 export function approvablePart(ask: Row): Row | null {
   // A spend approved in Link is approved there, never by a yes here (`spendApproval.ts`).
-  const part = openAsked(ask).find((p) => APPROVABLE.includes(kindOf(p)) && !isLinkSpendPart(p) && !isLockedSpendPart(p));
+  const part = openAsked(ask).find((p) => APPROVABLE.includes(kindOf(p)) && !isLinkSpendPart(p) && !reviewFirst(p));
   // A proposed project asked from a sealed side, or that an older hub makes more of, is read on its ask first.
   if (part && !setupTicks(part)) return null;
   return part && branchesStay(ask, new Map([[str(part.id), { kind: "yes" }]])) ? part : null;

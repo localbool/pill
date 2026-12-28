@@ -34,7 +34,7 @@ import { madeAt } from "../seen";
 import { AskMoreMenu } from "./DismissAsk";
 import { ShownOnce } from "./ShownOnce";
 import { rowRewrites } from "./held";
-import { CONNECT_ROW, SECRET_ROW, SHARE_ROW } from "./rowAnswer";
+import { CONNECT_ROW, PLUGIN_ROW, SECRET_ROW, SHARE_ROW } from "./rowAnswer";
 import { UNLOCK_ROW } from "./vaultLocked";
 import type { RowAnswer } from "./rowAnswer";
 import { noticeLead } from "./rowAnswer";
@@ -515,6 +515,9 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
                   </Show>
                   <Show when={why() === SHARE_ROW}>
                     <Ic i="i-link" class="ic s akr-key" />
+                  </Show>
+                  <Show when={why() === PLUGIN_ROW}>
+                    <Ic i="i-plugin" class="ic s akr-key" />
                   </Show>
                   {why()}
                 </span>

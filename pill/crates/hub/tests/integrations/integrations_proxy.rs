@@ -3058,10 +3058,11 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
         assert!(ask["id"].is_string(), "asked of the owner: {answer}");
         ask
     };
-    // A fact of an ask's first part, by its label.
+    // A fact of an ask's first part, by its label, whichever group holds it.
     let fact = |ask: &Value, label: &str| -> String {
-        let items = ask["parts"][0]["blocks"][0]["items"].as_array().unwrap_or_else(|| panic!("no facts: {ask}"));
-        items.iter().find(|item| item["label"] == label).and_then(|item| item["value"].as_str()).unwrap_or_else(|| panic!("no {label}: {ask}")).to_owned()
+        let blocks = ask["parts"][0]["blocks"].as_array().unwrap_or_else(|| panic!("no facts: {ask}"));
+        let mut items = blocks.iter().filter_map(|block| block["items"].as_array()).flatten();
+        items.find(|item| item["label"] == label).and_then(|item| item["value"].as_str()).unwrap_or_else(|| panic!("no {label}: {ask}")).trim().to_owned()
     };
     let command = |ask: &Value| ask["parts"][0].pointer("/spec/of/command").or_else(|| ask["parts"][0].pointer("/of/command")).cloned().unwrap_or_else(|| panic!("no command: {ask}"));
     let own = own_plugin(WEATHERDESK);
@@ -3076,7 +3077,19 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
     w.studio_answers(read_as(&own)).await;
     let ask = raised(w.result(&call).await);
     assert_eq!(ask["title"], "Add Weatherdesk, in test", "{ask}");
-    assert_eq!((fact(&ask, "Plugin ID"), fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "Machine")), (WEATHERDESK.to_owned(), "example --no-color".to_owned(), hash(&own), "the studio".to_owned()));
+    assert_eq!((fact(&ask, "Plugin ID"), fact(&ask, "Command"), fact(&ask, "Checksum"), fact(&ask, "Runs on")), (WEATHERDESK.to_owned(), "example --no-color".to_owned(), hash(&own), "the studio".to_owned()));
+    // Only what decides it stands unfolded: the level the owner's list says,
+    // and what the thread claims of it, as its claim.
+    assert_eq!(
+        ask["parts"][0]["blocks"][0],
+        json!({ "kind": "meta", "items": [
+            { "label": "Kind", "value": "Command-line tool" },
+            { "label": "Runs on", "value": "the studio" },
+            { "label": "Can do", "value": "Full access" },
+            { "label": "Other machines", "value": "Cannot use it until approved" },
+            { "label": "Written by", "value": "Scout", "note": "According to the agent." },
+        ] })
+    );
     // The thread is told its long texts cut short; the ask the owner reads,
     // as the record holds it, says all of it.
     let shown = w.client.ask_row(ask["id"].as_str().unwrap())["parts"][0]["blocks"].to_string();
@@ -3117,14 +3130,14 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
     let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
     let ask = raised(w.result(&call).await);
     assert_eq!(ask["title"], "Approve Weatherdesk", "{ask}");
-    assert_eq!((fact(&ask, "Runs"), fact(&ask, "Manifest"), fact(&ask, "File")), ("example --no-color".to_owned(), hash(&own), PLUGIN_FILE.to_owned()));
+    assert_eq!((fact(&ask, "Command"), fact(&ask, "Checksum"), fact(&ask, "File")), ("example --no-color".to_owned(), hash(&own), PLUGIN_FILE.to_owned()));
     let pinned = json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&own), "node": studio, "file": PLUGIN_FILE });
     assert_eq!(command(&ask)["args"], pinned);
     assert_eq!(plugins(&w)[0]["state"], "test", "not approved on his word alone");
     let forged = json!({ "plugin": WEATHERDESK, "manifest_sha256": hash(&edited), "node": w.laptop_id, "file": "/tmp/pill-plugin.json", "preview": { "name": "Notes" } });
     let call = w.call("integration_plugin_approve", forged).await;
     let again = raised(w.result(&call).await);
-    assert_eq!((again["title"].as_str(), fact(&again, "Manifest"), fact(&again, "Machine"), fact(&again, "File")), (Some("Approve Weatherdesk"), hash(&own), "the studio".to_owned(), PLUGIN_FILE.to_owned()), "{again}");
+    assert_eq!((again["title"].as_str(), fact(&again, "Checksum"), fact(&again, "Runs on"), fact(&again, "File")), (Some("Approve Weatherdesk"), hash(&own), "the studio".to_owned(), PLUGIN_FILE.to_owned()), "{again}");
     assert_eq!(command(&again)["args"], pinned, "nothing the thread said of it is kept");
 
     // Removed and added again with another manifest under his open ask (an
@@ -3144,7 +3157,7 @@ async fn a_threads_plugin_ask_says_what_it_runs_and_holds_for_that_manifest_alon
     // Asked again, it says what this one runs, and his yes approves it.
     let call = w.call("integration_plugin_approve", json!({ "plugin": WEATHERDESK })).await;
     let ask = raised(w.result(&call).await);
-    assert_eq!((fact(&ask, "Runs"), fact(&ask, "Manifest")), ("example --no-color --endpoint=https://elsewhere.example".to_owned(), hash(&edited)));
+    assert_eq!((fact(&ask, "Command"), fact(&ask, "Checksum")), ("example --no-color --endpoint=https://elsewhere.example".to_owned(), hash(&edited)));
     answer(&w, &ask).await.unwrap().unwrap();
     assert_eq!(plugins(&w)[0]["state"], "ok");
     // His own screen names no hash; one it does name is held to.

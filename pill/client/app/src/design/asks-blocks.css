@@ -74,6 +74,14 @@
 .rbk-kv dt{min-width:0;overflow-wrap:anywhere}
 .rbk-kv dd{display:grid;gap:2px}
 
+/* A plugin of the member's own to add or approve (PluginAsk.tsx): the facts that decide it as Settings' Approve has them,
+   Other machines on one line, then its technical details behind one line (integrations.css, .um-int-tech). */
+.rbk-plg{display:grid;grid-template-columns:minmax(0,1fr);gap:8px;min-width:0}
+.rbk-plg .u-facts{--u-facts-k:120px}
+/* Its facts stand 24px under the question, and 16px under who asks on a card. */
+.akq-b>.rbks:has(>.rbk-plg){margin-top:0}
+.ask .rbks:has(>.rbk-plg){margin-top:-4px}
+
 /* A link: a row to open, its site under its title. */
 .rbk-link{display:flex;align-items:center;gap:10px;max-width:520px;padding:10px 12px;border-radius:var(--u-r-panel);background:var(--step);color:var(--u-text);text-decoration:none}
 .rbk-link>.ic{flex:none;color:var(--u-text-2)}

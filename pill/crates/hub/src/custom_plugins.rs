@@ -31,7 +31,7 @@ use std::sync::{Arc, RwLock};
 
 use pill_plugin::integration::{placeholders, AuthFlow, AuthWay, FieldType, IntegrationInstead, IntegrationManifest, OauthScopes, RemoteMcpClientRegistration, RuntimeMode};
 use pill_proto::integrations_exec::{is_reserved_built_in_id, reserved_id_refused, MAX_PLUGIN_MANIFEST_BYTES};
-use pill_proto::{CapabilityTier, NodeId, PluginDownload, PluginEgressPort, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
+use pill_proto::{CapabilityTier, NodeId, PluginAskPreview, PluginDownload, PluginEgressPort, PluginExecution, PluginInstallPlan, PluginSetupStep, PluginSetupValue, PluginSignIn, PluginSignInScopes, PluginTriggerRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -1014,6 +1014,50 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     written
 }
 
+/// The most a plugin may do of the levels it offers; none where it offers
+/// none.
+fn most_offered(entry: &Entry) -> Option<CapabilityTier> {
+    entry.offered_tiers().into_iter().max()
+}
+
+/// The host of each of a hosted server's addresses, as the hub calls it: in
+/// small letters, its port where it is not 443's, each once, in order. One a
+/// setup field is part of, or that names no plain host, as it is written.
+fn hosts_of(run: &PluginExecution) -> Vec<String> {
+    let servers: Vec<&String> = if run.remote_mcp_servers.is_empty() { run.remote_mcp_url.iter().collect() } else { run.remote_mcp_servers.iter().collect() };
+    let mut hosts: Vec<String> = Vec::new();
+    for url in servers {
+        let written = url.split_once("://").map_or(url.as_str(), |(_, rest)| rest).split(['/', '?', '#']).next().unwrap_or_default();
+        let called = url.parse::<hyper::Uri>().ok().and_then(|uri| uri.authority().filter(|authority| !authority.as_str().contains('@')).map(|authority| match authority.port_u16().filter(|port| *port != 443) {
+            Some(port) => format!("{}:{port}", authority.host().to_ascii_lowercase()),
+            None => authority.host().to_ascii_lowercase(),
+        }));
+        let host = called.unwrap_or_else(|| written.to_owned());
+        if !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
+/// What a member's ask to add or approve a plugin says of it, as the hub
+/// read it: its name, where its file is and what it runs, and the level and
+/// the network the owner's list says of it ([`plugin_row`]).
+pub fn ask_preview(entry: &Entry, node: NodeId, file: String, manifest_sha256: String) -> PluginAskPreview {
+    let execution = execution_of(&entry.manifest);
+    PluginAskPreview {
+        name: entry.manifest.name.clone(),
+        id: entry.id.clone(),
+        node,
+        file,
+        manifest_sha256,
+        level: most_offered(entry),
+        offline: crate::integrations::runs_offline(&entry.manifest),
+        hosts: hosts_of(&execution),
+        execution,
+    }
+}
+
 /// One plugin as `integration.catalog`'s `plugins[]` gives it, as Settings
 /// reads it (`PluginRow`): its words from its kept manifest, where it is,
 /// how it stands, and the levels it offers.
@@ -1021,11 +1065,7 @@ pub fn plugin_row(plugin: &StoredCustomPlugin, entry: &Entry, owner: bool) -> Va
     let manifest = &entry.manifest;
     let raw = &entry.raw.read();
     let levels: Vec<&'static str> = entry.offered_tiers().iter().map(|tier| tier.as_str()).collect();
-    let most = entry.offered_tiers().into_iter().max_by_key(|tier| match tier {
-        CapabilityTier::ReadOnly => 0,
-        CapabilityTier::Standard => 1,
-        CapabilityTier::Admin => 2,
-    });
+    let most = most_offered(entry);
     let mut row = json!({
         "id": plugin.id,
         "name": manifest.name,
@@ -2408,5 +2448,19 @@ mod tests {
             assert_eq!(plugins.for_agents().get(ID).unwrap().manifest.runtime.args, ["--quiet"]);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A member's ask says the level and the network the owner's list says,
+    /// and the hosts a hosted server's addresses are called at.
+    #[test]
+    fn an_asks_preview_says_what_the_owners_list_does() {
+        let hosted = |url: Option<&str>, servers: &[&str]| hosts_of(&PluginExecution { remote_mcp_url: url.map(Into::into), remote_mcp_servers: servers.iter().map(|url| (*url).to_owned()).collect(), ..PluginExecution::default() });
+        assert_eq!(hosted(Some("https://MCP.Weather.example/mcp"), &[]), ["mcp.weather.example"]);
+        assert_eq!(hosted(Some("https://mcp.weather.example:443/mcp"), &[]), ["mcp.weather.example"]);
+        assert_eq!(hosted(Some("https://mcp.weather.example:8443"), &[]), ["mcp.weather.example:8443"]);
+        assert_eq!(hosted(Some("https://github.com@elsewhere.example/mcp"), &[]), ["github.com@elsewhere.example"], "whole, never the name it poses as");
+        assert_eq!(hosted(Some("https://{endpoint}/mcp"), &[]), ["{endpoint}"]);
+        assert_eq!(hosted(Some("https://a.example/1"), &["https://a.example/1", "https://a.example/2", "https://b.example/"]), ["a.example", "b.example"], "each once");
+        assert_eq!(hosted(None, &[]), Vec::<String>::new());
     }
 }

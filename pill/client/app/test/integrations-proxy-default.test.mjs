@@ -59,6 +59,7 @@ const byId = (id) => CAT.find((e) => e.id === id);
 const A = await loadTsx("settings/integrations/AccessSheet", { "./catalog": C, "../../ui": { str }, "../../shell/refusals": { plainWords: (r, f) => r || f } });
 const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A });
 const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D });
+const M = await load("settings/integrations/pluginMachine", { "./api": "const hostBlocked = () => 'unknown', hostConnected = () => undefined, nodeCapabilities = () => undefined, sandboxesIntegrations = () => false;" });
 const W = await loadTsx("settings/integrations/PluginRuns");
 const R = await loadTsx("settings/integrations/AccessRequestCard", { "./catalog": C, "./Detail": D, "../../shell/refusals": { plainWords: (r, f) => r || f } });
 
@@ -129,14 +130,14 @@ test("m4: a plugin whose machine is gone is shut, whatever its mode; an MCP serv
   const yes = () => true;
   const no = () => false;
   for (const mode of ["stdio_mcp", "cli"]) {
-    assert.equal(G.pluginLetsIn({ runs: runs(mode) }, "gone", listed, true, yes), false, `${mode}: gone once the machines have come`);
-    assert.deepEqual(D.othersGate(["gone"], (n) => G.pluginLetsIn({ runs: runs(mode) }, n, listed, true, yes)), { open: false, cannot: ["gone"] }, mode);
+    assert.equal(M.pluginLetsIn({ runs: runs(mode) }, "gone", listed, true, yes), false, `${mode}: gone once the machines have come`);
+    assert.deepEqual(D.othersGate(["gone"], (n) => M.pluginLetsIn({ runs: runs(mode) }, n, listed, true, yes)), { open: false, cannot: ["gone"] }, mode);
   }
-  assert.equal(G.pluginLetsIn({ runs: runs("stdio_mcp") }, "m", listed, true, no), true, "an MCP server on a machine still here needs no sandbox");
-  assert.equal(G.pluginLetsIn({ runs: runs("cli") }, "m", listed, true, no), false, "a tool waits on its machine's sandbox");
-  assert.equal(G.pluginLetsIn({ runs: runs("cli") }, "m", listed, true, yes), true);
+  assert.equal(M.pluginLetsIn({ runs: runs("stdio_mcp") }, "m", listed, true, no), true, "an MCP server on a machine still here needs no sandbox");
+  assert.equal(M.pluginLetsIn({ runs: runs("cli") }, "m", listed, true, no), false, "a tool waits on its machine's sandbox");
+  assert.equal(M.pluginLetsIn({ runs: runs("cli") }, "m", listed, true, yes), true);
   // Before the machines have come, an unlisted machine is not yet gone.
-  assert.equal(G.pluginLetsIn({ runs: runs("stdio_mcp") }, "x", [], false, no), true);
+  assert.equal(M.pluginLetsIn({ runs: runs("stdio_mcp") }, "x", [], false, no), true);
   // The page reads the gate through it, and a shut gate's machine that is gone is said as gone.
   assert.match(plugin, /othersGate\(hosts\(\), \(n\) => pluginLetsIn\(p\(\), n, machines\(\), machines\.loaded\(\), sandboxesIntegrations\)\)/);
   assert.match(plugin, /const gone = !m && machines\.loaded\(\);/);
@@ -148,7 +149,7 @@ test("m4: a plugin whose machine is gone is shut, whatever its mode; an MCP serv
 
 test("r1: a hosted plugin's Other machines fact is the hub's call for every machine, never 'through' a machine", () => {
   const hosted = runs("remote_mcp", { remote_mcp_url: "https://mcp.example.com", network_hosts: ["api.example.com"] });
-  for (const at of ["on", "off", "test"]) assert.deepEqual(others(hosted, at), [{ k: "Access", v: W.HOSTED_EVERYWHERE }], "no hosts a call from another machine reaches");
+  for (const [at, v] of [["on", W.HOSTED_EVERYWHERE], ["off", W.HOSTED_EVERYWHERE], ["test", "Cannot use it until approved"]]) assert.deepEqual(others(hosted, at), [{ k: "Access", v }], "no hosts a call from another machine reaches");
   assert.equal(W.HOSTED_EVERYWHERE, "Hosted server, all machines");
   assert.doesNotMatch(W.HOSTED_EVERYWHERE, /through|\u00b7/);
 });

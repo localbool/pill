@@ -63,6 +63,15 @@ const D = await loadTsx("settings/integrations/Detail", { "./catalog": C, "../..
 const P = await loadTsx("settings/integrations/Profile", { "./catalog": C, "../../ui": { str }, "./AccessSheet": A, "./Detail": D });
 const R = await loadTsx("settings/integrations/TriggerRoutineSheet", { "./catalog": C, "./AccessSheet": A });
 const G = await loadTsx("settings/integrations/PluginDetail", { "./catalog": C, "./AccessSheet": A, "./Detail": D, "./PluginRuns": await loadTsx("settings/integrations/PluginRuns", { "./catalog": C }) });
+/** The plugin's machine's gate, over what api.ts says of a machine (`caps`, by its id). */
+const machineGate = (caps = {}) => {
+  globalThis.__pluginGateCaps = caps;
+  return load("settings/integrations/pluginMachine", {
+    // As api.ts says them (integrations-wave-b-wire.test.mjs holds its own).
+    "./api": `const caps = globalThis.__pluginGateCaps, nodeCapabilities = (n) => caps[n], sandboxesIntegrations = (n) => caps[n]?.sandboxes_integrations === true, hostConnected = (m) => (m && m.heard !== false ? m.connected : undefined), hostBlocked = (c, connected) => (connected === false || c?.online === false ? "offline" : c ? "cannot" : "unknown");`,
+  });
+};
+const M = await machineGate();
 
 const FILES = ["Detail", "Profile", "AccessSheet", "TriggerRoutineSheet", "PluginDetail"].map((f) => `settings/integrations/${f}.tsx`);
 const ALL = FILES.map((f) => [f, source(f)]);
@@ -99,8 +108,8 @@ test("Ruling 42: the switch is drawn only where every machine that keeps it hold
   assert.equal(D.entryLetsIn(cli, "n1", ms, true, held("offline")), false, "a networked one, or one an older hub says nothing of");
   assert.equal(D.entryLetsIn(pandoc, "n1", ms, true, held("none")), false);
   assert.equal(D.entryLetsIn(pandoc, "gone", ms, true, held("all")), false);
-  assert.equal(G.pluginLetsIn({ runs: { mode: "cli", offline: true } }, "n1", ms, true, held("offline")), true, "a plugin alike");
-  assert.equal(G.pluginLetsIn({ runs: { mode: "cli" } }, "n1", ms, true, held("offline")), false);
+  assert.equal(M.pluginLetsIn({ runs: { mode: "cli", offline: true } }, "n1", ms, true, held("offline")), true, "a plugin alike");
+  assert.equal(M.pluginLetsIn({ runs: { mode: "cli" } }, "n1", ms, true, held("offline")), false);
   assert.equal(D.entryLetsIn(mcp, "unheard", ms, false, () => undefined), true, "before the machines have come, never said gone");
   // Where the gate is shut the switch is drawn off and disabled (one already on can still be turned off), with the
   // honest sentence under it, muted.
@@ -1027,6 +1036,9 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   };
   assert.equal(W.runLine(runs), "example --no-color --api-url=https://api.example.com 'two words'");
   assert.equal(W.shellWord("it's"), `'it'\\''s'`);
+  // What Pill fills in stands without quotes, as the hub writes it in an ask; what a shell would open out keeps them.
+  for (const filled of ["--after={cursor}", "{param:page}", "{config.settings.base_url}/v1"]) assert.equal(W.shellWord(filled), filled);
+  for (const quoted of ["{a,b}", "{1..3}", "{}", "{a", "a}", "{a{b}}", "{two words}"]) assert.equal(W.shellWord(quoted), `'${quoted}'`);
   // m-c: a control, bidi or zero-width character is shown as an escape, never drawn (or reordering what follows).
   assert.equal(W.visible("a\u202eb\u200bc\u0007d\u0085e"), "a\\u{202e}b\\u{200b}c\\u{7}d\\u{85}e");
   assert.equal(W.shellWord("--name=\u202etxt.exe"), "'--name=\\u{202e}txt.exe'");
@@ -1169,7 +1181,8 @@ test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and 
   }
   // The owner's own off needs no reason; a hosted server is the hub's call for every machine, whatever else is so.
   assert.deepEqual(says("off", "Mac mini", cli, "cannot"), { v: "Cannot use it" });
-  for (const at of ["on", "off", "test"]) assert.deepEqual(says(at, "Mac mini", hosted, "cannot"), { v: W.HOSTED_EVERYWHERE });
+  for (const at of ["on", "off"]) assert.deepEqual(says(at, "Mac mini", hosted, "cannot"), { v: W.HOSTED_EVERYWHERE });
+  assert.deepEqual(says("test", "Mac mini", hosted, "cannot"), { v: "Cannot use it until approved" }, "in test no agent may use it, whatever runs it");
   // Where it runs: its machine, or a hosted server's host; one with none is said as it is written, unseen characters shown.
   assert.deepEqual([W.runsOn(cli, "Mac mini"), W.runsOn(undefined, "Mac mini"), W.runsOn(hosted, "Mac mini")], ["Mac mini", "Mac mini", "mcp.example.com:8443"]);
   const at = (...urls) => W.runsOn({ mode: "remote_mcp", remote_mcp_url: urls[0], ...(urls.length > 1 ? { remote_mcp_servers: urls } : {}) }, "x");
@@ -1187,7 +1200,8 @@ test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and 
   const facts = (o, shut) => G.approveFacts(p(o), "Mac mini", shut).map((f) => [f.k, f.v, ...(f.help ? [f.help] : [])]);
   assert.deepEqual(facts({}), [["Kind", "Command-line tool"], ["Runs on", "Mac mini"], ["Can do", "Reads and makes changes"], ["Other machines", "Can use it through Mac mini"]]);
   assert.deepEqual(facts({}, "cannot").at(-1), ["Other machines", "Cannot use it yet", "Not supported on Mac mini."]);
-  assert.deepEqual(facts({ type: "mcp", level: "admin", runs: hosted }), [["Kind", "MCP server"], ["Runs on", "mcp.example.com:8443"], ["Can do", "Full access"]]);
+  assert.deepEqual(facts({ type: "mcp", level: "admin", runs: hosted }), [["Kind", "MCP server"], ["Runs on", "mcp.example.com:8443"], ["Can do", "Full access"], ["Other machines", W.HOSTED_OTHERS]]);
+  assert.deepEqual(facts({ runs: hosted }, "cannot").at(-1), ["Other machines", "Can use it"], "it asks nothing of a machine");
   assert.deepEqual(facts({ level: undefined, runs: undefined }), [["Kind", "Command-line tool"], ["Runs on", "Mac mini"]]);
 });
 
@@ -1199,20 +1213,14 @@ test("R1-P2-1: other machines, in test and approved, for each way the plugin's m
     "./AccessSheet": A,
     "./Detail": D,
     "./PluginRuns": W,
-    // As api.ts says them (integrations-wave-b-wire.test.mjs holds its own).
-    "./api": {
-      nodeCapabilities: (n) => caps[n],
-      sandboxesIntegrations: (n) => caps[n]?.sandboxes_integrations === true,
-      hostConnected: (m) => (m && m.heard !== false ? m.connected : undefined),
-      hostBlocked: (c, connected) => (connected === false || c?.online === false ? "offline" : c ? "cannot" : "unknown"),
-    },
   });
+  const M = await machineGate(caps);
   const machines = [mac("can", "Mac mini"), mac("cannot", "Mac mini"), mac("offline", "Mac mini", false), mac("unknown", "Mac mini")];
   const conn = { id: "k" };
   /** What the page's details and Approve's confirm say of a plugin on `node`, and whether Approve is offered. */
   const said = (state, node, k) => {
     const p = { id: "x", name: "X", line: "", type: "cli", state, node, level: "standard", runs: { mode: "cli", args: [] } };
-    const shut = G.pluginShut(p, node, machines, true);
+    const shut = M.pluginShut(p, node, machines, true);
     const { v, help } = W.otherMachinesSays(G.pluginOthersAt(p, true, k), "Mac mini", p.runs, shut);
     const f = G.approveFacts(p, "Mac mini", shut).find((x) => x.k === "Other machines");
     return { page: [v, help], confirm: [f.v, f.help], fault: C.pluginHealth(p, machines).fault };
@@ -1297,6 +1305,11 @@ test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports
   assert.deepEqual([args(fact(polls, "What it runs: Triggers").v), args(fact(polls, "Sign-in: Steps").v)], [["list_storms", '{"city":"Oslo",', '"near":["a",', '"b"]}'], ["whoami", "{}"]], "the call's own words are code, broken between its fields; \"Calls\" is not");
   // On a phone it stacks as the facts around it do, whatever it installs.
   assert.equal(fact(polls, "What it runs: Installs").long, true);
+  // What a package is held to is named, as an ask names it: never more of what is above it.
+  const held = fact({ ...base, install: { strategy: "uv", package: "mailroom", version: "2.0", downloads: [], constraints: ["numpy<3", "lxml>=5"] } }, "What it runs: Installs").v;
+  assert.equal(says(held), "Python package mailroom==2.0, with uvHeld tonumpy<3lxml>=5");
+  assert.equal(says(all(held, "um-int-runs-k")), "Held to");
+  assert.match(readFileSync(new URL("../../../crates/record/src/reduce/plain.rs", import.meta.url), "utf8"), /Head\("Held to"\.to_owned\(\)\)/);
   const hostedPolls = { ...polls, mode: "remote_mcp", command: undefined, args: [], remote_mcp_url: "https://mcp.example.com" };
   assert.equal(says(fact(hostedPolls, "What it runs: Triggers").v), says(fact(polls, "What it runs: Triggers").v), "hosted, the same");
   assert.deepEqual(args(fact(base, "Plugin file: File", { file: "/Users/sam/x-y/pill-plugin.json" }).v), ["/", "Users/", "sam/", "x-y/", "pill-plugin.json"]);
@@ -1322,7 +1335,7 @@ test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports
   assert.equal(fact({ ...mail, network_hosts: [] }, "Network", inTest).v, W.NETWORK_NONE);
   // A hosted server is the hub's own call: none of the three is its to have.
   const hosted = { ...mail, mode: "remote_mcp", remote_mcp_url: "https://mcp.example.com" };
-  assert.deepEqual([keys(hosted, inTest).filter((k) => FULL.slice(5, 9).includes(k)), fact(hosted, "Access", inTest).v], [["Access"], W.HOSTED_EVERYWHERE]);
+  assert.deepEqual([keys(hosted, inTest).filter((k) => FULL.slice(5, 9).includes(k)), fact(hosted, "Access", inTest).v, fact(hosted, "Access").v], [["Access"], "Cannot use it until approved", W.HOSTED_EVERYWHERE]);
   // What each says, the same everywhere it is said.
   for (const o of [{}, inTest, off, shut]) {
     const helpers = fact(mail, "Helper programs", o).v;
@@ -1405,9 +1418,9 @@ test("#25724: a plugin's own switch for other machines and sandboxes, as an inte
   assert.equal(G.pluginHosted({ type: "cli" }), false);
   // The hub's rule (`integration.update` takes the owner's word; a tool's run from elsewhere is always held in its
   // machine's sandbox, an MCP server kept to its own machine runs unconfined): only a tool waits on the sandbox.
-  assert.equal(G.pluginNeedsSandbox({ runs: runs("cli", false) }), true);
-  assert.equal(G.pluginNeedsSandbox({}), true);
-  assert.equal(G.pluginNeedsSandbox({ runs: runs("stdio_mcp", false) }), false);
+  assert.equal(M.pluginNeedsSandbox({ runs: runs("cli", false) }), true);
+  assert.equal(M.pluginNeedsSandbox({}), true);
+  assert.equal(M.pluginNeedsSandbox({ runs: runs("stdio_mcp", false) }), false);
   assert.match(plugin, /const gate = \(\) => othersGate\(hosts\(\), \(n\) => pluginLetsIn\(p\(\), n, machines\(\), machines\.loaded\(\), sandboxesIntegrations\)\);/);
   // Drawn once approved and connected, on a machine of the owner's; shut, it is off and cannot be turned on, and one
   // already on can still be turned off.

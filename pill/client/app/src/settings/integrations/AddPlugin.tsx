@@ -19,7 +19,7 @@ import type { GoTo } from "../areaPage";
 import { PLUGINS_NOT_HERE, hereMachine, pluginAdd, pluginCheck, readRuns, reloadCatalog, useListsPlugins, useMachines } from "./api";
 import { categoryOf, machineIn, machineName } from "./catalog";
 import { TechnicalDetails, runsOn } from "./PluginRuns";
-import { pluginShut } from "./PluginDetail";
+import { pluginShut } from "./pluginMachine";
 import { IntegrationIcon } from "./parts";
 import { parsePluginIcon } from "./iconParse";
 import type { PluginRuns } from "./types";

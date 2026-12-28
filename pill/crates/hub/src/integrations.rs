@@ -10365,8 +10365,8 @@ pub async fn run_setup_step(way: &WayIn, actor: &Actor, command: &Command) -> Re
 /// alone. One already added or connected, or on a machine this thread may
 /// not see, is refused.
 pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &mut Command) -> Result<(), Rejected> {
-    use crate::custom_plugins::{custom_entry_as, execution_of, pin_matches, sha256_of, Leniency};
-    use pill_proto::PluginAskPreview;
+    use crate::custom_plugins::{ask_preview, custom_entry_as, pin_matches, sha256_of, Leniency};
+    use pill_proto::{PLUGIN_CLAIM, PLUGIN_CLAIM_NONE};
     setup_thread_owner(way, thread).await.map_err(Rejected::not_allowed)?;
     // What only the hub fills in is never read from the thread's call.
     if let Command::IntegrationPluginAdd(add) = command {
@@ -10433,18 +10433,11 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
             let manifest_sha256 = sha256_of(&read.manifest_json);
             add.pinned_sha256 = Some(manifest_sha256.clone());
             add.canonical_file = Some(read.canonical_file.clone());
-            add.preview = Some(Box::new(PluginAskPreview {
-                name: read.entry.manifest.name.clone(),
-                id: read.entry.id.clone(),
-                node: read.node,
-                file: read.canonical_file,
-                manifest_sha256,
-                execution: execution_of(&read.entry.manifest),
-            }));
+            add.preview = Some(Box::new(ask_preview(&read.entry, read.node, read.canonical_file, manifest_sha256)));
             // What the thread says of it is its claim, said as such in the
             // member's ask and kept so.
-            let claim = |said: &str| -> String { format!("agent's word: {said}").chars().take(PLUGIN_FROM_MOST).collect() };
-            add.from = Some(claim(add.from.as_deref().unwrap_or("an agent's ask")));
+            let claim = |said: &str| -> String { format!("{PLUGIN_CLAIM}{said}").chars().take(PLUGIN_FROM_MOST).collect() };
+            add.from = Some(claim(add.from.as_deref().unwrap_or(PLUGIN_CLAIM_NONE)));
             add.written_by = add.written_by.as_deref().map(claim);
         }
         Command::IntegrationPluginApprove(named) => match plugin_named(way, &json!({ "plugin": named.plugin }))? {
@@ -10458,14 +10451,7 @@ pub async fn check_thread_setup_step(way: &WayIn, thread: &ThreadId, command: &m
                 named.manifest_sha256 = Some(plugin.manifest_sha256.clone());
                 named.node = Some(plugin.node.clone());
                 named.file = Some(plugin.file.clone());
-                named.preview = Some(Box::new(PluginAskPreview {
-                    name: entry.manifest.name.clone(),
-                    id: plugin.id,
-                    node: plugin.node,
-                    file: plugin.file,
-                    manifest_sha256: plugin.manifest_sha256,
-                    execution: execution_of(&entry.manifest),
-                }));
+                named.preview = Some(Box::new(ask_preview(&entry, plugin.node, plugin.file, plugin.manifest_sha256)));
             }
             Err((id, why)) => return Err(Rejected::invalid(format!("{id} no longer passes its checks ({why}): remove it, then add it again"))),
         },

@@ -2775,7 +2775,7 @@ mod tests {
         assert_eq!(takes, ["file", "from", "manifest_sha256", "node", "written_by"], "a caller still pins the file it checked");
         // Kept without what the hub read, and read back from before the hash
         // was kept.
-        let preview = crate::PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), execution: crate::PluginExecution::default() };
+        let preview = crate::PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, offline: false, hosts: Vec::new(), execution: crate::PluginExecution::default() };
         let shown = crate::IntegrationPluginApprove { plugin: "acme.weather".into(), manifest_sha256: Some("sha256:00".into()), node: Some(preview.node.clone()), file: Some(preview.file.clone()), preview: Some(Box::new(preview)) };
         assert_eq!(serde_json::to_value(&shown).unwrap(), json!({ "plugin": "acme.weather", "manifest_sha256": "sha256:00", "node": "nod_01ARZ3NDEKTSV4RRFFQ69G5F01", "file": "/w/pill-plugin.json" }));
         let before: crate::IntegrationPluginApprove = serde_json::from_value(json!({ "plugin": "acme.weather" })).unwrap();

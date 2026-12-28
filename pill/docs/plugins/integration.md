@@ -3908,6 +3908,11 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   lets them (**Approve** is not offered while the machine is offline or
   gone). If its connection cannot be made, it stays in
   test.
+- **When an agent asks.** An agent asking to add or approve a plugin
+  raises an ask in the Inbox, with the same few facts and the same closed
+  **Technical details**, pinned to the file as it was read. What the agent
+  says of where the plugin came from is said as its own word. Approving
+  always means opening the ask: its row in the list has no tick.
 - **When it no longer passes.** A kept plugin whose text no longer reads,
   no longer matches its hash or no longer passes its checks is listed in
   Settings with an error and why, as an MCP server or command-line tool as
