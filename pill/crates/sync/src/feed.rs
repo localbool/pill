@@ -395,7 +395,8 @@ struct Inner {
     mirror: Mutex<Mirror>,
     /// The revision of the copy, for those who wait for it to move.
     mirror_rev: watch::Sender<Revision>,
-    conns: Mutex<HashMap<u64, Arc<Conn>>>,
+    /// The lines open now, and what a line saying hello must not miss.
+    conns: Mutex<Conns>,
     /// Collections sent whole, as their frames. Locked inside the copy's
     /// lock, never the other way round.
     snapshots: Mutex<Snapshots>,
@@ -415,6 +416,216 @@ struct Inner {
     /// The `secrets.pill.link` form lines served now, at most
     /// [`SECRET_INTAKE_LINES`] at once.
     intake_lines: Arc<Semaphore>,
+}
+
+/// The lines open now, and the devices revoked while a line says hello.
+///
+/// Who a device is takes a read to tell ([`crate::needs::Devices::who`]),
+/// and its line is among the open ones only after it. A device revoked in
+/// between has no line here to cut, so the revoke is noted while any hello
+/// is under way, and each hello is held against what was noted since it
+/// began as its line is let in ([`Handshake::admit`]). All of it is under the
+/// one lock: a revoke either finds the line open or is found by it.
+///
+/// Reads as the map of open lines.
+#[derive(Default)]
+struct Conns {
+    active: HashMap<u64, Arc<Conn>>,
+    /// The hellos under way, each with `revoke_seq` as it began.
+    handshakes: HashMap<u64, u64>,
+    next_handshake: u64,
+    /// Counts the revokes noted.
+    revoke_seq: u64,
+    /// The devices revoked since the oldest hello under way began: which
+    /// revoke was the last, and its reason. Empty while there is none.
+    recent_revokes: HashMap<String, (u64, String)>,
+}
+
+impl std::ops::Deref for Conns {
+    type Target = HashMap<u64, Arc<Conn>>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.active
+    }
+}
+
+impl Conns {
+    fn begin_handshake(&mut self) -> u64 {
+        self.next_handshake += 1;
+        self.handshakes.insert(self.next_handshake, self.revoke_seq);
+        self.next_handshake
+    }
+
+    /// Notes a revoke for the hellos under way, if there are any.
+    fn note_revoke(&mut self, device: &str, reason: &str) {
+        if self.handshakes.is_empty() {
+            return;
+        }
+        self.revoke_seq += 1;
+        self.recent_revokes.insert(device.to_owned(), (self.revoke_seq, reason.to_owned()));
+    }
+
+    /// The hello `id` is over: why `device` was revoked since it began, if
+    /// it was. What no hello still under way could need is let go.
+    fn end_handshake(&mut self, id: u64, device: Option<&str>) -> Option<String> {
+        let began = self.handshakes.remove(&id)?;
+        let revoked = device.and_then(|device| self.recent_revokes.get(device)).filter(|(seq, _)| *seq > began).map(|(_, reason)| reason.clone());
+        match self.handshakes.values().min().copied() {
+            Some(oldest) => self.recent_revokes.retain(|_, (seq, _)| *seq > oldest),
+            None => self.recent_revokes.clear(),
+        }
+        revoked
+    }
+}
+
+/// A hello under way, from before its device is looked up until its line is
+/// let in or refused. Dropped, however that ends (its task aborted too), it
+/// is over.
+struct Handshake<'a> {
+    inner: &'a Arc<Inner>,
+    /// None once it is over.
+    id: Option<u64>,
+}
+
+impl<'a> Handshake<'a> {
+    fn begin(inner: &'a Arc<Inner>) -> Handshake<'a> {
+        let id = locked(&inner.conns).begin_handshake();
+        Handshake { inner, id: Some(id) }
+    }
+
+    /// Lets `conn` in among the open lines, or says why not: its device was
+    /// revoked since the hello began, or the feed is stopping. One not let in
+    /// is counted nowhere and was sent nothing.
+    fn admit(mut self, conn: &Arc<Conn>) -> Result<ConnGuard, (ByeWhy, String)> {
+        let inner = self.inner;
+        let mut conns = locked(&inner.conns);
+        if let Some(reason) = self.id.take().and_then(|id| conns.end_handshake(id, conn.device.as_deref())) {
+            return Err((ByeWhy::Token, reason));
+        }
+        if inner.stopped() {
+            drop(conns);
+            return Err(goodbye(inner));
+        }
+        conns.active.insert(conn.id, conn.clone());
+        Counts::add(&inner.counts.clients, 1);
+        Counts::add(&inner.counts.connected, 1);
+        // Made with the lock held, the last thing here: it takes that lock
+        // itself as it is dropped.
+        Ok(ConnGuard {
+            inner: inner.clone(),
+            conn: conn.clone(),
+            removed: false,
+            unfocused: false,
+            released: false,
+            line_closed: false,
+            disconnected: false,
+        })
+    }
+}
+
+impl Drop for Handshake<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.id.take() {
+            locked(&self.inner.conns).end_handshake(id, None);
+        }
+    }
+}
+
+/// An open line, from being let in until everything kept for it is let go:
+/// each step is taken once, by [`ConnGuard::finish`] as the line ends or,
+/// whichever of them are left, as this is dropped (the line's task aborted
+/// at any wait of it, or a panic in it).
+struct ConnGuard {
+    inner: Arc<Inner>,
+    conn: Arc<Conn>,
+    removed: bool,
+    unfocused: bool,
+    released: bool,
+    line_closed: bool,
+    disconnected: bool,
+}
+
+impl ConnGuard {
+    /// Off the open lines: nothing is broadcast to it any more.
+    fn remove(&mut self) {
+        if !std::mem::replace(&mut self.removed, true) {
+            locked(&self.inner.conns).active.remove(&self.conn.id);
+        }
+    }
+
+    /// A line that closes is no longer a device in use: tells the hub so,
+    /// if the line negotiated notifications and it was not told yet.
+    fn unfocus(&self) -> Option<crate::needs::Fut<'static, ()>> {
+        if self.unfocused || !self.conn.has_feature(pill_proto::notifications::NOTIFICATIONS_FEATURE) {
+            return None;
+        }
+        let (inner, conn) = (self.inner.clone(), self.conn.clone());
+        Some(Box::pin(async move {
+            let unfocus = crate::needs::DeviceNotice::Focus(pill_proto::notifications::Focus { focused: false, surface: None });
+            inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, unfocus).await;
+        }))
+    }
+
+    /// Lets go of the tails it holds, and ends its queue.
+    fn release(&mut self) {
+        if std::mem::replace(&mut self.released, true) {
+            return;
+        }
+        let (inner, conn) = (&self.inner, &self.conn);
+        let held: Vec<ThreadId> = {
+            let mut state = conn.lock();
+            Counts::add(&inner.counts.lagged, state.lagged);
+            state.threads.drain().map(|(thread, _)| thread).collect()
+        };
+        for thread in held {
+            if let Some(tail) = inner.tails.get(&thread) {
+                tail.detach(conn);
+            }
+            inner.tails.release(&thread);
+        }
+        conn.close();
+    }
+
+    /// The rows are told the line closed, its tasks ended, and it is no
+    /// longer counted.
+    fn end(&mut self) {
+        if !std::mem::replace(&mut self.line_closed, true) {
+            self.inner.needs.rows.line_closed(self.conn.id);
+        }
+        if !std::mem::replace(&mut self.disconnected, true) {
+            self.inner.counts.connected.fetch_sub(1, Ordering::Relaxed);
+            let_go_idle_snapshots(&self.inner);
+        }
+    }
+
+    /// The line has ended: every step, in order. Aborted at a wait, the step
+    /// waited on and those after it are the drop's. Borrowed, never taken: the
+    /// guard stays where the line's tasks are dropped before it.
+    async fn finish(&mut self, tasks: &mut JoinSet<()>) {
+        self.remove();
+        if let Some(unfocus) = self.unfocus() {
+            unfocus.await;
+        }
+        self.unfocused = true;
+        self.release();
+        tasks.shutdown().await;
+        // Every read of the line has ended: nothing kept for it alone is
+        // made again after this.
+        self.end();
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.remove();
+        // Best effort: with no runtime left, nobody is there to be told.
+        if let (Some(unfocus), Ok(runtime)) = (self.unfocus(), tokio::runtime::Handle::try_current()) {
+            runtime.spawn(unfocus);
+        }
+        self.unfocused = true;
+        self.release();
+        self.end();
+    }
 }
 
 /// How a frame for one line went ([`Feed::to_lines`]).
@@ -465,7 +676,7 @@ impl Feed {
             mirror: Mutex::new(mirror),
             snapshots: Mutex::new(Snapshots::new(config.snapshot_bytes)),
             mirror_rev: watch::channel(whole.rev).0,
-            conns: Mutex::new(HashMap::new()),
+            conns: Mutex::new(Conns::default()),
             answers: Mutex::new(Answers::default()),
             opened: Mutex::new(Opened::default()),
             times: Mutex::new(times),
@@ -708,14 +919,16 @@ impl Feed {
     /// else waiting for it, and no command of it still waiting its turn is
     /// applied. The hub calls this when it revokes a device (or its
     /// member: once for each of the member's devices). Its next dial is
-    /// refused by [`Devices::who`](crate::needs::Devices::who) as before.
-    /// Returns how many lines were cut.
+    /// refused by [`Devices::who`](crate::needs::Devices::who) as before. A
+    /// line of it still saying hello is not among the open ones yet: it is
+    /// refused with the same `bye` instead of let in, and not counted here.
+    /// Returns how many open lines were cut.
     pub fn revoke(&self, device: &str, reason: &str) -> usize {
-        let conns: Vec<Arc<Conn>> = locked(&self.inner.conns)
-            .values()
-            .filter(|conn| conn.device.as_deref() == Some(device))
-            .cloned()
-            .collect();
+        let conns: Vec<Arc<Conn>> = {
+            let mut conns = locked(&self.inner.conns);
+            conns.note_revoke(device, reason);
+            conns.values().filter(|conn| conn.device.as_deref() == Some(device)).cloned().collect()
+        };
         for conn in &conns {
             conn.cut(reason);
         }
@@ -2210,20 +2423,23 @@ where
         Ok(version) => version,
         Err(why) => return refuse(&inner, &mut socket, ByeWhy::Protocol, &format!("no version of the frames in common: {why}")).await,
     };
+    // From before the device is looked up: revoked from here on, it is not
+    // let in, whatever the look-up says.
+    let handshake = Handshake::begin(&inner);
     let who = match inner.needs.devices.who(hello.token.clone()).await {
         Ok(Some(who)) => who,
-        Ok(None) => return refuse(&inner, &mut socket, ByeWhy::Token, "that token is no paired device's").await,
+        Ok(None) => {
+            drop(handshake);
+            return refuse(&inner, &mut socket, ByeWhy::Token, "that token is no paired device's").await;
+        }
         // The hub could not tell just now: that is no word on the token, so
         // the device is not told to drop it, only to dial again in a while.
         Err(why) => {
+            drop(handshake);
             eprintln!("pill-sync: a device could not be checked: {why}");
             return refuse(&inner, &mut socket, ByeWhy::Stopping, &format!("the hub could not check this device just now: {why}")).await;
         }
     };
-    if inner.stopped() {
-        let (why, reason) = goodbye(&inner);
-        return refuse(&inner, &mut socket, why, &reason).await;
-    }
     // A paired device's: its frames may now be as large as a dictation.
     if let Some(gate) = &gate {
         gate.open();
@@ -2235,8 +2451,6 @@ where
         who.device.clone(),
         inner.limits(),
     ));
-    Counts::add(&inner.counts.clients, 1);
-    Counts::add(&inner.counts.connected, 1);
     let mut features = intersect_features(CLIENT_FEATURES, &hello.features);
     let working_set = features.iter().any(|feature| feature == WORKING_SET_FEATURE);
     // Both said so: a command may carry a file's bytes after its frame, as they are.
@@ -2264,17 +2478,39 @@ where
         hub_key: config.hub_key.clone(),
         hub_e2e_key: config.hub_e2e_key.clone(),
     })));
-    locked(&inner.conns).insert(conn.id, conn.clone());
+    // Followed from before it is let in, so a stop is either seen there or
+    // heard in the loop below.
+    let mut stopping = inner.stopping.subscribe();
+    let mut guard = match handshake.admit(&conn) {
+        Ok(guard) => guard,
+        Err((why, reason)) => {
+            // It took a line's number, which put off letting the snapshots
+            // go for a line that left before it.
+            let_go_idle_snapshots(&inner);
+            return refuse(&inner, &mut socket, why, &reason).await;
+        }
+    };
+    // After the guard, so dropped before it: this task aborted, the line's
+    // own are told to end before the rows hear the line closed.
+    let mut tasks: JoinSet<()> = JoinSet::new();
     let mut health = inner.health_out.subscribe();
-    if let Some(frame) = health.borrow_and_update().clone() {
-        conn.push_kept(frame);
+    if !conn.is_cut() {
+        if let Some(frame) = health.borrow_and_update().clone() {
+            conn.push_kept(frame);
+        }
+        inner.needs.devices.greet(&who.member, &mut |frame| {
+            conn.push_kept(inner.frame(frame));
+        });
     }
-    inner.needs.devices.greet(&who.member, &mut |frame| {
-        conn.push_kept(inner.frame(frame));
-    });
+    // Revoked since it was let in, with nothing written to it yet: it is
+    // refused as one never let in is, no more than a second spent on a client
+    // that reads nothing.
+    if let Some(reason) = conn.take_cut() {
+        let _ = tokio::time::timeout(BYE_WITHIN, refuse(&inner, &mut socket, ByeWhy::Token, &reason)).await;
+        return guard.finish(&mut tasks).await;
+    }
 
     let (sink, mut stream) = socket.split();
-    let mut tasks: JoinSet<()> = JoinSet::new();
     tasks.spawn(write(inner.clone(), conn.clone(), sink));
     let (ordered, waiting) = mpsc::channel::<Waiting>(config.commands_waiting.max(1));
     tasks.spawn(answer_commands(inner.clone(), conn.clone(), waiting));
@@ -2295,7 +2531,6 @@ where
         reads: Arc::new(Semaphore::new(config.reads_at_once.max(1))),
         queued: Arc::new(Semaphore::new(READS_QUEUED_MOST.max(config.reads_at_once.max(1)))),
     };
-    let mut stopping = inner.stopping.subscribe();
     let mut tick = tokio::time::interval(config.warm_every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut heard = Instant::now();
@@ -2305,6 +2540,12 @@ where
     let mut bye: Option<(ByeWhy, String)> = None;
 
     loop {
+        // Looked at ahead of whatever else is ready: nothing more is read
+        // from a device whose access was taken away.
+        if let Some(reason) = conn.take_cut() {
+            bye = Some((ByeWhy::Token, reason));
+            break;
+        }
         tokio::select! {
             message = stream.next() => {
                 heard = Instant::now();
@@ -2404,31 +2645,14 @@ where
         let (code, words) = (close_code(why), close_words(&reason));
         let to = if why == ByeWhy::Updating { locked(&inner.updating).clone() } else { None };
         if conn.push_last(inner.frame(&FeedFrame::Bye(Bye { why, reason, to })), code, words) {
-            let _ = tokio::time::timeout(Duration::from_secs(1), conn.ended()).await;
+            let _ = tokio::time::timeout(BYE_WITHIN, conn.ended()).await;
         }
     }
-    locked(&inner.conns).remove(&conn.id);
-    // A line that closes is no longer a device in use.
-    if conn.has_feature(pill_proto::notifications::NOTIFICATIONS_FEATURE) {
-        let unfocus = crate::needs::DeviceNotice::Focus(pill_proto::notifications::Focus { focused: false, surface: None });
-        inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, unfocus).await;
-    }
-    Counts::add(&inner.counts.lagged, conn.lock().lagged);
-    let held: Vec<ThreadId> = conn.lock().threads.drain().map(|(thread, _)| thread).collect();
-    for thread in held {
-        if let Some(tail) = inner.tails.get(&thread) {
-            tail.detach(&conn);
-        }
-        inner.tails.release(&thread);
-    }
-    conn.close();
-    tasks.shutdown().await;
-    // Every read of the line has ended: nothing kept for it alone is made
-    // again after this.
-    inner.needs.rows.line_closed(conn.id);
-    inner.counts.connected.fetch_sub(1, Ordering::Relaxed);
-    let_go_idle_snapshots(&inner);
+    guard.finish(&mut tasks).await;
 }
+
+/// How long a goodbye may take to leave for a client that reads nothing.
+const BYE_WITHIN: Duration = Duration::from_secs(1);
 
 /// Where no client is left, lets the snapshots go once none has come for
 /// [`Config::snapshots_idle`]: called as each leaves, its catch-up ended, so
@@ -2437,9 +2661,11 @@ fn let_go_idle_snapshots(inner: &Arc<Inner>) {
     if !locked(&inner.conns).is_empty() {
         return;
     }
+    // Called as a line's task is dropped too, maybe with the runtime.
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
     let (idle, last) = (inner.config.snapshots_idle, inner.next_conn.load(Ordering::Relaxed));
     let inner = Arc::downgrade(inner);
-    tokio::spawn(async move {
+    runtime.spawn(async move {
         tokio::time::sleep(idle).await;
         let Some(inner) = inner.upgrade() else { return };
         // One that came since lets them go itself when it leaves.
@@ -4012,9 +4238,9 @@ mod picture_tests {
     }
 
     /// Rows with nothing in them but one picture.
-    struct OnePicture {
-        rev: watch::Sender<Revision>,
-        data: String,
+    pub(super) struct OnePicture {
+        pub(super) rev: watch::Sender<Revision>,
+        pub(super) data: String,
     }
 
     impl crate::needs::Rows for OnePicture {
@@ -4071,7 +4297,7 @@ mod picture_tests {
         }
     }
 
-    struct Nothing;
+    pub(super) struct Nothing;
     impl crate::needs::Pieces for Nothing {
         fn after(&self, _: ThreadId, _: u64, _: usize) -> crate::needs::Fut<'_, Result<Vec<pill_proto::wire::EntryFrame>, String>> {
             Box::pin(async { Ok(Vec::new()) })
@@ -4703,5 +4929,82 @@ mod deliverables_unread_tests {
         unread = DeliverablesUnread::default();
         assert!(unread.failed(Revision(3), now), "at once again");
         assert_eq!(unread.wait, Some((FIRST, now + FIRST)));
+    }
+}
+
+#[cfg(test)]
+mod handshake_tests {
+    use super::picture_tests::{Nothing, OnePicture};
+    use super::*;
+
+    #[test]
+    fn a_revoke_is_noted_only_for_the_hellos_under_way_and_let_go_with_them() {
+        let mut conns = Conns::default();
+        conns.note_revoke("dev_a", "early");
+        assert!(conns.recent_revokes.is_empty(), "no hello to note it for");
+
+        let first = conns.begin_handshake();
+        conns.note_revoke("dev_a", "one");
+        let second = conns.begin_handshake();
+        conns.note_revoke("dev_b", "two");
+        let third = conns.begin_handshake();
+        assert_eq!(conns.end_handshake(third, Some("dev_b")), None, "revoked before it began");
+        assert_eq!(conns.recent_revokes.len(), 2, "the first may still need both");
+        assert_eq!(conns.end_handshake(first, Some("dev_a")), Some("one".into()));
+        assert_eq!(conns.recent_revokes.keys().collect::<Vec<_>>(), ["dev_b"], "the second began after the other");
+        // The last word of several is the one told.
+        conns.note_revoke("dev_b", "three");
+        assert_eq!(conns.end_handshake(second, Some("dev_b")), Some("three".into()));
+        assert!(conns.handshakes.is_empty() && conns.recent_revokes.is_empty());
+        assert_eq!(conns.end_handshake(second, Some("dev_b")), None, "over once");
+    }
+
+    #[tokio::test]
+    async fn a_hello_whose_task_is_aborted_is_over_and_one_that_is_told_no_device_too() {
+        /// A look-up that never ends for one token; any other is nobody's.
+        struct Slow(tokio::sync::Notify);
+        impl crate::needs::Devices for Slow {
+            fn who(&self, token: String) -> crate::needs::Fut<'_, Result<Option<crate::needs::Who>, String>> {
+                Box::pin(async move {
+                    if token == "slow" {
+                        self.0.notify_one();
+                        std::future::pending::<()>().await;
+                    }
+                    Ok(None)
+                })
+            }
+        }
+        let (slow, nothing) = (Arc::new(Slow(tokio::sync::Notify::new())), Arc::new(Nothing));
+        let rows = Arc::new(OnePicture { rev: watch::channel(Revision::ZERO).0, data: String::new() });
+        let feed = Feed::start(Config::default(), Needs { rows, pieces: nothing.clone(), devices: slow.clone(), commands: nothing }).await.unwrap();
+        let dial = |token: &str| {
+            let hello = encode(&ClientFrame::Hello(Hello { token: token.into(), ..Hello::default() }), Packing::default());
+            let (near, far) = tokio::io::duplex(64 << 10);
+            let serving = feed.clone();
+            let task = tokio::spawn(async move { serving.serve(far).await });
+            async move {
+                let (mut socket, _) = tokio_tungstenite::client_async("ws://hub/", near).await.unwrap();
+                socket.send(Message::Binary(hello.to_vec())).await.unwrap();
+                (socket, task)
+            }
+        };
+        let noted = || {
+            let conns = locked(&feed.inner.conns);
+            (conns.handshakes.len(), conns.recent_revokes.len())
+        };
+
+        let (_socket, task) = dial("slow").await;
+        slow.0.notified().await;
+        assert_eq!(feed.revoke("dev_slow", "signed out"), 0);
+        assert_eq!(noted(), (1, 1));
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(noted(), (0, 0));
+
+        let (mut socket, task) = dial("nobody").await;
+        while let Some(Ok(_)) = socket.next().await {}
+        task.await.unwrap();
+        assert_eq!(noted(), (0, 0));
+        feed.stop();
     }
 }
