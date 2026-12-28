@@ -185,7 +185,7 @@ const DIAGRAMS = {
   venn: 'venn-beta\n  set A["Fast"]\n  set B["Small"]\n  union A,B["Both"]',
   ishikawa: "ishikawa-beta\n  Late\n    People\n      Away\n    Tools",
   treeView: 'treeView-beta\n  "src"\n    "wiki"\n    "md"',
-  usecase: "usecase-beta\n  actor Member\n  Member --> (Read)",
+  usecase: "usecase-beta\n  actor Member\n  Member --> Read",
   json: 'json\n{"a": 1, "b": [true, null]}',
   yaml: "yaml\na: 1\nb:\n  - x",
   cynefin: 'cynefin-beta\n  title Work\n  clear\n    "Known"\n  complex\n    "Probe"',
