@@ -23,8 +23,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use common::*;
 use pill_proto::terminal::{
-    HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalReply, TerminalSessionInfo, TERMINAL_CLIPBOARD_EMPTY, TERMINAL_CLIPBOARD_FEATURE, TERMINAL_CLIPBOARD_UNAVAILABLE, TERMINAL_EVENT_BYTES_MOST, TERMINAL_NOT_FOUND, TERMINAL_PTY_FEATURE, TERMINAL_REMOTE_OFF,
+    HubTerminalFrame, NodeTerminalFrame, TerminalEventKind, TerminalReply, TerminalSessionInfo, TERMINAL_EVENT_BYTES_MOST, TERMINAL_NOT_FOUND, TERMINAL_PTY_FEATURE, TERMINAL_REMOTE_OFF,
 };
+#[cfg(target_os = "linux")]
+use pill_proto::terminal::{TERMINAL_CLIPBOARD_EMPTY, TERMINAL_CLIPBOARD_FEATURE, TERMINAL_CLIPBOARD_UNAVAILABLE};
 use pill_proto::wire::{HubFrame, Settings};
 
 const SOON: Duration = Duration::from_secs(60);
