@@ -29,10 +29,13 @@ export function visible(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f-\u009f\p{Cf}\u2028\u2029\u115f\u1160\u3164\uffa0\u2800]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 }
 
+/** A name in braces Pill fills in as it runs (`{cursor}`, `{param:page}`), never what a shell would open out (`{a,b}`). */
+const FILLED = /\{[\w:-]+(?:\.[\w:-]+)*\}/g;
+
 /** A word a shell would read as one: left as it is, else in single quotes; anything unseen shown as an escape. */
 export function shellWord(w: string): string {
   const v = visible(w);
-  return /^[\w@%+=:,./{}-]+$/.test(v) ? v : `'${v.replaceAll("'", `'\\''`)}'`;
+  return /^[\w@%+=:,./-]+$/.test(v.replace(FILLED, "x")) ? v : `'${v.replaceAll("'", `'\\''`)}'`;
 }
 
 /** What it runs, a word each: its program and the arguments always passed first, one with a space in it still one word. */
@@ -163,40 +166,48 @@ export function runsOn(r: Pick<PluginRuns, "mode" | "remote_mcp_url" | "remote_m
   return host && !BRACE.test(host) ? visible(host) : "Hosted server";
 }
 
-/** What a hosted server's Other machines fact says: the hub calls it itself, for every machine (r1). */
+/** What a hosted server's Access says once it is approved: the hub calls it itself, for every machine (r1). */
 export const HOSTED_EVERYWHERE = "Hosted server, all machines";
+/** The same among the few facts that decide it, under Runs on, which says it is hosted. */
+export const HOSTED_OTHERS = "Can use it";
 
 /**
  * Whether other machines are let in: the owner's switch (`on`, `off`), or a plugin still to be approved (`test`), which
  * is what lets them. `off` is the owner's own no alone, which needs no reason; a machine that is away is `shut`'s to say.
  */
 export type OthersAt = "on" | "off" | "test";
+const UNAPPROVED = "Cannot use it until approved";
+/** The owner's own no, or a machine that is gone: no other machine, whatever is approved. */
+export const NEVER = "Cannot use it";
 
 /**
- * Whether other machines may use it, as a fact: a hosted server's is the hub's own call for every machine (r1); one kept
- * to its own machine (`local_host_only`) as an MCP server runs there unconfined, and says so. `shut`: why its machine
- * lets none in whatever the owner says (`pluginShut`): never "until approved" where approving would not let them, and one
- * that is away or not heard from is never said to be one that cannot.
+ * Whether other machines may use it, as a fact. A hosted server's is the hub's own call for every machine (r1), but only
+ * once it is approved: in test no agent may use it. One kept to its own machine (`local_host_only`) as an MCP server runs
+ * there unconfined, and says so. `shut`: why its machine lets none in whatever the owner says (`pluginShut`): never "until
+ * approved" where approving would not let them, and one that is away or not heard from is never said to be one that cannot.
  */
 export function otherMachinesSays(at: OthersAt, machine: string, r?: Pick<PluginRuns, "mode" | "local_host_only">, shut?: ShutWhy): { v: string; help?: string } {
-  if (r?.mode === "remote_mcp") return { v: HOSTED_EVERYWHERE };
-  if (at === "off") return { v: "Cannot use it" };
-  if (shut === "gone") return { v: "Cannot use it", help: "Its machine is gone." };
+  if (r?.mode === "remote_mcp") return { v: at === "test" ? UNAPPROVED : HOSTED_EVERYWHERE };
+  if (at === "off") return { v: NEVER };
+  if (shut === "gone") return { v: NEVER, help: "Its machine is gone." };
   if (shut === "cannot") return { v: "Cannot use it yet", help: `Not supported on ${machine}.` };
   if (shut === "offline") return { v: "Not known yet", help: `${machine} is offline.` };
   if (shut === "unknown") return { v: "Not known yet", help: `Waiting to hear from ${machine}.` };
-  if (at === "test") return { v: "Cannot use it until approved" };
+  if (at === "test") return { v: UNAPPROVED };
   return { v: r?.local_host_only && r.mode === "stdio_mcp" ? `Can use it through ${machine}, not sandboxed` : `Can use it through ${machine}` };
 }
 
 /** A value of code, a line each. */
-function Lines(props: { lines: readonly (JSX.Element | string)[] }): JSX.Element {
+export function Lines(props: { lines: readonly (JSX.Element | string)[] }): JSX.Element {
   return (
     <span class="um-int-runs">
-      <For each={props.lines}>{(l) => <span class="um-int-runs-l">{l}</span>}</For>
+      <For each={props.lines}>{(l) => <span class="um-int-runs-l">{typeof l === "string" ? unsplit(l) : l}</span>}</For>
     </span>
   );
 }
+
+/** The hub's own words, each hyphened one whole on its line ("SHA-256", a package's name) unless it is longer than one. */
+export const unsplit = (text: string): JSX.Element => (text.includes("-") ? text.split(" ").map((w, i) => [i > 0 ? " " : "", w.includes("-") ? <span class="um-int-runs-h">{w}</span> : w]) : text);
 
 /** What the setup steps' fact says under them. */
 export const SETUP_HELP = "Run when you set it up, outside the limits agents are held to.";
@@ -254,16 +265,16 @@ export const CLIENT_PROOF_WORDS: Readonly<Record<string, string>> = { none: "No 
 /** What is asked for where the manifest names no scopes: a hosted server is asked for those it lists. */
 const unnamed = (hosted: boolean): string => (hosted ? "whatever the server lists" : "server default");
 
-type Line = JSX.Element | string;
+export type Line = JSX.Element | string;
 
 /** Words already escaped, as code: each whole on its line, never split at a hyphen (`--status`), unless it is longer than one. */
-const worded = (words: readonly string[]) => <code>{words.map((w, i) => [i > 0 ? " " : "", <span class="arg">{w}</span>])}</code>;
+export const worded = (words: readonly string[]) => <code>{words.map((w, i) => [i > 0 ? " " : "", <span class="arg">{w}</span>])}</code>;
 
 /**
  * A tool called: its name and what it is passed, as code; each word's space the code's own, "Calls" set back from them.
  * What it is passed breaks at its spaces, which the hub writes between its fields.
  */
-const called = (words: readonly string[]): Line => (
+export const called = (words: readonly string[]): Line => (
   <>
     <span class="um-int-runs-meta">Calls</span>
     <code>{words.flatMap((w) => w.split(" ")).map((w) => [" ", <span class="arg">{w}</span>])}</code>
@@ -280,10 +291,10 @@ const triggerLine = (r: PluginRuns, t: PluginRuns["triggers"][number]): Line => 
 const setupLine = (r: PluginRuns, s: PluginRuns["setup"][number]): Line => (s.mcp_tool ? called : worded)(setupWords(r, s));
 
 /** A value of the manifest's as it is written, unseen characters shown. */
-const code = (s: string) => worded(visible(s).split(" "));
+export const code = (s: string) => worded(visible(s).split(" "));
 
 /** A name and its value (`NAME=value`): broken after its `=` where the two do not fit on a line, each then whole. */
-const setting = (s: string) => {
+export const setting = (s: string) => {
   const v = visible(s), at = v.indexOf("=") + 1;
   return (
     <code>
@@ -295,14 +306,27 @@ const setting = (s: string) => {
 };
 
 /** An address, a scope or a path: broken after a slash where it does not fit, so its host and its last word stay whole. */
-const slashed = (s: string) => (
+export const slashed = (s: string) => (
   <code>
     <For each={visible(s).split(/(?<=\/)(?!\/)/)}>{(p) => <><span class="arg">{p}</span><wbr /></>}</For>
   </code>
 );
 
+/** A checksum: broken only between eights of its characters, so none is left with a few alone on a line. */
+export const hashed = (s: string) => {
+  const v = visible(s), at = v.indexOf(":") + 1;
+  return <code>{(v.slice(at).match(/.{1,8}/gu) ?? [""]).map((p, i) => [i > 0 ? <wbr /> : "", <span class="arg">{i > 0 ? p : v.slice(0, at) + p}</span>])}</code>;
+};
+
+/** Words of code, scopes or programs: each whole, a clear gap between them. */
+export const spaced = (list: readonly string[], of: (word: string) => JSX.Element) => (
+  <span class="um-int-runs-w">
+    <For each={list}>{(w) => <>{of(w)}{" "}</>}</For>
+  </span>
+);
+
 /** What the lines under it belong to: a level, a way in, or both. */
-const named = (...of: (string | undefined)[]): Line[] => {
+export const named = (...of: (string | undefined)[]): Line[] => {
   const words = of.filter(Boolean).join(DOT);
   return words ? [<span class="um-int-runs-k">{words}</span>] : [];
 };
@@ -312,11 +336,7 @@ const way = (s: PluginSignIn): string | undefined => (s.provider ? visible(s.pro
 
 /** The facts of its browser sign-ins, those the manifest sets: each group of lines under its way in where there are several. */
 function signInFacts(signIns: readonly PluginSignIn[]): Fact[] {
-  const words = (list: readonly string[]) => (
-    <span class="um-int-runs-w">
-      <For each={list}>{(w) => <>{slashed(w)}{" "}</>}</For>
-    </span>
-  );
+  const words = (list: readonly string[]) => spaced(list, slashed);
   const facts: Fact[] = [];
   const put = (k: string, lines: Line[], more: Partial<Fact> = {}) => {
     if (lines.length) facts.push({ k, v: <Lines lines={lines} />, long: true, ...more });
@@ -359,8 +379,7 @@ function signInFacts(signIns: readonly PluginSignIn[]): Fact[] {
 }
 
 /** An extra port on one line: the port or its field, what fills the field in, and how it is held as a tag. */
-function portLine(p: PluginEgressPort): JSX.Element {
-  const x = portSays(p);
+export function portLine(x: ReturnType<typeof portSays>): JSX.Element {
   return (
     <span class="um-int-runs-port">
       <code>{x.port}</code>{" "}
@@ -411,7 +430,7 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
   if (!runs && opts.program) what.push({ k: "Command", v: code(opts.program), long: true });
   if (runs) {
     const i = runs.install;
-    const downloads = [...(i?.downloads ?? []).flatMap((d) => [...named(PLATFORM_WORDS[d.platform] ?? visible(d.platform)), slashed(d.url)]), ...(i?.constraints ?? []).map(code)];
+    const downloads = [...(i?.downloads ?? []).flatMap((d) => [...named(PLATFORM_WORDS[d.platform] ?? visible(d.platform)), slashed(d.url)]), ...(i?.constraints?.length ? [...named("Held to"), ...i.constraints.map(code)] : [])];
     what.push(
       ...(hosted ? lines("Address", servers(runs).map(slashed)) : [{ k: "Command", v: worded(runWords(runs)), long: true }]),
       ...lines("Variables", setLines(runs.env_overrides).map(setting)),
@@ -427,19 +446,14 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
     if (!hosted) {
       const helpers = runs.exec_helpers ?? [];
       if (helpers.length) {
-        const words = (
-          <span class="um-int-runs-w">
-            <For each={helpers}>{(h) => <>{code(h)}{" "}</>}</For>
-          </span>
-        );
-        others.push({ k: "Helper programs", v: words, long: true });
+        others.push({ k: "Helper programs", v: spaced(helpers, code), long: true });
       }
-      others.push(...(runs.network_hosts.length ? lines("Network", runs.network_hosts.map(code), { help: NETWORK_HELP }) : [{ k: "Network", v: runs.offline ? NETWORK_OFFLINE : NETWORK_NONE }]), ...lines("Extra ports", (runs.egress_ports ?? []).map(portLine), { help: PORTS_HELP }));
+      others.push(...(runs.network_hosts.length ? lines("Network", runs.network_hosts.map(code), { help: NETWORK_HELP }) : [{ k: "Network", v: runs.offline ? NETWORK_OFFLINE : NETWORK_NONE }]), ...lines("Extra ports", (runs.egress_ports ?? []).map((p) => portLine(portSays(p))), { help: PORTS_HELP }));
     }
   }
   if (hosted) file.push({ k: "Machine", v: opts.machine });
   if (opts.file) file.push({ k: "File", v: slashed(opts.file), long: true });
-  if (opts.hash) file.push({ k: "Checksum", v: code(opts.hash), long: true, ...(opts.hashHelp ? { help: opts.hashHelp } : {}) });
+  if (opts.hash) file.push({ k: "Checksum", v: hashed(opts.hash), long: true, ...(opts.hashHelp ? { help: opts.hashHelp } : {}) });
   return [
     { name: "What it runs", facts: what },
     { name: "Sign-in", facts: signIn },
@@ -453,16 +467,32 @@ export function TechnicalDetails(props: { runs?: PluginRuns; machine: string; ot
   const groups = createMemo(() => detailGroups(props.runs, props));
   return (
     <Show when={groups().length}>
-      <Fold summary="Technical details" class="um-int-tech">
-        <For each={groups()}>
-          {(g) => (
-            <section class="um-int-tech-g" aria-label={g.name}>
-              <h3>{g.name}</h3>
-              <Facts label={g.name} facts={g.facts} />
-            </section>
-          )}
-        </For>
-      </Fold>
+      <DetailsFold>
+        <DetailGroups groups={groups()} />
+      </DetailsFold>
     </Show>
+  );
+}
+
+/** The one line the technical details fold behind, shut each time it is drawn: in Settings and on an ask alike. */
+export function DetailsFold(props: { children: JSX.Element }): JSX.Element {
+  return (
+    <Fold summary="Technical details" class="um-int-tech">
+      {props.children}
+    </Fold>
+  );
+}
+
+/** The technical details' groups, each under its name. On a phone every value sits under its label, a short one too: one shape to read down. */
+export function DetailGroups(props: { groups: readonly DetailGroup[] }): JSX.Element {
+  return (
+    <For each={props.groups}>
+      {(g) => (
+        <section class="um-int-tech-g" aria-label={g.name}>
+          <h3>{g.name}</h3>
+          <Facts label={g.name} facts={g.facts.map((f) => ({ ...f, long: true }))} />
+        </section>
+      )}
+    </For>
   );
 }

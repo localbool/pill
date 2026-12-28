@@ -1685,6 +1685,15 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
     for row in undo.rows.iter().filter(|r| r.row.kind == RowKind::AssistantRequest) {
         withdraw_stale_match(ctx, &row.row.id)?;
     }
+    // A change of a pre-approval holds only the requests it lifted Not them
+    // from. One it was said of since the change, and offered it again, is in
+    // no row of it: each that names a pre-approval put back is looked at too.
+    for row in undo.rows.iter().filter(|r| r.row.kind == RowKind::Preapproval) {
+        let Some(pre) = ctx.get::<Preapproval>(&row.row.id)? else { continue };
+        for request in ctx.list::<AssistantRequest>("line = ?", &[Sql::Text(pre.line.clone())])?.into_iter().filter(|r| r.maybe.as_ref() == Some(&pre.id)) {
+            withdraw_stale_match(ctx, request.id.as_str())?;
+        }
+    }
     still_one_per_handle(ctx, &again)?;
     // Contact threads follow their contact's tier and place, and a contact
     // the undo leaves starting subagents no more (downgraded, its tools
@@ -2883,7 +2892,7 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         // What they may be is looked for each time they write: the one shown
         // when the owner said yes may not be the one it is now.
         if a.preapproval.as_ref().is_some_and(|shown| shown != &pre_id) {
-            return conflict("who this may be has changed: look again");
+            return conflict("this could be someone else now: look again");
         }
         let mut pre: Preapproval = need_reached::<Preapproval>(ctx, pre_id.as_str(), |ctx, p| open_line_name_on(ctx.conn, &p.line))?;
         if !pre.live(ctx.now) {
@@ -3598,7 +3607,7 @@ pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output>
     // Said of the one shown, never of another found since, nor of one that
     // is suggested no more; said of it already, it stands.
     if a.preapproval.as_ref().is_some_and(|shown| request.maybe.as_ref() != Some(shown) && !(request.maybe.is_none() && request.not_them.contains(shown))) {
-        return conflict("who this may be has changed: look again");
+        return conflict("this could be someone else now: look again");
     }
     let Some(pre) = request.maybe.clone() else {
         return Ok(Output::Skipped { reason: "no pre-approval is suggested for them".into() });

@@ -85,7 +85,7 @@ test("Muse Code is an account harness that speaks OpenAI's Responses API: on pil
   const hub = { name: "muse", kind: "sign_in", provider: "muse", state: "ok" };
   assert.equal(H.harnessOfAccount({ ...hub, provider: "meta" }), "muse");
   assert.equal(H.signInOf("Muse Code", [hub])?.name, "muse");
-  assert.equal(H.accountLabel(hub), "Muse Code");
+  assert.equal(H.accountLabel(hub), "Muse");
   assert.deepEqual(H.effectiveAuth("muse", [hub], null), { mode: "account", account: hub, explicit: false });
   assert.deepEqual(H.authWords({ mode: "account", account: hub, explicit: false }, null, { words: "Not set up", bad: false }), { words: "Signed in", bad: false });
   // No account at the hub yet: what each node says of its own.

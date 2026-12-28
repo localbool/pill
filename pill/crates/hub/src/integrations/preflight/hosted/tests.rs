@@ -899,6 +899,14 @@ fn s4_a_denial_is_told_from_a_number_and_a_shirt() {
         ("can't", true), ("won\u{2019}t", true), ("Don\u{2018}t", true), ("cant", true), ("DOESNT", true), ("mustnt", true), ("cannot", true), ("do not", true), ("never", true),
         // An apostrophe as it is typed: a backtick, an acute accent, a prime.
         ("Refund isn`t approved", true), ("Refund isn\u{00B4}t approved", true), ("Refund isn\u{2032}t approved", true), ("WON`T", true), ("`not` approved", true),
+        // Nor does a quote with no space before it hide the word it follows.
+        ("Do not`pay` Acme", true), ("Do not'pay' Acme", true), ("Do not\u{2018}pay\u{2019} Acme", true), ("Never`pay`", true), ("Make no`payment`", true), ("Don`t`pay` Acme", true), ("`Pay`not Acme", true), ("Pay no`5` invoices", true),
+        ("Invoice no`12`", false), ("Pay`Acme`", false), ("Refund O`Brien", false), ("Pay Nor'easter Ltd", false), ("Pay No'am", false), ("Pay Ant`s bill", false),
+        // By any mark, on either side of it, and inside the word itself.
+        ("'Pay'not Acme", true), ("'Do'not pay Acme", true), ("\u{2018}Do\u{2019}not pay Acme", true), ("Do\u{00B4}not\u{00B4}pay", true), ("Do\u{2032}not\u{2032}pay", true), ("Do\u{02BC}not\u{02BC}pay", true), ("Refund isn\u{02BC}t approved", true), ("Make no'payment'", true), ("Make no\u{2019}payment\u{2019}", true), ("Approve\u{2018}no\u{2019}refund", true),
+        ("Do n`ot pay", true), ("Ne`ver pay", true), ("Ne'ver pay", true), ("Do n'o't pay", true), ("Make n`o payment", true), ("Do`n`ot`pay", true), ("can`not pay", true), ("Don't'pay'", true), ("Neither'Acme'nor'Dana'", true), ("Nor'pay' Acme", true),
+        ("Refund O'Brien", false), ("Pay D'Angelo", false), ("Pay D\u{2019}Angelo", false), ("Pay Nor`easter Ltd", false), ("Pay Nor\u{2019}easter Ltd", false), ("Pay No`am", false), ("Pay No\u{2019}am's bill", false), ("Pay Dr. No's bill", false), ("Pay Ant\u{2019}s bill", false),
+        ("Invoice no'12'", false), ("Invoice'no'12", false), ("Pay no'5' invoices", true),
         ("Invoice `12`", false), ("`Invoice` no 12", false), ("Pay invoice no `12`", false), ("cotton `T` shirt", false), ("Run `create_payment`", false), ("5\u{2032} table", false),
     ] {
         assert_eq!(denies(said), denied, "{said}");

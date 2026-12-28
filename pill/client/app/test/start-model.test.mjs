@@ -29,6 +29,16 @@ test("with none set, the hub's word; before it, this device's last, then the new
   assert.equal(S.startOn({ set: null, used: [], hint: null, hub: null, runs: all }), null, "nothing runs: none");
 });
 
+test("a default that stands for nothing is none: the hub runs nothing on it, and the catalogue has no row of it", () => {
+  const index = M.indexRows([{ harness: "claude-code", model: "a" }, { harness: "claude-code", model: "out", state: "Sign in again" }]);
+  const gone = on("offered", null, "offered-harness");
+  assert.equal(S.standingDefault(index, gone, null), null, "its harness only on offer, or taken out");
+  assert.deepEqual(S.standingDefault(index, gone, undefined), gone, "the hub has not answered");
+  assert.deepEqual(S.standingDefault(index, gone, gone), gone, "the hub runs it, though this device has no row of it");
+  assert.deepEqual(S.standingDefault(index, on("out"), null), on("out"), "signed out: said where it is used");
+  assert.equal(S.standingDefault(index, null, null), null);
+});
+
 test("an effort a cut row leaves out comes from the same model in the same harness alone", () => {
   const cut = (hint, runs = all) => S.startOn({ set: null, used: [on("a")], hint, hub: null, runs });
   assert.deepEqual(cut(on("a", "high")), on("a", "high"));

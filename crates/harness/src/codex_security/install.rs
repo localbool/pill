@@ -123,7 +123,7 @@ pub fn resolve_from_cli(cli: &Path, os: &str, arch: &str) -> Result<Install, Har
     let codex_version = node_resolve(&package_root, "@openai/codex")
         .and_then(|codex| read_json(&codex.join("package.json")))
         .and_then(|pkg| semver::Version::parse(pkg.get("version")?.as_str()?).ok());
-    let plugin = plugin(&package_root.join(PLUGIN_DIR))?;
+    let plugin = plugin(&package_root.join(PLUGIN_DIR), os)?;
     Ok(Install { cli: cli.to_owned(), package_root, version, codex, codex_version, codex_path, plugin })
 }
 
@@ -244,8 +244,9 @@ fn read_json(path: &Path) -> Option<Value> {
 }
 
 /// The bundled plugin at `root`: its manifest (`.codex-plugin/plugin.json`),
-/// skills folder and MCP server, every path kept inside the plugin.
-pub fn plugin(root: &Path) -> Result<Plugin, HarnessError> {
+/// skills folder and MCP server, every path kept inside the plugin. `os`: where it
+/// is to run, which for a VM's is not this machine's.
+pub fn plugin(root: &Path, os: &str) -> Result<Plugin, HarnessError> {
     let manifest = read_json(&root.join(".codex-plugin").join("plugin.json"))
         .ok_or_else(|| missing(format_args!("its bundled plugin ({}) has no readable .codex-plugin/plugin.json", root.display())))?;
     let named = |key: &str, default: &str| -> Result<PathBuf, HarnessError> {
@@ -257,7 +258,7 @@ pub fn plugin(root: &Path) -> Result<Plugin, HarnessError> {
         return Err(missing(format_args!("its plugin's skills ({}) are missing", skills.display())));
     }
     let mcp_file = named("mcpServers", "./.mcp.json")?;
-    let mcp = plugin_mcp(root, read_json(&mcp_file).as_ref())?;
+    let mcp = plugin_mcp(root, read_json(&mcp_file).as_ref(), os)?;
     Ok(Plugin {
         root: root.to_owned(),
         version: manifest.get("version").and_then(Value::as_str).map(str::to_owned),
@@ -269,13 +270,13 @@ pub fn plugin(root: &Path) -> Result<Plugin, HarnessError> {
 /// The plugin's `codex-security` stdio server from its `.mcp.json`, else
 /// the one every release ships (`./scripts/launch_codex_security_mcp
 /// --stdio`, run in the plugin's folder).
-fn plugin_mcp(root: &Path, file: Option<&Value>) -> Result<PluginMcp, HarnessError> {
+fn plugin_mcp(root: &Path, file: Option<&Value>, os: &str) -> Result<PluginMcp, HarnessError> {
     let servers = file.and_then(|f| f.get("mcpServers")).and_then(Value::as_object);
     let entry = servers.and_then(|s| s.get(PLUGIN_MCP_KEY).or_else(|| s.values().next()));
     let text = |key: &str| entry.and_then(|e| e.get(key)).and_then(Value::as_str);
     let cwd = inside(root, text("cwd").unwrap_or("."))
         .ok_or_else(|| missing("its plugin's MCP server runs outside the plugin's folder"))?;
-    let launcher = if cfg!(windows) { "./scripts/launch_codex_security_mcp.cmd" } else { "./scripts/launch_codex_security_mcp" };
+    let launcher = if os == "windows" { "./scripts/launch_codex_security_mcp.cmd" } else { "./scripts/launch_codex_security_mcp" };
     let command = inside(&cwd, text("command").unwrap_or(launcher))
         .ok_or_else(|| missing("its plugin's MCP server command leaves the plugin's folder"))?;
     if !command.is_file() {
@@ -483,6 +484,22 @@ pub(crate) mod tests {
         std::fs::write(&manifest, kept).unwrap();
         std::fs::remove_file(plugin.join("scripts/launch_codex_security_mcp")).unwrap();
         assert!(says(resolve_from_cli(&cli, "linux", "x86_64").unwrap_err()).contains("MCP server"));
+    }
+
+    /// A plugin that names no command of its own is started by the one for where it
+    /// runs, whatever this machine is.
+    #[test]
+    fn a_plugin_is_started_by_the_launcher_of_the_system_it_runs_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = fake_install(dir.path(), "codex-linux-x64", "x86_64-unknown-linux-musl");
+        let root = dir.path().join("lib/node_modules/@openai/codex-security").join(PLUGIN_DIR);
+        std::fs::remove_file(root.join(".mcp.json")).unwrap();
+        assert!(resolve_from_cli(&cli, "linux", "x86_64").unwrap().plugin.mcp.command.ends_with("launch_codex_security_mcp"));
+        assert!(plugin(&root, "windows").unwrap().mcp.command.ends_with("launch_codex_security_mcp.cmd"));
+        // Without its own, never the other system's.
+        std::fs::remove_file(root.join("scripts/launch_codex_security_mcp.cmd")).unwrap();
+        assert!(plugin(&root, "windows").is_err(), "there is none for Windows");
+        assert!(plugin(&root, "linux").unwrap().mcp.command.ends_with("launch_codex_security_mcp"));
     }
 
     #[test]

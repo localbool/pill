@@ -164,9 +164,15 @@ test("@ tags a project's roles in its discussion, and a model in a thread outsid
     await app.until(`(${options}).includes('GPT-6 Sol')`, 15_000).catch(async (e) => { throw new Error(`${e.message}: ${J(await app.run(options))}`); });
     assert.ok(!(await app.run(options)).includes("Opus 5.5"));
     assert.ok(await app.run(`(${optionsIn("Models")}).every((o) => o.querySelector('.pg') && o.querySelector('.pka')?.textContent)`), "each model shows its harness's mark and name");
-    // Matched by harness too.
-    await typed(app, "@codex");
-    await app.until(`(${options}).length >= 2 && (${options}).every((n) => n.startsWith('GPT'))`);
+    const harnesses = await app.run(`[...new Set((${optionsIn("Models")}).map((o) => o.querySelector('.pka').textContent))]`);
+    assert.ok(harnesses.includes("Claude") && harnesses.includes("ChatGPT") && !harnesses.some((h) => ["claude-code", "codex"].includes(h)), J(harnesses));
+    // Matched by harness too: by its name, and by its id.
+    for (const by of ["@chatgpt", "@codex"]) {
+      await typed(app, by);
+      await app.until(`(${options}).length >= 2 && (${options}).every((n) => n.startsWith('GPT'))`);
+    }
+    await typed(app, "@claude-code");
+    await app.until(`(${options}).includes('Haiku 5.5') && !(${options}).some((n) => n.startsWith('GPT'))`);
     await typed(app, "Compare @GPT-6 S");
     await app.until(`(${options})[0] === 'GPT-6 Sol'`);
     await key(app, "Tab");

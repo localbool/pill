@@ -42,9 +42,9 @@ const naiveRowOf = (rows, v) => (v?.model ? (rows.find((r) => r.model === v.mode
 // ---- the kit's lookups and its one-pass helpers ------------------------------------------------------------------
 
 const ROWS = [
-  { harness: "claude-code", harnessName: "Claude Code", model: "north-large", name: "north-large", efforts: ["low", "high"] },
-  { harness: "claude-code", harnessName: "Claude Code", model: "north-small", name: "north-small" },
-  { harness: "codex", harnessName: "Codex", model: "terra", name: "terra", efforts: ["low", "high"], state: "Limited" },
+  { harness: "claude-code", harnessName: "Claude", model: "north-large", name: "north-large", efforts: ["low", "high"] },
+  { harness: "claude-code", harnessName: "Claude", model: "north-small", name: "north-small" },
+  { harness: "codex", harnessName: "ChatGPT", model: "terra", name: "terra", efforts: ["low", "high"], state: "Limited" },
   { harness: "opencode", harnessName: "OpenCode", model: "north-large", name: "north-large", provider: "OpenRouter", state: "Sign in again" },
 ];
 
@@ -66,7 +66,7 @@ test("a shut chip's row through the lookups is the row a walk finds, for every v
 test("the box's size, the dock and the strip read every row once, and answer as the walks did", () => {
   const naiveAnyDock = (rows) => rows.some((r) => (r.efforts?.length ?? 0) > 0 || rows.filter((x) => x.model === r.model).length > 1);
   const naiveMost = (rows, favs, clear) => Math.max(3, favs, ...[...new Set(rows.map((r) => r.harness))].map((h) => rows.filter((r) => r.harness === h).length)) + (clear ? 1 : 0);
-  const cases = [ROWS, ROWS.slice(1, 2), [ROWS[1], { ...ROWS[1], harness: "codex", harnessName: "Codex" }], [], ROWS.map((r) => ({ ...r, efforts: [] }))];
+  const cases = [ROWS, ROWS.slice(1, 2), [ROWS[1], { ...ROWS[1], harness: "codex", harnessName: "ChatGPT" }], [], ROWS.map((r) => ({ ...r, efforts: [] }))];
   for (const rows of cases) {
     assert.equal(pick.anyDock(rows), naiveAnyDock(rows), JSON.stringify(rows));
     assert.equal(pick.mostRows(rows, 2, true), naiveMost(rows, 2, true));
@@ -74,8 +74,8 @@ test("the box's size, the dock and the strip read every row once, and answer as 
   assert.deepEqual(
     pick.harnessesOf(ROWS).map((x) => [x.id, x.name]),
     [
-      ["claude-code", "Claude Code"],
-      ["codex", "Codex"],
+      ["claude-code", "Claude"],
+      ["codex", "ChatGPT"],
       ["opencode", "OpenCode"],
     ],
   );
@@ -96,12 +96,12 @@ test("the list's one tab stop: the row last focused, else the chosen one, else t
 test("a row in the kit's shape: the harness's name, the provider where it shows one, the efforts and the state", () => {
   const faced = [
     { key: "opencode\u0001m", harness: "opencode", model: { name: "m", efforts: ["low", "", null, "high"] }, name: "m", lower: "m", face: { harness: "opencode", name: "OpenCode", provider: "OpenRouter" }, state: "Limited" },
-    { key: "claude-code\u0001n", harness: "claude-code", model: { name: "n" }, name: "n", lower: "n", face: { harness: "claude-code", name: "Claude Code", provider: null }, state: "" },
+    { key: "claude-code\u0001n", harness: "claude-code", model: { name: "n" }, name: "n", lower: "n", face: { harness: "claude-code", name: "Claude", provider: null }, state: "" },
   ];
   const out = R.kitRows(faced, new Map());
   assert.deepEqual(out, [
     { harness: "opencode", harnessName: "OpenCode", model: "m", name: "m", provider: "OpenRouter", efforts: ["low", "high"], state: "Limited" },
-    { harness: "claude-code", harnessName: "Claude Code", model: "n", name: "n" },
+    { harness: "claude-code", harnessName: "Claude", model: "n", name: "n" },
   ]);
   // A row that did not change maps to the very same kit row.
   const again = R.kitRows(faced, new Map(faced.map((r, i) => [r, out[i]])));

@@ -56,7 +56,7 @@ pub fn refusal(handoff: &HandoffPayload, newest_generation: u64, reads_only: boo
     }
     if reads_only && !target_holds_read_only {
         return Some(format!(
-            "this thread only reads, and {} cannot hold a run read-only by its own means: hand it to a harness that can (Claude Code, Codex)",
+            "this thread only reads, and {} cannot hold a run read-only by its own means: hand it to a harness that can (Claude, ChatGPT)",
             handoff.to_harness
         ));
     }
@@ -742,7 +742,7 @@ pub(crate) fn broken_up(text: &str, markup: &str) -> String {
 /// of).
 pub fn fork_refusal(to_harness: &str, reads_only: bool, target_holds_read_only: bool, outgoing_holds_work: bool) -> Option<String> {
     if reads_only && !target_holds_read_only {
-        return Some(format!("this thread only reads, and {to_harness} cannot hold a run read-only by its own means: hand it to a harness that can (Claude Code, Codex)"));
+        return Some(format!("this thread only reads, and {to_harness} cannot hold a run read-only by its own means: hand it to a harness that can (Claude, ChatGPT)"));
     }
     if outgoing_holds_work {
         return Some(format!("its harness still finishes work in the background for this thread: it goes on in {to_harness} once that work is done or stopped"));

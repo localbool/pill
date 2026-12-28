@@ -3452,8 +3452,9 @@ mod tests {
                     assert!(read.contains(&lead), "{what}: {lead}: {joined}");
                     assert!(read.iter().any(|step| step.starts_with("SEARCH g USING PRIMARY KEY (thread_id=?)")), "{what}: {joined}");
                     let history: Vec<&String> = read.iter().filter(|step| step.contains(" h ")).collect();
-                    assert_eq!(history.len(), 2, "{what}: the latest reason and who wrote one: {joined}");
+                    assert_eq!(history.len(), 3, "{what}: the latest reason, who wrote one and who its description: {joined}");
                     assert!(history.iter().all(|step| step.starts_with("SEARCH h USING PRIMARY KEY (thread_id=?)")), "{what}: {joined}");
+                    assert!(read.iter().any(|step| step.starts_with("SEARCH p USING PRIMARY KEY (thread_id=? AND seq=?)")), "{what}: the revision before: {joined}");
                     assert!(!joined.contains("TEMP B-TREE"), "{what}: a sort: {joined}");
                 }
             }

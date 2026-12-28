@@ -124,7 +124,8 @@ pub fn refuse_all<'a, R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'
 
 /// Holds a window just made to this module's rules where wry cannot (Linux): what it saves, and a `blob:` it navigates
 /// to, which is saved and never shown. `port`: the hub's, for a window on its page; None for one that saves nothing.
-/// Elsewhere `attach` and `refuse_all` have done it.
+/// Elsewhere `attach` and `refuse_all` have done it. A frame inside the hub's page loads in place on both
+/// (`crate::loads_in_frame`), where wry takes it for the window.
 pub fn hold<R: Runtime>(window: &tauri::WebviewWindow<R>, port: Option<u16>) {
     #[cfg(target_os = "linux")]
     {
@@ -135,7 +136,11 @@ pub fn hold<R: Runtime>(window: &tauri::WebviewWindow<R>, port: Option<u16>) {
             eprintln!("pill-desktop: a window's downloads could not be held");
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    if port.is_some() && window.with_webview(|view| crate::frames::hold(view.inner())).is_err() {
+        eprintln!("pill-desktop: a window's frames could not be held");
+    }
+    #[cfg(windows)]
     let _ = (window, port);
 }
 
@@ -775,6 +780,6 @@ mod tests {
         assert_eq!(count(code, "builder.on_download("), 2);
         assert_eq!(count(code, "WebviewWindowBuilder<'a, R, M> {\n    if cfg!(target_os = \"linux\") {\n        return builder;\n    }\n"), 2);
         // What is said holds no address, path or name.
-        assert!(code.matches("eprintln!(").count() == 3 && !code.contains("{url") && !code.contains("{path") && !code.contains("{name"));
+        assert!(code.matches("eprintln!(").count() == 4 && !code.contains("{url") && !code.contains("{path") && !code.contains("{name"));
     }
 }

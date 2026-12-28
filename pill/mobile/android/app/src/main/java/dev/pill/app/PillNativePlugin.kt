@@ -101,6 +101,17 @@ internal fun appearanceIsLight(mode: String?, followsSystem: Boolean, systemNigh
     else -> mode == "paper"
 }
 
+/** The status and navigation bars' icons, and the window and web view behind the page, for a Light or Dark theme. Main thread only. */
+internal fun paintChrome(activity: Activity, webView: WebView?, light: Boolean) {
+    val win = activity.window
+    val controller = WindowCompat.getInsetsController(win, win.decorView)
+    controller.isAppearanceLightStatusBars = light
+    controller.isAppearanceLightNavigationBars = light
+    val bg = ContextCompat.getColor(activity, if (light) R.color.pill_background_light else R.color.pill_background)
+    win.decorView.setBackgroundColor(bg)
+    webView?.setBackgroundColor(bg)
+}
+
 /** The keyboard's own animation length in ms, for the page to slide with it: 0 to 1000 (as iOS clamps it). */
 internal fun imeDurationMs(raw: Long): Int = raw.coerceIn(0L, 1000L).toInt()
 
@@ -1574,14 +1585,7 @@ class PillNativePlugin : Plugin() {
         bridge.executeOnMainThread {
             val act = activity
             if (act != null) {
-                val light = mode == "paper"
-                val win = act.window
-                val controller = WindowCompat.getInsetsController(win, win.decorView)
-                controller.isAppearanceLightStatusBars = light
-                controller.isAppearanceLightNavigationBars = light
-                val bg = ContextCompat.getColor(act, if (light) R.color.pill_background_light else R.color.pill_background)
-                win.decorView.setBackgroundColor(bg)
-                bridge.webView?.setBackgroundColor(bg)
+                paintChrome(act, bridge.webView, mode == "paper")
             }
             call.resolve(JSObject())
         }

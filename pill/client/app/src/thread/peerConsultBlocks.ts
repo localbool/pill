@@ -319,9 +319,10 @@ export function modelLabel(raw: string | null | undefined): string {
 /** The causes a model gives for not answering that a person can act on, each in the app's own words. */
 const KNOWN_CAUSES: ReadonlyArray<readonly [RegExp, string]> = [
   // The hub's words for a read-only consult it could not run (`consult.rs`): what to do lives in the agent's answer.
-  [/cannot use this machine's own codex sign-in/i, "Codex can't use this machine's own sign-in to read the folder"],
+  // A hub or machine from before the harnesses were renamed says Claude Code and Codex.
+  [/cannot use this machine's own (?:chatgpt|codex) sign-in/i, "ChatGPT can't use this machine's own sign-in to read the folder"],
   [/folder cannot be read on its machine/i, "This thread's folder can't be read on its machine"],
-  [/read-only workspace inspection is supported on claude code and codex only/i, "Only Claude Code and Codex can read the folder"],
+  [/read-only workspace inspection is supported on claude(?: code)? and (?:chatgpt|codex) only/i, "Only Claude and ChatGPT can read the folder"],
   [/rate.?limit|\b429\b|quota|usage limit|limit reached|too many requests/i, "Usage limit reached"],
   [/overload|\b529\b|capacity|\bbusy\b|unavailable|\b503\b/i, "The model is busy right now"],
   [/timed? ?out|timeout|deadline exceeded/i, "Timed out before answering"],

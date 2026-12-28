@@ -195,6 +195,61 @@ fn a_parked_outside_item_wakes_hive_at_its_time() {
     wakes_hive(&w, &ticked, &item, "due");
 }
 
+/// The note it was handed on with says what to look for, so it outlives the
+/// last wait, as one on an item that is Hive's to place does not: Hive is
+/// told it as the item wakes.
+#[test]
+fn an_outside_items_note_is_kept_and_told_as_its_wait_ends() {
+    let mut w = World::new();
+    let (project, _) = quiet(&mut w);
+    let item = held(&mut w, Some(&project), caterer());
+    let menus = menus(&mut w, &project);
+    let note = "Ask them about the deposit";
+    for (of, holder) in [
+        (&item, json!({ "kind": "outside", "who": "The caterer" })),
+        (&menus, json!({ "kind": "none" })),
+    ] {
+        w.ok(
+            w.member(),
+            command(
+                "item.hold",
+                json!({ "item": of, "holder": holder, "note": note, "auto_dispatch": false }),
+            ),
+        );
+        w.ok(
+            w.member(),
+            command(
+                "item.wait",
+                json!({ "item": of, "on": [{ "on": { "kind": "time", "at": w.now + HOUR } }] }),
+            ),
+        );
+        assert_eq!(
+            w.item(of).held_note.as_deref(),
+            Some(note),
+            "the premise: noted, waiting"
+        );
+    }
+
+    w.pass(HOUR + MINUTE);
+    let ticked = w.tick();
+    for of in [&item, &menus] {
+        assert_eq!(
+            (fired(&ticked, of), w.item(of).open_waits().count()),
+            (1, 0),
+            "the premise: its wait is over"
+        );
+    }
+    let hears = wakes_hive(&w, &ticked, &item, "due");
+    assert_eq!(w.item(&item).held_note.as_deref(), Some(note));
+    let told = thread_row(&w, &hears).queued;
+    assert!(
+        told.iter()
+            .any(|m| m.text.contains(&format!("held note: \"{note}\""))),
+        "{told:?}"
+    );
+    assert_eq!(w.item(&menus).held_note, None, "Hive's to place: let go of");
+}
+
 /// The Hive worker told of it has the item while it looks at it, and no
 /// longer: left as it is, its turn's end wakes nobody again; parked again in
 /// that turn, it wakes Hive afresh when it next comes back.

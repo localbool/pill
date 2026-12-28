@@ -51,7 +51,8 @@
 //!   inherited descriptor closed on exec. A kernel that can do neither cannot hold a call
 //!   from elsewhere ([`net`] is `None`): the node says so and runs none.
 //! - **Only its own program runs** ([`exec_allow`]): the program, its `#!`
-//!   interpreter (two hops, `/usr/bin/env`'s target included), on Linux the
+//!   interpreter (two hops, `/usr/bin/env`'s target and the Python a
+//!   `/bin/sh` wrapper starts, [`polyglot_target`], included), on Linux the
 //!   dynamic loader those name, on macOS what the system's re-exec shims
 //!   among them run in turn (`/bin/sh`'s selected shell, and the tool
 //!   `xcrun` names for an Xcode shim in `/usr/bin`, [`shim_targets`]), and
@@ -1511,13 +1512,20 @@ pub(crate) fn shared_bin_dirs(data: &Path, path: &OsString, home: Option<&Path>)
 /// download may run from `/private/var/folders` (App Translocation).
 const TEMPORARY: &[&str] = &["/tmp", "/var/tmp", "/dev/shm", "/private/tmp", "/private/var/tmp", "/private/var/folders", "/run/user"];
 
-/// How long a program's first line is waited on ([`shebang_parts`]).
+/// How long a program's first lines are waited on ([`shebang_parts`]).
 const SHEBANG_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// The interpreter a script's `#!` line names, and the program
-/// `/usr/bin/env` is told to run (found on `path`) where it names env.
+/// The most of a program read for what it is run by: room for a
+/// [`polyglot_target`] header naming any path an installer is likely to
+/// give. One that does not fit (Linux takes paths of up to 4096 bytes) is
+/// refused, never read in part.
+const SCRIPT_HEAD: usize = 4096;
+
+/// The interpreter a script's `#!` line names, and the program that one is
+/// told to run: `/usr/bin/env`'s (found on `path`), or the Python a
+/// `/bin/sh` wrapper starts ([`polyglot_target`]).
 ///
-/// Its first line is read off the caller's thread and waited on at most
+/// Its first lines are read off the caller's thread and waited on at most
 /// [`SHEBANG_WAIT`] ([`crate::fs_probe`]): a script on a disk macOS holds
 /// behind its privacy prompt is an error, never waited out, and never taken
 /// as naming no interpreter (each caller fails closed on it).
@@ -1530,14 +1538,15 @@ fn shebang_parts_within(program: &Path, path: &OsString, wait: std::time::Durati
     let reading = program.to_owned();
     let head = crate::fs_probe::probe_bounded(program, wait, move || {
         use std::io::Read;
-        let mut head = [0u8; 256];
-        let read = std::fs::File::open(&reading).and_then(|mut file| file.read(&mut head)).ok()?;
-        Some(head[..read].to_vec())
+        let mut head = Vec::new();
+        std::fs::File::open(&reading).and_then(|file| file.take(SCRIPT_HEAD as u64).read_to_end(&mut head)).ok()?;
+        Some(head)
     })?;
     Ok(head.and_then(|head| shebang_of(&head, path)))
 }
 
-/// The interpreter (and `env`'s program) a file's first bytes name.
+/// The interpreter (and the program `env` or a `/bin/sh` wrapper runs) a
+/// file's first bytes name.
 fn shebang_of(head: &[u8], path: &OsString) -> Option<(PathBuf, Option<PathBuf>)> {
     let line = head.strip_prefix(b"#!")?;
     let line = String::from_utf8_lossy(line.split(|b| *b == b'\n').next()?).into_owned();
@@ -1558,7 +1567,118 @@ fn shebang_of(head: &[u8], path: &OsString) -> Option<(PathBuf, Option<PathBuf>)
         });
         return Some((first, target));
     }
-    Some((first, None))
+    let target = if first.as_os_str() == "/bin/sh" && words.next().is_none() { polyglot_target(head) } else { None };
+    Some((first, target))
+}
+
+/// The Python a `#!/bin/sh` wrapper starts, where `head` is exactly the one
+/// `uv`, `pip` and `distlib` write in place of a `#!` line the system would
+/// not take (its path too long, or with a space in it):
+///
+/// ```sh
+/// #!/bin/sh
+/// '''exec' '/long/path/bin/python' "$0" "$@"
+/// ' '''
+/// ```
+///
+/// The shell runs the second line; Python reads both as one string. The
+/// path is one word, with nothing in it the shell expands, then at most
+/// Python's own short flags. None for anything else, a header cut short
+/// included (fail closed): the shell alone is then let run.
+fn polyglot_target(head: &[u8]) -> Option<PathBuf> {
+    let mut lines = head.splitn(4, |b| *b == b'\n').skip(1).map(|line| line.strip_suffix(b"\r").unwrap_or(line));
+    let (exec, close) = (std::str::from_utf8(lines.next()?).ok()?, lines.next()?);
+    // Whole: a line ends it, or the file does.
+    if close != b"' '''" || (lines.next().is_none() && head.len() >= SCRIPT_HEAD) {
+        return None;
+    }
+    let (path, rest) = shell_path(exec.strip_prefix("'''exec' ")?)?;
+    let flags = rest.strip_suffix(r#" "$0" "$@""#)?;
+    let flag = |word: &str| word.strip_prefix('-').is_some_and(|letters| !letters.is_empty() && letters.bytes().all(|b| b.is_ascii_alphabetic()));
+    if !flags.is_empty() && !flags.strip_prefix(' ')?.split(' ').all(flag) {
+        return None;
+    }
+    let path = Some(PathBuf::from(path)).filter(|path| path.is_absolute())?;
+    (!path.to_string_lossy().chars().any(char::is_control)).then_some(path)
+}
+
+/// The path the shell word `text` starts with is, and what follows it: in
+/// single quotes (a quote in it as `'\''` or `'"'"'`), in double quotes
+/// (`\"` and `\\` the only escapes), or bare, of characters no shell reads
+/// as more than themselves. None for a word written any other way.
+fn shell_path(text: &str) -> Option<(String, &str)> {
+    let mut path = String::new();
+    if let Some(mut rest) = text.strip_prefix('\'') {
+        loop {
+            let (part, after) = rest.split_once('\'')?;
+            path.push_str(part);
+            let Some(more) = [r"\''", r#""'"'"#].iter().find_map(|quote| after.strip_prefix(quote)) else { return Some((path, after)) };
+            path.push('\'');
+            rest = more;
+        }
+    }
+    if let Some(rest) = text.strip_prefix('"') {
+        let mut chars = rest.chars();
+        loop {
+            match chars.next()? {
+                '"' => return Some((path, chars.as_str())),
+                '\\' => path.push(chars.next().filter(|c| matches!(c, '"' | '\\'))?),
+                '$' | '`' => return None,
+                c => path.push(c),
+            }
+        }
+    }
+    let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || "/._-+@:,~".contains(c))).unwrap_or(text.len());
+    Some((text[..end].to_owned(), &text[end..]))
+}
+
+/// `root` and what runs it: its `#!` interpreter and the program that one is
+/// told to run ([`shebang_parts`]), two hops.
+pub(crate) fn interpreter_chain(root: &Path, path: &OsString) -> Vec<PathBuf> {
+    let mut chain = vec![root.to_path_buf()];
+    let mut current = root.to_path_buf();
+    for _ in 0..2 {
+        // Not read in time: its interpreter is not let run, so the run
+        // fails closed rather than running unconfined.
+        let parts = shebang_parts(&current, path).unwrap_or_else(|held| {
+            tracing::warn!(program = %current.display(), error = %held, "a program's first lines were not read in time: its interpreter is not let run");
+            None
+        });
+        let Some((interpreter, target)) = parts else { break };
+        chain.push(interpreter.clone());
+        current = match target {
+            Some(target) => {
+                chain.push(target.clone());
+                target
+            }
+            None => interpreter,
+        };
+    }
+    chain
+}
+
+/// The folders nothing a program names is run from: those the run writes
+/// (`writable`) and the temporary ones, each by both its names.
+fn kept_folders(writable: &[PathBuf]) -> Vec<PathBuf> {
+    named_both_ways(writable.iter().cloned().chain(TEMPORARY.iter().map(PathBuf::from)))
+}
+
+/// Whether `file` is in one of `folders`, leads into one, or is reached by
+/// way of a link in one: whoever writes there chooses what such a link leads
+/// to. A path of more links than are followed is taken as one that is.
+fn reached_through(file: &Path, folders: &[PathBuf]) -> bool {
+    let under = |path: &Path| folders.iter().any(|dir| path.starts_with(dir));
+    let hops = crate::integrations::symlink_hops(file);
+    under(file) || std::fs::canonicalize(file).is_ok_and(|real| under(&real)) || hops.iter().any(|hop| under(hop)) || hops.last().is_some_and(|last| !crate::integrations::symlink_hops(last).is_empty())
+}
+
+/// [`interpreter_chain`] as far as it may run: `root`, then what it names up
+/// to the first in a folder of [`kept_folders`]. That one never runs, so what
+/// it names in turn is not `root`'s to run or read.
+pub(crate) fn chain_let_run(root: &Path, path: &OsString, writable: &[PathBuf]) -> Vec<PathBuf> {
+    let kept = kept_folders(writable);
+    let mut first = true;
+    interpreter_chain(root, path).into_iter().take_while(|file| std::mem::take(&mut first) || !reached_through(file, &kept)).collect()
 }
 
 /// The command `env` runs, as it reads its words (`#19150` Minor 3): its
@@ -1833,6 +1953,15 @@ fn macos_xcrun(tool: &str) -> Option<PathBuf> {
     })
 }
 
+/// The macOS framework's version `file` is in
+/// (`Python3.framework/Versions/3.9`): its `Resources/Python.app` is run by
+/// the program beside it.
+pub(crate) fn framework_version(file: &Path) -> Option<PathBuf> {
+    let parts: Vec<_> = file.components().collect();
+    let at = parts.iter().rposition(|part| part.as_os_str().to_string_lossy().ends_with(".framework"))?;
+    (parts.get(at + 1)?.as_os_str() == "Versions" && parts.len() > at + 3).then(|| parts[..at + 3].iter().collect())
+}
+
 /// The dedicated folder a package was installed in, holding `file`: pill's
 /// own install (`<data>/integrations/installs/<id>/<version>`), a Homebrew
 /// keg (`Cellar/<name>/<version>`), a virtualenv (its `pyvenv.cfg`'s
@@ -1851,13 +1980,8 @@ fn package_dir(file: &Path, installs: &Path) -> Option<PathBuf> {
     {
         return Some(parts[..at + 3].iter().collect());
     }
-    // A macOS framework's version (`Python3.framework/Versions/3.9`): its
-    // `Resources/Python.app` is run by the program beside it.
-    if let Some(at) = parts.iter().rposition(|part| part.as_os_str().to_string_lossy().ends_with(".framework"))
-        && parts.get(at + 1).is_some_and(|part| part.as_os_str() == "Versions")
-        && parts.len() > at + 3
-    {
-        return Some(parts[..at + 3].iter().collect());
+    if let Some(version) = framework_version(file) {
+        return Some(version);
     }
     if let Some(at) = parts.iter().rposition(|part| part.as_os_str() == "node_modules") {
         let scoped = parts.get(at + 1).is_some_and(|part| part.as_os_str().to_string_lossy().starts_with('@'));
@@ -1870,8 +1994,8 @@ fn package_dir(file: &Path, installs: &Path) -> Option<PathBuf> {
 }
 
 /// What a proxied run may run: its program (found, links followed), the
-/// interpreter its `#!` line names and, for `/usr/bin/env`, the program it
-/// runs (two hops), on Linux the dynamic loader each names; and the
+/// interpreter its `#!` line names and the program that one is told to run
+/// ([`interpreter_chain`]), on Linux the dynamic loader each names; and the
 /// dedicated folder a package holding one of them was installed in
 /// ([`package_dir`]). Never a folder it writes (`writable`), a temporary
 /// folder, a shared `bin` ([`shared_bin_dirs`]), the person's home or a
@@ -1888,41 +2012,32 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
     let homes: Vec<PathBuf> = home.map(|home| named_both_ways([home.to_path_buf()])).unwrap_or_default();
     let datas = named_both_ways([data.to_path_buf()]);
     let written: Vec<PathBuf> = named_both_ways(writable.iter().cloned());
-    let kept: Vec<PathBuf> = named_both_ways(writable.iter().cloned().chain(TEMPORARY.iter().map(PathBuf::from)));
+    let kept = kept_folders(writable);
     let under_kept = |p: &Path| kept.iter().any(|dir| p.starts_with(dir));
-    // A program's chain: itself, its `#!` interpreter and, for
-    // `/usr/bin/env`, the program it runs (two hops).
-    let chain_of = |root: &Path| {
-        let mut chain = vec![root.to_path_buf()];
-        let mut current = root.to_path_buf();
-        for _ in 0..2 {
-            // Not read in time: its interpreter is not let run, so the run
-            // fails closed rather than running unconfined.
-            let parts = shebang_parts(&current, path).unwrap_or_else(|held| {
-                tracing::warn!(program = %current.display(), error = %held, "a program's first line was not read in time: its interpreter is not let run");
-                None
-            });
-            let Some((interpreter, target)) = parts else { break };
-            chain.push(interpreter.clone());
-            current = match target {
-                Some(target) => {
-                    chain.push(target.clone());
-                    target
-                }
-                None => interpreter,
-            };
-        }
-        chain
-    };
-    let program_chain = chain_of(program);
-    let helper_chains: Vec<PathBuf> = helpers.iter().flat_map(|helper| chain_of(helper)).collect();
-    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_mut))]
-    let mut files: Vec<PathBuf> = program_chain.iter().chain(&helper_chains).cloned().collect();
+    // The program itself, wherever it was found (`Runner::find` keeps it
+    // apart from the profiles); anything it names, never from a folder
+    // written or a temporary one.
+    let own = named_both_ways([program.to_path_buf()]);
+    // Pill's own `pill-printenv`, as `helpers_found` gave it (from beside
+    // `pill-node` alone): that very file, never another of its name (a
+    // script's interpreter).
+    let pills = named_both_ways(helpers.iter().filter(|helper| is_secret_env_helper(helper)).cloned());
+    let pills_own = |file: &PathBuf| pills.contains(file) && !written.iter().any(|dir| file.starts_with(dir));
+    let let_run = |file: &PathBuf| own.contains(file) || pills_own(file) || !reached_through(file, &kept);
+    // Each chain whole, by name, for what looks for a program in it
+    // (ImageMagick's policy: seeing more is the safe side); but run only up
+    // to the first kept out, whose own `#!` line, links, loader and shim
+    // targets then name nothing (`#83714` P2-1).
+    let program_chain = interpreter_chain(program, path);
+    let helper_chains: Vec<Vec<PathBuf>> = helpers.iter().map(|helper| interpreter_chain(helper, path)).collect();
+    let run_of = |chain: &[PathBuf]| -> Vec<PathBuf> { chain.iter().take_while(|file| let_run(file)).cloned().collect() };
+    let program_run = run_of(&program_chain);
+    let mut files: Vec<PathBuf> = program_run.iter().cloned().chain(helper_chains.iter().flat_map(|chain| run_of(chain))).collect();
     // macOS's re-exec shims: `/bin/sh` runs the shell `/private/var/select/sh`
     // names, an Xcode shim in `/usr/bin` the tool `xcrun` finds.
     #[cfg(target_os = "macos")]
     {
-        let shims = shim_targets(&program_chain, &files, Path::new(SELECT_SH), &macos_xcrun);
+        let shims = shim_targets(&program_run, &files, Path::new(SELECT_SH), &macos_xcrun);
         files.extend(shims);
     }
     #[cfg(target_os = "linux")]
@@ -1941,18 +2056,12 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
         }
         files.extend(loaders);
     }
-    // The program itself, wherever it was found (`Runner::find` keeps it
-    // apart from the profiles); anything it names, never from a folder
-    // written or a temporary one.
-    let own = named_both_ways([program.to_path_buf()]);
-    // Pill's own `pill-printenv`, as `helpers_found` gave it (from beside
-    // `pill-node` alone): that very file, never another of its name (a
-    // script's interpreter).
-    let pills = named_both_ways(helpers.iter().filter(|helper| is_secret_env_helper(helper)).cloned());
-    let pills_own = |file: &PathBuf| pills.contains(file) && !written.iter().any(|dir| file.starts_with(dir));
+    // Held to it before each is named where it leads (a loader or shim target
+    // linked out of a folder written) and after (one linked into it).
+    files.retain(&let_run);
     // Regular files alone (`#19150` Minor 3): a folder never enters
     // Landlock's `EXECUTE` nor Seatbelt's `process-exec`.
-    let files: Vec<PathBuf> = named_both_ways(files).into_iter().filter(|file| file.is_absolute() && file.is_file() && (own.contains(file) || !under_kept(file) || pills_own(file))).collect();
+    let files: Vec<PathBuf> = named_both_ways(files).into_iter().filter(|file| file.is_absolute() && file.is_file() && let_run(file)).collect();
     let installs = std::fs::canonicalize(data).unwrap_or_else(|_| data.to_path_buf()).join(crate::integrations::DIR).join(crate::integrations::INSTALLS);
     let dir_ok = |dir: &Path| {
         dir.is_absolute()
@@ -1975,7 +2084,7 @@ pub(crate) fn exec_allow(program: &Path, helpers: &[PathBuf], path: &OsString, d
             dirs.push(dir);
         }
     }
-    ExecAllow { files, dirs, program_chain, helper_chains }
+    ExecAllow { files, dirs, program_chain, helper_chains: helper_chains.concat() }
 }
 
 /// Where `name` is found as a run's helper program, as the node finds its

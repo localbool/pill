@@ -10,9 +10,9 @@ export const LAB_THREAD = "thr_01M9LAB0INTERACTIVE0000001";
 
 /** The model catalogue the pickers offer: a row per model under each harness that runs it. */
 export const LAB_MODELS = [
-  { harness: "claude-code", harnessName: "Claude Code", model: "claude-opus-5-5", name: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh"] },
-  { harness: "claude-code", harnessName: "Claude Code", model: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ["low", "medium", "high"] },
-  { harness: "codex", harnessName: "Codex", model: "gpt-6.1-terra", name: "GPT-6.1 Terra", efforts: ["low", "medium", "high"] },
+  { harness: "claude-code", harnessName: "Claude", model: "claude-opus-5-5", name: "Opus 5.5", efforts: ["low", "medium", "high", "xhigh"] },
+  { harness: "claude-code", harnessName: "Claude", model: "claude-sonnet-5-5", name: "Sonnet 5.5", efforts: ["low", "medium", "high"] },
+  { harness: "codex", harnessName: "ChatGPT", model: "gpt-6.1-terra", name: "GPT-6.1 Terra", efforts: ["low", "medium", "high"] },
   { harness: "antigravity", harnessName: "Antigravity", model: "gemini-4-neon", name: "Gemini 4 Neon", efforts: ["low", "high"] },
 ];
 

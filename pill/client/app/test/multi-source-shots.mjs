@@ -368,7 +368,7 @@ try {
   const useAll = `[...document.querySelectorAll('.onb button')].find((b) => /^Use for/.test(b.getAttribute('aria-label') ?? b.textContent.trim()))`;
   await app.until(`!!${useAll}`, 8000).catch(() => failures.push("the guide never offered pill-router"));
   await app.run(`${useAll}?.click()`);
-  await settle(() => routing().harnesses?.["claude-code"]?.mode === "pill_router", "the guide put Claude Code on pill-router");
+  await settle(() => routing().harnesses?.["claude-code"]?.mode === "pill_router", "the guide put Claude on pill-router");
   // It moves them one after another: all of them moved before each is put back, or the last would land over that.
   for (let was = "", is = J(routing().harnesses); is !== was; is = J(routing().harnesses)) (was = is), await wait(1500);
   check("guide", [["OpenCode keeps every source", J({ harness: "opencode", ...now() }) === J(FULL)]]);
@@ -464,7 +464,7 @@ try {
       ]);
       await shut();
 
-      for (const [h, label] of [["claude-code", "Claude Code"], ["codex", "Codex"]]) {
+      for (const [h, label] of [["claude-code", "Claude"], ["codex", "ChatGPT"]]) {
         await openPage(h, label);
         await state(`Settings > Models > ${label}`, h, (f) => [["one source of three", f.seg.join("|") === "Account|API Provider|pill-router"], ["no Sources ledger", !f.sources.length], ["no model by hand, no Add models", !f.byHand && !f.addModels]]);
       }

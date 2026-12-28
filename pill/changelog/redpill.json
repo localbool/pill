@@ -3,6 +3,125 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.3-redpill.2",
+      "released_at": "2026-12-28T05:50:00Z",
+      "title": "Vault Logins Anywhere, MCP Polling Triggers, Isolated Remote Browser, and Live Deliverables",
+      "summary": "Lets agents use granted Vault logins on any secure web page, through Computer Use, or as job variables, unlocks 89 read-only polling triggers across 48 MCP integrations, and enables isolated remote Web Browser sessions from cloud sandboxes and other Machines. Also adds real-time Deliverables Library updates, inline Code Mode script image previews, exact sidebar Other task counts, latency-adaptive sync over slow relays, and deep AWS, Isolated VM, and OAuth security hardening.",
+      "highlights": [
+        {
+          "id": "vault-logins-anywhere",
+          "title": "Vault logins on any secure page, desktop app, or job",
+          "description": "Once you grant access to a vaulted login, agents can now fill it on any HTTPS web page (while strictly honoring any allowed domains you set), type it through sealed Computer Use into desktop apps and system prompts, or pass it to a job as an environment variable without revealing the password in chat or logs."
+        },
+        {
+          "id": "mcp-polling-triggers-48-integrations",
+          "title": "89 read-only polling triggers across 48 MCP integrations",
+          "description": "Routines, Views, and live thread subscriptions can now react automatically to updates polled from 48 hosted and local MCP integrations—including Linear, Jira, Slack, Sentry, Stripe, Better Stack, PagerDuty, Notion, Telegram, WHOOP, Calendly, and Canva—with clearer trigger call details on each integration page."
+        },
+        {
+          "id": "isolated-remote-web-browser",
+          "title": "Isolated remote Web Browser for cloud sandboxes and other Machines",
+          "description": "Threads running in cloud sandboxes or on remote Machines can now browse the public web through the Web Browser integration on the Machine that keeps it, inside a fresh per-session confined browser profile on Linux and macOS that stays cut off from your personal browser and local network and cleans itself up across restarts."
+        },
+        {
+          "id": "realtime-deliverables-library-updates",
+          "title": "Real-time Deliverables Library updates",
+          "description": "The Deliverables Library now refreshes automatically the moment files are created, revised, or updated instead of waiting for periodic polls, keeping grids, lists, and file details current as agents work."
+        },
+        {
+          "id": "code-mode-inline-images-and-step-overflow",
+          "title": "Inline Code Mode script images and step overflow indicator",
+          "description": "Pictures returned or displayed by Code Mode scripts now appear inline directly beneath their step with tap-to-open full-size previews and accessible group labels, and scripts running past 32 steps show a clear overflow count line."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-and-deliverables",
+          "title": "Interface, Deliverables & Assistant",
+          "items": [
+            {
+              "id": "exact-sidebar-other-counts-and-load-more",
+              "title": "Exact sidebar Other task counts and single-page Load more",
+              "description": "Keeps sidebar Other task counts accurate across catch-up syncs without double-counting or dropping newly filed tasks, and ensures Load more on loose project tasks reads cleanly one page at a time."
+            },
+            {
+              "id": "assistant-requests-undo-and-place-picker",
+              "title": "Refined Assistant Requests actions and Place picker",
+              "description": "Tightens Assistant Requests with scoped undo, cleaner Place picker filtering, fuller hold context, in-card refusals, and keeping a Not them match on screen until the Hub confirms so focus never jumps unexpectedly."
+            },
+            {
+              "id": "settings-timestamps-and-local-hub-reloads",
+              "title": "Consistent Settings timestamps, distinct device labels, and offline local reloads",
+              "description": "Aligns relative time formatting in Settings with the rest of Pill, gives identical phone device menus distinct screen-reader labels, keeps local Hub updates reloading cleanly offline, and holds the update toast Restart action while a Linux AppImage install finishes."
+            }
+          ]
+        },
+        {
+          "id": "integrations-and-browser",
+          "title": "Integrations & Web Browser",
+          "items": [
+            {
+              "id": "stricter-readonly-cli-allowlists-and-no-signin-pages",
+              "title": "Stricter Read-only CLI allowlists and cleaner no-sign-in integration pages",
+              "description": "Locks Read-only access on Alibaba Cloud, Resend, and Marimo to verified read-only commands (naming the access level needed whenever a write flag is blocked), removes misleading Read-only tiers on Web Browser, Playwright, and Blender, and hides contradicting sign-in rows and wording on hosted integrations that require no sign-in."
+            },
+            {
+              "id": "thread-remote-mcp-oauth-and-hive-tools",
+              "title": "Safe thread-started remote MCP sign-ins and Hive tool parity",
+              "description": "Lets threads start remote MCP OAuth sign-ins for you without ever overwriting a newer sign-in, aligns project Hive tools across lazy lookup and direct use, and keeps raised asks compact."
+            }
+          ]
+        },
+        {
+          "id": "sync-agents-and-reliability",
+          "title": "Sync, Agents & Reliability",
+          "items": [
+            {
+              "id": "rtt-adaptive-sync-and-sandbox-tunnel-stability",
+              "title": "Latency-adaptive sync timers and stall-free sandbox tunnels",
+              "description": "Adapts sync timers and relay handshake timeouts to real connection latency so Pill stays responsive over slow or cellular pill.link relays, and eliminates cloud sandbox gateway tunnel chunk stalls while classifying arrival timeouts accurately as relay issues."
+            },
+            {
+              "id": "external-wait-followups-and-swept-checkin-records",
+              "title": "Proactive external-wait follow-ups, clean wakes, and preserved check-in records",
+              "description": "Prompts agents to attach active watchers or recheck schedules whenever work waits on external replies or approvals, wakes project Hives promptly when outside-held wakes fire, deduplicates wait-resolved wakes, stops infinite retry loops when a requested harness is unavailable with an accurate reason, and keeps asks, pages, notices, and decisions from finished check-in workers readable."
+            },
+            {
+              "id": "retention-image-purges-dictation-and-search",
+              "title": "Thorough chat picture cleanup, steadier dictation, and cleaner transcript search",
+              "description": "Purges chat-owned picture files cleanly across Machine retention runs, rotations, and thread removals. Fixes Linux voice dictation startup races, keeps the local speech-to-text server's shared socket folder intact while another starts, blanks secrets split across review comments in search indexes, prevents Find matches from bleeding past comments, and keeps stalled thread re-reads from holding up indexing."
+            },
+            {
+              "id": "watchdog-rollbacks-harness-order-and-pairing-errors",
+              "title": "Cleaner update rollbacks, ordered harness installs, and clearer pairing errors",
+              "description": "Reconciles cloud sandbox jobs and thread wakes cleanly across watchdog database rollbacks, waits out brief gateway health blips before rolling back an update, installs queued harness updates in exact order, trusts systemd logind lingering status, lets agents manage folders inside visible thread folders, and reports clear sanitized reasons when pairing links fail."
+            }
+          ]
+        },
+        {
+          "id": "security-and-isolation",
+          "title": "Security & Isolation",
+          "items": [
+            {
+              "id": "claude-aws-credential-process-and-helper-hardening",
+              "title": "Hardened AWS credential signing and Unix helper environments",
+              "description": "Protects Claude Code AWS credential helper commands and wrapped Unix helpers against hijacked PATH, preload, library-path, and exported shell-function environment variables, and pins AWS signing accounts consistently across Bedrock and AWS-hosted runs."
+            },
+            {
+              "id": "isolated-vm-confinement-and-thread-folder-walls",
+              "title": "Tighter Isolated VM confinement, thread folder walls, and Linux opener safety",
+              "description": "Closes remaining Isolated VM boundary gaps across descendant helpers, host Git checkpoints, and remote Computer Use checks. Blocks agents from altering internal skill and Git metadata files inside thread folders, tightens routine script environment denylists, and runs Linux system openers and desktop helpers strictly from absolute system paths."
+            },
+            {
+              "id": "oauth-url-scrubbing-revocation-races-and-vault-redaction",
+              "title": "Complete OAuth URL scrubbing, instant device revocation, and privacy walls",
+              "description": "Strips one-time OAuth codes from browser addresses across missing, double-slash, and mixed-case callback paths, closes narrow timing gaps so revoked devices lose access immediately even mid-reconnect, redacts locked Vault policy names on local diagnostic responses, hides unseen claim holders in task details, and blocks read-only roles from View store writes."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.3-redpill.1",
       "released_at": "2026-12-27T23:00:00Z",
       "title": "Live Device Activity, Cross-Project Settings Bundles, Upgraded Terminal, and Terminal Setup Dashboard",

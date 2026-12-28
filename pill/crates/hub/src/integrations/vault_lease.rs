@@ -137,9 +137,19 @@ async fn vault_host(way: &WayIn, vault: &VaultScope) -> Result<VaultHost, String
 async fn host_still(way: &WayIn, vault: &VaultScope, host: &VaultHost) -> Result<VaultHost, String> {
     let now = vault_host(way, vault).await?;
     if now.scope() != host.scope() || now.node != host.node || now.planned != host.planned {
-        return Err(format!("{}'s profile was removed or moved while its vault waited its turn: try again", host.entry.name()));
+        return Err(moved_meanwhile(host.entry.name(), host.profile.is_some()));
     }
     Ok(now)
+}
+
+/// What a vault is refused with once it is kept otherwise than as its turn was
+/// waited for: a profile is named only where it had one.
+fn moved_meanwhile(name: &str, had_profile: bool) -> String {
+    if had_profile {
+        format!("{name}'s profile was removed or moved while its vault waited its turn: try again")
+    } else {
+        format!("{name} was disconnected, moved or given a profile while its vault waited its turn: try again")
+    }
 }
 
 /// What the vault's machine runs, as the host's own step on the profile
@@ -1185,6 +1195,13 @@ mod tests {
         assert!(!err.contains("xxxx"), "{err}");
         assert!(credential_arg(&json!({ "credential": "  " })).is_err());
         assert!(credential_arg(&json!({ "credential": 7 })).is_err());
+    }
+
+    /// A vault with no profile is never said to have lost one.
+    #[test]
+    fn a_vault_kept_otherwise_by_its_turn_names_a_profile_only_where_it_had_one() {
+        assert_eq!(moved_meanwhile("OpenBao", true), "OpenBao's profile was removed or moved while its vault waited its turn: try again");
+        assert_eq!(moved_meanwhile("OpenBao", false), "OpenBao was disconnected, moved or given a profile while its vault waited its turn: try again");
     }
 
     #[test]

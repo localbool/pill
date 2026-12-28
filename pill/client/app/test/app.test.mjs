@@ -391,6 +391,8 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     assert.equal(offered[0], "You", JSON.stringify(offered));
     assert.ok(offered.includes("Hive") && offered.includes("Workhorse") && offered.includes("Tester"), JSON.stringify(offered));
     assert.equal(offered.at(-1), "Any agent", JSON.stringify(offered));
+    const on = await app.run(`[...document.querySelectorAll('.hdp [role=option] .pka')].map((n) => n.textContent)`);
+    assert.ok(on.includes("Claude") && !on.some((h) => ["claude-code", "codex"].includes(h)), `each role's harness by its name: ${JSON.stringify(on)}`);
     assert.deepEqual(await app.run(bareControls), [], "a bare control in the holder list");
     await app.run(`[...document.querySelectorAll('.hdp [role=option]')].find((m) => m.querySelector('.pkn').textContent === 'You').click()`);
     // The task's state word for what waits on the member is "Waiting on you" (UX-49; was "Needs you") (ruling 33; U6-T, UNIFIED_SPEC 7.10).

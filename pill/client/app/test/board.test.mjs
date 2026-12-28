@@ -132,6 +132,9 @@ test("the agent board: tree, threads, handles, card, filters, layouts, live fram
     await app.until(`(() => { const a = document.querySelector('.s10m .ab-log a.ab-who'); if (!a) return false; a.click(); return true; })()`);
     const handle = await app.until(`document.querySelector('.ab-card[data-open] .ab-chd')?.textContent`);
     assert.match(handle, /^[a-z0-9]+-[0-9a-z]{2,}$/);
+    // Its harness by its name, not as the record keeps it.
+    const on = await app.until(`[...document.querySelectorAll('.ab-card[data-open] .ab-kv dt')].find((d) => d.textContent === 'Harness')?.nextElementSibling.textContent`);
+    assert.ok(["Claude", "ChatGPT", "Antigravity", "OpenCode", "Pi", "Muse"].includes(on), on);
     const acts = await app.run(text(".ab-card[data-open] .ab-acts > *"));
     assert.deepEqual(acts, ["Open thread", `Only ${handle}`]);
     assert.match(await app.run(`document.querySelector('.ab-card[data-open] .ab-acts a').getAttribute('href')`), /\/t\/thr_/);

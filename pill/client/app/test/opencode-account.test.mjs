@@ -267,7 +267,7 @@ test("an account named only as its provider is titled as people know it", () => 
   for (const n of ["opencode", "muse", "codex", "codex-2", "claude", "google-antigravity", "OpenCode"]) assert.ok(H.namedAsProvider(n), n);
   for (const n of ["Claude Max", "Antigravity Ultra", "my-work", ""]) assert.ok(!H.namedAsProvider(n), n);
   assert.equal(H.accountLabel({ name: "opencode", kind: "sign_in", provider: "opencode" }), "OpenCode");
-  assert.equal(H.accountLabel({ name: "muse", kind: "sign_in", provider: "muse" }), "Muse Code");
+  assert.equal(H.accountLabel({ name: "muse", kind: "sign_in", provider: "muse" }), "Muse");
   assert.match(read("settings/Harnesses.tsx"), /label: isApiProvider\(a\) \? str\(a\.name\) : isLeased\(a\) \? LEASED_PROVIDER_LABEL : namedAsProvider\(str\(a\.name\)\) \? accountLabel\(a\) : providerLabel\(a\)/);
 });
 

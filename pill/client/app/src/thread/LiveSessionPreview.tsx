@@ -49,6 +49,8 @@ const TILE_UPRIGHT = 120;
 
 /** What the live view's frame may do: run its viewer, keep its own origin's line, take keys; never navigate this page. */
 const LIVE_SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups";
+/** Watched, nothing in it can be pressed, so it has no window to open either. */
+const WATCH_SANDBOX = "allow-scripts allow-same-origin allow-forms";
 
 export interface LiveSessionPreviewProps {
   thread: string;
@@ -357,7 +359,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
     <Show when={watchSrc()} keyed>
       {(src) => (
         <div class="lsp-live-wrap" inert data-device={device() ? "" : undefined} data-streaming={device() && streaming() ? "" : undefined}>
-          <iframe ref={(el) => (liveFrame = el)} class="lsp-frame" src={src} title={`${head()} live view`} tabindex="-1" sandbox={LIVE_SANDBOX} referrerpolicy="no-referrer" allow="autoplay" />
+          <iframe ref={(el) => (liveFrame = el)} class="lsp-frame" src={src} title={`${head()} live view`} tabindex="-1" sandbox={WATCH_SANDBOX} referrerpolicy="no-referrer" allow="autoplay" />
         </div>
       )}
     </Show>
@@ -442,7 +444,7 @@ export function LiveSessionPreview(props: LiveSessionPreviewProps): JSX.Element 
             </div>
           ) : (
             <div class="lsp-live-wrap" inert data-device={device() ? "" : undefined} data-streaming={device() && streaming() ? "" : undefined}>
-              <iframe ref={(el) => (liveFrame = el)} class="lsp-frame" src={src} title={`${head()} live view`} tabindex="-1" sandbox={LIVE_SANDBOX} referrerpolicy="no-referrer" allow="autoplay" />
+              <iframe ref={(el) => (liveFrame = el)} class="lsp-frame" src={src} title={`${head()} live view`} tabindex="-1" sandbox={WATCH_SANDBOX} referrerpolicy="no-referrer" allow="autoplay" />
             </div>
           )}
         </>

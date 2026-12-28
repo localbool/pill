@@ -19,9 +19,17 @@ export const PREFIX_KIND = {
   rtn: "routine",
   bpo: "board_post",
   ntc: "notice",
+  spg: "view",
 } as const;
 
 export type EntityKind = (typeof PREFIX_KIND)[keyof typeof PREFIX_KIND];
+
+/**
+ * The kind the device's copy keeps an entity's rows under (`@pill/sync`, the record's own words): a View is a
+ * `sidebar_page`, a wiki doc a `wiki_page`; any other, as its reference is spelled. Every row read by an entity's kind
+ * (`the().row`, `useRow`, `readLocalRow`) goes through here: read by the reference's word, there is never one.
+ */
+export const rowKindOf = (kind: string): string => (kind === "view" ? "sidebar_page" : kind === "wiki" ? "wiki_page" : kind);
 
 export const ENTITY_KINDS: readonly EntityKind[] = Object.values(PREFIX_KIND);
 
@@ -95,6 +103,11 @@ export interface Entity {
   /** A notice: who sent it (`author`), from which thread, and how many deliverables came with it. */
   thread_title?: string | null;
   deliverables_count?: number | null;
+  /** A View: its icon (one of the kit's names), one of its own over it (`views/model.ts` `ownIconOf` reads it), and what it opens as a pin of a Deliverable or a Wiki doc. */
+  icon?: string | null;
+  icon_custom?: unknown;
+  deliverable?: string | null;
+  wiki_page?: string | null;
 }
 
 export function isEntityId(s: string): boolean {

@@ -88,10 +88,12 @@ fn what_a_thread_registers_is_counted_in_characters_and_a_long_description_is_cu
     assert!(note.contains("`title`") && note.contains("81") && note.contains(&kept), "{note}");
     assert_eq!(reg(&w, &worker).current_title, kept);
     w.ok(me.clone(), register(&worker, &"日".repeat(80), "Short.", &[]));
-    // A blank title on an update is left out: the registered one stays.
+    // A blank title or description on an update is left out: the registered
+    // one stays.
     w.ok(me.clone(), register(&worker, " \n\t", "Short.", &[]));
-    assert!(invalid(&w.refused(me.clone(), register(&worker, "Title", "   ", &[]))));
+    w.ok(me.clone(), register(&worker, "", "   ", &[]));
     assert_eq!(reg(&w, &worker).current_title, "日".repeat(80));
+    assert_eq!(reg(&w, &worker).current_desc, "Short.");
     // Paths: at most 12, each at most 120, none empty; repeats dropped in order.
     let thirteen: Vec<String> = (0..13).map(|n| format!("crates/c{n}.rs")).collect();
     let thirteen: Vec<&str> = thirteen.iter().map(String::as_str).collect();
@@ -288,6 +290,34 @@ fn focus_paths_left_out_stay_an_empty_list_clears_them_and_a_list_replaces_them(
     let refused = w.refused(me, register(&worker, "Reach types", "Now the reach filters.", &["crates/hub"]));
     assert!(invalid(&refused), "{refused:?}");
     assert!(paths(&w).is_empty());
+}
+
+/// Hill-Climb 5B: an update with no `short_desc` (or a blank one) keeps the
+/// one registered, as it does its title; the first registration needs one.
+#[test]
+fn an_update_with_no_short_desc_keeps_the_one_registered() {
+    let mut w = World::new();
+    let loose = made::<ThreadId>(&w.ok(w.member(), Command::ThreadCreate(new_thread(None, "Loose"))));
+    assert!(w.store.registration(&loose).unwrap().is_none(), "the premise: not registered yet");
+    let refused = w.refused(w.member(), register(&loose, "Loose ends", "", &[]));
+    assert!(invalid(&refused) && refused.to_string().contains("short_desc needed on first register"), "{refused:?}");
+    assert!(w.store.registration(&loose).unwrap().is_none());
+
+    w.ok(w.member(), register(&loose, "Loose ends", "Tidying what is left.", &["docs/loose-ends.md"]));
+    let sent: ThreadRegister = serde_json::from_value(serde_json::json!({ "thread": loose, "focus_paths": ["docs/more.md"] })).unwrap();
+    w.pass(MINUTE);
+    w.ok(w.member(), Command::ThreadRegister(sent));
+    let now = reg(&w, &loose);
+    assert_eq!((now.current_title.as_str(), now.current_desc.as_str(), now.focus_paths.clone()), ("Loose ends", "Tidying what is left.", vec!["docs/more.md".to_owned()]));
+    assert_eq!(history(&w, &loose).len(), 2);
+    // `null` and a blank keep it too; words replace it.
+    let sent: ThreadRegister = serde_json::from_value(serde_json::json!({ "thread": loose, "short_desc": null, "title": "Looser ends" })).unwrap();
+    w.ok(w.member(), Command::ThreadRegister(sent));
+    assert_eq!((reg(&w, &loose).current_title.as_str(), reg(&w, &loose).current_desc.as_str()), ("Looser ends", "Tidying what is left."));
+    w.ok(w.member(), register(&loose, " ", " \n", &[]));
+    assert_eq!(reg(&w, &loose).current_desc, "Tidying what is left.");
+    w.ok(w.member(), register(&loose, "", "All tidy.", &[]));
+    assert_eq!((reg(&w, &loose).current_title.as_str(), reg(&w, &loose).current_desc.as_str()), ("Looser ends", "All tidy."));
 }
 
 fn sent_register(thread: &ThreadId) -> ThreadRegister {
@@ -1402,7 +1432,7 @@ fn a_finish_with_the_same_fields_is_a_revision_once_and_then_a_confirmation() {
     assert_eq!((confirmed.revision_count, confirmed.updated_at, confirmed.verified_at), (2, finished.updated_at, w.now), "a confirmation is not an update");
     assert_eq!(history(&w, &worker).len(), 2);
     let summary = w.store.registration_summary(&worker).unwrap();
-    assert_eq!(summary, RegistrationSummary { has_non_hub_revision: true, latest_reason: Some(RegReason::Finish) });
+    assert_eq!(summary, RegistrationSummary { has_non_hub_revision: true, has_non_hub_desc: true, latest_reason: Some(RegReason::Finish) });
 
     // The index finds it once by its words, with both revisions.
     let found = index(&w, &w.member(), serde_json::json!({ "query": "quokka ledger", "all_projects": true, "include_history": true }));
@@ -1473,18 +1503,32 @@ fn a_registrations_summary_says_what_its_whole_history_says() {
     let summary_of = |w: &World| w.store.registration_summary(&worker).unwrap();
     let from_history = |w: &World| {
         let all = history(w, &worker);
-        RegistrationSummary { has_non_hub_revision: all.iter().any(|r| r.by != Actor::Hub), latest_reason: all.last().map(|r| r.reason) }
+        let wrote = |i: usize| i == 0 || all[i - 1].short_desc != all[i].short_desc;
+        RegistrationSummary {
+            has_non_hub_revision: all.iter().any(|r| r.by != Actor::Hub),
+            has_non_hub_desc: all.iter().enumerate().any(|(i, r)| r.by != Actor::Hub && wrote(i)),
+            latest_reason: all.last().map(|r| r.reason),
+        }
     };
     assert_eq!(summary_of(&w), RegistrationSummary::default(), "never registered");
     assert_eq!(summary_of(&w), from_history(&w));
 
     w.ok(Actor::Hub, register(&worker, "Wombat export", "The hub's words for it.", &[]));
-    assert_eq!(summary_of(&w), RegistrationSummary { has_non_hub_revision: false, latest_reason: Some(RegReason::Initial) });
+    assert_eq!(summary_of(&w), RegistrationSummary { has_non_hub_revision: false, has_non_hub_desc: false, latest_reason: Some(RegReason::Initial) });
     assert_eq!(summary_of(&w), from_history(&w));
+
+    // Paths alone, then a title alone: the hub's words, kept, are its own.
+    for (title, paths) in [("", &["crates/export/src/lib.rs"][..]), ("Wombat rows", &["crates/export/src/rows.rs"][..])] {
+        w.pass(MINUTE);
+        w.ok(World::agent(&worker), register(&worker, title, "", paths));
+        assert_eq!(history(&w, &worker).last().map(|r| (r.by.clone(), r.short_desc.clone())), Some((World::agent(&worker), "The hub's words for it.".to_owned())));
+        assert_eq!(summary_of(&w), RegistrationSummary { has_non_hub_revision: true, has_non_hub_desc: false, latest_reason: Some(RegReason::Update) }, "{title}");
+        assert_eq!(summary_of(&w), from_history(&w));
+    }
 
     w.pass(MINUTE);
     w.ok(World::agent(&worker), register(&worker, "Wombat export", "Exporting wombat rows.", &["crates/export/src/lib.rs"]));
-    assert_eq!(summary_of(&w), RegistrationSummary { has_non_hub_revision: true, latest_reason: Some(RegReason::Update) });
+    assert_eq!(summary_of(&w), RegistrationSummary { has_non_hub_revision: true, has_non_hub_desc: true, latest_reason: Some(RegReason::Update) });
     assert_eq!(summary_of(&w), from_history(&w));
 
     // A later revision of the hub's keeps what the agent wrote.
@@ -1494,12 +1538,12 @@ fn a_registrations_summary_says_what_its_whole_history_says() {
         a.reason = Some(RegReason::Update);
     }
     w.ok(Actor::Hub, hub_update);
-    assert_eq!(summary_of(&w), RegistrationSummary { has_non_hub_revision: true, latest_reason: Some(RegReason::Update) });
+    assert_eq!(summary_of(&w), RegistrationSummary { has_non_hub_revision: true, has_non_hub_desc: true, latest_reason: Some(RegReason::Update) });
     assert_eq!(summary_of(&w), from_history(&w));
 
     w.pass(MINUTE);
     w.ok(World::agent(&worker), finish(&worker, "Wombat export", "The hub's summary, kept current.", &["crates/export/src/lib.rs"], None));
-    assert_eq!(summary_of(&w), RegistrationSummary { has_non_hub_revision: true, latest_reason: Some(RegReason::Finish) });
+    assert_eq!(summary_of(&w), RegistrationSummary { has_non_hub_revision: true, has_non_hub_desc: true, latest_reason: Some(RegReason::Finish) });
     assert_eq!(summary_of(&w), from_history(&w));
 }
 

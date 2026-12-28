@@ -31,7 +31,7 @@ import { ShownOnce } from "./ShownOnce";
 import { rowRewrites } from "./held";
 import { answerOf, answerRows, answering, nameAsksWith } from "./answerRows";
 import { outsideOrDeleting } from "./quick";
-import { CONNECT_ROW, CUA_ROW, SECRET_ROW, SHARE_ROW, cuaRowWords, sweepWords } from "./rowAnswer";
+import { CONNECT_ROW, CUA_ROW, PLUGIN_ROW, SECRET_ROW, SHARE_ROW, cuaRowWords, sweepWords } from "./rowAnswer";
 import { UNLOCK_ROW } from "./vaultLocked";
 import { askMachineNode } from "../cua/access";
 import { revalidatePages } from "./pageCache";
@@ -289,6 +289,14 @@ function AskRowItem(props: {
                       <>
                         <Ic i="i-link" class="ic s akr-key" />
                         {SHARE_ROW}
+                      </>
+                    );
+                  // A plugin of the member's own to approve: what it may do is read on the ask, never passed by a tick.
+                  if (r && !r.ok && r.why === PLUGIN_ROW)
+                    return (
+                      <>
+                        <Ic i="i-plugin" class="ic s akr-key" />
+                        {PLUGIN_ROW}
                       </>
                     );
                   // Computer use to set up on a machine: answered by itself once it is ready, never by a tick.

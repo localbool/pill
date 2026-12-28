@@ -4,8 +4,8 @@
 // keyboard focus on one, shows a short overview of what it names. A task: where
 // it stands, who has it, what it waits on. A thread: its kind, its live state,
 // when it last spoke and what. An outcome: its tasks by where they stand. And a
-// project's, an ask's, a notice's, a wiki page's, a page's, a routine's and a
-// board post's few facts. Drawn at once from the device's own rows, the hub's answer
+// project's, an ask's, a notice's, a wiki page's, a page's, a routine's, a
+// board post's and a View's few facts. Drawn at once from the device's own rows, the hub's answer
 // (`entities.resolve`, asked as the pointer arrives) filling in what they lack.
 // A tap never opens it: on a touch screen a chip opens what it names.
 
@@ -19,8 +19,12 @@ import { useModel } from "../model";
 import { modelWords } from "../thread/Thread";
 import { status, useRow, warm } from "../sync";
 import { Ic, Pg, ProjectIcon, harnessName, now, str } from "../ui";
-import { entityDetail, entityOf, resolveEntityDetail, titleNow } from "./entities";
+import { entityDetail, entityOf, entityOfRow, namedByRow, resolveEntityDetail, titleNow, viewSymbol } from "./entities";
 import { noticeSheetParts } from "../asks/mobileInbox";
+import { rowKindOf } from "./entityIds";
+import { viewRefOffered } from "./viewRef";
+import { RefIcon } from "./RefMark";
+import { ownIconOf } from "../views/model";
 import type { Entity } from "./entityIds";
 import {
   KIND_LABEL,
@@ -44,6 +48,7 @@ import {
   threadKindLabel,
   threadKindOf,
   threadLive,
+  viewStateLabel,
   wikiStateLabel,
 } from "./entityMeta";
 import type { OutcomeCounts, StateLook } from "./entityMeta";
@@ -104,7 +109,9 @@ export function EntityHoverHost(): JSX.Element {
   const chipOf = (t: EventTarget | null): HTMLElement | null => {
     const el = (t as Element | null)?.closest?.<HTMLElement>(CHIP) ?? null;
     // A chip inside the card itself (none today) never opens another over it.
-    return el && !card$()?.contains(el) && el.dataset.entity ? el : null;
+    if (!el || card$()?.contains(el) || !el.dataset.entity) return null;
+    // Nor does a View's, on a hub that takes no reference to one.
+    return el.dataset.kind === "view" && !viewRefOffered() ? null : el;
   };
   const show = (el: HTMLElement, after: number) => {
     stopOpening();
@@ -296,6 +303,11 @@ function CardBody(props: { kind: string; id: string }): JSX.Element {
         <Match when={props.kind === "board_post"}>
           <BoardCard id={props.id} detail={detail()} known={known()} />
         </Match>
+        <Match when={props.kind === "view"}>
+          <Show when={viewRefOffered()}>
+            <ViewCard id={props.id} detail={detail()} known={known()} />
+          </Show>
+        </Match>
       </Switch>
     </div>
   );
@@ -313,13 +325,16 @@ function Mark(props: { look: StateLook }): JSX.Element {
 }
 
 /** The card's first line: what it is, the project it is in, and where it stands. */
-function Head(props: { kind: string; project?: string | null; projectRow?: Row | null; state?: { label: string; tone: string; look?: StateLook } | null }): JSX.Element {
+function Head(props: { kind: string; project?: string | null; projectRow?: Row | null; home?: boolean; state?: { label: string; tone: string; look?: StateLook } | null }): JSX.Element {
   return (
     <div class="ehh">
       <span class="ehk">{props.kind}</span>
       <Show when={props.project}>
         <span class="ehp">
           <Show when={props.projectRow}>{(p) => <ProjectIcon name={str(p().name)} icon={p().icon} class="s" />}</Show>
+          <Show when={props.home && !props.projectRow}>
+            <Ic i="i-home" class="ic" />
+          </Show>
           <span class="ehpn">{props.project}</span>
         </span>
       </Show>
@@ -688,7 +703,9 @@ function NoticeCard(props: Known): JSX.Element {
 }
 
 function WikiCard(props: Known): JSX.Element {
-  const row = useRow("wiki", () => props.id);
+  const watched = useRow(rowKindOf("wiki"), () => props.id);
+  // A contact's doc is never a chip's, whatever the copy holds of it.
+  const row = () => (watched() && namedByRow("wiki", watched()!) ? watched() : null);
   const project = useProject(
     () => str(row()?.project) || props.detail?.project || props.known?.project,
     () => props.detail?.project_name ?? props.known?.project_name,
@@ -789,6 +806,44 @@ function BoardCard(props: Known): JSX.Element {
       <Show when={words(d()?.summary)}>
         <p class="ehx ehl2">{words(d()?.summary)}</p>
       </Show>
+    </>
+  );
+}
+
+/** A View: its own icon and name, where it sits and stands, its live version and when that last changed. */
+function ViewCard(props: Known): JSX.Element {
+  const row = useRow(rowKindOf("view"), () => props.id);
+  // The device's row says it live (renamed, pinned, hidden, a new version); else what the hub said.
+  const said = createMemo((): Entity | null => (row() ? entityOfRow("view", row()!) : (props.detail ?? props.known)));
+  const project = useProject(
+    () => said()?.project,
+    () => props.detail?.project_name ?? props.known?.project_name,
+  );
+  const state = () => viewStateLabel(str(said()?.state));
+  // A pin keeps no versions of its own: its Deliverable or its Wiki doc does.
+  const pin = () => !!said()?.deliverable || !!said()?.wiki_page;
+  const version = () => (pin() ? 0 : n(row()?.version) || n(props.detail?.version));
+  const updated = () => n(row()?.updated_at) || n(props.detail?.updated_at);
+  return (
+    <>
+      {/* On no project's sidebar, once its row or the hub's answer says so: Home's. */}
+      <Head kind="View" project={project.name() ?? (said() && !said()!.project ? "Home" : null)} projectRow={project.row()} home={!!said() && !said()!.project} state={state() ? { label: state(), tone: str(said()?.state) === "pinned" ? "muted" : "chip" } : null} />
+      <p class="eht ehl2 ehpt">
+        <RefIcon symbol={viewSymbol(said()?.icon)} own={ownIconOf(said()?.icon_custom)} class="ic" />
+        <span>{str(said()?.title) || titleNow(props.id) || "View"}</span>
+      </p>
+      <dl class="ehd">
+        <Show when={version()}>
+          <Fact label="Version">
+            <span class="num">v{version()}</span>
+          </Fact>
+        </Show>
+        <Show when={updated()}>
+          <Fact label="Updated">
+            <When at={updated()} />
+          </Fact>
+        </Show>
+      </dl>
     </>
   );
 }

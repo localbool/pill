@@ -1,6 +1,6 @@
 // Android's keyboard over the web view, as iOS's is (waves/active #34672, UX audit Wave C2).
 //
-//   - The manifest declares `.MainActivity` `adjustNothing`. Capacitor 9.1.1's SystemBars reads the window's adjust mode
+//   - The manifest declares `.MainActivity` `adjustNothing`. Capacitor 9.2.1's SystemBars reads the window's adjust mode
 //     on every insets pass: under `adjustNothing` it never pads the decor view's foot for the IME and hands the WebView
 //     no IME insets (so WebView 139+ never shrinks its visual viewport for them). The WebView stays full height, and
 //     the plugin's IME animation callback sees the keys move instead of a window already resized above them.
@@ -130,7 +130,7 @@ test("the JVM tests cover every step of the latch and the release split", () => 
 
 test("Capacitor: SystemBars' release pinned, its insets handling left on, no Keyboard.resizeOnFullScreen", () => {
   const pkg = JSON.parse(read("package.json"));
-  assert.equal(pkg.dependencies["@capacitor/android"], "9.1.1", "the SystemBars whose adjustNothing handling this relies on");
+  assert.equal(pkg.dependencies["@capacitor/android"], "9.2.1", "the SystemBars whose adjustNothing handling this relies on");
   const config = read("capacitor.config.ts").replace(/\/\/[^\n]*/g, "");
   assert.doesNotMatch(config, /\binsetsHandling\s*:\s*["']disable["']/);
   assert.doesNotMatch(config, /\bresizeOnFullScreen\b/);

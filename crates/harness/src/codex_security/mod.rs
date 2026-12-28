@@ -155,7 +155,8 @@ impl CodexSecurityHarness {
                 .with_executable(&install.codex)
                 .with_codex_version(install.codex_version.clone())
                 .with_graces(self.interrupt_grace, self.kill_grace)
-                .with_probe_env(self.probe_env(install)),
+                .with_probe_env(self.probe_env(install))
+                .with_asker(NAME),
         );
         *kept = Some((install.codex.clone(), engine.clone()));
         engine
@@ -287,7 +288,8 @@ const HOSTED_IN_VM: &str = "Codex Security's pipeline scan cannot run in an Isol
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Guest {
     here: PathBuf,
-    there: PathBuf,
+    /// As a Linux guest writes it, whatever this machine is.
+    there: String,
     /// What starts it there.
     program: PathBuf,
 }
@@ -296,9 +298,9 @@ impl Guest {
     fn of(env: &BTreeMap<String, String>) -> Result<Option<Self>, HarnessError> {
         let Some(said) = env.get(GUEST_INSTALL_ENV) else { return Ok(None) };
         let program = env.get(install::EXECUTABLE_ENV).map(PathBuf::from).filter(|program| program.is_absolute());
-        let both = said.split_once('\n').map(|(here, there)| (PathBuf::from(here), PathBuf::from(there)));
+        let both = said.split_once('\n').map(|(here, there)| (PathBuf::from(here), there.to_owned()));
         match (both, program) {
-            (Some((here, there)), Some(program)) if here.is_absolute() && there.is_absolute() => Ok(Some(Self { here, there, program })),
+            (Some((here, there)), Some(program)) if here.is_absolute() && there.starts_with('/') => Ok(Some(Self { here, there, program })),
             _ => Err(HarnessError::Protocol("Codex Security was not told where it is in its Isolated VM".into())),
         }
     }
@@ -306,7 +308,10 @@ impl Guest {
     /// `path`, one of the install's here, where the VM has it.
     fn there(&self, path: &Path) -> PathBuf {
         let real = std::fs::canonicalize(&self.here).unwrap_or_else(|_| self.here.clone());
-        path.strip_prefix(&self.here).or_else(|_| path.strip_prefix(&real)).map_or_else(|_| path.to_owned(), |rest| self.there.join(rest))
+        path.strip_prefix(&self.here).or_else(|_| path.strip_prefix(&real)).map_or_else(|_| path.to_owned(), |rest| {
+            let parts = rest.components().map(|part| part.as_os_str().to_string_lossy());
+            std::iter::once(self.there.trim_end_matches('/').into()).chain(parts).collect::<Vec<_>>().join("/").into()
+        })
     }
 
     fn moved(&self, install: Install) -> Install {
@@ -837,10 +842,11 @@ mod tests {
         let mut request = run_in(&f);
         request.env.insert(GUEST_INSTALL_ENV.into(), format!("{}\n{there}", here.display()));
         assert!(h.prepare(request.clone()).is_err(), "with nothing to start it by");
-        request.env.insert(install::EXECUTABLE_ENV.into(), "/data/engine/vm-launch/codex-security".into());
+        let program = f.data.join("engine/vm-launch/codex-security").display().to_string();
+        request.env.insert(install::EXECUTABLE_ENV.into(), program.clone());
         let (ready, install, _) = h.prepare(request.clone()).unwrap();
         assert!(install.codex.starts_with(there) && install.plugin.root.starts_with(there));
-        assert_eq!(ready.env["CODEX_EXECUTABLE"], "/data/engine/vm-launch/codex-security");
+        assert_eq!(ready.env["CODEX_EXECUTABLE"], program);
         let config = config_of(&ready);
         let told = Value::Object(config.clone()).to_string();
         assert!(told.contains(there) && !told.contains(f.dir.path().to_str().unwrap()), "{told}");
@@ -877,9 +883,10 @@ mod tests {
         std::fs::write(&wrapper, format!("#!/bin/sh\n# pill-harness-target: /pkg/codex-security.mjs\n# pill-harness-node: {}\n", node.display())).unwrap();
         f.install.cli = wrapper;
         let tools = f.install.codex_path.clone().unwrap();
-        let mut env = BTreeMap::from([(crate::PATH_AHEAD_ENV.to_owned(), "/host/first".to_owned())]);
+        let first = f.dir.path().join("first");
+        let mut env = BTreeMap::from([(crate::PATH_AHEAD_ENV.to_owned(), first.display().to_string())]);
         put_tools_on_path(&mut env, &f.install);
-        assert_eq!(crate::path_ahead(&env), [tools.clone(), "/host/first".into(), node.parent().unwrap().to_path_buf()]);
+        assert_eq!(crate::path_ahead(&env), [tools.clone(), first, node.parent().unwrap().to_path_buf()]);
         put_tools_on_path(&mut env, &f.install);
         assert_eq!(crate::path_ahead(&env).len(), 3, "each once");
         // A launcher that is no wrapper of Pill's: as before.
@@ -899,9 +906,10 @@ mod tests {
         let (ready, install, homes) = h.prepare(given).unwrap();
         assert_eq!(install.codex, f.install.codex);
         // Home, state: the node's, outside the repository, made private.
-        assert_eq!(homes.home, f.data.join("homes/codex-security"));
-        assert_eq!(ready.env[home::HOME_ENV], f.data.join("homes/codex-security").to_string_lossy());
-        assert_eq!(ready.env[home::STATE_ENV], f.data.join("homes/codex-security/state").to_string_lossy());
+        let home = f.data.join("homes").join("codex-security");
+        assert_eq!(homes.home, home);
+        assert_eq!(ready.env[home::HOME_ENV], home.to_string_lossy());
+        assert_eq!(ready.env[home::STATE_ENV], home.join("state").to_string_lossy());
         assert!(homes.state.is_dir());
         #[cfg(unix)]
         {
@@ -924,7 +932,7 @@ mod tests {
         assert_eq!(server("startup_timeout_sec"), json!(120));
         assert_eq!(server("tool_timeout_sec"), json!(349_200));
         assert_eq!(server("default_tools_approval_mode"), json!("approve"));
-        assert_eq!(server("env")[home::STATE_ENV], json!(f.data.join("homes/codex-security/state")));
+        assert_eq!(server("env")[home::STATE_ENV], json!(home.join("state")));
         assert!(server("env").get("OPENAI_API_KEY").is_none());
         assert_eq!(config["analytics.enabled"], json!(false));
         assert_eq!(config["otel.exporter"], json!("none"));
@@ -1127,6 +1135,41 @@ mod tests {
         assert_eq!(params["repository"], json!(f.repo));
         let output = params["outputDirectory"].as_str().unwrap();
         assert!(output.starts_with(&f.data.join("threads/thr_1/codex-security-out").to_string_lossy().into_owned()), "{output}");
+    }
+
+    /// The engine is Codex's, whose approvals say ChatGPT is asking: one of
+    /// Codex Security's names Codex Security.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_approval_says_which_harness_is_asking() {
+        let mut f = fixture();
+        f.install.codex = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-codex.sh");
+        let security = harness(&f, sandbox_probe::Nesting::Available);
+        let codex = CodexHarness::new().with_executable(&f.install.codex).with_codex_version(f.install.codex_version.clone());
+        for (h, name) in [(&security as &dyn Harness, "Codex Security"), (&codex, "ChatGPT")] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let asks = asked.clone();
+            let controls = RunControls {
+                realtime: None,
+                execution_lease: None,
+                request_input: Box::new(move |questions| {
+                    let (answer, answers) = tokio::sync::oneshot::channel();
+                    let yes = |q: &zeron_proto::UserInputQuestion| zeron_proto::UserInputAnswer { question_id: q.id.clone(), labels: vec![crate::approval::ALLOW.into()] };
+                    let _ = answer.send(questions.iter().map(yes).collect());
+                    asks.lock().unwrap().extend(questions.into_iter().map(|q| q.question));
+                    answers
+                }),
+                steering: tokio::sync::mpsc::channel(1).1,
+                interrupt: CancellationToken::new(),
+                turn: crate::TurnControl::default(),
+            };
+            let mut request = run_in(&f);
+            request.prompt = "scenario:approve".into();
+            let events: Vec<AgentEvent> = h.run(request, controls).await.unwrap().map(|e| e.unwrap()).collect().await;
+            assert!(matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Completed, .. })), "{name}: {events:?}");
+            let wants = [format!("{name} wants to run `rm -rf /tmp/x`. Allow it?"), format!("{name} wants to modify /tmp/a.rs. Allow it?")];
+            assert_eq!(*asked.lock().unwrap(), wants);
+        }
     }
 
     fn h_models() -> Vec<Model> {

@@ -349,7 +349,7 @@ impl std::fmt::Debug for MuseKey {
 /// whole address checked again: at the key's own authority, and one of the
 /// provider's own hosts.
 fn muse_models_url(key: &MuseKey, path: &str, descriptor: &Descriptor) -> Result<String, String> {
-    let bad = || "its models' path is not a path at Muse Code's own host".to_owned();
+    let bad = || "its models' path is not a path at Muse's own host".to_owned();
     if !path.starts_with('/') || path.starts_with("//") || path.chars().any(|c| c == '@' || c == '\\' || c.is_whitespace() || c.is_control()) {
         return Err(bad());
     }
@@ -1320,7 +1320,7 @@ mod tests {
         assert_eq!((asked.lock().unwrap().len(), reminted.lock().unwrap().len()), (2, 1));
 
         // A mint that fails says why.
-        let failing = |_: MuseKey| async { Err::<Option<MuseKey>, String>("Muse Code refused the sign-in (401): sign in again".into()) };
+        let failing = |_: MuseKey| async { Err::<Option<MuseKey>, String>("Muse refused the sign-in (401): sign in again".into()) };
         assert!(muse_listed(muse_key_of("mk-old"), get(&[("mk-old", 401)]), failing).await.unwrap_err().contains("sign in again"));
         // Not the list: its status.
         let why = muse_listed(muse_key_of("mk"), get(&[("mk", 503)]), remint(None)).await.unwrap_err();

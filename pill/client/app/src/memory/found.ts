@@ -6,6 +6,7 @@
 // another home is often another account, so a choice of its own.
 
 import { HARNESS_IDS } from "../onboarding/data";
+import { harnessId } from "../settings/harnessAuth";
 import { harnessName } from "../usage/price";
 import { sessionsWord } from "./count";
 
@@ -21,8 +22,9 @@ const NAMES: Record<string, string> = { pi: "Pi", "pi-coding-agent": "Pi", gemin
 export function harnessLabel(h: string): string {
   const k = h.trim().toLowerCase();
   if (NAMES[k]) return NAMES[k];
-  const n = harnessName(k);
-  return n === k ? h.charAt(0).toUpperCase() + h.slice(1) : n;
+  const id = harnessId(k);
+  const n = harnessName(id);
+  return n === id ? h.charAt(0).toUpperCase() + h.slice(1) : n;
 }
 
 export interface FoundFolder {

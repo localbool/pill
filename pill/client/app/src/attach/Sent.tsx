@@ -10,7 +10,7 @@ import type { Row } from "@pill/sync";
 import { go, openThread, taskRefPlace } from "../route";
 import { status, useRow } from "../sync";
 import { Ic, str } from "../ui";
-import { choicesOf, notePlace, refIcon, refWhere } from "./format";
+import { choicesOf, notePlace, refWhere } from "./format";
 import type { Attached, ResolvedRef, SentFile, SentNodeFile } from "./format";
 import { blocksOf, piecesOf } from "./userText";
 import { PASTE_KIND_ICON, detectPasteKind, hidePastes, lineCount } from "../thread/sentPaste";
@@ -20,9 +20,11 @@ import { cardsIn, namesCard } from "../md/split";
 import { CardWaiting, ThreadCard } from "../chat/ThreadCard";
 import { cardsFeatureState } from "../chat/cardsData";
 import { ChipLead, EntityChip, FileChip } from "./EntityChip";
+import { RefMark } from "./RefMark";
 import { VaultChip } from "./VaultChip";
 import { entityOf, openEntity, remoteOf, resolveIds, rowLeft } from "./entities";
 import { chipState } from "./entityMeta";
+import { viewRefOffered } from "./viewRef";
 import { piecesOf as tagPieces } from "../thread/mentions";
 import { Words } from "../md/Words";
 import { openKeptFile, openThreadFile } from "../files/threadFile";
@@ -96,7 +98,7 @@ function open(r: ResolvedRef, local: { project: string | null; outcome?: string 
     if (to) go(to);
     else void openEntity("item", r.id);
   } else if (kind === "thread") openThread(r.id, project);
-  // An ask, a page, a routine, a wiki page or a board post: opened where it is, as a chip in the words opens it.
+  // An ask, a page, a routine, a wiki page, a board post or a View: opened where it is, as a chip in the words opens it.
   else void openEntity(kind, r.id);
 }
 
@@ -139,27 +141,30 @@ function SentRef(props: { r: ResolvedRef }): JSX.Element {
   );
   const state = createMemo(() => chipState(kind(), own(), own() ? null : remoteOf(props.r.id), status()?.member ?? null));
   return (
-    <li class="ach chr">
-      <button
-        type="button"
-        class="acb"
-        data-entity={props.r.id}
-        data-kind={kind()}
-        data-state={state()?.key}
-        onClick={() => open(props.r, localOf(kind(), item(), thread(), outcome()))}
-      >
-        <Show when={state()} fallback={<Ic i={refIcon(props.r.kind)} class="ic s" />}>
-          <ChipLead kind={kind()} state={state()} />
-        </Show>
-        <span class="acw">{props.r.title}</span>
-        <Show when={state()?.labelled}>
-          <span class="echs">{state()!.look.label}</span>
-        </Show>
-        <Show when={props.r.project_name}>
-          <span class="acm">{props.r.project_name}</span>
-        </Show>
-      </button>
-    </li>
+    // A View on a hub that offers no reference to one: its name, as words.
+    <Show when={kind() !== "view" || viewRefOffered()} fallback={<li class="acp">{props.r.title}</li>}>
+      <li class="ach chr">
+        <button
+          type="button"
+          class="acb"
+          data-entity={props.r.id}
+          data-kind={kind()}
+          data-state={state()?.key}
+          onClick={() => open(props.r, localOf(kind(), item(), thread(), outcome()))}
+        >
+          <Show when={state()} fallback={<RefMark kind={kind()} id={props.r.id} />}>
+            <ChipLead kind={kind()} state={state()} />
+          </Show>
+          <span class="acw">{props.r.title}</span>
+          <Show when={state()?.labelled}>
+            <span class="echs">{state()!.look.label}</span>
+          </Show>
+          <Show when={props.r.project_name}>
+            <span class="acm">{props.r.project_name}</span>
+          </Show>
+        </button>
+      </li>
+    </Show>
   );
 }
 

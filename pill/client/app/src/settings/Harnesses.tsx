@@ -901,8 +901,8 @@ export function modelsTitle(path: string[]): string {
 /** What the search of Settings finds in the area, area-relative. */
 export function modelsIndex(): Array<{ words: string; name: string; path: string[] }> {
   return [
-    { name: "Harnesses", path: [], words: "install claude code codex codex security opencode antigravity pi muse" },
-    ...harnessLabels().map((h) => ({ name: h.label, path: [h.name], words: "harness source models behavior background auto-compact compaction code mode script version remove sign in" })),
+    { name: "Harnesses", path: [], words: "install claude code chatgpt codex codex security opencode antigravity pi muse" },
+    ...harnessLabels().map((h) => ({ name: h.label, path: [h.name], words: `${h.name} harness source models behavior background auto-compact compaction code mode script version remove sign in` })),
     { name: "Add provider", path: ["provider", "add"], words: "api key account sign in openrouter anthropic openai gemini custom" },
     { name: "pill-router", path: ["provider", "router"], words: "router connect sync models certificate" },
     ...providerNamesRead().map((p) => ({ name: p.label, path: ["provider", p.name], words: "provider account api key models usage sign out" })),
@@ -1025,7 +1025,7 @@ function useModelsData() {
       .filter(({ i, name }) => pillRouterRoutable(name, rowOf(i)?.settings) || authOf(name).mode === "pill_router")
       .map(({ i, name }) => ({ name, label: i.label, auth: authOf(name), ...(several(name) ? { sources: sourcesNow(name, accounts(), routing(), authOf(name)) } : {}) }));
   createEffect(items, (list) => void setHarnessLabels(list.map((i) => ({ name: i.name, label: i.label }))));
-  // A sign-in named only as its provider (`opencode`, `muse`) is said as people know it (OpenCode, Muse Code).
+  // A sign-in named only as its provider (`opencode`, `muse`) is said as people know it (OpenCode, Muse).
   createEffect(accounts, (list) => void setProviderNamesRead(list.map((a) => ({ name: str(a.name), label: isApiProvider(a) ? str(a.name) : isLeased(a) ? LEASED_PROVIDER_LABEL : namedAsProvider(str(a.name)) ? accountLabel(a) : providerLabel(a) }))));
   return { m, harnesses, accounts, loaded, pillRouter, authOf, items, byName, rowOf, installed, labelOf, runningOn, onPillRouter, routable, routing, several, sourcesOffered, waysOf };
 }

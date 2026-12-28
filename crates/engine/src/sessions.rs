@@ -4998,6 +4998,13 @@ impl SessionsEngine {
     }
 }
 
+/// Where a run whose host gave it a Codex home of its own (`CODEX_HOME` in
+/// [`RunRequest::env`], which only the host sets) keeps the pictures it makes. None:
+/// it has this process's.
+fn own_generated_images(env: &std::collections::BTreeMap<String, String>) -> Option<std::path::PathBuf> {
+    env.get("CODEX_HOME").filter(|home| !home.trim().is_empty()).map(|home| std::path::Path::new(home).join("generated_images"))
+}
+
 impl Inner {
     /// A run parked between turns (or parked anew, its window restarted):
     /// counted toward the cap, and any over it asked to go.
@@ -5294,10 +5301,13 @@ impl Inner {
 
     /// Journal + broadcast one event (the two unconditional legs of the pipeline).
     /// Sanitize before ANY journal/publish path, including nested subagent events.
+    /// `own_root`: where the run's own Codex home keeps its pictures, when its
+    /// host gave it one ([`own_generated_images`]); else this engine's.
     async fn prepare_generated_image(
         &self,
         chat_id: &str,
         event: AgentEvent,
+        own_root: Option<&std::path::Path>,
         seen: &mut std::collections::HashSet<String>,
     ) -> Vec<AgentEvent> {
         let mut parents = Vec::new();
@@ -5322,16 +5332,16 @@ impl Inner {
                 }
                 let result = if let Some((uploads, allowed_root)) = self.generated_images.get() {
                     let uploads = uploads.clone();
-                    let root = allowed_root.clone();
+                    let own = own_root.map(std::path::Path::to_owned);
+                    let engines = allowed_root.clone();
                     let stable_key = key.clone();
                     let chat = chat_id.to_owned();
                     tokio::task::spawn_blocking(move || {
-                        uploads.import_chat_generated_image(
-                            &chat,
-                            std::path::Path::new(&path),
-                            &root,
-                            &stable_key,
-                        )
+                        let path = std::path::Path::new(&path);
+                        match own {
+                            Some(own) => uploads.import_own_generated_image(&chat, path, &own, &stable_key),
+                            None => uploads.import_chat_generated_image(&chat, path, &engines, &stable_key),
+                        }
                     })
                     .await
                     .unwrap_or_else(|err| Err(EngineError::Other(err.to_string())))
@@ -10095,6 +10105,8 @@ async fn drive_run(
     // The pending-update marker still orders new subprocesses after installation.
     // Share the lease with the adapter so child cleanup outlives this event loop.
     let mut _execution_lease = None;
+    // Where the pictures this run makes are, in a home of its own.
+    let mut own_images: Option<std::path::PathBuf> = None;
     // The MCP servers this run gave Antigravity: its own (`mcp`) and its
     // optional ones (`extra_mcp`), read if a turn fails on one
     // ([`crate::mcp_skip`]).
@@ -10148,6 +10160,7 @@ async fn drive_run(
                     .registry
                     .prepare_run_with_report(harness_id, Some(&chat_id), &mut wire_request)
                     .await;
+                own_images = own_generated_images(&wire_request.env);
                 // A host's bare system job journals in memory alone, whoever
                 // made its chat: its input and output never reach disk, and
                 // boot recovery never revives it.
@@ -11393,7 +11406,7 @@ async fn drive_run(
             sealer.event(&mut raw_event);
             prepared_events.extend(
                 inner
-                    .prepare_generated_image(&chat_id, raw_event, &mut seen_images)
+                    .prepare_generated_image(&chat_id, raw_event, own_images.as_deref(), &mut seen_images)
                     .await,
             );
             let Some(event) = prepared_events.pop_front() else {
@@ -14463,7 +14476,7 @@ mod tests {
         };
         let events = sessions
             .inner
-            .prepare_generated_image("chat", event, &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", event, None, &mut std::collections::HashSet::new())
             .await;
         assert_eq!(events.len(), 2);
         let mut parts = vec![];
@@ -14502,6 +14515,50 @@ mod tests {
             serde_json::to_string(&sessions.inner.journal.replay("chat", 0).unwrap()).unwrap();
         assert!(!journal.contains(source));
         assert!(!journal.contains("secret"));
+    }
+
+    /// A run whose host gave it a Codex home of its own has its pictures taken from
+    /// there, and from nowhere else; one with none, from this engine's.
+    #[tokio::test]
+    async fn a_generated_picture_is_taken_from_the_runs_own_codex_home() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = SessionsEngine::new("host".into(), Arc::new(RunJournal::open(dir.path().join("journals")).unwrap()), Arc::new(HarnessRegistry::new()));
+        let (engines, own) = (dir.path().join("engine").join("generated_images"), dir.path().join("own"));
+        sessions.set_generated_images(crate::uploads::Uploads::from_root(&dir.path().join("uploads")), engines.clone());
+        let env = |home: &std::path::Path| std::collections::BTreeMap::from([("CODEX_HOME".to_owned(), home.display().to_string())]);
+        let root = own_generated_images(&env(&own)).unwrap();
+        assert_eq!(root, own.join("generated_images"));
+        assert_eq!((own_generated_images(&Default::default()), own_generated_images(&env(std::path::Path::new("")))), (None, None));
+        for at in [&engines, &root] {
+            std::fs::create_dir_all(at.join("run")).unwrap();
+            std::fs::write(at.join("run").join("p.png"), b"\x89PNG\r\n\x1a\nfixture").unwrap();
+        }
+        for (own_root, from, taken) in [(Some(&root), &root, true), (Some(&root), &engines, false), (None, &engines, true), (None, &root, false)] {
+            let event = AgentEvent::GeneratedImage { id: "i:image".into(), path: from.join("run").join("p.png").display().to_string(), name: "p.png".into(), mime_type: String::new() };
+            let events = sessions.inner.prepare_generated_image("chat", event, own_root.map(|root| root.as_path()), &mut std::collections::HashSet::new()).await;
+            assert_eq!(matches!(&events[..], [AgentEvent::GeneratedImage { mime_type, .. }] if mime_type == "image/png"), taken, "{own_root:?} {from:?}: {events:?}");
+        }
+        // Another session's home, a way out by `..`, and links: a picture's, a
+        // folder's, and the whole folder's.
+        let others = dir.path().join("other").join("generated_images");
+        std::fs::create_dir_all(&others).unwrap();
+        std::fs::copy(root.join("run").join("p.png"), others.join("p.png")).unwrap();
+        #[allow(unused_mut)]
+        let mut refused = vec![("generated_images".into(), root.join("run").join("p.png")), (root.clone(), others.join("p.png")), (root.clone(), root.join("..").join("..").join("other").join("generated_images").join("p.png")), (dir.path().join("none"), others.join("p.png"))];
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(others.join("p.png"), root.join("link.png")).unwrap();
+            symlink(&others, root.join("folder")).unwrap();
+            symlink(&others, dir.path().join("linked")).unwrap();
+            refused.extend([(root.clone(), root.join("link.png")), (root.clone(), root.join("folder").join("p.png")), (dir.path().join("linked"), dir.path().join("linked").join("p.png"))]);
+        }
+        for (own_root, path) in refused {
+            let event = AgentEvent::GeneratedImage { id: "i:image".into(), path: path.display().to_string(), name: "p.png".into(), mime_type: String::new() };
+            let events = sessions.inner.prepare_generated_image("chat", event, Some(&own_root), &mut std::collections::HashSet::new()).await;
+            assert!(matches!(&events[..], [AgentEvent::ToolResult { is_error: true, .. }, AgentEvent::Error { .. }]), "{own_root:?} {path:?}: {events:?}");
+        }
     }
 
     /// A picture read again in a chat (another call, another subagent) is
@@ -14555,7 +14612,7 @@ mod tests {
         };
         let events = sessions
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), None, &mut std::collections::HashSet::new())
             .await;
         assert_eq!(events.len(), 1);
         let AgentEvent::Subagent {
@@ -14606,7 +14663,7 @@ mod tests {
         );
         let again = sessions
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), None, &mut std::collections::HashSet::new())
             .await;
         let AgentEvent::Subagent {
             event: again_event, ..
@@ -14645,7 +14702,7 @@ mod tests {
         };
         let rejected = sessions
             .inner
-            .prepare_generated_image("chat", bad, &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", bad, None, &mut std::collections::HashSet::new())
             .await;
         assert!(matches!(
             &rejected[..],
@@ -14678,7 +14735,7 @@ mod tests {
             };
             let out = sessions
                 .inner
-                .prepare_generated_image("chat", named, &mut std::collections::HashSet::new())
+                .prepare_generated_image("chat", named, None, &mut std::collections::HashSet::new())
                 .await;
             let [AgentEvent::ToolResult { preview_paths, .. }] = &out[..] else {
                 panic!("expected one tool result, got {out:?}");
@@ -14703,7 +14760,7 @@ mod tests {
         );
         let dropped = bare
             .inner
-            .prepare_generated_image("chat", payload(), &mut std::collections::HashSet::new())
+            .prepare_generated_image("chat", payload(), None, &mut std::collections::HashSet::new())
             .await;
         let AgentEvent::Subagent { event, .. } = &dropped[0] else {
             panic!("lost owner");

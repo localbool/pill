@@ -97,6 +97,13 @@ export const runsNow = (index: RowIndex, v: StartOn): boolean => {
 };
 
 /**
+ * The default `set`, but none once it stands for nothing: the hub says new work runs on nothing (`hub` null; undefined
+ * while it has not answered) and the catalogue has no row of it, its harness taken out or never added. One only down or
+ * signed out keeps its row, and is said where it is used.
+ */
+export const standingDefault = (index: RowIndex, set: StartOn | null, hub: StartOn | null | undefined): StartOn | null => (set && hub === null && !rowIn(index, { ...set }) ? null : set);
+
+/**
  * The model new work starts on. The default, as it is, where one is set: whether it runs is said where it is used, and
  * another is never put in its place. Else the hub's word (`hub`), where it `runs` here too: it goes by when the member
  * last wrote, on any device, which a thread's row here does not say (`last_at` moves as its agent speaks too). Until it

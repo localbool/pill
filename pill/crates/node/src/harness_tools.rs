@@ -4088,10 +4088,10 @@ fn codex_sqlite(name: &str) -> bool {
 }
 
 /// What a home apart never links to the run's mode's home: what is being
-/// written (`.*`), its settings (its own), each process's scratch and the
-/// databases.
+/// written (`.*`), its settings (its own), each process's scratch, the
+/// databases and the pictures ([`crate::settings::CODEX_PICTURES`]).
 fn codex_apart(name: &str) -> bool {
-    name.starts_with('.') || name == CODEX_CONFIG || name == CODEX_TMP || codex_sqlite(name)
+    name.starts_with('.') || name == CODEX_CONFIG || name == CODEX_TMP || name == crate::settings::CODEX_PICTURES || codex_sqlite(name)
 }
 
 /// Codex's settings without the MCP servers named as a run's
@@ -4216,6 +4216,11 @@ fn link_codex_overlay(paths: &Paths, harness: &str, home: &Path, own: &Dir, dir:
     let config = OsStr::new(CODEX_CONFIG);
     if at::stat(own, config).is_ok_and(|now| now.kind != at::Kind::File) {
         at::remove_all(own, config, REMOVE_MAX_DEPTH).map_err(io(&dir.join(config)))?;
+    }
+    // An older node linked it to the mode's home's.
+    let pictures = OsStr::new(crate::settings::CODEX_PICTURES);
+    if at::stat(own, pictures).is_ok_and(|now| now.kind == at::Kind::Link) {
+        at::remove_file(own, pictures).and_then(|()| at::make_dir(own, pictures, 0o700)).map_err(io(&dir.join(pictures)))?;
     }
     let held_home = at::open_path(home).map_err(io(home))?;
     let mut wanted: BTreeSet<OsString> = at::names(&held_home).map_err(io(home))?.into_iter().filter(|name| !codex_apart(&name.to_string_lossy())).collect();
@@ -10795,6 +10800,17 @@ NOTES = "1"
         assert_eq!(codex_config_overlay(&paths, "codex-security", RunAuth::Account, "thr_a", &security_home, &with_hub).unwrap(), security_apart);
         assert_eq!(std::fs::read_link(codex_apart.join("sessions")).unwrap(), codex_home.join("sessions"));
         assert_eq!(std::fs::read_link(security_apart.join("sessions")).unwrap(), security_home.join("sessions"));
+        // Its pictures are in a folder of its own, never the mode's home's by a link:
+        // one an older node made is a folder again.
+        std::fs::create_dir_all(codex_home.join("generated_images/one")).unwrap();
+        for before in ["none", "a link"] {
+            if before == "a link" {
+                std::os::unix::fs::symlink(codex_home.join("generated_images"), codex_apart.join("generated_images")).unwrap();
+            }
+            assert_eq!(codex_config_overlay(&paths, "codex", RunAuth::Account, "thr_a", &codex_home, &with_hub).unwrap(), codex_apart);
+            assert_eq!(codex_apart.join("generated_images").symlink_metadata().is_ok_and(|meta| meta.is_dir()), before == "a link");
+        }
+        assert!(codex_home.join("generated_images/one").is_dir() && !codex_apart.join("generated_images/one").exists());
         // What Codex made of its own in its home apart.
         std::fs::write(codex_apart.join("models_cache.json"), "codex cache").unwrap();
         std::fs::remove_file(codex_apart.join(CODEX_AUTH)).unwrap();

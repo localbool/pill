@@ -2283,6 +2283,22 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
     let mut item: Item = ctx.need(a.item.as_str())?;
     may_hand_on(ctx, &item, a.epoch)?;
     holder_exists(ctx, &a.holder, item.project.as_ref())?;
+    // Letting the hub start it again is Hive's or the member's alone. A
+    // worker that asks for it hands the item on as if it had left
+    // `auto_dispatch` out (never turned on, its count of starts never
+    // reset, nor turned off), and its answer says so
+    // (`auto_dispatch_ignored` in the event). Anyone else is refused, a
+    // routine and a Hive whose role only reads among them.
+    let (hive_or_member, worker_asks) = match &ctx.actor {
+        Actor::Member { .. } => (true, false),
+        Actor::Thread { thread } => (is_project_hive(ctx, &item, thread)?, !has_hive_role(ctx, &item, thread)?),
+        _ => (false, false),
+    };
+    let auto_dispatch_ignored = a.auto_dispatch == Some(true) && worker_asks;
+    if a.auto_dispatch == Some(true) && !hive_or_member && !worker_asks {
+        return not_allowed("only the project's Hive or the member lets the hub start an item again; leave `auto_dispatch` out, or pass false");
+    }
+    let auto_dispatch = if auto_dispatch_ignored { None } else { a.auto_dispatch };
     // A one-off target for the thread that takes it next: set, cleared, or
     // (neither named) kept as it is.
     if a.target.is_some() && a.clear_target {
@@ -2313,7 +2329,7 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
         // Where the task already says it runs is its hander's word now: held
         // to it as one it names.
         // One only handed back is not held up; the start is weighed again.
-        if a.auto_dispatch == Some(true) {
+        if auto_dispatch == Some(true) {
             super::targets::task_places_ok(ctx, &item, role, then)?;
         }
     } else if a.clear_target && item.target.is_some() && super::targets::actor_in_isolated_vm(ctx)? {
@@ -2325,16 +2341,6 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
         Actor::Thread { thread } if !is_project_hive(ctx, &item, thread)? => Some(ctx.need::<Thread>(thread.as_str())?.role),
         _ => None,
     };
-    // Letting the hub start it again is Hive's or the member's alone: a
-    // worker, a routine or anyone else only ever hands it back to Hive.
-    let hive_or_member = match &ctx.actor {
-        Actor::Member { .. } => true,
-        Actor::Thread { thread } => is_project_hive(ctx, &item, thread)?,
-        _ => false,
-    };
-    if a.auto_dispatch == Some(true) && !hive_or_member {
-        return not_allowed("only the project's Hive or the member lets the hub start an item again; leave `auto_dispatch` out, or pass false");
-    }
     // Another thread's claim (not the caller's own, nor its parent's for a
     // helper) that this hand-on would clear.
     let other_claim = match (&item.claim, &ctx.actor) {
@@ -2414,7 +2420,7 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
     item.local_key |= super::direct::by_local_key(ctx)?;
     item_placed_by_caller(ctx, &mut item);
     item.handoff = handoff;
-    if a.auto_dispatch == Some(true) {
+    if auto_dispatch == Some(true) {
         item.auto_dispatch = true;
         item.auto_dispatches = 0;
     }
@@ -2438,7 +2444,7 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
     // on.
     hub::sync_satisfied_gates(ctx, &mut item)?;
     // Turned off by hand: said so (`item.auto_dispatch_off`).
-    if a.auto_dispatch == Some(false) {
+    if auto_dispatch == Some(false) {
         hub::auto_dispatch_off(ctx, &mut item, "turned off as it was handed on")?;
     }
     // No item goes round and round between workers: one handed back to the
@@ -2469,11 +2475,11 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
             }
         }
     }
-    ctx.emit(
-        EventKind::ItemHeld,
-        ctx::row_ref(&item),
-        json!({ "from": from, "to": a.holder, "note": a.note, "auto_dispatch": a.auto_dispatch, "cleared": cleared, "has_handoff": item.handoff.is_some(), "handoff_post": a.handoff_post }),
-    );
+    let mut said = json!({ "from": from, "to": a.holder, "note": a.note, "auto_dispatch": auto_dispatch, "cleared": cleared, "has_handoff": item.handoff.is_some(), "handoff_post": a.handoff_post });
+    if auto_dispatch_ignored {
+        said["auto_dispatch_ignored"] = json!(true);
+    }
+    ctx.emit(EventKind::ItemHeld, ctx::row_ref(&item), said);
     if let Some((thread, why)) = &revoked {
         hub::notify_claim_revoked(ctx, &item, thread, why)?;
     }
@@ -2539,6 +2545,7 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
     let answered = asks_answered_on(ctx, &item.id, &added)?;
     let ended = jobs_ended_on(ctx, &item.id, &added)?;
     let closed = items_closed_on(ctx, &item.id, &added)?;
+    let mut let_go = false;
     if a.replace {
         let now = ctx.now;
         let mut dropped = Vec::new();
@@ -2551,6 +2558,7 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
                 dropped.push(wait.on.clone());
             }
         }
+        let_go = dropped.iter().any(|on| !matches!(on, WaitOn::Needs { .. }));
         // The wakes set for waits that are gone go with them.
         for on in dropped {
             let wakes = ctx.list::<Wake>(
@@ -2577,6 +2585,9 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
     item.waits_on.extend(added);
     item.wake_due = hub::wake_due_of(ctx, &item.id)?;
     item.stuck = None;
+    if a.replace {
+        hub::drop_outlived_note(ctx, &mut item, let_go)?;
+    }
     ctx.put_item(&mut item)?;
     let mut detail = json!({ "on": on, "replace": a.replace });
     if !reconditioned.is_empty() {
@@ -3026,6 +3037,7 @@ pub(crate) fn resume(ctx: &mut Ctx, a: &OnItem) -> R<Output> {
     item.state = ItemState::Open;
     item.stuck = None;
     item.wake_due = hub::wake_due_of(ctx, &item.id)?;
+    hub::drop_outlived_note(ctx, &mut item, false)?;
     ctx.put_item(&mut item)?;
     ctx.emit(EventKind::ItemWoken, ctx::row_ref(&item), json!({ "resumed": true }));
     Ok(Output::Done)
@@ -3072,12 +3084,19 @@ fn needed_version(
 /// thread's item. One answer for fencing, closing by hand, handing on and
 /// saying stuck, so they never drift.
 fn is_project_hive(ctx: &Ctx, item: &Item, thread: &ThreadId) -> R<bool> {
+    Ok(has_hive_role(ctx, item, thread)? && !super::ask::reads_only(ctx, thread)?)
+}
+
+/// Whether a thread is the Hive of the project an item belongs to, whether
+/// its role writes or only reads ([`is_project_hive`] asks for one that
+/// writes).
+fn has_hive_role(ctx: &Ctx, item: &Item, thread: &ThreadId) -> R<bool> {
     let Some(project) = &item.project else { return Ok(false) };
     let Some(project) = ctx.get::<Project>(project.as_str())? else {
         return Ok(false);
     };
     let by: Thread = ctx.need(thread.as_str())?;
-    Ok(by.project.as_ref() == Some(&project.id) && may::hive(ctx, &project, &by)? && !super::ask::reads_only(ctx, thread)?)
+    Ok(by.project.as_ref() == Some(&project.id) && may::hive(ctx, &project, &by)?)
 }
 
 /// Who may say an item that closes by hand is done: a member or the hub;

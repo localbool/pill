@@ -61,7 +61,7 @@ export function Agent(props: { s: Setup }): JSX.Element {
   return (
     <Pane
       h="Hand it to your agent"
-      lede={`Paste this into Claude Code, Codex or Cursor${remote() ? ` on ${s.machine() || "the computer Pill runs on"}` : ""}.`}
+      lede={`Paste this into any coding agent on ${remote() ? s.machine() || "the computer Pill runs on" : "this computer"}.`}
       acts={
         <>
           <button type="button" class={{ "onb-btn onb-copy": true, pri: !all() }} onClick={() => void copy()}>

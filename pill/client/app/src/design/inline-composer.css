@@ -67,7 +67,7 @@
   .rte .ich .icx{position:relative;width:28px;height:28px;margin-block:-3px;margin-inline:0 -3px}
   .rte .ich .icx::after{content:"";position:absolute;inset:min(0px,calc(50% - 22px)) 0}
   .rte .ich .icx::before{content:"";position:absolute;z-index:1;inset:0}
-  .rte .ich>:is(.ic,.icth,.icht,.icby,.icsp,.icpc){position:relative;z-index:1}
+  .rte .ich>:is(.ic,.vw-emblem,.icth,.icht,.icby,.icsp,.icpc){position:relative;z-index:1}
 }
 
 /* A quote in the field, on a line of its own: a quote mark, one line of the passage, a bubble when it carries a
@@ -120,6 +120,8 @@
 .ech:hover{background:color-mix(in srgb,var(--text) 8%,var(--control))}
 .ech:focus-visible{outline:2px solid var(--text);outline-offset:2px}
 .ech.file{cursor:default}
+/* A link the hub offers no reference by: words, no line under them */
+.pz-w a[data-ref-off]{color:inherit;text-decoration:none}
 button.ech.file{cursor:pointer}
 a.ech,a.ech:hover{text-decoration:none;color:var(--text)}
 /* Under a finger a chip in words that does something (a link or a button; never a plain file's name) is 44px tall to

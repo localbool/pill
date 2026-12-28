@@ -17,7 +17,7 @@ import { go, openThread, place, taskPlace } from "../route";
 import { useCrumbName } from "../shell/crumbNames";
 import { send, status, useRow, useRows, useRowsOf, useWholeThread } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
-import { Ic, Pg, cap, str } from "../ui";
+import { Ic, Pg, cap, harnessName, str } from "../ui";
 import { refuseOurs } from "../attach/drag";
 import { ProjectMark, away, stand } from "./Outcome";
 import { CopyIdButton } from "../CopyId";
@@ -123,7 +123,7 @@ function Holder(props: { i: Row }): JSX.Element {
   return (
     <div class="cr">
       <Popover open={open()} onOpenChange={setOpen}>
-        <PopoverTrigger class="chip" aria-haspopup="listbox" aria-label={`Holder: ${name()}${role() ? `, in ${str(role()!.harness)}` : ""}. Give it to someone else`}>
+        <PopoverTrigger class="chip" aria-haspopup="listbox" aria-label={`Holder: ${name()}${role() ? `, in ${harnessName(str(role()!.harness))}` : ""}. Give it to someone else`}>
           <Show when={role()?.harness}>
             <Pg harness={str(role()!.harness)} />
           </Show>
@@ -150,7 +150,7 @@ function Holder(props: { i: Row }): JSX.Element {
                         <Pg harness={str(r.harness)} />
                         {cap(str(r.name))}
                       </span>
-                      <span class="pka">{str(r.harness)}</span>
+                      <span class="pka">{harnessName(str(r.harness))}</span>
                     </ListboxItem>
                   )}
                 </For>

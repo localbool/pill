@@ -607,7 +607,7 @@ pub(crate) fn minted_of(descriptor: &Descriptor, at: &str, status: u16, answer: 
     match status {
         200..=299 => {}
         401 | 403 => return Err(Unminted::Refused(format!("{} refused the sign-in ({status}): sign in again", descriptor.name))),
-        402 => return Err(Unminted::Plan("This Meta account has no Muse Code plan that issues an API key: check the account at Meta".to_owned())),
+        402 => return Err(Unminted::Plan("This Meta account has no Muse plan that issues an API key: check the account at Meta".to_owned())),
         404 | 408 | 429 | 500..=599 => return Err(Unminted::Later(format!("{at} answered {status}"))),
         _ => return Err(Unminted::Refused(format!("{at} answered {status}"))),
     }
@@ -1398,7 +1398,7 @@ mod tests {
         assert!(matches!(minted_of(&d, "x", 503, b"{}", &s, 0), Err(Unminted::Later(_))));
         assert!(matches!(minted_of(&d, "x", 404, b"{}", &s, 0), Err(Unminted::Later(_))));
         assert!(matches!(minted_of(&d, "x", 408, b"{}", &s, 0), Err(Unminted::Later(_))));
-        assert_eq!(minted_of(&d, "x", 402, b"{}", &s, 0), Err(Unminted::Plan("This Meta account has no Muse Code plan that issues an API key: check the account at Meta".into())));
+        assert_eq!(minted_of(&d, "x", 402, b"{}", &s, 0), Err(Unminted::Plan("This Meta account has no Muse plan that issues an API key: check the account at Meta".into())));
         // An absurd lapse is pinned, never overflowing.
         assert_eq!(minted_of(&d, "x", 200, br#"{"api_key":"k","expires_in":9223372036854775807}"#, &s, 1_000).unwrap().expires_at, Some(i64::MAX));
         assert!(matches!(minted_of(&d, "x", 200, b"not json", &s, 0), Err(Unminted::Later(_))));

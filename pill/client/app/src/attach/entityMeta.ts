@@ -257,6 +257,11 @@ export function wikiStateLabel(w: { pinned?: boolean | null; stale?: boolean | n
   return w.version ? `v${w.version}` : "";
 }
 
+/** What the card calls where a View stands: on the sidebar, suggested by an agent, or hidden from it (All views' words). */
+export function viewStateLabel(status: string): string {
+  return ({ pinned: "Pinned", draft: "Suggested", archived: "Hidden" } as Record<string, string>)[status] ?? "";
+}
+
 /** When a routine runs, in words: the one helper the routines' page uses too. */
 export { scheduleWords } from "../runs/scheduleWords";
 
@@ -272,6 +277,7 @@ export const KIND_LABEL: Record<string, string> = {
   routine: "Routine",
   board_post: "Board",
   notice: "Notice",
+  view: "View",
   thread: "Thread",
 };
 

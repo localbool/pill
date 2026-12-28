@@ -732,6 +732,10 @@ pub(crate) struct Runner {
     /// The message a thread's turn could not be started with. It is not
     /// tried again until something changes.
     pub refused: HashMap<ThreadId, String>,
+    /// The new projects' setup discussions whose opening waits for something
+    /// to run on ([`Runner::wake_setups_held`]), with that opening. Never
+    /// among `refused`: no turn of theirs was tried.
+    pub setups_held: HashMap<ThreadId, String>,
     /// Of `refused`, the messages refused for where their thread's target
     /// says it runs, in a way that lasts ([`crate::targets::Unplaced`]):
     /// held through a change of a model, an account, the routing or a
@@ -1852,6 +1856,9 @@ impl Runner {
                     // debug build marks the batch, and a reconcile polled
                     // inside it fails at once ([`in_event_batch`]).
                     let batch_rev = events.iter().map(|event| event.rev).max();
+                    // Read before the batch is handed over; asked for after
+                    // it, outside it, as what a batch lifts is.
+                    let setups_may_run = !self.setups_held.is_empty() && events.iter().any(limits::may_end_a_setups_wait);
                     sub.switch("msg:events:on_events");
                     let batch = Box::pin(self.on_events(events));
                     #[cfg(debug_assertions)]
@@ -1875,6 +1882,10 @@ impl Runner {
                             Box::pin(self.wake_want_holds(None)).await;
                         }
                         AfterBatch::Nothing => {}
+                    }
+                    if setups_may_run {
+                        sub.switch("msg:events:setups_held");
+                        Box::pin(self.wake_setups_held()).await;
                     }
                     drop(sub);
                     // Taken in: the stale sweep may act on rows up to here.
@@ -3181,6 +3192,10 @@ impl Runner {
                     }
                     if was_gathering {
                         self.gathering.remove(&thread);
+                    }
+                    // A setup's opening held for a model waits no more.
+                    if self.setups_held.get(&thread).map(String::as_str) == Some(message) {
+                        self.setups_held.remove(&thread);
                     }
                     if self.refused.get(&thread).map(String::as_str) == Some(message) {
                         // Behind a cut turn still to be taken up, the

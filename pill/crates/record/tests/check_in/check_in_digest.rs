@@ -1910,6 +1910,735 @@ fn a_note_is_its_writers_once_their_thread_is_removed() {
     assert_eq!((digest.ready_actionable_count, digest.ready_noted_count), (1, 1), "{text}");
 }
 
+/// A note from one of Home's threads is not this project's Hive placing the
+/// item: it stays placeable, its words said, until Hive notes it. The
+/// member's own note, by hand, places it.
+#[test]
+fn a_home_threads_note_leaves_the_item_placeable() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let home: ThreadId = made(&w.ok(
+        w.member(),
+        Command::ThreadCreate(new_thread(None, "At Home")),
+    ));
+    let (item, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Print the kit", &workhorse),
+    );
+    w.ok(
+        World::agent(&home),
+        hand_on(
+            &item,
+            &workhorse,
+            Some("the member wants it on thick paper"),
+        ),
+    );
+    w.pass(EVENT_COALESCE_MS);
+
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(
+        (digest.ready_actionable_count, digest.ready_noted_count),
+        (1, 0),
+        "{text}"
+    );
+    assert_eq!(
+        digest.ready[0].hold_note.as_deref(),
+        Some("the member wants it on thick paper"),
+        "{text}"
+    );
+    for by in [World::agent(&hive), w.member()] {
+        w.ok(
+            World::agent(&home),
+            hand_on(
+                &item,
+                &workhorse,
+                Some("the member wants it on thick paper"),
+            ),
+        );
+        assert_eq!(
+            digest_now(&w, &project).0.ready_noted_count,
+            0,
+            "the premise: Home's again"
+        );
+        w.ok(by, hand_on(&item, &workhorse, Some("after the proofs")));
+        let (digest, text) = digest_now(&w, &project);
+        assert_eq!(
+            (digest.ready_actionable_count, digest.ready_noted_count),
+            (0, 1),
+            "{text}"
+        );
+    }
+}
+
+/// A note whose writer's row is gone altogether cannot be told for Hive's:
+/// the item stays in sight, as one whose writer's role is gone does.
+#[test]
+fn a_note_whose_writer_is_unknown_leaves_the_item_placeable() {
+    let dir =
+        std::env::temp_dir().join(format!("pill-digest-unknown-writer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    let mut w = World::with(pill_record::SqliteStore::open(&path).unwrap());
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let other_hive = w.discussion(&project, "Another Hive discussion");
+    let (item, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Placed", &workhorse),
+    );
+    w.ok(
+        World::agent(&other_hive),
+        hand_on(&item, &workhorse, Some("in the merge queue")),
+    );
+    w.pass(EVENT_COALESCE_MS);
+    assert_eq!(
+        digest_now(&w, &project).0.ready_noted_count,
+        1,
+        "the premise: Hive's note"
+    );
+
+    let raw = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        raw.execute("DELETE FROM r_thread WHERE id = ?1", [other_hive.as_str()])
+            .unwrap(),
+        1
+    );
+    drop(raw);
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(
+        (digest.ready_actionable_count, digest.ready_noted_count),
+        (1, 0),
+        "{text}"
+    );
+}
+
+fn wait_on(item: &ItemId, on: Vec<NewWait>, replace: bool) -> Command {
+    Command::ItemWait(ItemWait {
+        item: item.clone(),
+        on,
+        replace,
+    })
+}
+
+/// "Held behind the copy" says nothing once the copy is in: the last wait
+/// over, the note goes, and the item is named among what nobody has placed,
+/// ahead of one still noted, its old words not said again. While another
+/// wait is open it stays. Its worker is told the words all the same.
+#[test]
+fn a_hold_note_goes_once_the_last_wait_is_over() {
+    let mut w = World::new();
+    let (project, hive, first, workhorse) = launch(&mut w);
+    let second = w.outcome(&project, "The venue");
+    let (copy, _) = w.file(
+        World::agent(&hive),
+        held_for(&second, "Write the copy", &workhorse),
+    );
+    let (art, _) = w.file(
+        World::agent(&hive),
+        held_for(&second, "Draw the art", &workhorse),
+    );
+    let (queued, _) = w.file(World::agent(&hive), held_for(&first, "Queued", &workhorse));
+    w.ok(
+        World::agent(&hive),
+        hand_on(&queued, &workhorse, Some("in the merge queue")),
+    );
+    let mut print = held_for(&second, "Print the kit", &workhorse);
+    print.waits_on = vec![waits_on_item(&copy), waits_on_item(&art)];
+    let (print, _) = w.file(World::agent(&hive), print);
+    let behind = "Held behind the copy and the art; then use the thick paper";
+    w.ok(
+        World::agent(&hive),
+        hand_on(&print, &workhorse, Some(behind)),
+    );
+
+    w.close(&copy, "written");
+    assert_eq!(
+        w.item(&print).held_note.as_deref(),
+        Some(behind),
+        "the art still blocks it"
+    );
+    w.pass(MINUTE);
+    w.close(&art, "drawn");
+    assert_eq!(
+        (
+            w.item(&print).open_waits().count(),
+            w.item(&print).held_note
+        ),
+        (0, None),
+        "nothing blocks it"
+    );
+    assert_eq!(
+        w.item(&queued).held_note.as_deref(),
+        Some("in the merge queue"),
+        "another item's is its own"
+    );
+    w.pass(EVENT_COALESCE_MS);
+
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(ids(&digest), [print.clone(), queued.clone()], "{text}");
+    assert_eq!(
+        (digest.ready_actionable_count, digest.ready_noted_count),
+        (1, 1),
+        "{text}"
+    );
+    assert_eq!(
+        digest.ready[0].hold_note, None,
+        "not read back from the hold's event: {text}"
+    );
+    assert!(!text.contains("Held behind"), "{text}");
+
+    // Noted again since, it is placed again, and says the new words.
+    w.ok(
+        World::agent(&hive),
+        hand_on(&print, &workhorse, Some("after the release")),
+    );
+    let (digest, text) = digest_now(&w, &project);
+    assert_eq!(
+        (digest.ready_actionable_count, digest.ready_noted_count),
+        (0, 2),
+        "{text}"
+    );
+    assert_eq!(
+        digest
+            .ready
+            .iter()
+            .find(|r| r.item == print)
+            .unwrap()
+            .hold_note
+            .as_deref(),
+        Some("after the release"),
+        "{text}"
+    );
+}
+
+/// A worker dispatched on an item whose note its waits outlived is told the
+/// words it was handed on with: they may say how to do it.
+#[test]
+fn a_worker_is_still_told_the_note_the_waits_outlived() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let (copy, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Write the copy", &workhorse),
+    );
+    let mut print = held_for(&outcome, "Print the kit", &workhorse);
+    print.waits_on = vec![waits_on_item(&copy)];
+    let (print, _) = w.file(World::agent(&hive), print);
+    w.ok(
+        World::agent(&hive),
+        hand_on(
+            &print,
+            &workhorse,
+            Some("Held behind the copy; use the thick paper"),
+        ),
+    );
+    w.close(&copy, "written");
+    assert_eq!(w.item(&print).held_note, None, "the premise: let go of");
+
+    let dispatch: Command = serde_json::from_value(serde_json::json!({ "name": "item.batch", "args": { "project": project, "action": "dispatch", "items": [print] } })).unwrap();
+    w.ok(World::agent(&hive), dispatch);
+    let worker = w.item(&print).claim.expect("dispatched").thread;
+    let told = w
+        .store
+        .find::<Thread>(worker.as_str())
+        .unwrap()
+        .unwrap()
+        .queued;
+    assert!(
+        told.iter().any(|m| m
+            .text
+            .contains("Handed to this role with: Held behind the copy; use the thick paper")),
+        "{told:?}"
+    );
+}
+
+/// Every way the last wait ends lets go of the note: a time come, a wait
+/// taken off, or all of them replaced by none.
+#[test]
+fn a_hold_note_goes_however_the_last_wait_ends() {
+    let mut w = World::new();
+    let (_, hive, outcome, workhorse) = launch(&mut w);
+    let (copy, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Write the copy", &workhorse),
+    );
+    let at = w.now + HOUR;
+    let on_time = NewWait {
+        on: WaitOn::Time { at },
+        stuck_after: None,
+        when: None,
+        on_skip: Default::default(),
+    };
+    let noted = |w: &mut World, title: &str, on: NewWait| {
+        let mut file = held_for(&outcome, title, &workhorse);
+        file.waits_on = vec![on];
+        let (item, _) = w.file(World::agent(&hive), file);
+        w.ok(
+            World::agent(&hive),
+            hand_on(&item, &workhorse, Some("held back")),
+        );
+        assert!(
+            w.item(&item).held_note.is_some(),
+            "the premise: noted, waiting"
+        );
+        item
+    };
+    let taken_off = noted(&mut w, "Its wait taken off", waits_on_item(&copy));
+    w.ok(
+        World::agent(&hive),
+        Command::WaitRemove(WaitRemove {
+            waiter: Waiter::Item {
+                item: taken_off.clone(),
+            },
+            on: WaitOn::Item { item: copy.clone() },
+        }),
+    );
+    let replaced = noted(&mut w, "Its waits replaced", waits_on_item(&copy));
+    w.ok(World::agent(&hive), wait_on(&replaced, Vec::new(), true));
+    let swapped = noted(&mut w, "Its wait swapped", waits_on_item(&copy));
+    w.ok(
+        World::agent(&hive),
+        wait_on(&swapped, vec![on_time.clone()], true),
+    );
+    assert!(
+        w.item(&swapped).held_note.is_some(),
+        "it waits on something else now"
+    );
+    let due = noted(&mut w, "Its time comes", on_time);
+    w.pass(2 * HOUR);
+    w.tick();
+    for item in [&taken_off, &replaced, &swapped, &due] {
+        let row = w.item(item);
+        assert_eq!(
+            (row.open_waits().count(), row.held_note),
+            (0, None),
+            "{}",
+            row.title
+        );
+    }
+}
+
+/// A note that holds nothing back outlives the waits: a worker's own
+/// hand-back, and one on an item the hub starts itself. So does Hive's
+/// where only something the item needs went down and came back.
+#[test]
+fn a_note_that_holds_nothing_back_or_a_need_come_back_keeps_it() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let hive_role = w.project_role(&project, ProjectRole::Hive);
+    let (copy, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Write the copy", &workhorse),
+    );
+    // A worker's.
+    let (built, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Build the page", &workhorse),
+    );
+    let worker = w.thread_in(&project, &workhorse, "Its worker");
+    w.claim(&worker, &built, 10 * HOUR).unwrap();
+    w.ok(
+        World::agent(&worker),
+        hand_on(&built, &hive_role, Some("Step 1 done, needs a review")),
+    );
+    w.ok(
+        World::agent(&hive),
+        wait_on(&built, vec![waits_on_item(&copy)], false),
+    );
+    // One the hub starts itself, its role full so it waits for room.
+    w.ok(w.member(), set_at_once(&workhorse, 1));
+    let (first, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Under way", &workhorse),
+    );
+    let busy = w.thread_in(&project, &workhorse, "Under way");
+    w.claim(&busy, &first, 10 * HOUR).unwrap();
+    w.hub(Command::HubTurnWanted(TurnWanted {
+        thread: busy.clone(),
+        person_waiting: false,
+        move_up_only_if_queued: false,
+    }))
+    .unwrap();
+    let mut own = held_for(&outcome, "The hub's to start", &workhorse);
+    own.auto_dispatch = Some(true);
+    own.waits_on = vec![waits_on_item(&copy)];
+    let (own, _) = w.file(World::agent(&hive), own);
+    let Command::ItemHold(mut to_own) = hand_on(&own, &workhorse, Some("use the thick paper"))
+    else {
+        unreachable!()
+    };
+    to_own.auto_dispatch = Some(true);
+    w.ok(World::agent(&hive), Command::ItemHold(to_own));
+    w.close(&copy, "written");
+    assert_eq!(
+        w.item(&built).held_note.as_deref(),
+        Some("Step 1 done, needs a review")
+    );
+    let row = w.item(&own);
+    assert!(
+        row.claim.is_none() && row.open_waits().next().is_none(),
+        "the premise: free, waiting for room: {row:?}"
+    );
+    assert_eq!(row.held_note.as_deref(), Some("use the thick paper"));
+
+    // What it needs goes down and comes back: no word on why it was placed.
+    let place = w.place("The print shop", 4);
+    let of = Needs::Place { place };
+    let health = |of: &Needs, state: HealthState| {
+        Command::HubHealthChecked(HealthChecked {
+            tier: None,
+            error_kind: None,
+            of: of.clone(),
+            state,
+            reason: "looked".into(),
+            next_check_at: None,
+        })
+    };
+    w.hub(health(&of, HealthState::Good)).unwrap();
+    let (merging, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Merging", &workhorse),
+    );
+    w.ok(
+        World::agent(&hive),
+        wait_on(
+            &merging,
+            vec![NewWait {
+                on: WaitOn::Needs { of: of.clone() },
+                stuck_after: None,
+                when: None,
+                on_skip: Default::default(),
+            }],
+            false,
+        ),
+    );
+    w.ok(
+        World::agent(&hive),
+        hand_on(&merging, &workhorse, Some("in the merge queue")),
+    );
+    w.hub(health(&of, HealthState::Down)).unwrap();
+    assert_eq!(
+        w.item(&merging).open_waits().count(),
+        1,
+        "the premise: down"
+    );
+    // Back once two looks in a row find it so.
+    for _ in 0..2 {
+        w.hub(health(&of, HealthState::Good)).unwrap();
+    }
+    let row = w.item(&merging);
+    assert_eq!(
+        (row.open_waits().count(), row.held_note.as_deref()),
+        (0, Some("in the merge queue"))
+    );
+}
+
+fn health(w: &mut World, of: &Needs, state: HealthState) {
+    let checked = HealthChecked {
+        tier: None,
+        error_kind: None,
+        of: of.clone(),
+        state,
+        reason: "looked".into(),
+        next_check_at: None,
+    };
+    w.hub(Command::HubHealthChecked(checked)).unwrap();
+}
+
+/// `item` held until a time, with a note.
+fn hold_until(item: &ItemId, until: Millis, note: &str) -> Command {
+    let Command::ItemHold(mut hold) = hold_to(item, Holder::Time { until }, Some(false)) else {
+        unreachable!()
+    };
+    hold.note = Some(note.to_owned());
+    Command::ItemHold(hold)
+}
+
+/// What the digest says of one ready item: whether it is placeable, whether
+/// its note places it, and the note said.
+fn said_of(w: &World, project: &ProjectId, item: &ItemId) -> (bool, bool, Option<String>) {
+    let (digest, text) = digest_now(w, project);
+    let row = digest
+        .ready
+        .iter()
+        .find(|r| r.item == *item)
+        .unwrap_or_else(|| panic!("{item} not ready in {text}"));
+    (row.actionable(), row.noted, row.hold_note.clone())
+}
+
+/// What an item is held behind ends while something it needs is down: once
+/// nothing blocks it any more, whichever way that comes, the note goes. One
+/// that only needs what went down keeps its note, as does one noted again
+/// since the wait ended.
+#[test]
+fn a_hold_note_goes_once_what_it_needs_is_back_when_its_wait_ended_meanwhile() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let of = Needs::Place {
+        place: w.place("The print shop", 4),
+    };
+    health(&mut w, &of, HealthState::Good);
+    let need = NewWait {
+        on: WaitOn::Needs { of: of.clone() },
+        stuck_after: None,
+        when: None,
+        on_skip: Default::default(),
+    };
+    let (copy, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Write the copy", &workhorse),
+    );
+    let behind = "Held behind the copy";
+    let noted = |w: &mut World, title: &str, on: Vec<NewWait>| {
+        let mut file = held_for(&outcome, title, &workhorse);
+        file.waits_on = on;
+        let (item, _) = w.file(World::agent(&hive), file);
+        w.ok(
+            World::agent(&hive),
+            hand_on(&item, &workhorse, Some(behind)),
+        );
+        item
+    };
+    let both = || vec![waits_on_item(&copy), need.clone()];
+    let back = noted(&mut w, "What it needs comes back", both());
+    let taken_off = noted(&mut w, "Its need taken off", both());
+    let replaced = noted(&mut w, "Its need replaced by none", both());
+    let again = noted(&mut w, "Noted again since", both());
+    let only_needs = noted(&mut w, "Waits on nothing else", vec![need.clone()]);
+    let until = noted(&mut w, "Held until a time", vec![need.clone()]);
+    let at = w.now + HOUR;
+    w.ok(
+        World::agent(&hive),
+        hold_until(&until, at, "Not before the freeze ends"),
+    );
+    w.pass(MINUTE);
+    health(&mut w, &of, HealthState::Down);
+    w.close(&copy, "written");
+    for item in [&back, &taken_off, &replaced, &again] {
+        let row = w.item(item);
+        assert_eq!(
+            (row.open_waits().count(), row.held_note.as_deref()),
+            (1, Some(behind)),
+            "the premise, still down: {}",
+            row.title
+        );
+    }
+    w.pass(MINUTE);
+    w.ok(
+        World::agent(&hive),
+        hand_on(&again, &workhorse, Some("after the release")),
+    );
+    w.ok(
+        World::agent(&hive),
+        Command::WaitRemove(WaitRemove {
+            waiter: Waiter::Item {
+                item: taken_off.clone(),
+            },
+            on: need.on.clone(),
+        }),
+    );
+    w.ok(World::agent(&hive), wait_on(&replaced, Vec::new(), true));
+    w.pass(HOUR);
+    w.tick();
+    let row = w.item(&until);
+    assert_eq!(
+        (row.holder, row.held_note.as_deref()),
+        (Holder::None, Some("Not before the freeze ends")),
+        "the premise: its time came, still down"
+    );
+    // Back once two looks in a row find it so.
+    for _ in 0..2 {
+        health(&mut w, &of, HealthState::Good);
+    }
+    w.pass(EVENT_COALESCE_MS);
+
+    for item in [&back, &taken_off, &replaced, &until] {
+        let row = w.item(item);
+        assert_eq!(
+            (row.open_waits().count(), row.held_note),
+            (0, None),
+            "{}",
+            row.title
+        );
+        assert_eq!(
+            said_of(&w, &project, item),
+            (true, false, None),
+            "{}",
+            row.title
+        );
+    }
+    for (item, note) in [(&again, "after the release"), (&only_needs, behind)] {
+        assert_eq!(
+            w.item(item).open_waits().count(),
+            0,
+            "the premise: nothing blocks it"
+        );
+        assert_eq!(
+            said_of(&w, &project, item),
+            (false, true, Some(note.to_owned())),
+            "{}",
+            w.item(item).title
+        );
+    }
+}
+
+/// What a parked item is held behind ends while it is parked: it comes back
+/// with no note, whether its time comes, it is resumed, or what it was
+/// parked on will never come. One whose waits all ended before it was noted
+/// keeps its note through the park.
+#[test]
+fn a_hold_note_goes_as_an_item_comes_back_when_its_wait_ended_while_parked() {
+    for way in ["its time comes", "resumed", "its event will never come"] {
+        let mut w = World::new();
+        let (project, hive, outcome, workhorse) = launch(&mut w);
+        let (copy, _) = w.file(
+            World::agent(&hive),
+            held_for(&outcome, "Write the copy", &workhorse),
+        );
+        let (proofs, _) = w.file(
+            World::agent(&hive),
+            held_for(&outcome, "Check the proofs", &workhorse),
+        );
+        let (fair, _) = w.file(
+            World::agent(&hive),
+            held_for(&outcome, "Book the fair", &workhorse),
+        );
+        let noted = |w: &mut World, title: &str, on: &ItemId, note: &str| {
+            let mut file = held_for(&outcome, title, &workhorse);
+            file.waits_on = vec![waits_on_item(on)];
+            let (item, _) = w.file(World::agent(&hive), file);
+            w.ok(World::agent(&hive), hand_on(&item, &workhorse, Some(note)));
+            item
+        };
+        let print = noted(&mut w, "Print the kit", &copy, "Held behind the copy");
+        let merging = noted(&mut w, "Merging", &proofs, "Held behind the proofs");
+        w.close(&proofs, "checked");
+        w.pass(MINUTE);
+        w.ok(
+            World::agent(&hive),
+            hand_on(&merging, &workhorse, Some("in the merge queue")),
+        );
+        let (until, event) = match way {
+            "its event will never come" => (None, Some(format!("item.closed:{fair}"))),
+            _ => (Some(w.now + HOUR), None),
+        };
+        for item in [&print, &merging] {
+            w.ok(
+                World::agent(&hive),
+                Command::ItemPark(ItemPark {
+                    item: item.clone(),
+                    until,
+                    event: event.clone(),
+                    epoch: None,
+                }),
+            );
+        }
+        w.pass(MINUTE);
+        w.close(&copy, "written");
+        let row = w.item(&print);
+        assert_eq!(
+            (
+                row.state,
+                row.open_waits().count(),
+                row.held_note.as_deref()
+            ),
+            (ItemState::Later, 0, Some("Held behind the copy")),
+            "the premise: {way}"
+        );
+        w.pass(MINUTE);
+        match way {
+            "resumed" => {
+                for item in [&print, &merging] {
+                    w.ok(
+                        World::agent(&hive),
+                        Command::ItemResume(OnItem { item: item.clone() }),
+                    );
+                }
+            }
+            "its time comes" => {
+                w.pass(HOUR);
+                w.tick();
+            }
+            _ => {
+                w.ok(w.member(), serde_json::from_value(serde_json::json!({ "name": "item.drop", "args": { "item": fair, "note": "No fair this year" } })).unwrap());
+            }
+        }
+        assert_eq!(
+            (w.item(&print).state, w.item(&print).held_note),
+            (ItemState::Open, None),
+            "{way}"
+        );
+        assert_eq!(w.item(&merging).state, ItemState::Open, "{way}");
+        w.pass(HOUR);
+        assert_eq!(said_of(&w, &project, &print), (true, false, None), "{way}");
+        assert_eq!(
+            said_of(&w, &project, &merging),
+            (false, true, Some("in the merge queue".to_owned())),
+            "{way}"
+        );
+    }
+}
+
+/// "Not before the freeze ends" holds until the time it was held to: an
+/// unrelated wait over sooner leaves it, and the time come lets go of it,
+/// with a wait or none.
+#[test]
+fn a_time_holds_note_goes_once_its_time_comes_and_no_sooner() {
+    let mut w = World::new();
+    let (project, hive, outcome, workhorse) = launch(&mut w);
+    let (copy, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Write the copy", &workhorse),
+    );
+    let mut waits = held_for(&outcome, "Print the kit", &workhorse);
+    waits.waits_on = vec![waits_on_item(&copy)];
+    let (waits, _) = w.file(World::agent(&hive), waits);
+    let (bare, _) = w.file(
+        World::agent(&hive),
+        held_for(&outcome, "Send the kit", &workhorse),
+    );
+    let note = "Not before the freeze ends";
+    let until = w.now + 2 * HOUR;
+    for item in [&waits, &bare] {
+        w.ok(World::agent(&hive), hold_until(item, until, note));
+    }
+    w.pass(HOUR);
+    w.close(&copy, "written");
+    w.tick();
+    for item in [&waits, &bare] {
+        let row = w.item(item);
+        assert_eq!(
+            (
+                row.open_waits().count(),
+                row.holder,
+                row.held_note.as_deref()
+            ),
+            (0, Holder::Time { until }, Some(note)),
+            "an hour to go: {}",
+            row.title
+        );
+    }
+    w.pass(HOUR);
+    w.tick();
+    for item in [&waits, &bare] {
+        let row = w.item(item);
+        assert_eq!(
+            (row.round, row.holder, row.held_note),
+            (0, Holder::None, None),
+            "{}",
+            row.title
+        );
+    }
+    w.pass(HOUR);
+    for item in [&waits, &bare] {
+        assert_eq!(
+            said_of(&w, &project, item),
+            (true, false, None),
+            "not read back from the hold's event"
+        );
+    }
+}
+
 /// Free slots beside items that are all noted are no idle capacity: there
 /// is nothing left to place. The same items un-noted are.
 #[test]

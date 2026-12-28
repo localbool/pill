@@ -4992,3 +4992,64 @@ async fn a_reconcile_asks_no_turn_for_a_parked_thread_of_a_stopped_or_archived_p
     hub.stop().await;
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ------------------------- setup discussions held for a model, let go
+
+/// The setup discussion of a project just made, `name`, held with nothing to
+/// run on: the project's id and its own.
+async fn held_setup(hub: &crate::Hub, owner: &Actor, name: &str) -> (String, ThreadId) {
+    let create = serde_json::from_value(serde_json::json!({ "name": name })).unwrap();
+    let made = hub.record.apply(pill_proto::Envelope::new(format!("make-{name}"), owner.clone(), Command::ProjectCreate(create))).await.unwrap().output;
+    let Output::Created { row } = made else { panic!("{made:?}") };
+    let project = row.id.clone();
+    let setup = hub.record.read(move |store| store.find::<pill_proto::Project>(&row.id)).await.unwrap().and_then(|row| row.setup_thread).expect("its setup discussion");
+    hub.settle().await;
+    assert!(probe(hub).await.setups_held.contains(&setup), "the premise: {name}'s setup is held");
+    (project, setup)
+}
+
+/// Audit P2-1 of `itm_01MAWF02440EKSRZ4T5GW5RV33`: a setup discussion held
+/// with nothing to run on is held no longer once its project is archived, it
+/// is archived itself, or its opening is cancelled, so nothing is read for it
+/// at every change of a model. Brought back from the archive it is at rest: a
+/// model connected then starts the setup still held, never that one, which
+/// runs once something new is said to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_setup_is_let_go_with_its_project_or_itself_archived_and_stays_at_rest_brought_back() {
+    let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+    let (hub, owner, dir) = hub_that_runs_with("setups-let-go", "a-harness", clock, |config| config.harness = None).await;
+    let machine = StandIn::connect(&hub, &owner, 1).await;
+    owner_does(&hub, &owner, "harness.add", serde_json::json!({ "name": "a-harness", "version": "1" })).await;
+    let (_, waiting) = held_setup(&hub, &owner, "Waits on").await;
+    let (shut, shut_setup) = held_setup(&hub, &owner, "Archived").await;
+    let (_, restored) = held_setup(&hub, &owner, "Restored").await;
+    let (_, cancelled) = held_setup(&hub, &owner, "Cancelled").await;
+    let held = || async {
+        hub.settle().await;
+        probe(&hub).await.setups_held
+    };
+
+    owner_does(&hub, &owner, "project.archive", serde_json::json!({ "project": shut })).await;
+    assert!(!held().await.contains(&shut_setup), "its project archived");
+    owner_does(&hub, &owner, "thread.archive", serde_json::json!({ "thread": restored })).await;
+    assert!(!held().await.contains(&restored), "archived itself");
+    let opening = row_of(&hub, &cancelled).await.queued[0].id.clone();
+    owner_does(&hub, &owner, "thread.queued_cancel", serde_json::json!({ "thread": cancelled, "message": opening })).await;
+    assert_eq!(held().await, HashSet::from([waiting.clone()]), "its opening cancelled: only the one left waiting is held");
+
+    owner_does(&hub, &owner, "thread.unarchive", serde_json::json!({ "thread": restored })).await;
+    hub.settle().await;
+    let back = row_of(&hub, &restored).await;
+    assert_eq!(back.queued.len(), 1, "its opening from before: {back:?}");
+    owner_does(&hub, &owner, "harness.set", serde_json::json!({ "harness": "a-harness", "settings": { "models.default": "its-own-model" } })).await;
+    machine.started(&waiting, 1).await;
+    stays_at_rest(&hub, &machine, &back).await;
+    assert!(held().await.is_empty());
+    for gone in [&shut_setup, &cancelled] {
+        assert_eq!(machine.starts(gone), Vec::<String>::new());
+    }
+
+    say(&hub, &owner, &restored, "Go on").await;
+    machine.started(&restored, 1).await;
+    stopped(hub, dir).await;
+}

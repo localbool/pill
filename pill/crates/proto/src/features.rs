@@ -340,6 +340,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // thread's tool names it, only where this is said
     // (`ui_prefs::I18N_CHINESE_FEATURE`).
     hidden("i18n_chinese", "Chinese localization (zh-CN & zh-TW) and multi-language UI foundation"),
+    // The hub takes a reference to one whatever is said here
+    // (`client::VIEW_REF_FEATURE`); one from before refuses the message, so
+    // the app offers a View only where both are said.
+    redpill("view_references", "A View cited with @, attached, or dragged from the sidebar into a message, and its chip and card"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -734,6 +738,20 @@ mod tests {
         assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some("-cross_project_settings_propose")));
         for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
             assert!(!offers(public, None) && offers(public, Some(id)), "{public}");
+        }
+    }
+
+    /// Until it has been lived with on Redpill, a public build offers no View
+    /// as a reference, unless told to. The frames' own word for it, that a hub
+    /// takes one, is said on either (`client::VIEW_REF_FEATURE`).
+    #[test]
+    fn a_view_as_a_reference_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "view_references";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
+        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
         }
     }
 

@@ -20,10 +20,10 @@ const A = await load("asks/askEdits");
 const THREE = ["standard", "fast", "ultrafast"];
 const TWO = ["standard", "fast"];
 const ROWS = [
-  { harness: "codex", harnessName: "Codex", model: "sol", name: "GPT-6 Sol", efforts: ["low", "medium", "high"], speeds: THREE },
-  { harness: "claude-code", harnessName: "Claude Code", model: "opus", name: "Opus 5.5", efforts: ["low", "high"], speeds: TWO },
-  { harness: "claude-code", harnessName: "Claude Code", model: "haiku", name: "Haiku 5.5", speeds: ["standard"] },
-  { harness: "claude-code", harnessName: "Claude Code", model: "quick", name: "Quick", speeds: ["flex", "standard", "fast"] },
+  { harness: "codex", harnessName: "ChatGPT", model: "sol", name: "GPT-6 Sol", efforts: ["low", "medium", "high"], speeds: THREE },
+  { harness: "claude-code", harnessName: "Claude", model: "opus", name: "Opus 5.5", efforts: ["low", "high"], speeds: TWO },
+  { harness: "claude-code", harnessName: "Claude", model: "haiku", name: "Haiku 5.5", speeds: ["standard"] },
+  { harness: "claude-code", harnessName: "Claude", model: "quick", name: "Quick", speeds: ["flex", "standard", "fast"] },
   { harness: "pi", harnessName: "Pi", model: "plain", name: "Plain" },
 ];
 
@@ -81,7 +81,7 @@ test("a speed goes with the model it was picked for: another model starts at Sta
   // A harness twin: clamped down to what that harness sends for the model, never up.
   const solClaude = { ...ROWS[0], harness: "claude-code" };
   const solPi = { ...ROWS[0], harness: "pi" };
-  assert.deepEqual(P.swapHarness(solClaude, "high", "ultrafast"), { model: "sol", harness: "claude-code", effort: "high", speed: "fast" }, "Claude Code: Fast at most");
+  assert.deepEqual(P.swapHarness(solClaude, "high", "ultrafast"), { model: "sol", harness: "claude-code", effort: "high", speed: "fast" }, "Claude: Fast at most");
   assert.deepEqual(P.swapHarness(solPi, "high", "fast"), { model: "sol", harness: "pi", effort: "high" }, "Pi takes no speed: Standard");
   assert.deepEqual(P.swapHarness(ROWS[0], null, null), { model: "sol", harness: "codex", effort: null }, "never upgraded");
   assert.equal(P.speedOn(ROWS[2], "fast"), null, "Standard-only: back to Standard");
@@ -92,8 +92,8 @@ test("speeds by harness, as the hub sends them (speed_option): Codex every one, 
   assert.deepEqual(P.harnessSpeeds("codex", THREE), THREE);
   assert.deepEqual(P.harnessSpeeds("Codex Security", THREE), THREE);
   assert.deepEqual(P.harnessSpeeds("codex@0.179", TWO), TWO);
-  assert.deepEqual(P.harnessSpeeds("claude-code", THREE), TWO, "Claude Code caps at Fast");
-  assert.deepEqual(P.harnessSpeeds("Claude Code", TWO), TWO);
+  assert.deepEqual(P.harnessSpeeds("claude-code", THREE), TWO, "Claude caps at Fast");
+  assert.deepEqual(P.harnessSpeeds("Claude", TWO), TWO);
   for (const h of ["opencode", "pi", "antigravity", "muse", "", null]) assert.deepEqual(P.harnessSpeeds(h, THREE), [], `${h}: Standard only`);
   assert.deepEqual(P.rowSpeeds({ ...ROWS[1], harness: "opencode" }), [], "Opus under OpenCode: no control");
   assert.deepEqual(P.rowSpeeds({ ...ROWS[0], harness: "claude-code" }), TWO);
@@ -180,7 +180,7 @@ test("the chip: Standard adds nothing; Fast and Ultra Fast are said after the ef
   const capped = P.chipFace([{ ...ROWS[0], speeds: TWO }], { model: "sol", harness: "codex", effort: null, speed: "ultrafast" });
   assert.deepEqual([capped.speed, capped.bolts], ["Fast", 1], "offered at Fast at most: one bolt (never two bolts and Fast)");
   const unsent = P.chipFace([{ ...ROWS[0], harness: "claude-code" }], { model: "sol", harness: "claude-code", effort: null, speed: "ultrafast" });
-  assert.deepEqual([unsent.speed, unsent.bolts], ["", 0], "Claude Code sends no Ultra Fast: its turn runs at Standard, and the chip says so");
+  assert.deepEqual([unsent.speed, unsent.bolts], ["", 0], "Claude sends no Ultra Fast: its turn runs at Standard, and the chip says so");
   assert.equal(P.chipSpeedWord({ ...ROWS[0], speeds: [] }, { model: "sol", harness: "codex", effort: null, speed: "fast" }), "", "a screen's own chip name says no speed the chip does not show");
   assert.equal(P.chipSpeedWord(ROWS[0], { model: "sol", harness: "codex", effort: null, speed: "ultrafast" }), "Ultra Fast");
   assert.equal(P.chipFace(ROWS, { model: "sol", harness: "codex", effort: null, speed: "fast" }, undefined, undefined, false).speed, "", "no speed taken here");
@@ -241,7 +241,7 @@ test("the speed a thread's next turn asks, as the hub works it out (turn_speed)"
   assert.equal(C.effectiveSpeed({ ...base, model: null, own: "fast" }), null);
   // Then as its harness sends it (speed_option).
   assert.equal(C.effectiveSpeed({ ...base, own: "ultrafast", harness: "codex" }), "ultrafast");
-  assert.equal(C.effectiveSpeed({ ...base, own: "ultrafast", harness: "claude-code" }), null, "Claude Code sends Fast alone: Ultra Fast runs Standard");
+  assert.equal(C.effectiveSpeed({ ...base, own: "ultrafast", harness: "claude-code" }), null, "Claude sends Fast alone: Ultra Fast runs Standard");
   assert.equal(C.effectiveSpeed({ ...base, own: "fast", harness: "claude-code" }), "fast");
   assert.equal(C.effectiveSpeed({ ...base, own: "fast", harness: "opencode" }), null, "OpenCode takes no speed");
 });
@@ -299,13 +299,13 @@ test("a queued message's target carries the speed; a new model with none runs at
   assert.deepEqual(H.wireTarget({ ...sol, speed: "fast" }), { ...sol, speed: "fast" });
   assert.deepEqual(H.stampOf({ ...sol, speed: "fast" }, sol, sol), { ...sol, speed: "fast" });
   assert.deepEqual(H.stampOf(sol, sol, { ...sol, speed: "fast" }), { ...sol, speed: "standard" }, "Standard after a faster line: said, never inherited");
-  assert.equal(H.targetLabel({ ...sol, speed: "ultrafast" }), "Codex · sol · High · Ultra Fast");
-  assert.equal(H.switchLabel({ ...sol, speed: "fast" }, sol), "Switches to Codex · sol · Standard", "only the speed dropped: said");
+  assert.equal(H.targetLabel({ ...sol, speed: "ultrafast" }), "ChatGPT · sol · High · Ultra Fast");
+  assert.equal(H.switchLabel({ ...sol, speed: "fast" }, sol), "Switches to ChatGPT · sol · Standard", "only the speed dropped: said");
   assert.equal(short({ ...sol, speed: "fast" }, sol), "Standard");
-  assert.equal(H.switchLabel(sol, { ...sol, speed: "fast" }), "Switches to Codex · sol · Fast");
-  assert.equal(H.switchLabel({ ...sol, speed: "fast" }, { ...sol, effort: "Low" }), "Switches to Codex · sol · Low · Standard", "an effort changed and the speed dropped: both said");
+  assert.equal(H.switchLabel(sol, { ...sol, speed: "fast" }), "Switches to ChatGPT · sol · Fast");
+  assert.equal(H.switchLabel({ ...sol, speed: "fast" }, { ...sol, effort: "Low" }), "Switches to ChatGPT · sol · Low · Standard", "an effort changed and the speed dropped: both said");
   assert.equal(short({ ...sol, speed: "fast" }, { ...sol, effort: "Low" }), "Low · Standard", "on a narrow chip too");
-  assert.equal(H.switchLabel({ ...sol, speed: "fast" }, { ...sol, effort: null }), "Switches to Codex · sol · Default effort · Standard", "an effort cleared and the speed dropped: both said");
+  assert.equal(H.switchLabel({ ...sol, speed: "fast" }, { ...sol, effort: null }), "Switches to ChatGPT · sol · Default effort · Standard", "an effort cleared and the speed dropped: both said");
   assert.equal(short({ ...sol, speed: "fast" }, { ...sol, effort: null }), "Default effort · Standard");
   assert.equal(short(sol, { ...sol, speed: "fast" }), "Fast", "only the speed raised: it alone");
   // A harness twin that takes no speed: the drop is said, short and long.
@@ -313,16 +313,16 @@ test("a queued message's target carries the speed; a new model with none runs at
   assert.equal(H.switchLabel({ ...sol, speed: "fast" }, twin), "Switches to OpenCode · sol · Standard");
   assert.equal(short({ ...sol, speed: "fast" }, twin), "OpenCode · Standard", "short: the model, unchanged, gives way to the speed");
   assert.equal(short(sol, twin), "OpenCode", "nothing dropped: nothing said");
-  assert.equal(short({ ...sol, speed: "fast" }, { ...twin, harness: "claude-code", speed: "fast" }), "Claude Code", "the speed kept: not a change");
+  assert.equal(short({ ...sol, speed: "fast" }, { ...twin, harness: "claude-code", speed: "fast" }), "Claude", "the speed kept: not a change");
   assert.equal(short({ ...sol, speed: "fast" }, { ...twin, model: "opus" }), "opus", "a new model starts at Standard: not said");
   // A new model at any speed but Standard: said, whatever the one before it ran at (silence is Standard).
   const opus = { harness: "claude-code", model: "opus", effort: "high" };
   for (const before of [null, "fast", "ultrafast"]) {
     const prev = { ...sol, speed: before };
     assert.equal(short(prev, { ...opus, speed: "fast" }), "opus · Fast", `another harness, after ${before}`);
-    assert.equal(H.switchLabel(prev, { ...opus, speed: "fast" }), "Switches to Claude Code · opus · Fast", `another harness, after ${before}: the whole switch`);
+    assert.equal(H.switchLabel(prev, { ...opus, speed: "fast" }), "Switches to Claude · opus · Fast", `another harness, after ${before}: the whole switch`);
     assert.equal(short(prev, { ...sol, model: "astra", speed: "fast" }), "astra · Fast", `the same harness, after ${before}`);
-    assert.equal(H.switchLabel(prev, { ...sol, model: "astra", speed: "fast" }), "Switches to Codex · astra · Fast");
+    assert.equal(H.switchLabel(prev, { ...sol, model: "astra", speed: "fast" }), "Switches to ChatGPT · astra · Fast");
     assert.equal(short(prev, opus), "opus", `at Standard, after ${before}: not said`);
   }
   // The speed is a part of its own, never cut with the name, drawn with its bolts (Standard has none).
@@ -333,7 +333,7 @@ test("a queued message's target carries the speed; a new model with none runs at
   assert.deepEqual(H.applied({ ...sol, speed: "fast" }, { harness: "opencode" }), twin);
   assert.deepEqual(H.applied({ ...sol, speed: "fast" }, { harness: "claude-code" }), { ...twin, harness: "claude-code", speed: "fast" });
   assert.deepEqual(H.applied({ ...sol, speed: "ultrafast" }, { harness: "claude-code" }), { ...twin, harness: "claude-code" });
-  assert.deepEqual(H.applied({ ...sol, speed: "ultrafast" }, { harness: "Codex" }), { ...sol, harness: "Codex", speed: "ultrafast" }, "the same harness by another name");
+  assert.deepEqual(H.applied({ ...sol, speed: "ultrafast" }, { harness: "ChatGPT" }), { ...sol, harness: "ChatGPT", speed: "ultrafast" }, "the same harness by another name");
 });
 
 test("an ask's model: the asker's suggestion is always Standard; the member's own pick says its speed", () => {

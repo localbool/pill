@@ -598,3 +598,115 @@ fn a_notice_is_named_only_where_the_receiver_sees_it() {
     assert!(!named(&mut w, &here, &open_one, member.clone()), "its poster is gone");
     assert!(!named(&mut w, &there, &sealed_one, member), "its poster is gone");
 }
+
+/// A View on a project's sidebar (Home's when none), published by the member.
+fn view(w: &mut World, project: Option<&ProjectId>, slug: &str, title: &str) -> SidebarPageId {
+    let publish = SidebarPageUpsert {
+        project: project.cloned(),
+        home: project.is_none(),
+        slug: Some(slug.into()),
+        title: Some(title.into()),
+        icon: Some("kanban".into()),
+        bundle_sha256: format!("sha256:{:064x}", 7),
+        ..Default::default()
+    };
+    match w.ok(w.member(), Command::SidebarPageUpsert(publish)).output {
+        Output::SidebarPage { id, .. } => id,
+        other => panic!("not a page: {other:?}"),
+    }
+}
+
+/// A View is named by its title with the tools that read it, inline and
+/// listed, hidden from the sidebar or not; of another project's, which the
+/// thread's own tools refuse, it is told what it is and offered no tool.
+#[test]
+fn a_view_is_named_by_its_title_with_the_tools_that_read_it() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let other = w.project("Nightfall");
+    let here = w.discussion(&ours, "Plans");
+    let board = view(&mut w, Some(&ours), "release-board", "Release board");
+    w.ok(w.member(), Command::ThreadSendAttached(attached(&here, &format!("Fix [[pill:ref:view:{board}]] first"))));
+    let text = last(&w, &here).text;
+    assert!(text.starts_with(&format!("Fix [view: \"Release board\" ({board})](pill-ref://view/{board}) first")), "{text}");
+    let r = block(&text)["refs"][0].clone();
+    assert_eq!((r["kind"].as_str(), r["project"].as_str(), r["project_name"].as_str(), r["inline"].as_bool()), (Some("view"), Some(ours.as_str()), Some("Daybreak"), Some(true)), "{r}");
+    assert_eq!(r["read_with"], serde_json::json!(["sidebar_page_read", "sidebar_page_diagnostics"]));
+
+    // Hidden, it is still named. Listed (its id in any case), it is in the plain list.
+    w.ok(w.member(), Command::SidebarPageArchive(SidebarPageOn { page: board.clone() }));
+    let mut listed = attached(&here, "And this");
+    listed.refs = vec![Reference { kind: RefKind::View, id: board.to_string().to_lowercase() }];
+    w.ok(w.member(), Command::ThreadSendAttached(listed));
+    let text = last(&w, &here).text;
+    assert!(text.contains(&format!("- Reference to the view \u{201C}Release board\u{201D} ({board}), in the project \u{201C}Daybreak\u{201D} ({ours}). Read it with `sidebar_page_read` or `sidebar_page_diagnostics`.\n")), "{text}");
+
+    // Home's is read by a project's thread too; another project's is not.
+    let errands = view(&mut w, None, "errands", "Errands");
+    let theirs = view(&mut w, Some(&other), "burn-down", "Burn-down");
+    let mut both = attached(&here, "See");
+    both.refs = [&errands, &theirs].map(|id| Reference { kind: RefKind::View, id: id.to_string() }).to_vec();
+    w.ok(w.member(), Command::ThreadSendAttached(both));
+    let text = last(&w, &here).text;
+    let refs = block(&text)["refs"].clone();
+    assert_eq!((refs[0]["title"].as_str(), refs[0].get("project"), refs[0]["read_with"][0].as_str()), (Some("Errands"), None, Some("sidebar_page_read")), "{refs}");
+    assert_eq!((refs[1]["title"].as_str(), refs[1]["read_with"].clone()), (Some("Burn-down"), serde_json::json!([])), "{refs}");
+    assert!(text.contains(&format!("- Reference to the view \u{201C}Burn-down\u{201D} ({theirs}), in the project \u{201C}Nightfall\u{201D} ({other}).\n")), "{text}");
+
+    // One that is not there, and an id of another kind, are refused as no View.
+    for id in ["spg_01JZZZZZZZZZZZZZZZZZZZZZZZ", here.as_str()] {
+        let gone = w.refused(w.member(), Command::ThreadSendAttached(attached(&here, &format!("See [[pill:ref:view:{id}]]"))));
+        assert_eq!(gone, Rejected::NotFound { row: RowRef::new(RowKind::SidebarPage, id) });
+    }
+}
+
+/// A View crosses no sealed wall, either way, by the member or a thread, and
+/// is refused as one that is not there; Home's is the open side's.
+#[test]
+fn a_view_is_named_only_where_the_receiver_sees_it() {
+    let mut w = World::new();
+    let ours = w.project("Daybreak");
+    let theirs = w.project("Other client");
+    let sealed: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Other client".into(), sealed: true })));
+    w.ok(w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: theirs.clone(), compartment: Some(sealed) }));
+    let here = w.discussion(&ours, "Plans");
+    let peer = w.discussion(&ours, "Copy");
+    let there = w.discussion(&theirs, "Their plans");
+    let inside = w.discussion(&theirs, "Their copy");
+    let desk = w.thread(None, "Desk");
+    let open_one = view(&mut w, Some(&ours), "board", "Our board");
+    let sealed_one = view(&mut w, Some(&theirs), "board", "Their numbers");
+    let home_one = view(&mut w, None, "board", "Home board");
+    let member = w.member();
+    let named = |w: &mut World, to: &ThreadId, id: &SidebarPageId, by: Actor, listed: bool| -> bool {
+        let mut a = attached(to, &if listed { "See".to_owned() } else { format!("See [[pill:ref:view:{id}]]") });
+        if listed {
+            a.refs = vec![Reference { kind: RefKind::View, id: id.to_string() }];
+        }
+        match w.send(by, Command::ThreadSendAttached(a)) {
+            Ok(_) => true,
+            Err(Rejected::NotFound { row }) => {
+                assert_eq!(row, RowRef::new(RowKind::SidebarPage, id.as_str()), "refused as no View");
+                false
+            }
+            Err(other) => panic!("{id}: {other:?}"),
+        }
+    };
+    for listed in [false, true] {
+        for (to, want) in [(&here, [true, false, true]), (&there, [false, true, false]), (&desk, [true, false, true])] {
+            for (id, want) in [&open_one, &sealed_one, &home_one].into_iter().zip(want) {
+                assert_eq!(named(&mut w, to, id, member.clone(), listed), want, "{id} to {to}, listed {listed}");
+            }
+        }
+    }
+    // By a thread: what both it and the receiver see, and never across the wall.
+    assert!(named(&mut w, &here, &open_one, World::agent(&peer), false));
+    assert!(!named(&mut w, &here, &sealed_one, World::agent(&peer), false));
+    assert!(named(&mut w, &there, &sealed_one, World::agent(&inside), false));
+    assert!(!named(&mut w, &there, &open_one, World::agent(&inside), false));
+    assert!(!named(&mut w, &there, &home_one, World::agent(&inside), false));
+    for thread_id in [&here, &desk] {
+        assert!(thread(&w, thread_id).queued.iter().all(|m| !m.text.contains("Their numbers") && !m.text.contains("Other client")), "nothing sealed is told to the open side");
+    }
+    assert!(thread(&w, &there).queued.iter().all(|m| !m.text.contains("Our board") && !m.text.contains("Home board")), "nor the open side's to the sealed one");
+}

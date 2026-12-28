@@ -181,7 +181,7 @@ try {
   if (!(await settle(ready))) throw new Error(`setup never settled: ${J({ pr: pr(), routing: rows(app.hub, "workspace")[0]?.routing })}`);
   // No harness's own word on any pill-router model: every switch off is pill-router's own (#29238 m1).
   const own = rows(app.hub, "workspace")[0]?.routing?.harness_models?.["claude-code"]?.pill_router ?? {};
-  if (Object.keys(own).length) throw new Error(`Claude Code has its own word on pill-router models: ${J(own)}`);
+  if (Object.keys(own).length) throw new Error(`Claude has its own word on pill-router models: ${J(own)}`);
   // OpenRouter with a check of its own on record (#35823 M1): the hidden Connection row is then a real check, failing
   // if the picker ever drew the last check of a provider switched off again. The demo reaches no provider, so the try
   // is refused or fails; either way the hub keeps how it fared (`api.tested`), off or on.
@@ -230,8 +230,8 @@ try {
       };
 
       // Codex on the seed's OpenRouter, turned off: no Models section at all.
-      await fresh("/settings/models/codex", harnessPage("Codex"));
-      await state("Settings > Models > Codex", "codex-provider-off", (f) => [
+      await fresh("/settings/models/codex", harnessPage("ChatGPT"));
+      await state("Settings > Models > ChatGPT", "codex-provider-off", (f) => [
         ["no Models section for a source that is off", f.sections === 0],
         ['never "No model is on"', !f.noneOn],
         ["says its provider is off", /is off/.test(f.off)],
@@ -241,8 +241,8 @@ try {
       // The button opens the provider's own page, where it is turned on again.
       {
         const opened = (await app.run(`(() => { const b = document.querySelector('.us-page .hx-off-act > .u-btn'); b?.click(); return !!b; })()`)) && (await app.until(`${title} === 'OpenRouter'`, 10_000).then(() => true, () => false));
-        if (!opened) failures.push(`Settings > Models > Codex / codex-provider-off [${tag}]: Open provider settings never opened OpenRouter's page`);
-        console.log(`${opened ? "ok  " : "FAIL"} Settings > Models > Codex / open provider settings [${tag}]`);
+        if (!opened) failures.push(`Settings > Models > ChatGPT / codex-provider-off [${tag}]: Open provider settings never opened OpenRouter's page`);
+        console.log(`${opened ? "ok  " : "FAIL"} Settings > Models > ChatGPT / open provider settings [${tag}]`);
       }
 
       // The guide's Harnesses step, Codex opened: its row says "OpenRouter: Off" in the fault colour, its panel the off
@@ -271,26 +271,26 @@ try {
         for (const [what, ok] of [
           ['its row says "OpenRouter: Off"', f.sub === "OpenRouter: Off"],
           ["in the fault colour", f.subFault],
-          ["its panel says OpenRouter is off", /^OpenRouter is off, so Codex can't run\./.test(f.cue)],
+          ["its panel says OpenRouter is off", /^OpenRouter is off, so ChatGPT can't run\./.test(f.cue)],
           ["the picker is there", f.facts.includes("Provider")],
           ["no Connection row while the provider is off", !f.facts.includes("Connection")],
           ...gapChecks(f.gaps),
         ]) if (!ok) failed.push(what);
         if (BAD.test(f.text)) failed.push("a mid-dot or dash in the guide");
         if (f.overflow) failed.push("the page overflows sideways");
-        manifest.push({ route: "Setup guide > Harnesses > Codex", state: "onboarding-codex-provider-off", viewport: vp.name, theme: mode, files: [file], facts: { sub: f.sub, cue: f.cue, rows: f.facts, gaps: f.gaps }, failed });
-        for (const w of failed) failures.push(`Setup guide > Harnesses > Codex / onboarding-codex-provider-off [${tag}]: ${w}`);
-        console.log(`${failed.length ? "FAIL" : "ok  "} Setup guide > Harnesses > Codex / onboarding-codex-provider-off [${tag}] gaps ${J(f.gaps)}${failed.length ? `: ${failed.join("; ")}` : ""}`);
+        manifest.push({ route: "Setup guide > Harnesses > ChatGPT", state: "onboarding-codex-provider-off", viewport: vp.name, theme: mode, files: [file], facts: { sub: f.sub, cue: f.cue, rows: f.facts, gaps: f.gaps }, failed });
+        for (const w of failed) failures.push(`Setup guide > Harnesses > ChatGPT / onboarding-codex-provider-off [${tag}]: ${w}`);
+        console.log(`${failed.length ? "FAIL" : "ok  "} Setup guide > Harnesses > ChatGPT / onboarding-codex-provider-off [${tag}] gaps ${J(f.gaps)}${failed.length ? `: ${failed.join("; ")}` : ""}`);
         await app.run(`(() => { window.__pill.onboarding.close(); localStorage.removeItem('pill.welcome-seen'); window.__pill.onboarding.reset(); return true; })()`);
         await app.until(`!document.querySelector('.onb')`, 5_000).catch(() => null);
       }
 
       // Claude Code on pill-router, each model off on pill-router's page: Models "0 on".
-      await fresh("/settings/models/claude-code", `${harnessPage("Claude Code")} && !!document.querySelector('.us-page .hx-pr')`);
-      await state("Settings > Models > Claude Code", "claude-code-pill-router-all-off", (f) => [
+      await fresh("/settings/models/claude-code", `${harnessPage("Claude")} && !!document.querySelector('.us-page .hx-pr')`);
+      await state("Settings > Models > Claude", "claude-code-pill-router-all-off", (f) => [
         ["the pill-router panel drawn", f.panel],
         ['Models says "0 on"', f.panelModels === "0 on"],
-        ['never "None for Claude Code yet"', !/None for Claude Code yet/.test(f.text)],
+        ['never "None for Claude yet"', !/None for Claude yet/.test(f.text)],
       ]);
 
       // pill-router's own page: both models synced, each off.
@@ -315,7 +315,7 @@ try {
 // unready, so the checklist opens Codex's panel (`AgentStep`'s `waitingHarness`).
 {
   const agent = await openApp({ bare: true, width: 1440, height: 900, hover: true });
-  const tag0 = "Setup guide > Hand it to your agent > Codex";
+  const tag0 = "Setup guide > Hand it to your agent > ChatGPT";
   try {
     await agent.until(`typeof __pill !== 'undefined'`, 30_000);
     const added = () => rows(agent.hub, "harness").filter((h) => h.state !== "available").map((h) => h.name);
@@ -365,7 +365,7 @@ try {
         const failed = [];
         for (const [what, ok] of [
           ['its line says "Added, set up to use it"', f.line === "Added, set up to use it"],
-          ["Codex's panel says OpenRouter is off", /^OpenRouter is off, so Codex can't run\./.test(f.cue)],
+          ["ChatGPT's panel says OpenRouter is off", /^OpenRouter is off, so ChatGPT can't run\./.test(f.cue)],
           ["the picker is there", f.facts.includes("Provider")],
           ["no Connection row while the provider is off", !f.facts.includes("Connection")],
           ...gapChecks(f.gaps),

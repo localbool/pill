@@ -41,7 +41,12 @@ test("the tour's roles: Computer use on Codex, Reviewer on Claude Code, Creative
   assert.deepEqual(d.HARNESS_IDS, ["claude-code", "codex", "antigravity", "opencode", "pi", "muse"]);
   for (const r of d.ROLES.filter((x) => x.on)) assert.ok(d.HARNESS_IDS.includes(r.on), r.id);
   for (const [id] of d.RUNS_ON) assert.ok(d.HARNESS_IDS.includes(id), id);
-  assert.equal(d.shippedHarness("Muse Code")?.id, "muse");
+  for (const [id, label, before] of [["claude-code", "Claude", "Claude Code"], ["codex", "ChatGPT", "Codex"], ["muse", "Muse", "Muse Code"]]) {
+    for (const n of [id, label, before]) assert.deepEqual([d.shippedHarness(n)?.id, d.shippedHarness(n)?.label], [id, label], n);
+  }
+  for (const n of ["Codex Security", "ChatGPT Desktop", "pip", ""]) assert.equal(d.shippedHarness(n), undefined, n);
+  // The @ menu's second words never say a model's name again.
+  for (const [model, maker] of d.MODELS) assert.notEqual(model, maker);
   assert.equal(d.shippedHarness("claude_code")?.id, "claude-code");
   assert.equal(d.HARNESS_IDS.includes("muse-code"), false);
   // pill.link first: the default everywhere.
@@ -215,9 +220,9 @@ test("the live checklist: each line from the workspace's own rows, and what only
   let r = at(facts);
   assert.deepEqual(Object.keys(r), ["name", "harness", "relay", "pair"]);
   assert.ok(Object.values(r).every((x) => !x.done && x.state === "To do"));
-  r = at({ ...facts, name: "Fern", ready: ["Claude Code"], relayOn: true, relayReady: true, paired: ["iPhone"] });
+  r = at({ ...facts, name: "Fern", ready: ["Claude"], relayOn: true, relayReady: true, paired: ["iPhone"] });
   assert.ok(Object.values(r).every((x) => x.done), J(r));
-  assert.equal(r.harness.state, "Claude Code");
+  assert.equal(r.harness.state, "Claude");
   assert.equal(r.pair.state, "iPhone");
   r = at({ ...facts, signInWaiting: true, pairWaiting: true, relayOn: true });
   assert.equal(r.harness.need, "sign-in");
@@ -304,7 +309,7 @@ test("a fresh workspace: the guide opens by itself, its tour, the assistant's na
     const roleOn = `Object.fromEntries([...document.querySelectorAll('.onb .onb-rr')].map((r) => [r.dataset.role, r.dataset.on]))`;
     assert.deepEqual(await app.run(roleOn), { hive: "claude-code", workhorse: "codex", reviewer: "claude-code", "computer-use": "codex", creative: "antigravity" });
     await app.run(`document.querySelector('.onb [aria-label="Add Computer use"]').click()`);
-    await app.until(`document.querySelector('.onb .onb-rr[data-role=computer-use] .onb-tag')?.textContent.trim() === 'Codex'`);
+    await app.until(`document.querySelector('.onb .onb-rr[data-role=computer-use] .onb-tag')?.textContent.trim() === 'ChatGPT'`);
     await app.run(clickText(".onb .onb-seg [data-slot=segmented-control-item]", "Antigravity"));
     await app.until(`document.querySelector('.onb .onb-rr[data-role=hive]')?.dataset.on === 'antigravity'`);
     await app.run(`__pill.onboarding.open('how', 5)`);
@@ -582,7 +587,7 @@ test("no harness on any machine: Claude Code and Codex suggested, each staying p
     assert.equal(await app.run(`document.querySelector('.onb .onb-hr[data-harness=pi] .st2').textContent`), "API provider");
 
     step("Codex added: open on its way in, Claude Code still beside it");
-    await app.run(`document.querySelector('.onb [aria-label="Add Codex"]').click()`);
+    await app.run(`document.querySelector('.onb [aria-label="Add ChatGPT"]').click()`);
     await app.until(`!!document.querySelector('.onb .onb-hr[data-harness=codex].open .onb-seg')`, 20_000);
     assert.deepEqual(await suggested(), ["claude-code", "codex"], "neither moved");
     const now = await app.run(all);

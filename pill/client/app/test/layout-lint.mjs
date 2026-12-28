@@ -2545,13 +2545,13 @@ async function systemParts(app, vp, findings, shot) {
 // (INTEGRATIONS_UNIFIED_SPEC 5.1), then a Git account's page at its address (gitAccountPage). (The Assistant's channel
 // is the Assistant's own page, `#/assistant/lines`, walked with the Assistant.)
 async function detailPages(app, area, vp, findings, shot) {
-  const want = { Models: { name: "Harness", title: "Claude Code" }, Integrations: { name: "Cliq", title: "Cliq" } }[area];
+  const want = { Models: { name: "Harness", title: "Claude" }, Integrations: { name: "Cliq", title: "Cliq" } }[area];
   if (!want) return 0;
   const view = `Settings > ${area} > ${want.name} [${vp} ${MODE}]`;
   // The row that opens the page, as an expression.
   const row =
     area === "Models"
-      ? `[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Claude Code')`
+      ? `[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Claude')`
       : `[...document.querySelectorAll('.us-page #um-int-shelf[data-tab="connected"] :is(.us-rows > li > button.us-row, button.us-table-b)')].find((b) => (b.querySelector('.um-int-name')?.textContent ?? '').trim() === ${JSON.stringify(want.title)})`;
   if (area === "Integrations") await app.until(`!!${row}`, 10_000).catch(() => {});
   const opened = await app.run(`(() => { const b = ${row}; b?.click(); return !!b; })()`);
@@ -2559,14 +2559,14 @@ async function detailPages(app, area, vp, findings, shot) {
     findings.push({ view, rule: "missing-view", detail: "no row opens the page" });
     return 0;
   }
-  const at = area === "Models" ? `${usTitle} === 'Claude Code' && !!document.querySelector('.us-page .hx-page')` : `${usTitle} === ${JSON.stringify(want.title)} && !!document.querySelector('.us-page .us-sec[data-sec-name="Integration"]')`;
+  const at = area === "Models" ? `${usTitle} === 'Claude' && !!document.querySelector('.us-page .hx-page')` : `${usTitle} === ${JSON.stringify(want.title)} && !!document.querySelector('.us-page .us-sec[data-sec-name="Integration"]')`;
   if (!(await app.until(at, 10_000).then(() => true, () => false))) {
     findings.push({ view, rule: "missing-view", detail: `the row did not open its own page: ${JSON.stringify(await app.run(`({ hash: location.hash, title: ${usTitle} ?? null })`))}` });
     return 0;
   }
   await sleep(250);
   if (area === "Models" && !(await app.run(`!!document.querySelector('.us-page .hx-page .hx-seg') && !!document.querySelector('.us-page .hx-page .hx-use .bnk-r')`)))
-    findings.push({ view, rule: "missing-view", detail: "Claude Code's page has no toggle, or no banked resets under Usage" });
+    findings.push({ view, rule: "missing-view", detail: "Claude's page has no toggle, or no banked resets under Usage" });
   if (!(await app.run(`document.activeElement?.id === 'us-t'`))) findings.push({ view, rule: "focus", detail: "the page's title does not take the keyboard when it opens" });
   await auditView(app, `Settings > ${area} > ${want.name}`, vp, findings, shot, AT.settings(want.title, `${AREA_IDS[area]}/`));
   if (!(await settingsBack(app, area))) findings.push({ view, rule: "missing-view", detail: `no Back to ${area}` });
@@ -2661,7 +2661,7 @@ async function accountHarnessPages(app, vp, findings, shot) {
     await sleep(300);
     await app.run(ACCOUNT_LAYER);
     await app.run(`(window.__shot.auth.opencode = { mode: "account" }, window.__shot.auth.muse = { mode: "account" }, window.__shot.tell())`);
-    for (const [id, label] of [["opencode", "OpenCode"], ["muse", "Muse Code"]]) {
+    for (const [id, label] of [["opencode", "OpenCode"], ["muse", "Muse"]]) {
       const view = `Settings > Models > ${label}`;
       // Its own page (the address names the harness), on its Account side (the panel drawn).
       const landing = { hash: new RegExp(`^#/settings/models/${reEsc(id)}(\\?|$)`), el: ".us-page .hx-page .acx-acct" };
@@ -4818,9 +4818,9 @@ async function main() {
     return report(findings, await waveBWalk(findings), { partial: true });
   }
   // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts,
-  // the redesigned Roles, Appearance, Views' badges and icons and when devices were last active by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
+  // the redesigned Roles, Appearance, Views' badges and icons, Views as references and when devices were last active by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
   // by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges,device_last_active", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges,device_last_active,view_references", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --mobile-ota-only: the iOS / Android app's own update alone (mobileOtaWalk).
   if (args.includes("--mobile-ota-only")) {
     const findings = [];
@@ -5212,8 +5212,8 @@ async function main() {
         };
         const UNDER_MODELS = /^#\/settings\/models\/./;
         const seg = (words) => `[...document.querySelectorAll('.us-page .hx-seg [data-slot=segmented-control-item]')].find((b) => b.textContent.trim() === ${JSON.stringify(words)})?.click()`;
-        await page(`[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Claude Code')?.click()`, "Claude Code, account", "06-sys-3a-harness-account", { hash: UNDER_MODELS, el: ".us-page:has(.hx-page) #us-t", text: /^Claude Code$/ });
-        await page(seg("API Provider"), "Claude Code, API provider", "06-sys-3b-harness-api", { hash: UNDER_MODELS, el: ".us-page .hx-seg [data-slot=segmented-control-item][data-checked]", text: /^API Provider$/ });
+        await page(`[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === 'Claude')?.click()`, "Claude, account", "06-sys-3a-harness-account", { hash: UNDER_MODELS, el: ".us-page:has(.hx-page) #us-t", text: /^Claude$/ });
+        await page(seg("API Provider"), "Claude, API provider", "06-sys-3b-harness-api", { hash: UNDER_MODELS, el: ".us-page .hx-seg [data-slot=segmented-control-item][data-checked]", text: /^API Provider$/ });
         await app.run(seg("Account"));
         await settingsBack(app, "Models");
         // The hub-run Google sign-in waiting on the member, on Antigravity's page: its page to open and the address to paste.

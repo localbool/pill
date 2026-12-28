@@ -57,8 +57,8 @@ const FAULTS_ANY = pick(H, ["harnessFault", "modelsFaults"], [
   SUPERSEDED,
 ]);
 const items = [
-  { name: "claude-code", label: "Claude Code" },
-  { name: "codex", label: "Codex" },
+  { name: "claude-code", label: "Claude" },
+  { name: "codex", label: "ChatGPT" },
   { name: "opencode", label: "OpenCode" },
   { name: "pi", label: "Pi" },
 ];
@@ -97,9 +97,9 @@ test("R2-2: a harness with no provider set, or with its provider turned off, is 
   assert.deepEqual(faults({ opencode: { mode: "api", provider: null, name: "" } }, [], { only: ["opencode"] }), ["OpenCode is off"]);
   assert.deepEqual(faults({ pi: { mode: "api", provider: offKey, name: "openrouter" } }, [offKey], { only: ["pi"] }), ["Pi is off"]);
   const offAccount = { name: "codex", kind: "sign_in", signed: true, state: "off" };
-  assert.deepEqual(faults({ codex: { mode: "account", account: offAccount } }, [offAccount], { only: ["codex"] }), ["Codex is off"]);
+  assert.deepEqual(faults({ codex: { mode: "account", account: offAccount } }, [offAccount], { only: ["codex"] }), ["ChatGPT is off"]);
   // On pill-router while none is connected: nothing to run on.
-  assert.deepEqual(faults({ codex: { mode: "pill_router" } }, [], { only: ["codex"] }), ["Codex is off"]);
+  assert.deepEqual(faults({ codex: { mode: "pill_router" } }, [], { only: ["codex"] }), ["ChatGPT is off"]);
   assert.deepEqual(faults({ "claude-code": { mode: "account", account: null }, codex: { mode: "none" } }, [], { only: ["claude-code", "codex"] }), []);
   // A harness not installed says nothing; a missing default model does.
   assert.deepEqual(faults({ opencode: { mode: "api", provider: null, name: "" } }, [], { only: ["pi"], defaultModel: null }), ["No default model"]);

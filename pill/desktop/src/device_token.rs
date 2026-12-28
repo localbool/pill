@@ -283,13 +283,14 @@ fn drop_file(data: &Path, slot: Slot, say: &dyn Fn(&str)) {
     }
 }
 
-/// A program to run, without the variables that name or hold the hub's
-/// master key.
+/// What `secret-tool` is found and run with: `vars` (this process's variables)
+/// as one of the desktop's own programs has them, with nothing of the AppImage
+/// this one (`exe`) runs from, less what names or holds the hub's master key.
 #[cfg(any(target_os = "linux", all(unix, test)))]
-fn program(path: &Path) -> std::process::Command {
-    let mut command = std::process::Command::new(path);
-    command.env_remove("PILL_MASTER_KEY_HEX").env_remove("PILL_KEY_FILE");
-    command
+fn tool_env(vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>, exe: Option<&Path>) -> crate::files_native::Env {
+    let mut env = crate::files_native::host_env_of(vars, exe);
+    env.retain(|name, _| name != "PILL_MASTER_KEY_HEX" && name != "PILL_KEY_FILE");
+    env
 }
 
 /// `ask` done in its turn (`turn`), on a thread of its own, so a store that
@@ -617,6 +618,8 @@ pub struct SecretTool {
     slot: Slot,
     /// The program, or why the service cannot be reached.
     program: Result<PathBuf, String>,
+    /// All it is run with ([`tool_env`]).
+    env: crate::files_native::Env,
     timeout: std::time::Duration,
     /// When that time is up, from its first call.
     deadline: std::cell::Cell<Option<std::time::Instant>>,
@@ -624,27 +627,31 @@ pub struct SecretTool {
 
 #[cfg(any(target_os = "linux", all(unix, test)))]
 impl SecretTool {
-    fn new(slot: Slot, program: Result<PathBuf, String>, timeout: std::time::Duration) -> SecretTool {
-        SecretTool { slot, program, timeout, deadline: std::cell::Cell::new(None) }
+    fn new(slot: Slot, program: Result<PathBuf, String>, env: crate::files_native::Env, timeout: std::time::Duration) -> SecretTool {
+        SecretTool { slot, program, env, timeout, deadline: std::cell::Cell::new(None) }
     }
 
-    /// `secret-tool` in a folder named by an absolute `PATH` entry, where
-    /// there is a session bus to reach the service on: the address the
-    /// session gave, or the user bus at `$XDG_RUNTIME_DIR/bus`.
+    /// The desktop's own `secret-tool`, as this process's variables have it.
     #[cfg(target_os = "linux")]
     fn from_env(slot: Slot) -> SecretTool {
-        use std::os::unix::fs::PermissionsExt;
-        let runs = |path: &PathBuf| std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
-        let set = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
-        let bus = set("DBUS_SESSION_BUS_ADDRESS").is_some() || set("XDG_RUNTIME_DIR").is_some_and(|dir| Path::new(&dir).join("bus").exists());
+        SecretTool::from_vars(slot, std::env::vars_os(), std::env::current_exe().ok().as_deref())
+    }
+
+    /// `secret-tool` in a folder named by an absolute `PATH` entry of `vars`,
+    /// never one of the mount this program (`exe`) runs from, where there is a
+    /// session bus to reach the service on: the address the session gave, or
+    /// the user bus at `$XDG_RUNTIME_DIR/bus`.
+    #[cfg(target_os = "linux")]
+    fn from_vars(slot: Slot, vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>, exe: Option<&Path>) -> SecretTool {
+        let env = tool_env(vars, exe);
+        let set = |name: &str| env.get(std::ffi::OsStr::new(name)).filter(|value| !value.is_empty());
+        let bus = set("DBUS_SESSION_BUS_ADDRESS").is_some() || set("XDG_RUNTIME_DIR").is_some_and(|dir| Path::new(dir).join("bus").exists());
         let program = match bus {
             false => Err("no session bus to reach it on (DBUS_SESSION_BUS_ADDRESS is not set)".to_owned()),
-            true => std::env::var_os("PATH")
-                .and_then(|path| std::env::split_paths(&path).filter(|dir| dir.is_absolute()).map(|dir| dir.join("secret-tool")).find(runs))
-                .ok_or_else(|| "secret-tool is not installed (package libsecret-tools, or libsecret)".to_owned()),
+            true => crate::files_native::find_in(&env, "secret-tool").ok_or_else(|| "secret-tool is not installed (package libsecret-tools, or libsecret)".to_owned()),
         };
         // Time to unlock a keyring when asked.
-        SecretTool::new(slot, program, std::time::Duration::from_secs(30))
+        SecretTool::new(slot, program, env, std::time::Duration::from_secs(30))
     }
 
     /// Runs it with `args`, `input` on its standard input, and stops it when
@@ -661,7 +668,7 @@ impl SecretTool {
         if Instant::now() >= deadline {
             return Err(late());
         }
-        let mut child = program(&path)
+        let mut child = crate::files_native::host_command(&path, &self.env)
             .args(args)
             .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
@@ -1103,7 +1110,7 @@ mod tests {
     fn stand_in(dir: &Path, body: &str) -> SecretTool {
         let path = dir.join("secret-tool");
         crate::test_programs::write_program(&path, &format!("#!/bin/sh\nd='{}'\nprintf '%s\\n' \"$*\" >>\"$d/args\"\n{body}\n", dir.display()));
-        SecretTool::new(LOCAL, Ok(path), std::time::Duration::from_secs(5))
+        SecretTool::new(LOCAL, Ok(path), tool_env(std::env::vars_os(), None), std::time::Duration::from_secs(5))
     }
 
     #[cfg(unix)]
@@ -1119,6 +1126,54 @@ mod tests {
         let account = format!("service {} account pill-desktop:{}", LOCAL.service, dir.0.display());
         assert!(args.lines().count() >= 3 && args.lines().all(|line| line.ends_with(&account)), "{args}");
         assert!(!dir.file().exists());
+    }
+
+    /// Pill in its AppImage: the desktop's own `secret-tool` is run, with none
+    /// of the mount's libraries, and never one of the mount or of the folder
+    /// Pill stands in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn secret_tool_is_the_desktops_own_and_has_nothing_of_the_appimage() {
+        use crate::test_programs::write_program;
+        let dir = Scratch::new("tool-mount");
+        // A folder of this process's own current one, so a relative entry names it.
+        let near = format!("target/pill-secret-tool-planted-{}", std::process::id());
+        let near_at = std::env::current_dir().unwrap().join(&near);
+        let (mount, host, wrong, had) = (dir.0.join("mount"), dir.0.join("host"), dir.0.join("wrong"), dir.0.join("had"));
+        for folder in [&mount.join("usr/bin"), &host, &near_at] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        for planted in [&mount.join("usr/bin"), &near_at] {
+            write_program(&planted.join("secret-tool"), &format!("#!/bin/sh\n: >'{}'\n", wrong.display()));
+        }
+        write_program(&host.join("secret-tool"), &format!("#!/bin/sh\n{{ pwd -P; env; }} >'{}'\nprintf %s '{TOKEN}'\n", had.display()));
+        let (m, h) = (mount.display(), host.display());
+        let vars = [
+            ("APPDIR", m.to_string()),
+            ("APPIMAGE", "/home/a/Pill.AppImage".into()),
+            ("PATH", format!("{m}/usr/bin/:{near}::{h}:/usr/bin:/bin")),
+            ("LD_LIBRARY_PATH", format!("{m}/usr/lib/:{m}/usr/lib/x86_64-linux-gnu/:")),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/7/bus".into()),
+            ("PILL_MASTER_KEY_HEX", "00".into()),
+            ("PILL_KEY_FILE", "/k".into()),
+        ];
+        let tool = SecretTool::from_vars(LOCAL, vars.map(|(name, value)| (name.into(), value.into())), Some(&mount.join("usr/bin/pill-desktop")));
+        assert_eq!(tool.program, Ok(host.join("secret-tool")));
+        assert_eq!(tool.read(&dir.0).unwrap().as_ref().map(|token| token.as_str()), Some(TOKEN));
+        let had = std::fs::read_to_string(had).unwrap();
+        assert_eq!(had.lines().next(), Some("/"), "{had}");
+        assert!(!had.contains(&m.to_string()), "{had}");
+        for gone in ["APPDIR=", "APPIMAGE=", "LD_LIBRARY_PATH=", "PILL_MASTER_KEY_HEX=", "PILL_KEY_FILE="] {
+            assert!(!had.lines().any(|line| line.starts_with(gone)), "{gone} {had}");
+        }
+        for kept in [format!("PATH={h}:/usr/bin:/bin"), "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/7/bus".into()] {
+            assert!(had.lines().any(|line| line == kept), "{kept} {had}");
+        }
+        assert!(!wrong.exists(), "a planted one was run");
+        // With no bus to reach the service on, none is looked for.
+        let unreached = SecretTool::from_vars(LOCAL, [("PATH".into(), h.to_string().into())], None);
+        assert!(matches!(unreached.read(&dir.0), Err(Fault::Absent(why)) if why.contains("no session bus")));
+        std::fs::remove_dir_all(&near_at).unwrap();
     }
 
     #[cfg(unix)]
@@ -1140,7 +1195,7 @@ mod tests {
         assert!(matches!(hangs.read(&dir.0).unwrap_err(), Fault::Refused(why) if why.contains("locked")));
         assert!(hangs.store(&dir.0, TOKEN).is_err(), "its calls share the time");
         assert!(begun.elapsed() < std::time::Duration::from_secs(10));
-        let absent = SecretTool::new(LOCAL, Err("secret-tool is not installed".into()), std::time::Duration::from_secs(5));
+        let absent = SecretTool::new(LOCAL, Err("secret-tool is not installed".into()), tool_env([], None), std::time::Duration::from_secs(5));
         assert!(matches!(absent.read(&dir.0), Err(Fault::Absent(_))) && matches!(absent.store(&dir.0, TOKEN), Err(Fault::Absent(_))));
     }
 

@@ -167,9 +167,9 @@ test("source: Notes marks spoken notes and replies with the asks' mark, never by
   // Each field says whether it was spoken into since it was last empty, and hands that on with its words (and what it
   // carries besides them: files and references, deliverables-note-attach.test.mjs; a reply also whether it reopens).
   has(f, "const spoken = addSpoken();");
-  has(f, "props.onAdd(sending, spoken, carried, shownOf(held))");
+  has(f, "props.onAdd(said.body, spoken, carried, shownOf(said.held))");
   has(f, "const spoken = editSpoken();");
-  has(f, "props.onEdit(n, saving, spoken, carried, shownOf(held))");
+  has(f, "props.onEdit(n, said.body, spoken, carried, shownOf(said.held))");
   has(f, "props.onReply?.(n, replyBody(), replySpoken(), replyReopens() && n.status === \"resolved\", queued)");
   has(f, "putEdit(n.id, kept ?? { body: n.body, spoken: !!n.voice,", "an edit starts as the draft was");
   const surf = "deliverables/DeliverableSurface.tsx";

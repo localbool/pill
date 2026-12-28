@@ -530,7 +530,7 @@ export function HarnessesStep(props: { s: Setup }): JSX.Element {
   return (
     <Pane
       h="Connect your harnesses"
-      lede="A harness is the app an agent runs in, like Claude Code or Codex. Sign in with an account or an API provider."
+      lede="A harness is the app an agent runs in, like Claude or ChatGPT. Sign in with an account or an API provider."
       band={<ModeBand agent={false} />}
       acts={
         <>

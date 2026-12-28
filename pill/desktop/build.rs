@@ -16,7 +16,9 @@
 // (`update::capability`), `set_app_locale`, the language the page is in
 // (`i18n::capability`), and the `pill_appimage_*` ones, which add Pill's
 // AppImage to a Linux desktop's menu (`appimage::capability`, granted only
-// while Pill runs from one). No other page gets IPC.
+// while Pill runs from one). `pill_open_outside` (a link opened in the person's
+// own browser) is for the main window, its pop-outs and the popover
+// (`outside::capability`). No other page gets IPC.
 fn main() {
     // An app that looks elsewhere for its updates is for a test of them, and
     // is said to be: no other build is made with it set by mistake.
@@ -62,6 +64,7 @@ fn main() {
         "pill_window_close",
         "pill_window_set_theme",
         "pill_window_list",
+        "pill_open_outside",
         "oauth_capture_start",
         "oauth_capture_cancel",
         "pill_workspace_connect",

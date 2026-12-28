@@ -54,7 +54,7 @@ import "./ask-view.css";
 // The ask's shared parts (its project chip, its answer row, the dismissal's toast) are drawn from the boot chunk too, in
 // a thread, on Home and in a hover card: their sheet comes with them, never only once the Inbox's chunk has loaded.
 import "../design/asks-focus.css";
-import { categoryOf, jobCommandWords, nativeStructured, primaryLabel } from "./native";
+import { categoryOf, jobCommandWords, nativeStructured, pluginAsked, pluginPart, primaryLabel } from "./native";
 import { OpenSource, ProjectTag, opensFrom, useSource } from "./Provenance";
 import { asksMember } from "../model";
 import { goingUp, sendable, touched } from "./ownPage";
@@ -193,7 +193,10 @@ export function large(ask: Row): boolean {
   if (((ask.attachments as Row[] | undefined) ?? []).length > 0) return true;
   // Blocks are read in full; on the record's own asks a part's and an option's are drawn on the card instead.
   if (ask.record_raised ? Array.isArray(ask.blocks) && ask.blocks.length > 0 : blocksOf(ask).length > 0) return true;
-  if (((ask.parts as Row[] | undefined) ?? []).length > 1) return true;
+  const parts = (ask.parts as Row[] | undefined) ?? [];
+  if (parts.length > 1) return true;
+  // A plugin's ask holds every word of it on the card too, behind its own Technical details: nothing more to read.
+  if (parts[0] && pluginPart(ask, parts[0])) return false;
   return words(ask) > LARGE;
 }
 
@@ -1321,7 +1324,7 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
               (`nat`), whole under "Full change", unless one was cut, when the words are drawn as well. Its fields open,
               what they don't edit reads under them instead, as on Inbox's page. */}
           <Show when={!card() && props.native && blocksBeside(props.ask, props.part) && !editorShown(props.ask, props.part)}>
-            <ReviewBlocks blocks={props.part.blocks} ask={props.ask} part={id()} thread={props.thread ?? null} id={`pb-${props.ask}-${id()}`} live={props.live} watch={props.watch} />
+            <ReviewBlocks blocks={props.part.blocks} ask={props.ask} part={id()} thread={props.thread ?? null} id={`pb-${props.ask}-${id()}`} live={props.live} watch={props.watch} plugin={pluginPart({ record_raised: !!props.native }, props.part)} />
           </Show>
           <Switch>
             <Match when={s().kind === "approve" && !props.big && !nat()}>
@@ -1378,7 +1381,7 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
           </Switch>
           {/* The open editor first, then the blocks its fields don't edit (a role's grants, a routine's schedule). */}
           <Show when={!card() && props.native && editorShown(props.ask, props.part) && blocksBeside(props.ask, props.part)}>
-            <ReviewBlocks blocks={props.part.blocks} ask={props.ask} part={id()} thread={props.thread ?? null} id={`pb-${props.ask}-${id()}`} live={props.live} watch={props.watch} />
+            <ReviewBlocks blocks={props.part.blocks} ask={props.ask} part={id()} thread={props.thread ?? null} id={`pb-${props.ask}-${id()}`} live={props.live} watch={props.watch} plugin={pluginPart({ record_raised: !!props.native }, props.part)} />
           </Show>
           <Show when={!card() && nat() && !editorShown(props.ask, props.part)}>
             <FullWords part={props.part} />
@@ -1432,9 +1435,18 @@ function ChangeWords(props: { part: Row; words: string }): JSX.Element {
 
 /**
  * On the record's own asks, whose blocks stand for the part's words (`native.ts`): the words themselves, whole, a tap
- * away under "Full change" or "Full text". The card's and the ask's own screen's.
+ * away under "Full change" or "Full text". The card's and the ask's own screen's. None on a plugin's ask, whose
+ * technical details hold every one of them (`PluginAsk.tsx`).
  */
 export function FullWords(props: { part: Row }): JSX.Element {
+  return (
+    <Show when={!pluginAsked(props.part)}>
+      <WholeWords part={props.part} />
+    </Show>
+  );
+}
+
+function WholeWords(props: { part: Row }): JSX.Element {
   const s = () => spec(props.part);
   return (
     <details class="ak-raw">

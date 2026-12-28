@@ -1686,8 +1686,12 @@ fn ready_words(ctx: &Ctx, busy: &hub::Busy, item: &Item) -> R<String> {
     if !item.lanes.is_empty() {
         text.push_str(&format!("; lanes {}", item.lanes.join(",")));
     }
-    if let Some(why) = busy.conflict_reason(item) {
+    let (conflict, for_a_writer) = crate::check_in::conflicts_to_place(ctx, busy, item)?;
+    if let Some(why) = conflict {
         text.push_str(&format!("; waits: {}", why.words()));
+    }
+    if let Some(why) = for_a_writer {
+        text.push_str(&format!("; a writer waits: {}", why.words()));
     }
     text.push(')');
     Ok(text)

@@ -126,7 +126,7 @@ async fn a_password_finds_its_field_and_is_never_typed_into_another() {
     for cut in ["truncated", "degraded"] {
         let read = json!({ "content": [], "structuredContent": { "elements": sign_in(), cut: true } });
         std::fs::write(mock.dir.join("log/result-get_window_state"), read.to_string()).unwrap();
-        assert_eq!(fill(in_window(None)).await, Err(FillError::CuaBadTarget), "{cut}");
+        assert_eq!(fill(in_window(None)).await, Err(FillError::CuaUnread), "{cut}");
     }
     let twice: Vec<_> = sign_in().as_array().unwrap().iter().chain(sign_in().as_array().unwrap()).cloned().collect();
     for (elements, named) in [(json!(twice), None), (json!(twice), Some("Password")), (sign_in(), Some("Sign in")), (sign_in(), Some("Elsewhere")), (sign_in(), Some("User")), (sign_in(), Some("  "))] {
@@ -135,7 +135,7 @@ async fn a_password_finds_its_field_and_is_never_typed_into_another() {
     }
     assert_eq!(fill(VaultLoginCuaTarget { window_id: None, ..in_window(Some("Password")) }).await, Err(FillError::CuaBadTarget), "a name of no window");
     std::fs::write(mock.dir.join("log/fail-get_window_state"), "").unwrap();
-    assert_eq!(fill(in_window(None)).await, Err(FillError::CuaBadTarget));
+    assert_eq!(fill(in_window(None)).await, Err(FillError::CuaUnread));
     // Stopped as it looks: nothing was typed, so none of it counts.
     hang(&mock, "get_window_state");
     let looking = {
@@ -294,7 +294,7 @@ async fn the_drivers_refusals_are_told_apart_and_never_repeated() {
         (json!({ "result": { "content": [{ "type": "text", "text": "element_token is stale" }], "isError": true, "structuredContent": { "status": "refused", "refusal": { "code": "stale_element_token" } } } }), FillError::CuaBadTarget),
         (failed("window_not_found: no window 9"), FillError::CuaBadTarget),
         (refused(-32000, "screen_locked: unlock it"), FillError::CuaBadTarget),
-        (failed("background_unavailable for this app"), FillError::CuaBadTarget),
+        (failed("background_unavailable for this app"), FillError::CuaBehind),
         (refused(-32602, "unknown argument"), FillError::CuaBadTarget),
         (json!({ "result": { "content": [], "structuredContent": { "effect": "refused" } } }), FillError::CuaBadTarget),
         // It says it sent it, and that the field does not have it.
@@ -483,21 +483,21 @@ Gtk.main()
                 done
             }
         };
-        let (password, bad) = (LoginField::Password, Err(FillError::CuaBadTarget));
+        let (password, bad, unread) = (LoginField::Password, Err(FillError::CuaBadTarget), Err(FillError::CuaUnread));
 
         {
             // The focus is on the field that shows what it holds.
             let form = Window::form(&dir, "sign-in", &[">User", "*Password"]);
             let at = form.target(&driver).await;
             let refused = [
-                VaultLoginCuaTarget { control: Some("User".into()), ..at.clone() },
-                VaultLoginCuaTarget { control: Some("Elsewhere".into()), ..at.clone() },
-                VaultLoginCuaTarget { window_id: None, ..at.clone() },
-                VaultLoginCuaTarget { window_id: Some(999_999), ..at.clone() },
-                VaultLoginCuaTarget::default(),
+                (VaultLoginCuaTarget { control: Some("User".into()), ..at.clone() }, bad),
+                (VaultLoginCuaTarget { control: Some("Elsewhere".into()), ..at.clone() }, bad),
+                (VaultLoginCuaTarget { window_id: None, ..at.clone() }, bad),
+                (VaultLoginCuaTarget { window_id: Some(999_999), ..at.clone() }, unread),
+                (VaultLoginCuaTarget::default(), bad),
             ];
-            for target in refused {
-                assert_eq!(fill(password, target).await, bad);
+            for (target, why) in refused {
+                assert_eq!(fill(password, target).await, why);
             }
             assert_eq!((form.holds("User"), form.holds("Password")), Default::default(), "none of it typed anywhere");
             assert_eq!(fill(password, at.clone()).await, Ok(()));
@@ -519,10 +519,11 @@ Gtk.main()
             assert_eq!((form.holds("User").as_str(), form.holds("Password").as_str()), ("", KEYS));
         }
         for in_front_alone in [false, true] {
-            // A terminal's prompt has no field to find.
+            // A terminal's prompt has no field to find, and reads as a window
+            // that has not loaded does.
             let prompt = Window::prompt(&dir);
             let at = prompt.target(&driver).await;
-            assert_eq!(fill(password, at.clone()).await, bad);
+            assert_eq!(fill(password, at.clone()).await, unread);
             let target = if in_front_alone { in_front() } else { VaultLoginCuaTarget { focused: true, ..at.clone() } };
             assert_eq!(fill(password, target).await, Ok(()));
             assert!(prompt.holds("answer").is_empty(), "never sent on by itself");
@@ -535,5 +536,218 @@ Gtk.main()
         assert!(!all.contains("horse") && !all.contains("alice"), "nothing typed is said");
         runtime.supervisor.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The pinned driver itself, in a person's signed-in Windows desktop: what is
+/// said of each fill is held to what its field then holds, in a window of the
+/// system's own controls (`EDIT`), of Windows Forms and of WPF.
+/// `PILL_CUA_LIVE_DRIVER` is its program (without it, skipped). Run alone: it
+/// types into what has the focus.
+#[cfg(windows)]
+mod live_windows {
+    use super::*;
+
+    /// A window with a field that shows what it holds, `User`, and one for a
+    /// password, `Password`, each written to a file of its name as it changes;
+    /// `kind` says of what controls. The focus is on `User`, or on the
+    /// password with `focus` its name.
+    const FORM: &str = r#"
+param([string]$kind, [string]$out, [string]$title, [string]$focus, [string]$held)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing, PresentationFramework, PresentationCore, WindowsBase
+Add-Type -Namespace Win -Name Api -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern IntPtr CreateWindowExW(int ex, string cls, string text, int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr module, IntPtr param);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr SendMessageW(IntPtr window, int message, IntPtr w, System.Text.StringBuilder text);
+[DllImport("user32.dll")]
+public static extern IntPtr SetFocus(IntPtr window);
+'@
+$utf8 = New-Object System.Text.UTF8Encoding $false
+$last = @{}
+function Keep($name, $value) {
+    if ($last[$name] -cne $value) { [IO.File]::WriteAllText((Join-Path $out $name), $value, $utf8); $last[$name] = $value }
+}
+if ($kind -eq 'wpf') {
+    $window = New-Object Windows.Window -Property @{ Title = $title; Width = 500; Height = 240 }
+    $panel = New-Object Windows.Controls.StackPanel
+    $user = New-Object Windows.Controls.TextBox
+    $password = New-Object Windows.Controls.PasswordBox
+    $password.Password = $held
+    [Windows.Automation.AutomationProperties]::SetName($user, 'User')
+    [Windows.Automation.AutomationProperties]::SetName($password, 'Password')
+    [void]$panel.Children.Add($user); [void]$panel.Children.Add($password)
+    $window.Content = $panel
+    $timer = New-Object Windows.Threading.DispatcherTimer
+    $timer.Interval = [TimeSpan]::FromMilliseconds(100)
+    $timer.Add_Tick({ Keep 'User' $user.Text; Keep 'Password' $password.Password })
+    $window.Add_ContentRendered({ [void]$window.Activate(); if ($focus -eq 'Password') { [void]$password.Focus() } else { [void]$user.Focus() }; $timer.Start() })
+    [void]$window.ShowDialog()
+    exit
+}
+$form = New-Object Windows.Forms.Form -Property @{ Text = $title; Width = 500; Height = 240 }
+$timer = New-Object Windows.Forms.Timer -Property @{ Interval = 100 }
+if ($kind -eq 'forms') {
+    $user = New-Object Windows.Forms.TextBox -Property @{ AccessibleName = 'User'; Top = 20; Left = 20; Width = 400 }
+    $password = New-Object Windows.Forms.TextBox -Property @{ AccessibleName = 'Password'; Top = 60; Left = 20; Width = 400; UseSystemPasswordChar = $true; Text = $held }
+    $form.Controls.Add($user); $form.Controls.Add($password)
+    $timer.Add_Tick({ Keep 'User' $user.Text; Keep 'Password' $password.Text })
+    $form.Add_Shown({ $form.Activate(); if ($focus -eq 'Password') { [void]$password.Focus() } else { [void]$user.Focus() }; $timer.Start() })
+} else {
+    # The system's own, each named by the label before it.
+    $child = 0x50000000
+    $entry = $child -bor 0x00810080
+    $script:edits = @{}
+    $form.Add_Shown({
+        $at = 10
+        foreach ($name in 'User', 'Password') {
+            $style = $entry
+            $text = ''
+            if ($name -eq 'Password') { $style = $entry -bor 0x20; $text = $held }
+            [void][Win.Api]::CreateWindowExW(0, 'STATIC', $name, $child, 20, $at, 400, 20, $form.Handle, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)
+            $script:edits[$name] = [Win.Api]::CreateWindowExW(0, 'EDIT', $text, $style, 20, ($at + 22), 400, 24, $form.Handle, [IntPtr]::Zero, [IntPtr]::Zero, [IntPtr]::Zero)
+            $at += 60
+        }
+        $form.Activate()
+        [void][Win.Api]::SetFocus($script:edits[$focus])
+        $timer.Start()
+    })
+    $timer.Add_Tick({
+        foreach ($name in 'User', 'Password') {
+            $text = New-Object System.Text.StringBuilder 512
+            [void][Win.Api]::SendMessageW($script:edits[$name], 0x0D, [IntPtr]512, $text)
+            Keep $name $text.ToString()
+        }
+    })
+}
+[void]$form.ShowDialog()
+"#;
+
+    /// Of keys every keyboard has.
+    const KEYS: &str = "c0rrect-horse 9 St@ple";
+
+    struct Window {
+        shown: std::process::Child,
+        out: PathBuf,
+    }
+
+    impl Drop for Window {
+        fn drop(&mut self) {
+            let _ = self.shown.kill();
+            let _ = self.shown.wait();
+        }
+    }
+
+    impl Window {
+        fn form(dir: &Path, kind: &str, title: &str, focus: &str, held: &str) -> Window {
+            let (out, script) = (dir.join(title), dir.join("form.ps1"));
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(&script, FORM).unwrap();
+            let shown = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-STA", "-WindowStyle", "Hidden", "-File"])
+                .arg(&script)
+                .args(["-kind", kind, "-out"])
+                .arg(&out)
+                .args(["-title", title, "-focus", focus, "-held", held])
+                .spawn()
+                .unwrap();
+            Window { shown, out }
+        }
+
+        fn holds(&self, name: &str) -> String {
+            std::fs::read_to_string(self.out.join(name)).unwrap_or_default()
+        }
+
+        /// It, once the driver lists it, as an order names it.
+        async fn target(&self, title: &str, driver: &super::super::super::mcp::McpClient) -> VaultLoginCuaTarget {
+            for _ in 0..600 {
+                let listed = driver.request("tools/call", json!({ "name": "list_windows", "arguments": {} }), Duration::from_secs(60)).await.unwrap();
+                let windows = listed["structuredContent"]["windows"].as_array().cloned().unwrap_or_default();
+                if let Some(window) = windows.iter().find(|window| window["pid"] == self.shown.id() && window["title"] == title)
+                    && self.out.join("Password").exists()
+                {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    return VaultLoginCuaTarget { pid: Some(self.shown.id()), window_id: window["window_id"].as_u64(), ..Default::default() };
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            panic!("the window never showed");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[ignore = "live: the pinned cua-driver on a Windows desktop (PILL_CUA_LIVE_DRIVER)"]
+    async fn live_what_is_said_of_a_fill_is_what_its_field_holds() {
+        let Some(binary) = std::env::var_os("PILL_CUA_LIVE_DRIVER").map(PathBuf::from) else {
+            println!("live: skipped, PILL_CUA_LIVE_DRIVER names no driver");
+            return;
+        };
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let dir = std::env::temp_dir().join(format!("pill-cua-live-{id}"));
+        std::fs::create_dir_all(dir.join("run")).unwrap();
+        let config = DriverConfig { binary: Some(binary), socket: PathBuf::from(format!(r"\\.\pipe\pill-cua-live-{id}")), run_dir: dir.join("run"), host_bundle_id: None, home: dir.join("home") };
+        let recorded = Arc::new(Recorded::default());
+        let runtime = CuaRuntime::with_waits(config, Arc::new(super::super::super::os_permissions::NoProbe), CallWaits::default());
+        runtime.set_host(Arc::new(Host(recorded.clone())));
+        runtime.set_hub_speaks(true).await;
+        recorded.running.lock().unwrap().insert(thread(1));
+        recorded.turns.lock().unwrap().insert(thread(1), 1);
+        let (_, driver) = runtime.supervisor.observer_started().await.expect("the driver starts");
+        println!("live: {}", driver.request("tools/call", json!({ "name": "health_report", "arguments": {} }), Duration::from_secs(60)).await.map_or_else(|why| format!("{why:?}"), |said| said["structuredContent"]["driver_version"].to_string()));
+
+        let (password, username) = (LoginField::Password, LoginField::Username);
+        let foreground = Some(CuaDeliveryMode::Foreground);
+        let mut wrong = Vec::new();
+        for kind in ["edit", "forms", "wpf"] {
+            for (n, (field, mode, focused, held)) in [(password, None, false, ""), (password, None, false, "kept"), (password, foreground, false, ""), (password, foreground, true, ""), (username, None, false, ""), (username, foreground, false, "")].into_iter().enumerate() {
+                let title = format!("{kind}-{n}");
+                let form = Window::form(&dir, kind, &title, if focused { "Password" } else { "User" }, held);
+                let at = form.target(&title, &driver).await;
+                let (at_pid, at_window) = (at.pid.unwrap(), at.window_id.unwrap());
+                if n == 0 {
+                    let read = driver.request("tools/call", super::super::super::secret_fill::look_of(at_pid, at_window), Duration::from_secs(60)).await;
+                    println!("live: {kind} reads {}", read.as_ref().map_or_else(|why| format!("{why:?}"), |read| read["structuredContent"]["elements"].to_string()));
+                }
+                let control = (field == username).then(|| "User".to_owned());
+                let target = VaultLoginCuaTarget { control, focused, delivery_mode: mode.filter(|_| !focused), ..at };
+                let done = typed(&runtime, Some(1), field, target, if field == password { KEYS } else { "alice" }, Duration::from_secs(90)).await;
+                tokio::time::sleep(Duration::from_millis(1500)).await;
+                let (user, secret) = (form.holds("User"), form.holds("Password"));
+                println!("live: {title} {field:?} {mode:?} focused {focused} held {held:?} -> {done:?}; User {user:?}, Password {secret:?}");
+                let landed = if field == password { user.is_empty() && secret.contains(KEYS) } else { user == "alice" && secret == held };
+                let nothing = user.is_empty() && secret == held;
+                // A yes is one typed, and a fill given back typed nothing.
+                let true_to_it = match done {
+                    Ok(()) => landed,
+                    // A WPF password box alone takes nothing from behind.
+                    Err(FillError::CuaBehind) => nothing && kind == "wpf" && field == password && mode.is_none(),
+                    Err(FillError::CuaBadTarget | FillError::CuaUnread | FillError::CuaBusy) => nothing,
+                    Err(_) => !landed,
+                };
+                if !true_to_it {
+                    wrong.push(format!("{title}: {done:?}, User {user:?}, Password {secret:?}"));
+                }
+                // The driver's own words, of a letter more: they hold it no more
+                // than the field does.
+                if field == password
+                    && !focused
+                    && let Ok(read) = driver.request("tools/call", super::super::super::secret_fill::look_of(at_pid, at_window), Duration::from_secs(60)).await
+                    && let Some(token) = read["structuredContent"]["elements"].as_array().and_then(|all| all.iter().find(|one| one["is_password"] == json!(true))).and_then(|one| one["element_token"].as_str())
+                {
+                    let mut more = json!({ "text": "x", "literal": true, "element_token": token, "pid": at_pid });
+                    if let Some(mode) = mode {
+                        more["delivery_mode"] = json!(mode.as_str());
+                    }
+                    let said = driver.request("tools/call", json!({ "name": "type_text", "arguments": more }), Duration::from_secs(60)).await;
+                    println!("live: {title} says {}", said.map_or_else(|why| format!("{why:?}"), |said| said.to_string()));
+                }
+            }
+        }
+        let all = format!("{:?}", recorded.entries.lock().unwrap());
+        assert!(!all.contains("horse") && !all.contains("alice"), "nothing typed is said");
+        runtime.supervisor.stop().await;
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

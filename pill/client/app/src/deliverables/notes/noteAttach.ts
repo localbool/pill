@@ -12,6 +12,7 @@ import type { JSX } from "@solidjs/web";
 import { NOTE_FILES_MOST, NOTE_REFS_MOST, NOTE_UPLOADING, openKind, withRef } from "../../asks/noteWords";
 import type { NoteRefArg, NoteRefKind, NoteResolvedRef, NoteStoredFile } from "../types";
 import type { NoteCarried } from "./notesModel";
+import { viewRefOffered, withoutViewRefs } from "../../attach/viewRef";
 
 export { NOTE_FILES_MOST, NOTE_REFS_MOST, NOTE_UPLOADING };
 
@@ -69,6 +70,8 @@ export interface NoteAttachHost {
   open(kind: string, id: string): void;
   /** A reference's title as the app knows it now ("" when not known), and one to remember. */
   title(id: string): string;
+  /** A reference's icon, a View's its own; left out, its kind's (`refIcon`). */
+  Mark?(props: { kind: string; id: string; class?: string }): JSX.Element;
   remember(id: string, title: string): void;
   /** A kept file's own preview (a picture), read from the hub; null while read, or for anything else. */
   picture(id: Accessor<string>, mime: Accessor<string>, size: Accessor<number | null>): Accessor<string | null>;
@@ -186,12 +189,21 @@ export function goingNow(slot: string): number {
   return upNow.filter((u) => u.slot === slot && u.state === "up").length;
 }
 
-/** What a field sends: its file ids and references, each once. */
+/**
+ * A field's words and what it holds as they go to the hub: as they are, but for a View attached while another hub was on
+ * the line, said by its ID in the words on one that takes no reference to it.
+ */
+export function noteToSend(body: string, h: NoteHeld): { body: string; held: NoteHeld } {
+  const said = withoutViewRefs(body, [...h.refs]);
+  return { body: said.text, held: { files: h.files, refs: said.refs } };
+}
+
+/** What a field sends: its file ids and references, each once; never a View on a hub that would refuse the note for it. */
 export function carriedFrom(h: NoteHeld): NoteCarried {
   const files: string[] = [];
   for (const f of h.files) if (f.id && !files.includes(f.id)) files.push(f.id);
   const refs: NoteRefArg[] = [];
-  for (const r of h.refs) if (r.id && !refs.some((x) => x.kind === r.kind && x.id === r.id)) refs.push({ kind: r.kind, id: r.id });
+  for (const r of withoutViewRefs("", [...h.refs]).refs) if (r.id && !refs.some((x) => x.kind === r.kind && x.id === r.id)) refs.push({ kind: r.kind, id: r.id });
   return { files, refs };
 }
 
@@ -216,6 +228,7 @@ export function sendWord(word: string, going: number): string {
  */
 export function noteRefRefused(r: { kind: string; id: string }, thread: string | null | undefined): string {
   if (thread && (r.kind === "thread" || r.kind === "discussion") && r.id === thread) return "That's this file's thread. Attach something else.";
+  if (r.kind === "view" && !viewRefOffered()) return "Views can't go on this note.";
   if (!thread && r.kind === "routine") return "Routines need a thread on this file.";
   if (!thread && r.kind === "board_post") return "Board posts need a thread on this file.";
   return "";

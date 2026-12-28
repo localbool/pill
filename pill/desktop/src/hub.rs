@@ -254,14 +254,17 @@ pub fn say(data: &Path, line: &str) {
 }
 
 /// `program` (the hub, or its watchdog) with `env` over this app's own
-/// variables, less what this app's AppImage put there: the hub and its node
-/// start the desktop's own programs, which may fail with the AppImage's
-/// libraries, and agents' shells. Pill's own need none of it: each finds what
-/// it ships with from where it lies itself (`pill-vm-krun` its libkrun by its
-/// rpath), and `env` names the rest by whole paths, in the mount as they are.
+/// variables, less what names the AppImage it runs from and every entry of a
+/// list that lies in its mount: the hub and its node start the desktop's own
+/// programs, which may fail with the AppImage's libraries, and agents' shells.
+/// What `AppRun` sets that is no such path (`GTK_THEME`,
+/// `PYTHONDONTWRITEBYTECODE`) may still be there. Pill's own programs need
+/// nothing of the mount from it: each finds what it ships with from where it
+/// lies itself (`pill-vm-krun` its libkrun by its rpath), and `env` names the
+/// rest by whole paths, in the mount as they are.
 fn own_program(program: &Path, env: &[(String, String)]) -> Command {
     let mut command = Command::new(program);
-    crate::update::drop_mount(&mut command, std::env::vars_os());
+    crate::update::drop_mount(&mut command, std::env::vars_os(), std::env::current_exe().ok().as_deref());
     command.envs(env.iter().map(|(k, v)| (k, v))).env_remove(DEMO_SEATS);
     command
 }
@@ -1150,9 +1153,13 @@ mod tests {
         crate::test_programs::write_program(&mount.join("usr/bin/pill-hub"), &format!("#!/bin/sh\nenv >'{}/'\"$1\"\n", dir.display()));
         crate::test_programs::write_program(&mount.join("usr/bin/pill-node"), "#!/bin/sh\n");
         let m = mount.display().to_string();
-        // This test again, in a process of its own with what `AppRun` leaves.
+        // This test again, in a process of its own with what `AppRun` leaves, and
+        // as that one starts it: from in the mount. (Put there by a program of
+        // its own: `test_programs` says why.)
         let (_, module) = module_path!().split_once("::").unwrap();
-        let out = Command::new(std::env::current_exe().unwrap())
+        let exe = mount.join("usr/bin/pill-desktop");
+        assert!(Command::new("/bin/sh").args(["-c", "ln \"$1\" \"$2\" 2>/dev/null || cp \"$1\" \"$2\"", "sh"]).args([&std::env::current_exe().unwrap(), &exe]).status().unwrap().success());
+        let out = Command::new(&exe)
             .args(["--exact", &format!("{module}::the_hub_is_started_with_nothing_of_the_appimage"), "--nocapture"])
             .env(MOUNT, &mount)
             .env("APPDIR", &m)
@@ -1163,6 +1170,7 @@ mod tests {
             .env("LD_LIBRARY_PATH", format!("{m}/usr/lib/:{m}/usr/lib/x86_64-linux-gnu/:"))
             .env("XDG_DATA_DIRS", format!("{m}/usr/share/:/usr/local/share:/usr/share"))
             .env("GIO_EXTRA_MODULES", format!("{m}/usr/lib/gio/modules"))
+            .env("GTK_THEME", "Adwaita")
             .output()
             .unwrap();
         assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
@@ -1173,6 +1181,7 @@ mod tests {
                 assert_eq!(of(gone), None, "{how}: {gone}");
             }
             assert_eq!(of("PATH"), Some("/usr/local/bin:/usr/bin:/bin"), "{how}");
+            assert_eq!(of("GTK_THEME"), Some("Adwaita"), "{how}: no path in the mount");
             assert_eq!(of("XDG_DATA_DIRS"), Some("/usr/local/share:/usr/share"), "{how}");
             assert_eq!(of("PILL_HUB_LOCAL_NODE"), Some(format!("{m}/usr/bin/pill-node").as_str()), "{how}");
             assert_eq!(of("PILL_HUB_APP"), Some(format!("{m}/usr/lib/Pill/app").as_str()), "{how}");

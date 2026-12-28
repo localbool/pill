@@ -346,6 +346,7 @@ fn let_go_of_event(
                 row.from_routine = mark.clone();
             }
             row.local_key |= local_key;
+            drop_outlived_note(ctx, &mut row, false)?;
             with_acting_for(ctx, mark.clone(), |ctx| {
                 ctx.put_item(&mut row)?;
                 ctx.emit(EventKind::ItemWoken, ctx::row_ref(&row), gone.woken.clone());
@@ -684,9 +685,11 @@ fn fire_wake_as(
                     resolved = true;
                 }
             }
+            let mut time_up = false;
             if let Holder::Time { until } = it.holder {
                 if until <= now {
                     it.holder = Holder::None;
+                    time_up = true;
                 }
             }
             // Woken on a routine's run's behalf: the worker the hub starts
@@ -710,6 +713,9 @@ fn fire_wake_as(
             it.wake_due = wake_due_of(ctx, &it.id)?;
             if resolved {
                 restart_unblocked_clock(ctx, &mut it)?;
+            }
+            if resolved || time_up || was_later {
+                drop_outlived_note(ctx, &mut it, resolved || time_up)?;
             }
             ctx.put_item(&mut it)?;
             if was_later {
@@ -1292,6 +1298,47 @@ fn reopen_item_inner(ctx: &mut Ctx, item: &mut Item, why: &str, tell_hive: bool)
     Ok(())
 }
 
+/// Lets go of the note an open item keeps (`Item::held_note`) once what
+/// held it back is over, where that note says it was placed
+/// ([`crate::check_in::says_placed`]: "held behind the router"): it is
+/// nobody's yet again, and the check-in names it among what is. Over is the
+/// last of its waits, or its hold until a time: `ended` where this change
+/// ends one, else one that ended since it was handed on ([`outlived`]),
+/// while it was parked or something it needs was down.
+///
+/// One still waiting on something, or held until a time to come, keeps its
+/// note, as does one whose note holds nothing back: a worker's hand-back,
+/// or the word for the worker the hub starts on it itself. So does one a
+/// person, someone outside or a system holds: it is never among what Hive
+/// places, and the note says what to look for once Hive is told to look at
+/// it again ([`item_woken`]). The words stay in the hold's event, so a
+/// worker started on it is told them still ([`current_held_note`]). Called
+/// with the row as it will be written: its waits marked, its state and
+/// holder set.
+pub(crate) fn drop_outlived_note(ctx: &Ctx, item: &mut Item, ended: bool) -> R<()> {
+    let over = item.state == ItemState::Open && matches!(item.holder, Holder::None | Holder::Agent { .. }) && item.open_waits().next().is_none();
+    if item.held_note.is_some() && over && (ended || outlived(ctx, item)?) && crate::check_in::says_placed(ctx, item)? {
+        item.held_note = None;
+    }
+    Ok(())
+}
+
+/// Whether something that held an item back ended since it was last handed
+/// on: a wait of its own, or the time that hand-on held it until. Never
+/// what it needs (`WaitOn::Needs`): that goes down and comes back by
+/// itself, and says nothing of why the item was placed where it is. False
+/// where that hand-on is no longer in the history.
+fn outlived(ctx: &Ctx, item: &Item) -> R<bool> {
+    let Some((at, hold)) = last_hold(ctx, &item.id)? else { return Ok(false) };
+    let held_until = match serde_json::from_value::<Holder>(hold["to"].clone()) {
+        Ok(Holder::Time { until }) => Some(until),
+        _ => None,
+    };
+    let time_up = !matches!(item.holder, Holder::Time { .. }) && held_until.is_some_and(|until| until <= ctx.now);
+    let waited = item.waits_on.iter().filter(|wait| !matches!(wait.on, WaitOn::Needs { .. }));
+    Ok(time_up || waited.filter_map(|wait| wait.resolved.as_ref()).any(|resolved| resolved.at >= at))
+}
+
 /// Resolves the open waits of an item that `matches` picks.
 pub(crate) fn resolve_waits(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&WaitOn) -> bool) -> R<()> {
     resolve_waits_told(ctx, item, how, matches, None)
@@ -1323,6 +1370,10 @@ fn resolve_waits_told(ctx: &mut Ctx, item: &str, how: &str, matches: &dyn Fn(&Wa
     }
     if !resolved.is_empty() {
         restart_unblocked_clock(ctx, &mut row)?;
+        // What an item needs coming back ends nothing itself, but another
+        // wait may have ended while it was down ([`outlived`]).
+        let ended = resolved.iter().any(|on| !matches!(on, WaitOn::Needs { .. }));
+        drop_outlived_note(ctx, &mut row, ended)?;
         let ready = row.state == ItemState::Open && row.open_waits().count() == 0;
         let why = format!("A wait resolved: {}", row.title);
         let (told, of) = (told.map(|(thread, _)| thread), told.map(|(_, of)| of));
@@ -10254,6 +10305,17 @@ pub(crate) fn no_model_resolves(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
     Ok(!crate::reduce::setup::default_runs(ctx, &auth, &natives, &model, harness.as_deref())?)
 }
 
+/// Whether nothing names what `thread`'s next turn would run on, neither a
+/// model nor a harness ([`crate::SqliteStore::nothing_to_run_on`]).
+pub(crate) fn nothing_to_run_on(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+    let Some(row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(false) };
+    let role = match &row.role {
+        Some(role) => ctx.get::<Role>(role.as_str())?,
+        None => None,
+    };
+    Ok(matches!(model_for(ctx, &row, role.as_ref())?, Ok(Runs { model: None, harness: None, .. })))
+}
+
 /// A new discussion with the project's Hive, opened by the hub and named
 /// by what happened.
 pub(crate) fn open_discussion(ctx: &mut Ctx, project: &Project, why: &str) -> R<ThreadId> {
@@ -15561,6 +15623,11 @@ pub(crate) struct Busy {
     /// in one of them (itself, never its helpers) and an item held for one
     /// never hold work back by paths.
     policy_exempt_roles: BTreeSet<RoleId>,
+    /// The project's Hive role, read only where a role is exempt at all
+    /// ([`Busy::exempt_role`]): what Hive places, it hands to a role whose
+    /// paths may be weighed or not, whatever its own are
+    /// ([`Busy::conflict_to_place`], [`Busy::conflict_handed_back`]).
+    hive: Option<RoleId>,
     /// Claimed items whose paths and touches hold nothing back: claimed by
     /// a thread that is gone, archived or exempt ([`Busy::exempt_thread`]),
     /// by a policy-exempt lead with no writing helper the project's work
@@ -16027,8 +16094,12 @@ impl Busy {
             lane_limits: policy.lane_limits,
             reads_only_roles: Busy::reads_only_roles(ctx)?,
             policy_exempt_roles: policy.path_conflict_exempt_roles.into_iter().collect(),
+            hive: None,
             path_exempt: BTreeSet::new(),
         };
+        if !(busy.reads_only_roles.is_empty() && busy.policy_exempt_roles.is_empty()) {
+            busy.hive = may::project_role(ctx, project, ProjectRole::Hive)?.map(|role| role.id);
+        }
         // Only the claimed items the project's work sees: one it does not
         // is left out of everything here, its scope, its claim thread's
         // paths and its lanes alike.
@@ -16214,12 +16285,44 @@ impl Busy {
     /// dispatch that hands it on as it starts), or, left out, in the role
     /// it is held for: whether its paths are weighed is that role's to say.
     pub(crate) fn conflict_reason_for(&self, item: &Item, role: Option<&RoleId>) -> Option<ConflictReason> {
+        let exempt = role.or_else(|| holder_role(item)).is_some_and(|role| self.exempt_role(role));
+        self.conflict_weighed(item, exempt)
+    }
+
+    /// [`Busy::conflict_reason`] as whoever places `item` is told it. One
+    /// held for Hive where Hive's role is exempt is weighed by its paths all
+    /// the same: a dispatch hands it to a worker and weighs them for that
+    /// role ([`Busy::conflict_reason_for`]), so one that would be refused
+    /// `path_overlap` is never offered as placeable. An item held for any
+    /// other exempt role is that role's to do, and stays exempt. For what is
+    /// said alone: what the hub starts is never held for Hive.
+    pub(crate) fn conflict_to_place(&self, item: &Item) -> Option<ConflictReason> {
+        match holder_role(item) {
+            Some(role) if self.hive.as_ref() == Some(role) => self.conflict_weighed(item, false),
+            _ => self.conflict_reason(item),
+        }
+    }
+
+    /// [`Busy::conflict_to_place`] of an item a worker handed back with a
+    /// note ("Step 1 done, needs a review"). One held for Hive goes on to a
+    /// role paths never hold back (a reviewer, an auditor) as often as to a
+    /// writer, so only what holds it back from any role is said: a claimed
+    /// overlap, a full lane.
+    pub(crate) fn conflict_handed_back(&self, item: &Item) -> Option<ConflictReason> {
+        match holder_role(item) {
+            Some(role) if self.hive.as_ref() == Some(role) => self.conflict_weighed(item, true),
+            _ => self.conflict_reason(item),
+        }
+    }
+
+    /// [`Busy::conflict_reason`], its paths and touches left out when
+    /// `exempt`.
+    fn conflict_weighed(&self, item: &Item, exempt: bool) -> Option<ConflictReason> {
         // An overlap decided `parallel` runs side by side: it holds nothing back.
         let named = |a: &Item, b: &Item| a.overlaps.iter().any(|o| o.other == b.id && o.decision != Decision::Parallel);
         if let Some(other) = self.claimed.iter().find(|c| c.id != item.id && (named(item, c) || named(c, item))) {
             return Some(ConflictReason::NamedOverlap(other.id.clone()));
         }
-        let exempt = role.or_else(|| holder_role(item)).is_some_and(|role| self.exempt_role(role));
         let scope = if exempt { Vec::new() } else { scope_of(item) };
         if !scope.is_empty() {
             for claimed in self.claimed.iter().filter(|c| c.id != item.id && !self.path_exempt.contains(&c.id)) {
@@ -17108,11 +17211,22 @@ const HELD_EVENTS_READ: u32 = 16;
 /// `since`, a hold before it (one a claim ended since took) is not read.
 pub(crate) fn held_note(ctx: &Ctx, item: &ItemId, since: Option<Millis>) -> R<Option<String>> {
     let since = since.unwrap_or(Millis::MIN);
-    let note = |detail: &serde_json::Value| note_kept(detail["note"].as_str());
-    let silent = |detail: &serde_json::Value| detail["batch"].as_bool() == Some(true) && note(detail).is_none();
+    Ok(last_hold(ctx, item)?.filter(|(at, _)| *at >= since).and_then(|(_, detail)| hold_said(&detail)))
+}
+
+/// The note an `item.held` event's detail says.
+fn hold_said(detail: &serde_json::Value) -> Option<String> {
+    note_kept(detail["note"].as_str())
+}
+
+/// When an item was last handed on, and that `item.held` event's detail,
+/// from this change or an earlier one, past an `item.batch` hand-on that
+/// said nothing ([`held_note`]).
+fn last_hold(ctx: &Ctx, item: &ItemId) -> R<Option<(Millis, serde_json::Value)>> {
+    let silent = |detail: &serde_json::Value| detail["batch"].as_bool() == Some(true) && hold_said(detail).is_none();
     let mut said = ctx.events.iter().rev().filter(|e| e.kind == EventKind::ItemHeld && e.row.id == item.as_str());
     if let Some(event) = said.find(|e| !silent(&e.detail)) {
-        return Ok(if event.at >= since { note(&event.detail) } else { None });
+        return Ok(Some((event.at, event.detail.clone())));
     }
     let mut statement = ctx
         .conn
@@ -17125,7 +17239,7 @@ pub(crate) fn held_note(ctx: &Ctx, item: &ItemId, since: Option<Millis>) -> R<Op
         let (at, detail) = one?;
         let Ok(detail) = serde_json::from_str::<serde_json::Value>(&detail) else { continue };
         if !silent(&detail) {
-            return Ok(if at >= since { note(&detail) } else { None });
+            return Ok(Some((at, detail)));
         }
     }
     Ok(None)
@@ -17136,8 +17250,9 @@ pub(crate) fn held_note(ctx: &Ctx, item: &ItemId, since: Option<Millis>) -> R<Op
 /// the last `item.held` event since its last claim ended ([`held_note`]).
 /// A round newer than that claim's (reopened since) has none from the
 /// events: a hold there would have been kept, so one read back is the last
-/// round's. The one rule a check-in's digest and a worker's first message
-/// ([`handoff_text`]) read, so neither says a stale note.
+/// round's. The one rule a check-in's digest ([`note_to_place`]) and a
+/// worker's first message ([`handoff_text`]) read, so neither says a stale
+/// note.
 pub(crate) fn current_held_note(ctx: &Ctx, item: &Item) -> R<Option<String>> {
     if let Some(note) = &item.held_note {
         return Ok(Some(note.clone()));
@@ -17147,6 +17262,18 @@ pub(crate) fn current_held_note(ctx: &Ctx, item: &Item) -> R<Option<String>> {
         return Ok(None);
     }
     held_note(ctx, &item.id, last.map(|c| c.ended_at))
+}
+
+/// [`current_held_note`] as whoever places the item is told it: never one
+/// read back from the events that is over ([`outlived`]), as
+/// [`drop_outlived_note`] let go of it. A worker is told it all the same:
+/// it may say how to do the work too.
+pub(crate) fn note_to_place(ctx: &Ctx, item: &Item) -> R<Option<String>> {
+    let note = current_held_note(ctx, item)?;
+    if note.is_some() && item.held_note.is_none() && outlived(ctx, item)? {
+        return Ok(None);
+    }
+    Ok(note)
 }
 
 /// The board threads labelled with the item (`item: <id>`), newest first,

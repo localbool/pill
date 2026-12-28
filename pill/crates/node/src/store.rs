@@ -36,6 +36,19 @@ pub enum CachedParent {
     Some(ThreadId),
 }
 
+/// What a thread's row says of its parent ([`Store::thread_parent_lookup`]).
+/// Three answers, so that a row not here is never taken for one that names no
+/// parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThreadParent {
+    /// No row of the thread is here.
+    Missing,
+    /// The thread's row names no parent.
+    None,
+    /// The parent the thread's row names.
+    Some(ThreadId),
+}
+
 pub struct Store {
     /// A second connection to the same file, read-only, for the reads that
     /// walk every thread's row (or every session's): a reader of a file in
@@ -68,8 +81,10 @@ pub struct Store {
     ///
     /// Kept as `folders` is: written only while `db` is held, from a row just
     /// made or read there (never from `scan`, whose read may be older than
-    /// the last write), and emptied of a thread forgotten, not here, or whose
-    /// parent does not read. A row's parent is written once, as the row is
+    /// the last write), and emptied of a thread forgotten, or that a look by
+    /// its id ([`Store::thread_parent`], [`Store::thread`]) finds not here or
+    /// not readable. A look by its chat ([`Store::thread_of_chat`]) only notes
+    /// what it reads: finding nothing, it has no thread to name. A row's parent is written once, as the row is
     /// made: no statement changes it after. One that ever does must change or
     /// remove the thread's entry here too, before it lets go of `db`, or a
     /// job could run on the machine under a thread kept in a VM.
@@ -2172,17 +2187,26 @@ impl Store {
     }
 
     /// A thread's whole row by `column`, its folder and parent noted while
-    /// `db` is still held.
-    fn thread_where(&self, column: &str, value: &str) -> anyhow::Result<Option<ThreadRow>> {
+    /// `db` is still held. Where there is no row or it does not read, the
+    /// parent noted of `by_thread`, the thread looked for by its id, is
+    /// dropped, as [`Store::thread_parent`] drops it.
+    fn thread_where(&self, column: &str, value: &str, by_thread: Option<&ThreadId>) -> anyhow::Result<Option<ThreadRow>> {
         let sql = format!("SELECT {} FROM threads WHERE {column} = ?1", Self::THREAD_COLUMNS);
         let db = self.db();
-        let row = db.query_row(&sql, [value], Self::read_thread).optional()?;
-        if let Some(row) = &row {
-            self.note_folder(&row.thread, &row.folder);
-            self.note_parent(&row.thread, row.parent.as_ref());
+        let read = db.query_row(&sql, [value], Self::read_thread).optional();
+        match &read {
+            Ok(Some(row)) => {
+                self.note_folder(&row.thread, &row.folder);
+                self.note_parent(&row.thread, row.parent.as_ref());
+            }
+            Ok(None) | Err(_) => {
+                if let Some(thread) = by_thread {
+                    self.parents_mut().remove(thread);
+                }
+            }
         }
         drop(db);
-        Ok(row)
+        Ok(read?)
     }
 
     /// The folder `thread` works in, from memory alone: `None` when it is
@@ -2212,7 +2236,7 @@ impl Store {
         "thread, chat, title, harness, model, folder, parent, token, merge, quiet_after_ms, created_at, ask_before, effort, run_auth";
 
     pub fn thread(&self, thread: &ThreadId) -> anyhow::Result<Option<ThreadRow>> {
-        self.thread_where("thread", thread.as_str())
+        self.thread_where("thread", thread.as_str(), Some(thread))
     }
 
     /// Whether `thread`'s row is here, by the primary key's index alone: no
@@ -2242,7 +2266,7 @@ impl Store {
     }
 
     pub fn thread_of_chat(&self, chat: &str) -> anyhow::Result<Option<ThreadRow>> {
-        self.thread_where("chat", chat)
+        self.thread_where("chat", chat, None)
     }
 
     /// The id of the thread whose engine chat is `chat`, as
@@ -2258,13 +2282,23 @@ impl Store {
 
     /// The parent of `thread`, as [`Store::thread`] reads it, without reading
     /// the rest of its row (nor its list of tools): `None` for a thread not
-    /// here and for one with no parent. A parent stored that is no thread id
-    /// is an error, as it is to [`Store::thread`]. Always the row itself, on
-    /// `db`, as [`Store::thread_id_of_chat`], never what is noted; its folder
-    /// is not noted. What the row says is noted for
+    /// here and for one with no parent ([`Store::thread_parent_lookup`] tells
+    /// them apart).
+    pub fn thread_parent(&self, thread: &ThreadId) -> anyhow::Result<Option<ThreadId>> {
+        Ok(match self.thread_parent_lookup(thread)? {
+            ThreadParent::Missing | ThreadParent::None => None,
+            ThreadParent::Some(parent) => Some(parent),
+        })
+    }
+
+    /// What `thread`'s row says of its parent, or that there is no row. A
+    /// parent stored that is no thread id is an error, as it is to
+    /// [`Store::thread`]. Always the row itself, on `db`, as
+    /// [`Store::thread_id_of_chat`], never what is noted; its folder is not
+    /// noted. What the row says is noted for
     /// [`Store::thread_parent_cached`] while `db` is still held, and what was
     /// noted is dropped where there is no row or it does not read.
-    pub fn thread_parent(&self, thread: &ThreadId) -> anyhow::Result<Option<ThreadId>> {
+    pub fn thread_parent_lookup(&self, thread: &ThreadId) -> anyhow::Result<ThreadParent> {
         let db = self.db();
         let read = db
             .query_row(THREAD_PARENT_SQL, [thread.as_str()], |row| match row.get::<_, Option<String>>(0)? {
@@ -2279,7 +2313,11 @@ impl Store {
             }
         }
         drop(db);
-        Ok(read?.flatten())
+        Ok(match read? {
+            None => ThreadParent::Missing,
+            Some(None) => ThreadParent::None,
+            Some(Some(parent)) => ThreadParent::Some(parent),
+        })
     }
 
     /// The parent of `thread`, from memory alone, never a wait on `db`. One
@@ -8007,6 +8045,24 @@ mod tests {
         set_parent(Some(top.thread.as_str()));
         store.thread_parent(&helper.thread).unwrap();
 
+        // The whole row's look drops it too, where the parent does not read
+        // or the row is gone past the store; a look by its chat names no
+        // thread to drop.
+        set_parent(Some("not-a-thread"));
+        assert!(store.thread_of_chat(&helper.chat).is_err());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()), "looked for by its chat");
+        assert!(store.thread(&helper.thread).is_err());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a whole row that does not read");
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None, "only the thread looked for goes");
+        set_parent(Some(top.thread.as_str()));
+        let gone = ThreadRow { parent: Some(top.thread.clone()), ..row(&mut ids) };
+        store.add_thread(&gone).unwrap();
+        assert_eq!(store.db().execute("DELETE FROM threads WHERE thread = ?1", [gone.thread.as_str()]).unwrap(), 1);
+        assert_eq!(store.thread_parent_cached(&gone.thread), CachedParent::Some(top.thread.clone()), "not looked at since");
+        assert!(store.thread(&gone.thread).unwrap().is_none());
+        assert_eq!(store.thread_parent_cached(&gone.thread), CachedParent::Unknown, "a whole row not here");
+        store.thread_parent(&helper.thread).unwrap();
+
         // From memory while `db` is held by someone else.
         let store_ref = &store;
         let (thread, parent) = (helper.thread.clone(), top.thread.clone());
@@ -8033,6 +8089,54 @@ mod tests {
         drop(store);
         let store = Store::open(&dir.join("node.sqlite3")).unwrap();
         assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::Unknown);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The three-way look tells a row not here (never, forgotten, or gone past
+    /// the store) from one that names no parent, which `thread_parent` answers
+    /// alike; and notes, or drops, what the row says each time.
+    #[test]
+    fn a_row_not_here_is_told_from_one_with_no_parent() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let looked = |thread: &ThreadId, says: ThreadParent, noted: CachedParent, what: &str| {
+            assert_eq!(store.thread_parent_lookup(thread).unwrap(), says, "{what}");
+            assert_eq!(store.thread_parent_cached(thread), noted, "{what}");
+            let parent = match says {
+                ThreadParent::Some(parent) => Some(parent),
+                ThreadParent::Missing | ThreadParent::None => None,
+            };
+            assert_eq!(store.thread_parent(thread).unwrap(), parent, "{what}");
+            assert_eq!(store.thread_parent_cached(thread), noted, "{what}");
+        };
+        looked(&row(&mut ids).thread, ThreadParent::Missing, CachedParent::Unknown, "never here");
+
+        let top = row(&mut ids);
+        store.add_thread(&top).unwrap();
+        let helper = ThreadRow { parent: Some(top.thread.clone()), ..row(&mut ids) };
+        store.add_thread(&helper).unwrap();
+        for cold in [false, true] {
+            if cold {
+                store.uncache_parent_for_test(&top.thread);
+                store.uncache_parent_for_test(&helper.thread);
+            }
+            looked(&top.thread, ThreadParent::None, CachedParent::None, "no parent");
+            looked(&helper.thread, ThreadParent::Some(top.thread.clone()), CachedParent::Some(top.thread.clone()), "a parent");
+        }
+
+        // The parent forgotten: its helper's row names it still.
+        store.forget_thread(&top.thread).unwrap();
+        looked(&top.thread, ThreadParent::Missing, CachedParent::Unknown, "forgotten");
+        looked(&helper.thread, ThreadParent::Some(top.thread.clone()), CachedParent::Some(top.thread.clone()), "its parent forgotten");
+
+        store.db().execute("UPDATE threads SET parent = 'not-a-thread' WHERE thread = ?1", [helper.thread.as_str()]).unwrap();
+        assert!(store.thread_parent_lookup(&helper.thread).is_err());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a parent that does not read");
+        store.db().execute("UPDATE threads SET parent = NULL WHERE thread = ?1", [helper.thread.as_str()]).unwrap();
+        looked(&helper.thread, ThreadParent::None, CachedParent::None, "no parent now");
+        store.db().execute("DELETE FROM threads WHERE thread = ?1", [helper.thread.as_str()]).unwrap();
+        looked(&helper.thread, ThreadParent::Missing, CachedParent::Unknown, "gone past the store");
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -264,9 +264,12 @@ pub trait Folders: Send + Sync + Clone + 'static {
     /// store: never on the runtime's own threads.
     fn kept_off(&self, thread: &pill_proto::ThreadId) -> bool;
 
-    /// [`Folders::kept_off`] from memory alone, never a wait on the store;
-    /// `None` where memory does not know the thread or one above it, which
-    /// says nothing of whether it may run here.
+    /// [`Folders::kept_off`] with the threads above it read from memory, never
+    /// from the store, so never a wait on it. Each one's VM is still looked at
+    /// now, as [`refusal`] looks: those here, and the mark of one kept in
+    /// ([`crate::vm::VmManager::is_kept_in`]), a synchronous `lstat` for each
+    /// thread in the line. `None` where memory does not know the thread or one
+    /// above it, which says nothing of whether it may run here.
     fn kept_off_cached(&self, thread: &pill_proto::ThreadId) -> Option<bool>;
 }
 
@@ -1629,14 +1632,14 @@ mod tests {
     /// A job of `thread` that makes a file, in a folder it names or in
     /// the thread's own: how it ended, and whether the file was made.
     #[cfg(unix)]
-    async fn ran(place: &crate::node::test_node::Place, node: &Arc<Node>, n: u8, thread: &pill_proto::ThreadId, named: bool) -> (JobOutKind, bool) {
-        let marker = place.data().join(format!("ran-{n}"));
+    async fn ran(place: &crate::node::test_node::Place, node: &Arc<Node>, job: JobId, thread: &pill_proto::ThreadId, named: bool) -> (JobOutKind, bool) {
+        let marker = place.data().join(format!("ran-{job}"));
         let command = format!("touch '{}'", marker.display());
         let seen = Seen::default();
         if named {
-            run_in_folder(seen.clone(), node.clone(), id(n), Some(thread.clone()), command, place.work(), Vec::new());
+            run_in_folder(seen.clone(), node.clone(), job, Some(thread.clone()), command, place.work(), Vec::new());
         } else {
-            run_in_thread(seen.clone(), node.clone(), id(n), thread.clone(), command, Vec::new());
+            run_in_thread(seen.clone(), node.clone(), job, thread.clone(), command, Vec::new());
         }
         let end = seen.until_ended().await.pop().unwrap().out;
         (end, marker.exists())
@@ -1672,7 +1675,7 @@ mod tests {
                 n += 1;
                 let what = format!("{}, a folder named: {named}", row.title);
                 let end = if runs { JobOutKind::Ended { exit_code: Some(0), stopped: false } } else { JobOutKind::Failed { reason: UNDER_ISOLATED.into() } };
-                let got = tokio::time::timeout(Duration::from_secs(5), ran(&place, &node, n, &row.thread, named)).await.unwrap_or_else(|_| panic!("{what}: it waited on the store"));
+                let got = tokio::time::timeout(Duration::from_secs(5), ran(&place, &node, id(n), &row.thread, named)).await.unwrap_or_else(|_| panic!("{what}: it waited on the store"));
                 assert_eq!(got, (end, runs), "{what}");
             }
         }
@@ -1718,14 +1721,53 @@ mod tests {
                 }
                 assert_eq!(node.kept_off_cached(thread), None, "{what}: memory knows it");
                 let runs = matches!(end, JobOutKind::Ended { .. });
-                assert_eq!(ran(&place, &node, n, thread, named).await, (end.clone(), runs), "{what}, a folder named: {named}");
+                assert_eq!(ran(&place, &node, id(n), thread, named).await, (end.clone(), runs), "{what}, a folder named: {named}");
             }
         }
         // Only the thread above it is out of memory.
         assert!(node.kept_off(&deeper.thread));
         node.store().uncache_parent_for_test(&helper.thread);
         assert_eq!(node.kept_off_cached(&deeper.thread), None);
-        assert_eq!(ran(&place, &node, 91, &deeper.thread, false).await, (kept(), false));
+        assert_eq!(ran(&place, &node, id(91), &deeper.thread, false).await, (kept(), false));
+        node.engine.shutdown().await;
+    }
+
+    /// A job of a helper whose own parent, or one further above, has no row
+    /// here any more never runs on the machine, kept in a VM above that or not,
+    /// and whether memory knew the line before or knows nothing of it. A
+    /// thread with no row itself is still said not to be here.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_job_runs_on_the_machine_where_a_thread_above_it_is_gone() {
+        let place = crate::node::test_node::Place::new("jobs-gone");
+        let node = place.node().await;
+        for isolated in [true, false] {
+            let parent = place.thread(node.store(), "parent", None);
+            let middle = place.thread(node.store(), "middle", Some(&parent));
+            let helper = place.thread(node.store(), "helper", Some(&middle));
+            let deeper = place.thread(node.store(), "deeper", Some(&helper));
+            if isolated {
+                node.shared.vm.keep_in(parent.thread.as_str()).unwrap();
+            }
+            assert_eq!(node.kept_off_cached(&deeper.thread), Some(isolated), "the line is in memory");
+            node.store().forget_thread(&middle.thread).unwrap();
+            let kept = JobOutKind::Failed { reason: UNDER_ISOLATED.into() };
+            let not_here = JobOutKind::Failed { reason: "This thread isn't on that machine".into() };
+            for cold in [false, true] {
+                for (what, thread, end) in [("its parent gone", &helper.thread, &kept), ("one further above gone", &deeper.thread, &kept), ("gone itself", &middle.thread, &not_here)] {
+                    for named in [false, true] {
+                        if cold {
+                            for row in [&parent, &middle, &helper, &deeper] {
+                                node.store().uncache_parent_for_test(&row.thread);
+                            }
+                        }
+                        let what = format!("{what}, isolated: {isolated}, cold: {cold}, a folder named: {named}");
+                        assert_eq!(node.kept_off_cached(thread), None, "{what}: memory tells of it");
+                        assert_eq!(ran(&place, &node, pill_proto::IdGen::new().id(1_700_000_000_000), thread, named).await, (end.clone(), false), "{what}");
+                    }
+                }
+            }
+        }
         node.engine.shutdown().await;
     }
 

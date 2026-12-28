@@ -102,13 +102,20 @@ pub struct OsKeychain;
 
 impl Keychain for OsKeychain {
     fn get(&self, service: &str) -> Result<Option<String>, String> {
+        self.get_by(service, &std::env::var_os("PATH").unwrap_or_default())
+    }
+}
+
+impl OsKeychain {
+    /// [`Keychain::get`], by the `secret-tool` of `search` (a `PATH`) on Linux.
+    fn get_by(&self, service: &str, search: &std::ffi::OsStr) -> Result<Option<String>, String> {
         let mut command = if cfg!(target_os = "macos") {
             let mut command = std::process::Command::new("/usr/bin/security");
             command.args(["find-generic-password", "-s", service, "-w"]);
             command
         } else {
             // Never one of that name in the folder the node stands in: what it says is taken for the secret.
-            let mut command = pill_git_confine::system_program("secret-tool", &std::env::var_os("PATH").unwrap_or_default());
+            let mut command = pill_git_confine::system_program("secret-tool", search);
             command.args(["lookup", "service", service]);
             command
         };
@@ -843,6 +850,28 @@ mod tests {
 
     fn node() -> NodeId {
         "nod_01JD0000000000000000000001".parse().unwrap()
+    }
+
+    /// What a `secret-tool` planted in the folder the node stands in says is
+    /// never taken for the secret, whichever way `PATH` has that folder.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_secret_is_read_by_no_tool_planted_in_the_current_folder() {
+        use pill_git_confine::testing::write_program;
+        // A folder of this process's own current one, so a relative entry names it.
+        let name = format!("target/pill-secret-tool-planted-{}", std::process::id());
+        let planted = std::env::current_dir().unwrap().join(&name);
+        let host = planted.join("host");
+        write_program(&planted.join("secret-tool"), "echo planted");
+        write_program(&host.join("secret-tool"), "echo \"$(pwd -P) $PATH $*\"");
+        let h = host.display();
+        let read = |search: &str| OsKeychain.get_by("a b", std::ffi::OsStr::new(search));
+        for search in [format!("{name}:{h}"), format!("./{name}::{h}:.")] {
+            assert_eq!(read(&search), Ok(Some(format!("/ {h} lookup service a b"))), "{search}");
+        }
+        // With none of the system's: no secret, or an error, and never the planted one's word.
+        assert_ne!(read(&name), Ok(Some("planted".into())));
+        std::fs::remove_dir_all(&planted).unwrap();
     }
 
     /// A keychain a test proves is never read.

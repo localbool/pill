@@ -4,6 +4,7 @@
 
 export { BEAT_COUNT, ONBOARDING_STEPS } from "./address";
 export type { OnboardingStep } from "./address";
+import { harnessId } from "../settings/harnessAuth";
 import type { OnboardingStep } from "./address";
 
 /** The steps the top bar lists, in order. The tour's welcome and its ideas are one step; the agent mode has none. */
@@ -77,10 +78,11 @@ export const HOME_THREADS: ReadonlyArray<readonly [title: string, model: string]
   ["Summarize the lease", "GPT"],
   ["Why is the build slow", "Gemini"],
 ];
-export const MODELS: ReadonlyArray<readonly [model: string, harness: string]> = [
-  ["Claude", "Claude Code"],
-  ["GPT", "Codex"],
-  ["Gemini", "Antigravity"],
+/** The models the tour's @ menu offers, each with its maker: a harness may share its model's name (Claude). */
+export const MODELS: ReadonlyArray<readonly [model: string, maker: string]> = [
+  ["Claude", "Anthropic"],
+  ["GPT", "OpenAI"],
+  ["Gemini", "Google"],
 ];
 export const OUTCOMES: ReadonlyArray<readonly [lane: string, items: readonly string[]]> = [
   ["In progress", ["Ship the booking page", "Cut sign-up to one step"]],
@@ -91,8 +93,8 @@ export const OUTCOMES: ReadonlyArray<readonly [lane: string, items: readonly str
 
 /** What Hive and Workhorse may run on in the tour. */
 export const RUNS_ON: ReadonlyArray<readonly [harness: string, label: string]> = [
-  ["claude-code", "Claude Code"],
-  ["codex", "Codex"],
+  ["claude-code", "Claude"],
+  ["codex", "ChatGPT"],
   ["antigravity", "Antigravity"],
 ];
 
@@ -108,7 +110,7 @@ export interface SampleRole {
 }
 /**
  * The tour's roles, each on the harness that does its job best. The owner's ruling (13 Dec 2026): Computer use runs on
- * Codex, and Reviewer on Claude Code.
+ * ChatGPT, and Reviewer on Claude.
  */
 export const ROLES: readonly SampleRole[] = [
   { id: "hive", name: "Hive", does: "Plans the work and keeps everyone in step", core: true },
@@ -160,19 +162,18 @@ export interface ShippedHarness {
   account?: string;
 }
 export const HARNESSES: readonly ShippedHarness[] = [
-  { id: "claude-code", label: "Claude Code", model: "Claude", account: "Claude" },
-  { id: "codex", label: "Codex", model: "GPT", account: "ChatGPT" },
+  { id: "claude-code", label: "Claude", model: "Claude", account: "Claude" },
+  { id: "codex", label: "ChatGPT", model: "GPT", account: "ChatGPT" },
   { id: "antigravity", label: "Antigravity", model: "Gemini", account: "Google" },
   { id: "opencode", label: "OpenCode", model: "OpenCode", account: "OpenCode" },
   { id: "pi", label: "Pi", model: "Pi" },
-  { id: "muse", label: "Muse Code", model: "Muse", account: "Meta" },
+  { id: "muse", label: "Muse", model: "Muse", account: "Meta" },
 ];
 export const HARNESS_IDS: readonly string[] = HARNESSES.map((h) => h.id);
-const squash = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-/** The shipped harness a name is, however it is written (`Claude Code`, `claude-code`, `claudecode`). */
+/** The shipped harness a name is, however it is written (`Claude`, `Claude Code`, `claude-code`, `claudecode`). */
 export function shippedHarness(name: string): ShippedHarness | undefined {
-  const k = squash(name);
-  return HARNESSES.find((h) => squash(h.id) === k || squash(h.label) === k) ?? (k === "musecode" ? HARNESSES.find((h) => h.id === "muse") : undefined);
+  const id = harnessId(name);
+  return HARNESSES.find((h) => h.id === id);
 }
 
 /** The shipped ways a device reaches Pill, pill.link first (the owner's ruling: the default everywhere). */

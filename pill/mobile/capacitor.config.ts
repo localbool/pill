@@ -17,6 +17,10 @@ const config: CapacitorConfig = {
   },
   // Capacitor logs every plugin call with its arguments in debug builds by default: vault values among them.
   loggingBehavior: "none",
+  // Off: Capacitor 9.2's fold polyfill, which the web client does not use. On, it adds a JavaScript interface every frame
+  // on Android can call (a sandboxed HtmlView too), puts its script in every frame on iOS, and replaces
+  // `navigator.devicePosture` and `window.viewport.segments` with its own.
+  displayFeatures: { polyfill: false },
   ios: {
     // The app's own delegate (QuickApproveHandler) answers notification taps and lock-screen actions.
     handleApplicationNotifications: false,

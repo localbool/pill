@@ -267,6 +267,8 @@ html:not([data-u-width="full"]) .wk:not(.wk-ph):not(.wk-narrow)>.wk-app>.wk-pane
    link in a callout's title) still outrank it */
 .wk .wk-md a.wk-lnk:where(:not(.ech)),.wk .wk-md.pz-w [data-markdown=a]:where(:not(.ech)){color:var(--u-text);text-decoration:underline 1px;text-decoration-color:var(--u-text-2);text-underline-offset:3px}
 .wk .wk-md a.wk-lnk:where(:not(.ech)):hover,.wk .wk-md.pz-w [data-markdown=a]:where(:not(.ech)):hover{text-decoration-color:var(--u-text)}
+/* A link the hub offers no reference by (inline-composer.css): words here too, as strong as the rule above and after it */
+.wk .wk-md.pz-w [data-ref-off]{color:inherit;text-decoration:none}
 .wk .wk-md a.wk-lnk[data-missing]{color:var(--text-2);text-decoration-style:dashed;text-decoration-color:var(--text-2)}
 .wk .wk-md a.wk-lnk[data-missing]::after{content:"+";display:inline-block;margin-left:2px;font:var(--t-name);color:var(--text-2)}
 .wk .wk-md a.wk-lnk[data-missing]:hover{color:var(--text)}

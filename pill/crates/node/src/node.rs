@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::engine::{self, Engine, NotStarted, RunExtras, RunHook, StartAsk, StartGate, ToolServer};
 use crate::helpers::{Helpers, Question};
 use crate::link::Link;
-use crate::store::{CachedParent, Store, ThreadLine};
+use crate::store::{CachedParent, Store, ThreadLine, ThreadParent};
 use crate::threads::Threads;
 use crate::tools::Tools;
 use crate::{process, settings};
@@ -1812,7 +1812,8 @@ fn guard_http_servers(extras: &mut RunExtras) {
 ///
 /// Nor is it given a tool server of the machine's: each is a program the guest
 /// has not, its settings holding the thread's key (`PILL_TOOLS_KEY`), and Codex
-/// is told them in its first messages, which go into the VM as they are. What it
+/// is told them in its first messages, which go into the VM with no program in
+/// them changed (on Windows its paths alone are, `crate::vm::exec`). What it
 /// may reach, `vm-exec` names it by the egress proxy's address
 /// (`crate::vm::egress::mcp_plan`).
 ///
@@ -1876,8 +1877,11 @@ impl Shared {
 
     /// The nearest thread above `thread` (never itself) that runs in an
     /// Isolated VM; none where no thread up to the root does. An error where
-    /// that cannot be told (the store does not say, a thread above itself, or
-    /// more than [`MOST_ABOVE`] of them), which a caller takes as isolated.
+    /// that cannot be told (the store does not say, a thread above it has no
+    /// row here, as one forgotten before its helpers, a thread above itself,
+    /// or more than [`MOST_ABOVE`] of them), which a caller takes as isolated.
+    /// None too for a `thread` with no row here itself: nothing names it as
+    /// under another.
     ///
     /// The node knows what is above a helper its engine started
     /// (`helpers::new_helper_row`) alone: a thread the hub makes has no parent
@@ -1885,7 +1889,14 @@ impl Shared {
     pub(crate) fn isolated_ancestor(&self, thread: &pill_proto::ThreadId) -> Result<Option<pill_proto::ThreadId>, String> {
         let mut seen = std::collections::HashSet::from([thread.clone()]);
         let mut at = thread.clone();
-        while let Some(above) = self.store.thread_parent(&at).map_err(|err| format!("this machine's node could not read which thread is above {at} ({err:#})"))? {
+        loop {
+            let above = match self.store.thread_parent_lookup(&at).map_err(|err| format!("this machine's node could not read which thread is above {at} ({err:#})"))? {
+                ThreadParent::Missing if at != *thread => {
+                    return Err(format!("the thread {at} above {thread} is not on this machine: whether {thread} is under an Isolated VM cannot be told"));
+                }
+                ThreadParent::Missing | ThreadParent::None => return Ok(None),
+                ThreadParent::Some(above) => above,
+            };
             if self.is_vm_isolated(&above) {
                 return Ok(Some(above));
             }
@@ -1897,7 +1908,6 @@ impl Shared {
             }
             at = above;
         }
-        Ok(None)
     }
 
     /// Why `thread`, given no VM of its own, may run nothing on this machine,
@@ -1920,11 +1930,15 @@ impl Shared {
         self.isolated_ancestor(thread).map(|above| above.is_some())
     }
 
-    /// [`Shared::isolated_or_under_isolated`] from memory alone, never a wait
-    /// on the store: `Some(true)` too where that is an error for the threads
-    /// noted (one above itself, or too many), and `None`, never
-    /// `Some(false)`, where nothing is noted of `thread` or one above it. Only
-    /// the store can tell then.
+    /// [`Shared::isolated_or_under_isolated`] with each thread's parent read
+    /// from memory, never from the store, so never a wait on its `db`. Whether
+    /// each is in a VM is still looked at now, as `jobs::refusal` looks: the
+    /// VMs here, and the mark of one kept in
+    /// ([`crate::vm::VmManager::is_kept_in`]), a synchronous `lstat` on this
+    /// machine's disk for each thread in the line. `Some(true)` too where that
+    /// is an error for the threads noted (one above itself, or too many), and
+    /// `None`, never `Some(false)`, where nothing is noted of `thread` or one
+    /// above it. Only the store can tell then.
     pub(crate) fn isolated_or_under_isolated_cached(&self, thread: &pill_proto::ThreadId) -> Option<bool> {
         if self.is_vm_isolated(thread) {
             return Some(true);
@@ -1948,6 +1962,8 @@ impl Shared {
     /// VM or under a thread that does, or cannot be told to
     /// ([`Shared::isolated_or_under_isolated`], an error taken as isolated):
     /// what is above each is looked at once for all, and the store not asked.
+    /// A thread above one that is not among them is one not here, as
+    /// [`Shared::isolated_ancestor`] finds it: what is under it cannot be told.
     pub(crate) fn isolated_among(&self, threads: &[ThreadLine]) -> HashSet<ThreadId> {
         let lines: HashMap<&ThreadId, &ThreadLine> = threads.iter().map(|line| (&line.thread, line)).collect();
         // How many threads are above each; none for one isolated or untold.
@@ -1966,7 +1982,7 @@ impl Shared {
                     break None;
                 }
                 match lines.get(at).map(|line| &line.parent) {
-                    None | Some(Ok(None)) => {
+                    Some(Ok(None)) => {
                         above.insert(at, Some(0));
                         break Some(0);
                     }
@@ -1974,7 +1990,7 @@ impl Shared {
                         passed.push(at);
                         at = parent;
                     }
-                    Some(Err(_)) => break None,
+                    None | Some(Err(_)) => break None,
                 }
             };
             for under in passed.into_iter().rev() {
@@ -3860,11 +3876,13 @@ mod tests {
     }
 
     /// Where what is above a thread cannot be told (threads above each other,
-    /// too many, or a row that does not read), it is taken as isolated.
+    /// too many, or a row that does not read or is gone), it is taken as
+    /// isolated.
     #[test]
     fn a_thread_whose_line_cannot_be_told_is_taken_as_isolated() {
         let place = test_node::Place::new("line-untold");
         let shared = place.shared();
+        let beside = place.thread(&shared.store, "beside", None);
         let refused = |row: &crate::store::ThreadRow, what: &str| {
             assert!(shared.isolated_ancestor(&row.thread).is_err(), "{what}");
             assert!(shared.isolated_or_under_isolated(&row.thread).is_err(), "{what}");
@@ -3894,6 +3912,47 @@ mod tests {
         assert_eq!(shared.isolated_ancestor(&helper.thread), Ok(None));
         set_parent(&broken, "no thread's id");
         refused(&helper, "a row that does not read");
+
+        // A thread above it whose row is gone, kept in a VM above that or
+        // not: what was above the one gone is no longer known.
+        for isolated in [true, false] {
+            let parent = place.thread(&shared.store, "parent", None);
+            let middle = place.thread(&shared.store, "middle", Some(&parent));
+            let helper = place.thread(&shared.store, "helper", Some(&middle));
+            let deeper = place.thread(&shared.store, "deeper", Some(&helper));
+            if isolated {
+                shared.vm.keep_in(parent.thread.as_str()).unwrap();
+            }
+            let above = isolated.then(|| parent.thread.clone());
+            assert_eq!(shared.isolated_ancestor(&helper.thread), Ok(above));
+            shared.store.forget_thread(&middle.thread).unwrap();
+            for row in [&helper, &deeper] {
+                refused(row, &format!("the one between gone, isolated: {isolated}"));
+                let why = shared.isolated_ancestor(&row.thread).unwrap_err();
+                assert!(why.contains(middle.thread.as_str()) && why.contains("not on this machine"), "{why}");
+                assert_eq!(shared.start_refusal(&row.thread, None), Some(why.clone()), "it starts a run");
+                assert_eq!(shared.start_refusal(&beside.thread, Some(&row.thread)), Some(why), "a run is started in it");
+            }
+        }
+
+        // Its own parent gone: under a VM while that is kept in one, and not
+        // to be told once it is let out.
+        let parent = place.thread(&shared.store, "parent", None);
+        let helper = place.thread(&shared.store, "helper", Some(&parent));
+        shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        shared.store.forget_thread(&parent.thread).unwrap();
+        assert_eq!(shared.isolated_ancestor(&helper.thread), Ok(Some(parent.thread.clone())));
+        shared.vm.let_out(parent.thread.as_str()).unwrap();
+        refused(&helper, "its parent gone");
+        assert!(shared.start_refusal(&beside.thread, Some(&helper.thread)).is_some());
+
+        // One with no row itself is under none, as far as is known here.
+        let never: pill_proto::ThreadId = pill_proto::IdGen::new().id(1_700_000_000_000);
+        for thread in [&never, &parent.thread] {
+            assert_eq!(shared.isolated_ancestor(thread), Ok(None));
+            assert_eq!(shared.isolated_or_under_isolated(thread), Ok(false));
+            assert_eq!(shared.start_refusal(&beside.thread, Some(thread)), None);
+        }
 
         // As many above it as are looked at, and one more.
         let mut row = place.thread(&shared.store, "root", None);
@@ -3954,6 +4013,8 @@ mod tests {
         assert_eq!(cached(&deeper), Some(false), "let out");
         shared.store.forget_thread(&parent.thread).unwrap();
         assert_eq!(cached(&deeper), None, "the one above it forgotten");
+        assert!(shared.isolated_or_under_isolated(&deeper.thread).is_err(), "nor can the store tell");
+        assert_eq!(cached(&deeper), None, "and its look notes nothing of the one forgotten");
 
         // Opened again: nothing is noted yet.
         drop(shared);
@@ -4019,10 +4080,12 @@ mod tests {
         let broken = thread("broken", None);
         let below = thread("below", Some(&broken));
         set_parent(&broken, "no thread's id");
-        // Under a thread not here: one that ran in a VM, and one that did not.
+        // Under a thread not here, one that ran in a VM or one that did not, and
+        // one further under it: untold, whichever it was.
         let [gone_in, gone] = ["gone-in", "gone"].map(|name| thread(name, None));
         let orphan_in = thread("orphan-in", Some(&gone_in));
         let orphan = thread("orphan", Some(&gone));
+        let orphans_own = thread("orphans-own", Some(&orphan));
         for row in [&gone_in, &gone] {
             shared.store.forget_thread(&row.thread).unwrap();
         }
@@ -4033,8 +4096,8 @@ mod tests {
             row = thread(&format!("line-{n}"), Some(&row));
             if n < MOST_ABOVE { &mut free } else { &mut kept }.push(row.clone());
         }
-        kept.extend([own, first, second, under, broken, below]);
-        free.extend([above, beside, orphan]);
+        kept.extend([own, first, second, under, broken, below, orphan_in, orphan, orphans_own]);
+        free.extend([above, beside]);
 
         let check = |kept: &[crate::store::ThreadRow], free: &[crate::store::ThreadRow], when: &str| {
             let mut lines = shared.store.thread_folders_and_parents().unwrap();
@@ -4050,7 +4113,7 @@ mod tests {
                 lines.reverse();
             }
         };
-        let in_one = [inside.clone(), helper, deeper, orphan_in];
+        let in_one = [inside.clone(), helper, deeper];
         // No VM: what cannot be told is taken as isolated all the same.
         check(&kept, &[free.clone(), in_one.to_vec()].concat(), "with no VM");
         shared.vm.keep_in(inside.thread.as_str()).unwrap();

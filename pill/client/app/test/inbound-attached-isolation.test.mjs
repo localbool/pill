@@ -121,7 +121,7 @@ test("Thread: a settled message reads its block, Edit, Copy and the dictated mar
   assert.match(b, /if \(summary !== null\) return \{ kind: "sys", summary \};\s*return legacyChannel \? \{ kind: "me" \} : \{ kind: "sys", summary: SELF_SENT \};/);
   assert.match(b, /const \{ kind, summary \} = classify\(from, e\.via, threadId, rawText, legacyChannel\);/);
   // P1-2: the bubble drawn as sent reads its words by who sent the message it stands for, as its copy will.
-  assert.match(t, /const pBriefable = \(\) => mayCarryBrief\(p\(\)\);\s*const pAttachable = \(\) => mayCarryAttached\(\{ \.\.\.p\(\), kind: "me" \}\);\s*const pInline = \(\) => mayCarryInline\(\{ \.\.\.p\(\), kind: "me" \}\);\s*const pDictatable = \(\) => mayCarryDictated\(p\(\)\);/);
+  assert.match(t, /const pBriefable = \(\) => mayCarryBrief\(saidBy\(p\(\)\)\);\s*const pAttachable = \(\) => mayCarryAttached\(saidBy\(p\(\)\)\);\s*const pInline = \(\) => mayCarryInline\(saidBy\(p\(\)\)\);\s*const pDictatable = \(\) => mayCarryDictated\(saidBy\(p\(\)\)\);/);
   assert.match(t, /const briefed = \(\) => p\(\)\.id === pendingBriefId\(\) && pBriefable\(\);/);
   assert.match(t, /<Said\s+text=\{pBriefable\(\) \? stripBriefContext\(raw\(\)\)\.shown : raw\(\)\}\s+mentions=\{p\(\)\.mentions\}\s+thread=\{props\.id\}\s+messageable=\{messageable\(\)\}\s+allowAttached=\{pAttachable\(\)\}\s+allowInline=\{pInline\(\)\}\s+allowDictated=\{pDictatable\(\)\}\s+\/>/);
   assert.match(t, /<BriefedWords\s+brief=\{b\(\)\}\s+target=\{briefDeliverable\(raw\(\)\)\}\s+mentions=\{p\(\)\.mentions\}\s+thread=\{props\.id\}\s+messageable=\{messageable\(\)\}\s+allowAttached=\{pAttachable\(\)\}\s+allowInline=\{pInline\(\)\}\s+allowDictated=\{pDictatable\(\)\}/);
@@ -409,9 +409,13 @@ test("#44299 wiring: every screen gates a block, inline chips and the dictated m
   assert.match(t, /<Said text=\{props\.turn\.text\} mentions=\{props\.turn\.mentions\} thread=\{props\.thread\} messageable=\{props\.messageable\} allowAttached=\{props\.turn\.attached === true\} allowDictated=\{false\} files=\{props\.turn\.files\} filesLast \/>/);
   // An agent's folded line: no dictation read off, its block only where it may be.
   assert.match(t, /const previewOf = \(text: string, allowAttached = true, allowInline = true\) => \{\s*const read = withoutCitations\(\(allowAttached \? readAttached\(text\)\?\.words : undefined\) \?\? text\);\s*const words = allowInline \? pastesAsLabels\(read\) : read;/);
-  // The Turn Scrubber's landmarks.
-  assert.match(t, /const cut = mayCarryBrief\(t\) \? stripBriefContext\(asked\)\.shown : asked;\s*const attached = mayCarryAttached\(t\) \? readAttached\(cut\) : null;/);
-  assert.match(t, /withoutCitations\(mayCarryDictated\(t\) \? withoutSpoken\(said\) : said\)/);
+  // The Turn Scrubber's landmarks, and the prompt docked over its answer (promptWords.ts): each turn read by its own sender.
+  assert.match(t, /const w = prompts\.read\(t, attachedAsk\(\)\);/);
+  const w = code(src("thread/promptWords.ts"));
+  assert.match(w, /const inline = mayCarryInline\(t\);/);
+  assert.match(w, /if \(!inline\) return \{ words: own, asks: false \};/);
+  assert.match(w, /const cut = mayCarryBrief\(t\) \? stripBriefContext\(asked\)\.shown : asked;\s*const attached = mayCarryAttached\(t\) \? readAttached\(cut\) : null;/);
+  assert.match(w, /withoutCitations\(mayCarryDictated\(t\) \? withoutSpoken\(said\) : said\)/);
   // The Thread Assets drawer is told who sent each message.
   assert.match(t, /return \{ kind: t\.kind, key: t\.key, at: t\.at, text: t\.text, files: t\.files, from: t\.from, \.\.\.\(via \? \{ via \} : \{\}\), \.\.\.\(typeof t\.attached === "boolean" \? \{ attached: t\.attached \} : \{\}\) \};/);
   // N5: the hub's page of the member's messages keeps where each came in and whether `send_attached` wrote it.

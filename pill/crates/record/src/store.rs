@@ -4402,6 +4402,15 @@ impl SqliteStore {
         self.reading(wall_clock(), |ctx| hub::no_model_resolves(ctx, thread))
     }
 
+    /// Whether `thread`'s next turn would have neither a model nor a harness
+    /// to start in: its own, its role's, the workspace's default and the
+    /// hub's pick all name none. Narrower than
+    /// [`SqliteStore::no_model_resolves`], which a model that is named and
+    /// cannot run counts for too.
+    pub fn nothing_to_run_on(&self, thread: &ThreadId) -> Result<bool, StoreError> {
+        self.reading(wall_clock(), |ctx| hub::nothing_to_run_on(ctx, thread))
+    }
+
     /// A reducer's view of the record as it is, for reads only: nothing
     /// can be written through a `&Ctx`, and ids it would make are thrown
     /// away.
@@ -4765,6 +4774,13 @@ impl SqliteStore {
     /// which version that is. A page it may not see is refused as not there.
     pub fn sidebar_page_read(&self, actor: &Actor, args: &SidebarPageReadArgs, now: Millis) -> Result<(serde_json::Value, String, u32), StoreError> {
         refusable(crate::sidebar_page::read(&self.conn, actor, args, now))
+    }
+
+    /// Whether a chip may name a sidebar page to `actor`, past the projects
+    /// and walls its caller weighs: as a message's reference to it is held
+    /// (`reduce::attach`).
+    pub fn sidebar_page_named_to(&self, actor: &Actor, page: &SidebarPage) -> Result<bool, StoreError> {
+        refusable(crate::sidebar_page::named_to_actor(&self.conn, actor, page))
     }
 
     /// What went wrong when a sidebar page ran (`sidebar_page.diagnostics`).
@@ -8940,6 +8956,8 @@ mod open_threads_tests {
         assert_eq!((of(10).summary.has_non_hub_revision, of(10).summary.latest_reason), (false, Some(RegReason::Initial)));
         assert_eq!((of(11).summary.has_non_hub_revision, of(11).summary.latest_reason), (true, Some(RegReason::Update)));
         assert_eq!(of(12).summary.latest_reason, Some(RegReason::Finish));
+        // Every revision says the same here: a description is its first's.
+        assert_eq!([10, 11, 12, 20, 21].map(|n| of(n).summary.has_non_hub_desc), [false, false, false, true, false]);
         assert_eq!((of(13).registration.clone(), of(13).summary), (None, Default::default()), "never registered");
         assert_eq!((of(19).registration.is_some(), of(19).summary), (true, Default::default()), "registered, no revision kept");
         assert_eq!(of(11).registration.as_ref().unwrap().focus_paths, ["src/b.rs", "src/c.rs"]);

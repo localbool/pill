@@ -2711,7 +2711,9 @@ async fn answer_channels_catalog(record: &Record, sight: Box<Sight>, name: &str,
 /// `entities.resolve`, for [`read_seen_here`].
 async fn answer_entities_resolve(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, actor: &Actor, name: &str, args: Value) -> Result<Value, String> {
     let asked: pill_proto::reads::EntitiesResolveArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
-    built_on_heap(|| entities_resolve(record, *sight, actor.clone(), asked, with.transcripts)).await
+    // A View's own icon, only where this hub offers those: never said by one that does not, nor by one nobody asked.
+    let own_icons = with.way.is_some_and(|way| way.offers_feature(crate::sidebar_pages::VIEW_BADGES_FEATURE));
+    built_on_heap(|| entities_resolve(record, *sight, actor.clone(), asked, with.transcripts, own_icons)).await
 }
 
 /// `plugins.available`, for [`read_seen_here`].
@@ -6801,6 +6803,18 @@ pub(crate) fn sees_routine_in(store: &SqliteStore, sight: &Sight, row: &pill_pro
     }
 }
 
+/// What every id of one `entities.resolve` is resolved with.
+#[derive(Clone, Copy)]
+struct Resolving<'a> {
+    sight: &'a Sight,
+    actor: &'a Actor,
+    /// When each project's threads were last remembered; none for the member.
+    memory: Option<&'a HashMap<ProjectId, Option<pill_proto::Millis>>>,
+    live: &'a HashMap<ThreadId, crate::transcripts::ThreadView>,
+    /// Whether a View's own icon is told: only where the hub offers those.
+    own_icons: bool,
+}
+
 /// One id as `sight` sees it: none when it is not there or not seen, the
 /// same either way.
 ///
@@ -6809,17 +6823,10 @@ pub(crate) fn sees_routine_in(store: &SqliteStore, sight: &Sight, row: &pill_pro
 /// `behind_about` is the whole record as a thread's count of an item's
 /// waiters reads it ([`item_behind_seen`]): read on the first item that
 /// needs it, and kept for the rest of the call's ids.
-fn resolve_one(
-    store: &SqliteStore,
-    sight: &Sight,
-    actor: &Actor,
-    memory: Option<&HashMap<ProjectId, Option<pill_proto::Millis>>>,
-    live: &HashMap<ThreadId, crate::transcripts::ThreadView>,
-    behind_about: &mut Option<About>,
-    id: &str,
-) -> Result<Option<Value>, StoreError> {
+fn resolve_one(store: &SqliteStore, with: Resolving<'_>, behind_about: &mut Option<About>, id: &str) -> Result<Option<Value>, StoreError> {
     use pill_proto::attach::RefKind;
     use pill_proto::*;
+    let Resolving { sight, actor, memory, live, own_icons } = with;
     let Some(kind) = RefKind::of_id(id) else { return Ok(None) };
     // Whether what a thread or a task owns is seen: as the thread is (and
     // its project), else as the task's project, else as the workspace's.
@@ -7004,6 +7011,17 @@ fn resolve_one(
                 _ => None,
             }
         }
+        RefKind::View => {
+            let Ok(key) = SidebarPageId::parse(id) else { return Ok(None) };
+            match store.find::<SidebarPage>(key.as_str())? {
+                // By its sidebar (a project's, or Home's), and never a pin
+                // whose deliverable or doc the caller does not see.
+                Some(row) if row.project.as_ref().map_or(sight.sees_unowned(), |p| sight.sees_project(p)) && store.sidebar_page_named_to(actor, &row)? => {
+                    Some((row.shown_title().to_owned(), row.project.clone(), Some(row.status.as_str().to_owned()), detail::view(&row, own_icons, sight.thread.is_none())))
+                }
+                _ => None,
+            }
+        }
     };
     match found {
         Some((title, project, state, extra)) => Ok(Some(entity(kind, id, title, project, state, extra, store)?)),
@@ -7016,7 +7034,7 @@ fn resolve_one(
 /// what is not there or not seen is left out, the same either way. A
 /// thread's last line and time are told as `record.rows` tells them: as the
 /// transcripts hold them now.
-async fn entities_resolve(record: &Record, sight: Sight, actor: Actor, asked: pill_proto::reads::EntitiesResolveArgs, transcripts: Option<&crate::transcripts::Transcripts>) -> Result<Value, String> {
+async fn entities_resolve(record: &Record, sight: Sight, actor: Actor, asked: pill_proto::reads::EntitiesResolveArgs, transcripts: Option<&crate::transcripts::Transcripts>, own_icons: bool) -> Result<Value, String> {
     let most = pill_proto::reads::ENTITIES_RESOLVE_MOST;
     if asked.ids.len() > most {
         return Err(format!("{} ids; at most {most} at once", asked.ids.len()));
@@ -7042,8 +7060,9 @@ async fn entities_resolve(record: &Record, sight: Sight, actor: Actor, asked: pi
             // The whole record, read at most once, for a thread's count of
             // what waits behind the items it resolves.
             let mut behind_about: Option<About> = None;
+            let with = Resolving { sight: &sight, actor: &actor, memory: memory.as_ref(), live: &live, own_icons };
             for id in &ids {
-                if let Some(found) = resolve_one(store, &sight, &actor, memory.as_ref(), &live, &mut behind_about, id)? {
+                if let Some(found) = resolve_one(store, with, &mut behind_about, id)? {
                     entities.insert(id.clone(), found);
                 }
             }
@@ -12397,7 +12416,7 @@ mod sight_among_parity {
         let every = |collection| rows_of(store, collection).unwrap();
         let one = |collection, id: &str| every(collection).into_iter().filter(|one| one["id"] == id).collect::<Vec<_>>();
         let has = |rows: Vec<Value>, id: &str| rows.iter().any(|one| one["id"] == id);
-        let resolved = |id: &str| resolve_one(store, &whole, &actor, None, &HashMap::new(), &mut None, id).unwrap().is_some();
+        let resolved = |id: &str| resolve_one(store, Resolving { sight: &whole, actor: &actor, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, id).unwrap().is_some();
         let ask_row = store.find::<pill_proto::Ask>(&left.ask).unwrap().unwrap();
         // Of a sight told of only the threads the rows name, as the hub's
         // advisories read asks.
@@ -12585,7 +12604,7 @@ mod sight_among_parity {
                 assert!(!seer.thread(worker) && !seer.about_seen(&json!({ "thread": worker })), "{who}");
                 assert_eq!(seer.see(RowCollection::Wakes, json!({ "id": "wak_01JD0000000000000000000001", "target": { "kind": "thread", "thread": worker } })), None, "{who}");
                 assert!(!seer.source_seen(&json!({ "kind": "thread", "thread": worker })), "{who}");
-                assert!(resolve_one(&r.store, &sight, &Actor::Thread { thread: sight.thread.as_ref().unwrap().id.clone() }, None, &HashMap::new(), &mut None, worker).unwrap().is_none(), "{who}");
+                assert!(resolve_one(&r.store, Resolving { sight: &sight, actor: &Actor::Thread { thread: sight.thread.as_ref().unwrap().id.clone() }, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, worker).unwrap().is_none(), "{who}");
             }
         }
 
@@ -12734,7 +12753,7 @@ mod sight_among_parity {
                     assert_eq!((&entry.thread, &entry.thread_title), (&None, &None), "{who} is told a thread that is gone");
                 }
                 assert!(!at_home.iter().any(|entry| &entry.id == id), "{who}: {id} is filed at Home");
-                let chip = resolve_one(&r.store, &by.0, &by.1, None, &HashMap::new(), &mut None, id).unwrap().unwrap_or_else(|| panic!("{who}: {id} resolves"));
+                let chip = resolve_one(&r.store, Resolving { sight: &by.0, actor: &by.1, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, id).unwrap().unwrap_or_else(|| panic!("{who}: {id} resolves"));
                 assert_eq!(chip["project"], launch.as_str(), "{who}: {chip}");
             }
             // The rows of one project, as `record.rows` narrows them.
@@ -12750,7 +12769,7 @@ mod sight_among_parity {
                 let all = history(&r, &by, json!({ "limit": 100 }));
                 for id in [&behind.ask, &behind.notice, &behind.about, &removed.ask, &removed.notice, &removed.about] {
                     assert!(!all.iter().any(|entry| &entry.id == id), "{who} is told {id}");
-                    assert!(resolve_one(&r.store, &by.0, &by.1, None, &HashMap::new(), &mut None, id).unwrap().is_none(), "{who} is told {id}");
+                    assert!(resolve_one(&r.store, Resolving { sight: &by.0, actor: &by.1, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, id).unwrap().is_none(), "{who} is told {id}");
                 }
             }
         }
@@ -12760,7 +12779,7 @@ mod sight_among_parity {
         let all = history(&r, &by, json!({ "limit": 100 }));
         for id in in_launch.into_iter().chain([&pinned]) {
             assert!(!all.iter().any(|entry| &entry.id == id), "a sealed thread is told {id}");
-            assert!(resolve_one(&r.store, &by.0, &by.1, None, &HashMap::new(), &mut None, id).unwrap().is_none(), "a sealed thread is told {id}");
+            assert!(resolve_one(&r.store, Resolving { sight: &by.0, actor: &by.1, memory: None, live: &HashMap::new(), own_icons: false }, &mut None, id).unwrap().is_none(), "a sealed thread is told {id}");
         }
 
         // The pins themselves, as `deliverables.pins` reads them.
@@ -16340,7 +16359,7 @@ mod rows_by_key {
                     }
                 }
                 assert!(rows.windows(2).all(|two| two[0] == two[1]), "{rows:?}");
-                let card = entities_resolve(record, sight, actor, serde_json::from_value(json!({ "ids": [thread] })).unwrap(), Some(transcripts)).await.unwrap();
+                let card = entities_resolve(record, sight, actor, serde_json::from_value(json!({ "ids": [thread] })).unwrap(), Some(transcripts), false).await.unwrap();
                 let (row, card) = (rows.remove(0), card["entities"][thread.as_str()].clone());
                 assert_eq!((card.get("last_line"), card.get("last_at")), (row.get("last_line"), row.get("last_at")), "the card: {card}, the row: {row}");
                 row
@@ -17078,6 +17097,7 @@ mod check_in_state_cap {
             held: None,
             lanes: vec!["hub".into()],
             conflict: None,
+            worker_conflict: None,
             handed_back: None,
             hold_note: None,
             noted: false,

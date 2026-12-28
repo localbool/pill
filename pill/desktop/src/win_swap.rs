@@ -256,13 +256,16 @@ pub fn gave_up() -> bool {
 /// As Pill starts, the one copy, before its hub: a swap that was cut short is
 /// undone first, by the helper, which gets the lock and opens Pill again; then
 /// this one is to end, and answers none. Else what earlier swaps left behind
-/// is swept, and `guard` is given back.
+/// is swept, the helper's name in `RunOnce` too, and `guard` is given back.
 pub fn at_start(data: &Path, guard: Guard) -> Option<Guard> {
     let Some(target) = std::env::current_exe().ok().and_then(|exe| folder_of(&exe)) else { return Some(guard) };
     let old = old_of(&target);
     let say = |line: String| crate::hub::say(data, &format!("shell update: {line}"));
     match swap_dir::standing(&target, &old) {
-        Ok(Standing::Settled) => swap_dir::sweep(&target, &old),
+        Ok(Standing::Settled) => {
+            swap_dir::sweep(&target, &old);
+            forget_recovery(data, RUN_ONCE_KEY);
+        }
         Ok(Standing::Probation) => {}
         Ok(Standing::Unsettled) if gave_up() => say("an update that was cut short could not be undone; no other goes in until it is".into()),
         Ok(Standing::Unsettled) => {
@@ -280,6 +283,32 @@ pub fn at_start(data: &Path, guard: Guard) -> Option<Guard> {
         Err(why) => say(why),
     }
     Some(guard)
+}
+
+/// The line in `RunOnce` that has the helper `exe` undo what was cut short.
+fn recover_line(exe: &Path) -> String {
+    format!("\"{}\" {RECOVER}", exe.display())
+}
+
+/// Whether `line` is [`recover_line`]'s for the helper in the folder `dir`.
+fn names_helper(line: &str, dir: &Path) -> bool {
+    let exe = line.strip_prefix('"').and_then(|line| line.strip_suffix(RECOVER)).and_then(|line| line.strip_suffix("\" ")).map(Path::new);
+    exe.is_some_and(|exe| exe.file_name().is_some_and(|name| name.eq_ignore_ascii_case(HELPER)) && exe.parent().is_some_and(|at| same_folder(at, dir)))
+}
+
+/// Takes the helper of `data` out of `RunOnce` (`key`) once nothing is left
+/// for it to undo: a swap that was cut short, then settled by what a person
+/// installed over it, leaves it named there. For whoever holds the
+/// single-instance lock, so no helper is at work. Kept whenever it may be
+/// needed: the app its job is about need not be the one that starts.
+fn forget_recovery(data: &Path, key: &str) {
+    let dir = helper_folder(data);
+    if !read_value(key, RUN_ONCE_VALUE).is_some_and(|line| names_helper(&line, &dir)) {
+        return;
+    }
+    if job_in(&dir).is_ok_and(|job| swap_dir::nothing_to_undo(&old_of(&job.target))) {
+        delete_value(key, RUN_ONCE_VALUE);
+    }
 }
 
 /// At the very start of `main`: does the helper's work when this process is
@@ -441,7 +470,7 @@ impl Job {
     /// there when it leaves a swap half done: the next sign-in tries again.
     fn guarded<T>(&self, work: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let exe = std::env::current_exe().map_err(|err| err.to_string())?;
-        write_value(RUN_ONCE_KEY, RUN_ONCE_VALUE, &format!("\"{}\" {RECOVER}", exe.display())).map_err(|err| format!("RunOnce: {err}"))?;
+        write_value(RUN_ONCE_KEY, RUN_ONCE_VALUE, &recover_line(&exe)).map_err(|err| format!("RunOnce: {err}"))?;
         let done = work();
         let old = old_of(&self.target);
         if swap_dir::journal(&old).is_none() || (swap_dir::on_probation(&old) && !swap_dir::put_back_asked(&old)) {
@@ -530,6 +559,7 @@ fn installed(mut child: Child, all: &Processes, within: Duration) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::System::Registry::RegDeleteTreeW;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("pill-win-swap-{name}-{}", std::process::id()));
@@ -669,6 +699,51 @@ mod tests {
         }
         assert_eq!(job_in(&helper_folder(&data)).unwrap().pid, 7);
         assert!(job_in(&dir.join("elsewhere")).err().unwrap().contains("another Pill"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Named in `RunOnce` still, though what it was to undo is settled: taken out, and never while there is anything to undo.
+    /// In a key of the test's own, never the person's `RunOnce`.
+    #[test]
+    fn the_helper_is_named_in_run_once_only_while_it_may_be_needed() {
+        struct Key(String);
+        impl Drop for Key {
+            fn drop(&mut self) {
+                // SAFETY: a NUL-terminated name, of the test's own key.
+                unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, wide(&self.0).as_ptr()) };
+            }
+        }
+        let dir = scratch("run-once");
+        let key = Key(format!(r"Software\pill-win-swap-test-{}", std::process::id()));
+        let (data, target, elsewhere) = (dir.join("data"), dir.join("Pill"), dir.join("elsewhere"));
+        let (helper, old) = (helper_folder(&data), old_of(&target));
+        for dir in [&helper, &old, &elsewhere] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let job = Job { pid: 7, data: data.clone(), target: target.clone(), relaunch: true, install: None };
+        std::fs::write(helper.join(JOB), serde_json::to_vec(&job).unwrap()).unwrap();
+        let ours = recover_line(&helper.join(HELPER));
+        // What `RunOnce` says after a start that found nothing to finish, having said `line` before.
+        let after = |line: &str| {
+            write_value(&key.0, RUN_ONCE_VALUE, line).unwrap();
+            forget_recovery(&data, &key.0);
+            read_value(&key.0, RUN_ONCE_VALUE)
+        };
+        for phase in ["moving", "installing", "swapped", "clearing", "no phase of ours"] {
+            std::fs::write(old.join("journal.json"), format!(r#"{{"phase":"{phase}","version":"1","to":"2"}}"#)).unwrap();
+            assert_eq!(after(&ours).as_deref(), Some(ours.as_str()), "{phase}");
+        }
+        std::fs::remove_file(old.join("journal.json")).unwrap();
+        // Another's, and one that says something else, are not this one's to take out.
+        for line in [recover_line(&elsewhere.join(HELPER)), recover_line(&helper.join("other.exe")), format!("{ours} --more"), helper.join(HELPER).display().to_string()] {
+            assert_eq!(after(&line).as_deref(), Some(line.as_str()));
+        }
+        assert_eq!(after(&ours), None);
+        assert_eq!(after(&ours.to_uppercase().replace(&RECOVER.to_uppercase(), RECOVER)), None, "however its path is written");
+        forget_recovery(&data, &key.0);
+        // With no job to read, nothing says that there is nothing to undo.
+        std::fs::remove_file(helper.join(JOB)).unwrap();
+        assert_eq!(after(&ours).as_deref(), Some(ours.as_str()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

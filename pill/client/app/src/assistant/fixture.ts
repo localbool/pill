@@ -590,7 +590,7 @@ function build(asked: FixtureOptions): Fixture {
         // As the hub: a pre-approval confirmed gives its own access and place, whatever the page had chosen.
         const p = r.maybe && a.confirm_preapproval ? find("preapproval", String(r.maybe)) : null;
         if (a.confirm_preapproval && !p) return no("No pre-approval matches this sender.");
-        if (p && a.preapproval && a.preapproval !== p.id) return no("who this may be has changed: look again");
+        if (p && a.preapproval && a.preapproval !== p.id) return no("this could be someone else now: look again");
         // Another place chosen beside the one shown is where they run; the pre-approval keeps its own.
         const instead = p && a.preapproval && a.runs_at ? String(a.runs_at) : null;
         if (p && targetGone(instead ?? String(p.runs_at), groups(), rows.place, rows.node)) return no("where they were to run is no longer available: choose another place for that pre-approval first");
@@ -796,7 +796,7 @@ function build(asked: FixtureOptions): Fixture {
         if (!r || r.state !== "waiting") return no("that request is not waiting");
         // Another took its place since the page read it.
         if (opts.claimMoves && r.maybe === APV_SARA) r.maybe = APV_SECOND;
-        if (a.preapproval && a.preapproval !== r.maybe) return no("who this may be has changed: look again");
+        if (a.preapproval && a.preapproval !== r.maybe) return no("this could be someone else now: look again");
         r.match_dismissed = true;
         return yes;
       }

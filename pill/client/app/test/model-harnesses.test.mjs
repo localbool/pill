@@ -281,9 +281,9 @@ test("a row names its harness always, and the provider only for OpenCode and Pi,
   const of = (name, h) => M.rowFace(named(name), h, accounts, auth(h));
   assert.deepEqual(of("lyber-large", "opencode"), { harness: "opencode", name: "OpenCode", provider: "Lyber" });
   assert.deepEqual(of("zen-small", "pi"), { harness: "pi", name: "Pi", provider: "OpenCode Zen" });
-  assert.deepEqual(of("zen-small", "claude-code"), { harness: "claude-code", name: "Claude Code", provider: null });
+  assert.deepEqual(of("zen-small", "claude-code"), { harness: "claude-code", name: "Claude", provider: null });
   assert.deepEqual(of("ag/gemini-4-neon-high", "antigravity"), { harness: "antigravity", name: "Antigravity", provider: null });
-  assert.deepEqual(of("gpt-6-sol", "codex"), { harness: "codex", name: "Codex", provider: null });
+  assert.deepEqual(of("gpt-6-sol", "codex"), { harness: "codex", name: "ChatGPT", provider: null });
   // A model nothing serves: OpenCode's row has no provider to name.
   assert.deepEqual(M.rowFace(model("bare"), "opencode", accounts, authsFor({})("opencode")), { harness: "opencode", name: "OpenCode", provider: null });
   // A custom provider added with no label of its own: its name, not the preset's.
@@ -306,8 +306,8 @@ test("rows come harness by harness in the order given, each model once per harne
   const keys = rows.map((r) => `${r.harness}/${r.model.name}`);
   assert.equal(new Set(keys).size, keys.length);
   assert.ok(rows.every((r) => r.harness), "no row without a harness");
-  assert.equal(M.harnessLabel("Claude Code"), "Claude Code");
-  assert.equal(M.harnessLabel("muse"), "Muse Code");
+  assert.equal(M.harnessLabel("Claude"), "Claude");
+  assert.equal(M.harnessLabel("muse"), "Muse");
   assert.equal(M.harnessLabel("hermes"), "hermes");
 });
 

@@ -1245,6 +1245,15 @@ fn every_refusal_is_a_fixed_line_with_its_code() {
         assert!(said.starts_with(&format!("{}: ", error.code())) && said.len() < 120, "{said}");
         assert!(!said.chars().any(|c| c.is_ascii_digit()), "no number of any card: {said}");
     }
+    // One code, which every hub gives back, each with words of its own: to
+    // look again first, with `focused` for a window that never shows a field;
+    // or to type it in front.
+    for (error, does) in [(FillError::CuaUnread, "look again once loaded"), (FillError::CuaBehind, "`delivery_mode: \"foreground\"`")] {
+        let said = error.said();
+        assert_eq!((fill_error_code(Some(&said)), is_pre_entry_fill_error(Some(&said))), (Some("cua_bad_target"), true));
+        assert!(said != FillError::CuaBadTarget.said() && said.contains(does) && said.len() < 120, "{said}");
+        assert!(!said.chars().any(|c| c.is_ascii_digit()), "{said}");
+    }
 }
 
 // ------------------------------------------------------- a login (VS-1)

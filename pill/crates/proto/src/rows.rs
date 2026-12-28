@@ -2681,6 +2681,36 @@ pub enum Holder {
     None,
 }
 
+/// How a [`Holder`] is said in words, for an error.
+pub const HOLDER_WORDS: &str = "`agent` (any role), `rol_...` (an agent of that role), `mem_...`, `none`, `outside:<who>`, `system:<name>` or `time:<ms>`";
+
+/// A holder said in words ([`HOLDER_WORDS`]), as `item_file` and `item_hold`
+/// take it beside the object it is stored and answered as.
+impl std::str::FromStr for Holder {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        let named = |rest: &str| match rest.trim() {
+            "" => Err(format!("`{text}` names nobody: a holder is {HOLDER_WORDS}")),
+            name => Ok(name.to_owned()),
+        };
+        match text.split_once(':') {
+            Some(("outside", who)) => return Ok(Holder::Outside { who: named(who)? }),
+            Some(("system", name)) => return Ok(Holder::System { name: named(name)? }),
+            Some(("time", until)) => return until.trim().parse::<Millis>().map(|until| Holder::Time { until }).map_err(|_| format!("`{text}` is no time: say `time:<ms>`, in ms since 1970")),
+            _ => {}
+        }
+        match text {
+            "agent" => Ok(Holder::Agent { role: None }),
+            "none" => Ok(Holder::None),
+            _ if text.starts_with(RoleId::PREFIX) => RoleId::parse(text).map(|role| Holder::Agent { role: Some(role) }).map_err(|e| e.to_string()),
+            _ if text.starts_with(MemberId::PREFIX) => MemberId::parse(text).map(|member| Holder::Member { member }).map_err(|e| e.to_string()),
+            _ => Err(format!("`{text}` is no holder: say {HOLDER_WORDS}")),
+        }
+    }
+}
+
 impl Holder {
     pub fn kind(&self) -> &'static str {
         match self {
@@ -2713,6 +2743,30 @@ pub enum ClosesOn {
     },
     /// The holder says so, with a note.
     Manual,
+}
+
+/// How a [`ClosesOn`] is said in words, for an error.
+pub const CLOSES_ON_WORDS: &str = "`manual`, `answer`, `ask_...` (that ask's answer), `event:<pattern>` or `check:<name>`";
+
+/// What proves an item done said in words ([`CLOSES_ON_WORDS`]), as
+/// `item_file` takes it beside the object it is stored and answered as.
+impl std::str::FromStr for ClosesOn {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        match text.split_once(':') {
+            Some(("event", pattern)) if !pattern.trim().is_empty() => return Ok(ClosesOn::Event { pattern: pattern.trim().to_owned() }),
+            Some(("check", name)) if !name.trim().is_empty() => return Ok(ClosesOn::Check { name: name.trim().to_owned(), version: None }),
+            _ => {}
+        }
+        match text {
+            "manual" => Ok(ClosesOn::Manual),
+            "answer" => Ok(ClosesOn::Answer { ask: None }),
+            _ if text.starts_with(AskId::PREFIX) => AskId::parse(text).map(|ask| ClosesOn::Answer { ask: Some(ask) }).map_err(|e| e.to_string()),
+            _ => Err(format!("`{text}` proves nothing done: say {CLOSES_ON_WORDS}")),
+        }
+    }
 }
 
 /// The kinds of proof an item can close on.
@@ -2862,6 +2916,30 @@ pub enum WaitOn {
     Needs {
         of: Needs,
     },
+}
+
+/// How a [`WaitOn`] is said in words, for an error.
+pub const WAIT_ON_WORDS: &str = "`itm_...` (that item's close), `hld_...`, `event:<pattern>` or `time:<ms>`";
+
+/// What a wait is on said in words ([`WAIT_ON_WORDS`]), as `item_file`'s
+/// `waits_on` takes one beside the object; capacity and health are said as
+/// objects alone.
+impl std::str::FromStr for WaitOn {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        match text.split_once(':') {
+            Some(("event", pattern)) if !pattern.trim().is_empty() => return Ok(WaitOn::Event { pattern: pattern.trim().to_owned() }),
+            Some(("time", at)) => return at.trim().parse::<Millis>().map(|at| WaitOn::Time { at }).map_err(|_| format!("`{text}` is no time: say `time:<ms>`, in ms since 1970")),
+            _ => {}
+        }
+        match text {
+            _ if text.starts_with(ItemId::PREFIX) => ItemId::parse(text).map(|item| WaitOn::Item { item }).map_err(|e| e.to_string()),
+            _ if text.starts_with(HoldId::PREFIX) => HoldId::parse(text).map(|hold| WaitOn::Hold { hold }).map_err(|e| e.to_string()),
+            _ => Err(format!("`{text}` is nothing to wait on: say {WAIT_ON_WORDS}, or `{{\"on\": ...}}` as `item_wait` takes it")),
+        }
+    }
 }
 
 /// A place, an account or a connection of any kind; the hub checks its health.
@@ -3478,8 +3556,11 @@ pub struct Item {
     /// The note it was last handed on with (`item.hold`, trimmed; none when
     /// that hold gave none): what the next run is told, and what the
     /// check-in says of an item held back from the hub. Cleared once it is
-    /// claimed, released, closed or dropped. Left out (a row from before
-    /// it was kept, or none): the hub reads the newest hold's event.
+    /// claimed, released, closed or dropped, and, where it says the item
+    /// was placed (Hive's or the member's word on one that is Hive's to
+    /// place), once the last thing it waits on, or its hold until a time,
+    /// is over. Left out (a row from before it was kept, or none): the hub
+    /// reads the newest hold's event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_note: Option<String>,
     /// The routine whose run filed it or handed it on last (invariant 9):
@@ -6717,9 +6798,13 @@ pub struct Thread {
     /// left of it in the VM, or until its parent on a machine gives it, idle,
     /// a task there. A row written before it was kept says none, but for a
     /// turn still in the VM then: named as it ends. On a helper started, or
-    /// given a task, by a parent held to an Isolated VM, that parent's turn
-    /// (or none known, all zeros), not one of its own: its parent's harness
-    /// runs it there, and the hub places it nowhere.
+    /// given a task, by a parent held to an Isolated VM too, whose harness runs
+    /// it there, and the hub places it nowhere: its own turn, once it is given
+    /// one by a later task or its harness begins one, for what it starts in
+    /// that turn, and any other as it ends; its parent's (or none known, all
+    /// zeros) as it is made, until its first run is over, and while it has none
+    /// of its own. And on one the hub placed on that VM's host, as the parent's
+    /// turn that held it there says so no more: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_placed_in_vm: Option<TurnId>,
     /// The node the hub said it placed the turn running now, or the last

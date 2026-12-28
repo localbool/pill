@@ -27,10 +27,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 async function openClaudeCode(app, phone) {
   await app.run(LAYER);
   await app.run(`(location.hash = '#/settings/models', true)`);
-  const cc = `[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent === 'Claude Code')`;
+  const cc = `[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent === 'Claude')`;
   await app.until(`!!${cc}`, 15_000);
   await app.run(`${cc}.click()`);
-  await app.until(`document.querySelector('.us-page #us-t')?.textContent.trim() === 'Claude Code' && !!document.querySelector('.us-page .hx-page')`, 15_000);
+  await app.until(`document.querySelector('.us-page #us-t')?.textContent.trim() === 'Claude' && !!document.querySelector('.us-page .hx-page')`, 15_000);
   if (phone) await sleep(250);
 }
 

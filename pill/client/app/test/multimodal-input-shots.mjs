@@ -185,7 +185,7 @@ try {
       await paste("Encode this ", [VIDEO, PDF, PICTURE]);
       await app.until(`${kept(3)} && !!document.querySelector('#msg .icth')`, 30_000);
       const c = await app.run(CHIPS);
-      await shoot(vp, mode, "composer-codex", `document.querySelector('form.comp')`, [[`the video and the PDF by path on Codex, never the picture (${J(c)})`, eq(c.map(([k, , t, by]) => [k, /, sent by path$/.test(t), by]), [["video", true, "by path"], ["pdf", true, "by path"], ["picture", false, ""]])], await lines(vp)]);
+      await shoot(vp, mode, "composer-codex", `document.querySelector('form.comp')`, [[`the video and the PDF by path on ChatGPT, never the picture (${J(c)})`, eq(c.map(([k, , t, by]) => [k, /, sent by path$/.test(t), by]), [["video", true, "by path"], ["pdf", true, "by path"], ["picture", false, ""]])], await lines(vp)]);
       // A chip opens its file in review, as before.
       await app.run(`(document.querySelector('#msg .ich[data-file=video]').click(), true)`);
       const opened = await app.until(`(document.querySelector('video')?.readyState ?? 0) >= 2 && !document.querySelector('video').error`, 15_000).then(() => true, () => false);

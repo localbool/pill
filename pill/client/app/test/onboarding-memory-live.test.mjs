@@ -67,12 +67,12 @@ test("Claude Code, Codex, its archive and a T3 Code home: found, imported with o
     await app.run(`(__pill.onboarding.open('memory'), true)`);
     await app.until(`document.querySelectorAll('.ofl-mem > li').length === 3`, 10_000);
     const list = () => app.run(`[...document.querySelectorAll('.ofl-mem > li')].map((li) => [li.querySelector('.nm').textContent.trim(), li.querySelector('.st2').textContent.trim(), li.querySelector('.ok')?.textContent.trim() ?? ''])`);
-    assert.deepEqual(await list(), [["Claude Code", "1 session", ""], ["Codex", "2 sessions", ""], ["Codex", "T3 Code · 1 session", ""]]);
+    assert.deepEqual(await list(), [["Claude", "1 session", ""], ["ChatGPT", "2 sessions", ""], ["ChatGPT", "T3 Code · 1 session", ""]]);
     assert.equal(await app.run(`document.querySelector('.ofl-note').textContent.trim()`), "Includes T3 Code. New ones are added as you work.");
     await new Promise((r) => setTimeout(r, 800));
     await app.run(`(document.querySelector('.ofl-acts .onb-btn.pri').click(), true)`);
     await app.until(`[...document.querySelectorAll('.ofl-mem .ok')].filter((e) => e.textContent.trim() === 'Imported').length === 3`, 90_000).catch(async (e) => assert.fail(`${e.message}: ${J(await list())} ${J(rows(app.hub, "source"))}`));
-    assert.deepEqual(rows(app.hub, "source").map((s) => [s.name.replace(/ on .*/, ""), s.path]).sort(), [["Claude Code", "~/.claude/projects"], ["Codex", "~/.codex/sessions"], ["Codex (T3 Code)", "~/t3 homes/codex/sessions"], ["Codex archive", "~/.codex/archived_sessions"]].sort());
+    assert.deepEqual(rows(app.hub, "source").map((s) => [s.name.replace(/ on .*/, ""), s.path]).sort(), [["Claude", "~/.claude/projects"], ["ChatGPT", "~/.codex/sessions"], ["ChatGPT (T3 Code)", "~/t3 homes/codex/sessions"], ["ChatGPT archive", "~/.codex/archived_sessions"]].sort());
 
     for (const [whose, words] of Object.entries(SAID)) {
       let hit = false;

@@ -338,6 +338,8 @@
 button.acb{cursor:pointer}
 button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border-radius:999px}
 .acs.sent .acb{padding-right:10px}
+/* One the hub offers no reference to: its name, as words */
+.acp{min-width:0;color:var(--text);font:500 12px/18px var(--pd-sans);overflow-wrap:anywhere}
 .acw{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:24ch}
 .acm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:28ch;color:var(--text-2)}
 .chn .acw{font-family:var(--pd-mono);font-size:11.5px}
@@ -370,8 +372,11 @@ button.acb:focus-visible{outline:2px solid var(--text);outline-offset:2px;border
 .anw code{font:500 11.5px/18px var(--pd-mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:32ch}
 .anx{min-width:0;overflow-wrap:anywhere}
 .comp.drop{box-shadow:0 0 0 2px var(--text);border-radius:14px}
-.dpo{box-shadow:0 0 0 2px var(--text)!important;border-radius:10px}
-:root[data-dragging=ref] .rail button:not(.npr){transition:box-shadow .12s}
+/* A project (or Home) a reference is held over: its button a clear step of tone, the open one's too (app.css draws that one's
+   tile by five classes; this outweighs it). No line round it, but where High Contrast paints every tone alike. */
+.bd .app.r27>.rail>button.dpo.dpo{background:color-mix(in srgb,var(--text) 16%,var(--ground))}
+:root[data-dragging=ref] .rail button:not(.npr){transition:background-color .12s}
+@media (forced-colors:active){.bd .app.r27>.rail>button.dpo.dpo{outline:2px solid Highlight;outline-offset:2px}}
 
 /* The comment box: one look wherever a comment is written. */
 .cmb{display:grid;gap:6px;margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:12px;background:var(--panel)}

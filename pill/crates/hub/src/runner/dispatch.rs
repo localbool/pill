@@ -1349,6 +1349,7 @@ impl Runner {
             Ok(Some(row)) => row,
             // Gone, or the record stops: nothing to ask for.
             Ok(None) | Err(crate::record::RecordError::Stopped) => {
+                self.setups_held.remove(thread);
                 self.want_held.remove(thread);
                 self.gathering.remove(thread);
                 return false;
@@ -1362,6 +1363,9 @@ impl Runner {
         if moved_since(seen, &row) {
             return true;
         }
+        // Looked at afresh from here: held as a setup only if this finds it so.
+        // Until its row is read it stays held, for the next wake or sweep.
+        self.setups_held.remove(thread);
         // A member's message for a thread already waiting in the queue: it
         // waits for a person from now on, so it goes ahead of work nobody
         // waits on.
@@ -1440,6 +1444,37 @@ impl Runner {
         if self.want_held.get(thread).is_some_and(|held| held.message.as_deref().is_some_and(|message| message != first.id)) {
             self.want_held.remove(thread);
         }
+        // A new project's setup opening with nothing to run it on yet (no
+        // harness connected, no model picked): it waits in its queue, no
+        // turn asked for, so none fails and nothing is said to have. Kept
+        // apart from the refused (nothing was tried), it is asked for again
+        // by whatever may name something to run on
+        // ([`Runner::wake_setups_held`]) and by each stale sweep.
+        if ahead.is_none() {
+            let waits = Box::pin(self.setup_waits_for_a_model(&row, first)).await;
+            match waits {
+                Ok(true) => {
+                    self.setups_held.insert(thread.clone(), first.id.clone());
+                    self.want_held.remove(thread);
+                    self.gathering.remove(thread);
+                    return false;
+                }
+                Ok(false) => {}
+                // The record stops: nothing to ask for.
+                Err(crate::record::RecordError::Stopped) => {
+                    self.want_held.remove(thread);
+                    self.gathering.remove(thread);
+                    return false;
+                }
+                // Unread, it may have nothing to run on: read again shortly,
+                // never sent on to fail.
+                Err(crate::record::RecordError::Store(err) | crate::record::RecordError::Open(err)) => {
+                    let message = first.id.clone();
+                    Box::pin(self.hold_want(thread, Some(&message), &err)).await;
+                    return false;
+                }
+            }
+        }
         // What the record tells a thread gathers for a moment, so what
         // comes close together is one turn: once. Asking again for an
         // admission already held for this message never gathers again.
@@ -1500,6 +1535,35 @@ impl Runner {
             }
         }
         false
+    }
+
+    /// Whether `first`, all that `row` has queued, is the hub's opening of a
+    /// new project's setup discussion with nothing to run it on: nothing
+    /// named by the record, nor a harness of the hub's own. With anything
+    /// queued behind it (a member's message, an agent's), someone waits for
+    /// an answer: its turn is asked for, and says what is missing.
+    async fn setup_waits_for_a_model(&self, row: &Thread, first: &QueuedMessage) -> Result<bool, crate::record::RecordError> {
+        if !row.project_setup || row.queued.len() != 1 || self.config.harness.is_some() || !first.id.starts_with(pill_record::PROJECT_SETUP_OPENING) {
+            return Ok(false);
+        }
+        let id = row.id.clone();
+        self.record.read_fast(move |store| store.nothing_to_run_on(&id)).await
+    }
+
+    /// Something that may name what a held setup discussion runs on changed
+    /// ([`super::limits::may_end_a_setups_wait`]): each is asked for again,
+    /// and held again where it still has nothing. Not one whose project is
+    /// archived or stopped, as a reconcile leaves it: once a stopped one is
+    /// started again, the next stale sweep asks for its setup
+    /// ([`Runner::sweep_idle_thread`]).
+    pub(super) async fn wake_setups_held(&mut self) {
+        let held: Vec<ThreadId> = self.setups_held.keys().cloned().collect();
+        for thread in held {
+            let Some(row) = self.thread(&thread).await else { continue };
+            if !self.project_shut(&row).await {
+                Box::pin(self.want_as_read(&thread, None)).await;
+            }
+        }
     }
 
     /// Takes out of a thread's queue the message its node was handed, when
@@ -6335,6 +6399,9 @@ impl Runner {
         // Archived or parked: no failed message of its stays refused, so
         // brought back it runs as it would.
         self.unrefuse(thread);
+        // Nor does its setup wait for a model: brought back from the archive
+        // it is at rest, and no model connected starts it.
+        self.setups_held.remove(thread);
         // Nor does anything its earlier harnesses drained go on (NH-3).
         if !self.tokens.revoke_draining(thread).is_empty() {
             self.ask_again(thread);
@@ -6432,6 +6499,7 @@ impl Runner {
         self.requeue_tries.retain(|_, (of, _)| of != thread);
         self.clear_resume_wait(thread);
         self.unrefuse(thread);
+        self.setups_held.remove(thread);
         self.node_seq.remove(thread);
         self.refused_begun.remove(thread);
         self.signalled.remove(thread);
@@ -7767,18 +7835,20 @@ pub(super) fn remaining_gather_wait(queued: &[QueuedMessage], now: Millis, gathe
 /// Why a turn has no harness to start in, in words that say what its thread
 /// does name: its role's harness (`role_harness`) is passed over by a thread
 /// put on a model of its own (`chosen`), so a role that names one is never
-/// said to name none. `model`: what the turn would run on.
+/// said to name none. `model`: what the turn would run on. With neither a
+/// model nor a role's harness, as on a fresh install, there is nothing of its
+/// own to say: it says what to do instead.
 pub(super) fn no_harness_why(row: &Thread, role_harness: Option<&str>, model: Option<&str>) -> String {
     let why = match (row.chosen, row.role.is_some(), model, role_harness) {
+        (_, _, None, None) => return "there is no model to run it on. Connect a harness or pick a model".to_owned(),
         (true, _, Some(m), Some(h)) => format!("it chose model `{m}` without a harness (overriding its role's harness `{h}`), and `{m}` does not uniquely decide a harness"),
         (true, _, Some(m), None) => format!("it chose model `{m}` without a harness, and `{m}` does not uniquely decide a harness"),
-        (true, _, None, _) => "its chosen configuration names neither a harness nor a model that decides one".to_owned(),
+        (true, _, None, Some(_)) => "its chosen configuration names neither a harness nor a model that decides one".to_owned(),
         (false, true, Some(m), Some(h)) => format!("its role's harness `{h}` was not applied to model `{m}` and `{m}` does not uniquely decide another harness"),
         (false, true, None, Some(h)) => format!("its role's harness `{h}` could not be paired and no model decides another harness"),
         (false, true, Some(m), None) => format!("its role names none and model `{m}` does not uniquely decide one"),
-        (false, true, None, None) => "its role names none and it has no model to decide one".to_owned(),
         (false, false, Some(m), _) => format!("it has no role and model `{m}` does not uniquely decide a harness"),
-        (false, false, None, _) => "it has no role and no model to decide a harness".to_owned(),
+        (false, false, None, Some(_)) => "it has no role and no model to decide a harness".to_owned(),
     };
     format!("no harness is named for this thread: {why}")
 }

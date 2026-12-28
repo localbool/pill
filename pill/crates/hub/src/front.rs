@@ -170,10 +170,11 @@ const PUBLIC_JSON: [&str; 3] = ["/pill.json", "/healthz", "/whats-new.json"];
 ///   an address the app rebuilds from the document's id
 ///   (`deliverables/providerUrl.ts`). Those three paths alone: never
 ///   another of Google's pages (a Form), nor any other site. The app's
-///   static host (`public/_headers`) and the desktop app
-///   (`tauri.conf.json`) allow the Browser Use origin above but none of
-///   these three; there a document's live view says it cannot show, and
-///   opens on its panel.
+///   static host (`public/_headers`) allows the Browser Use origin above
+///   but none of these three; there a document's live view says it cannot
+///   show, and opens on its panel. The desktop app's windows are on the
+///   hub's own page, so this policy is theirs too (`tauri.conf.json`'s is
+///   for the page the shell carries itself, which frames nothing).
 /// - `frame-ancestors 'self'`, as every answer: see [`respond`].
 pub const APP_CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob: http://127.0.0.1:*; connect-src 'self' ipc: http: https: ws: wss:; worker-src 'self' blob:; frame-src 'self' blob: https://docs.google.com/document/ https://docs.google.com/spreadsheets/ https://docs.google.com/presentation/ https://live.browser-use.com https://*.run.cloud; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'";
 

@@ -20,7 +20,7 @@ import { isDismissingAsk } from "../asks/DismissAsk";
 import { ShownOnce } from "../asks/ShownOnce";
 import { stripAskContext } from "../asks/context";
 import { useModel } from "../model";
-import { openEntity } from "../attach/entities";
+import { entityOf, openEntity, titleNow } from "../attach/entities";
 import { back as goBackOne, go, go as goPlace, goBack, marks, onLeave, phone, place, previousPlace, replacePlace, settingsAt, setUpPlace } from "../route";
 import { seedPane } from "../shell/viewport";
 import { backLabel, backLabelFor, liveNames, nameRun } from "../shell/backLabel";
@@ -41,6 +41,7 @@ import { useSharedRows } from "./sharedRows";
 import { ParkedContext, whileShown } from "./parked";
 import { threadCache } from "./threadCache";
 import { afterPaint } from "../kit/afterPaint";
+import { SETUP_WAITING, isSetupOpening, setupUnbegun, setupWaits } from "./setupWaits";
 import { useStartModel } from "./startModel";
 import { hasFeature } from "../features";
 import "../design/advanced.css";
@@ -145,6 +146,7 @@ import { readInterleavedCitations, withoutCitations } from "../dictation/cite";
 import type { InterleavedPart } from "../dictation/cite";
 import { useClamp } from "./useClamp";
 import { hidePastes, pastesAsLabels } from "./sentPaste";
+import { createPromptReader } from "./promptWords";
 import { dictatedMessage, withoutSpoken } from "./spoken";
 import {
   agentsDiscussion,
@@ -228,7 +230,7 @@ import { markLast } from "./paneMarks";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
-import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, hubHolds, idPart, inlinePendingFor, pendingFor, projectArchivedOf, sentWait, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
+import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, hubHolds, idPart, inlinePendingFor, pendingFor, projectArchivedOf, saidBy, sentWait, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
 import type { InlineTurn, PendingFeedback } from "./pending";
 import { isStopping, requestStop, settleStop } from "./stopping";
 import { liveEndOf, openTurnStart } from "./ranAhead";
@@ -1663,7 +1665,7 @@ function RemoveQueued(props: { onRemove?: () => void }): JSX.Element {
  * or one the thread sent itself ("Sent by this thread"): a quiet row inline where it came, folded to its one line, its
  * words, tags and files a tap away. Never the member's bubble, never edited.
  */
-function SystemMessage(props: { turn: Extract<Turn, { kind: "sys" }>; thread: string; messageable: boolean; open: boolean; onToggle: () => void; onRemove?: () => void; queued?: boolean; waiting?: boolean }): JSX.Element {
+function SystemMessage(props: { turn: Extract<Turn, { kind: "sys" }>; thread: string; messageable: boolean; open: boolean; onToggle: () => void; onRemove?: () => void; queued?: boolean; waiting?: boolean; icon?: string }): JSX.Element {
   const body = () => sysBodyId(props.thread, props.turn.key);
   const opens = () => hasBody(props.turn);
   // The row's heading says the line (T5): "System message: Scheduled wake fired", or no more than "System message";
@@ -1677,14 +1679,14 @@ function SystemMessage(props: { turn: Extract<Turn, { kind: "sys" }>; thread: st
           when={opens()}
           fallback={
             <span class="sys-btn sys-still">
-              <Ic i="i-pulse" class="ic s act-i" />
+              <Ic i={props.icon ?? "i-pulse"} class="ic s act-i" />
               <span class="sys-sum">{props.turn.summary}</span>
               <Stamp at={props.turn.at} class="sys-ts" />
             </span>
           }
         >
           <button type="button" class="fold sys-btn" aria-label={heading()} aria-describedby={`${body()}-at`} aria-expanded={props.open ? "true" : "false"} aria-controls={props.open ? body() : undefined} onClick={() => props.onToggle()}>
-            <Ic i="i-pulse" class="ic s act-i" />
+            <Ic i={props.icon ?? "i-pulse"} class="ic s act-i" />
             <span class="sys-sum">{props.turn.summary}</span>
             <span class="sys-at" id={`${body()}-at`}>
               <Stamp at={props.turn.at} class="sys-ts" />
@@ -3125,15 +3127,19 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   const inlineRow = (t: () => InlineTurn) => {
     const remove = () => {
       const qid = t().qid;
+      // Nor the opening of a project's setup: taken off, the setup never starts, whatever is connected after.
+      if (row()?.project_setup === true && isSetupOpening(qid)) return undefined;
       // Not on a thread with no composer (a worker's, a helper's, a routine's): the reader cannot cancel its queue.
       return qid && !settled() && messageable() ? () => removeQueued(qid) : undefined;
     };
+    // The same row once it can start, its words and mark changed in place.
+    const held = () => setupHeld() && isSetupOpening(t().qid);
     return (
       <Show
         when={t().kind === "sys"}
         fallback={<AgentMessage turn={t() as Extract<Turn, { kind: "agent" }>} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key, "data-q")} onRemove={remove()} queued waiting={!!t().qid} />}
       >
-        <SystemMessage turn={t() as Extract<Turn, { kind: "sys" }>} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key, "data-q")} onRemove={remove()} queued waiting={!!t().qid} />
+        <SystemMessage turn={(held() ? { ...t(), summary: SETUP_WAITING } : t()) as Extract<Turn, { kind: "sys" }>} icon={held() ? "i-clock" : undefined} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key, "data-q")} onRemove={remove()} queued waiting={!!t().qid} />
       </Show>
     );
   };
@@ -3681,7 +3687,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
       stuck: !!(row()?.quiet as Row | null | undefined)?.stuck_at,
       queued: queued(),
       running: running(),
-      waits: sentStage().waits,
+      waits: setupHeld() ? "model" : sentStage().waits,
       lastHow: str((row()?.last_turn as Row | null | undefined)?.how) || null,
       settled: settled(),
     });
@@ -3796,7 +3802,9 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   // own harness, its role's, or what new work starts on.
   const cacheOffered = () => hasFeature("token_efficiency_settings_ui") && !settled();
   const pickerData = usePickerData(m);
-  const starts = useStartModel(m, () => cacheOffered() && !!row() && ![row(), role()].some((r) => !!str(r?.harness) || !!str(r?.model)));
+  const starts = useStartModel(m, () => (cacheOffered() || setupUnbegun(row())) && !!row() && ![row(), role()].some((r) => !!str(r?.harness) || !!str(r?.model)));
+  // A new project's setup with nothing to run on yet (`setupWaits.ts`): said in its row and in the head.
+  const setupHeld = createMemo(() => setupWaits(row(), role(), { model: starts.model(), bare: starts.bare() }));
   const caches = createMemo(() => cacheOffered() && !!row() && runsOnHarness(pickerData.index(), pickOf(row()), pickOf(role()), starts.model()) === CACHE_HARNESS);
   // ── The lineage (T6, T7, T9), a run opened as a thread (T8), and computer use (C3 to C8) ──────────────────────────
   // The address inside this thread: a run it started (`…/in/<run>`), and the lineage open for this visit (`…/lineage`).
@@ -5245,23 +5253,8 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   // ── Long-thread ergonomics (Wave N13, waves/active #38323) ────────────────────────────────────────────────────────
   // The Turn Scrubber's landmarks (turnScrubberModel.ts): the member's prompts as they read (no ask, brief, dictation or
   // list they carry), the asks raised here and the files made here, in the thread's order.
-  const promptCache = new Map<string, { text: string; ask: string | null; words: string; carried: number }>();
-  const promptOf = (t: Extract<Turn, { kind: "me" }>): { words: string; files: number } => {
-    const aid = attachedAsk();
-    let got = promptCache.get(t.key);
-    if (!got || got.text !== t.text || got.ask !== aid) {
-      // As its bubble reads it: a brief, a block and a dictation signature only where it may carry each (`mayCarryBrief`,
-      // `mayCarryAttached`, `mayCarryDictated`); else they are its sender's words, and so its landmark's.
-      const asked = aid ? stripAskContext(t.text, aid) : t.text;
-      const cut = mayCarryBrief(t) ? stripBriefContext(asked).shown : asked;
-      const attached = mayCarryAttached(t) ? readAttached(cut) : null;
-      const said = attached?.words ?? cut;
-      const own = withoutCitations(mayCarryDictated(t) ? withoutSpoken(said) : said);
-      got = { text: t.text, ask: aid, words: mayCarryInline(t) ? pastesAsLabels(own) : own, carried: (attached?.attachments.length ?? 0) + (attached?.files.length ?? 0) };
-      promptCache.set(t.key, got);
-    }
-    return { words: got.words, files: got.carried + (t.files?.length ?? 0) };
-  };
+  // A chip in one by its live title (`entityOf` followed), as the sidebar and its own chip call it.
+  const prompts = createPromptReader((id) => entityOf(id)?.title || titleNow(id));
   const markAskIds = createMemo(
     () => {
       const out = new Set<string>();
@@ -5283,7 +5276,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
         (list ?? []).filter((x) => x.mode === "live").map((x) => ({ id: x.deliverable.id, name: x.deliverable.name, revision_count: threadRevisionSeq(x.deliverable) }));
       const scrub: ScrubTurn[] = turns().map((t) => {
         if (t.kind === "me") {
-          const w = promptOf(t);
+          const w = prompts.read(t, attachedAsk());
           return { kind: "me", key: t.key, text: w.words, files: w.files };
         }
         if (t.kind === "ag") return { kind: "ag", key: t.key, asks: t.blocks.flatMap((b) => (b.kind === "ask" ? [b.ask] : [])), deliverables: live(p.at.get(t.key)) };
@@ -5311,7 +5304,7 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     () => props.id,
     (_, was) => {
       if (was === undefined) return;
-      promptCache.clear();
+      prompts.clear();
       assetCache.clear();
     },
   );
@@ -6361,10 +6354,10 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
             // As its copy will read (#44299 P1-2): a brief, a block, inline chips and a dictation signature only where the
             // message it stands for may carry each, by who sent it (`via`, `by`) and whether the hub wrote its block
             // (`attached`). A contact's or a channel's words handed to a turn are drawn as written, never as the member's.
-            const pBriefable = () => mayCarryBrief(p());
-            const pAttachable = () => mayCarryAttached({ ...p(), kind: "me" });
-            const pInline = () => mayCarryInline({ ...p(), kind: "me" });
-            const pDictatable = () => mayCarryDictated(p());
+            const pBriefable = () => mayCarryBrief(saidBy(p()));
+            const pAttachable = () => mayCarryAttached(saidBy(p()));
+            const pInline = () => mayCarryInline(saidBy(p()));
+            const pDictatable = () => mayCarryDictated(saidBy(p()));
             // The discussion's first message (`pendingBriefId`): its brief drawn as its copy's will be (`BriefedWords`).
             const briefed = () => p().id === pendingBriefId() && pBriefable();
             const sentDictated = () => dictatedMessage(raw(), briefed(), pAttachable(), pDictatable());

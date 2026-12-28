@@ -14,6 +14,7 @@ import "./asks-blocks.css";
 import "./roles.css";
 import "./roles-ux.css";
 import "./stepper.css";
+import "./entity-card.css";
 import "./vault.css";
 import "./vault-password.css";
 import "./card-share.css";

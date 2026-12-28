@@ -1,0 +1,58 @@
+/* The card: the popover's surface, above the page (the top layer), beside the chip it is about. Its collision padding
+   is 12 (EntityHover.tsx), so a status bar or home indicator takes from its room only past those 12 (`--u-pop-pad`). */
+.ehc{--u-pop-pad:12px;box-sizing:border-box;width:300px;max-width:min(320px,calc(100vw - 24px));max-height:var(--u-pop-room,calc(var(--app-h,100dvh) - 16px));overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:12px 14px;border-radius:12px;
+  background:var(--control);color:var(--text);
+  box-shadow:0 1px 2px var(--shade),0 12px 28px -8px var(--shade); /* taste-skill-ignore: a real overlay */
+  font:var(--t-ui);text-align:start;
+  transform-origin:var(--transform-origin);transition:opacity .14s ease,translate .14s ease}
+.ehc:is([data-starting-style],[data-ending-style]){opacity:0;translate:0 2px}
+.ehc[data-side="bottom"]:is([data-starting-style],[data-ending-style]){translate:0 -2px}
+@media (prefers-reduced-motion:reduce){.ehc{transition:none}.ehc .run.mv{animation:none}}
+/* High Contrast paints the card's tone and the page's alike: its edge is a line there, and there alone. */
+@media (forced-colors:active){.ehc{border:1px solid CanvasText}}
+
+.ehb{display:grid;gap:8px;min-width:0}
+/* the first line: what it is, the project, where it stands */
+.ehh{display:flex;align-items:center;gap:8px;min-width:0;color:var(--text-2)}
+.ehk{flex:none;color:var(--text-2)}
+.ehp{display:inline-flex;align-items:center;gap:6px;min-width:0;flex:1 1 auto;color:var(--text-2)}
+/* Over the app's 20px picture (`.pd .pic`, `.pd .pic.ltr`). */
+.ehc .ehp .pic{width:16px;height:16px}
+.ehc .ehp .pic.ltr{font-size:10px;line-height:16px}
+.ehpn{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ehs{display:inline-flex;align-items:center;gap:5px;flex:none;margin-inline-start:auto;color:var(--text-2);white-space:nowrap}
+.ehs .ic.s{width:14px;height:14px}
+.ehs:is([data-tone="attention"],[data-tone="bad"]){color:var(--text);font:var(--t-name)}
+.ehs[data-tone="active"]{color:var(--text)}
+/* a View suggested or hidden: a capsule a tone step up from the card, no line round it */
+.ehs[data-tone="chip"]{min-height:20px;padding:0 8px;border-radius:var(--u-r-pill);background:var(--u-float-step);color:var(--text)}
+/* the title it is about */
+.eht{margin:0;font:var(--t-name);color:var(--text);overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden}
+/* The card's own clamp classes (never the app's `.l2`, a scoped one-line grey row in board9c.css). */
+.eht.ehl2{-webkit-line-clamp:2;line-clamp:2}
+.eht.ehl3{-webkit-line-clamp:3;line-clamp:3}
+.ehpt{display:flex;align-items:center;gap:8px}
+.ehpt>.ic{flex:none;width:16px;height:16px;color:var(--text-2)}
+.ehpt>.vw-emblem{width:18px;height:18px;margin:-1px;color:var(--text-2)}
+.ehp>.ic{flex:none;width:14px;height:14px}
+.ehpt>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ehm{display:flex;gap:10px;margin:-4px 0 0;color:var(--text-2);font:var(--t-code)}
+/* labelled facts, one to a row */
+.ehd{display:grid;gap:4px;margin:0}
+.ehd:empty{display:none}
+.ehf{display:grid;grid-template-columns:minmax(84px,max-content) minmax(0,1fr);column-gap:12px;align-items:baseline}
+.ehf dt{color:var(--text-2)}
+.ehf dd{margin:0;min-width:0;color:var(--text);overflow-wrap:anywhere}
+.ehf dd code{font:var(--t-code)}
+.ehf .ehl2,.ehx.ehl2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2;overflow:hidden}
+.ehw{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}
+.ehw .pg{vertical-align:0}
+.ehq{color:var(--text-2)}
+.ehx{margin:0;color:var(--text-2);overflow-wrap:anywhere}
+/* an outcome's tasks by where they stand: two columns of a name and its number, the numbers lined up */
+.ehn{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:2px 16px;margin:0;padding:8px 10px;list-style:none;border-radius:8px;background:var(--control-g)}
+.ehn li{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.ehn span{order:-1;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ehn b{flex:none;font:var(--t-name);color:var(--text)}
+.ehn li[data-strong] span{color:var(--text);font:var(--t-name)}
+.ehn[data-waiting] b{visibility:hidden}

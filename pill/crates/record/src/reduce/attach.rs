@@ -21,6 +21,7 @@ const WORK_READS: &[&str] = &["record_rows"];
 const PAGE_READS: &[&str] = &["page_read"];
 const WIKI_READS: &[&str] = &["wiki_read", "wiki_index"];
 const BOARD_READS: &[&str] = &["board_read"];
+const VIEW_READS: &[&str] = &["sidebar_page_read", "sidebar_page_diagnostics"];
 
 /// The most characters of a notice's words after its title a reference
 /// tells: the rest is `record_rows`' (`collection: notices`, by its id).
@@ -510,6 +511,49 @@ fn resolve(ctx: &Ctx, to: Receiver<'_>, kind: RefKind, id: &str, granted: &mut O
                 read_with: reads(WORK_READS),
                 inline: false,
                 notice: Some(NoticeSaid { state: if row.past { "dismissed" } else { "active" }.into(), thread: about, preview: cut_short(&rest, NOTICE_PREVIEW_MOST), links: row.links.clone() }),
+            })
+        }
+        RefKind::View => {
+            let Ok(page) = SidebarPageId::parse(id) else { return not_found(RowKind::SidebarPage, id) };
+            let Some(row) = ctx.get::<SidebarPage>(page.as_str())? else { return not_found(RowKind::SidebarPage, id) };
+            // Across no sealed wall, either way: its project's, or (one on
+            // Home's sidebar) the workspace's own.
+            if !seen(&super::reach::of_work(ctx, row.project.as_ref())?) {
+                return not_found(RowKind::SidebarPage, id);
+            }
+            // Nor told to a contact's conversation, nor a pin's name to who
+            // may not see what it pins (`sidebar_page::named_to`): the
+            // receiver, and a sending thread.
+            let told = match to {
+                Receiver::Thread(to) => crate::sidebar_page::named_to(ctx.conn, to, &row)?,
+                Receiver::Work(project) => crate::sidebar_page::named_to_work(ctx.conn, project, &row)?,
+            };
+            if !told {
+                return not_found(RowKind::SidebarPage, id);
+            }
+            if let Some(from) = sender_thread {
+                let Some(from) = ctx.get::<Thread>(from.as_str())? else { return not_found(RowKind::SidebarPage, id) };
+                if !crate::sidebar_page::named_to(ctx.conn, &from, &row)? {
+                    return not_found(RowKind::SidebarPage, id);
+                }
+            }
+            // A thread reads the Views of its own project and Home alone: of
+            // another project's it is told what it is, never to read it with
+            // a tool that would refuse it.
+            let readable = match to {
+                Receiver::Thread(to) => crate::sidebar_page::read_by(ctx.conn, &to.id, &row)?,
+                // Work outside projects reads every open project's.
+                Receiver::Work(project) => row.project.is_none() || project.is_none() || row.project.as_ref() == project,
+            };
+            Ok(Resolved {
+                kind: "view".into(),
+                id: row.id.to_string(),
+                title: row.shown_title().to_owned(),
+                project_name: project_name(ctx, row.project.as_ref())?,
+                project: row.project.clone(),
+                read_with: if readable { reads(VIEW_READS) } else { Vec::new() },
+                inline: false,
+                notice: None,
             })
         }
     }

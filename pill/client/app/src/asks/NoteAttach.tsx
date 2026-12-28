@@ -14,7 +14,8 @@ import { useModel } from "../model";
 import { Ic, str } from "../ui";
 import { RefPicker } from "../attach/Chips";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../attach/drag";
-import { refIcon } from "../attach/format";
+import { RefMark } from "../attach/RefMark";
+import { viewRefOffered } from "../attach/viewRef";
 import type { PendingRef } from "../attach/format";
 import { openEntity, rememberTitle, titleNow } from "../attach/entities";
 import { heldFromNote } from "../attach/refScope";
@@ -43,6 +44,7 @@ const KIND_WORDS: Record<string, string> = {
   wiki: "A wiki doc",
   board_post: "A board post",
   notice: "A notice",
+  view: "A view",
 };
 
 const refTitle = (r: { kind: string; id: string; title: string }) => r.title || titleNow(r.id) || KIND_WORDS[r.kind] || "A reference";
@@ -371,13 +373,13 @@ export function NoteChips(props: { ask: string; part: string; disabled?: boolean
                     when={!props.still}
                     fallback={
                       <span class="akna-o akna-still" title={refTitle(r())}>
-                        <Ic i={refIcon(r().kind)} class="ic akfu-k" />
+                        <RefMark kind={r().kind} id={r().id} class="ic akfu-k" />
                         <span class="akfu-nm">{refTitle(r())}</span>
                       </span>
                     }
                   >
                     <button type="button" class="akna-o" title={refTitle(r())} onClick={() => void openEntity(openKind(r().kind), r().id)}>
-                      <Ic i={refIcon(r().kind)} class="ic akfu-k" />
+                      <RefMark kind={r().kind} id={r().id} class="ic akfu-k" />
                       <span class="akfu-nm">{refTitle(r())}</span>
                     </button>
                   </Show>
@@ -424,12 +426,15 @@ export function SavedCarried(props: { of: Row | null | undefined; id: string; wh
           <For each={refs()} keyed={(r) => `${r.kind}:${r.id}`}>
             {(r) => (
               <li class="akfu-f" data-state="sent">
-                <button type="button" class="akfu-o" title={refTitle(r())} onClick={() => void openEntity(openKind(r().kind), r().id)}>
-                  <Ic i={refIcon(r().kind)} class="ic akfu-k" />
-                  <span class="akfu-n">
-                    <span class="akfu-nm">{refTitle(r())}</span>
-                  </span>
-                </button>
+                {/* A View on a hub that offers no reference to one: its name, as words. */}
+                <Show when={r().kind !== "view" || viewRefOffered()} fallback={<span class="akfu-nm">{refTitle(r())}</span>}>
+                  <button type="button" class="akfu-o" title={refTitle(r())} onClick={() => void openEntity(openKind(r().kind), r().id)}>
+                    <RefMark kind={r().kind} id={r().id} class="ic akfu-k" />
+                    <span class="akfu-n">
+                      <span class="akfu-nm">{refTitle(r())}</span>
+                    </span>
+                  </button>
+                </Show>
               </li>
             )}
           </For>

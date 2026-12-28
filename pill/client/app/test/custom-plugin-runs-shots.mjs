@@ -29,6 +29,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
+import { factsMisread } from "./plugin-ask-world.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 
@@ -312,6 +313,11 @@ async function folded(app, scope, name, tag) {
   for (const w of wrong ?? ["not read"]) failed.push(`${name}-${tag}: ${w}`);
 }
 
+/** Its facts read as they do on a plugin's ask, on a phone as on a desktop (plugin-ask-world.mjs). */
+async function agreedTo(app, el, name, tag) {
+  for (const w of (await app.run(factsMisread(el))) ?? ["not read"]) failed.push(`${name}-${tag}: ${w}`);
+}
+
 /**
  * Each word of a command, and each part of an address or a path, is whole on its line (`.arg`): one that spans two is
  * wider than its column, never split at a hyphen where it would fit on the next (`--status`). And it is in the
@@ -455,6 +461,7 @@ async function walk(app, tag) {
   await shot(app, "a-add-plugin-checked", `!!document.querySelector('${ADD} ${TRIGGER}')`, tag);
   await folded(app, ADD, "a-add-plugin-checked", tag);
   await unfold(app, ADD, "a-add-plugin-open", tag);
+  await agreedTo(app, `document.querySelector('${ADD}')`, "a-add-plugin-open", tag);
   if (await scrollTo(app, ADD)) await shot(app, "a-add-plugin-open", null, tag);
   await app.run(`(() => { const b = [...document.querySelectorAll('.um-int-add-out .us-acts button')].at(-1); b?.scrollIntoView({ block: 'end' }); return !!b; })()`);
   await shot(app, "a-add-plugin-open-end", null, tag);
@@ -482,6 +489,7 @@ async function walk(app, tag) {
   await shot(app, "c-plugin-page-end", null, tag);
   await unfold(app, PAGE, "c-plugin-open", tag);
   await shot(app, "c-plugin-opened", null, tag);
+  await agreedTo(app, `document.querySelector('${PAGE} .um-int-tech')`, "c-plugin-open", tag);
   if (await scrollTo(app, `${PAGE} .um-int-tech`)) await shot(app, "c-plugin-open", null, tag);
   await declared(app, PAGE, "c-plugin", tag, { others: "Cannot use it until approved" });
   // Approve, over the page as it is met: its own details shut.
@@ -493,6 +501,7 @@ async function walk(app, tag) {
     const says = await app.run(approveOthers);
     if (!/^Can use it through [^|]+$/.test(says ?? "")) failed.push(`c-plugin-approve-${tag}: Other machines says ${says}`);
     await unfold(app, APPROVE, "c-plugin-approve-open", tag);
+    await agreedTo(app, `document.querySelector('${APPROVE}')`, "c-plugin-approve-open", tag);
     await shot(app, "c-plugin-approve-open", null, tag);
     await declared(app, APPROVE, "c-plugin-approve", tag, { others: "Can use it through " });
     // Its end: the ports, the file and the checksum.

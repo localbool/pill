@@ -1469,7 +1469,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
             const n = notesNow.find((x) => x.id === r.note);
             if (!n) continue;
             const a = attachedNow.get(r.note);
-            keys.push(drawOp({ kind: "replies", note: r.note, had: replyCountOf(n), replies: [optimisticReply(r, me, at, a ? { stored: a.stored, refs: a.refs } : null)] }));
+            keys.push(drawOp({ kind: "replies", note: r.note, had: replyCountOf(n), replies: [optimisticReply(r, me, at, a ? { stored: a.stored, refs: a.refs.filter((x) => r.refs?.some((y) => y.kind === x.kind && y.id === x.id)) } : null)] }));
             if (r.reopen && n.status === "resolved") keys.push(drawOp({ kind: "patch", note: r.note, fields: statusPatch("open", me, at) }));
           }
           if (going.size) setReplying((m) => new Map([...m, ...going]));

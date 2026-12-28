@@ -338,10 +338,10 @@ async fn smoke() {
             assert!(prompt.ends_with("Say hello."), "{kind}: {prompt}");
             assert!(prompt.starts_with("<pill_instructions>\n") && prompt.contains("Rules:\n") && prompt.ends_with("\n</pill_instructions>\n\nSay hello."), "{kind}: {prompt}");
             eprintln!("EVAL {surface:?} {kind} ({}): {} tools, {} B as sent, prompt {} B", opened["caller"], opened["tool_count"], opened["as_sent_bytes"], prompt.len());
-            // M6: what `board_task_move` costs a thread as sent, a reader's too.
+            // Hill-Climb 5B: what `item_hold` costs a thread as sent, a reader's too.
             let tools: Vec<ToolSpec> = serde_json::from_value(opened["tools"].clone()).unwrap();
-            if let Some(moved) = tools.iter().find(|tool| tool.name == "board_task_move") {
-                eprintln!("EVAL {surface:?} {kind}: board_task_move {} B as sent", as_sent(std::slice::from_ref(moved)));
+            if let Some(held) = tools.iter().find(|tool| tool.name == "item_hold") {
+                eprintln!("EVAL {surface:?} {kind}: item_hold {} B as sent", as_sent(std::slice::from_ref(held)));
             }
             match surface {
                 ToolSurface::Full => {

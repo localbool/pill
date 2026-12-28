@@ -770,6 +770,9 @@ pub struct CodexHarness {
     /// composed driver's isolated home ([`crate::codex_security`]). Empty
     /// for Codex itself.
     probe_env: std::collections::BTreeMap<String, String>,
+    /// Who its approvals and questions say is asking ([`ASKER`]): a composed
+    /// driver's own name ([`crate::codex_security`]).
+    asker: &'static str,
     /// Which thread each of this harness's sessions has open, held until
     /// its app-server is reaped ([`writers`]).
     writers: writers::Writers,
@@ -781,6 +784,10 @@ pub struct CodexHarness {
 /// Codex as people read it: the harness's display name, and the turn
 /// watchdog's copy ("Codex stopped responding for 10 min, …").
 const CODEX_NAME: &str = "Codex";
+
+/// Who asks, in an approval or a question a person answers: Codex by the name
+/// Pill shows it by ("ChatGPT wants to run `cargo test`. Allow it?").
+const ASKER: &str = "ChatGPT";
 
 /// How long a turn stop (`TurnControl::stop_turn`) may go without the
 /// stopped turn's end (`turn/completed`, failed or aborted): then the turn
@@ -800,6 +807,7 @@ impl Default for CodexHarness {
             stop_deadline: DEFAULT_STOP_DEADLINE,
             watchdog: WatchdogConfig::default(),
             probe_env: std::collections::BTreeMap::new(),
+            asker: ASKER,
             writers: writers::Writers::default(),
             writer_wait: DEFAULT_WRITER_WAIT,
         }
@@ -896,6 +904,12 @@ impl CodexHarness {
     /// ([`crate::apply_run_env`]).
     pub(crate) fn with_probe_env(mut self, env: std::collections::BTreeMap<String, String>) -> Self {
         self.probe_env = env;
+        self
+    }
+
+    /// Ask in `asker`'s name (see [`ASKER`]).
+    pub(crate) fn with_asker(mut self, asker: &'static str) -> Self {
+        self.asker = asker;
         self
     }
 
@@ -1783,6 +1797,8 @@ impl crate::BareStandby for CodexStandby {
             executable: exe,
             // A bare run's edits are declined, whatever the version.
             codex_version: None,
+            // It asks nobody anything.
+            asker: ASKER,
             child,
             client,
             incoming,
@@ -1912,6 +1928,7 @@ impl CodexHarness {
             prepared: None,
             executable: exe,
             codex_version,
+            asker: self.asker,
             child,
             client,
             incoming,
@@ -2354,6 +2371,8 @@ struct Session {
     executable: PathBuf,
     /// `executable`'s, if it is known.
     codex_version: Option<semver::Version>,
+    /// Who its approvals and questions say is asking ([`ASKER`]).
+    asker: &'static str,
     title_only: bool,
     /// A read-only consult ([`is_read_only_consult`]), read off the request
     /// as it came, before its sandbox became the access mode's; never a
@@ -2734,6 +2753,7 @@ async fn run_session(session: Session) {
     let Session {
         executable,
         codex_version,
+        asker,
         title_only,
         consult,
         idle,
@@ -4161,6 +4181,7 @@ async fn run_session(session: Session) {
                             workspace: &live.cwd,
                             fence: &edit_fence,
                             names_every_file,
+                            asker,
                             context: &run_context,
                         },
                         &request_input,
@@ -4882,6 +4903,8 @@ struct ApprovingRun<'a> {
     fence: &'a plain_read::EditFence,
     /// Whether this Codex says of an edit all it changes.
     names_every_file: bool,
+    /// Who an approval or a question says is asking ([`ASKER`]).
+    asker: &'static str,
     context: &'a Arc<plain_read::RunContext>,
 }
 
@@ -4908,6 +4931,7 @@ fn handle_server_request(
     slots: &RequestSlots,
 ) {
     let access = run.access;
+    let asker = run.asker;
     let slot = {
         let (client, slots, id, method) = (client.clone(), slots.clone(), id.clone(), method.to_owned());
         move || {
@@ -4926,7 +4950,7 @@ fn handle_server_request(
     // question, never auto-approvable — route it to the input bridge and
     // answer keyed by question id, `{ answers: { <id>: { answers: [..] } } }`.
     if method == "item/tool/requestUserInput" {
-        let questions = user_input_questions(params);
+        let questions = user_input_questions(asker, params);
         if questions.is_empty() {
             client.respond(&id, json!({ "answers": {} }));
             return;
@@ -5014,13 +5038,13 @@ fn handle_server_request(
     if covered && let Some(mut edit) = edit {
         let named = run.fence.files(params).filter(|_| run.names_every_file);
         let workspace = run.workspace.to_owned();
-        let asked_beside_git = approval_question(method, params);
+        let asked_beside_git = approval_question(asker, method, params);
         let (params, client, request_input) = (params.clone(), client.clone(), Arc::clone(request_input));
         if !edit.is_clear {
             edit.ask();
         }
         tokio::spawn(async move {
-            let outside = edits::Reach::of(named.as_ref(), &workspace).await.question(&params);
+            let outside = edits::Reach::of(named.as_ref(), &workspace).await.question(asker, &params);
             if outside.is_none() && edit.is_clear {
                 edit.accept();
                 client.respond(&id, reply(&params, true));
@@ -5054,7 +5078,7 @@ fn handle_server_request(
         edit.ask();
         edit
     });
-    let question = approval_question(method, params);
+    let question = approval_question(asker, method, params);
     let params = params.clone();
     let client = client.clone();
     let request_input = Arc::clone(request_input);
@@ -5103,7 +5127,7 @@ async fn ask_edit(edit: plain_read::AskedEdit, question: UserInputQuestion, requ
 
 /// Parse `item/tool/requestUserInput` questions into (wire id, question)
 /// pairs, tolerant of field spellings; answers key by the WIRE id.
-fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
+fn user_input_questions(asker: &str, params: &Value) -> Vec<(String, UserInputQuestion)> {
     params
         .get("questions")
         .and_then(Value::as_array)
@@ -5128,7 +5152,7 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
                 header: {
                     let h = field(["header", "title", "label"]);
                     if h.is_empty() {
-                        "Codex question".into()
+                        format!("{asker} question")
                     } else {
                         h
                     }
@@ -5164,8 +5188,8 @@ fn user_input_questions(params: &Value) -> Vec<(String, UserInputQuestion)> {
 
 /// Synthesize the yes/no question an approval request surfaces to the user
 /// (the shared [`crate::approval`] wording; permissions spell out what
-/// they grant).
-fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
+/// they grant), `asker` asking it ([`ASKER`]).
+fn approval_question(asker: &str, method: &str, params: &Value) -> UserInputQuestion {
     if method.contains("commandExecution") {
         let command = match params.get("command") {
             Some(Value::String(s)) => s.clone(),
@@ -5176,7 +5200,7 @@ fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
                 .join(" "),
             _ => String::new(),
         };
-        crate::approval::command("Codex", &command)
+        crate::approval::command(asker, &command)
     } else if method.contains("permissions") {
         let permissions = &params["permissions"];
         let mut asks = Vec::new();
@@ -5215,7 +5239,7 @@ fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
             .unwrap_or_default();
         crate::approval::question(
             "Approve permissions",
-            format!("Codex wants {what}{why}. Allow it?"),
+            format!("{asker} wants {what}{why}. Allow it?"),
         )
     } else {
         // Every file it would change, a moved one by where it moves to too,
@@ -5235,7 +5259,7 @@ fn approval_question(method: &str, params: &Value) -> UserInputQuestion {
                 paths.push(path);
             }
         }
-        crate::approval::edit("Codex", &paths)
+        crate::approval::edit(asker, &paths)
     }
 }
 
@@ -5620,6 +5644,7 @@ mod tests {
                 workspace: work.to_str().unwrap(),
                 fence: &fence,
                 names_every_file: true,
+                asker: ASKER,
                 context: &context,
             };
             handle_server_request(&client, json!(id), method, &params, &run, &request_input, &slots);
@@ -5647,7 +5672,7 @@ mod tests {
         serve(2, "item/commandExecution/requestApproval", git("g1"));
         let first = tokio::time::timeout(Duration::from_secs(20), decisions(2)).await.expect("both answered");
         assert_eq!(first, [(1, true), (2, false)].into());
-        assert_eq!(*asked.lock().unwrap(), ["Codex wants to run `/bin/bash -lc 'git status'`. Allow it?"]);
+        assert_eq!(*asked.lock().unwrap(), ["ChatGPT wants to run `/bin/bash -lc 'git status'`. Allow it?"]);
         // Once the edit has ended the same read is let through.
         fence.note("item/completed", &json!({ "threadId": "t", "item": edit }));
         serve(3, "item/commandExecution/requestApproval", git("g2"));
@@ -5698,15 +5723,17 @@ mod tests {
     #[test]
     fn approval_questions_are_yes_no() {
         let q = approval_question(
+            ASKER,
             "item/commandExecution/requestApproval",
             &json!({"itemId": "c1", "command": "rm -rf /tmp/x"}),
         );
         assert_eq!(q.header, "Approve command");
-        assert_eq!(q.question, "Codex wants to run `rm -rf /tmp/x`. Allow it?");
+        assert_eq!(q.question, "ChatGPT wants to run `rm -rf /tmp/x`. Allow it?");
         assert_eq!(q.options, vec!["Yes".to_string(), "No".to_string()]);
         assert!(!q.multi_select);
 
         let q = approval_question(
+            ASKER,
             "item/fileChange/requestApproval",
             &json!({"changes": [{"path": "/a.rs"}, {"path": "/b.rs"}]}),
         );
@@ -5714,36 +5741,41 @@ mod tests {
         assert!(q.question.contains("/a.rs, /b.rs"));
         // A v2 move names where the file moves to as well.
         let q = approval_question(
+            ASKER,
             "item/fileChange/requestApproval",
             &json!({"changes": [{"path": "/a.rs", "kind": {"type": "update", "move_path": "/c.rs"}}, {"kind": "add"}]}),
         );
-        assert_eq!(q.question, "Codex wants to modify /a.rs, /c.rs. Allow it?");
+        assert_eq!(q.question, "ChatGPT wants to modify /a.rs, /c.rs. Allow it?");
         // A file named twice (a move onto a file it also changes, or a swap) is listed once.
         let q = approval_question(
+            ASKER,
             "item/fileChange/requestApproval",
             &json!({"changes": [
                 {"path": "/b.rs", "kind": {"type": "update", "move_path": "/c.rs"}},
                 {"path": "/c.rs", "kind": {"type": "update"}}
             ]}),
         );
-        assert_eq!(q.question, "Codex wants to modify /b.rs, /c.rs. Allow it?");
+        assert_eq!(q.question, "ChatGPT wants to modify /b.rs, /c.rs. Allow it?");
         let q = approval_question(
+            ASKER,
             "item/fileChange/requestApproval",
             &json!({"changes": [
                 {"path": "/a.rs", "kind": {"type": "update", "move_path": "/b.rs"}},
                 {"path": "/b.rs", "kind": {"type": "update", "move_path": "/a.rs"}}
             ]}),
         );
-        assert_eq!(q.question, "Codex wants to modify /a.rs, /b.rs. Allow it?");
+        assert_eq!(q.question, "ChatGPT wants to modify /a.rs, /b.rs. Allow it?");
 
         // Command as argv array joins with spaces.
         let q = approval_question(
+            ASKER,
             "item/commandExecution/requestApproval",
             &json!({"command": ["git", "push", "--force"]}),
         );
         assert!(q.question.contains("git push --force"));
 
         let q = approval_question(
+            ASKER,
             "item/permissions/requestApproval",
             &json!({"reason": "install deps", "permissions": {
                 "network": {"enabled": true},
@@ -5756,7 +5788,7 @@ mod tests {
         assert_eq!(q.header, "Approve permissions");
         assert_eq!(
             q.question,
-            "Codex wants network access; write access to /repo/.cache; read access to /etc/hosts (install deps). Allow it?"
+            "ChatGPT wants network access; write access to /repo/.cache; read access to /etc/hosts (install deps). Allow it?"
         );
     }
 

@@ -138,8 +138,15 @@ pub(crate) fn left_off_machines(row: &Thread) -> bool {
 /// Or whether its parent, held to one, started it, or last gave it a task
 /// (`run::helper_wanted`, `run::helper_again`): that parent's harness runs it
 /// there, and goes on though the parent's next turn is placed elsewhere
-/// meanwhile. Marked with the parent's turn then, and kept as its own harness
-/// begins another by itself (`run::run_begun`).
+/// meanwhile. Marked with the parent's turn as it is made, with its own as its
+/// first run ends or once a later task gives it one, with each its own harness
+/// begins by itself (`run::run_begun`), and with any other as it ends, where the
+/// hub said nowhere it placed it (`run::unplaced_vm_turn_over`).
+///
+/// Or whether it was held by a turn of its parent's in one ([`runs_in_vm_of`])
+/// that says so no more while it runs on: that parent, in the VM still, is
+/// marked with another turn, by any of those or as the hub places its next there
+/// (`run::marked_anew`); or waits on it by name (`run::thread_wait_helpers`).
 pub fn left_in_vm(row: &Thread) -> bool {
     row.turn_placed_in_vm.is_some()
 }
@@ -183,7 +190,8 @@ pub(crate) fn helps_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<Helps
     }
     let (line, whole) = helped_line(look, row, ROOT_DEPTH, |at| placed_on_its_node(at) || runs_off_machines(at))?;
     for up in &line[1..] {
-        let set = super::integrations::vm_host(look, up)?;
+        // Off every machine, where it is set to run is its next turn's.
+        let set = if runs_off_machines(up) { None } else { super::integrations::vm_host(look, up)? };
         if up.turn_in_vm || left_in_vm(up) || set.is_some() {
             let on = if up.turn_in_vm || left_in_vm(up) { up.node.clone().or(set) } else { set };
             return Ok(on.map_or(HelpsInVm::Unknown, HelpsInVm::On));
@@ -220,7 +228,8 @@ pub(crate) fn placed_on_its_node(row: &Thread) -> bool {
 /// other runs where its parent's harness does, whatever its row or its
 /// role's target says. Nor is the hub's word enough while the very turn a
 /// helper was asked for in (`helper_of_turn`) is at work ([`at_work`]) in an
-/// Isolated VM ([`runs_in_vm_of`]): its row then names only that VM's host.
+/// Isolated VM ([`runs_in_vm_of`]), its own or that of one it helps in turn:
+/// its row then names only that VM's host.
 /// And one last placed in a cloud sandbox, or in an Isolated VM, is held there
 /// until its next turn is placed ([`left_off_machines`], [`left_in_vm`]).
 ///
@@ -270,46 +279,82 @@ fn most_with_helped(ctx: &Ctx, row: &Thread, held: impl Fn(&Thread) -> R<Option<
 
 /// `row`, then the threads it helps, nearest first, up to one `placed` says
 /// the hub placed itself, unless that one runs in the VM of the next
-/// ([`runs_in_vm_of`]). And whether they are all of them: not where one that
-/// may run `row` is not there, or there are more than `limit`. One the hub
-/// placed, asked for in a turn (`helper_of_turn`) of a thread not there, may
-/// be in that turn's VM: whether it was cannot be read.
-fn helped_line<L: FindRow>(look: &L, row: &Thread, limit: usize, placed: impl Fn(&Thread) -> bool) -> Result<(Vec<Thread>, bool), L::Error> {
+/// ([`runs_in_vm_of`]), or of one further up. And whether they are all of
+/// them: not where one that may run `row` is not there, or there are more than
+/// `limit`. One the hub placed, asked for in a turn (`helper_of_turn`) of a
+/// thread not there, may be in that turn's VM: whether it was cannot be read,
+/// and matters not to one in a cloud sandbox.
+///
+/// Further up: the thread that asked for a placed one, at work on that very
+/// turn ([`at_work`]), may say nothing of a VM itself and be in one by whom it
+/// helps. So it is looked past, and the line still ends at the placed one
+/// (`cut`) unless one above proves to be in a VM: the next, by
+/// [`runs_in_vm_of`], where the hub placed the one below it, else by its own
+/// row or where it is set to run, as `helps_in_vm_by` reads it. Never past one
+/// in a cloud sandbox of its own ([`runs_off_machines`]) that `placed` says so
+/// of, or that is looked past: neither it nor what it asked for is in a VM
+/// above it.
+pub(crate) fn helped_line<L: FindRow>(look: &L, row: &Thread, limit: usize, placed: impl Fn(&Thread) -> bool) -> Result<(Vec<Thread>, bool), L::Error> {
+    // Not known whole, it is left as long as it was looked at.
+    let ends = |mut line: Vec<Thread>, whole: bool, cut: Option<usize>| {
+        if let Some(cut) = cut.filter(|_| whole) {
+            line.truncate(cut);
+        }
+        Ok((line, whole))
+    };
     let mut line = Vec::new();
+    let mut cut = None;
     let mut at = row.clone();
     for _ in 0..limit {
+        let off_machines = runs_off_machines(&at);
+        if cut.is_some() && off_machines {
+            return ends(line, true, cut);
+        }
         let on_its_own = placed(&at);
         let up = match helped(&at) {
             Some(up) => look.find_row::<Thread>(up.as_str())?,
             None => {
                 line.push(at);
-                return Ok((line, true));
+                return ends(line, true, cut);
             }
         };
         let Some(up) = up else {
-            let whole = on_its_own && at.helper_of_turn.is_none();
+            let whole = on_its_own && (off_machines || at.helper_of_turn.is_none());
             line.push(at);
-            return Ok((line, whole));
+            return ends(line, whole, cut);
         };
-        let stops = on_its_own && !runs_in_vm_of(&at, &up);
-        line.push(at);
-        if stops {
-            return Ok((line, true));
+        if on_its_own {
+            let in_vm = !off_machines && !runs_off_machines(&up) && runs_in_vm_of(&at, &up);
+            let past = !off_machines && at.helper_of_turn.as_ref().is_some_and(|turn| at_work(&up, turn));
+            line.push(at);
+            if in_vm {
+                cut = None;
+            } else if past {
+                cut.get_or_insert(line.len());
+            } else {
+                return ends(line, true, cut);
+            }
+        } else {
+            line.push(at);
+            if cut.is_some() && (up.turn_in_vm || left_in_vm(&up) || (!runs_off_machines(&up) && super::integrations::vm_host(look, &up)?.is_some())) {
+                cut = None;
+            }
         }
         at = up;
     }
     let whole = helped(&at).is_none();
     line.push(at);
-    Ok((line, whole))
+    ends(line, whole, cut)
 }
 
 /// Whether the very turn of `up` that helper `at` was asked for in
 /// (`helper_of_turn`, which alone says which) is at work in an Isolated VM, or
 /// was the last placed in one ([`left_in_vm`]): `at` runs in it, though the
-/// hub said it placed it on that VM's host. A helper names that turn only
-/// until its own ends, which may be after it.
-pub(crate) fn runs_in_vm_of(at: &Thread, up: &Thread) -> bool {
-    at.helper_of_turn.as_ref().is_some_and(|turn| (up.turn_in_vm && at_work(up, turn)) || up.turn_placed_in_vm.as_ref() == Some(turn))
+/// hub said it placed it on that VM's host. At work in one by either word of
+/// it: `up`, a helper itself, may be marked with a turn of its parent's. A
+/// helper names that turn only until its own ends, which may be after it.
+fn runs_in_vm_of(at: &Thread, up: &Thread) -> bool {
+    at.helper_of_turn.as_ref().is_some_and(|turn| ((up.turn_in_vm || left_in_vm(up)) && at_work(up, turn)) || up.turn_placed_in_vm.as_ref() == Some(turn))
 }
 
 /// How `row` is kept by where its next turn runs alone

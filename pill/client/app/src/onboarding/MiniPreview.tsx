@@ -545,7 +545,7 @@ function VProject(props: { at?: boolean }): JSX.Element {
   );
 }
 const PROJECT_AT = ["hive", "workhorse", "reviewer"].map((r) => [`@${r}`, ""] as const);
-const HOME_AT = MODELS.map(([m, via]) => [`@${m}`, via] as const);
+const HOME_AT = MODELS.map(([m, maker]) => [`@${m}`, maker] as const);
 
 const runsLabel = (id: string) => RUNS_ON.find((r) => r[0] === id)?.[1] ?? harnessName(id);
 
@@ -647,6 +647,12 @@ function VYours(props: { s: Setup; quiet?: boolean }): JSX.Element {
   );
 }
 
+/** Where a model runs and how that stands. A harness called what its model is (Claude) is named once, by the row. */
+const stands = (id: string, sh: ReturnType<typeof shippedHarness>, state: string) => {
+  const label = sh?.label ?? harnessName(id);
+  return label === (sh?.model ?? label) ? state : `${label}: ${state}`;
+};
+
 function VModels(props: { s: Setup }): JSX.Element {
   const rows = () => {
     const seen = new Set<string>();
@@ -657,14 +663,14 @@ function VModels(props: { s: Setup }): JSX.Element {
       if (seen.has(id)) continue;
       seen.add(id);
       const ready = props.s.isReady(id);
-      out.push({ id, model: sh?.model ?? harnessName(id), how: ready ? `In ${sh?.label ?? harnessName(id)}` : `Set up ${sh?.label ?? harnessName(id)} to use it`, ready });
+      out.push({ id, model: sh?.model ?? harnessName(id), how: stands(id, sh, ready ? "Ready" : "Not ready"), ready });
     }
     for (const i of props.s.installed()) {
       const sh = shippedHarness(i.harness);
       const id = sh?.id ?? i.harness;
       if (seen.has(id)) continue;
       seen.add(id);
-      out.push({ id, model: sh?.model ?? harnessName(id), how: `Add ${sh?.label ?? harnessName(id)} to use it`, ready: false });
+      out.push({ id, model: sh?.model ?? harnessName(id), how: stands(id, sh, "Not added"), ready: false });
     }
     return out;
   };

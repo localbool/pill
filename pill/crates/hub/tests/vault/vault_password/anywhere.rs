@@ -675,6 +675,42 @@ async fn a_sandbox_job_is_held_to_its_ask_until_it_starts() {
     h.hub.stop().await;
 }
 
+/// While a sandbox job that was given its password still runs, its ask is
+/// used: past its window a new job on it, and one that waited on it, are both
+/// told so, and never to try the same ask again.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_a_running_sandbox_job_was_given_is_used() {
+    let mut q = Queue::new("va-running").await;
+    let provider = q.h.workspace()["sandbox_providers"][0]["id"].as_str().unwrap().to_owned();
+    q.member.done("sandbox_provider.update", json!({ "provider": provider, "max_jobs": 2 }));
+    q.h.stocked(&q.project).await;
+    q.h.send("secret.set_policy", json!({ "secret": "GH_LOGIN" })).await.expect("no grant");
+    let ask = approved(&q.h, &q.thread, "GH_LOGIN", "deploy").await;
+    let on = || json!({ "secrets": { "PW": "GH_LOGIN" }, "secret_ask": ask });
+    let runs_on = q.gate.with_file_name("runs-on");
+    std::fs::write(&runs_on, "").unwrap();
+    let runs = q.start(&format!("echo \"given ${{#PW}}\"; while [ -e '{}' ]; do sleep 0.1; done", runs_on.display()), on());
+    let member = &mut q.member;
+    wait("the job on the ask, running", SOON, || output_of(member, &runs).to_string().contains(&format!("given {}", LOGIN_PASSWORD.len())).then_some(()));
+    // The other sandbox taken too, one on the same ask waits.
+    let waited = q.waiting(&[("GH_LOGIN", Some(&ask))]).await;
+    let made = q.made();
+    q.h.clock.advance(6 * MINUTE);
+    let new = q.start("echo again", on());
+    let mut ends = vec![job_ended(&mut q.member, &new)];
+    ends.extend(q.ends(&waited));
+    for end in ends {
+        let why = end.to_string();
+        assert!(end["state"] == "failed" && why.contains("used already") && !why.contains("the same ask"), "{end}");
+    }
+    assert_eq!(q.made(), made, "nothing was made for either");
+    assert_eq!(output_of(&mut q.member, &runs)["state"], "running");
+    std::fs::remove_file(&runs_on).unwrap();
+    assert_eq!(job_ended(&mut q.member, &runs)["state"], "done");
+    q.h.hub.stop().await;
+}
+
 /// A hub whose one sandbox is taken until its `gate` goes, so what is asked
 /// for meanwhile waits.
 #[cfg(unix)]

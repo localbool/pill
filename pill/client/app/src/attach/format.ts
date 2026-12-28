@@ -8,6 +8,7 @@
 import type { Json } from "@pill/sync";
 import { pctWord as pct, regionToken } from "../deliverables/types";
 import { withoutNoticeRefs } from "./noticeRef";
+import { withoutViewRefs } from "./viewRef";
 
 export type Shape =
   | { shape: "pin"; x: number; y: number }
@@ -37,9 +38,9 @@ export interface PendingNote extends Note {
 }
 
 /** The kinds a reference may name, as the wire contract spells them. */
-export type RefKind = "thread" | "project" | "outcome" | "item" | "ask" | "page" | "routine" | "wiki" | "board_post" | "notice";
+export type RefKind = "thread" | "project" | "outcome" | "item" | "ask" | "page" | "routine" | "wiki" | "board_post" | "notice" | "view";
 
-const REF_KINDS: readonly string[] = ["thread", "project", "outcome", "item", "ask", "page", "routine", "wiki", "board_post", "notice"];
+const REF_KINDS: readonly string[] = ["thread", "project", "outcome", "item", "ask", "page", "routine", "wiki", "board_post", "notice", "view"];
 
 /** A reference waiting in a draft: what it names, and what to call it. */
 export interface PendingRef {
@@ -129,6 +130,7 @@ export const ATTACH_REASONS = {
   projectAssistant: "Project threads can’t reference assistant conversations",
   thread: "This thread can’t access that conversation",
   boardPost: "This thread can’t access that board post",
+  view: "This thread can’t access that view",
   node: "That machine is no longer available",
   other: "This thread can’t access one of the attached references",
 } as const;
@@ -149,6 +151,7 @@ export function attachReason(answer: unknown, opts?: { inProject?: boolean; isAs
     if (kind === "thread" && id && id === opts?.receiver) return plainReason(undefined, "Not sent");
     if (kind === "thread") return opts?.inProject && id && opts.isAssistant?.(id) ? ATTACH_REASONS.projectAssistant : ATTACH_REASONS.thread;
     if (kind === "board_post") return ATTACH_REASONS.boardPost;
+    if (kind === "sidebar_page") return ATTACH_REASONS.view;
     // A file on a machine that is gone (or never was): no reference of the workspace's.
     if (kind === "node") return ATTACH_REASONS.node;
     return ATTACH_REASONS.other;
@@ -458,13 +461,14 @@ export interface InlineCarried {
 
 /**
  * The arguments of `thread.send_attached`, from what a draft holds: its listed references and the ones its words
- * carry in place (each once), its uploads and its files on a node. A notice goes as its ID alone to a hub that takes no
- * reference to one (`withoutNoticeRefs`).
+ * carry in place (each once), its uploads and its files on a node. A notice or a View goes as its ID alone to a hub that
+ * takes no reference to one (`withoutNoticeRefs`, `withoutViewRefs`).
  */
 export function sendArgs(thread: string, words: string, notes: PendingNote[], refs: PendingRef[], steer = false, mentions: Json[] = [], inline: InlineCarried = {}) {
   const allRefs: Array<{ kind: string; id: string }> = [];
   for (const r of [...(inline.refs ?? []), ...refs.map(({ kind, id }) => ({ kind, id }))]) if (!allRefs.some((x) => x.id === r.id)) allRefs.push({ kind: r.kind, id: r.id });
-  const said = withoutNoticeRefs(words, allRefs);
+  const plain = withoutNoticeRefs(words, allRefs);
+  const said = withoutViewRefs(plain.text, plain.refs);
   return {
     thread,
     text: said.text,
@@ -512,6 +516,7 @@ export function refIcon(kind: string): string {
   if (kind === "routine") return "i-loop";
   if (kind === "board_post") return "i-list";
   if (kind === "notice") return "i-tip";
+  if (kind === "view") return "i-layers";
   return "i-bubble";
 }
 

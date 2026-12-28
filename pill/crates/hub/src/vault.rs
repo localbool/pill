@@ -769,18 +769,25 @@ enum Shut {
     Elsewhere,
     /// Each use it has left is under way.
     Busy,
+    /// Its window is over, and each of its uses may yet be given back: good
+    /// again if they all are, used up if one is not.
+    Held,
 }
 
-/// Whether an approval used for `kept` so far, `in_flight` of it under way in
-/// this hub, may be used once more, in `place` where it names a tab: within
-/// [`SPEND_CHECKOUT_MS`] of the first, in the first's tab, and fewer than
-/// [`SPEND_FILLS_MOST`] times. With nothing counted, nothing is begun.
-fn open(kept: &ApprovedUse, in_flight: u32, place: Option<&Place>, now: i64) -> Result<(), Shut> {
+/// Whether an approval used for `kept` so far, `undecided` of it such as may
+/// yet be given back ([`UnderWay::undecided`]), may be used once more, in
+/// `place` where it names a tab: within [`SPEND_CHECKOUT_MS`] of the first, in
+/// the first's tab, and fewer than [`SPEND_FILLS_MOST`] times. With nothing
+/// counted, nothing is begun.
+fn open(kept: &ApprovedUse, undecided: u32, place: Option<&Place>, now: i64) -> Result<(), Shut> {
     if kept.count == 0 {
         return Ok(());
     }
     let full = kept.count >= SPEND_FILLS_MOST;
-    if now.saturating_sub(kept.first_at) > SPEND_CHECKOUT_MS || (full && in_flight == 0) {
+    if now.saturating_sub(kept.first_at) > SPEND_CHECKOUT_MS {
+        return Err(if kept.count <= undecided { Shut::Held } else { Shut::Used });
+    }
+    if full && undecided == 0 {
         return Err(Shut::Used);
     }
     if place.is_some_and(|place| kept.place.as_ref().is_some_and(|its| !its.is(place))) {
@@ -814,13 +821,7 @@ impl UseGuard<'_> {
     /// It ended so: whether it is counted.
     fn settle(mut self, ended: Ended) -> bool {
         self.settled = true;
-        self.uses.ended(&self.of, ended)
-    }
-
-    /// Which it is, held by the caller from here on ([`JobApproval`]).
-    fn handed_on(mut self) -> Approval {
-        self.settled = true;
-        self.of.clone()
+        self.uses.ended(&self.of, ended, None)
     }
 }
 
@@ -829,9 +830,27 @@ impl Drop for UseGuard<'_> {
         if self.settled {
             return;
         }
-        if self.uses.ended(&self.of, if self.sent { Ended::Made } else { Ended::Unsent }) && self.sent {
+        if self.uses.ended(&self.of, if self.sent { Ended::Made } else { Ended::Unsent }, None) && self.sent {
             eprintln!("pill-hub: a fill for ask {} part {:?} was let go once sent, counted as filled", self.of.1, self.of.2);
         }
+    }
+}
+
+/// The uses of one approval under way in this hub.
+#[derive(Default)]
+struct UnderWay {
+    uses: u32,
+    /// Of those, the ones held for a job ([`JobApproval`]): for each, what is
+    /// set as its command is handed over.
+    jobs: Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+}
+
+impl UnderWay {
+    /// How many may yet be given back. One a job was handed never is, though
+    /// it stays under way as long as the job runs in its sandbox.
+    fn undecided(&self) -> u32 {
+        let handed_over = self.jobs.iter().filter(|job| job.load(std::sync::atomic::Ordering::Acquire)).count();
+        self.uses.saturating_sub(u32::try_from(handed_over).unwrap_or(u32::MAX))
     }
 }
 
@@ -847,10 +866,10 @@ pub(crate) struct ApprovedUses {
     keys: std::sync::Arc<Keys>,
     /// Since when they are kept there.
     since: i64,
-    /// How many uses of each are under way in this hub, each held by its
-    /// [`UseGuard`] and counted there already: only tells one that is used up
-    /// from one whose last uses may yet be given back.
-    in_flight: std::sync::Mutex<std::collections::HashMap<Approval, u32>>,
+    /// The uses of each under way in this hub, each held by its [`UseGuard`]
+    /// or [`JobApproval`] and counted there already: only tells one that is
+    /// used up from one whose last uses may yet be given back.
+    in_flight: std::sync::Mutex<std::collections::HashMap<Approval, UnderWay>>,
 }
 
 impl ApprovedUses {
@@ -870,15 +889,17 @@ impl ApprovedUses {
     }
 
     /// The uses under way. Taken before `keys.db`'s own lock, never after.
-    fn under_way(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<Approval, u32>> {
+    fn under_way(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<Approval, UnderWay>> {
         self.in_flight.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Whether an approval may be used once more ([`open`]), or why not.
     fn may_use(&self, of: &Approval, place: Option<&Place>, shut: fn(Shut) -> String, now: i64) -> Result<(), String> {
-        let in_flight = self.under_way().get(of).copied().unwrap_or(0);
+        // Held until `keys.db` is read, so no use ends between the two.
+        let under_way = self.under_way();
+        let undecided = under_way.get(of).map_or(0, UnderWay::undecided);
         self.keys.approved_use(of.0, &of.1, &of.2, Some(now), |kept| match kept {
-            Some(kept) => open(&kept, in_flight, place, now).map(|()| None).map_err(shut),
+            Some(kept) => open(&kept, undecided, place, now).map(|()| None).map_err(shut),
             None => Ok(None),
         })
     }
@@ -888,12 +909,12 @@ impl ApprovedUses {
     /// past its lapse, four hours from its yes or its own `expires_at`.
     fn reserved(&self, of: Approval, place: Option<&Place>, expires_at: Option<i64>, shut: fn(Shut) -> String, now: i64) -> Result<UseGuard<'_>, String> {
         let mut under_way = self.under_way();
-        let in_flight = under_way.get(&of).copied().unwrap_or(0);
+        let undecided = under_way.get(&of).map_or(0, UnderWay::undecided);
         let retain_until = now.saturating_add(SPEND_FILL_WINDOW_MS).max(expires_at.unwrap_or(0));
         self.keys.approved_use(of.0, &of.1, &of.2, Some(now), |kept| {
             let kept = match kept {
                 Some(kept) => {
-                    open(&kept, in_flight, place, now).map_err(shut)?;
+                    open(&kept, undecided, place, now).map_err(shut)?;
                     kept
                 }
                 None => ApprovedUse { first_at: now, count: 0, refusals: 0, place: None, retain_until },
@@ -907,7 +928,7 @@ impl ApprovedUses {
                 retain_until: retain_until.max(kept.retain_until),
             }))
         })?;
-        *under_way.entry(of.clone()).or_default() += 1;
+        under_way.entry(of.clone()).or_default().uses += 1;
         drop(under_way);
         Ok(UseGuard { uses: self, of, sent: false, settled: false })
     }
@@ -917,12 +938,16 @@ impl ApprovedUses {
     /// anything of the value reached a page, the first
     /// [`SPEND_PRE_ENTRY_REFUSALS_MOST`] times. The last given back leaves the
     /// approval in no tab, its window not begun. One that cannot be given
-    /// back in `keys.db` stays counted.
-    fn ended(&self, of: &Approval, ended: Ended) -> bool {
+    /// back in `keys.db` stays counted. `job`: what is set as the command of
+    /// the job it was held for is handed over.
+    fn ended(&self, of: &Approval, ended: Ended, job: Option<&std::sync::Arc<std::sync::atomic::AtomicBool>>) -> bool {
         let mut under_way = self.under_way();
-        if let Some(uses) = under_way.get_mut(of) {
-            *uses = uses.saturating_sub(1);
-            if *uses == 0 {
+        if let Some(its) = under_way.get_mut(of) {
+            its.uses = its.uses.saturating_sub(1);
+            if let Some(at) = job.and_then(|job| its.jobs.iter().position(|one| std::sync::Arc::ptr_eq(one, job))) {
+                its.jobs.swap_remove(at);
+            }
+            if its.uses == 0 {
                 under_way.remove(of);
             }
         }
@@ -990,15 +1015,28 @@ impl ApprovedUses {
         self.reserved(Self::login(ask), None, None, login_shut, now)
     }
 
+    /// Holds one use of an approved ask's `login` for one job, which sets
+    /// `handed_over` as its command is handed over. Refused as
+    /// [`ApprovedUses::login_open`] refuses.
+    fn login_held_for_job(self: &std::sync::Arc<Self>, ask: AskId, login: &str, handed_over: &std::sync::Arc<std::sync::atomic::AtomicBool>, now: i64) -> Result<JobApproval, String> {
+        let mut held = self.login_reserved(&ask, now)?;
+        // From here on the job's own, which gives it back or counts it.
+        held.settled = true;
+        let of = held.of.clone();
+        self.under_way().entry(of.clone()).or_default().jobs.push(handed_over.clone());
+        Ok(JobApproval { uses: self.clone(), of, login: login.to_owned(), ask, handed_over: handed_over.clone() })
+    }
+
     /// Whether the window of `of`, a use of which is held already, is open
     /// still: that use is counted, so how many are left says nothing of it.
-    /// Counts nothing. One no longer kept here has lapsed. Over with no use
-    /// of it made, only held, it is as good as new once those are given back.
+    /// Counts nothing. One no longer kept here has lapsed. Over with each use
+    /// of it such as may yet be given back, it is as good as new once they are.
     fn login_held_open(&self, of: &Approval, now: i64) -> Result<(), String> {
-        let in_flight = self.under_way().get(of).copied().unwrap_or(0);
+        let under_way = self.under_way();
+        let undecided = under_way.get(of).map_or(0, UnderWay::undecided);
         self.keys.approved_use(of.0, &of.1, &of.2, Some(now), |kept| match kept {
             Some(kept) if kept.count > 0 && now.saturating_sub(kept.first_at) <= SPEND_CHECKOUT_MS => Ok(None),
-            Some(kept) if kept.count <= in_flight => Err(login_waited_too_long()),
+            Some(kept) if kept.count <= undecided => Err(login_waited_too_long()),
             _ => Err(login_shut(Shut::Used)),
         })
     }
@@ -1020,7 +1058,7 @@ pub(crate) struct JobApproval {
 impl Drop for JobApproval {
     fn drop(&mut self) {
         let made = self.handed_over.load(std::sync::atomic::Ordering::Acquire);
-        self.uses.ended(&self.of, if made { Ended::Made } else { Ended::Unsent });
+        self.uses.ended(&self.of, if made { Ended::Made } else { Ended::Unsent }, Some(&self.handed_over));
     }
 }
 
@@ -1146,7 +1184,8 @@ fn spend_filled_already() -> String {
 
 fn spend_shut(why: Shut) -> String {
     match why {
-        Shut::Used => spend_filled_already(),
+        // A fill is held for seconds alone, never past its window.
+        Shut::Used | Shut::Held => spend_filled_already(),
         Shut::Elsewhere => SPEND_ELSEWHERE.into(),
         Shut::Busy => "this spend's card is being filled now, try again".into(),
     }
@@ -1157,6 +1196,7 @@ fn login_shut(why: Shut) -> String {
         // It is held to no one tab.
         Shut::Used | Shut::Elsewhere => login_used_already(),
         Shut::Busy => "this ask's login is being filled now, try again".into(),
+        Shut::Held => "this ask's login is held for another job that has not started yet: try again on the same ask once that job has started or ended".into(),
     }
 }
 
@@ -2304,10 +2344,7 @@ impl WayIn {
         // Held last, as a fill's is: counted from here on, and given back if
         // the job is never handed it.
         let held = match (on, start) {
-            (Some(UsedOn::Ask(ask)), Some(handed_over)) => {
-                let of = self.approved_uses.login_reserved(&ask, self.clock.now()).map_err(told)?.handed_on();
-                Some(JobApproval { uses: self.approved_uses.clone(), of, login: name.to_owned(), ask, handed_over: handed_over.clone() })
-            }
+            (Some(UsedOn::Ask(ask)), Some(handed_over)) => Some(self.approved_uses.login_held_for_job(ask, name, handed_over, self.clock.now()).map_err(told)?),
             _ => None,
         };
         Ok((password, held))
@@ -3390,6 +3427,76 @@ mod tests {
         std::mem::forget(again);
         drop(uses);
         assert!(folder.uses(over).login_held_open(&of, over).unwrap_err().contains("used already"));
+    }
+
+    /// Two jobs waiting on one ask past its window: the first, refused and
+    /// started again while the second holds its use still, is told to wait for
+    /// that one, not to ask anew. What it is told is true either way: the ask
+    /// is good again once the second comes to nothing, and used once it is
+    /// made.
+    #[test]
+    fn an_ask_another_waiting_job_holds_is_not_said_to_be_used() {
+        const LATER: i64 = NOW + SPEND_CHECKOUT_MS + 1;
+        for made in [false, true] {
+            let folder = Folder::new(if made { "both-made" } else { "both-held" });
+            let uses = folder.uses(NOW);
+            let [first, second] = [NOW, NOW + 60_000].map(|at| uses.login_reserved(&ask(1), at).unwrap());
+            assert!(uses.login_held_open(&ApprovedUses::login(&ask(1)), LATER).unwrap_err().contains("the same ask"));
+            drop(first);
+            for why in [uses.login_open(&ask(1), LATER).unwrap_err(), USED(&uses, &ask(1), LATER).unwrap_err()] {
+                assert!(why.contains("another job") && why.contains("the same ask") && !why.contains("used already") && !why.contains("new ask"), "{why}");
+            }
+            assert_eq!(second.settle(if made { Ended::Made } else { Ended::Unsent }), made);
+            let again = USED(&uses, &ask(1), LATER);
+            if made {
+                assert!(again.unwrap_err().contains("used already"));
+            } else {
+                again.expect("the same ask, again");
+            }
+        }
+        // Held as the hub stopped, it is counted: used, held by none.
+        let folder = Folder::new("held-stopped");
+        let uses = folder.uses(NOW);
+        std::mem::forget(uses.login_reserved(&ask(1), NOW).unwrap());
+        drop(uses);
+        assert!(folder.uses(LATER).login_open(&ask(1), LATER).unwrap_err().contains("used already"));
+    }
+
+    /// A job in a sandbox keeps its use as long as it runs. Handed over, that
+    /// is made: past the window neither a new job nor one that waited is told
+    /// that the ask is good still, and with none left none is told to wait.
+    #[test]
+    fn an_ask_a_running_job_was_given_is_said_to_be_used() {
+        const LATER: i64 = NOW + SPEND_CHECKOUT_MS + 1;
+        let folder = Folder::new("running");
+        let uses = std::sync::Arc::new(folder.uses(NOW));
+        let of = ApprovedUses::login(&ask(1));
+        let job = || {
+            let handed_over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            (uses.login_held_for_job(ask(1), "GH_LOGIN", &handed_over, NOW).unwrap(), handed_over)
+        };
+        let told = |at: i64| [uses.login_open(&ask(1), at), USED(&uses, &ask(1), at)].map(Result::unwrap_err);
+        // Both wait; then one runs, and is running still.
+        let ((runs, handed_over), (waits, _)) = (job(), job());
+        assert!(told(LATER).iter().all(|why| why.contains("has not started yet")));
+        assert!(uses.login_held_open(&of, LATER).unwrap_err().contains("was not used"));
+        handed_over.store(true, std::sync::atomic::Ordering::Release);
+        assert!(told(LATER).iter().all(|why| why.contains("used already")));
+        assert!(uses.login_held_open(&of, LATER).unwrap_err().contains("used already"));
+        uses.login_held_open(&of, NOW + SPEND_CHECKOUT_MS).expect("its window open, the one that waits is given it");
+        // The one that waited gives its own back alone.
+        drop(waits);
+        assert_eq!(folder.rows(LOGIN_USE), [(1, 0, None)]);
+        assert!(told(LATER).iter().all(|why| why.contains("used already")));
+        // None left in the window: busy while one may come back, else used.
+        let mut more: Vec<_> = (1..SPEND_FILLS_MOST).map(|_| job()).collect();
+        assert!(told(NOW).iter().all(|why| why.contains("try again")));
+        more.iter().for_each(|(_, handed_over)| handed_over.store(true, std::sync::atomic::Ordering::Release));
+        assert!(told(NOW).iter().all(|why| why.contains("used already")));
+        more.clear();
+        drop(runs);
+        assert_eq!(folder.rows(LOGIN_USE), [(10, 0, None)]);
+        assert!(uses.under_way().is_empty());
     }
 
     /// A spend with a lapse of its own, days off, is remembered until then.

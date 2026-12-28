@@ -212,6 +212,6 @@ test("Installation reads the page's answer and keeps everything it did", () => {
 
 test("Settings' search finds a harness's page by background auto-compact, compaction and code mode", () => {
   const idx = cut("export function modelsIndex", "export function harnessFault");
-  const words = idx.match(/harnessLabels\(\)\.map\(\(h\) => \(\{ name: h\.label, path: \[h\.name\], words: "([^"]+)" \}\)\)/)?.[1] ?? "";
+  const words = idx.match(/harnessLabels\(\)\.map\(\(h\) => \(\{ name: h\.label, path: \[h\.name\], words: `([^`]+)` \}\)\)/)?.[1] ?? "";
   for (const w of ["background", "auto-compact", "compaction", "code", "mode", "script", "behavior", "version", "remove"]) assert.ok(words.split(" ").includes(w), w);
 });

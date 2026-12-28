@@ -32,8 +32,8 @@ test("parseLeaseWait reads the row's wait, and nothing it cannot read", () => {
 
 test("leaseWaitTitle names the harness and the kind in plain words, for any harness: no `·`, no `lease`", () => {
   assert.equal(leaseWaitTitle(parseLeaseWait(raw())), "Antigravity quota limit");
-  assert.equal(leaseWaitTitle(parseLeaseWait(raw({ harness: "codex", kind: "broker" }))), "Codex broker unreachable");
-  assert.equal(leaseWaitTitle(parseLeaseWait(raw({ harness: "claude-code", kind: "unavailable" }))), "Claude Code account busy");
+  assert.equal(leaseWaitTitle(parseLeaseWait(raw({ harness: "codex", kind: "broker" }))), "ChatGPT broker unreachable");
+  assert.equal(leaseWaitTitle(parseLeaseWait(raw({ harness: "claude-code", kind: "unavailable" }))), "Claude account busy");
   assert.equal(leaseWaitTitle(parseLeaseWait(raw({ harness: "zed" }))), "Zed quota limit", "one this client does not know, capitalised");
   assert.equal(leaseWaitTitle(parseLeaseWait(raw({ harness: "" }))), "Account quota limit");
   assert.equal(leaseWaitTitle(parseLeaseWait(raw({ harness: "", kind: "broker" }))), "Account broker unreachable");
@@ -123,7 +123,7 @@ test("leaseReasonShown: the broker's own words, never its address, markup, trans
 
 test("the Desk band says the lease wait's title where it would say Thinking", () => {
   const thinking = { live: true, blocks: [] };
-  assert.equal(deskStatus("thinking", thinking, { id: "thr_a", state: "running", lease_wait: raw({ harness: "codex" }) }), "Codex quota limit");
+  assert.equal(deskStatus("thinking", thinking, { id: "thr_a", state: "running", lease_wait: raw({ harness: "codex" }) }), "ChatGPT quota limit");
   assert.equal(deskStatus("thinking", thinking, { id: "thr_a", state: "running" }), "Thinking");
   assert.equal(deskStatus("thinking", thinking, { id: "thr_a", state: "running", lease_wait: { kind: "odd" } }), "Thinking", "one it cannot read: Thinking");
   // A thought on the way wins: the turn streams.

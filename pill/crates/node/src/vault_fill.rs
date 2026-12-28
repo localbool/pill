@@ -216,6 +216,17 @@ pub enum FillError {
     CuaBusy,
     /// What the order names is not there, or takes no typing now.
     CuaBadTarget,
+    /// The window the order names could not be read whole, so its field was
+    /// not looked for: it is loading or gone, or it draws its own and has none
+    /// to tell (a terminal), which the driver cannot tell apart. Said with
+    /// [`FillError::CuaBadTarget`]'s code, which every hub gives back: one of
+    /// its own would count on an older one.
+    CuaUnread,
+    /// The window takes no typing while others are in front of it (a WPF
+    /// password box, on Windows): nothing was typed, and in front it would
+    /// be. Said with [`FillError::CuaBadTarget`]'s code, as
+    /// [`FillError::CuaUnread`] is.
+    CuaBehind,
     /// The driver was given the value, and did not say it typed it.
     CuaRefused,
 }
@@ -250,7 +261,7 @@ impl FillError {
             FillError::CuaStopped => "cua_stopped",
             FillError::CuaPermissionDenied => "cua_permission_denied",
             FillError::CuaBusy => "cua_busy",
-            FillError::CuaBadTarget => "cua_bad_target",
+            FillError::CuaBadTarget | FillError::CuaUnread | FillError::CuaBehind => "cua_bad_target",
             FillError::CuaRefused => "cua_refused",
         }
     }
@@ -285,6 +296,8 @@ impl FillError {
             FillError::CuaPermissionDenied => "the system does not let computer use type (Accessibility): raise a computer_use ask",
             FillError::CuaBusy => "the desktop is in use, by another thread or another step: try again",
             FillError::CuaBadTarget => "nothing typed: look again and name its password field (`control`), or `focused` for a prompt",
+            FillError::CuaUnread => "nothing typed: window gone or not read whole: look again once loaded; `focused` only if no fields",
+            FillError::CuaBehind => "nothing typed: this window takes no background typing: use `delivery_mode: \"foreground\"`",
             FillError::CuaRefused => "computer use did not say it typed it: check the field before you try again",
         }
     }

@@ -30,7 +30,8 @@ import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../attach/drag";
 import { codeSpans, kindOfId } from "../attach/entityIds";
 import { KIND_ICON } from "../asks/kindIcon";
 import type { SecretKind } from "@pill/sync";
-import { entityIcon, entityOf, openEntity, rememberTitle, resolveIds, titleNow } from "../attach/entities";
+import { entityOf, openEntity, refOwn, refSymbol, rememberTitle, resolveIds, titleNow } from "../attach/entities";
+import { RefIcon } from "../attach/RefMark";
 import { CHIP_CHAR, KIND_WORDS, afterComposing, attChip, quoteChip, quoteOffset, shortQuote, refChip, changedSpan, flat, inOpenFence, isChip, makeCodec, pastedIds, pasteReplacement, serialize, spacedAt } from "./composerModel";
 import type { Chip, ComposingEditor, Serialized, Value } from "./composerModel";
 import { caretAt } from "./composerHistory";
@@ -383,7 +384,7 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
   const vaultKind = useKeptKind(() => (t().type === "vault" ? t().value : null));
   const vaultIcon = () => KIND_ICON[(t().data?.kind as SecretKind | undefined) ?? vaultKind() ?? "generic"] ?? "i-lock";
   const name = () => paste()?.label ?? t().label;
-  const icon = () => (t().type === "vault" ? vaultIcon() : t().type === "paste" ? (paste()?.icon ?? PASTE_ICON.Text) : t().type === "ref" ? entityIcon(kind()) : image() ? "i-image" : t().type === "att" ? fileIcon(t().label, mime()) : fileIcon(String(t().data?.path ?? t().label)));
+  const icon = () => (t().type === "vault" ? vaultIcon() : t().type === "paste" ? (paste()?.icon ?? PASTE_ICON.Text) : t().type === "ref" ? refSymbol(kind(), t().value) : image() ? "i-image" : t().type === "att" ? fileIcon(t().label, mime()) : fileIcon(String(t().data?.path ?? t().label)));
   const title = () => {
     if (t().type === "paste") return paste()?.title;
     // The name an agent asks for it by, where it is called something else.
@@ -419,7 +420,7 @@ function ChipView(props: { token: Token; /** How the file goes, where that is kn
         props.onOpen(t(), e.currentTarget as HTMLElement);
       }}
     >
-      <Show when={thumb()} fallback={<Ic i={icon()} class="ic s" />}>
+      <Show when={thumb()} fallback={<RefIcon symbol={icon()} own={t().type === "ref" ? refOwn(kind(), t().value) : null} />}>
         <img class="icth" src={thumb()} alt="" decoding="async" draggable="false" onError={(e) => setBrokenUrl(e.currentTarget.getAttribute("src") ?? rawThumb())} />
       </Show>
       <span class="icht">

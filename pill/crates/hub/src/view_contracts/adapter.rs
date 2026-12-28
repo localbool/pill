@@ -198,7 +198,7 @@ impl AdapterExecutor for LiveExecutor {
                     let op = IntegrationOp::Exec { run: *run, timeout_ms: ADAPTER_TIMEOUT_MS, max_output_bytes: ADAPTER_OUTPUT_MOST, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
                     let started = std::time::Instant::now();
                     let planned = profile.map_or(Planned::Connection(connection_id), Planned::Profile);
-                    let answered = files.integration_planned(&host, &planned, op, Duration::from_millis(ADAPTER_TIMEOUT_MS) + crate::integrations::ANSWER_GRACE).await;
+                    let answered = files.integration_checked_planned(&host, &planned, op, Duration::from_millis(ADAPTER_TIMEOUT_MS) + crate::integrations::ANSWER_GRACE).await;
                     match answered {
                         // A provider's own error envelope on a clean exit,
                         // where the adapter names one.
@@ -210,6 +210,8 @@ impl AdapterExecutor for LiveExecutor {
                         Ok(IntegrationResult::Refused { reason }) if writes && refused_late(&reason, started.elapsed()) => Err(ExecFailure::Ambiguous),
                         Ok(IntegrationResult::Refused { .. }) => Err(ExecFailure::NotRun),
                         Ok(_) => Err(lost),
+                        // Refused before it left the hub: a write did not run.
+                        Err(why) if why.not_sent() => Err(ExecFailure::NotRun),
                         Err(_) => Err(lost),
                     }
                 }

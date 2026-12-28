@@ -43,7 +43,7 @@ import { PageReview, PageView } from "./PageReview";
 import { askedPage, tookAskPage } from "./askPage";
 import { ReviewBlocks, ScriptCard, usePlaces } from "./ReviewBlocks";
 import { programsKey, scriptApproval } from "./sweepApprove";
-import { categoryOf } from "./native";
+import { categoryOf, pluginPart } from "./native";
 import { ANSWER_EARLIER, canAlways, faultKindOf, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
 import { answering, useAskRow } from "./askRow";
 import { activePartIds, closesWith } from "./when";
@@ -158,7 +158,7 @@ function ReadPart(props: { ask: Row; part: Row; id: string; n: number | null; th
       <div class="akq-b">
         <PartLead ask={props.ask} part={props.part} id={props.id} live={false} placing={props.placing} />
         <Show when={!cardKind(props.ask, props.part)}>
-          <ReviewBlocks blocks={props.part.blocks} ask={str(props.ask.id)} part={null} thread={props.thread} id={`${props.id}-bk`} live={false} watch={props.watch} />
+          <ReviewBlocks blocks={props.part.blocks} ask={str(props.ask.id)} part={null} thread={props.thread} id={`${props.id}-bk`} live={false} watch={props.watch} plugin={pluginPart(props.ask, props.part)} />
         </Show>
         <Show when={opts().length > 0}>
           <ol class="lgo akv-os" aria-label="Options">

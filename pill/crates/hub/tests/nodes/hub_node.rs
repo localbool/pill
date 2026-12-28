@@ -1477,12 +1477,12 @@ async fn naming_nothing(name: &str) -> (Scratch, HubProcess, Client, StandIn, St
     (scratch, hub, client, node, laptop, key)
 }
 
-/// A turn refused for having no harness to start in (its role named none,
-/// nor did it, and there was no default model) keeps its message queued.
+/// A turn refused for having no harness to start in (nothing names it a
+/// model either, or the one it is on decides none) keeps its message queued.
 async fn refused_for_no_harness(node: &mut StandIn, client: &mut Client, thread: &str) {
     client.done("thread.send", json!({ "thread": thread, "text": "Plan the trip" }));
     let refused = row_once(node, client, thread, "the refusal", |row| row["last_turn"]["how"] == "failed" && row["state"] != "running").await;
-    assert!(refused["last_turn"]["reason"].as_str().is_some_and(|why| why.contains("no harness is named")), "{refused}");
+    assert!(refused["last_turn"]["reason"].as_str().is_some_and(|why| why == "there is no model to run it on. Connect a harness or pick a model" || why.starts_with("no harness is named for this thread: ")), "{refused}");
     assert_eq!(refused["queued"][0]["text"], "Plan the trip", "{refused}");
     no_turn(node, Duration::from_millis(500)).await;
 }

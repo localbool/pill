@@ -532,7 +532,7 @@ pub fn harnesses_for(model: &str, named: Option<&str>, first: Option<&str>, sett
     let (bare, refused): (Vec<String>, Vec<String>) = candidates.into_iter().partition(|h| pill_proto::api::runs_bare(h));
     if bare.is_empty() {
         return Err(format!(
-            "the harnesses that run the model {model} ({}) cannot run system jobs: they keep tools they cannot turn off. Choose Claude Code, Codex, OpenCode, Pi or Antigravity for this job in Settings",
+            "the harnesses that run the model {model} ({}) cannot run system jobs: they keep tools they cannot turn off. Choose Claude, ChatGPT, OpenCode, Pi or Antigravity for this job in Settings",
             refused.join(", ")
         ));
     }

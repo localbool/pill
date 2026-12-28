@@ -38,7 +38,7 @@ test("a report: none until the machine has said one, and read whole whatever is 
   assert.deepEqual(odd.harnesses.map((h) => [h.id, h.bytes]), [["codex", 0]]);
   const r = M.reportOf(REPORT);
   assert.equal(r.threads, 8 * GB, "the threads' folders and their worktrees");
-  assert.deepEqual(r.harnesses.map((h) => [h.name, h.over]), [["Claude Code", 2 * GB], ["Codex", 0]], "the largest first, an empty one left out");
+  assert.deepEqual(r.harnesses.map((h) => [h.name, h.over]), [["Claude", 2 * GB], ["ChatGPT", 0]], "the largest first, an empty one left out");
   assert.equal(M.reportOf({ ...REPORT, last_error: " 3 could not be removed " }).error, "3 could not be removed");
 });
 
@@ -121,7 +121,7 @@ test("a sweep: cleaned, only tried, or nothing to free", () => {
 });
 
 test("a harness this client has no name for reads as words", () => {
-  for (const [id, want] of [["antigravity", "Antigravity"], ["claude-code", "Claude Code"], ["codex-security", "Codex Security"], ["pi", "Pi"], ["some_new-harness", "Some new harness"], ["", "Unknown"]]) assert.equal(M.harnessLabel(id), want);
+  for (const [id, want] of [["antigravity", "Antigravity"], ["claude-code", "Claude"], ["codex-security", "Codex Security"], ["pi", "Pi"], ["some_new-harness", "Some new harness"], ["", "Unknown"]]) assert.equal(M.harnessLabel(id), want);
 });
 
 test("a press is answered by a later report alone: a fresh look by a later measure, a cleanup by a later sweep", () => {

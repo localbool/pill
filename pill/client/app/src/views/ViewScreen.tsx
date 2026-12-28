@@ -48,6 +48,7 @@ import { ViewIcon, viewBadges } from "./ViewIcon";
 import { makeHost, notApproved, readOnlyHost } from "./viewHost";
 import { DataAge, useDatasets } from "./DataAge";
 import { ViewSwitcher } from "./ViewSwitcher";
+import { dragViewTitle } from "./viewDrag";
 import { makeOverlays } from "./HostOverlays";
 import { HistorySheet } from "./HistorySheet";
 import { AboutSheet } from "./AboutSheet";
@@ -702,6 +703,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       class="vw-screen"
       layout="full"
       title={titleOf(v())}
+      // Its name drags as a reference to it, into a composer beside it or a project of the rail.
+      titleRef={(el) => dragViewTitle(el, v)}
       back={() => back()}
       // A pushed screen: Back on a desktop or an iPad too whenever there is somewhere to go, named for where it lands.
       deskBack={wideBack()}

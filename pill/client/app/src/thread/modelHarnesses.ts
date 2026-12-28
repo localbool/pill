@@ -16,6 +16,7 @@
 // there is none, and with no harness's choice kept nothing is narrowed.
 
 import type { Row } from "@pill/sync";
+import { knownHarnessName } from "../harnessNames";
 import { CODEX_SECURITY, PILL_ROUTER_UNREACHABLE, accountCapable, accountLabel, harnessId, isAntigravityAccount, isAiLab, providerLabel, providerNameFor, runsBare, severalAuths, signInOf, signsInOnNodes } from "../settings/harnessAuth";
 import type { Auth, NamedAmong } from "../settings/harnessAuth";
 import { blockedForCodexSecurity, familyOf, modelFamily, runsFamily } from "./modelFamily";
@@ -567,19 +568,8 @@ function runnable(model: Row, added: readonly string[], accounts: readonly Row[]
 /** The harnesses that run on whichever provider they are given: their rows say which. */
 export const PROVIDER_SHOWN: readonly string[] = ["opencode", "pi"];
 
-const NAMES: Readonly<Record<string, string>> = {
-  "claude-code": "Claude Code",
-  codex: "Codex",
-  [CODEX_SECURITY]: "Codex Security",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  pi: "Pi",
-  muse: "Muse Code",
-  "muse-code": "Muse Code",
-};
-
 /** A harness's name as a person reads it; one this client does not know, as it is named. */
-export const harnessLabel = (harness: string) => NAMES[harnessId(harness)] ?? harness;
+export const harnessLabel = (harness: string) => knownHarnessName(harnessId(harness)) ?? harness;
 
 /** What an OpenCode or Pi row on pill-router names as its provider. */
 export const PILL_ROUTER_PROVIDER = "pill-router";

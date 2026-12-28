@@ -2971,7 +2971,7 @@ distribute verbatim copies of this document is granted.
 through the [`psl`](https://crates.io/crates/psl) crate (MIT or Apache-2.0;
 its exact version is pinned in `pill/Cargo.lock` and
 `pill/crates/node/Cargo.lock`). It tells where a login's registrable domain
-ends, so a vaulted login is filled only on its own sites. The list's data is
+ends, so one kept to some sites is never filled on another's. The list's data is
 licensed under the [Mozilla Public License, version 2.0](https://mozilla.org/MPL/2.0/);
 its source form is available at
 <https://github.com/publicsuffix/list/blob/main/public_suffix_list.dat>.

@@ -112,7 +112,7 @@ async function standIn() {
 async function openHarnesses(app) {
   await app.run(`window.__pill.openSystem("Harnesses", null, true)`);
   await app.until(`${title} === 'Models'`, 15_000);
-  await app.until(`!!${hnRow("Claude Code")}?.querySelector('.u-set-v') && !!${prRow}`, 15_000);
+  await app.until(`!!${hnRow("Claude")}?.querySelector('.u-set-v') && !!${prRow}`, 15_000);
 }
 
 async function openRouterPage(app) {
@@ -355,9 +355,9 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
 
       step("Codex: a third way in, pill-router");
       await back(app, "Models");
-      await app.until(`!!${hnRow("Codex")}`);
-      await app.run(`${hnRow("Codex")}.click()`);
-      await app.until(`${title} === 'Codex'`);
+      await app.until(`!!${hnRow("ChatGPT")}`);
+      await app.run(`${hnRow("ChatGPT")}.click()`);
+      await app.until(`${title} === 'ChatGPT'`);
       await app.until(`${segItems}.length === 3`);
       assert.deepEqual(await app.run(`${segItems}.map((b) => b.textContent.trim())`), ["Account", "API Provider", "pill-router"]);
       if (phone) assert.ok(await app.run(`${segItems}.every((b) => b.getBoundingClientRect().height >= 38)`), "segments 38px tall on a phone");
@@ -384,7 +384,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       assert.equal((await app.run(sent("harness.set_auth"))).length, authBase + 1, "back to where it runs: nothing sent");
       assert.ok(!BAD.test(await app.run(`${dialog}.textContent`)), "a mid-dot or a dash on Codex's page");
       await back(app, "Models");
-      await app.until(`${hnWords("Codex")} === 'pill-router'`, 15_000);
+      await app.until(`${hnWords("ChatGPT")} === 'pill-router'`, 15_000);
 
       step("OpenCode: its own Account, API Provider or pill-router, while pill-router is connected");
       await app.run(`${button(notInstalled("OpenCode"), "Install")}.click()`);
@@ -438,10 +438,10 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
       await openPicker(app, chipOf(".comp"), 20_000);
       // One harness's rows at a time (spec 5.4): Codex's own view.
-      await showView(app, "Codex");
+      await showView(app, "ChatGPT");
       await app.until(`(${shownRows}).length > 0`, 15_000);
-      const codexRows = (await app.run(shownRows)).filter(([, h]) => h === "Codex").map(([n]) => n);
-      assert.deepEqual(codexRows, ["gpt-6-sol"], "Codex's rows");
+      const codexRows = (await app.run(shownRows)).filter(([, h]) => h === "ChatGPT").map(([n]) => n);
+      assert.deepEqual(codexRows, ["gpt-6-sol"], "ChatGPT's rows");
       await closePicker(app);
 
       step("disconnect: asked first, naming the harnesses on it; the keyboard goes back to Connect");
@@ -449,7 +449,7 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       await openRouterPage(app);
       await app.until(`!!${hSwitch("codex")}`, 15_000);
       const onIt = await app.run(`[...document.querySelectorAll('.us-page .pr-harnesses li')].filter((li) => li.querySelector('[role=switch]').getAttribute('aria-checked') === 'true').map((li) => li.querySelector('.u-row-n').textContent)`);
-      assert.ok(onIt.includes("Codex") && onIt.includes("Pi"), J(onIt));
+      assert.ok(onIt.includes("ChatGPT") && onIt.includes("Pi"), J(onIt));
       await app.run(`${button(dialog, "Disconnect")}.click()`);
       const confirm = `document.querySelector('.pcf')`;
       await app.until(`!!${confirm}`);
@@ -468,10 +468,10 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       await backLeavesModels(app);
       await openHarnesses(app);
       // Codex is not moved anywhere by itself: its row says it can't run until another way in is chosen.
-      await app.until(`!!${hnRow("Codex")}?.querySelector('.u-set-v.fault')`, 15_000);
+      await app.until(`!!${hnRow("ChatGPT")}?.querySelector('.u-set-v.fault')`, 15_000);
       // Its page says what is true: no API provider is set (never that one was removed).
-      await app.run(`${hnRow("Codex")}.click()`);
-      await app.until(`${title} === 'Codex'`);
+      await app.run(`${hnRow("ChatGPT")}.click()`);
+      await app.until(`${title} === 'ChatGPT'`);
       const codexOff = await app.until(`document.querySelector('.us-page .hx-off')?.textContent.trim()`, 15_000);
       assert.equal(codexOff, "No API provider is set. Choose a provider or switch to Account.");
       await back(app, "Models");

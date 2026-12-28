@@ -22,22 +22,22 @@ const EVERY = [
 
 test("one row for each harness and home: an archive is its harness's, another home is its own, in Connect's order", () => {
   assert.deepEqual(said(rows([machine(EVERY)])), [
-    ["Claude Code", "412 sessions"],
-    ["Claude Code", "~/.claude-work · 57 sessions"],
-    ["Codex", "138 sessions"],
-    ["Codex", "Orca · 38 sessions"],
+    ["Claude", "412 sessions"],
+    ["Claude", "~/.claude-work · 57 sessions"],
+    ["ChatGPT", "138 sessions"],
+    ["ChatGPT", "Orca · 38 sessions"],
     ["Antigravity", "64 sessions"],
     ["OpenCode", "9 sessions"],
   ]);
-  assert.deepEqual(said(rows([machine([{ ...CLAUDE, sessions: folder("~/.claude/projects", 1) }])])), [["Claude Code", "1 session"]]);
-  assert.deepEqual(said(rows([machine([{ ...CLAUDE, sessions: folder("~/.claude/projects", 1204) }])])), [["Claude Code", "1,204 sessions"]]);
+  assert.deepEqual(said(rows([machine([{ ...CLAUDE, sessions: folder("~/.claude/projects", 1) }])])), [["Claude", "1 session"]]);
+  assert.deepEqual(said(rows([machine([{ ...CLAUDE, sessions: folder("~/.claude/projects", 1204) }])])), [["Claude", "1,204 sessions"]]);
 });
 
 test("this computer first, then the others by name", () => {
   const two = [machine([CODEX, CLAUDE], { node: NODE.mini, name: "Attic" }), machine([CLAUDE])];
-  assert.deepEqual(rows(two, { first: NODE.studio }).map((r) => [r.machine, r.name]), [["Studio", "Claude Code"], ["Attic", "Claude Code"], ["Attic", "Codex"]]);
+  assert.deepEqual(rows(two, { first: NODE.studio }).map((r) => [r.machine, r.name]), [["Studio", "Claude"], ["Attic", "Claude"], ["Attic", "ChatGPT"]]);
   assert.deepEqual(rows(two).map((r) => r.machine), ["Attic", "Attic", "Studio"]);
-  assert.deepEqual(said(rows([machine([CLAUDE])]), { machine: true }), [["Claude Code", "Studio · 412 sessions"]]);
+  assert.deepEqual(said(rows([machine([CLAUDE])]), { machine: true }), [["Claude", "Studio · 412 sessions"]]);
 });
 
 test("what is not there, cannot be opened or holds nothing is no row; a folder said twice is counted once", () => {
@@ -53,7 +53,7 @@ test("what is not there, cannot be opened or holds nothing is no row; a folder s
 
 test("a harness the record does not know, and a tool read for its usage alone, are said to be so", () => {
   const got = rows([machine([{ harness: "Devin", sessions: folder("~/.devin", 3) }, { harness: "hermes", usage_only: true, sessions: folder("~/.hermes", 2), sessions_extra: [folder("~/.hermes-2", 2)] }, CLAUDE])]);
-  assert.deepEqual(got.map((r) => [r.name, r.known, r.usageOnly, r.folders.length]), [["Claude Code", true, false, 1], ["Devin", false, false, 1], ["Hermes", false, true, 1]]);
+  assert.deepEqual(got.map((r) => [r.name, r.known, r.usageOnly, r.folders.length]), [["Claude", true, false, 1], ["Devin", false, false, 1], ["Hermes", false, true, 1]]);
   assert.deepEqual(F.lineOf(got[2], { machine: true }), ["Studio", "usage only"]);
   // Only available, and never added: sent by the record's own name, never as the machine says it.
   assert.equal(got[0].harness, "claude-code");
@@ -61,15 +61,15 @@ test("a harness the record does not know, and a tool read for its usage alone, a
 
 test("without the feature: each harness's own folder alone, in the machines' order", () => {
   const got = F.foundRows([machine(EVERY)], RECORD, { extra: false, first: NODE.studio });
-  assert.deepEqual(said(got), [["OpenCode", "9 sessions"], ["Codex", "112 sessions"], ["Antigravity", "40 sessions"], ["Claude Code", "412 sessions"]]);
+  assert.deepEqual(said(got), [["OpenCode", "9 sessions"], ["ChatGPT", "112 sessions"], ["Antigravity", "40 sessions"], ["Claude", "412 sessions"]]);
 });
 
 test("what is sent: one for each folder not there yet, those with no session too, named for its place and machine", () => {
   const all = rows([machine([{ ...CODEX, sessions_extra: [folder("~/.codex/archived_sessions", 0, { label: "archive" }), ORCA, folder("~/x/archived_sessions", 0, { via: "Orca", label: "archive" })] }])]);
   const sent = (r, many, sources = []) => F.addsOf(r, F.rowNow(r, sources, true).missing, many);
-  assert.deepEqual(sent(all[0], false)[0], { node: NODE.studio, path: "~/.codex/sessions", name: "Codex", format: { kind: "harness", harness: "codex" } });
-  assert.deepEqual(all.flatMap((r) => sent(r, false).map((a) => a.name)), ["Codex", "Codex archive", "Codex (Orca)", "Codex (Orca) archive"]);
-  assert.deepEqual(all.flatMap((r) => sent(r, true).map((a) => a.name)), ["Codex on Studio", "Codex archive on Studio", "Codex (Orca) on Studio", "Codex (Orca) archive on Studio"]);
+  assert.deepEqual(sent(all[0], false)[0], { node: NODE.studio, path: "~/.codex/sessions", name: "ChatGPT", format: { kind: "harness", harness: "codex" } });
+  assert.deepEqual(all.flatMap((r) => sent(r, false).map((a) => a.name)), ["ChatGPT", "ChatGPT archive", "ChatGPT (Orca)", "ChatGPT (Orca) archive"]);
+  assert.deepEqual(all.flatMap((r) => sent(r, true).map((a) => a.name)), ["ChatGPT on Studio", "ChatGPT archive on Studio", "ChatGPT (Orca) on Studio", "ChatGPT (Orca) archive on Studio"]);
   assert.deepEqual(sent(all[0], false, [source("~/.codex/sessions")]).map((a) => a.path), ["~/.codex/archived_sessions"]);
   assert.equal(F.severalMachines([machine(), machine()]), false);
   assert.equal(F.severalMachines([machine(), machine([], { node: NODE.mini })]), true);

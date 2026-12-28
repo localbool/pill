@@ -1690,11 +1690,12 @@ test("the whole live view is held in memory alone: heard, read, let go with the 
 test("watched, the live view is inert and passes the pointer through; the fold closed mounts none; an opened fold can Expand", () => {
   const t = code(liveSource());
   assert.match(t, /const LIVE_SANDBOX = "allow-scripts allow-same-origin allow-forms allow-popups";/);
+  assert.match(t, /const WATCH_SANDBOX = "allow-scripts allow-same-origin allow-forms";/, "watched, it opens no window");
   assert.doesNotMatch(t, /allow-top-navigation/, "never this page's navigation");
   const frames = t.match(/<iframe[\s\S]*?\/>/g) ?? [];
   assert.equal(frames.length, 3, "the watched frame, and the enlarged view's watched and taken-over frames");
   for (const f of frames) {
-    assert.match(f, /sandbox=\{LIVE_SANDBOX\}/, f);
+    assert.match(f, /allow="autoplay"/.test(f) ? /sandbox=\{WATCH_SANDBOX\}/ : /sandbox=\{LIVE_SANDBOX\}/, f);
     assert.match(f, /referrerpolicy="no-referrer"/, f);
   }
   const watched = frames.filter((f) => /allow="autoplay"/.test(f));

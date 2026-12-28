@@ -23,6 +23,21 @@ const { createEffect, createRoot, createSignal, flush } = await import(resolve(d
 /** What a hub that shares every feature of the frames says beside its product features. */
 const WIRE = ["catch_up_parts", "app_version", "working_set", "terminal_pty_v1"];
 
+test("a View is named in a message only where the hub both takes a reference to one and offers the part", async () => {
+  const [, V] = await loadMany(["features", "attach/viewRef"], { "./sync": SYNC });
+  const said = (features) => ((globalThis.__features.status = features && { features }), V.viewRefOffered());
+  try {
+    assert.equal(said(null), false, "before the first welcome");
+    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill"), "view_ref"]), true, "a Redpill hub");
+    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref"]), false, "a Stable hub takes one and offers none");
+    assert.equal(said([...WIRE, ...saidAt("Stable", "Redpill")]), false, "a Redpill hub from before a View could be named");
+    assert.equal(said([...WIRE, "feat:view_references"]), false, "offered by name, on a hub that takes none");
+    assert.equal(said([...WIRE, ...saidAt("Stable"), "view_ref", "feat:view_references"]), true, "told to by name");
+  } finally {
+    globalThis.__features.status = null;
+  }
+});
+
 test("the ids are the hub's own, one for one and in its order", () => {
   const ids = hubTable().map((f) => f.id);
   assert.ok(ids.length > 0);
@@ -92,6 +107,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "integration_remote_browser_calls", stage: "Redpill" },
     { id: "device_last_active", stage: "Redpill" },
     { id: "cross_project_settings_propose", stage: "Redpill" },
+    { id: "view_references", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");

@@ -644,13 +644,13 @@ fn open_or_reveal(file: &Path, picks: Picks, open: impl FnOnce(&Path) -> Result<
 
 /// What a program is started with: every variable it has.
 #[cfg_attr(windows, allow(dead_code))]
-type Env = std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>;
+pub(crate) type Env = std::collections::HashMap<std::ffi::OsString, std::ffi::OsString>;
 
 /// What the desktop's own programs (`xdg-mime`, `xdg-open`, `gdbus`) are found and run with: this process's variables, as
 /// [`host_env_of`] has them.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn host_env() -> Env {
-    host_env_of(std::env::vars_os())
+    host_env_of(std::env::vars_os(), std::env::current_exe().ok().as_deref())
 }
 
 /// The `PATH` given where there is no absolute entry. Never none: a shell then has one of its own, and some look in the
@@ -659,14 +659,14 @@ fn host_env() -> Env {
 const NO_PATH: &str = "/usr/bin:/bin";
 
 /// `vars` but for two things:
-/// - what this app's AppImage put there: with its libraries the desktop's programs may fail, and every file is then only
+/// - what the AppImage this app (`exe`) runs from put there: with its libraries the desktop's programs may fail, and every file is then only
 ///   shown;
 /// - the entries of `PATH` that are not absolute. [`find_on_path`] passes them over, but these programs are scripts that
 ///   start others by their bare names (`xdg-mime` tries `mimetype` first), and an empty entry or a `.` has the shell take
 ///   one from the folder it stands in.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
-fn host_env_of(vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Env {
-    let mut env = crate::update::host_env(vars);
+pub(crate) fn host_env_of(vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>, exe: Option<&Path>) -> Env {
+    let mut env = crate::update::host_env(vars, exe);
     let path = env.remove(std::ffi::OsStr::new("PATH")).unwrap_or_default();
     let kept: Vec<PathBuf> = std::env::split_paths(&path).filter(|dir| dir.is_absolute()).collect();
     let kept = std::env::join_paths(kept).ok().filter(|path| !path.is_empty()).unwrap_or_else(|| NO_PATH.into());
@@ -677,7 +677,7 @@ fn host_env_of(vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsS
 /// `program` (its whole path) to be run with `env` alone, from `/`. This process may stand in its AppImage's mount
 /// (`AppRun` goes there), which is gone once Pill ends; and a file's own folder is one where others put files.
 #[cfg_attr(windows, allow(dead_code))]
-fn host_command(program: &Path, env: &Env) -> std::process::Command {
+pub(crate) fn host_command(program: &Path, env: &Env) -> std::process::Command {
     let mut command = std::process::Command::new(program);
     command.env_clear().envs(env).current_dir("/");
     command
@@ -685,15 +685,15 @@ fn host_command(program: &Path, env: &Env) -> std::process::Command {
 
 /// `program` as the `PATH` of `env` finds it.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
-fn find_in(env: &Env, program: &str) -> Option<PathBuf> {
+pub(crate) fn find_in(env: &Env, program: &str) -> Option<PathBuf> {
     find_on_path(program, env.get(std::ffi::OsStr::new("PATH")).map(|path| path.as_os_str()))
 }
 
-/// One of the desktop's own programs, to be found and run as [`host_env_of`] `vars` (this process's variables) says; none
-/// where there is none.
+/// One of the desktop's own programs, to be found and run as [`host_env_of`] `vars` (this process's variables) says of
+/// this one (`exe`); none where there is none.
 #[cfg(target_os = "linux")]
-pub(crate) fn desktop_program(program: &str, vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Option<std::process::Command> {
-    let env = host_env_of(vars);
+pub(crate) fn desktop_program(program: &str, vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>, exe: Option<&Path>) -> Option<std::process::Command> {
+    let env = host_env_of(vars, exe);
     Some(host_command(&find_in(&env, program)?, &env))
 }
 
@@ -2445,7 +2445,7 @@ mod tests {
         };
         let file = put(&dir, "a.txt", b"hello", 0o644);
         let long = Duration::from_secs(20);
-        let env = crate::update::host_env(std::env::vars_os());
+        let env = crate::update::host_env(std::env::vars_os(), None);
         let ok = |program: &Path| xdg_mime_type(program, &file, &env, long);
         assert_eq!(ok(&program("good", "echo text/plain")), Some("text/plain".to_owned()));
         assert_eq!(ok(&program("silent", "exit 0")), None);
@@ -2572,6 +2572,8 @@ mod tests {
             std::fs::create_dir_all(folder).unwrap();
         }
         let (m, h) = (mount.display(), host.display());
+        let program = mount.join("usr/bin/pill-desktop");
+        let exe = Some(program.as_path());
         let vars = |path: String| -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
             [
                 ("APPDIR", m.to_string()),
@@ -2595,13 +2597,13 @@ mod tests {
         for name in ["xdg-mime", "xdg-open", "gdbus"] {
             write_program(&mount.join("usr/bin").join(name), &format!("#!/bin/sh\n: >'{}'\necho text/plain\n", wrong.display()));
         }
-        let alone = host_env_of(vars(format!("{m}/usr/bin")));
+        let alone = host_env_of(vars(format!("{m}/usr/bin")), exe);
         assert_eq!(alone[std::ffi::OsStr::new("PATH")], NO_PATH, "none but the AppImage's own: the system's");
         assert!(find_in(&alone, "xdg-mime").is_none_or(|program| !program.starts_with(&mount)));
-        let none = host_env_of(vars(format!("{m}/usr/bin:{}", dir.join("none").display())));
+        let none = host_env_of(vars(format!("{m}/usr/bin:{}", dir.join("none").display())), exe);
         assert_eq!(find_in(&none, "xdg-mime"), None);
         assert_eq!(launch_in(&none, "xdg-open", &[]), Err(NOT_STARTED.to_owned()));
-        let env = host_env_of(vars(format!("{m}/usr/bin/:{h}:/usr/bin:/bin")));
+        let env = host_env_of(vars(format!("{m}/usr/bin/:{h}:/usr/bin:/bin")), exe);
         // Both ways a program is started, asked what it was started with.
         let file = put(&dir, "a.txt", b"hello\n", 0o644);
         for name in ["xdg-mime", "xdg-open"] {
@@ -2633,14 +2635,14 @@ mod tests {
         assert!(!wrong.exists(), "the AppImage's own was run");
         // In no AppImage, all is as it was, an entry that is no whole path included: that one is `host_env_of`'s to drop.
         let plain: [(std::ffi::OsString, std::ffi::OsString); 3] = [("PATH", ".:/usr/bin"), ("LD_LIBRARY_PATH", "/opt/lib"), ("LANG", "C")].map(|(name, value)| (name.into(), value.into()));
-        assert_eq!(crate::update::host_env(plain.clone()), Env::from(plain));
+        assert_eq!(crate::update::host_env(plain.clone(), exe), Env::from(plain));
         // The system's real `xdg-mime`, with a library in the mount that would end any program that loaded it.
         #[cfg(target_os = "linux")]
         if has_real_types() {
             put(&mount.join("usr/lib"), "libc.so.6", b"not a library", 0o755);
             let vars = vars(format!("{m}/usr/bin:/usr/local/bin:/usr/bin:/bin"));
             let poisoned: Env = vars.iter().cloned().collect();
-            let env = host_env_of(vars);
+            let env = host_env_of(vars, exe);
             let program = find_in(&env, "xdg-mime").unwrap();
             assert!(!program.starts_with(&mount));
             assert_eq!(xdg_mime_type(&program, &file, &poisoned, Duration::from_secs(20)), None, "what this is for");
@@ -2676,7 +2678,7 @@ mod tests {
         for path in [format!(":{h}:/usr/bin:/bin"), format!(".:{h}:/usr/bin:/bin"), format!("./:{h}"), format!("../planted::{h}:.:")] {
             let vars = [("PATH".into(), path.clone().into()), ("LANG".into(), "C".into())];
             assert!(from_there(&Env::from(vars.clone())), "{path:?}: what this is for");
-            let env = host_env_of(vars);
+            let env = host_env_of(vars, None);
             assert!(!from_there(&env), "{path:?}");
             assert_eq!(xdg_mime_type(&find_in(&env, "xdg-mime").unwrap(), &file, &env, Duration::from_secs(20)).as_deref(), Some("text/plain"));
             assert!(!ran.exists(), "{path:?}");
@@ -2685,12 +2687,12 @@ mod tests {
         std::fs::remove_file(host.join("mimetype")).unwrap();
         let vars = [("PATH".into(), format!("{h}:").into())];
         assert!(from_there(&Env::from(vars.clone())), "what this is for");
-        assert!(!from_there(&host_env_of(vars)));
+        assert!(!from_there(&host_env_of(vars, None)));
         // The entries kept, in their order; the system's folders where there is none, or no `PATH` at all.
         for (path, kept) in [("/b:/a:/b", "/b:/a:/b"), (":/usr/bin:.:/opt/a b:x:../y:", "/usr/bin:/opt/a b"), ("", NO_PATH), (":", NO_PATH), (".:x", NO_PATH)] {
-            assert_eq!(host_env_of([("PATH".into(), path.into())])[OsStr::new("PATH")], kept, "{path:?}");
+            assert_eq!(host_env_of([("PATH".into(), path.into())], None)[OsStr::new("PATH")], kept, "{path:?}");
         }
-        assert_eq!(host_env_of([])[OsStr::new("PATH")], NO_PATH);
+        assert_eq!(host_env_of([], None)[OsStr::new("PATH")], NO_PATH);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -2714,7 +2716,7 @@ mod tests {
         }
         let (m, h) = (mount.display(), host.display());
         let vars = [("APPDIR", m.to_string()), ("PATH", format!("{m}/usr/bin/::{h}:.:/usr/bin:/bin")), ("LD_LIBRARY_PATH", format!("{m}/usr/lib/:"))];
-        let env = host_env_of(vars.map(|(name, value)| (name.into(), value.into())));
+        let env = host_env_of(vars.map(|(name, value)| (name.into(), value.into())), Some(&mount.join("usr/bin/pill-desktop")));
         // Written whole before it is there; `launch` does not wait for a slow one's end.
         let said = |name: &str| {
             let until = std::time::Instant::now() + Duration::from_secs(20);

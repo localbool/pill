@@ -1102,7 +1102,7 @@ async function panelOf({ link, on = true, answer = async () => ({ ok: true }) } 
   );
   const opened = (page) => AUTH.setLinks({ [account]: { link: page } });
   if (link) opened(link);
-  const drawn = AUTH.SignInPanel({ account: { name: account }, sub: { id: "codex", name: "OpenAI / Codex" }, row: { state: "waiting" } });
+  const drawn = AUTH.SignInPanel({ account: { name: account }, sub: { id: "codex", name: "ChatGPT" }, row: { state: "waiting" } });
   const draw = () => {
     for (let i = 0; i < 3; i++) for (const e of effects) {
       const v = e.of();

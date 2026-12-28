@@ -61,7 +61,6 @@ fn null_as_discarded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Er
 }
 
 null_as! {
-    null_as_manual: ClosesOn = manual;
     null_as_default_lease: Millis = default_lease;
     null_as_plain_rule: RuleKind = plain_rule;
     null_as_on: bool = on;
@@ -1113,20 +1112,85 @@ fn manual() -> ClosesOn {
     ClosesOn::Manual
 }
 
-/// An item's `holder` as `item_file` reads it: a `Holder` object, `null`,
-/// or a bare role ID (`"rol_..."`), read as an agent of that role. Its
-/// schema stays `Holder`'s (a string the hub reads as a JSON object is
-/// still unwrapped first), and `Holder` itself is written as ever.
-fn holder_or_role<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Holder>, D::Error> {
-    use serde::de::Error;
-    match Option::<Value>::deserialize(d)? {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => match RoleId::parse(text.trim()) {
-            Ok(role) => Ok(Some(Holder::Agent { role: Some(role) })),
-            Err(e) => Err(D::Error::custom(format!("`holder` is an object such as {{\"kind\":\"agent\",\"role\":\"rol_...\"}}, or a bare role ID: {e}"))),
-        },
-        Some(other) => Holder::deserialize(other).map(Some).map_err(D::Error::custom),
+/// A value sent as the object it is stored as, or said in words its type
+/// reads (`FromStr`).
+struct Said<T>(T);
+
+impl<'de, T> Deserialize<'de> for Said<T>
+where
+    T: Deserialize<'de> + std::str::FromStr<Err = String>,
+{
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match Value::deserialize(d)? {
+            Value::String(text) => text.parse().map(Said).map_err(D::Error::custom),
+            other => T::deserialize(other).map(Said).map_err(D::Error::custom),
+        }
     }
+}
+
+/// An item's `holder` as `item_file` reads it: a `Holder` object, `null`,
+/// or in words (`agent`, a bare role ID, `none`...,
+/// [`HOLDER_WORDS`](crate::rows::HOLDER_WORDS)). Its schema stays
+/// `Holder`'s (a string the hub reads as a JSON object is still unwrapped
+/// first), and `Holder` itself is written as ever.
+fn holder_said<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Holder>, D::Error> {
+    Ok(Option::<Said<Holder>>::deserialize(d)?.map(|said| said.0))
+}
+
+/// [`holder_said`], for `item_hold`, which must name one.
+fn holder_named<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Holder, D::Error> {
+    Ok(Said::<Holder>::deserialize(d)?.0)
+}
+
+/// What closes an item as `item_file` reads it: a `ClosesOn` object, in
+/// words ([`CLOSES_ON_WORDS`](crate::rows::CLOSES_ON_WORDS)), or `null` for
+/// the default, by hand.
+fn null_as_manual<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ClosesOn, D::Error> {
+    Ok(Option::<Said<ClosesOn>>::deserialize(d)?.map_or_else(manual, |said| said.0))
+}
+
+impl ClosesOn {
+    /// `closes_on` as `item_file` reads it ([`null_as_manual`]): for a guard
+    /// that must hold what a call means, whichever way it is sent.
+    pub fn said(value: &Value) -> Result<ClosesOn, String> {
+        null_as_manual(value).map_err(|why| why.to_string())
+    }
+}
+
+/// One of `item_file`'s waits: a [`NewWait`] object, or what it is on in
+/// words ([`WAIT_ON_WORDS`](crate::rows::WAIT_ON_WORDS)).
+struct WaitSaid(NewWait);
+
+impl<'de> Deserialize<'de> for WaitSaid {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Reads;
+        impl<'de> serde::de::Visitor<'de> for Reads {
+            type Value = NewWait;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "a wait: {}, or an object with `on`", crate::rows::WAIT_ON_WORDS)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<NewWait, E> {
+                let on = text.parse().map_err(E::custom)?;
+                Ok(NewWait { on, stuck_after: None, when: None, on_skip: OnSkip::default() })
+            }
+
+            // Read in place, so an error in one still names its field.
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<NewWait, A::Error> {
+                NewWait::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+        d.deserialize_any(Reads).map(WaitSaid)
+    }
+}
+
+/// `item_file`'s `waits_on`: each wait ([`WaitSaid`]), a `null` among them
+/// left out; `null` for the list, none.
+fn null_as_no_waits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<NewWait>, D::Error> {
+    let said = Option::<Vec<Option<WaitSaid>>>::deserialize(d)?;
+    Ok(said.unwrap_or_default().into_iter().flatten().map(|wait| wait.0).collect())
 }
 
 /// The lease an item claim (or renewal, or a thread made with
@@ -1174,12 +1238,12 @@ pub struct ItemFile {
     pub rank: Option<Rank>,
     /// Who holds it; left out, nobody. Agent: its role (or a bare `rol_` ID),
     /// or none for any; taken by `claim`.
-    #[serde(default, deserialize_with = "holder_or_role")]
+    #[serde(default, deserialize_with = "holder_said")]
     pub holder: Option<Holder>,
     #[serde(default = "manual", deserialize_with = "null_as_manual")]
     #[schemars(with = "Option<ClosesOn>")]
     pub closes_on: ClosesOn,
-    #[serde(default, deserialize_with = "null_as_default")]
+    #[serde(default, deserialize_with = "null_as_no_waits")]
     pub waits_on: Vec<NewWait>,
     /// The kinds of action it will take, from the project's gates.
     ///
@@ -1263,19 +1327,25 @@ pub struct ItemHold {
     ///
     /// For an agent, the role it is for, or none for any; a thread takes
     /// it by `item.claim`.
+    #[serde(deserialize_with = "holder_named")]
     pub holder: Holder,
     #[serde(default)]
     pub note: Option<String>,
-    /// The run's `claim.epoch`; an older claim's is refused.
+    /// Its `claim.epoch`.
     ///
     /// The claim the run holds (`claim.epoch`): one from an earlier run
     /// names an older claim and is refused.
     #[serde(default)]
     pub epoch: Option<u64>,
-    /// False: Hive places it, not the hub. True (Hive or the member) lets the hub start it again.
+    /// False: only Hive starts it.
+    ///
+    /// True lets the hub start it again, which is Hive's or the member's to
+    /// say: a worker's is ignored, and its answer says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_dispatch: Option<bool>,
-    /// Where its next thread runs, this task alone (`places_targets`).
+    /// Next run's place (`places_targets`).
+    ///
+    /// Where its next thread runs, for this task alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<crate::targets::ExecTarget>,
     /// Drop its own target (its role's applies). Not with `target`.
@@ -1289,7 +1359,7 @@ pub struct ItemHold {
     pub retention_sources: Vec<crate::integrations::RetentionSource>,
     // An inline `handoff@1` (<=6 KiB) told to its next worker; left out,
     // any earlier one is cleared. Said in the tool's own words: the field
-    // is shown bare, to keep `item_hold` within its 2 KB.
+    // is shown bare, to keep `item_hold` within its 800 B.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(schema_with = "crate::handoff::bare_object_schema")]
     pub handoff: Option<serde_json::Value>,
@@ -3809,16 +3879,22 @@ pub struct ThreadCreate {
 /// What a thread says it is doing, for the work registry.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadRegister {
+    /// Left out: itself. Or one it started; a Hive: its project's.
+    ///
     /// Left out by a thread: itself. It may register a thread it started
     /// (any depth); a project's Hive, any of its project's; the member, any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<ThreadId>,
-    /// A short title, one line, 1..=80 characters. Needed the first time;
-    /// left out (or blank) after, the registered title stays.
+    /// One line, ≤80; needed the first time.
+    ///
+    /// Left out (or blank) after, the registered title stays.
     #[serde(default, deserialize_with = "null_as_default")]
     pub title: String,
-    /// What it is doing, one line, ≤180 chars; longer is cut at a word, and
-    /// the answer says so.
+    /// What it is doing: one line, ≤180; needed the first time.
+    ///
+    /// Longer is cut at a word, and the answer says so. Left out (or blank)
+    /// after, the registered one stays.
+    #[serde(default, deserialize_with = "null_as_default")]
     #[schemars(length(max = 180))]
     pub short_desc: String,
     /// Files or folders 4+ levels deep (≤12, ≤120 characters each). Left
@@ -3840,8 +3916,7 @@ pub struct ThreadRegister {
     /// lineage itself is the record's: worked out from the threads' rows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lineage_note: Option<String>,
-    /// `hourly_refresh` confirms it is current (an hourly check-in);
-    /// `finish`: its work is done; else left out.
+    /// `finish`: its work is done; `hourly_refresh`: still current.
     ///
     /// Left out, it is `initial` for a first registration, else `update`.
     // `finish` persists (R1.2): the first `finish` over a registration
@@ -7892,18 +7967,17 @@ pub enum Core {
 /// (`hub/tests/tool_budgets.rs`). Gated outward commands are [`FLAT_ONLY`]
 /// instead, advertised to every caller allowed them.
 pub const COMMAND_CORE: &[(&str, Core)] = &[
-    // A worker's everyday work: its items claimed, kept, closed or said
-    // blocked; the board posted and answered on; a peer asked and answered.
+    // A worker's everyday work: its items claimed, kept, handed on, closed
+    // or said blocked; the board posted and answered on; a peer asked and
+    // answered. (`item.hold` took the place of `board.task_move` in
+    // Hill-Climb 5B: some 485 calls of it in 84 hours against none.)
     ("item.claim", Core::Worker),
     ("item.renew", Core::Worker),
     ("item.close", Core::Worker),
     ("item.stuck", Core::Worker),
+    ("item.hold", Core::Worker),
     ("board.post", Core::Worker),
     ("board.reply", Core::Worker),
-    // A claimed board task moved on, every way in one flat call; the
-    // single-transition `board.task_*` commands it runs stay, found and
-    // called by name.
-    ("board.task_move", Core::Worker),
     ("thread.ask_peer", Core::Worker),
     ("thread.answer_peer", Core::Worker),
     // The Hive's orchestration: work filed under its outcome, threads
@@ -7977,7 +8051,7 @@ pub const HIVE_TIER_MARKER: &str = "outcome.propose";
 /// - what only the full surface lists (registering, a second opinion, the
 ///   threads' index, the wiki's, the board's tasks and search, an item let
 ///   go), so the tiered list's packing never sees them;
-/// - the small tail of its core (stuck, a board task moved, an outcome
+/// - the small tail of its core (stuck, an item handed on, an outcome
 ///   proposed, the outward edits), ahead of every large schema;
 /// - `item.file`, said slim;
 /// - the rest the full surface lists, then the large ones by how often a
@@ -7989,8 +8063,8 @@ pub const HIVE_TIER_MARKER: &str = "outcome.propose";
 /// handoffs, tasks and owner asks a Hive coordinates by
 /// (`hub/tests/tool_budgets.rs`, `HIVE_ALWAYS_FIRST_REACHED`).
 ///
-/// Pi's bare tools are ranked by the whole of it; a lazy harness's opening
-/// passes over those in [`HIVE_NOTE_LAZY`].
+/// Pi's bare tools are ranked by the whole of it after [`PI_FIRST_REACHED`];
+/// a lazy harness's opening passes over those in [`HIVE_NOTE_LAZY`].
 ///
 /// Held by `node::lazy_tools`'s and `hub/tests/tool_budgets.rs`'s golden
 /// tests: the tools a Hive's opening says, on both surfaces, `item.file`
@@ -8016,7 +8090,7 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
     "item.release",
     "board.search",
     "item.stuck",
-    "board.task_move",
+    "item.hold",
     "outcome.propose",
     "channel.react",
     "channel.edit",
@@ -8025,7 +8099,6 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
     "job.output",
     "recall.ask",
     "wiki.check_watch_paths",
-    "item.hold",
     "board.list_channels",
     "wiki.search",
     "job.start",
@@ -8042,8 +8115,7 @@ pub const HIVE_FIRST_REACHED: &[&str] = &[
 /// (`hub::tools::CHECK_IN_LISTED`), so no other thread's opening changes.
 ///
 /// A list of its own, and never part of [`HIVE_FIRST_REACHED`]: that one
-/// ranks Pi's bare tools too, and the full surface's opening, where every
-/// Hive is listed these.
+/// ranks the full surface's opening too, where every Hive is listed these.
 pub const HIVE_CHECK_IN_FIRST_REACHED: &[&str] = &["project.set_check_in_ledger", "project.check_in_state", "outcome.hand_over"];
 
 /// The tool of [`HIVE_FIRST_REACHED`] that [`HIVE_CHECK_IN_FIRST_REACHED`]
@@ -8057,12 +8129,11 @@ pub const HIVE_CHECK_IN_BEFORE: &str = "item.stuck";
 ///
 /// - the outward edits (`channel.*`), which a Hive did not call in 14 hours
 ///   of sessions while it read `job.start`'s schema file 32 times;
-/// - `board.task_move`, not called in 70 hours of them;
 /// - `ask.raise`, whose slim schema (2.7 KB) would take the room
 ///   `job.start` is given, and which a Hive reads whole before it asks;
 /// - `board.task_create` and `channel.send`, so the room left stays spare
 ///   for the schemas said to grow in.
-pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "board.task_move", "ask.raise", "board.task_create", "channel.send"];
+pub const HIVE_NOTE_LAZY: &[&str] = &["channel.edit", "channel.react", "channel.unsend", "ask.raise", "board.task_create", "channel.send"];
 
 /// What a lazy opening of a thread of this tier never says
 /// ([`HIVE_NOTE_LAZY`]); nothing but for a Hive.
@@ -8072,6 +8143,32 @@ pub fn note_lazy(tier: Core) -> &'static [&'static str] {
         Core::Worker | Core::Home => &[],
     }
 }
+
+/// What a Pi thread in a project (a worker or a Hive) is given bare first
+/// (`node::lazy_tools::pi_eager_tools`), in this order while each fits: the
+/// tools such threads called most over Pi's two meta-tools (Hill-Climb 5B).
+/// One its list does not hold is passed over; its tier's
+/// [`first_reached`] follow in the room left. `item.file` stays behind the
+/// meta-tools whatever its size. Pi's bare tools alone: no lazy harness's
+/// opening reads it, and Home, with no project, never does.
+pub const PI_FIRST_REACHED: &[&str] = &[
+    "thread.send",
+    "item.claim",
+    "item.close",
+    "board.post",
+    "record.rows",
+    "job.output",
+    "project.set_check_in_ledger",
+    "thread.register",
+    "project.check_in_state",
+    "threads.index",
+    "board.read",
+    "wiki.read",
+    "item.hold",
+    "wiki.index",
+    "wiki.search",
+    "items.closed",
+];
 
 /// What a thread outside every project (Home, the owner's own assistant)
 /// reaches for first: helpers started, told and found, a second opinion,
@@ -8326,7 +8423,7 @@ commands! {
     "item.claim" => ItemClaim(ItemClaim), Anyone, None, "Claim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`.\n\nClaim an item, with a lease, for the calling thread: leave `thread` out. To start a worker on it, pass `claim_item` to `thread_create`. An item whose `gate` is not empty is refused until its gate ask is approved or active standing approvals cover every gate on it, which lifts them as it is claimed; its live holder claims it again all the same.";
     "item.renew" => ItemRenew(ItemClaim), Anyone, None, "Renew the lease on a claimed item, never shortening it; a thread leaves `thread` out. A lapsed lease is not renewed.";
     "item.release" => ItemRelease(ItemRelease), Anyone, None, "Give up your claim; the holder stays for another thread to claim. Not needed after `item_hold`, which clears it.";
-    "item.hold" => ItemHold(ItemHold), Anyone, None, "Change who holds an item, clearing any claim. Held for a member, it notifies nobody: `ask_raise` what they must do. Held outside, add `item_park`, `wake_set` or a watcher routine so it is not lost; in no project, instead `wake_set` your own thread. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq) goes to its next worker.";
+    "item.hold" => ItemHold(ItemHold), Anyone, None, "Hand an item on, clearing any claim. Member: also `ask_raise`. Outside: `item_park`, `wake_set` or a watcher routine (no project: `wake_set`). Brief its worker: `handoff` (handoff@1, <=6 KiB) or board `handoff_post`.";
     "item.wait" => ItemWait(ItemWait), Anyone, None, "Set several waits on an item (`on`: items, times, events, room, holds; `replace` drops the others). A single one: `wait_add`.";
     "item.stuck" => ItemStuck(ItemStuck), Anyone, None, "Say an item is stuck, with the reason in words. Its holder or the project's Hive says so; the reason is shown as the cause until the item next moves.";
     "item.rank" => ItemRank(ItemRank), Anyone, None, "Move an item within its outcome.";
@@ -8397,7 +8494,7 @@ commands! {
     "account.remove" => AccountRemove(OnAccount), Member, None, "Remove an account.";
     "account.update" => AccountUpdate(AccountUpdate), Member, None, "Change an account's plan, address, format, credential or billing. To add, map, edit or toggle a single model on an account, use `account_set_model`.";
     "account.cancel_sign_in" => AccountCancelSignIn(OnAccount), Member, None, "Call off a sign-in under way: what the hub kept for it (its PKCE verifier, its device code) is let go, and polling for it stops. A sign-in already with the provider is not called off.";
-    "account.discover_models" => AccountDiscoverModels(OnAccount), Member, None, "Ask an account's subscription (Claude Code, Codex, Antigravity, the Gemini CLI) or API provider for its models now. A subscription's are indexed and on; a provider's are offered, off. The hub also asks on sign-in, every 6 hours, and when a harness is added or upgraded.";
+    "account.discover_models" => AccountDiscoverModels(OnAccount), Member, None, "Ask an account's subscription (Claude, ChatGPT, Antigravity, the Gemini CLI) or API provider for its models now. A subscription's are indexed and on; a provider's are offered, off. The hub also asks on sign-in, every 6 hours, and when a harness is added or upgraded.";
     "account.set_model" => AccountSetModel(AccountSetModel), Member, None, "Turn one of an account's models on or off, set what it can do (tools, reasoning, vision, context window, small and fast), or add one by hand (never to an AI lab's sign-in).";
     "account.remove_model" => AccountRemoveModel(AccountRemoveModel), Member, None, "Remove a model added to an account by hand. One its subscription lists is turned off instead.";
     "api_provider.add" => ApiProviderAdd(ApiProviderAdd), Member, None, "Add an API provider: a preset (Anthropic API, OpenAI API, OpenRouter, OpenCode Zen) or a custom base URL and wire (`anthropic`, `openai_compatible` or `gemini`), model ids and harnesses. Key kept by hub (`secret_ref`, or member pastes). Call directly; hub raises the approval ask.";
@@ -8416,11 +8513,11 @@ commands! {
     "harness.set_icon" => HarnessSetIcon(HarnessSetIcon), Member, None, "Set or clear a harness's picture.";
     "harness.set_version" => HarnessSetVersion(HarnessSetVersion), Member, None, "Set the version of a harness every node should have.";
     "harness.remove" => HarnessRemove(OnHarness), Member, None, "Remove a harness.";
-    "harness.set_auth" => HarnessSetAuth(HarnessSetAuth), Member, None, "Choose how a harness signs in: its own account (Claude Code, Codex, Antigravity, Muse Code, OpenCode; signed in once at the hub, which hands each turn a grant), one API provider whose key the hub holds (the harness reaches the hub with the thread's token, never the key), or `pill_router`, the workspace's pill-router once connected. One auth per harness: no pool, no routing between accounts.\n\nChoose how a harness is signed in: its own account (Claude Code, Codex, Antigravity; signed in once at the hub, which renews it and hands the turn's node or cloud sandbox a grant before each turn: Claude Code and Codex get the access token alone, never the refresh token; Antigravity gets its own token file, refresh token included, as its server renews mid-turn) or one API provider the hub holds the key of (the harness is pointed at the hub with the thread's token, never the key), or `pill_router`, the workspace's pill-router once connected (no provider). One auth per harness: there is no pool and nothing routes between accounts. A harness whose API provider is removed stays on API with none chosen, its turns refused, until another provider or its account is chosen. Muse Code is an account harness too: signed in once at the hub, each turn gets a key the hub mints, or the sign-in its node keeps until the hub holds one. OpenCode is an account harness too: signed in once at the hub with its console's device code (and the org it acts for), each turn gets the access token alone, never the refresh token, or the sign-in its node keeps until the hub holds one; it may also take an Anthropic or OpenAI-compatible API provider or pill-router. Only Pi runs on API providers alone and never takes `account`. A harness a member added (not Pi) takes `account` too: back on the sign-in its node keeps. Muse Code may also take an OpenAI-compatible API provider or pill-router (it sends OpenAI's Responses API through the gateway).";
+    "harness.set_auth" => HarnessSetAuth(HarnessSetAuth), Member, None, "Choose how a harness signs in: its own account (Claude, ChatGPT, Antigravity, Muse, OpenCode; signed in once at the hub, which hands each turn a grant), one API provider whose key the hub holds (the harness reaches the hub with the thread's token, never the key), or `pill_router`, the workspace's pill-router once connected. One auth per harness: no pool, no routing between accounts.\n\nChoose how a harness is signed in: its own account (Claude, ChatGPT, Antigravity; signed in once at the hub, which renews it and hands the turn's node or cloud sandbox a grant before each turn: Claude and ChatGPT get the access token alone, never the refresh token; Antigravity gets its own token file, refresh token included, as its server renews mid-turn) or one API provider the hub holds the key of (the harness is pointed at the hub with the thread's token, never the key), or `pill_router`, the workspace's pill-router once connected (no provider). One auth per harness: there is no pool and nothing routes between accounts. A harness whose API provider is removed stays on API with none chosen, its turns refused, until another provider or its account is chosen. Muse is an account harness too: signed in once at the hub, each turn gets a key the hub mints, or the sign-in its node keeps until the hub holds one. OpenCode is an account harness too: signed in once at the hub with its console's device code (and the org it acts for), each turn gets the access token alone, never the refresh token, or the sign-in its node keeps until the hub holds one; it may also take an Anthropic or OpenAI-compatible API provider or pill-router. Only Pi runs on API providers alone and never takes `account`. A harness a member added (not Pi) takes `account` too: back on the sign-in its node keeps. Muse may also take an OpenAI-compatible API provider or pill-router (it sends OpenAI's Responses API through the gateway).";
     "harness.set_sources" => HarnessSetSources(HarnessSetSources), Member, None, "Put OpenCode or Pi on several sources at once (its `account`, `pill_router`, `providers`), each with its own models. A thread picks one by `source`; else the first serving its model. AI lab harnesses take one source (`harness.set_auth`).";
     "harness.set_model" => HarnessSetModel(HarnessSetModel), Member, None, "Turn one model on or off for one harness alone, on one source (`account`, `pill_router` or `api:<provider>`; left out, the one it runs on now), or `enabled: null` to follow the source's switch again. Harnesses sharing a provider each keep their own subset; the provider's own switch, credentials and catalog stay shared and untouched.";
     "harness.set_models" => HarnessSetModels(HarnessSetModels), Member, None, "Turn several models on or off for one harness alone, on one source (as `harness.set_model`), all or none: 1 to 500 at once, each checked before any is set.";
-    "harness.sign_in" => HarnessSignIn(HarnessSignInChange), Member, None, "Start, call off or sign out a harness's own sign-in (Muse Code) on one machine. A thread sends it through `harness_sign_in`, which reads how it stands too.";
+    "harness.sign_in" => HarnessSignIn(HarnessSignInChange), Member, None, "Start, call off or sign out a harness's own sign-in (Muse) on one machine. A thread sends it through `harness_sign_in`, which reads how it stands too.";
     "harness.update" => HarnessUpdate(HarnessUpdateChange), Member, None, "Update a harness's CLI on one machine to its newest release, or call its update off: the workspace's owner alone. A thread sends it through `harness_updates`, which reads how it stands and checks for a release too.";
 
     "thread.create" => ThreadCreate(ThreadCreate), Anyone, None, "Create a thread, in a project or outside any. A thread starts another only in its own role or one that may do no more (none named: its own); a project's Hive, in any project role. It may name the new thread's `model`, `harness` and `effort`; else the role's or the workspace default runs. `handoff` (handoff@1, <=6 KiB) or `handoff_post` (a board seq): told as data.\n\nCreate a thread, in a project or outside any. A thread in a project that leaves out `project` starts it in its own project; a project's role is for that project's threads only. The member picks no role: a thread he starts outside a project has none, and one he starts in a project is a discussion with Hive; naming a role, he is refused. A thread starts another only in its own role or in one that may do no more; a project's Hive starts its project's threads in any role. With no role named, a thread a thread starts is in its starter's role. A thread may choose the `model`, `harness` and `effort` of a thread it starts, checked as a member's choice is. In a harness that runs nothing without a model, one naming none gets its role's or the workspace default where that harness runs it, or is refused naming the models it runs.";
@@ -8442,7 +8539,7 @@ commands! {
     "thread.allow_paths" => ThreadAllowPaths(ThreadAllowPaths), Member, None, "Add folders to a task's own: `paths` (absolute, or under the home folder; never `..`) it works in and hands on, saying `why` in a line. Reading files on a node (`files_list_on_node`, `files_read_from_node`) needs this only where folder access there is fine-grained, or on a node too old to read past a task's folders. A thread's call is always asked of the member.";
     "thread.pin" => ThreadPin(ThreadPin), Anyone, None, "Pin a thread, or unpin it.";
     "thread.set_auto_settle" => ThreadSetAutoSettle(ThreadSetAutoSettle), Anyone, None, "Keep a thread from being auto settled, or let it settle by itself again. `auto_settle: false` is the member's Don't auto settle; `true` lets it settle when quiet, from a fresh window. Settling it by hand still works.";
-    "thread.set_prompt_cache_ttl" => ThreadSetPromptCacheTtl(ThreadSetPromptCacheTtl), Anyone, None, "Set a thread's own Claude Code prompt cache lifetime, over its role's: `5m` or `1h` (cache writes cost more for `1h`, so only the member sets it; reads after a long pause stay warm). Null goes back to its role's, else the CLI's own choice. Other harnesses ignore it.";
+    "thread.set_prompt_cache_ttl" => ThreadSetPromptCacheTtl(ThreadSetPromptCacheTtl), Anyone, None, "Set a thread's own Claude prompt cache lifetime, over its role's: `5m` or `1h` (cache writes cost more for `1h`, so only the member sets it; reads after a long pause stay warm). Null goes back to its role's, else the CLI's own choice. Other harnesses ignore it.";
     "thread.reorder" => ThreadReorder(ThreadReorder), Member, None, "Put discussions of one project, or with no project the Home threads, in a new order, first first: the member's own order. Ones left out keep their places among them; ones never placed show above, newest first.";
     "thread.snooze" => ThreadSnooze(ThreadSnooze), Anyone, None, "Snooze a thread until a time, or end the snooze.";
     "thread.wait_helpers" => ThreadWaitHelpers(ThreadWaitHelpers), Anyone, None, "Wait on your helpers or threads you started (left out: you), never your own commands: `mode` `each` (default), `all` or `any`; `helpers` names them, one already done is reported at once; `wake_on_blocked` wakes on an ask, stuck item or failure; `timeout_ms` wakes with their status; `indefinite` parks until `clear`. Reports list verified files, items, deliverables and Git state.";
@@ -8458,7 +8555,7 @@ commands! {
     "thread.remove" => ThreadRemove(ThreadRemove), Member, None, "Remove a thread for good, with what it holds (messages, asks, wakes, claims, helpers); running turns stop, log stays. To keep it: `thread_archive`. Ask the owner first (`ask_raise`) unless just confirmed.";
     "thread.seen" => ThreadSeen(ThreadSeen), Member, None, "Record the revision a member has seen a thread at.";
     "thread.integration_choose" => ThreadIntegrationChoose(IntegrationChoose), Member, None, "Say which integration of a kind a thread uses, among the equally matched ones of that kind that cover it: no ask need come first, and a later choice changes an earlier one.";
-    "thread.register" => ThreadRegister(ThreadRegister), Anyone, None, "Register what this thread is doing (it is registered from its first message; call this to name its paths or when its focus shifts): a `title` (one line, ≤80 characters; optional on updates), a `short_desc` (one line, ≤180; longer is cut at a word) and `focus_paths` (≤12; left out, kept; `[]` clears). Its title becomes the thread's unless the member named it. Others find it with `threads_index`.\n\nA thread is registered from its first message; call this to name the paths it touches or when its focus shifts: a title (one line, at most 80 characters; needed only the first time), a description (one line, at most 180; longer is cut at a word boundary and the answer's `note` says so) and paths (at most 12; left out or `null`, the paths registered stay as they are; `[]` clears them; a list replaces them). `reason: finish` says its work is done: that stays the registration's latest reason until a later change of its fields. The record works its lineage out itself. The first call over an automatic registration is a new revision, the caller's; after that the same fields only confirm it. Its title becomes the thread's unless the member named it. Others find it with `threads_index`, and Memory by any title or description it ever had.";
+    "thread.register" => ThreadRegister(ThreadRegister), Anyone, None, "Register what this thread is doing (it is registered from its first message; call this to name its paths or when its focus shifts). A field left out is kept. Its title becomes the thread's unless the member named it. Others find it with `threads_index`.\n\nA thread is registered from its first message; call this to name the paths it touches or when its focus shifts: a title (one line, at most 80 characters; needed only the first time), a description (one line, at most 180; needed only the first time; longer is cut at a word boundary and the answer's `note` says so) and paths (at most 12; left out or `null`, the paths registered stay as they are; `[]` clears them; a list replaces them). `reason: finish` says its work is done: that stays the registration's latest reason until a later change of its fields. The record works its lineage out itself. The first call over an automatic registration is a new revision, the caller's; after that the same fields only confirm it. Its title becomes the thread's unless the member named it. Others find it with `threads_index`, and Memory by any title or description it ever had.";
     "thread.set_target" => ThreadSetTarget(ThreadSetTarget), Anyone, None, "Set where a thread runs from its next turn: `node:<node>`, `vm:<node>`, `sandbox:<provider>`, `sandbox:auto` or `sandbox:<p1>,<p2>`; none for its role's, project's or workspace's. A thread moves itself and threads under it to any machine or sandbox that reaches it (`places_targets`), conversation carried; one in an Isolated VM stays in one. `continue_with` goes on there once this turn ends.";
     "thread.set_vm_network" => ThreadSetVmNetwork(ThreadSetVmNetwork), Anyone, None, "Set how a thread's Isolated VM reaches the network from its next turn (`on`, `lan`, `tailnet`), or none for its project's, else the node's default. It only narrows the node's default. A thread sets it only for itself and the threads under it, and only narrower: widening it is the member's.";
     "thread.cua_stop" => ThreadCuaStop(ThreadCuaStop), Member, None, "Stop a thread's computer use now: its call in flight is refused, its desktop hold or queue place let go.";
@@ -8831,7 +8928,7 @@ commands! {
     "hub.api_provider_tested" => HubApiProviderTested(ApiProviderTested), Hub, None, "How an API provider's key fared when the hub tried it at its base URL.";
     "hub.pill_router_synced" => HubPillRouterSynced(HubPillRouterSynced), Hub, None, "How pill-router answered when the hub looked, and the models it routes: merged, a member's choice of each kept.";
     "hub.models_discovered" => HubModelsDiscovered(ModelsDiscovered), Hub, None, "The models an account's subscription or provider listed, merged into its catalog, or why they could not be read.";
-    "hub.harness_models_discovered" => HubHarnessModelsDiscovered(HarnessModelsDiscovered), Hub, None, "The models a harness signed in on a node's own machine listed (Muse Code, Codex or Claude Code): added, their efforts and limits kept, and those it no longer lists removed. A model a member, an account or pill-router keeps is never taken over.";
+    "hub.harness_models_discovered" => HubHarnessModelsDiscovered(HarnessModelsDiscovered), Hub, None, "The models a harness signed in on a node's own machine listed (Muse, ChatGPT or Claude): added, their efforts and limits kept, and those it no longer lists removed. A model a member, an account or pill-router keeps is never taken over.";
     "hub.thread_bound" => HubThreadBound(ThreadBound), Hub, None, "A thread was put on an account, or moved to another.";
     "hub.recalled" => HubRecalled(Recalled), Hub, None, "Memory answered a question the member or a thread asked: the question, who asked, the answer and what it came from, kept and listed newest first.";
     "hub.source_read" => HubSourceRead(SourceRead), Hub, None, "What the hub found when it read a folder of past sessions: how many it holds, how many are indexed, how many the hub holds whole (`ingested`), how many its node could not read whole (`unreadable`) and how many of its folders it could not open (`unreadable_folders`), and whether it is indexing, ready, offline or failed, with the reason.";
@@ -8866,7 +8963,7 @@ commands! {
     "assistant.subscription.remove" => AssistantSubscriptionRemove(crate::assistant::OnSubscription), Anyone, None, "Stop the owner's assistant watching something. The owner or their assistant.";
     "assistant.audit.undo" => AssistantAuditUndo(crate::assistant::AuditUndo), Anyone, None, "Undo one change to the assistant's people, lines or rules, as one change of its own. Refused when what it changed has changed again since. The owner or their assistant.";
     "assistant.note.write" => AssistantNoteWrite(crate::assistant::AssistantNoteWrite), Anyone, None, "Keep a short note for the conversations sharing the assistant's hive mind: `owner_only`, `trusted_circle` or `with_owner` (one contact). `supersedes` replaces an active note of the same scope (a contact's: one it wrote or kept with it). The owner, his assistant, or a contact's conversation within its hive mind.";
-    "assistant.note.resolve" => AssistantNoteResolve(crate::assistant::AssistantNoteResolve), Anyone, None, "Settle an active shared assistant note: done with, it is told no more. The owner, his own assistant thread, or a contact's conversation for a note it wrote or one kept with its own contact.";
+    "assistant.note.resolve" => AssistantNoteResolve(crate::assistant::AssistantNoteResolve), Anyone, None, "Settle an active shared assistant note: done with, it is told no more. The owner, their assistant, or a contact's conversation for a note it wrote or one kept with its own contact.";
     "hub.assistant_revealed" => HubAssistantRevealed(crate::assistant::RequestRevealed), Hub, None, "A held attachment the owner chose to see was fetched by its line's plugin into quarantine: its stored attachment.";
     "hub.line_counted" => HubLineCounted(crate::assistant::LineCounted), Hub, None, "Messages that went out on a line, counted in its traffic.";
     "hub.assistant_attached" => HubAssistantAttached(crate::assistant::AssistantAttached), Hub, None, "A file a released sender's held message carried was fetched where their assistant runs: it is put on their conversation, beside the message it came with.";
@@ -9288,7 +9385,7 @@ mod tests {
         assert!(words.contains(&format!("{thousands},{rest} characters")), "{words}");
     }
 
-    /// B100: `item.file` reads `closes_on` left out, `null` and
+    /// B100: `item.file` reads `closes_on` left out, `null`, `"manual"` and
     /// `{"kind": "manual"}` all as `Manual`; a value it cannot read is
     /// still refused.
     #[test]
@@ -9304,10 +9401,11 @@ mod tests {
         assert_eq!(left_out.closes_on, ClosesOn::Manual);
         assert_eq!(left_out, null);
         assert_eq!(left_out, manual);
+        assert_eq!(left_out, read(serde_json::json!({ "title": "t", "closes_on": "manual" })).expect("in words"));
         let check = read(serde_json::json!({ "title": "t", "closes_on": { "kind": "check", "name": "ci" } })).expect("check");
         assert_eq!(check.closes_on, ClosesOn::Check { name: "ci".into(), version: None });
 
-        for bad in [serde_json::json!({ "kind": "nope" }), serde_json::json!("manual"), serde_json::json!(7), serde_json::json!({ "kind": "event" })] {
+        for bad in [serde_json::json!({ "kind": "nope" }), serde_json::json!("done"), serde_json::json!(7), serde_json::json!({ "kind": "event" })] {
             let error = read(serde_json::json!({ "title": "t", "closes_on": bad })).expect_err("refused");
             assert!(!error.to_string().contains("invalid type: null"), "{bad}: {error}");
         }
@@ -9338,8 +9436,8 @@ mod tests {
     }
 
     /// `item.file` takes a bare role ID for `holder` (an agent of that
-    /// role), as well as a `Holder` object or `null`; any other string is
-    /// refused, naming both forms. `Holder` is written as ever, and the
+    /// role), as well as a `Holder` object or `null`; a string that says no
+    /// holder is refused, naming the words that do. `Holder` is written as ever, and the
     /// schema offers no string, so the hub still unwraps a `Holder` sent as
     /// a JSON string.
     #[test]
@@ -9361,10 +9459,10 @@ mod tests {
         let left_out: ItemFile = serde_json::from_value(serde_json::json!({ "title": "t" })).expect("left out");
         assert_eq!(left_out.holder, None);
 
-        for bad in [serde_json::json!("hive"), serde_json::json!("mem_01M97EWDP5QCEZDEZM20FGYDE1"), serde_json::json!({ "kind": "nope" }), serde_json::json!(7)] {
+        for bad in [serde_json::json!("hive"), serde_json::json!("rol_1"), serde_json::json!({ "kind": "nope" }), serde_json::json!(7)] {
             let error = read(bad.clone()).expect_err("refused").to_string();
-            if bad.is_string() {
-                assert!(error.contains("bare role ID"), "{bad}: {error}");
+            if bad == "hive" {
+                assert!(error.contains(crate::rows::HOLDER_WORDS), "{bad}: {error}");
             }
         }
 
@@ -10648,7 +10746,7 @@ mod tests {
         let Ok(Command::ThreadRegister(a)) = command("thread.register", serde_json::json!({ "short_desc": "d", "title": "T" })) else { panic!() };
         assert_eq!(a.title, "T");
         let spec = registry().into_iter().find(|spec| spec.name == "thread.register").expect("thread.register");
-        assert_eq!(spec.args["required"], serde_json::json!(["short_desc"]), "{}", spec.args);
+        assert!(spec.args.get("required").is_none(), "{}", spec.args);
         assert_eq!(spec.args["properties"]["short_desc"]["maxLength"], 180, "{}", spec.args);
     }
 
@@ -10667,9 +10765,9 @@ mod tests {
         assert_eq!(paths(serde_json::json!({ "short_desc": "d", "focus_paths": [] })), Some(Vec::new()));
         assert_eq!(paths(serde_json::json!({ "short_desc": "d", "focus_paths": ["src/a.rs"] })), Some(vec!["src/a.rs".to_owned()]));
         let spec = registry().into_iter().find(|spec| spec.name == "thread.register").expect("thread.register");
-        assert_eq!(spec.args["required"], serde_json::json!(["short_desc"]), "{}", spec.args);
+        assert!(spec.args.get("required").is_none(), "{}", spec.args);
         assert!(spec.args["properties"]["focus_paths"].is_object(), "{}", spec.args);
-        assert!(spec.description.contains("`focus_paths` (≤12; left out, kept; `[]` clears)"), "{}", spec.description);
+        assert!(spec.description.contains("A field left out is kept."), "{}", spec.description);
         let said = spec.args["properties"]["focus_paths"]["description"].as_str().unwrap_or_default();
         let first = said.split("\n\n").next().unwrap_or_default().split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(first.contains("Left out, kept; `[]` clears (read-only work); a list replaces."), "{first}");
@@ -11068,7 +11166,7 @@ mod tests {
     fn a_plugins_add_and_approval_are_as_sent_without_what_the_hub_read() {
         use crate::{IntegrationPluginAdd, IntegrationPluginApprove, PluginAskPreview, PluginExecution};
         let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
-        let preview = || Some(Box::new(PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: node.clone(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), execution: PluginExecution::default() }));
+        let preview = || Some(Box::new(PluginAskPreview { name: "Weather".into(), id: "acme.weather".into(), node: node.clone(), file: "/w/pill-plugin.json".into(), manifest_sha256: "sha256:00".into(), level: None, offline: false, hosts: Vec::new(), execution: PluginExecution::default() }));
         let bare = IntegrationPluginApprove { plugin: "acme.weather".into(), ..Default::default() };
         for filled in [
             IntegrationPluginApprove { manifest_sha256: Some("sha256:00".into()), ..bare.clone() },

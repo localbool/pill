@@ -79,6 +79,12 @@ pub fn journal(old: &Path) -> Option<Journal> {
     serde_json::from_slice(&std::fs::read(at).ok()?).ok()
 }
 
+/// Whether no swap is left in `old` to undo: it has no journal at all. One
+/// that cannot be read, or is not this user's alone, may be a swap's still.
+pub fn nothing_to_undo(old: &Path) -> bool {
+    std::fs::symlink_metadata(old.join(JOURNAL)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// Whether the version in the app's folder is new and the one before still kept.
 pub fn on_probation(old: &Path) -> bool {
     journal(old).is_some_and(|journal| journal.phase == Phase::Swapped)
@@ -748,6 +754,35 @@ mod tests {
             assert_eq!(s.holds(), now, "{moved} moved");
             s.nothing_left_beside();
         }
+    }
+
+    /// What the helper is named in `RunOnce` for (`win_swap`): from a swap's first step until it is settled, and no longer.
+    #[test]
+    fn there_is_something_to_undo_for_as_long_as_a_swap_has_not_settled() {
+        let s = Scratch::new("to-undo");
+        assert!(nothing_to_undo(&s.old()), "no swap was made");
+        s.swap(|| {
+            assert!(!nothing_to_undo(&s.old()), "while the installer runs");
+            lay(&s.target(), "2", "new-only.dll");
+            Ok(())
+        })
+        .unwrap();
+        for phase in [Phase::Moving, Phase::Installing, Phase::Swapped, Phase::Clearing] {
+            write_journal(&s.old(), phase, "1", "2").unwrap();
+            assert!(!nothing_to_undo(&s.old()), "{phase:?}");
+        }
+        assert_eq!(restore(&s.target(), &s.old()).unwrap().as_deref(), Some("1"));
+        assert!(nothing_to_undo(&s.old()), "undone");
+        // Cut short, then settled by a version a person installs over it: a clean start.
+        make_own_dir(&s.old()).unwrap();
+        write_journal(&s.old(), Phase::Moving, "1", "2").unwrap();
+        assert!(!nothing_to_undo(&s.old()));
+        lay(&s.target(), "2", "new-only.dll");
+        assert_eq!(standing(&s.target(), &s.old()).unwrap(), Standing::Settled);
+        assert!(nothing_to_undo(&s.old()), "settled by hand");
+        // One that cannot be read may be a swap's still.
+        put(&s.old().join(JOURNAL), "cut sho");
+        assert!(journal(&s.old()).is_none() && !nothing_to_undo(&s.old()));
     }
 
     #[test]

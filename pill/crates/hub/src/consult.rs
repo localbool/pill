@@ -217,8 +217,8 @@ pub const READ_ONLY_HARNESSES: &[&str] = &["claude-code", "codex"];
 pub const READ_ONLY_IN_VM: &str = "Read-only workspace inspection is not available for a thread in an Isolated VM: its folder is inside the VM. Rerun with `read_only: false` and pass the relevant excerpts in `context`.";
 pub const READ_ONLY_NO_NODE: &str = "This thread has no machine yet, so there is no folder to read. Rerun with `read_only: false` and pass the relevant excerpts in `context`.";
 pub const READ_ONLY_OLD_NODE: &str = "This thread's machine is away, or runs a pill too old to read its folder for a consult: update it there, or rerun with `read_only: false` and pass the relevant excerpts in `context`.";
-pub const READ_ONLY_HARNESS: &str = "Read-only workspace inspection is supported on Claude Code and Codex only: name a model that runs on one of them, or rerun with `read_only: false`.";
-pub const READ_ONLY_CODEX_SUPERVISED: &str = "This thread runs supervised (it asks before everything, or it only reads and asks before acting), and a Codex read-only consult may read files outside its folder (Codex's read-only sandbox blocks writes and the network, not reading elsewhere on its machine): name a model on Claude Code, or rerun with `read_only: false` and pass the relevant excerpts in `context`.";
+pub const READ_ONLY_HARNESS: &str = "Read-only workspace inspection is supported on Claude and ChatGPT only: name a model that runs on one of them, or rerun with `read_only: false`.";
+pub const READ_ONLY_CODEX_SUPERVISED: &str = "This thread runs supervised (it asks before everything, or it only reads and asks before acting), and a ChatGPT read-only consult may read files outside its folder (ChatGPT's read-only sandbox blocks writes and the network, not reading elsewhere on its machine): name a model on Claude, or rerun with `read_only: false` and pass the relevant excerpts in `context`.";
 
 /// What an orphan's card says when its own outcome reached its thread
 /// before the hub that ran it went: done, never cancelled.
@@ -241,7 +241,7 @@ pub const EFFORT_UNSUPPORTED: &str = "That model does not support that effort le
 /// A Codex read-only consult on a machine whose Codex signs in with its
 /// own refresh token, which the consult never copies into its throwaway
 /// home (the node's `CODEX_REFRESH_REFUSED`): no sign-in has lapsed.
-pub const CODEX_OWN_SIGN_IN: &str = "A Codex read-only consult cannot use this machine's own Codex sign-in: use the hub's Codex sign-in or the gateway, an API key, or a model on Claude Code, or rerun with `read_only: false`";
+pub const CODEX_OWN_SIGN_IN: &str = "A ChatGPT read-only consult cannot use this machine's own ChatGPT sign-in: use the hub's ChatGPT sign-in or the gateway, an API key, or a model on Claude, or rerun with `read_only: false`";
 /// The thread's folder cannot be read on its machine for a read-only
 /// consult (the node keeps none for it, it is gone, it is no folder, or it
 /// is the whole disk or the home folder): nothing is wrong with reaching
@@ -730,9 +730,11 @@ pub fn plain_error(raw: &str) -> &'static str {
     // A read-only consult the node refused before any model ran, first: its
     // words name a sign-in or a folder (and a thread's id, an io error after
     // them), never a lapsed sign-in or a model out of reach.
-    if has(&["never copies this machine's own codex sign-in", "own codex sign-in (its refresh token)"]) {
+    // Codex was named so by nodes from before it was ChatGPT, as was Claude
+    // Code: both wordings are read.
+    if has(&["never copies this machine's own chatgpt sign-in", "own chatgpt sign-in (its refresh token)", "never copies this machine's own codex sign-in", "own codex sign-in (its refresh token)"]) {
         CODEX_OWN_SIGN_IN
-    } else if has(&["read-only workspace inspection is supported on claude code and codex only"]) {
+    } else if has(&["read-only workspace inspection is supported on claude and chatgpt only", "read-only workspace inspection is supported on claude code and codex only"]) {
         READ_ONLY_HARNESS
     } else if has(&["keeps no folder for thread", "'s folder is not there", "'s folder is not a folder", "folder is the whole disk or the home folder", "runs in an isolated vm: its folder is the vm's"]) {
         FOLDER_UNREADABLE
@@ -3457,10 +3459,10 @@ mod tests {
         let thread = "thr_01JD0000000000000000000429";
         for (raw, plain) in [
             (
-                "a Codex read-only consult never copies this machine's own Codex sign-in (its refresh token) into the job's throwaway home, where a renewal would be lost and sign the machine out: use the hub's Codex sign-in or the gateway, an API key, or Claude Code".to_owned(),
+                "a ChatGPT read-only consult never copies this machine's own ChatGPT sign-in (its refresh token) into the job's throwaway home, where a renewal would be lost and sign the machine out: use the hub's ChatGPT sign-in or the gateway, an API key, or Claude".to_owned(),
                 CODEX_OWN_SIGN_IN,
             ),
-            ("codex (m) on laptop: a Codex read-only consult never copies this machine's own Codex sign-in (its refresh token) into the job's throwaway home".to_owned(), CODEX_OWN_SIGN_IN),
+            ("codex (m) on laptop: a ChatGPT read-only consult never copies this machine's own ChatGPT sign-in (its refresh token) into the job's throwaway home".to_owned(), CODEX_OWN_SIGN_IN),
             (format!("this machine keeps no folder for thread {thread}: it has not run here"), FOLDER_UNREADABLE),
             (format!("this machine keeps no folder for thread {thread}"), FOLDER_UNREADABLE),
             (format!("thread {thread}'s folder is not there: No such file or directory (os error 2)"), FOLDER_UNREADABLE),
@@ -3468,6 +3470,9 @@ mod tests {
             (format!("thread {thread}'s folder is not a folder"), FOLDER_UNREADABLE),
             (format!("thread {thread}'s folder is the whole disk or the home folder: it is not read for a consult"), FOLDER_UNREADABLE),
             (format!("thread {thread} runs in an Isolated VM: its folder is the VM's, never read from this machine"), FOLDER_UNREADABLE),
+            ("read-only workspace inspection is supported on Claude and ChatGPT only: this harness is never run on a thread's folder".to_owned(), READ_ONLY_HARNESS),
+            // As a node from before Codex was called ChatGPT words them.
+            ("a Codex read-only consult never copies this machine's own Codex sign-in (its refresh token) into the job's throwaway home".to_owned(), CODEX_OWN_SIGN_IN),
             ("read-only workspace inspection is supported on Claude Code and Codex only: this harness is never run on a thread's folder".to_owned(), READ_ONLY_HARNESS),
             // P2-1 (#33624): a sandbox's refusal of a harness on a sign-in of
             // its own, in each of its wordings, as the node says it.
@@ -4000,7 +4005,7 @@ mod tests {
         assert_eq!(read_only_candidates(&all(&["codex", "claude-code"]), true).unwrap(), all(&["claude-code"]));
         assert_eq!(read_only_candidates(&all(&["codex"]), true).unwrap_err(), READ_ONLY_CODEX_SUPERVISED);
         assert_eq!(read_only_candidates(&all(&["codex"]), false).unwrap(), all(&["codex"]), "one that does not: Codex all the same");
-        assert!(READ_ONLY_CODEX_SUPERVISED.contains("outside its folder") && READ_ONLY_CODEX_SUPERVISED.contains("Claude Code"));
+        assert!(READ_ONLY_CODEX_SUPERVISED.contains("outside its folder") && READ_ONLY_CODEX_SUPERVISED.contains("a model on Claude,"));
         // Supervised as its node runs it (`engine::run_permissions`): it asks
         // before everything, or it only reads and asks before anything at
         // all (#4422 Minor 1). A reader that asks nothing is not.
@@ -4019,7 +4024,7 @@ mod tests {
         for none in [all(&["antigravity"]), all(&["opencode", "pi", "grok", "devin"]), all(&["some-new-harness"]), Vec::new()] {
             let why = read_only_candidates(&none, true).unwrap_err();
             assert_eq!(why, READ_ONLY_HARNESS, "{none:?}");
-            assert!(why.contains("Claude Code and Codex") && why.contains("`read_only: false`"), "{why}");
+            assert!(why.contains("Claude and ChatGPT") && why.contains("`read_only: false`"), "{why}");
         }
         let node = NodeId::parse("nod_01JD0000000000000000000051").unwrap();
         assert_eq!(read_only_node(false, Some(&node), |_| true), Ok(node.clone()));

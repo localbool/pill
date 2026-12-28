@@ -39,7 +39,7 @@ use crate::registry::Machines;
 pub(crate) const SIGNS_IN_ON_NODES: &[&str] = &["muse"];
 /// What a sign-in or sign-out on a machine is told while the hub holds the
 /// harness's account.
-pub const HUB_HOLDS_MUSE: &str = "Muse Code is signed in at the hub. Manage it from the Account section above.";
+pub const HUB_HOLDS_MUSE: &str = "Muse is signed in at the hub. Manage it from the Account section above.";
 
 /// Whether the hub holds an account of `harness` (an id) among `accounts`:
 /// one of its provider, not leased, that names a credential, whatever its
@@ -79,8 +79,42 @@ pub enum NotSent {
 enum AskEnded {
     /// The order was never queued for it.
     NotSent,
+    /// Nor was it, for a wipe of what it reads or writes there began since it
+    /// was let go ([`Files::may_go`]): it is looked at again.
+    HeldBack,
     WentAway,
     NoAnswer,
+}
+
+impl AskEnded {
+    fn said(self) -> &'static str {
+        match self {
+            AskEnded::NotSent | AskEnded::HeldBack | AskEnded::WentAway => MACHINE_WENT_AWAY,
+            AskEnded::NoAnswer => MACHINE_DID_NOT_ANSWER,
+        }
+    }
+}
+
+/// What an order was let go on ([`Files::may_go`]): each profile it reads or
+/// writes on its node, none of them being wiped or still to be, and how many
+/// turns to wipe had been taken by then.
+struct PastWipes<'a> {
+    of: &'a [(ProfileOnNode, Planned)],
+    turns: u64,
+}
+
+/// How an integration order ended without an answer.
+enum Unanswered {
+    /// It was never queued, and is given back to be looked at again
+    /// ([`AskEnded::HeldBack`]).
+    HeldBack(Box<pill_proto::integrations_exec::IntegrationOp>),
+    Failed(IntegrationCallError),
+}
+
+impl From<IntegrationCallError> for Unanswered {
+    fn from(err: IntegrationCallError) -> Unanswered {
+        Unanswered::Failed(err)
+    }
 }
 
 /// How long a node has to answer before the client is told it did not.
@@ -227,7 +261,14 @@ pub struct Files {
     waiting: Mutex<HashMap<(NodeId, String), Waiter>>,
     /// Each profile being wiped off a node now, by the node, its integration
     /// and its slug ([`Files::wipe_turn`]): it ends as its turn is dropped.
+    ///
+    /// Held as an order of a profile's is queued ([`Files::still_past`]), so
+    /// always taken first: then `unwiped`, then the outbox's own, never the
+    /// other way round, and none across an await.
     wiping: Mutex<HashMap<ProfileOnNode, tokio::sync::watch::Receiver<()>>>,
+    /// How many such turns were ever taken, of any profile: counted, and
+    /// compared, with `wiping` held.
+    wipe_turns: AtomicU64,
     /// Each removed profile whose folder and secrets its node has not said are
     /// gone, by which removal it was: a node addresses both by the slug, so a
     /// profile added since under it is kept from them until they are
@@ -561,6 +602,7 @@ impl Files {
             next: AtomicU64::new(1),
             waiting: Mutex::new(HashMap::new()),
             wiping: Mutex::new(HashMap::new()),
+            wipe_turns: AtomicU64::new(0),
             unwiped: Mutex::new(HashMap::new()),
             removals: AtomicU64::new(0),
             jobs: std::sync::OnceLock::new(),
@@ -3810,7 +3852,7 @@ impl Files {
     /// of several asked at once, once another answered). It waits on
     /// through a reconnect of its node.
     pub(crate) async fn ask_within(&self, node: &NodeId, id: String, order: HubFrame, wait: Duration) -> Result<NodeFrame, String> {
-        self.ask_waiting(node, id, order, wait, false).await
+        self.ask_waiting(node, id, &order, wait, false, None).await.map_err(|ended| ended.said().into())
     }
 
     /// As [`Files::ask`], bound to the connection it goes on: should that
@@ -3819,21 +3861,26 @@ impl Files {
     /// once its machine is back (a job's pull's pieces), never for a write
     /// or an action done once.
     pub(crate) async fn ask_on_connection(&self, node: &NodeId, id: String, order: HubFrame) -> Result<NodeFrame, String> {
-        self.ask_waiting(node, id, order, ANSWER, true).await
+        self.ask_waiting(node, id, &order, ANSWER, true, None).await.map_err(|ended| ended.said().into())
     }
 
-    /// [`Files::ask_within`], bound to its connection or not.
-    async fn ask_waiting(&self, node: &NodeId, id: String, order: HubFrame, wait: Duration, on_connection: bool) -> Result<NodeFrame, String> {
+    /// [`Files::ask_within`], bound to its connection or not. `past`: queued
+    /// only while no wipe has begun since the order was let go on it.
+    async fn ask_waiting(&self, node: &NodeId, id: String, order: &HubFrame, wait: Duration, on_connection: bool, past: Option<&PastWipes<'_>>) -> Result<NodeFrame, AskEnded> {
         // Bound: the connection it goes on; should that end before it is
         // answered, it hears so at once ([`Files::connection_ended`]).
-        let conn = if on_connection { Some(self.outbox.connection(node).ok_or_else(|| MACHINE_WENT_AWAY.to_owned())?) } else { None };
+        let conn = if on_connection { Some(self.outbox.connection(node).ok_or(AskEnded::NotSent)?) } else { None };
         // Bound, looked at again once it waits: one that ended between is
         // never missed.
-        let send = || !conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) && self.outbox.send(node, &order);
-        self.ask_sent(node, id, wait, conn, send).await.map_err(|ended| match ended {
-            AskEnded::NotSent | AskEnded::WentAway => MACHINE_WENT_AWAY.into(),
-            AskEnded::NoAnswer => MACHINE_DID_NOT_ANSWER.into(),
-        })
+        let send = || {
+            // Written out first: a large one holds up no wipe.
+            let text = serde_json::to_string(order).map_err(|_| AskEnded::NotSent)?;
+            // Held until it is queued: no wipe's turn is taken between.
+            let _wiping = past.map(|past| self.still_past(past).ok_or(AskEnded::HeldBack)).transpose()?;
+            let sent = !conn.is_some_and(|conn| self.outbox.connection(node) != Some(conn)) && self.outbox.send_text(node, text);
+            sent.then_some(()).ok_or(AskEnded::NotSent)
+        };
+        self.ask_sent(node, id, wait, conn, send).await
     }
 
     /// Sends a fill on the machine's present connection, and only where the
@@ -3843,8 +3890,8 @@ impl Files {
     async fn ask_fill(&self, node: &NodeId, id: String, order: HubFrame, takes: impl FnOnce(Speaks) -> Result<(), NotSent>) -> Result<NodeFrame, FillUnanswered> {
         let (conn, speaks) = self.outbox.link(node).ok_or(FillUnanswered::NotSent(NotSent::Away))?;
         takes(speaks).map_err(FillUnanswered::NotSent)?;
-        self.ask_sent(node, id, ANSWER, None, || self.outbox.send_on(node, conn, &order)).await.map_err(|ended| match ended {
-            AskEnded::NotSent => FillUnanswered::NotSent(NotSent::Away),
+        self.ask_sent(node, id, ANSWER, None, || self.outbox.send_on(node, conn, &order).then_some(()).ok_or(AskEnded::NotSent)).await.map_err(|ended| match ended {
+            AskEnded::NotSent | AskEnded::HeldBack => FillUnanswered::NotSent(NotSent::Away),
             AskEnded::WentAway => FillUnanswered::NoAnswer(MACHINE_WENT_AWAY),
             AskEnded::NoAnswer => FillUnanswered::NoAnswer(MACHINE_DID_NOT_ANSWER),
         })
@@ -3852,8 +3899,8 @@ impl Files {
 
     /// Waits for the answer to what `send` queues for `node` under `id`, on
     /// connection `conn` alone where one is given. `send` is called once,
-    /// with the answer already waited for.
-    async fn ask_sent(&self, node: &NodeId, id: String, wait: Duration, conn: Option<u64>, send: impl FnOnce() -> bool) -> Result<NodeFrame, AskEnded> {
+    /// with the answer already waited for, and says why it queued nothing.
+    async fn ask_sent(&self, node: &NodeId, id: String, wait: Duration, conn: Option<u64>, send: impl FnOnce() -> Result<(), AskEnded>) -> Result<NodeFrame, AskEnded> {
         /// Takes the order off the waiting list when the ask ends.
         struct Waiting<'a> {
             files: &'a Files,
@@ -3868,9 +3915,7 @@ impl Files {
         let key = (node.clone(), id);
         self.waiting().insert(key.clone(), (conn, to));
         let _waiting = Waiting { files: self, key };
-        if !send() {
-            return Err(AskEnded::NotSent);
-        }
+        send()?;
         match tokio::time::timeout(wait, answer).await {
             Ok(Ok(frame)) => Ok(frame),
             Ok(Err(_)) => Err(AskEnded::WentAway),
@@ -4434,6 +4479,7 @@ impl Files {
                 if !wiping.contains_key(key) {
                     let (over, until) = tokio::sync::watch::channel(());
                     wiping.insert(key.clone(), until);
+                    self.wipe_turns.fetch_add(1, Ordering::Relaxed);
                     return over;
                 }
             }
@@ -4479,6 +4525,29 @@ impl Files {
         self.wiping().contains_key(key) || self.unwiped().contains_key(key)
     }
 
+    /// Whether nothing is wiped, or still to be, of any of `of`. `wiping` is
+    /// this hub's own, held.
+    fn none_pending(&self, wiping: &HashMap<ProfileOnNode, tokio::sync::watch::Receiver<()>>, of: &[(ProfileOnNode, Planned)]) -> bool {
+        let unwiped = self.unwiped();
+        !of.iter().any(|(key, _)| wiping.contains_key(key) || unwiped.contains_key(key))
+    }
+
+    /// How many turns to wipe were taken by now, where none of `of` is being
+    /// wiped or still to be: what an order of theirs may be let go on.
+    fn past_wipes(&self, of: &[(ProfileOnNode, Planned)]) -> Option<u64> {
+        let wiping = self.wiping();
+        self.none_pending(&wiping, of).then(|| self.wipe_turns.load(Ordering::Relaxed))
+    }
+
+    /// Whether no wipe began since an order was let go on `past`: not one
+    /// under way, nor one over by now, whose removal the record may not have
+    /// said yet as it was read. None can begin while what is given is held, so
+    /// an order queued under it is ahead of every later wipe.
+    fn still_past(&self, past: &PastWipes<'_>) -> Option<std::sync::MutexGuard<'_, HashMap<ProfileOnNode, tokio::sync::watch::Receiver<()>>>> {
+        let wiping = self.wiping();
+        (self.none_pending(&wiping, past.of) && self.wipe_turns.load(Ordering::Relaxed) == past.turns).then_some(wiping)
+    }
+
     /// Whether that is so of any profile of `integration` there: asked before
     /// the record is read for which one.
     pub(crate) fn wipes_pending_of(&self, node: &NodeId, integration: &str) -> bool {
@@ -4522,7 +4591,11 @@ impl Files {
     /// wipe, would put back what was wiped, for the next of that name to find,
     /// or open a browser for a connection that is gone. But for one that only
     /// clears, locks or looks.
-    async fn may_go(&self, of: &[(ProfileOnNode, Planned)], op: &pill_proto::integrations_exec::IntegrationOp) -> Result<(), IntegrationCallError> {
+    ///
+    /// Given is what it may go on ([`Files::past_wipes`]): held to that again as
+    /// it is queued ([`Files::still_past`]). Any error is of an order never
+    /// sent ([`IntegrationCallError::not_sent`]), a failed wipe's too.
+    async fn may_go(&self, of: &[(ProfileOnNode, Planned)], op: &pill_proto::integrations_exec::IntegrationOp) -> Result<u64, IntegrationCallError> {
         use pill_proto::integrations_exec::IntegrationOp;
         let keeps_nothing = matches!(op, IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ExtensionPairCancel { .. } | IntegrationOp::ExtensionPairRevoke { .. } | IntegrationOp::VaultLock { .. });
         // A run is let go to where its profile was before it moved: its own
@@ -4531,13 +4604,15 @@ impl Files {
         loop {
             for (key, _) in of {
                 if self.wipe_pending(key) {
-                    self.ensure_profile_clean(key).await?;
+                    self.ensure_profile_clean(key).await.map_err(IntegrationCallError::before_sent)?;
                 }
             }
+            // One removed as another was wiped: each is looked at again.
+            let Some(turns) = self.past_wipes(of) else { continue };
             if let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade).filter(|_| !keeps_nothing) {
-                let of = of.to_vec();
+                let asked = of.to_vec();
                 let gone = way.record.read(move |store| {
-                    for (key, planned) in &of {
+                    for (key, planned) in &asked {
                         if !crate::integrations::profile_still_on(store, key, planned, moved_too)? {
                             return Ok(Some(planned.gone()));
                         }
@@ -4546,15 +4621,11 @@ impl Files {
                 });
                 match gone.await {
                     Ok(None) => {}
-                    Ok(Some(why)) => return Err(IntegrationCallError::NotSent(why.into())),
-                    Err(err) => return Err(IntegrationCallError::NotSent(format!("whether that profile was removed could not be read: {err}"))),
+                    Ok(Some(why)) => return Err(IntegrationCallError::NotSent { why: why.into(), transport: false }),
+                    Err(err) => return Err(IntegrationCallError::NotSent { why: unread(of, &err.to_string()), transport: false }),
                 }
             }
-            // One removed as the record was read, or as another was wiped:
-            // each is looked at again.
-            if !of.iter().any(|(key, _)| self.wipe_pending(key)) {
-                return Ok(());
-            }
+            return Ok(turns);
         }
     }
 
@@ -4607,7 +4678,8 @@ impl Files {
 
     /// As [`Files::integration`], telling apart why it did not run: its
     /// machine away, gone or silent ([`IntegrationCallError::Transport`],
-    /// nothing the call itself did), or anything else (a machine from
+    /// nothing the call itself did), never sent for what it was planned for
+    /// ([`IntegrationCallError::NotSent`]), or anything else (a machine from
     /// before, a refusal, an unexpected answer).
     pub(crate) async fn integration_checked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         // Said by whoever plans it, or a removed profile's could not be told.
@@ -4623,17 +4695,27 @@ impl Files {
     }
 
     /// An order past the wipe of each profile it reads or writes there, never
-    /// beside one, nor on what a removed one left ([`Files::may_go`]). No turn
-    /// is held while it runs: a removal ends it. `from`: the profile a copy
-    /// reads.
-    async fn integration_of(&self, node: &NodeId, from: Option<&IntegrationProfileId>, planned: &Planned, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+    /// beside one, nor on what a removed one left ([`Files::may_go`]): one
+    /// removed between that look and the order being queued has it looked at
+    /// again, not sent. No turn is held while it runs: a removal ends it.
+    /// `from`: the profile a copy reads.
+    async fn integration_of(&self, node: &NodeId, from: Option<&IntegrationProfileId>, planned: &Planned, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         let on = |(integration, slug): (&str, &str), planned: Planned| ((node.clone(), integration.to_owned(), slug.to_owned()), planned);
         let from = || from.cloned().map_or(Planned::Unconnected, Planned::Profile);
         let of: Vec<_> = op.copies_from().map(|scope| on(scope, from())).into_iter().chain(op.profile_scope().map(|scope| on(scope, planned.clone()))).collect();
-        if !of.is_empty() {
-            Box::pin(self.may_go(&of, &op)).await?;
+        if of.is_empty() {
+            return self.integration_asked(node, op, wait, false).await;
         }
-        self.integration_asked(node, op, wait, false).await
+        loop {
+            let past = PastWipes { of: &of, turns: Box::pin(self.may_go(&of, &op)).await? };
+            #[cfg(test)]
+            self.outbox.paused(LET_GO).await;
+            match self.integration_queued(node, op, wait, false, Some(&past)).await {
+                Ok(answer) => return Ok(answer),
+                Err(Unanswered::Failed(err)) => return Err(err),
+                Err(Unanswered::HeldBack(held)) => op = *held,
+            }
+        }
     }
 
     /// As [`Files::integration_checked`], bound to the connection it goes on
@@ -4643,10 +4725,19 @@ impl Files {
         self.integration_asked(node, op, wait, true).await
     }
 
-    /// Either, past any wipe of its profile: a wipe itself too.
-    async fn integration_asked(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, on_connection: bool) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+    /// Either, of no profile's or a wipe itself: nothing holds it back.
+    async fn integration_asked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, on_connection: bool) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+        self.integration_queued(node, op, wait, on_connection, None).await.map_err(|ended| match ended {
+            Unanswered::Failed(err) => err,
+            Unanswered::HeldBack(_) => unreachable!("only an order let go past a wipe is held back"),
+        })
+    }
+
+    /// Queues `op` and waits for its answer. `past`: given back unsent where a
+    /// wipe began since it was let go on that.
+    async fn integration_queued(&self, node: &NodeId, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, on_connection: bool, past: Option<&PastWipes<'_>>) -> Result<pill_proto::integrations_exec::IntegrationResult, Unanswered> {
         if !self.outbox.connected(node) {
-            return Err(IntegrationCallError::Transport(away(&self.name_of(node))));
+            return Err(IntegrationCallError::Transport(away(&self.name_of(node))).into());
         }
         // A node without Pill's own secret helper could not read an order
         // that names it: it is sent the system's, as before there was one.
@@ -4656,15 +4747,17 @@ impl Files {
         if let Err(why) = self.integration_gates(node, &op) {
             // Gone while its gates were read: its absence, not a machine from before.
             if !self.outbox.connected(node) {
-                return Err(IntegrationCallError::Transport(away(&self.name_of(node))));
+                return Err(IntegrationCallError::Transport(away(&self.name_of(node))).into());
             }
-            return Err(IntegrationCallError::Other(why));
+            return Err(IntegrationCallError::Other(why).into());
         }
         let id = self.order_id("integration");
         let order = HubFrame::Integration(pill_proto::integrations_exec::IntegrationOrder { id: id.clone(), op });
-        match self.ask_waiting(node, id, order, wait, on_connection).await.map_err(IntegrationCallError::Transport)? {
-            NodeFrame::IntegrationAnswer(answer) => Ok(answer.result),
-            _ => Err(IntegrationCallError::Other("the machine answered something else".into())),
+        match (self.ask_waiting(node, id, &order, wait, on_connection, past).await, order) {
+            (Ok(NodeFrame::IntegrationAnswer(answer)), _) => Ok(answer.result),
+            (Ok(_), _) => Err(IntegrationCallError::Other("the machine answered something else".into()).into()),
+            (Err(AskEnded::HeldBack), HubFrame::Integration(order)) => Err(Unanswered::HeldBack(Box::new(order.op))),
+            (Err(ended), _) => Err(IntegrationCallError::Transport(ended.said().into()).into()),
         }
     }
 
@@ -6691,8 +6784,10 @@ pub(crate) enum IntegrationCallError {
     /// Its machine was away, went away or did not answer: nothing the call
     /// itself did, and it may run once the machine is back.
     Transport(String),
-    /// The hub never sent it: what it was planned for is gone.
-    NotSent(String),
+    /// The hub never sent it: what it was planned for is gone, or what a
+    /// removed profile left there could not be wiped first. `transport`: for
+    /// that wipe's machine was away, went away or did not answer.
+    NotSent { why: String, transport: bool },
     /// Anything else: a machine from before, a refusal, an unexpected
     /// answer.
     Other(String),
@@ -6702,15 +6797,45 @@ impl IntegrationCallError {
     /// Why, in words.
     pub(crate) fn into_message(self) -> String {
         match self {
-            Self::Transport(why) | Self::NotSent(why) | Self::Other(why) => why,
+            Self::Transport(why) | Self::NotSent { why, .. } | Self::Other(why) => why,
         }
     }
 
-    /// Whether its machine was away, gone or silent.
+    /// Whether its machine was away, gone or silent: before the call was sent
+    /// ([`IntegrationCallError::not_sent`]) or after.
     pub(crate) fn is_transport(&self) -> bool {
-        matches!(self, Self::Transport(_))
+        matches!(self, Self::Transport(_) | Self::NotSent { transport: true, .. })
+    }
+
+    /// Whether the hub is known never to have sent it: it did not run, and may
+    /// be tried again.
+    pub(crate) fn not_sent(&self) -> bool {
+        matches!(self, Self::NotSent { .. })
+    }
+
+    /// What failed before a call was sent, as that call's own error.
+    fn before_sent(self) -> Self {
+        Self::NotSent { transport: self.is_transport(), why: self.into_message() }
     }
 }
+
+/// Why an order for `of` was not sent where the record could not say whether
+/// each is there still: a profile named only where one of them is one.
+fn unread(of: &[(ProfileOnNode, Planned)], err: &str) -> String {
+    let what = if of.iter().any(|(_, planned)| matches!(planned, Planned::Profile(_))) {
+        "that profile was removed"
+    } else if of.iter().any(|(_, planned)| matches!(planned, Planned::Connection(_) | Planned::Elsewhere(_))) {
+        "that integration is still connected"
+    } else {
+        "that may still be set up there"
+    };
+    format!("whether {what} could not be read: {err}")
+}
+
+/// Tests only: where an order let go ([`Files::may_go`]) stops, not queued yet
+/// ([`Outbox::pause_at`]).
+#[cfg(test)]
+pub(crate) const LET_GO: &str = "integration-let-go";
 
 /// Whether a node that holds a call from elsewhere in a Windows AppContainer
 /// may be sent `op`, or, truthfully, why not (`#54761` n2): one run to its
@@ -6837,6 +6962,27 @@ mod tests {
     use pill_proto::command::*;
     use pill_proto::{ClosesOn, Command, Envelope, Millis, Output};
     use pill_record::RecordStore;
+
+    /// What the record could not say is told of what the order was for: a
+    /// profile only where there was one.
+    #[test]
+    fn what_could_not_be_read_names_a_profile_only_where_there_was_one() {
+        let on = |planned: Planned| ((pill_proto::IdGen::new().id(1), "github".to_owned(), "default".to_owned()), planned);
+        let (profile, connection) = (Planned::Profile("ipf_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()), Planned::Connection("icn_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap()));
+        let elsewhere = Planned::Elsewhere("icn_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap());
+        let removed = "whether that profile was removed could not be read: disk full";
+        let connected = "whether that integration is still connected could not be read: disk full";
+        for (of, said) in [
+            (vec![profile.clone()], removed),
+            (vec![connection.clone(), profile], removed),
+            (vec![connection], connected),
+            (vec![elsewhere], connected),
+            (vec![Planned::Unconnected], "whether that may still be set up there could not be read: disk full"),
+        ] {
+            let of: Vec<_> = of.into_iter().map(on).collect();
+            assert_eq!(unread(&of, "disk full"), said);
+        }
+    }
 
     /// A fill is sent on the connection whose own node takes it, or not at
     /// all: whatever the machine's node before it did. Never sent, it says

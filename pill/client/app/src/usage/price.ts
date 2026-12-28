@@ -4,6 +4,7 @@
 
 import { rateFor, valueOf } from "@pill/sync";
 import type { BreakdownRow, UsageDelta, UsageView } from "@pill/sync";
+import { knownHarnessName } from "../harnessNames";
 
 export { valueOf };
 
@@ -41,24 +42,11 @@ export function deltaUsd(view: UsageView, d: UsageDelta): number | null {
   return v.input + v.output + v.cacheRead + v.cacheWrite;
 }
 
-const HARNESSES: Record<string, string> = {
-  "claude-code": "Claude Code",
-  claude: "Claude Code",
-  codex: "Codex",
-  "codex-security": "Codex Security",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  // Retired: kept so past usage still shows its name.
-  "acp.gemini": "Gemini CLI",
-  "gemini-cli": "Gemini CLI",
-  muse: "Muse Code",
-  pi: "Pi",
-};
 const PROVIDERS: Record<string, string> = { anthropic: "Anthropic", openai: "OpenAI", google: "Google", moonshot: "Moonshot", xai: "xAI", deepseek: "DeepSeek", mistral: "Mistral" };
 
 export function harnessName(name: string): string {
   if (!name) return "Through Pill";
-  return HARNESSES[name] ?? name;
+  return knownHarnessName(name) ?? name;
 }
 export function providerName(name: string): string {
   if (!name) return "Other";

@@ -8,7 +8,7 @@ use std::collections::HashSet;
 
 use pill_hub::tools::{
     allowed, caller_in, compact_schema, listed_for_as, listed_for_with, Listing, cli_omitted, CHECK_IN_CLI_OMITTED, CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED, SANDBOX_FILES_LISTED, family_of, first_paragraph, flat_only, held_to, hub_tools, listed, listed_for, names_integrations, offered, read_tools, AssistantCaller, CHANGES_RAISED_ELSEWHERE, FIELD_DESCRIPTION_CHARS,
-    CARDS_SET_OMITTED, find_index_bytes, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, HOME_BOARD_TOOLS, ITEM_FILE_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED,
+    CARDS_SET_OMITTED, find_index_bytes, HIVE_EXCLUDED, HIVE_ONLY_TOOLS, HIVE_TOOLS, HOME_BOARD_TOOLS, ITEM_FILE_OMITTED, ITEM_HOLD_OMITTED, SKILLS_OMITTED, META_TOOLS, OUTWARD_TOOLS, OWNER_ONLY_TOOLS, RETIRED_TOOLS, THREADS_INDEX_ADVERTISED, THREADS_INDEX_FLATTENED, THREADS_INDEX_SAYS, THREAD_CREATE_OMITTED, THREAD_REGISTER_OMITTED,
     TOOL_DESCRIPTION_CHARS, TOOL_FIND, TOOL_RUN, WIKI_REVIEW_CORE, WIKI_REVIEW_HELD, WORKER_TOOLS,
 };
 use pill_hub::ToolSurface;
@@ -223,13 +223,16 @@ fn said_in(tool: &str, input: &Value) -> Said {
 
 /// A raw input as a thread's tool shows it, before compaction: without the
 /// fields that tool leaves out (`THREAD_CREATE_OMITTED`,
-/// `ITEM_FILE_OMITTED`, `CARDS_SET_OMITTED`, every field of `threads_index` but
+/// `ITEM_FILE_OMITTED`, `ITEM_HOLD_OMITTED`, `THREAD_REGISTER_OMITTED`,
+/// `CARDS_SET_OMITTED`, every field of `threads_index` but
 /// `THREADS_INDEX_ADVERTISED`, the skills' fields their `skill_set_access`
 /// tool takes, `SKILLS_OMITTED`) and with nothing inside
-/// `item_file`'s `waits_on` and `things`, nor in its `closes_on` and
-/// `claim` but each one's own `description` (each said in one line,
-/// `ITEM_FILE_OPAQUE_WAITS`, `ITEM_FILE_OPAQUE_THINGS`,
-/// `ITEM_FILE_OPAQUE_CLOSES_ON`, `ITEM_FILE_OPAQUE_CLAIM`).
+/// `item_file`'s `waits_on` and `things`, nor in its `claim` but its own
+/// `description` (each said in one line, `ITEM_FILE_OPAQUE_WAITS`,
+/// `ITEM_FILE_OPAQUE_THINGS`, `ITEM_FILE_OPAQUE_CLAIM`), nor anything of its
+/// `closes_on` and `holder`, and of `item_hold`'s `holder`
+/// (`ITEM_FILE_OPAQUE_CLOSES_ON`, `ITEM_HOLDER_WORDS`), nor of its `target`
+/// and `threads_index`'s `project` (a line each).
 /// Every other tool, and every field kept, as it is.
 fn as_advertised(tool: &str, raw: &Value) -> Value {
     let mut input = raw.clone();
@@ -253,6 +256,8 @@ fn as_advertised(tool: &str, raw: &Value) -> Value {
     let keep: fn(&str) -> bool = match tool {
         "thread_create" => |name| !THREAD_CREATE_OMITTED.contains(&name),
         "item_file" => |name| !ITEM_FILE_OMITTED.contains(&name),
+        "item_hold" => |name| !ITEM_HOLD_OMITTED.contains(&name),
+        "thread_register" => |name| !THREAD_REGISTER_OMITTED.contains(&name),
         "contact_channel_cards_set" => |name| !CARDS_SET_OMITTED.contains(&name),
         "threads_index" => |name| THREADS_INDEX_ADVERTISED.contains(&name),
         _ => return input,
@@ -264,19 +269,31 @@ fn as_advertised(tool: &str, raw: &Value) -> Value {
         required.retain(|name| name.as_str().is_some_and(keep));
     }
     if tool == "item_file" {
-        // Each wait and each thing said in a line; what closes it and its
-        // claim too, the claim's own words first.
+        // Each wait and each thing said in a line; its claim too, the
+        // claim's own words first; what closes it by the words it is read by.
         for list in ["waits_on", "things"] {
             if let Some(Value::Object(field)) = input.pointer_mut(&format!("/properties/{list}")) {
                 field.remove("items");
             }
         }
-        if let Some(Value::Object(properties)) = input.get_mut("properties") {
-            for field in ["closes_on", "claim"] {
-                if let Some(Value::Object(shape)) = properties.get_mut(field) {
-                    shape.retain(|key, _| key == "description");
-                }
-            }
+        if let Some(Value::Object(shape)) = input.pointer_mut("/properties/claim") {
+            shape.retain(|key, _| key == "description");
+        }
+        if let Some(Value::Object(shape)) = input.pointer_mut("/properties/closes_on") {
+            shape.clear();
+        }
+    }
+    // One line of its own (`tools::ITEM_HOLD_TARGET_SAYS`,
+    // `tools::THREADS_INDEX_PROJECT_SAYS`), its type's words left out.
+    if let Some(name) = [("item_hold", "target"), ("threads_index", "project")].iter().find(|(of, _)| *of == tool).map(|(_, name)| name) {
+        if let Some(Value::Object(shape)) = input.pointer_mut(&format!("/properties/{name}")) {
+            shape.clear();
+        }
+    }
+    // Who holds it, by the words it is read by (`tools::ITEM_HOLDER_WORDS`).
+    if matches!(tool, "item_file" | "item_hold") {
+        if let Some(Value::Object(shape)) = input.pointer_mut("/properties/holder") {
+            shape.clear();
         }
     }
     input
@@ -640,11 +657,6 @@ mod budget {
         // Wave AMN-2 adds `allow_agent_managed_nodes`: measured 6761 B on boat.dev.
         ("integration_profile_update", 6848), // 6761
         ("integration_set_access", 3072), // 3038
-        // One-off role placement Slice 1 (#20765, 2026-12-18, boat.dev,
-        // itm_01MA5G4A26ZAWTZC7SZPQ47V0N): `target` and `clear_target`, where
-        // the thread that takes it next runs for this task alone. Was under
-        // 2 KB.
-        ("item_hold", 2304), // 2303
         // Foundations F1-B (#27706, 2026-12-19, boat.dev): `contracts` slots
         // (lazy tool, never core; `Option<Vec<Value>>` schema like `actions`).
         // Was under 2 KB. Sidebar-pinned wiki docs (#30646, 2026-12-19,
@@ -2238,10 +2250,10 @@ fn callers() -> Vec<Named> {
 const CORE_ONE_OF: &[&str] = &[
     // How an item is closed: done with its proof, or dropped with why.
     "item_close",
-    // The Hive's and Home's: what an item is filed for and who holds it, a
-    // message's target, and a project's or a discussion's first settings.
-    // (`thread_create` keeps none since its tool shows no `origin`.)
-    "item_file",
+    // The Hive's and Home's: a message's target, and a project's or a
+    // discussion's first settings. (`thread_create` keeps none since its tool
+    // shows no `origin`, nor `item_file` since who holds an item is said in
+    // words: Hill-Climb 5B.)
     "thread_send",
     "project_create",
     "discussion_create",
@@ -2587,7 +2599,7 @@ fn each_tiers_core_holds_the_one_below_it() {
     for wanted in ["channel_send", "channel_react", "channel_edit", "channel_unsend"] {
         assert!(writer.contains(wanted), "a writer is listed {wanted}");
     }
-    for wanted in ["item_claim", "item_renew", "item_close", "item_stuck", "board_post", "board_reply", "board_read", "board_task_move", "wiki_read", "ask_raise", "job_start", "tool_find", "tool_run", "record_rows"] {
+    for wanted in ["item_claim", "item_renew", "item_close", "item_stuck", "item_hold", "board_post", "board_reply", "board_read", "wiki_read", "ask_raise", "job_start", "tool_find", "tool_run", "record_rows"] {
         assert!(worker.contains(wanted), "a worker is listed {wanted}");
     }
     // A worker reads the full body of the item it claimed (and its asks,
@@ -2595,11 +2607,12 @@ fn each_tiers_core_holds_the_one_below_it() {
     for (kind, list) in [("writer", &writer), ("hive", &hive), ("home", &home), ("owner", &owner)] {
         assert!(list.contains("record_rows"), "{kind} is not listed record_rows");
     }
-    // MCP Surface Phase 3: a board task's moves are one core tool; each
-    // single-transition tool it runs stays a worker's, deferred (found with
-    // `tool_find`, run by name), and costs no core bytes.
+    // A board task's moves are one tool, `board_task_move`, core until
+    // Hill-Climb 5B gave its place to `item_hold` (no call of it in 84
+    // hours): it and each single-transition tool it runs stay a worker's,
+    // deferred (found with `tool_find`, run by name), at no core bytes.
     let held: HashSet<String> = held_to(every_tool(), &AssistantCaller::Worker { drafts_outward: false }).into_iter().map(|tool| tool.name).collect();
-    for deferred in ["board_task_renew", "board_task_complete", "board_task_fail", "board_task_block", "board_task_release", "board_task_unblock", "board_task_reopen", "board_task_cancel"] {
+    for deferred in ["board_task_move", "board_task_renew", "board_task_complete", "board_task_fail", "board_task_block", "board_task_release", "board_task_unblock", "board_task_reopen", "board_task_cancel"] {
         assert!(held.contains(deferred) && !worker.contains(deferred), "`{deferred}` is a worker's, deferred");
     }
     for wanted in ["item_file", "thread_create", "outcome_propose", "board_task_create", "record_rows"] {
@@ -2897,20 +2910,20 @@ fn lazy_first_reached_fit_the_opening() {
     const HOME_FULL: &[&str] = &["thread_create", "thread_send", "consult_model", "threads_index", "thread_register", "record_rows", "recall_ask", "channel_send"];
     const HOME_TIERED: &[&str] = &["tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "channel_send", "project_create", "discussion_create"];
     // Golden: what a tiered Hive's opening says (Hill-Climb 17B took the
-    // outward edits and `board_task_move` out, `HIVE_NOTE_LAZY`, and put
-    // `job_start` in); `HIVE_FULL` is the full surface's. Edited only on
+    // outward edits out, `HIVE_NOTE_LAZY`, and put `job_start` in; 5B put
+    // `item_hold` in); `HIVE_FULL` is the full surface's. Edited only on
     // purpose.
-    // Headroom (`LAZY-TRACE`): tiered, 18 tools in 15,075 B (1,309 B left),
-    // `job_start` (slim, 1,436 B) the last taken, so growth past 1,309 B
-    // evicts `job_start` and fails here at once; full, 20
-    // in 16,361 B (23 B left), every one said before among them, but the
-    // four after `wiki_index` are outside `HIVE_FULL`, so growth past 23 B
-    // evicts one of them unseen, and `HIVE_PREFIX_SPARE` is the first to
-    // fail (past 41 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on
-    // purpose, never bump a constant to pass.
+    // Headroom (`LAZY-TRACE`, 2026-12-28): tiered, 19 tools in 14,658 B
+    // (1,726 B left), `job_start` (slim, 1,456 B) the last taken, so growth
+    // past 1,726 B evicts `job_start` and fails here at once; full, 23 in
+    // 16,313 B (71 B left), every one said before among them, but the seven
+    // after `wiki_index` are outside `HIVE_FULL`, so growth past 71 B evicts
+    // one of them unseen, and `HIVE_PREFIX_SPARE` is the first to fail (past
+    // 1,068 B). Either way re-weigh `HIVE_FIRST_REACHED` or trim on purpose,
+    // never bump a constant to pass.
     const HIVE_TIERED: &[&str] = &[
         "tool_find", "tool_run", "thread_create", "thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply", "thread_ask_peer",
-        "thread_answer_peer", "item_stuck", "outcome_propose",
+        "thread_answer_peer", "item_stuck", "item_hold", "outcome_propose",
         // Said slim (1.9 KB and 1.4 KB), beside every one of them.
         "item_file", "job_start",
     ];
@@ -2976,7 +2989,7 @@ fn lazy_first_reached_fit_the_opening() {
 /// integration or in a cloud sandbox. On the full surface, where every Hive
 /// is listed them, they stay lazy.
 ///
-/// 43 B are left (16,341 B said). Growth past that in any schema said evicts `item_file`,
+/// 483 B are left (15,901 B said). Growth past that in any schema said evicts `item_file`,
 /// the last taken, and fails here: trim on purpose, never bump a constant.
 #[test]
 fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
@@ -2987,7 +3000,7 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
     for (declared, name) in HIVE_CHECK_IN_FIRST_REACHED.iter().zip(&trio) {
         assert!(CHECK_IN_LISTED.contains(&name.as_str()), "`{name}` is not listed to a check-in");
         assert!(!HIVE_FIRST_REACHED.contains(declared) && !HIVE_NOTE_LAZY.contains(declared), "`{declared}` is ranked twice, or left lazy");
-        assert_eq!(lazy_rank(name, Core::Hive), None, "`{name}` is ranked for Pi");
+        assert_eq!(lazy_rank(name, Core::Hive), None, "`{name}` is ranked for every opening");
     }
     assert!(HIVE_FIRST_REACHED.contains(&HIVE_CHECK_IN_BEFORE));
 
@@ -3093,12 +3106,19 @@ const PI_EAGER_BUDGET: usize = 12 * 1024;
 const PI_EAGER_PER_TOOL_MAX: usize = 3 * 1024;
 const PI_EAGER_MAX_TOOLS: usize = 16;
 const PI_HUB_META: [&str; 2] = [TOOL_FIND, TOOL_RUN];
-const PI_EAGER_SKIP: [&str; 1] = ["thread_create"];
+const PI_EAGER_SKIP: [&str; 2] = ["thread_create", "item_file"];
 
 /// A tool's bytes as Pi registers it: name, description and input schema.
 fn pi_registered(tool: &ToolSpec) -> usize {
     let input = if tool.input.is_object() { tool.input.clone() } else { json!({ "type": "object" }) };
     bytes(&json!({ "name": tool.name, "description": tool.description, "inputSchema": input }))
+}
+
+/// How early `node::lazy_tools::pi_rank` gives Pi a tool: in a project
+/// Pi's own first (`PI_FIRST_REACHED`), then as [`lazy_rank`].
+fn pi_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
+    let own = pill_proto::command::PI_FIRST_REACHED.iter().position(|declared| pill_hub::tools::tool_name(declared) == name);
+    own.filter(|_| tier != Core::Home).map(|at| (0, at)).or_else(|| lazy_rank(name, tier))
 }
 
 /// What `node::lazy_tools::pi_eager_tools` picks of a list, less the hub's
@@ -3112,7 +3132,7 @@ fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
         if PI_HUB_META.contains(&tool.name.as_str()) || PI_EAGER_SKIP.contains(&tool.name.as_str()) {
             continue;
         }
-        let Some(rank) = lazy_rank(&tool.name, tier) else { continue };
+        let Some(rank) = pi_rank(&tool.name, tier) else { continue };
         let size = pi_registered(tool);
         if size <= PI_EAGER_PER_TOOL_MAX {
             ranked.push((rank, size, tool.name.as_str()));
@@ -3139,7 +3159,7 @@ fn pi_eager(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
 /// ([`PI_EAGER_SKIP`]), so the same holds however short it gets.
 #[test]
 fn pi_eager_tools_keep_the_board_and_channels_bare() {
-    const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_renew", "board_read", "board_post", "board_reply"];
+    const HIVE: &[&str] = &["thread_send", "record_rows", "wiki_read", "item_claim", "item_close", "item_hold", "item_renew", "board_read", "board_post", "board_reply"];
     const HOME: &[&str] = &["thread_send", "record_rows", "channel_send", "project_create", "discussion_create", "channel_unsend", "channel_edit", "channel_react"];
     for (kind, tier, caller, wanted) in [("hive", Core::Hive, AssistantCaller::Hive, HIVE), ("home", Core::Home, AssistantCaller::Work, HOME)] {
         let live = listed_for(held_to(every_tool(), &caller), &caller, ToolSurface::Tiered);

@@ -11,7 +11,7 @@ import { answering } from "./askRow";
 import { THIS_STOPPED, isRewrittenRefusal, refusalWords, stoppedPart } from "./refusal";
 import { heldNow, hold, refusedAsRewritten, release } from "./held";
 import { signAnswer } from "./dictatedAnswer";
-import { NOTE_UPLOADING, noteCarried, noteGoing } from "./noteWords";
+import { NOTE_UPLOADING, noteCarried, noteGoing, noteSaid } from "./noteWords";
 import { expectRev } from "./expect";
 import { joinWords, noteWith } from "./lead";
 import { LEFT_NOTES } from "./askReviewNotes";
@@ -39,7 +39,11 @@ export type NoteCarried = ReturnType<typeof noteCarried>;
  */
 export function joinNotes(ask: string, part: string, value: Record<string, unknown>, note?: string): { value: Record<string, unknown>; note: string | undefined } & NoteCarried {
   // As last written: a comment put back a moment ago (`ensureActive`) is not in the signal yet.
-  note = note ?? noteWith(value, heldNow(ask, part).note);
+  const kept = heldNow(ask, part);
+  note = note ?? noteWith(value, kept.note);
+  // A View attached to it that this hub takes no reference to: by its ID in the words that go, never dropped unsaid.
+  if (value.kind === "text") value = { ...value, text: noteSaid(String(value.text ?? ""), kept) };
+  else note = noteSaid(note, kept) || undefined;
   const bound = askNotesText(askNotesFor(ask, part));
   if (bound) {
     if (value.kind === "text") value = { ...value, text: joinWords(String(value.text ?? ""), bound) };

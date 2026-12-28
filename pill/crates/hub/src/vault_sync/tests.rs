@@ -1132,6 +1132,127 @@ async fn a_writeback_that_cannot_be_read_stays_owed() {
     assert_eq!(owed(&h, &id), []);
 }
 
+/// Makes where `name` came from unreadable in `keys.db` (a column holding what
+/// it never does), or readable again.
+fn provenance_reads(h: &Hub, name: &str, reads: bool) {
+    let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+    db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+    let value = if reads { rusqlite::types::Value::Integer(0) } else { rusqlite::types::Value::Blob(vec![0xff; 40]) };
+    assert_eq!(db.execute("UPDATE secret_meta SET read_only = ?2 WHERE name = ?1", rusqlite::params![name, value]).unwrap(), 1);
+    assert_eq!(h.hub.way.keys.try_provenance(name).is_ok(), reads, "the premise");
+}
+
+/// SEC-7A: a pull that cannot read where an item came from never takes it for
+/// one unchanged here: the owner's edit is not written over, the pull says it
+/// failed to read, and the source's other items are pulled and written back.
+/// Read again, the edit meets upstream's change as a conflict.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_leaves_an_item_it_cannot_read_as_it_is() {
+    let h = Hub::start("unread-pull").await;
+    let (id, names) = synced_vault(&h, "UnreadPull", &["Edited", "Pulled", "Pushed"]).await;
+    let keys = &h.hub.way.keys;
+    let value = |name: &str| keys.try_secret_raw(name).unwrap().unwrap().0;
+    let salt = open_source(keys, &id).unwrap().salt.clone();
+    for label in ["Edited", "Pulled"] {
+        adapters().onepassword.put_upstream(&salt, login(&format!("UnreadPull-{label}"), label, "theirs").with(|i| i.vault = Some("UnreadPull".into())));
+    }
+    edit(&h, &names[0], "mine").await.unwrap();
+    edit(&h, &names[2], "mine").await.unwrap();
+    provenance_reads(&h, &names[0], false);
+
+    let ran = sync(&h, &id, "pull").await;
+    assert!(value(&names[0]).contains("mine"), "the owner's edit is kept");
+    assert!(value(&names[1]).contains("theirs"), "the others are pulled");
+    assert_eq!(ran["error"], STORE_FAILED, "{ran}");
+    let now = status(&h, &id).await;
+    assert_eq!((now.last_error_code.as_deref(), now.halted, now.consecutive_failures), (Some(STORE_FAILED), false, 0), "{now:?}");
+    assert_eq!(owed(&h, &id).len(), 2, "nothing owed is let go");
+
+    // It holds back no other's write-back, whose going through hides nothing.
+    let ran = sync(&h, &id, "both").await;
+    assert_eq!((ran["pushed"].as_u64(), ran["error"].as_str()), (Some(1), Some(STORE_FAILED)), "{ran}");
+    assert_eq!(upstream_password("UnreadPull", "Pushed"), "mine");
+    assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some(STORE_FAILED));
+    assert_eq!(owed(&h, &id), [(names[0].clone(), 1)]);
+
+    provenance_reads(&h, &names[0], true);
+    let ran = sync(&h, &id, "pull").await;
+    assert_eq!((ran["conflicts"].as_u64(), ran["error"].as_str()), (Some(1), None), "{ran}");
+    assert_eq!((keys.provenance(&names[0]).unwrap().sync_state, status(&h, &id).await.last_error_code), (SyncState::Conflict, None));
+    assert!(value(&names[0]).contains("mine"));
+}
+
+/// SEC-7A: what a pull could not read is still told after a later write-back
+/// of another item goes through.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writeback_that_goes_through_hides_no_item_unread() {
+    let h = Hub::start("unread-told").await;
+    let (id, names) = synced_vault(&h, "UnreadTold", &["Unread", "Edited"]).await;
+    provenance_reads(&h, &names[0], false);
+    assert_eq!(sync(&h, &id, "pull").await["error"], STORE_FAILED);
+    edit(&h, &names[1], "mine").await.unwrap();
+    assert_eq!(sync(&h, &id, "push").await["pushed"], 1);
+    assert_eq!(status(&h, &id).await.last_error_code.as_deref(), Some(STORE_FAILED));
+    provenance_reads(&h, &names[0], true);
+    sync(&h, &id, "pull").await;
+    assert_eq!(status(&h, &id).await.last_error_code, None);
+}
+
+/// SEC-7A: a write-back given up on whose provenance cannot be read waits for
+/// the owner's own sync, as any given up on: no scheduled run starts its tries
+/// again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_writeback_given_up_on_unread_waits_for_the_owner() {
+    let h = Hub::start("unread-given-up").await;
+    let (id, names) = synced_vault(&h, "UnreadGivenUp", &["Unread", "Other"]).await;
+    edit(&h, &names[0], "mine").await.unwrap();
+    provenance_reads(&h, &names[0], false);
+    for _ in 0..WRITEBACK_TRIES_MOST {
+        sync(&h, &id, "push").await;
+    }
+    assert_eq!(owed(&h, &id), [(names[0].clone(), WRITEBACK_TRIES_MOST)], "the premise");
+
+    // Another's edit has the schedule run the source.
+    h.clock.advance(v::retry_backoff_ms(WRITEBACK_TRIES_MOST));
+    edit(&h, &names[1], "mine").await.unwrap();
+    h.hub.way.vault_sync_tick().await;
+    assert_eq!(upstream_password("UnreadGivenUp", "Other"), "mine", "the run was made");
+    assert_eq!(owed(&h, &id), [(names[0].clone(), WRITEBACK_TRIES_MOST)], "not tried again unasked");
+    let now = status(&h, &id).await;
+    assert_eq!((now.failed_writebacks, now.last_error_code.as_deref()), (1, Some(STORE_FAILED)), "{now:?}");
+
+    sync(&h, &id, "push").await;
+    assert_eq!(owed(&h, &id), [(names[0].clone(), 1)], "the owner's sync tries it again");
+}
+
+/// SEC-7A: a write-back whose last try could not read its provenance is told
+/// as failed at once; read again, its item is marked so by the next run, and
+/// the owner may let it go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_last_try_unread_is_told_as_failed() {
+    let h = Hub::start("unread-last-try").await;
+    let (id, names) = synced_vault(&h, "UnreadLastTry", &["One"]).await;
+    let keys = &h.hub.way.keys;
+    edit(&h, &names[0], "mine").await.unwrap();
+    provenance_reads(&h, &names[0], false);
+    for tries in 1..=WRITEBACK_TRIES_MOST {
+        sync(&h, &id, "push").await;
+        assert_eq!(status(&h, &id).await.failed_writebacks, u32::from(tries == WRITEBACK_TRIES_MOST), "try {tries}");
+    }
+
+    provenance_reads(&h, &names[0], true);
+    assert_eq!(keys.provenance(&names[0]).unwrap().sync_state, SyncState::Pending, "the premise");
+    sync(&h, &id, "pull").await;
+    let now = status(&h, &id).await;
+    assert_eq!((now.failed_writebacks, now.pending_writebacks, now.last_error_code.as_deref()), (1, 1, Some(STORE_FAILED)), "{now:?}");
+    assert_eq!(keys.provenance(&names[0]).unwrap().sync_state, SyncState::Failed);
+
+    h.owner("vault.conflict_resolve", json!({ "name": names[0], "resolution": "keep_upstream" })).await.unwrap();
+    let now = status(&h, &id).await;
+    assert_eq!((now.failed_writebacks, now.pending_writebacks, now.last_error_code), (0, 0, None));
+    assert!(keys.try_secret_raw(&names[0]).unwrap().unwrap().0.contains("upstream"));
+}
+
 // ---------------------------------------------------------------- VS-4R1
 
 /// A two-way 1Password source on the hub of the vault `vault` alone, holding

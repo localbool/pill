@@ -48,6 +48,8 @@ const STUBS = {
   "board/RoleBotAvatar": `export const RoleBotAvatar = () => null;`,
   // The kit's Page draws the sync's words and its offline bar: none here (the real module reads the window, via the theme).
   "shell/InitialSync": `export const SyncChromeStatus = () => null; export const SyncOfflineBar = () => null;`,
+  // The theme shown, which the real module reads off the window as it loads: a View's icon is drawn for it (`ViewIcon`).
+  theme: `export const mode = () => "ink"; export const theme = () => "dark";`,
   // The device's picture store (IndexedDB), read by \`ui.tsx\`'s pictures: none here.
   pictures: `
     export const usePicture = () => () => null;

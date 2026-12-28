@@ -198,6 +198,26 @@ pub(super) fn runs_on_lifts_refusal(event: &Event, row: &Thread, role: Option<&R
     }
 }
 
+/// Whether an event may give a new project's setup discussion, held with
+/// nothing to run on ([`super::Runner::wake_setups_held`]), something to:
+/// all that lifts a refusal for that, and what a refused turn is not tried
+/// again for each time, but the hub's own pick of a model reads (a model up
+/// again, a harness's default model) or a thread is handed. One held is
+/// only looked at, never failed, so looking too often costs a read.
+pub(super) fn may_end_a_setups_wait(event: &Event) -> bool {
+    runs_on_changed(event)
+        || account_usable_again(event)
+        || account_config_changed(event)
+        || pill_router_serves_again(event)
+        || matches!(
+            (event.kind, event.row.kind),
+            (EventKind::WorkspaceRoutingSet | EventKind::PillRouterSet, _)
+                | (EventKind::ModelStateSet, RowKind::Model)
+                | (EventKind::HarnessSettingsSet, RowKind::Harness)
+                | (EventKind::ThreadHandedOff, RowKind::Thread)
+        )
+}
+
 /// Whether a change of what threads run on ([`runs_on_changed`]) is of what
 /// `row` runs on itself: its role, its model (or, naming none, the
 /// workspace's default), or its harness (else `default_harness`).

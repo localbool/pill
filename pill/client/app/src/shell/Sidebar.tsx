@@ -224,6 +224,10 @@ export function Rail(props: { visible?: () => boolean }): JSX.Element {
   const [over, setOver] = createSignal<string | null>(null);
   const mark = (key: string) => (on: boolean) => setOver((o) => (on ? key : o === key ? null : o));
   const target = (key: string, project: string | null) => dropProps((r) => startWith(project, r), mark(key));
+  // A drag called off over the rail (Escape, a lift let go) may end with no `dragleave`: no button stays marked for it.
+  const unmark = () => setOver(null);
+  window.addEventListener("dragend", unmark);
+  onCleanup(() => window.removeEventListener("dragend", unmark));
   // The same, for a reference dragged on the pointer (`pointerRefDrag`). A project is never dropped on a project: along
   // the rail a project's drag puts it in order (on the desktop's own drag), never starts a discussion in its neighbour.
   // Home still takes one, as on the desktop.

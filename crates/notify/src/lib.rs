@@ -453,9 +453,21 @@ fn notify_send(title: &str, body: &str, search: &std::ffi::OsStr) -> std::proces
 
 #[cfg(target_os = "linux")]
 fn post_impl(title: &str, body: &str, _target: Option<&str>) {
-    let mut command = notify_send(title, body, &std::env::var_os("PATH").unwrap_or_default());
+    post_found_in(title, body, || std::env::var_os("PATH").unwrap_or_default());
+}
+
+/// Posts by the `notify-send` of the `PATH` that `search` gives, on a thread
+/// of its own from the lookup on: the caller may be an async task, and an
+/// entry on a network mount that hangs would hold it up.
+#[cfg(target_os = "linux")]
+fn post_found_in(
+    title: &str,
+    body: &str,
+    search: impl FnOnce() -> std::ffi::OsString + Send + 'static,
+) -> std::thread::JoinHandle<()> {
+    let (title, body) = (title.to_owned(), body.to_owned());
     std::thread::spawn(move || {
-        let result = command
+        let result = notify_send(&title, &body, &search())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status();
@@ -464,7 +476,7 @@ fn post_impl(title: &str, body: &str, _target: Option<&str>) {
             Ok(status) => tracing::debug!(?status, "notify-send failed"),
             Err(err) => tracing::debug!(error = %err, "notify-send unavailable"),
         }
-    });
+    })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -513,6 +525,35 @@ mod tests {
         let nowhere = notify_send("t", "b", std::ffi::OsStr::new(&name));
         assert_eq!(nowhere.get_program(), "/usr/bin/notify-send");
         std::fs::remove_dir_all(&planted).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_banner_is_looked_up_and_posted_off_the_callers_thread() {
+        use pill_git_confine::testing::write_program;
+        let dir = std::env::temp_dir().join(format!("zeron-notify-thread-{}", std::process::id()));
+        let said = dir.join("said");
+        write_program(
+            &dir.join("notify-send"),
+            &format!("printf '%s\\n' \"$@\" >'{}'", said.display()),
+        );
+        // A `PATH` that answers only once the caller has gone on.
+        let (go_on, gone_on) = std::sync::mpsc::channel::<()>();
+        let search = dir.clone();
+        let posting = post_found_in("t", "b", move || {
+            gone_on
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("the caller waited for the lookup");
+            search.into()
+        });
+        assert!(!said.exists());
+        go_on.send(()).unwrap();
+        posting.join().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&said).unwrap(),
+            "--app-name=Zeron\n--\nt\nb\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

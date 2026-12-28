@@ -140,17 +140,20 @@ li.trw.dpa::after,.rail>button.dpa::after{bottom:-1px}
    context menu's and drags on its pointer (`pointerRefDrag`), and WebKit's own lift would only take the finger from both.
    (`any-hover`: an iPad with a trackpad hovers, and keeps the browser's drag for it; a finger's hold there turns it off
    while it lasts, context-menu.css `data-ctx-lock`.) */
-.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"]{-webkit-user-drag:element}
+.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"],.col li.vw-li[draggable="true"],li.vw-irow[draggable="true"]{-webkit-user-drag:element}
 /* A project's picture is never the drag (WebKit's own rule, beside `draggable="false"`): its button is; and never what
    a press lands on, so the button is under the pointer wherever the press began. */
 .rail img.pic{-webkit-user-drag:none;user-drag:none;pointer-events:none}
-@media (any-pointer:coarse){.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"]{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}
-@media (any-hover:none) and (any-pointer:coarse){.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"]{-webkit-user-drag:none}}
+@media (any-pointer:coarse){.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"],.col li.vw-li[draggable="true"],li.vw-irow[draggable="true"]{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}}
+@media (any-hover:none) and (any-pointer:coarse){.rail>button[draggable="true"],.col li.trw[draggable="true"],.col li.og[draggable="true"],.col li.vw-li[draggable="true"],li.vw-irow[draggable="true"]{-webkit-user-drag:none}}
 :root[data-dragging=ref] :is(.rail,.col){-webkit-user-select:none;user-select:none}
 /* A reference dragged on the pointer (iPadOS, `pointerRefDrag`): its kind's mark and its name, floating under the
    pointer, never in its way. It hangs on the page's body, outside the boards' scope (`@scope (.bd)`): its mark is
    drawn as theirs here, a line and no fill. */
-.ref-ghost{position:fixed;left:0;top:0;z-index:2147483000;display:inline-flex;align-items:center;gap:6px;max-width:240px;height:28px;padding:0 10px 0 8px;border-radius:999px;background:var(--u-control);color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;box-shadow:var(--u-shadow-float);pointer-events:none;will-change:transform}
+.ref-ghost{position:fixed;left:0;top:0;z-index:2147483000;display:inline-flex;align-items:center;gap:6px;max-width:240px;height:28px;padding:0 10px 0 8px;border-radius:999px;background:color-mix(in srgb,var(--u-text) 18%,var(--u-panel));color:var(--u-text);font:var(--u-t-ui);white-space:nowrap;box-shadow:var(--u-shadow-float);pointer-events:none;will-change:transform}
+/* What a mouse's drag has its picture taken of (`setDragChip`): the same chip, off the page; empty, one clear pixel. */
+.ref-drag-at{position:fixed;left:-9999px;top:0;min-width:1px;min-height:1px;pointer-events:none}
+.ref-drag-at>.ref-ghost{position:static}
 .ref-ghost>.ic{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:var(--ic-w-s,2.25);stroke-linecap:round;stroke-linejoin:round;color:var(--u-text-2)}
 .ref-ghost>span{min-width:0;overflow:hidden;text-overflow:ellipsis}
 /* Over its own list the row is put in order: the lifted row and its line say it all (as a View's row, a half's head and

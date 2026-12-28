@@ -1788,6 +1788,26 @@ fn what_a_thread_runs_on_changes_only_with_its_role_default_model_or_harness() {
     assert!(runs_on_changed(&turned(true)) && !runs_on_changed(&turned(false)), "turned on at pill-router, never off");
     assert!(!runs_on_changed(&event(EventKind::ThreadRenamed, RowKind::Thread)));
     assert!(!runs_on_changed(&event(EventKind::RoleUpdated, RowKind::Thread)), "only on a role's row");
+    // A new project's setup, held with nothing to run on, is looked at again
+    // for those, and for what a refused turn is not tried again for.
+    for (kind, row) in [
+        (EventKind::RoleUpdated, RowKind::Role),
+        (EventKind::WorkspaceDefaultModelSet, RowKind::Workspace),
+        (EventKind::WorkspaceRoutingSet, RowKind::Workspace),
+        (EventKind::ModelAdded, RowKind::Model),
+        (EventKind::ModelStateSet, RowKind::Model),
+        (EventKind::HarnessAdded, RowKind::Harness),
+        (EventKind::HarnessRemoved, RowKind::Harness),
+        (EventKind::HarnessSettingsSet, RowKind::Harness),
+        (EventKind::AccountAdded, RowKind::Account),
+        (EventKind::AccountRemoved, RowKind::Account),
+        (EventKind::ThreadHandedOff, RowKind::Thread),
+        (EventKind::ThreadModelCleared, RowKind::Thread),
+    ] {
+        assert!(may_end_a_setups_wait(&event(kind, row)), "{kind:?}");
+    }
+    assert!(!may_end_a_setups_wait(&event(EventKind::ThreadRenamed, RowKind::Thread)));
+    assert!(!may_end_a_setups_wait(&event(EventKind::TurnEnded, RowKind::Thread)));
 }
 
 /// A turn refused for what its thread runs on is tried again by an account
@@ -2029,17 +2049,18 @@ fn why_a_thread_has_no_harness_says_what_it_does_name() {
     assert_eq!(overrides, "it chose model `gemini-3.1-pro-preview` without a harness (overriding its role's harness `antigravity`), and `gemini-3.1-pro-preview` does not uniquely decide a harness");
     assert!(!overrides.contains("its role names none"), "{overrides}");
     assert_eq!(said(&row, None, gemini), "it chose model `gemini-3.1-pro-preview` without a harness, and `gemini-3.1-pro-preview` does not uniquely decide a harness");
-    for role_harness in [Some("antigravity"), None] {
-        assert_eq!(said(&row, role_harness, None), "its chosen configuration names neither a harness nor a model that decides one");
-    }
+    assert_eq!(said(&row, Some("antigravity"), None), "its chosen configuration names neither a harness nor a model that decides one");
+    // Nothing named at all: what to do, in none of the hub's own words.
+    let nothing = "there is no model to run it on. Connect a harness or pick a model";
+    assert_eq!(no_harness_why(&row, None, None), nothing);
     row.chosen = false;
     assert_eq!(said(&row, Some("codex"), gemini), "its role's harness `codex` was not applied to model `gemini-3.1-pro-preview` and `gemini-3.1-pro-preview` does not uniquely decide another harness");
     assert_eq!(said(&row, Some("codex"), None), "its role's harness `codex` could not be paired and no model decides another harness");
     assert_eq!(said(&row, None, gemini), "its role names none and model `gemini-3.1-pro-preview` does not uniquely decide one");
-    assert_eq!(said(&row, None, None), "its role names none and it has no model to decide one");
+    assert_eq!(no_harness_why(&row, None, None), nothing);
     row.role = None;
     assert_eq!(said(&row, None, gemini), "it has no role and model `gemini-3.1-pro-preview` does not uniquely decide a harness");
-    assert_eq!(said(&row, None, None), "it has no role and no model to decide a harness");
+    assert_eq!(no_harness_why(&row, None, None), nothing);
 }
 
 /// What the gateway is told of the accounts is worked out from the

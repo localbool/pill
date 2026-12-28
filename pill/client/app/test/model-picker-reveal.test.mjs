@@ -270,7 +270,7 @@ test("the dock's harness switch, pressed or by its arrows, brings the chosen row
     const moved = (label, was, g) => assert.ok(g.at < was.scroll || g.at + g.h > was.scroll + g.room, `${label}: out of sight where the other list stood: ${J({ was, g })}`);
 
     await open(app);
-    await view(app, "Codex");
+    await view(app, "ChatGPT");
     await settle(app);
     // Found by its key, its name read from the row: how a picker words a model's id is not this test's to pin.
     const name = await app.run(`(() => { const row = [...(${PICKER}).querySelectorAll('.u-mp-row')].find((r) => r.dataset.k.endsWith('gpt-7-lab-07')); row.querySelector('.u-mp-pick').click(); return row.querySelector('.u-mp-n').textContent; })()`);
@@ -281,9 +281,9 @@ test("the dock's harness switch, pressed or by its arrows, brings the chosen row
 
     const steps = [
       ["pressed, to OpenCode", "OpenCode", () => app.run(`(${radio("OpenCode")}.click(), true)`)],
-      ["pressed, back to Codex", "Codex", () => app.run(`(${radio("Codex")}.click(), true)`)],
-      ["by an arrow, to OpenCode", "OpenCode", async () => (await app.run(`(${radio("Codex")}.focus(), true)`), press(app, "ArrowRight", 39))],
-      ["by an arrow, back to Codex", "Codex", async () => (await app.run(`(${radio("OpenCode")}.focus(), true)`), press(app, "ArrowLeft", 37))],
+      ["pressed, back to ChatGPT", "ChatGPT", () => app.run(`(${radio("ChatGPT")}.click(), true)`)],
+      ["by an arrow, to OpenCode", "OpenCode", async () => (await app.run(`(${radio("ChatGPT")}.focus(), true)`), press(app, "ArrowRight", 39))],
+      ["by an arrow, back to ChatGPT", "ChatGPT", async () => (await app.run(`(${radio("OpenCode")}.focus(), true)`), press(app, "ArrowLeft", 37))],
     ];
     for (const [label, to, go] of steps) {
       await go();

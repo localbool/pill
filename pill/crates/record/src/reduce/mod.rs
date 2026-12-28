@@ -75,6 +75,8 @@ pub(crate) mod wiki;
 #[cfg(test)]
 mod unknown_wall_tests;
 
+pub use project::PROJECT_SETUP_OPENING;
+
 pub(crate) fn created<T: Stored>(row: &T) -> Output {
     Output::Created {
         row: ctx::row_ref(row),

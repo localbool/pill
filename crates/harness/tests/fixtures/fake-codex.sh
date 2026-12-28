@@ -53,6 +53,11 @@ has "$line" '"method":"initialized"' || exit 1
 
 # ---- thread start / resume -------------------------------------------------
 read -r line || exit 1
+if has "$line" '"method":"skills/extraRoots/set"'; then
+  # The host's folders of skills: Codex Security's runs always name one.
+  emit "{\"id\":$(rid "$line"),\"result\":{}}"
+  read -r line || exit 1
+fi
 if has "$line" '"method":"account/read"'; then
   emit "{\"id\":$(rid "$line"),\"result\":{\"account\":null,\"requiresOpenaiAuth\":false}}"
   read -r line || exit 1

@@ -1352,6 +1352,13 @@ pub fn tool_image_id(chat_id: &str, bytes: &[u8]) -> String {
     )
 }
 
+/// What a picture an agent of a chat generated is stored as, but for its
+/// `-generated.<ext>`: short enough to be stored whole.
+fn chat_generated_stem(chat_id: &str, stable_key: &str) -> String {
+    let key = sha256_hex(stable_key.as_bytes());
+    format!("gen-{}-{}", chat_image_tag(chat_id), &key[..48])
+}
+
 /// The uploads id of a picture an agent shows in a chat (`id`: `img:<uuid>`):
 /// `shown-<chat>-<uuid>`, short enough to be stored whole.
 pub fn shown_image_id(chat_id: &str, id: &str) -> String {
@@ -1505,21 +1512,33 @@ fn same_generated_file(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     a.is_file() && b.is_file() && a.len() == b.len() && a.modified().ok() == b.modified().ok()
 }
 
+/// Open a folder itself: one that is a link is refused, never followed.
+#[cfg(unix)]
+fn pin_directory(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(path)
+}
+
 /// Walk canonical descendants relative to a pinned directory descriptor. A
 /// concurrent directory/symlink replacement cannot redirect the source open.
+/// `pinned`: the root, when it was opened before its path was resolved.
 #[cfg(unix)]
 fn open_generated_file(
     root: &Path,
+    pinned: Option<std::fs::File>,
     relative: &Path,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
     use std::os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        unix::ffi::OsStrExt,
     };
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(root)?;
+    let mut file = match pinned {
+        Some(pinned) => pinned,
+        None => pin_directory(root)?,
+    };
     let components: Vec<_> = relative.components().collect();
     for (i, component) in components.iter().enumerate() {
         let std::path::Component::Normal(name) = component else {
@@ -1547,8 +1566,14 @@ fn open_generated_file(
 }
 
 #[cfg(not(any(unix, windows)))]
+fn pin_directory(_: &Path) -> std::io::Result<std::fs::File> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn open_generated_file(
     root: &Path,
+    _: Option<std::fs::File>,
     relative: &Path,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
     Ok((std::fs::File::open(root.join(relative))?, Vec::new()))
@@ -1585,15 +1610,18 @@ fn pin_directory(path: &Path) -> std::io::Result<std::fs::File> {
 // Windows has no openat equivalent in std. Hold every traversed directory
 // without delete sharing, reject reparse points, and deny write/delete sharing
 // on the source until publication. This prevents path replacement and writes
-// even when NTFS timestamps and file lengths would compare equal.
+// even when NTFS timestamps and file lengths would compare equal. `pinned`: the
+// root, held since before its path was resolved, so that path is still its.
 #[cfg(windows)]
 fn open_generated_file(
     root: &Path,
+    pinned: Option<std::fs::File>,
     relative: &Path,
 ) -> std::io::Result<(std::fs::File, Vec<std::fs::File>)> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     let invalid = || std::io::Error::other("Invalid generated image path");
-    let mut parents = vec![pin_directory(root)?];
+    let mut parents: Vec<_> = pinned.into_iter().collect();
+    parents.push(pin_directory(root)?);
     let mut path = root.to_path_buf();
     let components: Vec<_> = relative.components().collect();
     if components.is_empty() {
@@ -1767,9 +1795,40 @@ impl Uploads {
         allowed_root: &Path,
         stable_key: &str,
     ) -> Result<ImportedImage, EngineError> {
-        let key = sha256_hex(stable_key.as_bytes());
-        let stem = format!("gen-{}-{}", chat_image_tag(chat_id), &key[..48]);
-        self.import_image_as(source, allowed_root, &stem, || {})
+        let stem = chat_generated_stem(chat_id, stable_key);
+        self.import_image_as(source, allowed_root, None, &stem, || {})
+    }
+
+    /// As [`Self::import_chat_generated_image`], from the folder of a run's own
+    /// home, which its agent may write: the folder itself must be one. A link its
+    /// agent put there instead, before or while this looks, is refused.
+    pub fn import_own_generated_image(
+        &self,
+        chat_id: &str,
+        source: &Path,
+        own_root: &Path,
+        stable_key: &str,
+    ) -> Result<ImportedImage, EngineError> {
+        self.import_own_generated_image_after_open(chat_id, source, own_root, stable_key, || {})
+    }
+
+    fn import_own_generated_image_after_open(
+        &self,
+        chat_id: &str,
+        source: &Path,
+        own_root: &Path,
+        stable_key: &str,
+        after_open: impl FnOnce(),
+    ) -> Result<ImportedImage, EngineError> {
+        if !own_root.is_absolute() {
+            return Err(EngineError::Other(
+                "The run's folder of generated images has no full path".into(),
+            ));
+        }
+        let pinned = pin_directory(own_root)?;
+        after_open();
+        let stem = chat_generated_stem(chat_id, stable_key);
+        self.import_image_as(source, own_root, Some(pinned), &stem, || {})
     }
 
     fn import_generated_image_after_copy(
@@ -1780,14 +1839,16 @@ impl Uploads {
         after_copy: impl FnOnce(),
     ) -> Result<ImportedImage, EngineError> {
         let stem = sha256_hex(stable_key.as_bytes());
-        self.import_image_as(source, allowed_root, &stem, after_copy)
+        self.import_image_as(source, allowed_root, None, &stem, after_copy)
     }
 
-    /// Copy the raster at `source` to `{stem}-generated.{ext}`.
+    /// Copy the raster at `source` to `{stem}-generated.{ext}`. `pinned`: the
+    /// folder, when it was opened before its path was resolved.
     fn import_image_as(
         &self,
         source: &Path,
         allowed_root: &Path,
+        pinned: Option<std::fs::File>,
         stem: &str,
         after_copy: impl FnOnce(),
     ) -> Result<ImportedImage, EngineError> {
@@ -1802,7 +1863,7 @@ impl Uploads {
         if relative.as_os_str().is_empty() {
             return Err(invalid());
         }
-        let (mut input, _pinned_directories) = open_generated_file(&root, relative)?;
+        let (mut input, _pinned_directories) = open_generated_file(&root, pinned, relative)?;
         let before = input.metadata()?;
         if !before.is_file() || before.len() > MAX_GENERATED_IMAGE_BYTES {
             return Err(invalid());
@@ -2129,6 +2190,72 @@ mod generated_image_tests {
         assert!(std::fs::remove_dir(&dir).is_err());
         drop(pinned);
         std::fs::rename(&dir, root.path().join("moved")).unwrap();
+    }
+
+    /// The folder of a run's own home is one its agent may swap for a link: what
+    /// the link leads to is never taken, however late it is put there.
+    #[cfg(unix)]
+    #[test]
+    fn a_runs_own_folder_swapped_for_a_link_is_not_followed() {
+        let home = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(store.path());
+        let (own, others) = (home.path().join("generated_images"), home.path().join("others"));
+        for folder in [&own, &others] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        std::fs::write(others.join("p.png"), PNG).unwrap();
+        let source = own.join("p.png");
+        let swap = || {
+            std::fs::rename(&own, home.path().join("moved")).unwrap();
+            std::os::unix::fs::symlink(&others, &own).unwrap();
+        };
+        // While it is looked at, then with a picture of the same name in the first
+        // one, then from the start.
+        assert!(uploads.import_own_generated_image_after_open("chat", &source, &own, "key", swap).is_err());
+        std::fs::remove_file(&own).unwrap();
+        std::fs::rename(home.path().join("moved"), &own).unwrap();
+        std::fs::write(&source, PNG).unwrap();
+        assert!(uploads.import_own_generated_image_after_open("chat", &source, &own, "key", swap).is_err());
+        assert!(uploads.import_own_generated_image("chat", &source, &own, "key").is_err());
+        assert!(uploads.import_own_generated_image("chat", &source, Path::new("generated_images"), "key").is_err());
+        assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 0);
+        std::fs::remove_file(&own).unwrap();
+        std::fs::rename(home.path().join("moved"), &own).unwrap();
+        uploads.import_own_generated_image("chat", &source, &own, "key").unwrap();
+        // Named by its chat, it goes with it and with no other.
+        assert_eq!([uploads.purge_chat_images("other").files, uploads.purge_chat_images("chat").files], [0, 1]);
+    }
+
+    /// As above on Windows: a junction, which needs no right, is refused, and the
+    /// folder cannot be swapped for one while it is looked at.
+    #[cfg(windows)]
+    #[test]
+    fn a_runs_own_folder_swapped_for_a_junction_is_not_followed() {
+        let home = tempfile::tempdir().unwrap();
+        let store = tempfile::tempdir().unwrap();
+        let uploads = Uploads::from_root(store.path());
+        let (own, others) = (home.path().join("generated_images"), home.path().join("others"));
+        for folder in [&own, &others] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join("p.png"), PNG).unwrap();
+        }
+        let source = own.join("p.png");
+        uploads
+            .import_own_generated_image_after_open("chat", &source, &own, "key", || {
+                assert!(std::fs::rename(&own, home.path().join("moved")).is_err());
+            })
+            .unwrap();
+        let junction = home.path().join("junction");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&others)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert!(uploads.import_own_generated_image("chat", &junction.join("p.png"), &junction, "other").is_err());
+        assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 1);
     }
 
     #[cfg(windows)]

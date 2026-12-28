@@ -13,7 +13,7 @@ import { withOnce } from "./ShownOnce";
 import { answering } from "./askRow";
 import { Ic, str } from "../ui";
 import { heldNow, heldOf, hold, refusedAsRewritten } from "./held";
-import { NOTE_UPLOADING, noteCarried, noteGoing } from "./noteWords";
+import { NOTE_UPLOADING, noteCarried, noteGoing, noteSaid } from "./noteWords";
 import { clearNoteCarried } from "./noteAttach";
 import { REWRITTEN, isRewrittenRefusal } from "./refusal";
 import { noteWith } from "./lead";
@@ -100,7 +100,7 @@ export async function sendDraft(ask: string, part: Row, opts?: { quiet?: boolean
   // The comment, as typed now: read before anything is awaited, so one let go of meanwhile (the part answered
   // elsewhere, a take-back) is never dropped from the yes, nor one typed after Send sent with it.
   // A spoken comment goes signed as dictated, as on every other path an answer takes (`dictatedAnswer.ts`).
-  const note = signAnswer(heldOf(ask, id).dictated, { kind: "yes" }, noteWith({ kind: "yes" }, heldOf(ask, id).note)).note;
+  const note = signAnswer(heldOf(ask, id).dictated, { kind: "yes" }, noteSaid(noteWith({ kind: "yes" }, heldOf(ask, id).note), heldOf(ask, id)) || undefined).note;
   // The comment's files and references go with the yes, as with any answer.
   const carried = noteCarried(heldNow(ask, id));
   try {

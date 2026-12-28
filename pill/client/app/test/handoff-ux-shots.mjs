@@ -138,7 +138,7 @@ for (const [device, width, height] of [
       { kind: "text", text: "Picked up from the plan. Writes freeze at 02:00." },
     ]);
     await say(story, [
-      { kind: "message", from: member, text: "Now Codex for the copy script." },
+      { kind: "message", from: member, text: "Now ChatGPT for the copy script." },
       handoff(end("Opus 5.5", "pi"), end("GPT 6.3 Astra", "codex", "high"), "done", { mode: "pruned", carried_tokens: 380_000, target_window: 400_000, left_out: ["older tool output"] }),
       { kind: "text", text: "Copy script ready, dry run clean." },
     ]);
@@ -148,13 +148,13 @@ for (const [device, width, height] of [
       { kind: "text", text: "Two risks flagged in the copy script." },
     ]);
     await say(story, [
-      { kind: "message", from: member, text: "Back to Claude Code." },
+      { kind: "message", from: member, text: "Back to Claude." },
       handoff(end("DeepSeek v4.1", "pi"), end("Opus 5.5", "claude-code", "high"), "done", { mode: "resumed_delta", carried_tokens: 18_000, target_window: 1_000_000 }),
       handoff(end("Opus 5.5", "claude-code", "high"), end("Fable 5.2", "claude-code", "high"), "done", { mode: "in_place" }),
       { kind: "text", text: "Both risks fixed." },
     ]);
     await say(story, [
-      { kind: "message", from: member, text: "Try Codex again." },
+      { kind: "message", from: member, text: "Try ChatGPT again." },
       handoff(end("Fable 5.2", "claude-code"), end("GPT 6.3 Astra", "codex"), "failed", { mode: "verbatim" }),
     ]);
     // A move between two places with long names (a place end is its id; the seam says its name), an effort-only switch
@@ -177,7 +177,7 @@ for (const [device, width, height] of [
       { kind: "text", text: "Noted." },
     ]);
     await say(story, [
-      { kind: "message", from: member, text: "Codex for the last pass." },
+      { kind: "message", from: member, text: "ChatGPT for the last pass." },
       handoff(end("Opus 5.5", "claude-code", "low"), end("GPT 6.3 Astra", "codex"), "running"),
     ]);
     for (const mode of ["ink", "paper"]) {
@@ -219,7 +219,7 @@ for (const [device, width, height] of [
         if (!pm || pm.open !== "true") fails.push(`FAIL ${name} 2-seams-place: the place move did not open (${J(pm ?? null)})`);
         else if (J(pm.detail.slice(0, 1)) !== J([PLACE_DETAIL]) || pm.detail.length !== 2) fails.push(`FAIL ${name} 2-seams-place: the opened place move says ${J(pm.detail)}`);
         const ws = mp.seams.map((s) => s.line);
-        for (const want of ["Opus 5.5 · Low · In place", "Codex GPT 6.3 Astra · Switching…"]) if (!ws.includes(want)) fails.push(`FAIL ${name} 2-seams-place: no seam says ${J(want)} (${J(ws)})`);
+        for (const want of ["Opus 5.5 · Low · In place", "ChatGPT GPT 6.3 Astra · Switching…"]) if (!ws.includes(want)) fails.push(`FAIL ${name} 2-seams-place: no seam says ${J(want)} (${J(ws)})`);
         const checkSeams = (tag, seams) => {
           for (const s of seams) {
             if (!s.inMsgs) fails.push(`FAIL ${name} ${tag}: a seam leaves the timeline (${s.line}: ${J(s.box)})`);
@@ -261,7 +261,7 @@ for (const [device, width, height] of [
         const cs = m.seams.find((s) => /Condensed/.test(s.line));
         if (!cs || cs.line !== "Pi DeepSeek v4.1 · Condensed") fails.push(`FAIL ${name}: the Condensed seam's line is ${J(cs?.line ?? null)}`);
         else if (cs.open !== "true") fails.push(`FAIL ${name}: the Condensed seam did not open`);
-        else if (J(cs.detail.slice(0, 3)) !== J(["From Codex GPT 6.3 Astra", "64K / 128K", "Full history kept"])) fails.push(`FAIL ${name}: the opened Condensed seam says ${J(cs.detail)}`);
+        else if (J(cs.detail.slice(0, 3)) !== J(["From ChatGPT GPT 6.3 Astra", "64K / 128K", "Full history kept"])) fails.push(`FAIL ${name}: the opened Condensed seam says ${J(cs.detail)}`);
         // Only the two pressed here are open.
         for (const s of m.seams) if (s.open === "true" && !/Condensed$|^Place move$/.test(s.line)) fails.push(`FAIL ${name}: a seam opened unpressed (${s.line})`);
       } catch (e) {
@@ -320,7 +320,7 @@ for (const [device, width, height] of [
         }
         // 4: a pick staged for another harness while the turn runs: Codex's GPT-6 Sol (its provider turned on for the
         // pictures), else Claude Code's Haiku 5.5.
-        for (const [model, harness] of [["GPT-6 Sol", "Codex"], ["Haiku 5.5", "Claude Code"]]) {
+        for (const [model, harness] of [["GPT-6 Sol", "ChatGPT"], ["Haiku 5.5", "Claude"]]) {
           try {
             await openPicker(app, chipOf(".cmp"));
             await pickRow(app, model, harness, 4_000);

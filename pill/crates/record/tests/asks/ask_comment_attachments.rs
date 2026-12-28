@@ -607,6 +607,14 @@ fn an_ask_with_no_asking_thread_resolves_what_its_projects_work_sees() {
     let about_sealed = noticed(World::agent(&inside), None, Some(&inside));
     let owners_private = noticed(World::agent(&owners), None, None);
     let owners_own = noticed(World::agent(&owners), None, Some(&owners));
+    let mut viewed = |project: Option<&ProjectId>| -> SidebarPageId {
+        let publish = SidebarPageUpsert { project: project.cloned(), home: project.is_none(), slug: Some("board".into()), title: Some("Board".into()), icon: Some("kanban".into()), bundle_sha256: format!("sha256:{:064x}", 7), ..Default::default() };
+        match w.ok(w.member(), Command::SidebarPageUpsert(publish)).output {
+            Output::SidebarPage { id, .. } => id,
+            other => panic!("not a page: {other:?}"),
+        }
+    };
+    let (open_view, home_view, sealed_view) = (viewed(Some(&launch)), viewed(None), viewed(Some(&client)));
 
     let mut raise = ask_for(&worker, "Publish it?", vec![part("p1", PartKind::Approve)]);
     raise.thread = None;
@@ -626,16 +634,100 @@ fn an_ask_with_no_asking_thread_resolves_what_its_projects_work_sees() {
         (RefKind::Notice, about_sealed.to_string(), "a notice about a sealed thread"),
         (RefKind::Notice, owners_private.to_string(), "the owner's assistant's notice about nothing"),
         (RefKind::Notice, owners_own.to_string(), "the owner's assistant's notice about its own conversation"),
+        (RefKind::View, sealed_view.to_string(), "a sealed project's View"),
     ] {
         let why = w.refused(w.member(), note(vec![reference(kind, &id)]));
         assert!(matches!(&why, Rejected::NotFound { row } if row.id == id), "{what}: {why:?}");
     }
     assert_eq!(w.ask(&ask).state, AskState::Open);
-    w.ok(w.member(), note(vec![reference(RefKind::Project, &launch), reference(RefKind::Outcome, &outcome), reference(RefKind::Item, &task), reference(RefKind::Notice, &open_notice), reference(RefKind::Notice, &owners_open)]));
+    w.ok(w.member(), note(vec![reference(RefKind::Project, &launch), reference(RefKind::Outcome, &outcome), reference(RefKind::Item, &task), reference(RefKind::Notice, &open_notice), reference(RefKind::Notice, &owners_open), reference(RefKind::View, &open_view), reference(RefKind::View, &home_view)]));
     let given = w.ask(&ask).parts[0].answer.clone().unwrap();
-    assert_eq!(given.note_refs.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), vec!["project", "outcome", "task", "notice", "notice"]);
+    assert_eq!(given.note_refs.iter().map(|r| r.kind.as_str()).collect::<Vec<_>>(), vec!["project", "outcome", "task", "notice", "notice", "view", "view"]);
     let told: Vec<_> = given.note_refs.iter().filter_map(|r| r.notice.as_ref()).map(|n| n.thread.as_ref()).collect();
     assert_eq!(told, vec![Some(&worker), None], "the assistant's conversation is never named");
+}
+
+/// The comment on an ask no thread raised names a View of any open project,
+/// but the tools that read one only where that work's own threads would be
+/// let read it; a pin only where its deliverable or its doc is that same
+/// work's, and never one of the owner's own.
+#[test]
+fn a_comment_with_no_asking_thread_names_a_pin_only_of_its_own_work_and_reads_no_other_projects_view() {
+    let mut w = World::new();
+    let launch = w.project("Launch");
+    let other = w.project("Ops");
+    let member = w.member();
+    let pin = |w: &mut World, args: SidebarPageUpsert| -> SidebarPageId {
+        match w.ok(w.member(), Command::SidebarPageUpsert(args)).output {
+            Output::SidebarPage { id, .. } => id,
+            other => panic!("not a page: {other:?}"),
+        }
+    };
+    let viewed = |w: &mut World, project: Option<&ProjectId>| {
+        pin(w, SidebarPageUpsert { project: project.cloned(), home: project.is_none(), slug: Some("board".into()), title: Some("Board".into()), icon: Some("kanban".into()), bundle_sha256: format!("sha256:{:064x}", 7), ..Default::default() })
+    };
+    let filed = |w: &mut World, project: Option<&ProjectId>| {
+        let args = DeliverableRegister {
+            project: project.cloned(),
+            name: Some("Plan.md".into()),
+            media_type: Some("text/markdown".into()),
+            source: Some(DeliverableSource::Artifact { attachment: AttachmentId::from_ulid(ulid::Ulid::new()) }),
+            ..Default::default()
+        };
+        let deliverable = match w.ok(w.member(), Command::DeliverableRegister(args)).output {
+            Output::Deliverable { deliverable: DeliverableOut::Registered { deliverable, .. } } => deliverable,
+            other => panic!("not a registration: {other:?}"),
+        };
+        pin(w, SidebarPageUpsert { deliverable: Some(deliverable), project: project.cloned(), home: project.is_none(), ..Default::default() })
+    };
+    let documented = |w: &mut World, project: &ProjectId| {
+        w.ok(w.member(), Command::WikiWrite(WikiWrite { project: Some(project.clone()), slug: "spec".into(), title: Some("Spec".into()), summary: Some("What it is".into()), body: "Body.".into(), ..Default::default() }));
+        let doc = w.store.all::<WikiPage>().unwrap().into_iter().find(|d| d.project.as_ref() == Some(project) && d.slug == "spec").unwrap();
+        pin(w, SidebarPageUpsert { wiki_page: Some(doc.id), ..Default::default() })
+    };
+    let (own_view, home_view, other_view) = (viewed(&mut w, Some(&launch)), viewed(&mut w, None), viewed(&mut w, Some(&other)));
+    let (own_file, home_file, other_file) = (filed(&mut w, Some(&launch)), filed(&mut w, None), filed(&mut w, Some(&other)));
+    let (own_doc, other_doc) = (documented(&mut w, &launch), documented(&mut w, &other));
+
+    let raised = |w: &mut World, project: Option<&ProjectId>| -> AskId {
+        let nobody = w.thread(None, "Not the asker");
+        let mut raise = ask_for(&nobody, "Publish it?", vec![part("p1", PartKind::Approve)]);
+        raise.thread = None;
+        raise.project = project.cloned();
+        // The hub alone names an ask's project.
+        let ask: AskId = made(&w.ok(Actor::Hub, Command::AskRaise(raise)));
+        let row = w.ask(&ask);
+        assert_eq!((row.thread.as_ref(), row.project.as_ref()), (None, project), "{row:?}");
+        ask
+    };
+    // What the comment on an ask of `project` is told of a View: the tools that read it, or none when it is refused.
+    let mut told = |project: Option<&ProjectId>, id: &SidebarPageId| -> Option<Vec<String>> {
+        let ask = raised(&mut w, project);
+        match w.send(member.clone(), answer(&ask, "p1", AnswerValue::Yes, "", Noted::refs(vec![reference(RefKind::View, id)]))) {
+            Ok(_) => Some(w.ask(&ask).parts[0].answer.clone().unwrap().note_refs[0].read_with.iter().map(|t| t.to_string()).collect()),
+            Err(Rejected::NotFound { row }) => {
+                assert_eq!(row, RowRef::new(RowKind::SidebarPage, id.to_string()), "refused as no View");
+                None
+            }
+            Err(other) => panic!("{other:?}"),
+        }
+    };
+    let reads = || Some(vec!["sidebar_page_read".to_owned(), "sidebar_page_diagnostics".to_owned()]);
+    for (id, want, what) in [
+        (&own_view, reads(), "its own project's View"),
+        (&home_view, reads(), "Home's View"),
+        (&other_view, Some(Vec::new()), "another project's View: named, never told to read it"),
+        (&own_file, reads(), "its own project's deliverable, pinned"),
+        (&home_file, None, "the owner's own deliverable, pinned"),
+        (&other_file, None, "another project's deliverable, pinned"),
+        (&own_doc, reads(), "its own project's doc, pinned"),
+        (&other_doc, None, "another project's doc, pinned"),
+    ] {
+        assert_eq!(told(Some(&launch), id), want, "{what}");
+    }
+    for (id, want, what) in [(&other_view, reads(), "an open project's View"), (&home_file, None, "the owner's own deliverable, pinned"), (&own_file, None, "a project's deliverable, pinned"), (&own_doc, None, "a project's doc, pinned")] {
+        assert_eq!(told(None, id), want, "outside projects: {what}");
+    }
 }
 
 /// A title or a file name someone else wrote, with line breaks in it, is

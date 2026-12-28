@@ -24,7 +24,7 @@ const onTab = (list: Row[], tab: string) => list.filter((s) => str(s.scope) !== 
  */
 const FINDS: Record<string, string[]> = {
   // System and Memory are General's and Memory's pages now: each is found by its area's own index (`areas`).
-  Harnesses: ["Harnesses", "Accounts", "Claude Code", "Codex", "OpenCode", "Gemini", "Antigravity", "Muse Code", "Pi", "Unpriced models", "Model prices", "Context-length tiers", "Peak and off-peak hours", "Skills & MCP servers", "Version", "Sign in", "Sign out", "Account", "API", "Providers", "API providers", "API key", "Add a provider", "Models", "Refresh models"],
+  Harnesses: ["Harnesses", "Accounts", "Claude", "ChatGPT", "OpenCode", "Gemini", "Antigravity", "Muse", "Pi", "Unpriced models", "Model prices", "Context-length tiers", "Peak and off-peak hours", "Skills & MCP servers", "Version", "Sign in", "Sign out", "Account", "API", "Providers", "API providers", "API key", "Add a provider", "Models", "Refresh models"],
   Dictation: ["Dictation", "Transcription", "Cleanup", "Vocabulary", "Read aloud", "Voice"],
   Places: ["Hub", "Machines", "Cloud sandboxes", "Updates", "How screens reach the hub", "Where new runs start"],
   // Integrations (spec 2): the area, Add custom plugin, each category and each built-in, from the bundled catalog; one
@@ -34,6 +34,8 @@ const FINDS: Record<string, string[]> = {
   Assistant: ["Runs on"],
   Devices: ["Devices", "Pair a device"],
 };
+/** The names some harnesses went by before: typed, each still finds its line. */
+const FORMERLY: Readonly<Record<string, string>> = { Claude: "Claude Code", ChatGPT: "Codex", Muse: "Muse Code" };
 const PROJECT_FINDS: Record<string, string[]> = {
   Project: ["Name", "Description", "Icon", "Stuck if silent for", "Hive check-in", "Memory", "Filter out by default", "Memory interests", "Wiki review", "Integrations", "Add integration with agent", "Pause", "Stop", "Archive"],
   Places: ["Places", "Isolated VM", "Cloud sandbox"],
@@ -161,7 +163,7 @@ export function findSettings(query: string, project: boolean, list: Row[] = [], 
   for (const a of areas) for (const e of a.entries) add("system", a.tab, e.name, e.words, { area: a.area, path: e.path });
   if (project) for (const t of PROJECT_FOUND) add("project", t, t);
   const offered = (n: string) => !UNFOUND.test(n) && !MOVED.has(n) && (showDefaultTarget || !DEFAULT_TARGET.test(n));
-  for (const t of tabs.filter((t) => !byArea.has(t))) for (const w of [...(FINDS[t] ?? []), ...onTab(list, t).map((s) => str(s.name))].filter(offered)) add("system", t, w);
+  for (const t of tabs.filter((t) => !byArea.has(t))) for (const w of [...(FINDS[t] ?? []), ...onTab(list, t).map((s) => str(s.name))].filter(offered)) add("system", t, w, FORMERLY[w]);
   if (project) for (const t of PROJECT_FOUND) for (const w of PROJECT_FINDS[t] ?? []) add("project", t, w);
   return out;
 }

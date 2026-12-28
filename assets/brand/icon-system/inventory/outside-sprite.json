@@ -14,6 +14,7 @@
   {"file": "pill/client/app/src/views/brandIcons.gen.ts", "why": "Marks of the brands a View may wear that no integration carries, written from client/app/brand-icons"},
   {"file": "pill/client/app/src/settings/vaultMarks.tsx", "n": 7, "why": "Password managers' marks"},
   {"file": "pill/client/app/src/settings/integrations/iconGlyph.tsx", "kind": "svg", "why": "Draws an integration's or View's brand mark, from icons.gen.ts, brandIcons.gen.ts, or a member's plugin/SVG"},
+  {"file": "pill/client/app/src/views/ViewIcon.tsx", "kind": "element", "n": 2, "why": "The same mark's shapes, node by node, never as HTML, where no component draws a View's icon (a chip in painted words, a dragged chip)"},
   {"file": "pill/client/app/src/settings/integrations/iconParse.ts", "match": "<svg>", "n": 3, "why": "Reads a plugin's icon: words in its errors, no drawing"},
   {"file": "pill/client/app/src/home/WebQrScanner.tsx", "kind": "svg", "why": "Where to hold a code up to the camera: four corners as large as the picture, and the veil outside them. No icon"},
   {"file": "pill/client/app/src/deliverables/library/Showcase.tsx", "match": "class=\"sp-print\"", "why": "Chart: a file's first bytes as marks, where nothing draws the file"},

@@ -1646,7 +1646,19 @@ async fn a_watch_path_flag_steers_running_threads_and_wakes_none_at_rest() {
 /// woken, and is told once on its next turn instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_auto_registered_thread_is_woken_only_for_the_topic_it_owns() {
-    let mut world = World::start("reactive-stale-work-owner").await;
+    the_topic_owner_alone_is_woken("reactive-stale-work-owner", false).await;
+}
+
+/// Hill-Climb 5B, Review 1 P2: so too once the one that only mentioned
+/// them registered the paths it works on and nothing else. The description
+/// it kept is still the hub's copy of its request, never the topic it owns.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_that_registers_its_paths_alone_owns_no_topic_of_the_hubs_words() {
+    the_topic_owner_alone_is_woken("reactive-stale-work-owner-paths", true).await;
+}
+
+async fn the_topic_owner_alone_is_woken(name: &str, registers_paths: bool) {
+    let mut world = World::start(name).await;
     let project = world.project("Studio");
     let decision = world.client.done("decision.record", json!({ "project": project, "title": "Auth token format", "statement": "Auth tokens are opaque session ids" }))["output"]["id"].as_str().expect("the decision's id").to_owned();
     let started = |world: &mut World, title: &str| world.client.created("thread.create", json!({ "title": title, "project": project, "harness": "a-harness" }));
@@ -1666,6 +1678,19 @@ async fn an_auto_registered_thread_is_woken_only_for_the_topic_it_owns() {
         let history = world.hub.record.read(move |store| store.registration_history(&id)).await.unwrap();
         assert!(!history.is_empty() && history.iter().all(|revision| matches!(revision.by, Actor::Hub)), "{thread}: {history:?}");
     }
+
+    let words = candidate_of(&view_of(&world, &project).await, &consumer).short_desc;
+    if registers_paths {
+        world.as_thread(&consumer).done("thread.register", json!({ "focus_paths": ["web/dashboard/charts.tsx"] }));
+        world.quiet().await;
+        let id = thread_id(&consumer);
+        let summary = world.hub.record.read(move |store| store.registration_summary(&id)).await.unwrap();
+        assert!(summary.has_non_hub_revision && !summary.has_non_hub_desc, "{summary:?}");
+    }
+    let view = view_of(&world, &project).await;
+    let kept = candidate_of(&view, &consumer);
+    assert_eq!((kept.short_desc.as_str(), kept.short_desc_from_prompt), (words.as_str(), true));
+    assert_eq!(kept.focus_paths.is_empty(), !registers_paths, "{:?}", kept.focus_paths);
 
     world.clock.advance(MINUTE);
     const SIGNED: &str = "Auth tokens are now signed JWTs that expire after fifteen minutes";

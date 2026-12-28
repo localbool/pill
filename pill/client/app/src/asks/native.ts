@@ -21,11 +21,15 @@ export function hasTruncated(part: Row | null | undefined): boolean {
 /**
  * Whether a part's blocks stand for its plain words: only on an ask the record raised itself, whose blocks it built
  * from those words, and only when none was cut. An agent's blocks never hide what its ask says; the record's never
- * hide what lies past a cut.
+ * hide what lies past a cut. A plugin's stand for them cut or not: its ask draws what was cut whole, from the words
+ * themselves, among what it folds away (`PluginAsk.tsx`).
  */
 export function nativeStructured(ask: Row | null | undefined, part: Row | null | undefined): boolean {
-  return Boolean(ask?.record_raised) && Array.isArray(part?.blocks) && (part!.blocks as unknown[]).length > 0 && !hasTruncated(part);
+  return Boolean(ask?.record_raised) && Array.isArray(part?.blocks) && (part!.blocks as unknown[]).length > 0 && (!hasTruncated(part) || pluginAsked(part) !== null);
 }
+
+/** The part, where it is one of the record's own asks to add or approve a plugin of the member's own: else null. */
+export const pluginPart = (ask: Row | null | undefined, part: Row): Row | null => (ask?.record_raised && pluginAsked(part) ? part : null);
 
 /** The command a change part carries for the member's yes, as the record writes it: its name and its arguments. */
 export function commandOf(part: Row): { name: string; args: Row } | null {
@@ -48,8 +52,23 @@ export function jobCommandWords(part: Row, words: string): { command: string; re
   return { command, rest: words.slice(command.length).replace(/^\n/, "") };
 }
 
-/** What a rule's or a role's change asks: a bundle's parts each say which they are. */
+/** The commands of an ask to add or approve one of the member's own plugins. */
+const PLUGIN_ADD = "integration.plugin_add";
+const PLUGIN_APPROVE = "integration.plugin_approve";
+
+/**
+ * Which of the two a part asks: to add a plugin of the member's own in test, or to approve one. Null for any other part.
+ * Its ask folds the plugin's technical details away (`PluginAsk.tsx`).
+ */
+export function pluginAsked(part: Row | null | undefined): "add" | "approve" | null {
+  const name = part ? commandOf(part)?.name : undefined;
+  return name === PLUGIN_ADD ? "add" : name === PLUGIN_APPROVE ? "approve" : null;
+}
+
+/** What a rule's, a role's or a plugin's change asks: a bundle's parts each say which they are. */
 const QUESTIONS: Record<string, string> = {
+  [PLUGIN_ADD]: "Add this plugin in test?",
+  [PLUGIN_APPROVE]: "Approve this plugin?",
   "rule.add": "Add this rule?",
   "rule.edit": "Update this rule?",
   "rule.remove": "Remove this rule?",
@@ -61,7 +80,7 @@ const QUESTIONS: Record<string, string> = {
 /**
  * The question a record's own change asks, where its command says it better than "Make this change?": a remote
  * command to run, a machine's remote commands (and threads, where the hub holds those back too, `remoteWhat`) to allow
- * or turn off, a rule or a role to add, change or remove, the folders agents
+ * or turn off, a rule or a role to add, change or remove, a plugin to add or approve, the folders agents
  * may use. Null for any other change.
  */
 export function changeQuestion(part: Row): string | null {
@@ -97,6 +116,9 @@ const LABELS: Record<string, string> = {
   "playbook.create": "Save playbook",
   "playbook.update": "Save playbook",
   "job.start": "Run command",
+  // Its title names the plugin: the button is what the yes does, alone.
+  [PLUGIN_ADD]: "Add in test",
+  [PLUGIN_APPROVE]: "Approve",
   outcome: "Create outcome",
   routine: "Create routine",
   "project.create": "Create project",
@@ -133,7 +155,9 @@ export function primaryLabel(part: Row, fallback: string): string {
 
 const CATEGORIES: Array<[RegExp, string]> = [
   [/^wiki\./, "Wiki"],
-  [/^connection\./, "Integration"],
+  // One of the member's own, as its row in the Inbox calls it (`PLUGIN_ROW`).
+  [/^integration\.plugin_/, "Custom plugin"],
+  [/^(connection|integration)\./, "Integration"],
   [/^(routine\.|routine$)/, "Routine"],
   [/^outcome$/, "Outcome"],
   [/^rule\./, "Rule"],

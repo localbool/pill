@@ -16,7 +16,7 @@ use rusqlite::types::Value as Sql;
 use rusqlite::{params_from_iter, Connection};
 
 use crate::ctx::{self, invalid, not_allowed, Stop, R};
-use crate::reduce::registry::{any_thread, has_non_hub_revision, last_fresh, last_nudged, latest_reason, lineage_of, load, record_written, reminded, revisions};
+use crate::reduce::registry::{any_thread, has_non_hub_desc, has_non_hub_revision, last_fresh, last_nudged, latest_reason, lineage_of, load, record_written, reminded, revisions};
 
 pub(crate) struct Look<'a>(pub(crate) &'a Connection);
 
@@ -1093,21 +1093,27 @@ pub(crate) fn history(conn: &Connection, thread: &ThreadId) -> R<Vec<ThreadRegRe
 
 /// What a registration's revisions say in brief, read without its history
 /// ([`summary`]): whether a thread or the member wrote one of them (never
-/// only the hub's own), and the latest one's reason.
+/// only the hub's own), whether one of those wrote a description of its
+/// own, and the latest one's reason.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RegistrationSummary {
     pub has_non_hub_revision: bool,
+    /// A revision that kept the description the one before it had (a
+    /// `thread_register` of paths alone) wrote none: the hub's words stay
+    /// the hub's.
+    pub has_non_hub_desc: bool,
     pub latest_reason: Option<RegReason>,
 }
 
 /// A registration's [`RegistrationSummary`], read on the primary key
 /// `(thread_id, seq)` without reading any revision whole: one reverse seek
-/// for the latest reason, and a scan of the thread's range that stops at
-/// the first revision not the hub's (to its end only for a history the hub
-/// alone wrote). A thread never registered has the default.
+/// for the latest reason, and two scans of the thread's range, one that
+/// stops at the first revision not the hub's and one at the first such that
+/// wrote its description (each to its end only where there is none). A thread never registered has the default.
 pub(crate) fn summary(conn: &Connection, thread: &ThreadId) -> R<RegistrationSummary> {
     Ok(RegistrationSummary {
         has_non_hub_revision: has_non_hub_revision(conn, thread.as_str())?,
+        has_non_hub_desc: has_non_hub_desc(conn, thread.as_str())?,
         latest_reason: latest_reason(conn, thread.as_str())?,
     })
 }

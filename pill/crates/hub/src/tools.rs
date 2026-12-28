@@ -622,15 +622,59 @@ pub const SKILLS_OMITTED: &[(&str, &[&str])] = &[("skill.create", &["access"])];
 /// only: a call that sends it is read as before ([`argument_schemas`]).
 pub const CARDS_SET_OMITTED: &[&str] = &["cards_app_installed"];
 
+/// What `item_file` and `item_hold` say of `holder`, in place of the whole
+/// union of who may hold an item: the words it is read by
+/// (`pill_proto::rows::HOLDER_WORDS`). Shown as a string or an object
+/// ([`said_in_words`]), as each is read either way. Display only
+/// ([`argument_schemas`]).
+pub const ITEM_HOLDER_WORDS: &str = "`rol_…`, `agent`, `none`, `mem_…`, `outside:who`, `time:ms`.";
+
 /// What `item_file`'s tool says of each of its `waits_on`, in place of the
 /// whole union of what a wait may be on (the shape `wait_add` shows in
-/// full). Display only: each wait is read as before ([`argument_schemas`]).
-pub const ITEM_FILE_OPAQUE_WAITS: &str = "A wait: `{on, stuck_after?, when?, on_skip?}` as `item_wait` takes it, e.g. `{\"on\": {\"kind\": \"item\", \"item\": \"itm_…\"}}`.";
+/// full): the words it is read by (`pill_proto::rows::WAIT_ON_WORDS`), or
+/// the object `item_wait` takes. Display only: each wait is read as before
+/// ([`argument_schemas`]).
+pub const ITEM_FILE_OPAQUE_WAITS: &str = "`itm_…`, `event:name`, `time:ms`, or as `item_wait` takes.";
 
 /// What `item_file`'s tool says of `closes_on`, in place of the union of
-/// what proves an item done (every variant tag and its keys). Display only:
-/// it is read as before ([`argument_schemas`]).
-pub const ITEM_FILE_OPAQUE_CLOSES_ON: &str = "What proves an item done. `{kind}`: `manual` (default), `answer {ask?}`, `event {pattern}` or `check {name, version?}`.";
+/// what proves an item done: the words it is read by
+/// (`pill_proto::rows::CLOSES_ON_WORDS`). Display only: the object is read
+/// as before ([`argument_schemas`]).
+pub const ITEM_FILE_OPAQUE_CLOSES_ON: &str = "`manual` (default), `answer`, `event:name` or `check:name`.";
+
+/// A field sent as words or as an object, as a tool shows it: both types,
+/// so neither is refused by a harness that checks a call against the shown
+/// schema (Pi's), and what it says.
+fn said_in_words(said: &str) -> Value {
+    json!({ "type": ["string", "object"], "description": said })
+}
+
+/// [`said_in_words`], for a field that may be left out: `null` is read as
+/// that, so it is shown too.
+fn said_in_words_or_null(said: &str) -> Value {
+    json!({ "type": ["string", "object", "null"], "description": said })
+}
+
+/// The fields of `item_hold` its thread's tool does not show:
+/// `clear_target` (a handed-on item's own place dropped, for its role's to
+/// apply), a field no hand-on needs, and `epoch` (a run that lost its claim
+/// is refused by its thread without it). Display only
+/// ([`argument_schemas`]).
+pub const ITEM_HOLD_OMITTED: &[&str] = &["clear_target", "epoch"];
+
+/// What `item_hold` says of `target`: its own words, without how a target is
+/// written (`places_targets` lists each as written). Display only.
+pub const ITEM_HOLD_TARGET_SAYS: &str = "Next run's place (`places_targets`).";
+
+/// The field of `item_hold` a worker is not shown ([`held_to`]): only the
+/// Hive or the member lets the hub start an item again, and a worker that
+/// sends `true` is told it was ignored ([`AUTO_DISPATCH_IGNORED_NOTE`]).
+pub const ITEM_HOLD_HIVES_ALONE: &[&str] = &["auto_dispatch"];
+
+/// The fields of `thread_register` its thread's tool does not show:
+/// `lineage_note` (the record works lineage out itself). Display only
+/// ([`argument_schemas`]).
+pub const THREAD_REGISTER_OMITTED: &[&str] = &["lineage_note"];
 
 /// What `item_file`'s tool says of each of its `things`, in place of the
 /// thing's whole shape. Display only: each is read as before
@@ -652,10 +696,15 @@ pub const THREADS_INDEX_ADVERTISED: &[&str] = &["query", "status", "project", "a
 /// what each word says.
 pub const THREADS_INDEX_FLATTENED: &[&str] = &["status", "relation"];
 
-/// What `threads_index`'s tool says to its model: the filters it shows
-/// ([`THREADS_INDEX_ADVERTISED`]) and no other, so a model never guesses a
-/// hidden one (a time, `stale_only`), which the read would let pass unread.
-pub const THREADS_INDEX_SAYS: &str = "List registered threads (title, description, paths, revisions, lineage, status). Read before overlapping work to know whom to ask (`thread_ask_peer`); to search messages inside threads, use threads_search. Filters: `query`, `status`, `project`, `all_projects`, `outcome`, `role`, `parent_thread`, `relation`, `paths`; `include_history` for revisions; paged by `limit`, `cursor`.";
+/// What `threads_index` says of `project`, shown as one name, a list of them
+/// or `null` rather than a union of each. Display only.
+pub const THREADS_INDEX_PROJECT_SAYS: &str = "Ids or names, `projectless` or `all`; else where Memory looks.";
+
+/// What `threads_index`'s tool says to its model: what it lists and when to
+/// read it. Its filters are said by its input alone
+/// ([`THREADS_INDEX_ADVERTISED`]), so no hidden one (a time, `stale_only`),
+/// which the read would let pass unread, is ever named.
+pub const THREADS_INDEX_SAYS: &str = "List registered threads (title, description, paths, lineage, status). Read before overlapping work to know whom to ask (`thread_ask_peer`); to search messages inside threads, use threads_search.";
 
 /// The settings `settings_propose` bundles, by command name: each change
 /// is `{name, args}`, `args` as that command's own tool takes them. Held to
@@ -767,7 +816,8 @@ pub fn said_in_a_line(tool: &str, input: &mut Value) {
 /// each wait, each thing, what closes it and its claim in a line
 /// ([`ITEM_FILE_OPAQUE_WAITS`], [`ITEM_FILE_OPAQUE_THINGS`],
 /// [`ITEM_FILE_OPAQUE_CLOSES_ON`], [`ITEM_FILE_OPAQUE_CLAIM`]); its
-/// `holder` is shown whole. Display only: what the record reads is
+/// `holder`, and `item_hold`'s, by the words it is read by
+/// ([`ITEM_HOLDER_WORDS`]). Display only: what the record reads is
 /// unchanged, a call being read by the command's own schema
 /// ([`argument_schemas`]).
 fn for_threads(command: &str, mut input: Value) -> Value {
@@ -776,19 +826,31 @@ fn for_threads(command: &str, mut input: Value) -> Value {
         "thread.create" => without_properties(&mut input, THREAD_CREATE_OMITTED),
         "item.file" => {
             without_properties(&mut input, ITEM_FILE_OMITTED);
-            for (list, said) in [("waits_on", ITEM_FILE_OPAQUE_WAITS), ("things", ITEM_FILE_OPAQUE_THINGS)] {
+            for (list, items) in [("waits_on", said_in_words_or_null(ITEM_FILE_OPAQUE_WAITS)), ("things", json!({ "type": "object", "description": ITEM_FILE_OPAQUE_THINGS }))] {
                 if let Some(field) = input.pointer_mut(&format!("/properties/{list}")).and_then(Value::as_object_mut) {
-                    field.insert("items".into(), json!({ "type": "object", "description": said }));
+                    field.insert("items".into(), items);
                 }
             }
-            if let Some(Value::Object(properties)) = input.get_mut("properties") {
-                for (field, said) in [("closes_on", ITEM_FILE_OPAQUE_CLOSES_ON), ("claim", ITEM_FILE_OPAQUE_CLAIM)] {
-                    if properties.contains_key(field) {
-                        properties.insert(field.into(), json!({ "type": "object", "description": said }));
-                    }
-                }
+            // `null` waits on nothing, as an item of the list says nothing.
+            if let Some(field) = input.pointer_mut("/properties/waits_on").and_then(Value::as_object_mut) {
+                field.insert("type".into(), json!(["array", "null"]));
+            }
+            for (field, shown) in [
+                ("holder", said_in_words_or_null(ITEM_HOLDER_WORDS)),
+                ("closes_on", said_in_words_or_null(ITEM_FILE_OPAQUE_CLOSES_ON)),
+                ("claim", json!({ "type": "object", "description": ITEM_FILE_OPAQUE_CLAIM })),
+            ] {
+                shown_as(&mut input, field, shown);
             }
         }
+        "item.hold" => {
+            without_properties(&mut input, ITEM_HOLD_OMITTED);
+            shown_as(&mut input, "holder", said_in_words(ITEM_HOLDER_WORDS));
+            shown_as(&mut input, "target", json!({ "type": ["string", "null"], "description": ITEM_HOLD_TARGET_SAYS }));
+            shown_as(&mut input, "note", json!({ "type": ["string", "null"] }));
+            shown_as(&mut input, "handoff_post", json!({ "type": ["integer", "null"] }));
+        }
+        "thread.register" => without_properties(&mut input, THREAD_REGISTER_OMITTED),
         "contact_channel.cards_set" => without_properties(&mut input, CARDS_SET_OMITTED),
         "settings.propose" | "project.propose" | "ask.edit" => said_in_a_line(&tool_name(command), &mut input),
         _ => match SKILLS_OMITTED.iter().find(|(name, _)| *name == command) {
@@ -799,6 +861,13 @@ fn for_threads(command: &str, mut input: Value) -> Value {
     }
     // What only the fields taken out used is dropped.
     compact_schema(input)
+}
+
+/// `field` of an input shown as `shown`, where the input has it.
+fn shown_as(input: &mut Value, field: &str, shown: Value) {
+    if let Some(property) = input.pointer_mut("/properties").and_then(|properties| properties.get_mut(field)) {
+        *property = shown;
+    }
 }
 
 /// The field no thread's tool shows of a model pick: `speed` (a model's
@@ -856,8 +925,8 @@ fn read_description(read: &str, description: &str) -> String {
 
 /// A read's compacted input as its thread's tool shows it: `threads_index`
 /// shows its everyday filters alone ([`THREADS_INDEX_ADVERTISED`]), two of
-/// them as their words alone ([`THREADS_INDEX_FLATTENED`]). Display only:
-/// what the hub reads is unchanged, a call being read by the read's own
+/// them as their words alone ([`THREADS_INDEX_FLATTENED`]) and `project` in
+/// one line ([`THREADS_INDEX_PROJECT_SAYS`]). Display only: what the hub reads is unchanged, a call being read by the read's own
 /// schema ([`argument_schemas`]).
 fn for_read_threads(read: &str, mut input: Value) -> Value {
     if read != "threads.index" {
@@ -872,6 +941,7 @@ fn for_read_threads(read: &str, mut input: Value) -> Value {
             }
         }
     }
+    shown_as(&mut input, "project", json!({ "type": ["string", "array", "null"], "items": { "type": "string" }, "description": THREADS_INDEX_PROJECT_SAYS }));
     if let Some(Value::Array(required)) = input.get_mut("required") {
         required.retain(|name| name.as_str().is_some_and(|name| THREADS_INDEX_ADVERTISED.contains(&name)));
     }
@@ -4228,12 +4298,18 @@ pub const PROJECT_SAID: &[&str] = &["board_channel_pref", "board_grant_set", "bo
 /// record would allow; the record refuses the rest anyway. A project's
 /// Hive and workers are shown no `project` on a tool of
 /// [`OWN_PROJECT_ONLY`]: display only, so a call that names its own is
-/// read as before ([`argument_schemas`] keeps it).
+/// read as before ([`argument_schemas`] keeps it); nor a worker what only
+/// its Hive may say of an item it hands on ([`ITEM_HOLD_HIVES_ALONE`]).
 pub fn held_to(list: Vec<ToolSpec>, caller: &AssistantCaller) -> Vec<ToolSpec> {
     let mut held: Vec<ToolSpec> = list.into_iter().filter(|t| allowed(&t.name, caller)).collect();
     if matches!(caller, AssistantCaller::Hive | AssistantCaller::Worker { .. }) {
         for tool in held.iter_mut().filter(|tool| OWN_PROJECT_ONLY.contains(&tool.name.as_str())) {
             without_properties(&mut tool.input, &["project"]);
+        }
+    }
+    if matches!(caller, AssistantCaller::Worker { .. }) {
+        for tool in held.iter_mut().filter(|tool| tool.name == "item_hold") {
+            without_properties(&mut tool.input, ITEM_HOLD_HIVES_ALONE);
         }
     }
     held
@@ -6696,6 +6772,17 @@ pub(crate) fn retry_note(tool: &str, applied: &pill_proto::Applied) -> Option<St
     }
 }
 
+/// What a worker is told of the `auto_dispatch: true` it handed an item on
+/// with: that is Hive's or the member's to say, so the record handed the
+/// item on as if it had been left out (`reduce::item::hold`).
+pub const AUTO_DISPATCH_IGNORED_NOTE: &str = "auto_dispatch ignored: Hive/member restarts";
+
+/// [`AUTO_DISPATCH_IGNORED_NOTE`], on an `item_hold` that asked for it.
+fn hold_note(tool: &str, applied: &pill_proto::Applied) -> Option<&'static str> {
+    let ignored = tool == "item_hold" && applied.events.iter().any(|event| event.kind == pill_proto::EventKind::ItemHeld && event.detail["auto_dispatch_ignored"] == true);
+    ignored.then_some(AUTO_DISPATCH_IGNORED_NOTE)
+}
+
 /// The note a command's answer carries, and whether it is a retry: a call
 /// the record matched to what this thread made a moment ago
 /// ([`retry_note`], never one replayed by its key already) says so, and
@@ -6704,6 +6791,9 @@ pub(crate) fn retry_note(tool: &str, applied: &pill_proto::Applied) -> Option<St
 pub(crate) fn command_note(tool: &str, applied: &pill_proto::Applied) -> Option<(String, bool)> {
     if let Some(note) = retry_note(tool, applied).filter(|_| !applied.replayed) {
         return Some((note, true));
+    }
+    if let Some(note) = hold_note(tool, applied) {
+        return Some((note.to_owned(), false));
     }
     answer_note(tool, &applied.output).map(|note| (note.to_owned(), false))
 }
@@ -11234,6 +11324,15 @@ pub(crate) mod tests {
         let deduped = applied(Output::Created { row: job.clone() }, Vec::new());
         assert!(!deduped.replayed && command_answer(&deduped).get("replayed").is_none(), "the record's answer is unchanged");
 
+        // Hill-Climb 5B: a worker's `auto_dispatch: true` was ignored, and
+        // it is told; any other hand-on, or another tool, says nothing.
+        let item = RowRef::new(RowKind::Item, "itm_01JD0000000000000000000001");
+        let held = |detail: Value| applied(Output::Done, vec![Event { detail, ..event(EventKind::ItemHeld, item.clone()) }]);
+        let ignored = held(json!({ "auto_dispatch": null, "auto_dispatch_ignored": true }));
+        assert_eq!(command_note("item_hold", &ignored), Some((AUTO_DISPATCH_IGNORED_NOTE.to_owned(), false)));
+        assert_eq!(command_note("item_batch", &ignored), None);
+        assert_eq!(command_note("item_hold", &held(json!({ "auto_dispatch": true }))), None);
+
         // AB-3: a retried ask keeps the retry note; a raised one its
         // point-to-Inbox note; one replayed by its key neither's retry.
         let (note, retried) = command_note("ask_raise", &applied(raised(), Vec::new())).expect("a deduped ask");
@@ -14759,7 +14858,12 @@ pub(crate) mod tests {
             for tool in &held {
                 let whole = all.iter().find(|one| one.name == tool.name).unwrap();
                 if !OWN_PROJECT_ONLY.contains(&tool.name.as_str()) {
-                    assert_eq!(tool, whole, "{caller:?}: `{}` is as it was", tool.name);
+                    let mut whole = whole.clone();
+                    // But what only a Hive may say of an item it hands on.
+                    if tool.name == "item_hold" && caller != AssistantCaller::Hive {
+                        without_properties(&mut whole.input, ITEM_HOLD_HIVES_ALONE);
+                    }
+                    assert_eq!(*tool, whole, "{caller:?}: `{}` is as it was", tool.name);
                     continue;
                 }
                 assert!(!project(tool) && !required(tool), "{caller:?}: `{}` shows `project`", tool.name);
@@ -15690,37 +15794,47 @@ pub(crate) mod tests {
         let whole = argument_schemas(&offered, &read_list, &[]);
         let shown = |name: &str| offered.iter().chain(read_list.iter()).find(|(tool, _)| tool.name == name).map(|(tool, _)| tool.clone()).unwrap_or_else(|| panic!("{name}"));
         let properties = |schema: &Value| -> HashSet<String> { schema.get("properties").and_then(Value::as_object).map(|map| map.keys().cloned().collect()).unwrap_or_default() };
-        for (name, hidden) in [("thread_create", THREAD_CREATE_OMITTED), ("item_file", ITEM_FILE_OMITTED)] {
+        for (name, hidden) in [("thread_create", THREAD_CREATE_OMITTED), ("item_file", ITEM_FILE_OMITTED), ("item_hold", ITEM_HOLD_OMITTED), ("thread_register", THREAD_REGISTER_OMITTED)] {
             let tool = shown(name);
             for field in hidden {
                 assert!(!properties(&tool.input).contains(*field), "{name} shows `{field}`");
                 assert!(properties(&whole[name]).contains(*field), "{name} reads `{field}`");
             }
         }
-        let waits = shown("item_file").input.pointer("/properties/waits_on/items/description").and_then(Value::as_str).map(str::to_owned);
-        assert_eq!(waits.as_deref(), Some(ITEM_FILE_OPAQUE_WAITS));
-        // Each thing, what closes it and its claim in a line too, every
-        // variant tag and key named; read whole; `holder` shown whole.
+        // Each wait, what closes it and who holds it by the words each is
+        // read by, a string or an object alike (or `null`, where it may be
+        // left out); each thing and its claim in a line; all read whole.
         let file = shown("item_file").input;
+        let words = |said: &str| json!({ "type": ["string", "object"], "description": said });
+        let or_null = |said: &str| json!({ "type": ["string", "object", "null"], "description": said });
+        assert_eq!(file.pointer("/properties/waits_on/items"), Some(&or_null(ITEM_FILE_OPAQUE_WAITS)));
+        assert_eq!(file.pointer("/properties/closes_on"), Some(&or_null(ITEM_FILE_OPAQUE_CLOSES_ON)));
+        assert_eq!(file.pointer("/properties/holder"), Some(&or_null(ITEM_HOLDER_WORDS)));
+        assert_eq!(shown("item_hold").input.pointer("/properties/holder"), Some(&words(ITEM_HOLDER_WORDS)));
         assert_eq!(file.pointer("/properties/things/items"), Some(&json!({ "type": "object", "description": ITEM_FILE_OPAQUE_THINGS })));
-        assert_eq!(file.pointer("/properties/closes_on"), Some(&json!({ "type": "object", "description": ITEM_FILE_OPAQUE_CLOSES_ON })));
         assert_eq!(file.pointer("/properties/claim"), Some(&json!({ "type": "object", "description": ITEM_FILE_OPAQUE_CLAIM })));
         for (said, names, at_most) in [
-            (ITEM_FILE_OPAQUE_CLOSES_ON, &["manual", "answer", "event", "check", "kind", "ask", "pattern", "name", "version"][..], 180),
             (ITEM_FILE_OPAQUE_THINGS, &["key", "kind", "relation", "source", "title", "url"][..], 140),
             (ITEM_FILE_OPAQUE_CLAIM, &["thread", "lease"][..], 120),
+            (ITEM_FILE_OPAQUE_WAITS, &["itm_", "event:", "time:", "item_wait"][..], 70),
+            (ITEM_FILE_OPAQUE_CLOSES_ON, &["manual", "answer", "event:", "check:"][..], 70),
+            (ITEM_HOLDER_WORDS, &["rol_", "agent", "none", "mem_", "outside:", "time:"][..], 70),
         ] {
             assert!(said.len() <= at_most && said.chars().count() <= FIELD_DESCRIPTION_CHARS, "{said}");
             for name in names {
                 assert!(said.contains(name), "`{name}` is not named in {said}");
             }
         }
+        for said in [ITEM_FILE_OPAQUE_WAITS, ITEM_FILE_OPAQUE_CLOSES_ON, ITEM_HOLDER_WORDS] {
+            assert!(said.chars().count() <= 60, "{} characters: {said}", said.chars().count());
+        }
         // Their own words first, whole, as a model read them before.
         assert!(ITEM_FILE_OPAQUE_CLAIM.starts_with("File and claim in one step. "), "{ITEM_FILE_OPAQUE_CLAIM}");
-        assert!(ITEM_FILE_OPAQUE_CLOSES_ON.starts_with("What proves an item done. "), "{ITEM_FILE_OPAQUE_CLOSES_ON}");
-        let holder = file.pointer("/properties/holder").unwrap().to_string();
-        for kind in ["member", "outside", "agent", "system", "time", "none"] {
-            assert!(holder.contains(&format!("\"const\":\"{kind}\"")), "`holder` shows `{kind}`: {holder}");
+        for name in ["item_file", "item_hold"] {
+            let holder = whole[name].to_string();
+            for kind in ["member", "outside", "agent", "system", "time", "none"] {
+                assert!(holder.contains(&format!("\"const\":\"{kind}\"")), "`{name}` reads a `{kind}` holder: {holder}");
+            }
         }
         let read = whole["item_file"].to_string();
         for kind in ["\"answer\"", "\"event\"", "\"check\"", "\"manual\"", "\"relation\"", "\"lease\""] {

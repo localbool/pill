@@ -1027,10 +1027,11 @@ pub(crate) fn same_launch(live: &RunRequest, next: &RunRequest) -> bool {
 
 /// The folders [`EXTRA_SKILL_DIRS_ENV`] names: each a whole path with no
 /// control character, in order, each once. Anything else in it is left out.
+/// (One from `/` is whole on Windows too: a Linux guest's, for a run in one.)
 pub fn extra_skill_dirs(request: &RunRequest) -> Vec<String> {
     let mut dirs: Vec<String> = Vec::new();
     for line in request.env.get(EXTRA_SKILL_DIRS_ENV).map(String::as_str).unwrap_or_default().lines() {
-        let ok = std::path::Path::new(line).is_absolute() && !line.chars().any(char::is_control);
+        let ok = (std::path::Path::new(line).is_absolute() || line.starts_with('/')) && !line.chars().any(char::is_control);
         if ok && !dirs.iter().any(|dir| dir == line) {
             dirs.push(line.to_owned());
         }

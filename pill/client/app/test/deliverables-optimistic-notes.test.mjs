@@ -383,10 +383,10 @@ describe("the wiring (source)", () => {
     assert.doesNotMatch(o, /busy\(\)|setBusy/, "nothing locks a field while the hub answers");
     const add = /const add = \(\) => \{[\s\S]*?\n  \};/.exec(o)?.[0] ?? "";
     const at = (x) => add.indexOf(x);
-    assert.ok(at("props.onAdd(sending, spoken, carried, shownOf(held))") < at('setBody("");') && at('setBody("");') < at("void going.catch("), "cleared at once, before any answer");
-    assert.ok(at("if (carried) dropSent(slot, carried);") > 0 && at("setAddSpoken(false);") > 0);
+    assert.ok(at("props.onAdd(said.body, spoken, carried, shownOf(said.held))") < at('setBody("");') && at('setBody("");') < at("void going.catch("), "cleared at once, before any answer");
+    assert.ok(at("if (held && carried) dropSent(slot, { files: carried.files, refs: held.refs });") > 0 && at("setAddSpoken(false);") > 0);
     assert.ok(at('setError({ what: "Note not added", why: words(e) });') > 0 && at('setError({ what: "Note not added", why: words(e) });') < at("if (holds(body(), slot)) return;") && at("if (holds(body(), slot)) return;") < at("setBody(sending);"), "never written over");
-    has(overlay, "const going = props.onEdit(n, saving, spoken, carried, shownOf(held)); closeEdit(n);", "the edit closes at once");
+    has(overlay, "const going = props.onEdit(n, said.body, spoken, carried, shownOf(said.held)); closeEdit(n);", "the edit closes at once");
     // Refused, the edit opens again on what was written, only where no edit is open; another's open, it waits for its own.
     has(overlay, "const back: Edit = { body: saving, spoken, held: again(held) }; if (editing() === null) showEdit(id, back); else if (editing() !== id) unsaved.set(id, back);");
     has(overlay, "const kept = unsaved.get(n.id); unsaved.delete(n.id);");

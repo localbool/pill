@@ -189,6 +189,7 @@ export const KIND_WORDS: Record<string, string> = {
   routine: "Routine",
   board_post: "Board post",
   notice: "Notice",
+  view: "View",
 };
 
 export function refChip(kind: string, id: string, title: string): Chip {

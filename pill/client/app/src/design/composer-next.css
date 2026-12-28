@@ -233,9 +233,13 @@
 .bd .mnp.mnp-c>.mnli{padding-block-end:12px;scroll-padding-block:4px 12px;-webkit-mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent);mask-image:linear-gradient(to bottom,#000 calc(100% - 12px),transparent)}
 /* Held open for what is still read, with no row yet: nothing is drawn, never an empty strip over the composer. */
 .bd .mnp.mnp-c:not(:has(.mni:not([hidden]))){visibility:hidden}
-.bd .mnp .mni-ref>.mnm>.ic{color:var(--text-2)}
+.bd .mnp .mni-ref>.mnm>.ic{width:16px;height:16px}
+.bd .mnp .mni-ref>.mnm>:is(.ic,.vw-emblem){color:var(--text-2)}
+.bd .mnp .mni-ref[data-highlighted]>.mnm>:is(.ic,.vw-emblem){color:var(--text)}
 .bd .mnp .mni-ref>.pkn{flex:1 1 auto}
 .bd .mnp .mni-ref>.pka{flex:0 1 auto;max-width:40%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A View not pinned yet says so whole, after where it is: the project's name gives way, never this. */
+.bd .mnp .mni-ref>.pkm{flex:none;color:var(--text-2);white-space:nowrap}
 .bd .phn form.comp.comp-rest:has(.rte[data-empty])>.comp-bar>.tools>.comp-at{display:none}
 
 /* ------------------------------------------------------------ C11: a long draft gets the thread's height */

@@ -1139,33 +1139,55 @@ pub(super) fn denies(text: &str) -> bool {
     ];
     // What is typed for one too: a backtick, an acute accent, a prime.
     const APOSTROPHES: [char; 8] = ['\'', '\u{2019}', '\u{2018}', '\u{02BC}', '\u{FF07}', '`', '\u{00B4}', '\u{2032}'];
-    let bare = |word: &str| word.chars().filter(|c| !APOSTROPHES.contains(c)).collect::<String>();
-    // Each word with its apostrophes, and where it begins and ends.
+    // A name that begins as a denial does: Noam's, a storm's, a doctor's.
+    const NAMES: [(&str, &str); 6] = [("no", "am"), ("no", "s"), ("nor", "easter"), ("nor", "easterly"), ("nor", "wester"), ("nor", "westerly")];
+    // Each word, and where it begins and ends. One with an apostrophe in it is
+    // read whole and in its parts, as the mark may shorten it (`isn't`), stand
+    // in it (``n`ot``) or quote what is beside it (``Do not`pay` ``, `'Pay'not`).
     let mut words: Vec<(String, usize, usize)> = Vec::new();
+    let mut run: Vec<(String, usize, usize)> = Vec::new();
     let mut from = None;
     for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
-        match (c.is_alphanumeric() || APOSTROPHES.contains(&c), from) {
+        // One of the marks is a letter to Unicode (`\u{02BC}`).
+        let mark = APOSTROPHES.contains(&c);
+        let letter = c.is_alphanumeric() && !mark;
+        match (letter, from) {
             (true, None) => from = Some(at),
             (false, Some(start)) => {
-                words.push((text[start..at].to_lowercase(), start, at));
+                run.push((text[start..at].to_lowercase(), start, at));
                 from = None;
             }
             _ => {}
         }
+        if letter || mark {
+            continue;
+        }
+        let part = |at: usize| run.get(at).map(|(part, ..)| part.as_str()).unwrap_or_default();
+        for first in 0..run.len() {
+            if part(first).ends_with('n') && part(first + 1) == "t" {
+                return true;
+            }
+            let mut joined = part(first).to_owned();
+            for next in first + 1..run.len() {
+                joined.push_str(part(next));
+                if joined == "no" || DENIALS.contains(&joined.as_str()) {
+                    return true;
+                }
+            }
+        }
+        let named: Vec<bool> = (0..run.len()).map(|at| NAMES.contains(&(part(at), part(at + 1)))).collect();
+        words.extend(run.drain(..).zip(named).filter(|(_, named)| !named).map(|(word, _)| word));
     }
     words.iter().enumerate().any(|(n, (word, start, end))| {
-        let plain = bare(word);
-        if plain != *word && word.ends_with('t') && word.trim_end_matches('t').ends_with(APOSTROPHES) && plain.ends_with("nt") {
-            return true;
-        }
-        if plain == "no" {
-            let rest = &text[*end..];
+        if word == "no" {
+            // Past the mark that closes or opens a quote.
+            let rest = text[*end..].trim_start_matches(APOSTROPHES);
             let dotted = rest.starts_with('.');
-            let numbers = rest.trim_start_matches(['.', ' ', '#', ':']).split_whitespace().next().is_some_and(|next| next.contains(|c: char| c.is_ascii_digit()));
-            let of_a_thing = n.checked_sub(1).is_some_and(|before| NUMBERED.contains(&bare(&words[before].0).as_str()) && text[words[before].2..*start].trim().is_empty());
+            let numbers = rest.trim_start_matches(['.', ' ', '#', ':']).trim_start_matches(APOSTROPHES).split_whitespace().next().is_some_and(|next| next.contains(|c: char| c.is_ascii_digit()));
+            let of_a_thing = n.checked_sub(1).is_some_and(|before| NUMBERED.contains(&words[before].0.as_str()) && text[words[before].2..*start].chars().all(|c| c.is_whitespace() || APOSTROPHES.contains(&c)));
             return !(numbers && (dotted || of_a_thing));
         }
-        DENIALS.contains(&plain.as_str())
+        DENIALS.contains(&word.as_str())
     })
 }
 

@@ -1123,7 +1123,7 @@ fn the_menu_is_read_again_by_the_desktops_own_program_alone() {
     let (h, m) = (host.display(), mount.display());
     let refresh = |path: String| {
         let vars = [("APPDIR", m.to_string()), ("PATH", path), ("LD_LIBRARY_PATH", format!("{m}/usr/lib/:"))];
-        service.refresh_menu_as(vars.map(|(name, value)| (name.into(), value.into())));
+        service.refresh_menu_as(vars.map(|(name, value)| (name.into(), value.into())), Some(&mount.join("usr/bin/pill-desktop")));
     };
     for path in [format!("{m}/usr/bin:{h}:/usr/bin:/bin"), format!(":{h}:/usr/bin:/bin"), format!(".:{m}/usr/bin/::{h}:/usr/bin:/bin:")] {
         refresh(path.clone());

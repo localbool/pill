@@ -1140,7 +1140,7 @@ async fn a_sandbox_thread_consults_reading_its_own_folder_on_its_link_alone() {
     conn.send(&call("c-pi", json!({ "question": "q", "model": "test-model-pi", "read_only": true }))).await;
     let result = conn.until("the refusal", result_of("c-pi")).await;
     let why = result.error.unwrap_or_else(|| panic!("not refused: {}", result.content));
-    assert!(why.contains("supported on Claude Code and Codex") && !why.contains("no machine"), "{why}");
+    assert!(why.contains("supported on Claude and ChatGPT") && !why.contains("no machine"), "{why}");
 
     // Bare (not pinned to the link): never sent to it, and with no node
     // anywhere, it runs nowhere.

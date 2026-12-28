@@ -22,6 +22,9 @@ pub const PROJECT_SETUP_TITLE: &str = "Project setup";
 /// transcript's summary show it as "Project setup started".
 pub const PROJECT_SETUP_STARTED: &str = "Project setup started for ";
 
+/// What the id of that opening, as a queued message, starts with.
+pub const PROJECT_SETUP_OPENING: &str = "setup:";
+
 /// The deepest a new project's setup `metadata` nests.
 pub const PROJECT_SETUP_METADATA_DEPTH: usize = 8;
 
@@ -500,7 +503,7 @@ pub(crate) fn stop_untouched_setup(ctx: &mut Ctx, project: &Project) -> R<Option
 fn queue_setup_opening(ctx: &mut Ctx, thread: &ThreadId, text: String) -> R<()> {
     let mut row: Thread = ctx.need(thread.as_str())?;
     let message = QueuedMessage {
-        id: format!("setup:{}", ctx.ids.ulid(ctx.now)),
+        id: format!("{PROJECT_SETUP_OPENING}{}", ctx.ids.ulid(ctx.now)),
         text,
         by: Actor::Hub,
         at: ctx.now,
@@ -1098,11 +1101,12 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &ProjectPause) -> R<Output> {
     // were asked go back: an asker parked with them is told as a parked
     // thread (a message waiting for it), never into a turn that is going.
     let mut unanswered_by = Vec::new();
+    let mut marked = Vec::new();
     for mut thread in parked {
         let was = thread.state;
         // A wait for a turn that is a routine's run's stays that run's.
         let routine = super::run::waiting_routine(ctx, &thread)?;
-        super::run::turn_gone(&mut thread, ctx.now, "its project was stopped");
+        let was_marked = super::run::turn_gone(&mut thread, ctx.now, "its project was stopped");
         thread.state = ThreadState::Parked;
         // Parked, it answers no peer question and waits on none: as when it
         // is archived or removed, what it was asked goes back with why, its
@@ -1129,6 +1133,14 @@ pub(crate) fn stop(ctx: &mut Ctx, a: &ProjectPause) -> R<Output> {
         if !unanswered.is_empty() {
             unanswered_by.push((thread.id.clone(), unanswered));
         }
+        if let Some(was) = was_marked {
+            marked.push((thread, was));
+        }
+    }
+    // Only once each is written: a helper marked before would be written over
+    // as it was read.
+    for (thread, was) in marked {
+        super::run::marked_anew(ctx, &thread, Some(&was))?;
     }
     for (thread, unanswered) in unanswered_by {
         super::run::peers_come_back(ctx, &thread, unanswered, "its project was stopped")?;

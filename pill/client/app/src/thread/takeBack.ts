@@ -38,7 +38,7 @@ export interface TakenBack {
 }
 
 /** A reference as the record resolved it, back to the kind a draft keeps (a discussion is a thread, a task an item). */
-const REF_KIND: Record<string, RefKind> = { thread: "thread", discussion: "thread", project: "project", outcome: "outcome", item: "item", task: "item" };
+const REF_KIND: Record<string, RefKind> = { thread: "thread", discussion: "thread", project: "project", outcome: "outcome", item: "item", task: "item", view: "view" };
 
 /**
  * Which of a thread's queued messages go back to its draft, and what they give it: the member's own, in order, their

@@ -97,9 +97,9 @@ test("offered: told, named, connected later, pill.link on, and into Pill; each a
 
     // The demo's machine never says what it has: the two to start with are there all the same.
     // Added, open on its way in; nothing can run yet, so Continue waits and Skip does not.
-    await press(app, "Add Claude Code");
+    await press(app, "Add Claude");
     await app.until(`!!document.querySelector('.ofl .onb-hr[data-harness="claude-code"].open .acx-go')`, 20_000);
-    await hubSays("Claude Code", () => rows(app.hub, "harness").some((h) => h.name === "claude-code" && h.state !== "available"));
+    await hubSays("Claude", () => rows(app.hub, "harness").some((h) => h.name === "claude-code" && h.state !== "available"));
     // Its one account is one button, never a tab and a list of one; an API key is beside it, and Cancel is back here.
     const panel = () => app.run(`(() => { const r = document.querySelector('.ofl .onb-hr[data-harness="claude-code"]'); return { tabs: r.querySelectorAll('[data-slot=segmented-control]').length, rows: r.querySelectorAll('.acx-acct li').length, buttons: [...r.querySelectorAll('.onb-hx button')].map((b) => b.textContent.trim()) }; })()`);
     const ONE = { tabs: 0, rows: 0, buttons: ["Sign in with Claude", "Use an API key"] };

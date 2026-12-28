@@ -48,6 +48,7 @@ use pill_proto::{
 use serde_json::{json, Map, Value};
 
 use super::{kind, oauth_pkce, owner_only, pair_node, plan_profile, plan_run_for_tier, Entry, Planned, ANSWER_GRACE};
+use crate::files::IntegrationCallError;
 use crate::way_in::WayIn;
 
 /// The product feature web deploys wait for (`pill_proto::features`).
@@ -1521,6 +1522,18 @@ impl From<&str> for RunError {
     }
 }
 
+impl From<IntegrationCallError> for RunError {
+    fn from(err: IntegrationCallError) -> RunError {
+        // Its machine silent as what a removed profile left was wiped first:
+        // the run itself was never sent.
+        if err.is_transport() && !err.not_sent() {
+            RunError::Unconfirmed(err.into_message())
+        } else {
+            RunError::NotRun(err.into_message())
+        }
+    }
+}
+
 /// One run of a web deploy's CLI on its profile's machine, at `standard`,
 /// as the owner asked for it. A deploy that names the profile it ran as
 /// runs as that profile alone, and is refused when it is gone (never
@@ -1567,8 +1580,7 @@ async fn run_for_owner(way: &WayIn, integration: &str, profile: Option<&str>, ar
         Ok(IntegrationResult::Ran(out)) => Ok(out),
         Ok(IntegrationResult::Refused { reason }) => Err(RunError::NotRun(reason)),
         Ok(other) => Err(RunError::Unconfirmed(format!("the machine answered something else: {}", kind(&other)))),
-        Err(err) if err.is_transport() => Err(RunError::Unconfirmed(err.into_message())),
-        Err(err) => Err(RunError::NotRun(err.into_message())),
+        Err(err) => Err(err.into()),
     }
 }
 
@@ -2216,6 +2228,22 @@ mod tests {
 
     fn argv(words: &[&str]) -> Vec<String> {
         words.iter().map(|w| (*w).to_owned()).collect()
+    }
+
+    /// A deploy's run is unconfirmed only where it may have been sent: never
+    /// where what a removed profile left could not be wiped first, its
+    /// machine silent then or not.
+    #[test]
+    fn a_run_never_sent_is_not_unconfirmed() {
+        let why = || "Studio is away".to_owned();
+        for (err, ended) in [
+            (IntegrationCallError::Transport(why()), RunError::Unconfirmed(why())),
+            (IntegrationCallError::NotSent { why: why(), transport: true }, RunError::NotRun(why())),
+            (IntegrationCallError::NotSent { why: why(), transport: false }, RunError::NotRun(why())),
+            (IntegrationCallError::Other(why()), RunError::NotRun(why())),
+        ] {
+            assert_eq!(RunError::from(err.clone()), ended, "{err:?}");
+        }
     }
 
     #[test]

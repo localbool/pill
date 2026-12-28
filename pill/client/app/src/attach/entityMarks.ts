@@ -10,14 +10,17 @@
 // renderer patches its live tail by text and would undo (and fade in again)
 // anything changed there. The tail is marked once the words are done.
 
-import { entityIcon, entityOf, openEntity, remoteOf, resolveIds } from "./entities";
+import { createEffect, createMemo, createRoot, runWithOwner } from "solid-js";
+import { entityOf, openEntity, refOwn, refSymbol, remoteOf, resolveIds } from "./entities";
 import { codeSpans, findIds, isEntityId, kindOfId, within } from "./entityIds";
 import { chipLabel, chipState } from "./entityMeta";
 import type { ChipState } from "./entityMeta";
+import { viewRefOffered } from "./viewRef";
 import { status, the } from "../sync";
 import { KIND_WORDS } from "../thread/composerModel";
 import { go } from "../route";
 import { turns } from "../turns";
+import { onOwnIcons, ownIconNode } from "../views/ViewIcon";
 
 const SVG = "http://www.w3.org/2000/svg";
 
@@ -66,12 +69,26 @@ export function stateOfChip(kind: string, id: string): ChipState | null {
   return chipState(kind, row, row ? null : remoteOf(id), me);
 }
 
+/** A chip's own mark: a View's own icon where it has one, else its (or its kind's) stroke. */
+const markFor = (kind: string, id: string): Element => ownIconNode(refOwn(kind, id)) ?? icon(refSymbol(kind, id));
+
+let watching = false;
+/** Each View's chip in painted words drawn again as its icon comes in, or the theme it was drawn for changes. */
+function watchIcons(): void {
+  if (watching) return;
+  watching = true;
+  onOwnIcons(() => {
+    for (const el of document.querySelectorAll<HTMLElement>("[data-markdown='root'] .ech[data-kind='view']")) if (el.dataset.entity) el.firstElementChild?.replaceWith(markFor("view", el.dataset.entity));
+  });
+}
+
 /** A chip's insides: its state's mark (or its kind's icon), its title, and a task's status after it. */
 function fill(el: HTMLElement, kind: string, title: string, state: ChipState | null = stateOfChip(kind, el.dataset.entity ?? "")): void {
   const t = document.createElement("span");
   t.className = "echt";
   t.textContent = title;
-  const lead = state && state.look.icon === null ? ring() : icon(state?.look.icon ?? entityIcon(kind));
+  const lead = state && state.look.icon === null ? ring() : state?.look.icon ? icon(state.look.icon) : markFor(kind, el.dataset.entity ?? "");
+  if (kind === "view") watchIcons();
   const parts: Node[] = [lead, t];
   if (state?.labelled) {
     const l = document.createElement("span");
@@ -213,20 +230,64 @@ export function settledIn(root: HTMLElement): (n: Node) => boolean {
 
 /** What an id looks like anywhere in words, its prefix aside: words with none name nothing by id. */
 const ID_HINT = /_[0-9A-HJKMNP-TV-Z]{26}/;
+/** A link of the hub's, one left as words (`plainView`) among them. */
+const LINKED = 'a[href^="pill-ref://"], a[href^="#pill-ref:"], a[data-ref-off]';
 /** A link of the hub's not made a chip yet, or a chip already drawn. */
-const MARKED = 'a[href^="pill-ref://"], a[href^="#pill-ref:"], button.ech[data-entity]';
+const MARKED = `${LINKED}, button.ech[data-entity]`;
+
+/**
+ * A View's link where the hub offers no reference to one: its words, no chip and no link (an anchor with no address has
+ * no role and no tab stop; the renderer still owns the node it drew). Its address is kept for when the hub does.
+ */
+function plainView(a: HTMLAnchorElement, href: string): void {
+  if (a.dataset.entity) {
+    a.textContent = a.querySelector(".echt")?.textContent ?? "";
+    a.classList.remove("ech");
+    for (const said of ["data-entity", "data-kind", "role", "aria-label"]) a.removeAttribute(said);
+  }
+  a.dataset.refOff = href;
+  a.removeAttribute("href");
+}
+
+let watchingOffer = false;
+/** Words painted before the hub said whether it offers a View as a reference, or before it said otherwise, marked again. */
+function watchOffer(): void {
+  if (watchingOffer) return;
+  watchingOffer = true;
+  runWithOwner(null, () =>
+    createRoot(() => {
+      createEffect(
+        createMemo(viewRefOffered),
+        () => {
+          for (const root of document.querySelectorAll<HTMLElement>("[data-markdown='root']")) markEntities(root);
+        },
+        { defer: true },
+      );
+    }),
+  );
+}
 
 export function markEntities(root: HTMLElement, again: () => void = () => markEntities(root, () => {})): void {
   // Words with no link of the hub's, no chip and nothing shaped like an id (most of a reply, every piece of it as it
   // streams in) have nothing to mark: one read of their text, not a walk through every text in them.
   if (!root.querySelector(MARKED) && !ID_HINT.test(root.textContent ?? "")) return;
+  watchOffer();
   const unknown = new Set<string>();
   const settled = settledIn(root);
   // A link of the hub's: always the member's (the hub wrote it for them), its words kept until its live title comes.
-  for (const a of root.querySelectorAll<HTMLAnchorElement>('a[href^="pill-ref://"], a[href^="#pill-ref:"]')) {
+  for (const a of root.querySelectorAll<HTMLAnchorElement>(LINKED)) {
     if (!settled(a)) continue;
-    const ref = refOfHref(a.getAttribute("href") ?? "");
+    const href = a.getAttribute("href") ?? a.dataset.refOff ?? "";
+    const ref = refOfHref(href);
     if (!ref) continue;
+    if (ref.kind === "view" && !viewRefOffered()) {
+      plainView(a, href);
+      continue;
+    }
+    if (a.dataset.refOff) {
+      a.setAttribute("href", href);
+      delete a.dataset.refOff;
+    }
     if (ref.kind === "person") {
       a.replaceWith(personChip(ref.id, personName(ref.id, a.textContent?.trim() ?? "")));
       continue;
@@ -247,6 +308,11 @@ export function markEntities(root: HTMLElement, again: () => void = () => markEn
   }
   // Chips already drawn: their titles and states follow what is known now.
   for (const b of root.querySelectorAll<HTMLButtonElement>("button.ech[data-entity]")) {
+    // A View's, on a hub that offers no reference to one any more: the ID it was drawn from.
+    if (b.dataset.kind === "view" && !viewRefOffered()) {
+      b.replaceWith(b.dataset.entity!);
+      continue;
+    }
     const known = entityOf(b.dataset.entity!);
     const t = b.querySelector(".echt");
     if (known?.title && t && t.textContent !== known.title) fill(b, b.dataset.kind!, known.title);

@@ -1334,6 +1334,7 @@ impl Hub {
             asks: HashMap::new(),
             told: HashMap::new(),
             refused: HashMap::new(),
+            setups_held: HashMap::new(),
             placement_refused: HashMap::new(),
             sandbox_parked: HashMap::new(),
             fenced_refused: HashMap::new(),

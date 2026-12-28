@@ -12301,10 +12301,12 @@ mod silent_cut_tests {
     }
 
     /// Waits until the record says `thread` lives on `node`: its turn let
-    /// in and started there, as the hub's own runner may end it meanwhile
-    /// (it has nothing to say), asked again until it holds.
+    /// in and started there. The hub's own runner ends a turn with nothing
+    /// to say as soon as it hears of it, before it could be started here, so
+    /// the thread is held from it until then; let go, it ends the turn.
     async fn lives_on(world: &World, thread: &ThreadId, node: &NodeId) {
         use pill_proto::command::{TurnStart, TurnWanted};
+        let _held = crate::rewinds::RewindHold::take(thread, Some(world.hub.runner.clone())).expect("nothing else holds it");
         let until = Instant::now() + Duration::from_secs(10);
         for n in 0.. {
             let row = thread_row(world, thread).await;

@@ -745,6 +745,11 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
                 });
                 continue;
             }
+            HubFrame::Integration(order) if plugins().is_some() => {
+                let result = plugin_answer(&order.op);
+                let _ = node.send(&NodeFrame::IntegrationAnswer(pill_proto::integrations_exec::IntegrationAnswer { id: order.id.clone(), result })).await;
+                continue;
+            }
             HubFrame::VaultSyncProbe(order) if logins().is_some() => {
                 use pill_proto::vault::{ProbeState, ProviderProbe};
                 let found = logins().unwrap_or_default().into_keys().filter(|p| order.provider.is_none_or(|only| only == *p)).map(|provider| ProviderProbe { provider, state: ProbeState::Ready, detail: None, supports_writeback: true, node: None }).collect();
@@ -850,6 +855,25 @@ async fn read(node: Arc<Node>, mut incoming: futures_util::stream::SplitStream<W
 /// Whether it keeps vaults (`PILL_STAND_IN_VAULTS=1`).
 fn vaults() -> bool {
     std::env::var("PILL_STAND_IN_VAULTS").is_ok_and(|v| v == "1")
+}
+
+/// Whether it reads plugin files (`PILL_STAND_IN_PLUGINS=1`), and holds a
+/// call from another machine in a sandbox (`=unconfined`: it reads them and
+/// holds none). None where it is unset.
+fn plugins() -> Option<bool> {
+    std::env::var("PILL_STAND_IN_PLUGINS").ok().filter(|v| !v.is_empty()).map(|v| v != "unconfined")
+}
+
+/// A plugin file read as a real machine reads it: as it is on this one, by
+/// its real path. Nothing else of an integration's is done here.
+fn plugin_answer(op: &pill_proto::integrations_exec::IntegrationOp) -> pill_proto::integrations_exec::IntegrationResult {
+    use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult};
+    let IntegrationOp::PluginCheck { file } = op else { return IntegrationResult::Refused { reason: "the stand-in only reads plugin files".into() } };
+    let read = std::fs::canonicalize(file).and_then(|path| std::fs::read_to_string(&path).map(|text| (path, text)));
+    match read {
+        Ok((path, manifest_json)) => IntegrationResult::PluginChecked { manifest_json, canonical_file: path.to_string_lossy().into_owned(), icon_svg: None },
+        Err(why) => IntegrationResult::Refused { reason: format!("no file at {file}: {why}") },
+    }
 }
 
 /// The made-up logins it syncs, by manager (`PILL_STAND_IN_LOGINS`): none
@@ -1201,6 +1225,12 @@ async fn main() {
                     .into_iter()
                     .flatten(),
             )
+            .chain(plugins().into_iter().flat_map(|holds| {
+                use pill_proto::integrations_exec as exec;
+                let reads = [exec::INTEGRATION_EXEC_FEATURE, exec::INTEGRATION_PROFILES_V2_FEATURE, exec::INTEGRATION_CUSTOM_PLUGINS_FEATURE];
+                let confines = [exec::INTEGRATION_SANDBOX_FEATURE, exec::INTEGRATION_EGRESS_CONFINEMENT_FEATURE];
+                reads.into_iter().chain(confines.into_iter().filter(move |_| holds)).map(str::to_owned)
+            }))
             .chain(logins().is_some().then(|| pill_proto::vault::VAULT_SYNC_FEATURE.to_owned()))
             .chain(cua.then(|| [pill_proto::cua::CUA_FEATURE.to_owned(), pill_proto::remote_cua::REMOTE_CUA_FEATURE.to_owned()]).into_iter().flatten())
             .collect(),

@@ -1211,7 +1211,7 @@ mod tests {
         // Each why in the member's words: an account harness with no grant from Pill is told how to get one.
         assert_eq!(
             sandbox_refusal(&settings, "claude-code", Some(&TurnAuth::Account { grant: None }), false).unwrap(),
-            "Claude Code can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in."
+            "Claude can't run in a cloud sandbox without a Pill sign-in. Sign it in under Settings → Harnesses, connect an API provider or pill-router, or run this thread on a computer where it's signed in."
         );
         // One added later whose settings never route it through Pill, with
         // no account kind: it runs only where it is signed in, and is never
@@ -1230,7 +1230,7 @@ mod tests {
         let unrouted = Settings { harnesses: vec![unrouted], ..Settings::default() };
         assert_eq!(
             sandbox_refusal(&unrouted, "codex", Some(&TurnAuth::Api), false).unwrap(),
-            "Codex can't run in a cloud sandbox because it uses a sign-in on your computer. Run this thread on a computer where it's signed in, or connect it to an API provider or pill-router."
+            "ChatGPT can't run in a cloud sandbox because it uses a sign-in on your computer. Run this thread on a computer where it's signed in, or connect it to an API provider or pill-router."
         );
         // A harness the hub sent no settings for (a stand-in, the engine's own) is left to run.
         assert_eq!(sandbox_refusal(&settings, "mock", Some(&TurnAuth::Api), false), None);
@@ -1238,7 +1238,7 @@ mod tests {
         // from before its API route) is refused, saying why.
         let bare = Settings { harnesses: vec![HarnessSettings { harness: "muse".into(), ..HarnessSettings::default() }], ..Settings::default() };
         let why = sandbox_refusal(&bare, "muse", Some(&TurnAuth::Api), false).expect("no settings name the gateway");
-        assert_eq!(why, "Muse Code can't run in a cloud sandbox because it uses a sign-in on your computer. Run this thread on a computer where it's signed in, or connect it to an API provider or pill-router.");
+        assert_eq!(why, "Muse can't run in a cloud sandbox because it uses a sign-in on your computer. Run this thread on a computer where it's signed in, or connect it to an API provider or pill-router.");
         assert!(!why.contains('`'), "no raw names: {why}");
         // One added later whose settings point it at the gateway runs.
         let mut added = shipped("muse");
