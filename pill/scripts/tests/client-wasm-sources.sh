@@ -12,8 +12,8 @@
 # dependencies neither crate builds with, a crate's own dev-only
 # dependencies, packages the crates never reach, dot-files and *.rs.bk under
 # src/), that --check fails on a changed source, a hand-edited prebuilt
-# file or a SHA256SUMS that does not list exactly the prebuilt files, and
-# passes once restamped, usage errors (exit 2), and that a machine
+# file, a SHA256SUMS that does not list exactly the prebuilt files or a map of
+# function names that is not the module's, and passes once restamped, usage errors (exit 2), and that a machine
 # with no sha256sum (macOS: shasum -a 256) gets the same fingerprint. The
 # merge train runs it when the script changes.
 #
@@ -36,9 +36,12 @@ same() { # <name> <got> <want>
   if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: '$2', not '$3'"; fi
 }
 
+# sha256sum where it is (Linux), else shasum -a 256 (macOS): the same output.
+sha() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+
 pristine="$tmp/pristine"
 p="$pristine/pill"
-mkdir -p "$p/crates/office/src/assets" "$p/crates/office/tests" "$p/crates/office-wasm/src" "$p/crates/office-wasm/scripts" \
+mkdir -p "$p/crates/office/src/assets" "$p/crates/office/tests" "$p/crates/office-wasm/src" "$p/crates/office-wasm/scripts" "$p/crates/office-wasm/symbols" \
   "$p/client/app/src/deliverables/office/wasm"
 cp "$here/crates/office-wasm/scripts/client-wasm-sources.sh" "$p/crates/office-wasm/scripts/"
 printf '[toolchain]\nchannel = "1.95.0"\n' >"$pristine/rust-toolchain.toml"
@@ -132,6 +135,8 @@ echo 'dts' >"$dest/pill_office_wasm.d.ts"
 echo 'wasm' >"$dest/pill_office_wasm_bg.wasm"
 (cd "$dest" && sha256sum pill_office_wasm.js pill_office_wasm.d.ts pill_office_wasm_bg.wasm >SHA256SUMS 2>/dev/null ||
   shasum -a 256 pill_office_wasm.js pill_office_wasm.d.ts pill_office_wasm_bg.wasm >SHA256SUMS)
+echo 'names' >"$p/crates/office-wasm/symbols/pill_office_wasm.symbols.txt.xz"
+(cd "$p/crates/office-wasm/symbols" && sha pill_office_wasm.symbols.txt.xz ../../../client/app/src/deliverables/office/wasm/pill_office_wasm_bg.wasm >SHA256SUMS)
 
 work="$tmp/work"
 reset() { rm -rf "$work" && cp -R "$pristine" "$work"; }
@@ -310,6 +315,39 @@ reset
 touch "$work/$wasm_dir/.DS_Store"
 passes "a dot-file beside the prebuilt files"
 
+# The map of function names: the one made with the module that is there.
+symbols=pill/crates/office-wasm/symbols
+map="$symbols/pill_office_wasm.symbols.txt.xz"
+reset
+append "$map"
+fails "a hand-edited map of names" "is not the map of"
+reset
+rm "$work/$map"
+fails "a missing map of names" "is not the map of"
+reset
+rm "$work/$symbols/SHA256SUMS"
+fails "a map of names with no SHA256SUMS" "is not the map of"
+for line in 1 2; do
+  reset
+  sed "${line}d" "$work/$symbols/SHA256SUMS" >"$tmp/line"
+  cp "$tmp/line" "$work/$symbols/SHA256SUMS"
+  fails "a map's SHA256SUMS without line $line" "is not the map of"
+done
+reset
+append "$wasm_dir/pill_office_wasm_bg.wasm"
+(cd "$work/$wasm_dir" && sha pill_office_wasm.js pill_office_wasm.d.ts pill_office_wasm_bg.wasm >SHA256SUMS)
+fails "a new module beside the old map" "is not the map of"
+# The module's hash one digit short is a line sha256sum -c skips, so a changed
+# map with its own line restamped would pass.
+reset
+append "$map"
+(cd "$work/$symbols" && { sha pill_office_wasm.symbols.txt.xz && sed -n '2s/^.//p' SHA256SUMS; } >"$tmp/line" && cp "$tmp/line" SHA256SUMS)
+fails "a changed map, the module's line malformed" "is not the map of"
+reset
+sed -n 2p "$work/$symbols/SHA256SUMS" >"$tmp/line"
+cat "$tmp/line" >>"$work/$symbols/SHA256SUMS"
+fails "a map's SHA256SUMS with a third line" "is not the map of"
+
 # Restamped after a source change, --check passes again.
 reset
 edit pill/crates/office/src/lib.rs 's/a\(\)/a3()/'
@@ -332,7 +370,7 @@ same "an unknown flag exits 2" "$?" 2
 reset
 bin="$tmp/bin"
 mkdir -p "$bin"
-for t in bash awk find sort cut cat grep tr; do
+for t in bash awk find sort cut cat grep tr sed; do
   real="$(command -v "$t")" || { bad "no $t on PATH"; continue; }
   ln -sf "$real" "$bin/$t"
 done

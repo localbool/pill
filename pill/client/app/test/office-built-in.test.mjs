@@ -1847,6 +1847,10 @@ describe("the real engine end to end (prebuilt pill-office-wasm)", { skip: exist
     };
   };
 
+  test("the module ships without its functions' names (pill/crates/office-wasm/symbols has them)", () => {
+    assert.equal(WebAssembly.Module.customSections(new WebAssembly.Module(readFileSync(WASM)), "name").length, 0);
+  });
+
   test("a file that never opens: what the engine makes of each, and that no editor or tools row takes it", async () => {
     const { engine, glue } = await realEngine();
     const book = glue.create_blank("xlsx");
