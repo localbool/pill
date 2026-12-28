@@ -15,7 +15,7 @@
 //! read by the node's own user only, and the token is taken out of the row
 //! once the turn is done.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -1182,6 +1182,15 @@ impl Store {
         }
         if let Err(err) = db.execute_batch("CREATE INDEX IF NOT EXISTS idx_inbox_unfinished ON inbox (at, id) WHERE done = 0") {
             eprintln!("pill-node: could not index the unfinished orders; tried again at the next start: {err}");
+        }
+        // The messages whose turn has not ended, or that the engine has not
+        // shown, by thread: a few among every message kept, read at every
+        // start ([`name_turns_as_last_asked`]) and hello
+        // ([`Store::turns_not_ended_anywhere`]) without walking the rest.
+        // Only added to: a binary from before reads and writes the table as
+        // it did. Not needed to run, as the index above.
+        if let Err(err) = db.execute_batch("CREATE INDEX IF NOT EXISTS idx_messages_turns_open ON messages (thread) WHERE steer = 0 AND (answered = 0 OR arrived = 0)") {
+            eprintln!("pill-node: could not index the messages whose turns are open; tried again at the next start: {err}");
         }
         // Not needed to run: a message left with the turn before names it
         // on its marks, which the hub passes over.
@@ -4573,7 +4582,7 @@ impl Store {
     /// that started it, in the order they came.
     pub fn turns_not_ended_anywhere(&self) -> anyhow::Result<Vec<(ThreadId, String)>> {
         let db = self.db();
-        let mut statement = db.prepare("SELECT thread, id FROM messages WHERE steer = 0 AND answered = 0 ORDER BY rowid")?;
+        let mut statement = db.prepare(TURNS_NOT_ENDED_ANYWHERE)?;
         let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows.into_iter().filter_map(|(thread, id)| Some((ThreadId::parse(&thread).ok()?, id))).collect())
     }
@@ -4850,6 +4859,13 @@ fn upto_within(sizes: &[(i64, i64)], max_bytes: usize) -> Option<(i64, usize)> {
     upto.map(|upto| (upto, bytes))
 }
 
+/// [`Store::turns_not_ended_anywhere`]. `+rowid`: the few there are, found by
+/// their index and then sorted, rather than every message walked in order.
+const TURNS_NOT_ENDED_ANYWHERE: &str = "SELECT thread, id FROM messages WHERE steer = 0 AND answered = 0 ORDER BY +rowid";
+
+/// The messages [`name_turns_as_last_asked`] looks at.
+const TURNS_NAMED_AND_OPEN: &str = "SELECT thread, id, turn_id FROM messages WHERE steer = 0 AND (answered = 0 OR arrived = 0) AND turn_id IS NOT NULL";
+
 /// A message names the record's turn it was last asked for in, also where a
 /// binary from before `messages.turn_id` was asked for it since (this one put
 /// back after a downgrade): that one leaves the name of the turn before, with
@@ -4858,28 +4874,35 @@ fn upto_within(sizes: &[(i64, i64)], max_bytes: usize) -> Option<(i64, usize)> {
 /// ([`pill_proto::wire::StartTurn::turn_id`]): the newest of the message's,
 /// but for one refused, is its turn. Only for rows whose name is read again:
 /// a turn not ended, or a message its engine may yet show. One that names no
-/// turn is left so. How many named another.
+/// turn is left so. A thread's orders are read once for all its messages. How
+/// many named another.
 fn name_turns_as_last_asked(db: &Connection) -> rusqlite::Result<usize> {
-    let rows: Vec<(String, String, String)> = db
-        .prepare("SELECT thread, id, turn_id FROM messages WHERE steer = 0 AND (answered = 0 OR arrived = 0) AND turn_id IS NOT NULL")?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-        .collect::<Result<_, _>>()?;
+    // By thread, each message with the turn it names and the newest known.
+    let mut open: BTreeMap<String, HashMap<String, (String, Option<TurnId>)>> = BTreeMap::new();
+    let mut rows = db.prepare(TURNS_NAMED_AND_OPEN)?;
+    let mut rows = rows.query([])?;
+    while let Some(row) = rows.next()? {
+        let named: String = row.get(2)?;
+        let newest = TurnId::parse(&named).ok();
+        open.entry(row.get(0)?).or_default().insert(row.get(1)?, (named, newest));
+    }
     // `;` comes right after `:`: every id that starts so, by the key's index.
     let mut orders = db.prepare("SELECT id FROM inbox WHERE id > 'turn:' || ?1 || ':' AND id < 'turn:' || ?1 || ';' AND (done = 0 OR ok = 1)")?;
     let mut changed = 0;
-    for (thread, message, named) in rows {
+    for (thread, mut messages) in open {
         let prefix = format!("turn:{thread}:");
-        let mut newest = TurnId::parse(&named).ok();
         let mut asked = orders.query([&thread])?;
         while let Some(order) = asked.next()? {
             let id: String = order.get(0)?;
             let Some((turn, of)) = id.strip_prefix(&prefix).and_then(|rest| rest.split_once(':')) else { continue };
-            if of == message {
-                newest = newest.max(TurnId::parse(turn).ok());
+            if let Some((_, newest)) = messages.get_mut(of) {
+                *newest = newest.take().max(TurnId::parse(turn).ok());
             }
         }
-        if let Some(turn) = newest.filter(|turn| turn.as_str() != named) {
-            changed += db.execute("UPDATE messages SET turn_id = ?3 WHERE thread = ?1 AND id = ?2", params![thread, message, turn.as_str()])?;
+        for (message, (named, newest)) in messages {
+            if let Some(turn) = newest.filter(|turn| turn.as_str() != named) {
+                changed += db.execute("UPDATE messages SET turn_id = ?3 WHERE thread = ?1 AND id = ?2", params![thread, message, turn.as_str()])?;
+            }
         }
     }
     Ok(changed)
@@ -6597,6 +6620,64 @@ mod tests {
         assert!(!store.turns_not_ended(&thread).unwrap().iter().any(|message| message.id == "again" && message.turn_id == Some(first.clone())));
         drop(store);
         assert_eq!(of(&Store::open(&path).unwrap()), now, "opened once more, nothing moves");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Several messages of one thread wait, asked for since in turns of their
+    /// own, in whatever order: each is named by its own newest, never by
+    /// another's of its thread or of another thread, and only those whose name
+    /// is read again. A second start changes nothing.
+    #[test]
+    fn every_open_message_of_a_thread_is_named_by_its_own_newest_turn() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let (a, b): (ThreadId, ThreadId) = (ids.id(1), ids.id(2));
+        let turns: [TurnId; 5] = std::array::from_fn(|n| ids.id(10 + n as i64));
+        for thread in [&a, &b] {
+            for id in ["m1", "m2", "m3", "over"] {
+                store.add_message(thread, &MessageRow { turn_id: Some(turns[0].clone()), ..message(id, false) }).unwrap();
+            }
+            let over = ["over".to_owned()];
+            store.append(thread, &[], &over, &over, &over, "{}").unwrap();
+        }
+        for (thread, turn, id) in [(&a, 3, "m2"), (&a, 1, "m1"), (&a, 1, "m2"), (&a, 4, "over"), (&b, 2, "m1"), (&b, 4, "m3"), (&b, 3, "m3")] {
+            let id = format!("turn:{thread}:{}:{id}", turns[turn]);
+            assert!(matches!(store.take(&id, "{}", 1).unwrap(), Inbox::New));
+            store.finish(&id, true, None).unwrap();
+        }
+        assert_eq!(name_turns_as_last_asked(&store.db()).unwrap(), 4);
+        let named = |thread: &ThreadId| ["m1", "m2", "m3", "over"].map(|id| store.message(thread, id).unwrap().unwrap().turn_id.and_then(|turn| turns.iter().position(|known| *known == turn)));
+        assert_eq!(named(&a), [Some(1), Some(3), Some(0), Some(0)]);
+        assert_eq!(named(&b), [Some(2), Some(0), Some(4), Some(0)]);
+        assert_eq!(name_turns_as_last_asked(&store.db()).unwrap(), 0, "nothing more to name");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The messages whose turns are open are found by their index at every
+    /// start and hello, never by walking every message kept, and still in
+    /// the order they came. A file from before gains it.
+    #[test]
+    fn open_turns_are_found_by_their_index() {
+        let dir = std::env::temp_dir().join(format!("pill-node-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.sqlite3");
+        drop(Store::open(&path).unwrap());
+        Connection::open(&path).unwrap().execute_batch("DROP INDEX idx_messages_turns_open").unwrap();
+        let store = Store::open(&path).unwrap();
+        for sql in [TURNS_NAMED_AND_OPEN, TURNS_NOT_ENDED_ANYWHERE] {
+            let db = store.db();
+            let mut statement = db.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = statement.query_map([], |row| row.get::<_, String>(3)).unwrap().collect::<Result<_, _>>().unwrap();
+            assert!(plan.iter().any(|step| step.contains("idx_messages_turns_open")), "{sql}: {plan:?}");
+        }
+        let mut ids = IdGen::new();
+        let (a, b): (ThreadId, ThreadId) = (ids.id(1), ids.id(2));
+        for (thread, id, steer) in [(&b, "m1", false), (&a, "m2", false), (&b, "s1", true), (&b, "over", false), (&b, "m3", false), (&a, "m4", false)] {
+            store.add_message(thread, &message(id, steer)).unwrap();
+        }
+        store.append(&b, &[], &[], &[], &["over".to_owned()], "{}").unwrap();
+        let open: Vec<(ThreadId, String)> = store.turns_not_ended_anywhere().unwrap();
+        assert_eq!(open, [(b.clone(), "m1".to_owned()), (a.clone(), "m2".into()), (b, "m3".into()), (a, "m4".into())]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

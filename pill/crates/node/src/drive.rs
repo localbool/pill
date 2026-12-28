@@ -2759,6 +2759,15 @@ fn turn_of(store: &Store, thread: &ThreadId, message: &str) -> Option<TurnId> {
     store.message(thread, message).ok().flatten().and_then(|message| message.turn_id)
 }
 
+/// The record's turn a run of `message` the engine dropped was to begin: the
+/// one it was last asked for in, as the hub may have asked for it in another
+/// while the engine had yet to take the run up; where its message names none
+/// by now, the one the run was given for (`asked_in`), whose name may still
+/// wait in the thread's list.
+fn dropped_turn(store: &Store, thread: &ThreadId, message: &str, asked_in: Option<&TurnId>) -> Option<TurnId> {
+    turn_of(store, thread, message).or_else(|| asked_in.cloned())
+}
+
 /// The record's turn `turn_id` that `message` was to begin was let go before
 /// it began, as far as the node knows: neither the message, shown late, nor
 /// the next turn the node begins by itself is taken for it. A turn it did
@@ -2805,8 +2814,8 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &MessageRow, command: &
                     return;
                 }
                 Ok(Some(engine::RunTaken::Dropped(_))) => {
-                    if let Some(turn_id) = &asked_in {
-                        turn_gone(&node, &thread, &message, turn_id);
+                    if let Some(turn_id) = dropped_turn(node.store(), &thread, &message, asked_in.as_ref()) {
+                        turn_gone(&node, &thread, &message, &turn_id);
                     }
                     return;
                 }
@@ -4099,7 +4108,10 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
             if let Err(err) = node.store().set_message_turn(&row.thread, &message_id, Some(now)) {
                 tracing::warn!(thread = %row.thread, message = %message_id, error = %err, "the message of a turn asked for again names the one before");
             }
-            threads::note(node, &row.thread, threads::Note::TurnNow { message: message_id, was: renamed.flatten(), now: now.clone() });
+            // Not renamed, it was asked for in this one before: none is said
+            // only of a message that named none.
+            let was = renamed.unwrap_or_else(|| Some(now.clone()));
+            threads::note(node, &row.thread, threads::Note::TurnNow { message: message_id, was, now: now.clone() });
         }
         // Never given: the hub ends the turn on this answer, or on the stop
         // that dropped it. The next one to begin here (a harness that wakes
@@ -11356,6 +11368,27 @@ mod tests {
         merged(&store, &row, 0, 2, None);
         assert!(lazy_turn(&store, &row, "m4", false), "a retirement after the switch back is told");
         assert!(!lazy_turn(&store, &row, "m5", false));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run the engine dropped lets go of the turn its message was last
+    /// asked for in, renamed since or not; of the one it was given for where
+    /// the message names none by now, or is gone.
+    #[test]
+    fn a_dropped_run_lets_go_of_the_turn_its_message_was_last_asked_for_in() {
+        let (store, row, dir) = lazy_store("antigravity");
+        let mut ids = pill_proto::IdGen::new();
+        let (given, since): (TurnId, TurnId) = (ids.id(1), ids.id(2));
+        store.add_message(&row.thread, &MessageRow { steer: false, turn_id: Some(given.clone()), ..steer_row("m1", "hi") }).unwrap();
+        let dropped = |asked_in: Option<&TurnId>| dropped_turn(&store, &row.thread, "m1", asked_in);
+        assert_eq!(dropped(Some(&given)), Some(given.clone()));
+        store.set_message_turn(&row.thread, "m1", Some(&since)).unwrap();
+        assert_eq!(dropped(Some(&given)), Some(since.clone()), "asked for in another since");
+        assert_eq!(dropped(None), Some(since), "or first in none");
+        store.set_message_turn(&row.thread, "m1", None).unwrap();
+        assert_eq!(dropped(Some(&given)), Some(given.clone()), "it names none by now");
+        assert_eq!(dropped(None), None);
+        assert_eq!(dropped_turn(&store, &row.thread, "gone", Some(&given)), Some(given));
         let _ = std::fs::remove_dir_all(dir);
     }
 

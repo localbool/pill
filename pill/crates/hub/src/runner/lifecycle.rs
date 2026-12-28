@@ -216,6 +216,37 @@ pub(super) fn mark_matches_turn(mark_turn: Option<&TurnId>, current_turn: Option
     }
 }
 
+/// Whether the late end of a turn the hub cut, or of a compaction of its own
+/// lost with its node (`compaction`), may let go of the refusal that stands
+/// in its thread ([`Runner::lift_late_ends_refusal`]). `of`: the record's
+/// turn it names, if it names one. `began`: the turn `row` runs is known to
+/// have begun on its node before that end.
+///
+/// A refusal of a turn let in and stopped before its node began it still
+/// counts from the start of the one before, so its number alone never tells
+/// the two apart. While the record runs a turn, the refusal is that turn's:
+/// the one before's was let go of as it was let in. So only that turn's own
+/// end lets go of it, which a compaction's never is, though it may name the
+/// turn it was handed ahead of. The record may well run the cut turn itself
+/// still: it is marked cut before the record ends it.
+///
+/// An end that names no turn (an older node's, or of a turn the node began by
+/// itself) is not taken for the running turn's as any other mark would be
+/// ([`mark_matches_turn`]), only where that turn began: then nothing else is
+/// cut there. Kept wrongly, a refusal still goes with its node's word that it
+/// rests, or the next turn let in; let go of wrongly, a stopped turn is
+/// served again.
+///
+/// With none running, one that names a turn lets go of the last turn's
+/// alone, and one that names none of any begun before it: a turn the node
+/// began by itself and the hub kept out names none at its end.
+pub(super) fn late_end_lifts(row: &Thread, of: Option<&TurnId>, began: bool, compaction: bool) -> bool {
+    if row.state == ThreadState::Running {
+        return !compaction && of.map_or(began, |of| row.turn.as_ref() == Some(of));
+    }
+    of.is_none_or(|of| row.last_turn.as_ref().is_some_and(|last| last.turn == *of))
+}
+
 /// Whose a mark of a thread's node is, against the turn the record runs in
 /// it ([`Runner::mark_stands`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -996,7 +1027,7 @@ impl Runner {
         }
         // A mark held behind a probe, of a compaction turn of the hub's own
         // (one a restart or a lost connection forgot, held again first).
-        if self.lost_compaction_mark(&thread, seq, &mark) {
+        if Box::pin(self.lost_compaction_mark(&thread, seq, &mark)).await {
             return;
         }
         Box::pin(self.adopt_compaction_for_mark(&thread, seq, &mark)).await;
@@ -1714,6 +1745,20 @@ impl Runner {
     fn lift_last_turns_refusal(&self, row: &Thread, seq: u64, of: Option<&TurnId>) {
         if row.state != ThreadState::Running && of.is_some() && row.last_turn.as_ref().map(|last| &last.turn) == of {
             self.tokens.lift_refusal(&row.id, seq);
+        }
+    }
+
+    /// The late end at `seq`, which names `named`, of a turn of `thread` the
+    /// hub cut (`Msg::CutEnded`), or of a compaction of its own lost with its
+    /// node (`compaction`): a refusal of what it ends is let go of
+    /// ([`late_end_lifts`]). None where the thread cannot be read.
+    pub(super) async fn lift_late_ends_refusal(&self, thread: &ThreadId, seq: u64, named: Option<&TurnId>, compaction: bool) {
+        let Some(row) = self.thread(thread).await else { return };
+        let view = self.transcripts.view(thread);
+        let of = view.as_ref().map_or(named, |view| view.record_turn(named));
+        let began = self.started_turn.get(thread).is_some_and(|(turn, at, _)| row.turn.as_ref() == Some(turn) && *at < seq);
+        if late_end_lifts(&row, of, began, compaction) {
+            self.tokens.lift_refusal(thread, seq);
         }
     }
 
@@ -5059,6 +5104,8 @@ pub struct ChunkedProbe {
     pub handed_over: Vec<ThreadId>,
     /// The setup discussions held with nothing to run on.
     pub setups_held: std::collections::HashSet<ThreadId>,
+    /// The threads with a compaction lost with its node, its end to come.
+    pub lost_compactions: Vec<ThreadId>,
     pub seen_rev: pill_proto::Revision,
 }
 
@@ -5533,6 +5580,7 @@ impl Runner {
             handoffs_swept: self.handoffs_swept.clone(),
             handed_over: self.handed_over.keys().cloned().collect(),
             setups_held: self.setups_held.keys().cloned().collect(),
+            lost_compactions: self.lost_compactions.keys().cloned().collect(),
             seen_rev: self.seen_rev,
         }
     }
