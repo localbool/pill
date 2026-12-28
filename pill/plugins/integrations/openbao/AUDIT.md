@@ -26,8 +26,8 @@ Downloaded and hashed in a clean cloud sandbox. Every sum matches both GitHub's 
   and Pill's manifest validator both refuse them. A private CA is the member's
   `BAO_CACERT`, not something the manifest sets.
 - **Blocked:** `server`, `agent`, `proxy` (long-running listeners) and
-  `login` (plain `bao login` writes the token to the shared
-  `~/.vault-token` helper file, outside the profile).
+  `login` (plain `bao login` keeps the token in `~/.vault-token`, which
+  every later run would use with no approval asked).
 - **Token handling (host note for `unlock_args`).** Unlocking is
   non-interactive: setup asks the member for a token (pill's native secret
   prompt), the host passes it as `BAO_TOKEN` to
@@ -35,6 +35,7 @@ Downloaded and hashed in a clean cloud sandbox. Every sum matches both GitHub's 
   succeeds keeps the same token as the session's `BAO_TOKEN` for
   `unlock_ttl_secs`. Nothing prompts and nothing is written to
   `~/.vault-token`.
+- **No token from the machine.** See "A home of its own", below.
 - **Server address.** `BAO_ADDR` (and optional `BAO_NAMESPACE`) are
   per-profile setup input in `secrets`. `permissions.network` is left
   empty: the host is the member's own server, known only at setup.
@@ -47,6 +48,18 @@ Downloaded and hashed in a clean cloud sandbox. Every sum matches both GitHub's 
   `~/.vault-token`; they need per-profile unlock arguments with
   `-token-only -no-store`, which the contract cannot express yet.
 - `bao ssh` starts the local `ssh` program; left available, named here.
+
+## A home of its own (`profiles.isolate_home`, 2026-12-28)
+
+Given no `BAO_TOKEN`, `bao` uses the token kept in `$HOME/.vault-token` (what `bao login` and `vault login` write), or what the `token_helper` named in `$HOME/.bao` prints (`internal/command/token/helper_internal.go`, `internal/command/config/config.go`; `~/.vault` is not read). An ordinary run is given no token: a secret is lent one at a time, by an approval. On macOS a run used to have the person's own `HOME`, so on a Mac where they had signed in that way, a Standard or Admin run on that Mac acted as them, unasked. Linux runs, and calls made from elsewhere, never did.
+
+`HOME` is now the profile's own `0700` folder (`<pill data>/integrations/profiles/openbao/<profile>/home`) on macOS as it always was on Linux, for an agent's call, a trigger's poll, the owner's check and a lease's unlock and read alike. `bao` needs neither the login Keychain nor `~/Library`, so nothing it uses is lost.
+
+- **Checked** on 2026-12-28 with the pinned linux_amd64 2.7.3 against a throwaway `bao server`, no `BAO_*` token set. With a token file in `HOME`, and again with only a token helper named there, `kv get`, `kv put`, `list`, `policy list` and `token create` all succeeded. With an empty `HOME`, each was refused (403).
+- **Not run on a Mac.** The macOS program was not run here. Its source takes `$HOME` first, before it asks macOS for the home folder (`internal/helper/homedir/homedir.go`), and which `HOME` a macOS run is given is held by `crates/node`'s tests.
+- **What is left with no token.** `status`, and at Standard and Admin `operator init` (a server not yet set up) and `operator unseal` (with its keys), which the server asks no token for; both were run. `operator generate-root` and `operator rekey` were refused. An auth method's own login path (`write auth/userpass/login/...`) answers whoever has its password.
+- **A machine whose Pill is from before this** (no `integration_isolate_home`) and gives runs the person's `HOME` is never sent a run; the hub says to update it.
+- **For whoever relied on it:** a token kept in `~/.vault-token` is no longer used by any run. The file is never read, changed or removed.
 
 ## Sign-in sheet (2026-12-14)
 

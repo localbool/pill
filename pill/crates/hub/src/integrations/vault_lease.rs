@@ -1885,6 +1885,26 @@ mod tests {
         w.end();
     }
 
+    /// `itm_01MAV3NFW57EHHTM8DWCGA0K3D`: an unlock, a read and a lock of
+    /// OpenBao's all run in the profile's own `HOME`, never the person's,
+    /// where `bao` would find their `~/.vault-token`: a machine too old to
+    /// move it is sent none of them.
+    #[test]
+    fn openbaos_vault_runs_ask_for_the_profiles_own_home() {
+        let entry = catalog().get("openbao").unwrap().clone();
+        let node = NodeId::parse("nod_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
+        let run = vault_run(&VaultHost { kind: VaultKind::OpenBao, entry, profile: None, node, planned: Planned::Unconnected }).unwrap();
+        assert!(run.isolate_home, "{run:?}");
+        for op in [
+            IntegrationOp::VaultUnlock { run: run.clone(), vault_kind: VaultKind::OpenBao, credential: SecretString::new("s.token"), ttl_secs: 1, server: None },
+            IntegrationOp::VaultFetchItem { run: run.clone(), vault_kind: VaultKind::OpenBao, item_name: "secret/app".into(), item_ref: None },
+            IntegrationOp::VaultLock { run: run.clone(), vault_kind: VaultKind::OpenBao },
+        ] {
+            assert!(crate::files::isolate_home_gate(&op, false, "Studio").unwrap_err().contains("update Pill on that machine"));
+            assert!(crate::files::isolate_home_gate(&op, true, "Studio").is_ok());
+        }
+    }
+
     /// F5: locked by the owner while its machine was still opening it: never
     /// shown open after, and locked there again once it did open.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

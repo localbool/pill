@@ -14885,6 +14885,13 @@ pub(crate) mod tests {
             let op = IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
             assert!(crate::files::isolate_home_gate(&op, false, "Studio").unwrap_err().contains("update Pill on that machine"));
         }
+        // OpenBao's too (`itm_01MAV3NFW57EHHTM8DWCGA0K3D`): in the person's
+        // home, `bao` acts as their own `~/.vault-token`.
+        let openbao = catalog.get("openbao").expect("openbao is bundled");
+        let row = with_values(1, "openbao", None, &[("address", "https://bao.example.com:8200")]);
+        let run = plan_profile(openbao, Some(&row), plan_run(openbao, "work", &v(&["kv", "get", "secret/app"])).unwrap()).unwrap();
+        let IntegrationOp::Probe { run: probe, .. } = plan_probe(openbao, Some(&row), 5_000).unwrap() else { panic!("a probe") };
+        assert!(run.isolate_home && probe.isolate_home && !run.secret_envs.iter().any(|name| name == "BAO_TOKEN"), "{run:?}");
         let mut shared = contabo.clone();
         shared.manifest.profiles.as_mut().unwrap().isolate_home = false;
         assert!(planned(&shared).iter().all(|run| !run.isolate_home), "left out, macOS keeps the person's HOME");

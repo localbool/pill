@@ -903,7 +903,11 @@ const POLICIES = {
     if (!has(m.runtime?.blocked_subcommands, ['config', 'server'])) err('Bitwarden must block ["config", "server"]');
   },
   'dev.pill.openbao': (m, err) => {
-    if (!has(m.runtime?.blocked_subcommands, ['login'])) err('OpenBao must block ["login"] (it writes the shared ~/.vault-token)');
+    // Given no token, `bao` uses the one in `~/.vault-token`, or what the
+    // token helper named in `~/.bao` prints: in the person's own HOME, their
+    // sign-in, with no approval asked.
+    if (m.profiles?.isolate_home !== true) err("OpenBao falls back to the person's own ~/.vault-token: profiles.isolate_home true, so no run finds it on macOS either");
+    if (!has(m.runtime?.blocked_subcommands, ['login'])) err('OpenBao must block ["login"] (it keeps a token in ~/.vault-token, which every later run would use)');
   },
   // Heroku, Netlify and Railway keep a browser sign-in in a file under HOME
   // (`~/.netrc`, macOS's `~/Library/Preferences/netlify`, `~/.railway`), and
@@ -5140,6 +5144,19 @@ async function selfTest() {
     ok(hrPolicy('workable', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('w_candidates'); }).length > 0, "Workable's Read-only asks for r_* alone");
     for (const scope of ['payments:read', 'timesheets:write', 'time-tracking:write', 'milestones:write', 'ic-payment-items:write', 'pay-and-bill:read', 'payment-statements:write', 'contracts:write', 'webhooks:write', 'tokens:write']) ok(hrPolicy('deel', (m) => { m.auth.remote_mcp_oauth.scopes.standard.push(scope); }).some((x) => x.includes(scope)), `Deel never asks for ${scope}`);
     ok(hrPolicy('deel', (m) => { m.auth.remote_mcp_oauth.scopes.read_only.push('time-off:write'); }).length > 0, "Deel's Read-only asks for *:read alone");
+  }
+  // OpenBao's runs find no token kept on the machine, and keep none there.
+  {
+    const says = (change) => {
+      const m = JSON.parse(readFileSync(join(ROOT, 'openbao', 'pill-plugin.json'), 'utf8'));
+      change(m);
+      const out = [];
+      POLICIES[m.id](m, (why) => out.push(why));
+      return out;
+    };
+    ok(says(() => {}).length === 0, 'the shipped openbao manifest passes its policy');
+    ok(says((m) => { delete m.profiles.isolate_home; }).some((x) => x.includes('profiles.isolate_home')), "openbao: a run in the person's own HOME is caught");
+    ok(says((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((w) => !deepEqual(w, ['login'])); }).some((x) => x.includes('["login"]')), 'openbao: an agent signing in is caught');
   }
   // The five hosting CLIs that sign in through the browser: each shipped
   // manifest passes its policy, and losing what keeps a profile's sign-in its
