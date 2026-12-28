@@ -382,6 +382,24 @@ async fn an_authenticated_hub_is_greeted_and_kept() {
     drop(sandbox);
 }
 
+/// A hub with nothing to say is still heard: the pong to each heartbeat's
+/// ping goes out by itself, past the 8 s (three beats and 2 s) after which
+/// the node gives up a silent line. The beat is slower than the other tests',
+/// so a busy disk's stall is not taken for that silence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hub_with_nothing_to_say_is_kept_by_its_pongs_alone() {
+    let scratch = Scratch::new("sandbox-idle");
+    let sandbox = Sandbox::start(&scratch, &[("PILL_HEARTBEAT_MS", "2000")]).await;
+    let mut hub = HubConn::connected(sandbox.port).await;
+    let idle = Instant::now();
+    let mut beats = 0;
+    while beats < 5 || idle.elapsed() < Duration::from_secs(11) {
+        hub.wait_for("a heartbeat", |frame| matches!(frame, NodeFrame::Heartbeat(_)).then_some(())).await;
+        beats += 1;
+    }
+    assert!(hub.closed.borrow().is_none(), "{:?}", *hub.closed.borrow());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_harness_request_crosses_the_tunnel_and_its_event_stream_comes_back_unbuffered() {
     let scratch = Scratch::new("sandbox-tunnel");
@@ -493,8 +511,11 @@ async fn a_harness_that_goes_away_mid_stream_cancels_its_request_at_the_hub() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hub_that_connects_again_replaces_the_session_and_hears_the_turn_it_missed() {
     let scratch = Scratch::new("sandbox-swap");
-    // A turn long enough to still be running when the hub comes back.
-    let sandbox = Sandbox::start(&scratch, &[("ZERON_MOCK_DELAY_MS", "40"), ("ZERON_MOCK_REPEAT", "120")]).await;
+    // A turn long enough to still be running when the hub comes back. Each piece
+    // is a store commit, and a busy disk can hold one, and the node's runtime
+    // with it, past the 3.5 s of silence a 500 ms beat allows: beat slower.
+    let slow_turn = [("ZERON_MOCK_DELAY_MS", "40"), ("ZERON_MOCK_REPEAT", "120"), ("PILL_HEARTBEAT_MS", "5000")];
+    let sandbox = Sandbox::start(&scratch, &slow_turn).await;
     let gateway = sandbox.gateway();
     let mut first = HubConn::connected(sandbox.port).await;
     let thread = first.create_thread().await;
