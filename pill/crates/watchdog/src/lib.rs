@@ -1807,7 +1807,7 @@ fn backups_in(data: &Path, kept: &[PathBuf], superseded: bool) -> Option<(Vec<Ba
 fn discard(data: &Path, old: &Backup) {
     let aside = {
         let building = BUILDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !old.failed && (building.iter().any(|b| b.file_name() == old.dir.file_name()) || snapshot_at(&old.dir) != old.at) {
+        if !old.failed && (building.contains(&old.dir) || snapshot_at(&old.dir) != old.at) {
             return;
         }
         put_aside(&old.dir, &[data], |from, to| fs::rename(from, to))
@@ -1999,6 +1999,11 @@ pub fn failed_folder(data: &Path, failed_version: &str, stamp_ms: i64) -> PathBu
 /// where the disk makes them, else a plain copy: the snapshot itself is
 /// never touched, so a rollback cut short can be made again from it.
 pub fn restore_into(data: &Path, snapshot: &Path, kept: &Path) -> std::io::Result<()> {
+    restore_with(data, snapshot, kept, reflink_allowed())
+}
+
+/// [`restore_into`], with copy-on-write clones tried only if `allow_reflink`.
+fn restore_with(data: &Path, snapshot: &Path, kept: &Path, allow_reflink: bool) -> std::io::Result<()> {
     let listed: Value = serde_json::from_slice(&fs::read(snapshot.join("snapshot.json"))?).map_err(std::io::Error::other)?;
     let held: Vec<String> = listed["files"].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
     // Nothing of the live ones moves for a snapshot that is not whole.
@@ -2013,16 +2018,39 @@ pub fn restore_into(data: &Path, snapshot: &Path, kept: &Path) -> std::io::Resul
         let name = file.file_name().unwrap().to_owned();
         fs::rename(&file, kept.join(&name))?;
     }
-    let allow_reflink = reflink_allowed();
     for name in held {
-        let tmp = data.join(format!("{name}.restoring"));
-        copy_file_with(&snapshot.join(&name), &tmp, allow_reflink)?;
-        if let Ok(f) = fs::File::open(&tmp) {
-            let _ = f.sync_all();
+        let tmp = data.join(format!("{name}{RESTORING}"));
+        let put_back = copy_file_with(&snapshot.join(&name), &tmp, allow_reflink).and_then(|_| {
+            if let Ok(f) = fs::File::open(&tmp) {
+                let _ = f.sync_all();
+            }
+            fs::rename(&tmp, data.join(&name))
+        });
+        if let Err(err) = put_back {
+            // Half a database may have filled the disk, and `last.json`, which
+            // says the snapshot is needed still, is written next.
+            if let Err(err) = remove_any(&tmp) {
+                eprintln!("pill-watchdog: {} is not deleted: {err}", tmp.display());
+            }
+            return Err(err);
         }
-        fs::rename(&tmp, data.join(&name))?;
     }
     Ok(())
+}
+
+/// What a database's name ends with while [`restore_into`] copies it back.
+const RESTORING: &str = ".restoring";
+
+/// Deletes the half-copied databases a restore cut short left in `data`. The
+/// caller is the rollback about to copy them back anew.
+fn sweep_restoring(data: &Path) {
+    for entry in fs::read_dir(data).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().ends_with(RESTORING) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            if let Err(err) = fs::remove_file(entry.path()) {
+                eprintln!("pill-watchdog: {} is not deleted: {err}", entry.path().display());
+            }
+        }
+    }
 }
 
 // Fast snapshots. A swap's snapshot is made while no hub runs, so its time
@@ -4031,7 +4059,9 @@ impl Watchdog {
         let mut kept = marked.kept.clone();
         kept.push(pending.snapshot.clone());
         // Before the marker is written: a full disk, maybe why the new build
-        // did not come up, would not take that either.
+        // did not come up, would not take that either. What a run cut short
+        // had half copied goes first, before any backup.
+        sweep_restoring(&self.options.data);
         room_for_copy(&self.options.data, &kept, Copying::Restore, bytes_to_copy(&pending.snapshot, None), allow_reflink, &*free);
         // Written down before anything moves: a stop from here on (the old
         // binaries back, the databases moved aside and not all copied
@@ -4050,7 +4080,7 @@ impl Watchdog {
         if let Err(err) = unswap(&self.options.install, &pending.swapped, &pending.added) {
             problems.push(format!("the binaries: {err}"));
         }
-        match restore_into(&self.options.data, &pending.snapshot, &folder) {
+        match restore_with(&self.options.data, &pending.snapshot, &folder, allow_reflink) {
             // Said to the hub before it starts again, so its first welcome
             // names the restore.
             Ok(()) => {
@@ -6002,6 +6032,15 @@ mod tests {
         drop(held);
         let _ = fs::remove_dir_all(&dir);
 
+        // One of the same name being made in another hub's folder keeps none
+        // here.
+        let dir = backups_of("room-building-elsewhere", &[1, 3], &[]);
+        let held = Building::enter(&dir.join("elsewhere/backups/pre-1"));
+        prune(&dir, "pre-3");
+        assert_eq!(names_in(&dir.join("backups")), ["pre-3"]);
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+
         // The last rollback, resumed, split the failed run's databases over
         // more folders than are kept: the hub has them all to read yet.
         let dir = backups_of("room-split", &[1], &[2, 3, 4, 5, 6, 7]);
@@ -6333,6 +6372,46 @@ mod tests {
         let prune = watchdog.roll_back_on(&on_probation(&dir, "0.2.0"), "it did not come up", false, Arc::new(|_| None));
         prune.expect("a whole rollback prunes").join().unwrap();
         assert_eq!(said_in(&dir, "last.json").unwrap()["snapshots"], Value::Null);
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A copy back that fails with its file begun, as on a disk that fills
+    /// up: a folder is opened as a file is, and cannot be read as one.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_back_that_fails_leaves_nothing_half_copied() {
+        let dir = backups_of("back-half", &[1, 2], &[]);
+        let snap = dir.join("backups/pre-2");
+        fs::remove_file(snap.join("record.db")).unwrap();
+        fs::create_dir_all(snap.join("record.db")).unwrap();
+        copy_file_with(&snap.join("record.db"), &dir.join("begun"), false).unwrap_err();
+        assert!(dir.join("begun").exists(), "the premise: it fails with its file begun");
+        let watchdog = watchdog_on(&dir);
+        let prune = watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, Arc::new(|_| None));
+        assert!(prune.is_none(), "the premise: it failed");
+        assert!(!names_in(&dir).iter().any(|name| name.ends_with(RESTORING)), "{:?}", names_in(&dir));
+        let last = said_in(&dir, "last.json").unwrap();
+        assert!(last["problems"][0].as_str().unwrap().starts_with("the databases: "), "what failed is what is said: {last}");
+        assert_eq!(last["snapshots"], json!([snap]), "{last}");
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_rollback_cut_short_had_half_copied_goes_before_any_backup() {
+        let dir = backups_of("back-cut-short", &[1, 2, 3], &[]);
+        let half = dir.join(format!("record.db{RESTORING}"));
+        fs::write(&half, vec![0; DB as usize / 2]).unwrap();
+        let watchdog = watchdog_on(&dir);
+        // No room while it is there, and all there is once it is gone.
+        let at = half.clone();
+        let free = until_marked(&dir, move |_| Some(if at.exists() { 0 } else { 100 * DB }));
+        watchdog.roll_back_on(&on_probation(&dir, "2"), "it did not come up", false, free).expect("a whole rollback prunes").join().unwrap();
+        let left: Vec<String> = names_in(&dir.join("backups")).into_iter().filter(|name| name.starts_with("pre-")).collect();
+        assert_eq!(left, ["pre-1", "pre-2", "pre-3"]);
+        assert!(!half.exists());
+        assert_eq!(fs::read(dir.join("record.db")).unwrap(), vec![0; DB as usize], "the snapshot's, put back");
         drop(watchdog);
         let _ = fs::remove_dir_all(&dir);
     }
