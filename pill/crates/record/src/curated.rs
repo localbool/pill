@@ -1062,45 +1062,26 @@ fn hit_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<CuratedHit> {
 /// be given ([`reach_cond`]), at most `?11`. Two that score the same are in
 /// the order they were indexed. A statement reads the rest of a document,
 /// and what supersedes it, for these alone, never for all that match.
-///
-/// The words are matched once, whichever way round (`alike_sql` says what
-/// SQLite does unasked). Where board posts are asked for (`boards`), each
-/// match's row is read by its key. Where they are not, they are still nearly
-/// all of what common words match, so the documents that may be given are
-/// listed first, along `curated_doc_scope`, and a match that is none of them
-/// is passed over without its row being read; `+` keeps SQLite from matching
-/// the words again for each one listed. The list is made in two parts for
-/// the index alone: `reach_cond` lets in no other audience, and a project's
-/// only where `?7` names it.
-fn hits_sql(boards: bool) -> String {
-    let within = format!("d.kind IN (SELECT value FROM json_each(?2)) AND d.at >= ?3 AND d.at < ?4 AND {}", reach_cond("d"));
-    if boards {
-        return format!(
-            "hits(fts, score) AS MATERIALIZED (\
-               SELECT f.rowid, {RANK} AS score FROM curated_fts f CROSS JOIN curated_doc d ON d.fts = f.rowid \
-               WHERE curated_fts MATCH ?1 AND {within} ORDER BY score, f.rowid LIMIT ?11)"
-        );
-    }
+/// `CROSS JOIN` keeps the words matched once, and each match's row read by
+/// its key (`alike_sql` says what SQLite does unasked).
+fn hits_sql() -> String {
     format!(
-        "near(fts) AS MATERIALIZED (\
-           SELECT d.fts FROM curated_doc d WHERE d.audience IN ('workspace', 'member', 'owner') AND {within} \
-           UNION ALL \
-           SELECT d.fts FROM curated_doc d WHERE d.audience = 'project' \
-             AND d.project_id IN (SELECT json_extract(value, '$[0]') FROM json_each(?7)) AND {within}), \
-         hits(fts, score) AS MATERIALIZED (\
-           SELECT f.rowid, {RANK} AS score FROM curated_fts f \
-           WHERE curated_fts MATCH ?1 AND +f.rowid IN (SELECT fts FROM near) ORDER BY score, f.rowid LIMIT ?11)"
+        "hits(fts, score) AS MATERIALIZED (\
+           SELECT f.rowid, {RANK} AS score FROM curated_fts f CROSS JOIN curated_doc d ON d.fts = f.rowid \
+           WHERE curated_fts MATCH ?1 AND d.kind IN (SELECT value FROM json_each(?2)) AND d.at >= ?3 AND d.at < ?4 AND {reach_d} \
+           ORDER BY score, f.rowid LIMIT ?11)",
+        reach_d = reach_cond("d"),
     )
 }
 
 /// What [`search`] reads.
-fn search_sql(boards: bool) -> String {
+fn search_sql() -> String {
     format!(
         "WITH {hits} SELECT {columns} \
          FROM hits h CROSS JOIN curated_doc d ON d.fts = h.fts CROSS JOIN curated_fts f ON f.rowid = h.fts \
          LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
          ORDER BY h.score, h.fts",
-        hits = hits_sql(boards),
+        hits = hits_sql(),
         columns = hit_columns("h.score"),
         reach_r = reach_cond("r"),
     )
@@ -1119,10 +1100,9 @@ pub(crate) fn search(conn: &Connection, reach: &CuratedReach, terms: &[String], 
     if limit == 0 || reach.is_empty() || kinds.is_empty() {
         return Ok(Vec::new());
     }
-    let boards = kinds.contains(&"board");
-    let reach_params = ReachParams::of(conn, reach, boards)?;
+    let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
     let kinds = serde_json::to_string(kinds)?;
-    let sql = search_sql(boards);
+    let sql = search_sql();
     // The gate is held in SQL, so a post it keeps out never takes a place;
     // a little more is read only for the check after, which never differs.
     let fetch = (limit as i64).saturating_add(8).clamp(1, 600);
@@ -1244,12 +1224,12 @@ pub struct CatalogueEntry {
 const CATALOGUE_COLUMNS: &str = "d.doc_id, d.kind, d.row_id, d.title, d.at, r.doc_id, d.project_id, d.thread_id, d.path";
 
 /// What [`catalogue`] reads of the documents its words find.
-fn catalogue_matched_sql(boards: bool) -> String {
+fn catalogue_matched_sql() -> String {
     format!(
         "WITH {hits} SELECT {CATALOGUE_COLUMNS} FROM hits h CROSS JOIN curated_doc d ON d.fts = h.fts \
          LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
          ORDER BY h.score, h.fts",
-        hits = hits_sql(boards),
+        hits = hits_sql(),
         reach_r = reach_cond("r"),
     )
 }
@@ -1307,7 +1287,7 @@ pub(crate) fn catalogue(conn: &Connection, reach: &CuratedReach, terms: &[String
         push(found, &mut out)?;
     }
     if let Some(query) = match_query(terms).filter(|_| matched > 0) {
-        let sql = catalogue_matched_sql(kinds.contains(&"board"));
+        let sql = catalogue_matched_sql();
         let mut stmt = conn.prepare_cached(&sql)?;
         let found = stmt
             .query_map(params![query, serde_json::to_string(kinds)?, i64::MIN, i64::MAX, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, matched as i64 + 8, p.owner, p.circle, p.walled], entry)?
@@ -2606,9 +2586,9 @@ mod tests {
                     .collect::<Result<_, _>>()
                     .unwrap()
             };
-            let now = rows(&search_sql(boards));
+            let now = rows(&search_sql());
             assert_eq!(now, rows(&in_place_sql(&hit_columns(RANK))), "round {round}: {kinds} {query} {after}..{before}");
-            assert_eq!(rows(&catalogue_matched_sql(boards)), rows(&in_place_sql(CATALOGUE_COLUMNS)), "round {round}: the catalogue's");
+            assert_eq!(rows(&catalogue_matched_sql()), rows(&in_place_sql(CATALOGUE_COLUMNS)), "round {round}: the catalogue's");
             given += now.len();
             for row in &now {
                 let superseded: Option<String> = conn.query_row("SELECT superseded_by FROM curated_doc WHERE kind = ?1 AND row_id = ?2", params![row[0], row[1]], |r| r.get(0)).unwrap();
@@ -2638,7 +2618,7 @@ mod tests {
             .unwrap();
         }
         let the_plans = |when: &str| {
-            for (sql, boards, texts) in [(search_sql(true), true, 1), (search_sql(false), false, 1), (catalogue_matched_sql(true), true, 0), (catalogue_matched_sql(false), false, 0)] {
+            for (sql, texts) in [(search_sql(), 1), (catalogue_matched_sql(), 0)] {
                 let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
                 let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
                 let steps: Vec<String> = stmt.query_map(rusqlite::params_from_iter(nulls), |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
@@ -2649,12 +2629,7 @@ mod tests {
                 assert_eq!((count("INDEX 0:="), count("INDEX 0:=M")), (texts, 0), "{when}: {steps:?}");
                 let (matched, given, newer) = (at("SCAN f VIRTUAL TABLE INDEX 0:M"), at("SCAN h"), at("SEARCH r USING INDEX"));
                 assert!(matched < given && given < newer, "{when}: what supersedes a document is read for those given: {steps:?}");
-                // With statistics of documents all alike, a scan of these
-                // few is as good a way to list them.
-                if when == "before ANALYZE" {
-                    let listed = if boards { 0 } else { 2 };
-                    assert_eq!((count("SCAN d"), count("SEARCH d USING INDEX curated_doc_scope")), (0, listed), "{when}: listed along the index: {steps:?}");
-                }
+                assert_eq!((count("SCAN d"), count("SEARCH d USING INTEGER PRIMARY KEY")), (0, 2), "{when}: each document by its key: {steps:?}");
             }
         };
         the_plans("before ANALYZE");
