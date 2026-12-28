@@ -3684,6 +3684,12 @@ impl Orphaned {
     /// A thread of the node's whose handoff `generation` is left running.
     async fn orphan(&mut self, generation: u64) -> ThreadId {
         let thread = self.quiet().await;
+        self.leaves_running(&thread, 2, generation).await;
+        thread
+    }
+
+    /// The thread's piece `seq` says its handoff `generation` is running.
+    async fn leaves_running(&self, thread: &ThreadId, seq: u64, generation: u64) {
         let entry = pill_proto::transcript::EntryBody::Handoff {
             from: crate::handoff::end(Some("m-1"), Some("a-harness"), None),
             to: crate::handoff::end(Some("m-2"), Some("b-harness"), None),
@@ -3697,8 +3703,7 @@ impl Orphaned {
             from_slot: None,
             to_slot: None,
         };
-        self.writes(&thread, 2, entry).await;
-        thread
+        self.writes(thread, seq, entry).await;
     }
 
     fn tell(&self, msg: Msg) {
@@ -4022,6 +4027,44 @@ async fn a_handoff_with_pieces_still_to_be_written_is_not_said_failed() {
     rig.hub.transcripts.flush().await;
     gate.release();
     assert_eq!(rig.settled(&heard).await, [(orphan, vec![("handoff:7".to_owned(), Progress::Done)])].into_iter().collect());
+    drop(gate);
+    rig.stop().await;
+}
+
+/// A thread whose node said it wrote more than has come is not settled by
+/// what was read, nor taken for one with none open: what is on its way may
+/// be what its handoff got to, or the handoff itself. It is read again, only
+/// so often, and left for later where the rest never comes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_with_pieces_still_to_come_from_its_node_is_not_swept() {
+    use pill_proto::transcript::Progress;
+    let mut rig = Orphaned::new("in-transit").await;
+    let (wrote, moved, never) = (rig.orphan(7).await, rig.quiet().await, rig.quiet().await);
+    let gate = dispatch::prep_gate::hold_orphans(&rig.node);
+    let heard = rig.connects(1);
+    rig.reading(&gate, 1, 1).await;
+    for (thread, last_seq) in [(&wrote, 3), (&moved, 2), (&never, 2)] {
+        let frame = wire::StateFrame { thread: thread.clone(), state: wire::LiveState::Warm, at: 1, last_seq, holds_work: false, holds_background: false };
+        rig.tell(Msg::State { node: rig.node.clone(), frame });
+    }
+    rig.probe().await;
+    gate.let_one_by();
+    rig.until("they are read again", |_| gate.reads() == 2).await;
+    assert!(rig.probe().await.handoffs_swept.is_empty(), "nothing said of them yet");
+    assert_eq!([&moved, &never].map(|thread| rig.view(thread).handoff_swept), [0, 0], "nor kept as with none open");
+
+    // What was on its way comes, for all but one.
+    rig.says(&wrote, 3).await;
+    rig.leaves_running(&moved, 2, 8).await;
+    gate.release();
+    let said = rig.settled(&heard).await;
+    let expected = [(wrote.clone(), vec![("handoff:7".to_owned(), Progress::Done)]), (moved.clone(), vec![("handoff:8".to_owned(), Progress::Failed)])];
+    assert_eq!(said, expected.into_iter().collect());
+    assert_eq!(gate.reads(), 1 + ORPHAN_AGAIN_MOST as usize, "it holds up the sweep only so long");
+    let probe = rig.probe().await;
+    assert!(probe.orphan_sweeps.is_empty(), "{probe:?}");
+    assert_eq!(probe.handoffs_swept, [wrote, moved].into_iter().collect(), "left for later: {never}");
+    assert_eq!(rig.view(&never).handoff_swept, 0);
     drop(gate);
     rig.stop().await;
 }

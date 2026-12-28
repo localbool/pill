@@ -4393,18 +4393,9 @@ impl Transcripts {
         self.with_reader(|conn| read_last_pieces(conn, thread, before, limit))
     }
 
-    /// Whether a handoff entry of the thread after piece `after` was ever
-    /// said running: the cheap look before its pieces are read to close
-    /// what an earlier run of the hub left open ([`crate::handoff::orphans`]),
-    /// so a thread that never moved harness is never read whole for it.
-    /// This reads the disk: call it off the async threads.
-    pub fn has_open_handoff(&self, thread: &ThreadId, after: u64) -> Result<bool, String> {
-        self.with_reader(|conn| said_open_handoff(conn, thread, after))
-    }
-
     /// The handoff entries each of `looks` still shows running
     /// ([`crate::handoff::orphans`]), read one thread after another with one
-    /// reader: [`Transcripts::has_open_handoff`] first, so only a thread
+    /// reader: a cheap look first for one ever said running, so only a thread
     /// that moved harness is read whole. A thread that could not be read is
     /// left out, never taken for one with none open; so are those left once
     /// `stopped` says so, asked before a reader is taken and before each.
@@ -5165,10 +5156,12 @@ pub struct HandoffLooked {
     pub open: Vec<(u64, EntryBody)>,
 }
 
-/// [`Transcripts::has_open_handoff`], with a reader held. A body is parsed
-/// only where it holds both words as JSON strings of their own, however it
-/// is spaced: words a message quotes are escaped in it, so nearly every
-/// piece is passed over by its bytes alone.
+/// Whether a handoff entry of the thread after piece `after` was ever said
+/// running: the cheap look before its pieces are read
+/// ([`Transcripts::orphan_handoffs`]). A body is parsed only where it holds
+/// both words as JSON strings of their own, however it is spaced: words a
+/// message quotes are escaped in it, so nearly every piece is passed over by
+/// its bytes alone.
 fn said_open_handoff(conn: &Connection, thread: &ThreadId, after: u64) -> Result<bool, String> {
     let sql = "SELECT EXISTS (SELECT 1 FROM piece p \
                WHERE p.t = (SELECT id FROM thread WHERE thread = ?1) AND p.seq > ?2 \
@@ -11445,6 +11438,11 @@ mod tests {
         EntryFrame { entry: Some(entry), ..text(thread, seq, seq, false, "") }
     }
 
+    /// The cheap look at a thread for a handoff ever said running.
+    fn said_open(store: &Transcripts, thread: &ThreadId, after: u64) -> bool {
+        store.with_reader(|conn| said_open_handoff(conn, thread, after)).unwrap()
+    }
+
     /// The look for a handoff said running passes over by its bytes alone a
     /// piece that does not hold both words as JSON strings, and finds the
     /// same ones for it: however the body is spaced, never one settled,
@@ -11484,13 +11482,13 @@ mod tests {
         rewrite(&broken, "no JSON at all");
 
         for thread in [&compact, &spaced, &pretty] {
-            assert!(store.has_open_handoff(thread, 0).unwrap(), "{}", body(thread));
-            assert!(!store.has_open_handoff(thread, 1).unwrap(), "none after it");
+            assert!(said_open(&store, thread, 0), "{}", body(thread));
+            assert!(!said_open(&store, thread, 1), "none after it");
         }
         for thread in [&settled, &quoted] {
-            assert!(!store.has_open_handoff(thread, 0).unwrap(), "{}", body(thread));
+            assert!(!said_open(&store, thread, 0), "{}", body(thread));
         }
-        assert!(!store.has_open_handoff(&broken, 0).unwrap(), "never parsed, so never an error");
+        assert!(!said_open(&store, &broken, 0), "never parsed, so never an error");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11603,9 +11601,9 @@ mod tests {
             assert_eq!(store.take(&node, &piece), Taken::Next);
             store.write(&node, piece).await;
             store.flush().await;
-            assert!(store.has_open_handoff(&thread, 0).unwrap(), "one said running");
-            assert!(!store.has_open_handoff(&thread, 2).unwrap(), "none after it");
-            assert!(!store.has_open_handoff(&quiet, 0).unwrap(), "a thread that never moved");
+            assert!(said_open(&store, &thread, 0), "one said running");
+            assert!(!said_open(&store, &thread, 2), "none after it");
+            assert!(!said_open(&store, &quiet, 0), "a thread that never moved");
 
             assert_eq!(store.projection(&thread, &key).unwrap(), None);
             store.keep_projection(&thread, key, "BRIEF-ONE".into(), 3, 7);
