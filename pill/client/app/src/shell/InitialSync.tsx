@@ -25,6 +25,7 @@ import { retryLine, showSyncState, useSync } from "./hub";
 import type { SyncState } from "./hub";
 import { hubIsThisComputer, lineNote, linkWordSaid, signInAgain, syncDetail, syncPercent, syncStage } from "./link";
 import { getPlatform } from "../platform";
+import { inTerminal } from "../kit/terminalRows";
 import { DisconnectOther } from "./DisconnectOther";
 import { otherKnown, otherNow } from "./OtherName";
 import { desktopMode } from "./workspace";
@@ -369,7 +370,7 @@ export function SyncChromeHost(props: { sync: Accessor<SyncState> }): JSX.Elemen
     };
     watch();
     const frameEl = document.querySelector(".scr.app");
-    const mo = typeof MutationObserver === "undefined" || !frameEl ? null : new MutationObserver(() => (watch(), soon()));
+    const mo = typeof MutationObserver === "undefined" || !frameEl ? null : new MutationObserver((records) => void (records.every(inTerminal) || (watch(), soon())));
     if (frameEl) mo?.observe(frameEl, { childList: true, subtree: true });
     const vv = window.visualViewport;
     window.addEventListener("resize", soon);

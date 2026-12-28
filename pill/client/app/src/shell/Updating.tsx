@@ -39,6 +39,12 @@ export function showUpdating(to: string | null): void {
 /** The hub is swapping its binary and has not welcomed this screen again: nothing is sent meanwhile. */
 export const hubUpdating = (): boolean => shown() !== null || !!status()?.updating;
 
+/**
+ * The card stands over the phone's dock, and the page keeps room for it: said on the app's frame (`uph-on`), never read off
+ * it with `:has()`, which the browser would ask again at every change in the app from then on, a terminal's rows included.
+ */
+export const updatingOverDock = (): boolean => hubUpdating() && dockSettled();
+
 /** The release the hub said it updates to, as released ("0.3.0"); empty when it named none. */
 export const updatingTo = (): string => plainVersion(shown() ?? status()?.updating?.to ?? "");
 

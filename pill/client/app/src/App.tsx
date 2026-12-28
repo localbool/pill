@@ -46,6 +46,7 @@ import { inboxHistoryActive } from "./asks/historyOffered";
 import { inboxScopeOf } from "./asks/inboxScope";
 import { terminalAway, terminalOffered } from "./terminal/offered";
 import { t } from "./i18n/t";
+import { reuseLeft } from "./terminal/projectTarget";
 import { ASSISTANT_NAME, Ic, now, str } from "./ui";
 import { lastTurnAt, lastTurnTitle, shortAgo, threadTitle } from "./shell/threadOrder";
 import { hasDraft } from "./drafts";
@@ -53,7 +54,7 @@ import { hasDraft } from "./drafts";
 import { Composer, VaultPicker, mayAutoFocusPointer } from "./thread/Composer";
 import { UpdateBanner } from "./shell/Update";
 import { AppImageCard, AppImageSaid } from "./shell/appImageHome";
-import { UpdatingHub } from "./shell/Updating";
+import { UpdatingHub, updatingOverDock } from "./shell/Updating";
 import { confirmMobileOtaBoot } from "./shell/mobileOtaBoot";
 import { exposeSplitHooks, focusOtherSplitPane, isSplitShortcut, mini, paneFocusKey, splitShown, toggleSplitPane } from "./shell/splitPane";
 import { PriorityDialog } from "./outcome/Priority";
@@ -540,6 +541,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive() || isAskExpanded((shown() as { ask?: string }).ask)));
   const inboxOpen = () => (shown() as { ask?: string; notice?: string }).ask || (shown() as { notice?: string }).notice;
   createEffect(() => inboxSplit() && !!inboxOpen(), (on) => void setInboxBeside(on));
+  // A project's Terminal left before it was there: the next move that names its folder opens a new one, as it says.
+  createEffect(place, reuseLeft);
   // An ask is expanded only while it is the one shown: another ask, any other screen, or a Quick review taking it ends
   // that. Read as the screen moves, never as an ask is expanded: that is said a moment before its screen is put up.
   createEffect(
@@ -748,7 +751,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
         <div
           ref={(el: HTMLDivElement) => (frame = el)}
           // `dock`: the phone's dock is up (S3), and the frame keeps its room at the foot.
-          class={{ scr: true, pd: true, app: true, r27: true, "ib-on": inboxSplit() && !!inboxOpen(), popout: pop, phn: phone(), side: side(), dock: dockOn(), "sb-off": sidebarOff(), "sb-collapsing": sidebarCollapsing(), isync: sync().gate, "sp-on": splitShown() }}
+          class={{ scr: true, pd: true, app: true, r27: true, "ib-on": inboxSplit() && !!inboxOpen(), popout: pop, phn: phone(), side: side(), dock: dockOn(), "uph-on": updatingOverDock(), "sb-off": sidebarOff(), "sb-collapsing": sidebarCollapsing(), isync: sync().gate, "sp-on": splitShown() }}
           style={phone() ? undefined : sidebarStyle()}
           data-mode={mode()}
           // The screen drawn, written with it: a phone's move waits for this to change, so it never slides the one left.

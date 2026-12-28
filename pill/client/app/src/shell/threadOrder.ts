@@ -47,13 +47,19 @@ export function shortAgo(at: number | null | undefined, nowMs = Date.now()): str
   return t("shell.ago.years", { n: String(Math.floor(ms / (365 * DAY))) });
 }
 
+// Made once: a list of threads says every row's at once, and making a formatter costs far more than using one. Each is
+// given the device's own clock as UTC, so it follows a device taken to another time zone, which one made there would not.
+const DAY_FMT = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const TIME_FMT = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+
 /** The same moment in full, for a tooltip: `Last turn, 7 Dec 14:32`. */
 export function lastTurnTitle(at: number | null | undefined): string {
-  if (!at) return "";
-  const d = new Date(at);
+  const d = new Date(at || NaN);
+  if (Number.isNaN(d.getTime())) return "";
+  const here = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes());
   const say = timeWords(localeNow());
-  const day = say ? dayWords(say, d, false) : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
-  const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const day = say ? dayWords(say, d, false) : DAY_FMT.format(here);
+  const time = TIME_FMT.format(here);
   return t("shell.side.lastTurn", { time: `${day} ${time}` });
 }
 

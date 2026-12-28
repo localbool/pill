@@ -3,6 +3,8 @@
 
 import { placeSays } from "../kit/permission";
 
+export { nodeOnline } from "./online";
+
 /** One row of a folder as the node read it (`FolderEntry`). */
 export interface Entry {
   name: string;
@@ -128,13 +130,6 @@ export function visibleEntries<T extends Entry>(entries: readonly T[], opts: { q
 export function nextSort(now: Sort, key: SortKey): Sort {
   if (now.key === key) return { key, dir: now.dir === "asc" ? "desc" : "asc" };
   return { key, dir: key === "name" ? "asc" : "desc" };
-}
-
-/** A node row's state as the hub's health says it: online, offline, or not known yet (drawn as online). */
-export function nodeOnline(node: { id?: unknown; name?: unknown }, places: ReadonlyArray<Record<string, unknown>> | null | undefined): boolean {
-  if (!places) return true;
-  const h = places.find((x) => x && x.kind === "node" && (x.id && node.id ? x.id === node.id : x.name === node.name));
-  return h ? h.up !== false : false;
 }
 
 /**

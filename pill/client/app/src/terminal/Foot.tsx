@@ -7,6 +7,8 @@
 // - Letters to deck: the slot under the bar is exactly what the keyboard is not covering (`terminal.css` `.tm-slot`), in
 //   the same style pass, however fast the keys move: the terminal's height never changes, so its shell is told nothing.
 // - From rest the deck slides up over the terminal, which is given its new size once, at the end; and back the other way.
+// - The deck is made once, in a quiet moment after the bar (or at its first opening), and put away between openings: its
+//   sixty keys made again at each held the page for longer than the slide takes.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -31,6 +33,8 @@ const LETTERS_MS = 900;
 const BAR_PX = 56;
 /** `Copied` stands this long, then the keys are back. */
 const COPIED_MS = 900;
+/** The bar stands this long before the deck is made ahead of its first opening. */
+const AHEAD_MS = 1_200;
 
 export interface FootControl {
   /** The device's keyboard in the deck's place, for the press this runs in. */
@@ -43,6 +47,8 @@ export function TerminalFoot(props: {
   /** The terminal in use, by its key: another one lets go of every modifier. */
   term: string;
   api: () => ViewApi | null;
+  /** Every pane on screen: Split's other one gives the deck its room too. */
+  panes: () => readonly ViewApi[];
   /** The pane's width. */
   width: number;
   modKeys: ModKeys;
@@ -53,6 +59,8 @@ export function TerminalFoot(props: {
   away: boolean;
   panel: Panel;
   onPanel: (p: Panel) => void;
+  /** The deck starts to slide, or is where it was going. */
+  onMoving?: (on: boolean) => void;
   /** Words selected in it. */
   selection: string;
   onCopy: (text: string) => Promise<boolean>;
@@ -72,8 +80,16 @@ export function TerminalFoot(props: {
   let safeProbe: HTMLElement | undefined;
   const tier = createMemo(() => tierOf(props.width));
   const [set, setSet] = createSignal<SetName>(keptSet(), { ownedWrite: true });
-  const [moving, setMoving] = createSignal<"" | "in" | "out">("", { ownedWrite: true });
+  const [moving, setMovingTo] = createSignal<"" | "in" | "out">("", { ownedWrite: true });
+  const setMoving = (m: "" | "in" | "out") => {
+    setMovingTo(m);
+    props.onMoving?.(m !== "");
+  };
   const [copied, setCopied] = createSignal(false, { ownedWrite: true });
+  /** The deck is made: kept from then on, put away while it is down. */
+  const [made, setMade] = createSignal(false, { ownedWrite: true });
+  /** Its keys have been given their style once, which is kept with it. */
+  const [styled, setStyled] = createSignal(false, { ownedWrite: true });
 
   // ------------------------------------------------------------------ the footprint
   let kept = keptKeyboard();
@@ -100,6 +116,7 @@ export function TerminalFoot(props: {
     () => void (untrack(() => props.panel) !== "rest" && measure()),
   );
 
+  let alive = true;
   let settled: ReturnType<typeof setTimeout> | undefined;
   let lettersEnd: ReturnType<typeof setTimeout> | undefined;
   const rest = () => {
@@ -128,11 +145,24 @@ export function TerminalFoot(props: {
       () => (untrack(() => props.panel) === "deck" ? foot : null),
       () => (lower(), true),
     );
+    // Made ahead, when nothing else is going on: its first opening is as quick as the rest.
+    const quiet = globalThis.requestIdleCallback as typeof requestIdleCallback | undefined;
+    const ahead = setTimeout(() => {
+      const make = () => {
+        if (!alive) return;
+        if (!untrack(made)) (measure(), setMade(true));
+        requestAnimationFrame(() => requestAnimationFrame(() => alive && setStyled(true)));
+      };
+      if (quiet) quiet(make, { timeout: 4_000 });
+      else make();
+    }, AHEAD_MS);
     props.control?.({ letters, close: () => (land(), props.onPanel("rest")) });
     return () => {
       offKeys();
       offBack();
       window.removeEventListener("resize", turned);
+      alive = false;
+      clearTimeout(ahead);
       for (const t of [settled, lettersEnd, copiedEnd]) if (t !== undefined) clearTimeout(t);
       repeat.stop();
       land();
@@ -148,23 +178,27 @@ export function TerminalFoot(props: {
     for (const a of was) a.cancel();
     if (untrack(moving)) setMoving("");
   };
-  const token = (name: string, or: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim() || or;
-  const msOf = (v: string) => (v.endsWith("ms") ? parseFloat(v) : parseFloat(v) * 1000) || 0;
-  /** The terminal's rows moved up only as far as the line the cursor is on needs. */
-  const rowsNeed = (by: number) => {
-    const x = foot?.parentElement?.querySelector<HTMLElement>(".tm-view[data-active] .tm-x");
-    const at = untrack(props.api)?.cursorFoot() ?? 0;
-    return x ? { x: x.querySelector<HTMLElement>(".xterm"), by: Math.max(0, Math.min(by, at - (x.clientHeight - by))) } : { x: null, by: 0 };
+  /** The page's own times and curves, read once: they change only with less motion asked for, when nothing slides. */
+  let paces: { move: number; fast: number; ease: string; easeOut: string } | null = null;
+  const pace = () => {
+    if (paces) return paces;
+    const said = getComputedStyle(document.documentElement);
+    const token = (name: string, or: string) => said.getPropertyValue(name).trim() || or;
+    return (paces = { move: msOf(token("--u-move", "220ms")), fast: msOf(token("--u-fast", "120ms")), ease: token("--u-ease", "ease-out"), easeOut: token("--u-ease-out", "ease-in") });
   };
-  const slide = (from: number, to: number, ms: number, ease: string, rows: { x: HTMLElement | null; by: number } | null, done: () => void) => {
+  const msOf = (v: string) => (v.endsWith("ms") ? parseFloat(v) : parseFloat(v) * 1000) || 0;
+  /** The foot from `from` px up to `to`, and with it the rows of each pane on screen, its room `by` px less (`ViewApi.slides`). */
+  const slide = (from: number, to: number, ms: number, ease: string, by: number | null) => {
     const o: KeyframeAnimationOptions = { duration: ms, easing: ease, fill: "both" };
-    running = [foot!.animate([{ translate: `0 ${-from}px` }, { translate: `0 ${-to}px` }], o)];
-    if (rows?.x && rows.by > 0) running.push(rows.x.animate([{ translate: "0 0" }, { translate: `0 ${-rows.by}px` }], o));
+    // Each read before any is moved: the page is laid out once.
+    const rows = untrack(props.panes).map((p) => p.slides(by));
+    const go = (el: HTMLElement, a: number, b: number) => el.animate([{ translate: `0 ${-a}px` }, { translate: `0 ${-b}px` }], o);
+    running = [go(foot!, from, to)];
+    for (const r of rows) if (r && r.from !== r.to) running.push(go(r.x, r.from, r.to));
     const mine = running[0]!;
     mine.finished.then(
       () => {
         if (running[0] !== mine) return;
-        done();
         land();
         flush();
       },
@@ -176,8 +210,12 @@ export function TerminalFoot(props: {
     measure();
     hapticDetent();
     const keysUp = document.documentElement.dataset.uKb !== undefined;
-    const ms = keysUp || lessMotion() ? 0 : msOf(token("--u-move", "220ms"));
+    const ms = keysUp || lessMotion() ? 0 : pace().move;
+    // Read before anything is written: the page is laid out once for the opening.
     const was = foot?.offsetHeight ?? 0;
+    setMade(true);
+    // Styled as it comes up: down again, however soon, it is kept as one made ahead is, out of the focus's reach.
+    setStyled(true);
     props.onPanel("deck");
     if (ms) setMoving("in");
     flush();
@@ -185,20 +223,23 @@ export function TerminalFoot(props: {
     // already, and the pane lets it go and takes it again where they stay up otherwise (Android, `TerminalView.tsx`).
     if (!keysUp) props.api()?.focus();
     if (!ms || !foot || !slot) return;
-    const by = slot.offsetHeight - (was - BAR_PX);
-    slide(0, by, ms, token("--u-ease", "ease-out"), rowsNeed(by), () => undefined);
+    // Sliding, the slot is `--tm-k` tall (`terminal.css`), with no need to ask the page.
+    const by = untrack(slotK) - (was - BAR_PX);
+    slide(0, by, ms, pace().ease, by);
   };
   const lower = () => {
     land();
     hapticDetent();
-    const ms = lessMotion() ? 0 : msOf(token("--u-fast", "120ms"));
     const tall = slot?.offsetHeight ?? 0;
+    // Nothing of it in sight (the keyboard over it): nothing slides, and the terminal is fitted at once.
+    const ms = lessMotion() || !foot || !tall ? 0 : pace().fast;
     if (ms) setMoving("out");
     props.onPanel("rest");
     flush();
-    if (!ms || !foot || !tall) return;
-    // The terminal has its whole height again already; the deck slides off it.
-    slide(tall - (foot.offsetHeight - BAR_PX), 0, ms, token("--u-ease-out", "ease-in"), null, () => undefined);
+    if (!ms || !foot) return;
+    // The terminal has its whole height again already, and draws its rows for it once the deck has slid off them. Those it
+    // will take back from its scrollback come in over the ones it has: these go down with the deck, to where they will stand.
+    slide(tall - (foot.offsetHeight - BAR_PX), 0, ms, pace().easeOut, null);
   };
   const letters = () => {
     land();
@@ -337,6 +378,8 @@ export function TerminalFoot(props: {
   /** What is held and has no key on the bar to say so. */
   const unseen = createMemo(() => (["ctrl", "alt", "meta", "shift"] as const).filter((n) => props.mods[n] !== "off" && n !== "ctrl" && !(n === "alt" && (tier() === "wide" || tier() === "full"))));
   const open = () => props.panel === "deck";
+  /** The deck is down, and still: put away. */
+  const off = () => props.finding || (props.panel === "rest" && moving() !== "out");
   const triggerB = () => (
     <button
       type="button"
@@ -374,7 +417,7 @@ export function TerminalFoot(props: {
       </span>
       <Show when={tier() === "wide" || tier() === "full"}>
         {/* In the deck too: they make way for it. */}
-        <span class="tm-keys-x" inert={props.panel === "deck"} data-off={props.panel === "deck" ? "" : undefined}>
+        <span class="tm-keys-x" inert={props.panel === "deck"} data-stowed={props.panel === "deck" ? "" : undefined}>
           {modB("alt")}
           {pasteB()}
           <Show when={tier() === "full"}>
@@ -474,8 +517,16 @@ export function TerminalFoot(props: {
       </Show>
     </div>
   );
+  /**
+   * On its way down it takes no press. Not by `inert`: each key's style would be worked out again as it went down and as
+   * it came up, a frame later at each (put away, `data-kept` has it out of reach already).
+   */
+  const deaf = (el: HTMLElement) => {
+    for (const type of ["pointerdown", "mousedown", "click"])
+      el.addEventListener(type, (e) => void (untrack(() => props.panel) !== "deck" && (e.preventDefault(), e.stopImmediatePropagation())), true);
+  };
   const deck = () => (
-    <div class="tm-deck" id="tm-deck" role="group" aria-label="Controls" data-lay={lay()} inert={props.panel !== "deck"}>
+    <div class="tm-deck" id="tm-deck" role="group" aria-label="Controls" data-lay={lay()} ref={deaf} inert={props.panel === "letters"}>
       <div class="tm-dk-top">
         {/* On the sets' own columns: without Get clipboard, Paste takes its room and the modifiers stay under the thumb. */}
         <div class="tm-dk-lead" data-two={props.clipboard.offered ? undefined : ""}>
@@ -517,8 +568,8 @@ export function TerminalFoot(props: {
       <Show when={props.finding} fallback={<Show when={props.selection} fallback={bar()}>{pickBar()}</Show>}>
         {props.find()}
       </Show>
-      <Show when={!props.finding && (props.panel !== "rest" || moving() === "out")}>
-        <div class="tm-slot" ref={(el) => (slot = el)}>
+      <Show when={made()}>
+        <div class="tm-slot" ref={(el) => (slot = el)} data-stowed={off() ? "" : undefined} data-kept={styled() ? "" : undefined} aria-hidden={off() ? "true" : undefined}>
           {deck()}
         </div>
       </Show>

@@ -36,7 +36,7 @@ if (SHOTS) mkdirSync(SHOTS, { recursive: true });
 const shots = [];
 
 /** The app on a demo hub that offers the Terminal (`on`), or one as it comes, which does not. */
-const appOn = (t, on, opts) => withHubEnv(on ? { PILL_HUB_FEATURES: "terminal" } : null, () => openApp({ ...opts, signal: t.signal }));
+const appOn = (t, on, opts) => withHubEnv({ PILL_HUB_FEATURES: on ? "terminal" : "-terminal" }, () => openApp({ ...opts, signal: t.signal }));
 
 /** The boxes of what `selectors` name, as drawn. */
 const boxes = (app, ...selectors) => app.run(`${J(selectors)}.map((s) => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; })`);

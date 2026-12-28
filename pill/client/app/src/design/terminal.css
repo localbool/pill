@@ -47,6 +47,12 @@
 .tm-who {
   align-items: center;
 }
+/* Each part laid out on its own: a row xterm.js draws, a key that lights, the deck coming up are never the page's
+   business, nor the page theirs. Nothing here is cut (that is `paint`, which `.tm-view` and `.tm-x` alone say): a menu
+   or a sheet opened from one is in the top layer, and the deck slides out of its slot. */
+:is(.tm-bar, .tm-tabs, .tm-panes, .tm-pane, .tm-foot, .tm-slot, .tm-deck) {
+  contain: layout style;
+}
 
 /* A row that scrolls sideways (the tabs, the touch keys) fades at an edge it can still scroll to, driven by its own
    scroll, as the phone's projects row does (sidebar-ux.css `rail-fade`): one that fits has no timeline and keeps both
@@ -338,6 +344,8 @@
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
 }
 .tm-pane {
+  /* Asked how wide it is by what stands in it (`.tm-strip`): a pane of Split is narrower than the page says. */
+  container: tm-pane / inline-size;
   position: relative;
   display: grid;
   min-width: 0;
@@ -357,6 +365,7 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  contain: layout style paint;
   border-radius: var(--u-r-window);
   /* xterm.js paints its own ground; this is the same colour, from the same place (`TerminalView.tsx`). */
   background: var(--tm-ground, var(--u-panel));
@@ -372,6 +381,8 @@
   /* As its room shrinks (Restart and Close come under it), what it drew stands as tall as before until it is fitted
      again: cut here, or it lay over them and took their press. */
   overflow: clip;
+  /* Its room is its cell's, never what xterm.js drew in it. */
+  contain: strict;
 }
 .tm-x .xterm {
   height: 100%;
@@ -386,6 +397,20 @@
 .tm-x .xterm .xterm-viewport {
   overflow: hidden;
   background-color: transparent;
+}
+/* Its cursor blinks in two steps a second (`domRows.ts`), not by xterm.js's own animation, which styles it on every frame. */
+.tm-x .xterm-rows .xterm-cursor-blink {
+  animation: none !important;
+}
+.tm-x .xterm-cursor-blink[data-blinked].xterm-cursor-bar {
+  box-shadow: none !important;
+}
+.tm-x .xterm-cursor-blink[data-blinked].xterm-cursor-underline {
+  border-bottom-color: transparent !important;
+}
+.tm-x .xterm-cursor-blink[data-blinked].xterm-cursor-block {
+  background-color: transparent !important;
+  color: inherit !important;
 }
 /* The scrollback's slider: a pill, in the middle of its 14px on a desktop and nearer the edge under a finger, which never
    drags it. xterm.js writes its box on the element itself. */
@@ -441,6 +466,36 @@
 }
 :is(.tm-strip, .tm-exit-w)[data-tone="fault"] > .u-ic {
   color: var(--u-fault);
+}
+/* A narrow pane's lines run its whole width, so there a pill that stays has a row of its own over them and covers none. One
+   that passes in a moment (Catching up, Reconnecting) stays over them: a row that came and went would have the shell fitted
+   twice for it, and lose lines doing so. */
+@container tm-pane (max-width: 600px) {
+  .tm-view {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+  .tm-view > .tm-strip:not([data-tone="busy"]) {
+    position: static;
+    grid-row: 1;
+    justify-self: stretch;
+    max-width: none;
+    margin: 8px 8px 0;
+  }
+  .tm-view > .tm-strip:not([data-tone="busy"]) > .tm-pill {
+    margin-inline-start: auto;
+  }
+  .tm-view > .tm-x {
+    grid-row: 2;
+  }
+  .tm-view > .tm-exit {
+    grid-row: 3;
+  }
+}
+/* Its words and what to do about it, whole: what more there is to say makes way. */
+@container tm-pane (max-width: 367px) {
+  .tm-strip-q {
+    display: none;
+  }
 }
 
 .tm-chip {
@@ -942,7 +997,7 @@ html[data-u-kb] .tm-keys,
 .tm-keys:is([data-tier="wide"], [data-tier="full"]) .tm-keys-x > .tm-act {
   width: 68px;
 }
-.tm-keys-x[data-off] {
+.tm-keys-x[data-stowed] {
   opacity: 0;
 }
 .tm-keys:is([data-tier="wide"], [data-tier="full"]) > .tm-trig {
@@ -981,6 +1036,23 @@ html[data-u-kb] .tm-pick {
 
 /* The deck's room: exactly what the keyboard is not covering of its own, in the same pass that moves the shell, so
    letters and Controls swap with the terminal's height the same all the way. */
+/* Down, the deck is kept and put away with no room of its own (`data-stowed`, a name no other rule in the app has: under one
+   that has, `.cm[data-off] > span`, each of its spans was styled again as it was set). `content-visibility` keeps each key's style as it was, so
+   it comes up laid out and no more: not drawn, not read out, given no focus. Taken out by `display`, every key was matched
+   against all of the app's rules again at each opening, which took longer than the slide. */
+.tm-slot.tm-slot[data-stowed] {
+  position: absolute;
+  inset: 56px 0 auto;
+  height: 0;
+}
+.tm-slot[data-stowed][data-kept] {
+  content-visibility: hidden;
+}
+@supports not (content-visibility: hidden) {
+  .tm-slot[data-stowed][data-kept] {
+    display: none;
+  }
+}
 .tm-slot {
   overflow: clip;
   height: max(0px, var(--tm-k) - (var(--tm-full) - var(--app-h, var(--tm-full))));
@@ -1172,6 +1244,10 @@ html[data-u-kb] .tm-pick {
 .tm-host[data-phone] .tm-x {
   margin: 8px 4px 6px 10px;
 }
+/* How it ended starts where its lines do. */
+.tm-host[data-phone] .tm-exit {
+  padding-inline-start: 10px;
+}
 /* Under a finger: 44px to press. In the bar 36 of them are painted, centred, so its pills stand clear of its edges. */
 .tm-host:is([data-coarse], [data-phone]) .tm-bar :is(.tm-sess, .tm-tool) {
   box-sizing: border-box;
@@ -1347,9 +1423,9 @@ html[data-u-kb] .tm-find[data-foot] {
 
 /* A toast stands in the pane's top right corner while a terminal is shown, never on the bar or the tabs, whose controls it
    would cover for as long as it can paste (`TerminalScreen.tsx` measures where the pane starts; a phone keeps the kit's
-   place). */
+   place), nor on the offline bar, under the page's own (`InitialSync.tsx`). */
 html[data-u-tm-pane] .u-toast-stack {
-  top: calc(var(--u-tm-pane) + 12px);
+  top: max(calc(var(--u-tm-pane) + 12px), calc(var(--u-sy-off-foot, 0px) + 14px));
   right: calc(var(--u-gutter) + 12px + var(--u-safe-r, 0px));
 }
 

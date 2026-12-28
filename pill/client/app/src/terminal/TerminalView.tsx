@@ -9,9 +9,10 @@
 //   by itself while output from before is drawn again (`replay.ts`); the rest goes as base64 pieces numbered from 1 by
 //   this screen's `viewer_id` (`input.ts`). A program may copy to the clipboard, never read it (`clipboard.ts`), and only
 //   from the pane on screen that the keyboard is in.
-// - Its size: fitted at once as the pane's changes (a tab shown, the keyboard up or gone, a turn), then once more when it
-//   has held still for `RESIZE_MS`: a drag of its edge is two sizes to the shell, never one a frame. Sent only when its
-//   columns or rows changed and it can be drawn at all.
+// - Its size: fitted as the pane's changes (a tab shown, the keyboard up or gone, a turn), in the frame that changes it, then
+//   once more when it has held still for `RESIZE_MS`: a drag of its edge is two sizes to the shell, never one a frame. While the
+//   Controls deck slides (`moving`) it waits, and is fitted once where that ends: every row drawn again takes longer than
+//   the frames of a slide have. Sent only when its columns or rows changed and it can be drawn at all.
 // - Kept while another terminal is shown (`shown` false; `TerminalScreen.tsx` keeps the last few, `panes.ts`): still
 //   written to, drawn and fitted again only as it is shown, and its shell told this pane's size again then: another
 //   device may have given it its own meanwhile. What Find marked in it goes as it does.
@@ -38,6 +39,7 @@ import { the } from "../sync";
 import { Ic } from "../ui";
 import { takeCopies } from "./clipboard";
 import { copyText, readClipboardText } from "../clipboard";
+import { blinking, steadySheets } from "./domRows";
 import { muteHostQueries, stripHostReplies, typedOnly } from "./hostReplies";
 import { NO_MODS, ViewerInput, anyMod, binaryBytes, fromBase64, inputPieces, keyBytes, sizeToSend, textBytes, withModifiers } from "./input";
 import type { Mods, NamedKey } from "./input";
@@ -53,7 +55,7 @@ import type { HeldEvent } from "./registry";
 import { paletteKey, terminalPalette } from "../appearance/active";
 import { prefsInForce } from "../appearance/store";
 
-/** How long a pane's size is still before it is fitted and sent once more; its first change is at once. */
+/** How long a pane's size is still before it is fitted and sent once more; its first change is in the frame that makes it. */
 export const RESIZE_MS = 32;
 /** The keyboard still up this long after it was asked away (`inputmode="none"`): the focus is let go for it to go. */
 export const KEYS_GONE_MS = 300;
@@ -103,10 +105,20 @@ export interface ViewApi {
   clearSelection(): void;
   /** The rows on screen, as text. */
   screenText(): string;
-  /** How far down its pane the cursor's line ends, in px. */
-  cursorFoot(): number;
+  /**
+   * What goes with the Controls deck: its rows, how far up they stand now and will once it has `by` px less room, in px.
+   * `null`: the deck is on its way down, and the pane has all of its room again already.
+   */
+  slides(by: number | null): Slid | null;
   /** Asked for again now, its machine away. */
   reconnect(): void;
+}
+
+/** Rows on their way from where they stand to where they will, in px up. */
+export interface Slid {
+  x: HTMLElement;
+  from: number;
+  to: number;
 }
 
 /** iOS and iPadOS, the app's web view or Safari (an iPad says it is a Mac, with a touch screen). */
@@ -128,6 +140,10 @@ export function TerminalView(props: {
   quiet: boolean;
   /** False while the Controls deck stands in the keyboard's place. */
   letters: boolean;
+  /** The Controls deck is on its way up or down: the pane's size is not yet what it will be. */
+  moving?: boolean;
+  /** The page's Offline bar is up, over some of its room: a shell can't be told of another size until it goes. */
+  offline?: boolean;
   /** What the next key typed goes with, from the bar and the deck: spent as it is read. */
   takeMods?: () => Mods;
   onActive?: () => void;
@@ -221,14 +237,54 @@ export function TerminalView(props: {
   // wraps its lines again itself. Written straight into a narrower pane, a prompt the shell had drawn over in place
   // (each time its window changed) wrapped onto a second row and was left behind, once for each redraw.
   const fitting = new LateFit();
+  /** The room it was last fitted to, on which screen: the same again, and its cells no other, there is nothing to measure. */
+  let fitted = "";
+  /** Its cells may be another size (its type, what draws it): measured again, whatever its room. */
+  const refit = () => (fitted = "");
+  /**
+   * Offline, it keeps its size. Its shell would never hear of another, nor, given its own again once the line is back,
+   * have anything to draw again: the lines xterm.js had dropped as it shrank, a full-screen program's last ones, would
+   * be missing until its next resize. Only a shell's lines wrap to another width all the same.
+   */
+  const holding = () => !!term && !!untrack(() => props.offline) && (term.buffer.active.type === "alternate" || fit?.proposeDimensions()?.cols === term.cols);
+  /** How far up its rows stand in a pane that has less room than they take. */
+  let lifted = 0;
+  /** How far up they stand in `room` px: whole rows, as many as bring the last one written, or the cursor's, into it. */
+  const liftFor = (room: number): number => {
+    const el = host?.querySelector<HTMLElement>(".xterm-screen");
+    if (!term || !el) return 0;
+    const b = term.buffer.active;
+    const tall = el.clientHeight / term.rows;
+    let last = term.rows - 1;
+    // Empty rows under a shell's last line are what is let go of first; a full-screen program's rows are all its own.
+    if (b.type === "normal") while (last > b.baseY + b.cursorY - b.viewportY && !b.getLine(b.viewportY + last)?.translateToString(true)) last--;
+    return Math.max(0, Math.ceil((el.offsetTop + (last + 1) * tall - room) / tall - 0.01)) * tall;
+  };
+  const place = () => {
+    if ((!lifted && !untrack(() => props.offline)) || !term?.element || !host?.clientHeight) return;
+    const to = holding() ? liftFor(host.clientHeight) : 0;
+    if (to === lifted) return;
+    lifted = to;
+    term.element.style.translate = to ? `0 ${-to}px` : "";
+  };
   /** The pane fitted, and its size sent when it changed. */
   const fitNow = () => {
-    if (!fitting.may) return;
+    if (!fitting.may || untrack(() => props.moving)) return;
     if (!term || !fit || !host || host.clientWidth === 0 || host.clientHeight === 0) return;
-    try {
-      fit.fit();
-    } catch {
-      return;
+    place();
+    if (holding()) return;
+    const room = `${host.clientWidth} ${host.clientHeight} ${window.devicePixelRatio}`;
+    if (room !== fitted) {
+      const { cols, rows } = term;
+      const on = finding ? term.getSelectionPosition() : undefined;
+      try {
+        fit.fit();
+      } catch {
+        return;
+      }
+      fitted = room;
+      // xterm.js lets the selection go when the rows change, and Find, looking again from none, would go to the last match.
+      if (on && term.rows !== rows && term.cols === cols) term.select(on.start.x, on.start.y, (on.end.y - on.start.y) * cols + on.end.x - on.start.x);
     }
     const want = sizeToSend(sent, { cols: term.cols, rows: term.rows });
     if (!want || !watch.on || !mayType()) return;
@@ -237,10 +293,28 @@ export function TerminalView(props: {
     void the().terminalResize({ node, terminalId: id, cols: want.cols, rows: want.rows }).catch(() => undefined);
   };
   let fitTimer: ReturnType<typeof setTimeout> | undefined;
-  /** At once on the first change, then once it has held still. */
-  const fitSoon = () => {
+  let fitFrame = 0;
+  /** Fitted since its room began to change. */
+  let first = false;
+  const fitFirst = () => {
+    cancelAnimationFrame(fitFrame);
+    if (first) return;
+    first = true;
+    fitNow();
+  };
+  /**
+   * At the first change, then once it has held still; once the deck stands still, while it slides. `laidOut`: the page
+   * says so having laid itself out, and it is measured there and then (a new shell waits for its size). Else on the next
+   * frame, unless that has been said by then: asked for sooner, the page is laid out once more for it.
+   */
+  const fitSoon = (laidOut = false) => {
+    if (untrack(() => props.moving)) return;
     if (fitTimer !== undefined) clearTimeout(fitTimer);
-    else fitNow();
+    else {
+      first = false;
+      if (!laidOut) fitFrame = requestAnimationFrame(fitFirst);
+    }
+    if (laidOut) fitFirst();
     fitTimer = setTimeout(() => ((fitTimer = undefined), fitNow()), RESIZE_MS);
   };
 
@@ -252,6 +326,7 @@ export function TerminalView(props: {
     if (term && document.fonts?.check?.(face)) {
       if (term.options.fontFamily === family) return;
       term.options.fontFamily = family;
+      refit();
       return fitNow();
     }
     void document.fonts?.load?.(face).then(() => {
@@ -259,23 +334,52 @@ export function TerminalView(props: {
       // Measured again: xterm.js passes over an option set to what it already is, so it is set away and back.
       term.options.fontFamily = "monospace";
       term.options.fontFamily = family;
+      refit();
       fitNow();
     }, () => undefined);
   };
 
   // Find marks the match it is on with the selection, which xterm.js paints over the match's own colour; the keyboard is
-  // in the find bar then, so it is the unfocused selection's colour that shows. Blue while finding, or it reads as any
-  // other match.
+  // in the find bar then, or back in the shell. Blue while finding, or it reads as any other match, its word in the
+  // ground's colour: the shell's own on that blue is hard to read.
   let finding = false;
+  // Kept out of sight, it keeps the ground it had: Split put away and asked for again draws nothing over.
+  const quiet = createMemo<boolean>((was) => (props.shown ? props.quiet : was === true));
   const colors = (): ITheme => {
-    const t = termColors(props.mode, props.quiet, terminalPalette());
+    const t = termColors(props.mode, quiet(), terminalPalette());
     // Ended, nothing is typed into it: no cursor waits there.
-    return { ...t, ...(finding ? { selectionInactiveBackground: findColors(props.mode, terminalPalette()).active } : {}), ...(pane().exited ? { cursor: t.background } : {}) };
+    const on = findColors(props.mode, terminalPalette()).active;
+    return { ...t, ...(finding ? { selectionBackground: on, selectionInactiveBackground: on, selectionForeground: t.background } : {}), ...(pane().exited ? { cursor: t.background } : {}) };
   };
   const markFinding = (on: boolean) => {
     if (finding === on || !term) return;
     finding = on;
     term.options.theme = colors();
+  };
+
+  type Mark = { marker: { isDisposed: boolean }; options: { backgroundColor?: string } };
+  const markOf = (t: Terminal) => [...(t as unknown as { _core: { _decorationService: { decorations: Iterable<Mark> } } })._core._decorationService.decorations].filter((d) => !d.marker.isDisposed);
+  /** What Find last looked for here, and its options as the add-on has them, in the colours of now. */
+  let sought: { q: string; opts: Parameters<ViewApi["find"]>[1] } | null = null;
+  const findOptions = (opts: Parameters<ViewApi["find"]>[1]) => {
+    const marks = findColors(props.mode, terminalPalette());
+    return {
+      caseSensitive: opts.caseSensitive,
+      regex: opts.regex,
+      decorations: {
+        matchBackground: marks.match,
+        activeMatchBackground: marks.active,
+        matchOverviewRuler: marks.lane,
+        activeMatchColorOverviewRuler: marks.activeLane,
+      },
+    };
+  };
+  /** The matches marked again in the colours of now, on the one it was on and with nothing scrolled, as the add-on does
+   *  it itself after a resize (its third argument is left out of its types). */
+  const markAgain = () => {
+    if (!finding || !search || !sought) return;
+    search.clearDecorations();
+    (search.findPrevious as (q: string, o: object, how: { noScroll: boolean }) => boolean).call(search, sought.q, { ...findOptions(sought.opts), incremental: true }, { noScroll: true });
   };
 
   /** The focus let go for the keyboard to go, and to be taken again in a moment (`allowLetters`). */
@@ -296,7 +400,8 @@ export function TerminalView(props: {
     const ta = term?.textarea;
     if (!term || !ta) return;
     // With no keyboard to say so, the cursor still says where the keys go.
-    term.options.cursorInactiveStyle = on ? "outline" : "bar";
+    const style = on ? "outline" : "bar";
+    if (term.options.cursorInactiveStyle !== style) term.options.cursorInactiveStyle = style;
     if (on) return ta.removeAttribute("inputmode");
     ta.inputMode = "none";
     const letGo = () => {
@@ -330,22 +435,38 @@ export function TerminalView(props: {
     // The layer links are drawn on is a canvas too, with a context of another kind (null here).
     for (const c of drawn) c.getContext("webgl2")?.getExtension("WEBGL_lose_context")?.loseContext();
   };
+  /** What the page draws it with was made out of sight, and has not been shown since. */
+  let unmeasured = untrack(() => !props.shown);
+  /** Drawn by the page from here on: by sheets of its own, in cells of another width than WebGL's. */
+  const byPage = () => {
+    if (!term) return;
+    if (host) steadySheets(host);
+    refit();
+    if (untrack(() => props.shown)) fitSoon();
+    else unmeasured = true;
+  };
   /** WebGL on a desktop; WebKit's touch devices keep the DOM renderer, as does a pane whose context was lost. */
   const drawByGl = (on: boolean) => {
     if (!term || on === !!gl || isAppleTouch()) return;
     const was = gl;
-    if (!on) return withoutGl(() => was?.dispose());
+    if (!on) {
+      withoutGl(() => was?.dispose());
+      return byPage();
+    }
     try {
       const made = new WebglAddon();
       made.onContextLoss(() => {
         if (gl === made) gl = null;
         made.dispose();
+        byPage();
       });
       term.loadAddon(made);
       gl = made;
     } catch {
       // No WebGL2 here: the DOM renderer draws it. Made while the pane was out of sight it measured every letter as
-      // nothing: measured again.
+      // nothing: measured again, the first time it is shown.
+      if (!unmeasured) return;
+      unmeasured = false;
       const family = term.options.fontFamily;
       term.options.fontFamily = "monospace";
       term.options.fontFamily = family;
@@ -391,23 +512,13 @@ export function TerminalView(props: {
     },
     find(q, opts, back) {
       if (!search) return;
-      markFinding(!!q);
-      const marks = findColors(props.mode, terminalPalette());
-      const o = {
-        caseSensitive: opts.caseSensitive,
-        regex: opts.regex,
-        decorations: {
-          matchBackground: marks.match,
-          activeMatchBackground: marks.active,
-          matchOverviewRuler: marks.lane,
-          activeMatchColorOverviewRuler: marks.activeLane,
-        },
-      };
-      if (!q) return search.clearDecorations();
-      if (back) search.findPrevious(q, o);
-      else search.findNext(q, o);
+      const o = findOptions(opts);
+      sought = { q, opts };
+      if (!q) return void (search.clearDecorations(), markFinding(false));
+      // Its colours given only where there is a match to show in them: another theme has every row drawn again.
+      markFinding(back ? search.findPrevious(q, o) : search.findNext(q, o));
     },
-    clearFind: () => (search?.clearDecorations(), markFinding(false)),
+    clearFind: () => ((sought = null), search?.clearDecorations(), markFinding(false)),
     send: (keys, mods = NO_MODS) => typeKeys(withModifiers(keys, mods)),
     press(name, mods = NO_MODS) {
       if (mods.shift && (name === "PgUp" || name === "PgDn")) return term?.scrollPages(name === "PgUp" ? -1 : 1);
@@ -424,13 +535,23 @@ export function TerminalView(props: {
     clear: () => term?.clear(),
     selection: () => term?.getSelection() ?? "",
     selectAll: () => term?.selectAll(),
-    clearSelection: () => term?.clearSelection(),
+    // None: xterm.js would draw every row again all the same.
+    clearSelection: () => void (term?.hasSelection() && term.clearSelection()),
     screenText: rowsText,
-    cursorFoot() {
+    slides(by) {
       const el = host?.querySelector<HTMLElement>(".xterm-screen");
-      if (!term || !el) return 0;
+      if (!term?.element || !host || !el) return null;
+      const room = host.clientHeight - (by ?? 0);
+      const at = { x: term.element, from: lifted };
+      if (holding()) return { ...at, to: liftFor(room) };
       const b = term.buffer.active;
-      return el.offsetTop + ((b.baseY + b.cursorY + 1 - b.viewportY) * el.clientHeight) / Math.max(1, term.rows);
+      const tall = el.clientHeight / term.rows;
+      // Up: only as far as the line the cursor is on needs.
+      if (by !== null) return { ...at, to: Math.max(0, Math.min(by, el.offsetTop + (b.baseY + b.cursorY + 1 - b.viewportY) * tall - room)) };
+      // Down: its shell on the last of its rows, it takes back as many from its scrollback as there is room for.
+      if (b.cursorY !== term.rows - 1 || !fitting.may) return { ...at, to: 0 };
+      const more = (fit?.proposeDimensions()?.rows ?? 0) - term.rows;
+      return { ...at, to: -Math.max(0, Math.min(more, b.viewportY)) * tall };
     },
     reconnect: () => the().terminalRetry({ node, terminalId: id }),
   };
@@ -470,8 +591,15 @@ export function TerminalView(props: {
     const uni = new Unicode11Addon();
     t.loadAddon(uni);
     t.unicode.activeVersion = "11";
-    search.onDidChangeResults((r) => props.onFindResults?.({ index: r.resultIndex, count: r.resultCount }));
+    search.onDidChangeResults((r) => {
+      // Looked for again as it says more: the first match may come only then, or the last one go.
+      if (sought?.q) markFinding(r.resultCount > 0);
+      props.onFindResults?.({ index: r.resultIndex, count: r.resultCount });
+    });
     t.open(host);
+    steadySheets(host);
+    const blink = blinking(host, () => !gl && untrack(() => props.shown));
+    const drew = t.onRender(blink.drawn);
     if (untrack(() => props.shown)) drawByGl(true);
     const unmute = muteHostQueries(t.parser);
     const uncopy = takeCopies(
@@ -623,7 +751,7 @@ export function TerminalView(props: {
     );
 
     // Not on screen it has no size, and none is asked for: fitted as it is shown.
-    const ro = new ResizeObserver(() => void ((host?.clientWidth ?? 0) > 0 && fitSoon()));
+    const ro = new ResizeObserver(() => void ((host?.clientWidth ?? 0) > 0 && (place(), fitSoon(true))));
     ro.observe(host);
     takeFont();
     fitNow();
@@ -655,7 +783,11 @@ export function TerminalView(props: {
         viewer: () => ({ id: viewer.id, last: viewer.last() }),
         replaying: () => replay.running,
         /** What Find marked in it, on screen or not; xterm.js may keep one let go of in its list (on no line, never drawn). */
-        marks: () => [...((t as unknown as { _core: { _decorationService: { decorations: Iterable<{ marker: { isDisposed: boolean } }> } } })._core._decorationService.decorations)].filter((d) => !d.marker.isDisposed).length,
+        marks: () => markOf(t).length,
+        /** The colours those marks are in. */
+        markColors: () => [...new Set(markOf(t).map((d) => d.options.backgroundColor))],
+        /** What is selected, and the colours it is drawn in. */
+        selected: () => ({ text: t.getSelection(), ground: t.options.theme?.selectionInactiveBackground, focused: t.options.theme?.selectionBackground, word: t.options.theme?.selectionForeground }),
         fgOf: (word: string) => {
           // From the bottom: the newest the word was drawn (its command line, typed above, is in the default colour).
           const b = t.buffer.active;
@@ -681,11 +813,14 @@ export function TerminalView(props: {
       flushBurst();
       finger.dispose();
       touch = null;
+      drew.dispose();
+      blink.stop();
       el.removeEventListener("paste", pasted, true);
       if (glGone !== undefined) clearTimeout(glGone);
       selected.dispose();
       if (keysGone !== undefined) clearTimeout(keysGone);
       if (fitTimer !== undefined) clearTimeout(fitTimer);
+      cancelAnimationFrame(fitFrame);
       fitting.clearLate();
       ro.disconnect();
       hold.release();
@@ -710,10 +845,15 @@ export function TerminalView(props: {
   const onChange = <T,>(value: () => T, fn: (now: T) => void, opts?: { defer: true }) => createEffect(createMemo(value), (now) => fn(now), opts);
   // The page's mode, the pane the keyboard is in, whether it ended, and the member's type size, as they change.
   onChange(
-    () => `${props.mode} ${props.quiet} ${!!pane().exited} ${terminalPalette().id} ${paletteKey()}`,
+    () => `${props.mode} ${quiet()} ${!!pane().exited} ${terminalPalette().id} ${paletteKey()}`,
     () => {
       if (term) term.options.theme = untrack(colors);
     },
+  );
+  onChange(
+    () => `${props.mode} ${terminalPalette().id} ${paletteKey()}`,
+    () => untrack(markAgain),
+    { defer: true },
   );
   // Remote commands turned on again: what its machine refused before is no word on now, and its size is said again.
   onChange(
@@ -730,6 +870,7 @@ export function TerminalView(props: {
     (pct) => {
       if (!term) return;
       term.options.fontSize = termPx(pct);
+      refit();
       fitSoon();
     },
   );
@@ -749,14 +890,15 @@ export function TerminalView(props: {
       if (on) {
         drawByGl(true);
         sent = null;
+        refit();
         return fitSoon();
       }
       touch?.stop();
-      if (finding) {
-        // Left marked, it would be searched again at each word it says, unseen. The match it was on is a selection.
-        api.clearFind();
-        term?.clearSelection();
-      }
+      // Left looking, it would be searched again at each word it says, unseen, and be marked as a match came, Find long
+      // closed. The match it was on is a selection.
+      const marked = finding;
+      if (sought?.q) api.clearFind();
+      if (marked) api.clearSelection();
       glGone = setTimeout(() => ((glGone = undefined), drawByGl(false)), GL_KEPT_MS);
     },
     { defer: true },
@@ -766,6 +908,19 @@ export function TerminalView(props: {
     (on) => {
       if (on) requestAnimationFrame(focus);
     },
+  );
+  // The deck where it was going: fitted to the room that leaves, in the frame that lets go of what slid (`Foot.tsx`), or
+  // its rows stood where they were before for one.
+  onChange(
+    () => !!props.moving,
+    (on) => void (on || (place(), fitSoon(true))),
+    { defer: true },
+  );
+  // The line back, and the bar gone with it: the room it had, and its size said again (`resubscribed`).
+  onChange(
+    () => !!props.offline,
+    () => (place(), fitSoon(true)),
+    { defer: true },
   );
   onChange(
     () => props.letters,
@@ -791,7 +946,7 @@ export function TerminalView(props: {
   return (
     <div
       class="tm-view"
-      style={{ "--tm-ground": termGround(props.mode, props.quiet, terminalPalette()) }}
+      style={{ "--tm-ground": termGround(props.mode, quiet(), terminalPalette()) }}
       data-active={props.active ? "" : undefined}
       data-node={node}
       data-terminal={id}

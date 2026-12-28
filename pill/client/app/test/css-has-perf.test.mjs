@@ -190,15 +190,12 @@ export function rules(css) {
 }
 
 /**
- * The frame `:has()` rules kept, by sheet and selector, each with why. The phone dock's room for the "Updating the hub…"
- * banner (shell/sync.css): a subject `:has()` keyed on the banner's own classes (`.uphr[data-at=dock] .uph`), on the
- * phone frame with the dock alone, never a thread's turns. Not this wave's to move (shell/sync.css, the sync banner).
- * And a View's page that ends in a filling split (sidebar-pages/kit.css): its `html` is the View's own iframe's, never
- * the app's document, so nothing the app appends re-tests it (held below: the app never loads kit.css as a sheet).
+ * The frame `:has()` rules kept, by sheet and selector, each with why: a View's page that ends in a filling split
+ * (sidebar-pages/kit.css): its `html` is the View's own iframe's, never the app's document, so nothing the app appends
+ * re-tests it (held below: the app never loads kit.css as a sheet). The app's own frame has none: once one was asked of
+ * it, Blink asks it again at every change under it, though the rule holds no more (the phone's dock, a Terminal's rows).
  */
 const ALLOW = new Map([
-  ["shell/sync.css  html:not([data-u-kb]):not([data-u-kb-bar=\"native\"]) .bd .app.r27.phn.dock:has(>.uphr[data-at=\"dock\"] .uph)", "phone dock: the update banner's room, keyed on .uph"],
-  ["shell/sync.css  html:not([data-u-kb]):not([data-u-kb-bar=\"native\"]) .bd .app.r27.phn.dock:not(.side):has(>.uphr[data-at=\"dock\"] .uph)", "phone dock: the update banner's room, keyed on .uph"],
   ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack]))", "a View's own iframe, not the app's document"],
   ["sidebar-pages/kit.css  html:has(.u-page > .u-split[data-fill]:not([data-stack])) body", "a View's own iframe, not the app's document"],
 ]);

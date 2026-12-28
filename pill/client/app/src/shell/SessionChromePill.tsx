@@ -22,6 +22,7 @@ import "../i18n/catalogs/en/shell";
 import { t } from "../i18n/t";
 import { drawer, openThread, phone, place } from "../route";
 import { Ic } from "../ui";
+import { inTerminal } from "../kit/terminalRows";
 import { sidebarOff } from "./SidebarResize";
 import { swipePeeking } from "./swipePeek";
 import { FAILED_WORD, chromeSessions, chromeSummary, pendingWord, popRows } from "../thread/liveSession";
@@ -308,7 +309,7 @@ export function SessionChromeHost(): JSX.Element {
   onSettled(() => {
     const el = document.querySelector(".scr.app");
     if (!el) return;
-    mo = new MutationObserver(() => on() && soon());
+    mo = new MutationObserver((records) => void (on() && !records.every(inTerminal) && soon()));
     mo.observe(el, { childList: true, subtree: true });
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(() => on() && soon());

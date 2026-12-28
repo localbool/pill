@@ -84,7 +84,7 @@ export const toLetters = async (app) => {
 export const faults = (app) => app.run(`(() => {
   const foot = document.querySelector('.tm-foot'), f = foot.getBoundingClientRect(), out = [];
   for (const b of foot.querySelectorAll('button')) {
-    if (b.closest('[data-off], [inert]')) continue;
+    if (b.closest('[data-stowed], [inert]')) continue;
     const r = b.getBoundingClientRect(), name = b.dataset.k || b.getAttribute('aria-label') || b.textContent;
     if (r.width < 43.99 || r.height < 43.99) out.push([name, 'small', r.width, r.height]);
     if (r.left < f.left - 0.5 || r.right > f.right + 0.5 || r.bottom > innerHeight + 0.5) out.push([name, 'out', r.left, r.right, r.bottom, innerHeight]);
@@ -93,9 +93,9 @@ export const faults = (app) => app.run(`(() => {
     if (!c || !(b === c || b.contains(c))) out.push([name, 'covered', c?.className ?? null]);
   }
   // No key under another, nor past its own track's end.
-  const boxes = [...foot.querySelectorAll('button')].filter((b) => !b.closest('[data-off], [inert]')).map((b) => [b, b.getBoundingClientRect()]);
+  const boxes = [...foot.querySelectorAll('button')].filter((b) => !b.closest('[data-stowed], [inert]')).map((b) => [b, b.getBoundingClientRect()]);
   boxes.forEach(([b, r], i) => { for (const [o, q] of boxes.slice(i + 1)) if (Math.min(r.right, q.right) - Math.max(r.left, q.left) > 0.5 && Math.min(r.bottom, q.bottom) - Math.max(r.top, q.top) > 0.5) out.push([b.dataset.k, 'over', o.dataset.k]); });
-  for (const g of foot.querySelectorAll('.tm-key-g')) if (!g.closest('[data-off], [inert]')) { const t = g.getBoundingClientRect(); for (const b of g.children) { const r = b.getBoundingClientRect(); if (r.left < t.left - 0.5 || r.right > t.right + 0.5) out.push([b.dataset.k, 'past its track', r.right, t.right]); } }
+  for (const g of foot.querySelectorAll('.tm-key-g')) if (!g.closest('[data-stowed], [inert]')) { const t = g.getBoundingClientRect(); for (const b of g.children) { const r = b.getBoundingClientRect(); if (r.left < t.left - 0.5 || r.right > t.right + 0.5) out.push([b.dataset.k, 'past its track', r.right, t.right]); } }
   for (const e of [foot, ...foot.querySelectorAll('div')]) if (e.scrollWidth > e.clientWidth + 1) out.push([e.className, 'scrolls', e.scrollWidth, e.clientWidth]);
   if (document.documentElement.scrollWidth > innerWidth) out.push(['page', 'scrolls']);
   return out;

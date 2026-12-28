@@ -438,7 +438,7 @@ html[data-u-at="phone"][data-u-kb-bar="native"] {
   height: 100%;
 }
 /* A page with a foot (`foot`): the foot under the body, outside what scrolls, so nothing is drawn under it. */
-.u-page:has(> .u-pfoot) {
+.u-page:not(:where(.tm-page)):has(> .u-pfoot) {
   grid-template-rows: auto minmax(0, 1fr) auto;
 }
 .u-pfoot {

@@ -2,7 +2,7 @@
 // project's own capsule comes in shut, turning once as it is set down, says what shipped, and goes home to its project.
 // It takes nothing from the page and leaves nothing behind.
 
-import { Show, createEffect, createSignal, onSettled, untrack } from "solid-js";
+import { Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Stage, prepare } from "./stage";
@@ -17,7 +17,7 @@ import { axis, mul } from "./math";
 import { crafted, markCrafted } from "./which";
 import { homePlace, nod } from "./rail";
 import { the, useRowsLoaded } from "../sync";
-import { go } from "../route";
+import { go, place } from "../route";
 import { str } from "../ui";
 
 export interface Ship {
@@ -55,8 +55,10 @@ function Hears(): JSX.Element {
 }
 /** Mounted once with the frame: hears an outcome finish, where capsules are on, and shows it. */
 export function ShipHost(): JSX.Element {
-  createEffect(crafted, (on) => {
-    markCrafted(on);
+  createEffect(crafted, (on) => markCrafted(on));
+  // Never while the Terminal is on screen: what it measures holds the page for as long as it draws (seconds, with no GPU),
+  // and a key typed meanwhile waits. It is made ready once that is left.
+  createEffect(createMemo(() => crafted() && place().screen.kind !== "terminal"), (on) => {
     // Once the app is up and still, so the first capsule asked for is there at once.
     if (!on || less()) return;
     const idle = globalThis.requestIdleCallback as typeof requestIdleCallback | undefined;

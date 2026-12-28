@@ -1752,13 +1752,14 @@ export const UUX_EXPR = String.raw`(() => {
   const out = [];
   const said = new Set();
   const say = (rule, key, detail) => { const k = rule + '|' + key; if (said.has(k)) return; said.add(k); out.push({ rule, key, detail }); };
-  // Hidden: by its own style or an ancestor's (display, visibility, opacity 0, clipped away whole for a screen reader).
+  // Hidden: by its own style or an ancestor's (display, visibility, opacity 0, clipped away whole for a screen reader, or kept
+  // laid out and not drawn, content-visibility: hidden on what holds it).
   const hid = new Map();
   const hiddenUp = (el) => {
     if (!el || el === document.documentElement || el === document) return false;
     if (hid.has(el)) return hid.get(el);
     const s = getComputedStyle(el);
-    const v = s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0 || /^inset\(50%(?:\s+50%){0,3}\)$/.test(s.clipPath) || hiddenUp(el.parentElement);
+    const v = s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0 || /^inset\(50%(?:\s+50%){0,3}\)$/.test(s.clipPath) || (el.parentElement && getComputedStyle(el.parentElement).contentVisibility === 'hidden') || hiddenUp(el.parentElement);
     hid.set(el, v);
     return v;
   };
@@ -2101,7 +2102,7 @@ export const GLOSSARY_FLOOR = String.raw`(() => {
     if (!el || el === document.documentElement || el === document) return false;
     if (hid.has(el)) return hid.get(el);
     const s = getComputedStyle(el);
-    const v = s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0 || /^inset\(50%(?:\s+50%){0,3}\)$/.test(s.clipPath) || hiddenUp(el.parentElement);
+    const v = s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0 || /^inset\(50%(?:\s+50%){0,3}\)$/.test(s.clipPath) || (el.parentElement && getComputedStyle(el.parentElement).contentVisibility === 'hidden') || hiddenUp(el.parentElement);
     hid.set(el, v);
     return v;
   };
