@@ -52,7 +52,7 @@ use pill_proto::{
 };
 use serde_json::{json, Map, Value};
 
-use super::{kind, opt_text, owner_only, pair_node, plan_profile, plan_run_for_tier, target_of, Entry, ANSWER_GRACE};
+use super::{kind, opt_text, owner_only, pair_node, plan_profile, plan_run_for_tier, target_of, Entry, Planned, ANSWER_GRACE};
 use crate::way_in::WayIn;
 
 /// The catalog id of Stripe Link.
@@ -392,6 +392,9 @@ struct Watch {
     ask: Option<AskId>,
     outward: Option<OutwardActionId>,
     profile: Option<IntegrationProfileRow>,
+    /// What it is asked after under: with no profile, the connection it was
+    /// made under, never one connected since.
+    planned: Planned,
     node: NodeId,
     deadline: Instant,
     /// Counts each follow started, so an older task stops.
@@ -431,6 +434,9 @@ impl SpendWatchRegistry {
             kept.said = watch.said.or(kept.said.take());
             kept.sent = watch.sent.or(kept.sent.take());
             kept.deadline = kept.deadline.max(watch.deadline);
+            // Asked after as the call that just reached it was: the connection
+            // or profile it was first made under may be gone since.
+            (kept.profile, kept.planned, kept.node) = (watch.profile, watch.planned, watch.node);
             return Some((kept.epoch, false));
         }
         if watches.len() >= SPEND_WATCH_MOST {
@@ -496,7 +502,7 @@ pub fn registry() -> &'static SpendWatchRegistry {
 /// Inbox ask: `pill_outward_id`, `pill_ask_id`, `pill_auto_resume` (only
 /// with an ask to settle). Nothing for any other call, and nothing when it
 /// failed: what follows never fails the run.
-pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&IntegrationProfileRow>, node: &NodeId, argv: &[String], out: &IntegrationRunOutput) -> Map<String, Value> {
+pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&IntegrationProfileRow>, planned: &Planned, node: &NodeId, argv: &[String], out: &IntegrationRunOutput) -> Map<String, Value> {
     let mut extra = Map::new();
     let Some(call) = spend_call(argv) else { return extra };
     if out.exit_code != Some(0) {
@@ -518,7 +524,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
             extra.insert("pill_outward_id".into(), json!(id));
         }
         if outward_status(&request.status) == OutwardActionStatus::Open {
-            let denied = Denied { thread: thread.clone(), outward: outward.map(|(id, _)| id), profile: profile.cloned(), node: Some(node.clone()) };
+            let denied = Denied { thread: thread.clone(), outward: outward.map(|(id, _)| id), profile: profile.cloned(), planned: planned.clone(), node: Some(node.clone()) };
             spawn_denied(way, request.id.clone(), denied);
         } else {
             let merchant = request.merchant_name.clone();
@@ -551,6 +557,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
             ask: ask.clone(),
             outward: outward.as_ref().map(|(id, _)| id.clone()),
             profile: profile.cloned(),
+            planned: planned.clone(),
             node: node.clone(),
             deadline: deadline(request.expires_at, way.clock.now()),
             epoch: 0,
@@ -894,7 +901,7 @@ struct Checked {
 async fn check_once(way: &WayIn, id: &str, watch: &Watch) -> Result<Checked, String> {
     let entry = way.custom_plugins.for_agents().get(INTEGRATION).cloned().ok_or("Stripe Link is not in the catalog")?;
     let argv: Vec<String> = ["spend-request", "retrieve", id, "--format", "json"].iter().map(|w| (*w).to_owned()).collect();
-    let out = run(way, &entry, watch.profile.as_ref(), &watch.node, CapabilityTier::ReadOnly, &argv).await?;
+    let out = run(way, &entry, watch.profile.as_ref(), &watch.planned, &watch.node, CapabilityTier::ReadOnly, &argv).await?;
     if out.exit_code != Some(0) {
         return Err("the check did not run".into());
     }
@@ -925,6 +932,7 @@ struct Denied {
     thread: ThreadId,
     outward: Option<OutwardActionId>,
     profile: Option<IntegrationProfileRow>,
+    planned: Planned,
     node: Option<NodeId>,
 }
 
@@ -976,7 +984,7 @@ pub async fn answered_in_inbox(way: &WayIn, ask: &AskId) {
     if outward.as_ref().is_some_and(|(_, status)| *status == OutwardActionStatus::Cancelled) {
         return;
     }
-    let denied = Denied { thread, outward: outward.map(|(id, _)| id), profile: found.profile, node: found.node };
+    let denied = Denied { thread, outward: outward.map(|(id, _)| id), profile: found.profile, planned: found.planned, node: found.node };
     denied_in_inbox(way, &denied, &found.id).await;
 }
 
@@ -989,7 +997,7 @@ async fn denied_in_inbox(way: &WayIn, denied: &Denied, id: &str) -> bool {
     let cancelled = match (entry, &denied.node) {
         (Some(entry), Some(node)) => {
             let argv: Vec<String> = ["spend-request", "cancel", id, "--format", "json"].iter().map(|w| (*w).to_owned()).collect();
-            match run(way, &entry, denied.profile.as_ref(), node, CapabilityTier::Standard, &argv).await {
+            match run(way, &entry, denied.profile.as_ref(), &denied.planned, node, CapabilityTier::Standard, &argv).await {
                 Ok(out) if out.exit_code == Some(0) => true,
                 Ok(out) => {
                     eprintln!("pill-hub: a Stripe Link spend request denied in Inbox was not cancelled at Link: {}", error_of(&out));
@@ -1018,12 +1026,12 @@ async fn denied_in_inbox(way: &WayIn, denied: &Denied, id: &str) -> bool {
 
 /// One run of Stripe Link on a profile's machine at `tier`, as planned for
 /// a thread's call: its output, scrubbed there.
-async fn run(way: &WayIn, entry: &Entry, profile: Option<&IntegrationProfileRow>, node: &NodeId, tier: CapabilityTier, argv: &[String]) -> Result<IntegrationRunOutput, String> {
+async fn run(way: &WayIn, entry: &Entry, profile: Option<&IntegrationProfileRow>, planned: &Planned, node: &NodeId, tier: CapabilityTier, argv: &[String]) -> Result<IntegrationRunOutput, String> {
     let slug = profile.map_or_else(|| pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
-    let planned = plan_profile(entry, profile, plan_run_for_tier(entry, &slug, tier, argv)?)?;
+    let spec = plan_profile(entry, profile, plan_run_for_tier(entry, &slug, tier, argv)?)?;
     let files = way.files().ok_or("the hub is still starting: retry")?;
-    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
-    match files.integration_for_profile(node, profile.map(|row| &row.id), op, Duration::from_millis(RUN_MS) + ANSWER_GRACE).await? {
+    let op = IntegrationOp::Exec { run: spec, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+    match files.integration_planned(node, planned, op, Duration::from_millis(RUN_MS) + ANSWER_GRACE).await? {
         IntegrationResult::Ran(out) => Ok(out),
         IntegrationResult::Refused { reason } => Err(reason),
         other => Err(format!("the machine answered something else: {}", kind(&other))),
@@ -1072,7 +1080,7 @@ async fn profile_wallet(way: &WayIn, entry: &Entry, connection: Option<&Integrat
             None => ("offline", Some("no machine keeps this Link account".to_owned()), Vec::new()),
             Some(node) => {
                 let argv: Vec<String> = ["payment-methods", "list", "--format", "json"].iter().map(|w| (*w).to_owned()).collect();
-                match run(way, entry, Some(row), &node, CapabilityTier::Admin, &argv).await {
+                match run(way, entry, Some(row), &Planned::Profile(row.id.clone()), &node, CapabilityTier::Admin, &argv).await {
                     Err(why) if why.contains(" is away") => ("offline", None, Vec::new()),
                     Err(why) => ("error", plain(Some(&why.chars().take(ERROR_MOST).collect::<String>()), ERROR_MOST), Vec::new()),
                     Ok(ran) if ran.exit_code != Some(0) && signed_out(&ran) => ("expired", None, Vec::new()),
@@ -1190,7 +1198,7 @@ async fn wallet_update(way: &WayIn, actor: &Actor, args: &Value) -> Result<Appli
         Some(_) => return Err(Rejected::invalid("`is_default` is true or false")),
     };
     let argv = update_argv(&id, nickname.as_deref(), is_default)?;
-    let ran = run(way, &target.entry, Some(&row), &target.node, CapabilityTier::Admin, &argv).await.map_err(|error| Rejected::Failed { error })?;
+    let ran = run(way, &target.entry, Some(&row), &Planned::Profile(row.id.clone()), &target.node, CapabilityTier::Admin, &argv).await.map_err(|error| Rejected::Failed { error })?;
     if ran.exit_code != Some(0) {
         return Err(Rejected::Failed { error: error_of(&ran) });
     }
@@ -1249,7 +1257,7 @@ async fn spend_check(way: &WayIn, actor: &Actor, args: &Value) -> Result<Applied
         let open = outward.as_ref().is_none_or(|(_, status)| *status == OutwardActionStatus::Open);
         let mut status = "denied";
         if open {
-            let denied = Denied { thread: watch.thread.clone(), outward: outward.map(|(id, _)| id), profile: watch.profile.clone(), node: Some(watch.node.clone()) };
+            let denied = Denied { thread: watch.thread.clone(), outward: outward.map(|(id, _)| id), profile: watch.profile.clone(), planned: watch.planned.clone(), node: Some(watch.node.clone()) };
             if denied_in_inbox(way, &denied, &id).await {
                 status = "cancelled";
             }
@@ -1283,6 +1291,7 @@ struct FromAsk {
     thread: Option<ThreadId>,
     profile: Option<IntegrationProfileRow>,
     profile_gone: bool,
+    planned: Planned,
     node: Option<NodeId>,
     card_label: Option<String>,
     merchant: String,
@@ -1312,7 +1321,8 @@ fn from_ask(store: &pill_record::SqliteStore, ask: &AskId, said: Option<&str>) -
         None => (None, false),
     };
     let node = if profile_gone { None } else { pair_node(connection.as_ref(), profile.as_ref()) };
-    Ok(Some(FromAsk { id, member: member_said(&row), ask: row.id, thread: row.thread, profile, profile_gone, node, card_label, merchant }))
+    let planned = Planned::of(profile.as_ref(), connection.as_ref());
+    Ok(Some(FromAsk { id, member: member_said(&row), ask: row.id, thread: row.thread, profile, profile_gone, planned, node, card_label, merchant }))
 }
 
 /// A request no watch follows (the hub restarted, or its time ran out):
@@ -1329,7 +1339,7 @@ async fn recovered(way: &WayIn, ask: Option<&AskId>, said: Option<&str>) -> Resu
     let thread = found.thread.ok_or_else(|| Rejected::invalid("that ask is no thread's"))?;
     let node = found.node.ok_or_else(|| Rejected::invalid("no machine keeps the Link account that request was made with"))?;
     let merchant = Some(found.merchant).filter(|m| !m.trim().is_empty());
-    let watch = Watch { thread, ask: Some(found.ask), outward: None, profile: found.profile, node, deadline: Instant::now() + SPEND_POLL_EVERY, epoch: 0, card_label: found.card_label, merchant, said: None, sent: None };
+    let watch = Watch { thread, ask: Some(found.ask), outward: None, profile: found.profile, planned: found.planned, node, deadline: Instant::now() + SPEND_POLL_EVERY, epoch: 0, card_label: found.card_label, merchant, said: None, sent: None };
     Ok((found.id, watch, found.member))
 }
 
@@ -1517,6 +1527,7 @@ mod tests {
             ask: None,
             outward: None,
             profile: None,
+            planned: Planned::Unconnected,
             node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
             deadline: Instant::now() + Duration::from_secs(60),
             epoch: 0,

@@ -43,12 +43,12 @@ use pill_plugin::integration::{AdapterConflictMatch, AdapterMode, ArgEncoding, A
 use pill_proto::integrations_exec::{IntegrationOp, IntegrationResult, IntegrationRunSpec};
 use pill_proto::view_contracts::{row_id, ContractOp, ContractSpec, ViewContractErrorCode};
 use pill_proto::{
-    resolve_integration_access, CapabilityTier, Compartment, EffectiveIntegrationAccess, EffectiveRuntime, IntegrationAccessPolicy, IntegrationAccessView, IntegrationConnectionRow, IntegrationPlace, IntegrationProfileId, IntegrationProfileRow, IntegrationWork, NodeId,
+    resolve_integration_access, CapabilityTier, Compartment, EffectiveIntegrationAccess, EffectiveRuntime, IntegrationAccessPolicy, IntegrationAccessView, IntegrationConnectionId, IntegrationConnectionRow, IntegrationPlace, IntegrationProfileId, IntegrationProfileRow, IntegrationWork, NodeId,
     Project, ProjectId, ReachCtx, Reaching, RuntimeScope, ViewContractMode,
 };
 use serde_json::{json, Map, Value};
 
-use crate::integrations::{Catalog, Entry};
+use crate::integrations::{Catalog, Entry, Planned};
 use crate::record::Record;
 use crate::remote_mcp::RemoteMcpTokenStore;
 
@@ -75,7 +75,8 @@ pub type Running = Pin<Box<dyn Future<Output = Result<AdapterOutput, ExecFailure
 #[derive(Clone, Debug, PartialEq)]
 pub enum AdapterCall {
     /// A run of the integration's program on its hosting machine.
-    Cli { integration: String, profile: Option<IntegrationProfileId>, host: NodeId, run: Box<IntegrationRunSpec>, writes: bool, conflict: Option<AdapterConflictMatch> },
+    /// `connection_id`: what it runs under where it has no profile.
+    Cli { integration: String, profile: Option<IntegrationProfileId>, connection_id: IntegrationConnectionId, host: NodeId, run: Box<IntegrationRunSpec>, writes: bool, conflict: Option<AdapterConflictMatch> },
     /// A call of one MCP tool: a `stdio_mcp` server's on its hosting
     /// machine (`host`), a `remote_mcp` one's by the hub (`host` none), at
     /// the View's own `tier`, its input schema pinned.
@@ -192,11 +193,12 @@ impl AdapterExecutor for LiveExecutor {
             let writes = call.writes();
             let lost = if writes { ExecFailure::Ambiguous } else { ExecFailure::NotRun };
             match call {
-                AdapterCall::Cli { profile, host, run, conflict, .. } => {
+                AdapterCall::Cli { profile, connection_id, host, run, conflict, .. } => {
                     let files = files.ok_or(ExecFailure::NotRun)?;
                     let op = IntegrationOp::Exec { run: *run, timeout_ms: ADAPTER_TIMEOUT_MS, max_output_bytes: ADAPTER_OUTPUT_MOST, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
                     let started = std::time::Instant::now();
-                    let answered = files.integration_for_profile(&host, profile.as_ref(), op, Duration::from_millis(ADAPTER_TIMEOUT_MS) + crate::integrations::ANSWER_GRACE).await;
+                    let planned = profile.map_or(Planned::Connection(connection_id), Planned::Profile);
+                    let answered = files.integration_planned(&host, &planned, op, Duration::from_millis(ADAPTER_TIMEOUT_MS) + crate::integrations::ANSWER_GRACE).await;
                     match answered {
                         // A provider's own error envelope on a clean exit,
                         // where the adapter names one.
@@ -462,7 +464,7 @@ pub struct IntegrationOption {
     pub profile: Option<IntegrationProfileRow>,
     pub access: EffectiveIntegrationAccess,
     /// Its connection's id (a profile-less `stdio_mcp` server is keyed by it).
-    pub connection_id: String,
+    pub connection_id: IntegrationConnectionId,
     /// The machine it runs on: a CLI's or a `stdio_mcp` server's; none for
     /// a `remote_mcp` server, which the hub calls itself.
     pub host: Option<NodeId>,
@@ -643,7 +645,7 @@ pub fn options_in(store: &pill_record::SqliteStore, catalog: &Catalog, project: 
             let would_write = slot_mode == ViewContractMode::ReadWrite && adapter.mode == AdapterMode::ReadWrite && write_tier.is_some();
             let writes = would_write && write_tier.is_some_and(|need| tier >= need);
             let step_up = would_write && !writes && profile.is_some_and(|p| p.capability_tier < write_tier.unwrap_or(CapabilityTier::Standard));
-            options.push(IntegrationOption { entry: entry.clone(), adapter: adapter.clone(), profile: profile.cloned(), access, connection_id: connection.id.to_string(), host, tier, writes, step_up, proxy_allowed, host_os });
+            options.push(IntegrationOption { entry: entry.clone(), adapter: adapter.clone(), profile: profile.cloned(), access, connection_id: connection.id.clone(), host, tier, writes, step_up, proxy_allowed, host_os });
         }
     }
     Ok((options, connectable))
@@ -718,7 +720,7 @@ pub fn plan_call(option: &IntegrationOption, op: &ContractOp, inputs: &Map<Strin
             run.proxied = true;
             crate::integrations::proxied_path_check_for_os(&run, option.host_os.as_deref()).map_err(|_| ViewContractErrorCode::Invalid)?;
             run.env_defaults.insert("DO_NOT_TRACK".into(), "1".into());
-            Ok(AdapterCall::Cli { integration: entry.id.clone(), profile: option.profile.as_ref().map(|row| row.id.clone()), host, run: Box::new(run), writes, conflict })
+            Ok(AdapterCall::Cli { integration: entry.id.clone(), profile: option.profile.as_ref().map(|row| row.id.clone()), connection_id: option.connection_id.clone(), host, run: Box::new(run), writes, conflict })
         }
         ContractAdapterOp::Mcp { server, tool, args, tool_schema_sha256, .. } => {
             // As its runtime runs it: a `stdio_mcp` server on its machine,
@@ -738,7 +740,7 @@ pub fn plan_call(option: &IntegrationOption, op: &ContractOp, inputs: &Map<Strin
             Ok(AdapterCall::Mcp {
                 integration: entry.id.clone(),
                 profile: option.profile.as_ref().map(|p| p.id.clone()),
-                connection_id: option.connection_id.clone(),
+                connection_id: option.connection_id.to_string(),
                 host: option.host.clone(),
                 server: server.clone(),
                 tool: tool.clone(),

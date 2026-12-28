@@ -903,10 +903,15 @@ cannot hold it there (it never runs one unconfined, and the hub says which machi
   the window server, so no window, screen or pointer; nor the clipboard, the Keychain, your settings,
   what grants permissions or what fetches certificates), and opens no device. It connects to nothing
   on the Mac but two ports Pill itself listens on. On either system it can neither signal, limit nor
-  look into any process but its own. When it ends, every process it started ends with it: on Linux the
-  kernel ends them all at once, also when Pill itself was killed; on macOS Pill looks for each until
-  there is certainly none. Until that is so, no other browser is opened for that profile, and the next
-  one never has the same folders.
+  look into any process but its own. When it ends, what it started is ended with it. On Linux the
+  kernel does that, all at once, also when Pill itself was killed. macOS has nothing of the kind: Pill
+  goes over the list of your processes again and again, tells the browser's by a mark its sandbox
+  gives them, and is done only once three lists in a row hold none of them and nothing it could not
+  tell. macOS lets it stop a process by its number alone, which another process could have been given
+  since: so Pill pauses each one first, then ends it only if its mark and the time it started are
+  still the same, and else lets it go on. Between that look and the signal macOS promises nothing.
+  Until all of that is done, no other browser is opened for that profile, and the next one never has
+  the same folders.
   No option a caller gives names another browser, proxy, program or file, and any other call of Web
   Browser from elsewhere (a cloud browser's, or one of a hub that offers none of this) reads and
   writes nothing in the folder your own runs keep their browser in. Chrome's own sandbox cannot be made inside this one and is off

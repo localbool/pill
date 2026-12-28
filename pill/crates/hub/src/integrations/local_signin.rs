@@ -191,7 +191,7 @@ async fn adopt(way: &WayIn, actor: &Actor, args: &Value) -> Result<Output, Rejec
     let files = way.files().ok_or_else(|| Rejected::Failed { error: "the hub is still starting: retry".into() })?;
     files.integration_ready(&target.node, &op).map_err(|error| Rejected::Failed { error })?;
     // The read, then the check, each bounded on the machine.
-    let answered = match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS + PAIR_STEP_MS) + ANSWER_GRACE).await {
+    let answered = match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS + PAIR_STEP_MS) + ANSWER_GRACE).await {
         Ok(answered) => answered,
         Err(error) => {
             not_known(way, &target).await;
@@ -247,7 +247,7 @@ async fn not_adopted(way: &WayIn, actor: &Actor, target: &Target, fault: LocalSi
     // A check that runs nothing (Tailscale's) proves nothing.
     let own = usable.then(|| plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).ok()).flatten().filter(|op| matches!(op, IntegrationOp::Probe { run, .. } if !run.argv.is_empty()));
     if let Some(op) = own {
-        let found = probe(way, actor, &target.node, target.planned(), op).await.unwrap_or_else(|reason| IntegrationResult::Refused { reason });
+        let found = probe(way, actor, &target.node, &target.planned, op).await.unwrap_or_else(|reason| IntegrationResult::Refused { reason });
         return checked(way, target, &found).await;
     }
     let broken = |state, transient| health::Found::Broken { state, transient, reason: why.to_owned() };

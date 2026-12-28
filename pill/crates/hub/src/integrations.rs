@@ -2095,8 +2095,8 @@ pub fn app_named(entry: &Entry, answered: IntegrationResult) -> IntegrationResul
 }
 
 /// The host's check of a profile's sign-in ([`plan_probe`]), for the owner
-/// alone, on the machine that keeps it. `profile`: the one it was planned for.
-pub async fn probe(way: &WayIn, actor: &Actor, node: &NodeId, profile: Option<&pill_proto::IntegrationProfileId>, op: IntegrationOp) -> Result<IntegrationResult, String> {
+/// alone, on the machine that keeps it. `planned`: what it was planned for.
+pub async fn probe(way: &WayIn, actor: &Actor, node: &NodeId, planned: &Planned, op: IntegrationOp) -> Result<IntegrationResult, String> {
     if !matches!(op, IntegrationOp::Probe { .. } | IntegrationOp::ExtensionPairPoll { .. }) {
         return Err("only a probe is a profile's check".into());
     }
@@ -2110,7 +2110,7 @@ pub async fn probe(way: &WayIn, actor: &Actor, node: &NodeId, profile: Option<&p
         IntegrationOp::Probe { timeout_ms, .. } => Duration::from_millis(timeout_ms.saturating_mul(2)),
         _ => Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS),
     };
-    files.integration_for_profile(node, profile, op, wait + ANSWER_GRACE).await
+    files.integration_planned(node, planned, op, wait + ANSWER_GRACE).await
 }
 
 /// What the hosting node runs for one of the manifest's own setup steps
@@ -2279,17 +2279,17 @@ pub fn plan_owner_step_for(entry: &Entry, row: Option<&IntegrationProfileRow>, s
 /// One of the manifest's own setup commands, for the owner alone, on the
 /// machine that keeps the profile.
 /// `code`: what goes in its one placeholder there, for a sign-in's second
-/// step alone ([`OwnerStep::LoginComplete`]). `profile`: the one it was
+/// step alone ([`OwnerStep::LoginComplete`]). `planned`: what it was
 /// planned for.
 #[allow(clippy::too_many_arguments)] // A step as it is run, and whose.
-pub async fn owner_step(way: &WayIn, actor: &Actor, node: &NodeId, profile: Option<&pill_proto::IntegrationProfileId>, run: IntegrationRunSpec, step: OwnerStep, code: Option<SecretString>) -> Result<IntegrationResult, String> {
+pub async fn owner_step(way: &WayIn, actor: &Actor, node: &NodeId, planned: &Planned, run: IntegrationRunSpec, step: OwnerStep, code: Option<SecretString>) -> Result<IntegrationResult, String> {
     let who = actor.clone();
     if !way.record.read(move |store| is_owner(store, &who)).await.map_err(|err| err.to_string())? {
         return Err("an integration's setup is the owner's alone".into());
     }
     let files = way.files().ok_or("the hub is still starting: retry")?;
     let op = IntegrationOp::OwnerStep { run, step, timeout_ms: EXEC_TIMEOUT_DEFAULT_MS, code };
-    files.integration_for_profile(node, profile, op, Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS) + ANSWER_GRACE).await
+    files.integration_planned(node, planned, op, Duration::from_millis(EXEC_TIMEOUT_DEFAULT_MS) + ANSWER_GRACE).await
 }
 
 /// The machine a thread's use of an integration runs on: the profile's (or
@@ -4027,8 +4027,14 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         spend_when_ready(files.integration_ready(&host, &op).map_err(confined_said), claim, &mut preflight).await?;
     }
     // Lost on the way (a timeout, the machine gone): it may have run, so the
-    // guard keeps its outcome unknown.
-    let result = files.integration_for_profile(&host, profile.as_ref().map(|row| &row.id), op, Duration::from_millis(timeout_ms) + grace).await?;
+    // guard keeps its outcome unknown. Refused here, as what it was planned
+    // for is gone: it was never sent.
+    let planned = profile.as_ref().map_or_else(|| Planned::Connection(connection_id.clone()), |row| Planned::Profile(row.id.clone()));
+    let result = match files.integration_checked_planned(&host, &planned, op, Duration::from_millis(timeout_ms) + grace).await {
+        Ok(result) => result,
+        Err(crate::files::IntegrationCallError::NotSent(why)) => return Err(preflight::refused_unsent(&mut preflight, why)),
+        Err(why) => return Err(why.into_message()),
+    };
     // Answered: its machine took what was staged as it read the order.
     if let Some(spool) = &mut staged.spool {
         spool.used();
@@ -4154,7 +4160,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
             // A Stripe Link spend request kept as an outward action and,
             // waiting on the member, an Inbox ask that settles by itself.
             if integration == stripe_link::INTEGRATION {
-                let extra = Box::pin(stripe_link::after_exec(way, thread, profile.as_ref(), &host, &argv, &out)).await;
+                let extra = Box::pin(stripe_link::after_exec(way, thread, profile.as_ref(), &planned, &host, &argv, &out)).await;
                 if let Some(map) = answer.as_object_mut() {
                     map.extend(extra);
                 }
@@ -6866,7 +6872,7 @@ async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Op
     let integration = integration.trim().to_lowercase();
     let entry = way.custom_plugins.for_owner().get(&integration).ok_or_else(|| format!("no integration `{integration}` in the catalog"))?.clone();
     let (key, named) = (integration.clone(), profile.map(str::to_owned));
-    let (node, picked, machine, shared) = way
+    let (node, picked, planned, machine, shared) = way
         .record
         .read(move |store| {
             let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == key);
@@ -6875,7 +6881,10 @@ async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Op
             // revoked one, read as a new browser's setup there (no profile).
             if let Some(on) = on {
                 return Ok(match store.find::<pill_proto::Node>(on.as_str())? {
-                    Some(n) if !n.revoked => Ok((Some(on), None, n.name, false)),
+                    Some(n) if !n.revoked => {
+                        let planned = Planned::setup(None, connection.as_ref(), &on);
+                        Ok((Some(on), None, planned, n.name, false))
+                    }
                     Some(_) => Err("that machine was removed from the workspace".to_owned()),
                     None => Err(format!("no machine `{on}` in the workspace")),
                 });
@@ -6892,7 +6901,7 @@ async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Op
             // A profile left unnamed (a new browser's setup, before its
             // profile exists) is none of them: every one on the machine counts.
             let shared = node.as_ref().is_some_and(|node| shared_on_node(connection.as_ref(), &profiles, named.as_deref().and(picked), node));
-            Ok(Ok((node, picked.cloned(), machine, shared)))
+            Ok(Ok((node, picked.cloned(), Planned::of(picked, connection.as_ref()), machine, shared)))
         })
         .await
         .map_err(|err| err.to_string())??;
@@ -6922,7 +6931,7 @@ async fn pair_step_on(way: &WayIn, actor: &Actor, integration: &str, profile: Op
         let client_on_host = proof_given(host_proof.as_ref()) && host_checked(way, &node, host_proof.clone()).await?;
         pair_gate(client_on_host, &machine)?;
     }
-    let answer = extension_pair(way, actor, &node, picked.as_ref().map(|row| &row.id), step, pair, store_url, host_proof).await?;
+    let answer = extension_pair(way, actor, &node, &planned, step, pair, store_url, host_proof).await?;
     // The node's own word that the screen is not on it, in the owner's.
     match answer {
         IntegrationResult::Refused { reason } if reason.starts_with("not_on_host") => Err(not_on_host(&machine)),
@@ -6946,10 +6955,10 @@ async fn host_checked(way: &WayIn, node: &NodeId, proof: Option<HostProof>) -> R
 /// when it cannot does the answer hold the link, which goes to the owner's
 /// screen as it is and is never kept or logged here. `store_url`: the
 /// manifest's page for [`PairStep::OpenStore`]. `host_proof` goes on to the
-/// node for the steps that need it, which checks it again. `profile`: the one
-/// it was planned for, none for a new browser's setup.
+/// node for the steps that need it, which checks it again. `planned`: what it
+/// was planned for, no profile for a new browser's setup.
 #[allow(clippy::too_many_arguments)] // A step as it is run, and whose.
-pub async fn extension_pair(way: &WayIn, actor: &Actor, node: &NodeId, profile: Option<&pill_proto::IntegrationProfileId>, step: PairStep, pair: ExtensionPairSpec, store_url: Option<String>, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
+pub async fn extension_pair(way: &WayIn, actor: &Actor, node: &NodeId, planned: &Planned, step: PairStep, pair: ExtensionPairSpec, store_url: Option<String>, host_proof: Option<HostProof>) -> Result<IntegrationResult, String> {
     let who = actor.clone();
     let owner = way.record.read(move |store| is_owner(store, &who)).await.map_err(|err| err.to_string())?;
     if !owner {
@@ -6973,7 +6982,7 @@ pub async fn extension_pair(way: &WayIn, actor: &Actor, node: &NodeId, profile: 
     // link, the clipboard).
     let steps = if matches!(op, IntegrationOp::ExtensionPairStart { .. }) { 7 } else { 4 };
     let files = way.files().ok_or("the hub is still starting: retry")?;
-    files.integration_for_profile(node, profile, op, Duration::from_millis(PAIR_STEP_MS * steps) + ANSWER_GRACE).await
+    files.integration_planned(node, planned, op, Duration::from_millis(PAIR_STEP_MS * steps) + ANSWER_GRACE).await
 }
 
 /// The owner's command for a step of an extension's setup, intercepted by
@@ -7068,7 +7077,8 @@ async fn pair_tested(way: &WayIn, actor: &Actor, integration: &str, named: &str,
     let probed = if signed_in { IntegrationResult::Probed { found: true, ok: true, reason: None } } else { pair_checked(Some(&row), status, false) };
     let signed_out = || own.is_some() && matches!(health::classify(&entry, row.provider.as_deref(), &probed, false), health::Found::Broken { state: pill_proto::ProfileAuthState::Expired, .. });
     if signed_in || signed_out() {
-        checked(way, &Target { entry, row: Some(row), node, at: Some(at) }, &probed).await;
+        let planned = Planned::Profile(row.id.clone());
+        checked(way, &Target { entry, row: Some(row), node, at: Some(at), planned }, &probed).await;
     }
 }
 
@@ -7491,13 +7501,8 @@ struct Target {
     node: NodeId,
     /// Where `row` stood as it was read, for a check of it.
     at: Option<pill_proto::IntegrationCheckedAt>,
-}
-
-impl Target {
-    /// The profile an order of this step is planned for, if any.
-    fn planned(&self) -> Option<&pill_proto::IntegrationProfileId> {
-        self.row.as_ref().map(|row| &row.id)
-    }
+    /// What an order of this step is planned for.
+    planned: Planned,
 }
 
 /// A text argument, trimmed, or none.
@@ -7585,7 +7590,8 @@ async fn target_in(way: &WayIn, args: &Value, required: bool, by: Option<&Thread
         (None, Some(kept)) => kept,
         (None, None) => return Err(Rejected::invalid(format!("pick the machine {} is set up on first", entry.name()))),
     };
-    Ok(Target { entry, row, node, at })
+    let planned = Planned::setup(row.as_ref(), connection.as_ref(), &node);
+    Ok(Target { entry, row, node, at, planned })
 }
 
 /// The profile's slug on its machine.
@@ -7606,7 +7612,7 @@ pub async fn client_secrets_status(way: &WayIn, actor: &Actor, args: &Value) -> 
     let names = secret_names(&target.entry, target.entry.provider_of(target.row.as_ref()));
     let files = way.files().ok_or("the hub is still starting: retry")?;
     let op = IntegrationOp::ProfileSecretsStatus { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()) };
-    let present = match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await? {
+    let present = match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await? {
         IntegrationResult::SecretsStatus { present } => present,
         IntegrationResult::Refused { reason } => return Err(reason),
         other => return Err(format!("the machine answered something else: {}", kind(&other))),
@@ -8541,7 +8547,7 @@ async fn asked_first(way: &WayIn, actor: &Actor, target: &Target, provider: Opti
     let wait = Duration::from_millis(pill_proto::integrations_exec::LOCAL_PERMISSION_ASK_DEADLINE_MS) + ANSWER_GRACE;
     match files.integration(&target.node, ask, wait).await {
         Ok(IntegrationResult::LocalPermissionAsked { asked: true, reason: Some(reason) }) => Ok(IntegrationResult::Probed { found: true, ok: false, reason: Some(reason) }),
-        Ok(IntegrationResult::LocalPermissionAsked { asked: true, reason: None }) => probe(way, actor, &target.node, target.planned(), op).await,
+        Ok(IntegrationResult::LocalPermissionAsked { asked: true, reason: None }) => probe(way, actor, &target.node, &target.planned, op).await,
         // Nothing was asked (Dia, a permission refused already, another
         // question up), or it could not be put: the check stands, and is
         // not run a second time.
@@ -8597,7 +8603,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             let named = named_secrets(&target.entry, provider, values.keys().cloned())?;
             let secrets = SecretMap(named.iter().map(|(key, env)| (env.clone(), values.get(key).cloned().unwrap_or_default())).collect());
             let op = IntegrationOp::ProfileSecretSet { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), secrets };
-            match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
+            match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
                 IntegrationResult::SecretsSaved { saved } => {
                     signed_in_again(way, &target.entry, target.row.as_ref());
                     Output::IntegrationSecretsSaved { ok: true, saved_keys: named.into_iter().filter(|(_, env)| saved.contains(env)).map(|(key, _)| key).collect() }
@@ -8611,7 +8617,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             let order = plan_secret_import(&target.entry, target.row.as_ref(), opt_text(args, "provider")?.as_deref()).map_err(Rejected::invalid)?;
             let (name, env) = (order.name.clone(), order.env.clone());
             let op = IntegrationOp::ProfileSecretImport { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), source: order.source, env: order.env, pattern: order.pattern };
-            match files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
+            match files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await.map_err(failed)? {
                 IntegrationResult::SecretImported { saved, account_label } => {
                     signed_in_again(way, &target.entry, target.row.as_ref());
                     Output::IntegrationSecretImported { ok: true, saved_keys: if saved.contains(&env) { vec![name] } else { Vec::new() }, account_label: account_label.as_deref().and_then(shown_account_label) }
@@ -8651,7 +8657,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             }
             let envs: Vec<String> = if keys.is_empty() { Vec::new() } else { named.iter().map(|(_, env)| env.clone()).collect() };
             let op = IntegrationOp::ProfileSecretClear { integration_id: target.entry.id.clone(), profile: slug_of(target.row.as_ref()), keys: envs };
-            let answered = files.integration_for_profile(&target.node, target.planned(), op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await;
+            let answered = files.integration_planned(&target.node, &target.planned, op, Duration::from_millis(PAIR_STEP_MS) + ANSWER_GRACE).await;
             if let Some(why) = held {
                 return Err(failed(why));
             }
@@ -8681,7 +8687,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
             };
             let op = plan_probe(&target.entry, target.row.as_ref(), EXEC_TIMEOUT_DEFAULT_MS).map_err(Rejected::invalid)?;
             let probed = match fresh {
-                Ok(()) => app_named(&target.entry, pair_checked(target.row.as_ref(), probe(way, actor, &target.node, target.planned(), op).await.map_err(failed)?, false)),
+                Ok(()) => app_named(&target.entry, pair_checked(target.row.as_ref(), probe(way, actor, &target.node, &target.planned, op).await.map_err(failed)?, false)),
                 Err(reason) => IntegrationResult::Refused { reason },
             };
             oauth_pkce::missed(way, &target.node, &probed);
@@ -8761,7 +8767,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 // OpenBao's one-time token (NI-W4): checked once the address
                 // answers, dropped on the machine at once, never kept.
                 let verify = vault_lease::credential_arg(&json!({ "credential": args.get("verify_token").cloned().unwrap_or(Value::Null) })).map_err(|why| Rejected::invalid(why.replace("credential", "verify_token")))?;
-                let probed = probe(way, actor, &target.node, target.planned(), op.clone()).await.map_err(failed)?;
+                let probed = probe(way, actor, &target.node, &target.planned, op.clone()).await.map_err(failed)?;
                 // The owner's press (`ask_permission: true`) has macOS ask
                 // where it has not yet; a look of the sheet's own never does.
                 let press = args.get("ask_permission").and_then(Value::as_bool);
@@ -8773,7 +8779,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                         let mut passed = found && ok;
                         let mut error = (!passed).then(|| reason.unwrap_or_else(|| if found { "its check did not pass".into() } else { format!("{} is not installed on that machine", target.entry.name()) }));
                         if let (true, Some(token)) = (passed, verify) {
-                            if let Err(why) = vault_lease::verify_token(way, &target.entry, target.row.as_ref(), &target.node, token).await {
+                            if let Err(why) = vault_lease::verify_token(way, &target.entry, target.row.as_ref(), &target.planned, &target.node, token).await {
                                 passed = false;
                                 error = Some(why);
                             }
@@ -8819,7 +8825,7 @@ async fn setup_command(way: &WayIn, actor: &Actor, name: &str, args: &Value) -> 
                 let (_, after_dashes) = owner_step_code_slot(&run.argv).map_err(Rejected::invalid)?;
                 owner_step_code_check(code.expose(), !after_dashes).map_err(Rejected::invalid)?;
             }
-            match owner_step(way, actor, &target.node, target.planned(), run, step, code).await.map_err(failed)? {
+            match owner_step(way, actor, &target.node, &target.planned, run, step, code).await.map_err(failed)? {
                 IntegrationResult::Ran(out) => {
                     if ends_server && out.exit_code == Some(0) {
                         signed_in_again(way, &target.entry, target.row.as_ref());
@@ -9047,18 +9053,30 @@ fn own_wipe_target(store: &SqliteStore, connection: &IntegrationConnectionRow, h
 /// profile, as [`SqliteStore::assistant_sees_integration_profile`] says of a
 /// profile: one of the places given it is one the assistant is told of, or
 /// none is given it. Never of one given to sealed work alone.
+///
+/// Given, with no profile, is given whole (`all_profiles`): a place that names
+/// profiles alone has no use of it. Nor does a project that is gone, which
+/// read as one of no compartment would pass for open work.
 fn assistant_sees_integration(store: &SqliteStore, integration: &str) -> Result<bool, pill_record::StoreError> {
-    let mut places = store.all::<pill_proto::IntegrationAccessPolicy>()?.into_iter().filter(|policy| policy.integration_id == integration).map(|policy| policy.place).peekable();
-    if places.peek().is_none() {
-        return store.assistant_sees_reach(&pill_proto::Reach::nowhere());
-    }
-    for place in places {
-        let projects = place.project().map_or(pill_proto::ProjectReach::None, |project| pill_proto::ProjectReach::Only { projects: vec![project.clone()] });
+    let mut given = false;
+    for policy in store.all::<pill_proto::IntegrationAccessPolicy>()? {
+        if policy.integration_id != integration || !policy.all_profiles {
+            continue;
+        }
+        let projects = match policy.place.project() {
+            None => pill_proto::ProjectReach::None,
+            Some(project) if store.find::<pill_proto::Project>(project.as_str())?.is_none() => continue,
+            Some(project) => pill_proto::ProjectReach::Only { projects: vec![project.clone()] },
+        };
         if store.assistant_sees_reach(&pill_proto::Reach { projects, ..pill_proto::Reach::nowhere() })? {
             return Ok(true);
         }
+        given = true;
     }
-    Ok(false)
+    if given {
+        return Ok(false);
+    }
+    store.assistant_sees_reach(&pill_proto::Reach::nowhere())
 }
 
 /// The one machine `profile` may have left its secrets and folder on: its
@@ -9075,18 +9093,81 @@ pub fn wipe_target(store: &SqliteStore, profile: &IntegrationProfileRow) -> Resu
     Ok(Some(WipeTarget { integration_id: profile.integration_id.clone(), profile: profile.slug.clone(), node, id: profile.id.to_string(), at: Some(at), alert_assistant }))
 }
 
+/// What an order that reads or writes under a profile's slug on a machine was
+/// planned for, held to the record again right before it is sent
+/// ([`profile_still_on`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Planned {
+    /// That very profile.
+    Profile(pill_proto::IntegrationProfileId),
+    /// That connection's own use, with no profile, on the machine it names.
+    Connection(pill_proto::IntegrationConnectionId),
+    /// An owner's setup step with no profile yet, on another machine than that
+    /// connection's own.
+    Elsewhere(pill_proto::IntegrationConnectionId),
+    /// No profile, and nothing connected: a setup before there is either.
+    Unconnected,
+}
+
+impl Planned {
+    /// For `profile`, or `connection`'s own use where there is none.
+    pub(crate) fn of(profile: Option<&IntegrationProfileRow>, connection: Option<&IntegrationConnectionRow>) -> Planned {
+        match (profile, connection) {
+            (Some(profile), _) => Planned::Profile(profile.id.clone()),
+            (None, Some(connection)) => Planned::Connection(connection.id.clone()),
+            (None, None) => Planned::Unconnected,
+        }
+    }
+
+    /// [`Planned::of`] an owner's setup step on `node`, which may be another
+    /// machine than the one the connection names.
+    fn setup(profile: Option<&IntegrationProfileRow>, connection: Option<&IntegrationConnectionRow>, node: &NodeId) -> Planned {
+        match Planned::of(profile, connection) {
+            Planned::Connection(id) if pair_node(connection, None).is_some_and(|kept| kept != *node) => Planned::Elsewhere(id),
+            planned => planned,
+        }
+    }
+
+    /// What an order is refused with once what it was planned for is gone.
+    pub(crate) fn gone(&self) -> &'static str {
+        match self {
+            Planned::Profile(_) | Planned::Unconnected => "that profile was removed, or moved to another machine",
+            Planned::Connection(_) | Planned::Elsewhere(_) => "that integration was disconnected, or its setup changed, since this was asked for",
+        }
+    }
+}
+
 /// Whether an order for that slug on that machine may still go there, by the
-/// record. One `planned` for a profile: only while that very profile is there,
-/// under that slug and kept on that machine (or, `moved_too`, on another by
-/// now; one that names no machine is set up on any). Another added since under
-/// its slug is not it. One planned for none: a slug some profile has there, or
-/// [`DEFAULT_PROFILE`], a connection's own use and what is set up on a machine
-/// before anything is connected.
-pub(crate) fn profile_still_on(store: &SqliteStore, (node, integration, slug): &crate::files::ProfileOnNode, planned: Option<&pill_proto::IntegrationProfileId>, moved_too: bool) -> Result<bool, pill_record::StoreError> {
+/// record.
+///
+/// One `planned` for a profile: only while that very profile is there, under
+/// that slug and kept on that machine (or, `moved_too`, on another by now; one
+/// that names no machine is set up on any). Another added since under its slug
+/// is not it.
+///
+/// One for a connection's own use: only under [`DEFAULT_PROFILE`], and while
+/// that very connection is there, kept on that machine as above. Connected
+/// again since, it is another. A run (`moved_too`) goes no more once a profile
+/// has that slug: it would act under that one's sign-in, at a level it was not
+/// given; an owner's step there is that profile's first sign-in as often as
+/// not. One turned off since is there still, as it is for a profile: nothing
+/// of it is wiped, and its owner sets it up while it is off.
+///
+/// One for nothing connected: a slug some profile has there, or
+/// [`DEFAULT_PROFILE`], what is set up on a machine before anything is.
+pub(crate) fn profile_still_on(store: &SqliteStore, (node, integration, slug): &crate::files::ProfileOnNode, planned: &Planned, moved_too: bool) -> Result<bool, pill_record::StoreError> {
+    let holder = || Ok::<_, pill_record::StoreError>(store.all::<IntegrationProfileRow>()?.into_iter().find(|row| row.integration_id == *integration && row.slug == *slug));
     let row = match planned {
-        Some(id) => store.find::<IntegrationProfileRow>(id.as_str())?,
-        None if slug == DEFAULT_PROFILE => return Ok(true),
-        None => store.all::<IntegrationProfileRow>()?.into_iter().find(|row| row.integration_id == *integration && row.slug == *slug),
+        Planned::Profile(id) => store.find::<IntegrationProfileRow>(id.as_str())?,
+        Planned::Connection(id) | Planned::Elsewhere(id) => {
+            let Some(connection) = store.find::<IntegrationConnectionRow>(id.as_str())?.filter(|row| row.integration_id == *integration && slug == DEFAULT_PROFILE) else { return Ok(false) };
+            if moved_too {
+                return Ok(holder()?.is_none());
+            }
+            return Ok(matches!(planned, Planned::Elsewhere(_)) || pair_node(Some(&connection), None).is_none_or(|kept| kept == *node));
+        }
+        Planned::Unconnected if slug == DEFAULT_PROFILE => return Ok(true),
+        Planned::Unconnected => holder()?,
     };
     let Some(row) = row.filter(|row| row.integration_id == *integration && row.slug == *slug) else { return Ok(false) };
     if moved_too {
@@ -15407,7 +15488,7 @@ pub(crate) mod tests {
         let row = profile.clone();
         let at = way.record.read(move |store| health::checked_at(store, &row)).await.unwrap();
         let node = at.node.clone().unwrap_or_else(|| "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap());
-        let target = super::Target { entry: entry.clone(), row: Some(profile.clone()), node, at: Some(at) };
+        let target = super::Target { entry: entry.clone(), row: Some(profile.clone()), node, at: Some(at), planned: super::Planned::Profile(profile.id.clone()) };
         super::checked(way, &target, probed).await;
     }
 
@@ -16489,6 +16570,181 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// GitHub's connection, as it is now.
+    async fn connection_of(hub: &crate::Hub) -> pill_proto::IntegrationConnectionId {
+        hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap().into_iter().find(|c| c.integration_id == "github").unwrap().id
+    }
+
+    /// A run under [`DEFAULT_PROFILE`], and why it was not made.
+    async fn runs_planned(hub: &crate::Hub, node: &NodeId, planned: &Planned) -> Result<String, crate::files::IntegrationCallError> {
+        let run = IntegrationRunSpec { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), program: "gh".into(), ..IntegrationRunSpec::default() };
+        let op = IntegrationOp::Exec { run, timeout_ms: 1_000, max_output_bytes: 4_096, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        match hub.way.files().unwrap().integration_checked_planned(node, planned, op, KEEPS_WAIT).await? {
+            IntegrationResult::Ran(out) => Ok(out.stdout),
+            other => panic!("{}", kind(&other)),
+        }
+    }
+
+    /// A sign-in kept under [`DEFAULT_PROFILE`].
+    async fn signs_in_planned(hub: &crate::Hub, node: &NodeId, planned: &Planned, value: &str) -> Result<(), String> {
+        let secrets = pill_proto::integrations_exec::SecretMap([("GH_TOKEN".to_owned(), value.to_owned())].into());
+        let op = IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), secrets };
+        hub.way.files().unwrap().integration_planned(node, planned, op, KEEPS_WAIT).await.map(|_| ())
+    }
+
+    const DISCONNECTED: &str = "that integration was disconnected, or its setup changed, since this was asked for";
+
+    /// A run or a sign-in with no profile, let in under a connection that is
+    /// disconnected as it waits: refused once that connection's own use is
+    /// wiped, and never sent, or it would open a browser or sign in for a
+    /// connection that is gone. So too where the integration is connected
+    /// again meanwhile: that is another connection, whose own first run waits
+    /// for the same wipe, then goes, and finds nothing of the first's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_was_let_in_before_a_disconnect_is_refused_after_its_wipe() {
+        for again in [false, true] {
+            let (dir, hub, actor, node) = connected_hub("wipe-let-in").await;
+            let machine = Machine::connect(&hub, &node, 1);
+            machine.keep("github", DEFAULT_PROFILE, "secret-own");
+            let first = Planned::Connection(connection_of(&hub).await);
+            assert_eq!(runs_planned(&hub, &node, &first).await.as_deref(), Ok("secret-own"), "the premise");
+            machine.wipes(Wiping::Holds);
+            let disconnect = pill_proto::Envelope::new("disconnect", actor.clone(), disconnecting(&hub).await);
+            assert!(matches!(hub.way.apply(disconnect).await.unwrap().output, pill_proto::Output::Done));
+            let second = if again {
+                send_wiped(&hub, &actor, "connect-again", json!({ "name": "integration.connect", "args": { "integration_id": "github", "default_node": node } })).await;
+                let second = Planned::Connection(connection_of(&hub).await);
+                assert_ne!(first, second);
+                Some(second)
+            } else {
+                None
+            };
+            let hub = std::sync::Arc::new(hub);
+            let run = |planned: &Planned| {
+                let (hub, node, planned) = (hub.clone(), node.clone(), planned.clone());
+                tokio::spawn(async move { runs_planned(&hub, &node, &planned).await })
+            };
+            let late = run(&first);
+            let fresh = second.as_ref().map(run);
+            let signing_in = tokio::spawn({
+                let (hub, node, first) = (hub.clone(), node.clone(), first.clone());
+                async move { signs_in_planned(&hub, &node, &first, "secret-late").await }
+            });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert!(!late.is_finished() && !signing_in.is_finished() && fresh.as_ref().is_none_or(|fresh| !fresh.is_finished()), "each waits for the wipe");
+            assert_eq!(machine.seen(), ["run default: secret-own"], "again: {again}");
+            machine.wipes(Wiping::Does);
+            assert_eq!(late.await.unwrap(), Err(crate::files::IntegrationCallError::NotSent(DISCONNECTED.into())), "again: {again}");
+            assert_eq!(signing_in.await.unwrap(), Err(DISCONNECTED.to_owned()), "again: {again}");
+            let mut seen = vec!["run default: secret-own", "wipe default: Does"];
+            if let Some(fresh) = fresh {
+                assert_eq!(fresh.await.unwrap().as_deref(), Ok("nothing"));
+                seen.push("run default: nothing");
+            }
+            // Nor with no wipe left to wait for.
+            assert!(!hub.way.files().unwrap().wipes_pending_of(&node, "github"));
+            assert!(runs_planned(&hub, &node, &first).await.is_err() && signs_in_planned(&hub, &node, &first, "secret-late").await.is_err());
+            assert_eq!(machine.seen(), seen, "again: {again}");
+            assert_eq!(machine.kept("github", DEFAULT_PROFILE), None);
+            std::sync::Arc::into_inner(hub).expect("its last").stop().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    /// An agent's `integration_exec` and a View's own call, each let in with
+    /// no profile and held up by a wipe, say which connection they were let
+    /// in under: neither is sent once it is disconnected.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agents_run_and_a_views_say_the_connection_they_were_let_in_under() {
+        use crate::view_contracts::adapter::{AdapterCall, AdapterExecutor as _, ExecFailure, LiveExecutor};
+        let (dir, hub, actor, node) = connected_hub("wipe-callers").await;
+        // Its machine is named as the hub's keys name it.
+        crate::mirror(&hub.record, &hub.keys).await.unwrap();
+        let machine = Machine::connect(&hub, &node, 1);
+        send_wiped(&hub, &actor, "access", json!({ "name": "integration.set_access", "args": { "place": { "kind": "home" }, "integration_id": "github", "all_profiles": true, "max_capability_tier": "standard" } })).await;
+        let thread: ThreadId = match send_wiped(&hub, &actor, "thread", json!({ "name": "thread.create", "args": { "title": "Triage", "target": format!("node:{node}") } })).await {
+            pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let files = hub.way.files().unwrap().clone();
+        let connection_id = connection_of(&hub).await;
+        let exec = || {
+            let (way, thread) = (hub.way.clone(), thread.clone());
+            tokio::spawn(async move { super::exec(&way, &thread, &json!({ "integration": "github", "args": ["pr", "list"] })).await })
+        };
+        let view = || {
+            let run = IntegrationRunSpec { integration_id: "github".into(), profile: DEFAULT_PROFILE.into(), program: "gh".into(), ..IntegrationRunSpec::default() };
+            let call = AdapterCall::Cli { integration: "github".into(), profile: None, connection_id: connection_id.clone(), host: node.clone(), run: Box::new(run), writes: false, conflict: None };
+            tokio::spawn(LiveExecutor { files: Some(files.clone()), mcp: None }.run(call))
+        };
+        let ran = exec().await.unwrap();
+        assert!(ran.as_ref().is_ok_and(|ran| ran["exit_code"] == 0), "the premise: {ran:?}");
+        assert!(view().await.unwrap().is_ok(), "the premise");
+        assert_eq!(machine.seen().len(), 2);
+
+        let turn = files.wipe_turn(&(node.clone(), "github".into(), DEFAULT_PROFILE.into())).await;
+        let (ran, viewed) = (exec(), view());
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!ran.is_finished() && !viewed.is_finished(), "each is let in, and waits");
+        send_wiped(&hub, &actor, "disconnect", serde_json::to_value(disconnecting(&hub).await).unwrap()).await;
+        drop(turn);
+        assert_eq!(ran.await.unwrap(), Err(DISCONNECTED.to_owned()));
+        assert_eq!(viewed.await.unwrap(), Err(ExecFailure::NotRun));
+        assert_eq!(machine.seen().len(), 2, "{:?}", machine.seen());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What is planned for a connection's own use holds to that connection,
+    /// its machine and its slug: a run goes no more once a profile has that
+    /// slug, and a setup step no more where the connection is kept elsewhere,
+    /// but for one begun on another machine than its own. Turned off, it is
+    /// there still.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connections_own_use_is_held_to_that_connection() {
+        let (dir, hub, actor, node) = connected_hub("planned-own").await;
+        let attic: NodeId = match send_wiped(&hub, &actor, "pair-attic", json!({ "name": "node.pair", "args": { "name": "Attic", "public_key": format!("sha256:{}", "2b".repeat(32)) } })).await {
+            pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let id = connection_of(&hub).await;
+        let planned = |on: &NodeId| {
+            let (way, args) = (hub.way.clone(), json!({ "integration_id": "github", "node_id": on }));
+            async move { super::target_of(&way, &args, false).await.unwrap().planned }
+        };
+        let (own, elsewhere) = (planned(&node).await, planned(&attic).await);
+        assert_eq!((&own, &elsewhere), (&Planned::Connection(id.clone()), &Planned::Elsewhere(id.clone())));
+        // A setup step, then a run.
+        let goes = |on: &NodeId, integration: &str, slug: &str, planned: &Planned| {
+            let (record, key, planned) = (hub.record.clone(), (on.clone(), integration.to_owned(), slug.to_owned()), planned.clone());
+            async move { record.read(move |store| Ok((super::profile_still_on(store, &key, &planned, false)?, super::profile_still_on(store, &key, &planned, true)?))).await.unwrap() }
+        };
+        assert_eq!(goes(&node, "github", DEFAULT_PROFILE, &own).await, (true, true));
+        assert_eq!(goes(&attic, "github", DEFAULT_PROFILE, &elsewhere).await, (true, true));
+        assert_eq!(goes(&node, "github", "work", &own).await, (false, false), "a slug that is no profile's");
+        assert_eq!(goes(&node, "linear", DEFAULT_PROFILE, &own).await, (false, false), "another integration's");
+
+        send_wiped(&hub, &actor, "off", json!({ "name": "integration.update", "args": { "connection": id, "enabled": false } })).await;
+        assert_eq!(goes(&node, "github", DEFAULT_PROFILE, &own).await, (true, true), "turned off");
+        send_wiped(&hub, &actor, "on", json!({ "name": "integration.update", "args": { "connection": id, "enabled": true } })).await;
+        send_wiped(&hub, &actor, "move", json!({ "name": "integration.update", "args": { "connection": id, "default_node": attic } })).await;
+        assert_eq!(goes(&node, "github", DEFAULT_PROFILE, &own).await, (false, true), "moved");
+        send_wiped(&hub, &actor, "move-back", json!({ "name": "integration.update", "args": { "connection": id, "default_node": node } })).await;
+
+        let row = add_slugged(&hub, &actor, "add", DEFAULT_PROFILE).await;
+        assert_eq!(goes(&node, "github", DEFAULT_PROFILE, &own).await, (true, false), "a profile has its slug");
+        assert_eq!(goes(&node, "github", DEFAULT_PROFILE, &Planned::Profile(row.id)).await, (true, true));
+
+        send_wiped(&hub, &actor, "disconnect", serde_json::to_value(disconnecting(&hub).await).unwrap()).await;
+        assert_eq!(planned(&node).await, Planned::Unconnected);
+        for (on, gone) in [(&node, &own), (&attic, &elsewhere)] {
+            assert_eq!(goes(on, "github", DEFAULT_PROFILE, gone).await, (false, false), "disconnected");
+            assert_eq!(goes(on, "github", DEFAULT_PROFILE, &Planned::Unconnected).await, (true, true), "a setup from then on");
+        }
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A profile moved to another machine: nothing more is kept for it on the
     /// one it left, where a run may still stop what it began there.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -16747,6 +17003,47 @@ pub(crate) mod tests {
         }
         let told = told_wiped(&hub).await;
         assert!(told[0].contains("default from Studio") && told[0].contains("a browser would not end"), "{told:?}");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Given to sealed work alone, whatever else names the integration without
+    /// giving it: an open project it was taken back from (its row stays while
+    /// it says where the integration may run), or one that is gone. Those
+    /// alone, it is given to nobody.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_place_that_gives_no_use_never_tells_of_a_sealed_ones() {
+        let (dir, hub, actor, _) = connected_hub("wipe-own-stale").await;
+        let alerts = || async { disconnect_targets(&hub).await.iter().map(|target| target.alert_assistant).collect::<Vec<_>>() };
+        let made = |output: pill_proto::Output| match output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let gives = |project: &str, whole: bool| json!({ "name": "integration.set_access", "args": { "place": { "kind": "project", "project": project }, "integration_id": "github", "all_profiles": whole, "max_capability_tier": "standard", "runtime": { "kind": "scoped", "nodes": { "kind": "all" } } } });
+        let policies = || async { hub.record.read(|store| Ok(store.all::<pill_proto::IntegrationAccessPolicy>()?.into_iter().map(|policy| policy.all_profiles).collect::<Vec<_>>())).await.unwrap() };
+        let open = made(send_wiped(&hub, &actor, "open", json!({ "name": "project.create", "args": { "name": "Garden" } })).await);
+        let client = made(send_wiped(&hub, &actor, "project", json!({ "name": "project.create", "args": { "name": "Client Zephyr" } })).await);
+        let sealed = made(send_wiped(&hub, &actor, "compartment", json!({ "name": "compartment.create", "args": { "name": "Clients", "sealed": true } })).await);
+        send_wiped(&hub, &actor, "seal", json!({ "name": "project.set_compartment", "args": { "project": client, "compartment": sealed } })).await;
+        send_wiped(&hub, &actor, "access-open", gives(&open, true)).await;
+        send_wiped(&hub, &actor, "access-sealed", gives(&client, true)).await;
+        assert_eq!(alerts().await, [true], "the premise: given to open work too");
+
+        send_wiped(&hub, &actor, "taken-back", gives(&open, false)).await;
+        let mut kept = policies().await;
+        kept.sort_unstable();
+        assert_eq!(kept, [false, true], "the premise: what was taken back is still a row");
+        assert_eq!(alerts().await, [false], "taken back from open work");
+
+        send_wiped(&hub, &actor, "given-again", gives(&open, true)).await;
+        let raw = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(5)).unwrap();
+        let drops = |project: &str| assert_eq!(raw.execute("DELETE FROM r_project WHERE id = ?1", [project]).unwrap(), 1);
+        drops(&open);
+        assert_eq!(policies().await, [true, true], "the premise: its row outlives it");
+        assert_eq!(alerts().await, [false], "a project that is gone is not open work");
+        drops(&client);
+        assert_eq!(alerts().await, [true], "given to nobody that is there");
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

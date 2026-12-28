@@ -2360,19 +2360,26 @@ async fn cli_stop(way: &WayIn, session: &IntegrationSessionRow, integration: &st
         return Err(NODE_GONE.into());
     }
     let entry = way.custom_plugins.for_agents().get(integration).cloned().ok_or_else(|| format!("{integration} is not in the catalog"))?;
-    let profile = match &session.profile_id {
-        Some(id) => {
-            let id = id.clone();
-            way.record.read(move |store| store.find::<IntegrationProfileRow>(id.as_str())).await.map_err(|err| err.to_string())?
-        }
-        None => None,
-    };
+    // With no profile, its connection's own use, as it is now: a session does
+    // not say which it began under. None is left to stop it by once that is
+    // disconnected, and a stop opens nothing: it is tried all the same.
+    let (id, of) = (session.profile_id.clone(), integration.to_owned());
+    let (profile, planned) = way
+        .record
+        .read(move |store| {
+            let profile = id.map(|id| store.find::<IntegrationProfileRow>(id.as_str())).transpose()?.flatten();
+            let connection = store.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == of);
+            let planned = super::Planned::of(profile.as_ref(), connection.as_ref());
+            Ok((profile, planned))
+        })
+        .await
+        .map_err(|err| err.to_string())?;
     let slug = profile.as_ref().map_or_else(|| pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
-    let planned = super::plan_profile(&entry, profile.as_ref(), super::plan_run_for_tier(&entry, &slug, CapabilityTier::Standard, argv)?)?;
+    let run = super::plan_profile(&entry, profile.as_ref(), super::plan_run_for_tier(&entry, &slug, CapabilityTier::Standard, argv)?)?;
     let files = way.files().ok_or("the hub is still starting: retry")?;
     const RUN_MS: u64 = 60_000;
-    let op = IntegrationOp::Exec { run: planned, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
-    match files.integration_for_profile(&node, profile.as_ref().map(|row| &row.id), op, Duration::from_millis(RUN_MS) + super::ANSWER_GRACE).await? {
+    let op = IntegrationOp::Exec { run, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+    match files.integration_planned(&node, &planned, op, Duration::from_millis(RUN_MS) + super::ANSWER_GRACE).await? {
         IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(Teardown::Stopped),
         IntegrationResult::Ran(out) => {
             let said = format!("{} {}", out.stderr, out.stdout);

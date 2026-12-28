@@ -3267,9 +3267,14 @@ impl Worker {
         let (scope, now) = (routine.scope.clone(), self.clock.now());
         let (integration, profile) = (poll.integration_id.clone(), poll.profile_id.clone());
         let at = pill_proto::EffectiveRuntime::Node { node: gate_node.clone() };
-        let read = self.record.read(move |store| crate::integrations::routine_use(store, &scope, &integration, &profile, Some(&at), now)).await;
-        let used = match read {
-            Ok(Some(used)) => used,
+        let read = self.record.read(move |store| {
+            let Some(used) = crate::integrations::routine_use(store, &scope, &integration, &profile, Some(&at), now)? else { return Ok(None) };
+            let connection = store.all::<pill_proto::IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == integration);
+            let planned = crate::integrations::Planned::of(used.profile.as_ref(), connection.as_ref());
+            Ok(Some((used, planned)))
+        });
+        let (used, planned) = match read.await {
+            Ok(Some(found)) => found,
             Ok(None) => {
                 let why = format!("its integration call may not run: {}", crate::integrations::ROUTINE_NOT_GIVEN);
                 return self.fail(&run, RunStage::Gate, GateMode::Output, why, None, 0, false).await;
@@ -3305,11 +3310,10 @@ impl Worker {
         self.polling.insert(run.clone(), self.clock.now());
         let integration = RoutineScriptIntegration { integration_id: poll.integration_id.clone(), profile_id: poll.profile_id.clone() };
         let files = self.nodes.files();
-        let profile = used.profile.as_ref().map(|row| row.id.clone());
         tokio::spawn(async move {
             let began = std::time::Instant::now();
             let op = IntegrationOp::Exec { run: spec, timeout_ms, max_output_bytes: ROUTINE_PAYLOAD_MAX, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
-            let answer = files.integration_checked_for_profile(&host, profile.as_ref(), op, Duration::from_millis(timeout_ms) + crate::integrations::ANSWER_GRACE).await;
+            let answer = files.integration_checked_planned(&host, &planned, op, Duration::from_millis(timeout_ms) + crate::integrations::ANSWER_GRACE).await;
             let ms = u64::try_from(began.elapsed().as_millis()).unwrap_or(u64::MAX);
             let _ = tx.send(Msg::PollDone(run, PollEnd { host, gate_node, integration, ms, result: poll_result(answer) }));
         });

@@ -27,6 +27,7 @@ use serde_json::{json, Value};
 use pill_sync::Read;
 use tokio::sync::oneshot;
 
+use crate::integrations::Planned;
 use crate::keys::Keys;
 use crate::outbox::{Outbox, Speaks};
 use crate::record::Record;
@@ -4511,16 +4512,17 @@ impl Files {
     }
 
     /// Whether an order may go to its node now: `of` is each profile it reads or
-    /// writes there, with the very one it was `planned` for, or none (a
+    /// writes there, with what it was `planned` for (that very one, a
     /// connection's own use, a setup before there is one). One, but for a copy
     /// between two ([`Files::integration_for_profile_copy`]). What a removed one
     /// left there under a slug is wiped first
     /// ([`Files::ensure_profile_clean`]); then the record must hold each profile
-    /// still ([`crate::integrations::profile_still_on`]), whether or not a wipe
-    /// was pending: an order of a removed one's, sent after its wipe, would
-    /// put back what was wiped, for the next of that name to find. But for one
-    /// that only clears, locks or looks.
-    async fn may_go(&self, of: &[(ProfileOnNode, Option<IntegrationProfileId>)], op: &pill_proto::integrations_exec::IntegrationOp) -> Result<(), IntegrationCallError> {
+    /// or connection still ([`crate::integrations::profile_still_on`]), whether
+    /// or not a wipe was pending: an order of a removed one's, sent after its
+    /// wipe, would put back what was wiped, for the next of that name to find,
+    /// or open a browser for a connection that is gone. But for one that only
+    /// clears, locks or looks.
+    async fn may_go(&self, of: &[(ProfileOnNode, Planned)], op: &pill_proto::integrations_exec::IntegrationOp) -> Result<(), IntegrationCallError> {
         use pill_proto::integrations_exec::IntegrationOp;
         let keeps_nothing = matches!(op, IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ExtensionPairCancel { .. } | IntegrationOp::ExtensionPairRevoke { .. } | IntegrationOp::VaultLock { .. });
         // A run is let go to where its profile was before it moved: its own
@@ -4534,18 +4536,18 @@ impl Files {
             }
             if let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade).filter(|_| !keeps_nothing) {
                 let of = of.to_vec();
-                let still_on = way.record.read(move |store| {
+                let gone = way.record.read(move |store| {
                     for (key, planned) in &of {
-                        if !crate::integrations::profile_still_on(store, key, planned.as_ref(), moved_too)? {
-                            return Ok(false);
+                        if !crate::integrations::profile_still_on(store, key, planned, moved_too)? {
+                            return Ok(Some(planned.gone()));
                         }
                     }
-                    Ok(true)
+                    Ok(None)
                 });
-                match still_on.await {
-                    Ok(true) => {}
-                    Ok(false) => return Err(IntegrationCallError::Other("that profile was removed, or moved to another machine".into())),
-                    Err(err) => return Err(IntegrationCallError::Other(format!("whether that profile was removed could not be read: {err}"))),
+                match gone.await {
+                    Ok(None) => {}
+                    Ok(Some(why)) => return Err(IntegrationCallError::NotSent(why.into())),
+                    Err(err) => return Err(IntegrationCallError::NotSent(format!("whether that profile was removed could not be read: {err}"))),
                 }
             }
             // One removed as the record was read, or as another was wiped:
@@ -4563,17 +4565,24 @@ impl Files {
     /// [`Files::integration_checked`] to tell a machine away or silent from
     /// the rest.
     ///
-    /// One of a profile goes by [`Files::integration_for_profile`] instead.
+    /// One of a profile goes by [`Files::integration_planned`] instead.
     pub async fn integration(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
         self.integration_checked(node, op, wait).await.map_err(IntegrationCallError::into_message)
     }
 
     /// [`Files::integration`] of an order that reads or writes what a profile
-    /// keeps there: `profile` is the very one it was planned for, none where it
-    /// was for none. Refused once that one is removed, whoever has its slug by
-    /// then ([`Files::may_go`]).
+    /// keeps there: `planned` is what it was planned for. Refused once that is
+    /// removed or disconnected, whoever has its slug by then
+    /// ([`Files::may_go`]).
+    pub async fn integration_planned(&self, node: &NodeId, planned: &Planned, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
+        self.integration_checked_planned(node, planned, op, wait).await.map_err(IntegrationCallError::into_message)
+    }
+
+    /// [`Files::integration_planned`] for a profile by its id. None is what
+    /// nothing is connected for ([`Planned::Unconnected`]), which no disconnect
+    /// refuses: a connection's own use says its connection there instead.
     pub async fn integration_for_profile(&self, node: &NodeId, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
-        self.integration_checked_for_profile(node, profile, op, wait).await.map_err(IntegrationCallError::into_message)
+        self.integration_planned(node, &profile.cloned().map_or(Planned::Unconnected, Planned::Profile), op, wait).await
     }
 
     /// [`Files::integration_for_profile`] of a copy between two profiles of one
@@ -4583,7 +4592,7 @@ impl Files {
     /// copy could read one removed profile's secret or be taken by the wipe of
     /// another.
     pub(crate) async fn integration_for_profile_copy(&self, node: &NodeId, from: &IntegrationProfileId, to: &IntegrationProfileId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
-        self.integration_of(node, Some(from), Some(to), op, wait).await.map_err(IntegrationCallError::into_message)
+        self.integration_of(node, Some(from), &Planned::Profile(to.clone()), op, wait).await.map_err(IntegrationCallError::into_message)
     }
 
     /// Whether `node` is there and may be sent `op` now: what
@@ -4602,24 +4611,25 @@ impl Files {
     /// before, a refusal, an unexpected answer).
     pub(crate) async fn integration_checked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         // Said by whoever plans it, or a removed profile's could not be told.
-        debug_assert!(op.profile_scope().is_none() || self.way.get().is_none(), "an order of a profile says which: `integration_for_profile`");
-        self.integration_checked_for_profile(node, None, op, wait).await
+        debug_assert!(op.profile_scope().is_none() || self.way.get().is_none(), "an order of a profile says which: `integration_planned`");
+        self.integration_checked_planned(node, &Planned::Unconnected, op, wait).await
     }
 
-    /// [`Files::integration_checked`], as [`Files::integration_for_profile`].
-    pub(crate) async fn integration_checked_for_profile(&self, node: &NodeId, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+    /// [`Files::integration_checked`], as [`Files::integration_planned`].
+    pub(crate) async fn integration_checked_planned(&self, node: &NodeId, planned: &Planned, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         // Said by whoever plans it, as above.
         debug_assert!(op.copies_from().is_none() || self.way.get().is_none(), "a copy says which it is from too: `integration_for_profile_copy`");
-        self.integration_of(node, None, profile, op, wait).await
+        self.integration_of(node, None, planned, op, wait).await
     }
 
     /// An order past the wipe of each profile it reads or writes there, never
     /// beside one, nor on what a removed one left ([`Files::may_go`]). No turn
     /// is held while it runs: a removal ends it. `from`: the profile a copy
     /// reads.
-    async fn integration_of(&self, node: &NodeId, from: Option<&IntegrationProfileId>, profile: Option<&IntegrationProfileId>, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
-        let on = |(integration, slug): (&str, &str), planned: Option<&IntegrationProfileId>| ((node.clone(), integration.to_owned(), slug.to_owned()), planned.cloned());
-        let of: Vec<_> = op.copies_from().map(|scope| on(scope, from)).into_iter().chain(op.profile_scope().map(|scope| on(scope, profile))).collect();
+    async fn integration_of(&self, node: &NodeId, from: Option<&IntegrationProfileId>, planned: &Planned, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+        let on = |(integration, slug): (&str, &str), planned: Planned| ((node.clone(), integration.to_owned(), slug.to_owned()), planned);
+        let from = || from.cloned().map_or(Planned::Unconnected, Planned::Profile);
+        let of: Vec<_> = op.copies_from().map(|scope| on(scope, from())).into_iter().chain(op.profile_scope().map(|scope| on(scope, planned.clone()))).collect();
         if !of.is_empty() {
             Box::pin(self.may_go(&of, &op)).await?;
         }
@@ -6681,6 +6691,8 @@ pub(crate) enum IntegrationCallError {
     /// Its machine was away, went away or did not answer: nothing the call
     /// itself did, and it may run once the machine is back.
     Transport(String),
+    /// The hub never sent it: what it was planned for is gone.
+    NotSent(String),
     /// Anything else: a machine from before, a refusal, an unexpected
     /// answer.
     Other(String),
@@ -6690,7 +6702,7 @@ impl IntegrationCallError {
     /// Why, in words.
     pub(crate) fn into_message(self) -> String {
         match self {
-            Self::Transport(why) | Self::Other(why) => why,
+            Self::Transport(why) | Self::NotSent(why) | Self::Other(why) => why,
         }
     }
 

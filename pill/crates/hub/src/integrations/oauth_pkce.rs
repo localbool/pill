@@ -1589,7 +1589,7 @@ async fn deliver(way: &WayIn, spot: &Spot, profile: &str, payload: &BTreeMap<Str
 async fn still_on(way: &WayIn, to: &Handing) -> Result<(), String> {
     let profile: IntegrationProfileId = to.profile.parse().map_err(|_| "the sign-in names no profile")?;
     let key = (to.spot.node.clone(), to.spot.integration.clone(), to.spot.slug.clone());
-    match way.record.read(move |store| super::profile_still_on(store, &key, Some(&profile), false)).await {
+    match way.record.read(move |store| super::profile_still_on(store, &key, &super::Planned::Profile(profile), false)).await {
         Ok(true) => Ok(()),
         Ok(false) => Err("the machine could not be given the sign-in: that profile was removed, or moved to another machine".into()),
         Err(err) => Err(format!("the machine could not be given the sign-in: whether that profile was removed could not be read: {err}")),
