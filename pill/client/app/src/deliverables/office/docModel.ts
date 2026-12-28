@@ -9,6 +9,8 @@ import { decodeText } from "../adapters/textEdit";
 import { codePointOffset, isRtlText, tableCellRangeOps } from "./officeOps";
 import type { DocBlock, DocTable, LinkSpan, OfficePatch, ParagraphFormat, RunFormat } from "./officeTypes";
 import { blockText, headingLevel, type EngineBlock } from "./sheetModel";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** A run's formatting as the engine draws it (`RunStyle`, the fields taken). */
 export interface EngineRunStyle {
@@ -253,9 +255,9 @@ export function splitAt(text: string, caret: number): { head: string; tail: stri
 /** The label of a paragraph style id in the style menu. */
 export function styleLabel(styleId: string | null | undefined): string {
   const level = headingLevel(styleId ?? undefined);
-  if (/^title$/i.test(styleId ?? "")) return "Title";
-  if (level) return `Heading ${level}`;
-  return "Text";
+  if (/^title$/i.test(styleId ?? "")) return t("deliverables.ed.title");
+  if (level) return t("deliverables.ed.heading", { level: String(level) });
+  return t("deliverables.ed.text");
 }
 
 /** Whether more of the texts open with a right-to-left letter than with a left-to-right one; null for as many of each (none). */
@@ -443,32 +445,32 @@ export function parseFontSize(input: string): number | null {
 
 /** The text colours offered, Docs' palette in its order: a grey ramp, then the hues. `RRGGBB`. */
 export const TEXT_COLORS: readonly { hex: string; name: string }[] = [
-  { hex: "000000", name: "Black" },
-  { hex: "434343", name: "Dark grey 4" },
-  { hex: "666666", name: "Dark grey 3" },
-  { hex: "999999", name: "Dark grey 2" },
-  { hex: "B7B7B7", name: "Dark grey 1" },
-  { hex: "CCCCCC", name: "Grey" },
-  { hex: "980000", name: "Red berry" },
-  { hex: "FF0000", name: "Red" },
-  { hex: "FF9900", name: "Orange" },
-  { hex: "F1C232", name: "Yellow" },
-  { hex: "38761D", name: "Green" },
-  { hex: "45818E", name: "Cyan" },
-  { hex: "1155CC", name: "Blue" },
-  { hex: "0B5394", name: "Dark blue" },
-  { hex: "674EA7", name: "Purple" },
-  { hex: "A64D79", name: "Magenta" },
+  { hex: "000000", get name() { return t("deliverables.colour.black"); } },
+  { hex: "434343", get name() { return t("deliverables.colour.darkGrey4"); } },
+  { hex: "666666", get name() { return t("deliverables.colour.darkGrey3"); } },
+  { hex: "999999", get name() { return t("deliverables.colour.darkGrey2"); } },
+  { hex: "B7B7B7", get name() { return t("deliverables.colour.darkGrey1"); } },
+  { hex: "CCCCCC", get name() { return t("deliverables.colour.grey"); } },
+  { hex: "980000", get name() { return t("deliverables.colour.redBerry"); } },
+  { hex: "FF0000", get name() { return t("deliverables.colour.red"); } },
+  { hex: "FF9900", get name() { return t("deliverables.colour.orange"); } },
+  { hex: "F1C232", get name() { return t("deliverables.colour.yellow"); } },
+  { hex: "38761D", get name() { return t("deliverables.colour.green"); } },
+  { hex: "45818E", get name() { return t("deliverables.colour.cyan"); } },
+  { hex: "1155CC", get name() { return t("deliverables.colour.blue"); } },
+  { hex: "0B5394", get name() { return t("deliverables.colour.darkBlue"); } },
+  { hex: "674EA7", get name() { return t("deliverables.colour.purple"); } },
+  { hex: "A64D79", get name() { return t("deliverables.colour.magenta"); } },
 ];
 
 /** The paragraph styles the style menu offers, Docs' order and words; each found in the file by its id or its name. */
 export const DOC_STYLES = [
-  { key: "normal", label: "Normal text", id: "Normal", name: "normal" },
-  { key: "title", label: "Title", id: "Title", name: "title" },
-  { key: "subtitle", label: "Subtitle", id: "Subtitle", name: "subtitle" },
-  { key: "h1", label: "Heading 1", id: "Heading1", name: "heading 1" },
-  { key: "h2", label: "Heading 2", id: "Heading2", name: "heading 2" },
-  { key: "h3", label: "Heading 3", id: "Heading3", name: "heading 3" },
+  { key: "normal", get label() { return t("deliverables.ed.normalText"); }, id: "Normal", name: "normal" },
+  { key: "title", get label() { return t("deliverables.ed.title"); }, id: "Title", name: "title" },
+  { key: "subtitle", get label() { return t("deliverables.ed.subtitle"); }, id: "Subtitle", name: "subtitle" },
+  { key: "h1", get label() { return t("deliverables.ed.heading1"); }, id: "Heading1", name: "heading 1" },
+  { key: "h2", get label() { return t("deliverables.ed.heading2"); }, id: "Heading2", name: "heading 2" },
+  { key: "h3", get label() { return t("deliverables.ed.heading3"); }, id: "Heading3", name: "heading 3" },
 ] as const;
 export type DocStyleKey = (typeof DOC_STYLES)[number]["key"];
 
@@ -672,8 +674,8 @@ export function docsStyleLabel(styleId: string | null | undefined, facts: DocxFa
   const id = styleId || ids.normal || "Normal";
   for (const s of DOC_STYLES) if (ids[s.key] === id || s.id === id) return s.label;
   const level = headingLevel(id);
-  if (level) return `Heading ${level}`;
-  return facts?.styles?.get(id)?.name ?? (styleId ? styleId : "Normal text");
+  if (level) return t("deliverables.ed.heading", { level: String(level) });
+  return facts?.styles?.get(id)?.name ?? (styleId ? styleId : t("deliverables.ed.normalText"));
 }
 
 // A zip's parts, read with no library: the central directory, then each wanted entry, stored or deflated (the
@@ -1108,12 +1110,12 @@ export function familyName(font: unknown): string | null {
 
 /** The highlights offered (Docs' and Word's own), by the Office name the engine writes and the colour it draws. */
 export const HIGHLIGHTS: readonly { name: string; label: string; hex: string }[] = [
-  { name: "yellow", label: "Yellow", hex: "FFFF00" },
-  { name: "green", label: "Green", hex: "00FF00" },
-  { name: "cyan", label: "Cyan", hex: "00FFFF" },
+  { name: "yellow", get label() { return t("deliverables.colour.yellow"); }, hex: "FFFF00" },
+  { name: "green", get label() { return t("deliverables.colour.green"); }, hex: "00FF00" },
+  { name: "cyan", get label() { return t("deliverables.colour.cyan"); }, hex: "00FFFF" },
   // Word's "Pink" is Office's `magenta`.
-  { name: "magenta", label: "Pink", hex: "FF00FF" },
-  { name: "lightGray", label: "Gray", hex: "C0C0C0" },
+  { name: "magenta", get label() { return t("deliverables.colour.pink"); }, hex: "FF00FF" },
+  { name: "lightGray", get label() { return t("deliverables.colour.gray"); }, hex: "C0C0C0" },
 ];
 
 /** The highlight the range has throughout, by its Office name (`none`: none at all), else null (mixed, or a colour of its own). */
@@ -1148,10 +1150,10 @@ function throughout(b: EngineDocBlock | null | undefined, from: number, to: numb
 
 /** The line spacings offered, as multiples of single (`docx_set_paragraph_style`'s `line_spacing`), in Docs' words. */
 export const LINE_SPACINGS: readonly { value: number; label: string }[] = [
-  { value: 1, label: "Single" },
+  { value: 1, get label() { return t("deliverables.ed.single"); } },
   { value: 1.15, label: "1.15" },
   { value: 1.5, label: "1.5" },
-  { value: 2, label: "Double" },
+  { value: 2, get label() { return t("deliverables.ed.double"); } },
 ];
 
 /**
@@ -1308,7 +1310,7 @@ export function paragraphEditStyle(engine: EngineDocBlock | null | undefined, ow
   const styleSize = runSizePt({ sz: bodySize ?? undefined });
   const drawnSize = dominantOverDefault(worded, sizeOf, chars);
   const size = drawnSize === STYLE_DEFAULT ? styleSize : (drawnSize ?? firstIn(sizeOf) ?? dominant(ownRuns, (r) => runSizePt({ sz: r.format?.size_pt }), ownChars) ?? styleSize);
-  if (size !== null) out["--dlv-edit-size"] = `${size}pt`;
+  if (size !== null) out["--dlv-edit-size"] = t("deliverables.ed.pt", { n: String(size) });
   const f = selectionFormat(engine, 0, 0);
   if (f?.bold) out["font-weight"] = "700";
   if (f?.italic) out["font-style"] = "italic";
@@ -1463,8 +1465,8 @@ export function cellAfterTableTool(
 /** The table's overflow footer: one token per axis left undrawn, `1,500 more rows · 12 more columns`; empty for none. */
 export function tableOverflowWords(o: { hiddenRows: number; hiddenCols: number }): string {
   const parts: string[] = [];
-  if (o.hiddenRows > 0) parts.push(`${countWord(o.hiddenRows)} more ${o.hiddenRows === 1 ? "row" : "rows"}`);
-  if (o.hiddenCols > 0) parts.push(`${countWord(o.hiddenCols)} more ${o.hiddenCols === 1 ? "column" : "columns"}`);
+  if (o.hiddenRows > 0) parts.push(t(o.hiddenRows === 1 ? "deliverables.doc.moreRowOne" : "deliverables.doc.moreRowMany", { n: countWord(o.hiddenRows) }));
+  if (o.hiddenCols > 0) parts.push(t(o.hiddenCols === 1 ? "deliverables.doc.moreColumnOne" : "deliverables.doc.moreColumnMany", { n: countWord(o.hiddenCols) }));
   return parts.join(" · ");
 }
 
@@ -2162,20 +2164,20 @@ export interface DocPictureData extends DocPictureRef {
 
 /** What Insert › Image says, the same in Docs and Slides. */
 export const IMAGE_WORDS = {
-  tooBig: "Pick an image under 10 MB",
-  kind: "Pick a PNG, JPEG or GIF",
-  unreadable: "Couldn't read that file. Pick it again.",
-  slideGone: "Image not added: its slide was deleted",
-  viewOnly: "Image not added: the file is view only now",
-  retry: "Image not added. Try again.",
-  sideways: "Couldn't turn this photo upright",
+  get tooBig() { return t("deliverables.picture.tooLarge"); },
+  get kind() { return t("deliverables.picture.wrongType"); },
+  get unreadable() { return t("deliverables.picture.unread"); },
+  get slideGone() { return t("deliverables.picture.slideGone"); },
+  get viewOnly() { return t("deliverables.picture.viewOnly"); },
+  get retry() { return t("deliverables.picture.notAdded"); },
+  get sideways() { return t("deliverables.picture.sideways"); },
 } as const;
 
 /**
  * What is said once a photo that could not be turned upright has gone in. Where the edits are not kept (a large photo
  * past what the journal holds), the host's own warning (`notKept`) is said with it, so neither line hides the other.
  */
-export const sidewaysWords = (kept: boolean, notKept: string): string => (kept ? IMAGE_WORDS.sideways : `${IMAGE_WORDS.sideways}. ${notKept}`);
+export const sidewaysWords = (kept: boolean, notKept: string): string => (kept ? IMAGE_WORDS.sideways : t("deliverables.list.then", { a: `${IMAGE_WORDS.sideways}${t("deliverables.list.stop")}`, b: notKept }));
 
 /**
  * Whether a picked picture can go in now. A save or an edit already on its way (`settled`: the session's queue run

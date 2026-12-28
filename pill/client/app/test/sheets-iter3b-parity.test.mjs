@@ -17,13 +17,14 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { inflateRawSync } from "node:zlib";
 import { loadMany } from "./ts.mjs";
+import { asEnglish, englishWords } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(here, "../src/deliverables/office");
 const WASM = resolve(OFFICE, "wasm/pill_office_wasm_bg.wasm");
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const src = readFileSync(resolve(OFFICE, "SpreadsheetEditor.tsx"), "utf8");
+const src = asEnglish(readFileSync(resolve(OFFICE, "SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
 const css = readFileSync(resolve(OFFICE, "css/sheet.css"), "utf8");
 
 const [W, JR, S, O, M] = await loadMany([
@@ -221,10 +222,11 @@ describe("Iter 3B · Find and replace", () => {
     assert.match(body, /const kept = keptFor\(input, m\.text, inView && m\.sheet === here \? cellAt\(m\.r, m\.c\)\?\.\[1\] : undefined\);\s*if \(kept \|\| input === null\) \{\s*skip\(kept \?\? "unread"\);/);
     assert.match(body, /if \(input\.startsWith\("="\) && input\.length > 1 && !opts\.formulas\) skip\("formula"\);/);
     assert.match(body, /const said = skipped \? SHEET_WORDS\.replaceSkipped\(skipped, SKIP_ORDER\.filter\(\(w\) => why\.has\(w\)\)\) : SHEET_WORDS\.replacedNone;/);
-    assert.match(src, /replaceSkipped: \(n: number, why: readonly SkipWhy\[\]\) => `Replace · \$\{n\.toLocaleString\("en-US"\)\} skipped · \$\{why\.map\(\(w\) => SKIP_WHY\[w\]\)\.join\(" · "\)\}`/);
-    assert.match(src, /\$\{skipped \? ` · \$\{skipped\.toLocaleString\("en-US"\)\} skipped` : ""\}/);
+    assert.match(src, /replaceSkipped: \(n: number, why: readonly SkipWhy\[\]\): string => `Replace · \$\{skippedWord\(n\)\} · \$\{why\.map\(\(w\) => tr\(`deliverables\.sheet\.why\.\$\{w\}`\)\)\.join\(" · "\)\}`/);
+    assert.match(src, /const skippedWord = \(n: number\): string => `\$\{n\.toLocaleString\("en-US"\)\} skipped`;/);
+    assert.match(src, /replaced: \(n: number, skipped = 0\): string => \[`Replaced · \$\{cellsWord\(n\)\}`, \.\.\.\(skipped \? \[skippedWord\(skipped\)\] : \[\]\)\]\.join\(" · "\)/);
     // The engine's own match text reaches Replace.
-    assert.match(readFileSync(resolve(OFFICE, "sheetEditorModel.ts"), "utf8"), /\.\.\.\(typeof m\.text === "string" \? \{ text: m\.text \} : \{\}\)/);
+    assert.match(asEnglish(readFileSync(resolve(OFFICE, "sheetEditorModel.ts"), "utf8"), { tr: "" }), /\.\.\.\(typeof m\.text === "string" \? \{ text: m\.text \} : \{\}\)/);
   });
 
   test("Review 2 nit · a skipped cell is said by its cause: formatted, formula, changed since found, unreadable", () => {
@@ -238,7 +240,7 @@ describe("Iter 3B · Find and replace", () => {
     assert.equal(M.keptFor("'02134", "02134"), null);
     assert.equal(M.keptFor("=A1", "5"), null, "a formula is Replace's own call");
     assert.equal(M.keptFor("120", undefined), null);
-    assert.match(src, /const SKIP_WHY: Readonly<Record<SkipWhy, string>> = \{ formatted: "formatted", formula: "formula", changed: "changed since found", unread: "unreadable" \};/);
+    assert.deepEqual(["formatted", "formula", "changed", "unread"].map((w) => englishWords().get(`deliverables.sheet.why.${w}`)), ["formatted", "formula", "changed since found", "unreadable"]);
     assert.match(src, /const SKIP_ORDER: readonly SkipWhy\[\] = \["formatted", "formula", "changed", "unread"\];/);
     const body = src.slice(src.indexOf("async function replaceOne()"), src.indexOf("/** Replace all:"));
     assert.doesNotMatch(body, /done\.skipped/, "a single Replace has no skipped count to add (its words come from replaceIn)");
@@ -299,13 +301,16 @@ describe("Iter 3B · Find and replace", () => {
     assert.match(body, /props\.api\.say\(got\.complete \? SHEET_WORDS\.replaced\(n\.cells, n\.skipped\) : SHEET_WORDS\.replacedPartial\(n\.cells, n\.skipped\)\);/, "a partial search says so (M4a)");
     assert.match(body, /if \(!got \|\| gen !== findGen \|\| query\(\)\.trim\(\) !== q \|\| latest\.view !== view\) return;/, "a newer search or edit wins");
     // The words, compact tokens: what was done, then what is left.
-    const words = (expr) => new Function("n", "skipped", `return ${expr};`);
-    const partial = /replacedPartial: \(n: number, skipped = 0\) => (`[^\n]*`),/.exec(src)?.[1];
-    assert.ok(partial, "replacedPartial's words");
-    const say = words(partial.replace(/toLocaleString\("en-US"\)/g, "toLocaleString('en-US')"));
+    const line = (start) => {
+      const at = src.indexOf(`\n${start}`);
+      assert.ok(at > 0, `${start}'s words`);
+      return src.slice(at + 1, src.indexOf("\n", at + 1)).replace(/\((n): number(?:, (skipped) = 0)?\): string/, (_, n, s) => `(${s ? `${n}, ${s} = 0` : n})`).replace("(): string", "()");
+    };
+    const said = ["  replaced:", "  replacedPartial:", "  get unfinishedTail"].map(line).join("\n");
+    const say = new Function(`${line("const cellsWord")}\n${line("const skippedWord")}\nconst SHEET_WORDS = {\n${said}\n};\nreturn SHEET_WORDS.replacedPartial;`)();
     assert.equal(say(12, 0), "Replaced · 12 cells · Search unfinished · Replace all again");
     assert.equal(say(1, 2), "Replaced · 1 cell · 2 skipped · Search unfinished · Replace all again");
-    assert.match(src, /replaceUnfinished: "Replace · nothing found yet · Search unfinished · Try again",/);
+    assert.match(src, /get replaceUnfinished\(\) \{ return "Replace · nothing found yet · Search unfinished · Try again"; \}/);
     // One search, shared with Find (the scan key carries the options and the scope).
     assert.match(src, /function searchFor\(q: string, cl: NonNullable<ReturnType<typeof proj\.client>>\) \{/);
     assert.match(src, /const got = await searchFor\(q, cl\);\s*\/\/ Typed on, the workbook drawn again/, "Find uses it too");
@@ -498,14 +503,14 @@ describe("Iter 2C residuals R1-R3", () => {
     assert.deepEqual(M.freezeMergeRules([sel(0, 0, 0, 4)], { rows: 1, cols: 1 }).get("0:0"), { top: false, left: true, shadow: "none" });
     // Review 1 M1: freezeMerges is the one source; a one-row merge on the last frozen row carries the rule.
     assert.deepEqual(M.freezeMergeRules([sel(0, 0, 0, 2)], { rows: 1, cols: 0 }).get("0:0"), { top: false, left: false, shadow: "inset 0 -2px 0 var(--sheet-freeze)" });
-    const model = readFileSync(resolve(OFFICE, "sheetEditorModel.ts"), "utf8");
+    const model = asEnglish(readFileSync(resolve(OFFICE, "sheetEditorModel.ts"), "utf8"), { tr: "" });
     assert.match(model, /const bottom = fm\.ruleBottom\.includes\(m\);\s*const right = fm\.ruleRight\.includes\(m\);/);
   });
 });
 
 describe("Wave 5C · Spreadsheets 9.5/10 parity (m1–m4, Find chevrons)", () => {
-  const model = readFileSync(resolve(OFFICE, "sheetEditorModel.ts"), "utf8");
-  const docs = readFileSync(resolve(OFFICE, "DocumentEditor.tsx"), "utf8");
+  const model = asEnglish(readFileSync(resolve(OFFICE, "sheetEditorModel.ts"), "utf8"), { tr: "" });
+  const docs = asEnglish(readFileSync(resolve(OFFICE, "DocumentEditor.tsx"), "utf8"), { tr: "" });
   const body = (from, to) => {
     const a = src.indexOf(from);
     assert.ok(a >= 0, from);
@@ -637,14 +642,14 @@ describe("Wave 5C · Spreadsheets 9.5/10 parity (m1–m4, Find chevrons)", () =>
     const rin = body("async function replaceIn(", "/**\n   * Replace: the match in view");
     assert.match(rin, /async function replaceIn\(matches: readonly SheetMatch\[\], label: string, complete = true\): Promise<\{ cells: number; skipped: number \}>/);
     assert.match(rin, /if \(!ops\.length\) \{\s*const said = skipped \? SHEET_WORDS\.replaceSkipped\(skipped, SKIP_ORDER\.filter\(\(w\) => why\.has\(w\)\)\) : SHEET_WORDS\.replacedNone;\s*props\.api\.say\(complete \? said : `\$\{said\}\$\{SHEET_WORDS\.unfinishedTail\}`\);/);
-    assert.match(src, /unfinishedTail: " · Search unfinished · Replace all again",/);
+    assert.match(src, /get unfinishedTail\(\): string \{ return ` · \$\{"Search unfinished · Replace all again"\}`; \}/);
     const all = body("async function replaceAll() {", "// -----------------------------------------------------");
     assert.match(all, /const n = await replaceIn\(got\.matches, "Replace all", got\.complete\);/);
     assert.match(all, /if \(n\.cells\) props\.api\.say\(got\.complete \? SHEET_WORDS\.replaced\(n\.cells, n\.skipped\) : SHEET_WORDS\.replacedPartial\(n\.cells, n\.skipped\)\);/, "cells changed: its own words, once");
     assert.match(src, /const done = await replaceIn\(\[m\], "Replace"\);/, "a single Replace: the match in view, complete by default");
     // The tail goes after the words of the pass that changed nothing, as the partial pass ends its own (one wording).
-    assert.match(src, /replacedPartial: [^\n]*· Search unfinished · Replace all again`,/);
-    assert.match(src, /replacedNone: "Replace · nothing to change",/);
+    assert.match(src, /replacedPartial: [^\n]*\$\{SHEET_WORDS\.unfinishedTail\}`,/);
+    assert.match(src, /get replacedNone\(\) \{ return "Replace · nothing to change"; \}/);
   });
 
   test("m4 · keptFor: changed only on evidence (the sheet in view draws it otherwise now); a format is formatted (Review 1 P2-1)", () => {

@@ -7,7 +7,10 @@ import type { JSX } from "@solidjs/web";
 import { sizeWords } from "../adapters/shared";
 import { Ic } from "../../ui";
 import { ROWS_WHOLE } from "./ledger";
+import { formatSaid } from "./plain";
 import { clock, measureOf, type CodeLine, type LedgerColumn, type ProseBlock, type Specimen } from "./specimen";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "./showcase.css";
 
 type Of<K extends Specimen["k"]> = Extract<Specimen, { k: K }>;
@@ -217,9 +220,9 @@ function Plain(props: { s: Of<"plain"> }): JSX.Element {
         <Print cells={s.print} />
       </Show>
       <div class="sp-kind">
-        <div class="sp-ext">{s.ext ? `.${s.ext}` : s.format || "File"}</div>
+        <div class="sp-ext">{s.ext ? `.${s.ext}` : formatSaid(s.format) || t("deliverables.file")}</div>
         <Show when={s.ext && s.format}>
-          <div class="sp-format">{s.format}</div>
+          <div class="sp-format">{formatSaid(s.format)}</div>
         </Show>
       </div>
     </div>
@@ -246,7 +249,7 @@ export function SpecimenView(props: { s: Specimen }): JSX.Element {
     case "prose":
       return <Prose s={s} />;
     case "ledger":
-      return s.columns.length ? <Ledger s={s} /> : <div class="sp-sound sp-long">Empty</div>;
+      return s.columns.length ? <Ledger s={s} /> : <div class="sp-sound sp-long">{t("deliverables.library.empty")}</div>;
     case "code":
       return <Lines lines={s.lines} />;
     case "diff":

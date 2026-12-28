@@ -15,18 +15,20 @@ import type { PdfEditController } from "./pdfEditController";
 import { blockMovedOrder, deletedOrder, deletedPagesOrder, duplicatedOrder, keptOrder } from "./pdfEditModel";
 import { pullToClose } from "./pdfSheet";
 import { thumbDrawer } from "./pdfThumbs";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 const THUMB_W = 112;
 /** How far a press moves on screen before it is a drag (a finger's wobble is wider). */
 const SLOP = { touch: 6, mouse: 4 } as const;
 
 export const PDF_ORGANIZER_WORDS = {
-  keep: "Extract",
-  keepTip: "Keep selected pages only",
-  delete: "Delete",
-  deleteTip: "Delete selected pages",
-  clear: "Clear selection",
-  chosen: (n: number) => `${n} selected`,
+  get keep() { return t("deliverables.pdf.extract"); },
+  get keepTip() { return t("deliverables.pdf.keepSelectedPagesOnly"); },
+  get delete() { return t("deliverables.ed.delete"); },
+  get deleteTip() { return t("deliverables.pdf.deleteSelectedPages"); },
+  get clear() { return t("deliverables.pdf.clearSelection"); },
+  chosen: (n: number) => t("deliverables.pdf.chosen", { n: String(n) }),
 } as const;
 
 type Drag = { from: number; pages: number[]; x: number; y: number; id: number; touch: boolean; moving: boolean };
@@ -234,17 +236,17 @@ export function PdfPageOrganizer(props: { ctl: PdfEditController; doc: Accessor<
   onSettled(() => (sheet ? pullToClose(sheet, ".pdfe-organizer-head", () => c.setOrganizer(false)) : undefined));
 
   return (
-    <aside class="pdfe-organizer" aria-label="Pages" ref={(el) => (sheet = el)} onKeyDown={onKey}>
+    <aside class="pdfe-organizer" aria-label={t("deliverables.pdf.pages")} ref={(el) => (sheet = el)} onKeyDown={onKey}>
       <span class="pdfe-grab" aria-hidden="true" />
       <header class="pdfe-organizer-head">
-        <h2>Pages</h2>
+        <h2>{t("deliverables.pdf.pages")}</h2>
         <span class="pdfe-count">{count()}</span>
-        <button type="button" class="pdfe-tool" aria-label="Close pages" title="Close pages" onClick={() => c.setOrganizer(false)}>
+        <button type="button" class="pdfe-tool" aria-label={t("deliverables.pdf.closePages")} title={t("deliverables.pdf.closePages")} onClick={() => c.setOrganizer(false)}>
           <Ic i="i-x" class="pdfe-ic" />
         </button>
       </header>
       <Show when={chosen().size > 0}>
-        <div class="pdfe-pick-bar" role="toolbar" aria-label="Selected pages">
+        <div class="pdfe-pick-bar" role="toolbar" aria-label={t("deliverables.pdf.selectedPages")}>
           <span class="pdfe-count" aria-live="polite">
             {/* Its words keep their own order in a right-to-left app; the span keeps the bar's start. */}
             <bdi>{PDF_ORGANIZER_WORDS.chosen(chosen().size)}</bdi>
@@ -282,40 +284,40 @@ export function PdfPageOrganizer(props: { ctl: PdfEditController; doc: Accessor<
               onPointerDown={(e) => onDown(e, i)}
             >
               <div class="pdfe-thumb-card">
-                <button type="button" class="pdfe-thumb-page" aria-label={`Go to page ${i + 1}`} aria-current={c.page() === i ? "page" : undefined} onClick={(e) => press(e, i)}>
+                <button type="button" class="pdfe-thumb-page" aria-label={t("deliverables.pdf.goToPage", { n: String(i + 1) })} aria-current={c.page() === i ? "page" : undefined} onClick={(e) => press(e, i)}>
                   <canvas ref={(el) => thumbs.watch(el.closest(".pdfe-thumb") ?? el, i, el)} aria-hidden="true" />
                   <span class="pdfe-thumb-n">{i + 1}</span>
                 </button>
-                <label class="pdfe-thumb-check" title={`Select page ${i + 1}`}>
-                  <input type="checkbox" aria-label={`Select page ${i + 1}`} checked={chosen().has(i)} onClick={(e) => (e.shiftKey ? (e.preventDefault(), extend(i)) : toggle(i))} />
+                <label class="pdfe-thumb-check" title={t("deliverables.pdf.selectPage", { n: String(i + 1) })}>
+                  <input type="checkbox" aria-label={t("deliverables.pdf.selectPage", { n: String(i + 1) })} checked={chosen().has(i)} onClick={(e) => (e.shiftKey ? (e.preventDefault(), extend(i)) : toggle(i))} />
                 </label>
                 <Show when={count() > 1}>
-                  <span class="pdfe-thumb-grip" title="Drag to move" aria-hidden="true">
+                  <span class="pdfe-thumb-grip" title={t("deliverables.hintLine.move")} aria-hidden="true">
                     <Ic i="i-grip" class="pdfe-ic" />
                   </span>
                 </Show>
               </div>
-              <div class="pdfe-thumb-tools" role="group" aria-label={`Page ${i + 1}`}>
-                <button type="button" class="pdfe-mini" aria-label={`Turn page ${i + 1} left`} title="Turn left" disabled={!c.canEdit()} onClick={() => void c.stage({ op: "rotate", pages: [i], degrees: -90 })}>
+              <div class="pdfe-thumb-tools" role="group" aria-label={t("deliverables.pdf.pageN", { n: String(i + 1) })}>
+                <button type="button" class="pdfe-mini" aria-label={t("deliverables.pdf.turnLeftOf", { n: String(i + 1) })} title={t("deliverables.pdf.turnLeft")} disabled={!c.canEdit()} onClick={() => void c.stage({ op: "rotate", pages: [i], degrees: -90 })}>
                   <Ic i="i-rotl" class="pdfe-ic" />
                 </button>
-                <button type="button" class="pdfe-mini" aria-label={`Turn page ${i + 1} right`} title="Turn right" disabled={!c.canEdit()} onClick={() => void c.stage({ op: "rotate", pages: [i], degrees: 90 })}>
+                <button type="button" class="pdfe-mini" aria-label={t("deliverables.pdf.turnRightOf", { n: String(i + 1) })} title={t("deliverables.pdf.turnRight")} disabled={!c.canEdit()} onClick={() => void c.stage({ op: "rotate", pages: [i], degrees: 90 })}>
                   <Ic i="i-rotr" class="pdfe-ic" />
                 </button>
-                <button type="button" class="pdfe-mini" aria-label={`Repeat page ${i + 1}`} title="Duplicate" disabled={!c.canEdit()} onClick={() => void stageOrder(duplicatedOrder(count(), i), "Repeat page")}>
+                <button type="button" class="pdfe-mini" aria-label={t("deliverables.pdf.repeatPage", { n: String(i + 1) })} title={t("deliverables.ed.duplicate")} disabled={!c.canEdit()} onClick={() => void stageOrder(duplicatedOrder(count(), i), "Repeat page")}>
                   <Ic i="i-copy" class="pdfe-ic" />
                 </button>
-                <button type="button" class="pdfe-mini" aria-label={`Add a blank page after page ${i + 1}`} title="Blank page after" disabled={!c.canEdit()} onClick={() => void c.stage({ op: "insert_blank", at: i + 1, count: 1 })}>
+                <button type="button" class="pdfe-mini" aria-label={t("deliverables.pdf.blankAfterOf", { n: String(i + 1) })} title={t("deliverables.pdf.blankPageAfter")} disabled={!c.canEdit()} onClick={() => void c.stage({ op: "insert_blank", at: i + 1, count: 1 })}>
                   <Ic i="i-plus" class="pdfe-ic" />
                 </button>
                 <Show when={count() > 1}>
-                  <button type="button" class="pdfe-mini pdfe-move" aria-label={`Move page ${i + 1} earlier`} title="Move earlier" disabled={i === 0 || !c.canEdit()} onClick={() => void stageOrder(blockMovedOrder(count(), [i], i - 1), "Move page")}>
+                  <button type="button" class="pdfe-mini pdfe-move" aria-label={t("deliverables.pdf.earlierOf", { n: String(i + 1) })} title={t("deliverables.pdf.moveEarlier")} disabled={i === 0 || !c.canEdit()} onClick={() => void stageOrder(blockMovedOrder(count(), [i], i - 1), "Move page")}>
                     <Ic i="i-up" class="pdfe-ic" />
                   </button>
-                  <button type="button" class="pdfe-mini pdfe-move" aria-label={`Move page ${i + 1} later`} title="Move later" disabled={i === count() - 1 || !c.canEdit()} onClick={() => void stageOrder(blockMovedOrder(count(), [i], i + 2), "Move page")}>
+                  <button type="button" class="pdfe-mini pdfe-move" aria-label={t("deliverables.pdf.laterOf", { n: String(i + 1) })} title={t("deliverables.pdf.moveLater")} disabled={i === count() - 1 || !c.canEdit()} onClick={() => void stageOrder(blockMovedOrder(count(), [i], i + 2), "Move page")}>
                     <Ic i="i-arrow-d" class="pdfe-ic" />
                   </button>
-                  <button type="button" class="pdfe-mini" aria-label={`Delete page ${i + 1}`} title="Delete page" disabled={!c.canEdit()} onClick={() => void stageOrder(deletedOrder(count(), i), "Delete page")}>
+                  <button type="button" class="pdfe-mini" aria-label={t("deliverables.pdf.deletePageOf", { n: String(i + 1) })} title={t("deliverables.pdf.deletePage")} disabled={!c.canEdit()} onClick={() => void stageOrder(deletedOrder(count(), i), "Delete page")}>
                     <Ic i="i-trash" class="pdfe-ic" />
                   </button>
                 </Show>

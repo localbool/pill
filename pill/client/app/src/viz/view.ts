@@ -20,6 +20,7 @@ import { guardSource, watchLoads } from "../shell/frameGuard";
 import type { GuardClock } from "../shell/frameGuard";
 import { activePalette } from "../appearance/active";
 import { withAlpha } from "../appearance/color";
+import { tailOfLang } from "./cjkFonts";
 
 export interface ViewSpec {
   id: string;
@@ -72,9 +73,10 @@ export const NO_RING = "html{-webkit-tap-highlight-color:transparent}:focus,:foc
  * changes (a page an agent wrote as a file, which knows nothing of the bridge's `resize`). `inline`: the view is read in
  * place in a thread or an ask, not full screen: a wheel of the reader's the page cannot use (nothing in it left to scroll
  * that way) is handed to the app over the port, which scrolls the pane around the view by it
- * (shell/scrollPassThrough.ts `forwardWheel`), so a reader scrolling past it is never held at it.
+ * (shell/scrollPassThrough.ts `forwardWheel`), so a reader scrolling past it is never held at it. `lang`: the Chinese
+ * its words are in (`bodyLang.ts`), for the faces they are drawn in; none leaves the page as it always was.
  */
-export function viewPage(spec: ViewSpec, state: unknown, token: string, dark: boolean, fit = false, inline = false): string {
+export function viewPage(spec: ViewSpec, state: unknown, token: string, dark: boolean, fit = false, inline = false, lang?: string): string {
   // The Pick ring, in the app's words colour (the toggle's, canvas.css `.vhv .vpk .lk.on`), with a thin ground-coloured
   // halo so it still shows on a page whose own colours match it.
   const tones = activePalette()[dark ? "dark" : "light"];
@@ -240,9 +242,9 @@ export function viewPage(spec: ViewSpec, state: unknown, token: string, dark: bo
   // with arrows beside the page where bars take room (Windows, Linux). A view's own styles, read after these, may say
   // otherwise.
   const bar = `html{scrollbar-width:thin;scrollbar-color:${withAlpha(activePalette()[dark ? "dark" : "light"].text, 0.22)} transparent}`;
-  const base = `:root{color-scheme:${dark ? "dark" : "light"};font:14px/1.5 system-ui,sans-serif;color:${ink};background:transparent}html,body{overscroll-behavior-y:auto}${bar}body{margin:0${whole ? "" : ";padding:12px"}}${NO_RING}`;
+  const base = `:root{color-scheme:${dark ? "dark" : "light"};font:14px/1.5 ${tailOfLang(lang)?.sans ?? "system-ui,sans-serif"};color:${ink};background:transparent}html,body{overscroll-behavior-y:auto}${bar}body{margin:0${whole ? "" : ";padding:12px"}}${NO_RING}`;
   // `data-mode` on the root, as the app's own: a page that styles `html[data-mode=light]` follows Light and Dark.
-  const head = `<!doctype html><html data-mode="${dark ? "dark" : "light"}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style>${base}</style><script>${bridge}</script>`;
+  const head = `<!doctype html><html${lang ? ` lang="${lang}"` : ""} data-mode="${dark ? "dark" : "light"}"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${POLICY}"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1"><style>${base}</style><script>${bridge}</script>`;
   // A whole document goes on after the open head, its own doctype taken off: the parser folds its `<html>` and `<head>`
   // into these (the attributes already here kept), so the policy and the bridge are always first and nothing is
   // nested in a body.

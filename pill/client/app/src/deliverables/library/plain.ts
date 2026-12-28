@@ -2,6 +2,8 @@
 // print, a pattern made of its own bytes, so two builds of one thing are told apart as two faces are. Pure.
 
 import type { Specimen } from "./specimen";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** What a file's first bytes say it is. */
 const MAGIC: readonly [string, string][] = [
@@ -54,6 +56,57 @@ export const formatOf = (ext: string, head: Uint8Array = new Uint8Array()): stri
   if (!head.length) return ENDINGS[ext] ?? "";
   return by && !(by === "Office 97 document" && ENDINGS[ext]) ? by : (ENDINGS[ext] ?? (head.subarray(0, 512).every((c) => c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127)) ? "Text file" : "Binary file"));
 };
+
+/** The formats with a word of their own, and the kinds a name stands before (`SQLite database`, `RAR archive`). */
+const OWN = {
+  "Web font": "deliverables.format.webFont",
+  "Model weights": "deliverables.format.weights",
+  "Text file": "deliverables.format.textFile",
+  "Binary file": "deliverables.format.binaryFile",
+  "Disk image": "deliverables.format.disk",
+  "Mac disk image": "deliverables.format.macDisk",
+  Database: "deliverables.format.anyDatabase",
+  Certificate: "deliverables.format.certificate",
+  Calendar: "deliverables.format.calendar",
+  "Contact card": "deliverables.format.contact",
+  Email: "deliverables.format.email",
+  Config: "deliverables.format.config",
+  Log: "deliverables.format.log",
+  Lockfile: "deliverables.format.lockfile",
+  Text: "deliverables.format.anyText",
+} as const;
+const KINDS = {
+  database: "deliverables.format.database",
+  table: "deliverables.format.table",
+  program: "deliverables.format.program",
+  archive: "deliverables.format.archive",
+  model: "deliverables.format.model",
+  drawing: "deliverables.format.drawing",
+  document: "deliverables.format.document",
+  image: "deliverables.format.image",
+  font: "deliverables.format.font",
+  module: "deliverables.format.module",
+  workbook: "deliverables.format.workbook",
+  deck: "deliverables.format.deck",
+  text: "deliverables.format.text",
+  sheet: "deliverables.format.sheet",
+  artwork: "deliverables.format.artwork",
+  scene: "deliverables.format.scene",
+  photo: "deliverables.format.photo",
+  installer: "deliverables.format.installer",
+  package: "deliverables.format.package",
+} as const;
+
+/**
+ * A format (or a language of code) as a tile says it, in the app's language. A specimen holds it in English, as it was
+ * read and is kept; a product's name, or a language's, is said as it is.
+ */
+export function formatSaid(format: string): string {
+  if (Object.hasOwn(OWN, format)) return t(OWN[format as keyof typeof OWN]);
+  const at = format.lastIndexOf(" ");
+  const kind = format.slice(at + 1);
+  return at > 0 && Object.hasOwn(KINDS, kind) ? t(KINDS[kind as keyof typeof KINDS], { name: format.slice(0, at) }) : format;
+}
 
 /** A print's cells: sixteen across, six down. */
 export const PRINT_CELLS = 96;

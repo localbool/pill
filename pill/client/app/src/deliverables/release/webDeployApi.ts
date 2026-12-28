@@ -4,6 +4,8 @@
 
 import { hasFeature } from "../../features";
 import { send, status } from "../../sync";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export const PROMOTE_ASK_COMMAND = "integration.web_deploy_promote_ask";
 export const ROLLBACK_COMMAND = "integration.web_deploy_rollback";
@@ -73,26 +75,26 @@ const NOT_RUN = /^the rollback did not go through: /;
 
 /**
  * The hub's refusals, each by the words it begins with: `hub`, as `crates/hub/src/integrations` writes it (`{…}` what it
- * fills in), and the chip's few words (`{provider}` the provider's name). Held to that source by
+ * fills in), and the chip's few words, given the provider's name. Held to that source by
  * test/web-deploy-release-card.test.mjs. Matched whole from their start, so a provider's own words, which come after the
  * hub's (`Vercel refused the rollback: …`), are never read as one.
  */
-export const HUB_FAULTS: readonly { hub: string; word: string }[] = [
-  { hub: "the rollback may have run, check {said}: {why}", word: "Unconfirmed, check {provider}" },
-  { hub: "Production rolled back, but the card was not updated: {error}", word: "Rolled back, card not updated" },
-  { hub: "{} is not connected", word: "{provider} not connected" },
-  { hub: "{} is turned off in Settings, Integrations", word: "{provider} turned off" },
-  { hub: "the {} profile `{slug}` this deploy ran as is gone", word: "{provider} account missing" },
-  { hub: "no machine keeps this account", word: "{provider} account missing" },
-  { hub: "{} is away", word: "Machine away" },
-  { hub: "that deploy is no longer the newest", word: "Newer deploy exists" },
-  { hub: "that deploy is on Production already", word: "Already on Prod" },
-  { hub: "a promotion of this deploy's app is still building", word: "Still building" },
-  { hub: "only a ready preview goes to Production", word: "Not ready" },
-  { hub: "only a ready Production deploy rolls back", word: "Not ready" },
-  { hub: "{} deploys are not {what} from Pill yet", word: "Not supported on {provider}" },
-  { hub: "an integration's setup is the owner's alone", word: "Owner only" },
-  { hub: "the hub is still starting", word: "Hub starting" },
+export const HUB_FAULTS: readonly { hub: string; word: (provider: string) => string }[] = [
+  { hub: "the rollback may have run, check {said}: {why}", word: (provider) => t("deliverables.fault.unconfirmed", { provider }) },
+  { hub: "Production rolled back, but the card was not updated: {error}", word: () => t("deliverables.fault.notUpdated") },
+  { hub: "{} is not connected", word: (provider) => t("deliverables.fault.notConnected", { provider }) },
+  { hub: "{} is turned off in Settings, Integrations", word: (provider) => t("deliverables.fault.turnedOff", { provider }) },
+  { hub: "the {} profile `{slug}` this deploy ran as is gone", word: (provider) => t("deliverables.fault.accountMissing", { provider }) },
+  { hub: "no machine keeps this account", word: (provider) => t("deliverables.fault.accountMissing", { provider }) },
+  { hub: "{} is away", word: () => t("deliverables.fault.machineAway") },
+  { hub: "that deploy is no longer the newest", word: () => t("deliverables.fault.newer") },
+  { hub: "that deploy is on Production already", word: () => t("deliverables.fault.onProd") },
+  { hub: "a promotion of this deploy's app is still building", word: () => t("deliverables.fault.building") },
+  { hub: "only a ready preview goes to Production", word: () => t("deliverables.fault.notReady") },
+  { hub: "only a ready Production deploy rolls back", word: () => t("deliverables.fault.notReady") },
+  { hub: "{} deploys are not {what} from Pill yet", word: (provider) => t("deliverables.fault.unsupported", { provider }) },
+  { hub: "an integration's setup is the owner's alone", word: () => t("deliverables.fault.ownerOnly") },
+  { hub: "the hub is still starting", word: () => t("deliverables.fault.hubStarting") },
 ];
 
 /** A refusal's words as they begin: what the hub fills in is short, and never a sentence of its own. */
@@ -112,8 +114,8 @@ const FAULTS = HUB_FAULTS.map((f) => ({ says: begins(f.hub), word: f.word }));
  */
 export function faultOf(reason: string, provider: string, other: string): Fault {
   const said = reason.replace(/\s+/g, " ").trim().replace(HUB_SAYS, "");
-  if (!said) return { word: "No answer", reason: said };
+  if (!said) return { word: t("deliverables.fault.noAnswer"), reason: said };
   const why = said.replace(NOT_RUN, "");
-  const word = FAULTS.find((f) => f.says.test(why))?.word ?? other;
-  return { word: word.replace("{provider}", () => provider), reason: said };
+  const word = FAULTS.find((f) => f.says.test(why))?.word(provider) ?? other;
+  return { word, reason: said };
 }

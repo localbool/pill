@@ -10,9 +10,10 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..", "src");
-const read = (p) => readFileSync(resolve(SRC, p), "utf8");
+const read = (p) => asEnglish(readFileSync(resolve(SRC, p), "utf8"), { tr: "" });
 const noComments = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "");
 
 /** Every sheet of the deliverable layer, by its path under src/. */
@@ -333,7 +334,7 @@ describe("the Deliverable Surface under a finger", () => {
     assert.match(code, /const findOpen = \(\) => finding\(\) \|\| query\(\) !== "";/);
     // Fit width is drawn on a phone only once the page is zoomed: at rest its row is its pages, its zoom and Find.
     assert.match(code, /const phone = \(\) => props\.placement === "mobile";/);
-    assert.match(code, /<Show when=\{!\(phone\(\) && fitWidth\(\)\)\}>\s*<Tool icon="i-fit-w" label="Fit width" pressed=\{fitWidth\(\)\} onClick=\{\(\) => setFitWidth\(true\)\} \/>\s*<\/Show>/);
+    assert.match(code, /<Show when=\{!\(phone\(\) && fitWidth\(\)\)\}>\s*<Tool icon="i-fit-w" does="fit-width" label="Fit width" pressed=\{fitWidth\(\)\} onClick=\{\(\) => setFitWidth\(true\)\} \/>\s*<\/Show>/);
     assert.match(adapters, /\n\.dla-pdf\[data-placement="mobile"\] \.dla-pageno input\{width:44px\}/);
     assert.match(adapters, /\n\.dla-pdf\[data-placement="mobile"\] \.dla-zoom\{display:none\}\n@container dlv \(max-width:459px\)\{\.dla-pdf \.dla-zoom\{display:none\}\}/);
     // Asked for, the field takes the keys; put away (the glyph again, or Escape in the field), nothing stays found.

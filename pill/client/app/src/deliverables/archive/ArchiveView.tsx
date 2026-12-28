@@ -32,6 +32,8 @@ import { foldersOver, marksIn, matchesOf, openAtFirst, rowsOf, treeOf, wordsOf }
 import type { ArchiveTree, Row } from "./tree";
 import { useArchive } from "./useArchive";
 import type { ArchiveOpening } from "./useArchive";
+import "../../i18n/catalogs/en/deliverables";
+import { t as tr } from "../../i18n/t";
 import "./archive.css";
 
 /** From this much of its own width, the list and the open file stand side by side. */
@@ -49,7 +51,13 @@ const REST_MS = 150;
 const TYPED_MS = 500;
 
 const count = (n: number): string => n.toLocaleString("en-US");
-const many = (n: number, one: string): string => `${count(n)} ${n === 1 ? one : `${one}s`}`;
+/** `14 files`, `1 folder`, `3 items`. */
+const many = (n: number, what: "file" | "folder" | "item"): string => {
+  const at = { n: count(n) };
+  if (what === "folder") return tr(n === 1 ? "deliverables.archive.folderOne" : "deliverables.archive.folderMany", at);
+  if (what === "item") return tr(n === 1 ? "deliverables.archive.itemOne" : "deliverables.archive.itemMany", at);
+  return tr(n === 1 ? "deliverables.archive.fileOne" : "deliverables.archive.fileMany", at);
+};
 
 /** An archive's figures: `14 files · 4 folders · 9.8 MB`. Beside a count of files, a size is what they unpack to. */
 export function factsOf(tree: ArchiveTree): Figure[] {
@@ -92,7 +100,7 @@ function ArchiveCrop(props: { view: DeliverableAdapterProps }): JSX.Element {
     return [a.label(), ...factsOf(tree()!).filter((f) => typeof f === "string")];
   };
   return (
-    <Show when={!waits()} fallback={<div class="dlva-crop"><After ms={REST_MS}><Bars n={3} label="Opening" /></After></div>}>
+    <Show when={!waits()} fallback={<div class="dlva-crop"><After ms={REST_MS}><Bars n={3} label={tr("deliverables.pr.opening")} /></After></div>}>
       <Show when={top().length > 0} fallback={<FileTile kind={a.label()} size={a.size()} icon="i-box" inline />}>
         <div class="dlva-crop">
           <p class="dlva-crop-facts">
@@ -124,7 +132,7 @@ function ArchiveBrowser(props: { view: DeliverableAdapterProps }): JSX.Element {
     return l.s === "ok" ? l.archive : null;
   });
   return (
-    <Show when={opened()?.entries.length ? opened() : null} keyed fallback={<Whole a={a} name={props.view.deliverable.name} act={wholeAct(host, "Download")} />}>
+    <Show when={opened()?.entries.length ? opened() : null} keyed fallback={<Whole a={a} name={props.view.deliverable.name} act={wholeAct(host, tr("deliverables.download"))} />}>
       {(archive) => <Contents view={props.view} archive={archive} a={a} />}
     </Show>
   );
@@ -143,22 +151,22 @@ function Whole(props: { a: ArchiveOpening; name: string; act: ReturnType<typeof 
       case "wait":
         return props.a.format() === "zip" ? (
           <After ms={REST_MS}>
-            <Bars n={5} label="Opening" />
+            <Bars n={5} label={tr("deliverables.pr.opening")} />
           </After>
         ) : (
-          <Streaming name={props.name} progress={props.a.progress()} onCancel={props.a.cancel} opening="Opening" />
+          <Streaming name={props.name} progress={props.a.progress()} onCancel={props.a.cancel} opening={tr("deliverables.pr.opening")} />
         );
       case "stopped":
-        return <Card icon="i-box" line={label()} tokens={[size()]} acts={[{ label: "Load", run: props.a.retry }, props.act]} />;
+        return <Card icon="i-box" line={label()} tokens={[size()]} acts={[{ label: tr("deliverables.archive.load"), run: props.a.retry }, props.act]} />;
       case "empty":
-        return <Card icon="i-box" line="Empty archive" tokens={[label(), size()]} />;
+        return <Card icon="i-box" line={tr("deliverables.archive.emptyArchive")} tokens={[label(), size()]} />;
       case "too-large":
       case "too-large-unpacked":
         return <Card icon="i-box" line={LIMIT_LINE[state() as keyof typeof LIMIT_LINE]} tokens={[label(), size()]} acts={[props.act]} />;
       case "dropped":
         return <DroppedCard why={DROPPED.title} retry={props.a.retry} />;
       default:
-        return <Card icon="i-fault" line="Couldn’t read this archive" tokens={[label(), size()]} acts={[props.act]} alert />;
+        return <Card icon="i-fault" line={tr("deliverables.archive.couldntReadThisArchive")} tokens={[label(), size()]} acts={[props.act]} alert />;
     }
   };
   const drawn = createMemo(body);
@@ -245,10 +253,10 @@ function Contents(props: { view: DeliverableAdapterProps; archive: OpenedArchive
 
   const facts = (): Figure[] => {
     const t = tree();
-    if (filters()) return [`${count(rows().length)} of ${many(t.files.length, "file")}`];
+    if (filters()) return [tr("deliverables.archive.shownOf", { n: count(rows().length), files: many(t.files.length, "file") })];
     // Items: the archive's own count takes in its folders. A directory past what is read of one lists fewer than the most.
-    if (archive.more) return [`First ${count(archive.entries.length)} of ${many(archive.more, "item")}`];
-    return locked() ? [...factsOf(t), "Encrypted"] : factsOf(t);
+    if (archive.more) return [tr("deliverables.archive.firstOf", { n: count(archive.entries.length), items: many(archive.more, "item") })];
+    return locked() ? [...factsOf(t), tr("deliverables.archive.encrypted")] : factsOf(t);
   };
   const fieldShown = () => tree().files.length >= FEW || finding() || filters();
 
@@ -365,7 +373,7 @@ function Contents(props: { view: DeliverableAdapterProps; archive: OpenedArchive
         if (t.stopped()) return;
         const why = letGo(err) ? "dropped" : troubleOf(err).why;
         // The file is no longer in view, or the archive is not: no card is left to say it, so a toast does.
-        if (!failed(why)) toast({ text: `${name} did not download. ${why === "dropped" ? "Check the connection and try again." : "It couldn’t be read."}`, tone: "fault" });
+        if (!failed(why)) toast({ text: tr("deliverables.open.notDownloaded", { name, why: why === "dropped" ? tr("deliverables.open.checkConnection") : tr("deliverables.archive.itCouldntBeRead") }), tone: "fault" });
       } finally {
         done();
         transfers.delete(e.id);
@@ -569,7 +577,7 @@ function Contents(props: { view: DeliverableAdapterProps; archive: OpenedArchive
       </span>
       <Show when={tree().hidden > 0}>
         <button type="button" class="dla-tool dlva-hidden" aria-pressed={noise() || tree().onlyNoise ? "true" : "false"} disabled={tree().onlyNoise} onClick={() => setNoise((v) => !v)}>
-          {count(tree().hidden)} hidden
+          {tr("deliverables.archive.hidden", { n: count(tree().hidden) })}
         </button>
       </Show>
     </div>
@@ -577,18 +585,18 @@ function Contents(props: { view: DeliverableAdapterProps; archive: OpenedArchive
   return (
     <div class="dla dlva" data-layout={layout()} data-covered={covers() ? "" : undefined} data-no-swipe-back={covers() ? "" : undefined} ref={(el: HTMLDivElement) => void ((root = el), setRootEl(el))}>
       <Show when={layout() !== "single"}>
-        <section class="dlva-list" data-on={split() ? "panel" : "ground"} aria-label="Contents" inert={covers()}>
+        <section class="dlva-list" data-on={split() ? "panel" : "ground"} aria-label={tr("deliverables.archive.contents")} inert={covers()}>
           <div class="dlva-head dlva-lhead">
             <Show when={fieldShown()} fallback={factsLine()}>
               <span class="dla-field dlva-field">
                 <Glyph i="i-search" />
-                <input type="search" placeholder="Filter" aria-label="Filter files" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value={untrack(query)} ref={(el: HTMLInputElement) => (fieldEl = el)} onInput={(e) => search(e.currentTarget.value)} />
+                <input type="search" placeholder={tr("deliverables.grid.filter")} aria-label={tr("deliverables.archive.filterFiles")} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" value={untrack(query)} ref={(el: HTMLInputElement) => (fieldEl = el)} onInput={(e) => search(e.currentTarget.value)} />
                 <FieldClear />
               </span>
             </Show>
           </div>
-          <div class="dlva-rows" role={filters() ? "listbox" : "tree"} aria-label={`Files in ${props.view.deliverable.name}`} ref={(el: HTMLDivElement) => (rowsEl = el)} onScroll={measure}>
-            <Show when={rows().length > 0} fallback={<p class="dlva-none">No match</p>}>
+          <div class="dlva-rows" role={filters() ? "listbox" : "tree"} aria-label={tr("deliverables.archive.filesIn", { name: props.view.deliverable.name })} ref={(el: HTMLDivElement) => (rowsEl = el)} onScroll={measure}>
+            <Show when={rows().length > 0} fallback={<p class="dlva-none">{tr("deliverables.library.noMatch")}</p>}>
               <div class="dlva-run" role="presentation" data-flat={filters() ? "" : undefined} style={{ "--_n": String(rows().length) }}>
                 <For each={drawn()}>
                   {(id) => (
@@ -684,7 +692,7 @@ function RowView(props: {
           <Glyph i="i-lock" class="ic dlva-lock" />
         </Show>
         <span class="dlva-size">
-          <bdi dir="ltr">{link() ? "Link" : sizeWords(entry()!.size)}</bdi>
+          <bdi dir="ltr">{link() ? tr("deliverables.archive.link") : sizeWords(entry()!.size)}</bdi>
         </span>
       </Show>
     </div>

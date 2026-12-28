@@ -3,10 +3,13 @@
 // that was opened to read it is let go. The tile draws the object, never the file: no editor, player, frame or canvas is
 // mounted in the Library, however many files it lists.
 
+import { formatSaid } from "./plain";
 import { kindFor } from "../adapters/routing";
 import { archiveFormatOf } from "../archive/formats";
 import { deliverableExt, extensionOf, officeKindOf, type ExtSubject } from "../office/officeFormats";
 import { isReleaseMediaType } from "../release/releaseTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** The families a specimen is composed for. One idea each: a sheet of paper, a ledger, a contact strip, a waveform. */
 export type Family = "prose" | "ledger" | "code" | "diff" | "picture" | "sound" | "film" | "folio" | "deck" | "site" | "model" | "pack" | "release" | "plain";
@@ -123,7 +126,16 @@ export function heldAt(s: Specimen): number {
   return all.reduce((n, u) => n + (u.startsWith("data:") ? u.length : 0), 0);
 }
 
-const count = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
+const COUNTED = {
+  word: ["deliverables.count.wordOne", "deliverables.count.wordMany"],
+  sheet: ["deliverables.count.sheetOne", "deliverables.count.sheetMany"],
+  row: ["deliverables.grid.rowOne", "deliverables.grid.rowMany"],
+  page: ["deliverables.count.pageOne", "deliverables.count.pageMany"],
+  slide: ["deliverables.count.slideOne", "deliverables.count.slideMany"],
+  face: ["deliverables.count.faceOne", "deliverables.count.faceMany"],
+  file: ["deliverables.archive.fileOne", "deliverables.archive.fileMany"],
+} as const;
+const count = (n: number, what: keyof typeof COUNTED): string => t(COUNTED[what][n === 1 ? 0 : 1], { n: n.toLocaleString("en-US") });
 
 /** Seconds as a player says them: `0:08`, `12:40`, `1:02:09`. */
 export function clock(seconds: number): string {
@@ -138,9 +150,9 @@ export function measureOf(s: Specimen, sizeWords: (n: number) => string): string
     case "prose":
       return s.words ? count(s.words, "word") : "";
     case "ledger":
-      return s.sheets > 1 ? count(s.sheets, "sheet") : s.more ? `${s.rows.toLocaleString("en-US")}+ rows` : count(s.rows, "row");
+      return s.sheets > 1 ? count(s.sheets, "sheet") : s.more ? t("deliverables.count.rowsOver", { n: s.rows.toLocaleString("en-US") }) : count(s.rows, "row");
     case "code":
-      return s.lang;
+      return formatSaid(s.lang);
     case "diff":
       return `+${s.added} \u2212${s.removed}`;
     case "picture":
@@ -153,7 +165,7 @@ export function measureOf(s: Specimen, sizeWords: (n: number) => string): string
     case "deck":
       return s.slides ? count(s.slides, "slide") : "";
     case "site":
-      return "Web page";
+      return t("deliverables.count.webPage");
     case "model":
       return s.faces ? count(s.faces, "face") : "";
     case "pack":

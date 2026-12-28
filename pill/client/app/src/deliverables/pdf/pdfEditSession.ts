@@ -13,25 +13,28 @@
 // Framework-free, so it is tested with no page. Changes run in order through one queue; steps staged before the first
 // save are journaled in `sessionStorage` under the exact bytes they were made on, so a crash or a reload keeps them.
 
+import { sentences } from "../around";
 import type { DeliverableSaveInfo, DeliverableSaveSink } from "../hostContext";
 import { isSaveConflict } from "../hostContext";
 import { isPdfCrash, isPdfRefusal, type PdfEngineClient } from "./pdfClient";
 import { engineOps, isHeldLive, isLiveObject, lastPageChange, liveRefusal, resolveOps } from "./pdfObjects";
 import { SAVE_ONLY_OPS, type PdfApplied, type PdfInspection, type PdfLiveOp, type PdfStagedOp } from "./pdfTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export const PDF_SESSION_WORDS = {
-  restored: "Your unsaved edits are back.",
-  notKept: "Edits are kept until you leave this page.",
-  tooMany: "That's as many edits as one version takes. Give it a moment to save, then keep going.",
-  conflict: "This PDF changed since you opened it. Your edits weren't saved.",
-  saveFailed: "Your edits weren't saved. Try again.",
-  held: "Your unsaved edits couldn't be put back yet.",
-  readonly: "This PDF can't be edited here.",
-  refused: "That edit couldn't be made on this PDF.",
-  crashed: "The PDF editor stopped. Try that again.",
+  get restored() { return t("deliverables.session.back"); },
+  get notKept() { return t("deliverables.session.untilLeave"); },
+  get tooMany() { return t("deliverables.session.full"); },
+  get conflict() { return t("deliverables.session.pdfConflict"); },
+  get saveFailed() { return t("deliverables.session.pdfNotSaved"); },
+  get held() { return t("deliverables.pdf.held"); },
+  get readonly() { return t("deliverables.session.pdfReadOnly"); },
+  get refused() { return t("deliverables.session.pdfRefused"); },
+  get crashed() { return t("deliverables.session.pdfCrashed"); },
   /** The same, where there is nothing to try again. */
-  stopped: "The PDF editor stopped.",
-  tooLarge: "PDFs over 256 MB can't be edited here.",
+  get stopped() { return t("deliverables.session.pdfStopped"); },
+  get tooLarge() { return t("deliverables.session.pdfTooLarge"); },
 } as const;
 
 /** Most steps one session keeps (and journals). */
@@ -175,7 +178,7 @@ export function pdfFailureWords(e: unknown): string {
     if (e.code === "readonly") return e.message || PDF_SESSION_WORDS.readonly;
     if (e.code === "too_large") return PDF_SESSION_WORDS.tooLarge;
     if (e.code === "engine_bug") return PDF_SESSION_WORDS.crashed;
-    return e.message ? `${PDF_SESSION_WORDS.refused} ${e.message}` : PDF_SESSION_WORDS.refused;
+    return e.message ? sentences(PDF_SESSION_WORDS.refused, e.message) : PDF_SESSION_WORDS.refused;
   }
   if (isPdfCrash(e)) return PDF_SESSION_WORDS.crashed;
   return e instanceof Error && e.message ? e.message : PDF_SESSION_WORDS.refused;

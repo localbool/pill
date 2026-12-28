@@ -9,6 +9,8 @@ import type { ExtSubject } from "./office/officeFormats";
 import type { DeliverableRecord } from "./types";
 import { archiveFormatOf } from "./archive/formats";
 import { archivesOffered } from "./archive/offered";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 /** One thing delivered. */
 export interface Delivered {
@@ -33,12 +35,12 @@ export interface Delivered {
 export type Kind = "document" | "page" | "data" | "media" | "code" | "file";
 /** The kinds in the order the filter offers them, each with its name and the sprite's icon a row leads with. */
 export const KINDS: ReadonlyArray<{ kind: Kind; name: string; icon: string }> = [
-  { kind: "document", name: "Documents", icon: "i-doc" },
-  { kind: "page", name: "Web", icon: "i-globe" },
-  { kind: "data", name: "Data", icon: "i-tbl" },
-  { kind: "media", name: "Media", icon: "i-img" },
-  { kind: "code", name: "Code", icon: "i-code" },
-  { kind: "file", name: "Files", icon: "i-box" },
+  { kind: "document", get name() { return t("deliverables.library.documents"); }, icon: "i-doc" },
+  { kind: "page", get name() { return t("deliverables.library.web"); }, icon: "i-globe" },
+  { kind: "data", get name() { return t("deliverables.library.data"); }, icon: "i-tbl" },
+  { kind: "media", get name() { return t("deliverables.library.media"); }, icon: "i-img" },
+  { kind: "code", get name() { return t("deliverables.library.code"); }, icon: "i-code" },
+  { kind: "file", get name() { return t("deliverables.library.files"); }, icon: "i-box" },
 ];
 export const iconFor = (kind: Kind): string => KINDS.find((k) => k.kind === kind)!.icon;
 
@@ -191,8 +193,8 @@ export function refreshTop(had: Listing, top: Listing): Listing {
  */
 export function partialNote(most: number, narrowed = false, found = true): string {
   if (!most) return "";
-  if (!found) return `No match in the newest ${most}`;
-  return narrowed ? `From the newest ${most}` : `Showing the newest ${most}`;
+  if (!found) return t("deliverables.library.noMatchIn", { n: String(most) });
+  return narrowed ? t("deliverables.library.fromNewest", { n: String(most) }) : t("deliverables.library.showingNewest", { n: String(most) });
 }
 
 /**
@@ -234,9 +236,9 @@ export function spans(all: readonly Delivered[], now: number, q = "", kind: Kind
   start.setHours(0, 0, 0, 0);
   const today = start.getTime();
   const out: Span[] = [
-    { key: "today", name: "Today", items: shown.filter((d) => d.at >= today) },
-    { key: "week", name: "This week", items: shown.filter((d) => d.at < today && d.at >= today - 6 * DAY) },
-    { key: "earlier", name: "Earlier", items: shown.filter((d) => d.at < today - 6 * DAY) },
+    { key: "today", name: t("deliverables.library.today"), items: shown.filter((d) => d.at >= today) },
+    { key: "week", name: t("deliverables.library.thisWeek"), items: shown.filter((d) => d.at < today && d.at >= today - 6 * DAY) },
+    { key: "earlier", name: t("deliverables.library.earlier"), items: shown.filter((d) => d.at < today - 6 * DAY) },
   ];
   return out.filter((x) => x.items.length);
 }
@@ -253,9 +255,9 @@ export interface Standing {
 export function standingTokens(st: Standing | null): { key: "proposal" | "rev" | "notes"; words: string }[] {
   if (!st) return [];
   const out: { key: "proposal" | "rev" | "notes"; words: string }[] = [];
-  if (st.proposals > 0) out.push({ key: "proposal", words: st.proposals === 1 ? "Proposal" : `${st.proposals} proposals` });
-  if (st.rev > 1) out.push({ key: "rev", words: `Rev ${st.rev}` });
-  if (st.notes > 0) out.push({ key: "notes", words: st.notes === 1 ? "1 note" : `${st.notes} notes` });
+  if (st.proposals > 0) out.push({ key: "proposal", words: st.proposals === 1 ? t("deliverables.rev.proposal") : t("deliverables.rev.proposals", { n: String(st.proposals) }) });
+  if (st.rev > 1) out.push({ key: "rev", words: t("deliverables.rev.is", { n: String(st.rev) }) });
+  if (st.notes > 0) out.push({ key: "notes", words: st.notes === 1 ? t("deliverables.note.oneNote") : t("deliverables.note.many", { n: String(st.notes) }) });
   return out;
 }
 

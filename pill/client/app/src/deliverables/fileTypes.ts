@@ -2,6 +2,8 @@
 // given (`localBytes.ts`): never one a browser would draw as a page of the app's own origin.
 
 import { deliverableExt, extensionOf, type ExtSubject } from "./office/officeFormats";
+import "../i18n/catalogs/en/files";
+import { t } from "../i18n/t";
 
 const MIME: Record<string, string> = {
   pdf: "application/pdf",
@@ -79,11 +81,11 @@ export function revisedFileError(deliverable: ExtSubject, file: { name: string; 
   };
   const want = deliverableExt(deliverable);
   const got = ext(file.name);
-  if (want && got) return kindOf(want) === kindOf(got) ? "" : `Choose a .${want} file`;
+  if (want && got) return kindOf(want) === kindOf(got) ? "" : t("files.revise.chooseExt", { ext: want });
   const wantType = deliverable.media_type.split(";")[0]!.trim().toLowerCase();
   const gotType = file.type.split(";")[0]!.trim().toLowerCase();
   if (wantType && gotType && wantType === gotType) return "";
-  return want ? `Choose a .${want} file` : "Choose a file of the same type";
+  return want ? t("files.revise.chooseExt", { ext: want }) : t("files.revise.chooseAFileOfTheSame");
 }
 
 /** The largest revised file uploaded (`#19158` P2-6): past it, said at once rather than after minutes of upload. */
@@ -93,5 +95,5 @@ export const REVISED_FILE_MOST = 4 * 1024 * 1024 * 1024;
 export function revisedFileTooLarge(size: number): string {
   if (size <= REVISED_FILE_MOST) return "";
   const gb = (n: number) => `${(n / 1024 ** 3).toFixed(n >= 10 * 1024 ** 3 ? 0 : 1)} GB`;
-  return `This file is ${gb(size)}: a revised file is at most ${gb(REVISED_FILE_MOST)}`;
+  return t("files.revise.tooLarge", { size: gb(size), most: gb(REVISED_FILE_MOST) });
 }

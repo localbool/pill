@@ -1,8 +1,9 @@
 // The prefilled, unsent briefs a View opens (Sidebar Pages S4): New view, Edit with agent (with what the member picked in
 // it) and Fix with agent (after a crash or a View that never said it was ready). Each opens a new discussion (a thread
 // at Home) whose composer carries the brief as `Not sent`: the member says what they want, picks the model and presses
-// Start. Nothing is ever sent for them. The instruction is drawn for the member (`BriefHeader`), so it is in their own
-// words (Sidebar Pages S6): no tool, id or kit. What an agent needs and a person never reads (the tool to publish with,
+// Start. Nothing is ever sent for them. The instruction is drawn for the member (`BriefHeader`), so it is in plain
+// words (Sidebar Pages S6): no tool, id or kit. It is what an agent is sent, as the kind, the subject and the facts are, so
+// all of them are in English whatever the app speaks (`inEnglish.ts`); the title and the question are the app's own. What an agent needs and a person never reads (the tool to publish with,
 // the guide and kit, the View's id, a structural locator for the picked element) travels in `context`, never drawn.
 //
 // Security invariant: `context` is sent after `CONTEXT_MARK`, unseen by the member before Start and stripped from the
@@ -16,6 +17,9 @@
 import type { Brief } from "../route";
 import type { Picked, PageError } from "../sidebar-pages/types";
 import { titleOf, type ViewRow } from "./model";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
+import { inEnglish } from "../deliverables/inEnglish";
 
 const GUIDE = "Read `sidebar_page_guide` first and keep to the kit (`kit: 2`).";
 const ASK = "If what I want is unclear, ask me before you publish.";
@@ -24,8 +28,9 @@ const ASK = "If what I want is unclear, ask me before you publish.";
 const sidebarName = (projectName: string | null) => projectName?.trim() || "Home";
 
 /** A shape a new View may start from: its name, its icon (the kit's), what it holds, and what the member is asked. */
+export type StarterId = "tracker" | "dashboard" | "board" | "calendar" | "table" | "timeline";
 export interface Starter {
-  id: string;
+  id: StarterId;
   title: string;
   icon: string;
   holds: string;
@@ -34,22 +39,24 @@ export interface Starter {
 
 /** The shapes New view offers. Each only words the brief: the member still says what goes in it, and presses Start. */
 export const STARTERS: readonly Starter[] = [
-  { id: "tracker", title: "Tracker", icon: "check-square", holds: "Items and owners", prompt: "What should it track, and what do you need to see about each item?" },
-  { id: "dashboard", title: "Dashboard", icon: "bar-chart", holds: "Numbers and trends", prompt: "Which numbers matter, and where do they come from?" },
-  { id: "board", title: "Board", icon: "kanban", holds: "Cards by stage", prompt: "What are the stages, and what goes on a card?" },
-  { id: "calendar", title: "Calendar", icon: "calendar", holds: "Dates and deadlines", prompt: "Which dates should it show, and how far ahead?" },
-  { id: "table", title: "Table", icon: "table", holds: "Sortable rows", prompt: "What is each row, and which columns does it need?" },
-  { id: "timeline", title: "Timeline", icon: "activity", holds: "Latest events", prompt: "Which events should it list, and where do they come from?" },
+  { id: "tracker", get title() { return t("views.start.tracker"); }, icon: "check-square", get holds() { return t("views.start.trackerHolds"); }, get prompt() { return t("views.start.trackerAsk"); } },
+  { id: "dashboard", get title() { return t("views.start.dashboard"); }, icon: "bar-chart", get holds() { return t("views.start.dashboardHolds"); }, get prompt() { return t("views.start.dashboardAsk"); } },
+  { id: "board", get title() { return t("views.start.board"); }, icon: "kanban", get holds() { return t("views.start.boardHolds"); }, get prompt() { return t("views.start.boardAsk"); } },
+  { id: "calendar", get title() { return t("views.start.calendar"); }, icon: "calendar", get holds() { return t("views.start.calendarHolds"); }, get prompt() { return t("views.start.calendarAsk"); } },
+  { id: "table", get title() { return t("views.start.table"); }, icon: "table", get holds() { return t("views.start.tableHolds"); }, get prompt() { return t("views.start.tableAsk"); } },
+  { id: "timeline", get title() { return t("views.start.timeline"); }, icon: "activity", get holds() { return t("views.start.timelineHolds"); }, get prompt() { return t("views.start.timelineAsk"); } },
 ];
 
 export function newViewBrief(project: string | null, projectName: string | null, starter?: Starter | null): Brief {
+  // The shape as the agent reads it: its name and what it holds, in English.
+  const shape = starter ? { name: inEnglish(`views.start.${starter.id}`), holds: inEnglish(`views.start.${starter.id}Holds`) } : null;
   return {
     project,
     kind: "New view",
-    title: starter ? `Make a new ${starter.title.toLowerCase()}` : "Make a new view",
-    facts: [["Sidebar", sidebarName(projectName)], ...(starter ? ([["Start from", starter.title], ["Holds", starter.holds]] as Array<[string, string]>) : [])],
-    instruction: `Make a new View for the ${sidebarName(projectName)} sidebar from what I describe${starter ? `, as a ${starter.title.toLowerCase()}` : ""}, and publish it. ${ASK}`,
-    prompt: starter?.prompt ?? "What should the view show or help you do?",
+    title: starter ? t("views.brief.newOf", { what: starter.title.toLowerCase() }) : t("views.brief.newOne"),
+    facts: [["Sidebar", sidebarName(projectName)], ...(shape ? ([["Start from", shape.name], ["Holds", shape.holds]] as Array<[string, string]>) : [])],
+    instruction: `Make a new View for the ${sidebarName(projectName)} sidebar from what I describe${shape ? `, as a ${shape.name.toLowerCase()}` : ""}, and publish it. ${ASK}`,
+    prompt: starter?.prompt ?? t("views.brief.newAsk"),
     context: [`Publish it with \`sidebar_page_upsert\`${project ? ` on this project's sidebar (\`${project}\`)` : " (`home: true`)"}.`, GUIDE].join("\n"),
     contextNote: null,
   };
@@ -134,7 +141,7 @@ const safeSlug = (slug: unknown) => (typeof slug === "string" && /^[a-z0-9-]{1,6
 const safeVersion = (version: unknown) => (typeof version === "number" && Number.isSafeInteger(version) && version >= 0 ? version : 0);
 
 export function editViewBrief(v: ViewRow, projectName: string | null, picked: Picked | null): Brief {
-  const title = titleOf(v);
+  const title = titleOf(v, inEnglish);
   const ver = safeVersion(v.version);
   const sel = picked ? safeStructuralSelector(picked.selector) : "";
   const context = [
@@ -149,14 +156,14 @@ export function editViewBrief(v: ViewRow, projectName: string | null, picked: Pi
     project: v.project,
     kind: "Edit view",
     subject: title,
-    title: `Change the ${title} view`,
+    title: t("views.brief.changeTitle", { title: titleOf(v) }),
     facts: [
       ["Sidebar", sidebarName(projectName)],
       ["Version", `v${ver}`],
       ...(picked ? ([["Picked", pickedWords(picked) || "An element with no words"]] as Array<[string, string]>) : []),
     ],
     instruction: `Change the View “${title}” as I describe, then publish the new version over it. ${ASK}`,
-    prompt: picked ? "What should change about what you picked?" : `What should change about ${title}?`,
+    prompt: picked ? t("views.brief.whatShouldChangeAboutWhatYou") : t("views.brief.changeAsk", { title: titleOf(v) }),
     context,
     contextNote: null,
   };
@@ -171,7 +178,7 @@ const FAULT_KINDS: ReadonlySet<string> = new Set<string>(["timeout", "crash", "n
  * `sidebar_page_diagnostics` (where `ViewScreen` reports it in full), never carried unseen in `context`.
  */
 export function fixViewBrief(v: ViewRow, projectName: string | null, kind: FaultKind, errors: readonly PageError[]): Brief {
-  const title = titleOf(v);
+  const title = titleOf(v, inEnglish);
   const ver = safeVersion(v.version);
   const safeKind: FaultKind = typeof kind === "string" && FAULT_KINDS.has(kind) ? kind : "crash";
   const errCount = Array.isArray(errors) ? errors.length : 0;
@@ -186,14 +193,14 @@ export function fixViewBrief(v: ViewRow, projectName: string | null, kind: Fault
     project: v.project,
     kind: "Fix view",
     subject: title,
-    title: `Fix the ${title} view`,
+    title: t("views.brief.fixTitle", { title: titleOf(v) }),
     facts: [
       ["Sidebar", sidebarName(projectName)],
       ["Version", `v${ver}`],
       ["What happened", what],
     ],
     instruction: `The View “${title}” failed where it ran. Find the cause and publish a fixed version.`,
-    prompt: "Anything to add about what you saw?",
+    prompt: t("views.brief.anythingToAddAboutWhatYou"),
     context,
     contextNote: null,
   };

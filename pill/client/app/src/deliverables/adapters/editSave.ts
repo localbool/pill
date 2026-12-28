@@ -19,19 +19,21 @@ import { dropLocalFile, holdLocalFile } from "../localBytes";
 import { sha256OfBlob } from "../sha256Stream";
 import type { DeliverableHost } from "../hostContext";
 import type { DeliverableAdapterProps } from "./types";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** How long after the last edit it is saved by itself: the contract's one delay, for every editable file. */
 export { AUTOSAVE_MS };
 
 export const EDIT_WORDS = {
-  conflict: "A newer version was saved meanwhile. Your edits are kept here until you discard them.",
-  keepCopy: "Download my version",
-  discard: "Discard edits",
-  discardAsk: "Drop your unsaved edits?",
-  closeUnsaved: "Your edits couldn't be saved. Close and drop them?",
-  failed: "Your edits weren't saved.",
-  retry: "Retry",
-  dismiss: "Dismiss",
+  get conflict() { return t("deliverables.save.conflict"); },
+  get keepCopy() { return t("deliverables.save.downloadMyVersion"); },
+  get discard() { return t("deliverables.save.discardEdits"); },
+  get discardAsk() { return t("deliverables.save.dropYourUnsavedEdits"); },
+  get closeUnsaved() { return t("deliverables.save.closeUnsaved"); },
+  get failed() { return t("deliverables.save.failed"); },
+  get retry() { return t("deliverables.retry"); },
+  get dismiss() { return t("deliverables.dismiss"); },
 } as const;
 
 // ------------------------------------------------------------------------------------------------ the next mount

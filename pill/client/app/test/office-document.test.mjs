@@ -9,13 +9,14 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const [M] = await loadMany(["deliverables/office/docModel"]);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(HERE, "../src/deliverables/office");
 const code = (name) =>
-  readFileSync(resolve(OFFICE, name), "utf8")
+  asEnglish(readFileSync(resolve(OFFICE, name), "utf8"), { tr: "" })
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 

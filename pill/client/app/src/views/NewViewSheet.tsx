@@ -8,11 +8,13 @@ import { Btn } from "../kit/Button";
 import { discussBrief } from "../route";
 import { ViewIcon } from "./ViewIcon";
 import { STARTERS, newViewBrief, type Starter } from "./briefs";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 /** The shapes, each a press to its brief: in the sheet, and in All views while it is empty. */
 export function Starters(props: { onPick: (s: Starter) => void }): JSX.Element {
   return (
-    <ul class="vw-starts" aria-label="Start from">
+    <ul class="vw-starts" aria-label={t("views.create.startFrom")}>
       <For each={STARTERS as Starter[]}>
         {(s) => (
           <li>
@@ -36,7 +38,7 @@ export function NewViewSheet(props: { open: boolean; project: string | null; pro
     discussBrief(newViewBrief(props.project, props.projectName, s));
   };
   return (
-    <Sheet open={props.open} title="New view" onClose={props.onClose} class="vw-sheet vw-new" foot={<Btn onClick={() => start(null)}>Start blank</Btn>}>
+    <Sheet open={props.open} title={t("views.create.newView")} onClose={props.onClose} class="vw-sheet vw-new" foot={<Btn onClick={() => start(null)}>{t("views.create.startBlank")}</Btn>}>
       <Starters onPick={start} />
     </Sheet>
   );

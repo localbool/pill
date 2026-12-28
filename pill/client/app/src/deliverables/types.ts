@@ -9,6 +9,10 @@
 //     to tell which version is newer. Freshness is `revision_id`, `sha256` or the strong ETag.
 //   - Links the hub stores on a deliverable (`Provider.url`) are opened only when `isSafeProviderUrl` says so.
 
+import "../i18n/catalogs/en/files";
+import { t } from "../i18n/t";
+import { inEnglish, type Say } from "./inEnglish";
+
 /** 2^53 - 1: the largest integer a JS number holds exactly (the hub's `JS_MAX_SAFE_INT`). */
 export const JS_MAX_SAFE_INT = 9_007_199_254_740_991;
 
@@ -408,10 +412,10 @@ export const isWholeRegion = (r: NormalizedRect): boolean => r.x <= 0 && r.y <= 
  * A region of a picture as a scannable token (never a sentence): `Whole image`, `Pin (42%, 68%)` for a point, or
  * `Box (35%, 61% · 29%×6%)` for a box, from its left, top, width and height.
  */
-export function regionToken(r: NormalizedRect): string {
-  if (isWholeRegion(r)) return "Whole image";
-  if (!(r.w > 0) && !(r.h > 0)) return `Pin (${pctWord(r.x)}, ${pctWord(r.y)})`;
-  return `Box (${pctWord(r.x)}, ${pctWord(r.y)} · ${pctWord(r.w)}×${pctWord(r.h)})`;
+export function regionToken(r: NormalizedRect, say: Say = t): string {
+  if (isWholeRegion(r)) return say("files.anchor.wholeImage");
+  if (!(r.w > 0) && !(r.h > 0)) return say("files.anchor.pin", { x: pctWord(r.x), y: pctWord(r.y) });
+  return say("files.anchor.box", { x: pctWord(r.x), y: pctWord(r.y), w: pctWord(r.w), h: pctWord(r.h) });
 }
 
 const clip = (s: string, n = 48) => (codePoints(s) > n ? `${[...s].slice(0, n - 1).join("")}…` : s);
@@ -421,9 +425,9 @@ const clip = (s: string, n = 48) => (codePoints(s) > n ? `${[...s].slice(0, n - 
  * what the note is on, and, for a picture's region, its token (`Box (35%, 61% · 29%×6%)`, `Pin (42%, 68%)`, `Whole
  * image`), else none. A picture with no name is its token alone.
  */
-export function describeSelectorParts(s: DeliverableSelector): { name: string; token: string } {
-  if (s.kind !== "geometry") return { name: describeSelector(s), token: "" };
-  return { name: clip(s.label?.trim() ?? "", 64), token: regionToken(s) };
+export function describeSelectorParts(s: DeliverableSelector, say: Say = t): { name: string; token: string } {
+  if (s.kind !== "geometry") return { name: describeSelector(s, say), token: "" };
+  return { name: clip(s.label?.trim() ?? "", 64), token: regionToken(s, say) };
 }
 
 /** A sheet name as a formula writes it: quoted when it is not a plain word. */
@@ -433,40 +437,43 @@ export function sheetRef(name: string): string {
 
 /**
  * The words a person reads for an anchor: the selection chip, a note's place, a tray row. Indices show as people
- * count (slide 1 is `slide_index` 0).
+ * count (slide 1 is `slide_index` 0). `say`: `inEnglish` where an agent reads it.
  */
-export function describeSelector(s: DeliverableSelector): string {
+export function describeSelector(s: DeliverableSelector, say: Say = t): string {
   switch (s.kind) {
     case "cells":
       return `${sheetRef(s.sheet_name)}!${s.range.toUpperCase()}`;
     case "text":
-      return s.exact ? `“${clip(s.exact)}”` : "Text";
+      return s.exact ? `“${clip(s.exact)}”` : say("files.anchor.text");
     case "slide":
-      return s.shape_id ? `Slide ${s.slide_index + 1}, shape` : `Slide ${s.slide_index + 1}`;
+      return s.shape_id ? say("files.anchor.slideShape", { n: String(s.slide_index + 1) }) : say("files.anchor.slide", { n: String(s.slide_index + 1) });
     case "page":
-      return s.rect ? `Page ${s.page_index + 1}, region` : `Page ${s.page_index + 1}`;
+      return s.rect ? say("files.anchor.pageRegion", { n: String(s.page_index + 1) }) : say("files.anchor.page", { n: String(s.page_index + 1) });
     case "time":
-      return s.end_us !== undefined && s.end_us !== s.start_us ? `${formatMicros(s.start_us)} to ${formatMicros(s.end_us)}` : formatMicros(s.start_us);
+      return s.end_us !== undefined && s.end_us !== s.start_us ? say("files.anchor.time", { from: formatMicros(s.start_us), to: formatMicros(s.end_us) }) : formatMicros(s.start_us);
     case "geometry": {
       // Where on the picture, always: a note on a picture inside a document names that picture, and never reads as
       // a bare region or the whole document.
-      const { name, token } = describeSelectorParts(s);
+      const { name, token } = describeSelectorParts(s, say);
       return name ? `${clip(name, 32)} · ${token}` : token;
     }
     case "model":
-      return s.mesh_path ? clip(s.mesh_path) : "Point on model";
+      return s.mesh_path ? clip(s.mesh_path) : say("files.anchor.pointOnModel");
     case "dom":
       return s.text_quote ? `“${clip(s.text_quote)}”` : clip(s.css_selector);
     case "code": {
       const where = s.path ? `${clip(s.path, 32)} ` : "";
-      return s.end_line > s.start_line ? `${where}lines ${s.start_line} to ${s.end_line}` : `${where}line ${s.start_line}`;
+      return `${where}${s.end_line > s.start_line ? say("files.anchor.lines", { from: String(s.start_line), to: String(s.end_line) }) : say("files.anchor.line", { n: String(s.start_line) })}`;
     }
     case "record":
       return s.column ? `${s.table} ${clip(s.primary_key, 24)}, ${s.column}` : `${s.table} ${clip(s.primary_key, 24)}`;
     case "whole":
-      return "Whole file";
+      return say("files.anchor.wholeFile");
   }
 }
+
+/** A steer about a place in the file, as the agent reads it: `About Page 2, region: Make it blue.` */
+export const aboutPlace = (s: DeliverableSelector, text: string): string => `About ${describeSelector(s, inEnglish)}: ${text}`;
 
 /** A stable key per anchor (same place, same key), for markers and grouping. */
 export function selectorKey(s: DeliverableSelector): string {
@@ -579,12 +586,12 @@ export interface DeliverableNoteRecord extends NoteAttachedFields {
 export type NoteAnchorBadge = "exact" | "relocated" | "unresolved" | "resolved";
 
 export const NOTE_BADGE_WORDS: Record<NoteAnchorBadge, string> = {
-  exact: "Exact",
-  relocated: "Relocated",
+  get exact() { return t("files.anchor.exact"); },
+  get relocated() { return t("files.anchor.relocated"); },
   // "Not in this rev" (Hive Round 5, `#11519`): the word "place" is kept from labels, as Place is a locked noun. The
   // key stays `unresolved`; the wire's states stay `ambiguous` and `orphaned`.
-  unresolved: "Not in this rev",
-  resolved: "Resolved",
+  get unresolved() { return t("files.anchor.notInThisRev"); },
+  get resolved() { return t("files.anchor.resolved"); },
 };
 
 /** Resolved wins; then the remap: `mapped` reads as relocated, `ambiguous` and `orphaned` as unresolved. */
@@ -691,13 +698,13 @@ export function pinFreshness(
   if (!pin.is_stale) return { stale: false, movedByMe: false, blocksAccept: false, words: "" };
   // A delivered pin (a notice's, DELIVERABLES_UNIFIED_SPEC 11.5; section 18, gap 5): a cue and a way to compare. Nothing
   // waits on a notice, so it never blocks anything.
-  if (opts.delivered) return { stale: true, movedByMe: false, blocksAccept: false, words: "The file changed since this was delivered" };
+  if (opts.delivered) return { stale: true, movedByMe: false, blocksAccept: false, words: t("files.stale.delivered") };
   const mine = sameActor(pin.moved_by, me);
   if (pin.pinned_state === "proposed") {
-    return { stale: true, movedByMe: false, blocksAccept: true, words: mine ? "You changed the file since this was proposed" : "The file changed since this was proposed" };
+    return { stale: true, movedByMe: false, blocksAccept: true, words: mine ? t("files.stale.mine") : t("files.stale.proposed") };
   }
-  if (pin.pinned_state === "committed" && mine) return { stale: true, movedByMe: true, blocksAccept: false, words: "Includes your edits" };
-  return { stale: true, movedByMe: false, blocksAccept: false, words: "The file changed since this was pinned" };
+  if (pin.pinned_state === "committed" && mine) return { stale: true, movedByMe: true, blocksAccept: false, words: t("files.stale.yours") };
+  return { stale: true, movedByMe: false, blocksAccept: false, words: t("files.stale.pinned") };
 }
 
 // ----------------------------------------------------------------------------------------------- commands (client)
@@ -802,7 +809,7 @@ export interface NoteBatch {
  * `attached`: it carries a file or a reference, so it may go with no words at all (the hub keeps its body "").
  */
 export function noteBodyError(body: string, attached = false): string | null {
-  if (body.trim() === "") return attached ? null : "Write something first";
+  if (body.trim() === "") return attached ? null : t("files.note.empty");
   return null;
 }
 

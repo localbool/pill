@@ -43,7 +43,7 @@ const draft = (id, over = {}) => ({ id, deliverable: "del_1", revision: "rev_1",
 describe("held edits as the tray says them (#19158 2.3, P2-7)", () => {
   const held = (over = {}) => ({ from: "rev_4", from_seq: 4, to: "rev_6", to_seq: 6, revisions: ["rev_5", "rev_6"], ...over });
   test("the hub's range, said as tokens", () => {
-    assert.deepEqual(notes.heldEditsSummary(held(), []), { fromRevision: "rev_4", fromSeq: 4, toRevision: "rev_6", toSeq: 6, editRevisionIds: ["rev_5", "rev_6"], headline: "Your edits (rev 4 → 6)" });
+    assert.deepEqual(notes.heldEditsSummary(held(), []), { fromRevision: "rev_4", fromSeq: 4, toRevision: "rev_6", toSeq: 6, editRevisionIds: ["rev_5", "rev_6"], headline: "Your edits (rev 4 → 6)", headlineSent: "Your edits (rev 4 → 6)" });
   });
   test("one save says what changed, or that a revised file was uploaded", () => {
     const one = held({ to: "rev_5", to_seq: 5, revisions: ["rev_5"] });
@@ -317,7 +317,7 @@ describe("in the source (#19158)", () => {
     assert.match(s, /const sendable = planSendUpdates\(props\.deliverable\.id, waiting, props\.me, to, edits, words, queued\.replies\);\s*if \(sendable\.ok\) \{/);
     // Its replies let go in a `finally` (#36396 m-B): only the hub taking the batch sends them.
     assert.match(s, /batch = planSendUpdates\(props\.deliverable\.id, drafts, props\.me, to, edits, words, answers\);\s*if \(batch\.ok\) \{\s*out = [^;]*await send\(batch\.command as DeliverableCommandName, batch\.args\)[^;]*;\s*taken = true;/);
-    assert.match(s, /taken = true;\s*\} else if \(stay\.size\) \{\s*throw new Error\(NOTE_UNNAMED\);\s*\}\s*\}\s*\} finally \{\s*queued\.done\(taken\);\s*if \(!taken\) rollback\(\);\s*\}/);
+    assert.match(s, /taken = true;\s*\} else if \(stay\.size\) \{\s*throw new Error\(noteUnnamed\(\)\);\s*\}\s*\}\s*\} finally \{\s*queued\.done\(taken\);\s*if \(!taken\) rollback\(\);\s*\}/);
     assert.match(s, /flushEdits: \(step: \(\) => Promise<string \| null>\) => \{\s*flushers\.add\(step\);/);
     assert.match(code(read("deliverables/office/OfficeView.tsx")), /host\?\.flushEdits\?\.\(async \(\) => \{\s*if \(!live\) return null;\s*if \(inConflict\) return SESSION_WORDS\.conflict;\s*if \(await flushNow\(\)\.catch\(\(\) => false\)\) return null;/);
     assert.equal((s.match(/note_send_batch|planSendBatch\(/g) ?? []).length, 0, "the surface never sends a second batch of its own");

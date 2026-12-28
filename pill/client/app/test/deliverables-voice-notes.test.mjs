@@ -12,8 +12,9 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
-const src = (f) => readFileSync(resolve(import.meta.dirname, "../src", f), "utf8");
+const src = (f) => asEnglish(readFileSync(resolve(import.meta.dirname, "../src", f), "utf8"), { tr: "" });
 const { insertAt } = await load("dictation/insert");
 const { DICTATION_SIGNATURE: SIG, signedIf } = await load("dictation/signature");
 

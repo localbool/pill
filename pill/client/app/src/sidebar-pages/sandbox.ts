@@ -24,6 +24,11 @@ import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
 import { Bridge, mint, realClock } from "./bridge";
 import type { Clock } from "./bridge";
 import { frameScript, inScript } from "./frame";
+import { frameWords } from "./frameWords";
+import "../i18n/catalogs/en/views";
+import { htmlLangFor } from "../i18n/detect";
+import { activeLocale } from "../i18n/store";
+import { t } from "../i18n/t";
 import { safeValue, tokensCss, tokensFor } from "./tokens";
 import { KIT_VERSION, LS_BYTES_MOST, LS_KEYS_MOST, LS_PREFIX, LS_VALUE_MOST } from "./types";
 import type { Fault, HostApi, LsOp, PageError, Picked, ThemeState } from "./types";
@@ -201,11 +206,11 @@ export function assemble(o: AssembleOpts): string {
   for (const [what, css] of [["kit", o.kitCss], ["fonts", o.fontCss ?? ""]] as const) if (/<\/style/i.test(css)) throw new Error(`the ${what} css cannot hold </style`);
   const theme = o.theme;
   const vars = tokensFor(theme);
-  const boot = frameScript({ token: o.token, kit: KIT_VERSION, mode: theme.mode, frame: theme.frame, pointer: theme.pointer, scrollY: Math.max(0, Math.round(o.scrollY ?? 0)), ls: lsSnapshot(o.localStorage) });
+  const boot = frameScript({ token: o.token, kit: KIT_VERSION, mode: theme.mode, frame: theme.frame, pointer: theme.pointer, scrollY: Math.max(0, Math.round(o.scrollY ?? 0)), ls: lsSnapshot(o.localStorage), words: frameWords() });
   const page = stampScripts(o.html.replace(/^\uFEFF?\s*<!doctype[^>]*>/i, ""), o.nonce);
-  const title = (o.title ?? "Page").replace(/[<>&"]/g, "");
+  const title = (o.title ?? t("views.fallbackTitle")).replace(/[<>&"]/g, "");
   return (
-    `<!doctype html><html lang="en" data-kit="${KIT_VERSION}" data-mode="${theme.mode}" data-frame="${theme.frame}" data-pointer="${theme.pointer}"><head>` +
+    `<!doctype html><html lang="${htmlLangFor(activeLocale())}" data-kit="${KIT_VERSION}" data-mode="${theme.mode}" data-frame="${theme.frame}" data-pointer="${theme.pointer}"><head>` +
     `<meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${csp}">` +
     `<meta http-equiv="Content-Security-Policy" content="${CSP_INLINE_ONLY}">` +
@@ -392,7 +397,7 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
     const f = env.doc.createElement("iframe");
     f.setAttribute("sandbox", SANDBOX);
     f.setAttribute("referrerpolicy", REFERRER);
-    f.setAttribute("title", o.title ?? "Page");
+    f.setAttribute("title", o.title ?? t("views.fallbackTitle"));
     f.setAttribute("allow", "");
     f.className = "u-page-frame";
     const b = new Bridge({

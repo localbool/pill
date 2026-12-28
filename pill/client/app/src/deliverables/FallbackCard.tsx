@@ -10,6 +10,8 @@ import { sizeWords } from "../files/progress";
 import { isSafeFileUrl, isSafeProviderUrl } from "./types";
 import { iconFor, kindOf } from "./library";
 import { deliverableExt } from "./office/officeFormats";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 /** Why a file an adapter takes never opens, and what to do about it: said in place of the kind and size. */
 export interface FallbackSaid {
@@ -46,7 +48,7 @@ export default function FallbackCard(props: DeliverableAdapterProps & { said?: F
         when={props.said}
         fallback={
           <>
-            <p class="dlv-fallback-why">No preview for this kind of file</p>
+            <p class="dlv-fallback-why">{t("deliverables.open.noPreviewForThisKindOf")}</p>
             {facts()}
           </>
         }
@@ -71,14 +73,14 @@ export default function FallbackCard(props: DeliverableAdapterProps & { said?: F
         <Show when={!!host?.download || isSafeFileUrl(props.fileUrl)}>
           <button type="button" class={props.said?.action ? "dlv-btn" : "dlv-btn is-primary"} data-download="" aria-disabled={host?.downloading?.() ? "true" : undefined} onClick={save}>
             <Ic i="i-dl" />
-            Download
+            {t("deliverables.download")}
           </button>
         </Show>
         <Show when={provider()} keyed>
           {(p) => (
             <Show when={isSafeProviderUrl(p.url)}>
               <a class="dlv-btn" href={p.url} target="_blank" rel="noopener noreferrer">
-                Open in {p.provider}
+                {t("deliverables.openIn", { provider: p.provider })}
               </a>
             </Show>
           )}

@@ -76,12 +76,12 @@ test("B: a pair that points apart left to right does right to left, on a page an
   assert.deepEqual([turns("i-list"), turns("i-bullets")], [undefined, "all"]);
   // Slides' three pairs: Previous and Next in a show, Move slide left and right, and Position, which moves to a side of
   // the slide, so its rail is laid left to right on any page and its arrows are held as drawn.
-  const deck = raw("deliverables/office/PresentationEditor.tsx");
+  const deck = asEnglish(raw("deliverables/office/PresentationEditor.tsx"), { tr: "" });
   assert.match(deck, /aria-label="Previous slide"[^\n]*>\n\s*<Ic i="i-arrow-l" \/>[\s\S]{0,500}?aria-label="Next slide"[^\n]*>\n\s*<Ic i="i-go" \/>/);
   assert.match(deck, /icon: "i-arrow-l", label: "Move slide left" \} : \{ icon: "i-go", label: "Move slide right"/);
   assert.match(deck, /<div class="dlv-od-seg" dir="ltr" role="group" aria-label="Position">\s*<IconTool icon="i-arrow-l" label="Move shape left"[^\n]*\n\s*<IconTool icon="i-go" label="Move shape right"/);
   // A file's foot, over an ask: Previous and Next among its files.
-  assert.match(raw("deliverables/DeliverableOverlay.tsx"), /<IconBtn icon="i-arrow-l" label="Previous"[^\n]*\n[^\n]*\n\s*<IconBtn icon="i-go" label="Next"/);
+  assert.match(asEnglish(raw("deliverables/DeliverableOverlay.tsx"), { tr: "" }), /<IconBtn icon="i-arrow-l" label="Previous"[^\n]*\n[^\n]*\n\s*<IconBtn icon="i-go" label="Next"/);
   assert.deepEqual(rules(css("design/rtl-chevrons.css"), /^\.dlv-od-seg/), [[".dlv-od-seg[dir=ltr] svg[data-turns]", "scale: none;"]]);
 });
 

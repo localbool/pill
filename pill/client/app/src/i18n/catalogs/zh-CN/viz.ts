@@ -1,4 +1,46 @@
 import type { viz as en } from "../en/viz";
 import type { Translated } from "../../types";
 
-export const viz: Translated<typeof en> = {};
+export const viz: Translated<typeof en> = {
+  "chart.stat": "数值",
+  "chart.value": "值",
+  "chart.chart": "图表",
+  "chart.donut": "环形图",
+  "chart.showTheChart": "显示图表",
+  "chart.showAsATable": "显示为表格",
+  "chart.table": "表格",
+  "chart.up": "上升",
+  "chart.down": "下降",
+  "chart.same": "无变化",
+  "chart.named": "{title}：{series}",
+  "chart.join": "、",
+
+  "view.desktop": "桌面",
+  "view.mobile": "手机",
+  "view.light": "浅色",
+  "view.dark": "深色",
+  "view.width": "宽度",
+  "view.theme": "主题",
+  "view.noteNotAdded": "未添加批注",
+  "view.look": "查看",
+  "view.notSentTryAgain": "未发送，请重试。",
+  "view.untitled": "视图",
+  "view.note": "批注",
+  "view.comment": "评论",
+  "view.cancel": "取消",
+  "view.titleView": "视图：{title}",
+  "view.fullScreen": "全屏",
+  "view.leaveFullScreen": "退出全屏",
+  "view.done": "完成",
+  "view.thisViewCouldntBeLoaded": "此视图未加载。",
+  "view.thisViewTriedToOpenAnother": "此视图试图打开其他页面，已将其关闭。",
+  "view.pickAnElement": "选择一个元素",
+  "view.wholeDeliverable": "整个交付物",
+  "view.n1ChoiceToSend": "1 个选择待发送",
+  "view.nChoicesToSend": "{n}个选择待发送",
+  "view.discard": "舍弃",
+  "view.send": "发送",
+  "view.refusedNote": "“{note}” {why}",
+
+  "chart.other": "其他",
+};

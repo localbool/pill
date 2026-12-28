@@ -18,7 +18,7 @@ import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
-const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" });
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 /** A stylesheet without its comments. */
@@ -472,7 +472,7 @@ describe("the actions", () => {
     assert.match(inbox, /if \(!said && r\.ok && r\.output\?\.settled === false\) \{\s*const done = prDoneWord\(a\.action, shown\?\.forge_name \?\? "the forge", false\);\s*setLeft\(done\);\s*return \{ done \};/);
     assert.match(inbox, /<div class="fpp-wait">\s*<Show when=\{left\(\)\}>\s*<PrDone text=\{left\(\)\} \/>/, "still said once the merged pull request takes the bar off the page");
     const bar = code("deliverables/pullRequest/PullRequestCard.tsx");
-    assert.match(bar, /if \(typeof said === "string" && said\) return void setWhy\(said\);\s*setDone\(typeof said === "string" \? PR_DONE\[action\] : said\.done\);/);
+    assert.match(bar, /if \(typeof said === "string" && said\) return void setWhy\(said\);\s*setDone\(typeof said === "string" \? prDone\(action\) : said\.done\);/);
     assert.match(code("deliverables/pullRequest/PullRequestAdapter.tsx"), /Promise<Answer<PrActionOutput>>/, "the action's own answer, its `settled` read");
   });
 

@@ -19,6 +19,8 @@ import { fileURLToPath } from "node:url";
 import { brotliDecompressSync, gzipSync } from "node:zlib";
 import { loadMany } from "./ts.mjs";
 import { zipOf } from "./zip.mjs";
+import { asEnglish } from "./i18n-english.mjs";
+import { saidAtOnce } from "./said-late.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, "..");
@@ -29,7 +31,7 @@ const J = JSON.stringify;
 const [P, F, C] = await loadMany(["deliverables/office/fofficeProtocol", "deliverables/office/officeFonts", "deliverables/office/fofficeClient"]);
 
 const code = (rel) =>
-  readFileSync(resolve(OFFICE, rel), "utf8")
+  saidAtOnce(asEnglish(readFileSync(resolve(OFFICE, rel), "utf8"), { tr: "" }))
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 
@@ -672,9 +674,9 @@ describe("the sources", () => {
     const dir = resolve(APP, "src");
     const walk = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)]));
     const files = walk(dir).filter((f) => /\.(ts|tsx)$/.test(f));
-    const importers = files.filter((f) => /from "@f-office\/core/.test(readFileSync(f, "utf8"))).map((f) => f.slice(dir.length + 1));
+    const importers = files.filter((f) => /from "@f-office\/core/.test(asEnglish(readFileSync(f, "utf8"), { tr: "" }))).map((f) => f.slice(dir.length + 1));
     assert.deepEqual(importers, ["deliverables/office/foffice.worker.ts"]);
-    for (const f of files) assert.doesNotMatch(readFileSync(f, "utf8"), /cdn\.compatifont|compatifont\.com|cdn\.jsdelivr|fonts\.googleapis/i, f);
+    for (const f of files) assert.doesNotMatch(asEnglish(readFileSync(f, "utf8"), { tr: "" }), /cdn\.compatifont|compatifont\.com|cdn\.jsdelivr|fonts\.googleapis/i, f);
     const pkg = JSON.parse(readFileSync(resolve(APP, "package.json"), "utf8"));
     assert.equal(pkg.dependencies["@f-office/core"], "0.14.0", "pinned exactly");
     const lock = JSON.parse(readFileSync(resolve(APP, "package-lock.json"), "utf8"));

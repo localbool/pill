@@ -34,7 +34,9 @@ import { memory } from "./memory";
 import { review } from "./review";
 import { deliverables } from "./deliverables";
 import { files } from "./files";
+import { filesScreen } from "./filesScreen";
 import { views } from "./views";
+import { viewRows } from "./viewRows";
 import { viz } from "./viz";
 import { platform } from "./platform";
 
@@ -71,7 +73,9 @@ export const words: { readonly [N in keyof English]: Translated<English[N]> } = 
   review,
   deliverables,
   files,
+  filesScreen,
   views,
+  viewRows,
   viz,
   platform,
 };

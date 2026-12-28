@@ -17,7 +17,7 @@ import { asEnglish } from "./i18n-english.mjs";
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
 const SRC = resolve(APP, "src");
-const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"), { tr: "" });
 const code = (t) => t.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
 const [types, surface, notes, find, pins, side, links] = await loadMany([
@@ -172,7 +172,7 @@ describe("the locked glossary", () => {
       ...["asks/AskPin.tsx", "asks/NoticeView.tsx", "asks/askPin.ts", "thread/DeliverableCard.tsx", "thread/deliverablePlacement.ts", "thread/ThreadLayout.tsx", "thread/sidePanel.ts", "thread/besideStore.ts", "files/Files.tsx", "files/threadFile.ts", "md/Words.tsx"].map((f) => resolve(SRC, f)),
     ];
     for (const f of touched) {
-      const t = readFileSync(f, "utf8");
+      const t = asEnglish(readFileSync(f, "utf8"), { tr: "" });
       for (const word of ["Full page", "Needs You", "Place lost", "Sidebar page", "Wiki page", "Unresolved"]) assert.equal(t.includes(word), false, `${f}: "${word}"`);
     }
   });
@@ -187,7 +187,7 @@ describe("the locked glossary", () => {
     assert.equal(surface.stateWord({ state: "saving", pinned: true }), "", "a save landing on a pinned file says nothing either");
     // Only a save that failed (not a conflict) says so.
     assert.equal(surface.stateWord({ state: "unsaved", failed: true }), "Save failed");
-    assert.equal(surface.SAVE_FAILED_WORD, "Save failed");
+    assert.equal(surface.saveFailedWord(), "Save failed");
     assert.equal(surface.stateClass("unsaved", true), "is-error");
     assert.equal(surface.stateClass("unsaved", false), "is-unsaved");
     assert.equal(surface.stateClass("conflict"), "is-conflict");
@@ -249,7 +249,7 @@ describe("a delivered pin, a stale proposal, replies that wait", () => {
   });
 
   test("replies wait with the drafts and leave with the one send (7.3, 8.3; 18, gap 6)", () => {
-    assert.equal(notes.traySummary(2, 1, "cell edit", 1), "2 notes, 1 reply, 1 cell edit");
+    assert.equal(notes.traySummary(2, 1, "cellEdit", 1), "2 notes, 1 reply, 1 cell edit");
     // `#19158`: tokens, no prose; the tray names itself "Ready to send".
     assert.equal(notes.trayLine("2 notes, 1 reply"), "2 notes, 1 reply");
     const draft = note({ batch_state: "draft" });
@@ -769,7 +769,7 @@ describe("Step 4 fix round", () => {
     assert.match(surf, /const replyKey = \(\) => props\.replyKey \?\? props\.deliverable\.id;/);
     // Let go in a `finally` (#36396 m-B), and what was drawn as sent taken back with them (Wave E2): a throw anywhere
     // after the take never leaves them on their way, nor drawn as sent.
-    assert.match(code(surf), /taken = true;\s*\} else if \(stay\.size\) \{\s*throw new Error\(NOTE_UNNAMED\);\s*\}\s*\}\s*\} finally \{\s*queued\.done\(taken\);\s*if \(!taken\) rollback\(\);\s*\}/);
+    assert.match(code(surf), /taken = true;\s*\} else if \(stay\.size\) \{\s*throw new Error\(noteUnnamed\(\)\);\s*\}\s*\}\s*\} finally \{\s*queued\.done\(taken\);\s*if \(!taken\) rollback\(\);\s*\}/);
   });
 
   test("P2-3: reply bodies and change places are read with short lists", () => {
@@ -877,7 +877,7 @@ describe("Step 4 fix round", () => {
     assert.match(editor, /const tabInView = createMemo\(\(\) => sheets\(\)\.find\(\(s\) => s\.index === active\(\)\)\?\.name \?\? null\);\s*createEffect\(\s*\(\) => \[tabsEl\(\), tabInView\(\)\] as const,/);
     assert.doesNotMatch(editor.slice(editor.indexOf("const tabInView"), editor.indexOf("const tabInView") + 700).replace(/\/\/.*/g, ""), /scrollIntoView/);
     // A PDF's copy that could not be made in a conflict: the line still says what is wrong with the file.
-    assert.match(read("deliverables/pdf/pdfEditController.ts"), /keepCopyFailedNewer: "There's a newer version of this PDF, and yours couldn't be downloaded\."/);
+    assert.match(read("deliverables/pdf/pdfEditController.ts"), /get keepCopyFailedNewer\(\) \{ return "There's a newer version of this PDF, and yours couldn't be downloaded\."/);
     assert.match(read("deliverables/pdf/pdfEditController.ts"), /inConflict \? PDF_EDIT_WORDS\.keepCopyFailedNewer : PDF_EDIT_WORDS\.keepCopyFailed/);
     // The name starts in one place on a phone at rest and with an edit: no gap of the slot's own comes or goes.
     assert.match(css, /\n {4}\.dlv-bar>\.dlv-bar-slot\[data-slot=left\],\.dlv-bar:has\(>\.dlv-bar-slot>\.dlv-head-btn\)\{gap:0\}/);

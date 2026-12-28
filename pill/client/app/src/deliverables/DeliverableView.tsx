@@ -73,7 +73,7 @@ import { mimeOfName, revisedFileError, revisedFileTooLarge } from "./fileTypes";
 import { UPLOADED_REVISION_SUMMARY, heldEditsSummary, type UnreturnedEditsSummary } from "./notes/notesModel";
 import { markEditsReturned, returnedRevision } from "./returnedEdits";
 import type { Actor, DeliverableCommandName, HeldEditsRecord, DeliverableNoteRecord, DeliverablePinRecord, DeliverableRecord, DeliverableRevisionRecord, DeliverableSelector, ThreadId } from "./types";
-import { DELIVERABLE_COMMANDS, describeSelector } from "./types";
+import { DELIVERABLE_COMMANDS, aboutPlace } from "./types";
 import { FileSteps, focusStep } from "./FileSteps";
 import { deliverableBrief, fileBrief, seedNewDraft } from "./threadBrief";
 import { OWN_DRAFTS_MOST, mergeRevisions, ownDrafts, withOwnDrafts } from "./startFacts";
@@ -86,6 +86,8 @@ import { ProviderBar, ProviderHostContext, providerAdapter } from "./adapters/Pr
 // (`hubSnapshot.ts`), never a provider's document, never downloaded, uploaded over or dragged out raw.
 import { isHubSnapshotDeliverable as isReleaseDeliverable } from "./hubSnapshot";
 import { initialProviderMode, providerDocOf, providerProductName, providerRefusal, pushRefusalWords, type ProviderBusy, type ProviderMode, type ProviderStatus, type ProviderSyncAnswer } from "./providerUrl";
+import "../i18n/catalogs/en/deliverables";
+import { t as tr } from "../i18n/t";
 import "./deliverables.css";
 
 /** What a host shows. */
@@ -460,7 +462,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         if (stale()) return;
         reads.applied(turn);
         landed = true;
-        const title = typeof read.page.title === "string" && read.page.title.trim() ? read.page.title.trim() : "Report";
+        const title = typeof read.page.title === "string" && read.page.title.trim() ? read.page.title.trim() : tr("deliverables.open.report");
         // Written as a web page or plain text, it is opened as one (a web page in its sandboxed viewer), never as Markdown.
         const kind = pageKindOf(read.page);
         const type = kind === "html" ? "text/html" : kind === "text" ? "text/plain" : "text/markdown";
@@ -678,7 +680,7 @@ export function DeliverableView(props: DeliverableViewProps) {
       setProvMode("synced");
     } catch (e) {
       const refused = providerRefusal(e);
-      setProvError(refused.code === "local_changes" ? "Edits here aren't in Google. Pull latest again to pull over them." : refused.message);
+      setProvError(refused.code === "local_changes" ? tr("deliverables.open.pullOver") : refused.message);
     } finally {
       setProvBusy(null);
       void readAll();
@@ -944,7 +946,7 @@ export function DeliverableView(props: DeliverableViewProps) {
   const steer = async (text: string, about: DeliverableSelector | null) => {
     const to = thread();
     if (!to || !text.trim()) return;
-    await sendToThread(to, about ? `About ${describeSelector(about)}: ${text}` : text);
+    await sendToThread(to, about ? aboutPlace(about, text) : text);
   };
   /**
    * Start thread where the host gives none (Expanded from a View, a deliverable no thread made, a notice's file): a new
@@ -989,7 +991,7 @@ export function DeliverableView(props: DeliverableViewProps) {
     remintShown({ read: () => (alive ? untrack(view) : null), write: (next) => void setView(next), mint: (rev) => mint(rev), hold, drop: releaseHeld });
   /** A Download that failed, said by a toast: no surface is up to say it. */
   const didNotDownload = (name: string, e: unknown) =>
-    void toast({ text: `${name} did not download. ${loadReason(e instanceof Error ? e.message : String(e)) ?? "Check the connection and try again."}`, tone: "fault" });
+    void toast({ text: tr("deliverables.open.notDownloaded", { name, why: loadReason(e instanceof Error ? e.message : String(e)) ?? tr("deliverables.open.checkConnection") }), tone: "fault" });
   /** A Download reading the file over the line now, one at a time: held plainly too, as a second press may come first. */
   const [downloading, setDownloading] = createSignal(false, { ownedWrite: true });
   let readingOver: Transfer | null = null;
@@ -1113,15 +1115,15 @@ export function DeliverableView(props: DeliverableViewProps) {
   const uploadRevision = async (file: File, onProgress?: (done: number) => void) => {
     const s = untrack(sink);
     const r = untrack(record);
-    if (!s || !r) throw new Error("A revised file can't be uploaded here");
+    if (!s || !r) throw new Error(tr("deliverables.open.aRevisedFileCantBeUploaded"));
     const wrong = revisedFileError(r, file) || revisedFileTooLarge(file.size);
     if (wrong) throw new Error(wrong);
     await s.save(file, { name: r.name, mediaType: r.media_type, expectHead: untrack(head)?.id ?? null, expectSha256: null, summary: UPLOADED_REVISION_SUMMARY, onProgress });
   };
   const author = (a: Actor) => {
     const m = me();
-    if (m && a.kind === "member" && m.kind === "member" && a.member === m.member) return "You";
-    return a.kind === "thread" ? "Agent" : a.kind === "member" ? "A member" : a.kind === "routine" ? "A routine" : "Pill";
+    if (m && a.kind === "member" && m.kind === "member" && a.member === m.member) return tr("deliverables.who.you");
+    return a.kind === "thread" ? tr("deliverables.who.agent") : a.kind === "member" ? tr("deliverables.who.member") : a.kind === "routine" ? tr("deliverables.who.routine") : "Pill";
   };
   /**
    * Show in Finder / Explorer / Files (Files Wave 3b): a file on a machine online that shows files (`can_reveal`), beside
@@ -1180,7 +1182,7 @@ export function DeliverableView(props: DeliverableViewProps) {
     if (!src) return undefined;
     return () =>
       void openDefaultLocalFile(src.path).then((why) => {
-        if (why) toast({ text: `${why}. ${record()?.name ?? "The file"} not opened.`, tone: "fault" });
+        if (why) toast({ text: tr("deliverables.open.notOpened", { why, name: record()?.name ?? tr("deliverables.open.theFile") }), tone: "fault" });
       });
   };
   /**
@@ -1263,7 +1265,7 @@ export function DeliverableView(props: DeliverableViewProps) {
   };
   /** Download where no surface is mounted to say why it failed. */
   const downloadSaid = () => {
-    const name = untrack(record)?.name ?? "This file";
+    const name = untrack(record)?.name ?? tr("deliverables.open.thisFile");
     return download().catch((e: unknown) => didNotDownload(name, e));
   };
   /** The state shell's bar is drawn over the trouble: it names the file. */
@@ -1288,7 +1290,7 @@ export function DeliverableView(props: DeliverableViewProps) {
               onCancel={cancelOpening}
               inline={props.placement === "inline"}
               wait={
-                <div class="dlv-state" role="status" aria-label="Opening">
+                <div class="dlv-state" role="status" aria-label={tr("deliverables.pr.opening")}>
                   <span class="dlv-skel" />
                   <span class="dlv-skel" />
                   <span class="dlv-skel" />
@@ -1297,7 +1299,7 @@ export function DeliverableView(props: DeliverableViewProps) {
             />
           }
         >
-          {(c) => <FileTile kind={stateKind()} icon={stateIcon()} size={c().size ?? wanted()?.byte_size ?? null} action={{ label: "Load file", run: retry }} download={isRelease() ? undefined : { run: () => void downloadSaid(), busy: downloading }} />}
+          {(c) => <FileTile kind={stateKind()} icon={stateIcon()} size={c().size ?? wanted()?.byte_size ?? null} action={{ label: tr("deliverables.open.loadFile"), run: retry }} download={isRelease() ? undefined : { run: () => void downloadSaid(), busy: downloading }} />}
         </Show>
       }
     >
@@ -1317,11 +1319,11 @@ export function DeliverableView(props: DeliverableViewProps) {
       }
     </Show>
   );
-  const stateName = () => record()?.name ?? props.siblings?.name ?? "Deliverable";
+  const stateName = () => record()?.name ?? props.siblings?.name ?? tr("deliverables.deliverable");
   /** What the file is, in a word: its extension, else its type. */
   const stateKind = () => {
     const r = record();
-    return (r && deliverableExt(r).toUpperCase()) || r?.media_type || "File";
+    return (r && deliverableExt(r).toUpperCase()) || r?.media_type || tr("deliverables.file");
   };
   const stateIcon = () => iconOf({ name: stateName(), kind: "file" });
   /** A file coming in before its surface can mount, or cancelled as it did: never a page with no name and no way back. */
@@ -1351,7 +1353,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         <div class="dlv-bar-slot" data-slot="left">
           <Show when={!failed() && props.appSidebar}>
             {(side) => (
-              <button type="button" class="dlv-icon-btn dlv-sb-toggle" aria-label="Sidebar" title="Sidebar" aria-pressed={side().open ? "true" : "false"} onClick={() => side().onToggle()}>
+              <button type="button" class="dlv-icon-btn dlv-sb-toggle" aria-label={tr("deliverables.bar.sidebar")} title={tr("deliverables.bar.sidebar")} aria-pressed={side().open ? "true" : "false"} onClick={() => side().onToggle()}>
                 <Ic i="i-sidebar" />
               </button>
             )}
@@ -1389,7 +1391,7 @@ export function DeliverableView(props: DeliverableViewProps) {
               </div>
               <div class="dlv-bar-slot" data-slot="right">
                 <Show when={props.placement === "panel"}>
-                  <button type="button" class="dlv-icon-btn" aria-label={props.closeLabel ?? "Close"} title={props.closeLabel ?? "Close"} onClick={() => props.onClose!()}>
+                  <button type="button" class="dlv-icon-btn" aria-label={props.closeLabel ?? tr("deliverables.close")} title={props.closeLabel ?? tr("deliverables.close")} onClick={() => props.onClose!()}>
                     <Ic i="i-x" />
                   </button>
                 </Show>

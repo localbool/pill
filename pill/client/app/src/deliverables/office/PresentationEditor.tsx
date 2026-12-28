@@ -194,6 +194,8 @@ import {
 import type { OfficePatch, ParagraphAlignment, RunFormat, ShapePreset, ShapeStyle, ShapeSummary, SlideSummary, ZOrder } from "./officeTypes";
 import { createSlideDrawing } from "./slideDrawing";
 import { slideNotes, slideOutline } from "./sheetModel";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "./css/deck.css";
 import "./slides-parity.css";
 
@@ -881,7 +883,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
   };
   /** A move's tool, as the strip lies: up and down beside the slide, left and right where it runs across. */
   const moveTool = (by: -1 | 1) =>
-    across() ? (by < 0 ? { icon: "i-arrow-l", label: "Move slide left" } : { icon: "i-go", label: "Move slide right" }) : by < 0 ? { icon: "i-up", label: "Move slide up" } : { icon: "i-arrow-d", label: "Move slide down" };
+    across() ? (by < 0 ? { icon: "i-arrow-l", label: t("deliverables.ed.moveSlideLeft") } : { icon: "i-go", label: t("deliverables.ed.moveSlideRight") }) : by < 0 ? { icon: "i-up", label: t("deliverables.ed.moveSlideUp") } : { icon: "i-arrow-d", label: t("deliverables.ed.moveSlideDown") };
   const move = (by: -1 | 1, at = active()) => {
     // The step is named as its tool is: the same words in the history as on the button.
     moveSlide(at, at + by, moveTool(by).label);
@@ -2775,7 +2777,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
         <button
           type="button"
           class={["dlv-marker", { "is-selected": props.selectedNoteId === n.id, "is-draft": n.batch_state === "draft" }]}
-          aria-label={`Note ${n.number}`}
+          aria-label={t("deliverables.note.numbered", { n: String(n.number) })}
           onClick={(e) => {
             e.stopPropagation();
             props.onNoteSelect(n.id);
@@ -2787,13 +2789,20 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     </For>
   );
 
-  const slideLabel = (i: number) => titles()[i] || `Slide ${i + 1}`;
+  /** A slide as its thumbnail says it: `Slide 3, Results, hidden`. */
+  const slideSaid = (i: number, hidden: boolean): string => {
+    const n = String(i + 1);
+    const title = titles()[i];
+    if (title) return t(hidden ? "deliverables.ed.slideTitledHidden" : "deliverables.ed.slideTitled", { n: String(n), title });
+    return hidden ? t("deliverables.ed.slideHidden", { n: String(n) }) : t("deliverables.diff.slide", { n: String(n) });
+  };
+  const slideLabel = (i: number) => titles()[i] || t("deliverables.diff.slide", { n: String(i + 1) });
   const ratio = () => `${size().w} / ${size().h}`;
   const shapeName = (shape: ShapeSummary) => shape.name || shapeWord(shape);
 
   const picture = () => (
-    <Show when={!drawFailed()} fallback={<span class="dlv-od-fail" role="alert">This slide can't be drawn</span>}>
-      <Show when={slideUrl()} fallback={<span class="dlv-od-wait" role="status" aria-label="Drawing the slide" />}>
+    <Show when={!drawFailed()} fallback={<span class="dlv-od-fail" role="alert">{t("deliverables.ed.thisSlideCantBeDrawn")}</span>}>
+      <Show when={slideUrl()} fallback={<span class="dlv-od-wait" role="status" aria-label={t("deliverables.ed.drawingTheSlide")} />}>
         {(u) => <img src={u()} alt={slideLabel(active())} draggable="false" />}
       </Show>
     </Show>
@@ -2809,7 +2818,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       <div class="dlv-od-colors" role="group" aria-label={label}>
         <div class="dlv-od-swatches">
         <Show when={allowNone}>
-          <button type="button" class="dlv-od-swatch is-none" aria-label={`${label} none`} title="None" aria-pressed={current() === "none" ? "true" : "false"} disabled={props.api.busy()} onClick={() => choose("none")} />
+          <button type="button" class="dlv-od-swatch is-none" aria-label={t("deliverables.ed.noneOf", { what: label })} title={t("deliverables.pr.none")} aria-pressed={current() === "none" ? "true" : "false"} disabled={props.api.busy()} onClick={() => choose("none")} />
         </Show>
         <For each={SWATCHES}>
           {(c) => (
@@ -2835,7 +2844,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
           autocomplete="off"
           maxlength={7}
           placeholder="RRGGBB"
-          aria-label={`${label} hex`}
+          aria-label={t("deliverables.ed.hexOf", { what: label })}
           aria-invalid={bad() ? "true" : undefined}
           disabled={props.api.busy()}
           onChange={(e) => {
@@ -2867,10 +2876,10 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       <>
         <div class="dlv-od-ins-head">
           <h3 class="dlv-od-panel-h" dir="auto">
-            {many() ? `${picked().length} shapes` : shapeName(h().shape)}
+            {many() ? t("deliverables.ed.shapes", { n: String(picked().length) }) : shapeName(h().shape)}
           </h3>
           <Show when={h().locked && !many()}>
-            <span class="dlv-od-chip">Preview only</span>
+            <span class="dlv-od-chip">{t("deliverables.ed.previewOnly")}</span>
           </Show>
         </div>
         {/* One line for a screen reader and a copy (`geometryWords`), drawn as its three parts in columns. */}
@@ -2897,42 +2906,42 @@ export default function PresentationEditor(props: OfficeEditorProps) {
         </Show>
         <Show when={editable() && (many() ? picked().some((x) => !x.locked) : !h().locked)}>
           <Show when={(!many() && h().editable) || cap("textStyleable")}>
-            <section class="dlv-od-group" aria-label="Text">
-              <span class="dlv-od-label">Text</span>
+            <section class="dlv-od-group" aria-label={t("deliverables.ed.text")}>
+              <span class="dlv-od-label">{t("deliverables.ed.text")}</span>
               {/* Bold, italic, underline and the size are in the toolbar above the slide; here, the text itself and a
                   colour of any hex. */}
               <Show when={!many() && h().editable}>
                 <div class="dlv-od-row">
-                  <IconTool icon="i-edit" label="Edit text" disabled={props.api.busy()} onClick={() => startEdit(h().shape)} />
+                  <IconTool icon="i-edit" label={t("deliverables.ed.editText")} disabled={props.api.busy()} onClick={() => startEdit(h().shape)} />
                 </div>
               </Show>
-              <Show when={cap("textStyleable")}>{colorRow("Text color", () => look().color, (c) => applyStyle("Text color", { text: { color: c } }, { color: c }), false)}</Show>
+              <Show when={cap("textStyleable")}>{colorRow(t("deliverables.ed.textColor"), () => look().color, (c) => applyStyle("Text color", { text: { color: c } }, { color: c }), false)}</Show>
             </section>
           </Show>
           <Show when={cap("styleable")}>
-            <section class="dlv-od-group" aria-label="Fill">
-              <span class="dlv-od-label">Fill</span>
-              {colorRow("Fill", () => look().fill, (c) => applyStyle("Fill", { fill: c }, { fill: c }), true)}
+            <section class="dlv-od-group" aria-label={t("deliverables.ed.fill")}>
+              <span class="dlv-od-label">{t("deliverables.ed.fill")}</span>
+              {colorRow(t("deliverables.ed.fill"), () => look().fill, (c) => applyStyle("Fill", { fill: c }, { fill: c }), true)}
             </section>
-            <section class="dlv-od-group" aria-label="Outline">
-              <span class="dlv-od-label">Outline</span>
-              {colorRow("Outline", () => look().line_color, (c) => applyStyle("Outline", { line_color: c }, { line_color: c }), true)}
+            <section class="dlv-od-group" aria-label={t("deliverables.ed.outline")}>
+              <span class="dlv-od-label">{t("deliverables.ed.outline")}</span>
+              {colorRow(t("deliverables.ed.outline"), () => look().line_color, (c) => applyStyle("Outline", { line_color: c }, { line_color: c }), true)}
             </section>
           </Show>
           <Show when={cap("transformable")}>
-            <section class="dlv-od-group dlv-od-arrange" aria-label="Arrange">
-              <span class="dlv-od-label">Arrange</span>
+            <section class="dlv-od-group dlv-od-arrange" aria-label={t("deliverables.ed.arrange")}>
+              <span class="dlv-od-label">{t("deliverables.ed.arrange")}</span>
               {/* Three framed rails of one width, each under its own small name beside the slide (the bar leaves the
                   names out): where it sits, how large it is, and what it stands in front of. */}
               <div class="dlv-od-sub">
                 <span class="dlv-od-sublabel" aria-hidden="true">
-                  Position
+                  {t("deliverables.media.position")}
                 </span>
-                <div class="dlv-od-seg" dir="ltr" role="group" aria-label="Position">
-                  <IconTool icon="i-arrow-l" label="Move shape left" class="dlv-od-step" disabled={props.api.busy()} onClick={() => nudge(-1, 0)} />
-                  <IconTool icon="i-go" label="Move shape right" class="dlv-od-step" disabled={props.api.busy()} onClick={() => nudge(1, 0)} />
-                  <IconTool icon="i-up" label="Move shape up" class="dlv-od-step" disabled={props.api.busy()} onClick={() => nudge(0, -1)} />
-                  <IconTool icon="i-arrow-d" label="Move shape down" class="dlv-od-step" disabled={props.api.busy()} onClick={() => nudge(0, 1)} />
+                <div class="dlv-od-seg" dir="ltr" role="group" aria-label={t("deliverables.media.position")}>
+                  <IconTool icon="i-arrow-l" label={t("deliverables.ed.moveShapeLeft")} class="dlv-od-step" disabled={props.api.busy()} onClick={() => nudge(-1, 0)} />
+                  <IconTool icon="i-go" label={t("deliverables.ed.moveShapeRight")} class="dlv-od-step" disabled={props.api.busy()} onClick={() => nudge(1, 0)} />
+                  <IconTool icon="i-up" label={t("deliverables.ed.moveShapeUp")} class="dlv-od-step" disabled={props.api.busy()} onClick={() => nudge(0, -1)} />
+                  <IconTool icon="i-arrow-d" label={t("deliverables.ed.moveShapeDown")} class="dlv-od-step" disabled={props.api.busy()} onClick={() => nudge(0, 1)} />
                 </div>
               </div>
               {/* Width and height: a letter and the length now name each pair, and each step's name still starts with
@@ -2941,12 +2950,12 @@ export default function PresentationEditor(props: OfficeEditorProps) {
               <Show when={!many()}>
                 <div class="dlv-od-sub">
                   <span class="dlv-od-sublabel" aria-hidden="true">
-                    Size
+                    {t("deliverables.build.size")}
                   </span>
-                  <div class="dlv-od-dim-list" role="group" aria-label="Size">
+                  <div class="dlv-od-dim-list" role="group" aria-label={t("deliverables.build.size")}>
                     <div class="dlv-od-dim">
                       <span class="dlv-od-dim-k" aria-hidden="true">
-                        W
+                        {t("deliverables.ed.width")}
                       </span>
                       <Show when={bounds()}>
                         {(b) => (
@@ -2960,7 +2969,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                     </div>
                     <div class="dlv-od-dim">
                       <span class="dlv-od-dim-k" aria-hidden="true">
-                        H
+                        {t("deliverables.ed.height")}
                       </span>
                       <Show when={bounds()}>
                         {(b) => (
@@ -2976,9 +2985,9 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                 </div>
                 <div class="dlv-od-sub">
                   <span class="dlv-od-sublabel" aria-hidden="true">
-                    Order
+                    {t("deliverables.ed.order")}
                   </span>
-                  <div class="dlv-od-seg" role="group" aria-label="Order">
+                  <div class="dlv-od-seg" role="group" aria-label={t("deliverables.ed.order")}>
                     <For each={Z_ORDERS}>
                       {(z) => (
                         <button type="button" class="dlv-tool is-icon dlv-od-step" aria-label={z.label} title={z.label} aria-keyshortcuts={ariaShortcut(z.keys)} disabled={!canOrder(z.id)} onClick={() => reorder(z.id)}>
@@ -2992,10 +3001,10 @@ export default function PresentationEditor(props: OfficeEditorProps) {
             </section>
           </Show>
           <Show when={cap("deletable")}>
-            <section class="dlv-od-group dlv-od-group-end" aria-label="Shape actions">
-              <button type="button" class="dlv-tool dlv-od-del" aria-label={many() ? "Delete shapes" : "Delete shape"} title={many() ? "Delete shapes" : "Delete shape"} disabled={props.api.busy()} onClick={deleteShape}>
+            <section class="dlv-od-group dlv-od-group-end" aria-label={t("deliverables.ed.shapeActions")}>
+              <button type="button" class="dlv-tool dlv-od-del" aria-label={many() ? t("deliverables.ed.deleteMany") : t("deliverables.ed.deleteShape")} title={many() ? t("deliverables.ed.deleteMany") : t("deliverables.ed.deleteShape")} disabled={props.api.busy()} onClick={deleteShape}>
                 <Ic i="i-trash" />
-                <span class="dlv-od-del-word">{many() ? "Delete shapes" : "Delete shape"}</span>
+                <span class="dlv-od-del-word">{many() ? t("deliverables.ed.deleteMany") : t("deliverables.ed.deleteShape")}</span>
               </button>
             </section>
           </Show>
@@ -3030,21 +3039,21 @@ export default function PresentationEditor(props: OfficeEditorProps) {
   /** Zoom's choices: Fit and the presets, the one in force checked. */
   const zoomRadios = () => (
     <MenuRadioGroup value={String(zoom())} onValueChange={(v: string) => setZoom(zoomOf(v))}>
-      {radio("fit", "Fit")}
+      {radio("fit", t("deliverables.ed.fit"))}
       <For each={ZOOM_PRESETS as readonly number[]}>{(z) => radio(String(z), `${z}%`)}</For>
     </MenuRadioGroup>
   );
   /** Border weights, the one this editor set checked. */
   const weightRadios = () => (
     <MenuRadioGroup value={typeof look().line_width === "number" ? String(look().line_width! / EMU_PER_PT) : ""} onValueChange={(v: string) => run(`weight:${v}`)}>
-      <For each={OUTLINE_PT}>{(pt) => radio(String(pt), `${pt} pt`)}</For>
+      <For each={OUTLINE_PT}>{(pt) => radio(String(pt), t("deliverables.ed.points", { n: String(pt) }))}</For>
     </MenuRadioGroup>
   );
   /** The swatches a colour menu offers, `none` first where a colour can be taken away. */
   const swatchItems = (prefix: string, label: string, allowNone: boolean, current: () => string | undefined) => (
     <div class="dlv-sp-swatches" role="none">
       <Show when={allowNone}>
-        <MenuItem class="dlv-sp-swatch is-none" value={`${prefix}:none`} aria-label={`${label} none`} title="None" data-on={current() === "none" ? "true" : undefined} />
+        <MenuItem class="dlv-sp-swatch is-none" value={`${prefix}:none`} aria-label={t("deliverables.ed.noneOf", { what: label })} title={t("deliverables.pr.none")} data-on={current() === "none" ? "true" : undefined} />
       </Show>
       <For each={SWATCHES}>
         {(c) => <MenuItem class="dlv-sp-swatch" value={`${prefix}:${c}`} style={{ "--dlv-od-sw": `#${c}` }} aria-label={`${label} #${c}`} title={`#${c}`} data-on={current() === c ? "true" : undefined} />}
@@ -3116,83 +3125,83 @@ export default function PresentationEditor(props: OfficeEditorProps) {
     <>
       <div class="dlv-sp-swatches dlv-sp-bg-swatches" role="none">
         <For each={BACKGROUND_SWATCHES}>
-          {(c) => <MenuItem class="dlv-sp-swatch" value={`bg:${c}`} style={{ "--dlv-od-sw": `#${c}` }} aria-label={`Background #${c}`} title={`#${c}`} data-on={background() === c ? "true" : undefined} disabled={!canBackground()} />}
+          {(c) => <MenuItem class="dlv-sp-swatch" value={`bg:${c}`} style={{ "--dlv-od-sw": `#${c}` }} aria-label={t("deliverables.ed.backgroundOf", { color: c })} title={`#${c}`} data-on={background() === c ? "true" : undefined} disabled={!canBackground()} />}
         </For>
       </div>
       <MenuSeparator class="dlv-sp-sep" />
-      {mi("bg-custom", "Custom color", undefined, () => !canBackground())}
-      {mi("bg:none", "Reset", undefined, () => !canBackground() || !background())}
+      {mi("bg-custom", t("deliverables.ed.customColor"), undefined, () => !canBackground())}
+      {mi("bg:none", t("deliverables.ed.reset"), undefined, () => !canBackground() || !background())}
     </>
   );
   // The menus' items, one function a menu: the menu bar's and the folded Menus button's are the same items.
   // Every edit saves itself: File has no Save or Discard (a conflict's own notice keeps Discard edits).
   const fileItems = () => (
     <>
-      {mi("download", "Download")}
+      {mi("download", t("deliverables.download"))}
     </>
   );
   const editItems = () => (
     <>
-      {mi("undo", "Undo", "mod+z", () => !editable() || !history().undo || !idle())}
-      {mi("redo", "Redo", "mod+shift+z", () => !editable() || !history().redo || !idle())}
+      {mi("undo", t("deliverables.undo"), "mod+z", () => !editable() || !history().undo || !idle())}
+      {mi("redo", t("deliverables.redo"), "mod+shift+z", () => !editable() || !history().redo || !idle())}
       <MenuSeparator class="dlv-sp-sep" />
-      {mi("cut", "Cut", "mod+x", () => !canCut())}
-      {mi("copy", "Copy", "mod+c", () => !canCopy())}
-      {mi("paste", "Paste", "mod+v", () => !canPasteShape())}
-      {mi("dup-shape", "Duplicate", "mod+d", () => !canDupShape())}
-      {mi("del-shape", "Delete", "delete", () => !can("deletable"))}
+      {mi("cut", t("deliverables.ed.cut"), "mod+x", () => !canCut())}
+      {mi("copy", t("deliverables.copy"), "mod+c", () => !canCopy())}
+      {mi("paste", t("deliverables.ed.paste"), "mod+v", () => !canPasteShape())}
+      {mi("dup-shape", t("deliverables.ed.duplicate"), "mod+d", () => !canDupShape())}
+      {mi("del-shape", t("deliverables.ed.delete"), "delete", () => !can("deletable"))}
       <MenuSeparator class="dlv-sp-sep" />
-      {mi("select-all", "Select all", "mod+a", () => !canvas().length)}
-      {mi("deselect", "Select none", "esc", () => !sel())}
+      {mi("select-all", t("deliverables.ed.selectAll"), "mod+a", () => !canvas().length)}
+      {mi("deselect", t("deliverables.ed.selectNone"), "esc", () => !sel())}
       <MenuSeparator class="dlv-sp-sep" />
-      {mi("find:replace", "Find and replace", REPLACE_KEYS, () => !slides().length)}
+      {mi("find:replace", t("deliverables.ed.findAndReplace"), REPLACE_KEYS, () => !slides().length)}
     </>
   );
   const viewItems = () => (
     <>
-      {mi("present", "Present", "mod+enter", () => !slides().length)}
-      {mi("present:start", "Present from beginning", "mod+shift+enter", () => !slides().length)}
+      {mi("present", t("deliverables.ed.present"), "mod+enter", () => !slides().length)}
+      {mi("present:start", t("deliverables.ed.presentFromBeginning"), "mod+shift+enter", () => !slides().length)}
       <MenuSeparator class="dlv-sp-sep" />
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi">
-          <span class="dlv-sp-mi-w">Zoom</span>
+          <span class="dlv-sp-mi-w">{t("deliverables.zoom.zoom")}</span>
           <span class="dlv-sp-kbd" aria-hidden="true">
             {zoomWord(zoom())}
           </span>
           <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
-        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Zoom">
+        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.zoom.zoom")}>
           {zoomRadios()}
         </MenuSubContent>
       </MenuSub>
       <MenuSeparator class="dlv-sp-sep" />
       <MenuCheckboxItem class="mi dlv-sp-mi" closeOnSelect value="film" checked={filmOpen()} onCheckedChange={(on: boolean) => setFilmOpen(on)}>
-        Filmstrip
+        {t("deliverables.ed.filmstrip")}
       </MenuCheckboxItem>
       <MenuCheckboxItem class="mi dlv-sp-mi" closeOnSelect value="notes" checked={notesOpen()} onCheckedChange={(on: boolean) => setNotesOpen(on)}>
-        Speaker notes
+        {t("deliverables.ed.speakerNotes")}
       </MenuCheckboxItem>
       <MenuCheckboxItem class="mi dlv-sp-mi" closeOnSelect value="snap" checked={snapOn()} onCheckedChange={(on: boolean) => setSnapOn(on)}>
-        Snap guides
+        {t("deliverables.ed.snapGuides")}
       </MenuCheckboxItem>
       <MenuCheckboxItem class="mi dlv-sp-mi" closeOnSelect value="panel" checked={panelOpen()} onCheckedChange={(on: boolean) => setPanelOpen(on)}>
-        Format options
+        {t("deliverables.ed.formatOptions")}
       </MenuCheckboxItem>
     </>
   );
   const insertItems = () => (
     <>
-      {mi("text-box", "Text box", undefined, () => !editable() || !slide() || props.api.busy())}
+      {mi("text-box", t("deliverables.ed.textBox"), undefined, () => !editable() || !slide() || props.api.busy())}
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!editable() || !slide() || !idle()}>
-          Shape
+          {t("deliverables.ed.shape")}
           <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
-        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Shape">
+        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.shape")}>
           {shapeItems()}
         </MenuSubContent>
       </MenuSub>
-      {mi("image", "Image…", undefined, () => imageOff())}
+      {mi("image", t("deliverables.ed.imageEllipsis"), undefined, () => imageOff())}
     </>
   );
   const formatItems = () => (
@@ -3214,67 +3223,67 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("textStyleable")}>
           {noTick()}
-          <span class="dlv-sp-mi-w">Font</span>
+          <span class="dlv-sp-mi-w">{t("deliverables.ed.font")}</span>
           <span class="dlv-sp-kbd" aria-hidden="true">
             {look().font_family ?? ""}
           </span>
           <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
-        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Font">
+        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.font")}>
           {fontRadios()}
         </MenuSubContent>
       </MenuSub>
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("textStyleable")}>
           {noTick()}
-          Align text
+          {t("deliverables.ed.alignText")}
           <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
-        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Align text">
+        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.alignText")}>
           {alignRadios()}
         </MenuSubContent>
       </MenuSub>
       <MenuSeparator class="dlv-sp-sep" />
-      {mi("font:up", "Increase font size", "mod+shift+.", () => !canStepFont(), true)}
-      {mi("font:down", "Decrease font size", "mod+shift+,", () => !canStepFont(), true)}
+      {mi("font:up", t("deliverables.ed.increaseFontSize"), "mod+shift+.", () => !canStepFont(), true)}
+      {mi("font:down", t("deliverables.ed.decreaseFontSize"), "mod+shift+,", () => !canStepFont(), true)}
       <MenuSeparator class="dlv-sp-sep" />
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("textStyleable")}>
           {noTick()}
-          Text color
+          {t("deliverables.ed.textColor")}
           <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
-        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label="Text color">
-          {swatchItems("text-color", "Text color", false, () => look().color)}
+        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label={t("deliverables.ed.textColor")}>
+          {swatchItems("text-color", t("deliverables.ed.textColor"), false, () => look().color)}
         </MenuSubContent>
       </MenuSub>
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("styleable")}>
           {noTick()}
-          Fill color
+          {t("deliverables.ed.fillColor")}
           <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
-        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label="Fill color">
-          {swatchItems("fill", "Fill", true, () => look().fill)}
+        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label={t("deliverables.ed.fillColor")}>
+          {swatchItems("fill", t("deliverables.ed.fill"), true, () => look().fill)}
         </MenuSubContent>
       </MenuSub>
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("styleable")}>
           {noTick()}
-          Border color
+          {t("deliverables.ed.borderColor")}
           <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
-        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label="Border color">
-          {swatchItems("line", "Border", true, () => look().line_color)}
+        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label={t("deliverables.ed.borderColor")}>
+          {swatchItems("line", t("deliverables.ed.border"), true, () => look().line_color)}
         </MenuSubContent>
       </MenuSub>
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("styleable")}>
           {noTick()}
-          Border weight
+          {t("deliverables.ed.borderWeight")}
           <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
-        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Border weight">
+        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.borderWeight")}>
           {weightRadios()}
         </MenuSubContent>
       </MenuSub>
@@ -3298,7 +3307,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       <>
         <MenuSub>
           <MenuSubTrigger class="mi dlv-sp-mi" disabled={!canNewSlide()} aria-describedby={newOff() ? offId : undefined}>
-            <span class="dlv-sp-mi-w">New slide</span>
+            <span class="dlv-sp-mi-w">{t("deliverables.ed.newSlide")}</span>
             <Show when={newOff()}>
               {(why) => (
                 <span class="dlv-sp-off" id={offId}>
@@ -3308,38 +3317,38 @@ export default function PresentationEditor(props: OfficeEditorProps) {
             </Show>
             <Ic i="i-chev" class="ic s dlv-sp-go" />
           </MenuSubTrigger>
-          <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="New slide">
+          <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.newSlide")}>
             {layoutItems()}
           </MenuSubContent>
         </MenuSub>
         <MenuSeparator class="dlv-sp-sep" />
-        {mi("slide-dup", "Duplicate slide", undefined, () => !editable() || !slide() || props.api.busy())}
-        {mi("slide-del", "Delete slide", undefined, () => !editable() || slides().length < 2 || props.api.busy())}
+        {mi("slide-dup", t("deliverables.ed.duplicateSlide"), undefined, () => !editable() || !slide() || props.api.busy())}
+        {mi("slide-del", t("deliverables.ed.deleteSlide"), undefined, () => !editable() || slides().length < 2 || props.api.busy())}
         <MenuSeparator class="dlv-sp-sep" />
         {mi("slide-up", moveTool(-1).label, undefined, () => !editable() || active() === 0 || props.api.busy())}
         {mi("slide-down", moveTool(1).label, undefined, () => !editable() || active() >= slides().length - 1 || props.api.busy())}
         <MenuSeparator class="dlv-sp-sep" />
         <MenuSub>
           <MenuSubTrigger class="mi dlv-sp-mi" disabled={!canBackground()}>
-            Background
+            {t("deliverables.ed.background")}
             <Ic i="i-chev" class="ic s dlv-sp-go" />
           </MenuSubTrigger>
-          <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label="Background">
+          <MenuSubContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" collisionPadding={8} aria-label={t("deliverables.ed.background")}>
             {backgroundItems()}
           </MenuSubContent>
         </MenuSub>
         <MenuSeparator class="dlv-sp-sep" />
-        {mi("slide-prev", "Previous slide", undefined, () => active() === 0)}
-        {mi("slide-next", "Next slide", undefined, () => active() >= slides().length - 1)}
+        {mi("slide-prev", t("deliverables.ed.previousSlide"), undefined, () => active() === 0)}
+        {mi("slide-next", t("deliverables.ed.nextSlide"), undefined, () => active() >= slides().length - 1)}
       </>
     );
   };
   const arrangeItems = () => (
     <>
-      {mi("dup-shape", "Duplicate", "mod+d", () => !canDupShape())}
+      {mi("dup-shape", t("deliverables.ed.duplicate"), "mod+d", () => !canDupShape())}
       <MenuSeparator class="dlv-sp-sep" />
-      {mi("align:center", "Center horizontally", undefined, () => !alignable("center"))}
-      {mi("align:middle", "Center vertically", undefined, () => !alignable("middle"))}
+      {mi("align:center", t("deliverables.ed.centerHorizontally"), undefined, () => !alignable("center"))}
+      {mi("align:middle", t("deliverables.ed.centerVertically"), undefined, () => !alignable("middle"))}
       <MenuSeparator class="dlv-sp-sep" />
       {/* One shape aligns on its slide; two or more against the box round them (the menu says which). */}
       <Show
@@ -3347,17 +3356,17 @@ export default function PresentationEditor(props: OfficeEditorProps) {
         fallback={
           <MenuSub>
             <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("transformable")}>
-              Align on slide
+              {t("deliverables.ed.alignOnSlide")}
               <Ic i="i-chev" class="ic s dlv-sp-go" />
             </MenuSubTrigger>
-            <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Align on slide">
-              {mi("align:left", "Left", undefined, () => !alignable("left"))}
-              {mi("align:center", "Center", undefined, () => !alignable("center"))}
-              {mi("align:right", "Right", undefined, () => !alignable("right"))}
+            <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.alignOnSlide")}>
+              {mi("align:left", t("deliverables.ed.left"), undefined, () => !alignable("left"))}
+              {mi("align:center", t("deliverables.ed.center"), undefined, () => !alignable("center"))}
+              {mi("align:right", t("deliverables.ed.right"), undefined, () => !alignable("right"))}
               <MenuSeparator class="dlv-sp-sep" />
-              {mi("align:top", "Top", undefined, () => !alignable("top"))}
-              {mi("align:middle", "Middle", undefined, () => !alignable("middle"))}
-              {mi("align:bottom", "Bottom", undefined, () => !alignable("bottom"))}
+              {mi("align:top", t("deliverables.ed.top"), undefined, () => !alignable("top"))}
+              {mi("align:middle", t("deliverables.ed.middle"), undefined, () => !alignable("middle"))}
+              {mi("align:bottom", t("deliverables.ed.bottom"), undefined, () => !alignable("bottom"))}
             </MenuSubContent>
           </MenuSub>
         }
@@ -3368,32 +3377,32 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       <MenuSeparator class="dlv-sp-sep" />
       <MenuSub>
         <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("transformable")}>
-          Order
+          {t("deliverables.ed.order")}
           <Ic i="i-chev" class="ic s dlv-sp-go" />
         </MenuSubTrigger>
-        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Order">
+        <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.order")}>
           {orderItems()}
         </MenuSubContent>
       </MenuSub>
       <MenuSeparator class="dlv-sp-sep" />
-      {mi("reset", "Reset size and position", undefined, () => !can("transformable") || !openedBox())}
+      {mi("reset", t("deliverables.ed.resetSizeAndPosition"), undefined, () => !can("transformable") || !openedBox())}
     </>
   );
   /** Align with many picked (Iter 3B): each edge or centre against the box round them; the arrange menu's and the canvas's. */
   const alignSub = () => (
     <MenuSub>
       <MenuSubTrigger class="mi dlv-sp-mi" disabled={movers().length < 2 || !can("transformable")}>
-        Align
+        {t("deliverables.ed.align")}
         <Ic i="i-chev" class="ic s dlv-sp-go" />
       </MenuSubTrigger>
-      <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Align">
-        {mi("align:left", "Left", undefined, () => !alignable("left"))}
-        {mi("align:center", "Center", undefined, () => !alignable("center"))}
-        {mi("align:right", "Right", undefined, () => !alignable("right"))}
+      <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.align")}>
+        {mi("align:left", t("deliverables.ed.left"), undefined, () => !alignable("left"))}
+        {mi("align:center", t("deliverables.ed.center"), undefined, () => !alignable("center"))}
+        {mi("align:right", t("deliverables.ed.right"), undefined, () => !alignable("right"))}
         <MenuSeparator class="dlv-sp-sep" />
-        {mi("align:top", "Top", undefined, () => !alignable("top"))}
-        {mi("align:middle", "Middle", undefined, () => !alignable("middle"))}
-        {mi("align:bottom", "Bottom", undefined, () => !alignable("bottom"))}
+        {mi("align:top", t("deliverables.ed.top"), undefined, () => !alignable("top"))}
+        {mi("align:middle", t("deliverables.ed.middle"), undefined, () => !alignable("middle"))}
+        {mi("align:bottom", t("deliverables.ed.bottom"), undefined, () => !alignable("bottom"))}
       </MenuSubContent>
     </MenuSub>
   );
@@ -3401,24 +3410,24 @@ export default function PresentationEditor(props: OfficeEditorProps) {
   const distributeSub = () => (
     <MenuSub>
       <MenuSubTrigger class="mi dlv-sp-mi" disabled={movers().length < MIN_DISTRIBUTE || !can("transformable")}>
-        Distribute
+        {t("deliverables.ed.distribute")}
         <Ic i="i-chev" class="ic s dlv-sp-go" />
       </MenuSubTrigger>
-      <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Distribute">
-        {mi("distribute:horizontal", "Horizontally", undefined, () => !distributable("horizontal"))}
-        {mi("distribute:vertical", "Vertically", undefined, () => !distributable("vertical"))}
+      <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.distribute")}>
+        {mi("distribute:horizontal", t("deliverables.ed.horizontally"), undefined, () => !distributable("horizontal"))}
+        {mi("distribute:vertical", t("deliverables.ed.vertically"), undefined, () => !distributable("vertical"))}
       </MenuSubContent>
     </MenuSub>
   );
   /** The menu bar's menus in their familiar order: what the folded Menus button drills into. */
   const slideMenus = (): readonly { id: string; label: string; items: () => JSX.Element }[] => [
-    { id: "file", label: "File", items: fileItems },
-    { id: "edit", label: "Edit", items: editItems },
-    { id: "view", label: "View", items: viewItems },
-    { id: "insert", label: "Insert", items: insertItems },
-    { id: "format", label: "Format", items: formatItems },
-    { id: "slide", label: "Slide", items: slideItems },
-    { id: "arrange", label: "Arrange", items: arrangeItems },
+    { id: "file", label: t("deliverables.file"), items: fileItems },
+    { id: "edit", label: t("deliverables.edit"), items: editItems },
+    { id: "view", label: t("deliverables.viewWord"), items: viewItems },
+    { id: "insert", label: t("deliverables.ed.insert"), items: insertItems },
+    { id: "format", label: t("deliverables.ed.format"), items: formatItems },
+    { id: "slide", label: t("deliverables.ed.slide"), items: slideItems },
+    { id: "arrange", label: t("deliverables.ed.arrange"), items: arrangeItems },
   ];
 
   /** A mark of this editor's own (another deck may be open on the page): the ids it makes for its menus' lines. */
@@ -3428,7 +3437,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
   const menusButton = () => (
     <FoldedMenus
       menus={slideMenus()}
-      label="Menus"
+      label={t("deliverables.ed.menus")}
       triggerClass="dlv-tool is-icon dlv-sp-menus"
       glyph={<Ic i="i-menu" />}
       contentClass="pop upop dlv-menu dlv-sp-menu dlv-sp-drill"
@@ -3472,17 +3481,17 @@ export default function PresentationEditor(props: OfficeEditorProps) {
    * Next, Match case and Close; Replace with, Replace and Replace all under it once opened (editing on).
    */
   const findBar = () => (
-    <div class="dlv-sp-find" role="search" aria-label="Find and replace" ref={(el) => (findEl = el)}>
+    <div class="dlv-sp-find" role="search" aria-label={t("deliverables.ed.findAndReplace")} ref={(el) => (findEl = el)}>
       <div class="dlv-sp-find-row">
         <Show when={editable()}>
-          <IconTool icon="i-chev" label="Show replace" class="dlv-sp-find-more" expanded={replaceOpen()} onClick={() => setReplaceOpen(!replaceOpen())} />
+          <IconTool icon="i-chev" label={t("deliverables.find.showReplace")} class="dlv-sp-find-more" expanded={replaceOpen()} onClick={() => setReplaceOpen(!replaceOpen())} />
         </Show>
         <input
           ref={(el) => (findInput = el)}
           class="dlv-input dlv-sp-find-input"
           type="text"
-          aria-label="Find"
-          placeholder="Find"
+          aria-label={t("deliverables.bar.find")}
+          placeholder={t("deliverables.bar.find")}
           enterkeyhint="search"
           autocomplete="off"
           autocorrect="off"
@@ -3508,13 +3517,13 @@ export default function PresentationEditor(props: OfficeEditorProps) {
         <span class="dlv-readout dlv-sp-find-n" role="status" aria-live="polite">
           {findCounter(findIndex(), matches().length, findQuery())}
         </span>
-        <IconTool icon="i-upc" label="Previous match" keys="Shift+Enter" disabled={matches().length < 1} onClick={() => stepFind(-1)} />
-        <IconTool icon="i-down" label="Next match" keys="Enter" disabled={matches().length < 1} onClick={() => stepFind(1)} />
+        <IconTool icon="i-upc" label={t("deliverables.bar.previousMatch")} keys="Shift+Enter" disabled={matches().length < 1} onClick={() => stepFind(-1)} />
+        <IconTool icon="i-down" label={t("deliverables.bar.nextMatch")} keys="Enter" disabled={matches().length < 1} onClick={() => stepFind(1)} />
         <button
           type="button"
           class="dlv-tool is-icon dlv-sp-case"
-          aria-label="Match case"
-          title="Match case"
+          aria-label={t("deliverables.ed.matchCase")}
+          title={t("deliverables.ed.matchCase")}
           aria-pressed={matchCase() ? "true" : "false"}
           onClick={() => {
             const on = !matchCase();
@@ -3524,7 +3533,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
         >
           <span aria-hidden="true">Aa</span>
         </button>
-        <IconTool icon="i-x" label="Close find" keys="Escape" onClick={closeFind} />
+        <IconTool icon="i-x" label={t("deliverables.bar.closeFind")} keys="Escape" onClick={closeFind} />
       </div>
       <Show when={replaceOpen() && editable()}>
         <div class="dlv-sp-find-row">
@@ -3532,8 +3541,8 @@ export default function PresentationEditor(props: OfficeEditorProps) {
             ref={(el) => (replaceInput = el)}
             class="dlv-input dlv-sp-find-input"
             type="text"
-            aria-label="Replace with"
-            placeholder="Replace with"
+            aria-label={t("deliverables.find.replaceWith")}
+            placeholder={t("deliverables.find.replaceWith")}
             autocomplete="off"
             autocorrect="off"
             spellcheck="false"
@@ -3552,10 +3561,10 @@ export default function PresentationEditor(props: OfficeEditorProps) {
             }}
           />
           <button type="button" class="dlv-tool dlv-sp-find-btn" disabled={!canReplace()} onClick={replaceOne}>
-            Replace
+            {t("deliverables.find.replace")}
           </button>
           <button type="button" class="dlv-tool dlv-sp-find-btn" disabled={!canReplace()} onClick={replaceAll}>
-            Replace all
+            {t("deliverables.find.replaceAll")}
           </button>
         </div>
       </Show>
@@ -3568,90 +3577,90 @@ export default function PresentationEditor(props: OfficeEditorProps) {
         {/* The menus and the tools on one band of the panel (deck.css): the tools fade at their ends, the band never does. */}
         <div class="dlv-sp-chrome">
         {/* The menus every slide editor has, in their familiar order: one tab stop, arrows between them. */}
-        <Menubar class="dlv-sp-menubar" aria-label="Menu bar" data-scroll-x>
+        <Menubar class="dlv-sp-menubar" aria-label={t("deliverables.ed.menuBar")} data-scroll-x>
           <Menu onAction={run}>
-            <MenuTrigger class="dlv-sp-menu-t">File</MenuTrigger>
-            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="File">
+            <MenuTrigger class="dlv-sp-menu-t">{t("deliverables.file")}</MenuTrigger>
+            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.file")}>
               {fileItems()}
             </MenuContent>
           </Menu>
           <Menu onAction={run}>
-            <MenuTrigger class="dlv-sp-menu-t">Edit</MenuTrigger>
-            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Edit">
+            <MenuTrigger class="dlv-sp-menu-t">{t("deliverables.edit")}</MenuTrigger>
+            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.edit")}>
               {editItems()}
             </MenuContent>
           </Menu>
           <Menu onAction={run}>
-            <MenuTrigger class="dlv-sp-menu-t">View</MenuTrigger>
-            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="View">
+            <MenuTrigger class="dlv-sp-menu-t">{t("deliverables.viewWord")}</MenuTrigger>
+            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.viewWord")}>
               {viewItems()}
             </MenuContent>
           </Menu>
           <Menu onAction={run}>
-            <MenuTrigger class="dlv-sp-menu-t">Insert</MenuTrigger>
-            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Insert">
+            <MenuTrigger class="dlv-sp-menu-t">{t("deliverables.ed.insert")}</MenuTrigger>
+            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.insert")}>
               {insertItems()}
             </MenuContent>
           </Menu>
           <Menu onAction={run}>
-            <MenuTrigger class="dlv-sp-menu-t">Format</MenuTrigger>
-            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Format">
+            <MenuTrigger class="dlv-sp-menu-t">{t("deliverables.ed.format")}</MenuTrigger>
+            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.format")}>
               {formatItems()}
             </MenuContent>
           </Menu>
           <Menu onAction={run}>
-            <MenuTrigger class="dlv-sp-menu-t">Slide</MenuTrigger>
-            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Slide">
+            <MenuTrigger class="dlv-sp-menu-t">{t("deliverables.ed.slide")}</MenuTrigger>
+            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.slide")}>
               {slideItems()}
             </MenuContent>
           </Menu>
           <Menu onAction={run}>
-            <MenuTrigger class="dlv-sp-menu-t">Arrange</MenuTrigger>
-            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Arrange">
+            <MenuTrigger class="dlv-sp-menu-t">{t("deliverables.ed.arrange")}</MenuTrigger>
+            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.arrange")}>
               {arrangeItems()}
             </MenuContent>
           </Menu>
         </Menubar>
 
-        <div class="dlv-office-tools dlv-sp-toolbar" role="toolbar" aria-label="Slide tools" data-scroll-x ref={(el) => setToolRowEl(el)}>
+        <div class="dlv-office-tools dlv-sp-toolbar" role="toolbar" aria-label={t("deliverables.ed.slideTools")} data-scroll-x ref={(el) => setToolRowEl(el)}>
           {menusButton()}
           <Menu onAction={run}>
-            <MenuTrigger class="dlv-tool dlv-sp-zoom" aria-label={`Zoom, ${zoomWord(zoom())}`} title="Zoom">
+            <MenuTrigger class="dlv-tool dlv-sp-zoom" aria-label={t("deliverables.ed.zoomIs", { zoom: zoomWord(zoom()) })} title={t("deliverables.zoom.zoom")}>
               <span class="dlv-sp-zoom-w">{zoomWord(zoom())}</span>
               <Ic i="i-down" />
             </MenuTrigger>
-            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Zoom">
+            <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.zoom.zoom")}>
               {zoomRadios()}
               <MenuSeparator class="dlv-sp-sep" />
-              {mi(`zoom:${zoomStep(zoom(), 1, fitPct())}`, "Zoom in", undefined, () => zoom() === 150)}
-              {mi(`zoom:${zoomStep(zoom(), -1, fitPct())}`, "Zoom out", undefined, () => zoom() === 50)}
+              {mi(`zoom:${zoomStep(zoom(), 1, fitPct())}`, t("deliverables.zoom.in"), undefined, () => zoom() === 150)}
+              {mi(`zoom:${zoomStep(zoom(), -1, fitPct())}`, t("deliverables.zoom.out"), undefined, () => zoom() === 50)}
             </MenuContent>
           </Menu>
           <Show when={editable()}>
             <ToolSep />
-            <ToolGroup label="Tools">
-              <IconTool icon="i-pick" label="Select" keys="V" pressed={mode() === "select"} onClick={() => setMode("select")} />
-              <IconTool icon="i-textbox" label="Text box" keys="T" pressed={mode() === "text"} disabled={props.api.busy() || !slide()} onClick={() => setMode(mode() === "text" ? "select" : "text")} />
+            <ToolGroup label={t("deliverables.bar.tools")}>
+              <IconTool icon="i-pick" label={t("deliverables.ed.select")} keys="V" pressed={mode() === "select"} onClick={() => setMode("select")} />
+              <IconTool icon="i-textbox" label={t("deliverables.ed.textBox")} keys="T" pressed={mode() === "text"} disabled={props.api.busy() || !slide()} onClick={() => setMode(mode() === "text" ? "select" : "text")} />
               <Menu onAction={run}>
-                <MenuTrigger class="dlv-tool is-icon dlv-sp-shape" aria-label="Shape" title="Shape" disabled={props.api.busy() || !slide()}>
+                <MenuTrigger class="dlv-tool is-icon dlv-sp-shape" aria-label={t("deliverables.ed.shape")} title={t("deliverables.ed.shape")} disabled={props.api.busy() || !slide()}>
                   <Ic i="i-shapes" class="ic dlv-sp-shape-g" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Shape">
+                <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.shape")}>
                   {shapeItems()}
                 </MenuContent>
               </Menu>
-              <IconTool icon="i-image" label="Insert image" class="dlv-sp-imagetool" disabled={imageOff()} onClick={pickImage} />
+              <IconTool icon="i-image" label={t("deliverables.ed.insertImage")} class="dlv-sp-imagetool" disabled={imageOff()} onClick={pickImage} />
             </ToolGroup>
           </Show>
           {/* Nothing picked: the slide's own background, as Google Slides' bar offers it. */}
           <Show when={editable() && !toolShape() && slide()}>
             <ToolSep />
             <Menu onAction={run}>
-              <MenuTrigger class="dlv-tool dlv-sp-bg" aria-label="Background" title="Background" disabled={!canBackground()}>
+              <MenuTrigger class="dlv-tool dlv-sp-bg" aria-label={t("deliverables.ed.background")} title={t("deliverables.ed.background")} disabled={!canBackground()}>
                 <span class="dlv-sp-bg-chip" style={{ "--dlv-sp-c": background() ? `#${background()}` : "transparent" }} data-own={background() ? "true" : undefined} aria-hidden="true" />
-                <span class="dlv-sp-bg-w">Background</span>
+                <span class="dlv-sp-bg-w">{t("deliverables.ed.background")}</span>
               </MenuTrigger>
-              <MenuContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Background">
+              <MenuContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-colormenu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.background")}>
                 {backgroundItems()}
               </MenuContent>
             </Menu>
@@ -3662,18 +3671,18 @@ export default function PresentationEditor(props: OfficeEditorProps) {
               <>
                 <Show when={toolCaps().styleable}>
                   <ToolSep />
-                  <ToolGroup label="Shape">
-                    {colorTool("fill", "Fill color", () => <Ic i="i-fill" />, true, () => look().fill)}
-                    {colorTool("line", "Border color", () => <Ic i="i-round-rect" />, true, () => look().line_color)}
+                  <ToolGroup label={t("deliverables.ed.shape")}>
+                    {colorTool("fill", t("deliverables.ed.fillColor"), () => <Ic i="i-fill" />, true, () => look().fill)}
+                    {colorTool("line", t("deliverables.ed.borderColor"), () => <Ic i="i-round-rect" />, true, () => look().line_color)}
                     <Menu onAction={run}>
-                      <MenuTrigger class="dlv-tool dlv-sp-weight" aria-label="Border weight" title="Border weight" disabled={props.api.busy()}>
+                      <MenuTrigger class="dlv-tool dlv-sp-weight" aria-label={t("deliverables.ed.borderWeight")} title={t("deliverables.ed.borderWeight")} disabled={props.api.busy()}>
                         <span class="dlv-sp-weight-lines" aria-hidden="true">
                           <i />
                           <i />
                           <i />
                         </span>
                       </MenuTrigger>
-                      <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Border weight">
+                      <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.borderWeight")}>
                         {weightRadios()}
                       </MenuContent>
                     </Menu>
@@ -3683,18 +3692,18 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                   <ToolSep />
                   {/* The font: the one this editor set, else the menu's name; the deck's summary says no shape's font. */}
                   <Menu onAction={run}>
-                    <MenuTrigger class="dlv-tool dlv-sp-family" aria-label={look().font_family ? `Font, ${look().font_family}` : "Font"} title="Font" disabled={props.api.busy()} data-unset={look().font_family ? undefined : "true"}>
-                      <span class="dlv-sp-family-w">{look().font_family ?? "Font"}</span>
+                    <MenuTrigger class="dlv-tool dlv-sp-family" aria-label={look().font_family ? t("deliverables.ed.fontIs", { name: look().font_family! }) : t("deliverables.ed.font")} title={t("deliverables.ed.font")} disabled={props.api.busy()} data-unset={look().font_family ? undefined : "true"}>
+                      <span class="dlv-sp-family-w">{look().font_family ?? t("deliverables.ed.font")}</span>
                       <Ic i="i-down" />
                     </MenuTrigger>
-                    <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Font">
+                    <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.font")}>
                       {fontRadios()}
                     </MenuContent>
                   </Menu>
                   {/* The size this editor knows (it set it) or an empty box: the deck's summary does not say a shape's size, so
                       − and + step only from a known one; a typed size or one of the menu's sizes always applies. */}
-                  <div class="dlv-sp-font" role="group" aria-label="Font size">
-                    <IconTool icon="i-minus" label="Decrease font size" class="dlv-sp-font-step" keys={ariaShortcut("mod+shift+,")} disabled={!canStepFont() || (knownSize() ?? 0) <= 1} onClick={() => stepFont(-1)} />
+                  <div class="dlv-sp-font" role="group" aria-label={t("deliverables.ed.fontSize")}>
+                    <IconTool icon="i-minus" label={t("deliverables.ed.decreaseFontSize")} class="dlv-sp-font-step" keys={ariaShortcut("mod+shift+,")} disabled={!canStepFont() || (knownSize() ?? 0) <= 1} onClick={() => stepFont(-1)} />
                     <input
                       class="dlv-input dlv-sp-font-input"
                       type="text"
@@ -3703,7 +3712,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                       autocorrect="off"
                       spellcheck="false"
                       maxlength={3}
-                      aria-label="Font size"
+                      aria-label={t("deliverables.ed.fontSize")}
                       placeholder="—"
                       disabled={props.api.busy()}
                       value={knownSize() ? String(knownSize()) : ""}
@@ -3718,10 +3727,10 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                       }}
                     />
                     <Menu onAction={run}>
-                      <MenuTrigger class="dlv-tool is-icon dlv-sp-font-menu" aria-label="Font sizes" title="Font sizes" disabled={props.api.busy()}>
+                      <MenuTrigger class="dlv-tool is-icon dlv-sp-font-menu" aria-label={t("deliverables.ed.fontSizes")} title={t("deliverables.ed.fontSizes")} disabled={props.api.busy()}>
                         <Ic i="i-down" />
                       </MenuTrigger>
-                      <MenuContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-sizes" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Font sizes">
+                      <MenuContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-sizes" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.fontSizes")}>
                         <MenuRadioGroup value={knownSize() ? String(knownSize()) : ""} onValueChange={(v: string) => run(`size:${v}`)}>
                           <For each={FONT_PRESETS}>
                             {(pt) => (
@@ -3729,51 +3738,51 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                                 <MenuItemIndicator class="dlv-sp-ind" keepMounted>
                                   <Ic i="i-check" />
                                 </MenuItemIndicator>
-                                <span class="dlv-sp-mi-w">{`${pt} pt`}</span>
+                                <span class="dlv-sp-mi-w">{t("deliverables.ed.points", { n: String(pt) })}</span>
                               </MenuRadioItem>
                             )}
                           </For>
                         </MenuRadioGroup>
                       </MenuContent>
                     </Menu>
-                    <IconTool icon="i-plus" label="Increase font size" class="dlv-sp-font-step" keys={ariaShortcut("mod+shift+.")} disabled={!canStepFont() || (knownSize() ?? 0) >= 400} onClick={() => stepFont(1)} />
+                    <IconTool icon="i-plus" label={t("deliverables.ed.increaseFontSize")} class="dlv-sp-font-step" keys={ariaShortcut("mod+shift+.")} disabled={!canStepFont() || (knownSize() ?? 0) >= 400} onClick={() => stepFont(1)} />
                   </div>
                   <ToolSep />
-                  <ToolGroup label="Text">
+                  <ToolGroup label={t("deliverables.ed.text")}>
                     <For each={["bold", "italic", "underline"] as Format[]}>
                       {(f) => <IconTool icon={`i-${f}`} label={f[0]!.toUpperCase() + f.slice(1)} class="dlv-od-fmt" keys={ariaShortcut(`mod+${f[0]}`)} pressed={pressed(f)} disabled={props.api.busy()} onClick={() => format(f)} />}
                     </For>
-                    {colorTool("text-color", "Text color", () => <Ic i="i-ink" />, false, () => look().color)}
+                    {colorTool("text-color", t("deliverables.ed.textColor"), () => <Ic i="i-ink" />, false, () => look().color)}
                   </ToolGroup>
                   <ToolSep />
                   {/* One button for the four alignments: the glyph of the one in force; while the deck says none (mixed, or the
                       layout's), the button's own name and an unset glyph, never a guess at Left. */}
                   <Menu onAction={run}>
-                    <MenuTrigger class="dlv-tool dlv-sp-talign" aria-label={alignNow() ? `Align text, ${alignNow()!.tool}` : "Align text"} title="Align text" disabled={props.api.busy()} data-unset={alignNow() ? undefined : "true"}>
+                    <MenuTrigger class="dlv-tool dlv-sp-talign" aria-label={alignNow() ? t("deliverables.ed.alignIs", { how: alignNow()!.tool }) : t("deliverables.ed.alignText")} title={t("deliverables.ed.alignText")} disabled={props.api.busy()} data-unset={alignNow() ? undefined : "true"}>
                       <Show when={alignNow()} fallback={<Ic i="i-align-unset" class="ic dlv-sp-talign-unset" />}>
                         {(a) => <Ic i={a().icon} />}
                       </Show>
                       <Ic i="i-down" />
                     </MenuTrigger>
-                    <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Align text">
+                    <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.alignText")}>
                       {alignRadios()}
                     </MenuContent>
                   </Menu>
                 </Show>
                 <Show when={toolCaps().transformable}>
                   <ToolSep />
-                  <ToolGroup label="Arrange">
-                    <button type="button" class="dlv-tool is-icon" aria-label="Center horizontally" title="Center horizontally" disabled={!alignable("center")} onClick={() => alignShape("center")}>
+                  <ToolGroup label={t("deliverables.ed.arrange")}>
+                    <button type="button" class="dlv-tool is-icon" aria-label={t("deliverables.ed.centerHorizontally")} title={t("deliverables.ed.centerHorizontally")} disabled={!alignable("center")} onClick={() => alignShape("center")}>
                       <Ic i="i-center-h" />
                     </button>
-                    <button type="button" class="dlv-tool is-icon" aria-label="Center vertically" title="Center vertically" disabled={!alignable("middle")} onClick={() => alignShape("middle")}>
+                    <button type="button" class="dlv-tool is-icon" aria-label={t("deliverables.ed.centerVertically")} title={t("deliverables.ed.centerVertically")} disabled={!alignable("middle")} onClick={() => alignShape("middle")}>
                       <Ic i="i-center-v" />
                     </button>
                     <Menu onAction={run}>
-                      <MenuTrigger class="dlv-tool is-icon dlv-sp-order" aria-label="Order" title="Order" disabled={!Z_ORDERS.some((z) => canOrder(z.id))}>
+                      <MenuTrigger class="dlv-tool is-icon dlv-sp-order" aria-label={t("deliverables.ed.order")} title={t("deliverables.ed.order")} disabled={!Z_ORDERS.some((z) => canOrder(z.id))}>
                         <Ic i="i-layers" />
                       </MenuTrigger>
-                      <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Order">
+                      <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.order")}>
                         {orderItems()}
                       </MenuContent>
                     </Menu>
@@ -3781,7 +3790,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                 </Show>
                 <Show when={toolCaps().deletable}>
                   <ToolSep />
-                  <IconTool icon="i-trash" label={multi() ? "Delete shapes" : "Delete shape"} keys="Delete Backspace" disabled={props.api.busy()} onClick={deleteShape} />
+                  <IconTool icon="i-trash" label={multi() ? t("deliverables.ed.deleteMany") : t("deliverables.ed.deleteShape")} keys="Delete Backspace" disabled={props.api.busy()} onClick={deleteShape} />
                 </Show>
               </>
             )}
@@ -3791,17 +3800,17 @@ export default function PresentationEditor(props: OfficeEditorProps) {
               it stand still as a shape is picked and let go. */}
           <Show when={editable() && !toolShape()}>
             <ToolSep />
-            <ToolGroup label="Slide">
-              <IconTool icon="i-copy" label="Duplicate slide" disabled={props.api.busy() || !slide()} onClick={() => duplicate()} />
-              <IconTool icon="i-trash" label="Delete slide" disabled={props.api.busy() || slides().length < 2} onClick={() => remove()} />
+            <ToolGroup label={t("deliverables.ed.slide")}>
+              <IconTool icon="i-copy" label={t("deliverables.ed.duplicateSlide")} disabled={props.api.busy() || !slide()} onClick={() => duplicate()} />
+              <IconTool icon="i-trash" label={t("deliverables.ed.deleteSlide")} disabled={props.api.busy() || slides().length < 2} onClick={() => remove()} />
               <IconTool icon={moveTool(-1).icon} label={moveTool(-1).label} disabled={props.api.busy() || active() === 0} onClick={() => move(-1)} />
               <IconTool icon={moveTool(1).icon} label={moveTool(1).label} disabled={props.api.busy() || active() >= slides().length - 1} onClick={() => move(1)} />
             </ToolGroup>
           </Show>
-          <IconTool icon="i-spknotes" label="Speaker notes" class="dlv-od-notes-toggle" pressed={notesOpen()} onClick={() => setNotesOpen(!notesOpen())} />
-          <button type="button" class="dlv-tool dlv-sp-present-btn" aria-keyshortcuts={ariaShortcut("mod+enter")} title={`Present (${shortcutWords("mod+enter", MAC)})`} disabled={!slides().length} ref={(el) => (presentBtn = el)} onClick={() => present()}>
+          <IconTool icon="i-spknotes" label={t("deliverables.ed.speakerNotes")} class="dlv-od-notes-toggle" pressed={notesOpen()} onClick={() => setNotesOpen(!notesOpen())} />
+          <button type="button" class="dlv-tool dlv-sp-present-btn" aria-keyshortcuts={ariaShortcut("mod+enter")} title={t("deliverables.ed.presentKeys", { keys: shortcutWords("mod+enter", MAC) })} disabled={!slides().length} ref={(el) => (presentBtn = el)} onClick={() => present()}>
             <Ic i="i-play" />
-            <span>Present</span>
+            <span>{t("deliverables.ed.present")}</span>
           </button>
         </div>
         </div>
@@ -3829,16 +3838,16 @@ export default function PresentationEditor(props: OfficeEditorProps) {
         <Show when={!props.compact}>
           {/* A slide's own menu: right click (a long press, Shift+F10) on its tile. One menu for the strip, told which slide. */}
           <Menu onAction={run} onPayloadChange={(p: unknown) => setCtxSlide(typeof p === "number" ? p : null)}>
-          <MenuContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Slide">
-            {mi("slide-dup:ctx", "Duplicate slide", undefined, () => !editable() || props.api.busy())}
+          <MenuContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.slide")}>
+            {mi("slide-dup:ctx", t("deliverables.ed.duplicateSlide"), undefined, () => !editable() || props.api.busy())}
             {mi("slide-up:ctx", moveTool(-1).label, undefined, () => !editable() || props.api.busy() || slideAt("ctx") === 0)}
             {mi("slide-down:ctx", moveTool(1).label, undefined, () => !editable() || props.api.busy() || slideAt("ctx") >= slides().length - 1)}
             <MenuSeparator class="dlv-sp-sep" />
-            {mi("slide-del:ctx", "Delete slide", undefined, () => !editable() || props.api.busy() || slides().length < 2)}
+            {mi("slide-del:ctx", t("deliverables.ed.deleteSlide"), undefined, () => !editable() || props.api.busy() || slides().length < 2)}
           </MenuContent>
           <ol
             class="dlv-filmstrip dlv-od-film"
-            aria-label="Slides"
+            aria-label={t("deliverables.ed.slides")}
             data-scroll-x={across() ? "" : undefined}
             data-dragging={filmFrom() !== null ? "true" : undefined}
             ref={(el) => (filmEl = el)}
@@ -3859,7 +3868,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                     type="button"
                     class="dlv-film"
                     aria-current={i() === active() ? "true" : undefined}
-                    aria-label={`Slide ${i() + 1}${titles()[i()] ? `, ${titles()[i()]}` : ""}${s.hidden ? ", hidden" : ""}`}
+                    aria-label={slideSaid(i(), !!s.hidden)}
                     title={titles()[i()] || undefined}
                     data-hidden={s.hidden ? "true" : undefined}
                     data-movable={editable() && slides().length > 1 ? "true" : undefined}
@@ -3897,18 +3906,18 @@ export default function PresentationEditor(props: OfficeEditorProps) {
             {/* Never drawn where it can never work (a file the engine adds no slide to): Slide › New slide says why. */}
             <Show when={editable() && !newOff()}>
               <li class="dlv-sp-new-li">
-                <div class="dlv-sp-new" role="group" aria-label="New slide">
-                  <button type="button" class="dlv-tool dlv-sp-new-add" aria-label="New slide" title="New slide" disabled={!canNewSlide()} onClick={() => newSlide()}>
+                <div class="dlv-sp-new" role="group" aria-label={t("deliverables.ed.newSlide")}>
+                  <button type="button" class="dlv-tool dlv-sp-new-add" aria-label={t("deliverables.ed.newSlide")} title={t("deliverables.ed.newSlide")} disabled={!canNewSlide()} onClick={() => newSlide()}>
                     <Ic i="i-plus" />
                     <span class="dlv-sp-new-w" aria-hidden="true">
-                      New slide
+                      {t("deliverables.ed.newSlide")}
                     </span>
                   </button>
                   <Menu onAction={run}>
-                    <MenuTrigger class="dlv-tool is-icon dlv-sp-new-menu" aria-label="Slide layouts" title="Slide layouts" disabled={!canNewSlide()}>
+                    <MenuTrigger class="dlv-tool is-icon dlv-sp-new-menu" aria-label={t("deliverables.ed.slideLayouts")} title={t("deliverables.ed.slideLayouts")} disabled={!canNewSlide()}>
                       <Ic i="i-down" />
                     </MenuTrigger>
-                    <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="top" align="start" sideOffset={4} collisionPadding={8} aria-label="New slide">
+                    <MenuContent class="pop upop dlv-menu dlv-sp-menu" side="top" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.ed.newSlide")}>
                       {layoutItems()}
                     </MenuContent>
                   </Menu>
@@ -3929,7 +3938,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                 findClass="dlv-sp-find"
                 inputClass="dlv-sp-find-input"
                 countClass="dlv-sp-find-n"
-                label="Find and replace"
+                label={t("deliverables.ed.findAndReplace")}
                 barRef={(el) => (findEl = el)}
                 footRef={(el) => (findFootEl = el)}
                 inputRef={(el) => (findInput = el)}
@@ -3960,7 +3969,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                 checks={[
                   {
                     id: "case",
-                    label: "Match case",
+                    label: t("deliverables.ed.matchCase"),
                     checked: matchCase(),
                     set: (on) => {
                       setMatchCase(on);
@@ -3993,7 +4002,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
             )}
           </Show>
           <div class="dlv-stage dlv-od-stage" data-zoom={zoom() === "fit" ? undefined : String(zoom())} style={{ "--dlv-sp-w": zoom() === "fit" ? undefined : `${zoomWidthPx(zoom(), size())}px` }} ref={(el) => (stageEl = el)}>
-            <Show when={slides().length > 0} fallback={<p class="dlv-state" role="status">No slides</p>}>
+            <Show when={slides().length > 0} fallback={<p class="dlv-state" role="status">{t("deliverables.ed.noSlides")}</p>}>
               <div
                 class="dlv-paper dlv-od-slide"
                 data-paper={props.dimPaper ? "dim" : "white"}
@@ -4008,7 +4017,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                 <button
                   type="button"
                   class="dlv-od-pick"
-                  aria-label={`Slide ${active() + 1}`}
+                  aria-label={t("deliverables.diff.slide", { n: String(active() + 1) })}
                   onClick={onSlideClick}
                   onPointerDown={onMarqueeDown}
                   onPointerMove={onMarqueeMove}
@@ -4022,13 +4031,13 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                   {/* A shape's own menu: a right click (a long press, Shift+F10) on it picks it, then Order, Duplicate and
                       Delete, as Google Slides' and PowerPoint's canvas menus offer. One menu for the canvas, told which shape. */}
                   <Menu controller={shapeMenu} onAction={run} onPayloadChange={(p: unknown) => typeof p === "string" && pickForMenu(p)} onOpenChange={(o: boolean) => o && onShapeMenuOpen()}>
-                  <MenuContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-shape-ctx" collisionPadding={8} aria-label="Shape">
+                  <MenuContent class="pop upop dlv-menu dlv-sp-menu dlv-sp-shape-ctx" collisionPadding={8} aria-label={t("deliverables.ed.shape")}>
                     <MenuSub>
                       <MenuSubTrigger class="mi dlv-sp-mi" disabled={!can("transformable") || !Z_ORDERS.some((z) => canOrder(z.id))}>
-                        Order
+                        {t("deliverables.ed.order")}
                         <Ic i="i-chev" class="ic s dlv-sp-go" />
                       </MenuSubTrigger>
-                      <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label="Order">
+                      <MenuSubContent class="pop upop dlv-menu dlv-sp-menu" collisionPadding={8} aria-label={t("deliverables.ed.order")}>
                         {orderItems()}
                       </MenuSubContent>
                     </MenuSub>
@@ -4036,9 +4045,9 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                       {alignSub()}
                       {distributeSub()}
                     </Show>
-                    {mi("dup-shape", "Duplicate", "mod+d", () => !canDupShape())}
+                    {mi("dup-shape", t("deliverables.ed.duplicate"), "mod+d", () => !canDupShape())}
                     <MenuSeparator class="dlv-sp-sep" />
-                    {mi("del-shape", "Delete", "delete", () => !can("deletable"))}
+                    {mi("del-shape", t("deliverables.ed.delete"), "delete", () => !can("deletable"))}
                   </MenuContent>
                   <For each={canvas()} keyed={(h) => h.key}>
                     {(h) => (
@@ -4112,7 +4121,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
                         class="dlv-od-edit"
                         dir="auto"
                         rows={1}
-                        aria-label="Text"
+                        aria-label={t("deliverables.ed.text")}
                         style={{ left: `${h().box.left}%`, top: `${h().box.top}%`, width: `${h().box.width}%`, "min-height": `${h().box.height}%`, ...editBoxLook(look(), pxPerPt(slidePx().w, size())) }}
                         value={draft()}
                         onInput={(e) => {
@@ -4155,7 +4164,7 @@ export default function PresentationEditor(props: OfficeEditorProps) {
           <Show when={!props.compact && !holdPanel() && selHit()}>
             {(h) => (
               <Show when={panelOpen()}>
-                <aside class={["dlv-od-panel", wide() ? "is-panel" : "is-bar"]} aria-label="Format options" data-scroll-x={wide() ? undefined : ""}>
+                <aside class={["dlv-od-panel", wide() ? "is-panel" : "is-bar"]} aria-label={t("deliverables.ed.formatOptions")} data-scroll-x={wide() ? undefined : ""}>
                   {inspector(h)}
                 </aside>
               </Show>
@@ -4165,20 +4174,20 @@ export default function PresentationEditor(props: OfficeEditorProps) {
       </div>
 
       <Show when={!props.compact && notesOpen()}>
-        <section class="dlv-od-notes" aria-label="Speaker notes">
+        <section class="dlv-od-notes" aria-label={t("deliverables.ed.speakerNotes")}>
           <Show
             when={editable()}
             fallback={
               <p class="dlv-od-notes-text" dir="auto">
-                {notesText() || "No speaker notes"}
+                {notesText() || t("deliverables.ed.noSpeakerNotes")}
               </p>
             }
           >
             <textarea
               class="dlv-input dlv-od-notes-input"
               dir="auto"
-              aria-label="Speaker notes"
-              placeholder="Add speaker notes"
+              aria-label={t("deliverables.ed.speakerNotes")}
+              placeholder={t("deliverables.ed.addSpeakerNotes")}
               value={notesShown()}
               onInput={(e) => {
                 const s = slide();
@@ -4212,30 +4221,30 @@ export default function PresentationEditor(props: OfficeEditorProps) {
           >
             <Show when={show()}>
               {(sh) => (
-                <div class="dlv-sp-show-dlg" role="dialog" aria-modal="true" aria-label="Slideshow" tabindex={-1} ref={(el) => (dialogEl = el)}>
+                <div class="dlv-sp-show-dlg" role="dialog" aria-modal="true" aria-label={t("deliverables.ed.slideshow")} tabindex={-1} ref={(el) => (dialogEl = el)}>
                   <Show
                     when={sh().at < sh().order.length}
                     fallback={
                       <p class="dlv-sp-show-end" role="status">
-                        End of slideshow
+                        {t("deliverables.ed.endOfSlideshow")}
                       </p>
                     }
                   >
-                    <Show when={showUrl()} fallback={<span class="dlv-sp-show-wait" role="status" aria-label="Drawing the slide" />}>
+                    <Show when={showUrl()} fallback={<span class="dlv-sp-show-wait" role="status" aria-label={t("deliverables.ed.drawingTheSlide")} />}>
                       {(u) => <img class="dlv-sp-show-slide" src={u()} alt={slideLabel(sh().order[sh().at] ?? 0)} draggable="false" style={{ "--dlv-sp-ratio": String(size().w / size().h) }} />}
                     </Show>
                   </Show>
-                  <div class="dlv-sp-show-bar" role="toolbar" aria-label="Slideshow">
-                    <button type="button" class="dlv-sp-show-btn" aria-label="Previous slide" title="Previous slide" disabled={sh().at === 0} onClick={() => showGo(-1)}>
+                  <div class="dlv-sp-show-bar" role="toolbar" aria-label={t("deliverables.ed.slideshow")}>
+                    <button type="button" class="dlv-sp-show-btn" aria-label={t("deliverables.ed.previousSlide")} title={t("deliverables.ed.previousSlide")} disabled={sh().at === 0} onClick={() => showGo(-1)}>
                       <Ic i="i-arrow-l" />
                     </button>
                     <span class="dlv-sp-show-n" aria-live="polite">
                       {presentCounter(sh().at, sh().order.length)}
                     </span>
-                    <button type="button" class="dlv-sp-show-btn" aria-label="Next slide" title="Next slide" onClick={() => showGo(1)}>
+                    <button type="button" class="dlv-sp-show-btn" aria-label={t("deliverables.ed.nextSlide")} title={t("deliverables.ed.nextSlide")} onClick={() => showGo(1)}>
                       <Ic i="i-go" />
                     </button>
-                    <button type="button" class="dlv-sp-show-btn" aria-label="Exit slideshow" title="Exit (Esc)" onClick={exitShow}>
+                    <button type="button" class="dlv-sp-show-btn" aria-label={t("deliverables.ed.exitSlideshow")} title={t("deliverables.ed.exitEsc")} onClick={exitShow}>
                       <Ic i="i-x" />
                     </button>
                   </div>

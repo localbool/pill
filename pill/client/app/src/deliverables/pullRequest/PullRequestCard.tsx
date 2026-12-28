@@ -29,7 +29,7 @@ import {
   mergeMethods,
   nextMergeMethod,
   openOnLabel,
-  PR_DONE,
+  prDone,
   prActionsOpen,
   prControls,
   prMergeable,
@@ -48,6 +48,8 @@ import {
   type PullRequestSnapshotV1,
 } from "./prTypes";
 import { byWeight, capsuleWords, checkTallies, diffMap, diffShares, fileWeight, gateWord, heldBy, nameParts, orderedChecks, peopleHues, peopleOn, placeRoom, placeWords, prTone, sizeTallies, splitPath, type PrCell, type PrTone } from "./prVisual";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** Where a card stands: a deliverable's placement, or an ask's page in Inbox. */
 export type PrPlacement = DeliverablePlacement | "inbox";
@@ -72,7 +74,7 @@ function Utility(props: { s: PullRequestSnapshotV1; refreshing: boolean; onRefre
   return (
     <div class="fpr-util">
       <Show when={props.onRefresh}>
-        <button type="button" class="fpr-ic fpr-refresh" title="Refresh" aria-label="Refresh" aria-busy={props.refreshing ? "true" : undefined} disabled={props.refreshing} onClick={() => props.onRefresh?.()}>
+        <button type="button" class="fpr-ic fpr-refresh" title={t("deliverables.pr.refresh")} aria-label={t("deliverables.pr.refresh")} aria-busy={props.refreshing ? "true" : undefined} disabled={props.refreshing} onClick={() => props.onRefresh?.()}>
           <Ic i="i-loop" class="u-ic" />
         </button>
       </Show>
@@ -176,7 +178,7 @@ function Capsule(props: { s: PullRequestSnapshotV1; hues: ReadonlyMap<string, nu
 // ---------------------------------------------------------------------------------------------------------- the map
 
 /** The files a list or the map does not name (`7 more files`). */
-const moreFiles = (n: number): string => `${figure(n)} more ${n === 1 ? "file" : "files"}`;
+const moreFiles = (n: number): string => t(n === 1 ? "deliverables.pr.moreOne" : "deliverables.pr.moreMany", { n: figure(n) });
 /** A file's lines, each side alone where it has one. */
 const linesOf = (f: PrFileSnapshot): string[] => [addedToken(f.additions), removedToken(f.deletions)].filter(Boolean);
 
@@ -228,7 +230,7 @@ function DiffMap(props: { s: PullRequestSnapshotV1 }): JSX.Element {
   const [room, seen] = useRoom();
   const places = createMemo(() => diffMap(props.s.files, room().w, room().h, unlistedOf(props.s)));
   return (
-    <div class="fpr-map" ref={seen} role="group" aria-label="Map of changed files">
+    <div class="fpr-map" ref={seen} role="group" aria-label={t("deliverables.pr.mapOfChangedFiles")}>
       <For each={places()}>{(c) => <Place c={c} map={room()} />}</For>
     </div>
   );
@@ -260,7 +262,7 @@ function TileBox(props: { k: Tile; name: string; list: string; head: JSX.Element
 function FileRow(props: { f: PrFileSnapshot; most: number }): JSX.Element {
   const path = () => splitPath(props.f.path);
   return (
-    <li class="fpr-file" title={`${fileStatusLabel(props.f.status)}: ${props.f.path}`} style={{ "--w": `${Math.round((fileWeight(props.f) / props.most) * 1000) / 10}%`, "--add": `${Math.round(diffShares(props.f.additions, props.f.deletions).add * 1000) / 10}%` }}>
+    <li class="fpr-file" title={t("deliverables.list.is", { name: fileStatusLabel(props.f.status), value: props.f.path })} style={{ "--w": `${Math.round((fileWeight(props.f) / props.most) * 1000) / 10}%`, "--add": `${Math.round(diffShares(props.f.additions, props.f.deletions).add * 1000) / 10}%` }}>
       <Show when={fileWeight(props.f) > 0}>
         <span class="fpr-file-b" aria-hidden="true" />
       </Show>
@@ -354,7 +356,7 @@ function Board(props: { s: PullRequestSnapshotV1; whole: boolean; hues: Readonly
       <div class="fpr-board">
         <TileBox
           k="changes"
-          name="Changes"
+          name={t("deliverables.pr.changes")}
           list="Changed files"
           opens={s().files.length > 0}
           open={is("changes")}
@@ -373,16 +375,16 @@ function Board(props: { s: PullRequestSnapshotV1; whole: boolean; hues: Readonly
             <DiffMap s={s()} />
           </Show>
         </TileBox>
-        <TileBox k="checks" name="Checks" list="Check runs" opens={s().checks.length > 0} open={is("checks")} at={ids.checks} toggle={() => toggle("checks")} head={<span class="fpr-k">Checks</span>}>
+        <TileBox k="checks" name={t("deliverables.pr.checks")} list="Check runs" opens={s().checks.length > 0} open={is("checks")} at={ids.checks} toggle={() => toggle("checks")} head={<span class="fpr-k">{t("deliverables.pr.checks")}</span>}>
           <div class="fpr-gauge">
-            <span class="u-sr">{checkRollup(s().checks).tokens.join(", ") || "None"}</span>
+            <span class="u-sr">{checkRollup(s().checks).tokens.join(t("deliverables.list.join")) || t("deliverables.pr.none")}</span>
             <Ring checks={s().checks} />
             <span class="fpr-tallies" aria-hidden="true">
               <Show
                 when={held().length}
                 fallback={
                   <span class="fpr-said" data-hue={s().checks.length ? "go" : "rest"}>
-                    {s().checks.length ? "Passed" : "None"}
+                    {s().checks.length ? t("deliverables.pr.passed") : t("deliverables.pr.none")}
                   </span>
                 }
               >
@@ -391,7 +393,7 @@ function Board(props: { s: PullRequestSnapshotV1; whole: boolean; hues: Readonly
             </span>
           </div>
         </TileBox>
-        <TileBox k="reviews" name="Reviews" list="Reviewers" opens={s().reviews.length > 0} open={is("reviews")} at={ids.reviews} toggle={() => toggle("reviews")} head={<span class="fpr-k">Reviews</span>}>
+        <TileBox k="reviews" name={t("deliverables.pr.reviews")} list="Reviewers" opens={s().reviews.length > 0} open={is("reviews")} at={ids.reviews} toggle={() => toggle("reviews")} head={<span class="fpr-k">{t("deliverables.pr.reviews")}</span>}>
           <div class="fpr-jury">
             <Faces reviews={s().reviews} hues={props.hues} size={40} most={4} fit />
             <span class="fpr-tallies fpr-tallies-r">
@@ -399,11 +401,11 @@ function Board(props: { s: PullRequestSnapshotV1; whole: boolean; hues: Readonly
                 when={s().reviews.length}
                 fallback={
                   <span class="fpr-said" data-hue="rest">
-                    None
+                    {t("deliverables.pr.none")}
                   </span>
                 }
               >
-                <Score n={approved()} of={s().reviews.length} noun="approved" />
+                <Score n={approved()} of={s().reviews.length} noun={t("deliverables.pr.approvedWord")} />
                 <For each={heldBy(s().reviews)}>{(t) => <Tally t={t} />}</For>
               </Show>
             </span>
@@ -411,20 +413,20 @@ function Board(props: { s: PullRequestSnapshotV1; whole: boolean; hues: Readonly
         </TileBox>
       </div>
       <Show when={is("checks") && s().checks.length}>
-        <ul class="fpr-chips" id={ids.checks} data-pairs={pairs(s().checks.length)} aria-label="Check runs">
+        <ul class="fpr-chips" id={ids.checks} data-pairs={pairs(s().checks.length)} aria-label={t("deliverables.pr.checkRuns")}>
           <For each={orderedChecks(s().checks)}>{(c) => <CheckChip c={c} />}</For>
         </ul>
       </Show>
       <Show when={is("reviews") && s().reviews.length}>
-        <ul class="fpr-chips" id={ids.reviews} data-pairs={pairs(s().reviews.length)} aria-label="Reviewers">
+        <ul class="fpr-chips" id={ids.reviews} data-pairs={pairs(s().reviews.length)} aria-label={t("deliverables.pr.reviewers")}>
           <For each={s().reviews}>{(r) => <ReviewChip r={r} hue={props.hues.get(r.author)} />}</For>
         </ul>
       </Show>
       <Show when={is("changes") && files().length}>
-        <ul class="fpr-files" id={ids.changes} aria-label="Changed files" style={{ "--fpr-adds": wide(addedToken, (f) => f.additions), "--fpr-dels": wide(removedToken, (f) => f.deletions) }}>
+        <ul class="fpr-files" id={ids.changes} aria-label={t("deliverables.pr.changedFiles")} style={{ "--fpr-adds": wide(addedToken, (f) => f.additions), "--fpr-dels": wide(removedToken, (f) => f.deletions) }}>
           <For each={files()}>{(f) => <FileRow f={f} most={most()} />}</For>
           <Show when={s().files_truncated}>
-            <li class="fpr-file fpr-rest fpr-2 num">{unlistedOf(s()) > 0 ? moreFiles(unlistedOf(s())) : "More files"}</li>
+            <li class="fpr-file fpr-rest fpr-2 num">{unlistedOf(s()) > 0 ? moreFiles(unlistedOf(s())) : t("deliverables.pr.moreFiles")}</li>
           </Show>
         </ul>
       </Show>
@@ -559,7 +561,7 @@ export function PrActionBar(props: PrActionBarProps): JSX.Element {
     setArmed("");
     if (stepped) focusOn(action === "merge" ? ".fpr-merge-b" : ".fpr-changes");
     if (typeof said === "string" && said) return void setWhy(said);
-    setDone(typeof said === "string" ? PR_DONE[action] : said.done);
+    setDone(typeof said === "string" ? prDone(action) : said.done);
     if (action === "request_changes") {
       setComment("");
       setComposing(false);
@@ -638,13 +640,13 @@ export function PrActionBar(props: PrActionBarProps): JSX.Element {
   );
   const cancelButton = () => (
     <button type="button" class="u-btn fpr-confirm-x" style={held().first && !held().stacked ? `min-width:${held().width}px` : undefined} disabled={!!busy()} onClick={(e) => void (tooSoon(e) || disarm())}>
-      <span>Cancel</span>
+      <span>{t("deliverables.cancel")}</span>
     </button>
   );
 
   return (
     <Show when={prActionsOpen(s())}>
-      <section class="fpr-bar" aria-label="Review" style={confirming() ? `min-height:${held().height}px` : undefined} ref={(el: HTMLElement) => void (bar = el)}>
+      <section class="fpr-bar" aria-label={t("deliverables.pr.review")} style={confirming() ? `min-height:${held().height}px` : undefined} ref={(el: HTMLElement) => void (bar = el)}>
         <Show when={!composing() && !confirming()}>
           <div class="fpr-bar-row">
             <For each={controls()}>
@@ -652,22 +654,22 @@ export function PrActionBar(props: PrActionBarProps): JSX.Element {
                 <Switch>
                   <Match when={c === "approve"}>
                     <button type="button" class={["u-btn", "fpr-approve", { pri: leads("approve") }]} aria-busy={busy() === "approve" ? "true" : undefined} disabled={!!busy()} onClick={(e) => void run(e, "approve")}>
-                      <span>Approve</span>
+                      <span>{t("deliverables.pr.approve")}</span>
                     </button>
                   </Match>
                   <Match when={c === "changes"}>
                     <button type="button" class="u-btn fpr-changes" disabled={!!busy()} onClick={compose}>
-                      <span>Request changes</span>
+                      <span>{t("deliverables.pr.requestChanges")}</span>
                     </button>
                   </Match>
                   <Match when={c === "merge"}>
-                    <div class={["fpr-split", { pri: leads("merge") }]} role="group" aria-label="Merge">
+                    <div class={["fpr-split", { pri: leads("merge") }]} role="group" aria-label={t("deliverables.pr.merge")}>
                       <button
                         type="button"
                         class="u-btn fpr-merge-b"
                         aria-busy={busy() === "merge" ? "true" : undefined}
                         disabled={!!busy() || !prMergeable(s())}
-                        title={s().state === "draft" ? "A draft is not ready to merge" : undefined}
+                        title={s().state === "draft" ? t("deliverables.pr.aDraftIsNotReadyTo") : undefined}
                         onClick={merge}
                       >
                         <span>{mergeActionLabel(method())}</span>
@@ -675,8 +677,8 @@ export function PrActionBar(props: PrActionBarProps): JSX.Element {
                       <button
                         type="button"
                         class="fpr-ic fpr-merge-m"
-                        title="Merge method"
-                        aria-label={`Merge method: ${mergeMethodLabel(method())}`}
+                        title={t("deliverables.pr.mergeMethod")}
+                        aria-label={t("deliverables.pr.methodIs", { method: mergeMethodLabel(method()) })}
                         aria-expanded={picking() ? "true" : "false"}
                         aria-controls={segId}
                         disabled={!!busy() || !prMergeable(s())}
@@ -699,7 +701,7 @@ export function PrActionBar(props: PrActionBarProps): JSX.Element {
             </For>
           </div>
           <Show when={picking() && prMergeable(s())}>
-            <div class="fpr-seg" id={segId} role="radiogroup" aria-label="Merge method" onKeyDown={roam}>
+            <div class="fpr-seg" id={segId} role="radiogroup" aria-label={t("deliverables.pr.mergeMethod")} onKeyDown={roam}>
               <For each={methods()}>
                 {(m) => (
                   <button
@@ -736,7 +738,7 @@ export function PrActionBar(props: PrActionBarProps): JSX.Element {
           </div>
         </Show>
         <Show when={composing()}>
-          <div class="fpr-compose" role="group" aria-label="Request changes" onKeyDown={onEscape(leaveCompose)}>
+          <div class="fpr-compose" role="group" aria-label={t("deliverables.pr.requestChanges")} onKeyDown={onEscape(leaveCompose)}>
             <textarea
               ref={(el: HTMLTextAreaElement) => {
                 // Opened, its words take the focus (once it is on the page).
@@ -746,17 +748,17 @@ export function PrActionBar(props: PrActionBarProps): JSX.Element {
               rows={3}
               maxlength={4000}
               spellcheck="true"
-              placeholder="What should change"
-              aria-label="What should change"
+              placeholder={t("deliverables.pr.whatShouldChange")}
+              aria-label={t("deliverables.pr.whatShouldChange")}
               value={comment()}
               onInput={(e) => setComment((e.currentTarget as HTMLTextAreaElement).value)}
             />
             <div class="fpr-compose-acts">
               <button type="button" class="u-btn quiet fpr-cancel" disabled={busy() === "request_changes"} onClick={leaveCompose}>
-                <span>Cancel</span>
+                <span>{t("deliverables.cancel")}</span>
               </button>
               <button type="button" class="u-btn pri fpr-send" aria-busy={busy() === "request_changes" ? "true" : undefined} disabled={!!busy() || !comment().trim()} onClick={(e) => void run(e, "request_changes")}>
-                <span>Request changes</span>
+                <span>{t("deliverables.pr.requestChanges")}</span>
               </button>
             </div>
           </div>

@@ -17,9 +17,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" });
 
 const SVG_MOST = 2 * 1024 * 1024;
 
@@ -294,7 +295,7 @@ describe("every host's reader trouble is given the reason", () => {
   test("ReaderTrouble says a host's reason in place of the connection, only where its own words are \"Can't read this here\"", () => {
     const rt = source("files/ReaderTrouble.tsx");
     assert.match(rt, /reason\?: string \| null;/);
-    assert.match(rt, /return props\.reason && !said\.gone && readError\(props\.why, props\.machine\) === "Can't read this here" \? \{ \.\.\.said, text: props\.reason \} : said;/);
+    assert.match(rt, /return props\.reason && !said\.gone && readFault\(props\.why\) === "unknown" \? \{ \.\.\.said, text: props\.reason \} : said;/);
   });
 
   test("Expanded, Compare and the phone's Full screen (DeliverablePage), the Side Panel and the card (DeliverableView)", () => {

@@ -10,23 +10,25 @@
 
 import { httpsUrl } from "./bridge";
 import type { AuthConnectOpts, AuthKind, AuthScope, AuthScopeOpts, AuthStatus, HostApi } from "./types";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 /** The sheet's words. */
 export const AUTH_COPY = {
-  note: "Sign in once. Your credentials stay encrypted on your Pill Hub and are never readable by this View's code.",
-  page: "This View only",
-  workspace: "All your Views",
-  keptFor: "Kept for",
-  account: "Account",
-  accountHint: "Optional label shown in this View so you know which account is connected",
-  workspaceWarning: "Any View outside a sealed project can run actions with this sign-in.",
-  signIn: "Sign in",
-  signingIn: "Signing in…",
-  cancel: "Cancel",
-  disconnect: "Disconnect",
-  disconnecting: "Disconnecting…",
-  busy: "Another sign-in is open",
-  sealed: "A View in a sealed project uses only its own sign-ins, never one for all your Views",
+  get note() { return t("views.auth.note"); },
+  get page() { return t("views.auth.thisViewOnly"); },
+  get workspace() { return t("views.auth.allYourViews"); },
+  get keptFor() { return t("views.auth.keptFor"); },
+  get account() { return t("views.auth.account"); },
+  get accountHint() { return t("views.auth.accountHint"); },
+  get workspaceWarning() { return t("views.auth.workspaceWarning"); },
+  get signIn() { return t("views.auth.signIn"); },
+  get signingIn() { return t("views.auth.signingIn"); },
+  get cancel() { return t("views.cancel"); },
+  get disconnect() { return t("views.auth.disconnect"); },
+  get disconnecting() { return t("views.auth.disconnecting"); },
+  get busy() { return t("views.auth.anotherSignInIsOpen"); },
+  get sealed() { return t("views.auth.sealed"); },
 } as const;
 
 /** The words for where a sign-in is kept. */
@@ -45,18 +47,18 @@ export interface AuthField {
   placeholder?: string;
 }
 
-const ACCOUNT_FIELD: AuthField = { name: "account_label", label: AUTH_COPY.account, secret: false, required: false, placeholder: "you@example.com" };
+const ACCOUNT_FIELD: AuthField = { name: "account_label", get label() { return AUTH_COPY.account; }, secret: false, required: false, placeholder: "you@example.com" };
 
 /** What the sheet asks for, by the kind of sign-in the View named. */
 export const AUTH_FIELDS: Readonly<Record<AuthKind, readonly AuthField[]>> = {
-  api_key: [{ name: "secret", label: "API key", secret: true, required: true }, ACCOUNT_FIELD],
-  bearer: [{ name: "secret", label: "Token", secret: true, required: true }, ACCOUNT_FIELD],
+  api_key: [{ name: "secret", get label() { return t("views.auth.apiKey"); }, secret: true, required: true }, ACCOUNT_FIELD],
+  bearer: [{ name: "secret", get label() { return t("views.auth.token"); }, secret: true, required: true }, ACCOUNT_FIELD],
   oauth: [
-    { name: "access_token", label: "Access token", secret: true, required: true },
-    { name: "refresh_token", label: "Refresh token (optional)", secret: true, required: false },
+    { name: "access_token", get label() { return t("views.auth.accessToken"); }, secret: true, required: true },
+    { name: "refresh_token", get label() { return t("views.auth.refreshTokenOptional"); }, secret: true, required: false },
     ACCOUNT_FIELD,
   ],
-  cookies: [{ name: "cookies", label: "Cookies", secret: true, required: true, multiline: true, placeholder: "cookies.txt (Netscape) or JSON" }, ACCOUNT_FIELD],
+  cookies: [{ name: "cookies", get label() { return t("views.auth.cookies"); }, secret: true, required: true, multiline: true, get placeholder() { return t("views.auth.cookiesAre"); } }, ACCOUNT_FIELD],
 };
 
 /** A sign-in whole, as it goes to the hub (`PageAuthBundle`). */
@@ -79,7 +81,7 @@ export function bundleOf(kind: AuthKind, values: Readonly<Record<string, string>
     const raw = values[field.name] ?? "";
     const value = field.name === "account_label" ? raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 120) : raw.trim();
     if (!value) {
-      if (field.required) throw new Error(`${field.label} is empty`);
+      if (field.required) throw new Error(t("views.auth.empty", { field: field.label }));
       continue;
     }
     bundle[field.name] = value;
@@ -136,7 +138,7 @@ export interface HostAuthDeps {
   signal?: AbortSignal;
 }
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err ?? "it failed")).slice(0, 300);
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err ?? t("views.auth.itFailed"))).slice(0, 300);
 
 const refused = (code: string, why: string) => Object.assign(new Error(why), { code });
 
@@ -307,7 +309,7 @@ function hostOf(url: string): string {
   try {
     return new URL(url).hostname;
   } catch {
-    return "the provider";
+    return t("views.auth.theProvider");
   }
 }
 
@@ -341,7 +343,7 @@ export function domSheet(doc: Document): Present {
       const grab = el("div", "u-grab");
       grab.setAttribute("aria-hidden", "true");
       const head = el("div", "u-sheet-h");
-      const title = el("h2", undefined, req.mode === "connect" ? `Sign in to ${req.label}` : `Disconnect ${req.label}?`);
+      const title = el("h2", undefined, req.mode === "connect" ? t("views.auth.signInTo", { service: req.label }) : t("views.auth.disconnectFrom", { service: req.label }));
       title.id = `${id}-t`;
       head.append(title);
       // The name a View gave is its own words: the provider's id beside it says which sign-in this really is.
@@ -352,14 +354,15 @@ export function domSheet(doc: Document): Present {
         head.append(which);
       }
       const body = el("div", "u-sheet-b");
-      const viewName = req.view ?? "This View";
-      const account = req.status.account_label ? ` (${req.status.account_label})` : "";
+      const viewName = req.view ?? t("views.auth.thisView");
+      const account = req.status.account_label;
+      const service = req.label;
       if (req.mode === "connect") {
-        body.append(el("p", "pa-lede", req.status.connected ? `Signed in${account}. Signing in again replaces it.` : `${viewName} asks to use your ${req.label} account.`));
+        body.append(el("p", "pa-lede", req.status.connected ? (account ? t("views.auth.replaceAs", { account }) : t("views.auth.replace")) : t("views.auth.asks", { view: viewName, service: req.label })));
       } else if (req.scope === "workspace") {
-        body.append(el("p", "pa-lede", `All your Views stop running with your ${req.label} account${account}. Your hub forgets it.`));
+        body.append(el("p", "pa-lede", account ? t("views.auth.stopAllAs", { service, account }) : t("views.auth.stopAll", { service })));
       } else {
-        body.append(el("p", "pa-lede", `${viewName} stops running with your ${req.label} account${account}. Your hub forgets it.`));
+        body.append(el("p", "pa-lede", account ? t("views.auth.stopOneAs", { view: viewName, service, account }) : t("views.auth.stopOne", { view: viewName, service })));
       }
       if (req.mode === "connect") body.append(el("p", "pa-note", AUTH_COPY.note));
       if (req.mode === "connect" && req.scope === "workspace") body.append(el("p", "pa-warn", AUTH_COPY.workspaceWarning));
@@ -404,7 +407,7 @@ export function domSheet(doc: Document): Present {
           loginUrl = undefined;
         }
         if (loginUrl) {
-          const link = el("a", "pa-link", `Open ${hostOf(loginUrl)} to find it`);
+          const link = el("a", "pa-link", t("views.auth.openToFind", { host: hostOf(loginUrl) }));
           link.href = loginUrl;
           link.target = "_blank";
           link.rel = "noopener noreferrer";

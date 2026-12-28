@@ -7,6 +7,10 @@
 import { cellParas, unxml, utf16Offset, wordAt, type EngineDocBlock, type LinkedPiece } from "./docModel";
 import { codePointOffset, textDiff } from "./officeOps";
 import type { DocBlock, DocComment, DocTable, OfficePatch, RevisionKind, TrackedChanges, TrackedRevision } from "./officeTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { localeNow } from "../../i18n/current";
+import { timeWords } from "../../i18n/timeWords";
+import { t } from "../../i18n/t";
 
 export type MarkupView = "all" | "simple" | "clean";
 export type ChangeGroup = "insert" | "delete" | "move" | "format" | "table";
@@ -14,46 +18,47 @@ export type ChangeGroup = "insert" | "delete" | "move" | "format" | "table";
 // ------------------------------------------------------------------------------------------------- words
 
 export const REDLINE_WORDS = {
-  track: "Track",
-  trackTip: "Track changes",
-  review: "Review",
-  comment: "Comment",
-  close: "Close review",
-  changes: "Changes",
-  comments: "Comments",
-  wordComments: "Word comments",
-  markup: "Markup",
-  all: "All",
-  simple: "Simple",
-  clean: "Clean",
-  open: "Open",
-  accept: "Accept",
-  reject: "Reject",
-  acceptAll: "Accept all",
-  rejectAll: "Reject all",
-  resolve: "Resolve",
-  reopen: "Reopen",
-  resolved: "Resolved",
-  reply: "Reply",
-  remove: "Delete",
-  removeThread: "Delete thread",
-  cancel: "Cancel",
-  noChanges: "No tracked changes",
-  noComments: "No comments",
-  noOpenComments: "No open comments",
-  unnamed: "Unknown",
-  previous: "Previous change",
-  next: "Next change",
-  insideChange: "Accept or reject the tracked change here first.",
-  holdsMore: "Your change here holds more than plain words. Accept it first, then edit it.",
-  settleInWord: "This can only be accepted or rejected in Word.",
-  cannotEdit: "This part can't be edited here. It's kept as it is.",
-  changeGone: "That change isn't there anymore.",
-  wordsMoved: "Those words changed. Select them again.",
+  get track() { return t("deliverables.redline.track"); },
+  get trackTip() { return t("deliverables.redline.trackChanges"); },
+  get review() { return t("deliverables.bar.review"); },
+  get comment() { return t("deliverables.diff.comment"); },
+  get close() { return t("deliverables.redline.closeReview"); },
+  get changes() { return t("deliverables.pr.changes"); },
+  get comments() { return t("deliverables.feature.comments"); },
+  get wordComments() { return t("deliverables.redline.wordComments"); },
+  get markup() { return t("deliverables.redline.markup"); },
+  get all() { return t("deliverables.redline.all"); },
+  get simple() { return t("deliverables.redline.simple"); },
+  get clean() { return t("deliverables.redline.clean"); },
+  get open() { return t("deliverables.note.isOpen"); },
+  get accept() { return t("deliverables.accept"); },
+  get reject() { return t("deliverables.reject"); },
+  get acceptAll() { return t("deliverables.redline.acceptAll"); },
+  get rejectAll() { return t("deliverables.redline.rejectAll"); },
+  get resolve() { return t("deliverables.note.resolve"); },
+  get reopen() { return t("deliverables.note.reopen"); },
+  get resolved() { return t("deliverables.note.resolved"); },
+  get reply() { return t("deliverables.note.reply"); },
+  get remove() { return t("deliverables.ed.delete"); },
+  get removeReply() { return t("deliverables.redline.deleteReply"); },
+  get removeThread() { return t("deliverables.redline.deleteThread"); },
+  get cancel() { return t("deliverables.cancel"); },
+  get noChanges() { return t("deliverables.redline.noTrackedChanges"); },
+  get noComments() { return t("deliverables.redline.noComments"); },
+  get noOpenComments() { return t("deliverables.redline.noOpenComments"); },
+  get unnamed() { return t("deliverables.redline.unknown"); },
+  get previous() { return t("deliverables.compare.previousChange"); },
+  get next() { return t("deliverables.compare.nextChange"); },
+  get insideChange() { return t("deliverables.redline.settleFirst"); },
+  get holdsMore() { return t("deliverables.redline.acceptFirst"); },
+  get settleInWord() { return t("deliverables.redline.settleInWord"); },
+  get cannotEdit() { return t("deliverables.refusal.unsupported"); },
+  get changeGone() { return t("deliverables.redline.changeGone"); },
+  get wordsMoved() { return t("deliverables.redline.wordsChanged"); },
 } as const;
 
 /** What a card's chip says of a change. */
-export const GROUP_WORDS: Readonly<Record<ChangeGroup, string>> = { insert: "Insert", delete: "Delete", move: "Move", format: "Format", table: "Table" };
+export const GROUP_WORDS: Readonly<Record<ChangeGroup, string>> = { get insert() { return t("deliverables.ed.insert"); }, get delete() { return t("deliverables.ed.delete"); }, get move() { return t("deliverables.redline.move"); }, get format() { return t("deliverables.ed.format"); }, get table() { return t("deliverables.ed.table"); } };
 
 const GROUP_OF: Readonly<Record<RevisionKind, ChangeGroup>> = {
   insertion: "insert",
@@ -78,31 +83,31 @@ const GROUP_OF: Readonly<Record<RevisionKind, ChangeGroup>> = {
 
 /** What a change with no words of its own is, in place of them. */
 const WORDLESS: Readonly<Partial<Record<RevisionKind, string>>> = {
-  run_format_change: "Text formatting",
-  paragraph_format_change: "Paragraph formatting",
-  section_format_change: "Page layout",
-  table_format_change: "Table formatting",
-  table_row_format_change: "Row formatting",
-  table_cell_format_change: "Cell formatting",
-  table_grid_change: "Column widths",
-  cell_insertion: "Cell added",
-  cell_deletion: "Cell removed",
-  cell_merge: "Cells merged",
-  paragraph_mark_insertion: "Paragraph break added",
-  paragraph_mark_deletion: "Paragraph break removed",
-  paragraph_mark_move_to: "Paragraph break moved here",
-  paragraph_mark_move_from: "Paragraph break moved away",
+  get run_format_change() { return t("deliverables.redline.textFormatting"); },
+  get paragraph_format_change() { return t("deliverables.redline.paragraphFormatting"); },
+  get section_format_change() { return t("deliverables.redline.pageLayout"); },
+  get table_format_change() { return t("deliverables.redline.tableFormatting"); },
+  get table_row_format_change() { return t("deliverables.redline.rowFormatting"); },
+  get table_cell_format_change() { return t("deliverables.redline.cellFormatting"); },
+  get table_grid_change() { return t("deliverables.redline.columnWidths"); },
+  get cell_insertion() { return t("deliverables.redline.cellAdded"); },
+  get cell_deletion() { return t("deliverables.redline.cellRemoved"); },
+  get cell_merge() { return t("deliverables.redline.cellsMerged"); },
+  get paragraph_mark_insertion() { return t("deliverables.redline.paragraphBreakAdded"); },
+  get paragraph_mark_deletion() { return t("deliverables.redline.paragraphBreakRemoved"); },
+  get paragraph_mark_move_to() { return t("deliverables.redline.paragraphBreakMovedHere"); },
+  get paragraph_mark_move_from() { return t("deliverables.redline.paragraphBreakMovedAway"); },
 };
 
 /** The part of the file a change outside the body is in, in a person's words. */
 export function partWords(part: string | null | undefined): string | null {
   if (!part) return null;
   const name = part.slice(part.lastIndexOf("/") + 1).toLowerCase();
-  if (name.startsWith("header")) return "Header";
-  if (name.startsWith("footer")) return "Footer";
-  if (name.startsWith("footnotes")) return "Footnote";
-  if (name.startsWith("endnotes")) return "Endnote";
-  return "Other part";
+  if (name.startsWith("header")) return t("deliverables.redline.header");
+  if (name.startsWith("footer")) return t("deliverables.redline.footer");
+  if (name.startsWith("footnotes")) return t("deliverables.redline.footnote");
+  if (name.startsWith("endnotes")) return t("deliverables.redline.endnote");
+  return t("deliverables.redline.otherPart");
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -114,7 +119,10 @@ export function shortDate(iso: string | null | undefined, now = new Date()): str
   const m = /^(\d{4})-(\d{2})-(\d{2})T/.exec(iso ?? "");
   const month = m ? MONTHS[Number(m[2]) - 1] : undefined;
   if (!m || !month) return "";
-  return `${month} ${Number(m[3])}${Number(m[1]) === now.getFullYear() ? "" : `, ${m[1]}`}`;
+  const thisYear = Number(m[1]) === now.getFullYear();
+  const say = timeWords(localeNow());
+  if (say) return say(thisYear ? "date" : "dateOfYear", { YYYY: m[1]!, M: Number(m[2]), D: Number(m[3]) });
+  return `${month} ${Number(m[3])}${thisYear ? "" : `, ${m[1]}`}`;
 }
 
 // ------------------------------------------------------------------------------------------------- who
@@ -221,6 +229,7 @@ export function changeCards(changes: TrackedChanges | null | undefined): ChangeC
   let end = 0;
   for (const r of changes?.revisions ?? []) {
     const by = rawAuthor(r.author);
+    const wholeRow = !r.text && r.location.row !== undefined && r.location.col === undefined && (r.kind === "insertion" || r.kind === "deletion");
     const card: ChangeCard = {
       key: "",
       ids: r.id ? [r.id] : [],
@@ -232,11 +241,11 @@ export function changeCards(changes: TrackedChanges | null | undefined): ChangeC
       linked: 1,
       date: r.date ?? "",
       text: r.text,
-      label: r.text ? "" : r.location.row !== undefined && r.location.col === undefined && (r.kind === "insertion" || r.kind === "deletion") ? (r.kind === "insertion" ? "Row added" : "Row removed") : (WORDLESS[r.kind] ?? "Change"),
+      label: r.text ? "" : wholeRow ? (r.kind === "insertion" ? t("deliverables.redline.rowAdded") : t("deliverables.redline.rowRemoved")) : (WORDLESS[r.kind] ?? t("deliverables.redline.change")),
       part: partWords(r.location.part),
       at: r.location,
     };
-    if (card.label.startsWith("Row ")) card.group = "table";
+    if (wholeRow) card.group = "table";
     const last = found[found.length - 1];
     const at = r.location.char_offset;
     if (last && r.text && last.text && last.kind === r.kind && at !== undefined && last.at.char_offset !== undefined && at === end && last.by === by && samePlace(last.at, r.location)) {
@@ -353,20 +362,22 @@ const count = (n: number): string => n.toLocaleString("en-US");
 export function summaryTokens(cards: readonly ChangeCard[], changes: TrackedChanges | null | undefined): string[] {
   if (changes?.revisions_truncated) {
     const total = changes.insertions_count + changes.deletions_count + changes.moves_count + changes.formatting_changes_count;
-    return [`${count(changes.revisions?.length ?? 0)} shown`, `${count(total)} total`];
+    return [t("deliverables.redline.shown", { n: count(changes.revisions?.length ?? 0) }), t("deliverables.redline.total", { n: count(total) })];
   }
   const of = (g: ChangeGroup) => cards.filter((c) => c.group === g).length;
   const authors = authorsOf(cards).length;
-  return [
-    [of("insert"), "ins"],
-    [of("delete"), "del"],
-    [of("move"), "moved"],
-    [of("format"), "format"],
-    [of("table"), "table"],
-    [authors, authors === 1 ? "author" : "authors"],
-  ]
-    .filter(([n]) => (n as number) > 0)
-    .map(([n, w]) => `${count(n as number)} ${w}`);
+  return (
+    [
+      [of("insert"), "deliverables.redline.count.ins"],
+      [of("delete"), "deliverables.redline.count.del"],
+      [of("move"), "deliverables.redline.count.moved"],
+      [of("format"), "deliverables.redline.count.format"],
+      [of("table"), "deliverables.redline.count.table"],
+      [authors, authors === 1 ? "deliverables.redline.count.authorOne" : "deliverables.redline.count.authorMany"],
+    ] as const
+  )
+    .filter(([n]) => n > 0)
+    .map(([n, key]) => t(key, { n: count(n) }));
 }
 
 /** The card after (or before) `key` in `cards`, round past the ends; the first (or last) from none. */
@@ -1078,7 +1089,7 @@ const INNARDS = /\b(?:block|paragraph|table|cell|row|column|patch) \d|\d+\.\.\d+
  * says where in the engine's numbers.
  */
 export function refusalSaid(message: string, doing: { settling: boolean; blocked: boolean }): string {
-  if (doing.settling) return INNARDS.test(message) || /can't be edited here/.test(message) ? REDLINE_WORDS.settleInWord : message;
+  if (doing.settling) return INNARDS.test(message) || /can't be edited here/.test(message) || message === t("deliverables.refusal.unsupported") || message === REDLINE_WORDS.insideChange ? REDLINE_WORDS.settleInWord : message;
   if (doing.blocked || refusedByChange(message)) return REDLINE_WORDS.insideChange;
   return INNARDS.test(message) ? REDLINE_WORDS.cannotEdit : message;
 }

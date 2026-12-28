@@ -11,6 +11,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { zip } from "./archive-fixtures.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const SOLID = import.meta.resolve("solid-js").replace(/server(\.dev)?\.js$/, "solid.js");
@@ -182,12 +183,12 @@ test("a file of an archive whose address stopped answering: Try again asks the h
     assert.ok(asked.every((u) => u.startsWith("https:")), "nothing held here is fetched");
     held.dropLocalFile(fresh);
   }
-  const pane = readFileSync(resolve(SRC, "deliverables/archive/EntryPane.tsx"), "utf8");
+  const pane = asEnglish(readFileSync(resolve(SRC, "deliverables/archive/EntryPane.tsx"), "utf8"), { tr: "" });
   assert.match(pane, /\(\) => props\.from\.url\(\),\s*\(\) => setTurn\(\(n\) => n \+ 1\),[^{]*\{ follows: false, host: \{ remintFileUrl: \(\) => props\.from\.remint\(\), line:/);
 });
 
 test("each adapter offers Try again for a read that broke off, never in a card", () => {
-  const of = (p) => readFileSync(resolve(SRC, "deliverables", p), "utf8");
+  const of = (p) => asEnglish(readFileSync(resolve(SRC, "deliverables", p), "utf8"), { tr: "" });
   const text = of("adapters/CodeAndDocsAdapter.tsx");
   assert.match(text, /<Show when=\{props\.t\.dropped\(\)\}[^]*?action=\{inline\(\) \? undefined : \{ label: "Try again", run: \(\) => props\.t\.reread\(\) \}\}/);
   assert.match(of("adapters/DataGridAdapter.tsx"), /dropped\(\) && props\.placement !== "inline" \? \{ action: \{ label: "Try again", run: reread \} \}/);
@@ -203,5 +204,5 @@ test("each adapter offers Try again for a read that broke off, never in a card",
 });
 
 test("a page of any size loads its Preview unasked, never in a card, never over the reader's Cancel", () => {
-  assert.match(readFileSync(resolve(SRC, "deliverables/adapters/CodeAndDocsAdapter.tsx"), "utf8"), /const unasked = \(\) => props\.placement !== "inline" && t\.size\(\) !== null && !source\(\) && t\.whole\(\) === null;/);
+  assert.match(asEnglish(readFileSync(resolve(SRC, "deliverables/adapters/CodeAndDocsAdapter.tsx"), "utf8"), { tr: "" }), /const unasked = \(\) => props\.placement !== "inline" && t\.size\(\) !== null && !source\(\) && t\.whole\(\) === null;/);
 });

@@ -4,6 +4,9 @@
 // PDF's text layer are all words on the canvas. Matches take the selection tint, the current one the outline (the CSS
 // Custom Highlight API where the browser has it; the current one is also brought into view either way).
 
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
+
 /** One match: which text piece it is in, and where in it (UTF-16 offsets). */
 export interface FindMatch {
   piece: number;
@@ -42,8 +45,8 @@ export function findMatches(pieces: readonly string[], query: string, most = FIN
 /** "3 of 12", "1000+" past the most, "No matches" for none, "" before anything is typed. */
 export function findCount(at: number, total: number, query: string): string {
   if (!query.trim()) return "";
-  if (total === 0) return "No matches";
-  return `${at + 1} of ${total >= FIND_MOST ? `${FIND_MOST}+` : total}`;
+  if (total === 0) return t("deliverables.find.noMatches");
+  return t("deliverables.find.at", { at: String(at + 1), of: total >= FIND_MOST ? `${FIND_MOST}+` : String(total) });
 }
 
 /** The next match's index going one way, round the ends. */

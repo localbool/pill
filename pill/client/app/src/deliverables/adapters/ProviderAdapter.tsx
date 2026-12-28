@@ -23,6 +23,8 @@ import { Menu, MenuContent, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, Me
 import type { DeliverableAdapter, DeliverableAdapterProps, DeliverableCapabilities } from "../adapterContract";
 import { Glyph } from "./shared";
 import { canPull, canPush, fallbackWords, isConflict, isFramableProviderUrl, providerDocOf, providerNameOf, pushBlockedReason, syncWord, type ProviderBusy, type ProviderDoc, type ProviderMode, type ProviderPanelReason, type ProviderStatus } from "../providerUrl";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 // ------------------------------------------------------------------------------------------------- the context
 
@@ -62,13 +64,13 @@ function ProviderPanel(props: { doc: ProviderDoc | null; reason: ProviderPanelRe
           <Show when={props.doc}>
             {(d) => (
               <a class="dlv-btn is-primary" href={d().openUrl} target="_blank" rel="noopener noreferrer">
-                {`Open in ${d().productName}`}
+                {t("deliverables.openIn", { provider: d().productName })}
               </a>
             )}
           </Show>
           <Show when={props.onPull && props.doc?.syncs && canPull(props.status)}>
             <button type="button" class="dlv-btn" disabled={props.busy} onClick={() => props.onPull?.()}>
-              {props.busy ? "Pulling" : "Pull a copy into Pill"}
+              {props.busy ? t("deliverables.provider.pulling") : t("deliverables.provider.pullACopyIntoPill")}
             </button>
           </Show>
         </div>
@@ -125,7 +127,7 @@ export function ProviderLiveView(props: DeliverableAdapterProps) {
         <iframe
           class="dlv-prov-frame"
           src={src()!}
-          title={`${props.deliverable.name} in ${doc()?.productName ?? "its provider"}`}
+          title={t("deliverables.provider.titled", { name: props.deliverable.name, provider: doc()?.productName ?? t("deliverables.provider.itsProvider") })}
           sandbox={FRAME_SANDBOX}
           referrerpolicy="no-referrer"
           allow="clipboard-read; clipboard-write"
@@ -134,13 +136,13 @@ export function ProviderLiveView(props: DeliverableAdapterProps) {
         {/* A browser that keeps the frame out still says it loaded (its own error page): the way out is always here,
             said louder once it is slow. */}
         <p class="dlv-prov-hint" data-slow={late() && !loaded() ? "" : undefined}>
-          <span>{late() && !loaded() ? `${doc()?.productName ?? "It"} is taking a while, or your browser is keeping it from opening inside Pill.` : `Not showing? Your browser may keep ${doc()?.productName ?? "it"} from opening inside Pill.`}</span>
+          <span>{late() && !loaded() ? t("deliverables.provider.slow", { product: doc()?.productName ?? t("deliverables.provider.itStart") }) : t("deliverables.provider.notShowing", { product: doc()?.productName ?? t("deliverables.provider.itWithin") })}</span>
           <a class="dlv-link" href={doc()!.openUrl} target="_blank" rel="noopener noreferrer">
-            {`Open in ${doc()?.productName ?? "its provider"}`}
+            {t("deliverables.openIn", { provider: doc()?.productName ?? t("deliverables.provider.itsProvider") })}
           </a>
           <Show when={pullHere()}>
             <button type="button" class="dlv-link" disabled={host?.busy() === "pull"} onClick={() => host?.pull?.()}>
-              Pull a copy into Pill
+              {t("deliverables.provider.pullACopyIntoPill")}
             </button>
           </Show>
         </p>
@@ -195,7 +197,7 @@ let pushWhyIds = 0;
  */
 export function ProviderBar(props: ProviderBarProps) {
   const surface = useDeliverableHost();
-  const product = () => props.doc?.productName ?? props.status?.provider_name ?? "its provider";
+  const product = () => props.doc?.productName ?? props.status?.provider_name ?? t("deliverables.provider.itsProvider");
   const syncs = () => props.doc?.syncs ?? props.status?.syncs ?? false;
   const word = () => syncWord(props.status, props.busy);
   const hasCopy = () => props.status?.snapshot === "kept";
@@ -210,9 +212,9 @@ export function ProviderBar(props: ProviderBarProps) {
   const pushShown = () => syncs() && props.canSync && !!props.onPush && hasCopy() && (!!props.status?.local_changes || props.busy === "push");
   /** Pull leads only when the copy needs it (missing, or behind a version changed at the provider), once it is known. */
   const pullLeads = () => !!props.status && (conflictLayout() || !hasCopy());
-  const pullWords = () => (props.busy === "pull" ? "Pulling" : hasCopy() ? "Pull latest" : "Pull a copy");
+  const pullWords = () => (props.busy === "pull" ? t("deliverables.provider.pulling") : hasCopy() ? t("deliverables.provider.pullLatest") : t("deliverables.provider.pullACopy"));
   const whyId = `dlv-prov-push-why-${++pushWhyIds}`;
-  const modeWords = () => (props.mode === "live" ? "Live view" : "Synced copy");
+  const modeWords = () => (props.mode === "live" ? t("deliverables.provider.liveView") : t("deliverables.provider.syncedCopy"));
   /**
    * Why Push is off, said in the error line once the person presses it (a touch, a key: no hover to show a title). Said
    * only while it still holds: the same reason, Push still offered, the same refusal beside it; a pull lets it go.
@@ -231,31 +233,31 @@ export function ProviderBar(props: ProviderBarProps) {
   const pull = async () => {
     setSaid(null);
     if (!props.status?.local_changes) return props.onPull(false);
-    const yes = await confirmDiscard(surface, `Pull ${product()}'s latest version over the edits made here? They stay in Revisions.`);
+    const yes = await confirmDiscard(surface, t("deliverables.provider.pullOver", { product: product() }));
     if (yes) props.onPull(true);
   };
   return (
-    <div class="dlv-prov-row" role="toolbar" aria-label={`${product()} sync`} data-syncs={syncs() ? "" : undefined} data-conflict={syncs() && conflictLayout() ? "" : undefined}>
+    <div class="dlv-prov-row" role="toolbar" aria-label={t("deliverables.provider.syncOf", { product: product() })} data-syncs={syncs() ? "" : undefined} data-conflict={syncs() && conflictLayout() ? "" : undefined}>
       <span class="dlv-prov-badge">{product()}</span>
       <Show when={syncs()}>
         <Menu>
-          <MenuTrigger class="dlv-prov-mode" aria-label={`Show, ${modeWords()}`} title="Show">
+          <MenuTrigger class="dlv-prov-mode" aria-label={t("deliverables.provider.showing", { mode: modeWords() })} title={t("deliverables.provider.show")}>
             <span class="dlv-prov-mode-word">{modeWords()}</span>
             <Glyph i="i-down" />
           </MenuTrigger>
-          <MenuContent class="pop upop dlv-menu dlv-prov-mode-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Show">
+          <MenuContent class="pop upop dlv-menu dlv-prov-mode-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={t("deliverables.provider.show")}>
             <MenuRadioGroup value={props.mode} onValueChange={(v: string) => v && v !== props.mode && props.onMode(v as ProviderMode)}>
-              <MenuRadioItem class="mi dlv-prov-mode-row" value="synced" label="Synced copy" disabled={!hasCopy()} closeOnSelect>
+              <MenuRadioItem class="mi dlv-prov-mode-row" value="synced" label={t("deliverables.provider.syncedCopy")} disabled={!hasCopy()} closeOnSelect>
                 <MenuItemIndicator class="dlv-rev-check" keepMounted>
                   <Glyph i="i-check" />
                 </MenuItemIndicator>
-                <span>Synced copy</span>
+                <span>{t("deliverables.provider.syncedCopy")}</span>
               </MenuRadioItem>
-              <MenuRadioItem class="mi dlv-prov-mode-row" value="live" label="Live view" closeOnSelect>
+              <MenuRadioItem class="mi dlv-prov-mode-row" value="live" label={t("deliverables.provider.liveView")} closeOnSelect>
                 <MenuItemIndicator class="dlv-rev-check" keepMounted>
                   <Glyph i="i-check" />
                 </MenuItemIndicator>
-                <span>Live view</span>
+                <span>{t("deliverables.provider.liveView")}</span>
               </MenuRadioItem>
             </MenuRadioGroup>
           </MenuContent>
@@ -270,9 +272,9 @@ export function ProviderBar(props: ProviderBarProps) {
             </Show>
           }
         >
-          <button type="button" class="dlv-prov-word dlv-prov-conflict" title="Pull latest" aria-label="Conflict: Pull latest" onClick={() => void pull()}>
+          <button type="button" class="dlv-prov-word dlv-prov-conflict" title={t("deliverables.provider.pullLatest")} aria-label={t("deliverables.provider.conflictPullLatest")} onClick={() => void pull()}>
             <Glyph i="i-warn" />
-            <span>Conflict</span>
+            <span>{t("deliverables.state.conflict")}</span>
           </button>
         </Show>
       </Show>
@@ -287,7 +289,7 @@ export function ProviderBar(props: ProviderBarProps) {
             onClick={pressPush}
           >
             <Glyph i="i-upl" />
-            <span>{props.busy === "push" ? "Pushing" : "Push"}</span>
+            <span>{props.busy === "push" ? t("deliverables.provider.pushing") : t("deliverables.provider.push")}</span>
           </button>
           <Show when={whyNot()}>
             <span id={whyId} hidden>
@@ -309,8 +311,8 @@ export function ProviderBar(props: ProviderBarProps) {
           >
             <Glyph i="i-loop" />
             <span class="dlv-prov-lbl">
-              <Show when={pullWords() === "Pull latest"} fallback={pullWords()}>
-                Pull<span class="dlv-prov-more"> latest</span>
+              <Show when={pullWords() === t("deliverables.provider.pullLatest")} fallback={pullWords()}>
+                {t("deliverables.provider.pull")}<span class="dlv-prov-more">{t("deliverables.provider.latest")}</span>
               </Show>
             </span>
           </button>
@@ -320,9 +322,9 @@ export function ProviderBar(props: ProviderBarProps) {
         </Show>
         <Show when={props.doc}>
           {(d) => (
-            <a class="dlv-btn dlv-prov-open" href={d().openUrl} target="_blank" rel="noopener noreferrer" aria-label={`Open in ${d().productName}`} title={`Open in ${d().productName}`}>
+            <a class="dlv-btn dlv-prov-open" href={d().openUrl} target="_blank" rel="noopener noreferrer" aria-label={t("deliverables.openIn", { provider: d().productName })} title={t("deliverables.openIn", { provider: d().productName })}>
               <Glyph i="i-open" />
-              <span class="dlv-prov-lbl">{syncs() ? "Open" : `Open in ${d().productName}`}</span>
+              <span class="dlv-prov-lbl">{syncs() ? t("deliverables.open") : t("deliverables.openIn", { provider: d().productName })}</span>
             </a>
           )}
         </Show>

@@ -9,9 +9,11 @@ import { toast } from "../kit/Toast";
 import { mimeOfName } from "../deliverables/fileTypes";
 import { pinDeliverable, pinFile, pinView, pinWikiDoc, unpinDeliverable } from "./commands";
 import { pinOf, wikiPinOf, type ViewRow } from "./model";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
-export const PINNED_WORDS = "Pinned to sidebar";
-export const UNPINNED_WORDS = "Unpinned from sidebar";
+export const pinnedWords = () => t("views.pinned.pinnedToSidebar");
+export const unpinnedWords = () => t("views.pinned.unpinnedFromSidebar");
 
 /** A machine's file, as Files names it: its machine and its path there. */
 const fileKey = (node: string, path: string) => `${node}\u0001${path}`;
@@ -41,13 +43,13 @@ export async function toggleDeliverablePin(views: Accessor<readonly ViewRow[]>, 
     // A pin row hidden or suggested already is put back on the sidebar (the hub keeps one per sidebar).
     const row = pinOf(views(), deliverable, project);
     const done = row && row.status !== "pinned" ? await pinView(row.id) : await pinDeliverable(deliverable, project);
-    toast(done.ok ? PINNED_WORDS : done.why);
+    toast(done.ok ? pinnedWords() : done.why);
     return;
   }
   const pin = pinOf(views(), deliverable, project);
-  if (!pin) return void toast(UNPINNED_WORDS);
+  if (!pin) return void toast(unpinnedWords());
   const done = await unpinDeliverable(pin.id);
-  toast(done.ok ? UNPINNED_WORDS : done.why);
+  toast(done.ok ? unpinnedWords() : done.why);
 }
 
 /** Pin a project's Wiki doc to its project's sidebar, or unpin it: what the toast says is what happened. Never `wiki.pin`. */
@@ -56,19 +58,19 @@ export async function toggleWikiPin(views: Accessor<readonly ViewRow[]>, wikiPag
   if (pinned) {
     // A pin row hidden or suggested already is put back on the sidebar (the hub keeps one per doc).
     const done = row && row.status !== "pinned" ? await pinView(row.id) : await pinWikiDoc(wikiPage, project);
-    toast(done.ok ? PINNED_WORDS : done.why);
+    toast(done.ok ? pinnedWords() : done.why);
     return;
   }
   // No pin row here (another device unpinned it first): nothing was done, so nothing is said.
   if (!row) return;
   const done = await unpinDeliverable(row.id);
-  toast(done.ok ? UNPINNED_WORDS : done.why);
+  toast(done.ok ? unpinnedWords() : done.why);
 }
 
 /** Unpin by the pin's own row: the Deliverable and its file stay as they are. */
 export async function unpinRow(pin: Pick<ViewRow, "id">): Promise<void> {
   const done = await unpinDeliverable(pin.id);
-  toast(done.ok ? UNPINNED_WORDS : done.why);
+  toast(done.ok ? unpinnedWords() : done.why);
 }
 
 /** A machine's file pinned to a sidebar from Files (Home's, as files belong to no project), or unpinned. */
@@ -76,9 +78,9 @@ export async function toggleFilePin(views: Accessor<readonly ViewRow[]>, file: {
   if (!pinned) {
     const pin = filePin(views(), file.node, file.path, project);
     if (pin) return unpinRow(pin);
-    return void toast(UNPINNED_WORDS);
+    return void toast(unpinnedWords());
   }
   const done = await pinFile({ ...file, media_type: mimeOfName(file.name) }, project);
   if (done.ok && done.deliverable) learn(file.node, file.path, done.deliverable);
-  toast(done.ok ? PINNED_WORDS : done.why);
+  toast(done.ok ? pinnedWords() : done.why);
 }

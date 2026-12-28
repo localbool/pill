@@ -4,6 +4,8 @@
 import { colName } from "./engineClient";
 import { colOps, rowOps } from "./officeOps";
 import type { CellBorderStyle, CellStyle, OfficePatch } from "./officeTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export type Sel = { r0: number; c0: number; r1: number; c1: number };
 
@@ -14,23 +16,23 @@ export function ordered(s: Sel): Sel {
 
 /** The number formats offered: what each shows, and its format code. */
 export const NUMBER_FORMATS: readonly { code: string; label: string }[] = [
-  { code: "General", label: "General" },
-  { code: "0", label: "Whole number" },
-  { code: "0.00", label: "Two decimals" },
-  { code: "#,##0", label: "Thousands" },
-  { code: "0%", label: "Percent" },
-  { code: "yyyy-mm-dd", label: "Date" },
+  { code: "General", get label() { return t("deliverables.ed.general"); } },
+  { code: "0", get label() { return t("deliverables.ed.wholeNumber"); } },
+  { code: "0.00", get label() { return t("deliverables.ed.twoDecimals"); } },
+  { code: "#,##0", get label() { return t("deliverables.ed.thousands"); } },
+  { code: "0%", get label() { return t("deliverables.ed.percent"); } },
+  { code: "yyyy-mm-dd", get label() { return t("deliverables.ed.date"); } },
 ];
 
 export type StructureAction = "row-above" | "row-below" | "row-delete" | "col-left" | "col-right" | "col-delete";
 
 export const STRUCTURE_ACTIONS: readonly { id: StructureAction; label: string }[] = [
-  { id: "row-above", label: "Insert row above" },
-  { id: "row-below", label: "Insert row below" },
-  { id: "row-delete", label: "Delete rows" },
-  { id: "col-left", label: "Insert column left" },
-  { id: "col-right", label: "Insert column right" },
-  { id: "col-delete", label: "Delete columns" },
+  { id: "row-above", get label() { return t("deliverables.ed.insertRowAbove"); } },
+  { id: "row-below", get label() { return t("deliverables.ed.insertRowBelow"); } },
+  { id: "row-delete", get label() { return t("deliverables.ed.deleteRows"); } },
+  { id: "col-left", get label() { return t("deliverables.ed.insertColumnLeft"); } },
+  { id: "col-right", get label() { return t("deliverables.ed.insertColumnRight"); } },
+  { id: "col-delete", get label() { return t("deliverables.ed.deleteColumns"); } },
 ];
 
 /** What a row or column action stages on a selection (0-based), and its undo step's words. */
@@ -57,8 +59,8 @@ export function structureOps(action: StructureAction, sheet: string, sel: Sel): 
 /** The find line: "2 of 7", "No matches", or nothing before a search. */
 export function findWords(at: number, total: number | null): string {
   if (total === null) return "";
-  if (total === 0) return "No matches";
-  return `${at + 1} of ${total}`;
+  if (total === 0) return t("deliverables.find.noMatches");
+  return t("deliverables.find.at", { at: String(at + 1), of: String(total) });
 }
 
 /** One match of Find across a workbook: its sheet (index and name) and cell. */
@@ -311,16 +313,16 @@ export function sumStats(parts: readonly ({ count: number; sum: number; numericC
  * same in one line, for a screen reader and a tip.
  */
 export function statsParts(s: { count: number; sum: number; numericCount: number; partial?: boolean }): { name: string; value: string }[] {
-  const parts = s.numericCount <= 0 ? [] : [{ name: "Sum", value: statNumber(s.sum) }, { name: "Avg", value: statNumber(s.sum / s.numericCount) }];
-  parts.push({ name: "Count", value: String(s.count) });
-  if (s.partial) parts.push({ name: "Partial", value: "" });
+  const parts = s.numericCount <= 0 ? [] : [{ name: t("deliverables.ed.sum"), value: statNumber(s.sum) }, { name: t("deliverables.ed.avg"), value: statNumber(s.sum / s.numericCount) }];
+  parts.push({ name: t("deliverables.ed.count"), value: String(s.count) });
+  if (s.partial) parts.push({ name: t("deliverables.ed.partial"), value: "" });
   return parts;
 }
 
 /** The foot's figures for a range: `Sum 12 · Avg 4 · Count 3` (`· Partial` when only its first rows were read). */
 export function statsWords(s: { count: number; sum: number; numericCount: number; partial?: boolean }): string {
-  const words = s.numericCount <= 0 ? `Count ${s.count}` : `Sum ${statNumber(s.sum)} · Avg ${statNumber(s.sum / s.numericCount)} · Count ${s.count}`;
-  return s.partial ? `${words} · Partial` : words;
+  const words = s.numericCount <= 0 ? t("deliverables.ed.countOnly", { n: String(s.count) }) : t("deliverables.ed.figures", { sum: statNumber(s.sum), avg: statNumber(s.sum / s.numericCount), n: String(s.count) });
+  return s.partial ? t("deliverables.ed.figuresPartial", { figures: words }) : words;
 }
 
 // ------------------------------------------------------------------------------------------------- the view filter
@@ -355,12 +357,12 @@ export function visibleRuns(r0: number, r1: number, skip: (r: number) => boolean
 
 /** The foot's filter status: `Filtered · 4 / 12 rows`. */
 export function filterWords(shownRows: number, totalRows: number): string {
-  return `Filtered · ${shownRows} / ${totalRows} rows`;
+  return t("deliverables.ed.filteredRows", { shown: String(shownRows), all: String(totalRows) });
 }
 
 /** The filter list's label for a value (blank cells are `(Blanks)`). */
 export function filterLabel(value: string): string {
-  return value === "" ? "(Blanks)" : value;
+  return value === "" ? t("deliverables.ed.blanks") : value;
 }
 
 /** Filter lists longer than this get a search box. */
@@ -730,13 +732,13 @@ export const PERCENT_FORMAT = "0.00%";
 
 /** The number formats the Format menu and the toolbar's `123` list offer, in Google Sheets' order, each with a sample. */
 export const FORMAT_CHOICES: readonly { id: string; code: string; label: string; sample: string }[] = [
-  { id: "auto", code: "General", label: "Automatic", sample: "" },
-  { id: "text", code: "@", label: "Plain text", sample: "" },
-  { id: "number", code: "#,##0.00", label: "Number", sample: "1,000.12" },
-  { id: "percent", code: PERCENT_FORMAT, label: "Percent", sample: "10.12%" },
-  { id: "currency", code: CURRENCY_FORMAT, label: "Currency", sample: "$1,000.12" },
-  { id: "accounting", code: '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)', label: "Accounting", sample: "$ (1,000.12)" },
-  { id: "date", code: "yyyy-mm-dd", label: "Date", sample: "2026-09-26" },
+  { id: "auto", code: "General", get label() { return t("deliverables.ed.automatic"); }, sample: "" },
+  { id: "text", code: "@", get label() { return t("deliverables.doc.plainText"); }, sample: "" },
+  { id: "number", code: "#,##0.00", get label() { return t("deliverables.ed.number"); }, sample: "1,000.12" },
+  { id: "percent", code: PERCENT_FORMAT, get label() { return t("deliverables.ed.percent"); }, sample: "10.12%" },
+  { id: "currency", code: CURRENCY_FORMAT, get label() { return t("deliverables.ed.currency"); }, sample: "$1,000.12" },
+  { id: "accounting", code: '_("$"* #,##0.00_);_("$"* \\(#,##0.00\\);_("$"* "-"??_);_(@_)', get label() { return t("deliverables.ed.accounting"); }, sample: "$ (1,000.12)" },
+  { id: "date", code: "yyyy-mm-dd", get label() { return t("deliverables.ed.date"); }, sample: "2026-09-26" },
 ];
 
 /** A number as a cell shows it (`$1,234.50`, `(1,200)`, `12.5%`, `1.2E+03`), or null when it is not one. */
@@ -892,11 +894,11 @@ export function quickFunctionPlan(fn: QuickFunction, sel: Sel, isNumber: (r: num
 
 export type StatKind = "sum" | "avg" | "count" | "min" | "max";
 export const STAT_KINDS: readonly { id: StatKind; name: string }[] = [
-  { id: "sum", name: "Sum" },
-  { id: "avg", name: "Avg" },
-  { id: "count", name: "Count" },
-  { id: "min", name: "Min" },
-  { id: "max", name: "Max" },
+  { id: "sum", get name() { return t("deliverables.ed.sum"); } },
+  { id: "avg", get name() { return t("deliverables.ed.avg"); } },
+  { id: "count", get name() { return t("deliverables.ed.count"); } },
+  { id: "min", get name() { return t("deliverables.ed.min"); } },
+  { id: "max", get name() { return t("deliverables.ed.max"); } },
 ];
 
 /** The smallest and largest of the numbers a range shows, or null with none. */
@@ -1207,11 +1209,11 @@ export function keyLabel(keys: string, mac: boolean): string {
 /** The Borders tool's presets, in Sheets' order. */
 export type BorderPreset = "all" | "outer" | "top" | "bottom" | "none";
 export const BORDER_PRESETS: readonly { id: BorderPreset; label: string; icon: string }[] = [
-  { id: "all", label: "All borders", icon: "i-border-all" },
-  { id: "outer", label: "Outer borders", icon: "i-border-outer" },
-  { id: "top", label: "Top border", icon: "i-border-top" },
-  { id: "bottom", label: "Bottom border", icon: "i-border-bottom" },
-  { id: "none", label: "No borders", icon: "i-border-none" },
+  { id: "all", get label() { return t("deliverables.ed.allBorders"); }, icon: "i-border-all" },
+  { id: "outer", get label() { return t("deliverables.ed.outerBorders"); }, icon: "i-border-outer" },
+  { id: "top", get label() { return t("deliverables.ed.topBorder"); }, icon: "i-border-top" },
+  { id: "bottom", get label() { return t("deliverables.ed.bottomBorder"); }, icon: "i-border-bottom" },
+  { id: "none", get label() { return t("deliverables.ed.noBorders"); }, icon: "i-border-none" },
 ];
 export type BorderWeight = "thin" | "medium";
 
@@ -1266,109 +1268,109 @@ const SEP = { sep: true } as const;
 export const SHEET_MENUS: readonly { id: "file" | "edit" | "view" | "insert" | "format" | "data"; label: string; items: readonly MenuEntry[] }[] = [
   {
     id: "file",
-    label: "File",
+    get label() { return t("deliverables.file"); },
     // Every edit saves itself: File has no Save or Discard (a conflict's own notice keeps Discard edits).
     items: [
-      { id: "download", label: "Download" },
+      { id: "download", get label() { return t("deliverables.download"); } },
       SEP,
-      { id: "sheet-add", label: "Add sheet" },
-      { id: "sheet-rename", label: "Rename sheet" },
-      { id: "sheet-delete", label: "Delete sheet" },
+      { id: "sheet-add", get label() { return t("deliverables.ed.addSheet"); } },
+      { id: "sheet-rename", get label() { return t("deliverables.ed.renameSheet"); } },
+      { id: "sheet-delete", get label() { return t("deliverables.ed.deleteSheet"); } },
     ],
   },
   {
     id: "edit",
-    label: "Edit",
+    get label() { return t("deliverables.edit"); },
     items: [
-      { id: "undo", label: "Undo", keys: "Mod+Z" },
-      { id: "redo", label: "Redo", keys: "Mod+Shift+Z" },
+      { id: "undo", get label() { return t("deliverables.undo"); }, keys: "Mod+Z" },
+      { id: "redo", get label() { return t("deliverables.redo"); }, keys: "Mod+Shift+Z" },
       SEP,
-      { id: "cut", label: "Cut", keys: "Mod+X" },
-      { id: "copy", label: "Copy", keys: "Mod+C" },
-      { id: "paste", label: "Paste", keys: "Mod+V" },
+      { id: "cut", get label() { return t("deliverables.ed.cut"); }, keys: "Mod+X" },
+      { id: "copy", get label() { return t("deliverables.copy"); }, keys: "Mod+C" },
+      { id: "paste", get label() { return t("deliverables.ed.paste"); }, keys: "Mod+V" },
       SEP,
-      { id: "clear-values", label: "Clear values", keys: "Delete" },
-      { id: "clear-format", label: "Clear formatting", keys: "Mod+\\" },
+      { id: "clear-values", get label() { return t("deliverables.ed.clearValues"); }, keys: "Delete" },
+      { id: "clear-format", get label() { return t("deliverables.ed.clearFormatting"); }, keys: "Mod+\\" },
       SEP,
-      { id: "find", label: "Find in sheet", keys: "Mod+F" },
-      { id: "find-replace", label: "Find and replace", keys: "Mod+Shift+H" },
+      { id: "find", get label() { return t("deliverables.ed.findInSheet"); }, keys: "Mod+F" },
+      { id: "find-replace", get label() { return t("deliverables.ed.findAndReplace"); }, keys: "Mod+Shift+H" },
     ],
   },
   {
     id: "view",
-    label: "View",
+    get label() { return t("deliverables.viewWord"); },
     items: [
-      { id: "toggle-grid", label: "Gridlines", check: true },
-      { id: "toggle-formula", label: "Formula bar", check: true },
+      { id: "toggle-grid", get label() { return t("deliverables.ed.gridlines"); }, check: true },
+      { id: "toggle-formula", get label() { return t("deliverables.ed.formulaBar"); }, check: true },
       SEP,
-      { group: "Zoom" },
+      { get group() { return t("deliverables.zoom.zoom"); } },
       ...ZOOM_LEVELS.map((z) => ({ id: `zoom-${z}` as const, label: `${z}%`, radio: "zoom" as const })),
       SEP,
-      { group: "Freeze" },
-      { id: "freeze-none", label: "No rows or columns", radio: "freeze" },
-      { id: "freeze-row", label: "1 row", radio: "freeze" },
-      { id: "freeze-col", label: "1 column", radio: "freeze" },
-      { id: "freeze-cell", label: "Up to active cell", radio: "freeze" },
+      { get group() { return t("deliverables.ed.freeze"); } },
+      { id: "freeze-none", get label() { return t("deliverables.ed.noRowsOrColumns"); }, radio: "freeze" },
+      { id: "freeze-row", get label() { return t("deliverables.ed.n1Row"); }, radio: "freeze" },
+      { id: "freeze-col", get label() { return t("deliverables.ed.n1Column"); }, radio: "freeze" },
+      { id: "freeze-cell", get label() { return t("deliverables.ed.upToActiveCell"); }, radio: "freeze" },
     ],
   },
   {
     id: "insert",
-    label: "Insert",
+    get label() { return t("deliverables.ed.insert"); },
     items: [
-      { id: "row-above", label: "Row above" },
-      { id: "row-below", label: "Row below" },
+      { id: "row-above", get label() { return t("deliverables.ed.rowAbove"); } },
+      { id: "row-below", get label() { return t("deliverables.ed.rowBelow"); } },
       SEP,
-      { id: "col-left", label: "Column left" },
-      { id: "col-right", label: "Column right" },
+      { id: "col-left", get label() { return t("deliverables.ed.columnLeft"); } },
+      { id: "col-right", get label() { return t("deliverables.ed.columnRight"); } },
       SEP,
-      { group: "Function" },
+      { get group() { return t("deliverables.ed.function"); } },
       ...QUICK_FUNCTIONS.map((fn) => ({ id: `fn-${fn}` as const, label: fn })),
       SEP,
-      { id: "sheet-add", label: "New sheet" },
+      { id: "sheet-add", get label() { return t("deliverables.ed.newSheet"); } },
     ],
   },
   {
     id: "format",
-    label: "Format",
+    get label() { return t("deliverables.ed.format"); },
     items: [
-      { group: "Number" },
-      ...FORMAT_CHOICES.map((f) => ({ id: `fmt-${f.id}` as const, label: f.label })),
-      { id: "dec-less", label: "Decrease decimal places" },
-      { id: "dec-more", label: "Increase decimal places" },
+      { get group() { return t("deliverables.ed.number"); } },
+      ...FORMAT_CHOICES.map((f) => ({ id: `fmt-${f.id}` as const, get label() { return f.label; } })),
+      { id: "dec-less", get label() { return t("deliverables.ed.decreaseDecimalPlaces"); } },
+      { id: "dec-more", get label() { return t("deliverables.ed.increaseDecimalPlaces"); } },
       SEP,
-      { group: "Text" },
-      { id: "bold", label: "Bold", keys: "Mod+B", check: true },
-      { id: "italic", label: "Italic", keys: "Mod+I", check: true },
-      { id: "underline", label: "Underline", keys: "Mod+U", check: true },
-      { id: "strike", label: "Strikethrough", keys: "Mod+Shift+X", check: true },
+      { get group() { return t("deliverables.ed.text"); } },
+      { id: "bold", get label() { return t("deliverables.ed.bold"); }, keys: "Mod+B", check: true },
+      { id: "italic", get label() { return t("deliverables.ed.italic"); }, keys: "Mod+I", check: true },
+      { id: "underline", get label() { return t("deliverables.ed.underline"); }, keys: "Mod+U", check: true },
+      { id: "strike", get label() { return t("deliverables.ed.strikethrough"); }, keys: "Mod+Shift+X", check: true },
       SEP,
-      { group: "Alignment" },
-      { id: "h-left", label: "Left", radio: "h" },
-      { id: "h-center", label: "Center", radio: "h" },
-      { id: "h-right", label: "Right", radio: "h" },
-      { id: "v-top", label: "Top", radio: "v" },
-      { id: "v-center", label: "Middle", radio: "v" },
-      { id: "v-bottom", label: "Bottom", radio: "v" },
+      { get group() { return t("deliverables.ed.alignment"); } },
+      { id: "h-left", get label() { return t("deliverables.ed.left"); }, radio: "h" },
+      { id: "h-center", get label() { return t("deliverables.ed.center"); }, radio: "h" },
+      { id: "h-right", get label() { return t("deliverables.ed.right"); }, radio: "h" },
+      { id: "v-top", get label() { return t("deliverables.ed.top"); }, radio: "v" },
+      { id: "v-center", get label() { return t("deliverables.ed.middle"); }, radio: "v" },
+      { id: "v-bottom", get label() { return t("deliverables.ed.bottom"); }, radio: "v" },
       SEP,
-      { group: "Wrapping" },
-      { id: "wrap-overflow", label: "Overflow", radio: "wrap" },
-      { id: "wrap-wrap", label: "Wrap", radio: "wrap" },
+      { get group() { return t("deliverables.ed.wrapping"); } },
+      { id: "wrap-overflow", get label() { return t("deliverables.ed.overflow"); }, radio: "wrap" },
+      { id: "wrap-wrap", get label() { return t("deliverables.ed.wrap"); }, radio: "wrap" },
       SEP,
-      { group: "Cells" },
-      { id: "merge", label: "Merge cells", check: true },
-      ...BORDER_PRESETS.map((b) => ({ id: `border-${b.id}` as const, label: b.label })),
+      { get group() { return t("deliverables.ed.cells"); } },
+      { id: "merge", get label() { return t("deliverables.ed.mergeCells"); }, check: true },
+      ...BORDER_PRESETS.map((b) => ({ id: `border-${b.id}` as const, get label() { return b.label; } })),
       SEP,
-      { id: "clear-format", label: "Clear formatting", keys: "Mod+\\" },
+      { id: "clear-format", get label() { return t("deliverables.ed.clearFormatting"); }, keys: "Mod+\\" },
     ],
   },
   {
     id: "data",
-    label: "Data",
+    get label() { return t("deliverables.library.data"); },
     items: [
-      { id: "sort-asc", label: "Sort sheet A → Z" },
-      { id: "sort-desc", label: "Sort sheet Z → A" },
+      { id: "sort-asc", get label() { return t("deliverables.ed.sortSheetAsc"); } },
+      { id: "sort-desc", get label() { return t("deliverables.ed.sortSheetDesc"); } },
       SEP,
-      { id: "filter-clear", label: "Clear filters" },
+      { id: "filter-clear", get label() { return t("deliverables.ed.clearFilters"); } },
     ],
   },
 ];
@@ -1390,8 +1392,8 @@ export function structureLabel(action: StructureAction, s: Sel | null): string {
   const base = STRUCTURE_ACTIONS.find((a) => a.id === action)!.label;
   if (!s || (action !== "row-delete" && action !== "col-delete")) return base;
   const o = ordered(s);
-  if (action === "row-delete") return o.r1 > o.r0 ? `Delete rows ${o.r0 + 1} – ${o.r1 + 1}` : `Delete row ${o.r0 + 1}`;
-  return o.c1 > o.c0 ? `Delete columns ${colName(o.c0)} – ${colName(o.c1)}` : `Delete column ${colName(o.c0)}`;
+  if (action === "row-delete") return o.r1 > o.r0 ? t("deliverables.ed.deleteRowsOf", { from: String(o.r0 + 1), to: String(o.r1 + 1) }) : t("deliverables.ed.deleteRowOf", { n: String(o.r0 + 1) });
+  return o.c1 > o.c0 ? t("deliverables.ed.deleteColumnsOf", { from: colName(o.c0), to: colName(o.c1) }) : t("deliverables.ed.deleteColumnOf", { name: colName(o.c0) });
 }
 
 /**
@@ -1410,17 +1412,17 @@ export function structureAllowed(action: StructureAction, shape: SelShape): bool
  */
 export function contextMenu(on: SelShape, s: Sel | null = null): MenuEntry[] {
   const line = (id: StructureAction, label: string): MenuEntry => ({ id, label: id.endsWith("-delete") ? structureLabel(id, s) : label });
-  const rows: MenuEntry[] = [line("row-above", "Insert row above"), line("row-below", "Insert row below"), line("row-delete", "")];
-  const cols: MenuEntry[] = [line("col-left", "Insert column left"), line("col-right", "Insert column right"), line("col-delete", "")];
+  const rows: MenuEntry[] = [line("row-above", t("deliverables.ed.insertRowAbove")), line("row-below", t("deliverables.ed.insertRowBelow")), line("row-delete", "")];
+  const cols: MenuEntry[] = [line("col-left", t("deliverables.ed.insertColumnLeft")), line("col-right", t("deliverables.ed.insertColumnRight")), line("col-delete", "")];
   const head: MenuEntry[] = [
-    { id: "cut", label: "Cut", keys: "Mod+X" },
-    { id: "copy", label: "Copy", keys: "Mod+C" },
-    { id: "paste", label: "Paste", keys: "Mod+V" },
+    { id: "cut", label: t("deliverables.ed.cut"), keys: "Mod+X" },
+    { id: "copy", label: t("deliverables.copy"), keys: "Mod+C" },
+    { id: "paste", label: t("deliverables.ed.paste"), keys: "Mod+V" },
     SEP,
-    { id: "clear-values", label: "Clear values", keys: "Delete" },
-    { id: "clear-format", label: "Clear formatting", keys: "Mod+\\" },
+    { id: "clear-values", label: t("deliverables.ed.clearValues"), keys: "Delete" },
+    { id: "clear-format", label: t("deliverables.ed.clearFormatting"), keys: "Mod+\\" },
   ];
-  const sort: MenuEntry[] = [SEP, { id: "sort-asc", label: "Sort A → Z" }, { id: "sort-desc", label: "Sort Z → A" }];
+  const sort: MenuEntry[] = [SEP, { id: "sort-asc", label: t("deliverables.ed.sortAsc") }, { id: "sort-desc", label: t("deliverables.ed.sortDesc") }];
   if (on === "all") return head;
   if (on === "row") return [...head, SEP, ...rows];
   if (on === "col") return [...head, SEP, ...cols, ...sort];

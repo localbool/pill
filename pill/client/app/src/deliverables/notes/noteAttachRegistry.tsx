@@ -18,12 +18,14 @@ import { useKeptPicture } from "../../asks/askMedia";
 import { readKept } from "../../files/threadFile";
 import { saveFileData } from "../../files/download";
 import { registerNoteAttach, type NoteAttachHost, type NoteRef, type NoteUploader } from "./noteAttach";
+import "../../i18n/catalogs/en/files";
+import { t } from "../../i18n/t";
 
 /** One file up the hub's line, as an ask's comment's files go (`asks/fileUploads.ts`). */
 export const hubUpload: NoteUploader = (file, o) =>
   inTurn(() =>
     uploadFile((n, args) => send(n, args).answer as Promise<{ ok: boolean; output?: unknown; reason?: unknown }>, file, o.name, o.mime, {
-      fail: (reason) => plainReason(reason, `Couldn't upload ${o.name}`),
+      fail: (reason) => plainReason(reason, t("files.attach.notUploaded", { name: o.name })),
       stopped: o.stopped,
       relay: mayCrossRelay,
       binary: lineTakesBytes,

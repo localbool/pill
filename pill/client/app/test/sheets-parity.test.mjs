@@ -9,11 +9,12 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const [M, SM, OF] = await loadMany(["deliverables/office/sheetEditorModel", "deliverables/office/sheetModel", "deliverables/office/officeFonts"]);
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(HERE, "../src/deliverables/office");
-const src = readFileSync(resolve(OFFICE, "SpreadsheetEditor.tsx"), "utf8");
+const src = asEnglish(readFileSync(resolve(OFFICE, "SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
 const css = readFileSync(resolve(OFFICE, "sheets-parity.css"), "utf8");
 const sel = (r0, c0, r1 = r0, c1 = c0) => ({ r0, c0, r1, c1 });
 
@@ -787,7 +788,7 @@ describe("Iter 2C · the editor's source and stylesheet", () => {
     assert.match(css, /\.dlv-office-sheet\{--sheet-freeze:#A9AFA6;--sheet-accent:/);
     assert.match(css, /\.dlv-office-sheet \.dlv-grid td\[style\*="--cb-"\]::before\{content:"";position:absolute;inset:-1px;[^}]*border-top:var\(--cb-t,0 none\)/);
     for (const l of ["Font size", "Decrease font size", "Increase font size", "Borders"]) assert.match(src, new RegExp(`aria-label="${l}"`), l);
-    assert.match(src, /aria-label=\{selFont\(\)\.family \? `Font, \$\{selFont\(\)\.family\}` : "Font"\}/);
+    assert.match(src, /aria-label=\{selFont\(\)\.family \? `Font, \$\{selFont\(\)\.family!\}` : "Font"\}/);
     assert.match(src, /aria-label=\{mergedHere\(\) \? "Unmerge cells" : "Merge cells"\}/);
     assert.match(src, /<MenuItem class="mi dlv-mi" value="sheet-delete" disabled=\{!enabledOf\("sheet-delete"\)\}>/);
     assert.match(src, /case "sheet-delete":\s*return editable\(\) && sheets\(\)\.length > 1;/);

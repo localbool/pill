@@ -13,6 +13,8 @@ import { NOTE_FILES_MOST, NOTE_REFS_MOST, NOTE_UPLOADING, openKind, withRef } fr
 import type { NoteRefArg, NoteRefKind, NoteResolvedRef, NoteStoredFile } from "../types";
 import type { NoteCarried } from "./notesModel";
 import { viewRefOffered, withoutViewRefs } from "../../attach/viewRef";
+import "../../i18n/catalogs/en/files";
+import { t } from "../../i18n/t";
 
 export { NOTE_FILES_MOST, NOTE_REFS_MOST, NOTE_UPLOADING };
 
@@ -167,7 +169,7 @@ export function uploadsNow(slot: string): NoteUpload[] {
 }
 
 /** Said on a field whose send waits on a file that failed to go up: never sent without it. */
-export const FAILED_FIRST = "Retry or remove failed uploads first";
+export const failedFirst = (): string => t("files.attach.failedFirst");
 
 /** How many of a field's files failed to go up; read reactively. Its send waits while any did. */
 export function failedOf(slot: string): number {
@@ -227,10 +229,10 @@ export function sendWord(word: string, going: number): string {
  * when it can.
  */
 export function noteRefRefused(r: { kind: string; id: string }, thread: string | null | undefined): string {
-  if (thread && (r.kind === "thread" || r.kind === "discussion") && r.id === thread) return "That's this file's thread. Attach something else.";
-  if (r.kind === "view" && !viewRefOffered()) return "Views can't go on this note.";
-  if (!thread && r.kind === "routine") return "Routines need a thread on this file.";
-  if (!thread && r.kind === "board_post") return "Board posts need a thread on this file.";
+  if (thread && (r.kind === "thread" || r.kind === "discussion") && r.id === thread) return t("files.attach.ownThread");
+  if (r.kind === "view" && !viewRefOffered()) return t("files.attach.noViews");
+  if (!thread && r.kind === "routine") return t("files.attach.routineNeedsThread");
+  if (!thread && r.kind === "board_post") return t("files.attach.postNeedsThread");
   return "";
 }
 
@@ -278,7 +280,7 @@ function run(key: number): void {
   const up = uploader;
   let going: Promise<{ id: string; name?: string; mime?: string }>;
   try {
-    going = up ? up(file, { name, mime, onProgress: (sent) => void (!stop.signal.aborted && change(key, { loaded: Math.min(sent, size) })), stopped: () => stop.signal.aborted }) : Promise.reject(new Error("Attaching isn't available here"));
+    going = up ? up(file, { name, mime, onProgress: (sent) => void (!stop.signal.aborted && change(key, { loaded: Math.min(sent, size) })), stopped: () => stop.signal.aborted }) : Promise.reject(new Error(t("files.attach.attachingIsntAvailableHere")));
   } catch (e) {
     going = Promise.reject(e);
   }
@@ -298,7 +300,7 @@ function run(key: number): void {
     (e: unknown) => {
       if (!upNow.some((x) => x.key === key)) return;
       if (stop.signal.aborted || (e instanceof Error && e.name === "UploadStopped")) return dropUpload(key);
-      change(key, { state: "failed", why: e instanceof Error && e.message ? e.message : `Couldn't upload ${name}` });
+      change(key, { state: "failed", why: e instanceof Error && e.message ? e.message : t("files.attach.notUploaded", { name }) });
     },
   );
 }
@@ -315,7 +317,7 @@ export function addNoteFiles(slot: string, files: readonly File[]): string {
   let take = files;
   if (files.length > room) {
     const over = files.length - room;
-    said = room === 0 ? `Up to ${NOTE_FILES_MOST} files. Remove one to add another.` : `Up to ${NOTE_FILES_MOST} files, so ${over === 1 ? "1 wasn't" : `${over} weren't`} added.`;
+    said = room === 0 ? t("files.attach.full", { n: String(NOTE_FILES_MOST) }) : (over === 1 ? t("files.attach.overOne", { n: String(NOTE_FILES_MOST) }) : t("files.attach.overMany", { n: String(NOTE_FILES_MOST), over: String(over) }));
     take = files.slice(0, room);
   }
   const added: NoteUpload[] = take.map((file) => {

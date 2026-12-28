@@ -25,6 +25,9 @@ import { filesOnNode } from "./filesReads";
 import { DriveTrouble } from "./Trouble";
 import { diffVolumes, guardedHome, locationLine, stateWord, volumeNews, volumesMoved, volumesPoller } from "./explorer";
 import type { FilesTrouble, Volume, VolumesAnswer } from "./explorer";
+import "../i18n/catalogs/en/files";
+import "../i18n/catalogs/en/filesScreen";
+import { t } from "../i18n/t";
 
 /** What a machine's poll knows: the last answer (kept while a later read fails), why the last read failed, the drives that just arrived. */
 export interface NodeVolumes {
@@ -164,7 +167,7 @@ export function Locations(props: { answer: VolumesAnswer; machine: string; phone
   const ready = (v: Volume) => v.status === "ready" || guardedHome(v);
   const isFresh = (v: Volume) => props.fresh.includes(v.id);
   return (
-    <ul class="u-list fx-locs" aria-label="Locations">
+    <ul class="u-list fx-locs" aria-label={t("filesScreen.locations")}>
       <For each={props.answer.volumes} keyed={(v: Volume) => v.id}>
         {(v) => (
           <li class="fx-loc" data-id={v().id} data-state={v().status} data-fresh={isFresh(v()) ? "true" : undefined}>
@@ -175,14 +178,14 @@ export function Locations(props: { answer: VolumesAnswer; machine: string; phone
               <Row
                 icon={placeIcon(v().kind)}
                 name={v().name}
-                second={props.phone && !ready(v()) ? stateWord(v()) : guardedHome(v()) && props.phone ? "Some folders need access" : locationLine(v(), props.answer.os)}
-                trail={!props.phone && guardedHome(v()) ? <StateWord word="Needs access" stands /> : undefined}
+                second={props.phone && !ready(v()) ? stateWord(v()) : guardedHome(v()) && props.phone ? t("filesScreen.place.someFoldersNeedAccess") : locationLine(v(), props.answer.os)}
+                trail={!props.phone && guardedHome(v()) ? <StateWord word={t("files.place.locked")} stands /> : undefined}
                 chevron={props.phone}
-                label={props.phone && !ready(v()) ? `${v().name}, ${stateWord(v())}` : undefined}
+                label={props.phone && !ready(v()) ? `${v().name}${t("files.list.facts")}${stateWord(v())}` : undefined}
                 onClick={() => props.onOpen(v())}
               />
               <Show when={!props.phone && guardedHome(v())}>
-                <DriveTrouble label={`Folders in ${v().name} that need access`} volumes={[v()]} machine={m()} onCheck={props.onCheck} class="fx-perm-in" />
+                <DriveTrouble label={t("filesScreen.place.lockedFolders", { name: v().name })} volumes={[v()]} machine={m()} onCheck={props.onCheck} class="fx-perm-in" />
               </Show>
             </Show>
           </li>

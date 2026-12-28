@@ -7,6 +7,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const [M] = await loadMany(["deliverables/office/sheetEditorModel"]);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -43,7 +44,7 @@ test("find words, typing keys, alignment and colours", () => {
 });
 
 test("the editor stages through the session only, deletes a sheet only by the engine's op (never the last), no full-editing hand-off", () => {
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   assert.match(src, /props\.api\.stage\(/);
   assert.doesNotMatch(src, /call\("xlsx\.(set|format|sheetOp|bookOp|undo|redo)"/);
   // Iter 2C: Delete sheet is `xlsx_delete_sheet`, staged like any edit, and never offered for the last sheet shown.
@@ -73,7 +74,7 @@ test("an Enter that commits and moves stages one step, from plain fields (#18966
 });
 
 test("the sheet commits through plain fields, types while an edit applies and flushes before Save (#18966 P1-2, P2-4, P2-5)", () => {
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   // No editor state is read back from a signal right after it was written.
   assert.doesNotMatch(src, /untrack\(inline\)|untrack\(draft\)|untrack\(held\)|setHeld/);
   assert.match(src, /if \(cd\.open\) void commitInline\(\);/);
@@ -110,7 +111,7 @@ test("the foot draws its figures as a name and a value each, in columns: the sam
   for (const s of [{ count: 4, sum: 1234567.5, numericCount: 3 }, { count: 9, sum: 10, numericCount: 4, partial: true }, { count: 1, sum: 0, numericCount: 0 }]) {
     assert.equal(M.statsParts(s).map((p) => (p.value ? `${p.name} ${p.value}` : p.name)).join(" · "), M.statsWords(s));
   }
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   assert.match(src, /<span class="dlv-vh">\{statsWords\(st\(\)\)\}<\/span>\s*<For each=\{statsParts\(st\(\)\)\}>/, "one line for a screen reader, columns for the eye");
 });
 
@@ -292,7 +293,7 @@ test("a merged anchor stretched up or left stays the active cell (Review 2 M1)",
 });
 
 test("cells: Shift+click, no stray selection, a drag's end heard anywhere, the fill aimed past its own handle", () => {
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   const td = src.slice(src.indexOf('role="gridcell"'), src.indexOf("onDblClick={() => startInline(r, c)}"));
   assert.match(td, /onMouseDown=\{\(e\) => \{\s*\/\/[^\n]*\n\s*if \(fillDrag\) return;/, "a cell press waits out a fill drag");
   assert.match(td, /e\.preventDefault\(\);\s*window\.getSelection\?\.\(\)\?\.removeAllRanges\?\.\(\);\s*const s = sel\(\);/, "no native text selection");
@@ -361,7 +362,7 @@ test("cells: Shift+click, no stray selection, a drag's end heard anywhere, the f
   assert.doesNotMatch(ask, /\.akn-foot:has\(>\.akn-tray/);
   assert.match(ask, /\nhtml\[data-u-at="phone"\] \.akn-actions \.btn\{min-height:44px\}/);
   // "Send updates to thread": its words one flex item (no gap inside), " to thread" still its own span to fold away.
-  const tray = readFileSync(resolve(HERE, "../src/deliverables/notes/PendingTray.tsx"), "utf8");
+  const tray = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/notes/PendingTray.tsx"), "utf8"), { tr: "" });
   assert.match(tray, /<span>\s*Send updates<span class="dlv-send-to"> to thread<\/span>\s*<\/span>/);
 });
 
@@ -379,7 +380,7 @@ test("the view filter hides rows under the header whose value is not kept; the l
 });
 
 test("PO-2B controls: list dropdown and refusal, the filter popover, the fill handle and its keys", () => {
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   assert.match(src, /cl!\.call\("xlsx\.refused", index, \[\{ r, c, input: text \}\]\)/);
   assert.match(src, /aria-invalid=\{badHere\(\) \? "true" : undefined\}/);
   assert.match(src, /call\("xlsx\.listValues"/);
@@ -416,7 +417,7 @@ test("formats and refusals skip filtered rows; the fill keys hold back the brows
     [5, 7],
   ]);
   assert.deepEqual(M.visibleRuns(2, 3, () => true), []);
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   // P1-2: clear, format, fill and row delete never touch rows the view filter hides (or has not read).
   assert.match(src, /if \(skipRow\(row\)\) continue;/);
   assert.match(src, /visibleRuns\(r\.r0, r\.r1, skipRow\)\.flatMap/);
@@ -441,7 +442,7 @@ test("Step 4b: filtered stats count shown rows only; Arabic text starts right; r
   assert.deepEqual(M.sumStats([{ count: 1, sum: 2, numericCount: 1 }, null]), { count: 1, sum: 2, numericCount: 1, partial: true });
   assert.equal(M.sumStats([null]), null);
   assert.equal(M.sumStats([{ count: 1, sum: 2, numericCount: 1 }], true).partial, true);
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   assert.match(src, /visibleRuns\(r\.r0, r\.r1, skipRow\) : \[\[r\.r0, r\.r1\]/);
   assert.match(src, /if \(next && picked\) scrollToCell\(next\.r, next\.c\);/);
   const css = readFileSync(resolve(HERE, "../src/deliverables/office/css/sheet-po2b.css"), "utf8");
@@ -455,7 +456,7 @@ test("Step 4b: filtered stats count shown rows only; Arabic text starts right; r
 });
 
 test("Extra Round 1: hidden rows are not drawn; filter rows are read apart; wrapped text wraps; IronCalc warms", () => {
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   assert.match(src, /<For each=\{drawnRows\(\)\}>/);
   assert.doesNotMatch(src, /<tr hidden=/);
   assert.doesNotMatch(src, /setRowsMost\(Math\.ceil\(want/);
@@ -484,7 +485,7 @@ test("Step 4b P2-C (#43660): Escape after the pause saved puts back what the cel
 });
 
 test("Step 4b P2-D: a list-validated cell is never staged mid-word by the pause; Escape writes back the cell's own text", () => {
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   assert.match(src, /const l = untrack\(rule\);\s*if \(l && l\.r === at\.r && l\.c === at\.c\) return null;/);
   assert.match(src, /if \(at\?\.restore !== undefined && stagedWhileOpen\) \{\s*const mine = untrack\(kept\);\s*void commitAt\(at\.r, at\.c, at\.restore\)\.then\(/);
   assert.match(src, /if \(cd\.open\) stagedWhileOpen = true;/);
@@ -571,7 +572,7 @@ describe("#48240 P2-1: Escape in the formula bar after the pause saved puts back
   });
 
   test("the editor: bar Escape cancels the pause and never types (no new pause); commits, sheets and reads end the bar's edit", () => {
-    const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
     assert.match(src, /\} else if \(e\.key === "Escape"\) \{\s*e\.preventDefault\(\);\s*cancelBar\(\);\s*\}/);
     assert.doesNotMatch(src, /typeDraft\(cd\.held\)/, "Escape never re-arms the pause");
     assert.match(src, /function cancelBar\(\) \{\s*draftStage\.cancel\(\);\s*const back = cd\.barCancel\(\);\s*drawDraft\(\);\s*if \(back\) void commitAt\(back\.r, back\.c, back\.restore\);\s*\}/);
@@ -668,7 +669,7 @@ describe("#52765 m2/m3: a pick ends the bar's edit and its pause; a read landing
   });
 
   test("the editor: pick commits the bar's words into the cell left, else cancels the pause and ends the bar's edit, before the selection moves", () => {
-    const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
     const C = "(?:\\/\\/[^\\n]*\\n\\s*)*";
     assert.match(
       src,
@@ -714,7 +715,7 @@ describe("#52765 m2/m3: a pick ends the bar's edit and its pause; a read landing
       src,
       /async function loadDraft\(r: number, c: number, keepTyping = false\): Promise<void> \{\s*if \(cd\.move\(untrack\(sheet\)\.name, r, c\)\) drawDraft\(\);\s*const cl = proj\.client\(\);\s*(?:\/\/[^\n]*\n\s*)*const token = \+\+latest\.cell;\s*reading = null;\s*if \(!cl \|\| !tooled\(\)\) return;\s*const sheetIdx = untrack\(active\);\s*const asked = cl\.call\("xlsx\.cell", sheetIdx, r, c\)\.then\([\s\S]*?\(\) => null,\s*\);\s*reading = asked;\s*const got = await asked;\s*if \(reading === asked\) reading = null;\s*if \(token !== latest\.cell \|\| proj\.client\(\) !== cl \|\| untrack\(active\) !== sheetIdx \|\| \(cd\.open && cd\.heldKnown\)\) return;\s*(?:\/\/[^\n]*\n\s*)*if \(!got\) \{\s*opening = null;\s*return;\s*\}\s*if \(keepTyping && cd\.heldKnown && cd\.text !== cd\.held\) return;\s*cd\.loaded\(/,
     );
-    const model = readFileSync(resolve(HERE, "../src/deliverables/office/sheetEditorModel.ts"), "utf8");
+    const model = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/sheetEditorModel.ts"), "utf8"), { tr: "" });
     assert.match(model, /else if \(b && !b\.staged\) b\.opened = text;/);
   });
 });
@@ -1426,7 +1427,7 @@ test("#53387 Minor 1: A1's read landing with the tools away, B2 picked: a key ty
 // runs here is the editor's own code.
 
 const refillOf = await (async () => {
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
   const cut = (from, end) => {
     const a = src.indexOf(from);
     const b = src.indexOf(end, a);
@@ -1820,7 +1821,7 @@ describe("#55923: a cell edited before its text is read", () => {
     await ed.flush();
     assert.deepEqual(ed.writes, []);
     ed.dispose();
-    const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
     assert.match(src, /const typed = cd\.dirty;[\s\S]{0,400}?return a && typed \? commitAt/);
   });
 
@@ -1854,7 +1855,7 @@ describe("#55923: a cell edited before its text is read", () => {
   });
 
   test("the editor: Enter waits only for an unread cell, a key never does, and every way out clears what waits", () => {
-    const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
     assert.match(src, /if \(first === undefined && !cd\.heldKnown\) \{\s*opening = \{ r, c \};\s*if \(!reading\) void loadDraft\(r, c, true\);\s*return;\s*\}\s*opening = null;/);
     assert.match(src, /const wanted = opening;\s*opening = null;\s*if \(wanted\?\.r === r && wanted\.c === c && gridKeepsFocus\(\)\) startInline\(r, c\);/);
     assert.match(src, /return !el \|\| el === document\.body \|\| !!grid\?\.contains\(el\);/);
@@ -1880,7 +1881,7 @@ describe("#55923: a cell edited before its text is read", () => {
   });
 
   test("P1: a jump commits before it opens the other sheet, and only another note selected, or another change, jumps", () => {
-    const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
     // The commit reads the sheet in view: before `loadSheet`, in both jumps, and never again once it has switched.
     const jumps = src.match(/void commitDraft\(\);\s*(?:\/\/[^\n]*\n\s*if \(!s\) \{\s*shiftFrom = null;\s*return void setSel\(null\);\s*\}\s*)?const go = \(\) => \{(?:(?!commitDraft|loadSheet)[\s\S])*?\n      \};(?:(?!commitDraft|loadSheet)[\s\S])*?void loadSheet\(s\.index\)\.then\(\(\) => untrack\(active\) === s\.index && [^\n]*? && go\(\)\)/g) ?? [];
     assert.equal(jumps.length, 2);
@@ -1908,7 +1909,7 @@ describe("#55923: a cell edited before its text is read", () => {
   });
 
   test("Review 2b (`#57779`): both jumps scroll through one helper, once, when the row is drawn; whatever comes next forgets it", () => {
-    const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
     // The note's and Compare's, and neither scrolls by itself.
     assert.match(src, /void loadDraft\(at\.r, at\.c\);\s*scrollJumpTo\(at\.r, at\.c\);/);
     assert.match(src, /void loadDraft\(range\.r0, range\.c0\);\s*scrollJumpTo\(range\.r0, range\.c0\);/);
@@ -1951,7 +1952,7 @@ describe("#55923: a cell edited before its text is read", () => {
     plain.erase();
     assert.deepEqual(plain.writes, [{ r: 1, c: 1, text: "" }]);
     plain.dispose();
-    const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
     assert.match(src, /if \(!opening\) clearValues\(\);/);
     assert.match(src, /function clearValues\(\) \{\s*const s = sel\(\);\s*if \(!s \|\| !typable\(\)\) return;\s*opening = null;/, "a range's too");
   });
@@ -2003,7 +2004,7 @@ describe("#55923: a cell edited before its text is read", () => {
     assert.equal(done, true);
     assert.equal(ed.pending(), 1);
     ed.dispose();
-    const src = readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8");
+    const src = asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/SpreadsheetEditor.tsx"), "utf8"), { tr: "" });
     assert.match(src, /while \(cd\.dirty && !cd\.heldKnown && reading\) await reading;\s*await draftStage\.now\(\);/);
     // `deliverables-uux-wiring` pins the line after it.
     assert.match(src, /if \(cd\.dirty && cd\.text === cd\.held\) return void props\.api\.draft\?\.\(true\);\s*props\.api\.draft\?\.\(cd\.text !== cd\.held\);/);

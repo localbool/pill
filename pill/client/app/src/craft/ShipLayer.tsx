@@ -19,6 +19,8 @@ import { homePlace, nod } from "./rail";
 import { the, useRowsLoaded } from "../sync";
 import { go, place } from "../route";
 import { str } from "../ui";
+import "../i18n/catalogs/en/platform";
+import { t } from "../i18n/t";
 
 export interface Ship {
   id: string;
@@ -142,7 +144,7 @@ function Card(s: Ship): JSX.Element {
           <canvas ref={(el) => queueMicrotask(() => mount(el))} aria-hidden="true" style={{ width: `${SIZE}px`, height: `${SIZE}px` }} />
         </Show>
         <span class="cft-2">
-          <span>Shipped</span>
+          <span>{t("platform.ship.shipped")}</span>
           <b>{s.title}</b>
         </span>
       </button>

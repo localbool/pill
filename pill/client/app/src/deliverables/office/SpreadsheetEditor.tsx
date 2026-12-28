@@ -186,6 +186,8 @@ import {
 import { sharedOfficeWasm } from "./wasmClient";
 import { stepMatch } from "../findInFile";
 import { compareTarget, selectorKey } from "../compareMark";
+import "../../i18n/catalogs/en/deliverables";
+import { t as tr } from "../../i18n/t";
 import "./css/sheet.css";
 import "./css/sheet-po2b.css";
 import "./sheets-parity.css";
@@ -206,34 +208,35 @@ const STATS_RUNS_MOST = 50;
 const MINMAX_MOST = 500;
 /** Rows read at most so a view filter knows what it hides; rows under the filter past them are never written. */
 const FILTER_ROWS_MOST = 5_000;
+const cellsWord = (n: number): string => tr(n === 1 ? "deliverables.sheet.cellOne" : "deliverables.sheet.cellMany", { n: n.toLocaleString("en-US") });
+const skippedWord = (n: number): string => tr("deliverables.sheet.skipped", { n: n.toLocaleString("en-US") });
 const SHEET_WORDS = {
-  hiddenRows: "Rows hidden by the filter · Clear filter to delete them",
-  busy: "Applying the last edit · Try again",
-  discardAsk: "Drop your unsaved edits?",
-  pasteKeys: (mac: boolean) => `Paste with ${mac ? "⌘V" : "Ctrl+V"}`,
-  copyFailed: "Couldn't reach the clipboard",
-  sortFiltered: "Clear filters to sort",
-  sortEmpty: "Select a cell in the data to sort",
-  sortMoreRows: "Show more rows to sort all of it",
-  limit: `Limit · ${MAX_FILL_CELLS.toLocaleString("en-US")} cells`,
-  hiddenTarget: "Rows hidden by the filter · Clear filters to write here",
-  decimalsKept: "Decimals · This cell's format is kept as it is",
-  sortFormats: "Rows formatted differently · Sort keeps formats in place, so it would split them",
-  fillMerged: "Merged cells in the way · Unmerge them to fill",
-  replacedNone: "Replace · nothing to change",
-  replaced: (n: number, skipped = 0) => `Replaced · ${n.toLocaleString("en-US")} ${n === 1 ? "cell" : "cells"}${skipped ? ` · ${skipped.toLocaleString("en-US")} skipped` : ""}`,
+  get hiddenRows() { return tr("deliverables.sheet.hiddenRows"); },
+  get busy() { return tr("deliverables.sheet.busy"); },
+  get discardAsk() { return tr("deliverables.save.dropYourUnsavedEdits"); },
+  pasteKeys: (mac: boolean) => tr("deliverables.sheet.pasteKeys", { keys: mac ? "⌘V" : "Ctrl+V" }),
+  get copyFailed() { return tr("deliverables.sheet.copyFailed"); },
+  get sortFiltered() { return tr("deliverables.sheet.sortFiltered"); },
+  get sortEmpty() { return tr("deliverables.sheet.sortEmpty"); },
+  get sortMoreRows() { return tr("deliverables.sheet.sortMoreRows"); },
+  get limit() { return tr("deliverables.sheet.limit", { n: MAX_FILL_CELLS.toLocaleString("en-US") }); },
+  get hiddenTarget() { return tr("deliverables.sheet.hiddenTarget"); },
+  get decimalsKept() { return tr("deliverables.sheet.decimalsKept"); },
+  get sortFormats() { return tr("deliverables.sheet.sortFormats"); },
+  get fillMerged() { return tr("deliverables.sheet.fillMerged"); },
+  get replacedNone() { return tr("deliverables.sheet.replacedNone"); },
+  replaced: (n: number, skipped = 0): string => [tr("deliverables.sheet.replaced", { cells: cellsWord(n) }), ...(skipped ? [skippedWord(skipped)] : [])].join(" · "),
   // Each cause said once, in this order (Review 2 nit): what kept the cells is never guessed at as one.
-  replaceSkipped: (n: number, why: readonly SkipWhy[]) => `Replace · ${n.toLocaleString("en-US")} skipped · ${why.map((w) => SKIP_WHY[w]).join(" · ")}`,
+  replaceSkipped: (n: number, why: readonly SkipWhy[]): string => tr("deliverables.sheet.replaceKept", { skipped: skippedWord(n), why: why.map((w) => tr(`deliverables.sheet.why.${w}`)).join(" · ") }),
   // Replace all over a search that has not read every sheet (Review 1 M4a): what it did, and that the rest is still to do.
-  replacedPartial: (n: number, skipped = 0) => `Replaced · ${n.toLocaleString("en-US")} ${n === 1 ? "cell" : "cells"}${skipped ? ` · ${skipped.toLocaleString("en-US")} skipped` : ""} · Search unfinished · Replace all again`,
-  replaceUnfinished: "Replace · nothing found yet · Search unfinished · Try again",
+  replacedPartial: (n: number, skipped = 0): string => `${SHEET_WORDS.replaced(n, skipped)}${SHEET_WORDS.unfinishedTail}`,
+  get replaceUnfinished() { return tr("deliverables.sheet.replaceUnfinished"); },
   // A search that has not read every sheet, its matches all kept or unchanged (Wave 5C m3): the rest is still to do.
-  unfinishedTail: " · Search unfinished · Replace all again",
-  sortNumbers: "Some numbers can't be read for sorting",
+  get unfinishedTail(): string { return ` · ${tr("deliverables.sheet.unfinished")}`; },
+  get sortNumbers() { return tr("deliverables.sheet.sortNumbers"); },
 } as const;
 /** What keeps a found cell from Replace: a formatted number, a formula with Formulas off, a cell changed since it was found, one not read. */
 type SkipWhy = "formatted" | "formula" | "changed" | "unread";
-const SKIP_WHY: Readonly<Record<SkipWhy, string>> = { formatted: "formatted", formula: "formula", changed: "changed since found", unread: "unreadable" };
 const SKIP_ORDER: readonly SkipWhy[] = ["formatted", "formula", "changed", "unread"];
 /** The platform's modifier: the menus show ⌘ on a Mac and an iPad, Ctrl elsewhere. */
 const MAC = typeof navigator !== "undefined" && /Mac|iP(hone|ad|od)/.test(navigator.platform || navigator.userAgent);
@@ -429,9 +432,9 @@ function holdsAlong(cell: HTMLElement, table: HTMLElement, frozen: { rows: numbe
 /** How far a cell's list hangs from its button, and stays in from the window's edges, px. */
 const [LIST_GAP, LIST_EDGE] = [4, 8];
 const VALIGNS = [
-  { id: "v-top", label: "Top", icon: "i-v-top" },
-  { id: "v-center", label: "Middle", icon: "i-v-center" },
-  { id: "v-bottom", label: "Bottom", icon: "i-v-bottom" },
+  { id: "v-top", get label() { return tr("deliverables.ed.top"); }, icon: "i-v-top" },
+  { id: "v-center", get label() { return tr("deliverables.ed.middle"); }, icon: "i-v-center" },
+  { id: "v-bottom", get label() { return tr("deliverables.ed.bottom"); }, icon: "i-v-bottom" },
 ] as const;
 
 /**
@@ -660,7 +663,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       if (why) fail(new Error(why));
       return false;
     }
-    if (info.kind !== "xlsx" || !info.xlsx) throw new Error("This file isn't a workbook");
+    if (info.kind !== "xlsx" || !info.xlsx) throw new Error(tr("deliverables.sheet.notWorkbook"));
     const c = proj.client();
     if (c && !listening) {
       listening = true;
@@ -684,7 +687,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const want = untrack(activeName);
     const pick = shown.find((s) => s.name === want) ?? (firstOpen ? shown.find((s) => s.index === info.xlsx!.active) : undefined) ?? shown[0];
     firstOpen = false;
-    if (!pick) throw new Error("This workbook has no sheet to show");
+    if (!pick) throw new Error(tr("deliverables.sheet.noSheet"));
     setActiveName(pick.name);
     await loadSheet(pick.index);
     setPhase("ready");
@@ -1054,7 +1057,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
 
   /** What a list rule says of an entry it refuses: its own title and message, else a short summary. */
   const refusalText = (ref: { title?: string; message: string }) => {
-    const message = ref.message.trim() || "Not a value of this cell's list";
+    const message = ref.message.trim() || tr("deliverables.sheet.notInList");
     return ref.title?.trim() ? `${ref.title.trim()} · ${message}` : message;
   };
 
@@ -2064,7 +2067,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const total = (t.r1 - t.r0 + 1) * (t.c1 - t.c0 + 1) - srcCount;
     if (total <= 0) return;
     if (total > MAX_FILL_CELLS || srcCount > MAX_FILL_CELLS) {
-      props.api.say(`Fill limit · ${MAX_FILL_CELLS.toLocaleString("en-US")} cells`);
+      props.api.say(tr("deliverables.sheet.fillLimit", { n: MAX_FILL_CELLS.toLocaleString("en-US") }));
       return;
     }
     const index = active();
@@ -2121,7 +2124,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     if (ops.length === 0) return;
     // Formats ride on the values: a formatted fill can pass the edit session's own cap (Review 1 M2c), named as a fill's.
     if (ops.length > SESSION_MOST_OPS) {
-      props.api.say(`Fill limit · ${MAX_FILL_CELLS.toLocaleString("en-US")} cells`);
+      props.api.say(tr("deliverables.sheet.fillLimit", { n: MAX_FILL_CELLS.toLocaleString("en-US") }));
       return;
     }
     if (await stage(`Fill ${a1Of(t.r0, t.c0, t.r1, t.c1)}`, ops)) void pick(t);
@@ -2822,7 +2825,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       props.api.say(SHEET_WORDS.hiddenTarget);
       return;
     }
-    const label = BORDER_PRESETS.find((b) => b.id === preset)?.label ?? "Borders";
+    const label = BORDER_PRESETS.find((b) => b.id === preset)?.label ?? tr("deliverables.sheet.borders");
     void stage(label, borderOps(sheet().name, r, preset, untrack(borderWeight)));
   }
 
@@ -3080,7 +3083,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         <button
           type="button"
           class={["dlv-marker", { "is-selected": props.selectedNoteId === n.id, "is-draft": n.batch_state === "draft" }]}
-          aria-label={`Note ${n.number}`}
+          aria-label={tr("deliverables.note.numbered", { n: String(n.number) })}
           onClick={(e) => {
             e.stopPropagation();
             props.onNoteSelect(n.id);
@@ -3980,7 +3983,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   );
   /** The hint, under the field it belongs to (over it near the foot of what is seen). */
   const hintList = () => (
-    <div ref={(el: HTMLDivElement) => (hintEl = el)} id={hintId} class="dlv-ss-hint" role="listbox" aria-label="Functions">
+    <div ref={(el: HTMLDivElement) => (hintEl = el)} id={hintId} class="dlv-ss-hint" role="listbox" aria-label={tr("deliverables.sheet.functions")}>
       <For each={hints()}>
         {(h, i) => (
           <div
@@ -4023,7 +4026,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const px = untrack(sizes).get(name)?.[kind === "col" ? "cols" : "rows"].get(i);
     if (px === undefined) return;
     const ops = kind === "col" ? colWidthOps(name, i, px) : rowHeightOps(name, i, px);
-    const label = kind === "col" ? `Column ${colName(i)} width` : `Row ${i + 1} height`;
+    const label = kind === "col" ? tr("deliverables.sheet.columnWidth", { name: colName(i) }) : tr("deliverables.sheet.rowHeight", { n: String(i + 1) });
     void stage(label, ops).then((ok) => {
       if (ok) setSize(kind, i, null, name);
     });
@@ -4501,16 +4504,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   const readOnlyTools = () => (
     <>
       <Menu onAction={(v: string) => runFromMenu(v)} onCheckedChange={(_on: boolean, d: { value: string }) => runFromMenu(d.value)}>
-        <MenuTrigger class="dlv-tool dlv-sheet-viewmenu" aria-label="View" title="View">
-          <span>View</span>
+        <MenuTrigger class="dlv-tool dlv-sheet-viewmenu" aria-label={tr("deliverables.viewWord")} title={tr("deliverables.viewWord")}>
+          <span>{tr("deliverables.viewWord")}</span>
           <Ic i="i-down" />
         </MenuTrigger>
-        <MenuContent class="pop upop dlv-menu dlv-mb-pop" side={phone() ? "top" : "bottom"} align="start" sideOffset={4} collisionPadding={8} aria-label="View">
+        <MenuContent class="pop upop dlv-menu dlv-mb-pop" side={phone() ? "top" : "bottom"} align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.viewWord")}>
           {menuBody(SHEET_MENUS.find((m) => m.id === "view")?.items ?? [])}
         </MenuContent>
       </Menu>
       <ToolSep />
-      <IconTool icon="i-copy" label="Copy" keys="Meta+C Control+C" disabled={!sel()} onClick={() => run("copy")} />
+      <IconTool icon="i-copy" label={tr("deliverables.copy")} keys="Meta+C Control+C" disabled={!sel()} onClick={() => run("copy")} />
     </>
   );
 
@@ -4518,12 +4521,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     <div class="dlv-sheet dlv-office-sheet" data-kind="xlsx" data-editing={tooled() ? "on" : undefined} data-find-mobile={frOpen() && mobileFind() ? "true" : undefined}>
       <Show when={phase() === "error"}>
         <p class="dlv-state" role="alert">
-          {error() || "This file couldn't be opened"}
+          {error() || tr("deliverables.office.couldNotOpen")}
         </p>
       </Show>
       <Show when={phase() === "opening"}>
         <p class="dlv-state" role="status">
-          Opening
+          {tr("deliverables.bar.opening")}
         </p>
       </Show>
 
@@ -4536,7 +4539,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               keys between its menus (`Menubar`); on a narrow screen it folds into the toolbar's Menus button. */}
           <div class="dlv-sheet-chrome" data-readonly-chrome={chromeEdit() ? undefined : "true"}>
             <Show when={chromeEdit() && !phone()}>
-            <Menubar class="dlv-sheet-menubar" aria-label="Sheet menus">
+            <Menubar class="dlv-sheet-menubar" aria-label={tr("deliverables.sheet.menus")}>
               <For each={SHEET_MENUS}>
                 {(m) => (
                   <Menu onAction={(v: string) => runFromMenu(v)} onCheckedChange={(_on: boolean, d: { value: string }) => runFromMenu(d.value)}>
@@ -4550,13 +4553,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </Menubar>
             </Show>
           <StripHome foot={phone()}>
-          <div class="dlv-office-tools dlv-sheet-tools" role="toolbar" aria-label="Sheet tools" data-scroll-x data-strip="" ref={(el) => setStripEl(el)}>
+          <div class="dlv-office-tools dlv-sheet-tools" role="toolbar" aria-label={tr("deliverables.sheet.tools")} data-scroll-x data-strip="" ref={(el) => setStripEl(el)}>
             <Show when={chromeEdit()} fallback={readOnlyTools()}>
             {/* On a narrow screen the menu bar is one Menus button: its menus drill in place, one column at a time with
                 `‹ Menus` back, never a submenu hung past the screen's edge (Step 3 V1). */}
             <FoldedMenus
               menus={SHEET_MENUS}
-              label="Menus"
+              label={tr("deliverables.ed.menus")}
               triggerClass="dlv-tool is-icon dlv-mb-compact"
               glyph={<Ic i="i-menu" />}
               contentClass="pop upop dlv-menu dlv-mb-pop dlv-mb-drill"
@@ -4584,18 +4587,18 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             <ToolSep class="dlv-mb-compact-sep" />
             {/* Undo, Redo and Save (OfficeView's): this strip's lead, never a row of their own over it. */}
             {props.strip?.lead()}
-            <ToolGroup label="Number" class="dlv-wide-only">
+            <ToolGroup label={tr("deliverables.ed.number")} class="dlv-wide-only">
               {/* `$` and `%` are what every spreadsheet's toolbar shows for these two: the figures are the icon. */}
-              <button type="button" class="dlv-tool is-icon dlv-tool-glyph" aria-label="Format as currency" title="Format as currency" disabled={off()} onClick={() => format({ number_format: CURRENCY_FORMAT }, "Currency")}>
+              <button type="button" class="dlv-tool is-icon dlv-tool-glyph" aria-label={tr("deliverables.sheet.asCurrency")} title={tr("deliverables.sheet.asCurrency")} disabled={off()} onClick={() => format({ number_format: CURRENCY_FORMAT }, "Currency")}>
                 <span aria-hidden="true">$</span>
               </button>
-              <button type="button" class="dlv-tool is-icon dlv-tool-glyph" aria-label="Format as percent" title="Format as percent" disabled={off()} onClick={() => format({ number_format: PERCENT_FORMAT }, "Percent")}>
+              <button type="button" class="dlv-tool is-icon dlv-tool-glyph" aria-label={tr("deliverables.sheet.asPercent")} title={tr("deliverables.sheet.asPercent")} disabled={off()} onClick={() => format({ number_format: PERCENT_FORMAT }, "Percent")}>
                 <span aria-hidden="true">%</span>
               </button>
-              <button type="button" class="dlv-tool is-icon" aria-label="Decrease decimal places" title="Decrease decimal places" disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(-1)}>
+              <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.ed.decreaseDecimalPlaces")} title={tr("deliverables.ed.decreaseDecimalPlaces")} disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(-1)}>
                 <Ic i="i-dec-less" />
               </button>
-              <button type="button" class="dlv-tool is-icon" aria-label="Increase decimal places" title="Increase decimal places" disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(1)}>
+              <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.ed.increaseDecimalPlaces")} title={tr("deliverables.ed.increaseDecimalPlaces")} disabled={off() || !numericActive()} onClick={() => stepDecimalsBy(1)}>
                 <Ic i="i-dec-more" />
               </button>
             </ToolGroup>
@@ -4606,11 +4609,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               }}
             >
               {/* "123" is how a sheet says number format everywhere: the one tool of the row that keeps its figures. */}
-              <MenuTrigger class="dlv-tool dlv-sheet-numfmt" aria-label="Number format" title="Number format" disabled={off()}>
+              <MenuTrigger class="dlv-tool dlv-sheet-numfmt" aria-label={tr("deliverables.sheet.numberFormat")} title={tr("deliverables.sheet.numberFormat")} disabled={off()}>
                 <span>123</span>
                 <Ic i="i-down" />
               </MenuTrigger>
-              <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Number format">
+              <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.numberFormat")}>
                 <MenuGroup class="dlv-mi-group">
                   <For each={FORMAT_CHOICES}>
                     {(f) => (
@@ -4637,13 +4640,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             <ToolSep />
             {/* Iter 2C: the font in force, read back from the file (the cell's own, else the workbook's default), and set
                 on the selection. Its name and size stay at every width: the two word tools after the number format. */}
-            <ToolGroup label="Font" class="dlv-sheet-fontgroup">
+            <ToolGroup label={tr("deliverables.ed.font")} class="dlv-sheet-fontgroup">
               <Menu>
-                <MenuTrigger class="dlv-tool dlv-sheet-font" aria-label={selFont().family ? `Font, ${selFont().family}` : "Font"} title="Font" disabled={off()}>
-                  <span class="dlv-sheet-font-w">{selFont().family ?? "Font"}</span>
+                <MenuTrigger class="dlv-tool dlv-sheet-font" aria-label={selFont().family ? tr("deliverables.ed.fontIs", { name: selFont().family! }) : tr("deliverables.ed.font")} title={tr("deliverables.ed.font")} disabled={off()}>
+                  <span class="dlv-sheet-font-w">{selFont().family ?? tr("deliverables.ed.font")}</span>
                   <Ic i="i-down" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Font">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.ed.font")}>
                   <MenuRadioGroup value={selFont().family ?? ""} onValueChange={(v: string) => !off() && setFontFamily(v)}>
                     <For each={OFFICE_FONT_CHOICES}>
                       {(f) => (
@@ -4663,11 +4666,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 </MenuContent>
               </Menu>
               <Menu>
-                <MenuTrigger class="dlv-tool dlv-sheet-size" aria-label={selFont().sizePt ? `Font size, ${selFont().sizePt}` : "Font size"} title="Font size" disabled={off()}>
+                <MenuTrigger class="dlv-tool dlv-sheet-size" aria-label={selFont().sizePt ? tr("deliverables.sheet.fontSizeIs", { size: String(selFont().sizePt) }) : tr("deliverables.ed.fontSize")} title={tr("deliverables.ed.fontSize")} disabled={off()}>
                   <span class="dlv-sheet-size-w">{selFont().sizePt ?? "–"}</span>
                   <Ic i="i-down" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-sheet-size-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Font size">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-sheet-size-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.ed.fontSize")}>
                   <MenuRadioGroup value={selFont().sizePt === null ? "" : String(selFont().sizePt)} onValueChange={(v: string) => !off() && setFontSize(Number(v))}>
                     <For each={SHEET_FONT_SIZES}>
                       {(pt) => (
@@ -4684,37 +4687,37 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </MenuRadioGroup>
                 </MenuContent>
               </Menu>
-              <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label="Decrease font size" title="Decrease font size" disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, -1))}>
+              <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label={tr("deliverables.ed.decreaseFontSize")} title={tr("deliverables.ed.decreaseFontSize")} disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, -1))}>
                 <Ic i="i-font-less" />
               </button>
-              <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label="Increase font size" title="Increase font size" disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, 1))}>
+              <button type="button" class="dlv-tool is-icon dlv-wide-only" aria-label={tr("deliverables.ed.increaseFontSize")} title={tr("deliverables.ed.increaseFontSize")} disabled={off()} onClick={() => setFontSize(stepSheetFont(selFont().sizePt, 1))}>
                 <Ic i="i-font-more" />
               </button>
             </ToolGroup>
             <ToolSep />
-            <ToolGroup label="Text">
-              <Toggle class="dlv-tool is-icon" aria-label="Bold" title="Bold" disabled={off()} pressed={isBold(selCss())} onPressedChange={(on: boolean) => format({ bold: on }, "Bold")}>
+            <ToolGroup label={tr("deliverables.ed.text")}>
+              <Toggle class="dlv-tool is-icon" aria-label={tr("deliverables.ed.bold")} title={tr("deliverables.ed.bold")} disabled={off()} pressed={isBold(selCss())} onPressedChange={(on: boolean) => format({ bold: on }, "Bold")}>
                 <Ic i="i-bold" />
               </Toggle>
-              <Toggle class="dlv-tool is-icon" aria-label="Italic" title="Italic" disabled={off()} pressed={selCss()?.fontStyle === "italic"} onPressedChange={(on: boolean) => format({ italic: on }, "Italic")}>
+              <Toggle class="dlv-tool is-icon" aria-label={tr("deliverables.ed.italic")} title={tr("deliverables.ed.italic")} disabled={off()} pressed={selCss()?.fontStyle === "italic"} onPressedChange={(on: boolean) => format({ italic: on }, "Italic")}>
                 <Ic i="i-italic" />
               </Toggle>
-              <Toggle class="dlv-tool is-icon" aria-label="Underline" title="Underline" disabled={off()} pressed={String(selCss()?.textDecoration ?? "").includes("underline")} onPressedChange={(on: boolean) => format({ underline: on }, "Underline")}>
+              <Toggle class="dlv-tool is-icon" aria-label={tr("deliverables.ed.underline")} title={tr("deliverables.ed.underline")} disabled={off()} pressed={String(selCss()?.textDecoration ?? "").includes("underline")} onPressedChange={(on: boolean) => format({ underline: on }, "Underline")}>
                 <Ic i="i-underline" />
               </Toggle>
-              <Toggle class="dlv-tool is-icon" aria-label="Strikethrough" title="Strikethrough" disabled={off()} pressed={strikeOf(selCss())} onPressedChange={(on: boolean) => format({ strike: on }, "Strikethrough")}>
+              <Toggle class="dlv-tool is-icon" aria-label={tr("deliverables.ed.strikethrough")} title={tr("deliverables.ed.strikethrough")} disabled={off()} pressed={strikeOf(selCss())} onPressedChange={(on: boolean) => format({ strike: on }, "Strikethrough")}>
                 <Ic i="i-strike" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
             {/* A colour tool is its glyph over a bar of the colour in force; a press on it opens the system's picker. */}
-            <ToolGroup label="Colour">
-              <label class={["dlv-tool is-icon dlv-color", { "is-off": off() }]} title="Text colour">
+            <ToolGroup label={tr("deliverables.sheet.colour")}>
+              <label class={["dlv-tool is-icon dlv-color", { "is-off": off() }]} title={tr("deliverables.sheet.textColour")}>
                 <Ic i="i-ink" />
                 <span class="dlv-color-bar" aria-hidden="true" style={{ background: colorInput(selCss()?.color, "#121311") }} />
                 <input
                   type="color"
-                  aria-label="Text colour"
+                  aria-label={tr("deliverables.sheet.textColour")}
                   disabled={off()}
                   value={colorInput(selCss()?.color, "#121311")}
                   onChange={(e) => {
@@ -4723,12 +4726,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   }}
                 />
               </label>
-              <label class={["dlv-tool is-icon dlv-color", { "is-off": off() }]} title="Fill colour">
+              <label class={["dlv-tool is-icon dlv-color", { "is-off": off() }]} title={tr("deliverables.sheet.fillColour")}>
                 <Ic i="i-fill" />
                 <span class="dlv-color-bar" aria-hidden="true" style={{ background: fillOf(selCss()) ?? "#ffffff" }} />
                 <input
                   type="color"
-                  aria-label="Fill colour"
+                  aria-label={tr("deliverables.sheet.fillColour")}
                   disabled={off()}
                   value={fillOf(selCss()) ?? "#ffffff"}
                   onChange={(e) => {
@@ -4741,17 +4744,17 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             <ToolSep />
             {/* Iter 2C: the cells' borders (a preset at a line weight) and Merge, pressed while the selection meets a
                 merged range (a press then unmerges it). */}
-            <ToolGroup label="Cells">
+            <ToolGroup label={tr("deliverables.ed.cells")}>
               <Menu
                 onAction={(v: string) => {
                   if (v.startsWith("border-")) setBorders(v.slice(7) as BorderPreset);
                 }}
               >
-                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-sheet-borders" aria-label="Borders" title="Borders" disabled={off()} data-on={Object.values(bordersOf(selCss())).some(Boolean) ? "" : undefined}>
+                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-sheet-borders" aria-label={tr("deliverables.sheet.borders")} title={tr("deliverables.sheet.borders")} disabled={off()} data-on={Object.values(bordersOf(selCss())).some(Boolean) ? "" : undefined}>
                   <Ic i="i-border-all" />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Borders">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.borders")}>
                   <MenuGroup class="dlv-mi-group">
                     <For each={BORDER_PRESETS}>
                       {(b) => (
@@ -4765,9 +4768,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     </For>
                   </MenuGroup>
                   <MenuGroup class="dlv-mi-group">
-                    <MenuGroupLabel class="dlv-mi-label">Line</MenuGroupLabel>
+                    <MenuGroupLabel class="dlv-mi-label">{tr("deliverables.ed.line")}</MenuGroupLabel>
                     <MenuRadioGroup value={`w-${borderWeight()}`} onValueChange={(v: string) => setBorderWeight(v === "w-medium" ? "medium" : "thin")}>
-                      <For each={[{ id: "w-thin", label: "Thin" }, { id: "w-medium", label: "Medium" }] as const}>
+                      <For each={[{ id: "w-thin", label: tr("deliverables.sheet.thin") }, { id: "w-medium", label: tr("deliverables.sheet.medium") }] as const}>
                         {(w) => (
                           <MenuRadioItem class="mi dlv-mi" value={w.id} closeOnSelect={false}>
                             <span class="dlv-mi-ck" aria-hidden="true">
@@ -4784,13 +4787,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </MenuGroup>
                 </MenuContent>
               </Menu>
-              <Toggle class="dlv-tool is-icon dlv-sheet-merge" aria-label={mergedHere() ? "Unmerge cells" : "Merge cells"} title={mergedHere() ? "Unmerge cells" : "Merge cells"} disabled={!enabledOf("merge")} pressed={mergedHere()} onPressedChange={() => toggleMerge()}>
+              <Toggle class="dlv-tool is-icon dlv-sheet-merge" aria-label={mergedHere() ? tr("deliverables.sheet.unmerge") : tr("deliverables.ed.mergeCells")} title={mergedHere() ? tr("deliverables.sheet.unmerge") : tr("deliverables.ed.mergeCells")} disabled={!enabledOf("merge")} pressed={mergedHere()} onPressedChange={() => toggleMerge()}>
                 <Ic i="i-merge" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
-            <ToolGroup label="Alignment">
-              <For each={[{ id: "left", label: "Align left", icon: "i-al-l" }, { id: "center", label: "Center", icon: "i-al-c" }, { id: "right", label: "Align right", icon: "i-al-r" }] as const}>
+            <ToolGroup label={tr("deliverables.ed.alignment")}>
+              <For each={[{ id: "left", label: tr("deliverables.sheet.alignLeft"), icon: "i-al-l" }, { id: "center", label: tr("deliverables.ed.center"), icon: "i-al-c" }, { id: "right", label: tr("deliverables.sheet.alignRight"), icon: "i-al-r" }] as const}>
                 {(a) => (
                   <Toggle class="dlv-tool is-icon" aria-label={a.label} title={a.label} disabled={off()} pressed={align() === a.id} onPressedChange={(on: boolean) => format({ horizontal: on ? a.id : "general" }, a.label)}>
                     <Ic i={a.icon} />
@@ -4798,11 +4801,11 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 )}
               </For>
               <Menu onAction={(v: string) => runFromMenu(v)}>
-                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-wide-only" aria-label="Vertical align" title="Vertical align" disabled={off()}>
+                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop dlv-wide-only" aria-label={tr("deliverables.sheet.verticalAlign")} title={tr("deliverables.sheet.verticalAlign")} disabled={off()}>
                   <Ic i={VALIGNS.find((v) => v.id === `v-${valign()}`)?.icon ?? "i-v-bottom"} />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Vertical align">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.verticalAlign")}>
                   <For each={VALIGNS}>
                     {(v) => (
                       <MenuItem class="mi dlv-mi" value={v.id} aria-current={valign() === v.id.slice(2) ? "true" : undefined}>
@@ -4815,24 +4818,24 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </For>
                 </MenuContent>
               </Menu>
-              <Toggle class="dlv-tool is-icon dlv-wide-only" aria-label="Wrap text" title="Wrap text" disabled={off()} pressed={wrapped()} onPressedChange={(on: boolean) => format({ wrap_text: on }, "Wrapping")}>
+              <Toggle class="dlv-tool is-icon dlv-wide-only" aria-label={tr("deliverables.sheet.wrapText")} title={tr("deliverables.sheet.wrapText")} disabled={off()} pressed={wrapped()} onPressedChange={(on: boolean) => format({ wrap_text: on }, "Wrapping")}>
                 <Ic i="i-wrap" />
               </Toggle>
             </ToolGroup>
             <ToolSep />
-            <ToolGroup label="Data" class="dlv-wide-only">
-              <button type="button" class="dlv-tool is-icon" aria-label="Sort A to Z" title="Sort A → Z" disabled={off()} onClick={() => run("sort-asc")}>
+            <ToolGroup label={tr("deliverables.ed.data")} class="dlv-wide-only">
+              <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.sheet.sortAToZ")} title={tr("deliverables.ed.sortAsc")} disabled={off()} onClick={() => run("sort-asc")}>
                 <Ic i="i-sort-asc" />
               </button>
-              <button type="button" class="dlv-tool is-icon" aria-label="Sort Z to A" title="Sort Z → A" disabled={off()} onClick={() => run("sort-desc")}>
+              <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.sheet.sortZToA")} title={tr("deliverables.ed.sortDesc")} disabled={off()} onClick={() => run("sort-desc")}>
                 <Ic i="i-sort-desc" />
               </button>
               <Menu onAction={(fn: string) => quickFunction(fn as QuickFunction)}>
-                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop" aria-label="Functions" title="Functions" disabled={off()}>
+                <MenuTrigger class="dlv-tool is-icon dlv-tool-drop" aria-label={tr("deliverables.sheet.functions")} title={tr("deliverables.sheet.functions")} disabled={off()}>
                   <Ic i="i-sigma" />
                   <Ic i="i-down" class="ic dlv-drop-i" />
                 </MenuTrigger>
-                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Functions">
+                <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.functions")}>
                   <For each={QUICK_FUNCTIONS}>
                     {(fn) => (
                       <MenuItem class="mi dlv-mi dlv-mi-fn" value={fn}>
@@ -4848,10 +4851,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 if (!off()) structure(v as StructureAction);
               }}
             >
-              <MenuTrigger class="dlv-tool is-icon dlv-wide-only" aria-label="Rows and columns" title="Rows and columns">
+              <MenuTrigger class="dlv-tool is-icon dlv-wide-only" aria-label={tr("deliverables.grid.rowsAndColumns")} title={tr("deliverables.grid.rowsAndColumns")}>
                 <Ic i="i-grid-add" />
               </MenuTrigger>
-              <MenuContent class="pop upop dlv-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label="Rows and columns">
+              <MenuContent class="pop upop dlv-menu" side="bottom" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.grid.rowsAndColumns")}>
                 <For each={STRUCTURE_ACTIONS.filter((a) => structureAllowed(a.id, shape()))}>
                   {(a) => (
                     <MenuItem class="mi" value={a.id}>
@@ -4870,8 +4873,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 type="search"
                 autocorrect="off"
                 spellcheck="false"
-                aria-label="Find in sheet"
-                placeholder="Find"
+                aria-label={tr("deliverables.ed.findInSheet")}
+                placeholder={tr("deliverables.bar.find")}
                 enterkeyhint="search"
                 value={query()}
                 onInput={(e) => {
@@ -4899,7 +4902,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </div>
             {/* A proposal, an older revision or a file this person may only read: said once, as a quiet token. */}
             <Show when={!chromeEdit() && !props.strip?.viewOnlyWhy?.()}>
-              <span class="dlv-view-only">View only</span>
+              <span class="dlv-view-only">{tr("deliverables.grid.viewOnly")}</span>
             </Show>
             {props.strip?.trail()}
           </div>
@@ -4913,7 +4916,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </span>
             <input
               class="dlv-input"
-              aria-label="Cell contents"
+              aria-label={tr("deliverables.grid.cellContents")}
               value={draft()}
               disabled={!sel()}
               readonly={!typable()}
@@ -4964,7 +4967,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               findClass="dlv-ss-find"
               inputClass="dlv-ss-find-q"
               countClass="dlv-ss-find-n"
-              label="Find and replace"
+              label={tr("deliverables.ed.findAndReplace")}
               inputRef={(el) => (frInput = el)}
               query={query()}
               onQuery={(q) => {
@@ -4984,16 +4987,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               onNext={() => void runFind(1).catch(fail)}
               onClose={closeFindReplace}
               checks={[
-                { id: "case", label: "Match case", checked: frOpts().matchCase, set: (on) => (setFrOpts({ ...frOpts(), matchCase: on }), refind()) },
-                { id: "whole", label: "Entire cell", checked: frOpts().whole, set: (on) => (setFrOpts({ ...frOpts(), whole: on }), refind()) },
-                { id: "formulas", label: "Formulas", checked: frOpts().formulas, set: (on) => (setFrOpts({ ...frOpts(), formulas: on }), refind()) },
+                { id: "case", label: tr("deliverables.ed.matchCase"), checked: frOpts().matchCase, set: (on) => (setFrOpts({ ...frOpts(), matchCase: on }), refind()) },
+                { id: "whole", label: tr("deliverables.sheet.entireCell"), checked: frOpts().whole, set: (on) => (setFrOpts({ ...frOpts(), whole: on }), refind()) },
+                { id: "formulas", label: tr("deliverables.sheet.formulas"), checked: frOpts().formulas, set: (on) => (setFrOpts({ ...frOpts(), formulas: on }), refind()) },
               ]}
               radio={{
-                label: "Search in",
+                label: tr("deliverables.sheet.searchIn"),
                 value: frScope(),
                 items: [
-                  { id: "sheet", label: "This sheet" },
-                  { id: "all", label: "All sheets" },
+                  { id: "sheet", label: tr("deliverables.sheet.thisSheet") },
+                  { id: "all", label: tr("deliverables.sheet.allSheets") },
                 ],
                 set: (v) => {
                   if (v !== "sheet" && v !== "all") return;
@@ -5026,7 +5029,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
         </Show>
         <Show when={frOpen() && ownsFindReplace() && !mobileFind()}>
           <div class="dlv-ss-find-anchor">
-            <div class="dlv-ss-find" role="dialog" aria-label="Find and replace" onKeyDown={(e: KeyboardEvent) => {
+            <div class="dlv-ss-find" role="dialog" aria-label={tr("deliverables.ed.findAndReplace")} onKeyDown={(e: KeyboardEvent) => {
               // An Escape that cancels an input method's word keeps the panel open (Review 2 R3).
               if (e.isComposing || e.keyCode === 229) return;
               if (findKeys(e)) return;
@@ -5044,8 +5047,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   autocomplete="off"
                   autocorrect="off"
                   spellcheck="false"
-                  aria-label="Find"
-                  placeholder="Find"
+                  aria-label={tr("deliverables.bar.find")}
+                  placeholder={tr("deliverables.bar.find")}
                   enterkeyhint="search"
                   value={query()}
                   onInput={(e) => {
@@ -5063,13 +5066,13 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 <span class="dlv-ss-find-n" role="status" aria-live="polite">
                   {frCount()}
                 </span>
-                <button type="button" class="dlv-tool is-icon" aria-label="Previous match" title="Previous match" disabled={!query().trim()} onClick={() => void runFind(-1).catch(fail)}>
+                <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.bar.previousMatch")} title={tr("deliverables.bar.previousMatch")} disabled={!query().trim()} onClick={() => void runFind(-1).catch(fail)}>
                   <Ic i="i-upc" />
                 </button>
-                <button type="button" class="dlv-tool is-icon" aria-label="Next match" title="Next match" disabled={!query().trim()} onClick={() => void runFind(1).catch(fail)}>
+                <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.bar.nextMatch")} title={tr("deliverables.bar.nextMatch")} disabled={!query().trim()} onClick={() => void runFind(1).catch(fail)}>
                   <Ic i="i-down" />
                 </button>
-                <button type="button" class="dlv-tool is-icon" aria-label="Close find and replace" title="Close" onClick={closeFindReplace}>
+                <button type="button" class="dlv-tool is-icon" aria-label={tr("deliverables.sheet.closeFind")} title={tr("deliverables.close")} onClick={closeFindReplace}>
                   <Ic i="i-x" />
                 </button>
               </div>
@@ -5080,8 +5083,8 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   autocomplete="off"
                   autocorrect="off"
                   spellcheck="false"
-                  aria-label="Replace with"
-                  placeholder="Replace with"
+                  aria-label={tr("deliverables.find.replaceWith")}
+                  placeholder={tr("deliverables.find.replaceWith")}
                   value={byText()}
                   readonly={!typable()}
                   onInput={(e) => setByText(e.currentTarget.value)}
@@ -5094,24 +5097,24 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   }}
                 />
                 <button type="button" class="dlv-btn dlv-ss-find-act" disabled={!editable() || !query().trim()} onClick={() => void replaceOne()}>
-                  Replace
+                  {tr("deliverables.find.replace")}
                 </button>
                 <button type="button" class="dlv-btn dlv-ss-find-act" disabled={!editable() || !query().trim()} onClick={() => void replaceAll()}>
-                  Replace all
+                  {tr("deliverables.find.replaceAll")}
                 </button>
               </div>
-              <div class="dlv-ss-find-row dlv-ss-find-opts" role="group" aria-label="Find options">
-                <Toggle class="dlv-tool dlv-ss-opt" aria-label="Match case" title="Match case" pressed={frOpts().matchCase} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), matchCase: on }), refind())}>
+              <div class="dlv-ss-find-row dlv-ss-find-opts" role="group" aria-label={tr("deliverables.find.findOptions")}>
+                <Toggle class="dlv-tool dlv-ss-opt" aria-label={tr("deliverables.ed.matchCase")} title={tr("deliverables.ed.matchCase")} pressed={frOpts().matchCase} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), matchCase: on }), refind())}>
                   <span aria-hidden="true">Aa</span>
                 </Toggle>
-                <Toggle class="dlv-tool dlv-ss-opt" aria-label="Entire cell" pressed={frOpts().whole} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), whole: on }), refind())}>
-                  Entire cell
+                <Toggle class="dlv-tool dlv-ss-opt" aria-label={tr("deliverables.sheet.entireCell")} pressed={frOpts().whole} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), whole: on }), refind())}>
+                  {tr("deliverables.sheet.entireCell")}
                 </Toggle>
-                <Toggle class="dlv-tool dlv-ss-opt" aria-label="Formulas" pressed={frOpts().formulas} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), formulas: on }), refind())}>
-                  Formulas
+                <Toggle class="dlv-tool dlv-ss-opt" aria-label={tr("deliverables.sheet.formulas")} pressed={frOpts().formulas} onPressedChange={(on: boolean) => (setFrOpts({ ...frOpts(), formulas: on }), refind())}>
+                  {tr("deliverables.sheet.formulas")}
                 </Toggle>
                 {/* A radio group's keys (Review 1 M7): one Tab stop, the arrows (Home, End) move the choice and the focus. */}
-                <span class="dlv-ss-find-scope" role="radiogroup" aria-label="Search in" onKeyDown={(e: KeyboardEvent) => {
+                <span class="dlv-ss-find-scope" role="radiogroup" aria-label={tr("deliverables.sheet.searchIn")} onKeyDown={(e: KeyboardEvent) => {
                   const ids = ["sheet", "all"] as const;
                   const at = ids.indexOf(frScope());
                   const to = e.key === "Home" ? 0 : e.key === "End" ? 1 : /^Arrow(Left|Up)$/.test(e.key) ? at - 1 : /^Arrow(Right|Down)$/.test(e.key) ? at + 1 : null;
@@ -5124,7 +5127,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   }
                   (e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>("[role=radio]")[next]?.focus();
                 }}>
-                  <For each={[{ id: "sheet", label: "This sheet" }, { id: "all", label: "All sheets" }] as const}>
+                  <For each={[{ id: "sheet", label: tr("deliverables.sheet.thisSheet") }, { id: "all", label: tr("deliverables.sheet.allSheets") }] as const}>
                     {(o) => (
                       <button type="button" role="radio" class="dlv-tool dlv-ss-opt" tabindex={frScope() === o.id ? 0 : -1} aria-checked={frScope() === o.id ? "true" : "false"} onClick={() => (setFrScope(o.id), refind())}>
                         {o.label}
@@ -5192,7 +5195,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
               <tr>
                 <th
                   class="dlv-corner"
-                  aria-label="Select all"
+                  aria-label={tr("deliverables.ed.selectAll")}
                   onMouseDown={(e) => {
                     if (e.button === 0) void pick({ r0: 0, c0: 0, r1: extent().rows - 1, c1: extent().cols - 1 }, null);
                   }}
@@ -5210,10 +5213,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     >
                       {colName(c)}
                       <Show when={!props.compact}>
-                        <span class="dlv-col-rs" aria-hidden="true" title="Drag to resize · double-click to fit" ref={(el: HTMLElement) => nativePress(el, (e) => startResize("col", c, e))} onDblClick={() => autoFit(c)} />
+                        <span class="dlv-col-rs" aria-hidden="true" title={tr("deliverables.sheet.dragFit")} ref={(el: HTMLElement) => nativePress(el, (e) => startResize("col", c, e))} onDblClick={() => autoFit(c)} />
                       </Show>
                       <Show when={filterable(c)}>
-                        <PopoverTrigger controller={filterPop} payload={c} class={["dlv-filter-btn", { "is-active": filteredCol(c) }]} data-tip="Filter" aria-label={`Filter column ${colName(c)}`} aria-pressed={filteredCol(c) ? "true" : "false"}>
+                        <PopoverTrigger controller={filterPop} payload={c} class={["dlv-filter-btn", { "is-active": filteredCol(c) }]} data-tip={tr("deliverables.grid.filter")} aria-label={tr("deliverables.sheet.filterColumn", { name: colName(c) })} aria-pressed={filteredCol(c) ? "true" : "false"}>
                           <Ic i="i-filter" />
                         </PopoverTrigger>
                       </Show>
@@ -5267,7 +5270,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       >
                         {r + 1}
                         <Show when={!props.compact}>
-                          <span class="dlv-row-rs" aria-hidden="true" title="Drag to resize" ref={(el: HTMLElement) => nativePress(el, (e) => startResize("row", r, e))} />
+                          <span class="dlv-row-rs" aria-hidden="true" title={tr("deliverables.sheet.dragSize")} ref={(el: HTMLElement) => nativePress(el, (e) => startResize("row", r, e))} />
                         </Show>
                       </th>
                       <For each={Array.from({ length: extent().cols }, (_, i) => i)}>
@@ -5353,7 +5356,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                     size={1}
                                     data-blank={cell()?.[1] ? undefined : ""}
                                     dir={cell() && cell()![3] !== 1 ? "auto" : undefined}
-                                    aria-label={`Edit ${a1Of(r, c)}`}
+                                    aria-label={tr("deliverables.grid.editCell", { cell: a1Of(r, c) })}
                                     value={draft()}
                                     ref={(el) => queueMicrotask(() => focusEditor(el, r, c))}
                                     role="combobox"
@@ -5404,16 +5407,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 <Show when={here().length > 0 && !editingHere()}>{markerButton(here())}</Show>
                                 <Show when={listHere()}>
                                   <Menu controller={listMenu} open={ruleOpen()} onOpenChange={onListOpen} onAction={(v: string) => chooseFromList(Number(v))}>
-                                    <MenuTrigger class="dlv-list-btn" tabindex={-1} data-tip="Choose a value" aria-label={`Choose a value for ${a1Of(r, c)}`} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
+                                    <MenuTrigger class="dlv-list-btn" tabindex={-1} data-tip={tr("deliverables.sheet.chooseValue")} aria-label={tr("deliverables.sheet.chooseFor", { cell: a1Of(r, c) })} aria-keyshortcuts="Alt+ArrowDown" onMouseDown={(e: MouseEvent) => e.stopPropagation()}>
                                       <Ic i="i-down" />
                                     </MenuTrigger>
                                     {/* A press on a value is the list's alone: the cell it is drawn in, pressed too, closed it before the click. */}
-                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} anchor={listAnchor()} style={listRoom()} finalFocus={() => cellEl(r, c)} onFocusIn={focusInList} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={`Values for ${a1Of(r, c)}`}>
+                                    <MenuContent class="pop upop dlv-menu dlv-list-menu" side="bottom" align="end" sideOffset={LIST_GAP} collisionPadding={LIST_EDGE} anchor={listAnchor()} style={listRoom()} finalFocus={() => cellEl(r, c)} onFocusIn={focusInList} onMouseDown={(e: MouseEvent) => e.stopPropagation()} aria-label={tr("deliverables.sheet.valuesFor", { cell: a1Of(r, c) })}>
                                       {/* By place: a list read again keeps its items, and the focus on one. */}
                                       <For each={rule()?.values ?? []} keyed={false}>
                                         {(v, i) => (
                                           <MenuItem class={v() === (cell()?.[1] ?? "") ? "mi is-current" : "mi"} value={String(i)} aria-current={v() === (cell()?.[1] ?? "") ? "true" : undefined}>
-                                            {v() === "" ? "(Blank)" : v()}
+                                            {v() === "" ? tr("deliverables.sheet.blankOne") : v()}
                                           </MenuItem>
                                         )}
                                       </For>
@@ -5421,7 +5424,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                   </Menu>
                                 </Show>
                                 <Show when={cornerHere()}>
-                                  <span class="dlv-fill-handle" aria-hidden="true" title="Drag to fill · double-click to fill down" ref={(el: HTMLElement) => nativePress(el, startFill)} onMouseDown={(e: MouseEvent) => {
+                                  <span class="dlv-fill-handle" aria-hidden="true" title={tr("deliverables.sheet.dragFill")} ref={(el: HTMLElement) => nativePress(el, startFill)} onMouseDown={(e: MouseEvent) => {
                                     e.preventDefault();
                                     e.stopPropagation();
                                   }} onDblClick={(e: MouseEvent) => {
@@ -5441,7 +5444,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </tbody>
           </table>
           </MenuContextTrigger>
-          <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-ctx-pop" collisionPadding={8} aria-label={shape() === "col" ? "Columns" : shape() === "row" ? "Rows" : "Cells"}>
+          <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-ctx-pop" collisionPadding={8} aria-label={shape() === "col" ? tr("deliverables.sheet.columns") : shape() === "row" ? tr("deliverables.sheet.rows") : tr("deliverables.ed.cells")}>
             {menuBody(contextMenu(shape(), range()))}
           </MenuContent>
         </Menu>
@@ -5455,9 +5458,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   {/* What is filtered: the column's own head, its letter beside it; "Filter" is the glyph, and said to a screen reader. */}
                   <PopoverTitle class="dlv-filter-title">
                     <Ic i="i-filter" />
-                    <span class="dlv-vh">Filter </span>
+                    <span class="dlv-vh">{tr("deliverables.grid.filter")} </span>
                     <span class="dlv-filter-title-n" dir="auto">
-                      {d().head || `Column ${colName(d().col)}`}
+                      {d().head || tr("deliverables.sheet.columnNamed", { name: colName(d().col) })}
                     </span>
                     <Show when={d().head}>
                       <span class="dlv-filter-title-c">{colName(d().col)}</span>
@@ -5465,22 +5468,22 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </PopoverTitle>
                   <Show when={d().values.length > FILTER_SEARCH_FROM}>
                     <span class="dlv-filter-q">
-                      <input class="dlv-input dlv-filter-search" type="search" autocorrect="off" spellcheck="false" aria-label="Search values" placeholder="Search" value={d().query} onInput={(e) => editFilter((x) => ({ ...x, query: e.currentTarget.value }))} />
+                      <input class="dlv-input dlv-filter-search" type="search" autocorrect="off" spellcheck="false" aria-label={tr("deliverables.sheet.searchValues")} placeholder={tr("deliverables.sheet.search")} value={d().query} onInput={(e) => editFilter((x) => ({ ...x, query: e.currentTarget.value }))} />
                       <FieldClear />
                     </span>
                   </Show>
                   <div class="dlv-filter-bulk">
                     <button type="button" class="dlv-link" onClick={() => editFilter((x) => ({ ...x, keep: new Set(x.values) }))}>
-                      Select all
+                      {tr("deliverables.ed.selectAll")}
                     </button>
                     <button type="button" class="dlv-link" onClick={() => editFilter((x) => ({ ...x, keep: new Set() }))}>
-                      Clear
+                      {tr("deliverables.sheet.clear")}
                     </button>
                     <Show when={d().capped}>
-                      <span class="dlv-filter-capped">First {d().values.length.toLocaleString("en-US")} values</span>
+                      <span class="dlv-filter-capped">{tr("deliverables.sheet.firstValues", { n: d().values.length.toLocaleString("en-US") })}</span>
                     </Show>
                   </div>
-                  <div class="dlv-filter-list" role="group" aria-label={`Values in column ${colName(d().col)}`}>
+                  <div class="dlv-filter-list" role="group" aria-label={tr("deliverables.sheet.valuesIn", { name: colName(d().col) })}>
                     <For each={filterMatches(d().values, d().query)}>
                       {(v) => (
                         <label class="dlv-filter-item">
@@ -5504,10 +5507,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   </div>
                   <div class="dlv-filter-actions">
                     <PopoverClose class="dlv-btn" onClick={resetFilter}>
-                      Reset
+                      {tr("deliverables.ed.reset")}
                     </PopoverClose>
                     <PopoverClose class="dlv-btn is-primary" disabled={d().keep.size === 0} onClick={() => void applyFilter()}>
-                      Apply
+                      {tr("deliverables.sheet.apply")}
                     </PopoverClose>
                   </div>
                 </>
@@ -5518,7 +5521,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
 
         <Show when={!props.compact}>
           <div class="dlv-sheet-foot">
-            <div class="dlv-tabs" role="tablist" aria-label="Sheets" ref={(el) => setTabsEl(el)}>
+            <div class="dlv-tabs" role="tablist" aria-label={tr("deliverables.sheet.sheets")} ref={(el) => setTabsEl(el)}>
               <For each={sheets()}>
                 {(s) => (
                   <Show
@@ -5529,7 +5532,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                         role="tab"
                         class="dlv-tab"
                         aria-selected={s.index === active() ? "true" : "false"}
-                        title={tooled() ? "Double-click to rename" : undefined}
+                        title={tooled() ? tr("deliverables.sheet.renameHint") : undefined}
                         onClick={() => void loadSheet(s.index).catch(fail)}
                         onDblClick={() => {
                           if (editable()) setRenaming({ name: s.name, text: s.name });
@@ -5545,7 +5548,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       </span>
                       <input
                         class="dlv-tab-input"
-                        aria-label="Sheet name"
+                        aria-label={tr("deliverables.sheet.name")}
                         value={renaming()?.text ?? s.name}
                         maxlength={31}
                         ref={(el) =>
@@ -5575,26 +5578,26 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                 )}
               </For>
               <Show when={chromeEdit()}>
-                <button type="button" class="dlv-tab dlv-tab-add" aria-label="Add sheet" title="Add sheet" disabled={!editable()} onClick={addSheet}>
+                <button type="button" class="dlv-tab dlv-tab-add" aria-label={tr("deliverables.ed.addSheet")} title={tr("deliverables.ed.addSheet")} disabled={!editable()} onClick={addSheet}>
                   <Ic i="i-plus" />
                 </button>
                 {/* The sheet in view's own actions: Rename, and Delete (never the last sheet shown). */}
                 <Menu onAction={(v: string) => runFromMenu(v)}>
-                  <MenuTrigger class="dlv-tab dlv-tab-add dlv-tab-more" aria-label={`Sheet ${sheet().name}`} title="Sheet" disabled={!editable()}>
+                  <MenuTrigger class="dlv-tab dlv-tab-add dlv-tab-more" aria-label={tr("deliverables.sheet.sheetNamed", { name: sheet().name })} title={tr("deliverables.sheet.one")} disabled={!editable()}>
                     <Ic i="i-more" />
                   </MenuTrigger>
-                  <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="top" align="start" sideOffset={4} collisionPadding={8} aria-label={`Sheet ${sheet().name}`}>
+                  <MenuContent class="pop upop dlv-menu dlv-mb-pop" side="top" align="start" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.sheetNamed", { name: sheet().name })}>
                     <MenuItem class="mi dlv-mi" value="sheet-rename" disabled={!enabledOf("sheet-rename")}>
                       <span class="dlv-mi-ck dlv-mi-glyph" aria-hidden="true">
                         <Ic i="i-edit" class="ic" />
                       </span>
-                      <span class="dlv-mi-t">Rename</span>
+                      <span class="dlv-mi-t">{tr("deliverables.sheet.rename")}</span>
                     </MenuItem>
                     <MenuItem class="mi dlv-mi" value="sheet-delete" disabled={!enabledOf("sheet-delete")}>
                       <span class="dlv-mi-ck dlv-mi-glyph" aria-hidden="true">
                         <Ic i="i-trash" class="ic" />
                       </span>
-                      <span class="dlv-mi-t">Delete</span>
+                      <span class="dlv-mi-t">{tr("deliverables.ed.delete")}</span>
                     </MenuItem>
                   </MenuContent>
                 </Menu>
@@ -5611,7 +5614,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       setScan({ rows: [], to: 0 });
                     }}
                   >
-                    Clear filter
+                    {tr("deliverables.sheet.clearFilter")}
                   </button>
                 </span>
               )}
@@ -5649,12 +5652,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                     </span>
                     {/* The lead figure and its menu, as Sheets' foot has it: on a narrow foot it is the one figure drawn. */}
                     <Menu onAction={(v: string) => setStatPick(v as StatKind)}>
-                      <MenuTrigger class="dlv-sheet-stat-pick" aria-label={`Selection figure: ${leadPart().name} ${leadPart().value}`} title="Choose the figure shown">
+                      <MenuTrigger class="dlv-sheet-stat-pick" aria-label={tr("deliverables.sheet.figureIs", { name: leadPart().name, value: leadPart().value })} title={tr("deliverables.sheet.chooseFigure")}>
                         <span class="dlv-sheet-stat-k">{leadPart().name}</span>
                         <span class="dlv-sheet-stat-v">{leadPart().value}</span>
                         <Ic i="i-down" />
                       </MenuTrigger>
-                      <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-stat-pop" side="top" align="end" sideOffset={4} collisionPadding={8} aria-label="Selection figures">
+                      <MenuContent class="pop upop dlv-menu dlv-mb-pop dlv-stat-pop" side="top" align="end" sideOffset={4} collisionPadding={8} aria-label={tr("deliverables.sheet.figuresOf")}>
                         <For each={all()}>
                           {(p) => (
                             <MenuItem class="mi dlv-mi" value={p.id} aria-current={p.id === lead() ? "true" : undefined}>
@@ -5676,7 +5679,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
             </Show>
             <Show when={extent().colsCut}>
               <span class="dlv-tool-word" role="note">
-                Showing the first {GRID_COLS_MOST} columns
+                {tr("deliverables.sheet.firstColumns", { n: String(GRID_COLS_MOST) })}
               </span>
             </Show>
             <Show when={extent().rows >= rowsMost()}>
@@ -5688,7 +5691,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                   void loadSheet(active()).catch(fail);
                 }}
               >
-                Show more rows
+                {tr("deliverables.sheet.moreRows")}
               </button>
             </Show>
           </div>

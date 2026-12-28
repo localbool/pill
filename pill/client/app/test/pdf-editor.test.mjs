@@ -12,6 +12,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { samplePdf } from "./pdf-fixtures.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -20,7 +21,7 @@ const PDFDIR = resolve(APP, "src/deliverables/pdf");
 const [C, S, M, H, E] = await loadMany(["deliverables/pdf/pdfClient", "deliverables/pdf/pdfEditSession", "deliverables/pdf/pdfEditModel", "deliverables/hostContext", "deliverables/pdf/pdfEditController"]);
 
 const code = (rel) =>
-  readFileSync(resolve(APP, "src/deliverables", rel), "utf8")
+  asEnglish(readFileSync(resolve(APP, "src/deliverables", rel), "utf8"), { tr: "" })
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 
@@ -952,7 +953,7 @@ describe("Compare read again: wiring", () => {
 // test), its wait shortened and its timers counted: every timer it sets is cleared or has fired once it is done.
 async function coordination(waitMs = 120) {
   const ts = (await import("typescript")).default;
-  const src = readFileSync(resolve(APP, "src/deliverables/adapters/PdfAdapter.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(APP, "src/deliverables/adapters/PdfAdapter.tsx"), "utf8"), { tr: "" });
   const from = src.indexOf("const destroying = new Map");
   const to = src.indexOf("/** A PDF outline's entries");
   assert.ok(from > 0 && to > from, "the coordination is where it was");
@@ -1373,7 +1374,7 @@ describe("pdf.js open and teardown on the shared worker port", () => {
 
 describe("Compare's older side: one mount while its revision stays", () => {
   test("the older side is given as an accessor and keyed on its revision's id, as the main side is", () => {
-    const s = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const s = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     assert.match(s, /const beforeCanvas = \(before: \(\) => \{ revision: DeliverableRevisionRecord; fileUrl: string \}\) => \(/);
     assert.match(s, /<For each=\{\[mountKey\(adapter\(\)\.id, props\.deliverable\.id, before\(\)\.revision\.id\)\]\}>/);
     // Its address through a memo of its own (`deliverables-reread-stability`): a fresh `compare` object with the same

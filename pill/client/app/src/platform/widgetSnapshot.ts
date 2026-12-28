@@ -8,6 +8,8 @@
 
 import type { Row } from "@pill/sync";
 import { SAFE_ID } from "./deepLink";
+import "../i18n/catalogs/en/platform";
+import { t as tr } from "../i18n/t";
 
 /** The one version the widgets read; any other is no snapshot at all. */
 export const WIDGET_SNAPSHOT_VERSION = 1;
@@ -136,7 +138,7 @@ export function buildWidgetSnapshot(i: WidgetInputs): WidgetSnapshot {
   const open = i.projects.filter((p) => str(p.state) !== "archived" && safeId(p.id));
   const projectBits = (id: string) => {
     const p = id ? projects.get(id) : undefined;
-    return { ...optional("projectId", safeId(id)), ...optional("projectName", p ? widgetText(p.name) || "Project" : undefined), ...optional("projectIcon", widgetGlyph(p?.icon)) };
+    return { ...optional("projectId", safeId(id)), ...optional("projectName", p ? widgetText(p.name) || tr("platform.widget.project") : undefined), ...optional("projectIcon", widgetGlyph(p?.icon)) };
   };
   const roleName = (thread: Row | undefined, project: string): string | undefined => {
     const role = thread && str(thread.role) ? i.roles.get(str(thread.role)) : undefined;
@@ -154,7 +156,7 @@ export function buildWidgetSnapshot(i: WidgetInputs): WidgetSnapshot {
     const project = i.projectOf(a);
     return {
       id: str(a.id),
-      title: widgetText(a.title) || "Ask",
+      title: widgetText(a.title) || tr("platform.widget.ask"),
       ...projectBits(project),
       ...optional("roleName", roleName(i.askThreads.get(str(a.thread)), project)),
       raisedAt: at,
@@ -166,7 +168,7 @@ export function buildWidgetSnapshot(i: WidgetInputs): WidgetSnapshot {
   const queued = i.threads.filter((t) => safeId(t.id) && !runsNow(t) && t.state === "queued");
   const lanes = new Map<string, number>();
   for (const t of running) lanes.set(str(t.project), (lanes.get(str(t.project)) ?? 0) + 1);
-  const laneName = (id: string) => (id ? widgetText(projects.get(id)?.name) || "Project" : "Home");
+  const laneName = (id: string) => (id ? widgetText(projects.get(id)?.name) || tr("platform.widget.project") : tr("platform.widget.home"));
   const byProject: WidgetLane[] = [...lanes]
     .filter(([id]) => id === "" || safeId(id))
     .map(([id, count]) => ({ projectId: id, projectName: laneName(id), ...optional("projectIcon", widgetGlyph(projects.get(id)?.icon)), count }))
@@ -180,7 +182,7 @@ export function buildWidgetSnapshot(i: WidgetInputs): WidgetSnapshot {
       const project = str(t.project);
       return {
         id: str(t.id),
-        title: widgetText(t.title) || "New thread",
+        title: widgetText(t.title) || tr("platform.widget.newThread"),
         ...projectBits(project),
         ...optional("roleName", roleName(t, project)),
         startedAt: startedAt(t),
@@ -188,7 +190,7 @@ export function buildWidgetSnapshot(i: WidgetInputs): WidgetSnapshot {
       };
     });
 
-  const captureProjects = open.slice(0, WIDGET_PROJECTS_MOST).map((p) => ({ id: str(p.id), name: widgetText(p.name) || "Project", ...optional("icon", widgetGlyph(p.icon)) }));
+  const captureProjects = open.slice(0, WIDGET_PROJECTS_MOST).map((p) => ({ id: str(p.id), name: widgetText(p.name) || tr("platform.widget.project"), ...optional("icon", widgetGlyph(p.icon)) }));
   const recent = i.recentProject && captureProjects.some((p) => p.id === i.recentProject) ? i.recentProject : null;
 
   const built: WidgetSnapshot = {
@@ -198,7 +200,7 @@ export function buildWidgetSnapshot(i: WidgetInputs): WidgetSnapshot {
     updatedAt: Math.max(0, Math.floor(i.now)),
     inbox: { waitingCount: widgetCount(i.waiting), blockingCount: widgetCount(asks.filter((x) => x.blocking).length), noticesCount: widgetCount(i.notices), asks: askEntries },
     running: { runningCount: widgetCount(running.length), queuedCount: widgetCount(queued.length), byProject, threads },
-    capture: { defaultProjectId: recent ?? captureProjects[0]?.id ?? null, assistantName: "Assistant", projects: captureProjects },
+    capture: { defaultProjectId: recent ?? captureProjects[0]?.id ?? null, assistantName: tr("platform.widget.assistant"), projects: captureProjects },
   };
   return i.locked ? redactWidgetSnapshot(built) : built;
 }

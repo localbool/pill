@@ -13,7 +13,9 @@ import { draftCanPin, draftWord, iconOf, offerOf, titleOf, type ViewOffer, type 
 import { openView, useViews, useWikiDocState, useWikiSlugs, wikiDocBlocksPin } from "./data";
 import { hideView, pinView } from "./commands";
 import type { Done } from "./commands";
-import { PINNED_WORDS } from "./pins";
+import { pinnedWords } from "./pins";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 /** The suggestions a thread made that are still suggestions, oldest first. */
 export function draftsOf(views: readonly ViewRow[], thread: string): ViewRow[] {
@@ -44,7 +46,7 @@ function OfferCard(props: { view: ViewRow; offer: ViewOffer }): JSX.Element {
   const dismiss = () => {
     if (sent) return;
     sent = true;
-    said(hideView(props.view.id), "Dismissed. It stays in All views.", () => (sent = false));
+    said(hideView(props.view.id), t("views.draft.dismissedItStaysInAllViews"), () => (sent = false));
   };
   const tid = () => `vwo-${props.view.id}`;
   return (
@@ -58,7 +60,7 @@ function OfferCard(props: { view: ViewRow; offer: ViewOffer }): JSX.Element {
             <span class="vwo-n" id={tid()}>
               {titleOf(props.view)}
             </span>
-            <span class="vwo-k">Built-in view</span>
+            <span class="vwo-k">{t("views.draft.builtInView")}</span>
           </span>
           <Show when={props.offer.signal}>
             <span class="vwo-s">{props.offer.signal}</span>
@@ -66,20 +68,20 @@ function OfferCard(props: { view: ViewRow; offer: ViewOffer }): JSX.Element {
         </span>
         <span class="vwo-a">
           <button type="button" class="vwo-b vwo-q" onClick={dismiss}>
-            Dismiss
+            {t("views.draft.dismiss")}
           </button>
           <button
             type="button"
             class="vwo-b vwo-sec"
             onClick={() => {
               setLater(true);
-              toast("Not now. It stays in All views.");
+              toast(t("views.draft.notNowItStaysInAll"));
             }}
           >
-            Not now
+            {t("views.draft.notNow")}
           </button>
           <button type="button" class="vwo-b vwo-pri" onClick={() => openView(props.view)}>
-            Preview
+            {t("views.draft.preview")}
           </button>
         </span>
       </section>
@@ -114,12 +116,12 @@ function DraftCard(props: { view: ViewRow }): JSX.Element {
   const slugs = useWikiSlugs(docsOf);
   const docs = useWikiDocState(docsOf);
   const canPin = () => draftCanPin(props.view, wikiDocBlocksPin(docs(), props.view.wiki_page));
-  const pinNow = once(() => said(pinView(props.view.id), PINNED_WORDS, () => (sent = false)));
+  const pinNow = once(() => said(pinView(props.view.id), pinnedWords(), () => (sent = false)));
   const pin = () => {
     if (!canPin()) return;
     pinNow();
   };
-  const dismiss = once(() => said(hideView(props.view.id), "Dismissed. It stays in All views.", () => (sent = false)));
+  const dismiss = once(() => said(hideView(props.view.id), t("views.draft.dismissedItStaysInAllViews"), () => (sent = false)));
   const tid = () => `vwd-${props.view.id}`;
   return (
     <section class="vwd" data-view={props.view.id} aria-labelledby={tid()}>
@@ -134,13 +136,13 @@ function DraftCard(props: { view: ViewRow }): JSX.Element {
       </span>
       <span class="vwd-a" data-no-pin={!canPin() ? "" : undefined}>
         <Btn kind="quiet" onClick={dismiss}>
-          Dismiss
+          {t("views.draft.dismiss")}
         </Btn>
         <Btn kind="quiet" onClick={() => openView(props.view, slugs())}>
-          Open
+          {t("views.draft.open")}
         </Btn>
         <Show when={canPin()}>
-          <Btn onClick={pin}>Pin to sidebar</Btn>
+          <Btn onClick={pin}>{t("views.draft.pinToSidebar")}</Btn>
         </Show>
       </span>
     </section>
@@ -153,7 +155,7 @@ export function DraftViewCards(props: { thread: string }): JSX.Element {
   const drafts = createMemo(() => draftsOf(views(), props.thread));
   return (
     <Show when={drafts().length > 0}>
-      <div class="vwd-list" aria-label="Suggested views">
+      <div class="vwd-list" aria-label={t("views.draft.suggestedViews")}>
         <For each={drafts()} keyed={(v) => v.id}>
           {(v) => <DraftViewCard view={v()} />}
         </For>

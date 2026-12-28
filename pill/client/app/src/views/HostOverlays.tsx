@@ -20,6 +20,8 @@ import { Btn } from "../kit/Button";
 import { Ic } from "../ui";
 import type { ConfirmOpts, MenuItem, SelectOpts } from "../sidebar-pages/types";
 import { effectWord, humanLabel, mutationFields, mutationSummary, type MutationChoice, type MutationConfirm, type MutationPrompt } from "./contracts";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 /** How long a write's sheet waits before its actions answer a press (a press meant for what it replaced). */
 const ARM_MS = 500;
@@ -155,7 +157,7 @@ export function makeOverlays(): Overlays {
   const flag = () => {
     const a = mutationOf();
     if (!a) return null;
-    const words = [...(a.c.effect !== "write" ? [effectWord(a.c.effect)] : []), ...(a.c.gate === "inbox" ? [mut().checked ? "Still waiting" : "Waiting in Inbox"] : [])];
+    const words = [...(a.c.effect !== "write" ? [effectWord(a.c.effect)] : []), ...(a.c.gate === "inbox" ? [mut().checked ? t("views.change.stillWaiting") : t("views.change.waitingInInbox")] : [])];
     if (!words.length) return null;
     const icon = a.c.effect === "destructive" || a.c.effect === "costly" ? "i-warn" : a.c.effect === "external" ? "i-out" : a.c.effect === "sensitive" ? "i-shield" : "i-clock";
     return { words: words.join(" \u00b7 "), icon, danger: a.c.effect === "destructive" };
@@ -172,8 +174,8 @@ export function makeOverlays(): Overlays {
     close: () => dismissAs("away"),
     view: () => (
       <>
-        <Sheet open={!!menuOf()} title="Choose" onClose={dismiss} class="vw-sheet vw-ov-menu">
-          <ul class="u-list vw-ledger" aria-label="Choices">
+        <Sheet open={!!menuOf()} title={t("views.change.choose")} onClose={dismiss} class="vw-sheet vw-ov-menu">
+          <ul class="u-list vw-ledger" aria-label={t("views.change.choices")}>
             <For each={menuOf()?.items ?? []}>
               {(it) => (
                 <li>
@@ -191,26 +193,26 @@ export function makeOverlays(): Overlays {
           open={!!confirmOf()}
           title={confirmOf()?.opts.title ?? ""}
           lead={confirmOf()?.opts.body ?? ""}
-          ok={confirmOf()?.opts.confirm || "OK"}
+          ok={confirmOf()?.opts.confirm || t("views.change.ok")}
           danger={confirmOf()?.opts.danger}
           onOk={() => answer((a) => (a as Extract<Ask, { kind: "confirm" }>).done(true))}
           onCancel={dismiss}
         />
         <Sheet
           open={!!selectOf()}
-          title={selectOf()?.opts.title ?? "Choose"}
+          title={selectOf()?.opts.title ?? t("views.change.choose")}
           onClose={dismiss}
           class="vw-sheet vw-ov-select"
           foot={
             <Show when={selectOf()?.opts.multiple}>
-              <Btn onClick={dismiss}>Cancel</Btn>
+              <Btn onClick={dismiss}>{t("views.cancel")}</Btn>
               <Btn kind="pri" onClick={() => answer((a) => (a as Extract<Ask, { kind: "select" }>).done(picked()))}>
-                Done
+                {t("views.change.done")}
               </Btn>
             </Show>
           }
         >
-          <ul class="u-list vw-ledger" aria-label="Options">
+          <ul class="u-list vw-ledger" aria-label={t("views.change.options")}>
             <For each={selectOf()?.opts.options ?? []}>
               {(o) => (
                 <li>
@@ -238,20 +240,20 @@ export function makeOverlays(): Overlays {
         </Sheet>
         <Sheet
           open={!!mutationOf()}
-          title={mutationOf()?.c.gate === "inbox" ? "Approve in Inbox" : "Confirm change"}
+          title={mutationOf()?.c.gate === "inbox" ? t("views.change.approveInInbox") : t("views.change.confirmChange")}
           onClose={closeMutation}
           onAway={() => dismissAs("away")}
           class="vw-sheet vw-ov-mutation"
           foot={
             <>
-              <Btn onClick={dismiss}>Cancel</Btn>
+              <Btn onClick={dismiss}>{t("views.cancel")}</Btn>
               <Btn
                 kind={mutationOf()?.c.effect === "destructive" ? "danger" : "pri"}
                 aria-disabled={!mut().armed || mut().busy ? "true" : undefined}
                 aria-busy={mut().busy ? "true" : undefined}
                 onClick={approve}
               >
-                {mutationOf()?.c.gate === "inbox" ? "Check again" : "Confirm"}
+                {mutationOf()?.c.gate === "inbox" ? t("views.change.checkAgain") : t("views.change.confirm")}
               </Btn>
             </>
           }
@@ -272,17 +274,17 @@ export function makeOverlays(): Overlays {
               </Show>
             </div>
             <Show when={changed().length}>
-              <ul class="u-list vw-mdiff" aria-label="Changes">
+              <ul class="u-list vw-mdiff" aria-label={t("views.change.changes")}>
                 <For each={changed()}>
                   {(f) => (
                     <li class="vw-mrow">
                       <span class="vw-mk">{humanLabel(f.field)}</span>
                       <span class="vw-mv">
                         <Show when={f.before !== null}>
-                          <del class="vw-mold">{f.before || "Empty"}</del>
+                          <del class="vw-mold">{f.before || t("views.change.empty")}</del>
                           <Ic i="i-go" class="ic s vw-marr" />
                         </Show>
-                        <ins class="vw-mnew">{f.after || "Empty"}</ins>
+                        <ins class="vw-mnew">{f.after || t("views.change.empty")}</ins>
                       </span>
                     </li>
                   )}
@@ -290,12 +292,12 @@ export function makeOverlays(): Overlays {
               </ul>
             </Show>
             <Show when={context().length}>
-              <ul class="u-list vw-mctx" aria-label="Also on this item">
+              <ul class="u-list vw-mctx" aria-label={t("views.change.alsoOnThisItem")}>
                 <For each={context()}>
                   {(f) => (
                     <li class="vw-mrow">
                       <span class="vw-mk">{humanLabel(f.field)}</span>
-                      <span class="vw-mv">{f.after || "Empty"}</span>
+                      <span class="vw-mv">{f.after || t("views.change.empty")}</span>
                     </li>
                   )}
                 </For>

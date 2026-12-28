@@ -112,6 +112,9 @@ import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { useViews } from "../views/data";
 import { filePin, toggleFilePin } from "../views/pins";
 import { folderShownOn, projectFolders as sentFoldersOf } from "../settings/projectPage";
+import "../i18n/catalogs/en/files";
+import "../i18n/catalogs/en/filesScreen";
+import { t } from "../i18n/t";
 
 export { bytes, changed } from "./explorer";
 
@@ -184,7 +187,7 @@ export function Files(): JSX.Element {
   };
   const at = createMemo(() => pickNode(nodes(), online, screen().node, keptValue(KEPT_NODE)));
   const nodeId = () => str(at()?.id);
-  const machine = () => str(at()?.name) || "This machine";
+  const machine = () => str(at()?.name) || t("filesScreen.thisMachine");
   const many = () => nodes().length > 1;
   const nameOfNode = (id: string) => str(nodes().find((n) => n.id === id)?.name);
   const up = () => online(at());
@@ -243,7 +246,7 @@ export function Files(): JSX.Element {
     const gone = (p: Place) => p.screen.kind === "files" && p.screen.node === a.node;
     const from = opened ? untrack(() => beforeFlow(gone)) : null;
     if (from) {
-      toast({ text: `Machine not available. ${baseName(a.path!)} not opened.`, tone: "fault" });
+      toast({ text: t("filesScreen.machineAway", { name: baseName(a.path!) }), tone: "fault" });
       return closeTo(from, gone);
     }
     replacePlace({ project: null, screen: { kind: "files", node: id } });
@@ -428,7 +431,7 @@ export function Files(): JSX.Element {
   );
   const goneTrouble = (): Trouble | null => {
     const name = gone();
-    return name ? { status: "unmounted", word: "Not connected", title: `${name} was disconnected`, sentence: `Plug it into ${machine()} again to keep browsing it.`, steps: [], fault: false, icon: "i-plug" } : null;
+    return name ? { status: "unmounted", word: t("files.place.unmounted"), title: t("files.place.gone", { name }), sentence: t("files.place.plugIn", { machine: machine() }), steps: [], fault: false, icon: "i-plug" } : null;
   };
 
   // ---------------------------------------------------------------- rows
@@ -485,7 +488,7 @@ export function Files(): JSX.Element {
   const locationItems = (): MenuLine[] => [
     ...vols().map((v) => ({ value: `v:${v.id}`, label: v.name, icon: placeIcon(v.kind), hint: stateWord(v), checked: location()?.id === v.id })),
     ...(vols().length ? (["-"] as MenuLine[]) : []),
-    { value: "root", label: "All locations", icon: "i-layers" },
+    { value: "root", label: t("filesScreen.allLocations"), icon: "i-layers" },
   ];
   const onLocation = (value: string) => {
     if (value === "root") return toRoot();
@@ -564,7 +567,7 @@ export function Files(): JSX.Element {
       if (err instanceof ReadStopped || via?.stopped() || !wanted()) return;
       const why = String((err as Error)?.message ?? err);
       // Past what an app saves in pieces (or an older hub gives whole): said as every save that did not land is.
-      toast({ text: tooLargeHere(why) ? `Couldn't save ${s.name}` : `${readError(why, nameOfNode(s.node))}. Not downloaded.`, tone: "fault" });
+      toast({ text: tooLargeHere(why) ? t("filesScreen.save.couldntSaveName", { name: s.name }) : t("filesScreen.whyNotDownloaded", { why: readError(why, nameOfNode(s.node)) }), tone: "fault" });
     } finally {
       via?.done();
       transfers.delete(key);
@@ -590,12 +593,12 @@ export function Files(): JSX.Element {
       queueMicrotask(() => discussBrief(b));
     } catch (e) {
       // Its caller never waits on it (`onStartThread` answers at once): said here, never an unhandled rejection.
-      toast({ text: e instanceof Error ? e.message : "Start thread did not work. Try again.", tone: "fault" });
+      toast({ text: e instanceof Error ? e.message : t("filesScreen.threadNotStarted"), tone: "fault" });
     }
   };
   const copyPath = async (path: string) => {
-    if (await copyText(path)) toast("Copied");
-    else toast({ text: "Copying did not work. Select it and copy by hand.", tone: "fault" });
+    if (await copyText(path)) toast(t("filesScreen.copied"));
+    else toast({ text: t("filesScreen.copyFailed"), tone: "fault" });
   };
   /** The reader's close steps (Office saves first, R-5), from its surface as it mounts. */
   let readerCheck: (() => Promise<boolean>) | null = null;
@@ -730,7 +733,7 @@ export function Files(): JSX.Element {
   const openable = (e: Entry) => nativeFiles && e.kind === "file" && thisComputer();
   const openDefaultRow = async (e: Entry) => {
     const why = await openDefaultLocalFile(joinPath(here(), e.name));
-    if (why) toast({ text: `${why}. ${e.name} not opened.`, tone: "fault" });
+    if (why) toast({ text: t("filesScreen.notOpened", { why, name: e.name }), tone: "fault" });
   };
   // A regular file's row drags out into Finder, Mail or the desktop (the desktop app, a mouse): from where it is on this
   // computer, else staged from the machine's copy first.
@@ -756,8 +759,8 @@ export function Files(): JSX.Element {
         <button
           type="button"
           class="u-ib fx-ra"
-          aria-label={`Download ${e.name}`}
-          title="Download"
+          aria-label={t("filesScreen.downloadName", { name: e.name })}
+          title={t("files.save.download")}
           aria-busy={rowBusy(e) ? "true" : undefined}
           onClick={(ev) => {
             ev.stopPropagation();
@@ -771,8 +774,8 @@ export function Files(): JSX.Element {
         <button
           type="button"
           class="u-ib fx-ra"
-          aria-label={`Open ${e.name} in default app`}
-          title="Open in default app"
+          aria-label={t("filesScreen.openNameInDefaultApp", { name: e.name })}
+          title={t("filesScreen.openInDefaultApp")}
           onClick={(ev) => {
             ev.stopPropagation();
             void openDefaultRow(e);
@@ -801,11 +804,11 @@ export function Files(): JSX.Element {
   // Pin to sidebar (Sidebar Pages S4): a file, never a folder, on Home's sidebar (files belong to no project).
   const views = useViews();
   const pinnedFile = (path: string) => !!filePin(views(), nodeId(), path, null);
-  const pinItem = (path: string): MenuLine => ({ value: "pin", label: pinnedFile(path) ? "Unpin from sidebar" : "Pin to sidebar", icon: "i-pin" });
+  const pinItem = (path: string): MenuLine => ({ value: "pin", label: pinnedFile(path) ? t("filesScreen.unpinFromSidebar") : t("filesScreen.pinToSidebar"), icon: "i-pin" });
   const togglePin = (path: string, name: string) => void toggleFilePin(views, { node: nodeId(), path, name }, null, !pinnedFile(path));
   const rowItems = (e: Entry): MenuLine[] => [
-    ...(savable(e) ? [{ value: "dl", label: "Download", icon: "i-dl" }] : []),
-    ...(openable(e) ? [{ value: "open-default", label: "Open in default app", icon: "i-open-app" }] : []),
+    ...(savable(e) ? [{ value: "dl", label: t("files.save.download"), icon: "i-dl" }] : []),
+    ...(openable(e) ? [{ value: "open-default", label: t("filesScreen.openInDefaultApp"), icon: "i-open-app" }] : []),
     ...(showable(e) ? [{ value: "reveal", label: reveal.label(), icon: "i-open" }] : []),
     ...(e.kind === "file" ? [pinItem(joinPath(here(), e.name))] : []),
   ];
@@ -832,15 +835,15 @@ export function Files(): JSX.Element {
     return out;
   });
   const sortItems = (): MenuLine[] => {
-    const way = (k: SortKey) => (sort().key !== k ? "" : k === "name" ? (sort().dir === "asc" ? "A to Z" : "Z to A") : k === "size" ? (sort().dir === "asc" ? "smallest first" : "largest first") : sort().dir === "asc" ? "oldest first" : "newest first");
-    const item = (k: SortKey, label: string): MenuLine => ({ value: `sort:${k}`, label: way(k) ? `${label}, ${way(k)}` : label, checked: sort().key === k });
+    const way = (k: SortKey) => (sort().key !== k ? "" : k === "name" ? t(sort().dir === "asc" ? "filesScreen.aToZ" : "filesScreen.zToA") : k === "size" ? (sort().dir === "asc" ? t("filesScreen.smallestFirst") : t("filesScreen.largestFirst")) : sort().dir === "asc" ? t("filesScreen.oldestFirst") : t("filesScreen.newestFirst"));
+    const item = (k: SortKey, label: string): MenuLine => ({ value: `sort:${k}`, label: way(k) ? `${label}${t("files.list.facts")}${way(k)}` : label, checked: sort().key === k });
     return [
-      item("name", "Name"),
-      item("size", "Size"),
-      item("modified", "Modified"),
+      item("name", t("filesScreen.name")),
+      item("size", t("filesScreen.size")),
+      item("modified", t("filesScreen.modified")),
       "-",
-      { value: "hidden", label: "Hidden files", checked: hidden() },
-      { value: "copy", label: "Copy path", icon: "i-copy" },
+      { value: "hidden", label: t("filesScreen.hiddenFiles"), checked: hidden() },
+      { value: "copy", label: t("filesScreen.copyPath"), icon: "i-copy" },
       ...(showsFolder() ? [{ value: "reveal", label: reveal.label(), icon: "i-open" }] : []),
     ];
   };
@@ -851,9 +854,9 @@ export function Files(): JSX.Element {
     if (v === "reveal") return void reveal.run(here());
   };
   const fileItems = (): MenuLine[] => [
-    { value: "dl", label: "Download", icon: "i-dl", disabled: !shown() || !!shown()?.error || !!shown()?.trouble },
-    { value: "copy", label: "Copy path", icon: "i-copy" },
-    { value: "show", label: "Show in folder", icon: "i-folder" },
+    { value: "dl", label: t("files.save.download"), icon: "i-dl", disabled: !shown() || !!shown()?.error || !!shown()?.trouble },
+    { value: "copy", label: t("filesScreen.copyPath"), icon: "i-copy" },
+    { value: "show", label: t("filesScreen.showInFolder"), icon: "i-folder" },
   ];
   const onFileItem = (v: string) => {
     const s = shown();
@@ -917,9 +920,9 @@ export function Files(): JSX.Element {
   };
 
   const goToButton = () => (
-    <button type="button" class="u-btn fx-goto-b" onClick={() => openGoTo({ node: nodeId() })} title={`Go to file (${modKey()} P)`}>
+    <button type="button" class="u-btn fx-goto-b" onClick={() => openGoTo({ node: nodeId() })} title={t("filesScreen.goToKeys", { key: modKey() })}>
       <Ic i="i-search" class="u-ic" />
-      <span>Go to file</span>
+      <span>{t("filesScreen.goToFile")}</span>
       <Kbd keys={[modKey(), "P"]} />
     </button>
   );
@@ -933,12 +936,12 @@ export function Files(): JSX.Element {
       <Show when={!phone()}>
         <div class="fx-path" data-trail-host>
           <Menu
-            label={`Location: ${location()?.name ?? (mountName(here()) || "Locations")}`}
+            label={t("filesScreen.locationIs", { name: location()?.name ?? (mountName(here()) || t("filesScreen.locations")) })}
             triggerClass="u-btn fx-loc-b"
             trigger={
               <>
                 <Ic i={location() ? placeIcon(location()!.kind) : "i-plug"} class="u-ic" />
-                <span class="one">{location()?.name ?? (mountName(here()) || "Locations")}</span>
+                <span class="one">{location()?.name ?? (mountName(here()) || t("filesScreen.locations"))}</span>
                 <Ic i="i-down" class="u-ic s" />
               </>
             }
@@ -948,7 +951,7 @@ export function Files(): JSX.Element {
           <Show when={path().length > 0}>
             <Ic i="i-chev" class="u-ic fx-loc-c" />
           </Show>
-          <Crumbs trail={pathAbove()} leaf={path().at(-1)?.name} label="Path" shape="stacked" onGo={(c) => void goUp(c)} />
+          <Crumbs trail={pathAbove()} leaf={path().at(-1)?.name} label={t("filesScreen.path")} shape="stacked" onGo={(c) => void goUp(c)} />
           <Show when={showsFolder()}>
             <button
               type="button"
@@ -965,7 +968,7 @@ export function Files(): JSX.Element {
         </div>
       </Show>
       <p class="sr" role="status" aria-live="polite">
-        {slow() && listing()?.loading && !listing()?.entries.length ? `Reading ${folderName()}` : ""}
+        {slow() && listing()?.loading && !listing()?.entries.length ? t("filesScreen.readingFolder", { folder: folderName() }) : ""}
       </p>
       <Switch>
         <Match when={goneTrouble()}>{(t) => <TroubleBlock trouble={t()} phone={phone()} onLocations={toRoot} />}</Match>
@@ -982,11 +985,11 @@ export function Files(): JSX.Element {
           <Show when={!phone() || showsFilter(listing()?.entries.length ?? 0, query())}>
             <div class="fx-tools">
               <Show when={showsFilter(listing()?.entries.length ?? 0, query())}>
-                <Search class="fx-find" label="Filter this folder" placeholder="Filter" value={query()} onInput={setQuery} />
+                <Search class="fx-find" label={t("filesScreen.filterThisFolder")} placeholder={t("filesScreen.filter")} value={query()} onInput={setQuery} />
               </Show>
               <Show when={!phone()}>
                 <Toggle class="fx-pill fx-dot" pressed={hidden()} onPressedChange={(v: boolean) => showHidden(v)}>
-                  Hidden files
+                  {t("filesScreen.hiddenFiles")}
                 </Toggle>
               </Show>
             </div>
@@ -995,7 +998,7 @@ export function Files(): JSX.Element {
             <Show
               when={!phone()}
               fallback={
-                <ul class="u-list fx-rows" aria-label="Files and folders" aria-busy={listing()?.loading ? "true" : undefined}>
+                <ul class="u-list fx-rows" aria-label={t("filesScreen.filesAndFolders")} aria-busy={listing()?.loading ? "true" : undefined}>
                   <For each={rows()} keyed={(e: Entry) => e.name}>
                     {(e) => (
                       <li data-path={joinPath(here(), e().name)} class={{ dim: isDot(e()), "fx-li": true }}>
@@ -1009,7 +1012,7 @@ export function Files(): JSX.Element {
                           onClick={(ev) => pick(e(), ev.currentTarget as HTMLElement)}
                         />
                         <Show when={rowItems(e()).length > 0}>
-                          <Menu label={`More for ${e().name}`} triggerClass="u-ib fx-rm" trigger={<Ic i="i-more" class="u-ic" />} items={rowItems(e())} onSelect={(v) => onRowItem(e(), v)} align="end" />
+                          <Menu label={t("filesScreen.moreFor", { name: e().name })} triggerClass="u-ib fx-rm" trigger={<Ic i="i-more" class="u-ic" />} items={rowItems(e())} onSelect={(v) => onRowItem(e(), v)} align="end" />
                         </Show>
                       </li>
                     )}
@@ -1022,7 +1025,7 @@ export function Files(): JSX.Element {
                   <tr>
                     <th scope="col" aria-sort={ariaSort("name")}>
                       <button type="button" onClick={() => sortBy("name")}>
-                        Name
+                        {t("filesScreen.name")}
                         <Show when={sort().key === "name"}>
                           <Ic i="i-down" class={sort().dir === "asc" ? "ic s fx-dir" : "ic s fx-dir up"} />
                         </Show>
@@ -1030,7 +1033,7 @@ export function Files(): JSX.Element {
                     </th>
                     <th scope="col" class="fx-sz" aria-sort={ariaSort("size")}>
                       <button type="button" onClick={() => sortBy("size")}>
-                        Size
+                        {t("filesScreen.size")}
                         <Show when={sort().key === "size"}>
                           <Ic i="i-down" class={sort().dir === "asc" ? "ic s fx-dir" : "ic s fx-dir up"} />
                         </Show>
@@ -1038,7 +1041,7 @@ export function Files(): JSX.Element {
                     </th>
                     <th scope="col" class="fx-md" aria-sort={ariaSort("modified")}>
                       <button type="button" onClick={() => sortBy("modified")}>
-                        Modified
+                        {t("filesScreen.modified")}
                         <Show when={sort().key === "modified"}>
                           <Ic i="i-down" class={sort().dir === "asc" ? "ic s fx-dir" : "ic s fx-dir up"} />
                         </Show>
@@ -1056,7 +1059,7 @@ export function Files(): JSX.Element {
                               type="button"
                               class="fx-n"
                               aria-current={picked(e()) ? "true" : undefined}
-                              title={rowStaging(e()) ? "Preparing file…" : e().name}
+                              title={rowStaging(e()) ? t("filesScreen.preparingFile") : e().name}
                               data-drag-out={rowDrag.available && e().kind === "file" ? "" : undefined}
                               aria-busy={rowStaging(e()) ? "true" : undefined}
                               onPointerDown={(ev) => rowDrag.down(ev, rowDragOut(e()))}
@@ -1081,7 +1084,7 @@ export function Files(): JSX.Element {
           <Show when={listing()?.after && !listing()?.loading}>
             <div class="fx-morew">
               <Btn class="fx-more" disabled={more()} aria-busy={more() ? "true" : undefined} onClick={() => void readMore()}>
-                {more() ? "Reading" : "Show more"}
+                {more() ? t("filesScreen.reading") : t("filesScreen.showMore")}
               </Btn>
               <Show when={moreError()}>
                 <span class="fx-moree" role="status">
@@ -1091,7 +1094,7 @@ export function Files(): JSX.Element {
             </div>
           </Show>
           <Show when={listing()?.stale}>
-            <p class="fx-quiet">{`${machine()} is offline. This is what was read before.`}</p>
+            <p class="fx-quiet">{t("filesScreen.readBefore", { machine: machine() })}</p>
           </Show>
         </Match>
       </Switch>
@@ -1205,7 +1208,7 @@ export function Files(): JSX.Element {
       onPhase={focus.onPhase}
       appSidebar={focus.appSidebar()}
       context="files"
-      closeLabel="Close file"
+      closeLabel={t("filesScreen.closeFile")}
       trail={trail}
       onClose={closeReader}
       onCopyPath={() => void copyPath(s.path)}
@@ -1220,7 +1223,7 @@ export function Files(): JSX.Element {
       onSaid={(w) => toast(w)}
       // What went wrong, in its own words: a file that is gone, a machine away, a read refused, a line that dropped (13).
       // With no surface drawn there is no bar, so it holds the way back too: on a phone the only one in the app.
-      fallback={(why, retry, file) => <ReaderTrouble why={why} machine={nameOfNode(s.node)} file={file} onRetry={retry} back={{ label: `Back to ${folderName()}`, run: leaveTrouble }} />}
+      fallback={(why, retry, file) => <ReaderTrouble why={why} machine={nameOfNode(s.node)} file={file} onRetry={retry} back={{ label: t("filesScreen.backTo", { where: folderName() }), run: leaveTrouble }} />}
       closeCheck={(c) => (readerCheck = c)}
       saveCheck={(c) => (readerSave = c)}
     />
@@ -1229,7 +1232,7 @@ export function Files(): JSX.Element {
   /** What every screen of Files shows before a machine can be browsed: machines loading, none paired, none online. */
   const noMachine = () => (
     <Show when={nodesLoaded()} fallback={<Skeleton lines={5} />}>
-      <Empty icon="i-laptop" title="No machine is paired yet" text="Pair a machine in Settings, Places." />
+      <Empty icon="i-laptop" title={t("filesScreen.noMachineIsPairedYet")} text={t("filesScreen.pairOne")} />
     </Show>
   );
 
@@ -1262,7 +1265,7 @@ export function Files(): JSX.Element {
               <ScreenTrail />
               <div class="u-bar-who">
                 <h1 class="u-bar-t" tabindex={-1}>
-                  Files
+                  {t("filesScreen.title")}
                 </h1>
               </div>
               <div class="u-bar-tools">
@@ -1310,7 +1313,7 @@ export function Files(): JSX.Element {
                   fallback={
                     <div class="u-bar-who">
                       <h1 class="u-bar-t" tabindex={-1}>
-                        Files
+                        {t("filesScreen.title")}
                       </h1>
                     </div>
                   }
@@ -1320,7 +1323,7 @@ export function Files(): JSX.Element {
                     <h1 class="u-bar-t">
                       <button type="button" class="fx-where-b" aria-haspopup="dialog" onClick={() => setWhere(true)}>
                         <span class="one">{folderName()}</span>
-                        <span class="sr">, where this folder is</span>
+                        <span class="sr">{t("filesScreen.whereThisFolderIs")}</span>
                       </button>
                     </h1>
                     <p class="u-bar-sub">{folderSub()}</p>
@@ -1330,15 +1333,15 @@ export function Files(): JSX.Element {
                   <SyncChromeStatus />
                   {/* A shell on this machine, in this folder (the standalone Terminal). */}
                   <Show when={up() && terminalOffered()}>
-                    <button type="button" class="u-ib fx-term" aria-label="Open in Terminal" title="Open in Terminal" onClick={openTerminalHere}>
+                    <button type="button" class="u-ib fx-term" aria-label={t("filesScreen.openInTerminal")} title={t("filesScreen.openInTerminal")} onClick={openTerminalHere}>
                       <Ic i="i-term" class="u-ic" />
                     </button>
                   </Show>
                   <Show when={phone()} fallback={goToButton()}>
-                    <button type="button" class="u-ib" aria-label="Go to file" title="Go to file" onClick={() => openGoTo({ node: nodeId() })}>
+                    <button type="button" class="u-ib" aria-label={t("filesScreen.goToFile")} title={t("filesScreen.goToFile")} onClick={() => openGoTo({ node: nodeId() })}>
                       <Ic i="i-search" class="u-ic" />
                     </button>
-                    <Menu label="Sort and more" trigger={<Ic i="i-more" class="u-ic" />} items={sortItems()} onSelect={onSortItem} align="end" />
+                    <Menu label={t("filesScreen.sortAndMore")} trigger={<Ic i="i-more" class="u-ic" />} items={sortItems()} onSelect={onSortItem} align="end" />
                   </Show>
                 </div>
               </header>
@@ -1350,11 +1353,11 @@ export function Files(): JSX.Element {
                   when={whole() || up() || listing()?.entries.length}
                   fallback={
                     <div class="u-col">
-                      <Empty icon="i-laptop" title={`${machine()} is offline`} text="Its files show again when it is back online." />
+                      <Empty icon="i-laptop" title={t("files.read.machineOffline", { who: machine() })} text={t("files.offline.root")} />
                       <Show when={nodes().some((n) => n.id !== at()?.id && online(n))}>
                         <div class="fx-acts">
                           <For each={nodes().filter((n) => n.id !== at()?.id && online(n))}>
-                            {(n) => <Btn onClick={() => choose(str(n.id))}>{`Open ${str(n.name)}`}</Btn>}
+                            {(n) => <Btn onClick={() => choose(str(n.id))}>{t("filesScreen.openMachine", { name: str(n.name) })}</Btn>}
                           </For>
                         </div>
                       </Show>
@@ -1377,9 +1380,9 @@ export function Files(): JSX.Element {
           </section>
         </Match>
       </Switch>
-      <Sheet open={where()} title="Where this folder is" onClose={() => setWhere(false)} class="fx-where-sheet">
+      <Sheet open={where()} title={t("filesScreen.whereTitle")} onClose={() => setWhere(false)} class="fx-where-sheet">
         <MidPath path={here()} class="fx-mono fx-full" />
-        <List label="Folders above this one">
+        <List label={t("filesScreen.foldersAboveThisOne")}>
           <For each={chain()}>
             {(c, i) => (
               <li>
@@ -1397,11 +1400,11 @@ export function Files(): JSX.Element {
             )}
           </For>
         </List>
-        <List label="More">
+        <List label={t("filesScreen.more")}>
           <li>
             <Row
               icon="i-layers"
-              name="All locations"
+              name={t("filesScreen.allLocations")}
               onClick={() => {
                 setWhere(false);
                 toRoot();
@@ -1411,7 +1414,7 @@ export function Files(): JSX.Element {
           <li>
             <Row
               icon="i-copy"
-              name="Copy path"
+              name={t("filesScreen.copyPath")}
               onClick={() => {
                 setWhere(false);
                 void copyPath(here());

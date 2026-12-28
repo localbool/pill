@@ -22,6 +22,9 @@ import type { useVolumes } from "./Locations";
 import { MidPath } from "./MidPath";
 import { changed, iconOf, rootRecent, threadCardLine, volumeAt } from "./explorer";
 import type { RecentAnswer, RecentFile, RecentThread, Volume } from "./explorer";
+import "../i18n/catalogs/en/files";
+import "../i18n/catalogs/en/filesScreen";
+import { t as tr } from "../i18n/t";
 
 export interface RootMachine {
   id: string;
@@ -75,26 +78,26 @@ export function FilesRoot(props: {
       <Show when={props.phone}>
         <button type="button" class="fx-find-pill" onClick={() => props.onGoTo()}>
           <Ic i="i-search" class="u-ic" />
-          <span>Go to file</span>
+          <span>{tr("filesScreen.goToFile")}</span>
         </button>
       </Show>
       <Show when={props.machines.length > 1}>
         <div class="fx-machine">
           <Select
-            aria-label="Machine"
+            aria-label={tr("filesScreen.root.machine")}
             value={props.node}
-            options={props.machines.map((m) => ({ value: m.id, name: m.online ? m.name : `${m.name}, offline` }))}
+            options={props.machines.map((m) => ({ value: m.id, name: m.online ? m.name : tr("filesScreen.root.nameOffline", { name: m.name }) }))}
             onChange={(v) => v && v !== props.node && props.onMachine(v)}
           />
         </div>
       </Show>
       <Show
         when={props.online || props.volumes.answer()}
-        fallback={<Empty icon="i-laptop" title={`${props.machine} is offline`} text="Its files show again when it is back online." />}
+        fallback={<Empty icon="i-laptop" title={tr("files.read.machineOffline", { who: props.machine })} text={tr("files.offline.root")} />}
       >
-        <Sec title="Locations" id="fx-locs-h" class="fx-sec">
+        <Sec title={tr("filesScreen.locations")} id="fx-locs-h" class="fx-sec">
           <Show when={!props.online}>
-            <Note icon="i-laptop">{`${props.machine} is offline. This is what was read before.`}</Note>
+            <Note icon="i-laptop">{tr("filesScreen.readBefore", { machine: props.machine })}</Note>
           </Show>
           <Show when={trouble()?.kind === "older_machine"}>
             <Note>{`${trouble()!.title}. ${trouble()!.sentence}`}</Note>
@@ -120,13 +123,13 @@ export function FilesRoot(props: {
           </Show>
         </Sec>
         <Show when={recentFailed()}>
-          <Sec title="Recent" id="fx-recent-h" class="fx-sec">
+          <Sec title={tr("filesScreen.root.recent")} id="fx-recent-h" class="fx-sec">
             <Fail text={recentFailed()} onRetry={() => void readRecent(props.node)} />
           </Sec>
         </Show>
         <Show when={files().length > 0}>
-          <Sec title="Recent" id="fx-recent-h" class="fx-sec">
-            <List label="Recent files" class="fx-far">
+          <Sec title={tr("filesScreen.root.recent")} id="fx-recent-h" class="fx-sec">
+            <List label={tr("filesScreen.root.recentFiles")} class="fx-far">
               <For each={files()} keyed={(f: RecentFile) => f.path}>
                 {(f) => (
                   <li>
@@ -144,17 +147,17 @@ export function FilesRoot(props: {
           </Sec>
         </Show>
         <Show when={threads().length > 0}>
-          <Sec title="From threads" id="fx-threads-h" class="fx-sec">
+          <Sec title={tr("filesScreen.root.fromThreads")} id="fx-threads-h" class="fx-sec">
             <Show
               when={props.phone}
               fallback={
-                <ul class="fx-cards" aria-label="From threads">
+                <ul class="fx-cards" aria-label={tr("filesScreen.root.fromThreads")}>
                   <For each={threads()} keyed={(t: RecentThread) => t.thread_id}>
                     {(t) => (
                       <li>
                         <button type="button" class="fx-card" onClick={() => props.onOpen(t().folder)}>
                           <Ic i="i-bubble" class="u-ic" />
-                          <span class="fx-card-n">{(t().thread_title ?? "").trim() || "Thread"}</span>
+                          <span class="fx-card-n">{(t().thread_title ?? "").trim() || tr("files.recent.thread")}</span>
                           <span class="fx-card-s">{threadCardLine(t())}</span>
                         </button>
                       </li>
@@ -163,11 +166,11 @@ export function FilesRoot(props: {
                 </ul>
               }
             >
-              <List label="From threads" class="fx-far">
+              <List label={tr("filesScreen.root.fromThreads")} class="fx-far">
                 <For each={threads()} keyed={(t: RecentThread) => t.thread_id}>
                   {(t) => (
                     <li>
-                      <Row icon="i-bubble" name={(t().thread_title ?? "").trim() || "Thread"} second={threadCardLine(t())} chevron onClick={() => props.onOpen(t().folder)} />
+                      <Row icon="i-bubble" name={(t().thread_title ?? "").trim() || tr("files.recent.thread")} second={threadCardLine(t())} chevron onClick={() => props.onOpen(t().folder)} />
                     </li>
                   )}
                 </For>
@@ -176,8 +179,8 @@ export function FilesRoot(props: {
           </Sec>
         </Show>
         <Show when={props.projects.length > 0}>
-          <Sec title="Projects" id="fx-projects-h" class="fx-sec">
-            <List label="Project folders" class="fx-far">
+          <Sec title={tr("filesScreen.root.projects")} id="fx-projects-h" class="fx-sec">
+            <List label={tr("filesScreen.root.projectFolders")} class="fx-far">
               <For each={props.projects} keyed={(p: { path: string }) => p.path}>
                 {(p) => (
                   <li>

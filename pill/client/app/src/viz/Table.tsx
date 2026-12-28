@@ -18,6 +18,8 @@ import { VaultChip } from "../attach/VaultChip";
 import { chipEntity, entityOf, resolveIds, titleNow } from "../attach/entities";
 import { namesEntity, piecesOf, readPieces } from "../attach/userText";
 import type { Piece } from "../attach/userText";
+import "../i18n/catalogs/en/viz";
+import { t as tr } from "../i18n/t";
 
 /** An entity's title as known now, reactive to answers that come later; empty when none is known. */
 const titleOf = (id: string): string => chipEntity(id)?.title || titleNow(id) || "";
@@ -58,7 +60,7 @@ export function Table(props: { spec: unknown; raw?: string }): JSX.Element {
   // The figure's name: its title as read, each entity it names by its title (never its id).
   const titleWords = () => {
     const title = t().title;
-    if (!title) return "Table";
+    if (!title) return tr("viz.chart.table");
     const p = named(title);
     return p ? readPieces(p, titleOf) : title;
   };

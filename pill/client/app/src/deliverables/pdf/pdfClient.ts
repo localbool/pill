@@ -5,13 +5,15 @@
 
 import type { PdfMethod } from "./pdfProtocol";
 import type { PdfApplied, PdfDiff, PdfInspection, PdfOp, PdfRefusalCode, PdfRefusalShape } from "./pdfTypes";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export const PDF_ENGINE_WORDS = {
-  stopped: "The PDF editor stopped",
-  noAnswer: "The PDF editor did not answer in time",
-  unavailable: "The PDF editor couldn't start. Check the connection and try again.",
+  get stopped() { return t("deliverables.engine.pdfStopped"); },
+  get noAnswer() { return t("deliverables.engine.pdfNoAnswer"); },
+  get unavailable() { return t("deliverables.engine.pdfUnavailable"); },
   closed: "The PDF editor was closed",
-  failed: "The PDF editor failed",
+  get failed() { return t("deliverables.engine.pdfFailed"); },
 } as const;
 
 export class PdfEngineCrashedError extends Error {

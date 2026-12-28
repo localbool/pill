@@ -15,6 +15,7 @@ import { closureOf, closureOfAll } from "./office-closure.mjs";
 import { rooted, S as Idle } from "./office-commit-race.mjs";
 import * as Files from "./office-unopened-files.mjs";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -35,7 +36,7 @@ const [W, J, G, S, O, R, D, H, F, AC, M] = await loadMany([
 ]);
 
 const code = (rel) =>
-  readFileSync(resolve(OFFICE, rel), "utf8")
+  asEnglish(readFileSync(resolve(OFFICE, rel), "utf8"), { tr: "" })
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 
@@ -441,7 +442,7 @@ describe("pill-office-wasm worker client", () => {
     // each call do what `globalThis.__office` says. Each `boot` is a fresh worker (a fresh module, its own scope).
     const ts = (await import("typescript")).default;
     const dir = mkdtempSync(join(tmpdir(), "pill-office-worker-"));
-    const toJs = (rel) => ts.transpileModule(readFileSync(resolve(OFFICE, rel), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
+    const toJs = (rel) => ts.transpileModule(asEnglish(readFileSync(resolve(OFFICE, rel), "utf8"), { tr: "" }), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;
     writeFileSync(join(dir, "wasmProtocol.mjs"), toJs("wasmProtocol.ts"));
     const methods = ["engine_version", "inspect_document", "inspect_capabilities", "apply_operations_detailed", "diff_documents", "create_blank", "target_hash", "render_copy"];
     writeFileSync(
@@ -1429,7 +1430,7 @@ describe("save flow: instant auto-save (AUTOSAVE_MS after the last edit, one at 
 
   test("the shared debounce is 700ms, and the view's flow uses it", () => {
     assert.equal(AC.AUTOSAVE_MS, 700);
-    assert.match(readFileSync(resolve(OFFICE, "saveFlow.ts"), "utf8"), /this\.host\.autosaveMs \?\? AUTOSAVE_MS/);
+    assert.match(asEnglish(readFileSync(resolve(OFFICE, "saveFlow.ts"), "utf8"), { tr: "" }), /this\.host\.autosaveMs \?\? AUTOSAVE_MS/);
   });
 
   test("quick edits coalesce into one save a beat after the last; a save by itself never commits an open draft", async () => {
@@ -1653,7 +1654,7 @@ describe("the words people read", () => {
     // A new pair drops the last diff before it reads the other side.
     assert.match(view, /const inCompare = createMemo\(\(\) => props\.placement === "compare"\);/);
     assert.match(view, /setDiff\(null\);\s*if \(!other \|\| !view \|\| !comparing \|\| !readableUrl\(other\)\) return;/);
-    const surface = readFileSync(resolve(here, "../src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const surface = asEnglish(readFileSync(resolve(here, "../src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     assert.match(surface, /onCompareChanges=\{\(c: readonly CompareChange\[\] \| null\) => \{\s*if \(current\(\)\) setAdapterChanges\(c\);\s*\}\}/);
     assert.match(surface, /\(\) => \{\s*setAdapterChanges\(null\);\s*setStep\(0\);\s*\},\s*\{ defer: true \}/);
     assert.match(surface, /reconcileCompareChanges\(compareChanges\(props\.revision\), adapterChanges\(\), comparing\(\)\?\.revision \?\? null, props\.revision\)/);
@@ -1753,7 +1754,7 @@ describe("the words people read", () => {
     assert.doesNotMatch(view, /extensionOf\(props\.deliverable\.name\)/);
     const src = resolve(APP, "src/deliverables");
     for (const f of ["DeliverableSurface.tsx", "FallbackCard.tsx", "fileTypes.ts", "adapters/CodeAndDocsAdapter.tsx", "adapters/DataGridAdapter.tsx", "adapters/ImageAdapter.tsx", "adapters/Model3dAdapter.tsx"]) {
-      const text = readFileSync(join(src, f), "utf8");
+      const text = asEnglish(readFileSync(join(src, f), "utf8"), { tr: "" });
       assert.doesNotMatch(text, /ext(?:ensionOf|Of)\(props\.deliverable\.name\)|ext\(deliverable\.name\)|extensionOf\(d\.name\)/, f);
       assert.match(text, /deliverableExt\(/, f);
     }
@@ -1807,7 +1808,7 @@ describe("the words people read", () => {
         if (e.isDirectory()) {
           if (p !== VENDOR) walk(p);
         } else if (/\.(ts|tsx|js|mjs|css|html|json)$/.test(e.name)) {
-          readFileSync(p, "utf8").split("\n").forEach((line, i) => retired.test(line) && hits.push(`${p.slice(SRC.length + 1)}:${i + 1}`));
+          asEnglish(readFileSync(p, "utf8"), { tr: "" }).split("\n").forEach((line, i) => retired.test(line) && hits.push(`${p.slice(SRC.length + 1)}:${i + 1}`));
         }
       }
     };
@@ -1918,7 +1919,7 @@ describe("the real engine end to end (prebuilt pill-office-wasm)", { skip: exist
     }
     for (const why of ["password", "foreign", "large", "unreadable"]) for (const kind of ["xlsx", "docx", "pptx"]) assert.doesNotMatch(say(why, kind, kind, true).join(" "), /encrypt|Open XML|OOXML|zip|package|node/i);
     // One answer to whether upload is offered: the surface's own, which More's "Upload revised file" follows too.
-    const surface = readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8");
+    const surface = asEnglish(readFileSync(resolve(APP, "src/deliverables/DeliverableSurface.tsx"), "utf8"), { tr: "" });
     assert.match(surface, /offersUpload: \(\) => offersUpload\(\),/);
     assert.match(surface, /<Show when=\{offersUpload\(\)\}>\s*<MenuItem class="mi" value="upload">\s*Upload revised file\s*</);
     assert.match(code("OfficeView.tsx"), /unopenedWords\([^\n]*host\?\.offersUpload\?\.\(\) \?\? false\)/);

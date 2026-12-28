@@ -33,7 +33,9 @@ import type { memory } from "./memory";
 import type { review } from "./review";
 import type { deliverables } from "./deliverables";
 import type { files } from "./files";
+import type { filesScreen } from "./filesScreen";
 import type { views } from "./views";
+import type { viewRows } from "./viewRows";
 import type { viz } from "./viz";
 import type { platform } from "./platform";
 
@@ -70,7 +72,9 @@ export interface English {
   review: typeof review;
   deliverables: typeof deliverables;
   files: typeof files;
+  filesScreen: typeof filesScreen;
   views: typeof views;
+  viewRows: typeof viewRows;
   viz: typeof viz;
   platform: typeof platform;
 }

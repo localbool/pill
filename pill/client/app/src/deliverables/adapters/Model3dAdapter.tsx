@@ -27,6 +27,8 @@ import { DROPPED, FileTile, Notice, Streaming, Tool, ToolGroup, fetchBounded, no
 import { throttled } from "../../files/progress";
 import type { StreamProgress } from "../../files/progress";
 import { pressOnNumberReach, reachTracker } from "./pinReach";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 type Three = typeof ThreeNS;
 type Format = "glb" | "gltf" | "stl" | "obj" | "ply";
@@ -55,6 +57,9 @@ export function frameDistance(radius: number, fovDeg: number, aspect: number, pa
   const half = Math.min(vHalf, hHalf);
   return (radius / Math.sin(Math.max(half, 1e-4))) * pad;
 }
+
+/** Why a model is not drawn, in words the person reads as they are. */
+class CantDraw extends Error {}
 
 /** The model's read broke off (the line dropped): worth Try again. */
 class Dropped extends Error {}
@@ -85,7 +90,7 @@ async function parseModel(T: Three, format: Format, bytes: Uint8Array): Promise<
         const files = parser.fileLoader;
         files.load = ((url: string, onLoad?: (data: ArrayBuffer) => void, _progress?: unknown, onError?: (err: unknown) => void) => {
           try {
-            if (!url.startsWith("data:")) throw new Error("A model's other files aren’t opened here");
+            if (!url.startsWith("data:")) throw new CantDraw(t("deliverables.model.otherFiles"));
             const b = decodeDataUri(url, bytes.byteLength - decoded);
             decoded += b.byteLength;
             queueMicrotask(() => onLoad?.(arrayBufferOf(b)));
@@ -278,7 +283,7 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
           try {
             renderer = new T.WebGLRenderer({ antialias: true, alpha: true, powerPreference: "default" });
           } catch {
-            throw new Error("3D drawing isn’t available in this browser");
+            throw new CantDraw(t("deliverables.model.noDrawing"));
           }
           renderer.setPixelRatio(Math.min(2, globalThis.devicePixelRatio || 1));
           renderer.outputColorSpace = T.SRGBColorSpace;
@@ -340,7 +345,7 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
             setDropped(true);
             return void setFailed(DROPPED.title);
           }
-          setFailed(e instanceof Error && e.name !== "AbortError" && /available|aren’t opened/.test(e.message) ? e.message : "This model couldn’t be opened");
+          setFailed(e instanceof CantDraw ? e.message : t("deliverables.model.thisModelCouldntBeOpened"));
         });
     },
   );
@@ -469,34 +474,34 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
         fallback={
           <Show
             when={!tile()}
-            fallback={<FileTile kind={deliverableExt(props.deliverable).toUpperCase() || "3D model"} size={tile()?.size ?? props.revision?.byte_size ?? null} inline={props.placement === "inline"} action={tile()?.load ? { label: "Load model", run: reread } : undefined} />}
+            fallback={<FileTile kind={deliverableExt(props.deliverable).toUpperCase() || t("deliverables.kind.model")} size={tile()?.size ?? props.revision?.byte_size ?? null} inline={props.placement === "inline"} action={tile()?.load ? { label: t("deliverables.model.loadModel"), run: reread } : undefined} />}
           >
           <Notice
-            title={failed() ?? (state().s === "nowebgl" ? "3D drawing isn’t available here" : "This model format can’t be shown here")}
+            title={failed() ?? (state().s === "nowebgl" ? t("deliverables.model.n3dDrawingIsntAvailableHere") : t("deliverables.model.thisModelFormatCantBeShown"))}
             detail={
               dropped()
                 ? DROPPED.detail
                 : state().s === "nowebgl"
-                  ? "This browser or device has WebGL turned off. Download the file to open it elsewhere."
+                  ? t("deliverables.model.webglOff")
                   : undefined
             }
-            {...(dropped() && props.placement !== "inline" ? { action: { label: "Try again", run: reread } } : {})}
+            {...(dropped() && props.placement !== "inline" ? { action: { label: t("deliverables.tryAgain"), run: reread } } : {})}
           />
           </Show>
         }
       >
         {/* They do nothing until there is a model to use them on. */}
-        <div class="dla-tools" role="toolbar" aria-label="Model tools">
-          <ToolGroup label="View">
-            <Tool icon="i-reset" label="Reset view" disabled={!dims()} onClick={reset} />
-            <Tool icon="i-mesh" label="Wireframe" pressed={wire()} disabled={!dims()} onClick={() => setWire((w) => !w)} />
+        <div class="dla-tools" role="toolbar" aria-label={t("deliverables.model.modelTools")}>
+          <ToolGroup label={t("deliverables.view")}>
+            <Tool icon="i-reset" label={t("deliverables.model.resetView")} disabled={!dims()} onClick={reset} />
+            <Tool icon="i-mesh" label={t("deliverables.model.wireframe")} pressed={wire()} disabled={!dims()} onClick={() => setWire((w) => !w)} />
           </ToolGroup>
           <Show when={dims()}>{(d) => <span class="dla-readout dla-tools-end"><bdi dir="ltr">{`${d()[0]} × ${d()[1]} × ${d()[2]}`}</bdi></span>}</Show>
         </div>
         {/* A drag here turns the model: never the phone's swipe back from the screen's edge (shell/swipeBack.ts). */}
         <div class="dla-3d-host" data-no-swipe-back={props.placement === "inline" ? undefined : ""} ref={(el) => (host = el)} onPointerDown={onDown} onPointerUp={onUp} onPointerCancel={onCancel} role="group" aria-label={props.deliverable.name}>
           <Show when={loading()}>
-            <Streaming name={props.deliverable.name} progress={progress()} onCancel={cancel} opening="Opening the model" inline={props.placement === "inline"} />
+            <Streaming name={props.deliverable.name} progress={progress()} onCancel={cancel} opening={t("deliverables.model.openingTheModel")} inline={props.placement === "inline"} />
           </Show>
           <For each={notes()}>
             {(m) => {
@@ -515,7 +520,7 @@ function Model3dView(props: DeliverableAdapterProps): JSX.Element {
                   }}
                   data-selected={props.selectedNoteId === m.note.id ? "" : undefined}
                   data-resolved={m.note.status === "resolved" ? "" : undefined}
-                  aria-label={`Note ${m.n}`}
+                  aria-label={t("deliverables.note.numbered", { n: String(m.n) })}
                   onPointerDown={(e) => {
                     // A press on the painted number is the pin's. On its finger reach, the canvas's: the same press
                     // sent on to it, which the host hears as any other.

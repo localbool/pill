@@ -40,22 +40,24 @@ import { failureWords, REFUSAL_WORDS, SESSION_WORDS, unopenedBy, unopenedWords, 
 import SpreadsheetEditor from "./SpreadsheetEditor";
 import { sharedOfficeWasm } from "./wasmClient";
 import { saveFileData } from "../../files/download";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 import "./css/office.css";
 
 export const OFFICE_WORDS = {
-  opening: "Opening",
-  openFailed: "This file could not be opened",
-  closeUnsaved: "Your edits couldn't be saved. Close and drop them?",
-  discard: "Discard edits",
-  keepCopy: "Download my version",
-  discardAsk: "Drop your unsaved edits?",
-  tryAgain: "Try again",
-  discardHeld: "Discard",
-  dismiss: "Dismiss",
-  retry: "Retry",
-  unsavedSend: "Your edits weren't saved. Retry, then send.",
-  protected: "This file is protected, so it opens read-only.",
-  changes: "What changed",
+  get opening() { return t("deliverables.pr.opening"); },
+  get openFailed() { return t("deliverables.office.thisFileCouldNotBeOpened"); },
+  get closeUnsaved() { return t("deliverables.save.closeUnsaved"); },
+  get discard() { return t("deliverables.save.discardEdits"); },
+  get keepCopy() { return t("deliverables.save.downloadMyVersion"); },
+  get discardAsk() { return t("deliverables.save.dropYourUnsavedEdits"); },
+  get tryAgain() { return t("deliverables.tryAgain"); },
+  get discardHeld() { return t("deliverables.discard"); },
+  get dismiss() { return t("deliverables.dismiss"); },
+  get retry() { return t("deliverables.retry"); },
+  get unsavedSend() { return t("deliverables.office.unsavedSend"); },
+  get protected() { return t("deliverables.office.protected"); },
+  get changes() { return t("deliverables.pr.whatChanged"); },
 } as const;
 
 /** A file larger than a card's glimpse reads (`CARD_MOST`): the card says what it is and how large. */
@@ -258,7 +260,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   onSettled(() => {
     const url = untrack(() => props.fileUrl);
     if (!readableUrl(url)) {
-      setError("This file's address can't be opened");
+      setError(t("deliverables.office.thisFilesAddressCantBeOpened"));
       setPhase("error");
       return;
     }
@@ -729,8 +731,8 @@ export default function OfficeView(props: DeliverableAdapterProps) {
     el.addEventListener("mousedown", (e) => {
       if (draftOpen) e.preventDefault();
     });
-  const undoTool = () => <IconTool icon="i-undo" label="Undo" ref={keepsFocus} disabled={!canEdit() || (state()?.staged ?? 0) === 0 || api.busy()} onClick={() => void history(false)} />;
-  const redoTool = () => <IconTool icon="i-redo" label="Redo" ref={keepsFocus} disabled={!canEdit() || (state()?.redo ?? 0) === 0 || api.busy()} onClick={() => void history(true)} />;
+  const undoTool = () => <IconTool icon="i-undo" label={t("deliverables.undo")} ref={keepsFocus} disabled={!canEdit() || (state()?.staged ?? 0) === 0 || api.busy()} onClick={() => void history(false)} />;
+  const redoTool = () => <IconTool icon="i-redo" label={t("deliverables.redo")} ref={keepsFocus} disabled={!canEdit() || (state()?.redo ?? 0) === 0 || api.busy()} onClick={() => void history(true)} />;
   /** What leads and ends an editor's own strip (`OfficeEditorProps.strip`). A phone's Undo and Redo are in its bar. */
   const strip = {
     /** The trail says View only itself (with why): the editor draws no View only token of its own beside it. */
@@ -738,7 +740,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
     lead: () => (
       // A phone's Undo and Redo stand in its top bar: its strip leads with nothing of the history.
       <Show when={showHistory() && !phone()}>
-        <ToolGroup label="History" class="dlv-strip-history">
+        <ToolGroup label={t("deliverables.edit.history")} class="dlv-strip-history">
           {undoTool()}
           {redoTool()}
         </ToolGroup>
@@ -758,10 +760,10 @@ export default function OfficeView(props: DeliverableAdapterProps) {
   return (
     <div class="dlv-office" data-kind={kind() ?? undefined} data-mode={canEdit() ? "edit" : "view"} data-placement={props.placement}>
       <Show when={!compact() && phase() === "ready" && kind() === "pptx"}>
-        <ChromeTools label="Edit">
+        <ChromeTools label={t("deliverables.edit")}>
           {/* In a conflict the notice's own actions are the only ones left: no disabled Undo or Redo beside them. */}
           <Show when={showHistory()}>
-            <ToolGroup label="History">
+            <ToolGroup label={t("deliverables.edit.history")}>
               {undoTool()}
               {redoTool()}
             </ToolGroup>
@@ -779,7 +781,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
       <Show when={!compact() && phase() === "ready" && owns() && phone() && showHistory() && ((state()?.staged ?? 0) > 0 || (state()?.redo ?? 0) > 0) ? host?.navMount?.() : null} keyed>
         {(el) => (
           <Portal mount={el}>
-            <ToolGroup label="History" class="dlv-nav-history">
+            <ToolGroup label={t("deliverables.edit.history")} class="dlv-nav-history">
               {undoTool()}
               {redoTool()}
             </ToolGroup>
@@ -857,7 +859,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
               </For>
             </ul>
             <Show when={d().truncated || d().changes.length > 50}>
-              <p class="dlv-office-diff-more"><bdi dir="ltr">And {Math.max(0, (d().total_changes ?? d().changes.length) - Math.min(50, d().changes.length))} more</bdi></p>
+              <p class="dlv-office-diff-more"><bdi dir="ltr">{t("deliverables.office.andMore", { n: String(Math.max(0, (d().total_changes ?? d().changes.length) - Math.min(50, d().changes.length))) })}</bdi></p>
             </Show>
           </details>
         )}
@@ -892,7 +894,7 @@ export default function OfficeView(props: DeliverableAdapterProps) {
             kind={deliverableExt(props.deliverable).toUpperCase() || "Office"}
             size={unread().size ?? props.revision?.byte_size ?? null}
             inline={compact()}
-            action={unread().load ? { label: "Load file", run: reread } : undefined}
+            action={unread().load ? { label: t("deliverables.open.loadFile"), run: reread } : undefined}
           />
         </Match>
         <Match when={kind() === "xlsx"}>

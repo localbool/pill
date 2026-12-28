@@ -8,9 +8,10 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const read = (rel) => readFileSync(resolve(HERE, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(HERE, rel), "utf8"), { tr: "" });
 const code = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
 
 const [M, B, X, I, P, K, C, T] = await loadMany(["views/model", "views/brands", "views/brandIcons.gen", "settings/integrations/icons.gen", "settings/integrations/iconParse", "views/markInk", "appearance/color", "appearance/palettes"]);
@@ -270,13 +271,13 @@ test("a View's own SVG is held to the size the hub keeps it at, its groups writt
   assert.equal(P.pluginIconSvg(P.parsePluginIcon(sent)), kept);
   assert.equal(P.pluginIconSvg(P.parsePluginIcon(kept)), kept);
   // The picker offers that text and no other, so what is drawn as saved is what the hub keeps.
-  assert.match(code(read("../src/views/IconChoice.tsx")), /const svg = pluginIconSvg\(def\);[\s\S]*svg\.length >= PLUGIN_ICON_MOST \? refuse\(TOO_LONG\) : props\.onOwn\(\{ kind: "svg", svg \}\)/);
+  assert.match(code(read("../src/views/IconChoice.tsx")), /const svg = pluginIconSvg\(def\);[\s\S]*svg\.length >= PLUGIN_ICON_MOST \? refuse\(tooLong\(\)\) : props\.onOwn\(\{ kind: "svg", svg \}\)/);
 });
 
 test("a View's icon has a class of its own: nothing else is drawn with it, so its square is never another thing's", () => {
   const src = fileURLToPath(new URL("../src/", import.meta.url));
   const files = readdirSync(src, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && /\.tsx$/.test(e.name)).map((e) => join(e.parentPath, e.name));
-  assert.deepEqual(files.filter((f) => /\bvw-emblem\b/.test(readFileSync(f, "utf8"))).map((f) => relative(src, f)), [join("views", "ViewIcon.tsx")]);
+  assert.deepEqual(files.filter((f) => /\bvw-emblem\b/.test(asEnglish(readFileSync(f, "utf8"), { tr: "" }))).map((f) => relative(src, f)), [join("views", "ViewIcon.tsx")]);
   // `.vw-mk` is the name of a field in what a View asks to change (`HostOverlays`): its ink alone, never a size.
   const css = readFileSync(join(src, "design/views.css"), "utf8");
   assert.deepEqual([...css.matchAll(/\.vw-mk\s*\{([^}]*)\}/g)].map(([, b]) => b.trim()), ["color: var(--u-text-2);"]);

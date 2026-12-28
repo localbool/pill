@@ -36,6 +36,8 @@ import { deliverablePinState, pinOf } from "../views/model";
 import { toggleDeliverablePin, unpinRow } from "../views/pins";
 import { isPopoutWindow } from "../shell/popout";
 import { hasFeature } from "../features";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 /** How long a landed file waits, out of sight, for the screen to say it may be left: past it, it is seen again while it asks. */
 const LEAVE_MS = 60;
@@ -165,7 +167,7 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
   /** Out of a file that could not be read: the screen above it, by name. */
   const toParent = () => {
     const c = parentCrumb();
-    return c ? { label: `Back to ${c.label}`, run: () => void goUp(c) } : undefined;
+    return c ? { label: t("deliverables.page.backTo", { place: c.label }), run: () => void goUp(c) } : undefined;
   };
   // Expanded and Compare turned into each other replace the entry: Back never walks through views (2.2).
   const onPlacement = (p: DeliverablePlacement) => {
@@ -216,7 +218,7 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
     return () => (stop(), (pull = null), dropBehind(props.id));
   });
   return (
-    <section class="main dlv-page" aria-label={record()?.name ?? "Deliverable"} ref={(el: HTMLElement) => (page = el)}>
+    <section class="main dlv-page" aria-label={record()?.name ?? t("deliverables.deliverable")} ref={(el: HTMLElement) => (page = el)}>
       {/* The app's one shared surface (sharedSurface.tsx): from beside the thread, and back, it is the same mount. */}
       <SharedSurface
         target={target()}
@@ -233,7 +235,7 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
         canShowBeside={!pop && !phone() && !!thread()}
         onOpenThread={thread() ? () => go({ project: place().project ?? record()?.project ?? null, screen: { kind: "thread", id: thread()! } }) : undefined}
         onPickRevision={(r, opts) => replacePlace({ project: place().project, screen: { ...here(), rev: opts?.latest ? undefined : String(r.seq) } })}
-        onCopyLink={() => void copyText(shareableHref(location.href)).then((ok) => toast(ok ? "Copied" : "Copying did not work. Select it and copy by hand."))}
+        onCopyLink={() => void copyText(shareableHref(location.href)).then((ok) => toast(ok ? t("deliverables.copied") : t("deliverables.copyFailed")))}
         onSaid={(w) => toast(w)}
         onLoaded={(l) => setRecord(l.deliverable)}
         onPhase={focus.onPhase}

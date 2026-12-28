@@ -206,7 +206,7 @@ function scan() {
   let hasRules = 0;
   const files = sheets(SRC);
   for (const file of files) {
-    const css = readFileSync(file, "utf8");
+    const css = asEnglish(readFileSync(file, "utf8"), { tr: "" });
     for (const { sel, line } of rules(css)) {
       if (!sel.includes(":has(")) continue;
       hasRules++;
@@ -237,7 +237,7 @@ test("no [aria-busy] left of a combinator unless the rule's rightmost compound n
   const bad = [];
   let busy = 0;
   for (const file of sheets(SRC)) {
-    for (const { sel, line } of rules(readFileSync(file, "utf8"))) {
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) {
       if (!sel.includes("[aria-busy")) continue;
       busy++;
       if (busyUnkeyed(sel)) bad.push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ").slice(0, 160)}`);
@@ -300,9 +300,9 @@ export function kitUses(file, text) {
 }
 
 test("kit.css never styles the app's document: only its text is imported, for a View's iframe", () => {
-  const uses = readdirSync(SRC, { recursive: true }).filter((f) => LOADERS.test(f)).flatMap((f) => kitUses(join(SRC, f), asEnglish(readFileSync(join(SRC, f), "utf8"))).map((s) => `${f}  ${s}`));
+  const uses = readdirSync(SRC, { recursive: true }).filter((f) => LOADERS.test(f)).flatMap((f) => kitUses(join(SRC, f), asEnglish(readFileSync(join(SRC, f), "utf8"), { tr: "" })).map((s) => `${f}  ${s}`));
   assert.deepEqual(uses, ["sidebar-pages/index.ts  ./kit.css?raw"], `src/sidebar-pages/kit.css is loaded by ${JSON.stringify(uses)}. Only sidebar-pages/index.ts may, and only as text ("./kit.css?raw"): loaded as a sheet it styles the app's own document, where its html:has() rules are re-tested on every change. Take its text from sidebar-pages (\`kitCss\`) instead`);
-  assert.match(asEnglish(readFileSync(join(SRC, "sidebar-pages/sandbox.ts"), "utf8")), /<style id="pill-kit">\$\{o\.kitCss\}<\/style>/, "put in the View's own page");
+  assert.match(asEnglish(readFileSync(join(SRC, "sidebar-pages/sandbox.ts"), "utf8"), { tr: "" }), /<style id="pill-kit">\$\{o\.kitCss\}<\/style>/, "put in the View's own page");
 });
 
 test("the kit.css guard itself: every way to load it, and nothing that only looks like one", () => {
@@ -368,7 +368,7 @@ test("the scan itself", () => {
 // The attributes the rewritten rules read in place of a `:has()`, each set by the very condition that draws what the
 // `:has()` looked for. A guard that drifts from that condition turns a rule on or off where the old one did not, so each
 // is read from the source here (the live probe, test/css-has-shots.mjs EQUIV, shows the same on the running app).
-const src = (path) => asEnglish(readFileSync(join(SRC, path), "utf8"));
+const src = (path) => asEnglish(readFileSync(join(SRC, path), "utf8"), { tr: "" });
 /** One function of a module, from its `function name(` to the next top-level function. */
 function fnBody(code, name) {
   const at = code.search(new RegExp(`\\nexport function ${name}\\(|\\nfunction ${name}\\(`));
@@ -579,7 +579,7 @@ test("no :has() on a thread's pane, its list, its composer, a turn or a message'
   const found = [];
   for (const file of sheets(SRC)) {
     const name = relative(SRC, file);
-    const css = readFileSync(file, "utf8");
+    const css = asEnglish(readFileSync(file, "utf8"), { tr: "" });
     // The boards' own sheets are pulled whole (tools/boards.py): not this test's to hold.
     if (css.startsWith("/* Pulled from the boards by tools/boards.py.")) continue;
     for (const { sel, line } of rules(css)) {
@@ -625,7 +625,7 @@ test("no rule asks a :has() of every div or section, or of every element: its ow
   const open = [];
   // Not kit.css: a View's own iframe, never the app's document (above).
   for (const file of sheets(SRC).filter((f) => f !== KIT))
-    for (const { sel, line } of rules(readFileSync(file, "utf8"))) {
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) {
       const last = compounds(sel).at(-1);
       if (last && holdsHas(last) && !gated(last)) open.push(`${relative(SRC, file)}  ${sel.replace(/\s+/g, " ")}`);
     }
@@ -645,7 +645,7 @@ test("no rule asks what stands round an element for the text of its class", () =
   // Name the class, or let what is inside inherit a value (rtl-chevrons.css `--mark-turn`).
   const found = [];
   for (const file of sheets(SRC).filter((f) => f !== KIT))
-    for (const { sel, line } of rules(readFileSync(file, "utf8"))) if (classTextRound(sel)) found.push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ")}`);
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) if (classTextRound(sel)) found.push(`${relative(SRC, file)}:${line}  ${sel.replace(/\s+/g, " ")}`);
   assert.deepEqual(found, []);
   for (const s of ['[class^="x"] *', '.a:not(:where([class^="x"], [class*=" x"] *))', '[class*="x"]>.b', '[class*=x]:where(.c) ~ .b']) assert.equal(classTextRound(s), true, s);
   for (const s of ['[class^="x"], [class*=" x"]', '.a [class*=" x"]']) assert.equal(classTextRound(s), false, s);
@@ -657,7 +657,7 @@ test("a turn's words are asked a :has() only once they are said, and only the la
   // browser never reaches it elsewhere.
   const seen = [];
   for (const file of sheets(SRC))
-    for (const { sel, line } of rules(readFileSync(file, "utf8"))) {
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" }))) {
       if (!/\.txb/.test(sel) || !sel.includes(":has(")) continue;
       seen.push(sel);
       const bare = sel.replaceAll(":where([data-last-said]):has(+ .ag-tl:last-child)", "");
@@ -677,7 +677,7 @@ test("nothing in a turn is styled by the turn's own :hover or :focus-within", ()
   // Blink keeps one set for every `X:hover Y` of the app: read from the turn, it looks through all the turn holds.
   const found = [];
   for (const file of sheets(SRC))
-    for (const { sel, line } of rules(readFileSync(file, "utf8")))
+    for (const { sel, line } of rules(asEnglish(readFileSync(file, "utf8"), { tr: "" })))
       // Where a rule is held to (`:where(.th .ask *)`) is not what it reads the hover of.
       if (compounds(sel.replace(/:where\([^()]*\)/g, "")).slice(0, -1).some((c) => /\.(?:ag|msgs|th)(?![\w-])/.test(c) && /:(?:hover|focus-within)/.test(c))) found.push(`${relative(SRC, file)}:${line}  ${sel}`);
   assert.deepEqual(found, [], "read `.ag[data-over]` (thread/turnOver.ts)");

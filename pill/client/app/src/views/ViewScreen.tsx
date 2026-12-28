@@ -66,6 +66,10 @@ import { takeUpdate, stockUpdateToast, useStockUpdates } from "./stockUpdates";
 import { palette, shadeFor } from "../appearance/active";
 import { accentOn } from "../appearance/palettes";
 import { deviceInForce, prefsInForce } from "../appearance/store";
+import "../i18n/catalogs/en/views";
+import "../i18n/catalogs/en/viewRows";
+import { activeLocale } from "../i18n/store";
+import { t as tr } from "../i18n/t";
 
 /** Bundles kept on this device by their hash, so a View opens without a round trip once seen (S3 cache). */
 let cache: BundleCache | null = null;
@@ -210,7 +214,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     }
     if (t.kind === "wiki" && v().project) return go({ project: v().project, screen: { kind: "wiki", slug: t.id } });
     if (t.kind === "deliverable") return go({ project: v().project, screen: { kind: "deliverable", id: t.id } });
-    toast("That can't be opened from here.");
+    toast(tr("views.screen.thatCantBeOpenedFromHere"));
   };
 
   // The member's sign-ins for this View (S5b `pill.auth`): the host's own sheet, closed with the screen. A View in a
@@ -372,7 +376,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           }
           // An earlier version looked at: back to the live one, and nothing told against it.
           if (untrack(preview) !== null) {
-            toast(readied ? `v${mounted} stopped working` : `v${mounted} did not load`);
+            toast(readied ? tr("views.screen.stopped", { version: String(mounted) }) : tr("views.screen.notLoaded", { version: String(mounted) }));
             return endPreview();
           }
           const failed = mounted;
@@ -495,6 +499,22 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   createEffect(() => `${v().version}|${v().layout}`, follow);
   // Dark and Light, the frame and the pointer: pushed in, never by reloading.
   createEffect(themeNow, (t) => mount?.theme(t));
+  // The app's language: the kit's own words and the page's `lang` go in as a frame is mounted, so a View open as it
+  // changes is mounted again. One with something unsaved typed in it, or an earlier version looked at, keeps its frame
+  // until it is next opened.
+  createEffect(activeLocale, (_now, was) => {
+    if (was === undefined || !mount || mount.dirty || untrack(preview) !== null || untrack(fellBack)) return;
+    const version = mounted;
+    void bundleOf(untrack(v)).then(
+      (html) => {
+        if (gone || !mount || mount.dirty || untrack(preview) !== null || mounted !== version || untrack(v).version !== version) return;
+        show({ html, version });
+      },
+      () => {
+        // Not read now: the frame stays as it is.
+      },
+    );
+  });
   // Mounted (its HTML kept on this device) before the hub's welcome said it offers them: opened now. A welcome of a hub
   // that does not: the lease held is let go, with any sheet open under it.
   createEffect(dataSources, (on) => {
@@ -530,7 +550,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     if (!untrack(viewsV2)) return;
     // The live frame would go with what was typed in it: kept until that is saved, as a new version waits for it. An
     // earlier version looked at keeps nothing, so from one to another nothing is lost.
-    if (untrack(preview) === null && mount?.dirty) return void toast("Something typed in this view is not saved yet");
+    if (untrack(preview) === null && mount?.dirty) return void toast(tr("views.screen.somethingTypedInThisViewIs"));
     const at = ++boot;
     setFellBack(null);
     setPicking(false);
@@ -548,7 +568,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     if (gone || at !== boot) return;
     // Slots are leased for the live version alone, so one that declares any would show nothing of its data.
     if (!kept || kept.slots) {
-      toast(kept ? `v${version} uses Data sources and has no preview` : `v${version} could not be loaded`);
+      toast(kept ? tr("views.screen.noPreview", { version: String(version) }) : tr("views.screen.couldNotLoad", { version: String(version) }));
       return endPreview();
     }
     void start({ html: kept.html, version });
@@ -570,7 +590,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     const was = untrack(v).version;
     setReverting(true);
     const done = await revertView(untrack(v).id, to);
-    toast(done.ok ? `Reverted to v${to}` : done.why);
+    toast(done.ok ? tr("views.history.revertedToVVersion", { version: String(to) }) : done.why);
     if (gone) return;
     if (done.ok) reverted(was);
     else setReverting(false);
@@ -581,7 +601,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   };
   const rollBack = async () => {
     const done = await revertView(v().id);
-    toast(done.ok ? "Rolled back to the last version that worked" : done.why);
+    toast(done.ok ? tr("views.screen.rolledBackToTheLastVersion") : done.why);
   };
   const fixWithAgent = () => {
     // Under the bar, the fault of the version that failed (the one shown is fine).
@@ -616,12 +636,12 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   };
   const copyLink = async () => {
     const url = `${location.origin}${location.pathname}${location.search}${hashOf(viewPlace(v()))}`;
-    toast((await copyText(url)) ? "Link copied" : "Copying did not work. Select it and copy by hand.");
+    toast((await copyText(url)) ? tr("views.pinned.linkCopied") : tr("views.copyFailed"));
   };
   const togglePin = async () => {
     const pinned = v().status === "pinned";
     const done = pinned ? await hideView(v().id) : await pinView(v().id);
-    toast(done.ok ? (pinned ? "Hidden from sidebar" : "Pinned to sidebar") : done.why);
+    toast(done.ok ? (pinned ? tr("views.screen.hiddenFromSidebar") : tr("views.pinned.pinnedToSidebar")) : done.why);
   };
   const remove = async () => {
     setDeleting(true);
@@ -630,7 +650,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
     setDeleting(false);
     setSheet(null);
     if (!done.ok) return void toast(done.why);
-    toast("View deleted");
+    toast(tr("views.screen.viewDeleted"));
     go(viewsPlace(project), { replace: true });
   };
 
@@ -651,17 +671,17 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
 
   const items = (): MenuLine[] => [
     // Where the bar has no Update of its own. Never both: a tenth row would put Delete under an iPad menu's fold.
-    ...(phone() && update() ? [{ value: "update", label: `Update to ${update()!.to}`, icon: "i-up" }] : []),
-    { value: "edit", label: "Edit with agent", icon: "i-edit" },
-    { value: "history", label: "History", icon: "i-clock" },
-    { value: "about", label: "About this view", icon: "i-tip" },
-    ...(dataSources() && v().contracts.length ? [{ value: "sources", label: "Data sources", icon: "i-plug" }] : []),
-    { value: "rename", label: "Rename", icon: "i-words" },
-    { value: "move", label: "Move to…", icon: "i-swap" },
-    { value: "copy", label: "Copy link", icon: "i-link" },
-    v().status === "pinned" ? { value: "pin", label: "Hide from sidebar", icon: "i-minus" } : { value: "pin", label: "Pin to sidebar", icon: "i-pin" },
+    ...(phone() && update() ? [{ value: "update", label: tr("views.screen.updateTo", { version: update()!.to }), icon: "i-up" }] : []),
+    { value: "edit", label: tr("views.screen.editWithAgent"), icon: "i-edit" },
+    { value: "history", label: tr("views.history.history"), icon: "i-clock" },
+    { value: "about", label: tr("views.about.aboutThisView"), icon: "i-tip" },
+    ...(dataSources() && v().contracts.length ? [{ value: "sources", label: tr("views.sources.dataSources"), icon: "i-plug" }] : []),
+    { value: "rename", label: tr("views.pinned.rename"), icon: "i-words" },
+    { value: "move", label: tr("views.pinned.moveTo"), icon: "i-swap" },
+    { value: "copy", label: tr("views.screen.copyLink"), icon: "i-link" },
+    v().status === "pinned" ? { value: "pin", label: tr("views.screen.hideFromSidebar"), icon: "i-minus" } : { value: "pin", label: tr("views.draft.pinToSidebar"), icon: "i-pin" },
     "-",
-    { value: "delete", label: "Delete view", danger: true },
+    { value: "delete", label: tr("views.screen.deleteView"), danger: true },
   ];
   const onItem = (value: string) => {
     if (value === "update") void updateNow();
@@ -679,7 +699,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   };
 
   const pending = createMemo(() => pendingActions(v()));
-  const machine = (id: string | null) => (id ? str(nodes().find((n) => n.id === id)?.name) || "Its machine" : "Its machine");
+  const machine = (id: string | null) => (id ? str(nodes().find((n) => n.id === id)?.name) || tr("views.screen.itsMachine") : tr("views.screen.itsMachine"));
   // Only the machine's owner approves what runs on it (the record refuses anyone else): the member who paired it, or a
   // workspace owner for a machine paired before that was kept. Anyone else sees who it waits for, never an Approve.
   const members = useRows("member", () => ({ kind: "member" }));
@@ -693,7 +713,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
   const approve = async (action: string) => {
     const done = await approveAction(v().id, action);
     if (done.ok) setAsked(null);
-    toast(done.ok ? "Approved" : done.why);
+    toast(done.ok ? tr("views.about.approved") : done.why);
   };
 
   return (
@@ -720,8 +740,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           {/* A phone's bar keeps its title: there it is first in the menu, and said in All views. */}
           <Show when={!phone() && update()}>
             {(to) => (
-              <Btn title={`Update to ${to().to}`} disabled={updating()} aria-busy={updating() ? "true" : undefined} onClick={() => void updateNow()}>
-                Update
+              <Btn title={tr("views.screen.updateTo", { version: to().to })} disabled={updating()} aria-busy={updating() ? "true" : undefined} onClick={() => void updateNow()}>
+                {tr("views.screen.update")}
               </Btn>
             )}
           </Show>
@@ -729,9 +749,9 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
             <DataAge sets={data.sets()} onOpen={() => setSheet("about")} />
           </Show>
           <Show when={refreshable(v()).length && preview() === null}>
-            <IconBtn icon="i-loop" label={refreshing() ? "Refreshing" : "Refresh"} disabled={refreshing()} aria-busy={refreshing() ? "true" : undefined} onClick={() => void refresh()} />
+            <IconBtn icon="i-loop" label={refreshing() ? tr("viewRows.screen.refreshing") : tr("views.screen.refresh")} disabled={refreshing()} aria-busy={refreshing() ? "true" : undefined} onClick={() => void refresh()} />
           </Show>
-          <Menu label="View actions" trigger={<Ic i="i-more" class="u-ic" />} items={items()} onSelect={onItem} align="end" />
+          <Menu label={tr("views.screen.viewActions")} trigger={<Ic i="i-more" class="u-ic" />} items={items()} onSelect={onItem} align="end" />
         </>
       }
     >
@@ -744,16 +764,16 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
         </Show>
         <Show when={pending().length}>
           <div class="vw-approve" role="status">
-            <span class="vw-approve-t">Needs approval</span>
+            <span class="vw-approve-t">{tr("views.screen.needsApproval")}</span>
             <ul class="vw-approve-l">
               <For each={pending()}>
                 {(a) => (
                   <li data-asked={asked() === a.name ? "" : undefined}>
                     <span class="vw-approve-n">{a.name}</span>
                     <span class="vw-approve-m">{machine(a.target_node)}</span>
-                    <Show when={mayApprove(a.target_node)} fallback={<span class="vw-tag">Owner approves</span>}>
+                    <Show when={mayApprove(a.target_node)} fallback={<span class="vw-tag">{tr("views.screen.ownerApproves")}</span>}>
                       <Btn kind="quiet" onClick={() => void approve(a.name)}>
-                        Approve
+                        {tr("views.screen.approve")}
                       </Btn>
                     </Show>
                   </li>
@@ -764,12 +784,12 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
         </Show>
         <Show when={picking()}>
           <div class="vw-pickbar" role="status">
-            <span>Pick the part to change</span>
+            <span>{tr("views.screen.pickThePartToChange")}</span>
             <span class="vw-pickbar-a">
               <Btn kind="quiet" onClick={() => stopPicking(true)}>
-                Skip
+                {tr("views.screen.skip")}
               </Btn>
-              <Btn onClick={() => stopPicking(false)}>Cancel</Btn>
+              <Btn onClick={() => stopPicking(false)}>{tr("views.cancel")}</Btn>
             </span>
           </div>
         </Show>
@@ -777,14 +797,14 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           <div class="vw-fellback">
             <span class="vw-fellback-t vw-previewing" role="status">
               <Ic i="i-clock" class="u-ic" />
-              <b>v{preview()}</b> <span>Preview, read only</span>
+              <b>v{preview()}</b> <span>{tr("views.screen.previewReadOnly")}</span>
             </span>
             <span class="vw-pickbar-a">
               <Btn kind="quiet" onClick={endPreview}>
-                Back to v{v().version}
+                {tr("views.screen.backToVVersion", { version: String(v().version) })}
               </Btn>
               <Btn aria-busy={reverting() ? "true" : undefined} disabled={reverting()} onClick={() => void revertToPreview()}>
-                Revert to v{preview()}
+                {tr("views.history.revertToVversion", { version: String(preview()) })}
               </Btn>
             </span>
           </div>
@@ -793,20 +813,20 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           <div class="vw-fellback">
             <span class="vw-fellback-t" role="status">
               <Ic i="i-fault" class="u-ic" />
-              <b>v{fellBack()?.failed} failed</b>{" "}
-              <span>Showing v{fellBack()?.good}</span>
+              <b>{tr("views.screen.versionFailed", { version: String(fellBack()?.failed) })}</b>{" "}
+              <span>{tr("views.screen.showingVVersion", { version: String(fellBack()?.good) })}</span>
             </span>
             <span class="vw-pickbar-a">
               <Btn kind="quiet" onClick={tryAgain}>
-                Retry
+                {tr("views.screen.retry")}
               </Btn>
-              <Btn onClick={fixWithAgent}>Fix with agent</Btn>
+              <Btn onClick={fixWithAgent}>{tr("views.screen.fixWithAgent")}</Btn>
             </span>
           </div>
         </Show>
         <Show when={fresh()}>
           <button type="button" class="vw-fresh" onClick={loadFresh}>
-            New version ready
+            {tr("views.screen.newVersionReady")}
           </button>
         </Show>
         <div class="vw-canvas" ref={(el: HTMLDivElement) => (canvas = el)}>
@@ -819,11 +839,11 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
             <div class="vw-over" role="status">
               <Empty
                 icon="i-fault"
-                title="This view needs a newer Pill"
-                text="Update Pill to open it."
+                title={tr("views.screen.thisViewNeedsANewerPill")}
+                text={tr("views.screen.updatePillToOpenIt")}
                 actions={
                   <Btn kind="pri" onClick={() => location.reload()}>
-                    Reload
+                    {tr("views.screen.reload")}
                   </Btn>
                 }
               />
@@ -831,25 +851,25 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
           </Show>
           <Show when={state() === "failed"}>
             <div class="vw-over">
-              <Fail text="This view could not be loaded." onRetry={tryAgain} />
+              <Fail text={tr("views.screen.thisViewCouldNotBeLoaded")} onRetry={tryAgain} />
             </div>
           </Show>
           <Show when={state() === "fault"}>
             <div class="vw-over vw-fault" role="alert">
               <Empty
                 icon="i-fault"
-                title={fault()?.kind === "timeout" ? "This view did not finish loading" : "This view stopped working"}
-                text={rollable() ? `Roll back to v${v().last_good_version}, the last version that worked, or ask an agent to fix it.` : "Ask an agent to fix it, or try again."}
+                title={fault()?.kind === "timeout" ? tr("views.screen.thisViewDidNotFinishLoading") : tr("views.screen.thisViewStoppedWorking")}
+                text={rollable() ? tr("views.screen.rollBackText", { version: String(v().last_good_version) }) : tr("views.screen.askAnAgentToFixIt")}
                 actions={
                   <>
                     <Show when={rollable()}>
-                      <Btn onClick={() => void rollBack()}>Roll back</Btn>
+                      <Btn onClick={() => void rollBack()}>{tr("views.screen.rollBack")}</Btn>
                     </Show>
                     <Btn kind="pri" onClick={fixWithAgent}>
-                      Fix with agent
+                      {tr("views.screen.fixWithAgent")}
                     </Btn>
                     <Btn kind="quiet" onClick={tryAgain}>
-                      Try again
+                      {tr("views.pinned.tryAgain")}
                     </Btn>
                   </>
                 }
@@ -873,9 +893,9 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       <MoveSheet open={sheet() === "move"} view={v()} onClose={() => setSheet(null)} follow />
       <Confirm
         open={sheet() === "delete"}
-        title="Delete this view?"
-        lead="It leaves the sidebar for everyone who sees it, with its history and saved data."
-        ok="Delete view"
+        title={tr("views.screen.deleteThisView")}
+        lead={tr("views.screen.deleteText")}
+        ok={tr("views.screen.deleteView")}
         danger
         busy={deleting()}
         onOk={() => void remove()}
@@ -893,8 +913,8 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
 export function ViewMissing(props: { project: string | null }): JSX.Element {
   return (
     <div class="main vw-host">
-    <Page class="vw-screen" layout="reading" title="View not found" trail={<ScreenTrail />}>
-      <Empty icon="i-layers" title="This view is not here" text="It may have been deleted or moved to another sidebar." actions={<Btn onClick={() => go(viewsPlace(props.project))}>All views</Btn>} />
+    <Page class="vw-screen" layout="reading" title={tr("views.screen.viewNotFound")} trail={<ScreenTrail />}>
+      <Empty icon="i-layers" title={tr("views.screen.thisViewIsNotHere")} text={tr("views.screen.itMayHaveBeenDeletedOr")} actions={<Btn onClick={() => go(viewsPlace(props.project))}>{tr("views.screen.allViews")}</Btn>} />
     </Page>
     </div>
   );

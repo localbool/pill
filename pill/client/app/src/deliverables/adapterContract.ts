@@ -7,6 +7,8 @@
 import type { Component } from "solid-js";
 import type { CompareChange } from "./notes/notesModel";
 import type { DeliverableNoteId, DeliverableNoteRecord, DeliverableRecord, DeliverableRevisionRecord, DeliverableSelector, SelectorKind } from "./types";
+import "../i18n/catalogs/en/deliverables";
+import { t } from "../i18n/t";
 
 /** Where a deliverable is shown. `compare` is a mode of the full page; `mobile` is a phone's full screen. */
 export type DeliverablePlacement = "inline" | "panel" | "fullpage" | "compare" | "mobile";
@@ -20,12 +22,12 @@ export type SaveState = "saved" | "saving" | "unsaved" | "conflict" | "readonly"
 
 /** The one word per save state. */
 export const SAVE_STATE_WORDS: Readonly<Record<SaveState, string>> = {
-  saved: "Saved",
-  saving: "Saving",
-  unsaved: "Unsaved",
-  conflict: "Conflict",
-  readonly: "Read-only",
-  proposed: "Proposed",
+  get saved() { return t("deliverables.state.saved"); },
+  get saving() { return t("deliverables.state.saving"); },
+  get unsaved() { return t("deliverables.state.unsaved"); },
+  get conflict() { return t("deliverables.state.conflict"); },
+  get readonly() { return t("deliverables.state.readOnly"); },
+  get proposed() { return t("deliverables.rev.isProposed"); },
 };
 
 /**
@@ -35,14 +37,14 @@ export const SAVE_STATE_WORDS: Readonly<Record<SaveState, string>> = {
 export const AUTOSAVE_MS = 700;
 
 /** What a failed save's notice adds, as a conflict's does: nothing typed is lost. */
-export const EDITS_KEPT = "Your edits are kept here.";
+const editsKept = (): string => t("deliverables.state.kept");
 
 /** A failed save's words with the reassurance after them (once): `Couldn't upload pricing.ts. Your edits are kept here.` */
 export function keptWords(message: string): string {
   const m = message.trim();
-  if (!m) return EDITS_KEPT;
-  if (m.includes(EDITS_KEPT)) return m;
-  return `${/[.!?]$/.test(m) ? m : `${m}.`} ${EDITS_KEPT}`;
+  if (!m) return editsKept();
+  if (m.includes(editsKept())) return m;
+  return t("deliverables.list.then", { a: /[.!?。！？]$/.test(m) ? m : `${m}${t("deliverables.list.stop")}`, b: editsKept() });
 }
 
 export type DeliverableAdapterKind = "office" | "pdf" | "image" | "audio" | "video" | "model3d" | "data" | "code" | "markdown" | "diff" | "html" | "archive";

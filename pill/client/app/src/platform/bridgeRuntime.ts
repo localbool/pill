@@ -9,6 +9,8 @@ import type { Row } from "@pill/sync";
 import { isNotificationLink, parseDeepLink } from "./deepLink";
 import { MAX_REPLY_LABEL, MAX_REPLY_PLACEHOLDER, replyChannel, replyRetryMs } from "./quickReply";
 import type { DeepLinkTarget, PendingAppIntent, PendingShare, PlatformBridge, PushSound, QuickAnswer, QuickReply, QuickReplyAction, ResumeInfo, Unlisten } from "./types";
+import "../i18n/catalogs/en/platform";
+import { t } from "../i18n/t";
 
 /** A notification as the hub sends it on the line (`notify`, `pill.push.v1`). */
 export interface NotifyIn {
@@ -297,7 +299,7 @@ export function replyOf(n: Pick<NotifyIn, "kind" | "quick_reply">): QuickReplyAc
   const channel = replyChannel(q.channel);
   if (channel === null) return undefined;
   const text = (v: unknown, most: number, fallback: string) => (typeof v === "string" && v.length > 0 && v.length <= most ? v : fallback);
-  return { channel, reply_label: text(q.reply_label, MAX_REPLY_LABEL, "Reply"), placeholder: text(q.placeholder, MAX_REPLY_PLACEHOLDER, "Message") };
+  return { channel, reply_label: text(q.reply_label, MAX_REPLY_LABEL, t("platform.notice.reply")), placeholder: text(q.placeholder, MAX_REPLY_PLACEHOLDER, t("platform.notice.message")) };
 }
 
 /** A link as a notification may carry it: an ask, thread, discussion, task or Settings' Updates, never a pairing link nor a share. */
@@ -927,7 +929,7 @@ export function biometricName(kind: string, platform: PlatformBridge["kind"]): s
   if (kind === "none") return null;
   if (platform === "ios" && kind === "face") return "Face ID";
   if (platform === "ios" && kind === "touch") return "Touch ID";
-  return "Biometrics";
+  return t("platform.lock.biometrics");
 }
 
 /**
@@ -1010,7 +1012,7 @@ export function createAppLock(deps: AppLockDeps): AppLock {
     if (unlocking) return unlocking;
     failed = false;
     askOnFront = false;
-    unlocking = promptOwner(deps.authenticate, "Unlock Pill", now, prompts)
+    unlocking = promptOwner(deps.authenticate, t("platform.lock.unlock"), now, prompts)
       .then((ok) => {
         if (ok) locked = false;
         failed = !ok;

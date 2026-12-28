@@ -13,6 +13,8 @@ import { ViewIcon, viewBadges } from "./ViewIcon";
 import { IconChoice } from "./IconChoice";
 import { iconOf, iconWords, ownIconChange, renameOf, titleOf, VIEW_TITLE_MOST, type ViewRow } from "./model";
 import { renameView } from "./commands";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 import "./icon-choice.css";
 
 export function RenameSheet(props: { open: boolean; view: ViewRow; onClose: () => void }): JSX.Element {
@@ -40,7 +42,7 @@ export function RenameSheet(props: { open: boolean; view: ViewRow; onClose: () =
     // the toast to a fault, in plain words, as the old name comes back.
     const done = renameView(was.id, change);
     props.onClose();
-    const id = toast("Saved");
+    const id = toast(t("views.rename.saved"));
     void done.then((d) => {
       if (!d.ok) toast({ id, text: d.why, tone: "fault" });
     });
@@ -48,15 +50,15 @@ export function RenameSheet(props: { open: boolean; view: ViewRow; onClose: () =
   return (
     <Sheet
       open={props.open}
-      title="Rename"
+      title={t("views.pinned.rename")}
       onClose={props.onClose}
       class="vw-sheet vw-rename"
       initialFocus=".vw-rename input"
       foot={
         <>
-          <Btn onClick={props.onClose}>Cancel</Btn>
+          <Btn onClick={props.onClose}>{t("views.cancel")}</Btn>
           <Btn kind="pri" disabled={waits()} onClick={save}>
-            Save
+            {t("views.rename.save")}
           </Btn>
         </>
       }
@@ -67,14 +69,14 @@ export function RenameSheet(props: { open: boolean; view: ViewRow; onClose: () =
           void save();
         }}
       >
-        <Field label="Name" value={title()} onInput={(v) => (setTitle(v.slice(0, VIEW_TITLE_MOST)), setWhy(""))} error={why() || undefined} required />
+        <Field label={t("views.rename.name")} value={title()} onInput={(v) => (setTitle(v.slice(0, VIEW_TITLE_MOST)), setWhy(""))} error={why() || undefined} required />
       </form>
       <Show
         when={viewBadges()}
         fallback={
           <fieldset class="vw-icons">
-            <legend>Icon</legend>
-            <div class="vw-igrid" role="radiogroup" aria-label="Icon">
+            <legend>{t("views.icon.icon")}</legend>
+            <div class="vw-igrid" role="radiogroup" aria-label={t("views.icon.icon")}>
               <For each={ICON_NAMES as string[]}>
                 {(name) => (
                   <button type="button" class="vw-ibtn" role="radio" aria-checked={icon() === name ? "true" : "false"} aria-label={iconWords(name)} title={iconWords(name)} onClick={() => setIcon(name)}>

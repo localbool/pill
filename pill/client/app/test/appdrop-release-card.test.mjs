@@ -10,11 +10,12 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
 const LAB = resolve(HERE, "fixtures/appdrop-release-lab");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), { tr: "" });
 /** A file's source without its comments. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`\\])\/\/[^\n]*/g, "$1");
 const fixture = (name) => JSON.parse(readFileSync(resolve(LAB, `${name}.json`), "utf8"));
@@ -126,8 +127,7 @@ describe("an Apple Vision Pro build (AppDrop's platform ios, build visionos)", (
   });
 
   test("its hint is Apple Vision Pro's, never iPhone's; other builds keep their platform's", () => {
-    assert.equal(R.VISION_HINT, "Open the link in Safari on Apple Vision Pro");
-    assert.equal(R.releaseHint(vision), R.VISION_HINT);
+    assert.equal(R.releaseHint(vision), "Open the link in Safari on Apple Vision Pro");
     assert.ok(!/iphone|tailscale|scan/i.test(R.releaseHint(vision)));
     assert.equal(R.releaseHint({ platform: "ios", build: null }), "");
     assert.equal(R.releaseHint({ platform: "android", build: null }), "Tap to download & install");
@@ -212,27 +212,28 @@ describe("the card's words", () => {
   });
 
   test("iPhone's one-time setup says the three steps, and the relay its command", () => {
-    assert.equal(R.IOS_SETUP_TITLE, "First time on iPhone? (1-time setup)");
-    assert.equal(R.IOS_SETUP_STEPS.length, 3);
-    const all = R.IOS_SETUP_STEPS.map((s) => `${s.text}${s.strong ?? ""}${s.after ?? ""} ${s.note ?? ""}`).join("\n");
+    const card = code("deliverables/release/AppBuildCard.tsx");
+    assert.match(card, /<More title="First time on iPhone\? \(1-time setup\)"/);
+    assert.equal(R.iosSetupSteps().length, 3);
+    const all = R.iosSetupSteps().map((s) => `${s.text}${s.strong ?? ""}${s.after ?? ""} ${s.note ?? ""}`).join("\n");
     for (const word of ["Safari", "Tuft", "Apple ID", "7 days", "about a year", "Pill never sees your Apple ID", "Developer Mode", "1 tap"]) assert.ok(all.includes(word), word);
-    assert.equal(R.RELAY_TITLE, "Install over Tailscale relay");
+    assert.match(card, /<More title="Install over Tailscale relay"/);
     assert.equal(R.RELAY_COMMAND, "npx appdrop relay");
     assert.equal(R.RELAY_RELINK_COMMAND, "npx appdrop relay --relink");
-    assert.equal(R.RELAY_STEPS.length, 3);
+    assert.equal(R.relaySteps().length, 3);
   });
 
   test("the relay says what AppDrop documents, and the setup's Apple ID note says what a free one does", () => {
-    assert.equal(R.RELAY_REASON, "iOS runs one VPN at a time, so with Tailscale on, a relay on a computer in your tailnet stands in for AppDrop's.");
-    assert.deepEqual(R.RELAY_STEPS, [
+    const card = code("deliverables/release/AppBuildCard.tsx");
+    assert.ok(card.includes("iOS runs one VPN at a time, so with Tailscale on, a relay on a computer in your tailnet stands in for AppDrop's."));
+    assert.deepEqual(R.relaySteps(), [
       "Run the command on a computer in your tailnet.",
       "Scan the QR code it shows with your iPhone, then tap Allow in the browser you set up AppDrop in.",
       "Keep it running: installs and updates go through it.",
     ]);
-    assert.equal(`${R.RELAY_RELINK_BEFORE}${R.RELAY_RELINK_COMMAND}${R.RELAY_RELINK_AFTER}`, "For a different iPhone, run npx appdrop relay --relink.");
-    assert.equal(R.IOS_SETUP_STEPS[1].note, "With a free Apple ID, apps renew every 7 days on their own; a paid Apple Developer account lasts about a year. Pill never sees your Apple ID.");
-    const card = code("deliverables/release/AppBuildCard.tsx");
-    assert.match(card, /\{RELAY_RELINK_BEFORE\}\s*<code>\{RELAY_RELINK_COMMAND\}<\/code>\s*\{RELAY_RELINK_AFTER\}/);
+    assert.equal(`${R.relayRelink().before}${R.RELAY_RELINK_COMMAND}${R.relayRelink().after}`, "For a different iPhone, run npx appdrop relay --relink.");
+    assert.equal(R.iosSetupSteps()[1].note, "With a free Apple ID, apps renew every 7 days on their own; a paid Apple Developer account lasts about a year. Pill never sees your Apple ID.");
+    assert.match(card, /\{relayRelink\(\)\.before\}\s*<code>\{RELAY_RELINK_COMMAND\}<\/code>\s*\{relayRelink\(\)\.after\}/);
     for (const old of ["Tuft pairs through a relay", "After pairing a new iPhone", "The relay carries the pairing"]) assert.ok(!source("deliverables/release/releaseTypes.ts").includes(old) && !card.includes(old), old);
   });
 

@@ -13,6 +13,8 @@
 import { Show } from "solid-js";
 import type { ProposalDecision } from "../types";
 import type { ProposalBannerModel } from "./notesModel";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export interface ProposalBannerProps {
   model: ProposalBannerModel;
@@ -36,9 +38,9 @@ export function ProposalBanner(props: ProposalBannerProps) {
   const stale = () => !!props.model.revision && !props.model.canAccept && !!props.model.askAgain;
   return (
     <Show when={props.model.show}>
-      <div class={["dlv-banner", "dlv-proposal", { "is-stale": props.model.stale && !props.model.movedByMe }]} role="region" aria-label="Proposal">
+      <div class={["dlv-banner", "dlv-proposal", { "is-stale": props.model.stale && !props.model.movedByMe }]} role="region" aria-label={t("deliverables.rev.proposal")}>
         <p class="dlv-proposal-words">
-          <strong class="dlv-proposal-head">{props.model.revision ? "Proposal" : props.model.head}</strong>
+          <strong class="dlv-proposal-head">{props.model.revision ? t("deliverables.rev.proposal") : props.model.head}</strong>
           <Show when={props.model.words}>
             <span class="dlv-proposal-sum" title={props.model.words}>
               {props.model.words}
@@ -46,7 +48,7 @@ export function ProposalBanner(props: ProposalBannerProps) {
           </Show>
           <Show when={props.model.staleWords}>
             <span class="dlv-proposal-stale" title={props.model.staleWords}>
-              Stale<span class="u-sr">{`, ${props.model.staleWords}`}</span>
+              {t("deliverables.proposal.stale")}<span class="u-sr">{`${t("deliverables.list.join")}${props.model.staleWords}`}</span>
             </span>
           </Show>
         </p>
@@ -61,7 +63,7 @@ export function ProposalBanner(props: ProposalBannerProps) {
             fallback={
               <Show when={props.onReview}>
                 <button type="button" class="dlv-btn" onClick={() => props.onReview?.()}>
-                  Review
+                  {t("deliverables.pr.review")}
                 </button>
               </Show>
             }
@@ -72,22 +74,22 @@ export function ProposalBanner(props: ProposalBannerProps) {
                 <>
                   <Show when={props.onReview}>
                     <button type="button" class="dlv-btn" onClick={() => props.onReview?.()}>
-                      Compare
+                      {t("deliverables.bar.compare")}
                     </button>
                   </Show>
                   <button type="button" class="dlv-btn" disabled={props.busy} onClick={() => props.onDecide?.("reject")}>
-                    Reject
+                    {t("deliverables.reject")}
                   </button>
                   <Show when={props.model.canAccept}>
                     <button type="button" class="dlv-btn is-primary" disabled={props.busy} onClick={() => props.onDecide?.("accept")}>
-                      Accept
+                      {t("deliverables.accept")}
                     </button>
                   </Show>
                 </>
               }
             >
               <button type="button" class="dlv-btn" disabled={props.busy} onClick={() => props.onDecide?.("reject")}>
-                Reject
+                {t("deliverables.reject")}
               </button>
               <Show when={props.onKeepMine}>
                 <button type="button" class="dlv-btn" disabled={props.busy} onClick={() => props.onKeepMine?.()}>
@@ -96,12 +98,12 @@ export function ProposalBanner(props: ProposalBannerProps) {
               </Show>
               <Show when={props.onReview}>
                 <button type="button" class="dlv-btn" onClick={() => props.onReview?.()}>
-                  Review
+                  {t("deliverables.pr.review")}
                 </button>
               </Show>
               <Show when={props.onAskAgain && !props.askedAgain}>
                 <button type="button" class="dlv-btn is-primary" disabled={props.busy} onClick={() => props.onAskAgain?.(props.model.askAgain)}>
-                  Ask again
+                  {t("deliverables.askAgain")}
                 </button>
               </Show>
             </Show>

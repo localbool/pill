@@ -14,6 +14,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load } from "./ts.mjs";
 import { SYNC_ALIAS } from "./sync-alias.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(here, "..");
@@ -177,7 +178,7 @@ describe("provider links", () => {
 // ----------------------------------------------------------------------------------------------- the sources
 
 describe("provider sources keep the surface's rules", () => {
-  const files = ["providerUrl.ts", "adapters/ProviderAdapter.tsx"].map((f) => [f, readFileSync(resolve(SRC, f), "utf8")]);
+  const files = ["providerUrl.ts", "adapters/ProviderAdapter.tsx"].map((f) => [f, asEnglish(readFileSync(resolve(SRC, f), "utf8"), { tr: "" })]);
   test("no mid-dots and the locked words", () => {
     for (const [f, text] of files) assert.ok(!text.includes("·"), `${f} holds a mid-dot`);
     const adapter = files[1][1];
@@ -196,11 +197,11 @@ describe("provider sources keep the surface's rules", () => {
     assert.ok(!/allow-top-navigation/.test(adapter), "the frame never navigates the app away");
   });
   test("the view hands the live frame to the surface and the row to its tool row", () => {
-    const view = readFileSync(resolve(SRC, "DeliverableView.tsx"), "utf8");
+    const view = asEnglish(readFileSync(resolve(SRC, "DeliverableView.tsx"), "utf8"), { tr: "" });
     assert.match(view, /adapter=\{live\(\) \? providerAdapter : undefined\}/);
     assert.match(view, /providerBar=\{/);
     assert.match(view, /deliverables\.provider_status|providerStatus\(/);
-    const surface = readFileSync(resolve(SRC, "DeliverableSurface.tsx"), "utf8");
+    const surface = asEnglish(readFileSync(resolve(SRC, "DeliverableSurface.tsx"), "utf8"), { tr: "" });
     // The row is drawn once (a function, called once), never read three times over.
     assert.match(surface, /<Show when=\{props\.providerBar\}>\{\(bar\) => bar\(\)\(\)\}<\/Show>/);
   });
@@ -284,7 +285,7 @@ describe("provider sources keep the surface's rules", () => {
     assert.equal(/pub const APP_FRAME_SRC: &str = "([^"]+)";/.exec(front)[1], `frame-src ${frame.join(" ")};`);
     assert.deepEqual(frame, ["'self'", "blob:", "https://docs.google.com/document/", "https://docs.google.com/spreadsheets/", "https://docs.google.com/presentation/", "https://live.browser-use.com", "https://*.run.cloud"]);
     // The static host keeps its own, stricter one: the live view opens on its panel there.
-    const policies = readFileSync(resolve(APP, "public/_headers"), "utf8")
+    const policies = asEnglish(readFileSync(resolve(APP, "public/_headers"), "utf8"), { tr: "" })
       .split("\n")
       .filter((line) => !line.trimStart().startsWith("#") && /content-security-policy:/i.test(line));
     assert.ok(policies.length > 0, "the static host says a policy");
@@ -299,7 +300,7 @@ describe("provider sources keep the surface's rules", () => {
     for (const policy of sandboxed) assert.doesNotMatch(policy, /run\.cloud/, policy);
   });
   test("a frame this page's policy refuses is told apart from any other violation", async () => {
-    const [adapter] = await Promise.resolve([readFileSync(resolve(SRC, "adapters/ProviderAdapter.tsx"), "utf8")]);
+    const [adapter] = await Promise.resolve([asEnglish(readFileSync(resolve(SRC, "adapters/ProviderAdapter.tsx"), "utf8"), { tr: "" })]);
     assert.match(adapter, /addEventListener\("securitypolicyviolation", onViolation\)/);
     assert.match(adapter, /removeEventListener\("securitypolicyviolation", onViolation\)/);
   });
@@ -606,11 +607,11 @@ export function surface(props: any, status: any) {
 // ----------------------------------------------------------------------------------------- a thread's provider cards
 
 describe("a provider's file in a thread's card and a notice's", () => {
-  const card = readFileSync(resolve(APP, "src/thread/DeliverableCard.tsx"), "utf8");
-  const notice = readFileSync(resolve(APP, "src/asks/NoticeView.tsx"), "utf8");
+  const card = asEnglish(readFileSync(resolve(APP, "src/thread/DeliverableCard.tsx"), "utf8"), { tr: "" });
+  const notice = asEnglish(readFileSync(resolve(APP, "src/asks/NoticeView.tsx"), "utf8"), { tr: "" });
   const lineage = readFileSync(resolve(APP, "src/thread/thread-lineage.css"), "utf8");
   const css = readFileSync(resolve(SRC, "deliverables.css"), "utf8");
-  const surface = readFileSync(resolve(SRC, "DeliverableSurface.tsx"), "utf8");
+  const surface = asEnglish(readFileSync(resolve(SRC, "DeliverableSurface.tsx"), "utf8"), { tr: "" });
   test("the product is said in the head as quiet metadata, never a pill floated over the crop", () => {
     assert.doesNotMatch(surface + css, /dlv-prov-badge-card/);
     for (const src of [card, notice]) {
@@ -694,7 +695,7 @@ describe("a provider's copy held on this device goes with it", () => {
   });
 
   test("the view tags what it holds of a provider's copy, lets go of its own alone, and sweeps it once purged", () => {
-    const view = readFileSync(resolve(SRC, "DeliverableView.tsx"), "utf8");
+    const view = asEnglish(readFileSync(resolve(SRC, "DeliverableView.tsx"), "utf8"), { tr: "" });
     assert.match(view, /tagLocalFile\(a\.url, \{ deliverableId: r\.id, provider: r\.source\.provider \}\)/);
     // Unmount: this view's own addresses alone, never a sweep of every view's.
     const cleanup = /onCleanup\(\(\) => \{([\s\S]*?)\}\);/.exec(view)?.[1] ?? "";

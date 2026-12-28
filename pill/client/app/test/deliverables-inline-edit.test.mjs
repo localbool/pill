@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const [T, G, X, R] = await loadMany(["deliverables/adapters/tabular", "deliverables/adapters/gridEdit", "deliverables/adapters/textEdit", "deliverables/adapters/routing"]);
 /** What `hubBridge` reaches past the deliverables layer, stood in for (as `deliverables-step4c.test.mjs` does). */
@@ -26,7 +27,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ADAPTERS = resolve(HERE, "../src/deliverables/adapters");
 /** Source with comments taken out, so a rule is checked against code, not against the words explaining it. */
 const code = (name) =>
-  readFileSync(resolve(ADAPTERS, name), "utf8")
+  asEnglish(readFileSync(resolve(ADAPTERS, name), "utf8"), { tr: "" })
     .replace(/\/\*[\s\S]*?\*\//g, "")
     .replace(/(^|[^:"'`])\/\/.*$/gm, "$1");
 
@@ -336,7 +337,7 @@ test("both editors save through the surface's sink as Office does: held revision
   // Instant auto-save: the contract's one delay (700ms) for every editable file, re-exported here.
   assert.match(s, /import \{ AUTOSAVE_MS, keptWords \} from "\.\.\/adapterContract";/);
   assert.match(s, /export \{ AUTOSAVE_MS \};/);
-  assert.match(readFileSync(resolve(HERE, "../src/deliverables/adapterContract.ts"), "utf8"), /export const AUTOSAVE_MS = 700;/);
+  assert.match(asEnglish(readFileSync(resolve(HERE, "../src/deliverables/adapterContract.ts"), "utf8"), { tr: "" }), /export const AUTOSAVE_MS = 700;/);
   // The next mount takes a save's state by the save's revision id, or before its answer only a revision holding the
   // very bytes saved (its sha256), never one of the same size; and only a mount that edits takes it.
   assert.match(s, /h\.version !== null \? h\.version === revision\.id : revision\.id !== h\.base && !!revision\.sha256 && revision\.sha256 === h\.sha256/);
@@ -591,7 +592,7 @@ test("Minor 7: the line numbers are counted on and cut back, never written out w
   const h = new X.TextHistory();
   assert.deepEqual(h.record("a\nb", "a\nX\nY\nb", [2, 2], [6, 6], 0), { at: 2, removed: "", inserted: "X\nY\n" });
   assert.equal(h.record("a", "a", [0, 0], [0, 0], 0), null);
-  const ed = readFileSync(resolve(ADAPTERS, "TextEditor.tsx"), "utf8");
+  const ed = asEnglish(readFileSync(resolve(ADAPTERS, "TextEditor.tsx"), "utf8"), { tr: "" });
   assert.match(ed, /setLines\(\(lineCount \+= endsIn\(c\.inserted\) - endsIn\(c\.removed\)\)\)/);
   assert.match(ed, /\{numbers\(lines\(\)\)\}/);
   assert.doesNotMatch(ed, /numbersOf\(/);

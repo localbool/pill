@@ -12,6 +12,8 @@ import { ICON_NAMES } from "../sidebar-pages/icons";
 import { ViewIcon } from "./ViewIcon";
 import { iconOf, inScope, pinnedIn, titleOf } from "./model";
 import { openView, openViews, useViews, useWikiSlugs } from "./data";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 /** The most rows the menu lists before All views, so that one is in sight at its foot with a finger's rows too: past it,
  * a list to search is the better way. */
@@ -32,7 +34,7 @@ export function ViewSwitcher(props: { id: string; project: string | null }): JSX
   const items = (): MenuLine[] => [
     ...rows().map((v) => ({ value: v.id, label: titleOf(v), mark: <ViewIcon name={iconOf(v, ICON_NAMES)} own={v.own} class="vw-ic u-ic" place="u-menu-mark" />, checked: v.id === props.id })),
     "-",
-    { value: ALL, label: "All views", icon: "i-layers", hint: String(total()) },
+    { value: ALL, label: t("views.screen.allViews"), icon: "i-layers", hint: String(total()) },
   ];
   const onItem = (value: string) => {
     if (value === ALL) return openViews(props.project);
@@ -41,7 +43,7 @@ export function ViewSwitcher(props: { id: string; project: string | null }): JSX
   };
   return (
     <Show when={rows().some((v) => v.id !== props.id)}>
-      <Menu label="Switch view" triggerClass="u-ib vw-switch" trigger={<Ic i="i-down" class="u-ic" />} items={items()} onSelect={onItem} />
+      <Menu label={t("views.switcher.switchView")} triggerClass="u-ib vw-switch" trigger={<Ic i="i-down" class="u-ic" />} items={items()} onSelect={onItem} />
     </Show>
   );
 }

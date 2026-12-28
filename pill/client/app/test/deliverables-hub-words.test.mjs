@@ -9,9 +9,9 @@ const [W] = await loadMany(["deliverables/hubWords"]);
 
 test("a note on a file with no first version yet is said plainly; other refusals are kept", () => {
   const record = "invalid: the deliverable has no revision yet: commit one first, or name `revision`";
-  assert.equal(W.deliverableRefusalWords(record), W.NOT_READY_FOR_NOTES);
-  assert.equal(W.NOT_READY_FOR_NOTES, "This file can't take notes until it has a first version.", "no promise of a wait it may not keep");
-  assert.ok(!/revision|commit|`/.test(W.NOT_READY_FOR_NOTES), "no agent words");
+  const said = W.deliverableRefusalWords(record);
+  assert.equal(said, "This file can't take notes until it has a first version.", "no promise of a wait it may not keep");
+  assert.ok(!/revision|commit|`/.test(said), "no agent words");
   assert.equal(W.deliverableRefusalWords("a deliverable keeps at most 500 notes"), "a deliverable keeps at most 500 notes");
   assert.equal(W.deliverableRefusalWords(""), "");
 });

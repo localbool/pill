@@ -9,6 +9,8 @@
 import { For, Show, createEffect, createSignal, onCleanup, onSettled, untrack, type Accessor } from "solid-js";
 import { clampDpi, type FofficePageSize } from "./fofficeProtocol";
 import type { FofficeClient } from "./fofficeClient";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export interface PagesPosition {
   current: number;
@@ -35,9 +37,9 @@ export interface PaginatedDocViewProps {
 export const PAGES_AHEAD = "150% 0px";
 
 export const PAGES_WORDS = {
-  failed: "Couldn't draw the pages.",
-  tryAgain: "Try again",
-  rendering: "Rendering pages",
+  get failed() { return t("deliverables.pages.failed"); },
+  get tryAgain() { return t("deliverables.tryAgain"); },
+  get rendering() { return t("deliverables.pages.renderingPages"); },
 } as const;
 
 type PageItem = { doc: number; index: number; size: FofficePageSize; gone: boolean };
@@ -281,7 +283,7 @@ export default function PaginatedDocView(props: PaginatedDocViewProps) {
     zeroCanvas(canvas);
   };
 
-  const label = (item: PageItem) => `Page ${item.index + 1} of ${untrack(pages).length}`;
+  const label = (item: PageItem) => t("deliverables.pages.pageOf", { n: String(item.index + 1), of: String(untrack(pages).length) });
 
   return (
     <div ref={(el) => (host = el)} class="dlv-pages" aria-busy={phase() === "loading" ? "true" : undefined} data-font-gaps={gaps() || undefined}>

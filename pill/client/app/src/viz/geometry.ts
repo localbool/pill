@@ -2,6 +2,9 @@
 // lines, areas and a donut's arcs, worked out with no page, so the drawing
 // is the same at any width and can be tested.
 
+import "../i18n/catalogs/en/viz";
+import { t } from "../i18n/t";
+
 export type Kind = "bar" | "line" | "area" | "donut" | "stat";
 
 export interface Series {
@@ -41,7 +44,7 @@ export function readSpec(raw: unknown): Spec | string {
   if (series.length > SERIES_MOST) {
     const kept = series.slice(0, SERIES_MOST - 1);
     const rest = series.slice(SERIES_MOST - 1);
-    kept.push({ name: "Other", values: labels.map((_, i) => rest.reduce((t, s) => t + (s.values[i] ?? 0), 0)) });
+    kept.push({ name: t("viz.chart.other"), values: labels.map((_, i) => rest.reduce((t, s) => t + (s.values[i] ?? 0), 0)) });
     series = kept;
   }
   series = series.map((s) => ({ ...s, values: labels.map((_, i) => s.values[i] ?? 0) }));

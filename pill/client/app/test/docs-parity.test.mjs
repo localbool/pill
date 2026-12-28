@@ -13,12 +13,14 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { crc32, deflateRawSync } from "node:zlib";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
+import { saidAtOnce } from "./said-late.mjs";
 
 const [M] = await loadMany(["deliverables/office/docModel"]);
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OFFICE = resolve(HERE, "../src/deliverables/office");
-const raw = (name) => readFileSync(resolve(OFFICE, name), "utf8");
+const raw = (name) => saidAtOnce(asEnglish(readFileSync(resolve(OFFICE, name), "utf8"), { tr: "" }));
 const code = (name) =>
   raw(name)
     .replace(/\/\*[\s\S]*?\*\//g, "")
@@ -967,7 +969,7 @@ test("Iter 2C · the font read back is the family the file names, never the draw
 });
 
 test("Iter 2C · a table cell open for typing never widens its column (its box sized by the cell, not by its own default)", () => {
-  const src = readFileSync(resolve(HERE, "../src/deliverables/office/DocumentEditor.tsx"), "utf8");
+  const src = saidAtOnce(asEnglish(readFileSync(resolve(HERE, "../src/deliverables/office/DocumentEditor.tsx"), "utf8"), { tr: "" }));
   assert.match(src, /class="dlv-office-cell-edit"\s*dir=\{look\(\)\.isolate \? "ltr" : look\(\)\.dir\}\s*size=\{1\}/);
 });
 

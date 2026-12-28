@@ -29,11 +29,13 @@ import { MoveSheet } from "./MoveSheet";
 import { pinView, unpinDeliverable } from "./commands";
 import { viewPlace, viewsPlace } from "./data";
 import { titleOf, type ViewRow } from "./model";
+import "../i18n/catalogs/en/views";
+import { t } from "../i18n/t";
 
 /** The pin's own actions, after Unpin in the surface's More. */
 const PIN_ACTIONS = [
-  { value: "rename", label: "Rename" },
-  { value: "move", label: "Move to…" },
+  { value: "rename", get label() { return t("views.pinned.rename"); } },
+  { value: "move", get label() { return t("views.pinned.moveTo"); } },
 ] as const;
 
 export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
@@ -65,24 +67,24 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
     const project = v().project;
     const done = await unpinDeliverable(v().id);
     if (!done.ok) return void toast(done.why);
-    toast("Unpinned from sidebar");
+    toast(t("views.pinned.unpinnedFromSidebar"));
     go(viewsPlace(project), { replace: true });
   };
   // A pin hidden from the sidebar, or suggested by an agent: Pin to sidebar puts this row back (never a second pin).
   const repin = async () => {
     const done = await pinView(v().id);
-    toast(done.ok ? "Pinned to sidebar" : done.why);
+    toast(done.ok ? t("views.pinned.pinnedToSidebar") : done.why);
   };
   const copyLink = async () => {
     const url = `${location.origin}${location.pathname}${location.search}${hashOf(viewPlace(v()))}`;
-    toast((await copyText(url)) ? "Link copied" : "Copying did not work. Select it and copy by hand.");
+    toast((await copyText(url)) ? t("views.pinned.linkCopied") : t("views.copyFailed"));
   };
   const restore = async () => {
     try {
       await restoreDeliverable(v().deliverable!);
-      toast("Restored");
+      toast(t("views.pinned.restored"));
     } catch {
-      toast("Could not restore it. Try again.");
+      toast(t("views.pinned.couldNotRestoreItTryAgain"));
     }
   };
   return (
@@ -116,13 +118,13 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
               fallback={
                 <Empty
                   icon="i-fault"
-                  title="Deliverable unavailable"
-                  text={deliverableReason(why) ?? "Its file can't be read now. It may have been moved or deleted, or its machine is away."}
+                  title={t("views.pinned.deliverableUnavailable")}
+                  text={deliverableReason(why) ?? t("views.pinned.unreadable")}
                   actions={
                     <>
-                      <Btn onClick={() => void unpin()}>Unpin from sidebar</Btn>
+                      <Btn onClick={() => void unpin()}>{t("views.pinned.unpinFromSidebar")}</Btn>
                       <Btn kind="quiet" onClick={retry}>
-                        Try again
+                        {t("views.pinned.tryAgain")}
                       </Btn>
                     </>
                   }
@@ -144,11 +146,11 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
                   <>
                     <Show when={file?.onDownload}>
                       <Btn kind="pri" icon="i-dl" aria-disabled={file?.busy ? "true" : undefined} onClick={() => file?.onDownload?.()}>
-                        Download
+                        {t("views.pinned.download")}
                       </Btn>
                     </Show>
                     <Btn kind={file?.onDownload ? "" : "pri"} onClick={() => void unpin()}>
-                      Unpin from sidebar
+                      {t("views.pinned.unpinFromSidebar")}
                     </Btn>
                   </>
                 }

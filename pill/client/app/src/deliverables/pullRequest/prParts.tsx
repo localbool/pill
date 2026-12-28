@@ -9,6 +9,8 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
 import { addedToken, checkStateLabel, figure, filesToken, prStateLabel, removedToken, verdictLabel, type PrCheckSnapshot, type PrCheckState, type PrReviewSnapshot, type PrState, type PrVerdict, type PullRequestSnapshotV1 } from "./prTypes";
 import { checkScore, checkTrack, diffShares, initials, type PrTally, type PrTone } from "./prVisual";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 /** A role of the drawing: passed or added, failed or removed, running, merged, or at rest. */
 export type Hue = "go" | "stop" | "run" | "done" | "rest";
@@ -99,7 +101,7 @@ export function StatePill(props: { state: PrState }): JSX.Element {
 /** A person: their two letters on their own hue; with a verdict, its disc on their edge. Its size its own, or that of the faces it is among. */
 export function Face(props: { name: string; hue: number | undefined; verdict?: PrVerdict; size?: number }): JSX.Element {
   return (
-    <span class="fpr-face" style={{ "--fpr-p": `var(--u${props.hue ?? 6})`, ...(props.size ? { "--s": `${props.size}px` } : {}) }} title={props.verdict ? `${props.name}: ${verdictLabel(props.verdict)}` : props.name} data-verdict={props.verdict}>
+    <span class="fpr-face" style={{ "--fpr-p": `var(--u${props.hue ?? 6})`, ...(props.size ? { "--s": `${props.size}px` } : {}) }} title={props.verdict ? t("deliverables.list.is", { name: props.name, value: verdictLabel(props.verdict) }) : props.name} data-verdict={props.verdict}>
       <span class="fpr-face-l" aria-hidden="true">
         {initials(props.name)}
       </span>
@@ -232,12 +234,12 @@ export function Ring(props: { checks: readonly PrCheckSnapshot[]; size?: number 
                 when={all().length > 1}
                 fallback={
                   <circle class="fpr-arc" data-hue={CHECK_HUE[c.state]} data-state={c.state} cx="40" cy="40" r={R}>
-                    <title>{`${c.name}: ${checkStateLabel(c.state)}`}</title>
+                    <title>{t("deliverables.list.is", { name: c.name, value: checkStateLabel(c.state) })}</title>
                   </circle>
                 }
               >
                 <path class="fpr-arc" data-hue={CHECK_HUE[c.state]} data-state={c.state} d={arc(i())}>
-                  <title>{`${c.name}: ${checkStateLabel(c.state)}`}</title>
+                  <title>{t("deliverables.list.is", { name: c.name, value: checkStateLabel(c.state) })}</title>
                 </path>
               </Show>
             )}

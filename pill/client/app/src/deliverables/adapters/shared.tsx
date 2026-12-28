@@ -12,6 +12,8 @@ import { StreamProgressBar } from "../../kit/StreamProgressBar";
 import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { DeliverableNoteInfo, SelectorKind, SelectorOf } from "./types";
+import "../../i18n/catalogs/en/deliverables";
+import { t } from "../../i18n/t";
 
 export { sizeWords };
 
@@ -28,7 +30,7 @@ export type Bytes =
   | { s: "no"; why: string; status?: number; dropped?: boolean };
 
 /** What a file whose read broke off says (`Bytes` `dropped`): worth Try again. */
-export const DROPPED = { title: "This file didn’t load", detail: "The connection may have dropped" } as const;
+export const DROPPED = { get title() { return t("deliverables.load.thisFileDidntLoad"); }, get detail() { return t("deliverables.load.theConnectionMayHaveDropped"); } } as const;
 
 /**
  * The bytes at `url`, at most `most` of them (past it the read stops and says how large it was), stopped by `signal` and
@@ -41,7 +43,7 @@ export async function fetchBounded(url: string, most: number, signal: AbortSigna
   const held = await readHeldBounded(url, most, signal, onProgress);
   if (held) return held;
   const res = await fetch(url, { signal, referrerPolicy: "no-referrer" });
-  if (!res.ok) return { s: "no", why: res.status === 404 ? "This file isn’t there anymore" : "This file couldn’t be read", status: res.status };
+  if (!res.ok) return { s: "no", why: res.status === 404 ? t("deliverables.load.thisFileIsntThereAnymore") : t("deliverables.load.thisFileCouldntBeRead"), status: res.status };
   return readBounded(res, most, signal, onProgress);
 }
 
@@ -113,7 +115,7 @@ export function useStream(url: () => string, read: ReadBytes, again?: () => numb
     ctl = mine;
     setState({ s: "wait" });
     setProgress(null);
-    if (!u) return void setState({ s: "no", why: "This file has no address to read" });
+    if (!u) return void setState({ s: "no", why: t("deliverables.load.thisFileHasNoAddressTo") });
     const said = throttled((p) => !mine.signal.aborted && void setProgress(p));
     const land = (b: Bytes) => {
       said.stop();
@@ -124,11 +126,11 @@ export function useStream(url: () => string, read: ReadBytes, again?: () => numb
     read(u, mine.signal, said).then(land, (e: unknown) =>
       land(
         isStop(e)
-          ? { s: "no", why: "Stopped" }
+          ? { s: "no", why: t("deliverables.load.stopped") }
           : // Read, but there is no room here for it: reading it again would find none either.
             e instanceof RangeError
-            ? { s: "no", why: "Not enough memory on this device" }
-            : { s: "no", why: "This file couldn’t be read", dropped: true },
+            ? { s: "no", why: t("deliverables.load.notEnoughMemoryOnThisDevice") }
+            : { s: "no", why: t("deliverables.load.thisFileCouldntBeRead"), dropped: true },
       ),
     );
   });
@@ -243,7 +245,7 @@ function DownloadButton(props: { primary?: boolean }): JSX.Element {
     <Show when={host?.download}>
       <button type="button" class={props.primary ? "dlv-btn is-primary" : "dlv-btn"} data-download="" aria-disabled={host?.downloading?.() ? "true" : undefined} onClick={() => void host?.download?.()}>
         <Glyph i="i-dl" />
-        Download
+        {t("deliverables.download")}
       </button>
     </Show>
   );
@@ -263,7 +265,7 @@ export function DroppedCard(props: { why: string; retry: () => void }): JSX.Elem
       </div>
       <div class="dlv-fallback-actions">
         <button type="button" class="dlv-btn is-primary" onClick={() => props.retry()}>
-          Try again
+          {t("deliverables.tryAgain")}
         </button>
         <DownloadButton />
       </div>
@@ -326,7 +328,7 @@ export function FileTile(props: { kind: string; size: number | null; icon?: stri
           <Show when={save()}>
             <button type="button" class={props.action ? "dlv-btn" : "dlv-btn is-primary"} data-download="" aria-disabled={save()?.busy() ? "true" : undefined} onClick={() => save()?.run()}>
               <Glyph i="i-dl" />
-              Download
+              {t("deliverables.download")}
             </button>
           </Show>
         </div>
@@ -364,7 +366,7 @@ export function FieldClear(): JSX.Element {
     <button
       type="button"
       class="dlv-clear"
-      data-tip="Clear"
+      data-tip={t("deliverables.sheet.clear")}
       tabindex={-1}
       aria-hidden="true"
       onMouseDown={(e: MouseEvent) => e.preventDefault()}
@@ -387,11 +389,13 @@ export function FieldClear(): JSX.Element {
  * its tip: the row reads as icons and still says every tool. Without one its visible word is its accessible name (so
  * a voice user can say what they see); `title` is then only its tooltip, and names it only when the label is a symbol.
  */
-export function Tool(props: { label: string; onClick: () => void; pressed?: boolean; disabled?: boolean; title?: string; icon?: string; children?: JSX.Element }): JSX.Element {
+/** `does`: what it is for the sheet to find it by, in no language (`data-does`): its label is the app's words. */
+export function Tool(props: { label: string; onClick: () => void; pressed?: boolean; disabled?: boolean; title?: string; icon?: string; does?: string; children?: JSX.Element }): JSX.Element {
   return (
     <button
       type="button"
       class={props.icon ? "dla-tool is-icon" : "dla-tool"}
+      data-does={props.does}
       aria-pressed={props.pressed === undefined ? undefined : props.pressed ? "true" : "false"}
       disabled={props.disabled}
       title={props.title ?? (props.icon ? props.label : undefined)}
