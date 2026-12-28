@@ -46,7 +46,7 @@ pub struct Asker {
 impl Asker {
     pub async fn probe(&self, helper: &Path, clear_env: bool) -> Probed {
         let Some(probed) = ask(helper, clear_env).await else {
-            let spare = self.spare.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |spare| spare.checked_sub(1));
+            let spare = self.spare.try_update(Ordering::SeqCst, Ordering::SeqCst, |spare| spare.checked_sub(1));
             if spare.is_err() {
                 return Probed::Silent("it did not answer".into());
             }
