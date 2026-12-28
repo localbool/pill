@@ -1621,6 +1621,27 @@ impl SqliteStore {
         Ok(crate::reduce::registry::any_thread(&self.conn, id)?)
     }
 
+    /// The project of `thread`, a hidden hub worker the hub has swept, where
+    /// `caller` (its reach `mine`) may read the asks, pages, notices and
+    /// decisions it left (`reduce::swept::sees_swept_hidden_worker`). None
+    /// for every other thread: a live one, one never there, one a member
+    /// removed, and one the caller may not see, all alike.
+    pub fn swept_hidden_worker_project(&self, caller: &Thread, mine: &Reaching, thread: &ThreadId) -> Result<Option<ProjectId>, StoreError> {
+        Ok(reduce::swept::sees_swept_hidden_worker(&self.conn, Some(&caller.id), mine, thread)?)
+    }
+
+    /// [`SqliteStore::swept_hidden_worker_project`] for many threads of one
+    /// read, each looked up once.
+    pub fn swept_workers(&self, caller: &Thread, mine: &Reaching) -> reduce::swept::SweptWorkers<'_> {
+        reduce::swept::SweptWorkers::of(&self.conn, caller.id.clone(), mine.clone())
+    }
+
+    /// The hidden hub workers the hub has swept as the member, who sees
+    /// every one, is told their projects: none of a project that is gone.
+    pub fn swept_workers_for_member(&self) -> reduce::swept::SweptWorkers<'_> {
+        reduce::swept::SweptWorkers::of_member(&self.conn)
+    }
+
     /// Every row of a known type.
     pub fn all<T: Stored>(&self) -> Result<Vec<T>, StoreError> {
         Ok(ctx::list::<T>(&self.conn, "1", &[])?)

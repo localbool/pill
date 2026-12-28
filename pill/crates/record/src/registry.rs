@@ -821,15 +821,42 @@ pub(crate) fn work_history(conn: &Connection, actor: &Actor, thread: &ThreadId) 
 /// included: the caller's own project remembers, the caller sees the
 /// thread, and the thread's project's memory is on. Gives the time its
 /// memory came on from (0: from the start). A thread the caller may not
-/// see is refused as no thread at all (`recalled_thread`).
+/// see is refused as no thread at all (`recalled_thread`); a hidden
+/// check-in the hub has swept, to a caller that may read what it left, as
+/// what it was ([`swept_check_in`]).
 pub(crate) fn recall_gate(conn: &Connection, actor: &Actor, thread: &ThreadId) -> R<Millis> {
     let mut viewer = Viewer::of(conn, actor)?;
     may_recall(conn, &viewer)?;
-    let row = recalled_thread(conn, &mut viewer, thread)?;
+    let swept = swept_check_in(conn, &viewer, thread)?;
+    let row = match &swept {
+        Some(gone) => gone.clone(),
+        None => recalled_thread(conn, &mut viewer, thread)?,
+    };
     match remembered_from(conn, &row)? {
+        Some(_) if swept.is_some() => invalid(format!(
+            "thread {thread} was an archived hidden check-in worker whose transcript was removed after aging out; its asks, pages, notices, and decisions can still be read directly"
+        )),
         Some(since) => Ok(since),
         None => invalid(format!("memory is off for the project of {thread}: its sessions are not found")),
     }
+}
+
+/// The kept row of a project's hidden check-in the hub has swept, where the
+/// caller may read what it left (`swept::sees_swept_hidden_worker`): a
+/// thread as that has it, the member, the hub and an outside caller any.
+/// None for every other thread, so one the caller may not see still reads
+/// as one that is not there.
+fn swept_check_in(conn: &Connection, viewer: &Viewer, thread: &ThreadId) -> R<Option<Thread>> {
+    if ctx::get::<Thread>(conn, thread.as_str())?.is_some() {
+        return Ok(None);
+    }
+    let Some(row) = any_thread(conn, thread.as_str())?.filter(|row| row.origin.is_hidden_hub() && row.project.is_some()) else { return Ok(None) };
+    let seen = match (&viewer.thread, &viewer.reach) {
+        (Some(me), Some(mine)) => crate::reduce::swept::sees_swept_hidden_worker(conn, Some(&me.id), mine, thread)?.is_some(),
+        (None, None) => true,
+        _ => false,
+    };
+    Ok(seen.then_some(row))
 }
 
 /// Which of these thread ids this caller may see, by the rule a lineage

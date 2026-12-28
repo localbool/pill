@@ -100,16 +100,18 @@ pub(crate) async fn read(record: &Record, sight: &Sight, actor: &Actor, asked: I
         }
     }
     let cursor = asked.cursor.as_deref().filter(|c| !c.trim().is_empty()).map(parse_inbox_history_cursor).transpose()?;
-    let terms = terms_of(asked.query.as_deref());
     let (sight, actor) = (sight.clone(), actor.clone());
     let out = record
-        .read(move |store| {
-            let found = gather(store, &sight, &asked, &terms)?;
-            page(store, &actor, found, &asked, cursor)
-        })
+        .read(move |store| told(store, &sight, &actor, &asked, cursor))
         .await
         .map_err(|err| err.to_string())?;
     serde_json::to_value(out).map_err(|err| err.to_string())
+}
+
+/// [`read`]'s answer, from the record: `sight` is `actor`'s.
+pub(crate) fn told(store: &SqliteStore, sight: &Sight, actor: &Actor, asked: &InboxHistoryArgs, cursor: Option<(i64, Revision, String)>) -> Result<InboxHistoryOut, StoreError> {
+    let found = gather(store, sight, asked, &terms_of(asked.query.as_deref()))?;
+    page(store, actor, found, asked, cursor)
 }
 
 /// The words a query looks for: each, lower case, must be held.
@@ -300,9 +302,19 @@ fn thread_facts(names: &mut Names, sight: &Sight, thread: Option<&ThreadId>) -> 
     })
 }
 
+/// The project an ask or a notice that names none is filed in: its
+/// thread's (`of_thread`, [`thread_facts`]), or, where that is a hidden
+/// check-in the hub has swept, that one's still, though it is never named.
+fn filed_in(names: &Names, sight: &Sight, own: Option<&ProjectId>, of_thread: Option<ProjectId>, thread: Option<&ThreadId>) -> Result<Option<ProjectId>, StoreError> {
+    match own.cloned().or(of_thread) {
+        Some(project) => Ok(Some(project)),
+        None => sight.swept_project_of(names.store, thread),
+    }
+}
+
 fn ask_entry(names: &mut Names, sight: &Sight, ask: &Ask) -> Result<Found, StoreError> {
     let (thread_title, thread_project) = thread_facts(names, sight, ask.thread.as_ref())?;
-    let project = ask.project.clone().or(thread_project);
+    let project = filed_in(names, sight, ask.project.as_ref(), thread_project, ask.thread.as_ref())?;
     let who = actor_who(names, &ask.raised.by, project.as_ref())?;
     let (status, at) = match ask.state {
         AskState::Answered => (InboxHistoryEntryStatus::Answered, ask.parts.iter().filter_map(|p| p.answer.as_ref().map(|a| a.at)).max().unwrap_or(ask.raised.at)),
@@ -491,7 +503,7 @@ fn notice_entry(names: &mut Names, sight: &Sight, notice: &Notice) -> Result<Fou
         (Some(named), Some(from)) if named != from => thread_facts(names, sight, Some(named))?.0,
         _ => poster_title,
     };
-    let project = notice.project.clone().or(poster_project);
+    let project = filed_in(names, sight, notice.project.as_ref(), poster_project, poster.as_ref())?;
     let who = actor_who(names, &notice.from, project.as_ref())?;
     let (title, rest) = title_and_rest(&notice.text);
     let project_name = project.as_ref().and_then(|p| names.project_name(p));

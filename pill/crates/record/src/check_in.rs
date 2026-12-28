@@ -1321,7 +1321,8 @@ fn failed_turns(ctx: &Ctx, project: &ProjectId, since: Revision, seen: &mut AskS
 /// any of the assistant's conversations, and nothing a setting or sign-in
 /// it names kept from that work. Every thread it was asked or merged from
 /// is there and seen (one that is gone fails closed, whose it was cannot be
-/// told), every item it names (its own, a merged draft's, the one a draft
+/// told, but for a hidden check-in the hub swept, [`AskSight::swept_seen`]),
+/// every item it names (its own, a merged draft's, the one a draft
 /// closes once sent) is there; and, read for a caller (`caller`), the
 /// caller sees every one of those threads and each live thread that owes
 /// one of those items too.
@@ -1350,7 +1351,7 @@ impl<'a> AskSight<'a> {
     fn ask_seen(&mut self, ctx: &Ctx, ask: &Ask) -> R<bool> {
         // The thread that asked and every thread a draft was merged from.
         for thread in ask.thread.iter().chain(ask.merged.iter().filter_map(|m| m.thread.as_ref())) {
-            if !self.thread_seen(ctx, thread)? {
+            if !self.thread_seen(ctx, thread)? && !self.swept_seen(ctx, thread)? {
                 return Ok(false);
             }
         }
@@ -1374,6 +1375,19 @@ impl<'a> AskSight<'a> {
             self.viewer = Some(crate::reduce::sight::Viewer::work(ctx, Some(&self.project))?);
         }
         Ok(self.viewer.as_ref().expect("made above"))
+    }
+
+    /// Whether a thread is a hidden check-in the hub has swept whose asks
+    /// the project's work, and the caller, may still read
+    /// (`swept::sees_swept_hidden_worker`). For an ask's threads alone:
+    /// never one that claims, runs or is told of
+    /// ([`AskSight::thread_seen`]).
+    fn swept_seen(&mut self, ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+        if self.caller.is_some_and(|sees| !sees(thread)) {
+            return Ok(false);
+        }
+        let viewer = self.viewer(ctx)?;
+        Ok(crate::reduce::swept::sees_swept_hidden_worker(ctx.conn, None, &viewer.mine, thread)?.is_some())
     }
 
     /// Whether the digest sees a thread: there (one that is gone fails

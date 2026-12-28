@@ -2311,7 +2311,8 @@ impl Viewer {
     /// Whether the viewer sees a page, as `page.read` decides: a calling
     /// thread as [`super::page::sees_page_on`] has it; a routine's run a
     /// page of a thread it sees ([`Viewer::sees_other`]; a removed thread's
-    /// page is the member's alone), then of a project it sees, that project
+    /// page is the member's alone, but for a hidden check-in the hub swept,
+    /// `swept::sees_swept_hidden_worker`), then of a project it sees, that project
     /// still there; a page of neither is the workspace's
     /// ([`Viewer::sees_unowned`]). Each fails closed: an owning thread or a
     /// project that is gone is no page.
@@ -2320,10 +2321,11 @@ impl Viewer {
             return super::page::sees_page_on(ctx.conn, &asker.id, page);
         }
         if let Some(of) = &page.thread {
-            let Some(other) = ctx.get::<Thread>(of.as_str())? else {
-                return Ok(false);
+            let seen = match ctx.get::<Thread>(of.as_str())? {
+                Some(other) => self.sees_other(ctx, &other)?,
+                None => super::swept::sees_swept_hidden_worker(ctx.conn, None, &self.mine, of)?.is_some(),
             };
-            if !self.sees_other(ctx, &other)? {
+            if !seen {
                 return Ok(false);
             }
         }
@@ -3341,7 +3343,9 @@ pub(crate) fn parts_named(ctx: &Ctx, ask: &Ask) -> R<AskNamed> {
 /// its own project's included ([`straddles`]). A thread it is about or that
 /// posted it that is gone (removed by the member, its work no longer known)
 /// counts as sealed from every thread, as the hub's reads hold such a
-/// notice to the member. False for a notice that is not there (refused so
+/// notice to the member; but for a hidden check-in the hub has swept, whose
+/// kept row tells its work: sealed only from work that may not read what it
+/// left (`swept::sees_swept_hidden_worker`), as those reads have it. False for a notice that is not there (refused so
 /// by the command itself).
 pub(crate) fn notice_sealed_from(ctx: &Ctx, row: &Thread, notice: &NoticeId) -> R<bool> {
     let Some(notice) = ctx.get::<Notice>(notice.as_str())? else { return Ok(false) };
@@ -3372,8 +3376,11 @@ fn notice_sealed(ctx: &Ctx, mine: &Reaching, me: Option<&ThreadId>, home: Option
         if Some(thread) == me {
             continue;
         }
-        let Some(other) = ctx.get::<Thread>(thread.as_str())? else { return Ok(true) };
-        works.push(super::reach::reaching(ctx, &other)?);
+        match ctx.get::<Thread>(thread.as_str())? {
+            Some(other) => works.push(super::reach::reaching(ctx, &other)?),
+            None if super::swept::sees_swept_hidden_worker(ctx.conn, me, mine, thread)?.is_some() => {}
+            None => return Ok(true),
+        }
     }
     // One of no project, about no thread and posted by no thread is the
     // workspace's: seen from open work only. One in the caller's own
