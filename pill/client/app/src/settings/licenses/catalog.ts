@@ -3,6 +3,7 @@
 // name does; one not named here is listed all the same. No page here, so the unit tests read it.
 
 import type { LicenseFile } from "../../../tools/license-index.mjs";
+import type { AppNotice } from "../../platform/types";
 import { wordsFound } from "../find";
 
 declare const __PILL_LICENSES__: readonly LicenseFile[];
@@ -22,6 +23,8 @@ export interface LicenseText {
   license?: string;
   /** That licence's SPDX name, which the filter finds it by. */
   spdx?: string;
+  /** The text itself, of one the app carries and not `licenses/` (`notices.ts`). */
+  text?: string;
 }
 
 const OFL = { license: "SIL Open Font License 1.1", spdx: "OFL-1.1" };
@@ -67,23 +70,32 @@ function nameOf(file: string): string {
   return stem.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2");
 }
 
+const idOf = (file: string): string => file.replace(/\.(?:txt|md)$/, "").toLowerCase();
+
 const groupOf = ({ file, ofl }: LicenseFile): LicenseGroup => (ofl ? "fonts" : /NOTICE/.test(file) ? "notices" : "texts");
 
 /** The files as the list has them, each section by name; Pill's own notice first. */
 export function licenseTexts(files: readonly LicenseFile[]): LicenseText[] {
   return files
-    .map((f) => ({ id: f.file.replace(/\.(?:txt|md)$/, "").toLowerCase(), file: f.file, name: nameOf(f.file), group: groupOf(f), ...(f.ofl ? OFL : {}), ...(Object.hasOwn(KNOWN, f.file) ? KNOWN[f.file] : {}) }))
+    .map((f) => ({ id: idOf(f.file), file: f.file, name: nameOf(f.file), group: groupOf(f), ...(f.ofl ? OFL : {}), ...(Object.hasOwn(KNOWN, f.file) ? KNOWN[f.file] : {}) }))
     .sort((a, b) => Number(b.file === "NOTICE.txt") - Number(a.file === "NOTICE.txt") || a.name.localeCompare(b.name, "en"));
 }
 
 export const LICENSE_TEXTS: readonly LicenseText[] = licenseTexts(typeof __PILL_LICENSES__ === "undefined" ? [] : __PILL_LICENSES__);
 
-export const licenseText = (id: string | undefined): LicenseText | undefined => LICENSE_TEXTS.find((t) => t.id === id);
+/** What the app itself carries (`PlatformBridge.notices`), as the list has it: never in the place of a text in `licenses/`. */
+export const ownTexts = (notices: readonly AppNotice[]): LicenseText[] =>
+  notices.map(({ file, name, text }): LicenseText => ({ id: idOf(file), file, name, group: "notices", text })).filter((t) => !licenseText(t.id));
 
-/** The title of a page under `general/licenses`: the list's own name, a text's, or "Not found". */
-export function licensesTitle(path: readonly string[]): string {
+/** `own`, here and below: the app's own texts beside those in `licenses/`. */
+export const licenseText = (id: string | undefined, own: readonly LicenseText[] = []): LicenseText | undefined => LICENSE_TEXTS.find((t) => t.id === id) ?? own.find((t) => t.id === id);
+
+/** The title of a page under `general/licenses`: the list's own name, a text's, or "Not found". `own` null: the app has not
+ *  said yet what it carries, so a text not known may still be its. */
+export function licensesTitle(path: readonly string[], own: readonly LicenseText[] | null = []): string {
   if (!path.length) return "Open Source Licenses";
-  return (path.length === 1 && licenseText(path[0])?.name) || "Not found";
+  const name = path.length === 1 && licenseText(path[0], own ?? [])?.name;
+  return name || (path.length === 1 && !own ? "Open Source Licenses" : "Not found");
 }
 
 /** The sections in their order; `spdx`: the licence every text in it is, said once beside its name. */
@@ -102,8 +114,8 @@ export const sectionName = (group: LicenseGroup): string => SECTIONS.find((s) =>
 export const rowValue = (t: LicenseText): string | undefined => (t.group === "texts" && t.license ? t.spdx : undefined);
 
 /** The sections with what a filter finds in them, by name, licence or use; one with nothing found is left out. */
-export function licenseSections(typed: string): Array<{ group: LicenseGroup; name: string; spdx?: string; texts: LicenseText[] }> {
+export function licenseSections(typed: string, own: readonly LicenseText[] = []): Array<{ group: LicenseGroup; name: string; spdx?: string; texts: LicenseText[] }> {
   const q = typed.trim();
   const found = (t: LicenseText) => !q || wordsFound(`${t.name} ${t.license ?? ""} ${t.spdx ?? ""} ${sectionName(t.group)}`, q);
-  return SECTIONS.map((s) => ({ ...s, texts: LICENSE_TEXTS.filter((t) => t.group === s.group && found(t)) })).filter((s) => s.texts.length > 0);
+  return SECTIONS.map((s) => ({ ...s, texts: [...LICENSE_TEXTS, ...own].filter((t) => t.group === s.group && found(t)) })).filter((s) => s.texts.length > 0);
 }

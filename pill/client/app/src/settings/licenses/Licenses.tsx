@@ -14,6 +14,7 @@ import { Words } from "../../md/Words";
 import { licenseSections, licenseText, rowValue, sectionName } from "./catalog";
 import type { LicenseText } from "./catalog";
 import { fencedParts, isMarkdown, mdSections, paragraphs } from "./textShape";
+import { appNotices } from "./notices";
 import { readLicense } from "./texts";
 import "../../design/licenses.css";
 
@@ -22,9 +23,20 @@ export function Licenses(props: { path: string[]; open: (id: string) => void }):
   // The filter outlives the list, so Back from a text is to what was found.
   const [q, setQ] = createSignal("");
   return (
-    <Show when={licenseText(props.path[0])} keyed fallback={<LicenseList q={q()} onFilter={setQ} open={props.open} />}>
+    <Show when={licenseText(props.path[0], appNotices() ?? [])} keyed fallback={<Show when={props.path.length} fallback={<LicenseList q={q()} onFilter={setQ} open={props.open} />}><Waiting /></Show>}>
       {(text) => <LicensePage text={text} />}
     </Show>
+  );
+}
+
+/** The page of a text that may be the app's own, until the app has said (`licensesTitle`). */
+function Waiting(): JSX.Element {
+  return (
+    <LPage class="lic-page">
+      <div class="lic-body lic-wait" aria-busy="true">
+        <Skeleton lines={10} />
+      </div>
+    </LPage>
   );
 }
 
@@ -33,7 +45,7 @@ function LicenseList(props: { q: string; onFilter: (q: string) => void; open: (i
   // Read from its top: General is left at its foot, where About is. Back from a text, the row pressed takes the keyboard
   // after this, and is brought into view by it.
   onSettled(() => fromTop(top));
-  const sections = createMemo(() => licenseSections(props.q));
+  const sections = createMemo(() => licenseSections(props.q, appNotices() ?? []));
   return (
     <LPage class="lic-list">
       <div ref={(el) => (top = el)} class="lic-find">
@@ -64,7 +76,7 @@ function LicensePage(props: { text: LicenseText }): JSX.Element {
   let top!: HTMLDivElement;
   onCleanup(() => (gone = true));
   const load = () =>
-    readLicense(props.text.file).then(
+    (props.text.text === undefined ? readLicense(props.text.file) : Promise.resolve(props.text.text)).then(
       (t) => {
         if (gone) return;
         setBody(t);

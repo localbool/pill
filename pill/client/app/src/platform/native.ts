@@ -13,7 +13,7 @@ import { FALLBACK_TITLE, computePushKeyId } from "./pushCrypto";
 import { CLIENT_MSG_ID, MOST_REPLIES, REPLY_HUB_ID, checkReplies, replyChannel } from "./quickReply";
 import { VAULT_KEY, otaOff } from "./web";
 import type { WebEnv } from "./web";
-import type { BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, OauthLinkEnd, OtaStagedInfo, OtaState, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
+import type { AppNotice, BiometricKind, DeepLinkTarget, FileSaveResult, IntentAction, LocalNotice, OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, OauthLinkEnd, OtaStagedInfo, OtaState, PendingAppIntent, PendingShare, PermissionState, PlatformBridge, PushRegistration, QrScanFault, QuickAnswer, QuickReply, SelectionAction, SelectionActions, ShareDestination, SharePayload, ShareTargets, Unlisten } from "./types";
 import { QrScanError } from "./types";
 
 /** A listener's handle as Capacitor returns it. */
@@ -473,6 +473,16 @@ const PLAIN_WAY_MOST = 5_000;
 /** Said on the page by the iOS app as its grace in the back ends (`@pill/sync`'s own name for it, which saves the copy then). */
 const BACKGROUND_EXPIRING_EVENT = "pillbackgroundexpiring";
 
+/** The licence texts an app says it carries; what is not one is left out. */
+function noticesOf(said: unknown): AppNotice[] {
+  if (!Array.isArray(said)) return [];
+  return said.flatMap((n: unknown) => {
+    if (!isObj(n) || typeof n.file !== "string" || typeof n.name !== "string" || typeof n.text !== "string") return [];
+    // The file's name is its page's address too.
+    return /^\w[\w.-]{0,99}\.txt$/.test(n.file) && n.name.trim() && n.text.trim() ? [{ file: n.file, name: n.name, text: n.text }] : [];
+  });
+}
+
 /** The bridge on iOS or Android, through `PillNative`. `page`: where the app's window events are said. */
 export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePlugin | null, page: Pick<WebEnv, "addEventListener" | "removeEventListener"> = globalThis as unknown as WebEnv): PlatformBridge {
   /** The widgets were cleared on this page: final until it loads again. */
@@ -537,6 +547,7 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
     connectOnly: true,
     // An app from before the bridge has no such method, and lets the page ask by itself.
     ...(kind === "android" && typeof plugin?.hubBridgeInfo === "function" ? { plainWay: async () => plainWayOf(await Promise.race([call("hubBridgeInfo"), new Promise<null>((none) => setTimeout(() => none(null), PLAIN_WAY_MOST))])) } : {}),
+    ...(kind === "android" ? { notices: async () => noticesOf((await call("buildNotices"))?.notices) } : {}),
     vault: {
       async get(key) {
         if (!webKey(key)) return null;

@@ -2175,6 +2175,19 @@ test("the system's edit menu: said and heard through the app, refused by one fro
   for (const b of [native.createNativeBridge("ios", null), native.createNativeBridge("android", mockPlugin().plugin), web.createWebBridge({}), native.createDesktopBridge({}, web.createWebBridge({}))]) assert.equal(b.selectionMenu, undefined);
 });
 
+test("the licence texts an Android app carries: each whole, and what is not one left out", async () => {
+  const good = { file: "THIRD_PARTY_NOTICES-app.txt", name: "App libraries", text: "Words\n" };
+  const read = (answer) => native.createNativeBridge("android", mockPlugin({ buildNotices: answer }).plugin).notices();
+  assert.deepEqual(await read({ notices: [good] }), [good]);
+  for (const bad of [null, "x", {}, { ...good, file: "../NOTICE.txt" }, { ...good, file: "a/b.txt" }, { ...good, file: "NOTICE.md" }, { ...good, name: " " }, { ...good, text: "" }, { ...good, text: 1 }]) {
+    assert.deepEqual(await read({ notices: [bad, good] }), [good], JSON.stringify(bad));
+  }
+  // foss has none; an app that answers something else, or refuses, has none to list.
+  for (const answer of [{ notices: [] }, {}, { notices: "x" }]) assert.deepEqual(await read(answer), []);
+  assert.deepEqual(await native.createNativeBridge("android", null).notices(), []);
+  assert.equal(native.createNativeBridge("ios", mockPlugin({}).plugin).notices, undefined);
+});
+
 test("the device's clipboard by the app: a sensitive write said so; a read's words, none there and refused told apart; an older app's words alone", async () => {
   for (const kind of ["ios", "android"]) {
     const read = async (answer) => native.createNativeBridge(kind, mockPlugin({ clipboardWrite: { ok: true }, clipboardRead: answer }).plugin).clipboard.read();

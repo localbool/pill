@@ -20,7 +20,7 @@
 # --ota-channel redpill (or PILL_OTA_CHANNEL=redpill) builds a dogfood APK whose in-app UI updates come from the redpill
 # channel, trusting that channel's root alone. For play APKs only: an App Bundle and foss refuse it. The default, stable,
 # is what every store build takes; foss has no in-app updates at all. A play build ends with scripts/check-ota-channel.sh on
-# its output. One that ships (redpill, an App Bundle, or signed) refuses a web build that does not say its version
+# its output, and scripts/check-play-notices.sh, for the notices inside Google's libraries. One that ships (redpill, an App Bundle, or signed) refuses a web build that does not say its version
 # (PILL_APP_VERSION), which could never take an update; a local one only warns.
 #
 # --tag mobile-v1.2.0 (or PILL_ANDROID_VERSION_TAG) takes the version name and code from a release tag, and --tag HEAD
@@ -198,6 +198,8 @@ if [[ "$flavor" == foss ]]; then
 else
   echo "==> Checking the channel of its in-app updates"
   "$MOBILE/scripts/check-ota-channel.sh" "$TARGET" "$ota_channel" || fail "$TARGET does not take in-app updates from $ota_channel"
+  echo "==> Checking for the notices of Google's libraries"
+  "$MOBILE/scripts/check-play-notices.sh" "$TARGET" || fail "$TARGET lacks notices it must carry"
 fi
 
 if [[ "${PILL_ANDROID_SKIP_ELF_CHECK:-0}" != 1 ]]; then

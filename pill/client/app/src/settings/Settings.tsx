@@ -22,6 +22,7 @@ import { DevicesArea, SignOutHere, devicesIndex, devicesSays, devicesTitle, devi
 import { LEGAL_LINKS } from "../home/legal";
 import { Licenses } from "./licenses/Licenses";
 import { licensesTitle } from "./licenses/catalog";
+import { appNotices } from "./licenses/notices";
 import { NotificationsArea, notificationsIndex, notificationsSaysNow, notificationsTitle } from "./Notifications";
 import { getPlatform, isConnectOnly } from "../platform";
 import { appLockOn, biometricName, promptOwner, setAppLock } from "../platform/bridgeRuntime";
@@ -814,7 +815,7 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
 /** The title of a General page, for the bar: the area's own, "Snooze intervals", an interval's label, or a licence page's. */
 export function generalTitle(path: string[]): string {
   if (!path.length) return "General";
-  if (path[0] === "licenses") return licensesTitle(path.slice(1));
+  if (path[0] === "licenses") return licensesTitle(path.slice(1), appNotices());
   if (path[0] !== "snooze" || path.length > 2) return "Not found";
   if (path.length === 1) return "Snooze intervals";
   return snoozePresets().find((p) => p.id === path[1])?.label ?? "Not found";
@@ -822,7 +823,7 @@ export function generalTitle(path: string[]): string {
 
 /** General's pages by their path: the page, the intervals, an interval, the licences, a licence. */
 export function GeneralArea(props: { path: string[]; go: GoTo; settings: Row[] }): JSX.Element {
-  const licenses = () => props.path[0] === "licenses" && licensesTitle(props.path.slice(1)) !== "Not found";
+  const licenses = () => props.path[0] === "licenses" && licensesTitle(props.path.slice(1), appNotices()) !== "Not found";
   return (
     <Show when={props.path.length} fallback={<GeneralPage settings={props.settings} go={props.go} />}>
       <Show when={!licenses()} fallback={<Licenses path={props.path.slice(1)} open={(id) => props.go("general", ["licenses", id])} />}>

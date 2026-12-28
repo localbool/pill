@@ -1489,6 +1489,61 @@ sys.stdout.buffer.write(out.getvalue())`, name, first, second]);
   return zip.stdout;
 }
 
+/** The first line of the notices inside Google's libraries, as Pill Legal gave it. */
+const NOTICES_FROM = "Upstream third-party open-source notices extracted verbatim from Google Play services and Firebase SDK archives bundled in the Google Play build of Pill.";
+
+test("the notices inside Google's libraries are gathered for play alone, outside the web client, and none is in the repository", () => {
+  const gradle = noComments(read("android/app/build.gradle.kts"));
+  assert.ok(gradle.includes(`"${NOTICES_FROM}\\n"`), "the first line, word for word");
+  const wired = bodyAfter(gradle, /^androidComponents \{/m);
+  assert.match(wired, /onVariants\(selector\(\)\.withFlavor\("store" to "play"\)\) \{ variant ->/);
+  assert.equal(gradle.match(/register<GoogleNotices>/g).length, 1);
+  assert.match(wired, /register<GoogleNotices>/);
+  assert.match(wired, /variant\.sources\.assets!!\.addGeneratedSourceDirectory\(notices, GoogleNotices::assets\)/);
+  assert.match(gradle, /file\("play-licenses\/THIRD_PARTY_NOTICES-google-play-services\.txt"\)/);
+  assert.match(read("android/app/src/play/java/dev/pill/app/BuildNotices.kt"), /const val FILE = "THIRD_PARTY_NOTICES-google-play-services\.txt"/);
+  assert.match(noComments(read("android/app/src/foss/java/dev/pill/app/BuildNotices.kt")), /List<BuildNotice> = emptyList\(\)/);
+  // The web client is one for every app, and an in-app UI update is that alone: it has neither the file nor its name.
+  const app = join(MOBILE, "../client/app");
+  for (const name of readdirSync(join(app, "public/licenses"))) {
+    assert.doesNotMatch(name, /google|play/i);
+    assert.ok(!readFileSync(join(app, "public/licenses", name), "utf8").includes(NOTICES_FROM), name);
+  }
+  for (const f of ["settings/licenses/catalog.ts", "settings/licenses/notices.ts", "settings/licenses/Licenses.tsx", "platform/native.ts"]) assert.doesNotMatch(readFileSync(join(app, "src", f), "utf8"), /google-play-services|play-licenses/, f);
+});
+
+test("the play check wants the notices of Google's libraries whole, once, and the same in two builds", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "pill-play-notices-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const check = (...files) => {
+    const paths = files.map((bytes, i) => (writeFileSync(join(dir, `Pill-${i}`), bytes), join(dir, `Pill-${i}`)));
+    const r = spawnSync("bash", [join(MOBILE, "scripts/check-play-notices.sh"), ...paths], { encoding: "utf8" });
+    return { status: r.status, output: r.stdout + r.stderr };
+  };
+  const rule = "=".repeat(80);
+  const at = "assets/play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt";
+  const titles = [["Animal Sniffer"], ["Checker Framework Annotations"], ["Dagger", "Guava JDK5"], ["J2ObjC"], ["JSR 305"], ["Kotlin"], ["Kotlin"], ["Protocol Buffers for Java"]];
+  const text = (list = titles) => `${NOTICES_FROM}\n${list.map((names) => `\n${rule}\n${names.join("\n")}\n${rule}\n\nWords.\n`).join("")}`;
+  const good = realZip({ [at]: text() });
+  assert.match(check(good).output, /^check-play-notices: \d+ bytes, sha256 [0-9a-f]{64}\n$/);
+  assert.equal(check(realZip({ [`base/${at}`]: text() })).status, 0, "a bundle");
+  assert.match(check(good, realZip({ [at]: text(), "classes.dex": "x" })).output, /the same in both/);
+  for (const [what, files, why] of [
+    ["none", [realZip({ "classes.dex": "" })], /should be there once, and there is: none/],
+    ["the web client's", [realZip({ "assets/public/licenses/THIRD_PARTY_NOTICES-google-play-services.txt": text() })], /should be there once, and there is: assets\/public/],
+    ["another beside it", [realZip({ [at]: text(), "assets/public/licenses/THIRD_PARTY_NOTICES-google-play-services.txt": text() })], /should be there once/],
+    ["no first line", [realZip({ [at]: text().slice(1) })], /does not say where it is from/],
+    ["CRLF", [realZip({ [at]: text().replaceAll("\n", "\r\n") })], /do not all end in LF/],
+    ["one missing", [realZip({ [at]: text(titles.filter(([n]) => n !== "J2ObjC")) })], /no notice of J2ObjC$/m],
+    ["two that differ", [good, realZip({ [at]: `${text()}\n` })], /do not have the same notices/],
+  ]) {
+    const r = check(...files);
+    assert.equal(r.status, 1, `${what}\n${r.output}`);
+    assert.match(r.output, why, what);
+  }
+  assert.equal(check("no zip").status, 1);
+});
+
 test("the foss check refuses Google classes and build metadata, in an APK and a bundle", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "pill-foss-check-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -1512,6 +1567,8 @@ test("the foss check refuses Google classes and build metadata, in an APK and a 
     ["ML Kit", realZip({ "classes.dex": "Lcom/google/mlkit/vision/barcode/BarcodeScanner;" }), /com\/google\/mlkit\/vision\/barcode\/BarcodeScanner/],
     ["a Firebase library's file", realZip({ "classes.dex": dex, "firebase-messaging.properties": "" }), /a Google library's file: firebase-messaging\.properties/],
     ["a Play services library's file, in a bundle", realZip({ "base/dex/classes.dex": dex, "base/root/play-services-tasks.properties": "" }), /a Google library's file: base\/root\/play-services-tasks\.properties/],
+    ["the notices of Google's libraries", realZip({ "classes.dex": dex, "assets/play-licenses/x.txt": "" }), /the notices of Google's libraries: assets\/play-licenses\/x\.txt/],
+    ["their words under another name", realZip({ "classes.dex": dex, "assets/public/licenses/a.txt": `${NOTICES_FROM}\n` }), /the notices of Google's libraries: assets\/public\/licenses\/a\.txt/],
     ["a bundle's dex", realZip({ "base/dex/classes.dex": "Lcom/google/android/datatransport/Event;" }), /base\/dex\/classes\.dex names/],
     ["the signing block's list", withSigningBlock(good, [0x7109871a, 0x504b4453]), /DependencyInfoBlock, 0x504b4453/],
     ["a bundle's list", realZip({ "base/dex/classes.dex": dex, "BUNDLE-METADATA/com.android.tools.build.libraries/dependencies.pb": "" }), /build metadata: .*dependencies\.pb/],
@@ -1618,6 +1675,7 @@ function androidBuild(t, args = [], env = {}, apk = realZip({ "classes.dex": ota
   tool("bin/npm", "exit 0");
   tool("bin/java", "exit 0");
   tool("pill/mobile/scripts/check-elf-alignment.sh", 'echo "elf $(basename "$1")"');
+  tool("pill/mobile/scripts/check-play-notices.sh", 'echo "notices $(basename "$1")"');
   tool("pill/mobile/android/gradlew", `echo "gradle $* \${PILL_ANDROID_VERSION_NAME:--} \${PILL_ANDROID_VERSION_CODE:--}"
 out() { mkdir -p "app/build/outputs/$(dirname "$1")" && cp "${root}/built" "app/build/outputs/$1"; }
 [[ -n "\${PILL_ANDROID_KEYSTORE:-}" ]] && unsigned="" || unsigned=-unsigned
@@ -1663,6 +1721,7 @@ test("the Android build is play unless asked, under the names it always had; fos
     assert.deepEqual(b.built, [file], what);
     assert.ok(b.output.includes(`elf ${file}`), "16 KB pages are checked for every build");
     assert.equal(/check-foss-apk: 1 dex/.test(b.output), file.startsWith("Pill-foss"), `${what}: foss alone is checked for Google code`);
+    assert.equal(b.output.includes(`notices ${file}`), !file.startsWith("Pill-foss"), `${what}: play alone is checked for the notices of Google's libraries`);
   }
   const google = androidBuild(t, ["--flavor", "foss"], {}, realZip({ "classes.dex": "Lcom/google/firebase/FirebaseApp;" }));
   assert.equal(google.status, 1);
