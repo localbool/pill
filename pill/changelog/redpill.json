@@ -3,6 +3,120 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.4-redpill.1",
+      "released_at": "2026-12-28T22:30:00Z",
+      "title": "Structured Breadcrumbs, Antigravity Verification Card, Project Menu Terminal, and Smoother Typing",
+      "summary": "Replaces header Back buttons with clickable structured breadcrumbs across every screen and device, adds an in-thread Antigravity verification card with one-tap reconnect and retry, and adds Terminal directly to the Project menu while eliminating typing, Controls Deck, Find, and Split stutter. Also tightens composer and dictation handling around model switches, hardens hosted plugin sign-ins, multi-machine wipes, Stripe Link spend asks, and password-manager disconnects, and seals file-write alias paths and update rollbacks.",
+      "highlights": [
+        {
+          "id": "structured-breadcrumbs-across-platforms",
+          "title": "Structured breadcrumbs across Desktop, Tablet, PWA, and Phone",
+          "description": "Replaces header Back buttons across every surface with clickable structured breadcrumbs showing where you are in Projects, Threads, Inbox, Outcomes, Wiki, Files, Deliverables, and Settings. Narrow headers fold earlier steps neatly into an overflow menu listing the full trail, and modifier-click opens ancestor threads, asks, or deliverables in a new window."
+        },
+        {
+          "id": "antigravity-verification-card-and-reconnect",
+          "title": "Actionable Antigravity verification card and one-tap reconnect",
+          "description": "When Google asks to verify your Antigravity account, Pill now shows a step-by-step card right above the composer so you can verify with Google, reconnect your account in place, and retry the failed message in one click without hunting through Settings — while keeping your drafted message intact after verifying."
+        },
+        {
+          "id": "project-menu-terminal-and-stutter-free-panes",
+          "title": "Project menu Terminal launcher and stutter-free Terminal panes",
+          "description": "Open Terminal directly from any Project menu across Desktop, Tablet, PWA, and Phone to jump into or reuse a live session in that project's folder. Typing, Find, the touch Controls Deck, and iPad Split panes now run without visual stutter, with smoother deck slides, sharper active Find highlights, inline offline bars that keep full-screen apps sized cleanly, and tidier narrow-pane Watch-only and exit banners."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-composer-and-documents",
+          "title": "Interface, Composer & Documents",
+          "items": [
+            {
+              "id": "composer-selection-dictation-and-model-picks",
+              "title": "Steadier composer selections, dictation, and rapid model switching",
+              "description": "Keeps your current text selection intact when synced or returned draft text updates arrive, preserves dictated words and waiting messages reliably across tabs and model changes without dropping or duplicating text, and handles quick model switches smoothly even before the first pick finishes."
+            },
+            {
+              "id": "phone-swipe-back-landscape-cites-and-focus",
+              "title": "Steady phone swipe-back lists, landscape cites, and overlay focus",
+              "description": "Keeps the phone sidebar list visually steady during swipe-back gestures without flashing hidden rows or dimming the leaving title, avoids recalculating the list when opening a screen, keeps the composer cleanly folded under cited comments on landscape phones while voice notes record, and waits for overlays like Search to close before focusing a Project heading."
+            },
+            {
+              "id": "assistant-request-matching-and-undo",
+              "title": "Accurate Assistant Request matching and reliable partial-approval Undo",
+              "description": "Drops stale Assistant Request matches as soon as a pre-approved contact's name or handle no longer matches, hides matches ruled out by Not them or blank names, and keeps Undo working cleanly on partial approvals."
+            },
+            {
+              "id": "slimmer-office-engine-and-pdf-revert-fix",
+              "title": "Slimmer Office engine download and PDF Revert fix",
+              "description": "Trims over 1.2 MB from the built-in Office document engine download while logging crash details locally to the browser console for Office and PDF viewers, and fixes a PDF form issue where retyping immediately after Revert could miss validation feedback."
+            }
+          ]
+        },
+        {
+          "id": "integrations-vault-and-approvals",
+          "title": "Integrations, Vault & Spend Approvals",
+          "items": [
+            {
+              "id": "hosted-plugin-addresses-and-server-lock",
+              "title": "Clearer hosted plugin addresses, sign-in hosts, and update protection",
+              "description": "Shows which setup choices fill in a hosted custom plugin's server address and lists every host it signs in on in Plugin approval asks and Settings Technical details, while refusing plugin updates that would redirect a connected profile to a different server."
+            },
+            {
+              "id": "multi-machine-profile-wipes-and-vault-cleanup",
+              "title": "Complete multi-machine integration wipes and password-manager disconnect cleanup",
+              "description": "Tracks every Machine an integration profile or Git account has used and wipes local sign-in data across all of them on disconnect, removal, or rename — even across Hub restarts — before another profile with the same name can start there. Also ensures disconnecting a password manager sweeps its credentials, synced items, and grants cleanly without resurrecting deleted items or passing prior grants to newly synced names."
+            },
+            {
+              "id": "deduplicated-link-spend-and-xero-checks",
+              "title": "Single-ask Stripe Link spend requests and tighter Xero checks",
+              "description": "Prevents overlapping Stripe Link spend calls from raising duplicate approval asks, honors prior approvals or denials consistently across threads, and stops settled or cancelled Link payments from reopening while waiting on status checks. Also fails closed on unreadable Xero amounts, binds new contact names in Xero pre-flight checks, and tightens approval wording checks."
+            },
+            {
+              "id": "hosted-mcp-revocation-macos-fixes-and-browser-restart",
+              "title": "Reliable hosted MCP sign-ins, macOS Telegram and OpenBao fixes, and Your Browser restarts",
+              "description": "Revokes removed or lowered hosted MCP sign-ins cleanly even when multiple profiles disconnect together, renews expired sign-ins cleanly on header-refusal retries without keeping stale tool lists, reports stopped pre-send email and calendar calls as not sent, and preserves strict message order on proxied MCP connections. Fixes the built-in Telegram integration failing to start on macOS, clarifies OpenBao's setup description, waits for reconnecting Machines to announce capabilities before local server calls, and automatically restarts an updated Your Browser helper once no sessions are open."
+            }
+          ]
+        },
+        {
+          "id": "agents-reliability-and-updates",
+          "title": "Agents, Reliability & Updates",
+          "items": [
+            {
+              "id": "turn-scoped-marks-and-antigravity-models",
+              "title": "Turn-scoped replay guards and unified Antigravity model names",
+              "description": "Tags turn start and completion marks with each turn's identity so replayed events after a restart or rollback never accidentally close, fail, or clear refusals on a newer running turn or compaction. Finishes migrating queued Antigravity turns and model switches onto base model names while keeping per-harness model toggles intact."
+            },
+            {
+              "id": "clean-handoffs-no-port-probing-and-tool-waits",
+              "title": "Cleaner handoffs, quiet agent ports, and steadier agent operations",
+              "description": "Stops Pill Node from probing local ports opened by agents and terminals so non-HTTP services and test brokers never crash under stray HTTP checks. Keeps teardown, diffs, and leftover compactions off servers a thread has left, preserves cross-harness handoff resume positions after a stopped handoff, closes narrow cancel races on background agent waits, lets long thread registration summaries trim cleanly on strict-schema harnesses like Pi, and trims whitespace when matching task repositories to projects."
+            },
+            {
+              "id": "hardened-update-probation-and-rollback-recovery",
+              "title": "Stronger update probation and back-to-back rollback recovery",
+              "description": "Writes gateway probation records atomically, keeps replacement gateways monitored across reloads, and captures dying hub exits accurately during updates. Reconciles back-to-back update rollbacks in order so sandbox jobs, board numbering, and thread notifications recover cleanly without reusing lost revisions."
+            }
+          ]
+        },
+        {
+          "id": "security-and-isolation",
+          "title": "Security & Isolation",
+          "items": [
+            {
+              "id": "file-write-alias-walls-and-retention-scrubbing",
+              "title": "Blocked mount and path-alias writes plus thorough transcript scrubbing",
+              "description": "Blocks file writes from reaching Pill's internal state folder through Linux bind-mount aliases or macOS alternate path names, keeping thread folders writable strictly by their canonical paths. Hardens retention scrubbing across Code Mode scripts, nested tool runs, and shell-executed actions so redacted integration data is never missed in saved transcripts."
+            },
+            {
+              "id": "upfront-secret-lease-and-aws-bedrock-guards",
+              "title": "Up-front secret-lease validation and pinned organization Bedrock credentials",
+              "description": "Rejects secret-lease requests up front when they ask for reserved environment variable names, variables owned by an integration's own sign-in, or targets that never accept leases such as vaults and MCP servers. Pins host AWS signing accounts and wraps credential helpers when organization settings enable Bedrock, Foundry, or Anthropic-on-AWS during Claude runs while keeping project hooks and MCP servers working."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.3-redpill.4",
       "released_at": "2026-12-28T16:15:00Z",
       "title": "Searchable API Provider Model Picker, Mermaid 13 Diagrams, Clearer Vault Scopes, and Smoother Live Screens",
