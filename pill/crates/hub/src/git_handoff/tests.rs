@@ -1565,7 +1565,7 @@ fn the_publish_schema_says_item_may_be_null_and_what_its_default_is() {
     let item = &spec.input["properties"]["item"];
     assert_eq!(item["type"], json!(["string", "null"]), "{item}");
     let said = item["description"].as_str().unwrap();
-    assert!(said.contains("Default: the single item this thread (or its parent) holds") && said.contains("Pass null to publish without linking an item"), "{said}");
+    assert!(said.contains("Default: the single item this thread (or its parent) holds; of several, this thread's own one.") && said.contains("Pass null to publish without linking an item"), "{said}");
     assert!(said.chars().count() <= 160, "{said}");
 }
 

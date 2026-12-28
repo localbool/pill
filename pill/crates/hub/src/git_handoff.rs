@@ -2335,7 +2335,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "base": text("Base ref/commit before `branch` (must precede it). Default: origin/main's merge base; without origin, make a base commit on `main` and pass `base: \"main\"`."),
                     "item": {
                         "type": ["string", "null"],
-                        "description": "The item it is for. Default: the single item this thread (or its parent) holds, if any. Pass null to publish without linking an item.",
+                        "description": "The item it is for. Default: the single item this thread (or its parent) holds; of several, this thread's own one. Pass null to publish without linking an item.",
                     },
                     "repo": text("Of several repositories in the folder, which (its name)."),
                     "note": text("A line for whoever fetches it."),
@@ -2619,7 +2619,7 @@ impl Seen {
                     self.named.threads.extend(seen.threads);
                     self.named.items.extend(seen.items);
                 }
-                Err(why) => eprintln!("pill-hub: the threads and items {} sees could not be read, so a branch handoff tool's answer, list filter or refusal takes those it asked about for unseen: {why}", self.caller),
+                Err(why) => eprintln!("pill-hub: the threads and items {} sees could not be read, so a branch handoff tool's answer, list filter, refusal or choice of the item a publish left out takes those it asked about for unseen (that handoff may be kept with no item): {why}", self.caller),
             }
         }
         self
@@ -3642,8 +3642,10 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
     };
     let (store, kept, path) = (flow.store.clone(), handoff.clone(), incoming.0.clone());
     blocking(move || store.insert(&kept, &path)).await?;
-    // Its own; its item, left out, may be one the thread that started it
-    // holds, which it does not always see: linked, and never said.
+    // Its own; its item may be one it does not see: when none was named, the
+    // only one held (its starter's, or its own walled off after it was
+    // claimed), or any whose sight was lost during the export. Linked all
+    // the same, and said as `null`.
     let mut out = Seen::of(flow.remotes, &flow.thread, [], handoff.item.as_deref()).await.json(&handoff);
     let warnings: Vec<String> = handoff.dirty.then(|| "the working tree has uncommitted changes: they are not in the handoff".to_owned()).into_iter().chain(origin_warning).collect();
     if !warnings.is_empty() {
