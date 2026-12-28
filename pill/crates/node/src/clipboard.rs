@@ -12,7 +12,7 @@
 //! - A refusal is one of the wire's own fixed reasons, never the tool's
 //!   words. The text itself is in no log.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -30,6 +30,19 @@ struct Tool {
 impl Tool {
     fn new(program: impl Into<PathBuf>, args: &[&'static str]) -> Tool {
         Tool { program: program.into(), args: args.to_vec() }
+    }
+
+    /// To be run: by its whole path as it is; by its name alone, one of the
+    /// system's own, found in the absolute entries of `search` (a `PATH`).
+    /// Never one in the folder the node stands in: what it says is taken for
+    /// the owner's clipboard.
+    fn command(&self, search: &OsStr) -> std::process::Command {
+        let mut command = match self.program.to_str() {
+            Some(name) if !self.program.is_absolute() => pill_git_confine::system_program(name, search),
+            _ => std::process::Command::new(&self.program),
+        };
+        command.args(&self.args);
+        command
     }
 }
 
@@ -65,7 +78,8 @@ fn tools(os: &str, env: impl Fn(&str) -> Option<OsString>) -> Vec<Tool> {
 /// The text on this machine's clipboard.
 pub async fn read() -> Result<String, String> {
     let tools = tools(std::env::consts::OS, |name| std::env::var_os(name));
-    match tokio::time::timeout(Duration::from_millis(TERMINAL_CLIPBOARD_WAIT_MS), read_with(&tools)).await {
+    let search = std::env::var_os("PATH").unwrap_or_default();
+    match tokio::time::timeout(Duration::from_millis(TERMINAL_CLIPBOARD_WAIT_MS), read_in(&tools, &search)).await {
         Ok(read) => read.map_err(str::to_owned),
         // Dropped as it waited: the tool is killed with it ([`Running`]).
         Err(_) => Err(TERMINAL_CLIPBOARD_DID_NOT_ANSWER.to_owned()),
@@ -85,11 +99,16 @@ impl Drop for Running {
     }
 }
 
-/// The clipboard by the first of `tools` this machine has.
-async fn read_with(tools: &[Tool]) -> Result<String, &'static str> {
+/// The clipboard by the first of `tools` this machine has, one named without
+/// its folder looked for in `search` (a `PATH`).
+async fn read_in(tools: &[Tool], search: &OsStr) -> Result<String, &'static str> {
     for tool in tools {
-        let mut command = tokio::process::Command::new(&tool.program);
-        command.args(&tool.args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        // Off this task's thread: an entry of `PATH` on a network mount that
+        // hangs holds up neither it nor the time given.
+        let (tool, search) = (tool.clone(), search.to_owned());
+        let Ok(command) = tokio::task::spawn_blocking(move || tool.command(&search)).await else { return Err(TERMINAL_CLIPBOARD_UNAVAILABLE) };
+        let mut command = tokio::process::Command::from(command);
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         // `pbpaste` says its text in the locale's encoding, and a service has
         // none: without this every accent is a `?`.
         #[cfg(target_os = "macos")]
@@ -181,6 +200,41 @@ mod tests {
         for none in ["Error: Can't open display: :9\n", "Failed to connect to a Wayland server", "", "\u{fffd}"] {
             assert!(!says_empty(none.as_bytes()), "{none}");
         }
+    }
+
+    /// [`read_in`] no `PATH`: for tools named by their whole paths.
+    #[cfg(unix)]
+    async fn read_with(tools: &[Tool]) -> Result<String, &'static str> {
+        read_in(tools, OsStr::new("")).await
+    }
+
+    /// No tool is one planted in the folder the node stands in, by a `PATH`
+    /// that has it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_clipboard_is_read_by_no_tool_planted_in_the_current_folder() {
+        use pill_git_confine::testing::write_program;
+        // A folder of this process's own current one, so a relative entry names it.
+        let name = format!("target/pill-clipboard-planted-{}", std::process::id());
+        let planted = std::env::current_dir().unwrap().join(&name);
+        let host = planted.join("host");
+        let all = tools("linux", |name| Some(name.into()));
+        assert_eq!(all.len(), 3);
+        for tool in &all {
+            let tool = tool.program.to_str().unwrap();
+            write_program(&planted.join(tool), "printf planted");
+            write_program(&host.join(tool), &format!("printf '%s ' {tool} \"$(pwd -P)\" \"$PATH\" \"$@\""));
+        }
+        let h = host.display();
+        for tool in &all {
+            let said = format!("{} / {h} {} ", tool.program.display(), tool.args.join(" "));
+            for search in [format!("{name}:{h}"), format!("./{name}::{h}:.")] {
+                assert_eq!(read_in(std::slice::from_ref(tool), OsStr::new(&search)).await, Ok(said.clone()), "{search}");
+            }
+            // With none of the system's, still not the planted one.
+            assert_eq!(tool.command(OsStr::new(&name)).get_program(), Path::new("/usr/bin").join(&tool.program));
+        }
+        std::fs::remove_dir_all(&planted).unwrap();
     }
 
     /// A tool of the test's own: `/bin/sh` running `script`.

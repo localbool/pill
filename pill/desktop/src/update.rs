@@ -1462,13 +1462,20 @@ const APPIMAGE_VARS: [&str; 5] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "APPIMAG
 /// entry of a list (`PATH`, `LD_LIBRARY_PATH`, `GTK_PATH`…, whichever the
 /// AppImage's start put its folders in) that lies in the mount, with the empty
 /// ones its joining left. Any other variable is as it was.
+///
+/// Only while this program (`exe`) runs from that mount: an `$APPDIR` it does
+/// not lie in is the person's own, or another program's AppImage's, and none
+/// of it is Pill's to change.
 #[cfg_attr(windows, allow(dead_code))]
-fn outside_mount(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(OsString, Option<OsString>)> {
+fn outside_mount(vars: impl IntoIterator<Item = (OsString, OsString)>, exe: Option<&Path>) -> Vec<(OsString, Option<OsString>)> {
     let vars: Vec<(OsString, OsString)> = vars.into_iter().collect();
     let appdir = vars.iter().find(|(name, _)| name == "APPDIR").map(|(_, value)| value.as_os_str());
     let mount = mount_of(appdir).map(Path::to_path_buf);
     let real = mount.as_ref().and_then(|mount| mount.canonicalize().ok()).filter(|real| real.parent().is_some());
     let inside = |entry: &Path| [&mount, &real].into_iter().flatten().any(|mount| entry.starts_with(mount));
+    if !exe.is_some_and(|exe| inside(exe) || exe.canonicalize().is_ok_and(|exe| inside(&exe))) {
+        return Vec::new();
+    }
     let mut changed: Vec<(OsString, Option<OsString>)> = APPIMAGE_VARS.iter().map(|name| (OsString::from(name), None)).collect();
     for (name, value) in vars {
         if APPIMAGE_VARS.iter().any(|own| name == *own) || !std::env::split_paths(&value).any(|entry| inside(&entry)) {
@@ -1481,12 +1488,12 @@ fn outside_mount(vars: impl IntoIterator<Item = (OsString, OsString)>) -> Vec<(O
 }
 
 /// The whole of `vars` as a program of the desktop's own has them, started
-/// while this app runs from its AppImage: as [`outside_mount`] says. In no
-/// AppImage, as they are.
+/// while this app (`exe`) runs from its AppImage: as [`outside_mount`] says.
+/// In no AppImage, as they are.
 #[cfg(all(unix, any(test, not(target_os = "macos"))))]
-pub(crate) fn host_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> std::collections::HashMap<OsString, OsString> {
+pub(crate) fn host_env(vars: impl IntoIterator<Item = (OsString, OsString)>, exe: Option<&Path>) -> std::collections::HashMap<OsString, OsString> {
     let mut env: std::collections::HashMap<OsString, OsString> = vars.into_iter().collect();
-    for (name, value) in outside_mount(env.clone()) {
+    for (name, value) in outside_mount(env.clone(), exe) {
         match value {
             Some(value) => env.insert(name, value),
             None => env.remove(&name),
@@ -1500,22 +1507,23 @@ pub(crate) fn host_env(vars: impl IntoIterator<Item = (OsString, OsString)>) -> 
 /// gone once Pill has ended, and what still reads its libraries, or stands in
 /// it, fails then.
 #[cfg_attr(windows, allow(dead_code))]
-pub(crate) fn leave_mount(command: &mut std::process::Command, target: &Path, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+pub(crate) fn leave_mount(command: &mut std::process::Command, target: &Path, vars: impl IntoIterator<Item = (OsString, OsString)>, exe: Option<&Path>) {
     if this_os() != "linux" {
         return;
     }
-    drop_mount(command, vars);
+    drop_mount(command, vars, exe);
     command.current_dir(target.parent().filter(|dir| dir.is_dir()).unwrap_or(Path::new("/")));
 }
 
-/// On Linux, has `command` run with none of the variables or folders this app's
-/// AppImage put in `vars`, this process's own: as [`outside_mount`] says. What
-/// the command is given after this is as it is given.
-pub(crate) fn drop_mount(command: &mut std::process::Command, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+/// On Linux, has `command` run with none of the variables or folders the
+/// AppImage this app (`exe`) runs from put in `vars`, this process's own: as
+/// [`outside_mount`] says. What the command is given after this is as it is
+/// given.
+pub(crate) fn drop_mount(command: &mut std::process::Command, vars: impl IntoIterator<Item = (OsString, OsString)>, exe: Option<&Path>) {
     if this_os() != "linux" {
         return;
     }
-    for (name, value) in outside_mount(vars) {
+    for (name, value) in outside_mount(vars, exe) {
         match value {
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
@@ -1620,7 +1628,7 @@ fn swap_command(pid: u32, build: &Staged, target: &Path, stage: &Path, requireme
     let mut command = std::process::Command::new("/bin/sh");
     command.arg("-c").arg(SWAP_SCRIPT).arg("pill-swap").arg(pid.to_string()).arg(&build.file).arg(target).arg(stage).arg(&build.sha256).arg(requirement).arg(if relaunch { "1" } else { "0" });
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    leave_mount(&mut command, target, std::env::vars_os());
+    leave_mount(&mut command, target, std::env::vars_os(), std::env::current_exe().ok().as_deref());
     command
 }
 
@@ -1755,7 +1763,7 @@ fn relaunch_command(target: &Path) -> std::process::Command {
         std::process::Command::new(target)
     };
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    leave_mount(&mut command, target, std::env::vars_os());
+    leave_mount(&mut command, target, std::env::vars_os(), std::env::current_exe().ok().as_deref());
     command
 }
 
@@ -2817,7 +2825,8 @@ pub(crate) mod tests {
         let scratch = Scratch::new("mount-env");
         let mount = scratch.0.join("mount");
         std::fs::create_dir_all(&mount).unwrap();
-        let said: std::collections::BTreeMap<String, Option<String>> = outside_mount(mounted(&mount)).into_iter().map(|(name, value)| (name.into_string().unwrap(), value.map(|v| v.into_string().unwrap()))).collect();
+        let exe = mount.join("usr/bin/pill-desktop");
+        let said: std::collections::BTreeMap<String, Option<String>> = outside_mount(mounted(&mount), Some(&exe)).into_iter().map(|(name, value)| (name.into_string().unwrap(), value.map(|v| v.into_string().unwrap()))).collect();
         let is = |name: &str| said[name].as_deref();
         for gone in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "APPIMAGE_COMMAND", "LD_LIBRARY_PATH", "GSETTINGS_SCHEMA_DIR", "GDK_PIXBUF_MODULE_FILE", "GTK_IM_MODULE_FILE"] {
             assert_eq!(is(gone), None, "{gone}");
@@ -2832,17 +2841,30 @@ pub(crate) mod tests {
         let link = scratch.0.join("mounted");
         std::os::unix::fs::symlink(&mount, &link).unwrap();
         let vars = [("APPDIR", link.display().to_string()), ("PATH", format!("{}/a:{}/b:/bin", link.display(), mount.canonicalize().unwrap().display()))];
-        assert!(outside_mount(vars.map(|(n, v)| (n.into(), v.into()))).contains(&("PATH".into(), Some("/bin".into()))));
-        // Not in an AppImage: only what names one goes, and no list is touched.
+        assert!(outside_mount(vars.map(|(n, v)| (n.into(), v.into())), Some(&exe)).contains(&("PATH".into(), Some("/bin".into()))));
+        // Not in an AppImage: nothing is touched.
         for appdir in [None, Some("/"), Some("")] {
             let vars = appdir.map(|dir| ("APPDIR".into(), dir.into())).into_iter().chain([("PATH".into(), "/usr/bin::/bin".into())]);
-            assert_eq!(outside_mount(vars).len(), APPIMAGE_VARS.len(), "{appdir:?}");
+            assert_eq!(outside_mount(vars, Some(&exe)), [], "{appdir:?}");
         }
-        // Both that Pill starts as it ends are started so.
+        // Nor where Pill lies outside what `$APPDIR` names: a package's Pill,
+        // with the person's own `$APPDIR` or opened by another's AppImage.
+        for elsewhere in [Some(Path::new("/usr/bin/pill-desktop")), Some(&*scratch.0.join("mount-2/usr/bin/pill-desktop")), None] {
+            assert_eq!(outside_mount(mounted(&mount), elsewhere), [], "{elsewhere:?}");
+            let vars: std::collections::HashMap<_, _> = mounted(&mount).into_iter().collect();
+            assert_eq!(host_env(vars.clone(), elsewhere), vars, "{elsewhere:?}");
+        }
+        // The program named by a link into the mount is in it all the same.
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, "").unwrap();
+        let named = scratch.0.join("pill-desktop");
+        std::os::unix::fs::symlink(&exe, &named).unwrap();
+        assert_eq!(outside_mount(mounted(&mount), Some(&named)), outside_mount(mounted(&mount), Some(&exe)));
+        // Both that Pill starts as it ends stand outside it, and keep the rest: this test runs from no AppImage.
         let target = scratch.0.join("Applications/Pill.AppImage");
         let build = Staged { version: "0.2.0".into(), file: scratch.0.join("b"), sha256: String::new() };
         for command in [swap_command(1, &build, &target, &scratch.0, "", true), relaunch_command(&target)] {
-            assert!(APPIMAGE_VARS.iter().all(|name| command.get_envs().any(|(n, value)| n == *name && value.is_none())), "{:?}", command.get_program());
+            assert_eq!(command.get_envs().count(), 0, "{:?}", command.get_program());
             assert_eq!(command.get_current_dir(), target.parent());
         }
     }
@@ -2875,7 +2897,7 @@ pub(crate) mod tests {
         let mut command = swap_command(gone_pid(), &build, &real, &stage, "", true);
         // These alone: what the new one writes down is never the environment of whoever runs the tests.
         command.env_clear().envs(vars.clone()).current_dir(&mount);
-        leave_mount(&mut command, &real, vars);
+        leave_mount(&mut command, &real, vars, Some(&mount.join("usr/bin/pill-desktop")));
         let mut helper = command.spawn().unwrap();
         std::fs::remove_dir_all(&mount).unwrap();
         assert!(helper.wait().unwrap().success());
