@@ -198,6 +198,12 @@ pub struct AgentAccountsConfig {
     pub data_dir: PathBuf,
     /// Claude config dir (`$CLAUDE_CONFIG_DIR` or `~/.claude`) — holds `.credentials.json`.
     pub claude_config_dir: PathBuf,
+    /// Where Claude Code renews its login, and holds its refresh lock as it
+    /// does. `None` (production): as an administrator's settings, its home's
+    /// and this process's environment say when a login is swapped
+    /// ([`zeron_harness::claude::sign_in_dir`]). Tests name one, so that none
+    /// of this machine's is ever locked.
+    pub claude_refresh_lock_dir: Option<PathBuf>,
     /// Claude identity file (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR/.claude.json`).
     pub claude_config_file: PathBuf,
     /// Codex home (`$CODEX_HOME` or `~/.codex`) — holds `auth.json`.
@@ -255,6 +261,7 @@ impl AgentAccountsConfig {
             claude_keychain_service: keychain
                 .then(|| claude_keychain_service(claude_dir.as_deref())),
             claude_config_dir: claude_dir.unwrap_or_else(|| home_dir().join(".claude")),
+            claude_refresh_lock_dir: None,
             claude_config_file,
             codex_home: env_dir("CODEX_HOME").unwrap_or_else(|| home_dir().join(".codex")),
             cursor_sdk_auth_file: home_dir().join(".cursor").join("sdk").join("auth.json"),
@@ -281,6 +288,7 @@ impl AgentAccountsConfig {
         Self {
             data_dir: root.join("data"),
             claude_config_dir: root.join("claude"),
+            claude_refresh_lock_dir: Some(root.join("claude")),
             claude_config_file: root.join("claude.json"),
             codex_home: root.join("codex"),
             cursor_sdk_auth_file: root.join("cursor-sdk").join("auth.json"),
@@ -294,6 +302,17 @@ impl AgentAccountsConfig {
             hermes_home: root.join("hermes"),
             muse_config_root: root.join("xdg-config"),
         }
+    }
+
+    /// The folders whose refresh locks a swap of the live Claude login holds:
+    /// the one Claude Code renews it in (`renews_in`, where none is set), and
+    /// the one it is swapped in, which a CLI told of no other renews it in.
+    fn claude_lock_dirs(&self, renews_in: impl FnOnce() -> PathBuf) -> [PathBuf; 2] {
+        let renewed = self.claude_refresh_lock_dir.clone();
+        [
+            renewed.unwrap_or_else(renews_in),
+            self.claude_config_dir.clone(),
+        ]
     }
 
     fn claude_creds_file(&self) -> PathBuf {
@@ -1360,12 +1379,17 @@ impl AgentAccounts {
 
     /// Claude Code's own refresh lock (see
     /// [`zeron_harness::claude::refresh_lock`]), held while the live Claude
-    /// login is read and replaced.
+    /// login is read and replaced: in each of
+    /// [`AgentAccountsConfig::claude_lock_dirs`].
     async fn claude_refresh_lock(
         &self,
     ) -> Result<zeron_harness::claude::refresh_lock::RefreshLock, EngineError> {
-        zeron_harness::claude::refresh_lock::RefreshLock::acquire(
-            &self.inner.config.claude_config_dir,
+        let dirs = self
+            .inner
+            .config
+            .claude_lock_dirs(|| zeron_harness::claude::sign_in_dir(&Default::default()));
+        zeron_harness::claude::refresh_lock::RefreshLock::acquire_all(
+            &dirs.each_ref().map(PathBuf::as_path),
             CLAUDE_REFRESH_LOCK_WAIT,
         )
         .await
@@ -6487,6 +6511,102 @@ mod login_tests {
         let live = read_json(&config(tmp.path()).claude_creds_file()).unwrap();
         assert_eq!(live["claudeAiOauth"]["refreshToken"], "rt-b");
         assert_eq!(live["mcpOAuth"]["server"], "keep");
+    }
+
+    /// So it does where Claude Code renews the login in another folder than
+    /// its config folder, and for a CLI that renews it in the config folder
+    /// all the same; the locks of both are released after.
+    #[tokio::test]
+    async fn a_claude_switch_waits_for_a_refresh_wherever_it_is_saved() {
+        use zeron_harness::claude::refresh_lock::lock_paths;
+        for elsewhere in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let config = AgentAccountsConfig {
+                claude_refresh_lock_dir: Some(tmp.path().join("sign-in")),
+                ..config(tmp.path())
+            };
+            let dirs = config.claude_lock_dirs(|| unreachable!("one is named"));
+            assert_eq!(dirs, [tmp.path().join("sign-in"), tmp.path().join("claude")]);
+            let accounts = AgentAccounts::new(config.clone());
+            write_live_claude(tmp.path(), "acct-a", "a@example.com", "live");
+            let other = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
+            accounts.write_slot(&other).unwrap();
+            let [held, _] = lock_paths(&dirs[usize::from(!elsewhere)]);
+            std::fs::create_dir_all(&held).unwrap();
+
+            let switch = tokio::spawn({
+                let (accounts, id) = (accounts.clone(), other.id.clone());
+                async move { accounts.activate(HarnessId::ClaudeCode, &id).await }
+            });
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let live = read_json(&config.claude_creds_file()).unwrap();
+            assert_eq!(
+                live["claudeAiOauth"]["accessToken"], "live",
+                "swapped mid-refresh, elsewhere: {elsewhere}"
+            );
+
+            std::fs::remove_dir(&held).unwrap();
+            switch.await.unwrap().unwrap();
+            let live = read_json(&config.claude_creds_file()).unwrap();
+            assert_eq!(live["claudeAiOauth"]["refreshToken"], "rt-b");
+            for lock in dirs.iter().flat_map(|dir| lock_paths(dir)) {
+                assert!(!lock.exists(), "{}", lock.display());
+            }
+        }
+    }
+
+    /// Where Claude Code renews the login is looked up as it is swapped, by
+    /// an administrator's word, then its home's settings', then the
+    /// process's; and never on this machine for a config of a test's.
+    #[test]
+    fn a_swaps_lock_is_where_claude_code_renews_the_login() {
+        const SIGN_IN: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+        const CONFIG: &str = "CLAUDE_CONFIG_DIR";
+        let tmp = tempfile::tempdir().unwrap();
+        let detected = AgentAccountsConfig::detect(tmp.path());
+        assert_eq!(detected.claude_refresh_lock_dir, None);
+        let isolated = AgentAccountsConfig::isolated(tmp.path());
+        assert_eq!(
+            isolated.claude_lock_dirs(|| unreachable!("one is named")),
+            [tmp.path().join("claude"), tmp.path().join("claude")]
+        );
+
+        let named = |vars: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+            vars.iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect()
+        };
+        let home = tmp.path().join("home");
+        write(&home.join("settings.json"), "{}");
+        let at = home.to_str().unwrap();
+        let renewed = |managed: &[(&str, &str)], env: &[(&str, &str)]| {
+            // Nothing of this process's own is a word of the test's.
+            let scrub = format!("{SIGN_IN}\n{CONFIG}");
+            let env = named(&[&[(CONFIG, at), (zeron_harness::SCRUB_ENV, &*scrub)], env].concat());
+            let [renewed, swapped] = detected.claude_lock_dirs(|| {
+                zeron_harness::claude::sign_in_dir_over(&named(managed), &env)
+            });
+            assert_eq!(swapped, detected.claude_config_dir);
+            renewed
+        };
+        assert_eq!(renewed(&[], &[]), home);
+        assert_eq!(renewed(&[], &[(SIGN_IN, "")]), home);
+        assert_eq!(renewed(&[], &[(SIGN_IN, "/own")]), Path::new("/own"));
+        let theirs = [(CONFIG, "/theirs")];
+        assert_eq!(renewed(&theirs, &[]), Path::new("/theirs"));
+        assert_eq!(renewed(&theirs, &[(SIGN_IN, "/own")]), Path::new("/own"));
+        let settings = serde_json::json!({ "env": { SIGN_IN: "/homes" } });
+        write(&home.join("settings.json"), &settings.to_string());
+        assert_eq!(renewed(&[], &[(SIGN_IN, "/own")]), Path::new("/homes"));
+        let admins = [(SIGN_IN, "/admins"), (CONFIG, "/theirs")];
+        assert_eq!(
+            renewed(&admins, &[(SIGN_IN, "/own")]),
+            Path::new("/admins")
+        );
+        assert_eq!(
+            renewed(&[(SIGN_IN, " ")], &[(SIGN_IN, "/own")]),
+            Path::new("/homes")
+        );
     }
 
     #[tokio::test]

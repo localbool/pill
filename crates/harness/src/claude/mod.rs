@@ -1031,9 +1031,20 @@ fn lock_dir_over(managed: &std::collections::BTreeMap<String, String>, home: &st
 
 /// [`lock_dir_over`] on this machine, of a bare run (`bare`) or a chat's.
 fn lock_dir(env: &std::collections::BTreeMap<String, String>, bare: bool) -> PathBuf {
-    let managed = refresh_lock::administrators_env();
-    let home = if bare { Default::default() } else { home_settings_env(&managed, env) };
-    lock_dir_over(&managed, &home, env)
+    if bare { lock_dir_over(&refresh_lock::administrators_env(), &Default::default(), env) } else { sign_in_dir(env) }
+}
+
+/// The folder a chat or a look with `env` over this process's environment has its sign-in in,
+/// and locks as it renews it ([`refresh_lock`]): what [`LookSettings::lock_dir`] says, with
+/// nothing written.
+pub fn sign_in_dir(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+    sign_in_dir_over(&refresh_lock::administrators_env(), env)
+}
+
+/// [`sign_in_dir`], where an administrator's settings say `managed`
+/// ([`refresh_lock::administrators_env`]): none of their files on this machine is read.
+pub fn sign_in_dir_over(managed: &std::collections::BTreeMap<String, String>, env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+    lock_dir_over(managed, &home_settings_env(managed, env), env)
 }
 
 /// The config folder of a launch's own ([`own_config_folder`]), beside its settings.
@@ -3770,7 +3781,9 @@ impl ClaudeHarness {
             mcp.as_ref().map(|(_, file)| file.as_path()),
             settings.as_ref().map(|(_, file)| file.as_path()),
         );
-        let mut child = crate::process::spawn_agent(&mut command).map_err(|e| {
+        // The orphan ledger is told it too: `command` does not show what its settings say.
+        let lock_dir = lock_dir(&request.env, title_only);
+        let mut child = crate::process::spawn_agent_with_claude_config(&mut command, Some(lock_dir.clone())).map_err(|e| {
             let cwd = (!request.cwd.is_empty()).then(|| std::path::Path::new(&request.cwd));
             crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(exe))
         })?;
@@ -3786,7 +3799,6 @@ impl ClaudeHarness {
         if let Some(stderr) = stderr {
             tokio::spawn(read_stderr(stderr, stderr_tail.clone()));
         }
-        let lock_dir = lock_dir(&request.env, title_only);
         Ok(Runtime {
             child,
             stdout_lines: crate::lossy_lines::lossy_lines(stdout),
@@ -3884,7 +3896,7 @@ impl ClaudeHarness {
         let exe = self.resolve_executable()?;
         let scratch = ScratchDir::new("claude-look")?;
         let (mut cmd, lock_dir) = Self::probe_launch(&exe, cwd, &scratch, &Default::default())?;
-        let mut child = crate::process::spawn_agent(&mut cmd).map_err(|e| {
+        let mut child = crate::process::spawn_agent_with_claude_config(&mut cmd, Some(lock_dir.clone())).map_err(|e| {
             crate::executable::spawn_error(e, cwd, || crate::executable::binary_hint(&exe))
         })?;
         let stdio = (child.stdin.take(), child.stdout.take());
@@ -11068,6 +11080,55 @@ mod access_tests {
         let scratch = ScratchDir::new("claude-look").unwrap();
         let look = LookLaunch::write_for_a_folder(&scratch, &named(&[admins]), &env).unwrap();
         assert!(look.lock_dir.starts_with(scratch.path()) && look.told.contains(&(SIGN_IN_FOLDER_ENV, look.lock_dir.to_str().unwrap().to_owned())), "{look:?}");
+    }
+
+    /// The orphan ledger has the folder a run's or a look's CLI renews its sign-in in, though its
+    /// command names another or none: its home's settings do, or it is said empty beside a config
+    /// folder. So an engine started after a crash waits out a renewal there before it ends the CLI.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_orphan_ledger_has_the_folder_a_renewal_is_saved_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let _attached = crate::process::registry::attach(&dir.path().join("data"));
+        let recorded = |exe: &std::path::Path| crate::process::registry::recorded_as(exe).map(|agent| agent.claude_config);
+        let (own, blank) = ((SIGN_IN_FOLDER_ENV, "/own"), (SIGN_IN_FOLDER_ENV, ""));
+        for (name, homes, given, bare, want) in [
+            ("by-its-homes-settings", Some("/homes"), own, false, "/homes"),
+            ("said-empty", None, blank, false, ""),
+            ("bare", Some("/homes"), own, true, "/own"),
+        ] {
+            let home = dir.path().join(name);
+            std::fs::create_dir(&home).unwrap();
+            let settings = homes.map_or(json!({}), |folder| json!({ "env": { SIGN_IN_FOLDER_ENV: folder } }));
+            std::fs::write(home.join("settings.json"), settings.to_string()).unwrap();
+            let exe = dir.path().join(format!("claude-{name}"));
+            crate::test_exec::exec_ready_script(&exe, "case \"$1\" in --version) echo '2.1.358 (Claude Code)'; exit 0 ;; esac\nexec cat > /dev/null");
+            let mut run = signed_in_chat(&home, &[given]);
+            run.cwd = dir.path().display().to_string();
+            let want = if want.is_empty() { home.clone() } else { want.into() };
+            assert_eq!(lock_dir_over(&Default::default(), &if bare { Default::default() } else { home_settings_env(&Default::default(), &run.env) }, &run.env), want, "{name}");
+            let running = ClaudeHarness::launch(&exe, &run, bare, false).unwrap();
+            // By this machine's administrator too, if it has one, as the run itself.
+            assert_eq!(running.lock_dir, lock_dir(&run.env, bare), "{name}");
+            assert_eq!(recorded(&exe), Some(running.lock_dir.clone()), "{name}");
+        }
+        // A look in a folder has no sign-in to renew, whoever names one.
+        let exe = dir.path().join("claude-look");
+        crate::test_exec::exec_ready_script(&exe, "exec cat > /dev/null");
+        let look = tokio::spawn({
+            let (exe, folder) = (exe.clone(), dir.path().to_path_buf());
+            async move { ClaudeHarness::new().with_executable(exe).probe_initialize(Some(&folder)).await }
+        });
+        let folder = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match recorded(&exe) {
+                    Some(folder) => break folder,
+                    None => tokio::time::sleep(Duration::from_millis(20)).await,
+                }
+            }
+        });
+        assert!(folder.await.unwrap().ends_with("no-sign-in"));
+        look.abort();
     }
 
     /// With a provider at AWS on, the home is said as the host has it: an

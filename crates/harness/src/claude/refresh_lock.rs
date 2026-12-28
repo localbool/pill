@@ -48,7 +48,7 @@ pub const SETTLE_MAX: Duration = Duration::from_secs(40);
 /// both ([`config_dir_over`]).
 ///
 /// Of this process's environment alone: a launch goes by its home's settings
-/// too, and says itself which dir its CLI locks (`claude::lock_dir`,
+/// too, and says itself which dir its CLI locks ([`super::sign_in_dir`],
 /// [`super::LookSettings::lock_dir`]).
 pub fn config_dir() -> PathBuf {
     config_dir_over(&administrators_env(), |name| std::env::var_os(name))
@@ -56,7 +56,7 @@ pub fn config_dir() -> PathBuf {
 
 /// What an administrator's settings say on this machine. One that cannot be
 /// read is said in the log by the launch, not here.
-pub(crate) fn administrators_env() -> BTreeMap<String, String> {
+pub fn administrators_env() -> BTreeMap<String, String> {
     super::managed_settings_env_or(super::managed_folder(), |_, _| {})
 }
 
@@ -203,7 +203,7 @@ pub async fn settle(config_dir: &Path, max: Duration) -> bool {
     true
 }
 
-/// Both of Claude Code's refresh locks, held. While held no CLI refreshes
+/// Both of Claude Code's refresh locks (of each dir asked for), held. While held no CLI refreshes
 /// (each retries until it can take the lock, then re-reads the store), so
 /// the stored login can be read and replaced as one step. Released on drop.
 pub struct RefreshLock {
@@ -212,11 +212,26 @@ pub struct RefreshLock {
 }
 
 impl RefreshLock {
-    /// Take both locks, waiting (at most `timeout`) for a live holder to
+    /// Take both of `config_dir`'s locks, waiting (at most `timeout`) for a live holder to
     /// finish. A lock whose holder died is taken over, as the CLI does.
     pub async fn acquire(config_dir: &Path, timeout: Duration) -> std::io::Result<Self> {
-        std::fs::create_dir_all(config_dir)?;
-        let paths = lock_paths(config_dir);
+        Self::acquire_all(&[config_dir], timeout).await
+    }
+
+    /// [`Self::acquire`] for each of `config_dirs`, as one: all of their
+    /// locks or none, within one `timeout`. A dir named twice, by a link
+    /// too, is locked once.
+    pub async fn acquire_all(config_dirs: &[&Path], timeout: Duration) -> std::io::Result<Self> {
+        let mut dirs = Vec::new();
+        let mut paths = Vec::new();
+        for dir in config_dirs {
+            std::fs::create_dir_all(dir)?;
+            let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
+            if !dirs.contains(&real) {
+                dirs.push(real);
+                paths.extend(lock_paths(dir));
+            }
+        }
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let mut lock = Self {
@@ -301,6 +316,45 @@ mod tests {
     fn age_lock(path: &Path, by: Duration) {
         let then = filetime::FileTime::from_system_time(SystemTime::now() - by);
         filetime::set_file_mtime(path, then).unwrap();
+    }
+
+    /// Several dirs are locked as one: none is held while another's holder
+    /// is waited for, and one named twice, by a link too, is no holder of
+    /// its own.
+    #[tokio::test]
+    async fn several_dirs_are_locked_all_or_none_and_each_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (one, other) = (tmp.path().join("one"), tmp.path().join("other"));
+        let held = |dir: &Path| lock_paths(dir).iter().filter(|lock| lock.exists()).count();
+        let lock = RefreshLock::acquire_all(&[&one, &other, &one], Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!((held(&one), held(&other)), (2, 2));
+        let busy = RefreshLock::acquire(&other, Duration::ZERO).await;
+        assert_eq!(
+            busy.err().map(|err| err.kind()),
+            Some(std::io::ErrorKind::WouldBlock)
+        );
+        drop(lock);
+        assert_eq!((held(&one), held(&other)), (0, 0));
+
+        let theirs = RefreshLock::acquire(&other, Duration::ZERO).await.unwrap();
+        let busy = RefreshLock::acquire_all(&[&one, &other], Duration::ZERO).await;
+        assert!(busy.is_err());
+        assert_eq!(
+            (held(&one), held(&other)),
+            (0, 2),
+            "a partial hold is let go"
+        );
+        drop(theirs);
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link");
+            std::os::unix::fs::symlink(&one, &link).unwrap();
+            RefreshLock::acquire_all(&[&link, &one], Duration::ZERO)
+                .await
+                .unwrap();
+        }
     }
 
     #[test]
