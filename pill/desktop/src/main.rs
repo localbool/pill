@@ -789,7 +789,8 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
             }
             oauth_capture::on_page_load(window.app_handle(), load.event())
         });
-    let builder = attach_navigation(windows::plain_title_bar(builder), port);
+    let builder = windows::plain_title_bar(builder);
+    let builder = attach_navigation(builder, port);
     let builder = permissions::attach(builder, port);
     match downloads::attach(builder, port).build() {
         Ok(window) => {

@@ -536,7 +536,8 @@ pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRe
     if let Some((x, y)) = at {
         builder = builder.position(x, y);
     }
-    let builder = crate::attach_navigation(plain_title_bar(builder), port);
+    let builder = plain_title_bar(builder);
+    let builder = crate::attach_navigation(builder, port);
     let builder = crate::permissions::attach(builder, port);
     match crate::downloads::attach(builder, port).build() {
         Ok(popout) => {
