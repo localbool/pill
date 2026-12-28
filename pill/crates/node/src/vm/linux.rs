@@ -498,24 +498,40 @@ async fn connect_once(vsock: PathBuf) -> anyhow::Result<Box<dyn GuestStream>> {
     let mut stream = UnixStream::connect(&vsock).await?;
     stream.write_all(format!("CONNECT {}\n", pill_proto::vm::exec::GUEST_PORT).as_bytes()).await?;
     let mut reader = BufReader::new(stream);
+    // `OK <port>`; the VMM writes it, so it is not read without end.
     let mut line = String::new();
-    reader.read_line(&mut line).await?;
+    (&mut reader).take(64).read_line(&mut line).await?;
     if !line.starts_with("OK") {
         anyhow::bail!("the guest agent did not answer ({})", line.trim());
     }
     Ok(Box::new(reader.into_inner()))
 }
 
+/// The most of an answer's head [`api_call`] reads: cloud-hypervisor's is
+/// under 200 bytes.
+#[cfg(unix)]
+const HEAD_MOST: u64 = 16 * 1024;
+
 /// One call of cloud-hypervisor's HTTP API over its socket.
+///
+/// Read to the end of the answer's head, never to the end of the stream:
+/// cloud-hypervisor keeps the connection open whatever `Connection` asks, so
+/// waiting for it to close is waiting out the time limit on every call. And
+/// it is the VMM that answers, so no more than [`HEAD_MOST`] is kept of it.
 #[cfg(unix)]
 async fn api_call(api: &Path, action: &str, body: Option<serde_json::Value>) -> anyhow::Result<()> {
     let mut stream = UnixStream::connect(api).await?;
     let body = body.map(|b| b.to_string()).unwrap_or_default();
     let request = format!("PUT /api/v1/{action} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     stream.write_all(request.as_bytes()).await?;
-    let mut answer = Vec::new();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(120), stream.read_to_end(&mut answer)).await;
-    let text = String::from_utf8_lossy(&answer);
+    let mut head = Vec::new();
+    let mut answer = BufReader::new(stream).take(HEAD_MOST);
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        while !head.ends_with(b"\r\n\r\n") && answer.read_until(b'\n', &mut head).await? > 0 {}
+        std::io::Result::Ok(())
+    })
+    .await;
+    let text = String::from_utf8_lossy(&head);
     let status = text.split_whitespace().nth(1).unwrap_or("");
     if !status.starts_with('2') {
         anyhow::bail!("cloud-hypervisor {action}: {}", text.lines().next().unwrap_or("no answer"));
@@ -652,6 +668,40 @@ mod tests {
         let probe = LinuxDriver::with(kvm.clone(), Some(dir.join("ch")), None).probe().await;
         assert_eq!(probe.reason.as_deref(), Some(NO_SHARING));
         assert!(LinuxDriver::with(kvm, Some(dir.join("ch")), Some(dir.join("fsd"))).probe().await.available);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// cloud-hypervisor keeps its API's connection open after it answers: a
+    /// call returns at the answer, not at its time limit. And an answer that
+    /// never ends is given up on, not kept.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_api_call_ends_with_its_answer_and_keeps_no_endless_one() {
+        let dir = std::env::temp_dir().join(format!("pill-api-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = dir.join("api.sock");
+        let listener = tokio::net::UnixListener::bind(&api).unwrap();
+        let serving = tokio::spawn(async move {
+            let mut open = Vec::new();
+            for head in ["HTTP/1.1 204 \r\nServer: Cloud Hypervisor API\r\nConnection: keep-alive\r\n\r\n", "HTTP/1.1 500 \r\nConnection: keep-alive\r\nContent-Length: 4\r\n\r\noops"] {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                stream.write_all(head.as_bytes()).await.unwrap();
+                open.push(stream);
+            }
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut sent = 0;
+            while stream.write_all(&[b'x'; 4096]).await.is_ok() {
+                sent += 4096;
+            }
+            sent
+        });
+        let within = std::time::Duration::from_secs(20);
+        tokio::time::timeout(within, api_call(&api, "vm.pause", None)).await.expect("it ends with the answer").unwrap();
+        let err = tokio::time::timeout(within, api_call(&api, "vm.snapshot", None)).await.expect("it ends with the answer").unwrap_err();
+        assert!(err.to_string().contains("vm.snapshot: HTTP/1.1 500"), "{err:#}");
+        tokio::time::timeout(within, api_call(&api, "vm.resume", None)).await.expect("an endless answer is given up on").unwrap_err();
+        let sent = tokio::time::timeout(within, serving).await.expect("the call let go of it").unwrap();
+        assert!(sent < 4 << 20, "{sent} bytes were taken");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
