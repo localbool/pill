@@ -158,9 +158,11 @@ export function Drawer(props: { open: boolean; title: string; onClose: () => voi
     () => props.open,
     (open) => void (!open && back()),
   );
+  // Made with what it holds, inside `Show`: a dialog kept while closed, whose content arrives by the same signal that
+  // opens it, is shown twice by ui-sdk and nests in itself, which never ends (test/dialog-reopen.test.mjs).
   return (
-    <Dialog open={props.open} onOpenChange={(o: boolean) => !o && closed()}>
-      <Show when={props.open}>
+    <Show when={props.open}>
+      <Dialog open={props.open} onOpenChange={(o: boolean) => !o && closed()}>
         <DialogBackdrop class="pdk" />
         <DialogContent
           class="pdr"
@@ -186,8 +188,8 @@ export function Drawer(props: { open: boolean; title: string; onClose: () => voi
             <div class="pdf">{props.foot}</div>
           </Show>
         </DialogContent>
-      </Show>
-    </Dialog>
+      </Dialog>
+    </Show>
   );
 }
 
@@ -322,9 +324,10 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
     () => props.open,
     (open) => void (!open && back()),
   );
+  // Inside `Show`, as the drawer is.
   return (
-    <AlertDialog open={props.open} onOpenChange={(o: boolean) => !o && cancelled()}>
-      <Show when={props.open}>
+    <Show when={props.open}>
+      <AlertDialog open={props.open} onOpenChange={(o: boolean) => !o && cancelled()}>
         {/* An alert dialog keeps its scrim by default; here the scrim is Cancel, as Escape is. */}
         <AlertDialogBackdrop class="pdk" onClick={() => cancelled()} />
         <AlertDialogContent
@@ -375,8 +378,8 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
             </button>
           </div>
         </AlertDialogContent>
-      </Show>
-    </AlertDialog>
+      </AlertDialog>
+    </Show>
   );
 }
 

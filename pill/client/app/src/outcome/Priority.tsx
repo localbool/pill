@@ -187,9 +187,10 @@ export function PriorityDialog(): JSX.Element {
     const to = back;
     requestAnimationFrame(() => to?.isConnected && to.focus());
   };
+  // Made with what it holds, inside `Show` (test/dialog-reopen.test.mjs).
   return (
-    <Dialog open={isOpen()} onOpenChange={(o: boolean) => (o ? setOpen(true) : close())}>
-      <Show when={isOpen()}>
+    <Show when={isOpen()}>
+      <Dialog open={isOpen()} onOpenChange={(o: boolean) => (o ? setOpen(true) : close())}>
         <div
           class={{ dlw: true, prw: true, phw: phone() }}
           onClick={(e) => {
@@ -220,7 +221,7 @@ export function PriorityDialog(): JSX.Element {
             </ul>
           </DialogContent>
         </div>
-      </Show>
-    </Dialog>
+      </Dialog>
+    </Show>
   );
 }
