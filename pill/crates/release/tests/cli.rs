@@ -1303,6 +1303,7 @@ fn an_install_far_behind_steps_through_the_sigstore_roots_between() {
     // What the install has taken so far, and keeps.
     let state = dir.join("release-trust.json");
     let verify = |more: &[&str]| run(&[&["verify", "--root", "root.json", "--state", "release-trust.json", "--manifest", "dist/manifest.json"][..], more].concat());
+    TrustState::with_root(Root::parse(&std::fs::read(dir.join("root.json")).unwrap()).unwrap()).save(&state).unwrap();
     assert!(verify(&["--accept"]).ok);
     // (`stable`'s own is forgotten here, for these are published test keys.)
     let mut kept: serde_json::Value = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
@@ -1409,9 +1410,10 @@ fn adopting_a_sigstore_root_never_changes_the_release_root_an_install_trusts() {
 
     TrustState::with_root(held.clone()).save(&state).unwrap();
     let before = std::fs::read(&state).unwrap();
-    for (root, what) in [("newer-root.json", "a higher version"), ("other-root.json", "other keys under its version"), ("revoking-root.json", "a key revoked")] {
+    let differs = "holds another release root 1, whose keys, threshold or revoked keys differ";
+    for (root, holds, what) in [("newer-root.json", "holds another, release root 1", "a higher version"), ("other-root.json", differs, "other keys under its version"), ("revoking-root.json", differs, "a key revoked")] {
         let out = adopt(root);
-        assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("--root is no way to change") && out.stderr.contains("holds another, release root 1") && out.stderr.contains("release-trust.json is as it was"), "{what}: {}{}", out.stdout, out.stderr);
+        assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("--root is no way to change") && out.stderr.contains(holds) && out.stderr.contains("release-trust.json is as it was"), "{what}: {}{}", out.stdout, out.stderr);
         assert_eq!(std::fs::read(&state).unwrap(), before, "{what}");
     }
     // The one it holds is kept, and the Sigstore root is taken.
@@ -1419,6 +1421,212 @@ fn adopting_a_sigstore_root_never_changes_the_release_root_an_install_trusts() {
     assert!(out.ok, "{}", out.stderr);
     let kept: TrustState = serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
     assert!(kept.root == held && kept.sigstore.is_some());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A key nobody has published, so that a build keeps a trust file that names it
+/// under the rules it keeps any by: one of a published test key it never does.
+fn unpublished(name: &str) -> ed25519_dalek::SigningKey {
+    ed25519_dalek::SigningKey::from_bytes(&Sha256::digest(format!("pill-release cli tests: {name}")).into())
+}
+
+/// Runs `run` with `path` a pipe that gives `first`, and a file of `then` in its
+/// place from the moment the pipe is opened.
+#[cfg(unix)]
+fn swapped(path: &Path, first: &Root, then: &Root, run: impl FnOnce() -> Out) -> Out {
+    use std::io::Write;
+    let next = path.with_extension("then");
+    std::fs::write(&next, then.to_json()).unwrap();
+    let _ = std::fs::remove_file(path);
+    assert!(Command::new("mkfifo").arg(path).status().unwrap().success());
+    let (to, first) = (path.to_owned(), first.to_json());
+    let writer = std::thread::spawn(move || {
+        let mut pipe = std::fs::OpenOptions::new().write(true).open(&to).unwrap();
+        std::fs::rename(&next, &to).unwrap();
+        pipe.write_all(first.as_bytes()).unwrap();
+    });
+    let out = run();
+    // Never opened, the pipe would keep the writer waiting for ever.
+    let open = std::fs::OpenOptions::new().read(true).write(true).open(path);
+    writer.join().unwrap();
+    drop(open);
+    out
+}
+
+/// Every command that writes a trust file, given a `--root` that is not the very
+/// release root the file holds, refuses it whatever its version, and leaves the
+/// file as it was; given that one, it does its work and keeps it.
+#[test]
+fn no_command_puts_another_release_root_in_a_trust_file() {
+    use pill_release::slsa::SIGSTORE_ROOT_NAMESPACE;
+    use pill_release::sshsig::sign_ed25519;
+    let dir = scratch("trust-file-root");
+    let (stable, _) = roots(&dir);
+    let of = |version: u64, names: [&str; 2]| Root {
+        schema: 1,
+        root_version: version,
+        threshold: 1,
+        keys: names.map(|name| RootKey { id: name.into(), key: test::openssh(&unpublished(name)), require_uv: false, device: Some(name.into()) }).into(),
+        revoked: vec![],
+        test: false,
+    };
+    let ahead = |by: u64| pill_release::keys::pinned_root().root_version + by;
+    let held = of(ahead(4), ["a", "b"]);
+
+    // A release and a Sigstore root good under every root below but the test
+    // keys', so that nothing else refuses them.
+    dist(&dir, "1.7.0");
+    assert!(sign(&dir, "v1.7.0", "stable", &stable, "primary", &[]).ok);
+    let manifest = std::fs::read(dir.join("dist/manifest.json")).unwrap();
+    std::fs::write(dir.join("dist/manifest.json.sig"), sign_ed25519(&unpublished("a"), &manifest, pill_release::MANIFEST_NAMESPACE)).unwrap();
+    let next = sigstore_root_ahead(1, |_| ());
+    std::fs::write(dir.join("next.json"), &next).unwrap();
+    std::fs::write(dir.join("next.json.sig"), ["a", "b", "c"].map(|name| sign_ed25519(&unpublished(name), next.as_bytes(), SIGSTORE_ROOT_NAMESPACE)).concat()).unwrap();
+
+    let state = dir.join("release-trust.json");
+    let given = |root: &Root| std::fs::write(dir.join("given.json"), root.to_json()).unwrap();
+    let verify = |more: &[&str]| pr(&dir, &[&["verify", "--manifest", "dist/manifest.json", "--state", "release-trust.json", "--now", "1"][..], more].concat());
+    let accept = |channel: &str| verify(&["--root", "given.json", "--accept", "--channel", channel]);
+    let adopt = || pr(&dir, &["sigstore-root", "adopt", "next.json", "--state", "release-trust.json", "--root", "given.json"]);
+    let refused = |out: Out, holds: &str, what: &str| {
+        assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("--root is no way to change") && out.stderr.contains(holds) && out.stderr.contains("release-trust.json is as it was"), "{what}: {}{}", out.stdout, out.stderr);
+    };
+
+    // With no file yet, none is made; only looked at, the root is taken.
+    given(&held);
+    for (what, out) in [("verify", accept("stable")), ("adopt", adopt())] {
+        assert!(!out.stderr.contains("is not there yet"), "{what}: said once: {}", out.stderr);
+        refused(out, "holds none yet", what);
+        assert!(!state.exists(), "{what}");
+    }
+    assert!(verify(&["--root", "given.json"]).ok && !state.exists());
+
+    TrustState::with_root(held.clone()).save(&state).unwrap();
+    let before = std::fs::read(&state).unwrap();
+    let untouched = |what: &str| assert_eq!(std::fs::read(&state).unwrap(), before, "{what}");
+    let others = [
+        ("later", of(ahead(5), ["a", "b"])),
+        ("much later, other keys", of(ahead(99), ["a", "c"])),
+        ("its version, other keys", of(ahead(4), ["a", "c"])),
+        ("its version, a key revoked", Root { revoked: vec!["SHA256:another".into()], ..held.clone() }),
+        ("its version, another threshold", Root { threshold: 2, ..held.clone() }),
+        ("older", of(ahead(3), ["a", "b"])),
+        ("older, other keys", of(ahead(3), ["a", "c"])),
+        ("the one this build pins", pill_release::keys::pinned_root()),
+        ("the test keys'", test::root()),
+    ];
+    for (what, root) in &others {
+        given(root);
+        for out in [accept("stable"), adopt()] {
+            let holds = if root.root_version == held.root_version { "holds another release root {}, whose keys, threshold or revoked keys differ" } else { "holds another, release root {}" };
+            refused(out, &holds.replace("{}", &held.root_version.to_string()), what);
+            untouched(what);
+        }
+    }
+    // Nor for another channel, whose root is the one pinned while none is saved.
+    given(&held);
+    refused(accept("redpill"), "holds another, release root", "redpill");
+    untouched("redpill");
+    given(&pill_release::keys::pinned_redpill_root());
+    let out = accept("redpill");
+    assert!(!out.ok && !out.stderr.contains("--root"), "its own is taken, and the release is not of it: {}", out.stderr);
+    // Not kept, any will do, and nothing is written.
+    given(&others[0].1);
+    let out = verify(&["--root", "given.json"]);
+    assert!(out.ok, "{}", out.stderr);
+    untouched("only looked at");
+
+    // The very one: each does what it is for, and the root is as it was.
+    given(&held);
+    let kept = || serde_json::from_slice::<TrustState>(&std::fs::read(&state).unwrap()).unwrap();
+    for out in [accept("stable"), adopt()] {
+        assert!(out.ok, "{}", out.stderr);
+    }
+    assert!(kept().root == held && kept().seen["stable"].seq == 1 && kept().sigstore.is_some_and(|signed| signed.root == next));
+    // Read once, so what is checked is what is used: from a pipe, which gives it
+    // only once, and from a file that is another by the time it is read again.
+    #[cfg(unix)]
+    {
+        let fresh = || TrustState::with_root(held.clone()).save(&state).unwrap();
+        let accepting = ["verify", "--manifest", "dist/manifest.json", "--state", "release-trust.json", "--now", "1", "--accept"];
+        let adopting = ["sigstore-root", "adopt", "next.json", "--state", "release-trust.json"];
+        for args in [&accepting[..], &adopting[..]] {
+            fresh();
+            // As the docs say to take it: the trust file's own `root`.
+            let root = serde_json::from_slice::<serde_json::Value>(&std::fs::read(&state).unwrap()).unwrap()["root"].to_string();
+            std::fs::write(dir.join("own-root.json"), root).unwrap();
+            let piped = "cat own-root.json | \"$0\" \"$@\" --root /dev/stdin";
+            let out = Command::new("sh").args(["-c", piped, env!("CARGO_BIN_EXE_pill-release")]).args(args).current_dir(&dir).output().unwrap();
+            assert!(out.status.success() && kept().root == held, "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            assert_ne!(std::fs::read(&state).unwrap(), before, "{args:?}: kept what it took");
+
+            let args = [args, &["--root", "given.json"]].concat();
+            let another = &others[1].1;
+            fresh();
+            let out = swapped(&dir.join("given.json"), &held, another, || pr(&dir, &args));
+            assert!(out.ok && kept().root == held, "{args:?}: {}", out.stderr);
+            fresh();
+            refused(swapped(&dir.join("given.json"), another, &held, || pr(&dir, &args)), "holds another, release root", "swapped");
+            untouched("swapped");
+        }
+    }
+
+    // One older than this build pins, too: that is what `--root` is for.
+    let old = of(ahead(0) - 1, ["a", "b"]);
+    TrustState::with_root(old.clone()).save(&state).unwrap();
+    given(&old);
+    let out = adopt();
+    assert!(out.ok && kept().root == old, "{}", out.stderr);
+
+    // A file that does not read is no file to write over; nor, only looked at,
+    // one that has seen no release, under which an older one would pass.
+    given(&held);
+    std::fs::write(&state, "{ \"root\":").unwrap();
+    for out in [accept("stable"), adopt(), verify(&["--root", "given.json"])] {
+        assert!(!out.ok && out.stderr.contains("release-trust.json: "), "{}", out.stderr);
+        assert_eq!(std::fs::read(&state).unwrap(), b"{ \"root\":");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Signed again by touch alone, a key's signature made with its PIN stays: an
+/// install may ask for the PIN though the root signed under does not.
+#[cfg(unix)]
+#[test]
+fn signing_a_sigstore_root_by_touch_alone_keeps_the_signature_made_with_the_pin() {
+    use pill_release::slsa::SIGSTORE_ROOT_NAMESPACE;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scratch("sigstore-pin");
+    let sk = |flags: u8, counter: u32, message: &str| pill_release::sshsig::sign_sk_for_tests(&unpublished("stick"), "ssh:pill-release", flags, counter, message.as_bytes(), SIGSTORE_ROOT_NAMESPACE);
+    let key = pill_release::sshsig::PublicKey::SkEd25519 { key: unpublished("stick").verifying_key().to_bytes(), application: "ssh:pill-release".into() }.to_openssh();
+    let root = Root { schema: 1, root_version: 1, threshold: 1, keys: vec![RootKey { id: "stick".into(), key, require_uv: false, device: Some("stick".into()) }], revoked: vec![], test: false };
+    std::fs::write(dir.join("root.json"), root.to_json()).unwrap();
+    let next = sigstore_root_ahead(1, |_| ());
+    std::fs::write(dir.join("next.json"), &next).unwrap();
+    // An `ssh-keygen` that signs with what is in `made`.
+    let keygen = dir.join("ssh-keygen");
+    std::fs::write(&keygen, "#!/bin/sh\nfor file; do :; done\ncp made \"$file.sig\"\n").unwrap();
+    std::fs::set_permissions(&keygen, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let signed = |made: &str| {
+        std::fs::write(dir.join("made"), made).unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_pill-release"))
+            .args(["sigstore-root", "sign", "next.json", "--key", "stick", "--root", "root.json"])
+            .current_dir(&dir)
+            .env("PILL_SSH_KEYGEN", &keygen)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(said["signed_by"], serde_json::json!(["stick"]));
+        pill_release::split_signatures(&std::fs::read_to_string(dir.join("next.json.sig")).unwrap()).into_iter().map(|sig| sig.trim_end().to_owned()).collect::<Vec<_>>()
+    };
+    let [touched, touched_again, with_pin, with_pin_again] = [(1, 1), (1, 2), (5, 3), (5, 4)].map(|(flags, counter)| sk(flags, counter, &next));
+    let one = |sig: &str| vec![sig.trim_end().to_owned()];
+    assert_eq!(signed(&touched), one(&touched));
+    assert_eq!(signed(&touched_again), one(&touched_again), "the one just made, of two as good");
+    assert_eq!(signed(&with_pin), one(&with_pin));
+    assert_eq!(signed(&touched), one(&with_pin));
+    assert_eq!(signed(&with_pin_again), one(&with_pin_again));
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -1458,6 +1666,14 @@ fn a_sigstore_root_an_install_could_not_read_does_not_verify() {
     assert!(verify(&next, &filled(&good, most)).0.ok && verify(&full, &sign(&full)).0.ok);
     for (file, out) in [("next.json.sig", verify(&next, &filled(&good, most + 1)).0), ("next.json", verify(&over, &sign(&over)).0)] {
         assert!(!out.ok && out.stderr.contains(&format!("{file}: more than {MOST} bytes")), "{file}: {}", out.stderr);
+    }
+    // Nor is one signed that none would fetch whole.
+    for (next, fits) in [(&full, true), (&over, false)] {
+        std::fs::write(dir.join("next.json"), next).unwrap();
+        let _ = std::fs::remove_file(dir.join("next.json.sig"));
+        let out = pr(&dir, &["sigstore-root", "sign", "next.json", "--test-key", "primary", "--root", "root.json"]);
+        assert_eq!((out.ok, dir.join("next.json.sig").exists()), (fits, fits), "{}", out.stderr);
+        assert_eq!(out.stderr.contains(&format!("next.json: more than {MOST} bytes")), !fits, "{}", out.stderr);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -1649,9 +1865,11 @@ fn verify_slsa_asks_for_the_provenance_of_the_file_named() {
 
     // One that does not verify fails, and is not accepted into the state.
     std::fs::write(dir.join("refuse"), TARBALL).unwrap();
+    TrustState::with_root(test::root()).save(&dir.join("state.json")).unwrap();
+    let before = std::fs::read(dir.join("state.json")).unwrap();
     let out = run(&["--slsa", "--state", "state.json", "--accept"]);
     assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("does not verify"), "{}", out.stderr);
-    assert!(!dir.join("state.json").exists());
+    assert_eq!(std::fs::read(dir.join("state.json")).unwrap(), before);
     std::fs::remove_file(dir.join("refuse")).unwrap();
     calls(&dir);
     // A file that is not the manifest's is never asked about.

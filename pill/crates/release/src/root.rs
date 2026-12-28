@@ -194,6 +194,14 @@ impl Root {
         Ok(key)
     }
 
+    /// [`Root::signer`], and whether the signature is good where the key's PIN
+    /// is asked for: this root may not ask for it, and another may.
+    pub fn signer_and_pin(&self, message: &[u8], namespace: &str, armored: &str) -> Result<(&RootKey, bool), Error> {
+        let key = self.signer(message, namespace, armored)?;
+        let with_pin = key.require_uv || ReleaseSig::parse(armored)?.verify(message, namespace, true).is_ok();
+        Ok((key, with_pin))
+    }
+
     /// The fingerprint of the key that made the one signature `armored` of
     /// `message` under `namespace`, where this root neither names that key nor
     /// revokes it: good, and by a key that counts for nothing here. A verifier

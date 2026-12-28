@@ -4581,6 +4581,7 @@ pub(crate) mod tests {
         assert_eq!(fetched_file(&bundle, &fleet, &keys, &record, None).await.0, 401);
         // Each as what it is: a signature is text, the rest JSON.
         let signature = format!("{}.sig", pill_release::slsa::ROOT_UPDATE);
+        std::fs::write(held.join(pill_release::slsa::ROOT_UPDATE), b"{}").unwrap();
         std::fs::write(held.join(&signature), b"-----BEGIN").unwrap();
         for (name, kind) in [(bundle, "application/json"), (format!("v9.9.9/{signature}"), "text/plain")] {
             let head = answered(&name, &fleet, &keys, &record, Some((&node, KEY))).await.to_ascii_lowercase();

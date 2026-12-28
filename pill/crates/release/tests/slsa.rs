@@ -807,6 +807,31 @@ fn of_two_by_a_key_not_known_the_one_with_its_pin_is_handed_on() {
     assert!(an_older_install(&kept).is_err());
 }
 
+/// So of two by a key this root names and asks no PIN of: another may ask. And
+/// one made by touch alone still counts before any by a key it does not name.
+#[test]
+fn of_two_by_a_key_named_the_one_with_its_pin_is_handed_on() {
+    let next = real_root(2, |_| ());
+    let by_b = |flags: u8| sign_webauthn_for_tests(&test::webauthn_stranger(), SITE, flags, next.as_bytes(), SIGSTORE_ROOT_NAMESPACE, false).to_armored();
+    let (touched, with_pin, by_a) = (by_b(1), by_b(5), sign_as("yubikey-primary", &next));
+    let mut asks_none = yubikeys();
+    asks_none.keys.iter_mut().for_each(|key| key.require_uv = false);
+    let taken = |release: Root, signatures: &[String]| {
+        let mut state = TrustState::with_root(release);
+        state.advance_sigstore(next.as_bytes(), signatures).map(|_| state.sigstore.unwrap().signatures)
+    };
+    for both in [[&touched, &with_pin], [&with_pin, &touched]] {
+        let kept = taken(asks_none.clone(), &[both[0].clone(), by_a.clone(), both[1].clone()]).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&with_pin) && kept.contains(&by_a));
+        assert!(taken(yubikeys(), &kept).is_ok(), "an install that asks for the PIN takes it");
+    }
+    let crowd: Vec<String> = (1..=40).map(|n| sign_ed25519(&ed25519_dalek::SigningKey::from_bytes(&[n; 32]), next.as_bytes(), SIGSTORE_ROOT_NAMESPACE)).collect();
+    let kept = taken(asks_none, &[&crowd[..], &[touched.clone(), by_a.clone()]].concat()).unwrap();
+    assert_eq!(kept, [&crowd[..MOST_SIGNATURES - 2], &[touched.clone(), by_a.clone()]].concat());
+    assert!(taken(yubikeys(), &[touched, by_a]).is_err());
+}
+
 /// What a build passes over is said to whoever signs a root: a later one may
 /// read it, and trust its key.
 #[test]
