@@ -476,8 +476,18 @@ export function sticksOut(e, sheet, body, cuts, styleOf = getComputedStyle) {
   return right > sheet.right + 2 || left < sheet.left - 2;
 }
 
+/**
+ * In the page: the classes that name an element (its `class` attribute), less those that only say how it stands now
+ * (open, focused, a QR's wait before its code), so one element is one overflow however it stands. "" where none names it.
+ * A kind stays: a primary button (`pri`) and a fault's note are elements of their own.
+ */
+export function namedBy(classes) {
+  const now = /^((is|has)-.+|on|off|open|closed|active|focus|focused|focus-visible|hover|pressed|selected|checked|expanded|collapsed|disabled|loading|busy|um-int-qr-later)$/;
+  return (classes ?? "").split(/\s+/).filter((c) => c && !now.test(c)).join(" ");
+}
+
 /** The sheet, and the page behind it, read at once: words, buttons, fields, widgets, layout faults. */
-const INSPECT = `(() => {
+export const INSPECT = `(() => {
   const vw = innerWidth, vh = innerHeight;
   const coarse = matchMedia("(pointer: coarse)").matches;
   const sheet = [...document.querySelectorAll(".u-sheet")].filter((s) => s.getClientRects().length).at(-1) || null;
@@ -529,7 +539,7 @@ const INSPECT = `(() => {
   const body = sheet.querySelector(".u-sheet-b");
   if (body && body.scrollWidth > body.clientWidth + 2) out.faults.push({ sev: "P2", code: "sheet-overflow-x", what: "the sheet's body is " + (body.scrollWidth - body.clientWidth) + "px wider than the sheet" });
   const wide = [...sheet.querySelectorAll(".u-sheet-b *")].filter((e) => vis(e) && !e.closest("pre, code, .um-int-qr, [data-scroll-x]")).filter((e) => (${sticksOut})(e, r, body, ${J(CUTS)}));
-  const first = wide[0]?.getAttribute("class") || wide[0]?.tagName.toLowerCase();
+  const first = wide.length ? (${namedBy})(wide[0].getAttribute("class")) || wide[0].tagName.toLowerCase() : "";
   if (wide.length) out.faults.push({ sev: "P2", code: "content-overflow", what: wide.length + " element(s) stick out of the sheet, first: " + first + " '" + words(wide[0]).slice(0, 40) + "'", first });
   // A finger's tap targets (layout-lint's rule: 44px, a segmented part 38px; the area that takes the tap).
   if (coarse) {
@@ -809,34 +819,61 @@ const setStub = (app, s) => app.run(`(() => { const u = globalThis.__um; if (!u)
 /** A Connect drawn later than this on its page is said (`connect-late`): one on time is there in well under a second. */
 export const OFFER_SLOW_MS = 4_000;
 
+/** In the page: whether the page has `sel`; and which it says, "connect" (its Connect), "note" (`um-int-stuck`) or "". */
+const onPage = (sel) => `!!document.querySelector('.us-page ${sel}')`;
+const OFFER = `${onPage(".um-int-connect")} ? "connect" : ${onPage(".um-int-stuck")} ? "note" : ""`;
+
 /**
  * Waits until its page says what it `owes` (`owedOn`): "connect" (its Connect) or "note" (why no machine can keep it, or
- * a Connect it should not offer); "" owes neither. Until the machines' list is in, the page of one a machine can keep
- * says none is connected (`um-int-stuck`), then draws Connect in its place: up to 2.2 s later on a crowded machine. So
- * that note is no answer where Connect is owed; one that stands for `ms` is, and is a `no-connect`.
+ * a Connect it should not offer); "" owes neither. A page says no machine is connected (`um-int-stuck`) only once the
+ * machines' list is in, so where Connect is owed that note is wrong however briefly it stands: it is no answer, Connect
+ * is still waited for, and `noted` says it was there. One that stands for `ms` is the answer, and is a `no-connect`.
  * `{ drawn, ms, noted }`: whether what is owed came, how long that took, and whether the note stood where Connect is owed.
  */
 export async function offerDrawn(app, owes, ms = DRAWN_MS) {
   if (!owes) return { drawn: true, ms: 0, noted: false };
   const t = Date.now();
-  const up = (c) => `!!document.querySelector('.us-page ${c}')`;
-  const seen = await app.until(`${up(".um-int-connect")} ? "connect" : ${up(".um-int-stuck")} ? "note" : ""`, ms).catch(() => "");
+  const seen = await app.until(OFFER, ms).catch(() => "");
   const noted = owes === "connect" && seen === "note";
-  const drawn = noted ? await inTime(app, up(".um-int-connect"), Math.max(0, ms - (Date.now() - t))) : !!seen;
+  const drawn = noted ? await inTime(app, onPage(".um-int-connect"), Math.max(0, ms - (Date.now() - t))) : !!seen;
   return { drawn, ms: Date.now() - t, noted };
 }
 
 /**
+ * `offerDrawn` for a page timed from now (its sheet just closed) while something else is waited for: `look` at it on the
+ * way, then wait for it with `drawn`. A Connect up since an earlier look is timed to that look, not to the wait it stood
+ * through; a note any look saw where Connect is owed is `noted`.
+ */
+export function offerFrom(app, owes) {
+  const t = Date.now();
+  let upAt = null;
+  let noted = false;
+  const look = async () => {
+    const seen = owes === "connect" ? await app.run(OFFER).catch(() => "") : "";
+    noted ||= seen === "note";
+    upAt = seen === "connect" ? (upAt ?? Date.now() - t) : null;
+  };
+  const drawn = async () => {
+    await look();
+    if (upAt !== null) return { drawn: true, ms: upAt, noted };
+    const offer = await offerDrawn(app, owes);
+    return { ...offer, ms: owes ? Date.now() - t : 0, noted: noted || offer.noted };
+  };
+  return { look, drawn };
+}
+
+/**
  * Keeps how long a page took to draw the Connect it owes (`checks.offerMs`, the longest), and says so where it came late
- * or in place of the note that no machine is connected: a member reads that note as the answer. One note a record, its
- * longest wait; a Connect that never came is a finding of its own, not this.
+ * or in place of the note that no machine is connected: a member reads that note as the answer. One UX note a record: a
+ * wait that note stood in (`noted`) before one that was only slow, whatever each took, then the longer; a Connect that
+ * never came is a finding of its own, not this.
  */
 export function offerTimed(rec, { drawn, ms, noted }, when) {
   rec.checks.offerMs = Math.max(rec.checks.offerMs ?? 0, ms);
   if (!drawn || (!noted && ms <= OFFER_SLOW_MS)) return;
   const was = rec.ux.find((u) => u.code === "connect-late");
-  if (was && was.ms >= ms) return;
-  const note = { code: "connect-late", what: `${when}, its page ${noted ? "first said no machine that can keep it is connected, then drew" : "was slow to draw"} Connect, ${ms}ms in`, ms };
+  if (was && (was.noted === noted ? was.ms >= ms : was.noted)) return;
+  const note = { code: "connect-late", what: `${when}, its page ${noted ? "first said no machine that can keep it is connected, then drew" : "was slow to draw"} Connect, ${ms}ms in`, ms, noted };
   if (was) Object.assign(was, note);
   else rec.ux.push(note);
 }
@@ -1391,6 +1428,9 @@ async function closeAndCheck(ctx, rec, m, method) {
     await snap(ctx, rec, `close-${method}-stuck`, true);
     await closeAnySheet(app);
   }
+  // The page is timed from here, the sheet gone: what its rows take to go is a wait the member sees too.
+  const owes = owedOn(m, rec.phase);
+  let offer = offerFrom(app, owes);
   // Invariant 2: what the sheet made is taken back (its calls may still be in flight: up to 8 s).
   // One shown under another's entry shares its sheet: a row of either is that sheet's.
   const ours = (r) => r.integration_id === m.id || r.integration_id === m.under?.id;
@@ -1400,6 +1440,7 @@ async function closeAndCheck(ctx, rec, m, method) {
     conns = ctx.rows("integration_connection").filter(ours);
     profs = ctx.rows("integration_profile").filter(ours);
     if (!conns.length && !profs.length) break;
+    await offer.look();
     await sleep(250);
   }
   // A sheet that is done made what it made on purpose only when no machine call was held, refused or unanswered since
@@ -1417,10 +1458,12 @@ async function closeAndCheck(ctx, rec, m, method) {
     for (const p of profs) execHub(ctx, "integration.profile_remove", { profile: p.id });
     for (const c of conns) execHub(ctx, "integration.disconnect", { connection: c.id });
   }
+  // Rows taken back by hand: the page could not offer Connect before that, so it is timed from here instead, and the
+  // rows' wait and the clean-up are not counted as its redraw.
+  if (conns.length || profs.length) offer = offerFrom(app, owes);
   // The page offers Connect again, and says nothing is connected (it redraws a moment after the rows go).
-  const owes = owedOn(m, rec.phase);
-  const offer = await offerDrawn(app, owes);
-  if (owes === "connect") offerTimed(rec, offer, `after ${used}`);
+  const drawn = await offer.drawn();
+  if (owes === "connect") offerTimed(rec, drawn, `after ${used}`);
   await sleep(200);
   const after = await app.run(INSPECT);
   const lost = offerLost(after, owes);
@@ -1428,6 +1471,9 @@ async function closeAndCheck(ctx, rec, m, method) {
   if (claims(after.pageWords) > (rec.claims ?? 0)) find("P1", "phantom-connected-after", "after the close its page still says Connected or Signed in");
   return { method, used, closed, asked: asked.slice(0, 80), left: { connections: conns.length, profiles: profs.length } };
 }
+
+/** One manifest's passes, for a test to run each on a page of its own. */
+export { closeAndCheck, errorPass, sweepOne };
 
 function execHub(ctx, name, args) {
   try {
@@ -1614,7 +1660,7 @@ function summarize(s) {
   return { title: s.title, primary: s.primary, fields: s.fields.length, ways: s.ways.length, code: s.widgets.code, qr: s.widgets.qr, asked: s.widgets.asked, wait: s.widgets.wait.slice(0, 2), fault: s.widgets.fault.slice(0, 2), runsOn: s.widgets.runsOn.slice(0, 120), proseWords: s.proseWords, rect: s.rect };
 }
 
-/** A read sheet's layout faults and notes on the record, each once: an overflow, once for each element first to stick out. */
+/** A read sheet's layout faults and notes on the record, each once: an overflow, once for each element first to stick out (`namedBy`). */
 export function addFaults(rec, s, state) {
   for (const f of s.faults ?? []) if (!rec.findings.some((x) => x.code === f.code && x.first === f.first)) rec.findings.push({ ...f, state });
   for (const u of s.ux ?? []) if (!rec.ux.some((x) => x.code === u.code)) rec.ux.push({ ...u, state });
@@ -1639,7 +1685,7 @@ const SEV = ["P1", "P2"];
 /**
  * The layout faults whose reason is a measurement (px, a count, the first element that sticks out), another in nearly
  * every cell. The report says each once a manifest and state, as its first cell measured it; the JSON has them all. An
- * overflow is once for each element first to stick out too (`first`, its class): the chips and a button are two faults.
+ * overflow is once for each element first to stick out too (`first`, its `namedBy`): the chips and a button are two faults.
  */
 export const MEASURED = new Set(["sideways-scroll", "sheet-clipped-x", "foot-offscreen", "sheet-overflow-x", "content-overflow"]);
 

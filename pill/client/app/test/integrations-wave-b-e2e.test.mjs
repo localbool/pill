@@ -439,8 +439,8 @@ const ybConn = (hub) => rows(hub, "integration_connection").find((c) => c.integr
 async function pairThrough(app, paired) {
   await app.until(`!!${SHEET}`, 10_000);
   await sleep(500);
-  // The Decide half's Continue, offered only once the workspace has loaded; or the rows, where the sheet starts at them
-  // itself ("Add browser", "pair again").
+  // The Decide half's Continue, offered only once the workspace has loaded ("Add browser" starts there too); or the
+  // rows, where the sheet starts at them itself ("Pair another browser", and pairing one again).
   const READY = `[...document.querySelectorAll('.u-sheet button')].filter((b) => b.getClientRects().length && !b.disabled).map((b) => b.textContent.trim()).find((t) => t === 'Continue' || t === 'Copy link')`;
   const ready = await until(() => app.run(READY), 15_000);
   assert.ok(ready, `Continue or Copy link: ${await app.run(`document.querySelector('.u-sheet')?.innerText`)}`);
