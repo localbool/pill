@@ -484,7 +484,7 @@ pub(super) async fn command_by(way: &WayIn, actor: &Actor, by: Option<&ThreadId>
                 None | Some("login") => {}
                 _ => return Err(Rejected::invalid("a live sign-in runs `step: login` alone: a check or a sign-out runs as `integration.owner_step`")),
             }
-            let target = target_of(way, args, false).await?;
+            let target = super::signs_in_default(way, args, target_of(way, args, false).await?).await?;
             if let (Some(_), Some(given)) = (&target.row, opt_text(args, "provider")?) {
                 let own = target.entry.provider_of(target.row.as_ref());
                 if own != Some(given.as_str()) {

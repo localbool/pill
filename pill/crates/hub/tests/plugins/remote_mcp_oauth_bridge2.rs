@@ -691,7 +691,7 @@ async fn a_profile_kept_from_sentrys_cli_is_checked_and_signs_in_again() {
     // answered without waiting for it, and stays signed in.
     let wipe = order(&mut node).await;
     assert_eq!(wipe.op, IntegrationOp::ProfileWipe { integration_id: "sentry".into(), profile: "work".into() });
-    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: wipe.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false } })).await;
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: wipe.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false, left: None } })).await;
     no_order(&mut node, "its one wipe").await;
     assert_eq!(profile(&hub, &work).await.unwrap().auth_state, ProfileAuthState::Ok);
     assert!(kept(&hub, &token_key("sentry", Some(&work))).is_some());

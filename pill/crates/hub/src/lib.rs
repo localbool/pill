@@ -1331,6 +1331,11 @@ impl Hub {
         nodes.set_lines(way.lines.clone());
         files.terminals().set_lines(way.lines.clone());
         files.set_way(Arc::downgrade(&way));
+        // Before any machine is on its line: what removed profiles left on those
+        // that were away is known again.
+        if !shadow {
+            Box::pin(files.settle_used(&way)).await;
+        }
         let stale_pause = Arc::new(runner::StaleWorkPause::default());
         let runner = Runner {
             pill_router_sync,

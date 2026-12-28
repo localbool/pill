@@ -2637,7 +2637,7 @@ async fn the_owner_sets_an_integration_up_through_the_hub_and_no_secret_is_kept_
     assert_eq!((removed["ok"].as_bool(), removed["result"]["output"]["kind"].as_str()), (Some(true), Some("done")), "{removed}");
     let order = tokio::time::timeout(QUICK, w.studio.until("the wipe", order_of)).await.expect("the wipe is sent");
     assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: "aws".into(), profile: "work".into() });
-    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true } })).await;
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None } })).await;
     // The same command again (a replay), or one that removes nothing: no
     // second wipe.
     let again = remove(&w, "remove-work", work.clone()).await.unwrap();
@@ -3471,7 +3471,7 @@ async fn a_failed_approve_stays_in_test_and_a_broken_plugin_is_shown_and_removed
     let stale = connections_of(&mut w, STALE)[0]["id"].as_str().unwrap().to_owned();
     w.client.done("integration.disconnect", json!({ "connection": stale }));
     // It had no profile: what it ran with none is wiped off its machine.
-    let wipe = w.studio_answers(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false }).await;
+    let wipe = w.studio_answers(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false, left: None }).await;
     assert_eq!(wipe.op, IntegrationOp::ProfileWipe { integration_id: STALE.into(), profile: "default".into() });
 
     // Added, then its machine revoked: approving cannot connect it, so it
@@ -3567,7 +3567,7 @@ async fn a_plugin_approved_before_its_sign_in_was_refused_is_an_error_until_it_i
     // Removed, its connection with it, and what that ran with no profile
     // wiped off its machine. The other was never connected: nothing to wipe.
     w.client.done("integration.plugin_remove", json!({ "plugin": WEATHERDESK }));
-    let wipe = w.studio_answers(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false }).await;
+    let wipe = w.studio_answers(IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: false, left: None }).await;
     assert_eq!(wipe.op, IntegrationOp::ProfileWipe { integration_id: WEATHERDESK.into(), profile: "default".into() });
     w.client.done("integration.plugin_remove", json!({ "plugin": QUERIED }));
     assert_eq!(plugins(&w), json!([]));
@@ -3723,13 +3723,13 @@ async fn stripe_link_is_checked_by_its_json_held_to_its_levels_signed_out_and_wi
     assert_eq!((row["auth_state"].as_str(), row["auth_reason"].as_str()), (Some("expired"), Some("Signed out")), "{row}");
     w.client.done("integration.profile_remove", json!({ "profile": default }));
     let order = tokio::time::timeout(QUICK, w.studio.until("the default profile's wipe", order_of)).await.expect("the wipe is sent");
-    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true } })).await;
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None } })).await;
 
     // Removed: its folder, the session file in it, goes off the studio.
     w.client.done("integration.profile_remove", json!({ "profile": work }));
     let order = tokio::time::timeout(QUICK, w.studio.until("the wipe", order_of)).await.expect("the wipe is sent");
     assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: "stripe-link".into(), profile: "work".into() });
-    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true } })).await;
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: false, removed_profile_dir: true, left: None } })).await;
 }
 
 /// Review 2 m3: the hub's plugins file lost as a whole leaves the approved
@@ -9132,6 +9132,19 @@ async fn a_sign_in_already_on_a_machine_is_used_only_once_its_check_passes_there
     studio.send(&odd(order.id)).await;
     assert!(asked.await.unwrap().is_err());
     assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "new@example.com"));
+    // Only checked while it waited, which says nothing of whose sign-in the
+    // check found: it names nobody, as with no check.
+    signed_in(&mut studio, "old@example.com").await;
+    let asked = send(ADOPT, json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    let order = tokio::time::timeout(QUICK, studio.until("the adoption", order_of)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let tested = send("integration.profile_test", json!({ "integration_id": "cloudflare", "profile_id": cloudflare }));
+    next(&mut studio, IntegrationResult::Probed { found: true, ok: true, reason: None }).await;
+    tested.await.unwrap().unwrap();
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("ok", "old@example.com"));
+    studio.send(&odd(order.id)).await;
+    assert!(asked.await.unwrap().is_err());
+    assert_eq!((state(&cloudflare).as_str(), account(&cloudflare).as_str()), ("unchecked", ""));
     // Moved while it was asked: what is on the machine it left says nothing
     // of it.
     signed_in(&mut studio, "old@example.com").await;

@@ -27,7 +27,8 @@ use serde_json::{json, Value};
 use pill_sync::Read;
 use tokio::sync::oneshot;
 
-use crate::integrations::Planned;
+use crate::integrations::used_places::{Used, UsedPlaces};
+use crate::integrations::{Errand, LeftAlert, Planned};
 use crate::keys::Keys;
 use crate::outbox::{Outbox, Speaks};
 use crate::record::Record;
@@ -101,6 +102,23 @@ impl AskEnded {
 struct PastWipes<'a> {
     of: &'a [(ProfileOnNode, Planned)],
     turns: u64,
+}
+
+/// A removed profile not wiped off its node yet ([`Files::mark_unwiped`]).
+struct Unwiped {
+    removal: u64,
+    /// Who is told of what its node says it could not delete, where another's
+    /// first use has it wiped: none where nobody is.
+    alert: Option<LeftAlert>,
+}
+
+/// Whether the record says an order may go ([`Files::may_go`]).
+enum MayGo {
+    Goes,
+    /// What it was planned for is gone: why, in words.
+    Gone(&'static str),
+    /// One gone by now used that place, and it was not wiped since.
+    Owed(Used),
 }
 
 /// How an integration order ended without an answer.
@@ -273,8 +291,15 @@ pub struct Files {
     /// gone, by which removal it was: a node addresses both by the slug, so a
     /// profile added since under it is kept from them until they are
     /// ([`Files::ensure_profile_clean`]). Kept while the node is away, for
-    /// they are still on it.
-    unwiped: Mutex<HashMap<ProfileOnNode, u64>>,
+    /// they are still on it, and found again as the hub starts
+    /// ([`Files::settle_used`]).
+    unwiped: Mutex<HashMap<ProfileOnNode, Unwiped>>,
+    /// Where each profile, and each connection's own use, may have left
+    /// something, kept across a restart.
+    used: UsedPlaces,
+    /// How often each profile was signed in anew, since the hub started
+    /// ([`Files::signed_in_anew`]).
+    signed_in: Mutex<HashMap<IntegrationProfileId, u64>>,
     /// The last removal's number.
     removals: AtomicU64,
     /// Jobs run on nodes, and what they print (`crate::jobs`).
@@ -604,6 +629,8 @@ impl Files {
             wiping: Mutex::new(HashMap::new()),
             wipe_turns: AtomicU64::new(0),
             unwiped: Mutex::new(HashMap::new()),
+            used: UsedPlaces::default(),
+            signed_in: Mutex::new(HashMap::new()),
             removals: AtomicU64::new(0),
             jobs: std::sync::OnceLock::new(),
             way: std::sync::OnceLock::new(),
@@ -4455,7 +4482,7 @@ impl Files {
         self.wiping.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn unwiped(&self) -> std::sync::MutexGuard<'_, HashMap<ProfileOnNode, u64>> {
+    fn unwiped(&self) -> std::sync::MutexGuard<'_, HashMap<ProfileOnNode, Unwiped>> {
         self.unwiped.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
@@ -4499,25 +4526,103 @@ impl Files {
     /// A profile was removed, and what it kept on its node is not wiped yet:
     /// which removal this is. Its turn is held.
     pub(crate) fn mark_unwiped(&self, key: &ProfileOnNode) -> u64 {
+        self.mark_unwiped_telling(key, None)
+    }
+
+    /// [`Files::mark_unwiped`], with who is told of what is left of it.
+    pub(crate) fn mark_unwiped_telling(&self, key: &ProfileOnNode, alert: Option<LeftAlert>) -> u64 {
         let removal = self.removals.fetch_add(1, Ordering::Relaxed) + 1;
-        self.unwiped().insert(key.clone(), removal);
+        self.unwiped().insert(key.clone(), Unwiped { removal, alert });
         removal
     }
 
     /// The removal whose files may still be there, if any.
     pub(crate) fn unwiped_since(&self, key: &ProfileOnNode) -> Option<u64> {
-        self.unwiped().get(key).copied()
+        self.unwiped().get(key).map(|unwiped| unwiped.removal)
     }
 
     /// The node said that `removal`'s files are gone: not so of a later one's.
-    /// Its turn is held, and what waits for it is told as that ends.
-    pub(crate) fn clear_unwiped(&self, key: &ProfileOnNode, removal: u64) -> bool {
-        let mut unwiped = self.unwiped();
-        let same = unwiped.get(key) == Some(&removal);
-        if same {
-            unwiped.remove(key);
+    /// Its turn is held, and what waits for it is told as that ends. Whether it
+    /// was that one.
+    ///
+    /// An error where that could not be kept: it is still to be wiped then, for
+    /// a hub started again would wipe what the next one signed in with.
+    pub(crate) fn clear_unwiped(&self, key: &ProfileOnNode, removal: u64) -> Result<bool, String> {
+        if self.unwiped_since(key) != Some(removal) {
+            return Ok(false);
         }
-        same
+        if let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade) {
+            let unkept = |err: String| format!("that it was cleared could not be kept: {err}");
+            let gone: Vec<String> = self.used.others(&self.keys, key, None).map_err(unkept)?.into_iter().map(|used| used.by).collect();
+            self.used.wiped(&self.keys, way.clock.now(), key).map_err(unkept)?;
+            crate::integrations::oauth_pkce::wiped(&way, key, &gone);
+        }
+        self.unwiped().remove(key);
+        Ok(true)
+    }
+
+    /// Each place a profile, or a connection's own use, may have left something
+    /// at. None where that could not be read, said in the log: what is known of
+    /// each by the record alone is wiped then.
+    pub(crate) fn used_places(&self) -> Vec<Used> {
+        self.used.all(&self.keys).unwrap_or_else(|err| {
+            eprintln!("pill-hub: the machines profiles were used on could not be read: {err}");
+            Vec::new()
+        })
+    }
+
+    /// Notes places before anything is left at them. One that could not be
+    /// noted is said in the log and stops nothing: it is wiped as its profile is
+    /// removed, unless that has moved by then or the hub starts again first.
+    pub(crate) fn note_used(&self, places: Vec<Used>) {
+        let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade) else { return };
+        if let Err(err) = self.used.note(&self.keys, way.clock.now(), places) {
+            eprintln!("pill-hub: the machine a profile is used on could not be noted: {err}");
+        }
+    }
+
+    /// Whether a place is known to have been used by that one still: false once
+    /// it is wiped, or where that could not be read.
+    pub(crate) fn still_used(&self, used: &Used) -> bool {
+        self.used.has(&self.keys, used).unwrap_or(false)
+    }
+
+    /// As the hub starts, before any node is on its line: what removed profiles
+    /// left on machines that never said it was gone is still to be wiped, before
+    /// another of the same slug uses it ([`crate::integrations::used_places`]).
+    pub(crate) async fn settle_used(&self, way: &crate::way_in::WayIn) {
+        let all = self.used_places();
+        if all.is_empty() {
+            return;
+        }
+        let catalog = way.custom_plugins.for_owner();
+        let hosted: HashSet<String> = all.iter().filter(|used| catalog.get(&used.integration).is_some_and(|entry| entry.manifest.runtime.mode == pill_plugin::integration::RuntimeMode::RemoteMcp)).map(|used| used.integration.clone()).collect();
+        let found = way.record.read(move |store| crate::integrations::used_places::settled(store, &all, |integration| hosted.contains(integration))).await;
+        match found {
+            Ok(found) => {
+                for at in &found.anothers {
+                    if let Err(err) = self.used.wiped(&self.keys, way.clock.now(), at) {
+                        eprintln!("pill-hub: that {}/{} is another profile's by now could not be kept: {err}", at.1, at.2);
+                    }
+                }
+                for at in &found.owed {
+                    self.mark_unwiped(at);
+                }
+            }
+            // Each is looked at again as an order is to go there.
+            Err(err) => eprintln!("pill-hub: what removed profiles left on machines could not be read: {err}"),
+        }
+    }
+
+    /// A profile was signed in anew.
+    pub(crate) fn signed_in_anew(&self, profile: &IntegrationProfileId) {
+        *self.signed_in.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(profile.clone()).or_default() += 1;
+    }
+
+    /// How often it was, for telling whether it was since: a check of it moves
+    /// nothing here.
+    pub(crate) fn times_signed_in(&self, profile: &IntegrationProfileId) -> u64 {
+        self.signed_in.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(profile).copied().unwrap_or_default()
     }
 
     /// Whether a removed profile's sign-in may still be under this slug there.
@@ -4569,10 +4674,15 @@ impl Files {
         let Some(removal) = self.unwiped_since(key) else { return Ok(false) };
         let (node, integration, profile) = key;
         let op = IntegrationOp::ProfileWipe { integration_id: integration.clone(), profile: profile.clone() };
-        let not_clean = |why: &str| IntegrationCallError::Other(format!("a removed profile's sign-in is still on {}, under this profile's name, and could not be cleared yet: {why}", self.name_of(node)));
+        // Of whoever had that name there: a profile, or a connection's own use.
+        let not_clean = |why: &str| IntegrationCallError::Other(format!("an earlier sign-in that was removed is still on {}, under the same name, and could not be cleared yet: {why}", self.name_of(node)));
         match self.integration_asked(node, op, Duration::from_millis(PAIR_STEP_MS), false).await? {
-            IntegrationResult::ProfileWiped { .. } => {
-                self.clear_unwiped(key, removal);
+            IntegrationResult::ProfileWiped { left, .. } => {
+                let alert = self.unwiped().get(key).and_then(|unwiped| unwiped.alert.clone());
+                self.clear_unwiped(key, removal).map_err(|why| not_clean(&why))?;
+                if let Some(left) = left {
+                    crate::integrations::tell_left(self.way.get().and_then(std::sync::Weak::upgrade).as_deref(), key, alert, &left);
+                }
                 Ok(true)
             }
             IntegrationResult::Refused { reason } => Err(not_clean(&reason)),
@@ -4592,38 +4702,71 @@ impl Files {
     /// or open a browser for a connection that is gone. But for one that only
     /// clears, locks or looks.
     ///
+    /// Where one gone by now used that place, and it was never wiped (its
+    /// removal did not know of it), that is wiped first too. And before anything
+    /// can be left there, the place is noted as used
+    /// ([`crate::integrations::used_places`]).
+    ///
     /// Given is what it may go on ([`Files::past_wipes`]): held to that again as
     /// it is queued ([`Files::still_past`]). Any error is of an order never
     /// sent ([`IntegrationCallError::not_sent`]), a failed wipe's too.
-    async fn may_go(&self, of: &[(ProfileOnNode, Planned)], op: &pill_proto::integrations_exec::IntegrationOp) -> Result<u64, IntegrationCallError> {
+    async fn may_go(&self, of: &[(ProfileOnNode, Planned)], op: &pill_proto::integrations_exec::IntegrationOp, finishing: bool) -> Result<u64, IntegrationCallError> {
         use pill_proto::integrations_exec::IntegrationOp;
         let keeps_nothing = matches!(op, IntegrationOp::ProfileSecretClear { .. } | IntegrationOp::ProfileSecretsStatus { .. } | IntegrationOp::ExtensionPairCancel { .. } | IntegrationOp::ExtensionPairRevoke { .. } | IntegrationOp::VaultLock { .. });
-        // A run is let go to where its profile was before it moved: its own
-        // sign-in is there still, and stops a metered session begun there.
-        let moved_too = matches!(op, IntegrationOp::Exec { .. });
+        let errand = match op {
+            IntegrationOp::Exec { .. } if finishing => Errand::Finish,
+            IntegrationOp::Exec { .. } => Errand::Run,
+            _ => Errand::Setup,
+        };
         loop {
             for (key, _) in of {
                 if self.wipe_pending(key) {
-                    self.ensure_profile_clean(key).await.map_err(IntegrationCallError::before_sent)?;
+                    crate::reads::built_on_heap(|| self.ensure_profile_clean(key)).await.map_err(IntegrationCallError::before_sent)?;
                 }
             }
             // One removed as another was wiped: each is looked at again.
             let Some(turns) = self.past_wipes(of) else { continue };
-            if let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade).filter(|_| !keeps_nothing) {
-                let asked = of.to_vec();
-                let gone = way.record.read(move |store| {
-                    for (key, planned) in &asked {
-                        if !crate::integrations::profile_still_on(store, key, planned, moved_too)? {
-                            return Ok(Some(planned.gone()));
+            let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade).filter(|_| !keeps_nothing) else { return Ok(turns) };
+            let unread = |err: &str| IntegrationCallError::NotSent { why: unread(of, err), transport: false };
+            let mut asked = Vec::with_capacity(of.len());
+            for (key, planned) in of {
+                let others = self.used.others(&self.keys, key, planned.by()).map_err(|err| unread(&err))?;
+                asked.push((key.clone(), planned.clone(), others));
+            }
+            let looked = way.record.read(move |store| {
+                for (key, planned, others) in &asked {
+                    if !crate::integrations::profile_still_on(store, key, planned, errand)? {
+                        return Ok(MayGo::Gone(planned.gone()));
+                    }
+                    for used in others {
+                        if crate::integrations::used_places::owed(store, used)? {
+                            return Ok(MayGo::Owed(used.clone()));
                         }
                     }
-                    Ok(None)
-                });
-                match gone.await {
-                    Ok(None) => {}
-                    Ok(Some(why)) => return Err(IntegrationCallError::NotSent { why: why.into(), transport: false }),
-                    Err(err) => return Err(IntegrationCallError::NotSent { why: unread(of, &err.to_string()), transport: false }),
                 }
+                Ok(MayGo::Goes)
+            });
+            match looked.await.map_err(|err| unread(&err.to_string()))? {
+                MayGo::Goes => {}
+                MayGo::Gone(why) => return Err(IntegrationCallError::NotSent { why: why.into(), transport: false }),
+                MayGo::Owed(used) => {
+                    let key = used.place();
+                    let _turn = WipeTurn { files: self, key: key.clone(), _over: self.wipe_slot(&key).await };
+                    // Unless it was wiped since, as another order found it so
+                    // too: what is there by now is this one's own.
+                    if self.unwiped_since(&key).is_none() && self.used.has(&self.keys, &used).map_err(|err| unread(&err))? {
+                        self.mark_unwiped(&key);
+                    }
+                    continue;
+                }
+            }
+            // Under the same hold an order is queued: noted once its wipe is
+            // over, a place would be known as used by one that is gone.
+            let past = PastWipes { of, turns };
+            let Some(_wiping) = self.still_past(&past) else { continue };
+            if errand != Errand::Finish {
+                let places = of.iter().filter(|(key, _)| !self.outbox.is_sandbox_link(&key.0)).filter_map(|(key, planned)| Some(Used::of(key, planned.by()?))).collect();
+                self.note_used(places);
             }
             return Ok(turns);
         }
@@ -4663,7 +4806,16 @@ impl Files {
     /// copy could read one removed profile's secret or be taken by the wipe of
     /// another.
     pub(crate) async fn integration_for_profile_copy(&self, node: &NodeId, from: &IntegrationProfileId, to: &IntegrationProfileId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
-        self.integration_of(node, Some(from), &Planned::Profile(to.clone()), op, wait).await.map_err(IntegrationCallError::into_message)
+        self.integration_of(node, Some(from), &Planned::Profile(to.clone()), op, wait, false).await.map_err(IntegrationCallError::into_message)
+    }
+
+    /// [`Files::integration_planned`] of a run that only ends, or asks after,
+    /// what that very profile began on `node` (a metered session, a spend
+    /// waiting on its owner): it goes there after the profile has moved to
+    /// another machine too, where its own sign-in is still. Never once the
+    /// profile is removed. Any other run goes only to the machine that keeps it.
+    pub(crate) async fn integration_finishing(&self, node: &NodeId, planned: &Planned, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, String> {
+        self.integration_of(node, None, planned, op, wait, true).await.map_err(IntegrationCallError::into_message)
     }
 
     /// Whether `node` is there and may be sent `op` now: what
@@ -4682,24 +4834,30 @@ impl Files {
     /// ([`IntegrationCallError::NotSent`]), or anything else (a machine from
     /// before, a refusal, an unexpected answer).
     pub(crate) async fn integration_checked(&self, node: &NodeId, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
-        // Said by whoever plans it, or a removed profile's could not be told.
-        debug_assert!(op.profile_scope().is_none() || self.way.get().is_none(), "an order of a profile says which: `integration_planned`");
+        // Said by whoever plans it, or a removed profile's could not be told:
+        // taken as for no profile, one of `default` would go whoever has it.
+        if op.profile_scope().is_some() && self.way.get().is_some() {
+            return Err(unsaid("which profile it is for"));
+        }
         self.integration_checked_planned(node, &Planned::Unconnected, op, wait).await
     }
 
     /// [`Files::integration_checked`], as [`Files::integration_planned`].
     pub(crate) async fn integration_checked_planned(&self, node: &NodeId, planned: &Planned, op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         // Said by whoever plans it, as above.
-        debug_assert!(op.copies_from().is_none() || self.way.get().is_none(), "a copy says which it is from too: `integration_for_profile_copy`");
-        self.integration_of(node, None, planned, op, wait).await
+        if op.copies_from().is_some() && self.way.get().is_some() {
+            return Err(unsaid("which profile it copies from"));
+        }
+        self.integration_of(node, None, planned, op, wait, false).await
     }
 
     /// An order past the wipe of each profile it reads or writes there, never
     /// beside one, nor on what a removed one left ([`Files::may_go`]): one
     /// removed between that look and the order being queued has it looked at
     /// again, not sent. No turn is held while it runs: a removal ends it.
-    /// `from`: the profile a copy reads.
-    async fn integration_of(&self, node: &NodeId, from: Option<&IntegrationProfileId>, planned: &Planned, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
+    /// `from`: the profile a copy reads. `finishing`:
+    /// [`Files::integration_finishing`].
+    async fn integration_of(&self, node: &NodeId, from: Option<&IntegrationProfileId>, planned: &Planned, mut op: pill_proto::integrations_exec::IntegrationOp, wait: Duration, finishing: bool) -> Result<pill_proto::integrations_exec::IntegrationResult, IntegrationCallError> {
         let on = |(integration, slug): (&str, &str), planned: Planned| ((node.clone(), integration.to_owned(), slug.to_owned()), planned);
         let from = || from.cloned().map_or(Planned::Unconnected, Planned::Profile);
         let of: Vec<_> = op.copies_from().map(|scope| on(scope, from())).into_iter().chain(op.profile_scope().map(|scope| on(scope, planned.clone()))).collect();
@@ -4707,7 +4865,7 @@ impl Files {
             return self.integration_asked(node, op, wait, false).await;
         }
         loop {
-            let past = PastWipes { of: &of, turns: Box::pin(self.may_go(&of, &op)).await? };
+            let past = PastWipes { of: &of, turns: Box::pin(self.may_go(&of, &op, finishing)).await? };
             #[cfg(test)]
             self.outbox.paused(LET_GO).await;
             match self.integration_queued(node, op, wait, false, Some(&past)).await {
@@ -6817,6 +6975,13 @@ impl IntegrationCallError {
     fn before_sent(self) -> Self {
         Self::NotSent { transport: self.is_transport(), why: self.into_message() }
     }
+}
+
+/// An order its caller did not say `what` of, never sent: a fault of the hub's
+/// own, and safer refused than sent on another profile's sign-in.
+fn unsaid(what: &str) -> IntegrationCallError {
+    eprintln!("pill-hub: an integration order was refused: its caller did not say {what}");
+    IntegrationCallError::NotSent { why: format!("Pill did not say {what}, so it was not sent: report this"), transport: false }
 }
 
 /// Why an order for `of` was not sent where the record could not say whether

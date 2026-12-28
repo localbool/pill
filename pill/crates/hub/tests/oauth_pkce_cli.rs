@@ -1716,6 +1716,20 @@ async fn cleared(node: &mut StandIn, slug: &str) {
     node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::SecretsCleared { cleared: vec![GA_ENV.into()] } })).await;
 }
 
+/// The machine wipes what a profile kept under `slug`, which it has no more:
+/// what it was handed there goes with the rest.
+async fn wiped(node: &mut StandIn, integration: &str, slug: &str) {
+    let order = loop {
+        match sent(node).await {
+            Sent::Order(order) => break order,
+            Sent::Closed(_) => {}
+            other => panic!("wiped: {other:?}"),
+        }
+    };
+    assert_eq!(order.op, IntegrationOp::ProfileWipe { integration_id: integration.into(), profile: slug.into() });
+    node.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None } })).await;
+}
+
 const LAPTOP: &str = "nod_01JD0000000000000000000002";
 const LAPTOP_KEY: &str = "the-key-of-the-laptop";
 
@@ -2012,7 +2026,7 @@ async fn credentials_cleared_renamed_or_lost_are_never_left_stale() {
 
     // ----------- renamed: gone under the old name, handed over under the new
     t.member.done("integration.profile_update", json!({ "profile": t.work, "slug": "site" }));
-    cleared(&mut t.studio, "work").await;
+    wiped(&mut t.studio, GA, "work").await;
     assert!(t.kept().is_some(), "still signed in");
     let asked = test(&t);
     assert_eq!(keeps(&mut t.studio, "site").await, credentials);
@@ -2022,7 +2036,7 @@ async fn credentials_cleared_renamed_or_lost_are_never_left_stale() {
 
     // --- opened as its access is taken away: handed over, but never opened
     t.member.done("integration.profile_update", json!({ "profile": t.work, "slug": "work" }));
-    cleared(&mut t.studio, "site").await;
+    wiped(&mut t.studio, GA, "site").await;
     t.studio.send(&open("s-3")).await;
     let (order, _) = offered(&mut t.studio, "work").await;
     t.member.done("integration.update", json!({ "connection": t.connection, "enabled": false }));
@@ -2086,23 +2100,24 @@ async fn a_sign_in_ended_while_it_is_finished_leaves_nothing_behind() {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         saved(&mut t.studio, &order).await;
-        // Taken back (and, removed, its folder wiped).
-        let mut wiped = what != "removed";
-        let mut gone = false;
-        while !(wiped && gone) {
+        // Taken back; or, removed or renamed, wiped with all its folder holds,
+        // after which nothing is asked for: the slug may be another's by then.
+        let mut emptied = !["removed", "renamed"].contains(&what);
+        let mut gone = !emptied;
+        while !(emptied && gone) {
             let order = match sent(&mut t.studio).await {
                 Sent::Order(order) => order,
                 Sent::Closed(_) => continue,
                 other => panic!("{what}: {other:?}"),
             };
             let result = match &order.op {
-                IntegrationOp::ProfileSecretClear { profile, keys, .. } if profile == "work" && keys == &[GA_ENV] => {
+                IntegrationOp::ProfileSecretClear { profile, keys, .. } if !gone && profile == "work" && keys == &[GA_ENV] => {
                     gone = true;
                     IntegrationResult::SecretsCleared { cleared: vec![GA_ENV.into()] }
                 }
                 IntegrationOp::ProfileWipe { .. } => {
-                    wiped = true;
-                    IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false }
+                    emptied = true;
+                    IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: false, left: None }
                 }
                 other => panic!("{what}: {other:?}"),
             };
@@ -2120,6 +2135,9 @@ async fn a_sign_in_ended_while_it_is_finished_leaves_nothing_behind() {
         if what != "removed" {
             assert_ne!(t.profile().await.auth_state, ProfileAuthState::Ok, "{what}");
             t.member.done(other, json!({ "profile": t.work, "slug": "work", "clear": ["node"] }));
+            if what == "renamed" {
+                wiped(&mut t.studio, GA, "site").await;
+            }
             t.member.done("integration.update", json!({ "connection": t.connection, "default_node": STUDIO }));
         }
     }
@@ -2171,6 +2189,9 @@ async fn a_level_lowered_while_a_code_is_traded_is_never_raised_again() {
         assert_eq!(w.profile().await.capability_tier, pill_proto::CapabilityTier::ReadOnly, "{what}: never raised");
         assert!(w.kept().is_none(), "{what}: nothing kept");
         assert!(w.hub.keys.test_secret("remote_mcp:@handed").is_none(), "{what}: nothing handed over");
+        if what == "renamed" {
+            wiped(w.node(), "zoho-cliq", "work").await;
+        }
         left_alone(w.node()).await;
     }
 }
@@ -2215,7 +2236,7 @@ async fn a_profile_on_no_machine_of_its_own_is_renamed_still_signed_in() {
     common::signed_in(&t.hub, &t.work).await;
 
     t.member.done("integration.profile_update", json!({ "profile": t.work, "slug": "site" }));
-    cleared(&mut t.studio, "work").await;
+    wiped(&mut t.studio, GA, "work").await;
     assert!(t.kept().is_some(), "still signed in");
     assert_eq!(t.profile().await.auth_state, ProfileAuthState::Ok);
     t.noted_until("the new name alone", |noted| noted.is_some_and(|noted| noted.contains("\"site\"") && !noted.contains("\"work\""))).await;
@@ -2367,7 +2388,8 @@ async fn a_machine_away_gives_its_credentials_back_when_it_returns() {
     tick.await.unwrap();
     t.nothing_noted().await;
 
-    // ----- its profile removed while it is away, and the hub restarted since
+    // ----- its profile removed while it is away, and the hub restarted since:
+    // wiped whole as it is back, and nothing asked for apart
     t.sign_in("work").await;
     let stand_in = on_line(&t.hub, LAPTOP, LAPTOP_KEY).await;
     std::mem::replace(&mut t.studio, stand_in).close().await;
@@ -2375,8 +2397,9 @@ async fn a_machine_away_gives_its_credentials_back_when_it_returns() {
     assert!(t.kept().is_none());
     t.noted_until("owed", |noted| noted.is_some_and(|noted| noted.contains("\"owed\":true"))).await;
     let mut t = t.restarted().await;
-    cleared(&mut t.studio, "work").await;
+    wiped(&mut t.studio, GA, "work").await;
     t.nothing_noted().await;
+    left_alone(&mut t.studio).await;
 }
 
 /// A sign-in kept without what its program needs is signed out, never

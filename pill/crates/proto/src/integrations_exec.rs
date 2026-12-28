@@ -4480,8 +4480,20 @@ pub enum IntegrationResult {
     LocalSigninCancelled { stopped: bool },
     /// The variables just forgotten (those it kept).
     SecretsCleared { cleared: Vec<String> },
-    /// What of a removed profile was there and is gone.
-    ProfileWiped { removed_secrets: bool, removed_profile_dir: bool },
+    /// A removed profile is gone, and what of it was there. `left`: what of
+    /// its files is still on the machine all the same, and where, in words
+    /// (moved out of a folder this user may not delete from, or a sign-in cut
+    /// short whose record does not read). Nothing under its name is, and a new
+    /// profile of that name starts clean: it is told to the owner, never waited
+    /// for. A refusal is for a profile that is, or may be, there still. A node
+    /// from before says such a rest as a refusal, and a hub from before passes
+    /// over the field.
+    ProfileWiped {
+        removed_secrets: bool,
+        removed_profile_dir: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        left: Option<String>,
+    },
     /// Threads' sessions purged now (or with none here to purge), and
     /// those deferred until their turn or live work ends.
     ThreadSessionsPurged { purged: Vec<crate::ThreadId>, deferred: Vec<crate::ThreadId> },

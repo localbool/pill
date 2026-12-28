@@ -1964,12 +1964,15 @@ it out never runs `gcloud`: Pill's copy goes, with the profile's folder and kept
 secrets, and the machine's own sign-in stays. Signed in again as the same
 account, it is marked still, for a new token is revoked with the old. Once it
 has signed in as another account, the shared one is taken out of the profile,
-then the mark, and its sign-out revokes as any does. No other built-in's
+the log SQLite keeps beside its database emptied, then the mark goes, and its
+sign-out revokes as any does. While another program reads that database its log
+cannot be emptied: the mark stays until the next sign-in. No other built-in's
 sign-out is held back this way.
 
 Where the machine is gone or silent before it says how an adoption went, the
 profile may have either sign-in: it is kept as not checked yet, under no
-account's name, until a check says.
+account's name, until a check says. Not where it was signed in another way
+meanwhile, or where the order was never sent.
 
 Only a hub that offers `feat:local_signin_adopt`
 asks, and only a machine whose Pill says `integration_local_signin_adopt`.
@@ -2522,6 +2525,31 @@ whole sign-in of its own flow, with the keys above:
   integration, never this one; where the catalog does not show it, nothing
   is recommended.
 - A manifest with only `flow` and `secrets` is drawn as it always was.
+
+### What a removed profile leaves
+
+A machine keeps a profile's folder and secrets under its slug, so a profile of
+the same slug added later must find nothing of the one before. The hub notes
+each machine a profile is used on before the first order that may leave anything
+there, and keeps that list across its own restarts.
+
+- **Removed, or its integration disconnected:** what it kept goes from every one
+  of those machines, the ones it was moved off included.
+- **Given another slug:** what it kept under the old one goes the same way. It
+  signs in again under the new one.
+- **Moved to another machine:** its sign-in stays on the machine it left until
+  the profile is removed. Nothing runs there under it any more, but for what ends
+  or asks after something it began there (a cloud session, a spend request).
+- **A machine away, or that refuses:** it is asked twice more, then the owner's
+  assistant is told, once for each integration and machine. Until that machine
+  says it is done, no order, trigger or MCP server of a profile added under that
+  slug starts there: its first one has the old sign-in wiped first, or is refused.
+- **A part the machine could not delete** (a program shut its user out of it, and
+  it was moved aside) is told to the owner's assistant and holds nobody up:
+  nothing of it is under the profile's name any more.
+
+Not covered: a machine a profile had left before the hub kept this list, and one
+that is no longer paired.
 
 ### Browser extensions
 
@@ -3966,5 +3994,6 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   access can be removed. A built-in's connection, or one of another tier,
   never is.
 - **Removing it** takes away its connection with every profile, access
-  and grant of it, and wipes each profile's secrets on its machine. The
-  package's own files stay where they are.
+  and grant of it, and wipes each profile's secrets on every machine it was
+  used on ([What a removed profile leaves](#what-a-removed-profile-leaves)).
+  The package's own files stay where they are.

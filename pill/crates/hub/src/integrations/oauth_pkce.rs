@@ -1394,8 +1394,8 @@ async fn keep(way: &WayIn, id: &str, flow: &CliFlow, kept: &RemoteMcpTokens, sco
     };
     // Its MCP server, where it is one: a session started under the sign-in
     // before is ended, and every thread's servers are worked out again.
+    super::profile_signed_in_again(way, &flow.integration_id, &row.id);
     if let Some(mcp) = way.mcp.get() {
-        mcp.profile_signed_in_again(&flow.integration_id, &row.id);
         mcp.refresh_soon();
     }
     if handed.is_err() {
@@ -1653,7 +1653,7 @@ async fn deliver(way: &WayIn, spot: &Spot, profile: &str, payload: &BTreeMap<Str
 async fn still_on(way: &WayIn, to: &Handing) -> Result<(), String> {
     let profile: IntegrationProfileId = to.profile.parse().map_err(|_| "the sign-in names no profile")?;
     let key = (to.spot.node.clone(), to.spot.integration.clone(), to.spot.slug.clone());
-    match way.record.read(move |store| super::profile_still_on(store, &key, &super::Planned::Profile(profile), false)).await {
+    match way.record.read(move |store| super::profile_still_on(store, &key, &super::Planned::Profile(profile), super::Errand::Setup)).await {
         Ok(true) => Ok(()),
         Ok(false) => Err("the machine could not be given the sign-in: that profile was removed, or moved to another machine".into()),
         Err(err) => Err(format!("the machine could not be given the sign-in: whether that profile was removed could not be read: {err}")),
@@ -1709,11 +1709,12 @@ enum Gave {
 /// Takes what was handed over back from the machine (a sign-in let go), all
 /// of `envs` in one order.
 ///
-/// It names no profile, unlike [`deliver`]: a removed one's is still owed
-/// where its wipe did not reach the machine, and refused by its id it never
-/// would be paid. A sign-in handed over since under the same slug is not taken
-/// with it: only what the list says is owed is asked for, under the spot's own
-/// lock ([`pay_back`]).
+/// It names no profile, unlike [`deliver`]: a moved one's is still owed on the
+/// machine it left, and refused by its id it never would be paid. Another
+/// profile's under the same slug is not taken with it: a removed one's debt
+/// ends with its wipe, before that other's first order ([`wiped`]), and only
+/// what the list still says is owed is asked for, under the spot's own lock
+/// ([`pay_back`]).
 async fn take_back(way: &WayIn, spot: &Spot, envs: &[String]) -> Gave {
     let Some(files) = way.files() else { return Gave::Away };
     let op = IntegrationOp::ProfileSecretClear { integration_id: spot.integration.clone(), profile: spot.slug.clone(), keys: envs.to_vec() };
@@ -1775,6 +1776,21 @@ async fn pay_back(way: &WayIn, spot: &Spot, envs: &[String], noted: bool) -> Gav
     let flows = &way.remote_mcp_oauth.cli;
     let lock = flows.ledger.at(spot);
     let _one = lock.lock().await;
+    // What a removed profile left there is wiped whole first, its debts with it
+    // ([`wiped`]): asked for after that, they would be taken from whoever has
+    // its slug by now.
+    if let Some(files) = way.files() {
+        let at = (spot.node.clone(), spot.integration.clone(), spot.slug.clone());
+        match crate::reads::built_on_heap(|| files.ensure_profile_clean(&at)).await {
+            Ok(false) => {}
+            Ok(true) => {
+                flows.forget_at(spot);
+                return Gave::Back;
+            }
+            Err(why) if why.is_transport() => return Gave::Away,
+            Err(why) => return Gave::Refused(why.into_message()),
+        }
+    }
     let mut envs = envs.to_vec();
     if noted {
         if let Ok(all) = flows.ledger.read(&way.keys) {
@@ -1792,6 +1808,21 @@ async fn pay_back(way: &WayIn, spot: &Spot, envs: &[String], noted: bool) -> Gav
         }
     }
     gave
+}
+
+/// A machine wiped all it kept under a slug `gone` had there: whatever it was
+/// handed for them went with it, let go of yet or not, and whatever it owed.
+/// Not what is to be handed over there now, which is another's.
+pub(crate) fn wiped(way: &WayIn, (node, integration, slug): &crate::files::ProfileOnNode, gone: &[String]) {
+    let spot = Spot { integration: integration.clone(), slug: slug.clone(), node: node.clone() };
+    let paid = way.remote_mcp_oauth.cli.ledger.change(&way.keys, way.clock.now(), |all| {
+        all.retain(|kept| kept.place.spot() != spot || !gone.contains(&kept.profile));
+        let owed: Vec<Place> = all.iter().filter(|kept| kept.owed && kept.place.spot() == spot).map(|kept| kept.place.clone()).collect();
+        owed.iter().for_each(|place| handed::paid(all, place));
+    });
+    if let Err(err) = paid {
+        eprintln!("pill-hub: that a wiped machine owes no sign-in any more could not be noted: {err}");
+    }
 }
 
 /// Each debt asked for, every machine at once: what each said.
@@ -2438,12 +2469,23 @@ pub(crate) async fn may_move(way: &WayIn, moving: Moving) -> Vec<(IntegrationPro
     moves
 }
 
-/// An update that may move `profiles` ([`may_move`]), applied, then each
-/// settled where it is now ([`settle_moves`]).
-pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, profiles: Vec<(IntegrationProfileId, bool)>) -> Result<Applied, Rejected> {
+/// An update that may move `profiles` ([`may_move`]), or that leaves `renaming`
+/// under an old slug ([`super::renaming`]), applied, then settled
+/// ([`settle_changed`]).
+pub(crate) async fn apply_move(way: &WayIn, envelope: Envelope, profiles: Vec<(IntegrationProfileId, bool)>, renaming: Vec<super::WipeTarget>) -> Result<Applied, Rejected> {
     let applied = way.apply_now(envelope).await?;
-    settle_moves(way, &applied, profiles).await;
+    settle_changed(way, &applied, profiles, renaming).await;
     Ok(applied)
+}
+
+/// What an update `applied` left: each of `profiles` settled where it is now
+/// ([`settle_moves`]), and what is under an old slug wiped. That is known to be
+/// wiped still before anything is asked back from under it, so a machine is
+/// asked to wipe it, whole, and for nothing after.
+pub(crate) async fn settle_changed(way: &WayIn, applied: &Applied, profiles: Vec<(IntegrationProfileId, bool)>, renaming: Vec<super::WipeTarget>) {
+    let renamed = super::renamed(way, applied, renaming).await;
+    settle_moves(way, applied, profiles).await;
+    super::spawn_renamed_wipes(way, renamed);
 }
 
 /// Each of `profiles` ([`may_move`]) settled where the update `applied` left

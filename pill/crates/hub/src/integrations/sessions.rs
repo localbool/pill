@@ -2388,12 +2388,16 @@ async fn cli_stop(way: &WayIn, session: &IntegrationSessionRow, integration: &st
     let planned = session.profile_id.clone().map_or(super::Planned::Unconnected, super::Planned::Profile);
     let id = session.profile_id.clone();
     let profile = way.record.read(move |store| Ok(id.map(|id| store.find::<IntegrationProfileRow>(id.as_str())).transpose()?.flatten())).await.map_err(|err| err.to_string())?;
+    // Not even looked for under `default`, where another's wipe may be waiting.
+    if profile.is_none() && session.profile_id.is_some() {
+        return Err(planned.gone().into());
+    }
     let slug = profile.as_ref().map_or_else(|| pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     let run = super::plan_profile(&entry, profile.as_ref(), super::plan_run_for_tier(&entry, &slug, CapabilityTier::Standard, argv)?)?;
     let files = way.files().ok_or("the hub is still starting: retry")?;
     const RUN_MS: u64 = 60_000;
     let op = IntegrationOp::Exec { run, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
-    match files.integration_planned(&node, &planned, op, Duration::from_millis(RUN_MS) + super::ANSWER_GRACE).await? {
+    match files.integration_finishing(&node, &planned, op, Duration::from_millis(RUN_MS) + super::ANSWER_GRACE).await? {
         IntegrationResult::Ran(out) if out.exit_code == Some(0) => Ok(Teardown::Stopped),
         IntegrationResult::Ran(out) => {
             let said = format!("{} {}", out.stderr, out.stdout);

@@ -1593,6 +1593,13 @@ impl WayIn {
         if matches!(envelope.command, Command::IntegrationProfileUpdate(_) | Command::IntegrationUpdate(_)) {
             built_on_heap(|| self.mark_moves_unchecked(&mut envelope.command)).await?;
         }
+        // A profile given another slug: what it leaves on its machines under
+        // the old one is noted, and wiped once it is renamed, as a removed
+        // one's is.
+        let renaming = match &envelope.command {
+            Command::IntegrationProfileUpdate(update) if update.slug.is_some() => built_on_heap(|| crate::integrations::renaming(self, &envelope.command)).await,
+            _ => Vec::new(),
+        };
         // A profile whose sign-in the hub hands its machine, moved to
         // another one, renamed or given another way in: where it is signed
         // in is noted before it moves.
@@ -1617,9 +1624,7 @@ impl WayIn {
                     // The same update may move it as well: whatever sign-in
                     // it still has then (its level raised, or as it was) is
                     // settled as any other moved.
-                    if !moving.is_empty() {
-                        built_on_heap(|| crate::integrations::oauth_pkce::settle_moves(self, &applied, moving)).await;
-                    }
+                    built_on_heap(|| crate::integrations::oauth_pkce::settle_changed(self, &applied, moving, renaming)).await;
                     return Ok(Applying::Answered(Box::new(applied)));
                 }
             }
@@ -1628,7 +1633,7 @@ impl WayIn {
         // left, never copied to the next; renamed, it is taken back from
         // under its old name.
         if !moving.is_empty() {
-            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, moving)).await.map(|done| Applying::Answered(Box::new(done)));
+            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, moving, renaming)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // A profile's values changed: where they name another hosted server
         // than the one it is signed in at, it is said to be signed out as
@@ -1640,21 +1645,26 @@ impl WayIn {
                 if matches!(applied.output, pill_proto::Output::Done) {
                     built_on_heap(|| crate::remote_mcp_oauth::signed_out_by_move(self, profile)).await;
                 }
+                built_on_heap(|| crate::integrations::oauth_pkce::settle_changed(self, &applied, Vec::new(), renaming)).await;
                 return Ok(Applying::Answered(Box::new(applied)));
             }
+        }
+        if !renaming.is_empty() {
+            return built_on_heap(|| crate::integrations::oauth_pkce::apply_move(self, envelope, Vec::new(), renaming)).await.map(|done| Applying::Answered(Box::new(done)));
         }
         // A profile removed, or a connection with its profiles: once kept,
         // each profile's secrets and folder are wiped off its machine (best
         // effort), so a profile of the same slug added later starts clean.
         if matches!(envelope.command, Command::IntegrationProfileRemove(_) | Command::IntegrationDisconnect(_)) {
             let command = envelope.command.clone();
+            let used = self.files().map(|files| files.used_places()).unwrap_or_default();
             // On the heap: the read was `apply`'s largest await (`future_sizes`).
             // Read both wipe targets and hosted MCP sign-ins (Bridge 2) in one
             // snapshot so `apply` never holds a second `Command` across an await.
             let (targets, sign_ins, scope) = built_on_heap(|| {
                 self.record.read(move |store| {
                     Ok((
-                        crate::integrations::wipe_targets(store, &command).unwrap_or_default(),
+                        crate::integrations::wipe_targets(store, &command, &used).unwrap_or_default(),
                         crate::remote_mcp_oauth::sign_in_keys(store, &command).unwrap_or_default(),
                         crate::retention::scope_of(store, &command).map(Box::new),
                     ))

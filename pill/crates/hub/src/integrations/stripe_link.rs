@@ -1411,7 +1411,7 @@ struct Checked {
 async fn look(way: &WayIn, profile: Option<&IntegrationProfileRow>, planned: &Planned, node: &NodeId, id: &str) -> Result<SpendRequest, String> {
     let entry = way.custom_plugins.for_agents().get(INTEGRATION).cloned().ok_or("Stripe Link is not in the catalog")?;
     let argv: Vec<String> = ["spend-request", "retrieve", id, "--format", "json"].iter().map(|w| (*w).to_owned()).collect();
-    let out = run(way, &entry, profile, planned, node, CapabilityTier::ReadOnly, &argv).await?;
+    let out = run(way, &entry, profile, On { planned, node, follows: true }, CapabilityTier::ReadOnly, &argv).await?;
     if out.exit_code != Some(0) {
         return Err("the check did not run".into());
     }
@@ -1556,7 +1556,7 @@ enum AtLink {
 async fn cancel_at_link(way: &WayIn, entry: &Entry, profile: Option<&IntegrationProfileRow>, planned: &Planned, node: &NodeId, id: &str) -> AtLink {
     let ended = |request: &SpendRequest| request.id == id && spend_settles(&request.status) == Some(false);
     let words = |call: &str| -> Vec<String> { ["spend-request", call, id, "--format", "json"].iter().map(|w| (*w).to_owned()).collect() };
-    match run(way, entry, profile, planned, node, CapabilityTier::Standard, &words("cancel")).await {
+    match run(way, entry, profile, On { planned, node, follows: true }, CapabilityTier::Standard, &words("cancel")).await {
         Ok(out) if out.exit_code == Some(0) => {
             if let Some(request) = spend_request(&out.stdout).filter(ended) {
                 return AtLink::Ended(request.status);
@@ -1568,7 +1568,7 @@ async fn cancel_at_link(way: &WayIn, entry: &Entry, profile: Option<&Integration
             return AtLink::Unknown;
         }
     }
-    let looked = run(way, entry, profile, planned, node, CapabilityTier::ReadOnly, &words("retrieve")).await.ok().filter(|out| out.exit_code == Some(0)).and_then(|out| spend_request(&out.stdout));
+    let looked = run(way, entry, profile, On { planned, node, follows: true }, CapabilityTier::ReadOnly, &words("retrieve")).await.ok().filter(|out| out.exit_code == Some(0)).and_then(|out| spend_request(&out.stdout));
     match looked {
         Some(request) if ended(&request) => AtLink::Ended(request.status),
         Some(request) if request.id == id && outward_status(&request.status) == OutwardActionStatus::Resolved => AtLink::WentAhead,
@@ -1628,14 +1628,27 @@ async fn denial_to_ask(way: &WayIn, ask: &AskId, id: &str, at: &AtLink) {
     }
 }
 
+/// Where a run goes.
+#[derive(Clone, Copy)]
+struct On<'a> {
+    planned: &'a Planned,
+    node: &'a NodeId,
+    /// It is about a spend request made there before: asked after, or
+    /// cancelled, on the machine whose sign-in made it, though its profile has
+    /// moved to another since.
+    follows: bool,
+}
+
 /// One run of Stripe Link on a profile's machine at `tier`, as planned for
 /// a thread's call: its output, scrubbed there.
-async fn run(way: &WayIn, entry: &Entry, profile: Option<&IntegrationProfileRow>, planned: &Planned, node: &NodeId, tier: CapabilityTier, argv: &[String]) -> Result<IntegrationRunOutput, String> {
+async fn run(way: &WayIn, entry: &Entry, profile: Option<&IntegrationProfileRow>, On { planned, node, follows }: On<'_>, tier: CapabilityTier, argv: &[String]) -> Result<IntegrationRunOutput, String> {
     let slug = profile.map_or_else(|| pill_proto::integrations_exec::DEFAULT_PROFILE.to_owned(), |p| p.slug.clone());
     let spec = plan_profile(entry, profile, plan_run_for_tier(entry, &slug, tier, argv)?)?;
     let files = way.files().ok_or("the hub is still starting: retry")?;
     let op = IntegrationOp::Exec { run: spec, timeout_ms: RUN_MS, max_output_bytes: EXEC_OUTPUT_DEFAULT, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
-    match files.integration_planned(node, planned, op, Duration::from_millis(RUN_MS) + ANSWER_GRACE).await? {
+    let within = Duration::from_millis(RUN_MS) + ANSWER_GRACE;
+    let answered = if follows { files.integration_finishing(node, planned, op, within).await? } else { files.integration_planned(node, planned, op, within).await? };
+    match answered {
         IntegrationResult::Ran(out) => Ok(out),
         IntegrationResult::Refused { reason } => Err(reason),
         other => Err(format!("the machine answered something else: {}", kind(&other))),
@@ -1684,7 +1697,7 @@ async fn profile_wallet(way: &WayIn, entry: &Entry, connection: Option<&Integrat
             None => ("offline", Some("no machine keeps this Link account".to_owned()), Vec::new()),
             Some(node) => {
                 let argv: Vec<String> = ["payment-methods", "list", "--format", "json"].iter().map(|w| (*w).to_owned()).collect();
-                match run(way, entry, Some(row), &Planned::Profile(row.id.clone()), &node, CapabilityTier::Admin, &argv).await {
+                match run(way, entry, Some(row), On { planned: &Planned::Profile(row.id.clone()), node: &node, follows: false }, CapabilityTier::Admin, &argv).await {
                     Err(why) if why.contains(" is away") => ("offline", None, Vec::new()),
                     Err(why) => ("error", plain(Some(&why.chars().take(ERROR_MOST).collect::<String>()), ERROR_MOST), Vec::new()),
                     Ok(ran) if ran.exit_code != Some(0) && signed_out(&ran) => ("expired", None, Vec::new()),
@@ -1802,7 +1815,7 @@ async fn wallet_update(way: &WayIn, actor: &Actor, args: &Value) -> Result<Appli
         Some(_) => return Err(Rejected::invalid("`is_default` is true or false")),
     };
     let argv = update_argv(&id, nickname.as_deref(), is_default)?;
-    let ran = run(way, &target.entry, Some(&row), &Planned::Profile(row.id.clone()), &target.node, CapabilityTier::Admin, &argv).await.map_err(|error| Rejected::Failed { error })?;
+    let ran = run(way, &target.entry, Some(&row), On { planned: &target.planned, node: &target.node, follows: false }, CapabilityTier::Admin, &argv).await.map_err(|error| Rejected::Failed { error })?;
     if ran.exit_code != Some(0) {
         return Err(Rejected::Failed { error: error_of(&ran) });
     }

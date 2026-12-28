@@ -487,7 +487,7 @@ async fn a_trigger_waits_for_the_wipe_of_the_profile_that_had_its_name() {
         .await;
     eventually(&s.hub, "it says what it waits for", || waits(&mut s.member, "a removed profile's sign-in is still on its machine")).await;
     nothing_like(&mut studio, "sent before the machine answered", Duration::from_millis(500), |frame| matches!(frame, HubFrame::RoutineWatchSync(sync) if names(sync, &id))).await;
-    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: ordered.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true } })).await;
+    studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: ordered.id, result: IntegrationResult::ProfileWiped { removed_secrets: true, removed_profile_dir: true, left: None } })).await;
     let sync = sync_where(&mut studio, "the trigger, once it is wiped", |sync| names(sync, &id)).await;
     assert_eq!(spec_in(&sync, &id).integration.unwrap().run.profile, "work");
 }
