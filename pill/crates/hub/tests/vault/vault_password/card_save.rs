@@ -264,7 +264,7 @@ async fn a_part_that_is_no_spend_of_it_opens_no_grant() {
     let mut node = machine(&h).await;
     let mut agent = h.thread(&thread);
     let within = json!({ "amount_minor": 100, "currency": "EUR" });
-    let how = json!({ "id": "how", "kind": "choice", "question": "Which way?", "options": [{ "id": "file", "label": "Keep it on file" }, { "id": "later", "label": "Not now" }] });
+    let how = json!({ "id": "how", "kind": "choice", "question": "Which way?", "options": [{ "id": "file", "label": "Keep it on file", "consequence": "The plan goes on." }, { "id": "later", "label": "Not now", "consequence": "The workspace stops." }] });
     let asked_if = |option: &str| over(save(), json!({ "when": { "selected": { "part": "how", "option": option } } }));
     let choose = |ask: String, option: &'static str| {
         let h = &h;
