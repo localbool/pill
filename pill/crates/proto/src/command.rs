@@ -10605,7 +10605,7 @@ mod tests {
             ("fleet", vec!["update_start", "update_pause", "update_resume", "update_cancel"]),
             ("usage", vec!["set_settings"]),
             ("member", vec!["rename", "seen", "whats_new_seen", "mark_in_app_read", "set_ui_prefs", "set_notification_prefs"]),
-            ("device", vec!["pair", "rename", "revoke", "pair_link", "approve_pairing", "deny_pairing", "set_push_meta"]),
+            ("device", vec!["pair", "rename", "set_node", "revoke", "pair_link", "approve_pairing", "deny_pairing", "set_push_meta"]),
             // The vault (VC-1): typed secrets, card grants, safe use and
             // one-use secret forms.
             ("secret", vec!["save", "delete", "set_policy", "store", "restore_version", "set_owner", "intake_link", "totp_code", "card_fill", "login_fill"]),
@@ -10796,7 +10796,8 @@ mod tests {
         // `node.spotlight_configure` and `node.spotlight_refresh` (+2, a
         // Mac's Spotlight exclusions).
         // `thread.queued_clear` (+1, several queued messages cancelled at once).
-        assert_eq!(wanted.len(), 484);
+        // `device.set_node` (+1, a device linked to the machine it runs on).
+        assert_eq!(wanted.len(), 485);
         let have: Vec<String> = registry()
             .iter()
             .filter(|spec| !spec.name.starts_with("hub."))
