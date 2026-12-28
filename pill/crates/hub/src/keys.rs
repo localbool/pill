@@ -231,8 +231,9 @@ pub struct Keys {
     /// pill-router's) is never locked. What is read and written in one
     /// transaction of `keys.db` (an agent's write, an earlier version put
     /// back) needs none for the key, which is changed in one too, before it
-    /// or after; those and the owner's own (`secret.save`, `secret.delete`,
-    /// `secret.set_owner`) read it for the move's sake alone
+    /// or after; those, the owner's own (`secret.save`, `secret.delete`,
+    /// `secret.set_owner`, `pill-hub secret`), a secret form's, and a password
+    /// manager's sync read it for the move's sake alone
     /// ([`crate::way_in::WayIn::vault_writing`]).
     /// Never taken by what may run under it (a yes finished as an ask is
     /// answered): it would wait for itself behind a change of the key.

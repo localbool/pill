@@ -170,7 +170,7 @@ pub(crate) async fn links_for(way: &WayIn, channel: &str, to: &ChannelAddress, t
         let ticket: Ticket = serde_json::from_str(&spec).map_err(|_| NO_GOOD)?;
         let Some(ask) = ticket.ask.filter(|_| ticket.mode == SecretIntakeMode::CardApprove) else { return Err(NO_GOOD.into()) };
         let Some(waiting) = super::app::waiting(way, &cards, &ask).await? else {
-            super::burn_links(way, &ask);
+            super::burn_links(way, &ask).await;
             return Err(NO_GOOD.into());
         };
         if waiting.row.to.as_ref().is_some_and(|to| *to != owner) {

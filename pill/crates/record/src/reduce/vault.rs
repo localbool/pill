@@ -235,8 +235,8 @@ pub(crate) fn source_update(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceUpd
     Ok(Output::VaultSourceKept { id })
 }
 
-/// `vault.source_delete`: the source's row goes (its credential and items
-/// are let go by the hub first).
+/// `vault.source_delete`: the source's row goes first (the hub lets go of its
+/// credential, items and write-backs once this is recorded).
 pub(crate) fn source_delete(ctx: &mut Ctx, a: &pill_proto::vault::VaultSourceDelete) -> R<Output> {
     sources_owner_only(ctx)?;
     let mut row: Workspace = ctx.need(WORKSPACE_KEY)?;

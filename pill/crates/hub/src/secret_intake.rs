@@ -257,12 +257,12 @@ impl Intake {
         };
         let way = &self.way;
         let Some(ask) = &ticket.ask else { return SecretIntakeReply::refused(EXPIRED) };
-        let over = || {
-            crate::cards::burn_links(way, ask);
+        let over = || async {
+            crate::cards::burn_links(way, ask).await;
             SecretIntakeReply::refused(HANDLED)
         };
         if !way.cards_enabled() {
-            return over();
+            return over().await;
         }
         let unread = |why: String| {
             eprintln!("pill-hub: a card share's form for {ask} was not read: {why}");
@@ -274,14 +274,14 @@ impl Intake {
         };
         let found = match crate::cards::app::waiting(way, &cards, ask).await {
             Ok(Some(found)) => found,
-            Ok(None) => return over(),
+            Ok(None) => return over().await,
             Err(why) => return unread(why),
         };
         // Sealed since its link was made, whoever made it: answered in the
         // app, as none is sent for it either (`approve_link::links_for`).
         match crate::cards::approve_link::walled(way, &found.row).await {
             Ok(false) => {}
-            Ok(true) => return over(),
+            Ok(true) => return over().await,
             Err(why) => return unread(why),
         }
         let spec = self.card_spec(ticket, digest, expires_at, &found).await;
@@ -318,7 +318,7 @@ impl Intake {
             // it may be tried again, for as long as its link is good.
             return match crate::cards::app::waiting(way, &cards, ask).await {
                 Ok(Some(_)) if way.keys.intake_spec(digest, way.clock.now()).is_some() => again(why),
-                Ok(_) => over(),
+                Ok(_) => over().await,
                 Err(why) => unread(why),
             };
         }
@@ -391,6 +391,12 @@ impl Intake {
     /// [`VAULT_UNLOCK_TRIES_MOST`] wrong passwords; each try is counted
     /// before its password is checked, so tries sent at once get no more.
     /// `ticket` is brought up to its item as it is now.
+    ///
+    /// Each of these is written only while the vault may be: a hub being
+    /// copied for its move, or moved, refuses the form before a try is
+    /// counted. The password is checked in between with nothing held, or a
+    /// move would wait for the hash: one that starts meanwhile finds that try
+    /// counted, and the link otherwise as good as it was.
     async fn unlock(&self, ticket: &mut Ticket, digest: &str, deny: bool, recovery: bool, raw: Zeroizing<String>) -> Result<SecretIntakeKept, NotUnlocked> {
         let (Some(ask), Some(part)) = (ticket.ask.clone(), ticket.part.clone()) else { return Err(NotUnlocked::Untold(EXPIRED.into())) };
         let (ask, part) = (&ask, &part);
@@ -418,9 +424,12 @@ impl Intake {
         let member = self.owner().await?;
         let id = format!("vault-unlock:{digest}");
         let kept = |unlocked_until, denied| SecretIntakeKept { name: ticket.name.clone(), kind: ticket.kind, label: ticket.label.clone(), meta: None, unlocked_until, denied, recovery_key: None };
-        let burnt = || way.keys.burn_intake_token(digest, way.clock.now()).and_then(|spent| spent.map(|_| ()).ok_or_else(|| EXPIRED.to_owned()));
+        let burnt = || async {
+            let _writing = way.vault_writing().await.map_err(|rejected| said(&rejected))?;
+            way.keys.burn_intake_token(digest, way.clock.now())?.map(drop).ok_or_else(|| EXPIRED.to_owned())
+        };
         if deny {
-            burnt()?;
+            burnt().await?;
             way.vault_unlock_denied(id, member, &target, "a secret form").await.map_err(|rejected| said(&rejected))?;
             return Ok(kept(None, true));
         }
@@ -428,23 +437,30 @@ impl Intake {
             return Err("type the Vault password".to_owned().into());
         }
         let now = way.clock.now();
-        let Some(left) = way.keys.intake_try(digest, VAULT_UNLOCK_TRIES_MOST, now)? else { return Err(EXPIRED.to_owned().into()) };
+        let tried = {
+            let _writing = way.vault_writing().await.map_err(|rejected| said(&rejected))?;
+            way.keys.intake_try(digest, VAULT_UNLOCK_TRIES_MOST, now)?
+        };
+        let Some(left) = tried else { return Err(EXPIRED.to_owned().into()) };
         let proof = if recovery { Proof::Recovery(raw) } else { Proof::Password(raw) };
         let opened = match way.keys.vault_open(proof, now).await {
             Ok(opened) => opened,
             Err(why @ NotOpened::Wrong { .. }) => {
                 if left == 0 {
-                    let _ = burnt();
+                    // Refused by a move, it is as used up: no try is left.
+                    let _ = burnt().await;
                     return Err(format!("{}: this link is used up; ask for a new one", why.said()).into());
                 }
                 return Err(format!("{}: {left} {} left", why.said(), if left == 1 { "try" } else { "tries" }).into());
             }
             Err(why) => {
-                way.keys.intake_try_back(digest);
+                if let Ok(_writing) = way.vault_writing().await {
+                    way.keys.intake_try_back(digest);
+                }
                 return Err(why.said().into());
             }
         };
-        burnt()?;
+        burnt().await?;
         let until = way.vault_unlock_given(id, member, &target, opened).await.map_err(|rejected| said(&rejected))?;
         Ok(kept(Some(until), false))
     }
@@ -460,8 +476,13 @@ impl Intake {
         crate::keys::vault_lock::password_ok(&raw)?;
         self.way.vault_password_offered().map_err(|rejected| said(&rejected))?;
         self.way.vault_password_settable().map_err(|rejected| said(&rejected))?;
-        if self.way.keys.burn_intake_token(digest, self.way.clock.now())?.is_none() {
-            return Err(EXPIRED.into());
+        {
+            // Let go before the password is set, which waits for every one
+            // that holds it.
+            let _writing = self.way.vault_writing().await.map_err(|rejected| said(&rejected))?;
+            if self.way.keys.burn_intake_token(digest, self.way.clock.now())?.is_none() {
+                return Err(EXPIRED.into());
+            }
         }
         let recovery_key = self.way.vault_password_set(raw, crate::vault_unlock::TypedIn::Link).await.map_err(|rejected| said(&rejected))?.recovery_key;
         Ok(SecretIntakeKept { name: "vault-password".into(), kind: Default::default(), label: None, meta: None, unlocked_until: None, denied: false, recovery_key: Some(recovery_key) })
@@ -495,11 +516,17 @@ impl Intake {
             }
         }
         let now = self.way.clock.now();
-        if keys.burn_intake_token(digest, now)?.is_none() {
-            return Err(EXPIRED.into());
-        }
+        // Spent only while the vault may be written: a hub being copied for
+        // its move, or moved, refuses the form with its link still good.
+        let burnt = || keys.burn_intake_token(digest, now).and_then(|spent| spent.map(drop).ok_or_else(|| EXPIRED.to_owned()));
         match (&ticket.ask, &ticket.part) {
             (Some(ask), Some(part)) => {
+                {
+                    // Let go before the answer, which takes it itself: a move
+                    // that starts in between refuses it, the link used up.
+                    let _writing = self.way.vault_writing().await.map_err(|why| said(&why))?;
+                    burnt()?;
+                }
                 let member = match &ticket.minted_by {
                     Some(member) => member.clone(),
                     None => self.owner().await?,
@@ -534,7 +561,15 @@ impl Intake {
             _ => {
                 let owner = ticket.owner();
                 let kept = async {
+                    let _writing = self.way.vault_writing().await.map_err(|why| said(&why))?;
+                    // Taken since it was looked at above.
+                    if keys.secret_kept(&name) {
+                        return Ok(None);
+                    }
                     self.way.stale_policy_dropped(&name).await.map_err(|why| said(&why))?;
+                    // Last, once nothing else can refuse it: a move that
+                    // begins before here leaves the link good.
+                    burnt()?;
                     keys.put_typed_secret(&name, &parsed.value, now, Some(&owner), &parsed.typed, true)
                 };
                 let kept = self.way.one_secret(&name, Box::pin(kept)).await?;

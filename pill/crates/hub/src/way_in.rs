@@ -1132,8 +1132,9 @@ impl WayIn {
         drop(ask);
         // Until the record takes the answer the vault's key stays the one a
         // locked item is put back under should it refuse, and a hub move
-        // copies nothing of a write that may be put back.
-        let mut same_key = Some(self.keys.vault_rekey.read().await);
+        // copies nothing of a write that may be put back. One that is being
+        // copied already, or has moved, is written nothing.
+        let same_key = self.vault_writing().await?;
         // One kept that does not open is never written over, nor handed on.
         // One the Vault password locks is no sign-in (none is ever locked):
         // it is picked by its name, or written over, with nothing opened.
@@ -1234,28 +1235,34 @@ impl WayIn {
         // the answer lends is read back from it (`kept_secret_answers`), not
         // from the ask's project as a later move re-files it.
         answer.value = pill_proto::AnswerValue::kept_how_for(name.clone(), how, reach.filed_project);
+        let put_back = || {
+            if let Some(before) = &undo {
+                self.put_back(&name, before);
+            }
+        };
         // As `apply_now`, but for the vault's key let go once the record took
         // the answer: what follows (a yes of the same ask finished) may wait
-        // on a machine for half a minute. Kept to the end only where a locked
-        // row may still be put back; any other goes back under whatever key
-        // there is by then.
+        // on a machine for half a minute. The secret is the answer's by then,
+        // so it stands whatever comes of that; only an answer the record did
+        // not take now has it put back, with the key still held.
         let applied = match self.settle(envelope).await {
-            Ok(Settling::Answered(held)) => Ok(*held),
+            Ok(Settling::Answered(held)) => return Ok(*held),
             Ok(Settling::Settled(settled)) => match self.record_and_after(*settled).await {
-                Ok(taken) => {
-                    if taken.3.is_ok() && !undo.as_ref().is_some_and(Before::locked) {
-                        drop(same_key.take());
+                Ok(taken) if taken.3.is_ok() => {
+                    // Taken before, with what that try kept.
+                    if taken.3.as_ref().is_ok_and(|done| done.replayed) {
+                        put_back();
                     }
-                    self.after_taken(taken).await
+                    drop(same_key);
+                    return self.after_taken(taken).await;
                 }
+                Ok(taken) => self.after_taken(taken).await,
                 Err(refused) => Err(refused),
             },
             Err(refused) => Err(refused),
         };
         if applied.is_err() {
-            if let Some(before) = undo {
-                self.put_back(&name, &before);
-            }
+            put_back();
         }
         applied
     }
@@ -1277,7 +1284,7 @@ impl WayIn {
     /// is the hub's own, and the address pill-router's was given for, are as
     /// they were too: a secret the member kept is never left marked as the
     /// hub's, which would let it go once no row named it.
-    fn put_back(&self, name: &str, before: &Before) {
+    pub(crate) fn put_back(&self, name: &str, before: &Before) {
         if let Err(err) = self.keys.undo_write(name, before) {
             eprintln!("pill-hub: the secret `{name}` could not be put back as it was: {err}");
         }
@@ -14226,20 +14233,23 @@ mod staged_sweeps {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// SEC-7A Review 2: an answer lets go of the vault's key once the record
-    /// took it, though a yes of the same ask is still being finished (a
-    /// machine may take half a minute to), so a change of the Vault password
-    /// never waits for that; only one that wrote over a locked item keeps it
-    /// to the end, as it may still put that row back.
+    /// SEC-7A Review 2 and #84908 P2-3: an answer lets go of the vault's key
+    /// once the record took it, though a yes of the same ask is still being
+    /// finished (a machine may take half a minute to), so neither a change of
+    /// the Vault password nor a hub's move waits for that, whatever it wrote
+    /// over. Its secret is the answer's from then on: it stands though that
+    /// yes fails.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn an_answer_holds_the_vaults_key_through_what_follows_only_over_a_locked_item() {
+    async fn an_answer_the_record_took_lets_the_vaults_key_go_and_keeps_its_secret() {
         #[derive(Clone, Copy, Debug, PartialEq)]
         enum Kept {
             Nothing,
             Open,
             Locked,
+            /// Under a name of the member's own, which nothing sweeps.
+            Own,
         }
-        for kept in [Kept::Nothing, Kept::Open, Kept::Locked] {
+        for kept in [Kept::Nothing, Kept::Open, Kept::Locked, Kept::Own] {
             let dir = std::env::temp_dir().join(format!("pill-way-in-rekey-{kept:?}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
@@ -14266,10 +14276,18 @@ mod staged_sweeps {
             let worker = Actor::Thread { thread: thread.parse().unwrap() };
             let raised = record(&worker, "integration.profile_secret_set", json!({ "integration_id": "aws", "profile_id": profile, "field": "secret_access_key" })).await;
             let pill_proto::Output::Raised { ask } = raised else { panic!("{raised:?}") };
-            let (secret, name) = ask.parts.iter().find_map(|part| match &part.spec {
+            let (secret, mut name) = ask.parts.iter().find_map(|part| match &part.spec {
                 pill_proto::PartSpec::Secret { name, .. } => Some((part.id.clone(), name.clone())),
                 _ => None,
             }).expect("a secret part");
+            if kept == Kept::Own {
+                // No setting's ask asks for such a name: written so by hand.
+                name = "team-key".to_owned();
+                let at = ask.parts.iter().position(|part| part.id == secret).unwrap();
+                let db = rusqlite::Connection::open(hub.config.record_path()).unwrap();
+                db.busy_timeout(Duration::from_secs(10)).unwrap();
+                assert_eq!(db.execute("UPDATE r_ask SET body = json_set(body, ?1, ?2) WHERE id = ?3", rusqlite::params![format!("$.parts[{at}].spec.name"), name, ask.id.as_str()]).unwrap(), 1);
+            }
             let change = ask.parts.iter().find(|part| part.id != secret).expect("the change").id.clone();
             record(&member, "ask.answer", json!({ "ask": ask.id, "part": change, "value": { "kind": "yes" } })).await;
             if kept != Kept::Nothing {
@@ -14301,15 +14319,14 @@ mod staged_sweeps {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
             assert!(taken, "the record took the answer: {kept:?}");
-            if kept == Kept::Locked {
-                assert!(tokio::time::timeout(Duration::from_millis(500), hub.keys.vault_rekey.write()).await.is_err(), "a locked row may still be put back");
-            } else {
-                drop(tokio::time::timeout(Duration::from_secs(10), hub.keys.vault_rekey.write()).await.unwrap_or_else(|_| panic!("held through what follows: {kept:?}")));
-            }
+            drop(tokio::time::timeout(Duration::from_secs(10), hub.keys.vault_rekey.write()).await.unwrap_or_else(|_| panic!("held through what follows: {kept:?}")));
             assert!(!asked.is_finished(), "the premise: its yes is still being finished: {kept:?}");
             drop(slow);
-            let _ = tokio::time::timeout(Duration::from_secs(60), asked).await.expect("finished").unwrap();
-            drop(tokio::time::timeout(Duration::from_secs(10), hub.keys.vault_rekey.write()).await.expect("let go once settled"));
+            let finished = tokio::time::timeout(Duration::from_secs(60), asked).await.expect("finished").unwrap();
+            if kept == Kept::Own {
+                assert!(finished.is_err(), "the premise: its yes could not be done: {finished:?}");
+                assert_eq!(hub.keys.secret(&name).expect("kept").0, "pasted-now-0123456789", "the record says it was given");
+            }
             hub.stop().await;
             let _ = std::fs::remove_dir_all(&dir);
         }

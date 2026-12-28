@@ -1886,7 +1886,7 @@ async fn withdraw_waiting(way: &WayIn, cards: &Cards, caller: &Caller, digest: &
                 way.send(Actor::Thread { thread: caller.thread.clone() }, None, "ask.withdraw", withdraw, Vec::new())
                     .await
                     .map_err(|why| format!("{ask} for this same share could not be withdrawn ({why}): if it was just answered, call again with `approval: \"{ask}\"`"))?;
-                burn_links(way, &ask);
+                burn_links(way, &ask).await;
                 over.push(ask);
             }
             // Withdrawn as an earlier try opened, whose write then failed.
@@ -1926,7 +1926,7 @@ async fn withdraw_others(way: &WayIn, cards: &Cards, caller: &Caller, digest: &s
                 eprintln!("pill-hub: cards: {other}, for a share {ask} decided, was not withdrawn: {why}");
                 continue;
             }
-            burn_links(way, &other);
+            burn_links(way, &other).await;
         } else if row.state != AskState::Withdrawn {
             continue;
         }
@@ -2060,7 +2060,7 @@ pub fn listen(way: &Arc<WayIn>) {
         }
         while let Some((ask, answer)) = rx.recv().await {
             let Some(way) = weak.upgrade() else { return };
-            burn_links(&way, &ask);
+            burn_links(&way, &ask).await;
             if !answer {
                 continue;
             }
@@ -2073,8 +2073,11 @@ pub fn listen(way: &Arc<WayIn>) {
 /// Spends every one-use form link that could still answer `ask`'s share
 /// (`SecretIntakeMode::CardApprove`): it was answered, taken back or
 /// withdrawn. Never what holds one to a share that waits, which is read from
-/// the record as each form asks (`app::waiting`).
-pub(crate) fn burn_links(way: &WayIn, ask: &AskId) {
+/// the record as each form asks (`app::waiting`): so while a hub's
+/// move copies `keys.db`, and in the copy it left behind, none is spent, and
+/// one left answers nothing that is answered already.
+pub(crate) async fn burn_links(way: &WayIn, ask: &AskId) {
+    let Ok(_writing) = way.vault_writing().await else { return };
     if let Err(why) = way.keys.burn_card_approve_links(ask) {
         eprintln!("pill-hub: cards: the form links for {ask} were not let go: {why}");
     }
@@ -2186,7 +2189,7 @@ async fn retire(way: &WayIn, ask: &AskId) -> Result<(), String> {
     if !is_over(row.as_ref(), cards.now()) {
         return Ok(());
     }
-    burn_links(way, ask);
+    burn_links(way, ask).await;
     let ask = ask.clone();
     cards.blocking(move |store| store.retire_approval(&ask)).await?
 }
@@ -2248,7 +2251,7 @@ async fn withdraw_ended(way: &WayIn, asks: Vec<(AskId, ThreadId)>, told: Option<
             eprintln!("pill-hub: cards: {ask}, which opens nothing any more, was not withdrawn: {why}");
             continue;
         }
-        burn_links(way, &ask);
+        burn_links(way, &ask).await;
         if Some(&thread) != told {
             if let Err(why) = tell_thread(way, &thread, said(&ask)).await {
                 eprintln!("pill-hub: cards: {thread} was not told {ask} was withdrawn: {why}");

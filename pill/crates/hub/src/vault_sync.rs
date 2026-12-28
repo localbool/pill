@@ -39,6 +39,7 @@ use pill_vault_sync as vs;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::keys::authored::Before;
 use crate::keys::synced::{Provenance, QueuedWriteback};
 use crate::keys::vault_lock::{is_vault_locked_err, VaultSecretKey};
 use crate::keys::{Keys, Typed};
@@ -312,8 +313,9 @@ impl Opened {
 }
 
 /// Seals a source's secrets: a new fingerprint key unless one is kept,
-/// and `credential` when given (else the one kept stays).
-pub(crate) fn seal_source(keys: &Keys, id: &str, credential: Option<&str>, now: Millis) -> Result<(), String> {
+/// and `credential` when given (else the one kept stays). What was there
+/// before it, for [`Keys::undo_write`].
+pub(crate) fn seal_source(keys: &Keys, id: &str, credential: Option<&str>, now: Millis) -> Result<Before, String> {
     let name = v::source_secret_name(id);
     let kept: Option<SourceSealed> = keys.try_secret_raw(&name)?.and_then(|(text, _)| {
         let text = Zeroizing::new(text);
@@ -328,8 +330,7 @@ pub(crate) fn seal_source(keys: &Keys, id: &str, credential: Option<&str>, now: 
         sealed.credential = Some(credential.to_owned());
     }
     let text = Zeroizing::new(serde_json::to_string(&sealed).map_err(|err| err.to_string())?);
-    keys.put_hub_secret(&name, &text, now)?;
-    Ok(())
+    keys.put_hub_secret_over(&name, &text, now)
 }
 
 /// A source's secrets opened, or why not.
@@ -1029,8 +1030,8 @@ fn given_up(keys: &Keys, queued: &QueuedWriteback) -> bool {
 
 /// Marks failed each item whose write-back was given up on while it could not
 /// be read, now that it is: the owner may then let its change go
-/// (`vault.conflict_resolve`), as any other's. Under the source's run, which
-/// the caller holds.
+/// (`vault.conflict_resolve`), as any other's. Under the source's run and
+/// [`WayIn::vault_writing`], which the caller holds.
 fn mark_given_up(keys: &Keys, source_id: &str) {
     for queued in keys.writebacks(source_id).iter().filter(|queued| queued.attempts >= WRITEBACK_TRIES_MOST) {
         if let Ok(Some(mut prov)) = keys.try_provenance(&queued.name) {
@@ -1097,6 +1098,9 @@ pub(crate) struct RunReport {
     pub push_conflicts: u32,
     pub failed: u32,
     pub error: Option<String>,
+    /// The hub is being copied for its move, or has moved: the run stopped
+    /// there, and kept nothing more ([`WayIn::vault_writing`]).
+    pub moving: Option<Rejected>,
 }
 
 impl WayIn {
@@ -1133,7 +1137,7 @@ impl WayIn {
             Command::VaultSourceProbe(probe) => self.vault_source_probe(probe).await,
             Command::VaultSourceAdd(add) => self.vault_source_add(envelope, add, credential).await,
             Command::VaultSourceUpdate(update) => self.vault_source_update(envelope, update, credential).await,
-            Command::VaultSourceDelete(delete) => self.vault_source_delete(envelope, delete, key.as_deref()).await,
+            Command::VaultSourceDelete(delete) => self.vault_source_delete(envelope, delete, key).await,
             Command::VaultSourceSync(sync) => self.vault_source_sync(sync, key.as_deref()).await,
             Command::VaultConflictResolve(resolve) => self.vault_conflict_resolve(resolve, key.as_deref()).await,
             _ => Err(Rejected::invalid("not a vault source command")),
@@ -1364,6 +1368,8 @@ impl WayIn {
         add.id = Some(id.clone());
         add.has_credential = credential.is_some();
         add.credential = None;
+        // Until the record has the source, or its key is let go again.
+        let _writing = self.vault_writing().await?;
         seal_source(&self.keys, &id, credential.as_deref().map(|c| c.as_str()), self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the source's key could not be kept: {error}") })?;
         drop(credential);
         let applied = self.apply_now(Envelope::new(envelope.id.clone(), envelope.actor.clone(), Command::VaultSourceAdd(add))).await;
@@ -1376,7 +1382,16 @@ impl WayIn {
     }
 
     async fn vault_source_update(&self, envelope: Envelope, mut update: v::VaultSourceUpdate, credential: Option<Zeroizing<String>>) -> Result<Applied, Rejected> {
-        let source = self.vault_source(&update.id).await?;
+        let mut source = self.vault_source(&update.id).await?;
+        // One change of its credential at a time, and never beside a run of
+        // it or its delete, from before it is written until it stands or is
+        // put back: what is put back is then what the record has, and none
+        // is kept for a source let go meanwhile.
+        let mut held = None;
+        if credential.is_some() {
+            held = Some(Running::wait(&source.id).await?);
+            source = self.vault_source(&source.id).await?;
+        }
         let caps = hub_registry().get(source.provider).map(|adapter| adapter.capabilities());
         let settings = update.settings.as_ref().unwrap_or(&source.settings);
         let node_settings = update.node_settings.as_ref().unwrap_or(&source.node_settings);
@@ -1405,33 +1420,71 @@ impl WayIn {
         if let Some(locality) = update.locality {
             syncs_at(source.provider, locality)?;
         }
+        // Until the record has the change, or the key before it is put back.
+        let mut sealed = None;
         if let Some(credential) = &credential {
-            seal_source(&self.keys, &source.id, Some(credential.as_str()), self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the source's key could not be kept: {error}") })?;
+            let writing = self.vault_writing().await?;
+            let before = seal_source(&self.keys, &source.id, Some(credential.as_str()), self.clock.now()).map_err(|error| Rejected::Failed { error: format!("the source's key could not be kept: {error}") })?;
+            sealed = Some((before, writing));
             update.has_credential = Some(true);
         }
         update.credential = None;
         drop(credential);
         // Read only follows the direction at once on every item it synced.
         let direction = update.direction;
-        let applied = self.apply_now(Envelope::new(envelope.id.clone(), envelope.actor.clone(), Command::VaultSourceUpdate(update))).await?;
+        let applied = self.apply_now(Envelope::new(envelope.id.clone(), envelope.actor.clone(), Command::VaultSourceUpdate(update))).await;
+        // Refused, or told again: one taken before has what was kept then, or
+        // since.
+        if let (false, Some((before, _))) = (applied.as_ref().is_ok_and(|done| !done.replayed), &sealed) {
+            self.put_back(&v::source_secret_name(&source.id), before);
+        }
+        // Before a run of it is waited for, which writes too.
+        drop(sealed);
+        let applied = applied?;
         if direction.is_some() {
-            let _held = Running::wait(&source.id).await?;
+            let _held = match held {
+                Some(held) => held,
+                None => Running::wait(&source.id).await?,
+            };
             // As it is once any run of it ended, which may have found its
             // vault read alone.
             let source = self.vault_source(&source.id).await?;
-            for (name, mut prov) in self.keys.synced_items(&source.id) {
-                prov.read_only = source.direction == SyncDirection::PullOnly || reads_alone(&source);
-                let _ = self.keys.set_provenance(&name, &prov);
+            // The change is the record's by now: where a move began since,
+            // the next pull says it of each item.
+            if let Ok(_writing) = self.vault_writing().await {
+                for (name, mut prov) in self.keys.synced_items(&source.id) {
+                    prov.read_only = source.direction == SyncDirection::PullOnly || reads_alone(&source);
+                    let _ = self.keys.set_provenance(&name, &prov);
+                }
             }
-            self.let_stale_writebacks_go(&source).await;
+            let _ = self.let_stale_writebacks_go(&source).await;
         }
         Ok(applied)
     }
 
-    async fn vault_source_delete(&self, envelope: Envelope, delete: v::VaultSourceDelete, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
+    /// `vault.source_delete`, in a task of its own, which a dropped line does
+    /// not end: the record finishes a delete whose caller has gone, and a
+    /// source it no longer has cannot be deleted again, so the source's key,
+    /// items and write-backs are let go here whether or not anyone still
+    /// waits.
+    async fn vault_source_delete(&self, envelope: Envelope, delete: v::VaultSourceDelete, key: Option<Arc<VaultSecretKey>>) -> Result<Applied, Rejected> {
+        let Some(way) = self.me.get().and_then(std::sync::Weak::upgrade) else { return Err(Rejected::Failed { error: "the hub is starting or stopping: try again in a moment".into() }) };
+        tokio::spawn(async move { way.vault_source_let_go(envelope, delete, key.as_deref()).await })
+            .await
+            .unwrap_or_else(|err| Err(Rejected::Failed { error: format!("the password manager's delete was cut short: {err}") }))
+    }
+
+    /// What [`WayIn::vault_source_delete`] does. Run to its end, never
+    /// dropped on the way: past the record's word, nothing else would let go
+    /// of what is kept here.
+    async fn vault_source_let_go(&self, envelope: Envelope, delete: v::VaultSourceDelete, key: Option<&VaultSecretKey>) -> Result<Applied, Rejected> {
         let source = self.vault_source(&delete.id).await?;
         // Never beside a run of it: one in flight would put its items back.
         let _held = Running::wait(&source.id).await?;
+        // From before the record lets it go until all it kept here is gone
+        // too: a move that begins in between waits, and copies both or, the
+        // record refusing it, neither.
+        let writing = self.vault_writing().await?;
         // Which items keep a value here is told by opening each: one still
         // locked (the password set, or its vault's key changed, since this
         // began) lets nothing go. Told once, before any goes: a key changed
@@ -1446,13 +1499,24 @@ impl WayIn {
                 kept.push((name, found.ok().flatten().is_some_and(|text| crate::vault::is_jit(&text))));
             }
         }
-        let mut dropped = 0u32;
+        // The record first: refused, nothing kept here is let go.
+        let (actor, id) = (envelope.actor.clone(), envelope.id.clone());
+        let mut applied = self.apply_now(envelope).await?;
+        // Its source gone, an item that could not be let go is the owner's
+        // own, and is told below: the rest go all the same.
+        let mut dropped = Vec::new();
+        let mut left = 0u32;
+        let mut let_go = |name: String| match self.keys.drop_secret(&name) {
+            Ok(true) => dropped.push(name),
+            Ok(false) => {}
+            Err(why) => {
+                eprintln!("pill-hub: `{name}` was not let go with its source: {why}");
+                left += 1;
+            }
+        };
         if !delete.keep_items {
             for (name, _) in self.keys.synced_items(&source.id) {
-                if self.keys.drop_secret(&name).map_err(|error| Rejected::Failed { error })? {
-                    dropped += 1;
-                    self.clear_policy_of(&envelope.actor, &envelope.id, &name).await;
-                }
+                let_go(name);
             }
         } else {
             // Kept, they are the owner's own now: no source, never synced,
@@ -1460,10 +1524,7 @@ impl WayIn {
             // live-fetch source's) has nothing to keep and goes.
             for (name, jit) in kept {
                 if jit {
-                    if self.keys.drop_secret(&name).unwrap_or(false) {
-                        dropped += 1;
-                        self.clear_policy_of(&envelope.actor, &envelope.id, &name).await;
-                    }
+                    let_go(name);
                     continue;
                 }
                 let _ = self.keys.set_provenance(&name, &Provenance { source_id: String::new(), ..Default::default() });
@@ -1471,12 +1532,22 @@ impl WayIn {
         }
         let _ = self.keys.drop_writebacks(&source.id);
         failed_runs().remove(&source.id);
-        let _ = self.keys.drop_secret(&v::source_secret_name(&source.id));
-        let mut applied = self.apply_now(envelope).await?;
-        if let Output::VaultSourceDeleted { items_dropped, .. } = &mut applied.output {
-            *items_dropped = dropped;
+        if let Err(why) = self.keys.drop_secret(&v::source_secret_name(&source.id)) {
+            eprintln!("pill-hub: the key of source `{}` was not let go with it: {why}", source.id);
         }
-        eprintln!("pill-hub: the owner disconnected password manager source `{}` ({dropped} item(s) let go)", source.id);
+        // Each policy is a write of the record's own, which a move is not
+        // held up for: one it refuses stays, for an item that is gone.
+        drop(writing);
+        for name in &dropped {
+            self.clear_policy_of(&actor, &id, name).await;
+        }
+        eprintln!("pill-hub: the owner disconnected password manager source `{}` ({} item(s) let go)", source.id, dropped.len());
+        if left > 0 {
+            return Err(Rejected::Failed { error: format!("the password manager is disconnected, but {left} of its items could not be let go: delete them in Settings \u{2192} Vault") });
+        }
+        if let Output::VaultSourceDeleted { items_dropped, .. } = &mut applied.output {
+            *items_dropped = dropped.len() as u32;
+        }
         Ok(applied)
     }
 
@@ -1496,6 +1567,9 @@ impl WayIn {
             return Err(Rejected::invalid(why));
         }
         let report = self.run_source(&source, sync.mode, Asked::Owner { allow_mass: sync.allow_mass }, key).await;
+        if let Some(refused) = report.moving {
+            return Err(refused);
+        }
         let r = &report.reconciled;
         Ok(self.vault_sync_done(Output::VaultSynced {
             id: source.id,
@@ -1518,6 +1592,7 @@ impl WayIn {
         let mode = {
             // Settled under the source's run lock: never beside a sync.
             let _held = Running::wait(&source.id).await?;
+            let _writing = self.vault_writing().await?;
             let prov = self.keys.provenance(&name).unwrap_or(prov);
             // A write-back given up on is let go the same way: upstream's
             // kept, the change made here dropped.
@@ -1678,8 +1753,11 @@ impl WayIn {
             kept.sync_state = SyncState::Pending;
         }
         let now = self.clock.now();
+        // The change and that it is owed, both or neither in a move's copy.
+        let writing = self.vault_writing().await?;
         let version = self.keys.put_synced_secret(&name, &parsed.value, now, &parsed.typed, &kept).map_err(|error| Rejected::Failed { error })?;
         self.keys.queue_writeback(&source.id, &name, "upsert", payload_hash.as_deref(), now).map_err(|error| Rejected::Failed { error })?;
+        drop(writing);
         drop(_held);
         self.note_status(&source, |_| {}).await;
         eprintln!("pill-hub: the owner changed synced login `{name}`; its write-back is owed");
@@ -1739,6 +1817,10 @@ impl WayIn {
             Ok(source) => source,
             Err(_) => return None,
         };
+        let writing = match self.vault_writing().await {
+            Ok(writing) => writing,
+            Err(refused) => return Some(Err(refused)),
+        };
         let now = self.clock.now();
         let mut kept = self.keys.provenance(name).unwrap_or(prov);
         if let Some(refused) = refused(&kept, &source) {
@@ -1749,6 +1831,7 @@ impl WayIn {
         if let Err(error) = self.keys.set_provenance(name, &kept).and_then(|_| self.keys.queue_writeback(&source.id, name, "delete", None, now)) {
             return Some(Err(Rejected::Failed { error }));
         }
+        drop(writing);
         drop(held);
         self.note_status(&source, |_| {}).await;
         Some(Ok(Output::SecretDeleted { name: name.to_owned(), gone: true }))
@@ -1785,22 +1868,37 @@ impl WayIn {
             report.error = Some("already_running".into());
             return report;
         };
+        // Held for each step that writes what is kept, never while a manager
+        // or a machine is waited for, which a move would wait for too. A step
+        // refused ends the run, as the hub stopping there would.
+        let writing = match self.vault_writing().await {
+            Ok(writing) => writing,
+            Err(refused) => {
+                report.moving = Some(refused);
+                return report;
+            }
+        };
         let opened = match open_source(&self.keys, &source.id) {
             Ok(opened) => opened,
             Err(_) => {
+                drop(writing);
                 report.error = Some("source_key_missing".into());
                 self.note_error(source, "source_key_missing").await;
                 return report;
             }
         };
         mark_given_up(&self.keys, &source.id);
+        drop(writing);
         let now = self.clock.now();
         let pulls = matches!(mode, v::SyncRunMode::Pull | v::SyncRunMode::Both);
         // Never to a manager that writes nothing back, whose node may be an
         // older one that would still try.
         let writes_back = !writes_back_nowhere(source.provider, &source.settings, &source.node_settings);
         if !writes_back {
-            self.let_stale_writebacks_go(source).await;
+            if let Err(refused) = self.let_stale_writebacks_go(source).await {
+                report.moving = Some(refused);
+                return report;
+            }
         }
         let pushes = matches!(mode, v::SyncRunMode::Push | v::SyncRunMode::Both) && source.direction == SyncDirection::TwoWay && writes_back;
         let mut ran_on: Option<Ran> = None;
@@ -1813,7 +1911,14 @@ impl WayIn {
                     if pulled.truncated {
                         eprintln!("pill-hub: source `{}`'s pull was cut to its bound: nothing missing is taken as deleted", source.id);
                     }
-                    match reconcile(&self.keys, source, &PulledItems { salt: &opened.salt, items: &pulled.items, complete: pulled.complete, writeback: pulled.writeback, vaults_listed: pulled.vaults_listed.as_ref() }, allow_mass, key, now) {
+                    let kept = match self.vault_writing().await {
+                        Ok(_writing) => reconcile(&self.keys, source, &PulledItems { salt: &opened.salt, items: &pulled.items, complete: pulled.complete, writeback: pulled.writeback, vaults_listed: pulled.vaults_listed.as_ref() }, allow_mass, key, now),
+                        Err(refused) => {
+                            report.moving = Some(refused);
+                            return report;
+                        }
+                    };
+                    match kept {
                         Ok(done) => {
                             for name in &done.pruned {
                                 self.clear_policy_as_owner(name).await;
@@ -2027,13 +2132,16 @@ impl WayIn {
     /// over the change made here, and read only. One in conflict stays the
     /// owner's to settle, and so does an edit of one gone upstream: there is
     /// no version there to take, and the next pull would let it go. Under the source's run, which the caller holds.
-    async fn let_stale_writebacks_go(&self, source: &VaultSource) {
+    /// Refused, with nothing let go, only as the hub moves.
+    async fn let_stale_writebacks_go(&self, source: &VaultSource) -> Result<(), Rejected> {
         // As it is kept now: set up anew since it was read, what it owes may
         // be written back after all.
-        let Ok(source) = self.vault_source(&source.id).await else { return };
+        let Ok(source) = self.vault_source(&source.id).await else { return Ok(()) };
         if !writes_back_nowhere(source.provider, &source.settings, &source.node_settings) {
-            return;
+            return Ok(());
         }
+        // Refused as the hub moves: let go at its next run, wherever that is.
+        let writing = self.vault_writing().await?;
         let told = told_by_writebacks(&self.keys, &source.id);
         let mut let_go = false;
         for (name, mut prov) in self.keys.synced_items(&source.id) {
@@ -2056,6 +2164,7 @@ impl WayIn {
                 let_go = true;
             }
         }
+        drop(writing);
         if let_go {
             failed_runs().remove(&source.id);
             let now = self.clock.now();
@@ -2066,6 +2175,7 @@ impl WayIn {
             })
             .await;
         }
+        Ok(())
     }
 
     /// A write-back owed, made ready to send: none for one left as it is (in
@@ -2167,6 +2277,13 @@ impl WayIn {
         let mut read_only = false;
         let mut sent = false;
         loop {
+            let writing = match self.vault_writing().await {
+                Ok(writing) => writing,
+                Err(refused) => {
+                    report.moving = Some(refused);
+                    return;
+                }
+            };
             // A batch's values are opened together, and no more of them.
             let mut owed = Vec::new();
             let mut pushes = Vec::new();
@@ -2193,11 +2310,27 @@ impl WayIn {
                     }
                 }
             }
+            drop(writing);
             if pushes.is_empty() {
                 break;
             }
             sent = true;
             let (answers, not_opened) = self.push_some(source, pushing.opened, &pushing.ran, pushes).await;
+            // Copied for a move meanwhile: what was sent is still owed in the
+            // copy, and settles there. A change or a delete is found done by
+            // its next pull, or told as a conflict by its manager, never
+            // written over. A login made anew has no id there yet, nor a
+            // version, to be known by: sent again it is made twice, and pulled
+            // first it is another login beside this one, in conflict.
+            let writing = match self.vault_writing().await {
+                Ok(writing) => writing,
+                Err(refused) => {
+                    report.moving = Some(refused);
+                    return;
+                }
+            };
+            // Items let go, whose policies go once the vault is written.
+            let mut dropped = Vec::new();
             // Some never tried: the manager stopped there.
             let short = answers.len() < owed.len();
             if let Some(refused) = not_opened {
@@ -2225,7 +2358,7 @@ impl WayIn {
                         if op == WritebackOp::Delete {
                             let _ = self.keys.writeback_done(&source.id, &queued.name);
                             if self.keys.drop_secret(&queued.name).unwrap_or(false) {
-                                self.clear_policy_as_owner(&queued.name).await;
+                                dropped.push(queued.name.clone());
                             }
                             continue;
                         }
@@ -2269,7 +2402,7 @@ impl WayIn {
                         report.pushed += 1;
                         let _ = self.keys.writeback_done(&source.id, &queued.name);
                         if self.keys.drop_secret(&queued.name).unwrap_or(false) {
-                            self.clear_policy_as_owner(&queued.name).await;
+                            dropped.push(queued.name.clone());
                         }
                     }
                     Err(refused) => {
@@ -2299,11 +2432,22 @@ impl WayIn {
                     }
                 }
             }
+            drop(writing);
+            for name in dropped {
+                self.clear_policy_as_owner(&name).await;
+            }
             if short || stopped.is_some() || report.error.as_deref() == Some("machine_away") {
                 break;
             }
         }
         if read_only {
+            let _writing = match self.vault_writing().await {
+                Ok(writing) => writing,
+                Err(refused) => {
+                    report.moving = Some(refused);
+                    return;
+                }
+            };
             // Told on each item too, so nothing waiting on this run is kept
             // for a vault that takes no change.
             for (name, mut prov) in self.keys.synced_items(&source.id) {

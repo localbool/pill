@@ -474,7 +474,7 @@ async fn approve(way: &WayIn, actor: &Actor, cards: &Cards, a: Given) -> Result<
         // all. Else the password is let go; nothing before it is put back,
         // for the share had no answer it could belong to.
         if super::answering_command(way, &a.ask).await?.as_ref() == Some(&command) {
-            super::burn_links(way, &a.ask);
+            super::burn_links(way, &a.ask).await;
             return Ok(());
         }
         if guarded {
@@ -485,7 +485,7 @@ async fn approve(way: &WayIn, actor: &Actor, cards: &Cards, a: Given) -> Result<
     }
     // Before the next answer has its turn: every link that could give one is
     // spent with this one.
-    super::burn_links(way, &a.ask);
+    super::burn_links(way, &a.ask).await;
     Ok(())
 }
 
