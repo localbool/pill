@@ -77,7 +77,12 @@ async fn a_hold_across_a_sealed_wall_is_read_by_neither_side() {
 
     let open = filed(&mut member, json!({ "project": launch, "title": "Order the paper" }));
     let open_releasing = filed(&mut member, json!({ "project": launch, "title": "Book the printer" }));
-    let open_late = filed(&mut member, json!({ "project": launch, "title": "Proof the posters" }));
+    // The member holds this one, so no worker is opened to place it: the
+    // thread's `wait.add`s below can only be refused for the hold they name.
+    let open_late = filed(&mut member, json!({ "project": launch, "title": "Proof the posters", "holder": { "kind": "member", "member": owner } }));
+    let late = read(&mut member, "record.rows", json!({ "collection": "items", "id": open_late, "view": "full" }));
+    assert_eq!(ids(&late), [open_late.as_str()], "{late}");
+    assert_eq!(late["rows"][0]["placing"], Value::Null, "no worker places what the member holds: {late}");
     let sealed_item = filed(&mut member, json!({ "project": client_a, "title": "Close the quarter" }));
     let sealed_releasing = filed(&mut member, json!({ "project": client_a, "title": "File the return" }));
 
@@ -146,6 +151,7 @@ async fn a_hold_across_a_sealed_wall_is_read_by_neither_side() {
     let ghost = "hld_01JD0000000000000000000000";
     let wait = |hold: &str| json!({ "waiter": { "kind": "item", "item": open_late }, "on": { "kind": "hold", "hold": hold } });
     let refused_ghost = reader.cmd("wait.add", wait(ghost)).expect_err("waiting on a hold that is not there");
+    assert_eq!(refused_ghost["rejected"]["why"], "not_found", "refused for the hold, not for the item: {refused_ghost}");
     for hold in mixed {
         let refused = reader.cmd("wait.add", wait(hold)).expect_err("waiting on a hold across the wall");
         assert_eq!(

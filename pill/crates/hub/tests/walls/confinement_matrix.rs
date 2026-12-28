@@ -246,8 +246,13 @@ impl World {
         let caller = self.worker.clone();
         let held = self.hub.record.read(move |store| store.find::<Thread>(caller.as_str())).await.unwrap().unwrap().role;
         assert_eq!(held, Some(hive), "the caller is the project's Hive");
-        let filed = self.member.done("item.file", json!({ "outcome": outcome, "title": "Print it", "holder": { "kind": "agent", "role": workhorse }, "auto_dispatch": false }));
-        let item = filed["output"]["item"].as_str().unwrap_or_else(|| panic!("no item: {filed}")).to_owned();
+        // The Hive files it itself, so no hidden worker is opened to place
+        // it: once that worker's turn started (`gather_ms` after a member's
+        // filing), the dispatch would be refused as `placing` instead.
+        let filed = self.call("item_file", json!({ "outcome": outcome, "title": "Print it", "holder": { "kind": "agent", "role": workhorse }, "auto_dispatch": false })).await.unwrap();
+        let item = self.hub.record.read(|store| store.all::<Item>()).await.unwrap().into_iter().find(|item| item.title == "Print it").unwrap_or_else(|| panic!("no item: {filed}"));
+        assert_eq!(item.placing.as_ref(), Some(&self.worker), "the Hive's own to place: {filed}");
+        let item = item.id.to_string();
         let answer = self.call("item_batch", json!({ "action": "dispatch", "items": [item] })).await;
         let said = answer.map_or_else(|why| why, |told| told.to_string());
         let claimed = self.hub.record.read(move |store| store.find::<Item>(&item)).await.unwrap().unwrap().claim;

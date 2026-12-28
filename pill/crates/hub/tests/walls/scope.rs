@@ -189,7 +189,9 @@ async fn each_thread_is_offered_only_the_integrations_whose_scope_covers_it() {
 
     // A wait on the office's inbox from the launch's work: refused when the
     // thread sets it, and when the member does (the record's own check).
-    let filed = client.done("item.file", json!({ "project": launch, "title": "Answer the printer" }));
+    // The member holds the item, so no worker is opened to place it: a
+    // thread's wait is refused while one's turn runs (`check_placing`).
+    let filed = client.done("item.file", json!({ "project": launch, "title": "Answer the printer", "holder": { "kind": "member", "member": hub.owner } }));
     let item = filed["output"]["item"].as_str().unwrap().to_owned();
     let needing = |connection: &str| json!({ "waiter": { "kind": "item", "item": item }, "on": { "kind": "needs", "of": { "kind": "connection", "connection": connection } }, "why": "the replies come there" });
     let no = answer(&mut node, call("c4", &tid, "wait_add", needing(&home))).await;
