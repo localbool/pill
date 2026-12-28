@@ -328,7 +328,7 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
         </Show>
         <Show when={isLogin()}>
           <li>
-            <TokenField id="vt-ad" name="Fill only on" domains placeholder={loginAnywhereOn() ? "Anywhere" : "Any of its websites"} value={now().allow_domains} onChange={(change) => write((p) => ({ ...p, allow_domains: change(p.allow_domains) }), true)} />
+            <TokenField id="vt-ad" name="Fill only on" domains placeholder={loginAnywhereOn() ? "Anywhere" : "Any of its websites"} help={loginAnywhereOn() ? "Leave empty to fill on any website. Add websites to limit where agents can use this login." : "Leave empty to fill on this login's saved websites. Add websites to limit it further."} value={now().allow_domains} onChange={(change) => write((p) => ({ ...p, allow_domains: change(p.allow_domains) }), true)} />
           </li>
         </Show>
       </ul>

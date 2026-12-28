@@ -47,14 +47,16 @@ const MEASURE = `(() => {
   if (!root) return out;
   const said = (e) => (e.getAttribute("aria-label") || e.textContent || e.className || e.tagName).trim().replace(/\\s+/g, " ").slice(0, 40);
   const seen = (e) => { const r = e.getBoundingClientRect(); if (!r.width || !r.height || getComputedStyle(e).visibility === "hidden") return null; for (let p = e.parentElement; p; p = p.parentElement) { const s = getComputedStyle(p); if (/auto|scroll|hidden/.test(s.overflowX + s.overflowY)) { const q = p.getBoundingClientRect(); if (r.right <= q.left || r.left >= q.right || r.bottom <= q.top || r.top >= q.bottom) return null; } } return r; };
+  // An info mark is drawn smaller than what takes the press: its ::before is the target.
+  const target = (e, r) => { if (!e.matches(".inf")) return r; const s = getComputedStyle(e, "::before"); return { width: Math.max(r.width, parseFloat(s.width) || 0), height: Math.max(r.height, parseFloat(s.height) || 0) }; };
   const strip = (e) => { for (let p = e.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowX) && p.scrollWidth > p.clientWidth + 1) return true; return false; };
   for (const e of root.querySelectorAll("button, input, select, a[href], [role=radio]")) {
     const r = seen(e);
     if (!r) continue;
     if ((r.right > innerWidth + 1 || r.left < -1) && !strip(e)) out.push("cut at the edge: " + said(e));
-    if (finger && r.height > 1.5 && r.top < innerHeight && r.bottom > 0 && r.height < 43.5 && !e.closest(".vfd-f, .u-search, .vf-box, .vpf-box, .vpk-f, .u-seg, .u-switch, .um-secret-url") && !(e.matches("input") && e.closest(".vt-ck, label, .u-switch, .u-toggle"))) out.push("short under a finger (" + Math.round(r.height) + "): " + said(e));
+    if (finger && r.height > 1.5 && r.top < innerHeight && r.bottom > 0 && target(e, r).height < 43.5 && !e.closest(".vfd-f, .u-search, .vf-box, .vpf-box, .vpk-f, .u-seg, .u-switch, .um-secret-url") && !(e.matches("input") && e.closest(".vt-ck, label, .u-switch, .u-toggle"))) out.push("short under a finger (" + Math.round(target(e, r).height) + "): " + said(e));
   }
-  if (finger) for (const e of root.querySelectorAll("button")) { const r = seen(e); if (r && r.height > 1.5 && r.top < innerHeight && r.bottom > 0 && r.width < 43.5 && !e.closest(".u-search, .u-switch, .u-seg")) out.push("narrow under a finger (" + Math.round(r.width) + "): " + said(e)); }
+  if (finger) for (const e of root.querySelectorAll("button")) { const r = seen(e); if (r && r.height > 1.5 && r.top < innerHeight && r.bottom > 0 && target(e, r).width < 43.5 && !e.closest(".u-search, .u-switch, .u-seg")) out.push("narrow under a finger (" + Math.round(target(e, r).width) + "): " + said(e)); }
   // What stands on one line down the page.
   const vis = (sel, within = document) => [...within.querySelectorAll(sel)].filter((e) => seen(e));
   const flip = document.documentElement.dir === "rtl" ? { left: "right", right: "left" } : {};
@@ -317,6 +319,45 @@ for (const finger of [false, true]) {
         await sleep(400);
         const said = await app.run(`(() => { const e = document.querySelector("#vt-ad-in"); e.closest(".vt-tf").scrollIntoView({ block: "center" }); return e.placeholder; })()`);
         if (said !== (ANYWHERE ? "Anywhere" : "Any of its websites")) throw new Error("Fill only on says " + J(said));
+      });
+      // What it does, behind its info mark: pressed, the tip is whole in the window and the field is left alone.
+      await take("fill-on-help", async () => {
+        const MARK = `document.querySelector('.vt-tf[data-chips=vt-ad] > .us-row-nb > button.us-help[aria-label="Fill only on help"]')`;
+        const TIP = `document.querySelector("#vt-ad-tip")`;
+        const shown = `!!${TIP}?.getClientRects().length`;
+        const look = () => app.run(`(() => {
+          const m = ${MARK}, t = ${TIP}, r = t.getBoundingClientRect(), q = m.getBoundingClientRect(), c = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+          const rgb = (v) => { c.clearRect(0, 0, 1, 1); c.fillStyle = v; c.fillRect(0, 0, 1, 1); return [...c.getImageData(0, 0, 1, 1).data]; };
+          const lum = (v) => { const [r, g, b] = v.map((x) => ((x /= 255) <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4)); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+          const under = (e) => { for (let p = e; p; p = p.parentElement) { const v = rgb(getComputedStyle(p).backgroundColor); if (v[3] === 255) return v; } return [0, 0, 0, 255]; };
+          const contrast = (e) => { const a = lum(rgb(getComputedStyle(e).color)), b = lum(under(e)); return Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 10) / 10; };
+          const at = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
+          return { text: t.textContent.trim(), box: [r.left, r.top, r.right, r.bottom].map(Math.round), inside: r.left >= 7.5 && r.top >= 7.5 && r.right <= innerWidth - 7.5 && r.bottom <= innerHeight - 7.5, cut: t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1, mark: contrast(m), words: contrast(t), lit: getComputedStyle(m).color === getComputedStyle(document.querySelector(".vt-tf-n[for=vt-ad-in]")).color, own: !!at && m.contains(at), field: document.activeElement?.id === "vt-ad-in", inLabel: !!m.closest("label") };
+        })()`);
+        const HELP = ANYWHERE ? "Leave empty to fill on any website. Add websites to limit where agents can use this login." : "Leave empty to fill on this login's saved websites. Add websites to limit it further.";
+        const right = (how, s) => {
+          if (s.text !== HELP || !s.inside || s.cut || s.mark < 4.5 || s.words < 4.5 || !s.lit || !s.own || s.field || s.inLabel) throw new Error(`the tip, ${how}: ${J(s)}`);
+          console.log(`${TAG}fill-on-help-${of}, ${how}: mark ${s.mark}:1, words ${s.words}:1, at ${s.box.join(", ")}`);
+        };
+        await vault();
+        await vault("SUPPLIER_PORTAL");
+        await sleep(400);
+        const at = await app.run(`(() => { const m = ${MARK}; m.closest(".vt-tf").scrollIntoView({ block: "center" }); const r = m.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+        if (!f.finger) {
+          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...at });
+          await app.until(shown, 5000);
+          await sleep(300);
+          right("under a mouse", await look());
+          await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+          await app.until(`!(${shown})`, 5000);
+          await app.run(`(${MARK}.click(), true)`);
+        } else {
+          await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [at] });
+          await app.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        }
+        await app.until(shown, 5000);
+        await sleep(400);
+        right("pressed", await look());
       });
       await take("key", async () => (await vault(), await vault("STRIPE_LIVE_KEY"), await sleep(400)));
       await take("search", async () => (await vault(), await type(FIELD, "stripe")));

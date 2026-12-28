@@ -478,6 +478,14 @@ html[data-u-at="phone"] .us-rows:not(.us-checks):has(> li > .us-row > .us-row-e 
   height: 16px;
   stroke-width: var(--ic-w, 2);
 }
+.us-row-nb > .inf.us-help[data-open] {
+  color: var(--u-text);
+}
+@media (hover: hover) {
+  .us-row-nb > .inf.us-help:hover {
+    color: var(--u-text);
+  }
+}
 .us-row-nb > .inf.us-help:focus-visible {
   outline: 2px solid var(--u-text);
   outline-offset: 0;
