@@ -43,7 +43,8 @@ const WIRED: &[(&str, &[(&str, &str)])] = &[
     ("diff-pdf", &[("", "--view")]),
     ("ocrmypdf", &[("", "--plugin")]),
     ("quarto", &[("create", "--open")]),
-    ("agent-browser", &[("install", "--with-deps"), ("install", "-d")]),
+    // itm_01MAWCPG9TY5EHDT06M4WRKTX1: what copies, opens or attaches to the member's own Chrome.
+    ("agent-browser", &[("install", "--with-deps"), ("install", "-d"), ("", "--profile"), ("", "--config"), ("", "--args"), ("", "--executable-path"), ("", "--cdp"), ("", "--cdp-headers"), ("", "--auto-connect")]),
     ("netlify", &[("", "--telemetry-enable"), ("", "--auth"), ("", "--http-proxy"), ("", "--http-proxy-certificate-filename")]),
     ("bruno", &[("", "--sandbox"), ("", "--no-sandbox")]),
     ("vercel", &[("", "--global-config"), ("", "-Q"), ("", "--api"), ("", "--token"), ("", "-t")]),
@@ -94,6 +95,10 @@ const KEPT_SUBCOMMANDS: &[(&str, &str)] = &[
     ("vhs", "publish"),
     ("vhs", "serve"),
     ("vhs", "record"),
+    ("agent-browser", "plugin"),
+    ("agent-browser", "connect"),
+    ("agent-browser", "profiles"),
+    ("agent-browser", "mcp"),
 ];
 
 /// Calls a member's agents make every day: none may be refused.
@@ -120,7 +125,7 @@ const BENIGN: &[(&str, &[&[&str]])] = &[
     ("diff-pdf", &[&["--output-diff=diff.pdf", "a.pdf", "b.pdf"], &["-v", "a.pdf", "b.pdf"]]),
     ("ocrmypdf", &[&["--deskew", "in.pdf", "out.pdf"], &["-l", "eng", "in.pdf", "out.pdf"]]),
     ("quarto", &[&["render", "doc.qmd"], &["create", "project", "default", "site", "--no-open"]]),
-    ("agent-browser", &[&["install"], &["open", "https://example.com"]]),
+    ("agent-browser", &[&["install"], &["open", "https://example.com"], &["--session", "a", "--restore", "open", "https://example.com"], &["--headed", "open", "https://example.com"], &["-p", "browser-use", "open", "https://example.com"], &["wait", "#q", "--state", "visible"], &["batch", "open https://example.com", "snapshot"]]),
     ("netlify", &[&["status", "--json"], &["deploy", "--dir", "dist"], &["link", "--id", "site-id"]]),
     ("bruno", &[&["run", "requests/"], &["run", "--env", "dev"]]),
     ("vercel", &[&["whoami", "--json"], &["login"], &["deploy", "--prod"], &["ls", "-S", "team"], &["global-config", "ls"]]),
@@ -168,7 +173,7 @@ const REFUSED: &[(&str, &[&[&str]])] = &[
     ("pandoc", &[&["--lua=f.lua", "in.md"], &["--lu=f.lua", "in.md"], &["--lua-filt=f.lua", "in.md"], &["--filt=./x", "in.md"], &["--filte", "./x", "in.md"]]),
     ("aws", &[&["--p", "other", "s3", "ls"], &["--prof", "other", "s3", "ls"], &["s3", "ls", "--no-v"], &["s3", "ls", "--no-verify"], &["--profil=other", "s3", "ls"]]),
     ("bruno", &[&["run", "--no-sandbox"], &["run", "requests/", "--NO-SANDBOX"]]),
-    ("agent-browser", &[&["install", "-d"], &["install", "chromium", "-d"]]),
+    ("agent-browser", &[&["install", "-d"], &["install", "chromium", "-d"], &["--profile", "Default", "open", "https://example.com"], &["open", "https://example.com", "--auto-connect"], &["--cdp", "9222", "snapshot"], &["--args", "--user-data-dir=/x", "open", "https://example.com"]]),
     ("cloudflare", &[&["--temporaryAccount", "zones", "list"], &["zones", "list", "--temporary-account"], &["zones", "list", "--temporary-account:file", "t"], &["zones", "list", "--temporaryAccount:file=t"], &["zones", "list", "--name:file", "zone.txt"], &["dns", "records", "list", "--zone:file=zone.txt"], &["kv", "keys", "list", "--local"], &["kv", "keys", "list", "--local:file=t"]]),
     ("ffmpeg", &[&["-rtmp_listen", "1", "-i", "rtmp://0.0.0.0/live", "out.mp4"]]),
     ("netlify", &[&["--auth", "nfp_x", "status"], &["status", "--http-proxy", "http://127.0.0.1:1"], &["deploy", "--http-proxy-certificate-filename", "ca.pem"]]),
@@ -2378,6 +2383,61 @@ fn tools_with_too_little_to_read_offer_no_read_only() {
     let (playwright, _) = load("playwright");
     for argv in [&["trace", "snapshot", "1"][..], &["trace", "snapshot", "1", "--serve"], &["trace", "--x", "snapshot", "1"], &["TRACE", "Snapshot", "1"]] {
         assert!(check_blocked_subcommands(&playwright, &strings(argv)).is_err(), "{argv:?}");
+    }
+}
+
+/// `itm_01MAWCPG9TY5EHDT06M4WRKTX1`: Web Browser "starts with none of your
+/// sign-ins", so at no level does a caller's word copy the member's Chrome
+/// profile, open Chrome on it, list it or attach to a browser of theirs that
+/// runs. Each was run on the pinned v0.45.0 binary (its AUDIT.md).
+#[test]
+fn agent_browser_never_reaches_the_members_own_chrome() {
+    use CapabilityTier::{Admin, Standard};
+    let (manifest, _) = load("agent-browser");
+    let open = ["open", "https://example.com"];
+    for (flag, value) in [("--profile", "Default"), ("--config", "/tmp/c.json"), ("--args", "--user-data-dir=/home/m/.config/google-chrome"), ("--executable-path", "/tmp/chrome.sh"), ("--cdp", "9222"), ("--cdp-headers", "{}"), ("--auto-connect", "true")] {
+        let entry = BlockedFlag { subcommand: None, flag: flag.into(), tier: None };
+        for said in [flag.to_owned(), flag.to_ascii_uppercase(), mixed_case(flag)] {
+            let with = format!("{said}={value}");
+            for argv in [
+                vec![said.as_str(), value, open[0], open[1]],
+                vec![with.as_str(), open[0], open[1]],
+                vec![open[0], open[1], said.as_str(), value],
+                vec![open[0], open[1], with.as_str()],
+                vec!["--session", "a", "--headed", said.as_str(), value, open[0], open[1]],
+                vec!["-p", "browser-use", said.as_str(), value, open[0], open[1]],
+                vec![open[0], open[1], "--", said.as_str(), value],
+                // The one place upstream takes it for a batch: outside it.
+                vec![said.as_str(), value, "batch", "open https://example.com"],
+                vec!["batch", "open https://example.com", said.as_str(), value],
+            ] {
+                let argv = strings(&argv);
+                for tier in [Standard, Admin] {
+                    assert_eq!(refused_at(&manifest, tier, &argv).as_ref(), Some(&entry), "{argv:?} at {tier:?}");
+                }
+            }
+        }
+    }
+    for argv in [
+        &["connect", "9222"][..], &["CONNECT", "9222"], &["connect", "ws://127.0.0.1:9222/devtools/browser/x"], &["--session", "a", "connect", "9222"], &["--json", "connect", "9222"], &["--", "connect", "9222"],
+        &["profiles"], &["Profiles", "--json"], &["--json", "profiles"],
+        &["mcp"], &["mcp", "--tools", "all"], &["mcp", "call", "agent_browser_connect", "{\"target\":\"9222\"}"], &["--session", "a", "mcp", "call", "agent_browser_profiles", "{}"],
+    ] {
+        assert!(matches!(check_blocked_subcommands(&manifest, &strings(argv)), Err(RunnerError::Blocked { .. })), "{argv:?}");
+    }
+    for argv in [
+        &["open", "https://example.com"][..], &["snapshot", "-i"], &["click", "@e3"], &["fill", "@e1", "Connect"], &["type", "@e1", "my profiles"], &["find", "text", "Connect", "click"], &["wait", "#q", "--state", "visible"],
+        &["get", "url"], &["get", "text", "@e1"], &["eval", "document.title"], &["screenshot", "a.png"], &["pdf", "a.pdf"], &["tab"], &["close"],
+        &["--session", "a", "snapshot"], &["--session", "a", "--restore", "open", "https://example.com"], &["--headed", "open", "https://example.com"], &["--no-auto-connect", "open", "https://example.com"],
+        &["-p", "browser-use", "open", "https://example.com"], &["-p", "browser-use", "--session", "two", "snapshot"],
+        &["install"], &["skills", "get", "core"], &["session", "list"], &["state", "save", "a.json"], &["--state", "a.json", "open", "https://example.com"], &["batch", "open https://example.com", "snapshot"],
+    ] {
+        let argv = strings(argv);
+        assert!(check_blocked_subcommands(&manifest, &argv).is_ok(), "{argv:?}");
+        for tier in [Standard, Admin] {
+            assert!(manifest.runtime.tier_allows(tier, &argv), "{argv:?} at {tier:?}");
+            assert_eq!(refused_at(&manifest, tier, &argv), None, "{argv:?} at {tier:?}");
+        }
     }
 }
 

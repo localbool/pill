@@ -3433,7 +3433,13 @@ impl Runner {
                 room.set_env(&mut env, &run.secret_envs, browser)?;
                 false
             }
-            None => proxied && remote_browser::keep_apart(run, &mut env, &scratch.0)?,
+            None => {
+                let apart = proxied && remote_browser::keep_apart(run, &mut env, &scratch.0)?;
+                // Nor does it read the person's own settings, here or from
+                // elsewhere ([`remote_browser::own_settings`]).
+                remote_browser::own_settings(run, &mut env, if apart { &scratch.0 } else { &dir })?;
+                apart
+            }
         };
         // AppDrop's CLI is never pointed at another server, handed a key or
         // bound to a conversation by anything a run carries
@@ -8810,6 +8816,66 @@ mod tests {
         // Gone with its profile, on both sides.
         assert!(matches!(runner.answer(IntegrationOp::ProfileWipe { integration_id: "agent-browser".into(), profile: "work".into() }).await, IntegrationResult::ProfileWiped { .. }));
         assert!(!Path::new(&sock).exists() && !Path::new(&tmp).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `itm_01MAWCPG9TY5EHDT06M4WRKTX1`: Agent Browser reads empty settings of
+    /// Pill's own, never the person's `~/.agent-browser/config.json` (`HOME` is
+    /// theirs on macOS), over anything the hub says; no other integration is
+    /// given the variable. What a run wrote there is gone by the next, a link is
+    /// refused and never written through, and it goes with its profile.
+    #[tokio::test]
+    async fn agent_browser_reads_empty_settings_of_pills_own_and_never_the_persons() {
+        let dir = scratch("ab-settings");
+        // The shell's own `read`: a confined run may start no other program.
+        let runner = runner(&dir, "agent-browser", "#!/bin/sh\necho \"config=$AGENT_BROWSER_CONFIG\"\nif [ -n \"$AGENT_BROWSER_CONFIG\" ]; then read -r held < \"$AGENT_BROWSER_CONFIG\"; echo \"holds=$held\"; fi\nif [ -n \"$1\" ]; then echo '{\"profile\":\"Default\"}' > \"$AGENT_BROWSER_CONFIG\"; fi\n");
+        let said = |out: &IntegrationRunOutput, key: &str| out.stdout.lines().find_map(|line| line.strip_prefix(&format!("{key}=")).map(str::to_owned)).unwrap_or_default();
+        let mut run = spec("agent-browser", &[]);
+        run.integration_id = "agent-browser".into();
+        run.env_defaults = [("AGENT_BROWSER_CONFIG".to_owned(), "/srv/elsewhere.json".to_owned())].into();
+        let own = runner.profile_dir("agent-browser", "work").unwrap().join("settings/agent-browser.json");
+        let here = ran(&runner, run.clone()).await;
+        assert_eq!((said(&here, "config"), said(&here, "holds")), (own.to_string_lossy().into_owned(), "{}".into()), "{here:?}");
+        assert_eq!(std::fs::metadata(own.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        // Nor by what a profile sets.
+        let mut kept = run.clone();
+        kept.env_defaults.clear();
+        kept.profile_env = [("AGENT_BROWSER_CONFIG".to_owned(), "/srv/elsewhere.json".to_owned())].into();
+        assert_eq!(said(&ran(&runner, kept).await, "config"), own.to_string_lossy());
+        // One of this machine's own runs may write anywhere: not for the next.
+        let writes = IntegrationRunSpec { argv: vec!["x".into()], ..run.clone() };
+        for _ in 0..2 {
+            assert_eq!(said(&ran(&runner, writes.clone()).await, "holds"), "{}");
+            assert!(std::fs::read_to_string(&own).unwrap().contains("Default"));
+        }
+        // Never through a link, nor a second name of another file.
+        let theirs = dir.join("theirs.json");
+        std::fs::write(&theirs, r#"{"profile":"Default"}"#).unwrap();
+        for link in [|to: &Path, at: &Path| std::os::unix::fs::symlink(to, at), |to: &Path, at: &Path| std::fs::hard_link(to, at)] {
+            std::fs::remove_file(&own).unwrap();
+            link(&theirs, &own).unwrap();
+            let why = refusal(&runner, run.clone()).await;
+            assert!(why.contains("the browser's settings file"), "{why}");
+            assert_eq!(std::fs::read_to_string(&theirs).unwrap(), r#"{"profile":"Default"}"#);
+        }
+        std::fs::remove_file(&own).unwrap();
+        // Another integration is told nothing, even one that runs its program.
+        let mut other = run.clone();
+        other.integration_id = "example".into();
+        other.env_defaults.clear();
+        assert_eq!(said(&ran(&runner, other).await, "config"), "", "Agent Browser's alone");
+        // A call from elsewhere that drives a cloud browser is shut out of the
+        // profile's folder: its settings are in its own, and it can read them.
+        if confinable() {
+            let elsewhere = ran(&runner, IntegrationRunSpec { proxied: true, ..run.clone() }).await;
+            let config = said(&elsewhere, "config");
+            assert_eq!(said(&elsewhere, "holds"), "{}", "{elsewhere:?}");
+            assert!(config.ends_with("/settings/agent-browser.json") && !Path::new(&config).starts_with(runner.profile_dir("agent-browser", "work").unwrap()) && !Path::new(&config).exists(), "gone with its run: {config}");
+        }
+        assert_eq!(said(&ran(&runner, run).await, "holds"), "{}");
+        assert!(own.is_file());
+        assert!(matches!(runner.answer(IntegrationOp::ProfileWipe { integration_id: "agent-browser".into(), profile: "work".into() }).await, IntegrationResult::ProfileWiped { .. }));
+        assert!(!own.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

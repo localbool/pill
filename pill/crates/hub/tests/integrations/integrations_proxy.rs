@@ -846,6 +846,108 @@ async fn a_machine_that_holds_no_browser_is_never_sent_a_call_for_one() {
     assert!(answer["hint"].as_str().is_some_and(|hint| hint.contains("cloud browser only for threads on its own machine")), "{answer}");
 }
 
+/// What reaches the member's own Chrome (`itm_01MAWCPG9TY5EHDT06M4WRKTX1`),
+/// each with the name its refusal says.
+const TO_THE_MEMBERS_CHROME: &[(&[&str], &str)] = &[
+    (&["--profile", "Default", "open", "https://example.com"], "--profile"),
+    (&["open", "https://example.com", "--profile", "/home/m/.config/google-chrome"], "--profile"),
+    (&["open", "https://example.com", "--PROFILE=Default"], "--profile"),
+    (&["-p", "browser-use", "--profile", "Default", "open", "https://example.com"], "--profile"),
+    (&["--profile", "Default", "batch", "open https://example.com"], "--profile"),
+    (&["--config", "/tmp/c.json", "open", "https://example.com"], "--config"),
+    (&["--args", "--user-data-dir=/home/m/.config/google-chrome", "open", "https://example.com"], "--args"),
+    (&["--executable-path", "/tmp/chrome.sh", "open", "https://example.com"], "--executable-path"),
+    (&["--cdp", "9222", "snapshot"], "--cdp"),
+    (&["--cdp-headers", "{}", "snapshot"], "--cdp-headers"),
+    (&["snapshot", "--", "--auto-connect"], "--auto-connect"),
+    (&["--auto-connect", "snapshot"], "--auto-connect"),
+    (&["connect", "9222"], "connect"),
+    (&["--session", "a", "connect", "9222"], "connect"),
+    (&["profiles", "--json"], "profiles"),
+    (&["mcp", "call", "agent_browser_connect", "{\"target\":\"9222\"}"], "mcp"),
+];
+
+/// The same by `batch`, in its words or piped to it, with what the refusal
+/// says: what a machine from before the node read them would have run.
+const BATCHED_TO_THE_MEMBERS_CHROME: &[(&[&str], Option<&str>, &str)] = &[
+    (&["batch", "connect 9222"], None, "`connect`"),
+    (&["batch", "open https://example.com", "'con'nect 9222"], None, "`connect`"),
+    (&["-p", "browser-use", "batch", "connect 9222"], None, "`connect`"),
+    (&["batch"], Some(r#"[["connect", "9222"]]"#), "`connect`"),
+    (&["batch", "--bail", "get url"], Some(r#"[["open", "https://example.com"], ["connect", "9222"]]"#), "`connect`"),
+    (&["batch", "open https://example.com --profile Default"], None, "`--profile`"),
+    (&["batch", "batch 'connect 9222'"], None, "`batch`"),
+    (&["batch"], Some(r#"[["batch", "connect 9222"]]"#), "`batch`"),
+    (&["BATCH", "connect 9222"], None, "`connect`"),
+    (&["batch"], Some("connect 9222"), "a list of lists of words"),
+    (&["batch"], Some(r#"["connect 9222"]"#), "a list of lists of words"),
+];
+
+/// Web Browser starts with none of the member's sign-ins, so the hub plans no
+/// run, at Standard or at Admin, that copies, opens, lists or attaches to
+/// their own Chrome; everyday calls and a cloud browser's are planned as ever.
+#[test]
+fn web_browser_is_never_planned_onto_the_members_own_chrome() {
+    use pill_hub::integrations::plan_run_for_tier;
+    let catalog = Catalog::load(&plugins());
+    let entry = catalog.get("agent-browser").unwrap();
+    for tier in [CapabilityTier::Standard, CapabilityTier::Admin] {
+        for (argv, said) in TO_THE_MEMBERS_CHROME {
+            let why = plan_run_for_tier(entry, "default", tier, &words(argv)).unwrap_err();
+            assert!(why.contains(&format!("`{said}`")), "{argv:?} at {tier:?}: {why}");
+        }
+        for argv in [
+            &["open", "https://example.com"][..], &["snapshot", "-i"], &["click", "@e3"], &["fill", "@e1", "Connect"], &["wait", "#q", "--state", "visible"], &["screenshot", "a.png"], &["eval", "document.title"],
+            &["--session", "a", "--restore", "open", "https://example.com"], &["--headed", "open", "https://example.com"], &["-p", "browser-use", "--session", "two", "snapshot"], &["install"], &["skills", "get", "core"], &["batch", "open https://example.com", "snapshot"],
+        ] {
+            let planned = plan_run_for_tier(entry, "default", tier, &words(argv)).unwrap_or_else(|why| panic!("{argv:?} at {tier:?}: {why}"));
+            assert_eq!(planned.argv, words(argv), "{tier:?}");
+        }
+    }
+}
+
+/// The same through the hub, whichever machine keeps it: refused before any
+/// machine is asked, and an everyday call still reaches the one it runs on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn web_browser_is_refused_the_members_own_chrome_before_any_machine_is_asked() {
+    // Piped to as well: a machine that does not say it reads what is, is sent none.
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_EXEC_STDIN_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE];
+    for (name, runs) in [("integrations-own-chrome-here", Runs::LaptopHosts), ("integrations-own-chrome-elsewhere", Runs::Laptop)] {
+        let mut w = World::open_with(name, &features, runs, |hub, plugins, _studio| {
+            every_bundled(plugins);
+            hub.set_env("PILL_HUB_FEATURES", pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
+            hub.stop();
+            hub.start_again();
+        })
+        .await;
+        let here = runs == Runs::LaptopHosts;
+        let host = if here { w.laptop_id.clone() } else { w.studio_id.clone() };
+        w.connect("agent-browser", &host, None, "standard");
+        for tier in ["standard", "admin"] {
+            w.grant("agent-browser", tier);
+            for (argv, said) in TO_THE_MEMBERS_CHROME {
+                let why = w.refused(EXEC_TOOL, json!({ "integration": "agent-browser", "args": argv })).await;
+                assert!(why.contains(&format!("`{said}`")), "{name}: {argv:?} at {tier}: {why}");
+            }
+            for (argv, stdin, said) in BATCHED_TO_THE_MEMBERS_CHROME {
+                let why = w.refused(EXEC_TOOL, json!({ "integration": "agent-browser", "args": argv, "stdin": stdin })).await;
+                assert!(why.contains(said), "{name}: {argv:?} {stdin:?} at {tier}: {why}");
+            }
+            // The first order either machine is sent is the first of these.
+            let piped = r#"[["open", "https://example.com"], ["fill", "@e1", "connect"], ["snapshot"]]"#;
+            for (asked, given) in [(&["open", "https://example.com"][..], None), (&["batch", "open https://example.com", "snapshot -i"], None), (&["batch", "--bail"], Some(piped))] {
+                let call = w.call(EXEC_TOOL, json!({ "integration": "agent-browser", "args": asked, "stdin": given })).await;
+                let machine = if here { &mut w.laptop } else { &mut w.studio };
+                let order = tokio::time::timeout(QUICK, machine.until("its machine's order", order_of)).await.expect("its machine is asked");
+                assert!(matches!(&order.op, IntegrationOp::Exec { run, stdin, .. } if run.argv == words(asked) && stdin.as_deref() == given && run.proxied != here && run.remote_browser != here), "{name}: {:?}", order.op);
+                let ended = IntegrationRunOutput { exit_code: Some(0), ..IntegrationRunOutput::default() };
+                machine.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ended) })).await;
+                assert_eq!(w.result(&call).await.error, None);
+            }
+        }
+    }
+}
+
 /// A machine that says it holds a browser for calls from elsewhere is sent
 /// one, marked as such; one that did not come up there is told what to do.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

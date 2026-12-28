@@ -1492,12 +1492,16 @@ fn read_only_stdin_refused(entry: &Entry) -> String {
 }
 
 /// A call's `stdin` held to its run: none, or the run allows it. Any
-/// `Some`, an empty one included, is input the program would read.
+/// `Some`, an empty one included, is input the program would read. And what
+/// Agent Browser's `batch` runs, in its words or piped to it, held to what its
+/// manifest blocks of the call itself
+/// ([`pill_proto::agent_browser::blocked_in_batch`]): here as on the node, so
+/// one from before the node read it is never sent it.
 fn stdin_check(entry: &Entry, run: &IntegrationRunSpec, stdin: Option<&str>) -> Result<(), String> {
     if run.disallow_stdin && stdin.is_some() {
         return Err(read_only_stdin_refused(entry));
     }
-    Ok(())
+    pill_proto::agent_browser::blocked_in_batch(run, stdin.map(str::as_bytes)).map_or(Ok(()), Err)
 }
 
 /// A call's `input_files` held to its run before one of them is read: none,

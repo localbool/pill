@@ -969,7 +969,12 @@ const POLICIES = {
     if (m.tier !== 'official_remote_mcp') err('Notion is an Official Remote MCP');
   },
   'dev.pill.agent-browser': (m, err) => {
-    for (const words of [['plugin'], ['plugins'], ['upgrade']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}`);
+    for (const words of [['plugin'], ['plugins'], ['upgrade'], ['stream'], ['dashboard']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}`);
+    // It starts with none of the member's sign-ins: nothing a caller says
+    // copies, lists, opens or attaches to their own Chrome, at any level
+    // (AUDIT.md, "The member's own Chrome").
+    for (const words of [['connect'], ['profiles'], ['mcp']]) if (!has(m.runtime?.blocked_subcommands, words)) err(`Agent Browser must block ${JSON.stringify(words)}: it reaches the member's own Chrome`);
+    for (const flag of ['--profile', '--config', '--args', '--executable-path', '--cdp', '--cdp-headers', '--auto-connect']) if (!(m.runtime?.blocked_flags ?? []).some((f) => f.flag === flag && !(f.subcommand ?? []).length && !f.tier)) err(`Agent Browser must block ${flag} on every call: it reaches the member's own Chrome`);
     if (m.display_name !== 'Web Browser' || m.summary !== 'Gives agents their own browser, separate from yours') err('Agent Browser is "Web Browser": "Gives agents their own browser, separate from yours" (beside Your Browser)');
     if (m.instead?.id !== 'dev.pill.your-browser') err('Web Browser points at Your Browser for the member\'s own browser (instead)');
   },
@@ -4302,6 +4307,24 @@ async function selfTest() {
     ['windows claimed', (m) => { m.runtime.os_support = ['macos', 'linux', 'windows']; }],
     ['--transport open', (m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== '--transport'); }],
   ]) ok(flightyErrors(mutate).length > 0, `Flighty's policy refuses: ${what}`);
+  // Web Browser's policy passes the shipped manifest and catches each way
+  // back to the member's own Chrome.
+  const webBrowser = JSON.parse(readFileSync(join(ROOT, 'agent-browser', 'pill-plugin.json'), 'utf8'));
+  const webBrowserErrors = (mutate) => {
+    const m = structuredClone(webBrowser);
+    mutate(m);
+    const errs = [];
+    POLICIES['dev.pill.agent-browser'](m, (why) => errs.push(why));
+    return errs;
+  };
+  ok(webBrowserErrors(() => {}).length === 0, "Web Browser's policy passes the shipped manifest");
+  for (const flag of ['--profile', '--config', '--args', '--executable-path', '--cdp', '--cdp-headers', '--auto-connect']) {
+    const entry = (m) => m.runtime.blocked_flags.find((f) => f.flag === flag);
+    ok(webBrowserErrors((m) => { m.runtime.blocked_flags = m.runtime.blocked_flags.filter((f) => f.flag !== flag); }).length === 1, `Web Browser's policy refuses ${flag} open`);
+    ok(webBrowserErrors((m) => { entry(m).tier = 'standard'; }).length === 1, `Web Browser's policy refuses ${flag} open at Admin`);
+    ok(webBrowserErrors((m) => { entry(m).subcommand = ['open']; }).length === 1, `Web Browser's policy refuses ${flag} blocked under one command alone`);
+  }
+  for (const word of ['connect', 'profiles', 'mcp']) ok(webBrowserErrors((m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.filter((words) => words[0] !== word); }).length === 1, `Web Browser's policy refuses ${word} open`);
   // Microsoft 365's policy passes the shipped manifest and catches each weakening.
   const m365 = JSON.parse(readFileSync(join(ROOT, 'microsoft-365', 'pill-plugin.json'), 'utf8'));
   const m365Errors = (mutate) => {
