@@ -120,6 +120,11 @@ function enroll() {
 
   $("register").addEventListener("click", async () => {
     if (!begun) return;
+    // Asked before the YubiKey is: it is not touched for nothing.
+    if (!$("device").value.trim()) {
+      fault(new Error("Name the YubiKey first: the same name for every key on it"));
+      return $("device").focus();
+    }
     const { session, challenge, user, known } = begun;
     fault(null);
     $("register").disabled = true;
@@ -148,11 +153,12 @@ function enroll() {
       trial = await post("/api/enroll/finish", {
         session,
         id: $("id").value,
+        device: $("device").value.trim(),
         attestation_object: toText(made.response.attestationObject),
         client_data: toText(made.response.clientDataJSON),
       });
       begun = null;
-      $("id").disabled = true;
+      $("id").disabled = $("device").disabled = true;
       $("test").disabled = false;
       const named = $("new").querySelector(".chip");
       named.textContent = $("id").value;
@@ -185,7 +191,7 @@ function enroll() {
       $("done").hidden = $("add").querySelector(".chip").hidden = false;
       turn(2);
     } catch (error) {
-      $("id").disabled = false;
+      $("id").disabled = $("device").disabled = false;
       await again(error);
     } finally {
       busy($("test"), false);

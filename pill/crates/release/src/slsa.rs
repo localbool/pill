@@ -177,6 +177,11 @@ impl SigstoreRoot {
         SigstoreRoot::parse(PINNED.as_bytes()).expect("keys/sigstore-trusted-root.json is a valid root")
     }
 
+    /// Whether `text` says just what the one this build pins does.
+    pub fn is_pinned(text: &[u8]) -> bool {
+        same_json(text, PINNED.as_bytes())
+    }
+
     /// Reads one, and that this build can check bundles with it: a root of
     /// keys it cannot read is refused here, never taken and found out later.
     pub fn parse(bytes: &[u8]) -> Result<SigstoreRoot, Error> {
@@ -254,6 +259,13 @@ impl SigstoreRoot {
         }
         out
     }
+}
+
+/// Whether two files say the same, however each is laid out: what this build
+/// passes over in one too, for a later build may heed it.
+fn same_json(a: &[u8], b: &[u8]) -> bool {
+    let read = |text| serde_json::from_slice::<serde_json::Value>(text).ok();
+    read(a).is_some_and(|a| read(b) == Some(a))
 }
 
 /// What a file's provenance says of it, once checked.
@@ -369,11 +381,29 @@ impl TrustState {
         self.vouched(self.sigstore.as_ref()?).ok().filter(|root| root.test || root.sigstore_version > SigstoreRoot::pinned().sigstore_version)
     }
 
+    /// The saved root provenance is checked against now, as it was signed: its
+    /// very text, and its signatures' file. None while it is no later than the
+    /// one this build pins.
+    fn signed_sigstore(&self) -> Option<(Vec<u8>, Vec<u8>)> {
+        self.saved_sigstore().filter(|root| root.sigstore_version > SigstoreRoot::pinned().sigstore_version)?;
+        let SignedSigstoreRoot { root, signatures } = self.sigstore.as_ref()?;
+        // Each on lines of its own, whether or not its last one was ended.
+        let file = signatures.iter().map(|sig| if sig.ends_with('\n') { sig.clone() } else { format!("{sig}\n") }).collect::<String>();
+        Some((root.clone().into_bytes(), file.into_bytes()))
+    }
+
+    /// Whether `root` says just what the one provenance is checked against now
+    /// does.
+    fn holds_sigstore(&self, root: &[u8]) -> bool {
+        let held = if self.saved_sigstore().is_some() { self.sigstore.as_ref().map_or("", |signed| &signed.root) } else { PINNED };
+        same_json(root, held.as_bytes())
+    }
+
     /// Reads `signed`, once enough of the keys `stable`'s release root names
     /// now signed it, none of them revoked: of [`SIGSTORE_ROOT_DEVICES`]
-    /// different YubiKeys, but for a test's root, which has its own
-    /// threshold. Refused if it would let by what this build does not
-    /// ([`SigstoreRoot::loosens`]).
+    /// different YubiKeys, each one the release root says holds its key; but
+    /// for a test's root, which has its own threshold. Refused if it would let
+    /// by what this build does not ([`SigstoreRoot::loosens`]).
     fn vouched(&self, signed: &SignedSigstoreRoot) -> Result<SigstoreRoot, Error> {
         let (text, by) = (signed.root.as_bytes(), &signed.signatures);
         let least = if self.root.test { 1 } else { SIGSTORE_ROOT_DEVICES };
@@ -465,9 +495,12 @@ pub enum Verdict {
 pub struct Evidence {
     pub attested: Attested,
     pub bundle: Vec<u8>,
-    /// The signed [`SigstoreRoot`] found beside it, or beside a bundle looked
-    /// at before it, and its signature's file: to be adopted, and for whoever
-    /// hands both on. Always there when the bundle checks only under it.
+    /// The signed [`SigstoreRoot`] it was checked against, and its signatures'
+    /// file: to be adopted, and for whoever hands both on. Always there when
+    /// that is a later one than this build pins, wherever it came from: found
+    /// beside this bundle, or beside one looked at before it, or saved from an
+    /// update long since. The pinned one, only when it was found signed. Never
+    /// another than the one it was checked against.
     pub root_update: Option<(Vec<u8>, Vec<u8>)>,
 }
 
@@ -518,7 +551,7 @@ where
         return Ok(Verdict::Exempt);
     }
     let mut trust = trust.clone();
-    let (mut absent, mut bad, mut found) = (Vec::new(), None, None);
+    let (mut absent, mut bad, mut same) = (Vec::new(), None, None);
     for folder in folders {
         let bundle = match fetch(format!("{folder}/{BUNDLE}")).await {
             Ok(bundle) => bundle,
@@ -533,13 +566,18 @@ where
             Err(_) => None,
         };
         let taken = beside.as_ref().map(|(root, sig)| adopt(&mut trust, root, sig));
-        // The newest taken goes with whichever bundle it proves; one that is
-        // good and no news here may be to whoever this is handed on to.
-        if matches!(taken, Some(Ok(true))) || matches!(taken, Some(Ok(false))) && found.is_none() {
-            found = beside;
+        // The one held already, signed, is no news here, but may be to whoever
+        // this is handed on to. An older one is to nobody.
+        if matches!(taken, Some(Ok(_))) && beside.as_ref().is_some_and(|(root, _)| trust.holds_sigstore(root)) {
+            same = beside;
         }
         match trust.verify_provenance(manifest, artifact, &bundle) {
-            Ok(attested) => return Ok(Verdict::Attested(Evidence { attested, bundle, root_update: found })),
+            Ok(attested) => {
+                // The newest taken, now or before, goes with whichever bundle
+                // it proves.
+                let root_update = trust.signed_sigstore().or(same);
+                return Ok(Verdict::Attested(Evidence { attested, bundle, root_update }));
+            }
             Err(Error::BadProvenance { name, mut why }) => {
                 // Why the root beside it did not help.
                 if let Some(Err(err)) = taken {

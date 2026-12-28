@@ -1116,6 +1116,69 @@ fn a_carried_node_build_every_machine_would_refuse_is_not_published() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A Sigstore root that says it is the version this build pins, and is another:
+/// this build would check the release without it, and an older install with it.
+#[cfg(unix)]
+#[test]
+fn a_sigstore_root_that_is_not_the_one_of_its_version_is_not_published() {
+    let dir = scratch("sigstore-same-version");
+    let mut root = test::root();
+    root.test = false;
+    std::fs::write(dir.join("root.json"), root.to_json()).unwrap();
+    dist(&dir, "1.7.0");
+    stub_attestations(&dir);
+    let run = |args: &[&str]| pr_stubbed(&dir, args);
+    assert!(run(&["sign", "v1.7.0", "--dist", "dist", "--seq", "1", "--test-key", "primary", "--root", "root.json", "--protocol", "1..1", "--commit", COMMIT]).ok);
+    let pinned: serde_json::Value = serde_json::from_str(include_str!("../keys/sigstore-trusted-root.json")).unwrap();
+    let publish = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut carried = pinned.clone();
+        change(&mut carried);
+        let carried = carried.to_string();
+        std::fs::write(dir.join("dist/sigstore-trusted-root.json"), &carried).unwrap();
+        std::fs::write(dir.join("dist/sigstore-trusted-root.json.sig"), pill_release::slsa::test::signed_root(&carried)).unwrap();
+        run(&["publish", "v1.7.0", "--dist", "dist", "--root", "root.json", "--no-whats-new", "--dry-run"])
+    };
+    let version = pinned["sigstore_version"].as_u64().unwrap();
+    for what in ["a log let go", "a log not read", "an older one"] {
+        let out = publish(&|r| {
+            let logs = r["instances"][0]["trusted_root"]["tlogs"].as_array_mut().unwrap();
+            match what {
+                "a log let go" => drop(logs.remove(0)),
+                // Not by this build, and by a later one perhaps.
+                "a log not read" => logs.push(serde_json::json!({ "publicKey": { "rawBytes": "AAAA" } })),
+                _ => r["sigstore_version"] = serde_json::json!(version - 1),
+            }
+        });
+        assert!(!out.ok && out.stderr.contains("is not the Sigstore root") && !out.stdout.contains("sigstore-trusted-root.json"), "{what}: {}{}", out.stdout, out.stderr);
+    }
+    // The pinned one itself, laid out otherwise; and a later one.
+    for next in [version, version + 1] {
+        let out = publish(&|r| r["sigstore_version"] = serde_json::json!(next));
+        assert!(out.ok && out.stdout.contains("/v1.7.0/sigstore-trusted-root.json"), "{next}: {}", out.stderr);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A new root says which YubiKey holds each key, and who makes one that does
+/// not is told what it cannot do.
+#[test]
+fn a_root_made_says_which_yubikey_holds_each_key() {
+    let dir = scratch("root-device");
+    for (name, key) in [("a", test::primary()), ("b", test::backup())] {
+        std::fs::write(dir.join(format!("{name}.pub")), format!("{} {name}\n", test::openssh(&key))).unwrap();
+    }
+    let new = |more: &[&str]| pr(&dir, &[&["root", "new", "--key", "a.pub"][..], more].concat());
+    let out = new(&["--device", "stick-2", "--key", "b.pub", "--device", "stick-3"]);
+    let root = Root::parse(out.stdout.as_bytes()).unwrap();
+    assert_eq!(root.keys.iter().map(|k| k.signer_device()).collect::<Vec<_>>(), [Some("stick-2"), Some("stick-3")]);
+    assert!(out.ok && out.stderr.is_empty(), "{}", out.stderr);
+    let out = new(&["--key", "b.pub"]);
+    assert!(out.ok && !out.stdout.contains("device") && out.stderr.contains("does not say which YubiKey holds a, b"), "{}", out.stderr);
+    let out = new(&["--key", "b.pub", "--device", "stick-2"]);
+    assert!(!out.ok && out.stderr.contains("once for each --key"), "{}", out.stderr);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// What a release build is asked: that it pins the roots of its own source.
 #[test]
 fn a_build_says_whether_its_roots_are_the_ones_committed() {

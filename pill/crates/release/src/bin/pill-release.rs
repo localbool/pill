@@ -27,7 +27,8 @@
 //! pill-release whats-new sign <changelog.json> [--channel stable] (--key <f> | --test-key <name>) [--root <f>]
 //! pill-release github-notes <vX.Y.Z> --dist <dir> [--repo pill-tech/pill] [--whats-new <changelog.json>]
 //!     a GitHub Release's body: Download & Install (the files in <dir>/SHA256SUMS), then the What's New
-//! pill-release root test | root new --key <a.pub> --key <b.pub> [--threshold 1] [--require-uv]
+//! pill-release root test | root new --key <a.pub> --device <a> --key <b.pub> --device <b> [--threshold 1] [--require-uv]
+//!     --device names the YubiKey that holds the key before it: the same name for every key of one YubiKey
 //! pill-release root sign <root.json> (--key <handle> | --test-key <name>)
 //! pill-release root no-test-keys [--root <f>] [--channel stable]   fails when the root names a published test key
 //! pill-release sigstore-root show                  the Sigstore root this build pins
@@ -171,7 +172,7 @@ const VALUED: &[&str] = &[
     "dist", "seq", "key", "test-key", "channel", "expires-days", "commit", "notes-file", "base-url", "repo", "protocol",
     "min-node-version", "min-native-version", "schema-version", "now", "manifest", "sig", "root", "state", "current", "artifact", "bucket", "threshold",
     "notes", "whats-new", "whats-new-sig", "version", "node-version", "node-manifest", "node-seq",
-    "signer-workflow", "source-digest", "bundle", "repo-root", "slsa-bundle", "sigstore-root", "node-slsa-bundle",
+    "signer-workflow", "source-digest", "bundle", "repo-root", "slsa-bundle", "sigstore-root", "node-slsa-bundle", "device",
 ];
 
 /// The options that take no value. Any other is refused: a check asked for
@@ -405,12 +406,20 @@ fn check_as_updaters(state: &TrustState, manifest: &Manifest, dist: &Path, bundl
     let mut state = state.clone();
     let path = dist.join(ROOT_UPDATE);
     let found = if path.exists() { Some(adopt_sigstore_root(&mut state, &path)?) } else { None };
+    // One no later than this build's is not what the release is checked against
+    // below, yet an install that pins an earlier one takes it: it is the same,
+    // or it is not published.
+    let pinned = SigstoreRoot::pinned();
+    if let Some((root, _)) = found.as_ref().filter(|(root, _)| !root.test && root.sigstore_version <= pinned.sigstore_version) {
+        if root.sigstore_version < pinned.sigstore_version || !SigstoreRoot::is_pinned(&read(&path)?) {
+            return Err(format!("{} is not the Sigstore root {} this build pins, though it says it is version {}: an older install would take it, unchecked here. Put the pinned one there, or leave it out", path.display(), pinned.sigstore_version, root.sigstore_version));
+        }
+    }
     if !state.needs_provenance(&manifest.channel) {
         return Ok(found.map(|(_, files)| files));
     }
     // An install that pins an earlier root than this build has only this one
     // to go by.
-    let pinned = SigstoreRoot::pinned();
     let carried = found.as_ref().map(|(root, _)| root);
     if pinned.sigstore_version > 1 && !carried.is_some_and(|root| root.test || root.sigstore_version >= pinned.sigstore_version) {
         return Err(format!("installs from before Sigstore root {} cannot check this release: put it, signed, in --dist as {ROOT_UPDATE} and {ROOT_UPDATE}.sig", pinned.sigstore_version));
@@ -1631,6 +1640,14 @@ fn cmd_github_notes(args: &Args) -> Result<(), String> {
     Ok(())
 }
 
+/// Says which keys of `root` can sign releases and never a Sigstore root.
+fn warn_of_no_device(root: &Root) {
+    let unsaid = root.without_a_device();
+    if !unsaid.is_empty() {
+        eprintln!("pill-release: warning: this root does not say which YubiKey holds {}: a Sigstore root signed with one is refused. Give each its `device` (--device), the same for every key of one YubiKey", unsaid.join(", "));
+    }
+}
+
 fn cmd_root(args: &Args) -> Result<(), String> {
     match args.words.get(1).map(String::as_str) {
         Some("test") => {
@@ -1638,16 +1655,20 @@ fn cmd_root(args: &Args) -> Result<(), String> {
             Ok(())
         }
         Some("new") => {
-            let mut keys_out = Vec::new();
+            let (mut keys_out, devices) = (Vec::new(), args.all("device"));
+            if !devices.is_empty() && devices.len() != args.all("key").len() {
+                return Err("--device is given once for each --key, in their order: the YubiKey that holds it".into());
+            }
             for (i, path) in args.all("key").iter().enumerate() {
                 let text = String::from_utf8_lossy(&read(Path::new(path))?).into_owned();
                 let key = PublicKey::parse_openssh(&text).map_err(|e| e.to_string())?;
                 let id = text.split_whitespace().nth(2).map(str::to_owned).unwrap_or_else(|| format!("key-{}", i + 1));
-                keys_out.push(RootKey { id, key: key.to_openssh(), require_uv: args.on("require-uv"), device: None });
+                keys_out.push(RootKey { id, key: key.to_openssh(), require_uv: args.on("require-uv"), device: devices.get(i).cloned() });
             }
             let threshold: u32 = args.one("threshold").unwrap_or("1").parse().map_err(|_| "--threshold is a number")?;
             let root = Root { schema: ROOT_SCHEMA, root_version: 1, threshold, keys: keys_out, revoked: Vec::new(), test: false };
             Root::parse(root.to_json().as_bytes()).map_err(|e| e.to_string())?;
+            warn_of_no_device(&root);
             print!("{}", root.to_json());
             Ok(())
         }
@@ -1662,8 +1683,11 @@ fn cmd_root(args: &Args) -> Result<(), String> {
         }
         Some("sign") => {
             let path = PathBuf::from(args.words.get(2).ok_or("root sign <root.json>")?);
-            Root::parse(&read(&path)?).map_err(|e| e.to_string())?;
-            let sig = sign_file(args, &path, ROOT_NAMESPACE, args.one("channel").unwrap_or(keys::STABLE_CHANNEL))?;
+            let (root, channel) = (Root::parse(&read(&path)?).map_err(|e| e.to_string())?, args.one("channel").unwrap_or(keys::STABLE_CHANNEL));
+            if channel == keys::STABLE_CHANNEL && !root.test {
+                warn_of_no_device(&root);
+            }
+            let sig = sign_file(args, &path, ROOT_NAMESPACE, channel)?;
             print!("{sig}");
             Ok(())
         }
@@ -1683,7 +1707,7 @@ fn cmd_root(args: &Args) -> Result<(), String> {
             println!("{}", json!({ "ok": true }));
             Ok(())
         }
-        _ => Err("root test | root new --key <a.pub> --key <b.pub> | root sign <root.json> | root no-test-keys | root as-committed <keys dir>".into()),
+        _ => Err("root test | root new --key <a.pub> --device <a> --key <b.pub> --device <b> | root sign <root.json> | root no-test-keys | root as-committed <keys dir>".into()),
     }
 }
 

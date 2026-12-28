@@ -478,7 +478,8 @@ fn sign_as(id: &str, root: &str) -> String {
         "yubikey-backup" => ssh(test::backup()),
         "yubikey-web-primary" => web(test::webauthn_primary()),
         "yubikey-web-backup" => web(test::webauthn_stranger()),
-        "rotated" => ssh(test::rotated()),
+        "yubikey-primary-2" | "rotated" => ssh(test::rotated()),
+        "yubikey-web-primary-2" => web(test::webauthn_primary()),
         other => panic!("{other}"),
     }
 }
@@ -521,10 +522,47 @@ fn a_newer_root_needs_two_yubikeys_and_two_keys_of_one_are_one() {
     assert!(take(said.clone(), &["rotated", primary]).is_err());
     assert_eq!(take(said.clone(), &["rotated", backup]), Ok(true));
     // A release root that asks for three of everything asks it here too.
-    said.keys[4].device = None;
+    said.keys[4].device = Some("a third".into());
     said.threshold = 3;
     assert!(take(said.clone(), &[primary, backup, web_backup]).is_err());
     assert_eq!(take(said, &[primary, backup, "rotated"]), Ok(true));
+}
+
+/// The YubiKey that takes a lost one's place holds two keys too: taken for two
+/// YubiKeys, it alone would say whose provenance is good.
+#[test]
+fn a_key_whose_yubikey_is_not_said_counts_for_none() {
+    let next = real_root(2, |_| ());
+    let (ssh, web) = ("yubikey-primary-2", "yubikey-web-primary-2");
+    let root = |ssh_on: Option<&str>, web_on: Option<&str>| {
+        let mut root = yubikeys();
+        let key = |id: &str, key: String, on: Option<&str>| RootKey { id: id.into(), key, require_uv: false, device: on.map(str::to_owned) };
+        root.keys = vec![
+            key(ssh, test::openssh(&test::rotated()), ssh_on),
+            key(web, test::webauthn_line(&test::webauthn_primary(), SITE), web_on),
+            root.keys.remove(1),
+        ];
+        root
+    };
+    let take = |root: Root, ids: &[&str]| TrustState::with_root(root).advance_sigstore(next.as_bytes(), &signed_by(ids, &next)).map_err(|err| err.to_string());
+    for unsaid in [None, Some(""), Some("  ")] {
+        let err = take(root(unsaid, unsaid), &[ssh, web]).unwrap_err();
+        assert!(err.contains("does not say which YubiKey") && err.contains(ssh) && err.contains(web), "{unsaid:?}: {err}");
+        // Nor beside one that is known, or one that says.
+        assert!(take(root(unsaid, unsaid), &[ssh, "yubikey-backup"]).is_err(), "{unsaid:?}");
+        assert!(take(root(Some("stick-2"), unsaid), &[ssh, web]).is_err(), "{unsaid:?}");
+        assert_eq!(root(Some("stick-2"), unsaid).without_a_device(), [web]);
+    }
+    let err = take(root(Some("stick-2"), Some("stick-2")), &[ssh, web]).unwrap_err();
+    assert!(err.contains("is signed by stick-2") && !err.contains("does not say"), "{err}");
+    assert_eq!(take(root(Some("stick-2"), Some("stick-3")), &[ssh, web]), Ok(true));
+    assert_eq!(take(root(Some("stick-2"), Some("stick-2")), &[web, "yubikey-backup"]), Ok(true));
+    // One that does not count takes nothing from two that do.
+    assert_eq!(take(root(Some("stick-2"), None), &[ssh, web, "yubikey-backup"]), Ok(true));
+    // A known YubiKey, called by the id of its other key, is no second one.
+    assert!(take(root(Some("yubikey-web-backup"), None), &[ssh, "yubikey-backup"]).is_err());
+    // It signs a release as ever.
+    assert!(root(None, None).check(b"x", "pill-release", &[sign_ed25519(&test::rotated(), b"x", "pill-release")]).is_ok());
 }
 
 #[test]
@@ -576,7 +614,7 @@ fn a_root_goes_with_the_keys_that_signed_it_and_the_next_one_is_taken() {
     let mut later = yubikeys();
     later.root_version = 2;
     later.revoked = ["yubikey-primary", "yubikey-web-primary"].map(|id| pill_release::root::ReleaseKey::parse(&later.keys.iter().find(|k| k.id == id).unwrap().key).unwrap().fingerprint()).into();
-    later.keys.push(RootKey { id: "rotated".into(), key: test::openssh(&test::rotated()), require_uv: false, device: None });
+    later.keys.push(RootKey { id: "rotated".into(), key: test::openssh(&test::rotated()), require_uv: false, device: Some("rotated".into()) });
     let mut state = TrustState::load_with(&path, &later).unwrap();
     assert_eq!((state.sigstore.as_ref(), state.sigstore_root()), (None, SigstoreRoot::pinned()));
     assert!(state.advance_sigstore(stolen.as_bytes(), &by).is_err());
@@ -763,6 +801,61 @@ fn a_root_found_in_one_place_goes_with_the_bundle_it_proves_from_another() {
         web.put(OWN, &format!("{ROOT_UPDATE}.sig"), signed_root(&old));
         let Verdict::Attested(evidence) = web.attest(&trust(), Mode::Enforce).unwrap() else { panic!("not attested") };
         assert_eq!(evidence.root_update.unwrap().0, next.as_bytes());
+    }
+}
+
+/// What is handed on with a bundle is the root it was checked against, had
+/// before the update or found in it, and never an older one passed over: a hub
+/// whose node has no other way out gives it both.
+#[test]
+fn the_root_handed_on_is_the_one_the_bundle_was_checked_against() {
+    let manifest = manifest();
+    let put = |web: &mut Web, folder: &str, root: &str| {
+        web.put(folder, ROOT_UPDATE, root);
+        web.put(folder, &format!("{ROOT_UPDATE}.sig"), signed_root(root));
+    };
+    let handed_on = |web: &Web, state: &TrustState, root: &str| {
+        let Verdict::Attested(evidence) = web.attest(state, Mode::Enforce).unwrap() else { panic!("not attested") };
+        assert_eq!(evidence.root_update, Some((root.as_bytes().to_vec(), signed_root(root).into_bytes())));
+        // Whoever has only what is handed on checks it with no network.
+        let mut fresh = trust();
+        assert!(fresh.verify_provenance(&manifest, &manifest.artifacts[0], &evidence.bundle).is_err());
+        assert_eq!(evidence.adopt(&mut fresh), Ok(true));
+        assert!(fresh.verify_provenance(&manifest, &manifest.artifacts[0], &evidence.bundle).is_ok());
+    };
+    let (one, two, three) = (SIGSTORE.root(1), SIGSTORE.root(2), ROTATED.root(3));
+    let rotated = made(|p| { p.signed_by(ROTATED); });
+
+    // Saved from an update before this one: beside the release is an older
+    // root, signed as well, or none.
+    let second = ROTATED.root(2);
+    let mut saved = trust();
+    assert_eq!(saved.advance_sigstore(second.as_bytes(), &signed(&second)), Ok(true));
+    let mut web = Web::default();
+    web.put(OWN, BUNDLE, rotated.clone());
+    handed_on(&web, &saved, &second);
+    put(&mut web, OWN, &one);
+    handed_on(&web, &saved, &second);
+
+    // An older one, newer than what is held, beside a bad bundle; a newer
+    // still beside the good one. And the other way about.
+    for (first, then) in [(&two, &three), (&three, &two)] {
+        let mut web = Web::default();
+        web.put(MIRROR, BUNDLE, "<html>");
+        put(&mut web, MIRROR, first);
+        web.put(OWN, BUNDLE, rotated.clone());
+        put(&mut web, OWN, then);
+        handed_on(&web, &trust(), &three);
+        handed_on(&web, &saved, &three);
+    }
+
+    // The very one held, signed, is handed on; another of its version is not.
+    let mut web = Web::default();
+    web.put(OWN, BUNDLE, made(|_| ()));
+    for (root, on) in [(&one, true), (&ROTATED.root(1), false), (&SIGSTORE.root(0), false)] {
+        put(&mut web, OWN, root);
+        let Verdict::Attested(evidence) = web.attest(&trust(), Mode::Enforce).unwrap() else { panic!("not attested") };
+        assert_eq!(evidence.root_update.is_some(), on, "{root}");
     }
 }
 

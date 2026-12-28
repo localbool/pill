@@ -142,7 +142,9 @@ pub fn enroll(_app: &App) -> String {
             "Register",
             r#"<span class="chip" hidden></span>"#,
             "",
-            r#"<div class="body ask"><label for="id">Name</label>
+            r#"<div class="body ask"><label for="device">YubiKey</label>
+<div class="field"><input id="device" placeholder="yubikey-primary-2" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64"></div>
+<label for="id">Key name</label>
 <div class="field"><input id="id" value="yubikey-web-primary" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64"><button class="pri" id="register" disabled>Register</button></div></div>"#,
         ),
         step("try", 2, "Test", "", r#"<button class="pri" id="test" disabled>Test YubiKey</button>"#, ""),

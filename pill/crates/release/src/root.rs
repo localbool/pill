@@ -50,25 +50,26 @@ pub struct RootKey {
     /// with `-O verify-required`).
     #[serde(default)]
     pub require_uv: bool,
-    /// The YubiKey that holds it, when one holds more than one of a root's
-    /// keys: read through [`RootKey::signer_device`]. Left out of the file
-    /// while it is not said, so `keys/root.json` is as it always was.
+    /// The YubiKey that holds it, by a name of its own: the same on every key
+    /// it holds, and on no other's. Read through [`RootKey::signer_device`].
+    /// Left out of the file while it is not said, so `keys/root.json` is as it
+    /// always was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
 }
 
 impl RootKey {
-    /// The thing in someone's hand that signs with this key. Where two people
-    /// or two devices are needed, two keys of one device are one: each of the
-    /// owner's YubiKeys holds an OpenSSH key and a WebAuthn one, whose ids are
-    /// known here for the roots written before `device` was. Any other key is
-    /// a device of its own.
-    pub fn signer_device(&self) -> &str {
-        match (&self.device, self.id.as_str()) {
-            (Some(device), _) => device,
-            (None, "yubikey-primary" | "yubikey-web-primary") => "yubikey-primary",
-            (None, "yubikey-backup" | "yubikey-web-backup") => "yubikey-backup",
-            (None, id) => id,
+    /// The YubiKey in someone's hand that signs with this key. Where two are
+    /// needed, two keys of one are one: each of the owner's holds an OpenSSH
+    /// key and a WebAuthn one, whose ids are known here for the root written
+    /// before `device` was. Of any other key that does not say, `None`: a guess
+    /// that it is another YubiKey would let one pass for two.
+    pub fn signer_device(&self) -> Option<&str> {
+        let said = self.device.as_deref().map(str::trim).filter(|device| !device.is_empty());
+        match said.unwrap_or(&self.id) {
+            "yubikey-primary" | "yubikey-web-primary" => Some("yubikey-primary"),
+            "yubikey-backup" | "yubikey-web-backup" => Some("yubikey-backup"),
+            _ => said,
         }
     }
 }
@@ -218,11 +219,20 @@ impl Root {
     }
 
     /// [`Root::check`], by keys of at least `least` different devices
-    /// ([`RootKey::signer_device`]), and of `threshold` where that is more.
-    /// Answers the devices.
+    /// ([`RootKey::signer_device`]), and of `threshold` where that is more. A
+    /// key whose device is not known counts for none; but in a root of test
+    /// keys, for one of its own. Answers the devices.
     pub fn check_devices(&self, message: &[u8], namespace: &str, signatures: &[String], least: usize) -> Result<Vec<String>, Error> {
         let (signed, last) = self.signers(message, namespace, signatures);
-        let devices: std::collections::BTreeSet<&str> = signed.iter().map(|key| key.signer_device()).collect();
+        let (mut devices, mut unsaid) = (std::collections::BTreeSet::<&str>::new(), Vec::new());
+        for key in &signed {
+            match key.signer_device().or(self.test.then_some(key.id.as_str())) {
+                Some(device) => {
+                    devices.insert(device);
+                }
+                None => unsaid.push(key.id.as_str()),
+            }
+        }
         let needed = least.max(self.threshold as usize);
         if devices.len() >= needed {
             return Ok(devices.into_iter().map(str::to_owned).collect());
@@ -231,8 +241,15 @@ impl Root {
         // a good one, what is missing is another device.
         Err(last.filter(|_| signed.is_empty()).unwrap_or_else(|| {
             let by = if devices.is_empty() { "none".to_owned() } else { devices.into_iter().collect::<Vec<_>>().join(", ") };
-            Error::BadSignature(format!("it needs {needed} different YubiKeys, and is signed by {by}"))
+            let not_said = if unsaid.is_empty() { String::new() } else { format!("; the release root does not say which YubiKey (`device`) holds {}", unsaid.join(", ")) };
+            Error::BadSignature(format!("it needs {needed} different YubiKeys, and is signed by {by}{not_said}"))
         }))
+    }
+
+    /// The keys that say no device ([`RootKey::signer_device`]), by id: none of
+    /// them can be of the two that sign a Sigstore root.
+    pub fn without_a_device(&self) -> Vec<&str> {
+        self.keys.iter().filter(|key| key.signer_device().is_none()).map(|key| key.id.as_str()).collect()
     }
 
     /// The root after this one, if `next` is it and signed by this one's keys.

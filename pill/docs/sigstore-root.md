@@ -29,7 +29,9 @@ with `require_tlog` and `require_sct` false). A signed root cannot add it: it wo
 | Both YubiKeys and their PINs | **Yes.** They can sign a root that names keys of their own as Sigstore's. |
 
 - **Two YubiKeys, not two keys.** Each YubiKey holds an OpenSSH key and a browser (WebAuthn) key. Both keys of one
-  YubiKey count once (`RootKey::signer_device`).
+  YubiKey count once (`RootKey::signer_device`). `keys/root.json` says which YubiKey holds a key with `device`; the
+  four keys it began with are known by their ids. A key with neither still signs releases, but counts for nothing
+  here: see [adding a YubiKey](#when-a-yubikey-is-added-or-replaced).
 - **A signed root changes Sigstore's keys and nothing else.** One that names another repository, workflow, branch or
   issuer, turns off a log, or allows another kind of runner is refused by every install, and `sigstore-root sign`
   does not sign it. Those change only in a new build.
@@ -39,6 +41,21 @@ with `require_tlog` and `require_sct` false). A signed root cannot add it: it wo
 - **`github-hosted` is the runner that attested, not every runner that built.** It describes `release.yml`'s `attest`
   job, which signs for the files the run's other jobs built. Some of those run on machines that are not GitHub's: the
   Linux x86_64 build runs on `boat-xlarge`. The [rebuild](reproducible-builds.md) is what checks the build itself.
+
+## When a YubiKey is added or replaced
+
+Every key added to `keys/root.json` says which YubiKey holds it, in `device`: a name for the YubiKey itself, **the same
+on both of its keys**, and on no other YubiKey's.
+
+```json
+{ "id": "yubikey-primary-2", "key": "sk-ssh-ed25519@openssh.com …", "require_uv": true, "device": "stick-2" },
+{ "id": "yubikey-web-primary-2", "key": "webauthn-es256 …", "require_uv": true, "device": "stick-2" }
+```
+
+Two names for one YubiKey would let it sign a Sigstore root alone, and nothing can tell: check it by hand. The
+enrollment page (`/enroll` of `pill-release-sign`) asks for the name and writes it, and `pill-release root new` takes
+it as `--device`, once for each `--key`. A key that says none is refused for a Sigstore root by every install, `root
+new` and `root sign` warn of it, and a test fails if this repository's `keys/root.json` ever holds one.
 
 ## What an update does when it does not check
 
@@ -74,7 +91,8 @@ root with it. Do this **before** the first release made under them:
 
 3. Publish the release with both files in `--dist`. `pill-release publish` uploads them beside the bundle, on
    `releases.pill.dev` and GitHub. It checks every file as an install will, and refuses a release that installs
-   would refuse, or that lacks the root an older install needs. If the release updates the hub alone, it also fetches
+   would refuse, that lacks the root an older install needs, or that carries another root under the version this
+   build pins. If the release updates the hub alone, it also fetches
    the provenance of the node build it names, from that build's own release, and refuses one that is missing or that
    the new root no longer covers. (v1.0.0 was published with none, so no such release can name it.)
 

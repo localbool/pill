@@ -19,7 +19,7 @@
 //! ```text
 //! ssh-keygen -t ed25519-sk -O resident -O verify-required -O application=ssh:pill-release -C yubikey-primary
 //! ssh-keygen -t ed25519-sk -O resident -O verify-required -O application=ssh:pill-release -C yubikey-backup
-//! pill-release root new --key yubikey-primary.pub --key yubikey-backup.pub --require-uv > pill/crates/release/keys/root.json
+//! pill-release root new --key yubikey-primary.pub --device yubikey-primary --key yubikey-backup.pub --device yubikey-backup --require-uv > pill/crates/release/keys/root.json
 //! ```
 //!
 //! The WebAuthn keys (`yubikey-web-primary`, `yubikey-web-backup`) were
@@ -187,15 +187,16 @@ pub mod test {
         crate::sshsig::PublicKey::Ed25519(key.verifying_key().to_bytes()).to_openssh()
     }
 
-    /// The root of the two test keys, as `keys/root.json` holds it.
+    /// The root of the two test keys, as `keys/root.json` holds it: each stands
+    /// in for a YubiKey of its own.
     pub fn root() -> Root {
         Root {
             schema: crate::root::ROOT_SCHEMA,
             root_version: 1,
             threshold: 1,
             keys: vec![
-                crate::root::RootKey { id: "test-primary".into(), key: openssh(&primary()), require_uv: false, device: None },
-                crate::root::RootKey { id: "test-backup".into(), key: openssh(&backup()), require_uv: false, device: None },
+                crate::root::RootKey { id: "test-primary".into(), key: openssh(&primary()), require_uv: false, device: Some("test-primary".into()) },
+                crate::root::RootKey { id: "test-backup".into(), key: openssh(&backup()), require_uv: false, device: Some("test-backup".into()) },
             ],
             revoked: Vec::new(),
             test: true,
@@ -348,6 +349,10 @@ mod tests {
                 other => panic!("unexpected enrolled key kind {other}"),
             }
         }
+        // A Sigstore root needs two YubiKeys, so each key is of a known one: a
+        // key added here says its `device`.
+        assert!(root.without_a_device().is_empty(), "say which YubiKey holds {:?}", root.without_a_device());
+        assert_eq!(root.keys.iter().filter_map(|key| key.signer_device()).collect::<std::collections::BTreeSet<_>>().len(), 2);
         // Byte for byte what `Root::to_json()` writes.
         assert_eq!(root.to_json(), file, "keys/root.json is not in its canonical form");
     }
