@@ -6,6 +6,8 @@
 // background. That is kept in memory and nowhere else. No version and no notes are ever said of it: those come with the
 // hub's own update and its What's new.
 
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 import type { OtaStagedInfo, OtaState } from "../platform/types";
 import type { Unsaved } from "./unsaved";
 
@@ -127,7 +129,18 @@ export function makeOtaPrompter(deps: OtaPromptDeps): OtaPrompter {
  */
 export const otaWait = (kinds: ReadonlySet<Unsaved>, unanswered: number): Unsaved | null =>
   kinds.has("unsent") ? "unsent" : kinds.has("edit") ? "edit" : kinds.has("sending") || unanswered > 0 ? "sending" : null;
-export const OTA_WAIT_WORDS: Record<Unsaved, string> = { sending: "Still sending", unsent: "Message not sent", edit: "Unsaved changes" };
+/** Each in words, in the app's language as it is read. */
+export const OTA_WAIT_WORDS: Readonly<Record<Unsaved, string>> = {
+  get sending() {
+    return t("panels.ota.wait.sending");
+  },
+  get unsent() {
+    return t("panels.ota.wait.unsent");
+  },
+  get edit() {
+    return t("panels.ota.wait.edit");
+  },
+};
 
 /**
  * What Reset would lose, asked about before it; "" when nothing is, and it goes at once. A command not answered is never
@@ -135,8 +148,8 @@ export const OTA_WAIT_WORDS: Record<Unsaved, string> = { sending: "Still sending
  */
 export function resetLoss(kinds: ReadonlySet<Unsaved>): string {
   const out = kinds.has("sending") || kinds.has("unsent");
-  if (kinds.has("edit")) return out ? "Unsent and unsaved work will be lost" : "Unsaved changes will be lost";
-  return kinds.has("unsent") ? "Unsent messages will be lost" : out ? "What's still sending will be lost" : "";
+  if (kinds.has("edit")) return t(out ? "panels.ota.loss.both" : "panels.ota.loss.edit");
+  return kinds.has("unsent") ? t("panels.ota.loss.unsent") : out ? t("panels.ota.loss.sending") : "";
 }
 
 export interface OtaHoldDeps {
@@ -169,9 +182,9 @@ export function makeOtaHold(deps: OtaHoldDeps): { refuses(): boolean; stop(): vo
 
 /** How the app's screens stand, for Settings' Status row: never a version. A fault is said in the fault colour. */
 export function otaStatus(state: OtaState, busy = false): { words: string; fault: boolean } {
-  if (busy || state.checking) return { words: "Checking", fault: false };
-  if (state.staged) return { words: "Update available", fault: false };
-  if (state.lastError) return { words: "Couldn't check", fault: true };
-  if (state.rolledBackFrom) return { words: "Rolled back", fault: true };
-  return state.lastCheckedAt === null ? { words: "Not checked", fault: false } : { words: "Up to date", fault: false };
+  if (busy || state.checking) return { words: t("panels.ota.checking"), fault: false };
+  if (state.staged) return { words: t("panels.ota.available"), fault: false };
+  if (state.lastError) return { words: t("panels.ota.checkFailed"), fault: true };
+  if (state.rolledBackFrom) return { words: t("panels.ota.rolledBack"), fault: true };
+  return state.lastCheckedAt === null ? { words: t("panels.ota.notChecked"), fault: false } : { words: t("panels.ota.upToDate"), fault: false };
 }

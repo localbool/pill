@@ -3,11 +3,13 @@
 // refusal comes back in plain words. The pieces here hold no view: the words typed, the taps, the keys.
 
 import { send } from "../sync";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { isImeComposing } from "../kit/ime";
 import { plainWords } from "./refusals";
 
 /** What a rename the hub refused says, in plain words. */
-export const RENAME_REFUSED = "Couldn't rename it";
+export const renameRefused = (): string => t("shell.rename.refused");
 
 /**
  * Sends a thread's new title; the name is drawn at once and taken back if the hub refuses it. The promise holds the
@@ -16,10 +18,10 @@ export const RENAME_REFUSED = "Couldn't rename it";
 export function sendRename(thread: string, title: string): Promise<string | null> {
   try {
     return send("thread.rename", { thread, title })
-      .answer.then((a) => (a.ok ? null : plainWords((a as { reason?: unknown }).reason, RENAME_REFUSED)))
-      .catch((e: unknown) => plainWords(e, RENAME_REFUSED));
+      .answer.then((a) => (a.ok ? null : plainWords((a as { reason?: unknown }).reason, renameRefused())))
+      .catch((e: unknown) => plainWords(e, renameRefused()));
   } catch (e) {
-    return Promise.resolve(plainWords(e, RENAME_REFUSED));
+    return Promise.resolve(plainWords(e, renameRefused()));
   }
 }
 

@@ -15,6 +15,8 @@ import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Popover, PopoverContent, PopoverTrigger, createPopoverController } from "@ui-sdk/solid/popover";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 import { PICTURE_ACCEPT, detectPictureMediaType, prepareIconUpload, seedPicture } from "../pictures";
 import { useSettings } from "../settings/state";
 import { send } from "../sync";
@@ -78,7 +80,7 @@ export function IconGrid(props: { name: string; value: Row | null | undefined; o
       const kept = await send("picture.upload", { data: prepared.data }).answer;
       if (!kept.ok) return void refuse(kept.reason);
       const at = str((kept.output as Row).at);
-      if (!at) return void refuse("That picture didn't upload. Try again.");
+      if (!at) return void refuse(t("panels.icon.notUploaded"));
       // Drawn from what was sent, typed by its bytes as the hub types them: the hub is not asked for it again.
       const type = detectPictureMediaType(prepared.data);
       if (type) seedPicture(at, type, prepared.data);
@@ -107,7 +109,7 @@ export function IconGrid(props: { name: string; value: Row | null | undefined; o
   return (
     <>
       <div class="ikg" ref={(el) => (grid = el)} onKeyDown={walk}>
-        <button type="button" class="ikc" aria-label="First letter" title="First letter" aria-pressed={icon() ? "false" : "true"} onClick={() => props.onChange(null)}>
+        <button type="button" class="ikc" aria-label={t("panels.icon.letter")} title={t("panels.icon.letter")} aria-pressed={icon() ? "false" : "true"} onClick={() => props.onChange(null)}>
           <ProjectIcon name={props.name} />
         </button>
         <For each={glyphs()}>
@@ -121,7 +123,7 @@ export function IconGrid(props: { name: string; value: Row | null | undefined; o
             );
           }}
         </For>
-        <button type="button" class="ikc" aria-label="Upload a picture" title="Upload a picture" aria-pressed={icon()?.kind === "picture" ? "true" : "false"} aria-busy={sending() ? "true" : undefined} onClick={() => file?.click()}>
+        <button type="button" class="ikc" aria-label={t("panels.icon.upload")} title={t("panels.icon.upload")} aria-pressed={icon()?.kind === "picture" ? "true" : "false"} aria-busy={sending() ? "true" : undefined} onClick={() => file?.click()}>
           <Show when={icon()?.kind === "picture"} fallback={<Ic i="i-upl" />}>
             <ProjectIcon name={props.name} icon={icon()} />
           </Show>
@@ -145,7 +147,7 @@ export function IconGrid(props: { name: string; value: Row | null | undefined; o
       </Show>
       <Show when={icon()?.kind === "picture"}>
         <button type="button" class="lk" onClick={() => props.onChange(null)}>
-          Remove picture
+          {t("panels.icon.remove")}
         </button>
       </Show>
     </>
@@ -157,21 +159,21 @@ export function IconPicker(props: { project: Row }): JSX.Element {
   const ctl = createPopoverController();
   return (
     <Popover controller={ctl}>
-      <PopoverTrigger class="chip ich" aria-label="Change icon">
+      <PopoverTrigger class="chip ich" aria-label={t("panels.icon.change")}>
         <ProjectIcon name={str(props.project.name)} icon={props.project.icon} />
         <Ic i="i-down" class="ic s" />
       </PopoverTrigger>
       {/* above the page, in the app's frame so the boards' rules reach it; in place it would be cut by the column */}
       <PopoverContent class="pop ik upop" container={document.querySelector(".bd > .scr")} side="bottom" align="start" sideOffset={8} collisionPadding={8} aria-labelledby={`ik-${str(props.project.id)}`}>
         <h3 class="pt" id={`ik-${str(props.project.id)}`}>
-          Icon
+          {t("panels.icon.icon")}
         </h3>
         <IconGrid
           name={str(props.project.name)}
           value={(props.project.icon ?? null) as Row | null}
           focus
           onChange={(icon) => {
-            sendSaid("project.set_icon", icon ? { project: str(props.project.id), icon } : { project: str(props.project.id) }, "Couldn't change the icon");
+            sendSaid("project.set_icon", icon ? { project: str(props.project.id), icon } : { project: str(props.project.id) }, t("panels.icon.notChanged"));
             void ctl.close();
           }}
         />

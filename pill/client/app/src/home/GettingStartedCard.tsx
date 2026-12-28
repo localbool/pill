@@ -19,13 +19,15 @@ import { routingRead } from "../settings/sourcesOn";
 import { useAuthOf } from "../settings/Auth";
 import type { OnboardingStep } from "../onboarding/data";
 import { openOnboarding } from "../onboarding/parts";
+import { and } from "../onboarding/state";
 import { progress } from "../onboarding/live";
 import { flowOn } from "../onboarding/flow/on";
 import { sampledReady } from "../onboarding/flow/sample";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/panels";
 
 /** Set once the setup guide has been closed on this device: it is not opened again by itself (`onboarding/state.ts`). */
 export const WELCOME_SEEN = "pill.welcome-seen";
-const and = (names: string[]) => (names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 
 interface Steps {
   added: Accessor<Row[]>;
@@ -64,7 +66,7 @@ function useSteps(whole?: () => void): Steps {
     void send("harness.add", { name: harness, version: "latest" })
       .answer.catch((e: unknown) => ({ ok: false, reason: e }) as const)
       .then((a) => {
-        if (!a.ok) setWhy({ key: harness, text: plainWords((a as { reason?: unknown }).reason, `Couldn't add ${harnessName(harness)}`) });
+        if (!a.ok) setWhy({ key: harness, text: plainWords((a as { reason?: unknown }).reason, t("panels.steps.notAdded", { name: harnessName(harness) })) });
         setBusy(null);
       });
   };
@@ -95,7 +97,7 @@ function StepList(props: { s: Steps; onOpen?: () => boolean | void | Promise<boo
                 <span class="one">{harnessName(h().harness)}</span>
               </span>
               <button type="button" class="btn pri" disabled={s.busy() === h().harness} onClick={() => s.addHarness(h().harness)}>
-                Add
+                {t("common.add")}
               </button>
               <Show when={s.whyFor(h().harness)}>{(w) => <p class="why gs-why" role="alert">{w()}</p>}</Show>
             </div>
@@ -109,13 +111,13 @@ function StepList(props: { s: Steps; onOpen?: () => boolean | void | Promise<boo
             when={s.added().length}
             fallback={
               <button type="button" class="gr" onClick={() => open("Harnesses")}>
-                <span class="one">Connect a harness</span>
+                <span class="one">{t("panels.steps.connect")}</span>
                 <Ic i="i-chev" class="ic s" />
               </button>
             }
           >
             <div class="gr dn">
-              <span class="gk">Harnesses</span>
+              <span class="gk">{t("common.harnesses")}</span>
               <span class="gv">{and(s.added().map((h) => harnessName(str(h.name))))}</span>
             </div>
           </Show>
@@ -126,13 +128,13 @@ function StepList(props: { s: Steps; onOpen?: () => boolean | void | Promise<boo
           when={s.ready().length}
           fallback={
             <button type="button" class="gr" onClick={() => open("Harnesses")}>
-              <span class="one">Set up a harness</span>
+              <span class="one">{t("panels.steps.setUp")}</span>
               <Ic i="i-chev" class="ic s" />
             </button>
           }
         >
           <div class="gr dn">
-            <span class="gk">Ready</span>
+            <span class="gk">{t("panels.steps.ready")}</span>
             <span class="gv">{and(s.ready().map((h) => harnessName(str(h.name))))}</span>
           </div>
         </Show>
@@ -168,9 +170,9 @@ function GettingStartedSteps(props: { s: Steps; compact?: boolean }): JSX.Elemen
   return (
     <section class={props.compact ? "gs gs-phn" : "gs"} aria-labelledby="gs-h">
       <div class="gsh">
-        <h2 id="gs-h">Set up Pill</h2>
+        <h2 id="gs-h">{t("panels.steps.title")}</h2>
         <button type="button" class="lk gs-guide onb-open-guide" onClick={() => openOnboarding(next())}>
-          Setup guide
+          {t("panels.steps.guide")}
         </button>
       </div>
       <StepList s={s} />

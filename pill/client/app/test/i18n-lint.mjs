@@ -6,12 +6,15 @@
 /** The other region's word, and what is said here instead. */
 const pairs = (text) => text.trim().split(/,\s*/).map((p) => p.trim().split(/\s+/)).map(([bad, ...use]) => [bad, use.join(" ")]);
 
+// The last line of Taiwan's: a simplified word whose every character is one Taiwan has too (制, 作, 后, 台, 云, 并, 行), or
+// that is wanted by name, so its script alone would not give it away.
 export const NOT_IN = {
   "zh-TW": pairs(`軟件 軟體, 網絡 網路, 信息 資訊/訊息, 默認 預設, 保存 儲存, 搜索 搜尋, 登錄 登入, 運行 執行, 代碼 程式碼, 命令 指令, 鏈接 連結, 設備 裝置,
     緩存 快取, 刷新 重新整理, 創建 建立, 集成 整合, 歸檔 封存, 屏幕 螢幕, 鼠標 滑鼠, 菜單 選單, 窗口 視窗, 用戶 使用者, 賬號 帳號, 服務器 伺服器, 數據 資料,
     實時 即時, 優化 最佳化, 兼容 相容, 配置 設定, 支持 支援, 視頻 影片, 音頻 音訊, 粘貼 貼上, 剪貼板 剪貼簿, 加載 載入, 激活 啟用, 全屏 全螢幕, 後台 背景,
     內存 記憶體, 硬盤 硬碟, 調試 偵錯, 模板 範本, 二維碼 QR Code, 高級 進階, 自定義 自訂, 撤銷 復原, 批量 批次, 導入 匯入, 導出 匯出, 圖標 圖示, 拖拽 拖曳,
-    字體 字型, 界面 介面, 智能 智慧, 發送 傳送, 項目 專案, 文件 檔案, 執行緒 對話串`),
+    字體 字型, 界面 介面, 智能 智慧, 發送 傳送, 項目 專案, 文件 檔案, 執行緒 對話串,
+    复制 複製, 回复 回覆, 后台 背景, 云端 雲端, 制作 製作, 并行 並行/平行`),
   "zh-CN": pairs(`软体 软件, 网路 网络, 资讯 信息, 讯息 消息, 预设 默认, 储存 保存, 搜寻 搜索, 登入 登录, 程式 程序/代码, 连结 链接, 装置 设备, 快取 缓存,
     档案 文件, 资料夹 文件夹, 专案 项目, 设定 设置, 萤幕 屏幕, 滑鼠 鼠标, 选单 菜单, 视窗 窗口, 帐号 账号, 伺服器 服务器, 资料库 数据库, 相容 兼容, 支援 支持,
     影片 视频, 贴上 粘贴, 载入 加载, 记忆体 内存, 范本 模板, 进阶 高级, 自订 自定义, 复原 撤销, 汇入 导入, 汇出 导出, 图示 图标, 拖曳 拖拽, 字型 字体, 介面 界面,
@@ -26,10 +29,10 @@ const RIGHT_FOR = { "zh-TW": { 文件: ["doc", /\bdoc(?:ument)?s?\b/i], 項目: 
 
 /**
  * Where a forbidden word stands in a phrase that is right: two words' edges met (`確保存在` holds `保存`), or a term
- * the glossary has whole (`字體大小`, Font size). Each is looked through. Kept short: a phrase is added with the sentence
+ * the glossary has whole (`字體大小`, Font size; `用戶端`, an OAuth client). Each is looked through. Kept short: a phrase is added with the sentence
  * that needs it.
  */
-export const WHOLE_PHRASES = { "zh-TW": ["確保存在", "字體大小"], "zh-CN": [] };
+export const WHOLE_PHRASES = { "zh-TW": ["確保存在", "字體大小", "用戶端"], "zh-CN": [] };
 
 /** The voice (glossary 7): formal address, the marks and the fillers Pill's Chinese has none of. */
 const VOICE = [
@@ -115,19 +118,31 @@ function within(text, open) {
   return text.slice(open + 1);
 }
 
+/** The strings in `text` written like a key that `isKey` takes, but what is compared with, and by what stands before each (`at`). */
+function tableKeys(text, isKey, at) {
+  const out = [];
+  for (const m of text.matchAll(/(["'`])([a-z]\w*\.[^"'`\s]*)\1/g)) {
+    const before = text.slice(0, m.index);
+    if (/[=!]==?\s*$/.test(before) || /^\s*[=!]==?/.test(text.slice(m.index + m[0].length))) continue;
+    if (isKey(m[2]) && at(before)) out.push(m[2]);
+  }
+  return out;
+}
+
+/**
+ * The keys a file holds for another to say (a table of them: `{ open: "shell.a" }`, `["shell.a", …]`, `on ? "shell.a" :
+ * "shell.b"`), where it has no `t` of its own. A string a function is called with there (`send("thread.pin", …)`) is a
+ * command's name, which may read as a key does.
+ */
+export const keysHeld = (text, isKey) => [...new Set(tableKeys(text, isKey, (before) => !/(?:[\w$)\]]|(?<!=)>)\s*\(\s*$/.test(before)))];
+
 /**
  * Every key a file says: whatever is written like one inside a `t(…)` or a `tIn(…)`, so each side of `t(on ? "shell.a" :
  * "shell.b")` is seen, and, wherever it stands (a table read later by `t(KEY[state])`), any string that is a key
  * (`isKey`). What a condition compares with (`kind === "shell.a"`) is said to nobody.
  */
 export function keysSaid(text, isKey) {
-  const out = new Set();
-  const literals = (part, take) => {
-    for (const m of part.matchAll(/(["'`])([a-z]\w*\.[^"'`\s]*)\1/g)) {
-      if (/[=!]==?\s*$/.test(part.slice(0, m.index)) || /^\s*[=!]==?/.test(part.slice(m.index + m[0].length))) continue;
-      if (take(m[2])) out.add(m[2]);
-    }
-  };
+  const out = new Set(tableKeys(text, isKey, () => true));
   for (const m of text.matchAll(/(?<![\w.])t(?:In)?\(/g)) {
     // Its key alone, never what fills it: up to the first comma of its own (`tIn` names a language before it).
     const args = [];
@@ -142,8 +157,7 @@ export function keysSaid(text, isKey) {
       else if (c === "," && depth === 0) (args.push(all.slice(from, i)), (from = i + 1));
     }
     args.push(all.slice(from));
-    literals(args[m[0] === "tIn(" ? 1 : 0] ?? "", () => true);
+    for (const key of tableKeys(args[m[0] === "tIn(" ? 1 : 0] ?? "", () => true, () => true)) out.add(key);
   }
-  literals(text, isKey);
   return [...out];
 }

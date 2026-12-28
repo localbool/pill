@@ -9,10 +9,11 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const H = await load("settings/harnessAuth");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
 const code = (f) => read(f).replace(/\/\/.*$|\/\*[\s\S]*?\*\//gm, "");
 const api = (name, wire, state = "ok") => ({ name, kind: "key", state, api: { preset: "custom", label: name, wire, harnesses: [], tested: null } });
 
@@ -56,7 +57,7 @@ test("the guide: pill-router folded under Advanced, a way in of each harness onl
   // Not set up, with pill-router connected and serving it: pill-router is its way in to start.
   assert.match(step, /mode === "none" && s\.pillRouter\(\) && router\(\)\)\) return "pill_router"/);
   // Its accessible name starts with the words on it (WCAG 2.5.3).
-  assert.match(step, /aria-label=\{!moving\(\) && all\(\)\.length > 1 \? `Use for \$\{all\(\)\.length\} harnesses: \$\{named\(\)\.join\(", "\)\}` : undefined\}/);
+  assert.match(step, /aria-label=\{!moving\(\) && all\(\)\.length > 1 \? `Use for \$\{all\(\)\.length\} harnesses: \$\{listOf\(named\(\)\)\}` : undefined\}/);
   assert.match(step, /<Ic i="i-rout" class="ic pg" \/>/);
   assert.match(step, /const way = wayInCommand\(h, "pill_router", s\.sourcesOf\(h\)\);\s*if \(way && !\(await act\(way\.name, way\.args\)\)\)/);
   // The way in: Account and API provider, pill-router between them where it is offered. No dead end to Settings.

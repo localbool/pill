@@ -8,10 +8,33 @@ import { dirname, join, normalize } from "node:path";
 import { APP, SRC, load } from "./appearance-lib.mjs";
 import { uncommented } from "./i18n-lint.mjs";
 
-const { formatMessage, resolveStaticLocale, staticWords } = await load("i18n/standalone.ts");
+const { formatMessage, resolveStaticLocale, speakWith, spokenWords, staticWords } = await load("i18n/standalone.ts");
 
 test("it speaks the device's language, and English where the app has none of them", () => {
-  assert.deepEqual([["zh-HK", "en"], ["zh"], ["fr", "zh-TW"], ["en-GB", "zh-CN"], ["fr"], []].map((l) => resolveStaticLocale(l)), ["zh-TW", "zh-CN", "zh-TW", "en", "en", "en"]);
+  assert.deepEqual([["zh-HK", "en"], ["zh"], ["fr", "zh-TW"], ["en-GB", "zh-CN"], ["fr"], []].map((l) => resolveStaticLocale(true, l)), ["zh-TW", "zh-CN", "zh-TW", "en", "en", "en"]);
+});
+
+test("a page that does not offer the app's languages is English, whatever the device speaks", () => {
+  for (const l of [["zh-HK", "en"], ["zh"], ["fr", "zh-TW"], ["zh-Hans-CN"], []]) assert.equal(resolveStaticLocale(false, l), "en", l.join());
+  // Off until a build says so: read from the environment as it builds, never from the page or what it keeps.
+  const page = uncommented(readFileSync(join(SRC, "secret-form/standalone.tsx"), "utf8"));
+  assert.equal(page.match(/resolveStaticLocale\(/g).length, 1);
+  assert.match(page, /resolveStaticLocale\(__PILL_SECRETS_I18N__\)/);
+  assert.match(readFileSync(join(APP, "vite.secrets.config.ts"), "utf8"), /define: \{ __PILL_SECRETS_I18N__: JSON\.stringify\(process\.env\.VITE_PILL_SECRETS_I18N === "1"\) \}/);
+});
+
+test("words said both on such a page and in the app: English until either says whose they are, then as each stands", () => {
+  const say = spokenWords("secretForm", { send: "Send", "sent.count": "{n} sent" });
+  assert.deepEqual([say("send"), say("sent.count", { n: 3 })], ["Send", "3 sent"]);
+  let locale = "zh-TW";
+  const words = { "zh-TW": { send: "傳送", "sent.count": "已傳送{n}則" }, "zh-CN": { send: "发送" } };
+  speakWith(() => ({ locale, own: (namespace) => (namespace === "secretForm" ? words[locale] : undefined) }));
+  assert.deepEqual([say("send"), say("sent.count", { n: 3 })], ["傳送", "已傳送 3 則"]);
+  locale = "zh-CN";
+  assert.deepEqual([say("send"), say("sent.count", { n: 3 })], ["发送", "3 sent"], "read as it is said, so it follows a switch; a word it has not is English");
+  assert.equal(spokenWords("other", { send: "Send" })("send"), "Send", "another namespace's are its own");
+  locale = "en";
+  assert.equal(say("send"), "Send");
 });
 
 test("words are filled as the app fills them: spaced in Chinese as the value asks, a number as the language writes it", () => {

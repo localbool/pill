@@ -8,6 +8,8 @@ import type { home } from "./home";
 import type { onboarding } from "./onboarding";
 import type { search } from "./search";
 import type { secretForm } from "./secretForm";
+import type { vault } from "./vault";
+import type { panels } from "./panels";
 import type { inbox } from "./inbox";
 import type { assistant } from "./assistant";
 import type { outcomes } from "./outcomes";
@@ -41,6 +43,8 @@ export interface English {
   onboarding: typeof onboarding;
   search: typeof search;
   secretForm: typeof secretForm;
+  vault: typeof vault;
+  panels: typeof panels;
   inbox: typeof inbox;
   assistant: typeof assistant;
   outcomes: typeof outcomes;

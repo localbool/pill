@@ -6,6 +6,9 @@
 
 import { Show, createEffect, createMemo, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/panels";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { Btn, Sheet } from "../kit";
 import { Ic } from "../ui";
 import { dismissMobileOta, followMobileOta, otaPrompt, otaWaiting, updateMobileOta } from "./mobileOta";
@@ -25,14 +28,14 @@ export function MobileOtaHost(props: { paused: () => boolean }): JSX.Element {
   const said = createMemo((): { words: string; mark: string; fault: boolean } | null => {
     const why = otaWaiting();
     if (why) return { words: OTA_WAIT_WORDS[why], mark: why === "sending" ? "i-upl" : why === "unsent" ? "i-fault" : "i-edit", fault: why === "unsent" };
-    return failed() ? { words: "Couldn't update", mark: "i-fault", fault: true } : null;
+    return failed() ? { words: t("panels.ota.failed"), mark: "i-fault", fault: true } : null;
   });
   let openedAt = 0;
   createEffect(open, (up) => void (up && (openedAt = Date.now())));
   return (
     <Sheet
       open={open()}
-      title="Update available"
+      title={t("panels.ota.available")}
       class="mota"
       // Update now and Later are the only two: no third way out in the corner. An Enter meant for something else, as this
       // comes up by itself, lands on the safe one.
@@ -44,10 +47,10 @@ export function MobileOtaHost(props: { paused: () => boolean }): JSX.Element {
       foot={
         <>
           <Btn class="mota-no" aria-disabled={applying() ? "true" : undefined} onClick={dismissMobileOta}>
-            Later
+            {t("common.later")}
           </Btn>
           <Btn kind="pri" class="mota-go" aria-disabled={applying() || otaWaiting() ? "true" : undefined} aria-busy={applying() ? "true" : undefined} onClick={() => void updateMobileOta()}>
-            {applying() ? "Updating" : failed() ? "Try again" : "Update now"}
+            {t(applying() ? "shell.health.updating" : failed() ? "common.tryAgain" : "panels.ota.updateNow")}
           </Btn>
         </>
       }

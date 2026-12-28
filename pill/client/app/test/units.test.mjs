@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import ts from "typescript";
 import { SYNC_FRAMES, load } from "./ts.mjs";
+import { asEnglish, englishWords } from "./i18n-english.mjs";
 
 const { soon } = await load("board/soon");
 const { Feed, newer } = await load("board/feed");
@@ -519,11 +520,11 @@ const { lineFault } = await load("shell/link");
 const { lagWords } = await load("shell/lag");
 const { fault, faultEnd } = (() => {
   const side = readFileSync(new URL("../src/shell/Sidebar.tsx", import.meta.url), "utf8");
-  const from = side.indexOf("function placeState("), to = side.indexOf("/** What a Fix opens with:");
+  const from = side.indexOf("function placeState("), to = side.indexOf("/** Opens a new Home thread whose brief is the fix");
   assert.ok(from > 0 && to > from, "fault and what it reads stand together");
-  const js = ts.transpileModule(side.slice(from, to), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export function /gm, "function ");
+  const js = ts.transpileModule(asEnglish(side.slice(from, to)), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText.replace(/^export function /gm, "function ");
   const str = (v) => (typeof v === "string" ? v : "");
-  return new Function("lineFault", "lagWords", "harnessName", "str", "hhmm", `${js}\nreturn { fault, faultEnd };`)(lineFault, lagWords, (n) => n, str, String);
+  return new Function("lineFault", "lagWords", "harnessName", "str", "hhmm", "t", `${js}\nreturn { fault, faultEnd };`)(lineFault, lagWords, (n) => n, str, String, (key, given = {}) => englishWords().get(key).replace(/\{(\w+)\}/g, (_, k) => given[k]));
 })();
 
 test("health's fault names a machine that is offline, never one updating or reconnecting", () => {

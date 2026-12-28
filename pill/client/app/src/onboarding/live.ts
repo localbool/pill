@@ -35,6 +35,8 @@ import { useApiSetup } from "./providers";
 import type { ApiSetup } from "./providers";
 import { shippedHarness } from "./data";
 import type { HubCli } from "./data";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 // ------------------------------------------------------------ progress, kept on this device
 
@@ -214,7 +216,7 @@ function useMac(): MacSetup {
       void getPlatform().push.permission(true).then((p) => void setPush(p));
       return "";
     }
-    const fallback = row.press === "node.cua_permission_open" ? "Couldn't open System Settings" : "Couldn't ask macOS";
+    const fallback = row.press === "node.cua_permission_open" ? t("onboarding.mac.notOpened") : t("onboarding.mac.notAsked");
     try {
       const a = await answerOf(row.press, { node: localNode() ?? "", permission: id });
       if (!a.ok) return plainWords(str(a.reason), fallback);
@@ -364,7 +366,7 @@ export function memoryOf(f: MemoryFacts): MemorySetup {
           }),
         );
       }),
-    whyFor: (r) => (why().has(r.key) ? "Couldn't import" : ""),
+    whyFor: (r) => (why().has(r.key) ? t("onboarding.memory.failed") : ""),
   };
 }
 
@@ -447,7 +449,7 @@ export function useSetup(): Setup {
     return send("harness.add", { name: harness, version: "latest" })
       .answer.catch((e: unknown) => ({ ok: false, reason: e }) as const)
       .then((a) => {
-        if (!a.ok) setWhy({ key: harness, text: plainWords((a as { reason?: unknown }).reason, `Couldn't add ${harnessName(harness)}`) });
+        if (!a.ok) setWhy({ key: harness, text: plainWords((a as { reason?: unknown }).reason, t("onboarding.harness.notAdded", { name: harnessName(harness) })) });
         setBusy(null);
         adding = false;
         return a.ok;

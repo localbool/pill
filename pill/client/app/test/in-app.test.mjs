@@ -11,9 +11,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 /** `route.ts` with what it reads of the page stood in for. */
 async function loadRoute() {
@@ -668,7 +669,7 @@ test("IM-2 surfaces: the rail's Home away from Home (never on a phone), the phon
   const side = source("shell/Sidebar.tsx");
   const rail = side.slice(side.indexOf("export function Rail"), side.indexOf("function SideRow"));
   assert.match(rail, /const homeUnread = \(\) => \(!phone\(\) && !homeHere\(\) && inAppOn\(\) \? badgeText\(inAppUnread\(\)\) : null\);/);
-  assert.match(rail, /aria-label=\{homeUnread\(\) \? `Home, \$\{inAppUnread\(\)\} unread \$\{inAppUnread\(\) === 1 \? "message" : "messages"\}` : "Home"\}/);
+  assert.match(rail, /aria-label=\{homeUnread\(\) \? inAppUnread\(\) === 1 \? `Home, \$\{inAppUnread\(\)\} unread message` : `Home, \$\{inAppUnread\(\)\} unread messages` : "Home"\}/);
   assert.match(rail, /<b class="rail-n num" aria-hidden="true">/);
   const css = readFileSync(resolve(SRC, "design/sidebar-ux.css"), "utf8");
   assert.match(css, /\.bd \.app\.r27>\.rail \.hmi>\.rail-n\{position:absolute;[^}]*background:var\(--text\);color:var\(--ground\)/, "ink, never a colour of its own");

@@ -3,6 +3,10 @@
 // sidebar's and Home's thread lists.
 
 import type { Row } from "@pill/sync";
+import "../i18n/catalogs/en/shell";
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
+import { dayWords, timeWords } from "../i18n/timeWords";
 import { plainMarkdownTitle } from "../kit/plainMarkdown";
 
 const MINUTE = 60_000;
@@ -15,7 +19,7 @@ const DAY = 24 * HOUR;
  */
 export const threadTitle = (title: unknown): string => {
   const raw = typeof title === "string" ? title.trim() : "";
-  return plainMarkdownTitle(raw) || raw || "New thread";
+  return plainMarkdownTitle(raw) || raw || t("common.untitledThread");
 };
 
 /**
@@ -34,22 +38,23 @@ export function lastTurnAt(row: Row): number {
 export function shortAgo(at: number | null | undefined, nowMs = Date.now()): string {
   if (!at || at <= 0) return "";
   const ms = Math.max(0, nowMs - at);
-  if (ms < MINUTE) return "now";
-  if (ms < HOUR) return `${Math.floor(ms / MINUTE)}m`;
-  if (ms < DAY) return `${Math.floor(ms / HOUR)}h`;
-  if (ms < 7 * DAY) return `${Math.floor(ms / DAY)}d`;
-  if (ms < 30 * DAY) return `${Math.floor(ms / (7 * DAY))}w`;
-  if (ms < 365 * DAY) return `${Math.floor(ms / (30 * DAY))}mo`;
-  return `${Math.floor(ms / (365 * DAY))}y`;
+  if (ms < MINUTE) return t("shell.ago.now");
+  if (ms < HOUR) return t("shell.ago.minutes", { n: String(Math.floor(ms / MINUTE)) });
+  if (ms < DAY) return t("shell.ago.hours", { n: String(Math.floor(ms / HOUR)) });
+  if (ms < 7 * DAY) return t("shell.ago.days", { n: String(Math.floor(ms / DAY)) });
+  if (ms < 30 * DAY) return t("shell.ago.weeks", { n: String(Math.floor(ms / (7 * DAY))) });
+  if (ms < 365 * DAY) return t("shell.ago.months", { n: String(Math.floor(ms / (30 * DAY))) });
+  return t("shell.ago.years", { n: String(Math.floor(ms / (365 * DAY))) });
 }
 
 /** The same moment in full, for a tooltip: `Last turn, 7 Dec 14:32`. */
 export function lastTurnTitle(at: number | null | undefined): string {
   if (!at) return "";
   const d = new Date(at);
-  const day = d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  const say = timeWords(localeNow());
+  const day = say ? dayWords(say, d, false) : d.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
   const time = d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  return `Last turn, ${day} ${time}`;
+  return t("shell.side.lastTurn", { time: `${day} ${time}` });
 }
 
 /** Keys in list order, split into the pinned and the rest, each in that order. */

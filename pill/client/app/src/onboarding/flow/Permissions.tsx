@@ -11,6 +11,8 @@ import { I } from "../parts";
 import { allowedOf } from "./mac";
 import type { MacRow } from "./mac";
 import { Pane } from "./parts";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 
 /** How long a row may say Checking before it is offered anyway. */
 const CHECK_MS = 10_000;
@@ -24,8 +26,8 @@ export function Permissions(props: { s: Setup; /** On to the step after this one
   const [why, setWhy] = createSignal<{ id: string; text: string } | null>(null, { ownedWrite: true });
   const [late, setLate] = createSignal(false, { ownedWrite: true });
   onSettled(() => {
-    const t = setTimeout(() => setLate(true), CHECK_MS);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setLate(true), CHECK_MS);
+    return () => clearTimeout(timer);
   });
   m.watch(createMemo(() => m.answers() && rows().some((r) => r.state !== "on")));
   const some = () => allowedOf(rows()).on > 0;
@@ -71,7 +73,7 @@ export function Permissions(props: { s: Setup; /** On to the step after this one
     const came = now.filter((r) => r.state === "on" && before.has(r.id) && !["on", "checking"].includes(before.get(r.id)!));
     for (const r of now) if (why()?.id === r.id && before.get(r.id) !== r.state) setWhy(null);
     if (!came.length) return;
-    announce(came.map((r) => `${nameOf(r)}, on`).join(". "));
+    announce(came.map((r) => t("onboarding.mac.isOn", { name: nameOf(r) })).join(". "));
     const from = now.findIndex((r) => r.id === held);
     if (!came.some((r) => r.id === held)) return;
     held = "";
@@ -92,15 +94,15 @@ export function Permissions(props: { s: Setup; /** On to the step after this one
   );
   return (
     <Pane
-      h="Let Pill use this Mac"
-      lede="So agents can work in your apps and files."
+      h={t("onboarding.mac.title")}
+      lede={t("onboarding.mac.lede")}
       acts={
         <button type="button" class={{ "onb-btn": true, pri: some() }} onClick={() => props.onNext()}>
-          {some() ? "Continue" : "Skip for now"}
+          {some() ? t("common.continue") : t("onboarding.skip")}
         </button>
       }
     >
-      <ul class="ofl-list ofl-perms" aria-label="What Pill may do" ref={(el: HTMLUListElement) => (list = el)} onFocusIn={onFocusIn} onFocusOut={onFocusOut}>
+      <ul class="ofl-list ofl-perms" aria-label={t("onboarding.mac.what")} ref={(el: HTMLUListElement) => (list = el)} onFocusIn={onFocusIn} onFocusOut={onFocusOut}>
         <For each={rows()} keyed={(r) => r.id}>
           {(r) => (
             <li class="onb-hr" data-id={r().id} data-state={r().state}>
@@ -116,23 +118,23 @@ export function Permissions(props: { s: Setup; /** On to the step after this one
               <Show when={r().state === "on"}>
                 <span class="ok">
                   <I i="i-check" s />
-                  On
+                  {t("onboarding.mac.on")}
                 </span>
               </Show>
               <Show when={r().state === "some"}>
                 <span class="ofl-end">
-                  <span>Some apps</span>
-                  <Press r={r()} label="Change" name={`Change ${nameOf(r())}`} />
+                  <span>{t("onboarding.mac.some")}</span>
+                  <Press r={r()} label={t("common.change")} name={t("onboarding.mac.changeOne", { name: nameOf(r()) })} />
                 </span>
               </Show>
               <Show when={r().state === "checking" && !late()}>
                 <span class="ofl-end">
-                  <span>Checking</span>
+                  <span>{t("onboarding.mac.checking")}</span>
                 </span>
               </Show>
               <Show when={(r().state === "off" || (r().state === "checking" && late())) && r().press}>
-                <Show when={again(r())} fallback={<Press r={r()} label="Allow" name={`Allow ${nameOf(r())}`} />}>
-                  <Press r={r()} label="Open again" name={`Open System Settings again for ${nameOf(r())}`} />
+                <Show when={again(r())} fallback={<Press r={r()} label={t("common.allow")} name={t("onboarding.mac.allowOne", { name: nameOf(r()) })} />}>
+                  <Press r={r()} label={t("onboarding.mac.openAgain")} name={t("onboarding.mac.openAgainOne", { name: nameOf(r()) })} />
                 </Show>
               </Show>
               <Show when={how(r()).length === 1}>
@@ -148,7 +150,7 @@ export function Permissions(props: { s: Setup; /** On to the step after this one
         </For>
       </ul>
       <p class="ofl-wait" role="status">
-        {m.answers() ? "" : "Waiting for Pill on this Mac"}
+        {m.answers() ? "" : t("onboarding.mac.waiting")}
       </p>
     </Pane>
   );

@@ -15,6 +15,8 @@ import { harnessId, runnable, severalAuths, waysKey } from "../settings/harnessA
 import type { Auth, HarnessSources } from "../settings/harnessAuth";
 import type { Picking } from "../settings/PickModels";
 import { picksModels } from "../settings/picksModels";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 export interface ApiSetup {
   models: Accessor<Row[]>;
@@ -95,10 +97,13 @@ export function useApiSetup(of: { accounts: Accessor<Row[]>; routing: () => Row 
   };
 }
 
+/** How many models, in words: `1 model`, `3 models`. */
+export const modelsSay = (n: number): string => (n === 1 ? t("onboarding.api.model", { n }) : t("onboarding.api.models", { n }));
+
 /** What a harness on API providers says under its name, a word each: what it runs on, and the models it has on there. */
 export function apiSays(harness: string, ways: readonly Auth[], api: Pick<ApiSetup, "on">, nameOf: (provider: Row) => string): { words: string[]; none: boolean; looking: boolean } {
   const n = ways.reduce((sum, a) => sum + api.on(harness, a), 0);
   const one = ways.length === 1 && ways[0]!.mode === "api" ? ways[0]!.provider : null;
   const looking = n === 0 && ways.some((a) => a.mode === "api" && !!a.provider && !((a.provider.catalog as Row | undefined)?.discovery));
-  return { words: [one ? nameOf(one) : `${ways.length} sources`, looking ? "Looking for models" : n === 1 ? "1 model" : `${n} models`].filter((w) => !!str(w)), none: n === 0, looking };
+  return { words: [one ? nameOf(one) : t("onboarding.api.sources", { n: ways.length }), looking ? t("onboarding.api.looking") : modelsSay(n)].filter((w) => !!str(w)), none: n === 0, looking };
 }

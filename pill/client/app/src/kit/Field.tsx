@@ -8,6 +8,7 @@ import type { JSX } from "@solidjs/web";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Switch } from "@ui-sdk/solid/switch";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import "./frame";
 
 let fields = 0;
@@ -68,7 +69,7 @@ export function Field(props: FieldProps): JSX.Element {
                 <input {...common()} type={r().on ? "text" : "password"} ref={(el) => props.ref?.(el)} onInput={(e) => props.onInput(e.currentTarget.value)} />
                 {/* The press leaves the caret, and a phone's keyboard, where they are. Its name says what a press does
                     now, so it has no `aria-pressed` too: "Hide password, pressed" would say it is hidden. */}
-                <button type="button" class="u-reveal-b" aria-label={r().on ? "Hide password" : "Show password"} data-on={r().on ? "" : undefined} aria-controls={id} disabled={props.disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => r().set(!r().on)}>
+                <button type="button" class="u-reveal-b" aria-label={r().on ? t("common.kit.hidePassword") : t("common.kit.showPassword")} data-on={r().on ? "" : undefined} aria-controls={id} disabled={props.disabled} onMouseDown={(e) => e.preventDefault()} onClick={() => r().set(!r().on)}>
                   <Ic i={r().on ? "i-eye-off" : "i-eye"} class="u-ic" />
                 </button>
               </div>

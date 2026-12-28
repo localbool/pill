@@ -8,9 +8,10 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 const FIRST_FOLD = ".col>section:not(.tfl)+.tfl";
 const NEXT_FOLD = ".col>.tfl+.tfl";
@@ -271,9 +272,9 @@ test("Sidebar.tsx: Outcomes' Settled is inside its section; the Discussions fold
 
   const after = sb.slice(threadsEnd).replace(/^\s*(\{\/\*[\s\S]*?\*\/\}\s*)*/, "");
   // Each fold under its own switch (Sidebar sections): a <Show> draws no element, so the folds stay the section's siblings.
-  assert.match(after, /^<Show when=\{!half\(\)\.alone\(\)\}>\s*<Show when=\{sections\(\)\.working\}>\s*<Fold name="Working"/, "the folds follow, gated by the half");
+  assert.match(after, /^<Show when=\{!half\(\)\.alone\(\)\}>\s*<Show when=\{sections\(\)\.working\}>\s*<Fold id="working" name="Working"/, "the folds follow, gated by the half");
   const gated = after.slice(0, after.indexOf("</>"));
-  for (const name of ["Working", "Waiting", "Snoozed", "Settled"]) assert.ok(gated.includes(`<Fold name="${name}"`), `${name} is a sibling fold`);
+  for (const name of ["Working", "Waiting", "Snoozed", "Settled"]) assert.ok(gated.includes(`<Fold id="${name.toLowerCase()}" name="${name}"`), `${name} is a sibling fold`);
 });
 
 /** The top-margin properties a rule sets. */

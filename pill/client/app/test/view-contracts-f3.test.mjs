@@ -16,9 +16,10 @@ import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
 import { fakeClock, flush } from "./sidebar-pages-dom.mjs";
 import { FakeChannel } from "./sidebar-pages-port.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const code = (rel) => readFileSync(resolve(SRC, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
+const code = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8")).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:\\])\/\/.*$/gm, "$1");
 
 const C = await load("views/contracts");
 const S = await load("views/sources");
@@ -857,6 +858,7 @@ test("P1-1: Sheet: an address change says `onAway` where given, else `onClose`; 
     "../settings/Overlay": "const refocus = () => {};",
     "../shell/focusBack": "const focusLost = () => true, focusNow = () => true, holdUndo = () => () => {}, raisesKeyboard = () => false;",
     "../ui": 'const Ic = "Ic";',
+    "../i18n/t": "const t = (key) => key;",
     "./Button": 'const Btn = "Btn";',
     "./Field": "const fieldId = (p) => `${p}-1`;",
     // K18's hook, as Back, Forward (`popstate`), a hash change or a route switch calls it.

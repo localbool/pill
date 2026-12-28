@@ -14,6 +14,8 @@ import type { Setup } from "../live";
 import { draft, nameState, nameWhy, saveName, setDraft, setNameState } from "../name";
 import { I, openOnboarding } from "../parts";
 import { Pane } from "./parts";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/onboarding";
 
 const IDEAS = [ASSISTANT_NAME, "Ada", "Otto", "Scout"];
 
@@ -39,11 +41,11 @@ export function Name(props: { s: Setup; onTurn: () => void }): JSX.Element {
   const failed = () => nameState() === "failed";
   return (
     <Pane
-      h="Name your assistant"
-      lede="The one you message, here and from your phone."
+      h={t("onboarding.name.title")}
+      lede={t("onboarding.name.lede")}
       acts={
         <button type="button" class="onb-btn pri" onClick={() => void next()}>
-          Continue
+          {t("common.continue")}
         </button>
       }
     >
@@ -56,7 +58,7 @@ export function Name(props: { s: Setup; onTurn: () => void }): JSX.Element {
       >
         {/* Only for a hub that keeps an assistant's picture (its record names the setting): an older one never offers it. */}
         <Show when={generalDrawn(settings() ?? []).assistantPicture}>
-          <button type="button" class="ofl-pic" ref={(el) => (add = el)} aria-label={props.s.picture() ? "Change assistant picture" : "Add assistant picture"} aria-disabled={pic.busy() ? "true" : undefined} onClick={() => !pic.busy() && pic.choose()}>
+          <button type="button" class="ofl-pic" ref={(el) => (add = el)} aria-label={props.s.picture() ? t("onboarding.name.changePictureLabel") : t("onboarding.name.addPictureLabel")} aria-disabled={pic.busy() ? "true" : undefined} onClick={() => !pic.busy() && pic.choose()}>
             <AssistantAvatar size={40} at={props.s.picture()} fallback={<I i="i-img" />} />
           </button>
           {pic.input()}
@@ -67,7 +69,7 @@ export function Name(props: { s: Setup; onTurn: () => void }): JSX.Element {
           type="text"
           value={value()}
           maxlength={40}
-          aria-label="Assistant name"
+          aria-label={t("onboarding.name.label")}
           autocomplete="off"
           autocorrect="off"
           spellcheck="false"
@@ -80,15 +82,15 @@ export function Name(props: { s: Setup; onTurn: () => void }): JSX.Element {
           onBlur={() => void saveName()}
         />
         <Show when={props.s.picture()}>
-          <button type="button" class="ofl-quiet" aria-label="Remove assistant picture" onClick={() => void pic.remove().then((ok) => ok && add?.focus({ preventScroll: true }))}>
-            Remove
+          <button type="button" class="ofl-quiet" aria-label={t("onboarding.name.removePictureLabel")} onClick={() => void pic.remove().then((ok) => ok && add?.focus({ preventScroll: true }))}>
+            {t("common.remove")}
           </button>
         </Show>
       </form>
       <p class={{ "ofl-say": true, "onb-fault": failed() || !!pic.why() }} id="onb-name-s" role="status">
         {failed() ? nameWhy() : pic.why()}
       </p>
-      <div class="ofl-ideas" role="group" aria-label="Names to start from">
+      <div class="ofl-ideas" role="group" aria-label={t("onboarding.name.ideas")}>
         <For each={IDEAS}>
           {(n) => (
             <button

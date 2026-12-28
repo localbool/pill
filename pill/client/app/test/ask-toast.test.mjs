@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (path) => readFileSync(resolve(SRC, path), "utf8");
+const read = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const A = await load("asks/askToast");
 const R = await load("asks/refusal");
 
@@ -366,7 +367,7 @@ test("Review 2 minors: an unreached Undo says no connection and retries only wha
   assert.match(undo, /if \(unreached\.length\) refused = NO_CONNECTION;/);
   assert.match(undo, /retry: fault === "offline" \? \(unreached\.length \? unreached : failed\) : undefined/);
   const settle = read("shell/settle.tsx");
-  assert.match(settle, /const threadsWord = \(n: number\): string => `\$\{n\} \$\{n === 1 \? "thread" : "threads"\}`;/);
+  assert.match(settle, /const threadsWord = \(n: number\): string => \(n === 1 \? "1 thread" : `\$\{n\} threads`\);/);
   assert.match(settle, /what \? `Couldn't undo: \$\{what\}` : "Couldn't undo that"/, "no empty colon");
   assert.ok(!/\$\{missed\} could not|\$\{done\.length\} threads/.test(settle), "1 thread, never 1 threads");
 });

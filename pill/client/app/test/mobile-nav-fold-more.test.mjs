@@ -10,9 +10,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { splitList } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 /** A stylesheet with its comments out, so a rule is matched only where it is in force. */
 const css = (path) => source(path).replace(/\/\*[\s\S]*?\*\//g, "");
 /** The declarations of the rules written exactly with this selector (each a block of its own, not inside a list), in order. */

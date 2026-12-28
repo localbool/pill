@@ -312,7 +312,7 @@ test("A: Places, the Inbox, the Assistant and a change's counts isolate their mi
     assert.ok(heads.length >= 1 && heads.every((h) => h.includes("<bdi>")), `${f}: a title with no isolate: ${heads.find((h) => !h.includes("<bdi>"))}`);
   }
   const side = raw("shell/Sidebar.tsx");
-  assert.ok(side.includes("<bdi>{n()} unread</bdi>") && side.includes("<bdi>{m()}</bdi>"), "the sidebar's counts");
+  assert.ok(side.includes('<bdi>{t("shell.side.unread", { n: String(n()) })}</bdi>') && side.includes("<bdi>{m()}</bdi>"), "the sidebar's counts");
   assert.match(raw("asks/AskView.tsx"), /akv-pos">\s*<bdi>\s*\{pos\(\) \+ 1\} of \{order\(\)\.length\}\s*<\/bdi>/, "1 of 27");
   for (const f of ["asks/FileUpload.tsx", "asks/NoteAttach.tsx"]) assert.match(raw(f), /akfu-s num">\s*<bdi>\s*\{sizeWords\(u\(\)\.loaded\)\} of \{sizeWords\(u\(\)\.size\)\}\s*<\/bdi>/, `${f}: 1 MB of 4 MB`);
   // A sentence of the Assistant's, and a wiki doc's one-line summary wherever it is drawn: its full stop at its end.
@@ -337,7 +337,7 @@ test("A: words that may be cut are written their own way on the page's edge: Hom
   assert.ok(glance.includes('<span class="one" dir="auto">{r().says[0]}</span>'), "what the answer's button sends");
   assert.match(glance, /<span class="gl-x num">\s*<bdi>\+\{r\(\)\.says\.length - 1\}<\/bdi>/, "+1, never 1+");
   assert.equal(glance.match(/<span class="gl-a num">\s*<bdi>\{shortAgo\(/g)?.length, 2, "how long ago");
-  assert.ok(glance.includes("<bdi>{props.n} behind</bdi>"), "3 behind");
+  assert.ok(glance.includes('<bdi>{t("home.glance.behind", { n: String(props.n) })}</bdi>'), "3 behind");
   assert.ok(css("glance/glance.css").includes(":is(.gl-t,.gl-s,.gl-e)[dir]{text-align:-webkit-match-parent;text-align:match-parent}"));
   const history = raw("asks/InboxHistory.tsx");
   for (const s of ['<span class="ih-title" dir="auto">{titleOf(e)}</span>', '<span class="ih-prw" dir="auto">', '<span class="ih-who" dir="auto">{metaWords(!where && placeWords(e), e.who)}</span>', "<bdi>{when(e.at)}</bdi>", "<bdi>{kindWord(e)}</bdi>", "<bdi>{statusWord({ status: statusOf(e) })}</bdi>", "<bdi>{wordsOf(k)}</bdi>", "<bdi>{stale()}</bdi>", '<span class="ih-nl" dir="auto">', "<bdi>{more() ? LOADING_WORDS : w()}</bdi>"])

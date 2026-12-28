@@ -10,12 +10,13 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const UI = { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' };
 const [W, M] = await loadMany(["assistant/setup/setupWords", "assistant/setup/setupModel"], UI);
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const SETUP = ["ChannelSetup", "Step", "ChooseStep", "ConnectStep", "KeyField", "HowTo", "LinePicker", "HelloStep", "Qr", "DonePane"].map((f) => [f, source(`assistant/setup/${f}.tsx`)]);
 const ALL = SETUP.map(([, s]) => s).join("\n");
 /** The code alone: line comments and JSX comments taken out. */

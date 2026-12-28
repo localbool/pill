@@ -5,9 +5,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { load } from "./appearance-lib.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = join(APP, "dist-secrets");
@@ -19,8 +21,20 @@ function unsaid(css, js) {
   return [...new Set([...css.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)].map((m) => m[1]))].filter((name) => !said.has(name)).sort();
 }
 
+/** Builds the form as it ships, or into `out` with the app's languages offered. */
+function build(out) {
+  const env = { ...process.env };
+  delete env.VITE_PILL_SECRETS_I18N;
+  if (out) env.VITE_PILL_SECRETS_I18N = "1";
+  execFileSync(process.execPath, [join(APP, "node_modules/vite/bin/vite.js"), "build", "-c", "vite.secrets.config.ts", "--logLevel", "error", ...(out ? ["--outDir", out, "--emptyOutDir"] : [])], { cwd: APP, stdio: "inherit", env });
+}
+const CHINESE = Object.fromEntries(await Promise.all(["zh-CN", "zh-TW"].map(async (l) => [l, (await load(`i18n/catalogs/${l}/secretForm.ts`)).secretForm])));
+const scripts = (dist) => readdirSync(join(dist, "assets")).filter((f) => f.endsWith(".js")).map((f) => ({ name: f, text: readFileSync(join(dist, "assets", f), "utf8") }));
+/** The Chinese characters a script holds. */
+const han = (text) => [...new Set(text.match(/\p{Script=Han}/gu) ?? [])].sort().join("");
+
 test("the secret form builds into a bundle of its own, holding nothing of the app", () => {
-  execFileSync(process.execPath, [join(APP, "node_modules/vite/bin/vite.js"), "build", "-c", "vite.secrets.config.ts", "--logLevel", "error"], { cwd: APP, stdio: "inherit" });
+  build();
   assert.ok(existsSync(join(DIST, "index.html")), "index.html, which Pages serves for /<hub_id>");
   assert.ok(!existsSync(join(DIST, "404.html")));
   const html = readFileSync(join(DIST, "index.html"), "utf8");
@@ -33,6 +47,12 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   for (const bad of ["localStorage", "sessionStorage", "indexedDB", "serviceWorker", "new Worker(", "IdbDisk"]) assert.ok(!js.includes(bad), `the bundle names ${bad}`);
   // Nothing of the app: its shell, its sync engine, its settings.
   for (const app of ["Pill-E", "pill.hub", "Search settings", "class Engine", "MultiLine"]) assert.ok(!js.includes(app), `the bundle holds ${app}`);
+  // English alone, whatever the device speaks, until a build offers more: not a word of another language in it. (The five
+  // are the date marks `i18n/spacing.ts` looks for beside a value.)
+  assert.deepEqual(scripts(DIST).map((f) => f.name).filter((f) => f.startsWith("secretForm")), []);
+  assert.equal([...han(js)].filter((c) => !"年月日号號".includes(c)).join(""), "", "no Chinese");
+  assert.ok(js.includes("Not kept by this page"), "its own words, in English");
+  assert.match(html, /<html lang="en">/);
   // What it is for: the end-to-end client and the form.
   for (const own of ["secret_intake", "cc-number", "otpauth"]) assert.ok(js.includes(own), `the bundle holds ${own}`);
   // Every icon it draws, and no other of the app's.
@@ -65,12 +85,39 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   assert.ok(manifest["/index.html"] && !manifest["/pill-build.json"] && !manifest["/_headers"]);
 });
 
+test("built to offer the app's languages: each Chinese is a chunk of its own, asked for where it is spoken, and still no storage", () => {
+  const out = mkdtempSync(join(tmpdir(), "pill-secrets-i18n-"));
+  try {
+    build(out);
+    const js = scripts(out);
+    const holds = (locale) => js.filter((f) => f.text.includes(CHINESE[locale]["foot.notKept"]) && f.text.includes(CHINESE[locale]["setup.what"])).map((f) => f.name);
+    const [cn, tw] = [holds("zh-CN"), holds("zh-TW")];
+    assert.deepEqual([cn.length, tw.length], [1, 1], js.map((f) => f.name).join());
+    assert.notEqual(cn[0], tw[0], "one language's words come without the other's");
+    const html = readFileSync(join(out, "index.html"), "utf8");
+    for (const f of [...cn, ...tw]) assert.ok(!html.includes(f), `${f} is not on the page's own path`);
+    const own = js.filter((f) => !cn.includes(f.name) && !tw.includes(f.name));
+    assert.equal([...han(own.map((f) => f.text).join(""))].filter((c) => !"年月日号號".includes(c)).join(""), "", "none in the page's own script");
+    for (const f of js) for (const bad of ["localStorage", "sessionStorage", "indexedDB", "serviceWorker", "new Worker("]) assert.ok(!f.text.includes(bad), `${f.name} names ${bad}`);
+    // What a page fetches is its own script and one language's words.
+    const size = (files) => files.reduce((n, f) => n + Buffer.byteLength(f.text), 0);
+    for (const l of [cn, tw]) assert.ok(size(own) + size(js.filter((f) => l.includes(f.name))) < 200_000, `still small in ${l}: ${size(own)} bytes, and ${size(js) - size(own)} for the languages`);
+  } finally {
+    rmSync(out, { recursive: true, force: true });
+  }
+});
+
 test("the form's modules take the sync package's modules one by one, never the whole of it or the app's", () => {
   const dir = join(APP, "src/secret-form");
   for (const f of readdirSync(dir).filter((f) => /\.tsx?$/.test(f))) {
     const text = readFileSync(join(dir, f), "utf8");
     assert.ok(!/from "@pill\/sync"/.test(text), `${f} imports the whole sync package`);
-    for (const m of text.matchAll(/from "(\.\.\/[^"]+)"/g)) assert.ok(["../home/relayLink", "../asks/currency", "../kit/ime", "../kit/tooltip", "../i18n/standalone", "../design/sprite.svg?raw", "../design/unified.css", "../design/vault.css", "../design/vault-password.css", "../design/card-share.css", "../design/no-focus-outline.css", "../design/pill-dev-lockup-on-dark.svg?raw", "../design/pill-dev-lockup-on-light.svg?raw"].includes(m[1]), `${f} imports ${m[1]} from the app`);
+    for (const m of text.matchAll(/from "(\.\.\/[^"]+)"/g)) assert.ok(["../home/relayLink", "../asks/currency", "../kit/ime", "../kit/tooltip", "../i18n/standalone", "../i18n/detect", "../i18n/types", "../i18n/catalogs/en/secretForm", "../i18n/catalogs/en/vault", "../design/sprite.svg?raw", "../design/unified.css", "../design/vault.css", "../design/vault-password.css", "../design/card-share.css", "../design/no-focus-outline.css", "../design/pill-dev-lockup-on-dark.svg?raw", "../design/pill-dev-lockup-on-light.svg?raw"].includes(m[1]), `${f} imports ${m[1]} from the app`);
+  }
+  // Another language's words are asked for where the page speaks it, and by nothing else.
+  for (const f of readdirSync(dir).filter((f) => /\.tsx?$/.test(f))) {
+    const asked = [...readFileSync(join(dir, f), "utf8").matchAll(/\bimport\("([^"]+)"\)/g)].map((m) => m[1]);
+    assert.deepEqual(asked, f === "standalone.tsx" ? ["../i18n/catalogs/zh-CN/secretForm", "../i18n/catalogs/zh-CN/vault", "../i18n/catalogs/zh-TW/secretForm", "../i18n/catalogs/zh-TW/vault"] : [], f);
   }
   // The amount's decimals are the hub's own table, taken from the app's one copy: it brings nothing else with it.
   // Any way a module takes another: an import, static or not; a re-export, on one line or several; a require.

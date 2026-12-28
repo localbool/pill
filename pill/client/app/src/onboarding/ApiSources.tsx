@@ -1,7 +1,7 @@
 // A harness's API providers in the setup guide: the one it runs on, with the models it has on there, or on several
 // sources a row and a switch each. Their models are picked in the guide's one sheet (`s.api.pick`).
 
-import { For, Show, createEffect, createMemo } from "solid-js";
+import { For, Show, createEffect, createMemo, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Select } from "../Select";
 import { Btn } from "../kit/Button";
@@ -18,6 +18,9 @@ import { picksModels } from "../settings/picksModels";
 import { PickModels } from "../settings/PickModels";
 import type { Row } from "@pill/sync";
 import type { Setup } from "./live";
+import { modelsSay } from "./providers";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 import "../design/add-models.css";
 
 export function ApiSources(props: { harness: string; label: string; s: Setup; onPick: (provider: string) => Promise<boolean>; onAdd: () => void }): JSX.Element {
@@ -29,7 +32,7 @@ export function ApiSources(props: { harness: string; label: string; s: Setup; on
     const a = auth();
     return !several() && a.mode === "api" ? a.provider : null;
   };
-  const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
+  const { why, busy, act } = useAct(untrack(() => t("onboarding.notChanged")), (r) => plainWords(r, ""));
   const labels = createMemo(() => providerNames(providers()));
   const as = (p: Row): Auth => ({ mode: "api", provider: p, name: str(p.name), explicit: true });
   const count = () => (several() ? providers().filter((p) => several()!.providers.includes(str(p.name))) : current() ? [current()!] : []).reduce((n, p) => n + s.api.on(props.harness, as(p)), 0);
@@ -38,14 +41,14 @@ export function ApiSources(props: { harness: string; label: string; s: Setup; on
     const args = setSourcesArgs(props.harness, withSource(several()!, { provider: str(p.name) }, on));
     if (args) void act("harness.set_sources", args).then((ok) => ok && void readAccounts());
   };
-  const words = (p: Row) => (p.state === "off" ? "Off" : ((n) => (n === 1 ? "1 model" : `${n} models`))(s.api.on(props.harness, as(p))));
+  const words = (p: Row) => (p.state === "off" ? t("onboarding.api.off") : modelsSay(s.api.on(props.harness, as(p))));
   const failed = () => {
-    const t = current()?.state !== "off" && testedWords((current()?.api as Row | undefined)?.tested as Parameters<typeof testedWords>[0], now());
-    return t && t.bad ? t.words : "";
+    const said = current()?.state !== "off" && testedWords((current()?.api as Row | undefined)?.tested as Parameters<typeof testedWords>[0], now());
+    return said && said.bad ? said.words : "";
   };
   return (
-    <div class="acx-panel hx-api" role="group" aria-label={`API providers for ${props.label}`}>
-      <Show when={providers().length} fallback={<p class="u-set-none">No API provider yet</p>}>
+    <div class="acx-panel hx-api" role="group" aria-label={t("onboarding.api.group", { name: props.label })}>
+      <Show when={providers().length} fallback={<p class="u-set-none">{t("onboarding.api.none")}</p>}>
         <ul class="u-list acx-rows">
           <Show
             when={several()}
@@ -57,14 +60,14 @@ export function ApiSources(props: { harness: string; label: string; s: Setup; on
                     <>
                       <Fact
                         class="u-set-choice"
-                        name="Provider"
+                        name={t("onboarding.api.provider")}
                         second={current() ? whereSays(current()!) : undefined}
                         trail={
                           <Select
                             class="hx-sel"
-                            aria-label={`API provider for ${props.label}`}
+                            aria-label={t("onboarding.api.providerFor", { name: props.label })}
                             value={str(current()?.name)}
-                            placeholder={current() ? undefined : "Choose a provider"}
+                            placeholder={current() ? undefined : t("onboarding.api.choose")}
                             disabled={busy()}
                             options={providers().map((o) => ({ value: str(o.name), name: labels().get(str(o.name)) ?? str(o.name) }))}
                             onChange={(v) => v && v !== str(current()?.name) && void props.onPick(v)}
@@ -72,7 +75,7 @@ export function ApiSources(props: { harness: string; label: string; s: Setup; on
                         }
                       />
                       <Show when={current() && picksModels()}>
-                        <Fact name="Models" value={`${count()} on`} />
+                        <Fact name={t("common.models")} value={t("onboarding.api.countOn", { n: count() })} />
                       </Show>
                     </>
                   }
@@ -84,7 +87,7 @@ export function ApiSources(props: { harness: string; label: string; s: Setup; on
                     </li>
                   )}
                 </Show>
-                <Show when={failed()}>{(w) => <Fact name="Connection" value={w()} fault />}</Show>
+                <Show when={failed()}>{(w) => <Fact name={t("onboarding.api.connection")} value={w()} fault />}</Show>
               </>
             }
           >
@@ -104,7 +107,7 @@ export function ApiSources(props: { harness: string; label: string; s: Setup; on
                             <span class={p().state === "off" && on() ? "ms-tok fault" : "ms-tok"}>{words(p())}</span>
                           </span>
                         }
-                        trail={<RowSwitch checked={on()} label={`${labels().get(str(p().name)) ?? str(p().name)} for ${props.label}`} disabled={busy() || last()} onCheckedChange={(v) => flip(p(), v)} />}
+                        trail={<RowSwitch checked={on()} label={t("onboarding.api.useFor", { provider: labels().get(str(p().name)) ?? str(p().name), name: props.label })} disabled={busy() || last()} onCheckedChange={(v) => flip(p(), v)} />}
                       />
                     </li>
                   );
@@ -118,11 +121,11 @@ export function ApiSources(props: { harness: string; label: string; s: Setup; on
       <div class="u-set-foot">
         <Show when={joined() && picksModels()}>
           <Btn kind={count() ? "" : "pri"} class="onb-pick" aria-haspopup="dialog" onClick={() => s.api.pick({ harness: props.harness, label: props.label, setup: true })}>
-            Add models
+            {t("common.kit.pick.add")}
           </Btn>
         </Show>
         <Btn kind={providers().length ? "" : "pri"} onClick={props.onAdd}>
-          Add provider
+          {t("onboarding.api.add")}
         </Btn>
       </div>
     </div>

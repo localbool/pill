@@ -11,9 +11,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (f) => readFileSync(resolve(SRC, f), "utf8");
+const read = (f) => asEnglish(readFileSync(resolve(SRC, f), "utf8"));
 const settings = read("settings/Settings.tsx");
 const form = read("settings/Form.tsx");
 const parts = read("settings/DetailParts.tsx");

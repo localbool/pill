@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
@@ -66,14 +67,14 @@ test("Start: the words go to the new thread's field when it is drawn, else into 
 });
 
 test("Start in Search: its rule, seeded and opened as a jump, never 'Nothing found' under it, its project said once", () => {
-  const search = code(source("search/Search.tsx"));
+  const search = code(asEnglish(source("search/Search.tsx")));
   assert.match(search, /import \{ seedStart, startOffers \} from "\.\/starts";/);
   assert.doesNotMatch(search, /keepDraft|draftOf|newDraftKey/, "Search writes no draft of its own");
   assert.match(search, /asJump\(\(\) => \{\s*seedStart\(to, words\);\s*go\(\{ project: to, screen: \{ kind: "new" \} \}\);\s*\}\);/);
   assert.match(search, /return startOffers\(\{\s*words,\s*choice: choice\(\),\s*here: place\(\)\.project,/);
   assert.match(search, /<Show when=\{nothing\(\) && \(starts\(\)\.length === 0 \|\| widerText\(\) \|\| widerProjects\(\)\)\}>/, "no empty box under the offers");
   assert.match(search, /<div class="nil snil" role=\{starts\(\)\.length === 0 \? "status" : undefined\}>\s*<Show when=\{starts\(\)\.length === 0\}>\s*<span>Nothing found<\/span>/);
-  assert.match(search, /<Show when=\{h\(\)\.project && !h\(\)\.screen && h\(\)\.kind !== "start"\}>\s*<span class="sr">, in /);
+  assert.match(search, /<Show when=\{h\(\)\.project && !h\(\)\.screen && h\(\)\.kind !== "start"\}>\s*<span class="sr">\{`, in \$\{/);
   assert.doesNotMatch(search, /outside\?: boolean|outside: hit\.outside/, "no field nothing reads");
 });
 

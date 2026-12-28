@@ -324,7 +324,7 @@ test("Assistant 3 a contact's name and a group's title are renamed in place, nev
   assert.match(CHAT, /const args = renameArgs\(props\.contact, text, was\);\s*if \(!args\) return stopRename\(\);\s*const out = done\(await act\("assistant\.contact\.update", args\)/);
   assert.match(CHAT, /<Show when=\{contact\(\) && !owner\(\) && !blocked\(\)\}>/, "no pencil for the owner");
   assert.match(CHAT, /icon="i-edit"\s+label=\{CHAT_WORDS\.rename\}/);
-  assert.match(CHAT, /<IconBtn icon="i-x" label=\{CHAT_WORDS\.cancel\} onClick=\{\(\) => stopRename\(\)\} \/>/);
+  assert.match(CHAT, /<IconBtn icon="i-x" class="ccno" label=\{CHAT_WORDS\.cancel\} onClick=\{\(\) => stopRename\(\)\} \/>/);
   assert.match(CHAT, /e\.key === "Enter"[^\n]*props\.onSave/);
   assert.match(CHAT, /e\.key === "Escape"[^\n]*props\.onCancel/);
   // A refused save keeps the field and its words, and says the hub's reason.

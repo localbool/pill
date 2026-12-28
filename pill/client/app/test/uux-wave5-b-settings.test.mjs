@@ -14,9 +14,10 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { appSheets } from "./app-sheets.mjs";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const read = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const FILES = ["Harnesses", "Auth", "PillRouter", "Dictation", "ReadAloud", "Devices", "Reach"];
 const tsx = Object.fromEntries(FILES.map((f) => [f, read(`settings/${f}.tsx`)]));
 const accounts = read("design/accounts.css");

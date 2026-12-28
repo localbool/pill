@@ -21,6 +21,8 @@ import { status, the, useRow, useRows } from "../sync";
 import { hashOf, settingsAt } from "../route";
 import { mode } from "../theme";
 import mascot from "../design/pill-dev-mascot-small.svg?url";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
 import { answerOf } from "../asks/answerRows";
 import { sendRow } from "../asks/sendRow";
@@ -67,7 +69,7 @@ export function TrayPopover(): JSX.Element {
   const running = useRows("thread", () => ({ kind: "thread", where: { state: "running" }, order: [{ field: "last_at", desc: true }] }));
   const asks = () => m.asks();
   const projects = createMemo(() => m.projects().filter((p) => !p.archived && str(p.state) !== "archived"));
-  const projectName = (id: string | null | undefined) => (id ? str(projects().find((p) => str(p.id) === id)?.name) || "Project" : "Home");
+  const projectName = (id: string | null | undefined) => (id ? str(projects().find((p) => str(p.id) === id)?.name) || t("common.project") : t("common.home"));
   const assistant = () => str(m.workspace()?.assistant_name) || ASSISTANT_NAME;
   const open = (route: string) => void shell.openMain(validRoute(route) ? route : null).catch(() => {});
   // Where a thought goes: the Personal Assistant on its In-app line while that is on, Home, each project.
@@ -98,7 +100,8 @@ export function TrayPopover(): JSX.Element {
   const keep = (words: string) => (setText(words), writeDraft(store, words));
   const [busy, setBusy] = createSignal(false);
   const [sent, setSent] = createSignal<{ name: string; route: string } | null>(null);
-  const [fault, setFault] = createSignal("");
+  /** Why it did not go, by its words. */
+  const [fault, setFault] = createSignal<"panels.tray.noModel" | "panels.tray.notSent" | null>(null);
   /** Where a model is picked, when the thought was held back for want of one. */
   const [pickAt, setPickAt] = createSignal("");
   const roles = useRows("role", () => ({ kind: "role", where: { project_role: "hive" } }));
@@ -135,15 +138,15 @@ export function TrayPopover(): JSX.Element {
     if (!target) return;
     setBusy(true);
     setSent(null);
-    setFault("");
+    setFault(null);
     setPickAt("");
     try {
       // Never a thread or a message that can only fail: the words stay, and where to pick a model is a press away.
-      if (!(await runs(target))) return void (setFault("No model"), setPickAt(modelAt(target)));
+      if (!(await runs(target))) return void (setFault("panels.tray.noModel"), setPickAt(modelAt(target)));
       if (target.kind === "in-app") {
         // The member's own line to their assistant, as the In-app chat sends it.
         const why = await sendInApp(str(inApp()?.name), words, [], null);
-        if (why) return void setFault("Not sent");
+        if (why) return void setFault("panels.tray.notSent");
         letGo(words);
         return void setSent({ name: target.name, route: "#/in-app" });
       }
@@ -156,13 +159,13 @@ export function TrayPopover(): JSX.Element {
       const said = p.send("thread.send", { thread: id, text: words });
       const [c, s] = await Promise.all([created.answer, said.answer]);
       if (!c.ok || !s.ok) {
-        setFault("Not sent");
+        setFault("panels.tray.notSent");
         return;
       }
       letGo(words);
       setSent({ name, route: hashOf({ project, screen: { kind: "thread", id } }) });
     } catch {
-      setFault("Not sent");
+      setFault("panels.tray.notSent");
     } finally {
       setBusy(false);
     }
@@ -205,7 +208,7 @@ export function TrayPopover(): JSX.Element {
       new Map(
         shown().map((a, i) => {
           const r = answerOf(a);
-          return [str(a.id), rowSignature(i, r.ok && oneTap({ ok: true, label: r.label }, noUndo(a)) ? r.label : "Open")];
+          return [str(a.id), rowSignature(i, r.ok && oneTap({ ok: true, label: r.label }, noUndo(a)) ? r.label : t("common.open"))];
         }),
       ),
     (now) => {
@@ -231,7 +234,7 @@ export function TrayPopover(): JSX.Element {
     };
   });
 
-  const openThread = (t: Row) => open(hashOf({ project: str(t.project) || null, screen: { kind: "thread", id: str(t.id) } }));
+  const openThread = (row: Row) => open(hashOf({ project: str(row.project) || null, screen: { kind: "thread", id: str(row.id) } }));
 
   return (
     <div class="pd tpop" data-mode={mode()} data-tray="">
@@ -239,25 +242,25 @@ export function TrayPopover(): JSX.Element {
         <Mark />
         <span class="tpop-name">Pill</span>
         <span class="tpop-h-acts">
-          <button type="button" class="u-ib tpop-ib" aria-label="Open Pill" title="Open Pill" onClick={() => open("#/")}>
+          <button type="button" class="u-ib tpop-ib" aria-label={t("panels.tray.openPill")} title={t("panels.tray.openPill")} onClick={() => open("#/")}>
             <Ic i="i-full" class="u-ic" />
           </button>
-          <button type="button" class="u-ib tpop-ib" aria-label="Settings" title="Settings" onClick={() => open(SETTINGS_ROUTE)}>
+          <button type="button" class="u-ib tpop-ib" aria-label={t("common.settings")} title={t("common.settings")} onClick={() => open(SETTINGS_ROUTE)}>
             <Ic i="i-gear" class="u-ic" />
           </button>
         </span>
       </header>
 
       <div class="tpop-body">
-        <section class="tpop-cap" aria-label="Quick Capture">
+        <section class="tpop-cap" aria-label={t("panels.tray.capture")}>
           <textarea
             ref={(el: HTMLTextAreaElement) => (field = el)}
             class="tpop-field"
             rows={2}
-            placeholder="Ask or capture…"
-            aria-label="Quick Capture"
+            placeholder={t("panels.tray.placeholder")}
+            aria-label={t("panels.tray.capture")}
             value={text()}
-            onInput={(e) => (keep(e.currentTarget.value), setSent(null), setFault(""), setPickAt(""))}
+            onInput={(e) => (keep(e.currentTarget.value), setSent(null), setFault(null), setPickAt(""))}
             onKeyDown={onComposerKey}
           />
           <div class="tpop-cap-f">
@@ -267,31 +270,33 @@ export function TrayPopover(): JSX.Element {
                 <span class="tpop-cap-s">
                   <span class="tpop-dest-wrap">
                     <span class="tpop-dest-v" aria-hidden="true">
-                      {targetOf(targets(), destValue())?.name ?? "Home"}
+                      {targetOf(targets(), destValue())?.name ?? t("common.home")}
                     </span>
                     <Ic i="i-down" class="u-ic tpop-sel-ic" />
-                    <select class="tpop-sel" aria-label="Destination" value={destValue()} onChange={(e) => (setDest(e.currentTarget.value), setFault(""), setPickAt(""))}>
-                      <For each={targets()}>{(t) => <option value={t.value}>{t.name}</option>}</For>
+                    <select class="tpop-sel" aria-label={t("panels.tray.destination")} value={destValue()} onChange={(e) => (setDest(e.currentTarget.value), setFault(null), setPickAt(""))}>
+                      <For each={targets()}>{(to) => <option value={to.value}>{to.name}</option>}</For>
                     </select>
                   </span>
                   <Show when={fault()}>
-                    <span class="tpop-say fault">
-                      <span role="alert">{fault()}</span>
-                      <Show when={pickAt()}>
-                        <button type="button" class="tpop-act" onClick={() => open(pickAt())}>
-                          Pick one
-                        </button>
-                      </Show>
-                    </span>
+                    {(why) => (
+                      <span class="tpop-say fault">
+                        <span role="alert">{t(why())}</span>
+                        <Show when={pickAt()}>
+                          <button type="button" class="tpop-act" onClick={() => open(pickAt())}>
+                            {t("panels.tray.pickOne")}
+                          </button>
+                        </Show>
+                      </span>
+                    )}
                   </Show>
                 </span>
               }
             >
               {(s) => (
                 <span class="tpop-say ok">
-                  <span class="tpop-say-w">Sent to {s().name}</span>
+                  <span class="tpop-say-w">{t("panels.tray.sentTo", { name: s().name })}</span>
                   <button type="button" class="tpop-act" onClick={() => open(s().route)}>
-                    Open
+                    {t("common.open")}
                   </button>
                 </span>
               )}
@@ -299,8 +304,8 @@ export function TrayPopover(): JSX.Element {
             <button
               type="button"
               class="tpop-send"
-              aria-label="Send"
-              title="Send"
+              aria-label={t("common.send")}
+              title={t("common.send")}
               data-ready={text().trim() ? "" : undefined}
               disabled={!text().trim() || busy()}
               aria-busy={busy() ? "true" : undefined}
@@ -315,11 +320,11 @@ export function TrayPopover(): JSX.Element {
           <section class="tpop-sec" aria-labelledby="tpop-asks">
             <h2 class="tpop-sec-h">
               <span id="tpop-asks">
-                Waiting <span class="tpop-n">{asks().length}</span>
+                {t("common.waiting")} <span class="tpop-n">{asks().length}</span>
               </span>
               <Show when={asks().length > SHOWN_ASKS}>
-                <button type="button" class="tpop-all" aria-label="View all waiting" onClick={() => open("#/inbox")}>
-                  All
+                <button type="button" class="tpop-all" aria-label={t("panels.tray.allWaiting")} onClick={() => open("#/inbox")}>
+                  {t("panels.tray.all")}
                 </button>
               </Show>
             </h2>
@@ -334,11 +339,11 @@ export function TrayPopover(): JSX.Element {
                     <li class="tpop-row" data-ask={id()}>
                       <button type="button" class="tpop-row-hit" onClick={() => inbox(id())}>
                         <span class="tpop-row-t">
-                          <span class="tpop-row-n">{str(a.title) || "Ask"}</span>
+                          <span class="tpop-row-n">{str(a.title) || t("common.ask")}</span>
                           <span class="tpop-row-m">
                             {projectName(m.projectOf(a) || null)}
                             <Show when={refused().has(id())}>
-                              <span class="tpop-fault">Not sent</span>
+                              <span class="tpop-fault">{t("panels.tray.notSent")}</span>
                             </Show>
                           </span>
                         </span>
@@ -365,16 +370,16 @@ export function TrayPopover(): JSX.Element {
           <section class="tpop-sec" aria-labelledby="tpop-run">
             <h2 class="tpop-sec-h">
               <span id="tpop-run">
-                Running <span class="tpop-n">{running().length}</span>
+                {t("panels.tray.running")} <span class="tpop-n">{running().length}</span>
               </span>
             </h2>
             <ul class="tpop-rows">
               <For each={running().slice(0, SHOWN_RUNNING)}>
-                {(t) => (
-                  <li class="tpop-row tpop-run" data-thread={str(t.id)}>
-                    <button type="button" class="tpop-row-hit" onClick={() => openThread(t)}>
-                      <span class="tpop-row-n">{str(t.title) || "New thread"}</span>
-                      <span class="tpop-row-p">{projectName(str(t.project) || null)}</span>
+                {(row) => (
+                  <li class="tpop-row tpop-run" data-thread={str(row.id)}>
+                    <button type="button" class="tpop-row-hit" onClick={() => openThread(row)}>
+                      <span class="tpop-row-n">{str(row.title) || t("common.newThread")}</span>
+                      <span class="tpop-row-p">{projectName(str(row.project) || null)}</span>
                       <Ic i="i-chev" class="u-ic tpop-chev" />
                     </button>
                   </li>
@@ -386,18 +391,18 @@ export function TrayPopover(): JSX.Element {
 
         <Show when={!asks().length && !running().length}>
           <div class="tpop-empty">
-            <span class="tpop-empty-t">All clear</span>
-            <span class="tpop-empty-s">Nothing running or waiting</span>
+            <span class="tpop-empty-t">{t("panels.tray.allClear")}</span>
+            <span class="tpop-empty-s">{t("panels.tray.nothing")}</span>
           </div>
         </Show>
       </div>
 
       <footer class="tpop-f">
         <button type="button" class="tpop-f-b" onClick={() => open("#/inbox")}>
-          Inbox
+          {t("common.inbox")}
         </button>
-        <button type="button" class="tpop-f-b" aria-label="Quit Pill" onClick={() => void shell.quit().catch(() => {})}>
-          Quit
+        <button type="button" class="tpop-f-b" aria-label={t("panels.tray.quitPill")} onClick={() => void shell.quit().catch(() => {})}>
+          {t("panels.tray.quit")}
         </button>
       </footer>
     </div>

@@ -3,7 +3,7 @@
 // figures worked out exactly as the hub's own `qcard` templates work them out (`crates/hub/src/cards/templates.rs`), so
 // a card reads the same in the chat as at its link. No page, no hub: tested alone.
 
-import { CARD_PASSWORD_LEAST, PREVIEW_WORD, TEMPLATE_WORD, passwordTrouble } from "../secret-form/cardShareWords";
+import { CARD_PASSWORD_LEAST, PREVIEW_WORD, TEMPLATE_WORD, passwordTrouble } from "../secret-form/early";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" && Number.isFinite(v) ? String(v) : "");
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});

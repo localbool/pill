@@ -15,6 +15,8 @@ import type { QrScanFault } from "../platform";
 import { qrReader } from "./qrDecode";
 import { PairAt } from "./SignIn";
 import { UNREAD_MS } from "./usePairing";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/panels";
 import "../design/scan.css";
 
 /** Between two looks (ms): a code is read as soon as it is held still, and a phone stays cool. */
@@ -198,11 +200,12 @@ export function WebQrScanner(props: {
       </div>
       <div class="scn-c">
         <div class="si-w scn-w">
-          <h1 id="scn-t">Scan QR code</h1>
+          <h1 id="scn-t">{t("panels.scan.code")}</h1>
           {/* What is wrong with a code takes the place of the way to one, never of the camera. */}
           <div class="scn-h" data-said={said() ? "" : undefined}>
             <p id="scn-d">
-              On a signed-in device, open <PairAt />
+              {t("panels.scan.openAt")}
+              <PairAt />
             </p>
             <p class="scn-s" role="status">
               {said()}
@@ -217,7 +220,7 @@ export function WebQrScanner(props: {
               <>
                 <Sweep />
                 <Show when={asks()}>
-                  <p class="scn-q">Allow the camera in your browser</p>
+                  <p class="scn-q">{t("panels.scan.allow")}</p>
                 </Show>
               </>
             }
@@ -230,7 +233,7 @@ export function WebQrScanner(props: {
           </Show>
           {/* There while the other one opens, so it keeps the focus of a key's press. */}
           <Show when={cameras().length > 1}>
-            <button type="button" class="btn scn-x" aria-label="Flip camera" title="Flip camera" aria-disabled={live() ? undefined : "true"} onClick={() => live() && flip()}>
+            <button type="button" class="btn scn-x" aria-label={t("panels.scan.flip")} title={t("panels.scan.flip")} aria-disabled={live() ? undefined : "true"} onClick={() => live() && flip()}>
               <Ic i="i-flip-camera" />
             </button>
           </Show>
@@ -238,7 +241,7 @@ export function WebQrScanner(props: {
         {/* The second tap of a double one on Scan lands about here: let go of, as the pairing screen's Cancel does. A
             key's press, with no `detail`, is never one. */}
         <button type="button" class="btn si-b" onClick={(e) => (e.detail > 0 && e.timeStamp - shown < UNREAD_MS) || end(() => props.onClose(e))}>
-          Cancel
+          {t("common.cancel")}
         </button>
       </div>
     </dialog>

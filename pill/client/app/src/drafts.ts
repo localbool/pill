@@ -24,6 +24,7 @@ import { entityOf, resolveIds, titleNow } from "./attach/entities";
 import { carriedLabel, gistOf } from "./attach/userText";
 import type { Carried } from "./attach/userText";
 import { fingerprint, hasJournal, journal, journalWipe, journalWiped, pruneJournal, readJournal, type DraftRecord } from "./draftJournal";
+import { t } from "./i18n/t";
 import { clearAllSnippets } from "./thread/slash/snippets";
 
 const WORDS = "pill:draft:";
@@ -1055,7 +1056,7 @@ export function draftSummary(key: string, fallback?: string): DraftSummary {
       : words
     : attachments.length
       ? carriedLabel(attachments)
-      : (fallback ?? (key === "new:home" ? "New thread" : key.startsWith("new:") ? "New discussion" : "Draft"));
+      : (fallback ?? (key === "new:home" ? t("common.newThread") : key.startsWith("new:") ? t("common.newDiscussion") : t("common.draft")));
   return { text, attachments, worded: !!words };
 }
 

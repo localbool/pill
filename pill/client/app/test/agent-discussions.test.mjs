@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const {
   AGENT_DISCUSSIONS_PAGE,
@@ -31,7 +32,7 @@ const { listedThread, LISTED_BY } = await load("thread/messageable");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path, maybe = false) => {
   try {
-    return readFileSync(resolve(SRC, path), "utf8");
+    return asEnglish(readFileSync(resolve(SRC, path), "utf8"));
   } catch (e) {
     if (maybe) return null;
     throw e;
@@ -305,7 +306,7 @@ test("wiring: the project's menu and search open it, the App mounts it, and the 
   assert.match(sidebar, /<MenuItem class="mi" value="overview">\s*Overview\s*<\/MenuItem>\s*<\/Show>\s*(\{\/\*[\s\S]*?\*\/\}\s*)?<MenuItem class="mi" value="agent-discussions">\s*Agent Activity\s*<\/MenuItem>\s*(\{\/\*[\s\S]*?\*\/\}\s*)?<MenuItem class="mi" value="deliverables">\s*Deliverables\s*<\/MenuItem>\s*<MenuItem class="mi" value="queue">/, "the menu's first item after Overview, then Deliverables and Queue (Views left it, 19 Dec 2026)");
   assert.match(sidebar, /if \(value === "agent-discussions"\) go\(\{ project: id\(\), screen: \{ kind: "agent-discussions" \} \}\);/);
   assert.doesNotMatch(sidebar, /HiveActivity|useHiveWorkers|hva-side/, "no Hive activity fold in the sidebar");
-  assert.match(source("search/Search.tsx"), /\["Agent Activity", \{ kind: "agent-discussions" \}\]/);
+  assert.match(source("search/Search.tsx"), /\["common\.agentActivity", \{ kind: "agent-discussions" \}\]/);
   assert.match(source("search/order.ts"), /screen\.kind === "agent-discussions"\) && project === null/, "a project's own, never offered from Home");
   assert.match(source("App.tsx"), /shown\(\)\.kind === "agent-discussions" && shownProject\(\)[\s\S]{0,160}<AgentDiscussions project=\{id\} \/>/);
   // The sidebar's and the project page's Hive activity are gone (S6, A14), and the Outcome page's is its check-ins (Task 5).

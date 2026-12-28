@@ -4,6 +4,7 @@
 // near its foot was cut short by its height for that moment and clamped up, never to come back down.
 
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { t } from "../i18n/t";
 import type { PageHandle } from "../sync";
 
 /** The longest a pressed "Load more" stays once its read has settled and its rows have not all come (ms). */
@@ -72,7 +73,7 @@ export function useMoreKept(page: () => PageHandle | null | undefined, o: MoreKe
   const offered = () => !!page()?.hasMore();
   return {
     shown: () => offered() || from() !== null,
-    label: () => (offered() ? page()!.label() : "Loading"),
+    label: () => (offered() ? page()!.label() : t("common.loading")),
     more: () => {
       const p = page();
       // Kept only, its read under way or done: a press asks nothing more.

@@ -13,6 +13,8 @@
 
 import { For, Show, createEffect, createSignal, flush } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { go } from "../route";
 import { openSystem } from "../settings/state";
 import { Sheet } from "../kit/Sheet";
@@ -47,11 +49,11 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
     flush();
     document.querySelector<HTMLElement>(showHealth ? ".u-more .u-more-back" : ".u-more .u-more-health")?.focus();
   };
-  const said = () => (!well() ? faultText() || "Needs attention" : (note() ?? "All well"));
+  const said = () => (!well() ? faultText() || t("shell.health.attention") : (note() ?? t("shell.health.allWell")));
   /** A fault's last words, never cut: a long machine name before them is ("Rowan's upstairs… offline"). */
   const end = () => (!well() ? faultEnd(said()) : "");
   return (
-    <Sheet open={props.open} title={healthView() ? "Health" : "More"} onClose={props.onClose} class="u-more" initialFocus=".u-more-b">
+    <Sheet open={props.open} title={healthView() ? t("shell.health.health") : t("common.more")} onClose={props.onClose} class="u-more" initialFocus=".u-more-b">
       <Show
         when={healthView()}
         fallback={
@@ -83,9 +85,9 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
             </ul>
             <ul class="u-more-l u-more-foot">
               <li>
-                <button type="button" class={!well() ? "u-more-b u-more-health bad" : "u-more-b u-more-health"} aria-label={`Health, ${said()}`} onClick={() => view(true)}>
+                <button type="button" class={!well() ? "u-more-b u-more-health bad" : "u-more-b u-more-health"} aria-label={t("shell.health.listed", { what: said() })} onClick={() => view(true)}>
                   <Ic i="i-pulse" class={!well() ? "u-ic fi" : "u-ic"} />
-                  <span>Health</span>
+                  <span>{t("shell.health.health")}</span>
                   <span class={!well() ? "u-more-v bad" : note() ? "u-more-v num" : "u-more-v"}>
                     <Show when={end()} fallback={said()}>
                       <bdi class="u-more-vn">{said().slice(0, -end().length)}</bdi>
@@ -99,7 +101,7 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
                 <button
                   type="button"
                   class="u-more-b u-more-who"
-                  aria-label={`${name()}, settings`}
+                  aria-label={t("shell.side.whoSettings", { name: name() })}
                   onClick={() => {
                     props.onClose();
                     openSystem();
@@ -117,7 +119,7 @@ export function MoreSheet(props: { open: boolean; onClose: () => void; summary: 
       >
         <button type="button" class="u-more-b u-more-back" onClick={() => view(false)}>
           <Ic i="i-back" class="u-ic" />
-          <span>Back to More</span>
+          <span>{t("shell.dock.backToMore")}</span>
         </button>
         <div class="hp u-more-hp">
           <HealthPanel

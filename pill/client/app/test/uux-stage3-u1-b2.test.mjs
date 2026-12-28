@@ -216,14 +216,18 @@ test("S11: one geometry: tables start and end on the column's edges, and the pag
 
 // ------------------------------------------------------------------ S10
 
-test("S10: What's new is the kit's sheet with one action to the page; never over a sheet, never while typing", () => {
+test("S10: What's new is the kit's sheet with one action to the page; never over a sheet, never while typing", async () => {
+  const { panels: words } = await load("i18n/catalogs/en/panels");
   const wn = source("shell/WhatsNew.tsx");
   assert.match(wn, /import \{ Btn, Sheet \} from "\.\.\/kit";/);
   assert.doesNotMatch(wn, /@ui-sdk\/solid\/dialog/);
-  assert.match(wn, /title="What's new"/);
+  assert.match(wn, /title=\{t\("panels\.whatsNew\.title"\)\}/);
+  assert.equal(words["whatsNew.title"], "What's new");
   assert.match(wn, /export const WHATS_NEW_PAGE = "#\/settings\/updates\/whats-new";/);
-  assert.match(wn, /See all changes/);
-  assert.match(wn, /releaseHeadline\(view\(\)\.title\) \|\| "Highlights"/);
+  assert.match(wn, /t\("panels\.whatsNew\.seeAll"\)/);
+  assert.equal(words["whatsNew.seeAll"], "See all changes");
+  assert.match(wn, /releaseHeadline\(view\(\)\.title\) \|\| t\("panels\.whatsNew\.highlights"\)/);
+  assert.equal(words["whatsNew.highlights"], "Highlights");
   // Held while a sheet or confirm is open, or the member types (`whatsNewState.ts`, the mobile update's too); waited out, then shown.
   const held = source("shell/whatsNewState.ts");
   assert.match(held, /export function whatsNewHeld\(\)/);
@@ -240,10 +244,12 @@ test("S10: What's new is the kit's sheet with one action to the page; never over
   assert.match(wn, /closeWhatsNew\(false\)/);
 });
 
-test("S10: the update notices: View opens Updates in a toast of the kit's stack; Updating the hub keeps its row over the dock", () => {
+test("S10: the update notices: View opens Updates in a toast of the kit's stack; Updating the hub keeps its row over the dock", async () => {
+  const { shell: words } = await load("i18n/catalogs/en/shell");
   const upd = source("shell/Update.tsx");
   // "Update ready" / "Update available" are one persistent, silent toast (#12952): View opens Updates.
-  assert.match(upd, /label: "View update",\s*primary: true,\s*run: \(\) => \{\s*setViewed\(v\);\s*go\(settingsAt\("updates"\)\);\s*\},/);
+  assert.equal(words["health.viewUpdate"], "View update");
+  assert.match(upd, /label: t\("shell\.health\.viewUpdate"\),\s*primary: true,\s*run: \(\) => \{\s*setViewed\(v\);\s*go\(settingsAt\("updates"\)\);\s*\},/);
   // Over Settings' Updates and its pages a release found is said, never drawn (the page says it); "Update ready" is.
   assert.match(upd, /return s\.kind === "settings-page" && s\.area === "updates";/);
   assert.match(upd, /const card = \(\) => \(onUpdates\(\) && !visible\(\) \? null : offer\(\)\);/);
@@ -275,15 +281,18 @@ test("S10: the update notices: View opens Updates in a toast of the kit's stack;
   assert.match(css, /padding-bottom:calc\(var\(--u-dock,0px\) \+ 76px\)/);
 });
 
-test("S10: the four points of the first sync are kept from main", () => {
+test("S10: the four points of the first sync are kept from main", async () => {
+  const [{ shell: words }, { common }] = await Promise.all([load("i18n/catalogs/en/shell"), load("i18n/catalogs/en/common")]);
   const link = source("shell/link.ts");
   assert.match(link, /"Connecting"/);
-  assert.match(link, /Syncing workspace/);
-  assert.match(link, /Taking longer than usual/);
+  assert.match(link, /t\("shell\.sync\.workspace"\)/);
+  assert.match(link, /t\("shell\.sync\.slow"\)/);
+  assert.deepEqual([words["sync.workspace"], words["sync.slow"]], ["Syncing workspace", "Taking longer than usual"]);
   const gate = source("shell/InitialSync.tsx");
   assert.match(gate, /export function InitialSyncGate/);
-  assert.match(gate, /Try again/);
-  assert.match(gate, /Sign in again/);
+  assert.match(gate, /t\("common\.tryAgain"\)/);
+  assert.match(gate, /t\("shell\.health\.signInAgain"\)/);
+  assert.deepEqual([common.tryAgain, words["health.signInAgain"]], ["Try again", "Sign in again"]);
   // The rest of a sync in the chrome (waves/active #19262): one hairline, the words in a header, offline under it.
   assert.match(gate, /export function SyncChromeHost/);
   assert.match(gate, /export function SyncChromeStatus/);
@@ -467,6 +476,9 @@ async function loadWhatsNew() {
     [/import\s*\{([^}]*)\}\s*from\s*"\.\/whatsNewState";/, (_, names) => `const {${names}} = globalThis.__wnState;`],
     [/import\s*\{([^}]*)\}\s*from\s*"\.\/typing";/, (_, names) => `const {${names}} = globalThis.__wnTyping;`],
     [/import\s*"\.\/sync\.css";/, ""],
+    // Its words, which nothing here draws.
+    [/import\s*"\.\.\/i18n\/catalogs\/en\/panels";/, ""],
+    [/import\s*\{[^}]*\}\s*from\s*"\.\.\/i18n\/t";/, "const t = (key) => key;"],
   ];
   for (const [re, to] of stubs) {
     assert.match(text, re);
@@ -616,7 +628,7 @@ test("P2-3, P2-4, M-2, M-4, M-5, M-6: room for Updating over the dock, said once
   assert.match(wn, /import "\.\/sync\.css";/);
   assert.match(wn, /setTimeout\(tryWaiting, 0\)/);
   const gate = source("shell/InitialSync.tsx");
-  assert.match(gate, />\s*Try again\s*</);
-  assert.doesNotMatch(gate, />\s*Retry\s*</);
+  assert.match(gate, />\s*\{t\("common\.tryAgain"\)\}\s*</);
+  assert.doesNotMatch(gate, />\s*Retry\s*<|\.retry"/);
   assert.match(source("usage/ShareCard.tsx"), /createMemo\(\(\) => \(props\.open \? shareSvg\(/);
 });

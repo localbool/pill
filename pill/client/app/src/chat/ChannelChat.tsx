@@ -1156,7 +1156,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
                 />
               }
             >
-              <IconBtn icon="i-x" label={CHAT_WORDS.cancel} onClick={() => stopRename()} />
+              <IconBtn icon="i-x" class="ccno" label={CHAT_WORDS.cancel} onClick={() => stopRename()} />
             </Show>
           </Show>
           <Show when={!beside() && contact() && !blocked()}>

@@ -11,6 +11,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
@@ -128,7 +129,7 @@ test("the size is 64 KiB, counted in bytes", () => {
 });
 
 test("the field: a covered textarea, never a password field nor in a form, with the attributes that keep managers out", () => {
-  const f = src("kit/SealedSecretField.tsx");
+  const f = asEnglish(src("kit/SealedSecretField.tsx"));
   for (const attr of ['wrap="off"', 'autocomplete="off"', 'autocorrect="off"', 'autocapitalize="off"', "el.setAttribute(\"spellcheck\", \"false\")", 'data-1p-ignore=""', 'data-lpignore="true"', 'data-bwignore=""', 'data-form-type="other"', "rows={1}"])
     assert.ok(f.includes(attr), `the field carries ${attr}`);
   assert.match(f, /<textarea/);

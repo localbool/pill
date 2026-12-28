@@ -9,9 +9,10 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 // What `route.ts` reads of the page: an address, a window (phone-wide or not), and a browser's history as a stack of
 // entries that `go(n)` moves through, telling of it as a popstate and a hash change (every write logged in `entries`).

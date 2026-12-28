@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { atRuleHolding } from "./css-selectors.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
@@ -116,7 +117,7 @@ test("Wave A N1: ChooseStep's header says where a plugin attached by hand goes w
 });
 
 test("Wave B M14: onboarding's Theme reads what the page shows (theme.ts shownTheme), as an address's ?mode= draws it", () => {
-  const onb = source("onboarding/Onboarding.tsx");
+  const onb = asEnglish(source("onboarding/Onboarding.tsx"));
   assert.match(onb, /import \{ THEMES, setTheme, shownTheme \} from "\.\.\/theme";/);
   assert.equal(onb.match(/<Seg label="Theme" value=\{shownTheme\(\)\}/g)?.length, 2);
   assert.doesNotMatch(onb, /value=\{theme\(\)\}/);

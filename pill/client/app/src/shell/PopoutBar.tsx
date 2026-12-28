@@ -4,6 +4,8 @@
 
 import { Show, createMemo } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { hashOf, place } from "../route";
 import { useModel } from "../model";
 import { Ic, ProjectIcon, str } from "../ui";
@@ -19,21 +21,21 @@ export function PopoutBar(): JSX.Element {
     return id ? (m.projects().find((p) => str(p.id) === id) ?? null) : null;
   });
   return (
-    <header class="pob" aria-label="Window">
+    <header class="pob" aria-label={t("shell.popout.window")}>
       <div class="pob-ctx">
         <Show when={kind()}>{(k) => <span class="pob-tok">{POPOUT_KIND_WORD[k()]}</span>}</Show>
         <Show when={project()}>
           {(p) => (
             <span class="pob-tok pob-prj">
-              <ProjectIcon name={str(p().name) || "Project"} icon={p().icon} class="pob-pi" />
-              <span class="one">{str(p().name) || "Project"}</span>
+              <ProjectIcon name={str(p().name) || t("common.project")} icon={p().icon} class="pob-pi" />
+              <span class="one">{str(p().name) || t("common.project")}</span>
             </span>
           )}
         </Show>
       </div>
       <button type="button" class="btn pob-main" onClick={() => void openInMainWindow(route())}>
         <Ic i="i-open" class="ic s" />
-        Open in main
+        {t("shell.popout.openInMain")}
       </button>
     </header>
   );

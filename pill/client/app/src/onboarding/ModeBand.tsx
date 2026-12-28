@@ -5,16 +5,18 @@ import type { JSX } from "@solidjs/web";
 import { Seg, openOnboarding } from "./parts";
 import { firstOpen } from "./state";
 import { useSetupDone } from "./context";
+import { t } from "../i18n/t";
+import "../i18n/catalogs/en/onboarding";
 
 export function ModeBand(props: { agent: boolean }): JSX.Element {
   const done = useSetupDone();
   return (
     <Seg
-      label="How to set up"
+      label={t("onboarding.mode.label")}
       value={props.agent ? "agent" : "hand"}
       options={[
-        ["hand", "Set up by hand"],
-        ["agent", "Hand it to your agent"],
+        ["hand", t("onboarding.mode.hand")],
+        ["agent", t("onboarding.agent.title")],
       ]}
       onPick={(v) => openOnboarding(v === "agent" ? "agent" : firstOpen(done()))}
     />

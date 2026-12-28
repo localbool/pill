@@ -13,7 +13,9 @@
 
 import { Show, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import { MAX_SECRET_BYTES, cleanSecretValue, countSecret, exactSecretValue, measureSecret, normalizeBreaks, secretBytes, tooBigLine } from "./sealedSecret";
+import { MAX_SECRET_BYTES, cleanSecretValue, countSecret, exactSecretValue, measureSecret, normalizeBreaks, secretBytes, tooBigLine, TOO_BIG_ENGLISH } from "./sealedSecret";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 
 export { MAX_SECRET_BYTES, cleanSecretValue, countSecret, tooBigLine } from "./sealedSecret";
 
@@ -64,11 +66,8 @@ export interface SealedSecretFieldProps {
   denied?: () => string;
 }
 
-/** Said when a paste or a move would be more than the field takes, at the default limit (64 KiB). */
-export const SECRET_TOO_BIG = tooBigLine(MAX_SECRET_BYTES);
-const NO_TEXT = "The clipboard has no text to paste.";
-const MOVED = "Moved to the secret field. Check it, then save.";
-const SR_HINT = "Covered on screen. A screen reader still reads it aloud.";
+/** Said when a paste or a move would be more than the field takes, at the default limit (64 KiB), in English: `tooBigLine` says it in the language spoken. */
+export const SECRET_TOO_BIG = TOO_BIG_ENGLISH;
 
 let drawn = 0;
 
@@ -126,36 +125,36 @@ export function SealedSecretField(props: SealedSecretFieldProps): JSX.Element {
     shownNow = on;
     setShownSig(on);
     requestAnimationFrame(() => !gone && fit());
-    if (tellIt) say(on ? "Secret shown" : "Secret hidden");
+    if (tellIt) say(on ? t("panels.kit.secret.shown") : t("panels.kit.secret.hidden"));
   };
   /** What was pasted goes in the same way from the keys and from the Paste button: at the caret, over what is selected. */
   const take = (raw: string) => {
     if (!ta || off()) return;
-    let t = props.preserveWhitespace ? clean(raw) : normalizeBreaks(raw);
-    if (!props.preserveWhitespace && !/\n/.test(t.trim())) t = t.trim();
-    if (!t) {
-      setTell(NO_TEXT);
+    let text = props.preserveWhitespace ? clean(raw) : normalizeBreaks(raw);
+    if (!props.preserveWhitespace && !/\n/.test(text.trim())) text = text.trim();
+    if (!text) {
+      setTell(t("panels.kit.secret.noText"));
       ta.focus();
       return;
     }
     ta.focus();
     const from = ta.selectionStart ?? ta.value.length;
     const to = ta.selectionEnd ?? from;
-    const next = ta.value.slice(0, from) + t + ta.value.slice(to);
+    const next = ta.value.slice(0, from) + text + ta.value.slice(to);
     if (secretBytes(next) > max()) return void overLimit();
     let ok = false;
     try {
       // Through the editor, so the keys can undo it.
-      ok = document.execCommand("insertText", false, t);
+      ok = document.execCommand("insertText", false, text);
     } catch {
       ok = false;
     }
     if (!ok || ta.value !== next) {
       ta.value = next;
-      ta.setSelectionRange(from + t.length, from + t.length);
+      ta.setSelectionRange(from + text.length, from + text.length);
     }
     sync();
-    say(`Pasted: ${countSecret(clean(ta.value))}`);
+    say(t("panels.kit.secret.pasted", { size: countSecret(clean(ta.value)) }));
   };
   const pasteBtn = async () => {
     let text: string;
@@ -164,7 +163,7 @@ export function SealedSecretField(props: SealedSecretFieldProps): JSX.Element {
       text = await navigator.clipboard.readText();
     } catch {
       if (gone) return;
-      setTell(props.denied?.() ?? "Pasting needs your permission. Paste in the field instead.");
+      setTell(props.denied?.() ?? t("panels.kit.secret.denied"));
       ta?.focus();
       return;
     }
@@ -178,7 +177,7 @@ export function SealedSecretField(props: SealedSecretFieldProps): JSX.Element {
     sync();
     if (focus) {
       ta.focus();
-      say("Cleared");
+      say(t("panels.kit.secret.cleared"));
     }
   };
   // Away from the page, the value is covered again.
@@ -199,18 +198,18 @@ export function SealedSecretField(props: SealedSecretFieldProps): JSX.Element {
     cover: () => shownNow && setShown(false, false),
     setValueFromMove(raw: string) {
       if (!ta || gone) return false;
-      const t = clean(raw);
+      const value = clean(raw);
       setShown(false, false);
-      if (secretBytes(t) > max()) {
+      if (secretBytes(value) > max()) {
         ta.value = "";
         sync();
         overLimit();
         return false;
       }
-      ta.value = t;
+      ta.value = value;
       sync();
       ta.focus();
-      say(MOVED);
+      say(t("panels.kit.secret.moved"));
       return true;
     },
   };
@@ -233,7 +232,7 @@ export function SealedSecretField(props: SealedSecretFieldProps): JSX.Element {
         }}
       >
         <label class="um-secret-f">
-          <span class="u-sr">Value of {props.name}</span>
+          <span class="u-sr">{t("panels.kit.secret.valueOf", { name: props.name })}</span>
           <textarea
             ref={(el) => {
               ta = el;
@@ -264,7 +263,7 @@ export function SealedSecretField(props: SealedSecretFieldProps): JSX.Element {
             data-lpignore="true"
             data-bwignore=""
             data-form-type="other"
-            placeholder={props.placeholder ?? "Paste the value"}
+            placeholder={props.placeholder ?? t("panels.kit.secret.placeholder")}
             readonly={off()}
             aria-describedby={`${id}-sr ${id}-n`}
             onInput={() => sync()}
@@ -275,21 +274,21 @@ export function SealedSecretField(props: SealedSecretFieldProps): JSX.Element {
             when={has()}
             fallback={
               <button type="button" class="um-secret-b" disabled={off()} onClick={() => void pasteBtn()}>
-                Paste
+                {t("panels.kit.secret.paste")}
               </button>
             }
           >
-            <button type="button" class="um-secret-b" aria-label={shown() ? "Hide secret" : "Show secret"} disabled={off()} onClick={() => setShown(!shownNow)}>
-              {shown() ? "Hide" : "Show"}
+            <button type="button" class="um-secret-b" aria-label={shown() ? t("panels.kit.secret.hide") : t("panels.kit.secret.show")} disabled={off()} onClick={() => setShown(!shownNow)}>
+              {shown() ? t("common.hide") : t("common.show")}
             </button>
             <button type="button" class="um-secret-b" disabled={off()} onClick={() => clear(true)}>
-              Clear
+              {t("common.clear")}
             </button>
           </Show>
         </div>
       </div>
       <p class="u-sr" id={`${id}-sr`}>
-        {SR_HINT}
+        {t("panels.kit.secret.covered")}
       </p>
       <p class="um-secret-n" id={`${id}-n`} hidden={!count()}>
         {count()}

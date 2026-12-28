@@ -30,7 +30,7 @@ import { BROWSER, launchBrowser } from "./playwright-launch.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-/** `route.ts` as the app builds it, the device's copy it warms threads in (`./sync`) stood in for. */
+/** `route.ts` as the app builds it, the device's copy it warms threads in (`./sync`) stood in for; one file, the other languages' words (the dock's names reach them) in it. */
 async function bundle() {
   const { build } = await import("vite");
   const out = await build({
@@ -45,7 +45,7 @@ async function bundle() {
         load: (id) => (id === "\0no-sync" ? "export const the = () => ({ view() {} }); export const warm = () => {};" : null),
       },
     ],
-    build: { write: false, minify: false, target: "es2022", lib: { entry: resolve(HERE, "../src/route.ts"), formats: ["es"], fileName: "route" } },
+    build: { write: false, minify: false, target: "es2022", lib: { entry: resolve(HERE, "../src/route.ts"), formats: ["es"], fileName: "route" }, rolldownOptions: { output: { codeSplitting: false } } },
   });
   const chunks = (Array.isArray(out) ? out[0] : out).output.filter((o) => o.type === "chunk");
   assert.equal(chunks.length, 1, "one chunk");

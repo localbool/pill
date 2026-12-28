@@ -156,4 +156,7 @@ test("the fields that asked nothing ask now", () => {
     assert.deepEqual(bare, [], f);
     assert.match(text, /isImeComposing\(e\)/, f);
   }
+  // The split's "Find a thread": its Enter comes after the arrows' in one handler, and opens a thread.
+  const picker = SOURCES.find(([name]) => name === "shell/SplitWorkspace.tsx")[1];
+  assert.deepEqual([...picker.matchAll(/key === "Enter"[^{\n]*/g)].map((m) => m[0].trim()), ['key === "Enter" && !isImeComposing(e))'], "shell/SplitWorkspace");
 });

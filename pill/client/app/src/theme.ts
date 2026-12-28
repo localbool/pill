@@ -2,6 +2,7 @@
 // one (`?mode=paper` is Light, `?mode=ink` Dark), as the tests and shared links do; the CSS reads `data-mode`.
 
 import { createSignal } from "solid-js";
+import { wordsBy } from "./kit/wordsBy";
 import { getPlatform, isConnectOnly } from "./platform";
 import { type Mode, type Theme, resolveMode, shownThemeFor } from "./themeChoice";
 import { syncDesktopWindowTheme } from "./shell/popoutDesktop";
@@ -9,11 +10,9 @@ import { syncDesktopWindowTheme } from "./shell/popoutDesktop";
 export type { Mode, Theme };
 
 const KEY = "pill.theme";
-export const THEMES: ReadonlyArray<readonly [Theme, string]> = [
-  ["dark", "Dark"],
-  ["light", "Light"],
-  ["system", "System"],
-];
+const NAMES = wordsBy({ dark: "common.app.theme.dark", light: "common.app.theme.light", system: "common.app.theme.system" });
+/** Each choice with its name, read in the language spoken as it is read. */
+export const THEMES: ReadonlyArray<readonly [Theme, string]> = (["dark", "light", "system"] as const).map((id) => Object.defineProperty([id, ""] as [Theme, string], 1, { enumerable: true, get: () => NAMES[id] }));
 
 const held = (): Theme => {
   try {

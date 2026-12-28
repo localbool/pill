@@ -8,11 +8,12 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(HERE, "../src");
 const PILL = resolve(HERE, "../../..");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 /** The live session's store and its preview, read as one: what a check says of it holds in both. */
 const liveSource = () => `${source("thread/sessionStore.ts")}\n${source("thread/LiveSessionPreview.tsx")}`;
 const sync = (path) => readFileSync(resolve(PILL, "client/sync", path), "utf8");
@@ -167,7 +168,7 @@ test("Step 4 (#38702): a muted Stopping in the timer's place; no vault on the ch
   const css = code(source("shell/session-chrome-pill.css"));
   // Stopping: the owner's choice, said where the timer was, the capsule still a live target; read out too.
   assert.match(p, /<Show when=\{summary\(\)!\.pending\} fallback=\{<span class="scp-t num">\{summary\(\)!\.timer\}<\/span>\}>\s*<span class="scp-t scp-p">\{onItsWay\(summary\(\)!\)\}<\/span>/);
-  assert.match(p, /return `\$\{s\.name\}, \$\{s\.pending \? onItsWay\(s\) : s\.timer\}\$\{failed\}`;/);
+  assert.match(p, /return saidTogether\(s\.name, s\.pending \? onItsWay\(s\) : s\.timer, failed\);/);
   assert.match(p, /const onItsWay = \(s: NonNullable<ReturnType<typeof summary>>\) => \(s\.single \? pendingWord\(s\.single\.kind\) : s\.bulkPending\);/);
   assert.ok(p.indexOf("const onItsWay") < p.indexOf("const spoken"), "declared before what reads it");
   assert.doesNotMatch(css, /\.scp[^{]*\[aria-busy|\.scp\{[^}]*opacity/, "the capsule never dimmed while it stops");
@@ -197,7 +198,7 @@ test("the sidebar's Health is one icon inline beside the member: red on a fault,
   const foot = side.slice(side.indexOf("export function Foot()"));
   assert.doesNotMatch(foot, /fw2/, "never a row of words above the member");
   assert.match(foot, /title=\{!well\(\) \? faultText\(\) : note\(\) \? note\(\)! : "All well"\}/);
-  assert.match(foot, /aria-label=\{!well\(\) \? `Health: \$\{faultText\(\)\}` : note\(\) \? `Health: \$\{note\(\)\}` : "Health: all well"\}/);
+  assert.match(foot, /aria-label=\{!well\(\) \? `Health: \$\{faultText\(\)\}` : note\(\) \? `Health: \$\{note\(\)!\}` : "Health: all well"\}/);
   assert.match(foot, /<Ic i=\{updating\(\) \? "i-dl" : "i-pulse"\} class=\{!well\(\) \? "ic fi" : undefined\} \/>/);
   const health = code(source("shell/health.css"));
   assert.match(health, /\.scr \.sft \.hm>\.ic\.fi\{fill:none\}/, "the pulse an outline, never a filled wedge");
@@ -564,8 +565,9 @@ test("N2: frames go only once the rows have loaded, so a second view coming up n
 });
 
 test("N3: a failed stop is read out on the pill and its list's trigger, its reason with it", () => {
-  const pill = readFileSync(resolve(SRC, "shell/SessionChromePill.tsx"), "utf8");
-  assert.match(pill, /const failed = s\.failed > 0 && !s\.pending \? `, \$\{FAILED_WORD\}\$\{s\.single\?\.error \? `: \$\{s\.single\.error\}` : ""\}` : "";/);
+  const pill = source("shell/SessionChromePill.tsx");
+  assert.match(pill, /const failed = s\.failed > 0 && !s\.pending \? \(s\.single\?\.error \? `\$\{FAILED_WORD\}: \$\{s\.single\.error\}` : FAILED_WORD\) : null;/);
+  assert.match(pill, /const saidTogether = \(\.\.\.said: Array<string \| null>\): string => said\.filter\(Boolean\)\.join\(", "\);/, "one phrase, joined as the language joins it");
   assert.match(pill, /aria-label=\{`\$\{spoken\(\)\}, open its thread`\}/);
   assert.match(pill, /<PopoverTrigger class="scp-b" aria-label=\{spoken\(\)\}>/);
 });

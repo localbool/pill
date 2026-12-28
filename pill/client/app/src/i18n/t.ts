@@ -6,11 +6,18 @@
 
 import "./catalogs/en/common";
 import { wordsOf } from "./catalogs";
+import { saidIn } from "./current";
 import { NATIVE_NAME } from "./detect";
 import { englishOf } from "./english";
-import { formatMessage } from "./standalone";
+import { formatMessage, speakWith } from "./standalone";
 import { activeLocale } from "./store";
 import type { Key, Param, ParamsOf, SupportedLocale } from "./types";
+
+// What a page of its own draws too (the secret form) is said here in the app's language, read as each word is.
+speakWith(() => {
+  const locale = saidIn(activeLocale);
+  return { locale, own: (namespace) => wordsOf(locale, namespace) };
+});
 
 /** `t` in a language named, for words said apart from what is drawn. One whose words are not in answers in English. */
 export function tIn<K extends Key>(locale: SupportedLocale, key: K, ...[params]: ParamsOf<K>): string {
@@ -27,7 +34,7 @@ export function tIn<K extends Key>(locale: SupportedLocale, key: K, ...[params]:
   return params ? formatMessage(words, params as Record<string, Param>, own === undefined ? "en" : locale) : words;
 }
 
-export const t = <K extends Key>(key: K, ...params: ParamsOf<K>): string => tIn(activeLocale(), key, ...params);
+export const t = <K extends Key>(key: K, ...params: ParamsOf<K>): string => tIn(saidIn(activeLocale), key, ...params);
 
 /** A language as a list names it: its own name in its own script, whatever the app speaks. */
 export const formatLocaleLabel = (locale: SupportedLocale): string => NATIVE_NAME[locale];

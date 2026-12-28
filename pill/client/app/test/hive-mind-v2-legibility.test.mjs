@@ -13,9 +13,10 @@ import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { cmd as hubCmd, rows as hubRows } from "./deliverables-seed.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const J = JSON.stringify;
 
 const D = await load("hive/decisions");
@@ -52,7 +53,7 @@ test("the Decisions screen and the project page's strip are gone: no file, route
   const project = source("project/Project.tsx");
   assert.doesNotMatch(project, /DecisionsStrip|hv-strip/);
   const search = source("search/Search.tsx");
-  assert.doesNotMatch(search, /\["Decisions"|kind === "decisions"|kind: "decisions"/, "never offered as a screen");
+  assert.doesNotMatch(search, /\["(?:Decisions|\w+\.decisions)"|kind === "decisions"|kind: "decisions"/, "never offered as a screen");
   const css = source("hive/legibility.css");
   assert.doesNotMatch(css, /\.hv-strip|\.hv-all\b/, "the strip's styles left with it");
   assert.doesNotMatch(css, /\.hv-ovl\b/, "no look-alike cue of its own");

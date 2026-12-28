@@ -8,6 +8,7 @@ import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import { isMarkedUnread, markThreadUnread, readThread } from "../seen";
 import { pinSaidToast } from "../shell/settle";
 import { closeSwiped } from "./swipeRow";
@@ -59,8 +60,8 @@ export function SwipeLead(props: SwipeLeadProps): JSX.Element {
         <button
           type="button"
           class={props.pinned ? "ib swl-pin on" : "ib swl-pin"}
-          aria-label={props.pinned ? `Unpin ${props.name}` : `Pin ${props.name}`}
-          title={props.pinned ? "Unpin" : "Pin"}
+          aria-label={props.pinned ? t("common.kit.unpinName", { name: props.name }) : t("common.kit.pinName", { name: props.name })}
+          title={props.pinned ? t("common.unpin") : t("common.pin")}
           onClick={(e) => {
             e.stopPropagation();
             closeSwiped();
@@ -69,15 +70,15 @@ export function SwipeLead(props: SwipeLeadProps): JSX.Element {
         >
           <Ic i="i-pin" class="ic s" />
           <span class="ral" aria-hidden="true">
-            {props.pinned ? "Unpin" : "Pin"}
+            {props.pinned ? t("common.unpin") : t("common.pin")}
           </span>
         </button>
       </Show>
       <button
         type="button"
         class={read() ? "ib swl-read" : "ib swl-unread"}
-        aria-label={read() ? `Mark ${props.name} read` : `Mark ${props.name} unread`}
-        title={read() ? "Mark read" : "Mark unread"}
+        aria-label={read() ? t("common.kit.markReadName", { name: props.name }) : t("common.kit.markUnreadName", { name: props.name })}
+        title={read() ? t("common.kit.markRead") : t("common.kit.markUnread")}
         onClick={(e) => {
           e.stopPropagation();
           closeSwiped();
@@ -86,7 +87,7 @@ export function SwipeLead(props: SwipeLeadProps): JSX.Element {
       >
         <Ic i={read() ? "i-eye" : "i-mail"} class="ic s" />
         <span class="ral" aria-hidden="true">
-          {read() ? "Read" : "Unread"}
+          {read() ? t("common.kit.read") : t("common.kit.unread")}
         </span>
       </button>
     </span>

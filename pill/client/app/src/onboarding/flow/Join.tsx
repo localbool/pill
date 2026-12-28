@@ -9,7 +9,7 @@ import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup,
 import type { JSX } from "@solidjs/web";
 import { deviceName, dropDevice, linkSpent, madeBy, nearOnly, saidApart, saidOf } from "../../home/pair";
 import type { Config, OwnFault } from "../../home/pair";
-import { CHECK_LEAD, CHECK_LINK, PairAt, RelayConfirm, linkIn } from "../../home/SignIn";
+import { PairAt, RelayConfirm, linkIn } from "../../home/SignIn";
 import { secretAddress } from "../../home/relayLink";
 import { usePairing } from "../../home/usePairing";
 import { Sweep } from "../../kit/Making";
@@ -22,6 +22,9 @@ import { wide } from "./Room";
 import type { JoinHost } from "./here";
 import { LANDS } from "./take";
 import type { Link as Cap, Take } from "./take";
+import { t } from "../../i18n/t";
+import "../../i18n/catalogs/en/panels";
+import "../../i18n/catalogs/en/onboarding";
 
 /** Landed and shut, it is looked at this long before Pill opens. */
 const HELD_MS = 900;
@@ -143,7 +146,7 @@ export function Join(props: { take: Take; host: JoinHost; onLanded: (landed: boo
   });
   // Each new heading takes the focus, as a move does; the field's own again when it was called off.
   let was = "";
-  const heading = createMemo(() => (at() === "confirm" ? CHECK_LINK : at() === "waiting" ? "Approve it on your other device" : at() === "paired" ? "Connected" : unsaved() ? unsaved()!.head : "Connect to another device"));
+  const heading = createMemo(() => (at() === "confirm" ? t("panels.relay.check") : at() === "waiting" ? t("onboarding.join.approve") : at() === "paired" ? t("onboarding.join.connected") : unsaved() ? unsaved()!.head : t("onboarding.join.title")));
   createEffect(heading, (h) => {
     const first = !was;
     was = h;
@@ -195,14 +198,14 @@ export function Join(props: { take: Take; host: JoinHost; onLanded: (landed: boo
       h={heading()}
       lede={
         <Switch>
-          <Match when={form()}>Copy the pairing link from the device that already has Pill.</Match>
+          <Match when={form()}>{t("onboarding.join.lede")}</Match>
           <Match when={at() === "confirm"}>
-            <span id="rc-d">{CHECK_LEAD}</span>
+            <span id="rc-d">{t("panels.relay.lead")}</span>
           </Match>
           <Match when={at() === "waiting"}>
-            It shows there as <b class="ofl-b">{deviceName()}</b>
+            {t("panels.pairing.showsAs")} <b class="ofl-b">{deviceName()}</b>
           </Match>
-          <Match when={at() === "paired"}>Opening Pill</Match>
+          <Match when={at() === "paired"}>{t("onboarding.join.opening")}</Match>
           <Match when={unsaved()}>{(said) => said().rest}</Match>
         </Switch>
       }
@@ -217,28 +220,28 @@ export function Join(props: { take: Take; host: JoinHost; onLanded: (landed: boo
               aria-disabled={busy() || !text().trim() ? "true" : undefined}
               aria-busy={busy() ? "true" : undefined}
             >
-              {busy() ? "Connecting" : fault() === "unreachable" ? "Try again" : "Connect"}
+              {busy() ? t("onboarding.join.connecting") : fault() === "unreachable" ? t("common.tryAgain") : t("onboarding.join.connect")}
             </button>
-            <Show when={busy()} fallback={<Show when={wide()}><Quiet word="Back" on={back} /></Show>}>
-              <Quiet word="Cancel" on={off} />
+            <Show when={busy()} fallback={<Show when={wide()}><Quiet word={t("common.back")} on={back} /></Show>}>
+              <Quiet word={t("common.cancel")} on={off} />
             </Show>
           </Show>
           <Show when={unsaved()}>
             <button type="button" class="onb-btn pri" onClick={() => (p.resume(), void yes.open())}>
-              Try again
+              {t("common.tryAgain")}
             </button>
             <Show when={wide()}>
-              <Quiet word="Back" on={back} />
+              <Quiet word={t("common.back")} on={back} />
             </Show>
           </Show>
           <Show when={at() === "confirm"}>
             <button type="button" class="onb-btn pri" aria-describedby="rc-d rc-r" onClick={(e) => press?.(e)}>
-              Connect
+              {t("onboarding.join.connect")}
             </button>
-            <Quiet word="Cancel" on={off} />
+            <Quiet word={t("common.cancel")} on={off} />
           </Show>
           <Show when={at() === "waiting"}>
-            <Quiet word="Cancel" on={off} />
+            <Quiet word={t("common.cancel")} on={off} />
           </Show>
         </>
       }
@@ -260,8 +263,8 @@ export function Join(props: { take: Take; host: JoinHost; onLanded: (landed: boo
             inputmode="url"
             enterkeyhint="go"
             value={text()}
-            placeholder="Paste the link"
-            aria-label="Pairing link"
+            placeholder={t("onboarding.join.paste")}
+            aria-label={t("onboarding.join.link")}
             autocomplete="off"
             autocapitalize="off"
             autocorrect="off"
@@ -318,7 +321,7 @@ function Left(props: { until: number }): JSX.Element {
   return (
     <Show when={props.until > 0}>
       <p class="ofl-left" aria-hidden="true">
-        Expires in <span class="num">{words()}</span>
+        {t("onboarding.join.expires")} <span class="num">{words()}</span>
       </p>
     </Show>
   );

@@ -11,6 +11,8 @@
 
 import { For, Show, createEffect, createRoot, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { go, drawer, phone, place } from "../route";
 import { setSearching } from "../search/state";
 import { Ic } from "../ui";
@@ -127,7 +129,7 @@ function DockBar(): JSX.Element {
     tab === "home" ? homeName(unread()) : tab === "needs" ? needsName(needs()) : tab === "new" ? newName(place().project) : tab === "more" ? moreName(signals(), { well: well(), fault: faultText() }) : label;
   return (
     <>
-      <nav class="u-dock" aria-label="Main" ref={(el: HTMLElement) => (bar = el)}>
+      <nav class="u-dock" aria-label={t("shell.dock.main")} ref={(el: HTMLElement) => (bar = el)}>
         <For each={[...DOCK_TABS]}>
           {(t) => (
             <button

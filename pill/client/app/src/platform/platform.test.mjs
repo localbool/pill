@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { asEnglish } from "../../test/i18n-english.mjs";
 import { loadMany } from "../../test/ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -2138,7 +2139,7 @@ test("N6 P2-4: staged files that can't be read back are counted, so the share sa
     shareFileRelease: {},
   });
   assert.deepEqual(await native.createNativeBridge("android", gone.plugin).share.pending(), { destination: { kind: "assistant" }, missingFiles: 1 });
-  const runtime = readFileSync(resolve(HERE, "../shell/BridgeRuntime.tsx"), "utf8");
+  const runtime = asEnglish(readFileSync(resolve(HERE, "../shell/BridgeRuntime.tsx"), "utf8"));
   assert.match(runtime, /if \(\(s\.missingFiles \?\? 0\) > 0\) toast\(\{ id: SHARE_MISSING_TOAST, text: "Some shared files couldn't be attached\.", tone: "neutral" \}\);/);
 });
 

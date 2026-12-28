@@ -16,6 +16,8 @@ import { climb, crumbsShown, isRootCrumb, roomOf, type Crumb, type Room } from "
 import { askPopoutTarget, deliverablePopoutTarget, takePopoutClick, threadPopoutTarget, type PopoutTarget } from "../shell/popout";
 import { useRow } from "../sync";
 import { Ic, ProjectIcon, str } from "../ui";
+import "../i18n/catalogs/en/panels";
+import { t } from "../i18n/t";
 import { phone } from "./frame";
 import { Menu } from "./Menu";
 import "./crumbs.css";
@@ -145,7 +147,7 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
   const menu = createMemo(() => props.trail.map((c) => ({ value: c.key, label: c.label, lead: () => <span class="u-ic u-cr-lead"><CrumbMark crumb={c} /></span> })));
   return (
     <Show when={any()}>
-      <nav class="u-cr" aria-label={props.label ?? "Breadcrumb"} data-shape={shape()} data-room={room()} ref={(el: HTMLElement) => void setNav(() => el)}>
+      <nav class="u-cr" aria-label={props.label ?? t("panels.kit.breadcrumb")} data-shape={shape()} data-room={room()} ref={(el: HTMLElement) => void setNav(() => el)}>
         <ol role="list">
           <For each={drawn().lead} keyed={false}>
             {(c, i) => item(c, { first: i === 0, parent: () => !drawn().folded && i === drawn().lead.length - 1 })}
@@ -153,7 +155,7 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
           <Show when={drawn().folded}>
             <li class="u-cr-it u-cr-fold">
               <Menu
-                label="Show full path"
+                label={t("panels.kit.fullPath")}
                 triggerClass="u-cr-a u-cr-more"
                 menuClass="u-cr-menu"
                 trigger={

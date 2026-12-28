@@ -10,12 +10,14 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
 const [rt, model, qr] = await loadMany(["platform/bridgeRuntime", "settings/notificationsModel", "platform/quickReply"]);
 const foreground = await load("platform/foreground", { "../platform": "const getPlatform = () => null;" });
 const chat = await load("chat/inApp", { "../times": "const hm = () => '';" });
+const [{ shell: SHELL_WORDS }] = await loadMany(["i18n/catalogs/en/shell"]);
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => {
   for (let i = 0; i < 6; i++) await tick();
@@ -2011,7 +2013,8 @@ test("App lock: drawn beside the app's frame (never under the first sync's inert
   assert.match(runtime, /class="pd alk" data-mode=\{mode\(\)\}/);
   assert.doesNotMatch(runtime, /class="scr[^"]*alk/);
   assert.match(readFileSync(resolve(SRC, "design/app-lock.css"), "utf8"), /\.alk \.alk-go\{[^}]*background:var\(--button\);color:var\(--on-button\)\}/, "Unlock filled, outside .scr too");
-  assert.match(runtime, /Couldn't verify it's you\. Try again\./);
+  assert.match(runtime, /\{t\("shell\.lock\.failed"\)\}/);
+  assert.equal(SHELL_WORDS["lock.failed"], "Couldn't verify it's you. Try again.");
   assert.doesNotMatch(runtime, /Not unlocked/);
   assert.match(runtime, /const offLock = followAppLock\(lock, \{ doc: document, win: window, platform \}\);/, "locked and asked again by the page's word and the app's");
   assert.doesNotMatch(runtime, /platform\.onResume\(\(\) => \{\s*lock\(\)/, "never locked on resume");
@@ -2045,7 +2048,7 @@ test("sign-in: a scan the camera can't run says why; a cancel says nothing", () 
 });
 
 test("connect-only: Scan QR code pairs through the pairing screen, never by itself; the app never runs a node", () => {
-  const signIn = source("home/SignIn.tsx");
+  const signIn = asEnglish(source("home/SignIn.tsx"));
   assert.match(signIn, /Scan QR code/);
   assert.match(signIn, /props\.onLink\(got\.link, got\.at\)/, "a scanned link goes to Pairing and RelayConfirm");
   assert.doesNotMatch(signIn, /pairWith\([^)]*scan/i);
@@ -2074,7 +2077,7 @@ test("N4: an ask said in front is held back where it is already on screen: the I
   assert.match(src, /createEffect\(\s*\(\) => place\(\)\.screen,\s*\(screen\) => dropShownAsks\(screen\),\s*\);/);
   assert.match(src, /if \(id\) \{\s*shownAsks\.set\(`push-ask-\$\{id\}`, \{ target: target!, thread: null \}\);/, "one not in the copy yet is tracked too");
   // It is an ask all the same: its own icon (never the tick of something done), Answer, and its words under its title.
-  assert.match(src, /toast\(\{ id: `push-ask-\$\{id\}`, icon: "i-ask", text, subtitle: body, heard, actions: \[\{ label: "Answer", primary: true,/);
+  assert.match(src, /toast\(\{ id: `push-ask-\$\{id\}`, icon: "i-ask", text, subtitle: body, heard, actions: \[\{ label: t\("common\.answer"\), primary: true,/);
   assert.match(src, /else if \(!askSaidHere\(a\.target, screen, a\.thread\)\) \{\s*shownAsks\.delete\(id\);\s*dismissToast\(id\);/);
 });
 
@@ -2919,7 +2922,8 @@ test("quick answers (N2): the drain checks pins after the part, before the answe
   assert.match(host, /\n\s+askHasPins,\n/);
   // One id: answers held back in one pass, or pass after pass, change one toast in place, never stack.
   assert.match(host, /const PINNED_QUICK_ANSWER_TOAST = "pinned-quick-answer";/);
-  assert.match(host, /onPinnedQuickAnswer: \(\) => toast\(\{ id: PINNED_QUICK_ANSWER_TOAST, text: "Review the pinned file before answering\.", tone: "neutral", icon: "i-ask" \}\)/);
+  assert.match(host, /onPinnedQuickAnswer: \(\) => toast\(\{ id: PINNED_QUICK_ANSWER_TOAST, text: t\("shell\.push\.reviewFile"\), tone: "neutral", icon: "i-ask" \}\)/);
+  assert.equal(SHELL_WORDS["push.reviewFile"], "Review the pinned file before answering.");
   // The hub's answer is handed on as it came (its refusal with it), never cut down to taken or not.
   assert.match(host, /answer: async \(ask, part, value\) => await answering\(\[ask\], send\("ask\.answer", \{ ask, part, value: \{ kind: value \}, through: "push" \}\)\)\.answer,/);
   assert.doesNotMatch(host, /through: "push" \}\)\)?\.answer\)\.ok/);

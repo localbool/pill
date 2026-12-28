@@ -4,6 +4,8 @@
 
 import { createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { Confirm } from "../kit/Sheet";
 import { status } from "../sync";
 import { otherKnown, otherNow } from "./OtherName";
@@ -13,13 +15,13 @@ import { leaveWords } from "./workspace";
 export function DisconnectOther(props: { open: boolean; onClose: () => void }): JSX.Element {
   // Letting go waits a few seconds on a device that is away: said on the button, and nothing else is taken meanwhile.
   const [busy, setBusy] = createSignal(false);
-  const other = () => (otherKnown() ? otherNow() : "the other device");
+  const other = () => (otherKnown() ? otherNow() : t("shell.device.other"));
   return (
     <Confirm
       open={props.open}
-      title={`Disconnect from ${other()}?`}
+      title={t("shell.leave.title", { name: other() })}
       lead={leaveWords(other(), status()?.waiting ?? 0)}
-      ok={busy() ? "Disconnecting" : "Disconnect"}
+      ok={t(busy() ? "shell.health.disconnecting" : "shell.leave.disconnect")}
       danger
       busy={busy()}
       onCancel={() => !busy() && props.onClose()}

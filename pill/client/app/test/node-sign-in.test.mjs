@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const N = await load("settings/nodeSignIn");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -114,7 +115,7 @@ test("one sign-in at the hub for every account harness: Muse Code and OpenCode i
   }
   // Settings, Harnesses and onboarding draw the account panel alone on their Account side: no node panel, no node reads.
   const page = read("settings/Harnesses.tsx");
-  const step = read("onboarding/HarnessesStep.tsx");
+  const step = asEnglish(read("onboarding/HarnessesStep.tsx"));
   for (const [src, where] of [[page, "Harnesses.tsx"], [step, "HarnessesStep.tsx"]]) {
     assert.ok(!/<NodeSignInPanel\b/.test(src), `no node panel in ${where}`);
     assert.ok(!/from "\.\.?\/(settings\/)?NodeSignIn"/.test(src), `${where} imports nothing of the node panel`);
@@ -137,7 +138,7 @@ test("a harness a member added on its own sign-in keeps its one line; stranded, 
   assert.match(page, /<AccountPanel\s+harness=\{props\.harness\}\s+label=\{props\.label\}\s+accounts=\{props\.accounts\}[^>]*\/>/, "the account panel is as it was");
   assert.ok(page.includes("const stuck = () => side() === \"api\" && accountAlone(props.harness);"), "stuck() is as it was");
   assert.ok(!page.includes("Signs in on each node:"), "the command alone is no longer the way in");
-  const step = read("onboarding/HarnessesStep.tsx");
+  const step = asEnglish(read("onboarding/HarnessesStep.tsx"));
   assert.match(step, /const stranded = \(\) => own\(\) && \(auth\(\)\.mode === "api" \|\| auth\(\)\.mode === "pill_router"\);/);
   assert.match(step, /when=\{!stranded\(\)\}[\s\S]*Use its own sign-in[\s\S]*<Why why=\{why\(\)\} \/>/);
   assert.match(step, /const ownSignIn = \(\) => \{\s*const args = setAuthArgs\(name\(\), "account"\);\s*if \(args\) void act\("harness\.set_auth", args\)/);
@@ -151,7 +152,7 @@ test("onboarding's rows say each way a harness can get in, none pushed over the 
   assert.equal(of("opencode").account, "OpenCode");
   assert.equal(of("muse").account, "Meta");
   assert.equal(of("pi").account, undefined, "Pi runs on an API provider alone");
-  const step = read("onboarding/HarnessesStep.tsx");
+  const step = asEnglish(read("onboarding/HarnessesStep.tsx"));
   // Added, not able to run yet: Not set up (never "Not signed in", which pushes a subscription).
   assert.match(step, /waiting\(\) \? \(props\.open && captureOffered\(\) \? "" : "Waiting for you to sign in"\) : ownSignInOnly\(h\(\)\.id\) \? "Signs in on each machine" : "Not set up"/);
   // Not added: every way it can take, pill-router among them only once it is connected.

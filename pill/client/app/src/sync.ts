@@ -20,6 +20,7 @@ import { learnKeys, migrate, racesWays, routesFor } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { sentByHand } from "./asks/byHand";
 import { HUB_KEY, holdHub, keepHub, unsealed } from "./shell/link";
+import { t } from "./i18n/t";
 
 let pill: Pill | null = null;
 
@@ -338,10 +339,10 @@ export type HubEdit = { c: HubConfig } | { why: string };
  */
 export function editHub(change: (c: HubConfig) => HubConfig): HubEdit {
   const kept = keptNow();
-  if (kept.at === "gone") return { why: "Not saved. This device was signed out in another tab. Reload the page to sign in again." };
-  if (kept.at === "other") return { why: "Not saved. Another tab signed in again. Reload the page." };
+  if (kept.at === "gone") return { why: t("common.app.signedOutElsewhere") };
+  if (kept.at === "other") return { why: t("common.app.signedInElsewhere") };
   const was = kept.at === "ours" ? kept.c : hub();
-  if (!was) return { why: "Not saved. Reload the page and try again." };
+  if (!was) return { why: t("common.app.reloadAndRetry") };
   const next = change(was);
   const before = hub();
   if (next === was) {
@@ -658,7 +659,7 @@ export function usePage(kind: PageKind, query: () => PageQuery | null | undefine
     state,
     active: on,
     hasMore: () => offersMore(on(), state(), opts.held?.() ?? 0),
-    label: () => (state().loading ? "Loading" : loadMoreLabel(state(), opts.held?.() ?? 0)),
+    label: () => (state().loading ? t("common.loading") : loadMoreLabel(state(), opts.held?.() ?? 0)),
     first: () => {
       const q = untrack(asked);
       if (q) void paging.ensure(kind, q);

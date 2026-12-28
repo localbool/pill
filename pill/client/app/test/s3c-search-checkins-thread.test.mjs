@@ -11,6 +11,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SYNC_FRAMES, load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
@@ -58,7 +59,7 @@ test("Search reads titles on the hub once the words rest, and the newest settled
 });
 
 test("Load more on Discussions or Threads alone reads the next title page; no premature Nothing found", () => {
-  const s = source("search/Search.tsx");
+  const s = asEnglish(source("search/Search.tsx"));
   assert.match(s, /const titleMore = \(cat: SearchCategory\) => \(cat === "discussions" \|\| cat === "threads"\) && titlePage\.hasMore\(\);/);
   assert.match(s, /const readsHub = \(g: \{ cat: SearchCategory; hits: unknown\[\] \}\) => kind\(\) !== "all" && g\.hits\.length <= limit\(\) && hubMore\(g\.cat\);/);
   assert.match(s, /const readHub = \(cat: SearchCategory\) => \(cat === "tasks" \? tasksPage\.more\(\) : titlePage\.more\(\)\);/);

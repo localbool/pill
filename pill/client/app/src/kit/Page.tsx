@@ -9,13 +9,14 @@
 import { Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Ic } from "../ui";
+import { t } from "../i18n/t";
 import { phone } from "./frame";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 
 export type PageLayout = "wide" | "reading" | "full" | "split";
 
 /** Back's name: "Back to" and where it goes; plain "Back" when the screen does not say. */
-export const backName = (where?: string | null) => (where?.trim() ? `Back to ${where.trim()}` : "Back");
+export const backName = (where?: string | null) => (where?.trim() ? t("common.kit.backTo", { place: where.trim() }) : t("common.back"));
 
 export interface PageProps {
   title: string;

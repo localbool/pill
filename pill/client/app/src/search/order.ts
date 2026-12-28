@@ -7,19 +7,35 @@ import type { Row, SearchCategory, ThreadSearchKind, ThreadsPageQuery } from "@p
 import { LISTED_BY, listedThread } from "../thread/messageable";
 import type { ListedRoles } from "../thread/messageable";
 import type { Screen } from "../route";
+import "../i18n/catalogs/en/panels";
+import { localeNow } from "../i18n/current";
+import { joined } from "../i18n/spacing";
+import { t } from "../i18n/t";
 
 /** The four categories as the member sees them, in the default order. */
-export const CATEGORY_NAMES: Readonly<Record<SearchCategory, string>> = { discussions: "Discussions", threads: "Threads", tasks: "Tasks", outcomes: "Outcomes" };
+export const CATEGORY_NAMES: Readonly<Record<SearchCategory, string>> = {
+  get discussions() {
+    return t("common.discussions");
+  },
+  get threads() {
+    return t("common.threads");
+  },
+  get tasks() {
+    return t("common.tasks");
+  },
+  get outcomes() {
+    return t("common.outcomes");
+  },
+};
 
 /** The kinds of the filter row: "All", then each category, one at a time. */
 export type SearchKind = "all" | SearchCategory;
-export const KINDS: ReadonlyArray<{ value: SearchKind; name: string }> = [
-  { value: "all", name: "All" },
-  { value: "discussions", name: "Discussions" },
-  { value: "threads", name: "Threads" },
-  { value: "tasks", name: "Tasks" },
-  { value: "outcomes", name: "Outcomes" },
-];
+export const KINDS: ReadonlyArray<{ value: SearchKind; name: string }> = (["all", "discussions", "threads", "tasks", "outcomes"] as const).map((value) => ({
+  value,
+  get name() {
+    return value === "all" ? t("panels.search.kind.all") : CATEGORY_NAMES[value];
+  },
+}));
 
 /** While every kind shows, a group lists six hits and then "Show all". */
 export const SHOWN_ALL = 6;
@@ -111,7 +127,7 @@ export function dropCategory<T extends string>(order: readonly T[], cat: T, to: 
 
 /** What a move says to a screen reader, in the app's own form. */
 export function movedWords(name: string, n: number, total: number): string {
-  return `${name} moved to ${n} of ${total}`;
+  return t("panels.search.moved", { name, n: String(n), total: String(total) });
 }
 
 /** An outcome's place in Search: open first, then later, then settled (`done`, or any state the app has no word for). */
@@ -120,9 +136,9 @@ export function outcomeRank(state: unknown): number {
 }
 
 /** The word under a later or settled outcome's name; an open one has none. */
-export function outcomeStateWord(state: unknown): "Later" | "Settled" | undefined {
+export function outcomeStateWord(state: unknown): string | undefined {
   const r = outcomeRank(state);
-  return r === 1 ? "Later" : r === 2 ? "Settled" : undefined;
+  return r === 1 ? t("common.later") : r === 2 ? t("common.settled") : undefined;
 }
 
 /** Outcomes of every state, open first, then later, then settled; inside a state as given. */
@@ -179,7 +195,9 @@ export function inChoice(choice: ProjectChoice, project: string | null): boolean
  */
 export function screenDisplayName(name: string, projectName?: string | null): string {
   const project = projectName?.trim();
-  return project ? `${project} ${name}` : name;
+  if (!project) return name;
+  // Chinese is told apart with no space, but beside a Latin name.
+  return localeNow() === "en" ? `${project} ${name}` : joined(project, name);
 }
 
 /**
@@ -192,7 +210,8 @@ export function offered(screen: Screen, project: string | null): boolean {
 
 /** What "Go to" reads to match the words: the screens it names, where the member is, and the projects held here. */
 export interface GoToFrom<S> {
-  screens: ReadonlyArray<{ key: string; name: string; screen: S }>;
+  /** `english`: its English name, where `name` is in another language. The words find it by either. */
+  screens: ReadonlyArray<{ key: string; name: string; english?: string | undefined; screen: S }>;
   /** The project shown, or null on Home. */
   here: string | null;
   projects: ReadonlyArray<{ id: string; name: string; archived: boolean }>;
@@ -214,7 +233,8 @@ export interface GoToMatch<S> {
 
 /**
  * The screens the words go to, screen by screen, each place once: the project shown and Home by the start of the
- * screen's name, and any project by its whole name, a space and the start of the screen's ("cobalt inb"). So a
+ * screen's name, and any project by its whole name, a space and the start of the screen's ("cobalt inb"; none needed
+ * before a Chinese one). So a
  * project's name alone lists none of its screens, whether it is the one shown or not. A project other than the one
  * shown is offered only while it is in the project choice and not archived. Of projects with one name, the one shown
  * comes first.
@@ -226,12 +246,13 @@ export function goToMatches<S>(words: string, from: GoToFrom<S>): GoToMatch<S>[]
   const hereName = from.projects.find((p) => p.id === here)?.name;
   // Each project the words name whole, with the words left to start a screen's name.
   const asked = [...from.projects].sort((a, b) => Number(b.id === here) - Number(a.id === here)).flatMap((p) => {
-    const lead = `${p.name.trim().toLowerCase()} `;
-    if (lead === " " || !q.startsWith(lead) || (p.id !== here && (p.archived || !from.within(p.id)))) return [];
-    return [{ id: p.id, name: p.name, rest: q.slice(lead.length).trim() }];
+    const lead = p.name.trim().toLowerCase();
+    const rest = q.slice(lead.length);
+    if (!lead || !q.startsWith(lead) || !/^(?: |\p{Script=Han})/u.test(rest) || (p.id !== here && (p.archived || !from.within(p.id)))) return [];
+    return [{ id: p.id, name: p.name, rest: rest.trim() }];
   });
-  return from.screens.flatMap(({ key, name, screen }) => {
-    const starts = (w: string) => name.toLowerCase().startsWith(w);
+  return from.screens.flatMap(({ key, name, english, screen }) => {
+    const starts = (w: string) => name.toLowerCase().startsWith(w) || !!english?.toLowerCase().startsWith(w);
     const places = new Map<string | null, string | undefined>();
     if (starts(q)) {
       if (here) places.set(here, hereName);

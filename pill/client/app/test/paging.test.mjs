@@ -12,6 +12,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 // `usePage` runs in effects: Node resolves solid-js to its server build, which runs none, so the browser's is used.
 const solidUrl = pathToFileURL(join(dirname(createRequire(import.meta.url).resolve("solid-js/package.json")), "dist/solid.js")).href;
@@ -20,7 +21,7 @@ const { createRoot, flush } = await import(solidUrl);
 const P = await load("paging");
 const R = await load("asks/rowAnswer");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -926,7 +927,7 @@ test("every surface of #23664 pages its list while the copy is a working set, wi
   assert.doesNotMatch(sidebar, /placeStates/, "never every thread held in the place (an overcount hid Load more)");
   assert.match(sidebar, /bucket: "settled" as const \}\), \{ held: \(\) => groups\(\)\.settled\.length \}\)/, "Settled: its first page read as the list is shown");
   assert.match(sidebar, /usePage\("threads", \(\) => \(settledHidden\(\) \? null : \{ \.\.\.scope\(\), bucket: "settled"/, "hidden in General: nothing asked");
-  assert.match(sidebar, /<Fold name="Settled" count=\{groups\(\)\.settled\.length\} keys=\{groups\(\)\.settled\} page=\{settledPage\} held=\{\(id\) => Object\.hasOwn\(groups\(\)\.picked, id\)\} scope=\{props\.project\}>/);
+  assert.match(sidebar, /<Fold id="settled" name="Settled" count=\{groups\(\)\.settled\.length\} keys=\{groups\(\)\.settled\} page=\{settledPage\} held=\{\(id\) => Object\.hasOwn\(groups\(\)\.picked, id\)\} scope=\{props\.project\}>/);
   // The Settled fold: drawn only while it counts some; never gone from under the keyboard; retried.
   assert.match(sidebar, /const shown = \(\) => count\(\) > 0 \|\| focused\(\);/);
   assert.match(sidebar, /const openFold = \(\) => \{\s*setOpen\(true\);\s*if \(paged\(\) && \(!pageState\(\)\?\.started \|\| pageState\(\)\?\.error !== null\)\) props\.page!\.more\(\);/);
@@ -1315,5 +1316,5 @@ test("the Settled fold counts through `foldCount` with the rows the list holds, 
   assert.match(fold, /\(\) => props\.count > 0,\s*\(rows\) => \{\s*if \(rows && opening\.rows\(\)\) openFold\(\);/, "reopened through openFold: its first page read");
   assert.match(fold, /const toggle = \(\) => \{\s*const next = !open\(\);\s*opening\.toggled\(next\);\s*if \(next\) openFold\(\);\s*else setOpen\(false\);/);
   assert.doesNotMatch(fold, /createFoldCount|Math\.max\(props\.count, total\)/, "nothing remembered per fold; never the page's total as it was read");
-  assert.match(side, /<Fold name="Settled" count=\{groups\(\)\.settled\.length\} keys=\{groups\(\)\.settled\} page=\{settledPage\} held=\{\(id\) => Object\.hasOwn\(groups\(\)\.picked, id\)\}/);
+  assert.match(side, /<Fold id="settled" name="Settled" count=\{groups\(\)\.settled\.length\} keys=\{groups\(\)\.settled\} page=\{settledPage\} held=\{\(id\) => Object\.hasOwn\(groups\(\)\.picked, id\)\}/);
 });

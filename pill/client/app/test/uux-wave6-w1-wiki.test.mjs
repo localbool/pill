@@ -171,10 +171,11 @@ test("Wiki 2: Copy answers in the button itself: a check, a polite \"Copied\", a
   assert.equal(say.COPIED, "Copied");
   assert.equal(say.AFTER_MS, 2000);
   assert.equal(say.COPY_FAILED, "Copying did not work. Select it and copy by hand.");
+  assert.deepEqual([say.copiedWord(), say.copyFailedWord()], [say.COPIED, say.COPY_FAILED], "as Copy says them, in English");
   const copy = kitCode.slice(kitCode.indexOf("export function CopyButton"), kitCode.indexOf("export interface CodeProps"));
   // The one toast is the failure's, before the success path starts.
   assert.equal((copy.match(/toast\(/g) ?? []).length, 1);
-  assert.ok(copy.indexOf("toast(COPY_FAILED)") < copy.indexOf("setDone(true)"));
+  assert.ok(copy.indexOf("toast(copyFailedWord())") < copy.indexOf("setDone(true)"));
   assert.match(copy, /aria-live="polite"/);
   assert.match(copy, /done\(\) \? "i-check" : "i-copy"/);
   for (const id of ["i-copy", "i-check"]) assert.match(sprite, new RegExp(`<symbol id="${id}"`));
@@ -205,7 +206,7 @@ test("Wrap: a toggle beside Copy, pressed when on, its icon the sprite's; Copy c
   has(rule(wikiCss, ".wk .wk-md.pz-w [data-markdown=code-header]>.u-code-ctl"), "display", "inline-flex");
   // A Copy given \`say\` draws no live region of its own.
   const copy = kitCode.slice(kitCode.indexOf("export function CopyButton"), kitCode.indexOf("export interface CodeProps"));
-  assert.match(copy, /if \(props\.say\) props\.say\(COPIED\);\s*else setSaid\(COPIED\);/);
+  assert.match(copy, /if \(props\.say\) props\.say\(copiedWord\(\)\);\s*else setSaid\(copiedWord\(\)\);/);
   assert.match(copy, /<Show when=\{!props\.say\}>\s*<span class="u-sr" role="status" aria-live="polite">/);
 });
 

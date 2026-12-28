@@ -11,6 +11,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const H = await load("settings/harnessAuth");
 const M = await load("thread/modelHarnesses");
@@ -324,7 +325,7 @@ test("onboarding's provider picker is named by the label it shows (WCAG 2.5.3 La
   const step = read("onboarding/HarnessesStep.tsx");
   assert.match(step, /<ApiSources harness=\{name\(\)\} label=\{props\.label\}/);
   assert.doesNotMatch(step, /Choose provider|Choose a provider for/, "no button of its own whose name hides its words");
-  for (const picker of [body(AUTH, "ApiPicker"), read("onboarding/ApiSources.tsx")]) {
+  for (const picker of [body(AUTH, "ApiPicker"), asEnglish(read("onboarding/ApiSources.tsx"))]) {
     assert.match(picker, /<Fact\s+class="u-set-choice"\s+name="Provider"/);
     const named = picker.match(/<Select\s+class="hx-sel"\s+aria-label=\{`([^`]*)`\}/);
     assert.ok(named, "the select is named");

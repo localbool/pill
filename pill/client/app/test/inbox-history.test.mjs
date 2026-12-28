@@ -395,7 +395,7 @@ test("on a hub that does not offer it, its address is the Inbox: Back's words, t
 test("wired on every frame: the Inbox's head on desktop, tablet and phone, Cmd+K's Go to, and the app's screens", () => {
   assert.match(source("asks/NeedsYou.tsx"), /<HistoryLink where=\{where\}/);
   assert.match(source("asks/MobileInbox.tsx"), /<HistoryLink where=\{props\.where \?\? null\}/);
-  assert.match(source("search/Search.tsx"), /\["Inbox history", \{ kind: "needs", history: true \}\]/);
+  assert.match(source("search/Search.tsx"), /\["panels\.search\.inboxHistory", \{ kind: "needs", history: true \}\]/);
   assert.match(source("App.tsx"), /<Match when=\{inboxHistoryActive\(shown\(\)\)\}>[\s\S]{0,200}<InboxHistory\b/);
   assert.match(source("asks/inboxHistory.ts"), /"inbox\.history"|inbox\.history/);
   assert.match(source("asks/InboxHistory.tsx"), /const where = untrack\(\(\) => \(props\.project === undefined \? inboxScopeOf\(place\(\)\) : props\.project\)\);/, "the Inbox it is given, never the place being moved to");

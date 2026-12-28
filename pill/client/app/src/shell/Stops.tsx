@@ -5,6 +5,8 @@
 import { For, Show, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Dialog, DialogContent } from "@ui-sdk/solid/dialog";
+import "../i18n/catalogs/en/shell";
+import { t } from "../i18n/t";
 import { phone } from "../route";
 import { read } from "../sync";
 import { Ic } from "../ui";
@@ -52,7 +54,7 @@ function Group(props: { title: string; items: Stopping[]; note?: string }): JSX.
         <ul>
           <For each={props.items.slice(0, SHOWN)}>{(s) => <li>{s.name}</li>}</For>
           <Show when={more() > 0}>
-            <li class="stp-m">{more()} more</li>
+            <li class="stp-m">{t("shell.stops.more", { n: String(more()) })}</li>
           </Show>
         </ul>
       </section>
@@ -86,7 +88,7 @@ export function StopsList(props: { action: StopAction; target: StopTarget; onRea
       },
     );
   });
-  const asksNote = () => (stops()?.asks_held ? "Held until it resumes" : "Withdrawn");
+  const asksNote = () => (stops()?.asks_held ? t("shell.stops.held") : t("shell.stops.withdrawn"));
   return (
     <div class="stp-b" aria-busy={loading() ? "true" : "false"}>
       <Show when={failed()}>
@@ -100,16 +102,16 @@ export function StopsList(props: { action: StopAction; target: StopTarget; onRea
         {(w) => (
           <>
             <Show when={!anyStops(w())}>
-              <p class="stp-n">Nothing else stops.</p>
+              <p class="stp-n">{t("shell.stops.nothing")}</p>
             </Show>
-            <Group title="Threads" items={w().threads} />
-            <Group title="Routines" items={w().routines} />
-            <Group title="Schedules" items={w().schedules} />
-            <Group title="Watches" items={w().watches} />
-            <Group title="Asks" items={w().asks} note={asksNote()} />
+            <Group title={t("common.threads")} items={w().threads} />
+            <Group title={t("common.routines")} items={w().routines} />
+            <Group title={t("shell.stops.schedules")} items={w().schedules} />
+            <Group title={t("shell.stops.watches")} items={w().watches} />
+            <Group title={t("common.asks")} items={w().asks} note={asksNote()} />
             <Show when={w().wakes > 0}>
               <p class="stp-n">
-                {w().wakes} {w().wakes === 1 ? "wake" : "wakes"} won't fire
+                {t(w().wakes === 1 ? "shell.stops.wakes.one" : "shell.stops.wakes.many", { n: String(w().wakes) })}
               </p>
             </Show>
           </>
@@ -147,7 +149,7 @@ export function StopsDialog(props: {
         <DialogContent class="dp stp" inline tabindex="-1" initialFocus="content" aria-labelledby="stp-t">
           <header class="nph">
             <h1 id="stp-t">{props.title}</h1>
-            <button type="button" class="ib" aria-label="Close" onClick={() => props.onClose()}>
+            <button type="button" class="ib" aria-label={t("common.close")} onClick={() => props.onClose()}>
               <Ic i="i-x" />
             </button>
           </header>
@@ -161,7 +163,7 @@ export function StopsDialog(props: {
           />
           <footer class="stp-a">
             <button type="button" class="btn" onClick={() => props.onClose()}>
-              Cancel
+              {t("common.cancel")}
             </button>
             <For each={props.choices.filter((c) => !c.when || (c.when === "any") === anyStops(stops()))}>
               {(c, i) => (

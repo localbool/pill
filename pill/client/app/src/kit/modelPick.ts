@@ -2,7 +2,10 @@
 // as, and the words a screen reader hears. Pure, so the node tests read it with no page (test/kit-words.test.mjs);
 // `ModelPicker.tsx` draws it.
 
+import { localeNow } from "../i18n/current";
+import { t } from "../i18n/t";
 import { prettyModel } from "../thread/modelWords";
+import { wordsBy } from "./wordsBy";
 
 /** One row of the catalogue: one model under one harness. */
 export interface PickRow {
@@ -43,25 +46,25 @@ export interface PickValue {
 }
 
 /** Every string the picker has (spec 5.4, "Words"). */
-export const PICK_WORDS = {
-  title: "Model",
-  find: "Search models",
-  show: "Show",
-  favs: "Favourites",
-  fav: "Favourite",
-  add: "Add models",
-  models: "Models",
-  none: "Choose a model",
-  harness: "Harness",
-  chosen: "chosen",
-  notSet: "Not set",
-  noFavs: "No favourites yet. Star a model to keep it here.",
-  noModel: "No model to run",
-  close: "Close",
-} as const;
-export const noneCalled = (text: string) => `No model called ${text}`;
-export const effortFor = (name: string) => `Effort for ${name}`;
-export const speedFor = (name: string) => `Speed for ${name}`;
+export const PICK_WORDS = wordsBy({
+  title: "common.model",
+  find: "common.kit.pick.find",
+  show: "common.show",
+  favs: "common.kit.pick.favs",
+  fav: "common.kit.pick.fav",
+  add: "common.kit.pick.add",
+  models: "common.models",
+  none: "common.kit.pick.none",
+  harness: "common.harness",
+  chosen: "common.kit.chosen",
+  notSet: "common.kit.pick.notSet",
+  noFavs: "common.kit.pick.noFavs",
+  noModel: "common.kit.pick.noModel",
+  close: "common.close",
+});
+export const noneCalled = (text: string) => t("common.kit.pick.noneCalled", { text });
+export const effortFor = (name: string) => t("common.kit.pick.effortFor", { name });
+export const speedFor = (name: string) => t("common.kit.pick.speedFor", { name });
 
 /** Where the plus goes unless the screen names another place. */
 export const ADD_MODELS = "#/settings/models";
@@ -93,7 +96,7 @@ export const STANDARD = "standard";
 /** The speeds the picker shows, in order: `flex` is kept by the hub but never offered here. */
 export const SHOWN_SPEEDS: readonly string[] = ["standard", "fast", "ultrafast"];
 /** A speed as it is said. */
-export const SPEED_LABELS: Readonly<Record<string, string>> = { standard: "Standard", fast: "Fast", ultrafast: "Ultra Fast" };
+export const SPEED_LABELS: Readonly<Record<string, string>> = wordsBy({ standard: "common.kit.speed.standard", fast: "common.kit.speed.fast", ultrafast: "common.kit.speed.ultrafast" });
 
 /** A speed by its canonical name, from any name the hub reads (`catalog::normalize_speed`); null for no known speed. */
 export function normalizeSpeed(raw: string | null | undefined): string | null {
@@ -212,11 +215,25 @@ export const speedBolts = (s: string | null | undefined): 0 | 1 | 2 => {
   return p === "ultrafast" ? 2 : p === "fast" ? 1 : 0;
 };
 
-/** An effort as it is said: the model's own word with a capital first letter; `xhigh` reads "Extra high". */
+/** The efforts harnesses name today, each with its word. */
+const EFFORTS: Readonly<Record<string, string>> = wordsBy({
+  none: "common.kit.effort.none",
+  minimal: "common.kit.effort.minimal",
+  low: "common.kit.effort.low",
+  medium: "common.kit.effort.medium",
+  high: "common.kit.effort.high",
+  xhigh: "common.kit.effort.xhigh",
+  max: "common.kit.effort.max",
+});
+
+/** An effort as it is said: `xhigh` reads "Extra high"; one not known here, the model's own word with a capital first letter. */
 export function effortWord(e: string | null | undefined): string {
   const s = String(e ?? "").trim();
   if (!s) return "";
-  return s.toLowerCase() === "xhigh" ? "Extra high" : s[0]!.toUpperCase() + s.slice(1);
+  const id = s.toLowerCase();
+  // English keeps the model's own spelling; another language says a known one by its word.
+  const known = Object.hasOwn(EFFORTS, id) && (id === "xhigh" || localeNow() !== "en");
+  return known ? EFFORTS[id]! : s[0]!.toUpperCase() + s.slice(1);
 }
 
 /** The effort chosen now, in the model's own spelling, where that model offers it (the app's `keptEffort`). */
@@ -397,7 +414,7 @@ export const fillShare = (stop: string | null, efforts: readonly string[]) => (s
 export const stateIsFault = (state: string | undefined) => !!state && !/^limited/i.test(state);
 
 /** A row's name for a screen reader: `<name>, <harness>, <provider>, <state>, chosen`, each part only when it has it. */
-export const rowLabel = (r: PickRow, chosen: boolean) => [rowName(r), harnessName(r), r.provider, r.state, chosen ? PICK_WORDS.chosen : null].filter(Boolean).join(", ");
+export const rowLabel = (r: PickRow, chosen: boolean) => [rowName(r), harnessName(r), r.provider, r.state, chosen ? PICK_WORDS.chosen : null].filter(Boolean).join(t("common.kit.comma"));
 
 /** What the shut chip shows: its row, the name, the effort's word, and the speed's word (Standard: none). */
 export interface ChipFace {
@@ -481,8 +498,8 @@ export function chipFaceOf(row: PickRow | null, v: PickValue, none?: string, lab
   const given = typeof label === "function" ? label(v, row) : label;
   const source = allowSource && row?.doubled ? (row.provider ?? "") : "";
   // A screen's own name for the chip says nothing of the source: it is added, so two sources never sound alike.
-  const said = given ? [given, source] : [`${PICK_WORDS.title}: ${name}`, source, effort, speed];
-  return { row, name, effort, speed, source, bolts, label: said.filter(Boolean).join(", ") };
+  const said = given ? [given, source] : [t("common.kit.pair", { what: PICK_WORDS.title, value: name }), source, effort, speed];
+  return { row, name, effort, speed, source, bolts, label: said.filter(Boolean).join(t("common.kit.comma")) };
 }
 
 /** The speed a choice carried from another row (as it ran there, `runsAt`) keeps on row `r`: clamped down to what its model and harness offer, never up; none on a screen with no speed. */

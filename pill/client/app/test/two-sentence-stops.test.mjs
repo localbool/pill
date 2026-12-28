@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { SECRET_FORM, asEnglish } from "./i18n-english.mjs";
 import { load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
@@ -17,7 +18,7 @@ const { endStop } = await load("shell/refusals");
 
 /** Every fixed text a source writes (its strings, its templates with nothing put in, its JSX words), comments left out. */
 function texts(path) {
-  const file = ts.createSourceFile(path, readFileSync(resolve(SRC, path), "utf8"), ts.ScriptTarget.ES2022, true, path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  const file = ts.createSourceFile(path, asEnglish(readFileSync(resolve(SRC, path), "utf8"), path.startsWith("secret-form/") ? SECRET_FORM : {}), ts.ScriptTarget.ES2022, true, path.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out = [];
   const walk = (n) => {
     if (ts.isStringLiteralLike(n) || ts.isJsxText(n)) out.push(n.text.trim().replace(/\s+/g, " "));

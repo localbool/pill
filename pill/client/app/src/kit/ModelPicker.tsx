@@ -25,6 +25,7 @@
 // worked out once for every picker on the screen): its rows, their lookups (`index`), the stars and the pictures.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { t } from "../i18n/t";
 import { isImeComposing } from "./ime";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
@@ -737,7 +738,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
                     data-c="bar"
                     tabindex={-1}
                     data-tip={effortWord(e)}
-                    aria-label={`${effortFor(rowName(r))}: ${effortWord(e)}`}
+                    aria-label={t("common.kit.pair", { what: effortFor(rowName(r)), value: effortWord(e) })}
                     style={{ "--u-mp-bh": `${barHeight(i(), es.length)}px` }}
                     onPointerEnter={() => setLit(i())}
                     onFocus={() => setLit(i())}
@@ -790,7 +791,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
           class="u-mp-pick"
           data-c="pick"
           tabindex={tabStop() === "" ? 0 : -1}
-          aria-label={on() ? `${props.clear}, ${W.chosen}` : props.clear}
+          aria-label={on() ? `${props.clear}${t("common.kit.comma")}${W.chosen}` : props.clear}
           aria-current={on() ? "true" : undefined}
           onFocus={() => setStop("")}
           onClick={(e) => {

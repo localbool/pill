@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const source = (rel) => readFileSync(resolve(here, "../src", rel), "utf8");
@@ -46,7 +47,7 @@ test("UX-05: the sidebar's Inbox count is what the Inbox lists, and hidden at 0"
   assert.equal(I.inboxCountAt(c, "p2"), 0);
   assert.equal(I.inboxCountAt(I.inboxCounts([], new Map(), () => ""), null), 0);
   // The row hides a 0: `some` turns it to null, and the row draws no count for null.
-  const side = source("shell/Sidebar.tsx");
+  const side = asEnglish(source("shell/Sidebar.tsx"));
   assert.match(side, /const some = \(n: number\) => \(n > 0 \? n : null\);/);
   assert.match(side, /<SideRow name="Inbox" icon="h-inbox" count=\{some\(needs\(\)\)\}/);
 });
@@ -94,7 +95,7 @@ test("UX-27: a phone's Home with no thread yet shows Getting started under Home'
 });
 
 test("UX-33: the onboarding preview's Home sidebar lists only what the real Home lists", () => {
-  const mini = source("onboarding/MiniPreview.tsx");
+  const mini = asEnglish(source("onboarding/MiniPreview.tsx"));
   const home = mini.slice(mini.indexOf("function SbHome("), mini.indexOf("const Head ="));
   const rows = [...home.matchAll(/<MRow label="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(rows, ["Inbox", "Assistant", "Routines", "Files", "Usage"]);

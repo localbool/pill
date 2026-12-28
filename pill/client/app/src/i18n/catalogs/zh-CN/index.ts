@@ -9,6 +9,8 @@ import { home } from "./home";
 import { onboarding } from "./onboarding";
 import { search } from "./search";
 import { secretForm } from "./secretForm";
+import { vault } from "./vault";
+import { panels } from "./panels";
 import { inbox } from "./inbox";
 import { assistant } from "./assistant";
 import { outcomes } from "./outcomes";
@@ -42,6 +44,8 @@ export const words: { readonly [N in keyof English]: Translated<English[N]> } = 
   onboarding,
   search,
   secretForm,
+  vault,
+  panels,
   inbox,
   assistant,
   outcomes,

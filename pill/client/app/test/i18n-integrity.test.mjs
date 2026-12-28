@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { APP, SRC, load } from "./appearance-lib.mjs";
-import { NOT_IN, WHOLE_PHRASES, faults, keysSaid, placeholders, uncommented } from "./i18n-lint.mjs";
+import { NOT_IN, WHOLE_PHRASES, faults, keysHeld, keysSaid, placeholders, uncommented } from "./i18n-lint.mjs";
 import { bootGraph } from "../tools/boot-graph.mjs";
 
 const DIR = join(SRC, "i18n/catalogs");
@@ -69,10 +69,11 @@ test("each Chinese is its own region's: its words, its script, its punctuation, 
 test("the lint sees what it is there for, and nothing in what is right", () => {
   // Every word of both lists, where nothing is said round it.
   for (const l of LOCALES) for (const [bad] of NOT_IN[l]) assert.ok(faults(l, bad, "").some((f) => f.startsWith(bad)), `${l} ${bad}`);
-  assert.ok(NOT_IN["zh-TW"].length >= 58 && NOT_IN["zh-CN"].length >= 43);
+  assert.ok(NOT_IN["zh-TW"].length >= 64 && NOT_IN["zh-CN"].length >= 43);
   const seen = (l, value, english = "") => faults(l, value, english).join("; ");
   for (const [l, value, why, english] of [
     ["zh-TW", "開啟文件", /檔案/, "Open file"],
+    ["zh-TW", "用戶名稱", /用戶: 使用者/, "Username"],
     ["zh-TW", "这个", /other script/],
     ["zh-TW", "什么", /么/],
     ["zh-TW", "整体", /体/, "Overall"],
@@ -81,6 +82,13 @@ test("the lint sees what it is there for, and nothing in what is right", () => {
     ["zh-TW", "手机", /机/, "Phone"],
     ["zh-TW", "新增項目", /項目: 專案/, "New project"],
     ["zh-TW", "字體", /字型/, "Font"],
+    // Simplified, in characters Big5 has.
+    ["zh-TW", "在后台", /后台: 背景/, "In the background"],
+    ["zh-TW", "云端沙箱", /云端: 雲端/, "Cloud sandbox"],
+    ["zh-TW", "制作影片", /制作: 製作/, "Make a video"],
+    ["zh-TW", "并行", /并行: 並行/, "In parallel"],
+    ["zh-TW", "复制", /复制: 複製/, "Copy"],
+    ["zh-TW", "回复", /回复: 回覆/, "Reply"],
     ["zh-CN", "這個", /other script/],
     ["zh-CN", "您的设备", /您/],
     ["zh-CN", "已成功保存", /成功/],
@@ -115,6 +123,7 @@ test("the lint sees what it is there for, and nothing in what is right", () => {
     ["zh-TW", "項目", "Item"],
     ["zh-TW", "{n}個項目", "{n} items"],
     ["zh-TW", "字體大小", "Font size"],
+    ["zh-TW", "用戶端密鑰", "Client secret"],
     // Latin words keep their own space beside a value; only between it and Chinese is there none.
     ["zh-CN", "PR {n}已合并", "PR {n} merged"],
     ["zh-TW", "{n} PRs", "{n} PRs"],
@@ -152,6 +161,10 @@ test("the keys a file says are seen however they are said", () => {
   assert.deepEqual(said("t(`shell.${name}`)"), ["shell.${name}"]);
   assert.deepEqual(said('const SAYS = { open: "shell.a", shut: "shell.c" }; t(SAYS[state]); go("files.open")'), ["shell.a", "shell.c"], "in a table");
   assert.deepEqual(said('set("a.b"); emit("c.d")'), []);
+  const held = (text) => keysHeld(text, (k) => known.has(k)).sort();
+  assert.deepEqual(held('export const SAYS: Record<State, Key> = { open: "shell.a", shut: on ? "shell.b" : "shell.new" }; const L = ["shell.c"];'), ["shell.a", "shell.b", "shell.c"], "a table with no t beside it");
+  assert.deepEqual(held('const at = (kind: Kind): Key => ("home.x");'), ["home.x"], "what a function answers");
+  assert.deepEqual(held('send("shell.a", {}); void hub().call(\n  "shell.b",\n); if (k === "shell.c") go();'), [], "a command's name, and what is compared");
 });
 
 test("a file that says a namespace's words imports them, and every key it says is one", () => {
@@ -159,8 +172,9 @@ test("a file that says a namespace's words imports them, and every key it says i
   let said = 0;
   for (const f of FILES) {
     const text = code(f);
-    if (!/from "[./]+\/(?:i18n\/)?t"/.test(text) || f.startsWith("i18n/")) continue;
-    for (const key of keysSaid(text, isKey)) {
+    if (f.startsWith("i18n/")) continue;
+    // One with no `t` of its own may hold keys for a file that has it, and that file sees none of them: it brings their words.
+    for (const key of /from "[./]+\/(?:i18n\/)?t"/.test(text) ? keysSaid(text, isKey) : keysHeld(text, isKey)) {
       said++;
       const [n] = key.split(".");
       if (!NAMES.includes(n)) wrong.push(`${f}: ${key} is in no namespace`);

@@ -2,6 +2,8 @@
 // and a hub opened over plain http (a tailnet address), where the Clipboard API is not there at all. The iOS and Android
 // apps go by their bridge (`platform.clipboard`): their web view's own asks, or refuses, where the app may not.
 
+import { t } from "./i18n/t";
+import { wordsBy } from "./kit/wordsBy";
 import { getPlatform } from "./platform/index";
 
 /** The app's own clipboard, where the device has one for it. */
@@ -129,16 +131,17 @@ export async function readClipboardText(): Promise<ClipboardRead> {
 
 export type EntityKind = "thread" | "task" | "outcome" | "ask" | "notice";
 
-const NAMES: Record<EntityKind, string> = { thread: "Thread", task: "Task", outcome: "Outcome", ask: "Ask", notice: "Notice" };
+const COPIED: Record<EntityKind, string> = wordsBy({ thread: "common.app.copied.thread", task: "common.app.copied.task", outcome: "common.app.copied.outcome", ask: "common.app.copied.ask", notice: "common.app.copied.notice" });
 
 /** What the toast says after a copy: never the ID itself. */
 export function copiedWords(kind: EntityKind, ok: boolean): string {
-  return ok ? `${NAMES[kind]} ID copied` : "Couldn't copy ID";
+  return ok ? COPIED[kind] : t("common.kit.menu.idNotCopied");
 }
 
-/** The one toast's listeners (`CopyToast`): told every copy's words. */
-const heard = new Set<(words: string) => void>();
-export function onCopied(listen: (words: string) => void): () => void {
+/** The one toast's listeners (`CopyToast`): told every copy's words, and whether it was made. */
+type Heard = (words: string, ok: boolean) => void;
+const heard = new Set<Heard>();
+export function onCopied(listen: Heard): () => void {
   heard.add(listen);
   return () => void heard.delete(listen);
 }
@@ -147,6 +150,6 @@ export function onCopied(listen: (words: string) => void): () => void {
 export async function copyEntityId(kind: EntityKind, id: string): Promise<boolean> {
   const ok = await copyText(id);
   const words = copiedWords(kind, ok);
-  for (const listen of heard) listen(words);
+  for (const listen of heard) listen(words, ok);
   return ok;
 }

@@ -2,6 +2,8 @@
 // after two lines, and a long first title (a notice's whole opening line) took both, the count cut off with its end.
 // Pure, with no page.
 
+import { t } from "../i18n/t";
+
 /** The most of the first title kept, in columns: with `… and 99 more` after it, inside two lines of the narrowest toast. */
 export const FIRST_MOST = 56;
 
@@ -10,7 +12,7 @@ const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han
 
 /** `first` and how many more there are, a long first title cut at a word. */
 export function andMore(first: string, more: number): string {
-  return `${short(first)} and ${more} more`;
+  return t("common.kit.andMore", { first: short(first), n: String(more) });
 }
 
 function short(title: string): string {
