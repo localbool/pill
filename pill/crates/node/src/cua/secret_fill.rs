@@ -131,7 +131,7 @@ fn summary_of(field: LoginField) -> &'static str {
 
 /// What a fill asks of the window it names, to find its field in: every
 /// control of it, and no picture.
-fn look_of(pid: u32, window: u64) -> Value {
+pub(super) fn look_of(pid: u32, window: u64) -> Value {
     json!({ "name": "get_window_state", "arguments": { "pid": pid, "window_id": window, "full_output": true, "include_screenshot": false } })
 }
 
@@ -139,14 +139,15 @@ fn look_of(pid: u32, window: u64) -> Value {
 /// `read` of its window tells: the one named `control`, by the name (or the
 /// placeholder) people see; where none is named, the window's one password
 /// field. A password's is one that hides what it holds, named or not. Refused
-/// where there is none, where several could be it, and where the window was
-/// not read whole: one that is missing from it, or a second, would not show.
+/// where there is none, where several could be it, and
+/// ([`FillError::CuaUnread`]) where the window was not read whole: one that is
+/// missing from it, or a second, would not show.
 fn field_in(read: &Value, control: Option<&str>, field: LoginField) -> Result<String, FillError> {
     let said = &read["structuredContent"];
     if said["truncated"] == json!(true) || said["degraded"] == json!(true) {
-        return Err(FillError::CuaBadTarget);
+        return Err(FillError::CuaUnread);
     }
-    let elements: Vec<&Value> = said["elements"].as_array().ok_or(FillError::CuaBadTarget)?.iter().filter(|element| takes_text(element)).collect();
+    let elements: Vec<&Value> = said["elements"].as_array().ok_or(FillError::CuaUnread)?.iter().filter(|element| takes_text(element)).collect();
     let mut found = match control.map(|name| name.trim().to_lowercase()) {
         Some(name) if name.is_empty() => return Err(FillError::CuaBadTarget),
         Some(name) => {
@@ -237,7 +238,7 @@ fn params_of(text: &str, rest: &Value) -> Option<Zeroizing<String>> {
 }
 
 /// The driver's own codes for a step it refused before it typed anything.
-const REFUSED_FIRST: [&str; 9] = [
+const REFUSED_FIRST: [&str; 8] = [
     "target_focus_unconfirmed",
     "stale_revision",
     "invalid_element_token",
@@ -246,8 +247,11 @@ const REFUSED_FIRST: [&str; 9] = [
     "window_id_not_found",
     "window_owner_pid_mismatch",
     "screen_locked",
-    "background_unavailable",
 ];
+
+/// Its code for a window that takes no typing from behind, refused as early:
+/// it asks for the same again in front.
+const REFUSED_BEHIND: &str = "background_unavailable";
 
 /// Why the driver did not type it, from what it `said` and whether it says
 /// itself that it `refused` it, or that it may have been `typed` in part:
@@ -260,8 +264,11 @@ fn refusal_of(said: &str, refused: bool, typed: bool) -> FillError {
     if about_access(&said) {
         return FillError::CuaPermissionDenied;
     }
-    let names = said.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).any(|word| REFUSED_FIRST.contains(&word));
-    if refused || names { FillError::CuaBadTarget } else { FillError::CuaRefused }
+    let words = || said.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'));
+    if words().any(|word| word == REFUSED_BEHIND) {
+        return FillError::CuaBehind;
+    }
+    if refused || words().any(|word| REFUSED_FIRST.contains(&word)) { FillError::CuaBadTarget } else { FillError::CuaRefused }
 }
 
 /// `said` without `text`, as it is or as JSON writes it. With none, `said`.
@@ -449,7 +456,8 @@ impl CuaRuntime {
             Err(McpError::Timeout { .. }) => Err(FillError::CuaBusy),
             Err(McpError::Transport(_)) if stop.is_some_and(|stop| stop.has_changed().unwrap_or(true)) => Err(FillError::CuaStopped),
             Err(McpError::Transport(_)) => Err(FillError::NoCua),
-            _ => Err(FillError::CuaBadTarget),
+            // No window there, or none the driver could read now.
+            _ => Err(FillError::CuaUnread),
         }
     }
 
@@ -642,20 +650,20 @@ mod tests {
         assert_eq!((found(&json!([]), None, password), found(&shown, None, password)), (bad.clone(), bad.clone()), "never what has the focus instead");
         assert_eq!(found(&json!([{ "role": "password text", "label": "P" }]), Some("P"), password), bad, "one with no handle");
         // Not read whole, it may lack the field meant, or a second.
-        let whole = read(linux);
+        let (whole, unread) = (read(linux), Err(FillError::CuaUnread));
         assert_eq!(field_in(&whole, None, password), token(2));
         for cut in ["truncated", "degraded"] {
             let mut part = whole.clone();
             part["structuredContent"][cut] = json!(true);
             for named in [None, Some("Password")] {
-                assert_eq!(field_in(&part, named, password), bad, "{cut} {named:?}");
+                assert_eq!(field_in(&part, named, password), unread, "{cut} {named:?}");
             }
-            assert_eq!(field_in(&part, Some("User"), username), bad);
+            assert_eq!(field_in(&part, Some("User"), username), unread);
             part["structuredContent"][cut] = json!(false);
             assert_eq!(field_in(&part, None, password), token(2));
         }
         for none in [json!({}), json!({ "structuredContent": {} }), json!({ "structuredContent": { "elements": null } }), json!({ "structuredContent": { "elements": {} } })] {
-            assert_eq!((field_in(&none, None, password), field_in(&none, Some("User"), username)), (bad.clone(), bad.clone()), "{none}");
+            assert_eq!((field_in(&none, None, password), field_in(&none, Some("User"), username)), (unread.clone(), unread.clone()), "{none}");
         }
     }
 
@@ -691,7 +699,16 @@ mod tests {
         }
         // Refused with a code it refuses with first, part of it sent already.
         let cut = |effect: &str| json!({ "content": [{ "type": "text", "text": "background_unavailable: the stroke was interrupted" }], "isError": true, "structuredContent": { "code": "background_unavailable", "effect": effect } });
-        assert_eq!((read(cut("unverifiable"), password), read(cut("indeterminate"), password), read(cut("refused"), password)), (refused, refused, Err(FillError::CuaBadTarget)));
+        assert_eq!((read(cut("unverifiable"), password), read(cut("indeterminate"), password), read(cut("refused"), password)), (refused, refused, Err(FillError::CuaBehind)));
+        // A WPF window's password box, as real Windows said it.
+        let said = "Background delivery is not available for target window class 'HwndWrapper[DefaultDomain;Pipeline Execution Thread;43eeda06-e68a-44ba-be27-082dd52630a6]' on this event kind (text_input). Act on the element by its element_token from get_window_state if it has one. Retry this action with delivery_mode:\"foreground\" otherwise; Cua Driver will activate the target for the action and restore the previous foreground afterward.";
+        let wpf = json!({ "content": [{ "type": "text", "text": said }], "isError": true, "structuredContent": {
+            "code": "background_unavailable", "effect": "refused", "event_kind": "text_input",
+            "escalation": { "reason": "background input is dropped by this surface; retry this action with delivery_mode:\"foreground\".", "recommended": "foreground" },
+            "suggestion": "Retry this action with delivery_mode:\"foreground\".",
+            "target_class": "HwndWrapper[DefaultDomain;Pipeline Execution Thread;43eeda06-e68a-44ba-be27-082dd52630a6]",
+        } });
+        assert_eq!((read(wpf.clone(), password), read(wpf, username)), (Err(FillError::CuaBehind), Err(FillError::CuaBehind)));
     }
 
     /// The value never reads as one of the driver's codes, however the driver
@@ -700,7 +717,7 @@ mod tests {
     fn a_value_is_taken_out_of_what_the_driver_says() {
         let failed = |said: &str| Ok(json!({ "content": [{ "type": "text", "text": said }], "isError": true }));
         let password = LoginField::Password;
-        for text in ["screen_locked", "\"screen_locked\\", "a\nwindow_not_found\t\"", "permission denied \u{1}\\"] {
+        for text in ["screen_locked", "background_unavailable", "\"screen_locked\\", "a\nwindow_not_found\t\"", "permission denied \u{1}\\"] {
             assert_eq!(outcome(failed(&format!("typed 3 of {text}")), password, text), Err(FillError::CuaRefused), "{text:?}");
             let said = McpError::Server { code: -32000, message: Zeroizing::new(format!("typed 3 of {text}")) };
             assert_eq!(outcome(Err(said), password, text), Err(FillError::CuaRefused), "{text:?}");
