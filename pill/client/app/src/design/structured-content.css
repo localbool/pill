@@ -260,6 +260,54 @@
     background-clip: padding-box;
   }
 }
+/* Windows' High Contrast draws a clear border in the button's own ink: the 6px one stood as a thick ring. Opted out, it
+   stays clear (tablet-touch.css). At rest there is the icon alone, as everywhere; pointed at or pressed, its disc is told
+   by an edge, and Wrap on is the system's selection. A Wiki doc's and a shell block's too: wiki.css and canvas.css fill
+   and ink them by these tokens. */
+@media (forced-colors: active) {
+  .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy),
+  .cbhd :is(button.u-wrap, button.u-copy) {
+    --step: transparent;
+    --control: transparent;
+    --u-step: transparent;
+    --u-surf: transparent;
+    --text: ButtonText;
+    --text-2: ButtonText;
+    --u-text: ButtonText;
+    --u-text-2: ButtonText;
+    forced-color-adjust: none;
+  }
+  .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):active,
+  .cbhd :is(button.u-wrap, button.u-copy):active {
+    box-shadow: inset 0 0 0 1px ButtonBorder;
+  }
+  @media (any-hover: hover) {
+    .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):hover,
+    .cbhd :is(button.u-wrap, button.u-copy):hover {
+      box-shadow: inset 0 0 0 1px ButtonBorder;
+    }
+  }
+  .pz-w[data-markdown="root"] [data-markdown="code-header"] button.u-wrap[aria-pressed="true"],
+  .cbhd button.u-wrap[aria-pressed="true"] {
+    --step: Highlight;
+    --control: Highlight;
+    --u-step: Highlight;
+    --u-surf: Highlight;
+    --text: HighlightText;
+    --text-2: HighlightText;
+    --u-text: HighlightText;
+    --u-text-2: HighlightText;
+    box-shadow: none;
+  }
+}
+/* The keyboard's ring there is the page's ink: clear of the disc under a finger, and with no clear edge to stand in, just
+   outside a chosen one, never on its fill. */
+@media (forced-colors: active) and (pointer: fine) {
+  .pz-w[data-markdown="root"]:not(.phn *, .wk-ph *) [data-markdown="code-header"] button.u-wrap[aria-pressed="true"]:focus-visible,
+  .cbhd:not(.phn *) button.u-wrap[aria-pressed="true"]:focus-visible {
+    outline-offset: 0;
+  }
+}
 /* Wrapped: every line read whole in the block's width, nothing to scroll sideways; the line numbers step aside, as a
    wrapped line would no longer meet its number. */
 .pz-w[data-markdown="root"] [data-markdown="code-block"][data-wrap] [data-markdown="line-numbers"] {

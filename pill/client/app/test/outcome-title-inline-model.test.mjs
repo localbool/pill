@@ -16,6 +16,15 @@ const I = await load("md/inlineText");
 const M = await load("thread/modelWords");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (p) => readFileSync(resolve(SRC, p), "utf8");
+/** A sheet without its `@media (forced-colors:active)` blocks: Windows' High Contrast has system colours and edges of its own, held by high-contrast-forced-colors.test.mjs. */
+const usual = (css) => {
+  for (let at; (at = css.search(/@media[^{}]*\(forced-colors:\s*active\)/)) >= 0; ) {
+    let end = css.indexOf("{", at) + 1;
+    for (let deep = 1; deep > 0 && end < css.length; end++) deep += css[end] === "{" ? 1 : css[end] === "}" ? -1 : 0;
+    css = css.slice(0, at) + css.slice(end);
+  }
+  return css;
+};
 
 test("parseTaskTitle: a short bracketed tag is the code, the words after it the title", () => {
   assert.deepEqual(T.parseTaskTitle("[DUR-4] Fix the reconnect stall"), { code: "DUR-4", title: "Fix the reconnect stall" });
@@ -185,7 +194,7 @@ test("the screens: the lane strip, the lane order, the phone's Find, the code ba
 test("the ledger's stylesheet: loaded after r5a-work.css, tokens only, no shadow, the phone's bar sticky", () => {
   const main = source("main.tsx");
   assert.ok(main.indexOf('import "./design/outcome-ledger.css";') === main.indexOf('import "./design/r5a-work.css";') + 'import "./design/r5a-work.css";\n'.length, "right after r5a-work.css");
-  const css = source("design/outcome-ledger.css").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = usual(source("design/outcome-ledger.css").replace(/\/\*[\s\S]*?\*\//g, ""));
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|(?<![\w-])(black|white|orange)(?![\w-])/i, "no literal colour");
   assert.doesNotMatch(css, /box-shadow/, "no shadow");
   assert.match(css, /\.bd \.app\.r27\.phn>\.main\.s10e>\.pgh\.wrh\{position:sticky;top:0;z-index:4;background:var\(--u-ground,var\(--ground\)\);border-bottom:1px solid var\(--u-rule,var\(--line\)\)\}/);

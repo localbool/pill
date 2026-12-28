@@ -238,6 +238,18 @@ html[data-mode="paper"] .dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dl
 .dla-pdf-page{--u-find-bg:color-mix(in srgb,var(--dla-mark,#121311) 20%,transparent);--u-find-current-bg:color-mix(in srgb,var(--dla-mark,#121311) 45%,transparent);--u-find-current-fg:transparent}
 .dla-pdf-page ::highlight(dlv-find){background-color:color-mix(in srgb,var(--dla-mark,#121311) 20%,transparent)}
 .dla-pdf-page ::highlight(dlv-find-current){background-color:color-mix(in srgb,var(--dla-mark,#121311) 45%,transparent);color:transparent}
+/* Windows' High Contrast paints every highlight as the system's selection, whatever is said here, on words that keep the
+   forced colours. The match stepped onto is the system's mark, so the element it is in (findInFile.ts) opts out while it
+   is there, as a thread's does (thread/search/search.css); never on a PDF's page, whose see-through words lie over drawn
+   ones: not a link's there either. The line under the current match is drawn on a PDF too, on purpose: there it says
+   which one that is with more than a tint. findInFile.ts FIND_SHADOW_HC_CSS says the same in a shadow root. */
+@media (forced-colors:active){
+  [data-dlv-find-current]:not(:where(.dla-pdf-page,.dla-pdf-page *)){forced-color-adjust:none;border-color:CanvasText!important;background:none!important;box-shadow:none!important;color:CanvasText!important;text-decoration-color:currentColor!important}
+  a[data-dlv-find-current]:not(:where(.dla-pdf-page,.dla-pdf-page *)){color:LinkText!important}
+  [data-dlv-find-current]:not(:where(.dla-pdf-page,.dla-pdf-page *))>:not([data-dlv-find-current]){forced-color-adjust:auto}
+  :where(.dlv *)::highlight(dlv-find){background-color:Highlight;color:HighlightText}
+  :where(.dlv *)::highlight(dlv-find-current){background-color:Mark;color:MarkText;text-decoration:underline 2px MarkText}
+}
 
 /* -------------------------------------------------------------------------------------- the row and banner */
 .dlv-row{display:flex;flex-direction:column;min-width:0}
@@ -1475,6 +1487,24 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
 .dlv-find-well>.dlv-readout:empty{display:none}
 .dlv-find-well>.dlv-find-input::placeholder{color:var(--u-text-2);opacity:1}
 .dlv-find-well:focus-within{background-color:color-mix(in srgb,var(--u-text) 6%,var(--u-panel))}
+/* Windows' High Contrast draws a clear border in the control's own ink, a thick ring round every field and button of a Find
+   under a finger. Opted out, it stays clear (design/tablet-touch.css): a field and a word have an edge inside it, an icon
+   one while pointed at, pressed or open, and an option that is on, or a scope that is chosen, is the system's selection.
+   A field typed in has its edge at 2px in the selection's colour, as every field (design/no-focus-outline.css); a ring is
+   inside its button, where the bar would cut it. A phone's Replace says its pressed step by more weight (office.css). */
+@media (forced-colors:active){
+  .dlv-find-input:not(.dlv-find-well>*),.dlv-find-well,.dlv :is(.dlv-docfind,.dlv-ss-find,.dlv-sp-find):not(.dlv-mfind) .dlv-input,.dlv-mfind :is(.dlv-mfind-field,.dlv-mfind-by){--u-text:FieldText;--u-text-2:FieldText;forced-color-adjust:none;background-color:Field!important;color:FieldText!important;caret-color:FieldText;box-shadow:inset 0 0 0 var(--_fw,1px) var(--_fl,ButtonBorder)!important}
+  .dlv :is(.dlv-find-well,.dlv-mfind-field):has(>input:focus-visible),.dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) .dlv-input:focus-visible{--_fw:2px;--_fl:Highlight}
+  .dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) .is-icon:not([aria-pressed=true]):focus-visible,.dlv .dlv-mfind-foot .dlv-btn:focus-visible{outline-offset:-2px}
+  :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) .dlv-input::placeholder{color:GrayText!important}
+  .dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) :is(.dlv-tool,.dlv-btn){--_line:transparent;--u-step:ButtonFace;--dlv-over:ButtonFace;--dlv-on:ButtonFace;--u-text:ButtonText;--u-text-2:ButtonText;forced-color-adjust:none;color:var(--u-text);box-shadow:inset 0 0 0 1px var(--_line)!important}
+  .dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) :is(.dlv-btn,.dlv-tool:not(.is-icon),.is-icon:is(:active,[aria-expanded=true])){--_line:ButtonBorder}
+  .dlv .dlv-mfind .dlv-btn.dlv-mfind-act.dlv-mfind-act{--dlv-over:ButtonFace}
+  @media (hover:hover){.dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) .is-icon:hover{--_line:ButtonBorder}}
+  .dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) :is(.dlv-tool,.dlv-btn):is([aria-pressed=true],[aria-checked=true]){--_line:transparent;--dlv-on:Highlight;--u-text:HighlightText;--u-text-2:HighlightText}
+  .dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) :is(.dlv-tool,.dlv-btn):disabled{--u-text:GrayText;--u-text-2:GrayText;opacity:1}
+  .dlv :is(.dlv-find,.dlv-docfind,.dlv-ss-find,.dlv-sp-find) :is(.dlv-btn,.dlv-tool:not(.is-icon)):disabled{--_line:GrayText}
+}
 /* All's face ends 14px from the edge, where Present's under it and Send's at the foot do. */
 .dlv[data-short-wide=true]>.dlv-bar:has(>.dlv-bar-find:not(:empty)){padding-inline:4px 8px}
 /* What waits to send, on one 44px line: its one send a 32px pill, a finger's target round it. */
