@@ -3,6 +3,140 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.3-redpill.3",
+      "released_at": "2026-12-28T10:45:00Z",
+      "title": "Drag and Tag Views, Simpler Harness Names, Unified Tooltips, and Unblocked Outward Drafts",
+      "summary": "Lets you drag or @ tag Views right into the composer with hover preview cards, simplifies harness names to Claude, ChatGPT, and Muse across Pill, adds unified hover tooltips on icon buttons, and unblocks editable email and calendar drafts in Inbox for Personal Assistant and default project roles. Also folds Technical details on plugin asks, hardens Stripe Link spend approvals, calms new-project setup and Settings status, and strengthens Claude, Web Browser, and Isolated VM isolation.",
+      "highlights": [
+        {
+          "id": "drag-and-tag-views-in-composer",
+          "title": "Drag and @ tag Views in the composer",
+          "description": "Drag any View straight from the sidebar into a message, attach it, or cite it with @ to insert a live View chip with hover preview cards and click-to-open navigation. Pinned prompts and Turn Outline landmarks now also render referenced chips cleanly by title instead of raw reference syntax."
+        },
+        {
+          "id": "simpler-harness-names",
+          "title": "Simpler harness names across Pill",
+          "description": "Claude Code is now Claude, Codex is now ChatGPT, and Muse Code is now Muse across onboarding, Settings, model pickers, mentions, agent cards, and usage screens, while keeping your existing threads and history intact."
+        },
+        {
+          "id": "unified-icon-hover-tooltips",
+          "title": "Unified hover tooltips across icon controls",
+          "description": "Icon buttons across the sidebar, composer, Inbox, Deliverables, Settings, Terminal, Wiki, and Roles now use Pill's own smoothly timed hover tooltips with instant follow-up hovering between adjacent icons, hoverable labels, and clean Escape or click dismissal."
+        },
+        {
+          "id": "unblocked-inbox-outward-drafts",
+          "title": "Editable email and calendar drafts unblocked in Inbox",
+          "description": "Fixes the permission check that blocked Personal Assistant, Home, and default project roles from raising editable email and calendar invite drafts in Inbox. Only your own approval can send an outward draft, and read-only roles remain strictly blocked from sending."
+        },
+        {
+          "id": "folded-plugin-ask-details",
+          "title": "Cleaner plugin asks with folded Technical details",
+          "description": "Plugin add and approval asks now surface the key decision facts up front (kind, machine, permissions, cross-machine access, and source) while tucking Technical details into a single expandable section, and approving a plugin ask always opens the full review screen."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-threads-and-inbox",
+          "title": "Interface, Threads & Inbox",
+          "items": [
+            {
+              "id": "calm-project-setup-and-complete-model-pickers",
+              "title": "Calm new-project setup and complete model pickers",
+              "description": "New project setup now waits calmly with a clear button to connect a harness or account when no model is ready yet and starts automatically once one is connected. Opening a model picker while sources are still loading now waits for every account and provider to arrive so none go missing on the first open, while still opening cleanly offline."
+            },
+            {
+              "id": "single-pill-card-limit-and-always-allow-cards",
+              "title": "Single-pill Vault card limit control and Always-allow visibility",
+              "description": "Combines each Vault card's per-use spending limit and currency into one streamlined pill control and keeps Always-allow cards visible on Project Cards settings."
+            },
+            {
+              "id": "smoother-code-folding-turn-outline-and-replies",
+              "title": "Anchored Show less code folding, Turn Outline, and reply spacing",
+              "description": "Collapsing a long code block with Show less now keeps your view anchored to the block's top and avoids dimming lines you are actively reading, with clearer focus cues on Wrap and Copy buttons and unified card controls. Turn Outline filters reveal the nearest landmark when the current turn does not match, and hovered reply actions stay clear of the next turn's avatar with aligned headers."
+            },
+            {
+              "id": "settings-alignment-timestamps-and-assistant-polish",
+              "title": "Calm Machine status, unified Settings alignment, and cleaner timestamps",
+              "description": "Calms Updating and Reconnecting labels on Machine pages, aligns Settings rows consistently, keeps long machine names in phone Health summaries truncated cleanly so the status stays visible, adds breathing room above Sign out on mobile General, and keeps Assistant Changes metadata on one compact line. Unifies relative timestamps across Settings, stops repeating full dates twice on Device pages, clarifies Standing approvals, and cleans up stale Assistant Request matches on undo with clearer conflict wording."
+            },
+            {
+              "id": "high-contrast-find-and-screenshots-panel",
+              "title": "High Contrast polish, file Find highlighting, and unclipped Screenshots",
+              "description": "Fixes button edges and focus rings in High Contrast mode across the composer, code blocks, and task holders, highlights the active match distinctly when searching inside files and Office documents with readable link underlines, keeps thread Find from matching toolbar buttons, and prevents vertical clipping in the Screenshots panel on desktop."
+            },
+            {
+              "id": "accurate-other-counts-and-mobile-foreground-sync",
+              "title": "Accurate sidebar Other counts and smarter mobile foreground resume",
+              "description": "Keeps sidebar Other task counts accurate across back-to-back reconnects and ensures Load more on project pages does not skip loose tasks. Keeps mobile foreground state synced with page visibility so returning to Pill on your phone immediately resumes sync, Deliverables, and In-app chat status and avoids duplicate push notifications while the app is open."
+            }
+          ]
+        },
+        {
+          "id": "integrations-and-payments",
+          "title": "Integrations, Spend Approvals & Tools",
+          "items": [
+            {
+              "id": "hardened-stripe-link-spend-approvals",
+              "title": "Exact currency decimals and fail-closed Stripe Link spend approvals",
+              "description": "Enforces exact currency decimal places on spend asks and fails closed if a Stripe Link approval returns with changed terms, an unreadable amount or currency, or a cancellation that did not go through, switching the card to Check this spend in Link instead of treating it as approved. Replaces legacy pre-flight word lists with explicit per-operation checks, blocks Stripe CLI write commands, binds payment targets to company names, and hardens denial wording checks around apostrophes and quotes."
+            },
+            {
+              "id": "dropped-level-notices-and-cleaner-integration-setup",
+              "title": "Clearer retired-level notices, compact code sign-in, and Dropbox Sign hint",
+              "description": "Displays a clear notice under Level whenever an integration profile sits on a retired permission tier even when multiple higher levels are offered, with cleaner mobile layout and screen-reader announcements. Puts one-time-code sign-in status and expiry countdown cleanly on one line with readable page links, trims redundant setup notes on Heroku, Netlify, Railway, and Sanity, and recommends Dropbox Sign from Dropbox settings."
+            },
+            {
+              "id": "updated-your-browser-flighty-and-python-confinement",
+              "title": "Updated Your Browser and Flighty, plus Python integration confinement fix",
+              "description": "Updates Your Browser to 0.7.1 (with its raw browser subcommand blocked) and Flighty to 0.3.0 (preserving read-only access), fixes Python and uv integrations such as Telegram failing with permission errors when installed under long paths or paths containing spaces, and keeps watch-only live session previews from opening pop-ups."
+            }
+          ]
+        },
+        {
+          "id": "agents-reliability-and-sync",
+          "title": "Agents, Reliability & Sync",
+          "items": [
+            {
+              "id": "provider-wait-notices-and-steadier-relay-downloads",
+              "title": "Long provider wait notices, faster routing recovery, and steadier relay downloads",
+              "description": "Posts a single clear notice when a provider wait runs past three minutes and lifts routing refusals automatically as model routing updates. Adds steadier keepalive, fair bandwidth sharing across concurrent downloads, exact download-length checks, and token-free request logs on pill.link relay connections."
+            },
+            {
+              "id": "steadier-isolated-vms-and-chatgpt-images",
+              "title": "Steadier Isolated VMs, ChatGPT generated images, and parallel harness downloads",
+              "description": "Stops a slow-booting VM from making a Machine falsely report Isolated VMs unavailable, checks thread isolation from memory first so busy disks do not stall job starts, and keeps VM-written repositories intact when a thread is removed. Captures ChatGPT generated images cleanly from every Isolated VM run without leaking guest paths, prevents one failing harness download from stalling other agents, and waits for OpenCode connections to be ready before the next request."
+            },
+            {
+              "id": "vault-sync-rollback-recovery-and-retention",
+              "title": "Faster Vault rekeying, rollback recovery, and thorough retention cleanup",
+              "description": "Finishes Vault rekeying more smoothly after approval, preserves local edits and retries failed password-manager write-backs reliably, and finishes cleaning up chat pictures across busy and shared threads. Keeps board numbering intact across recovery rollbacks while accurately notifying affected threads of undone work, clears expired task hold notes automatically, surfaces check-in workers' asks and decisions within their visibility rules, and tightens retention scrubbing for archived tool runs."
+            }
+          ]
+        },
+        {
+          "id": "security-and-isolation",
+          "title": "Security & Isolation",
+          "items": [
+            {
+              "id": "claude-org-settings-and-aws-hardening",
+              "title": "Hardened Claude runs against planted organization settings and AWS tampering",
+              "description": "Isolates bare Claude runs and read-only lookups in their own config folders so a planted organization settings file cannot inject hooks or API-key helpers, pins provider endpoints and AWS files when organization settings enable Bedrock, and respects administrator settings and blanked AWS profiles accurately."
+            },
+            {
+              "id": "web-browser-confinement-and-disconnect-barriers",
+              "title": "Tighter Web Browser confinement, disconnect barriers, and OAuth hardening",
+              "description": "Blocks Web Browser Chrome-profile copying and attachment flags across all permission levels (including inside batch calls) and pins a Pill-owned empty config so runs never inherit host browser settings. Refuses in-flight integration calls queued just before a disconnect, hardens OAuth token revocation and concurrent renewal across CLI and hosted MCP integrations, blocks bare environment-variable expansion in Beancount paths, and strengthens concurrent vaulted-login jobs and Computer Use fills."
+            },
+            {
+              "id": "isolated-vm-containment-and-sealed-file-walls",
+              "title": "Stricter Isolated VM containment, sealed file walls, and environment deny-lists",
+              "description": "Keeps nested helper threads and View actions bound inside their parent's Isolated VM even after parent turns finish, restart, or archive, and fails closed if an ancestor thread record is missing. Resolves symbolic links before reporting file errors so blocked locations never reveal whether files or keys exist, cleans guest-writable folders safely without following links outside the sandbox, runs Linux clipboard and notification tools strictly from system paths, and enforces case-insensitive environment deny-lists covering code-loading, Lua, npm, and PowerShell module variables."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.3-redpill.2",
       "released_at": "2026-12-28T05:50:00Z",
       "title": "Vault Logins Anywhere, MCP Polling Triggers, Isolated Remote Browser, and Live Deliverables",
