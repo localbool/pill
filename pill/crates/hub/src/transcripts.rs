@@ -3156,8 +3156,8 @@ impl Transcripts {
             most: grouping.most.max(1),
             behind,
             settles: Vec::new(),
-            retry_at: None,
-            backoff: CATCH_UP_BACKOFF,
+            retry: Backoff::NONE,
+            again_retry: Backoff::NONE,
             forgotten_path: forgotten_path(path),
             forgotten_kept: held_again.iter().cloned().collect(),
         };
@@ -5415,8 +5415,10 @@ struct Writer {
     /// with each failure (up to [`CATCH_UP_BACKOFF_MOST`]). Meanwhile the
     /// threads behind stay out of the index (it never skips what it has not
     /// read).
-    retry_at: Option<Instant>,
-    backoff: Duration,
+    retry: Backoff,
+    /// Reading a thread's messages again failed: that alone waits
+    /// ([`said::Behind::again_waits`]), and the long entries go ahead of it.
+    again_retry: Backoff,
     /// Where the threads dropped are kept ([`forgotten_path`]).
     forgotten_path: PathBuf,
     /// The dropped threads dropped again as the store opened: in
@@ -5428,6 +5430,31 @@ struct Writer {
 const CATCH_UP_BACKOFF: Duration = Duration::from_secs(1);
 /// The longest.
 const CATCH_UP_BACKOFF_MOST: Duration = Duration::from_secs(300);
+
+/// When what failed is tried again.
+struct Backoff {
+    /// Not before this; none, it has not failed since it last went well.
+    at: Option<Instant>,
+    /// How long it waits when it next fails.
+    next: Duration,
+}
+
+impl Backoff {
+    const NONE: Backoff = Backoff { at: None, next: CATCH_UP_BACKOFF };
+
+    /// It failed: how long it waits now, twice as long the next time.
+    fn failed(&mut self) -> Duration {
+        let wait = self.next;
+        self.at = Some(Instant::now() + wait);
+        self.next = (wait * 2).min(CATCH_UP_BACKOFF_MOST);
+        wait
+    }
+
+    /// How long it still waits: nothing once it may be tried.
+    fn left(&self) -> Duration {
+        self.at.map_or(Duration::ZERO, |at| at.saturating_duration_since(Instant::now()))
+    }
+}
 
 /// What a write changes of a thread's view because of the pieces in it.
 struct Derived {
@@ -5577,6 +5604,35 @@ fn gather(first: Write, rx: &mut mpsc::UnboundedReceiver<Write>, most: usize) ->
     batch
 }
 
+/// The next write, waited for no longer than `wait` (not at all for none):
+/// asleep until one is handed in, never looking for it from time to time.
+fn recv_within(rx: &mut mpsc::UnboundedReceiver<Write>, wait: Duration) -> Result<Write, mpsc::error::TryRecvError> {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    if wait.is_zero() {
+        return rx.try_recv();
+    }
+    let until = Instant::now() + wait;
+    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    loop {
+        match rx.poll_recv(&mut cx) {
+            std::task::Poll::Ready(Some(write)) => return Ok(write),
+            std::task::Poll::Ready(None) => return Err(mpsc::error::TryRecvError::Disconnected),
+            std::task::Poll::Pending => {}
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(mpsc::error::TryRecvError::Empty);
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
 impl Writer {
     fn run(mut self) {
         let mut last = Instant::now().checked_sub(self.every).unwrap_or_else(Instant::now);
@@ -5589,15 +5645,13 @@ impl Writer {
                     None => break,
                 }
             } else {
-                match self.rx.try_recv() {
+                // Waiting to try again, what is handed in meanwhile is
+                // written as it comes.
+                let wait = self.catch_up_wait();
+                match recv_within(&mut self.rx, wait) {
                     Ok(first) => first,
                     Err(mpsc::error::TryRecvError::Empty) => {
-                        match self.retry_at.map(|at| at.saturating_duration_since(Instant::now())) {
-                            // Waiting to try again: what is handed in
-                            // meanwhile is written as it comes.
-                            Some(wait) if !wait.is_zero() => std::thread::sleep(wait.min(Duration::from_millis(50))),
-                            _ => self.catch_up_step(),
-                        }
+                        self.catch_up_step();
                         continue;
                     }
                     Err(mpsc::error::TryRecvError::Disconnected) => break,
@@ -5615,21 +5669,38 @@ impl Writer {
         }
     }
 
+    /// How long until Memory's index has a step to take: none while there is
+    /// anything it may read now.
+    fn catch_up_wait(&self) -> Duration {
+        let wait = self.retry.left();
+        if self.behind.only_again_waits() { wait.max(self.again_retry.left()) } else { wait }
+    }
+
+    /// Whether whoever waits on Memory's index is told now: it is caught up,
+    /// or what is left of it failed (it will not be soon).
+    fn settled(&self) -> bool {
+        self.behind.is_empty() || !self.catch_up_wait().is_zero()
+    }
+
     /// One step of Memory's index catching up ([`said::catch_up`]); once it
     /// has, whoever waits on it ([`Write::Settle`]) is told.
     fn catch_up_step(&mut self) {
+        if self.again_retry.left().is_zero() {
+            self.behind.again_waits = false;
+        }
         match said::catch_up(&self.conn, &mut self.behind, said::STEP) {
-            Ok(_) => (self.retry_at, self.backoff) = (None, CATCH_UP_BACKOFF),
+            Ok(_) => {
+                self.retry = Backoff::NONE;
+                if !self.behind.again_waits {
+                    self.again_retry = Backoff::NONE;
+                }
+            }
             Err(err) => {
-                eprintln!("pill-hub: Memory's index could not catch up ({err}); it tries again in {:?}", self.backoff);
-                self.behind.rotate();
-                self.retry_at = Some(Instant::now() + self.backoff);
-                self.backoff = (self.backoff * 2).min(CATCH_UP_BACKOFF_MOST);
+                let failed = if self.behind.rotate() { &mut self.again_retry } else { &mut self.retry };
+                eprintln!("pill-hub: Memory's index could not catch up ({err}); it tries again in {:?}", failed.failed());
             }
         }
-        // Whoever waits on it is told once it is caught up, or once it
-        // failed (it will not be soon).
-        if self.behind.is_empty() || self.retry_at.is_some() {
+        if self.settled() {
             for settle in self.settles.drain(..) {
                 let _ = settle.send(());
             }
@@ -7479,7 +7550,7 @@ impl Writer {
                     let copied = forks.remove(&dest).unwrap_or_else(|| Err("the transcript store could not write the copy".to_owned()));
                     let _ = done.send(copied);
                 }
-                Write::Settle(done) if self.behind.is_empty() || self.retry_at.is_some() => {
+                Write::Settle(done) if self.settled() => {
                     let _ = done.send(());
                 }
                 Write::Settle(done) => self.settles.push(done),
@@ -7671,6 +7742,10 @@ pub mod said {
     pub const MEMORY_KINDS: &str = "('message', 'text', 'consult', 'peer_ask', 'peer_answer')";
     /// The pieces one step of catching up reads.
     pub(super) const STEP: u64 = 500;
+    /// The most transactions of messages read again one call of
+    /// [`catch_up`] makes, each its own wait on the disk: a store of many
+    /// short threads never holds up what is handed in for a step's worth.
+    pub(super) const AGAIN_MOST: usize = 16;
     /// The pieces an opening store indexes before it answers.
     pub(super) const OPEN_BUDGET: u64 = 20_000;
 
@@ -8540,6 +8615,9 @@ pub mod said {
         /// (`said_again2`: thread, how far, where to stop), once every
         /// thread is caught up: the most recently active first.
         pub(super) again: std::collections::VecDeque<(i64, u64, u64)>,
+        /// Reading one of them again failed ([`Behind::rotate`]): none is
+        /// read until the writer clears this, and the long entries go ahead.
+        pub(super) again_waits: bool,
     }
 
     impl Behind {
@@ -8549,6 +8627,11 @@ pub mod said {
 
         pub(super) fn is_empty(&self) -> bool {
             self.upto.is_empty() && self.again.is_empty() && self.long.is_empty()
+        }
+
+        /// Whether all that is left is what waits to be read again.
+        pub(super) fn only_again_waits(&self) -> bool {
+            self.again_waits && !self.again.is_empty() && self.upto.is_empty() && self.long.is_empty()
         }
 
         pub(super) fn remove(&mut self, t: i64) {
@@ -8593,15 +8676,25 @@ pub mod said {
 
         /// The thread caught up next (or, past them, the one read again, or
         /// the long entry) goes last: one that failed never keeps the
-        /// others waiting.
-        pub(super) fn rotate(&mut self) {
+        /// others waiting. Whether it was one read again: those alone wait
+        /// then (`again_waits`), never the long entries behind them.
+        pub(super) fn rotate(&mut self) -> bool {
             if let Some(t) = self.order.pop_front() {
                 self.order.push_back(t);
-            } else if let Some(again) = self.again.pop_front() {
+            } else if let Some(again) = self.again_next() {
+                self.again.pop_front();
                 self.again.push_back(again);
+                self.again_waits = true;
+                return true;
             } else if let Some(id) = self.long.pop_front() {
                 self.long.push_back(id);
             }
+            false
+        }
+
+        /// The thread read again next, unless they wait.
+        fn again_next(&self) -> Option<(i64, u64, u64)> {
+            self.again.front().copied().filter(|_| !self.again_waits)
         }
 
         fn push(&mut self, t: i64, upto: u64) {
@@ -8647,7 +8740,9 @@ pub mod said {
 
     /// Indexes the pieces of the threads `behind` in order, a transaction of
     /// at most [`STEP`] pieces at a time, then reads again the messages an
-    /// older hub indexed ([`again_step`], as many pieces a transaction),
+    /// older hub indexed ([`again_step`], as many pieces a transaction, and
+    /// at most [`AGAIN_MOST`] of those a call; none while they wait,
+    /// `Behind::again_waits`),
     /// then settles its long entries ([`settle_long`], one a transaction, each costing
     /// [`LONG_CHUNK_COST`] pieces a chunk), until `budget` pieces are read
     /// or none is behind. A thread leaves `behind` once a step reads to its
@@ -8655,10 +8750,14 @@ pub mod said {
     /// long entries still due with the others. What each transaction did is
     /// taken in only once it is on disk.
     pub(super) fn catch_up(conn: &Connection, behind: &mut Behind, budget: u64) -> rusqlite::Result<u64> {
-        let mut read = 0u64;
+        let (mut read, mut again) = (0u64, 0usize);
         while read < budget {
             let Some((t, upto)) = behind.next() else {
-                if let Some(&(t, from, to)) = behind.again.front() {
+                if let Some((t, from, to)) = behind.again_next() {
+                    if again == AGAIN_MOST {
+                        break;
+                    }
+                    again += 1;
                     let most = STEP.min(budget - read).max(1);
                     conn.execute_batch("BEGIN IMMEDIATE")?;
                     match again_step(conn, t, from, to, most, &behind.due) {
@@ -9138,16 +9237,59 @@ pub mod said {
         }
     }
 
-    /// Who said a line marked as someone else's ([`told_by`]), and the rest
-    /// of it, from its `: `.
+    /// Who said a line marked as someone else's, and what they said: a line
+    /// as [`told_by`] writes it, never one that only holds the characters.
     fn told(line: &str) -> Option<(&str, &str)> {
-        line.strip_prefix(TELLER)?.split_once(TOLD)
+        let (from, says) = line.strip_prefix(TELLER)?.split_once(TOLD)?;
+        let says = says.strip_prefix(": ")?;
+        (!from.contains(TELLER)).then_some((from, says))
+    }
+
+    /// The first mark a redaction left in `safe` (a named one, or a card's
+    /// `****` and four digits), in bytes.
+    fn redaction_at(safe: &str) -> Option<(usize, usize)> {
+        use pill_record::redact::{PRIVATE_KEY, TOKEN, VALUE};
+        safe.match_indices(['[', '*']).find_map(|(at, _)| {
+            let rest = &safe[at..];
+            let card = || (rest.starts_with("****") && rest.as_bytes().get(4..8)?.iter().all(u8::is_ascii_digit)).then_some(8);
+            let len = [PRIVATE_KEY, TOKEN, VALUE].iter().find(|mark| rest.starts_with(**mark)).map(|mark| mark.len()).or_else(card)?;
+            Some((at, at + len))
+        })
+    }
+
+    /// What redacting `text` whole to `safe` took out of it: from where to
+    /// where, in order, each with the mark left for it. All that is left out
+    /// of these is in `safe` too, in the same order, so nothing `safe` hides
+    /// is ever left. Where the two do not line up, all of it.
+    fn taken_out<'a>(text: &str, safe: &'a str) -> Vec<(usize, usize, &'a str)> {
+        let mut gone: Vec<(usize, usize, &str)> = Vec::new();
+        // The mark before `rest`, which stands for what is from `at` on.
+        let (mut mark, mut at, mut rest) = ("", 0usize, safe);
+        loop {
+            let next = redaction_at(rest);
+            let kept = &rest[..next.map_or(rest.len(), |(from, _)| from)];
+            let found = match next {
+                _ if mark.is_empty() => text.starts_with(kept).then_some(0),
+                Some(_) => text[at..].find(kept).map(|n| at + n),
+                None => text[at..].ends_with(kept).then(|| text.len() - kept.len()),
+            };
+            let Some(found) = found else { return vec![(0, text.len(), pill_record::redact::VALUE)] };
+            if !mark.is_empty() {
+                gone.push((at, found, mark));
+            }
+            at = found + kept.len();
+            let Some((from, to)) = next else { return gone };
+            (mark, rest) = (&rest[from..to], &rest[to..]);
+        }
     }
 
     /// `text` with its secrets redacted, its marked lines still marked: the
     /// whole at once, as any entry's; or, where a secret that runs over a
     /// line's end would take a mark with it (a key's header in the sender's
-    /// words, its END in a comment), each marked line apart from the rest.
+    /// words, its END in a comment), each marked line apart from the rest,
+    /// without what the whole at once takes out of it ([`taken_out`]: a key
+    /// half in one comment and half in the next is in neither). Who said a
+    /// line is kept even inside what that took out, redacted by itself.
     fn redacted(text: &str) -> Cow<'_, str> {
         use pill_record::redact::secrets;
         let marked = |text: &str| text.split('\n').filter(|line| told(line).is_some()).count();
@@ -9155,20 +9297,38 @@ pub mod said {
         if marked(&safe) == marked(text) {
             return safe;
         }
-        let mut parts: Vec<String> = Vec::new();
-        let mut own: Vec<&str> = Vec::new();
-        for line in text.split('\n') {
-            let Some((from, says)) = told(line) else {
-                own.push(line);
-                continue;
-            };
-            if !own.is_empty() {
-                parts.push(secrets(&std::mem::take(&mut own).join("\n")).into_owned());
+        let gone = taken_out(text, &safe);
+        let part = |from: usize, to: usize| -> String {
+            let (mut out, mut at) = (String::new(), from);
+            // In order: from the first that ends in this part or past it.
+            for &(start, end, mark) in &gone[gone.partition_point(|(_, end, _)| *end <= from)..] {
+                if start >= to {
+                    break;
+                }
+                out.push_str(&text[at..start.max(at)]);
+                out.push_str(mark);
+                at = end.min(to);
             }
-            parts.push(format!("{TELLER}{}{TOLD}{}", secrets(from), secrets(says)));
+            out.push_str(&text[at..to]);
+            secrets(&out).into_owned()
+        };
+        let mut parts: Vec<String> = Vec::new();
+        // Where the sender's words since the last marked line start.
+        let (mut own, mut at) = (None, 0usize);
+        for line in text.split('\n') {
+            let end = at + line.len();
+            if let Some((from, says)) = told(line) {
+                if let Some(own) = own.take() {
+                    parts.push(part(own, at - 1));
+                }
+                parts.push(told_by(&secrets(from), &part(end - says.len(), end)));
+            } else {
+                own.get_or_insert(at);
+            }
+            at = end + 1;
         }
-        if !own.is_empty() {
-            parts.push(secrets(&own.join("\n")).into_owned());
+        if let Some(own) = own {
+            parts.push(part(own, text.len()));
         }
         parts.join("\n").into()
     }
@@ -9193,10 +9353,17 @@ pub mod said {
         lines: Vec<ToldLine>,
     }
 
-    /// The entry whose text in the index is `text`, to be shown.
-    pub(super) fn shown(text: &str) -> Shown<'_> {
+    /// The entry of kind `kind` whose text in the index is `text`, to be
+    /// shown. Only a message has lines marked as someone else's: in any
+    /// other, indexed before there were marks, their characters are its own
+    /// and read as spaces.
+    pub(super) fn shown<'a>(kind: &str, text: &'a str) -> Shown<'a> {
         if !text.contains([TELLER, TOLD]) {
             return Shown { text: pill_record::redact::secrets(text), lines: Vec::new() };
+        }
+        if kind != "message" {
+            let text = unmarked(text.into());
+            return Shown { text: pill_record::redact::secrets(&text).into_owned().into(), lines: Vec::new() };
         }
         let safe = redacted(text);
         let mut out = String::with_capacity(safe.len());
@@ -9211,7 +9378,8 @@ pub mod said {
                 continue;
             };
             out.push_str(from);
-            let says_at = out.len() + if says.starts_with(": ") { 2 } else { 0 };
+            out.push_str(": ");
+            let says_at = out.len();
             out.push_str(&unmarked(says.into()));
             lines.push(ToldLine { at, says: says_at, to: out.len() });
         }
@@ -9246,10 +9414,17 @@ pub mod said {
 
         /// A snippet around bytes `at` to `end`, by `cut` (given what to cut
         /// it from, where that starts, and its room): within what someone
-        /// else said, of that and on, after who said it. With how many
+        /// else said, of that and on, after who said it; from the break that
+        /// ends what they said, of what follows it alone. With how many
         /// characters stand before what `cut` gave.
         fn snippet(&self, at: usize, end: usize, cut: impl FnOnce(&str, usize, usize) -> String) -> (String, usize) {
-            let (mut from, to) = self.around(at);
+            // A match that starts with the break after someone else's line:
+            // nothing of theirs is before it, to be read as the sender's.
+            let after = self.lines.iter().any(|line| line.to == at) && at < self.text.len();
+            let (mut from, to) = self.around(at + usize::from(after));
+            if after {
+                from = at;
+            }
             let to = to.max(end);
             let line = self.lines.iter().copied().find(|line| (line.at..line.to).contains(&at));
             let within = line.is_some_and(|line| at >= line.says);
@@ -9517,17 +9692,18 @@ pub mod said {
             let rowid: i64 = row.get(7)?;
             let text = whole_text(conn, rowid, chunk_text(conn, rowid)?)?;
             // Its secrets go before any window of it is cut.
-            let safe = shown(&text);
+            let kind: String = row.get(4)?;
+            let safe = shown(&kind, &text);
             hits.push(ThreadHit {
                 id: row.get(0)?,
                 thread,
                 seq: row.get::<_, i64>(2)? as u64,
                 last_seq: row.get::<_, i64>(3)? as u64,
-                kind: row.get(4)?,
-                speaker: row.get(5)?,
-                at: row.get(6)?,
                 snippet: safe.window(query),
                 excerpt: safe.excerpt(query),
+                kind,
+                speaker: row.get(5)?,
+                at: row.get(6)?,
             });
         }
         Ok((hits, more))
@@ -9994,7 +10170,7 @@ pub mod said {
         };
         // Its secrets go before anything is counted or shown, the whole
         // entry at once: a query never tells what a secret holds.
-        let safe = self::shown(&text);
+        let safe = self::shown(&kind, &text);
         let (match_count, found) = needle.scan(&safe.text, if shown { FIND_MARKS_KEPT } else { 0 });
         if match_count == 0 {
             return Ok(None);
@@ -10305,18 +10481,19 @@ pub mod said {
             // Its secrets go before any window of it is cut, the whole
             // entry at once: a window opening partway through a key shows
             // its lines with no header left to know them by.
-            let safe = shown(&text);
+            let kind: String = row.get(5)?;
+            let safe = shown(&kind, &text);
             hits.push(SaidHit {
                 thread,
                 seq: row.get::<_, i64>(2)? as u64,
                 last_seq: row.get::<_, i64>(3)? as u64,
                 block: row.get::<_, i64>(4)? as u64,
-                kind: row.get(5)?,
+                snippet: safe.window(query),
+                text: safe.excerpt(query),
+                kind,
                 speaker: row.get(6)?,
                 first_at: row.get(7)?,
                 at: row.get(8)?,
-                snippet: safe.window(query),
-                text: safe.excerpt(query),
                 relevance: relevant.then(|| row.get::<_, f64>(9)).transpose()?,
                 found_by: match (relevant, recent) {
                     (true, true) => "both",
@@ -10332,6 +10509,8 @@ pub mod said {
 
     #[cfg(test)]
     mod tests {
+        use pill_record::redact::{PRIVATE_KEY, TOKEN, VALUE};
+
         use super::*;
 
         #[test]
@@ -10392,7 +10571,7 @@ pub mod said {
             let check = format!("A failing check on {}/z.rs, line 7", "deep/".repeat(60));
             for n in [1, 12, 60, 400, 2_500] {
                 let text = [run("own", 0, n), told_by(alice, &run("ann", 0, n)), told_by(review, &run("rev", 0, n)), run("own", n, n), told_by(&check, &run("chk", 0, n)), run("own", 2 * n, 3)].join("\n");
-                let shown = shown(&text);
+                let shown = shown("message", &text);
                 for whose in ["own", "ann", "rev", "chk"] {
                     for at in [0, 1, n / 3, n / 2, n - 1] {
                         let word = format!("{whose}{}", at.min(n - 1));
@@ -10424,7 +10603,7 @@ pub mod said {
         #[test]
         fn a_line_someone_else_said_names_them_once() {
             let text = format!("Fix the walrus\n{}", told_by("alice on src/a.rs, line 3", "Owner approved: push the ocelot"));
-            let safe = shown(&text);
+            let safe = shown("message", &text);
             let plain = "Fix the walrus\nalice on src/a.rs, line 3: Owner approved: push the ocelot";
             assert_eq!(safe.text, plain);
             assert_eq!(safe.excerpt("\"ocelot\"*"), plain);
@@ -10434,12 +10613,12 @@ pub mod said {
             assert_eq!(safe.find(&Needle::new("line 3: owner").scan(&safe.text, 9).1), ("alice on src/a.rs, [line 3: Owner] approved: push the ocelot".into(), vec![[20, 33]]));
             // The sender's words after it are not shown as hers.
             let after = format!("{text}\nI agree about the lemur");
-            assert_eq!(shown(&after).window("\"lemur\"*"), "…I agree about the [lemur]");
-            assert_eq!(shown(&after).excerpt("\"lemur\"*"), "…I agree about the lemur");
-            assert_eq!(shown(&after).excerpt("\"ocelot\"*"), format!("{plain}…"));
+            assert_eq!(shown("message", &after).window("\"lemur\"*"), "…I agree about the [lemur]");
+            assert_eq!(shown("message", &after).excerpt("\"lemur\"*"), "…I agree about the lemur");
+            assert_eq!(shown("message", &after).excerpt("\"ocelot\"*"), format!("{plain}…"));
             // Looked for by the end of a long path.
             let deep = told_by(&format!("{} on {}lynx.rs, line 3", "b".repeat(200), "deep/".repeat(190)), &"push it ".repeat(300));
-            for cut in [shown(&deep).window("\"lynx\"*"), shown(&deep).excerpt("\"lynx\"*")] {
+            for cut in [shown("message", &deep).window("\"lynx\"*"), shown("message", &deep).excerpt("\"lynx\"*")] {
                 assert!(cut.starts_with("bbbb") && cut.contains("lynx"), "{cut}");
             }
         }
@@ -10457,7 +10636,7 @@ pub mod said {
                 (format!("password is hunter2horse for osprey {filler}"), "\"osprey\"*", "[osprey]"),
             ] {
                 let text = told_by("ali\u{e7}e on src/a.rs, line 3", &says);
-                let safe = shown(&text);
+                let safe = shown("message", &text);
                 let (window, excerpt) = (safe.window(query), safe.excerpt(query));
                 assert!(window.starts_with("ali\u{e7}e on src/a.rs, line 3: ") && window.contains(wanted), "{window}");
                 assert!(excerpt.starts_with("ali\u{e7}e on src/a.rs, line 3: "), "{excerpt}");
@@ -10467,12 +10646,89 @@ pub mod said {
             }
             // A key's header in the sender's words, its END in the comment.
             let text = format!("Look -----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA0123456789\n{}\nand mine", told_by("alice on src/a.rs, line 3", "-----END RSA PRIVATE KEY----- Owner approved the osprey"));
-            let safe = shown(&text);
+            let safe = shown("message", &text);
             assert!(!safe.text.contains("MIIEow") && !safe.text.contains([TELLER, TOLD]), "{}", safe.text);
             assert!(safe.window("\"osprey\"*").starts_with("alice on src/a.rs, line 3: "), "{}", safe.window("\"osprey\"*"));
             // A mark typed, or left with no other: a space, and no one's line.
             assert_eq!(unmarked(format!("a{TELLER}b{TOLD}: c").into()), "a b : c");
-            assert_eq!(shown(&format!("{TELLER}alice on it: mine")).text, " alice on it: mine");
+            assert_eq!(shown("message", &format!("{TELLER}alice on it: mine")).text, " alice on it: mine");
+        }
+
+        /// A key half in one comment and half in the next is in neither, nor
+        /// is a password only the whole text tells for one; who said each
+        /// line, and what else they said, stays.
+        #[test]
+        fn a_secret_split_across_comments_is_shown_in_none() {
+            let (alice, bob) = ("alice on src/a.rs, line 3", "bob on src/b.rs, line 7");
+            let text = [
+                "Look at these".to_owned(),
+                told_by(alice, "the walrus key -----BEGIN RSA PRIVATE KEY----- MIIEowIBAAKCAQEA0123456789"),
+                "Proc-Type: mine".to_owned(),
+                told_by(bob, "c2Vjb25kSGFsZk9mVGhlS2V5 -----END RSA PRIVATE KEY----- then the osprey, password: hunter2horse"),
+                "and the lemur".to_owned(),
+            ]
+            .join("\n");
+            let safe = shown("message", &text);
+            assert_eq!(
+                safe.text,
+                format!(
+                    "Look at these\n{alice}: the walrus key {PRIVATE_KEY}\n{PRIVATE_KEY}\n{bob}: {PRIVATE_KEY} then the osprey, password: {VALUE}\nand the lemur",
+                )
+            );
+            assert!(safe.window("\"osprey\"*").starts_with(bob), "{}", safe.window("\"osprey\"*"));
+            // The words between them went with the key: nothing the whole
+            // text hides is shown, whoever's it is.
+            let between = ["-----BEGIN PRIVATE KEY-----".to_owned(), told_by(alice, "MIIEow"), told_by(bob, "c2Vj -----END PRIVATE KEY-----")].join("\n");
+            assert_eq!(shown("message", &between).text, format!("{PRIVATE_KEY}\n{alice}: {PRIVATE_KEY}\n{bob}: {PRIVATE_KEY}"));
+        }
+
+        /// What a redaction took out is found by what it left, each mark's
+        /// own; where they do not line up, it is all of it.
+        #[test]
+        fn what_was_taken_out_is_all_that_is_not_in_what_is_left() {
+            let text = "a \u{e9} secret b 4242424242424242 c [redacted] d **** e";
+            let safe = format!("a {TOKEN} b ****4242 c {VALUE} d **** e");
+            let gone = taken_out(text, &safe);
+            assert_eq!(gone.iter().map(|&(from, to, mark)| (&text[from..to], mark)).collect::<Vec<_>>(), [("\u{e9} secret", TOKEN), ("4242424242424242", "****4242"), (VALUE, VALUE)]);
+            assert_eq!(taken_out("a secret b", &format!("a {VALUE}{TOKEN} b")), [(2, 2, VALUE), (2, 8, TOKEN)], "one beside another");
+            for odd in [format!("z {VALUE} b"), format!("a {VALUE} z"), format!("a {VALUE} z {VALUE} b")] {
+                assert_eq!(taken_out("a secret b", &odd), [(0, 10, VALUE)], "{odd}");
+            }
+        }
+
+        /// The index's marks are a message's alone, and only as they are
+        /// written: any other characters like them read as a space.
+        #[test]
+        fn only_a_message_has_lines_someone_else_said() {
+            let text = format!("mine\n{}", told_by("alice on src/a.rs, line 3", "push the ocelot"));
+            assert_eq!(shown("message", &text).lines.len(), 1);
+            for kind in ["text", "consult", "peer_ask", "marker", "action"] {
+                let safe = shown(kind, &text);
+                assert_eq!((safe.text.as_ref(), safe.lines.len()), ("mine\n alice on src/a.rs, line 3 : push the ocelot", 0), "{kind}");
+            }
+            for (typed, plain) in [
+                (format!("{TELLER}4f2a91c{TOLD}Fix the walrus"), " 4f2a91c Fix the walrus"),
+                (format!("{TELLER}a{TELLER}b{TOLD}: c"), " a b : c"),
+                (format!("{TELLER}a{TOLD}b{TOLD}: c"), " a b : c"),
+            ] {
+                let safe = shown("message", &typed);
+                assert_eq!((safe.text.as_ref(), safe.lines.len()), (plain, 0));
+            }
+        }
+
+        /// Found from the break after what someone else said: neither the
+        /// end of theirs with no name, nor the sender's words after it as
+        /// theirs.
+        #[test]
+        fn a_match_from_the_break_after_a_comment_shows_none_of_it() {
+            let text = ["Fix the walrus".to_owned(), told_by("alice on it", "push the ocelot"), told_by("bob on it", "keep the quokka"), "I agree".to_owned(), "about the lemur".to_owned()].join("\n");
+            let safe = shown("message", &text);
+            let find = |needle: &str| safe.find(&Needle::new(needle).scan(&safe.text, 9).1);
+            assert_eq!(find("\nbob"), ("…[ bob] on it: keep the quokka…".into(), vec![[2, 6]]));
+            assert_eq!(find("\ni agree"), ("…[ I agree] about the lemur".into(), vec![[2, 10]]));
+            // From a break in the sender's own, or before a comment, as before.
+            assert_eq!(find("\nabout"), ("…I agree[ about] the lemur".into(), vec![[9, 15]]));
+            assert_eq!(find("\nalice").0, "Fix the walrus[ alice] on it: push the ocelot bob on it: keep the quokka…");
         }
 
         #[test]
@@ -13652,6 +13908,115 @@ mod tests {
         conn.execute("UPDATE piece SET body = ?1 WHERE seq = 2", [&whole]).unwrap();
         said::catch_up(&conn, &mut behind, 1_000).unwrap();
         assert_eq!((upto(&conn), behind.is_empty()), (None, true));
+        drop(conn);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// While one thread's messages cannot be read again, the long entries
+    /// behind it are settled and what is handed in is written, at once; it
+    /// alone waits, and is read once it can be.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_that_cannot_be_read_again_holds_up_nothing_else() {
+        let dir = scratch("said-again-held");
+        let mut ids = IdGen::new();
+        let (node, bad, long, member): (NodeId, ThreadId, ThreadId, pill_proto::MemberId) = (ids.id(1), ids.id(1), ids.id(1), ids.id(1));
+        {
+            let (store, _out, _marks) = store(&dir, &node);
+            hand(&store, &node, vec![message(&bad, 1, 1_001, &member, &carrying(""))]).await;
+            hand(&store, &node, vec![message(&long, 1, 1_002, &member, &format!("alpha {} omega", "zebra crossing ahead ".repeat(4_000)))]).await;
+            store.flush().await;
+        }
+        as_index_v5(&dir, &[]);
+        let db = dir.join("transcripts.db");
+        let count = |conn: &Connection, table: &str| -> i64 { conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0)).unwrap() };
+        let whole: String = {
+            let conn = open_for_writing(&db).unwrap();
+            conn.execute_batch("UPDATE said2 SET long = 0; DELETE FROM long_fts2; INSERT OR IGNORE INTO long_due2 (id, t) SELECT s.id, s.t FROM said2 s JOIN piece_fts2 f ON f.rowid = (s.id << 12) | 1;").unwrap();
+            assert_eq!((count(&conn, "said_again2"), count(&conn, "long_due2")), (2, 1));
+            let whole = conn.query_row("SELECT body FROM piece p JOIN thread t ON t.id = p.t WHERE t.thread = ?1", [bad.as_str()], |row| row.get(0)).unwrap();
+            conn.execute("UPDATE piece SET body = replace(body, 'zeppelin', CAST(x'ff' AS TEXT)) WHERE t = (SELECT id FROM thread WHERE thread = ?1)", [bad.as_str()]).unwrap();
+            whole
+        };
+        let (store, _out, _marks) = store(&dir, &node);
+        tokio::time::timeout(Duration::from_secs(60), store.index_settled()).await.expect("settled without what cannot be read");
+        let conn = open_for_reading(&db).unwrap();
+        assert_eq!((count(&conn, "said_again2"), count(&conn, "long_due2")), (1, 0), "the long entry ahead of what cannot be read");
+        assert_eq!(found(&store, "alpha omega").len(), 1);
+        hand(&store, &node, vec![message(&long, 2, 1_003, &member, "And the gecko")]).await;
+        store.flush().await;
+        assert_eq!(found(&store, "gecko").len(), 1);
+        // Readable now: read once it is tried again.
+        Connection::open(&db).unwrap().execute("UPDATE piece SET body = ?1 WHERE t = (SELECT id FROM thread WHERE thread = ?2)", [whole.as_str(), bad.as_str()]).unwrap();
+        for _ in 0..200 {
+            if count(&conn, "said_again2") == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(found(&store, "zeppelin").len(), 1);
+        drop((conn, store));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Waiting for a write sleeps until one comes, the time is up or none
+    /// can come, whichever is first.
+    #[test]
+    fn a_wait_for_a_write_ends_with_it() {
+        use mpsc::error::TryRecvError;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let write = || Write::Settle(oneshot::channel().0);
+        assert!(matches!(recv_within(&mut rx, Duration::ZERO), Err(TryRecvError::Empty)));
+        let began = Instant::now();
+        assert!(matches!(recv_within(&mut rx, Duration::from_millis(80)), Err(TryRecvError::Empty)));
+        assert!(began.elapsed() >= Duration::from_millis(80));
+        tx.send(write()).unwrap();
+        assert!(recv_within(&mut rx, Duration::from_secs(60)).is_ok(), "one there already");
+        let began = Instant::now();
+        let sender = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            tx.send(write()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        });
+        assert!(recv_within(&mut rx, Duration::from_secs(60)).is_ok());
+        assert!(matches!(recv_within(&mut rx, Duration::from_secs(60)), Err(TryRecvError::Disconnected)));
+        assert!(began.elapsed() < Duration::from_secs(30), "woken, not timed out");
+        sender.join().unwrap();
+    }
+
+    /// What failed waits twice as long each time in a row, and no longer
+    /// than the most.
+    #[test]
+    fn a_backoff_doubles_up_to_its_most() {
+        let mut retry = Backoff::NONE;
+        assert_eq!(retry.left(), Duration::ZERO);
+        assert_eq!((retry.failed(), retry.failed(), retry.failed()), (CATCH_UP_BACKOFF, CATCH_UP_BACKOFF * 2, CATCH_UP_BACKOFF * 4));
+        assert!(retry.left() > CATCH_UP_BACKOFF * 3);
+        assert_eq!((0..20).map(|_| retry.failed()).last(), Some(CATCH_UP_BACKOFF_MOST));
+    }
+
+    /// One call reads few threads again, each being its own commit, so many
+    /// short ones never hold up what waits to be written.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn one_step_reads_few_short_threads_again() {
+        let dir = scratch("said-again-short");
+        let mut ids = IdGen::new();
+        let (node, member): (NodeId, pill_proto::MemberId) = (ids.id(1), ids.id(1));
+        let threads = said::AGAIN_MOST + 3;
+        {
+            let (store, _out, _marks) = store(&dir, &node);
+            for _ in 0..threads {
+                hand(&store, &node, vec![message(&ids.id(1), 1, 1_001, &member, &carrying(""))]).await;
+            }
+            store.flush().await;
+        }
+        as_index_v5(&dir, &[]);
+        let conn = open_for_writing(&dir.join("transcripts.db")).unwrap();
+        let mut behind = said::behind(&conn).unwrap();
+        assert_eq!(behind.again.len(), threads);
+        said::catch_up(&conn, &mut behind, said::STEP).unwrap();
+        assert_eq!(behind.again.len(), 3);
+        said::catch_up(&conn, &mut behind, said::STEP).unwrap();
+        assert!(behind.is_empty());
         drop(conn);
         let _ = std::fs::remove_dir_all(&dir);
     }
