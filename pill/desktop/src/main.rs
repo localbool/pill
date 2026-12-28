@@ -63,6 +63,7 @@ mod swap_dir;
 mod test_programs;
 mod tray;
 mod update;
+mod window_bounds;
 mod windows;
 mod workspace;
 #[cfg(windows)]
@@ -656,6 +657,8 @@ fn close_failure(app: &AppHandle) {
 /// Where a window stood, and how large: the one made in its place is the same.
 #[derive(Clone, Copy, Debug)]
 struct Placed {
+    /// The monitor it was on.
+    on: Option<window_bounds::Screen>,
     at: Option<tauri::PhysicalPosition<i32>>,
     size: Option<tauri::PhysicalSize<u32>>,
     maximized: bool,
@@ -665,20 +668,16 @@ struct Placed {
 impl Placed {
     fn of(window: &tauri::WebviewWindow) -> Option<Placed> {
         let (maximized, fullscreen) = (window.is_maximized().unwrap_or(false), window.is_fullscreen().unwrap_or(false));
-        Some(Placed { at: window.outer_position().ok(), size: window.inner_size().ok(), maximized, fullscreen })
+        Some(Placed { on: window_bounds::Screen::of(window), at: window.outer_position().ok(), size: window.inner_size().ok(), maximized, fullscreen })
     }
 
     /// A maximized or full window's own size is the screen's: made so again, at the size it opens at otherwise.
     fn put(self, window: &tauri::WebviewWindow) {
-        if let Some(at) = self.at {
-            let _ = window.set_position(at);
-        }
+        window_bounds::settle(window, self.on, self.at, self.size.filter(|_| !(self.maximized || self.fullscreen)));
         if self.fullscreen {
             let _ = window.set_fullscreen(true);
         } else if self.maximized {
             let _ = window.maximize();
-        } else if let Some(size) = self.size {
-            let _ = window.set_size(size);
         }
     }
 }
@@ -770,14 +769,16 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
             false
         }
     });
+    let (size, smallest) = window_bounds::opening(app);
     let builder = WebviewWindowBuilder::new(app, notify::MAIN, WebviewUrl::External(url))
         .title("Pill")
-        .inner_size(1280.0, 840.0)
-        .min_inner_size(390.0, 600.0)
+        .inner_size(size.0, size.1)
+        .min_inner_size(smallest.0, smallest.1)
         // The page's own drag and drop (references, putting rows in order): on Windows the webview would take every
         // drop for itself otherwise.
         .disable_drag_drop_handler()
-        .visible(place.is_none())
+        // Shown once it is fitted to its monitor.
+        .visible(place.is_none() && !window_bounds::MEASURED)
         .initialization_script(script::init_script_main(&page, here_machine, in_appimage))
         .on_page_load(|window, load| {
             if matches!(load.event(), tauri::webview::PageLoadEvent::Finished) {
@@ -794,6 +795,9 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
                 place.put(&window);
                 let _ = window.show();
                 let _ = window.set_focus();
+            } else {
+                window_bounds::settle(&window, None, None, None);
+                let _ = window.show();
             }
             notify::watch_focus(&window);
             tray::watch_main_close(&window);

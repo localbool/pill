@@ -614,6 +614,7 @@ check_windows_manifest() { # manifest dir version include
   done <<<"$(windows_files "$3")"
 }
 
+# A file's SHA-256, in hex: the one helper for the whole script.
 sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 
 # Each release tarball holds pill, pill-hub and pill-node at its top (a
@@ -1098,8 +1099,6 @@ smoke_workflow=harness-smoke.yml
 smoke_artifact=harness-smoke-report
 smoke_git="${PILL_HARNESS_SMOKE_GIT:-$repo}"
 smoke_dir="${PILL_HARNESS_SMOKE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pill-harness-smoke}"
-
-sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 
 # Why a report does not pass for <sha> and <pins>, or nothing when it does.
 # Fails closed: a report that is not the shape below (JSON, string commit,
@@ -2178,9 +2177,6 @@ box_out=/workspace/.pill-redpill
 builder_name() { echo "the Home Sandbox"; }
 # What to do with no Home Sandbox, said when it is not there.
 no_home_hint="build on a cloud sandbox with Pill's job_start (sandbox.pull bringing the release files back) and ship that folder with --dist <dir>"
-
-
-sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'; else shasum -a 256 "$1" | awk '{print $1}'; fi; }
 
 # A file off the builder, and its .sha256, checked.
 fetch_checked() { # file-on-builder local-file
