@@ -23,6 +23,7 @@ import { blobOfDataUrl, openDeliverableOverlay } from "../deliverables/overlaySt
 import { focusScroller } from "../md/Words";
 import { Ic } from "../ui";
 import { DIAGRAM_MOST, EDGES_MOST, SECURE, cleanSvg, diagramTitle, plainSource, refusal } from "./diagram";
+import { LAYOUT, finish, themeFor } from "./diagramLook";
 import { FRAME_STYLE, frameToken, framePage, readReply } from "./diagramFrame";
 import type { FrameReply } from "./diagramFrame";
 import { emptyFrame, frameSrc, handDoc } from "../shell/sandboxFrame";
@@ -245,51 +246,20 @@ function palette(at: HTMLElement, dark: boolean) {
   // A chart's series, in the app's own order (`design/canvas.css`): Mermaid's are creams that hardly show on the panel.
   const series = (dark ? ["#3987e5", "#ec4c22", "#1baf7a", "#bb7f00", "#7d6ae6", "#d2648f"] : ["#2a78d6", "#e0461a", "#14966a", "#a87200", "#6250d6", "#c05289"]).map((hex, i) => read(`--s${i}`, hex));
   probe.remove();
-  return {
-    background: surf,
-    primaryColor: fill,
-    primaryTextColor: text,
-    primaryBorderColor: text2,
-    secondaryColor: fill,
-    tertiaryColor: surf,
-    lineColor: text2,
-    textColor: text,
-    mainBkg: fill,
-    nodeBorder: text2,
-    clusterBkg: surf,
-    // A group is filled as its ground is, so its outline alone says where it ends: a node's own.
-    clusterBorder: text2,
-    edgeLabelBackground: surf,
-    noteBkgColor: fill,
-    noteTextColor: text,
-    noteBorderColor: line,
-    actorBkg: fill,
-    actorBorder: text2,
-    actorTextColor: text,
-    signalColor: text,
-    signalTextColor: text,
-    labelBoxBkgColor: fill,
-    labelTextColor: text,
-    // The ring of a "zero or" end, hollow: white unless said, in dark too.
-    erMarkerFill: surf,
-    // An entity's rows, by turns.
-    rowOdd: surf,
-    rowEven: fill,
-    plotColorArray: series,
-    seriesColorArray: series,
-    darkMode: dark,
-  };
+  return themeFor({ surf, fill, text, text2, line, series }, dark);
 }
 
 /**
  * The drawing as a picture of its own size (its `viewBox`'s, so it scales down to the page and never past itself),
- * cleaned of anything that could load, run or link elsewhere, and held still under `reduced` motion.
+ * cleaned of anything that could load, run or link elsewhere, finished as the app draws one (`diagramLook.ts`), and held
+ * still under `reduced` motion.
  */
 function sized(svg: string, reduced: boolean): string {
   const doc = new DOMParser().parseFromString(svg, "image/svg+xml");
   const root = doc.documentElement;
   if (root.nodeName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) throw new Error("Not a drawing");
   cleanSvg(root, reduced);
+  finish(root);
   const vb = (root.getAttribute("viewBox") ?? "").trim().split(/[\s,]+/).map(Number);
   if (vb.length === 4 && vb.every(Number.isFinite) && vb[2]! > 0 && vb[3]! > 0) {
     root.setAttribute("width", String(Math.ceil(vb[2]!)));
@@ -303,7 +273,7 @@ function sized(svg: string, reduced: boolean): string {
 /**
  * The settings every diagram is drawn with: the app's colours, and what a diagram may not change. `output.cssVariables`
  * off writes each colour as itself: Mermaid's own way is variables in the drawing's root `style`, which `sized` takes
- * off. `maxEdges` stays at what it was before Mermaid 13 raised it tenfold: a phone lays the diagram out too.
+ * off. `maxEdges` is said because Mermaid 13's own is ten times 12's: a phone lays the diagram out too.
  */
 function configFor(dark: boolean, at: HTMLElement): Record<string, unknown> {
   return {
@@ -317,6 +287,7 @@ function configFor(dark: boolean, at: HTMLElement): Record<string, unknown> {
     darkMode: dark,
     themeVariables: palette(at, dark),
     fontFamily: 'ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif',
+    ...LAYOUT,
     output: { cssVariables: false },
     suppressErrorRendering: true,
   };

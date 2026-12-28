@@ -591,7 +591,7 @@ test("diagrams: what plainly reaches elsewhere is refused before Mermaid sees it
   // A scheme split by a tab (which the URL parser would drop) is split by a space instead: no longer a scheme at all.
   assert.equal(D.plainSource("click A ht\ttps:example.invalid"), "click A ht tps:example.invalid");
   // Every setting a diagram could use to bring back HTML labels or restyle itself is locked, Mermaid's own too.
-  for (const k of ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "limits", "output", "linkSchemes", "imageLabels", "htmlLabels", "flowchart", "sequence", "class", "state", "er", "gantt", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "theme", "darkMode", "look", "layout"])
+  for (const k of ["secure", "securityLevel", "startOnLoad", "maxTextSize", "suppressErrorRendering", "maxEdges", "limits", "measurer", "deterministic", "idPrefix", "output", "linkSchemes", "imageLabels", "htmlLabels", "flowchart", "sequence", "class", "state", "er", "gantt", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "theme", "darkMode", "look", "layout", "groupTitlePosition"])
     assert.ok(D.SECURE.includes(k), k);
 });
 
@@ -1071,7 +1071,7 @@ test("readWikiAsset: always asks with the project, and refuses an answer for any
 test("no product, brand or personal names in the renderer's sources", async () => {
   const { readFileSync } = await import("node:fs");
   const { fileURLToPath } = await import("node:url");
-  for (const f of ["wiki/WikiBody.tsx", "wiki/wikiLinks.ts", "wiki/brand.ts", "wiki/brandBlocks.tsx", "wiki/Mermaid.tsx", "wiki/diagram.ts", "wiki/diagramFrame.ts", "wiki/mermaidScript.ts", "md/codeRanges.ts"]) {
+  for (const f of ["wiki/WikiBody.tsx", "wiki/wikiLinks.ts", "wiki/brand.ts", "wiki/brandBlocks.tsx", "wiki/Mermaid.tsx", "wiki/diagram.ts", "wiki/diagramLook.ts", "wiki/diagramFrame.ts", "wiki/mermaidScript.ts", "md/codeRanges.ts"]) {
     const text = readFileSync(fileURLToPath(new URL(`../src/${f}`, import.meta.url)), "utf8");
     assert.doesNotMatch(text, /pill\.dev|abdullah|ardud/i, f);
   }

@@ -83,6 +83,7 @@ const DIAGRAMS = {
   classMembers: "classDiagram\n  class Avatar {\n    +img: Image\n    +getUrl() String\n  }",
   ampersand: "flowchart TD\nA-->B&C;",
   xychart: "xychart-beta\n  x-axis [Mon, Tue, Wed]\n  y-axis 0 --> 10\n  bar [1, 5, 9]\n  line [2, 4, 8]",
+  pie: `pie title Time\n${Array.from({ length: 14 }, (_, i) => `  "s${i}" : ${30 - i}`).join("\n")}`,
   // Names every object holds, as nodes (Mermaid 12 could not draw them where the prototype is frozen).
   heldNames: "flowchart TD\n  constructor --> toString",
   // An address of the app's own: drawn as words, never a link.
@@ -236,6 +237,24 @@ test("wiki pages in the app: pictures by project, diagrams drawn with nothing fe
     const linked = await app.run(svgAt(Object.keys(DIAGRAMS).indexOf("linked")));
     assert.match(linked, />Settings</);
     assert.doesNotMatch(linked, /href=|text-decoration|cursor=/, "a link's words, as plain words");
+    // What the app puts right in a drawing (`diagramLook.ts`), in the picture it shows.
+    const shown = async (kind, read) => app.run(`(() => { const d = new DOMParser().parseFromString(${svgAt(Object.keys(DIAGRAMS).indexOf(kind))}, 'image/svg+xml'); return (${read})(d); })()`);
+    for (const kind of ["flowchart", "state", "er"]) {
+      const labels = await shown(kind, `(d) => [...d.querySelectorAll('.edgeLabel > rect')].map((r) => [r.getAttribute('stroke'), Number(r.getAttribute('rx')) === Math.min(Number(r.getAttribute('height')) / 2, 13.2)])`);
+      assert.ok(labels.length > 0, `${kind} has a line with words`);
+      assert.ok(labels.every(([stroke, round]) => stroke === "none" && round), `${kind}: ${q(labels)}`);
+    }
+    const chart = await shown("xychart", `(d) => [d.querySelector('rect.background').getAttribute('fill'), [...d.querySelectorAll('[class^="line-plot"] > path')].map((p) => [p.getAttribute('stroke'), p.getAttribute('stroke-width'), p.getAttribute('d')])]`);
+    assert.match(chart[0], /^#[0-9a-f]{6}$/i);
+    assert.equal(chart[1].length, 2, "a line and its edge");
+    assert.deepEqual(chart[1][0], [chart[0], "6", chart[1][1][2]], "the edge first, in the chart's ground, along the line");
+    assert.equal(chart[1][1][1], "2.5");
+    assert.notEqual(chart[1][1][0], chart[0]);
+    const slices = await shown("pie", `(d) => [...d.querySelectorAll('path[fill]')].map((p) => p.getAttribute('fill').toLowerCase())`);
+    assert.equal(slices.length, 14);
+    assert.equal(new Set(slices).size, 6, `the app's six, over again: ${q(slices)}`);
+    assert.deepEqual(slices.slice(6, 12), slices.slice(0, 6));
+
     assert.deepEqual(app.requests.filter(outside(app.port)), [], "drawing diagrams asked for nothing outside the app");
     assert.equal(await app.run(`__pillDiagram.frames()`), 1, "one diagram frame, reused");
     assert.deepEqual(await app.run(`__pillDiagram.blocked()`), [], "the frame's policy blocked nothing while ordinary diagrams drew");

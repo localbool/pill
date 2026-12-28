@@ -28,6 +28,9 @@ export const SECURE = [
   "suppressErrorRendering",
   "maxEdges",
   "limits",
+  "measurer",
+  "deterministic",
+  "idPrefix",
   "output",
   "linkSchemes",
   "imageLabels",
@@ -46,12 +49,16 @@ export const SECURE = [
   "darkMode",
   "look",
   "layout",
+  "groupTitlePosition",
 ] as const;
 
 /** The most a diagram's words may run to (Mermaid's own `maxTextSize`): a longer one is not drawn. */
 export const DIAGRAM_MOST = 50_000;
 
-/** The most lines between nodes a diagram may have: one with more is not drawn. */
+/**
+ * The most lines between nodes a diagram may have: one with more is not drawn. It is Mermaid 12's own number, which that
+ * held flowcharts alone to; Mermaid 13 holds a class diagram's relationships and a sequence's messages to it too.
+ */
 export const EDGES_MOST = 500;
 
 /** Markup that loads, runs or embeds something, as a diagram's label could write it. */
