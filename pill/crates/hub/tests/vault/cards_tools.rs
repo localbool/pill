@@ -854,7 +854,8 @@ async fn a_yes_not_used_ends_as_its_link_is_put_out_or_given_a_later_end() {
 /// given a later end without it, and each thread that asked is told: the one
 /// whose change it was in its answer, any other by a message. An agent's change
 /// that leaves the link no longer out, and gives it no password of the
-/// member's, ends nothing; nor does the member's own that leaves its end be.
+/// member's, ends nothing; nor does the member's own that leaves its end be
+/// and hides nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn asks_that_wait_are_withdrawn_as_their_link_is_given_a_later_end() {
     use pill_proto::ask::AskState;
@@ -1051,6 +1052,73 @@ async fn a_yes_not_used_ends_as_the_member_gives_the_link_a_sooner_end() {
             answer(&s, &older, "in_app_only").await;
             wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
         }
+    }
+}
+
+/// Allowed a change while the link's preview was shown, an agent has not used
+/// that yes when the preview is hidden. By the member, in the app: the older
+/// yes shows it no more, named or found for the password set with it, an ask
+/// that waited is withdrawn, and *Keep in-app only* said on that yes since
+/// still takes the link down. By the agent's own change: nothing ends, and the
+/// yes still opens what it allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_not_used_ends_as_the_member_hides_the_links_preview() {
+    use pill_proto::ask::AskState;
+    use pill_proto::cards::CardOgMode;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-older-yes-preview", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    for (by_member, guarded) in [(true, false), (true, true), (false, false)] {
+        let name = format!("by the member {by_member}, guarded {guarded}");
+        let atlas = project(&s, "Atlas").await;
+        let (worker, peer) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&atlas), "Peer").await);
+        let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+        let first = asked(&s, &worker, "card_create", create.clone()).await;
+        answer(&s, &first, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(kept_card(&s, &card).og_mode, CardOgMode::Rich, "{name}: the premise");
+        let older = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
+        if guarded {
+            approve(&s, &older, "allow_once", "another one").await.unwrap();
+        } else {
+            answer(&s, &older, "allow_once").await;
+        }
+        let waiting = asked(&s, &peer, "card_update", json!({ "card": card, "no_expiry": true })).await;
+        // The terms he said yes to, now that the preview is hidden.
+        let shows = json!({ "card": card, "clear_password": true, "hide_preview_metadata": false });
+
+        let hide = json!({ "card": card, "hide_preview_metadata": true });
+        if !by_member {
+            call(&s, &worker, "card_update", hide).await.unwrap();
+            assert_eq!(kept_card(&s, &card).og_mode, CardOgMode::Minimal, "{name}: the premise");
+            assert!(!spent(&s, &older).await && !spent(&s, &waiting).await, "{name}");
+            assert!(ask_row(&s, &waiting).await.state == AskState::Open, "{name}: it still waits");
+            call(&s, &worker, "card_update", merge(shows, json!({ "approval": older }))).await.unwrap();
+            assert_eq!(kept_card(&s, &card).og_mode, CardOgMode::Rich, "{name}: as allowed");
+            continue;
+        }
+        app_read(&s, &member, "cards.share", hide).await.unwrap();
+        let before = kept_card(&s, &card);
+        assert!(is_public(&s, &card) && before.og_mode == CardOgMode::Minimal, "{name}: the premise");
+        assert!(spent(&s, &older).await && spent(&s, &waiting).await, "{name}");
+        assert!(ask_row(&s, &waiting).await.state == AskState::Withdrawn, "{name}");
+        assert!(told_by_hub(&s, &peer, &waiting).await.text.contains("had its preview hidden"), "{name}");
+
+        // Not named, a yes with a password of his is looked for all the same.
+        if guarded {
+            let found = asked(&s, &worker, "card_update", shows.clone()).await;
+            assert_ne!(found, older, "{name}");
+            assert_eq!(kept_card(&s, &card), before, "{name}: found, it shows nothing");
+        }
+        let told = call(&s, &worker, "card_update", merge(shows.clone(), json!({ "approval": older }))).await.unwrap_err();
+        assert!(told.contains("opens nothing any more") && told.contains("had its preview hidden") && told.contains("without `approval`"), "{name}: {told}");
+        assert_eq!(kept_card(&s, &card), before, "{name}: its preview stays hidden");
+
+        clock.advance(1_000);
+        take_back(&s, &older).await;
+        answer(&s, &older, "in_app_only").await;
+        wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
     }
 }
 
