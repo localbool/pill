@@ -19,6 +19,7 @@ import { openPage } from "../settings/oauthCapture";
 import { antigravityPooled, signInOf } from "../settings/harnessAuth";
 import { routingRead } from "../settings/sourcesOn";
 import { buildResendCommand, messageThatOpened, sendResume } from "./moveResume";
+import { onPark, onUnpark, useParked } from "./parked";
 import { droppedHere } from "./pending";
 import type { Turn } from "./blocks";
 import { cardDone, heldVerification, markCard, reconnectedSince, verificationOverAt, verifyStep } from "./verification";
@@ -62,6 +63,16 @@ export default function VerificationCard(props: {
   // The sign-in goes on here while this is drawn: its link does not take the member to Settings, and its return is caught.
   let release: (() => void) | undefined;
   onCleanup(() => release?.());
+  // Out of sight its return is listened for no longer than once the card is gone; back on screen, it is again.
+  const parked = useParked();
+  onPark(parked, () => {
+    release?.();
+    release = undefined;
+  });
+  onUnpark(parked, () => {
+    const name = account();
+    if (signingIn() && name) release ??= holdAccount(name);
+  });
   const link = () => (account() ? links()[account()]?.link : undefined);
   const capture = createMemo(() => accountCapture(account(), link()));
   const finishInSettings = () => go(settingsAt("models", "provider", account()));

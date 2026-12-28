@@ -187,6 +187,9 @@ export interface ThreadWatch {
   stop(): void;
 }
 
+/** The longest a verification nothing listens for yet is held, whatever a hub's clock says: as long as the hub holds one. */
+const VERIFICATION_HELD_MS = 15 * 60_000;
+
 /** What the hub says of an account an open thread's person must verify. Its address is a one-time sign-in: kept in memory alone. */
 export type VerificationRequiredGiven = Omit<VerificationRequiredFrame, "t">;
 
@@ -439,6 +442,8 @@ export class Pill {
   private captureListeners = new Set<(said: OauthCaptureSaid) => void>();
   private verificationListeners = new Set<(required: VerificationRequiredGiven) => void>();
   private verificationClearedListeners = new Set<(thread: string) => void>();
+  /** Those said before anything listened, each thread's last, until it runs out (`holdUnheard`). */
+  private unheard = new Map<string, { frame: VerificationRequiredGiven; timer: ReturnType<typeof setTimeout> }>();
   private storeListeners = new Set<(change: SidebarPageStoreChange) => void>();
   private authListeners = new Set<(change: PageAuthChange) => void>();
   private contractListeners = new Set<(change: ViewContractChange) => void>();
@@ -827,7 +832,10 @@ export class Pill {
         // few, so a phone coming back does not open every thread it went through before the one it shows.
         if (message.status.line !== "open" && was.line === "open") this.kept.threads.trim(THREAD_CACHE_OFFLINE);
         // Signed out: nothing of what was held is kept.
-        if (message.status.signedOut !== undefined && was.signedOut === undefined) for (const kept of Object.values(this.kept)) kept.flush();
+        if (message.status.signedOut !== undefined && was.signedOut === undefined) {
+          for (const kept of Object.values(this.kept)) kept.flush();
+          for (const thread of [...this.unheard.keys()]) this.dropUnheard(thread);
+        }
         this.tellStatus();
         break;
       }
@@ -886,9 +894,11 @@ export class Pill {
         for (const fn of this.signInListeners) fn({ account: message.account, link: message.link, ...(message.code ? { code: message.code } : {}) });
         break;
       case "verification_required":
+        if (!this.verificationListeners.size) this.holdUnheard(message.frame);
         for (const fn of this.verificationListeners) fn({ ...message.frame });
         break;
       case "verification_cleared":
+        this.dropUnheard(message.thread);
         for (const fn of this.verificationClearedListeners) fn(message.thread);
         break;
       case "oauth_capture":
@@ -1728,11 +1738,29 @@ export class Pill {
 
   /**
    * Each account an open thread's person must verify, as the hub says it: when its turn fails, and again as the thread
-   * is opened while it stands. Never kept here.
+   * is opened while it stands. Not kept here once heard: a thread read ahead of being opened is open to the hub before
+   * the screen that listens is there, and the hub says it once, so the first to listen is told what came before it.
    */
   onVerificationRequired(fn: (required: VerificationRequiredGiven) => void): () => void {
     this.verificationListeners.add(fn);
+    for (const [thread, { frame }] of [...this.unheard]) {
+      this.dropUnheard(thread);
+      fn({ ...frame });
+    }
     return () => this.verificationListeners.delete(fn);
+  }
+
+  /** Holds a verification nothing listens for yet, in memory alone, and no longer than its address is good for. */
+  private holdUnheard(frame: VerificationRequiredGiven): void {
+    this.dropUnheard(frame.thread);
+    const left = Math.min(frame.expires_at - Date.now(), VERIFICATION_HELD_MS);
+    if (!(left > 0)) return;
+    this.unheard.set(frame.thread, { frame, timer: setTimeout(() => this.unheard.delete(frame.thread), left) });
+  }
+
+  private dropUnheard(thread: string): void {
+    clearTimeout(this.unheard.get(thread)?.timer);
+    this.unheard.delete(thread);
   }
 
   /** Each open thread whose verification is over. */
@@ -2366,6 +2394,7 @@ export class Pill {
     if (this.quietTimer) clearTimeout(this.quietTimer);
     this.quietTimer = null;
     this.forgetKept();
+    for (const thread of [...this.unheard.keys()]) this.dropUnheard(thread);
     if (!opts.forget) {
       this.post({ op: "stop" });
       return Promise.resolve();

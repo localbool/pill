@@ -218,6 +218,38 @@ test("page: the reader gone is said at once, a thread kept too; a stale watch mo
   void p.pill.stop();
 });
 
+test("page: a verification said of a thread read ahead waits for the first screen that listens, and no longer than it stands", async () => {
+  const said = (thread: string, more: object = {}) => ({ op: "verification_required", frame: { thread, harness: "antigravity", reason: "Verify your account to continue.", verification_url: "https://accounts.google.com/v3/signin/continue?plt=one-time", expires_at: Date.now() + 60_000, ...more } }) as ToPage;
+  const p = page();
+  p.pill.watchThread(A, () => {}, 200, { resting: true });
+  // Said before anything listens: the last of each thread's, never one that is over or ran out.
+  p.deliver(said(A));
+  p.deliver(said(A, { reason: "Once more." }));
+  p.deliver(said(B));
+  p.deliver({ op: "verification_cleared", thread: B });
+  p.deliver(said(thr(3), { expires_at: Date.now() - 1 }));
+  p.deliver(said(thr(4), { expires_at: Date.now() + 20 }));
+  await sleep(60);
+  const got: string[] = [];
+  const stop = p.pill.onVerificationRequired((v) => got.push(`${v.thread} ${v.reason}`));
+  assert.deepEqual(got, [`${A} Once more.`]);
+  // Heard as it is said from then on, and held no more: one who listens later is told of nothing past.
+  p.deliver(said(B));
+  assert.deepEqual(got.slice(1), [`${B} Verify your account to continue.`]);
+  const late: string[] = [];
+  p.pill.onVerificationRequired((v) => late.push(v.thread))();
+  assert.equal(late.length, 0);
+  stop();
+  // Signed out, or stopped: gone.
+  p.deliver(said(A));
+  p.status({ signedOut: "revoked" });
+  const other = page();
+  other.deliver(said(A));
+  void other.pill.stop();
+  for (const { pill } of [p, other]) pill.onVerificationRequired((v) => late.push(v.thread));
+  assert.equal(late.length, 0);
+});
+
 test("page: a thread left away from its live tail is put back there, and not drawn where it was left", async () => {
   const p = page();
   const a = await p.open(A);

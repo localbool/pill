@@ -270,7 +270,7 @@ const VerificationCard = lazy(() => import("./VerificationCard"));
 
 /** The way to verify an account from a failed turn's own notice, where no composer has the card: none for a pool's. */
 function VerifyHere(props: { thread: string }): JSX.Element {
-  const accounts = useRows("account", () => ({ kind: "account" }));
+  const accounts = useSharedRows("account").rows;
   const workspace = useRows("workspace", () => ({ kind: "workspace" }));
   return (
     <Show when={workspace().length > 0 && !antigravityPooled(accounts(), routingRead(workspace()[0]?.routing))}>
