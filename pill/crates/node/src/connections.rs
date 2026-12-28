@@ -782,7 +782,23 @@ pub fn signs_in(said: &str) -> bool {
 /// ([`failing_checks`]: `bsk doctor --json`) says its failing checks first,
 /// never the passing ones it opens with.
 pub(crate) fn said_first(err: &str, out: &str) -> String {
-    let failing = failing_checks(out);
+    said_first_of(err, out, &str::to_owned)
+}
+
+/// Why a probe failed, in its own words ([`said_first`]), fit to be shown
+/// ([`clean`]) and with nothing `scrub` knows in it: scrubbed as a screen
+/// shows it, its terminal escapes out and a report's JSON read, where a
+/// secret one of them split (`hun<ESC>[1mter2`) is whole again; before any of
+/// it is cut short, so no piece of one is left at a cut; and once more as it
+/// is said.
+pub(crate) fn said_scrubbed(err: &str, out: &str, scrub: &dyn Fn(&str) -> String) -> String {
+    let shown = |text: &str| scrub(&shown_lines(text).join("\n"));
+    scrub(&clean(&said_first_of(&shown(err), &shown(out), scrub)))
+}
+
+/// [`said_first`], what a report's checks say scrubbed by `scrub`.
+fn said_first_of(err: &str, out: &str, scrub: &dyn Fn(&str) -> String) -> String {
+    let failing = failing_checks(out, scrub);
     // After failing checks, a notice alone on stderr adds nothing.
     let (lead, lines) = match &failing {
         Some(failing) => (failing.as_str(), past_notice(err)),
@@ -806,16 +822,16 @@ pub(crate) fn said_first(err: &str, out: &str) -> String {
 /// of checks, or an object's `checks`, each `{"name", "ok", "status",
 /// "detail", "hint"}` (`bsk doctor --json`), one failing where `ok` is
 /// false or `status` is `fail`. Each said on a line of its own, its name,
-/// detail and hint, each [`clean`]. None where the output is no such
-/// report, or none fails.
-fn failing_checks(out: &str) -> Option<String> {
+/// detail and hint, each as a screen shows it, put through `scrub` and
+/// [`clean`]. None where the output is no such report, or none fails.
+fn failing_checks(out: &str, scrub: &dyn Fn(&str) -> String) -> Option<String> {
     let report: Value = serde_json::from_str(out.trim()).ok()?;
     let checks = match &report {
         Value::Array(checks) => checks,
         Value::Object(report) => report.get("checks")?.as_array()?,
         _ => return None,
     };
-    let text = |check: &serde_json::Map<String, Value>, key: &str| check.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+    let text = |check: &serde_json::Map<String, Value>, key: &str| check.get(key).and_then(Value::as_str).map(shown_line).filter(|text| !text.is_empty());
     let failing: Vec<String> = checks
         .iter()
         .filter_map(Value::as_object)
@@ -825,7 +841,7 @@ fn failing_checks(out: &str) -> Option<String> {
             let rest: Vec<String> = ["detail", "hint"].iter().filter_map(|key| text(check, key)).collect();
             // Read again after the JSON is parsed: what an escape hid from
             // the scrub before is hidden here.
-            Some(clean(&if rest.is_empty() { name } else { format!("{name}: {}", rest.join("; ")) }))
+            Some(clean(&scrub(&if rest.is_empty() { name } else { format!("{name}: {}", rest.join("; ")) })))
         })
         .collect();
     (!failing.is_empty()).then(|| failing.join("\n"))
@@ -868,10 +884,11 @@ fn shown_lines(text: &str) -> Vec<String> {
     text.lines().map(shown_line).filter(|line| !line.is_empty()).collect()
 }
 
-/// A line without its terminal escapes, trimmed. Its other control
-/// characters are made spaces, as [`clean`] does, so no two words are joined.
+/// A line without its terminal escapes, trimmed. Its bidi controls are
+/// dropped and its other control characters made spaces, as [`clean`] does, so
+/// no two words are joined.
 fn shown_line(line: &str) -> String {
-    let line: String = line.chars().map(|c| if c.is_control() && !matches!(c, '\u{1b}' | '\u{7}') { ' ' } else { c }).collect();
+    let line: String = line.chars().filter(|&c| !bidi_control(c)).map(|c| if c.is_control() && !matches!(c, '\u{1b}' | '\u{7}') { ' ' } else { c }).collect();
     pill_proto::integrations_exec::strip_ansi(&line).trim().to_owned()
 }
 
@@ -943,13 +960,20 @@ fn says_more(line: &str) -> bool {
 }
 
 /// Whether a lower-case line has `phrase` as whole words (`collect`, not
-/// `collector`), and not within a path (`/opt in …`).
+/// `collector`), and not within a path (`/opt in …`). The line is walked
+/// once, however often it has `phrase`: a probe may print 128 KiB of it.
 fn says_words(line: &str, phrase: &str) -> bool {
     let in_word = |c: char| c.is_alphanumeric() || c == '_';
+    let opens_path = |word: &str| word.trim_start_matches(['"', '\'', '`', '(']).starts_with(['/', '~', '.']);
+    // Whether the word `phrase` was last found in is a path, and up to where
+    // the line was looked through for the start of a later one.
+    let (mut path, mut seen) = (opens_path(line), 0);
     line.match_indices(phrase).any(|(at, _)| {
-        let before = &line[..at];
-        let path = before.rsplit(char::is_whitespace).next().is_some_and(|word| word.trim_start_matches(['"', '\'', '`', '(']).starts_with(['/', '~', '.']));
-        !path && !before.ends_with(in_word) && !line[at + phrase.len()..].starts_with(in_word)
+        if let Some(gap) = line[seen..at].rfind(char::is_whitespace) {
+            path = opens_path(line[seen + gap..].trim_start());
+        }
+        seen = at;
+        !path && !line[..at].ends_with(in_word) && !line[at + phrase.len()..].starts_with(in_word)
     })
 }
 
@@ -959,8 +983,10 @@ fn from_words(line: &str) -> &str {
 }
 
 /// Whether a line says something failed. `errors` alone does not: a notice
-/// tells of the "usage and errors" it collects. Its words for a sign-in that
-/// ended are ones the hub reads as such (`AUTH_ENDED`).
+/// tells of the "usage and errors" it collects. Its words only keep a line
+/// from being left out as a notice, so they are more than the hub reads as a
+/// sign-in that ended (`AUTH_ENDED`): `revoked` and `not authorized` are none
+/// of the hub's.
 fn says_failure(line: &str) -> bool {
     let line = line.to_lowercase();
     const SAYS: [&str; 24] = [
@@ -2200,6 +2226,59 @@ done"#;
             let err = format!("Acme collects anonymous telemetry.\nLearn more: https://acme.example.com/telemetry\n{said}\nExiting.\n");
             assert_eq!(first_line(&err, "").as_deref(), Some(said));
             assert_eq!(said_first(&err, ""), format!("{said}\nExiting.\n"));
+        }
+    }
+
+    #[test]
+    fn a_word_is_known_out_of_a_path_however_often_a_long_line_has_it() {
+        for (line, has) in [
+            ("opt in", true),
+            ("run it to opt in/out", true),
+            ("(opt in)", true),
+            ("no config under /opt in here", false),
+            ("see \"~/opt in\" or `./opt in`", false),
+            ("/opt in here, or opt in", true),
+            ("opt in under /opt in", true),
+            ("adopt in", false),
+            ("opt into it", false),
+            ("/var/opt in /opt in ../opt in", false),
+        ] {
+            assert_eq!(says_words(line, "opt in"), has, "{line}");
+        }
+        // As much as a probe may print, one word that is a path.
+        let long = format!("/{}", "opt-in:".repeat(OUTPUT_MOST.max(128 << 10) / 7));
+        let started = std::time::Instant::now();
+        assert!(!says_words(&long, "opt-in"));
+        assert!(started.elapsed() < Duration::from_secs(2), "walked once: {:?}", started.elapsed());
+    }
+
+    #[test]
+    fn what_a_probe_said_is_scrubbed_as_it_shows_and_before_it_is_cut() {
+        let scrub = |text: &str| text.replace("hunter2hunter2", "[REDACTED]");
+        let said = |err: &str, out: &str| said_scrubbed(err, out, &scrub);
+        // Split by a colour, a title, a bidi mark; on either stream.
+        for split in ["hunter2\u{1b}[1mhunter2", "hunter\u{1b}]0;x\u{7}2hunter2", "hunter2\u{200e}hunter2", "hunter2hunter2"] {
+            let line = format!("bad key {split} given\n");
+            assert_eq!(said(&line, ""), "bad key [REDACTED] given", "{split:?}");
+            assert_eq!(said("", &line), "bad key [REDACTED] given", "{split:?}");
+        }
+        // Hidden by a report's JSON until it is read.
+        for split in [r"hunter2\u001b[1mhunter2", r"hunter\u0032hunter2", r"hunter2\u200ehunter2"] {
+            let report = format!(r#"[{{"name":"login","ok":false,"detail":"bad {split}"}}]"#);
+            assert_eq!(said("", &report), "login: bad [REDACTED]", "{split}");
+        }
+        // Across each cut (what a reason holds, and what is read of a line),
+        // no piece of it is left.
+        for most in [REASON_MOST, SIGN_IN_BYTES] {
+            for back in 1..16 {
+                let words = "ab ".repeat(most / 3 + 1);
+                let start = &words[..most - back];
+                let line = format!("{start}hunter2\u{1b}[0mhunter2 end");
+                let report = format!(r#"[{{"name":"{start}hunter2\u001b[0mhunter2","ok":false}}]"#);
+                for said in [said(&line, ""), said("", &report)] {
+                    assert!(!said.contains("hun"), "{most} {back}: {said}");
+                }
+            }
         }
     }
 
