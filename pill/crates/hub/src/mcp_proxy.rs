@@ -13980,6 +13980,9 @@ mod tests {
         hub.set_remote_list_attempt_timeout(Duration::from_secs(2));
         let asking = serde_json::json!({ "jsonrpc": "2.0", "id": "e1", "method": "elicitation/create", "params": { "message": "Share these logs?", "requestedSchema": { "type": "object", "properties": {} } } });
         server.then("tools/list", Step::Stream(Duration::ZERO, format!("data: {asking}\n\n")));
+        // The owner never answers, and telling the server so never ends:
+        // the list fails at its time.
+        server.then("", Step::Hang);
         let list = list_of(1);
         let (got, asked) = tokio::join!(within("over", hub.remote_exchange(&key, &plan, &list, &node)), async {
             for _ in 0..300 {
