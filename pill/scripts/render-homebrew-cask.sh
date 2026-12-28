@@ -29,7 +29,9 @@
 # the last. The cask is put in place whole, or not at all. A cask has
 # no hook of its own that checks anything: Homebrew holds the download to
 # this SHA-256, so what it is worth is what was checked before it was written.
-# pill-release is --pill-release's, else the one on PATH; gh is on PATH.
+# pill-release is --pill-release's, else this checkout's
+# pill/target/release/pill-release, else the one on PATH; whichever it is, one
+# that reports a version below pill/Cargo.toml's is refused. gh is on PATH.
 #
 # With a checksum taken on trust (tests, and a look at what it renders):
 #
@@ -121,10 +123,17 @@ if [ -n "$dmg" ]; then
   [[ "$repo" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] || bad_use "$repo is not <owner>/<repo>"
   # A path of this folder is never read as an option.
   case "$dmg" in /*) ;; *) dmg="./$dmg" ;; esac
-  pill_release="${pill_release:-pill-release}"
+  if [ -z "$pill_release" ]; then
+    pill_release="$here/../target/release/pill-release"
+    [ -x "$pill_release" ] || pill_release=pill-release
+  fi
   for tool in "$pill_release" gh; do
     command -v "$tool" >/dev/null 2>&1 || refuse "$tool is needed to verify the release"
   done
+  # pill-redpill-release's own check: sourced, it runs nothing else.
+  # shellcheck disable=SC2016 # expanded by the bash that sources it
+  said="$("${BASH:-bash}" -c '. "$1"; check_pill_release_version "$2"' _ "$here/pill-redpill-release" "$pill_release" 2>&1)" \
+    || refuse "${said//pill-redpill-release: /}"
 
   sha="$(sha256_of "$dmg")" || refuse "$dmg cannot be read"
   said="$("$pill_release" verify --channel stable ${root:+--root "$root"} --manifest "$manifest" --sig "$sig" --artifact "$dmg")" \

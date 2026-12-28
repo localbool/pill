@@ -260,15 +260,22 @@ grep -qF 'version "1.2.3-rc.1"' "$tmp/out" && ok "cask: the pre-release is its v
 # vouch for. Each a stand-in here, logging what it was asked: pill-release
 # answers as the real one does, for the version, commit and SHA-256 in
 # $cv/version, $cv/commit and $cv/sha256, and either refuses while
-# $cv/<name>-refuses is there, or runs $cv/<name>-does as it answers.
+# $cv/<name>-refuses is there, or runs $cv/<name>-does as it answers. Its
+# --version, not logged, is what $cv/says-version holds, else this checkout's.
+# The renderer is a copy, in a checkout with no pill-release built.
 cv="$tmp/cask-verified"
-mkdir -p "$cv/bin" "$cv/out"
+mkdir -p "$cv/bin" "$cv/out" "$cv/pill/scripts" "$cv/pill/packaging"
+cp "$cask" "$here/pill-redpill-release" "$cv/pill/scripts/"
+cp -R "$pill/packaging/homebrew" "$cv/pill/packaging/"
+cp "$pill/Cargo.toml" "$cv/pill/"
+cv_checkout="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$pill/Cargo.toml" | head -n 1)"
 cv_dmg="$cv/Pill-v1.2.3-macos-universal.dmg"
 printf 'the disk image' >"$cv_dmg"
 cv_sha="$(if command -v sha256sum >/dev/null 2>&1; then sha256sum "$cv_dmg"; else shasum -a 256 "$cv_dmg"; fi | cut -d' ' -f1)"
 for f in manifest.json manifest.json.sig root.json bundle.json; do echo x >"$cv/$f"; done
 cat >"$cv/bin/pill-release" <<FAKE
 #!/bin/sh
+[ "\$*" != --version ] || { cat "$cv/says-version" 2>/dev/null || echo "pill-release $cv_checkout"; exit 0; }
 echo "pill-release \$*" >>"$cv/calls"
 [ ! -e "$cv/pill-release-refuses" ] || { echo "pill-release: does not verify" >&2; exit 1; }
 [ ! -e "$cv/pill-release-does" ] || . "$cv/pill-release-does"
@@ -284,7 +291,7 @@ FAKE
 chmod 755 "$cv/bin/pill-release" "$cv/bin/gh"
 cv_run() { # <more arguments...>: a verified render of the disk image
   : >"$cv/calls"; rm -f "$cv/out/pill.rb"
-  env PATH="$cv/bin:$PATH" "$bash_bin" "$cask" --dmg "$cv_dmg" --manifest "$cv/manifest.json" --sig "$cv/manifest.json.sig" --out "$cv/out/pill.rb" "$@"
+  env PATH="$cv/bin:$PATH" "$bash_bin" "$cv/pill/scripts/render-homebrew-cask.sh" --dmg "$cv_dmg" --manifest "$cv/manifest.json" --sig "$cv/manifest.json.sig" --out "$cv/out/pill.rb" "$@"
 }
 cv_none() { [ ! -e "$cv/out/pill.rb" ] && ok "  ... no cask is written" || bad "  ... a cask was written"; }
 cv_calls() { # <what> <line...>: exactly what the two were asked, in order
@@ -383,6 +390,28 @@ echo 1.2.3 >"$cv/version"
 cp "$cv_dmg" "$cv/Pill-v1.2.3-linux-x86_64.AppImage"
 exits "cask, verified: another of the release's files" 1 cv_run --dmg "$cv/Pill-v1.2.3-linux-x86_64.AppImage"; cv_none
 exits "cask, verified: no pill-release" 1 cv_run --pill-release "$cv/none"; cv_none
+# Which pill-release: one of this checkout's version or later, this checkout's
+# own before PATH's, and --pill-release's before both.
+for old in "pill-release 0.0.9" "pill-release unknown" ""; do
+  echo "$old" >"$cv/says-version"
+  exits "cask, verified: a pill-release whose --version is '$old'" 1 cv_run; cv_none
+  grep -qF "$cv_checkout (pill/Cargo.toml)" "$tmp/err" && grep -qF "cd pill && cargo build --release --locked -p pill-release" "$tmp/err" && ok "  ... said, and the fix" || bad "  ... $(cat "$tmp/err")"
+  exits "  ... given as --pill-release" 1 cv_run --pill-release "$cv/bin/pill-release"; cv_none
+  [ ! -s "$cv/calls" ] && ok "  ... and nothing was asked" || bad "  ... $(cat "$cv/calls")"
+done
+echo "pill-release 999.0.0" >"$cv/says-version"
+check "cask, verified: a later pill-release" cv_run
+mkdir -p "$cv/pill/target/release"
+printf '#!/bin/sh\n[ "$*" != --version ] || { echo "pill-release %s"; exit 0; }\necho "checkout $*" >>"%s/calls"\nexit 1\n' "$cv_checkout" "$cv" >"$cv/pill/target/release/pill-release"
+chmod 755 "$cv/pill/target/release/pill-release"
+exits "cask, verified: this checkout's pill-release before PATH's" 1 cv_run; cv_none
+[ "$(cut -d' ' -f1 "$cv/calls" | sort -u)" = checkout ] && ok "  ... it alone is asked" || bad "  ... $(cat "$cv/calls")"
+check "  ... --pill-release's before it" cv_run --pill-release "$cv/bin/pill-release"
+! grep -q '^checkout' "$cv/calls" && ok "  ... it is not asked" || bad "  ... $(cat "$cv/calls")"
+echo "pill-release 0.0.9" >"$cv/says-version"
+exits "  ... an older one on PATH is no matter" 1 cv_run; cv_none
+[ "$(cut -d' ' -f1 "$cv/calls" | sort -u)" = checkout ] && ok "  ... it alone is asked" || bad "  ... $(cat "$cv/calls")"
+rm -r "$cv/says-version" "$cv/pill/target"
 exits "cask, verified: with --sha256" 2 cv_run --sha256 "$sha"; cv_none
 exits "cask, verified: with --sums" 2 cv_run --sums "$tmp/SHA256SUMS"; cv_none
 exits "cask, verified: a short commit" 2 cv_run --commit 0123456; cv_none
