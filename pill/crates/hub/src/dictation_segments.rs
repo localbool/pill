@@ -352,7 +352,7 @@ impl WavLayout {
     /// format says nothing of it.
     pub fn seconds(&self) -> Option<f64> {
         let a_second = f64::from(self.rate) * f64::from(self.channels) * f64::from(self.bits) / 8.0;
-        (a_second > 0.0).then(|| self.data_len as f64 / a_second)
+        (a_second > 0.0).then_some(self.data_len as f64 / a_second)
     }
 
     /// How many bytes one sample is, where the hub reads it itself: integer

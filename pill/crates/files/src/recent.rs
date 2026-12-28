@@ -199,6 +199,15 @@ impl ThreadCache {
         }
     }
 
+    /// The node's watcher lost changes: every thread's folder is looked at
+    /// again on its next use, and the folders are listed again.
+    pub fn mark_all_dirty(&self) {
+        for kept in self.kept().values_mut() {
+            kept.dirty = true;
+        }
+        *self.order() = None;
+    }
+
     /// The thread a path inside one's folder is in.
     pub fn thread_of(&self, path: &Path) -> Option<String> {
         let rest = path.strip_prefix(&self.root).ok()?;
@@ -586,6 +595,10 @@ mod tests {
         // The watcher said so: looked at again.
         cache.mark_dirty(A);
         assert_eq!(cache.scan(A, PER_THREAD_SCAN).unwrap().entries.len(), 2);
+        // Changes lost, whose is not known: looked at again too.
+        touch(&dir.join(A).join("three.md"), "x", 0);
+        cache.mark_all_dirty();
+        assert_eq!(cache.scan(A, PER_THREAD_SCAN).unwrap().entries.len(), 3);
         assert_eq!(cache.thread_of(&dir.join(A).join("two.md")).as_deref(), Some(A));
         assert_eq!(cache.thread_of(&dir.join("not-a-thread").join("x")), None);
         // No thread's folder: none.

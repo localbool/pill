@@ -1804,7 +1804,7 @@ shipped by pill.dev.
 ## libgit2 and LibXDiff (compiled into the engine and `pill-node`)
 
 The engine (`crates/engine`) and every `pill-node` compile in
-[libgit2](https://libgit2.org) 1.9.7, reached through `fff-search` 0.11.0 →
+[libgit2](https://libgit2.org) 1.9.7, reached through `fff-search` 0.12.1 →
 `git2` 0.21 (feature `vendored-libgit2`) → `libgit2-sys` 0.18.8+1.9.7. It is
 statically linked, unmodified, into `pill-node` in every release tarball and in
 the desktop app.

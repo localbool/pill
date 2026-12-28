@@ -139,7 +139,7 @@ impl WatchdogConfig {
     ) -> Self {
         let read = |key: &str| env(key).and_then(|v| parse_bound(&v));
         let idle_env = idle_env_first
-            .and_then(&read)
+            .and_then(read)
             .or_else(|| read(TURN_SILENCE_ENV));
         let first_env = read(FIRST_PROGRESS_ENV);
         let stalled_env = read(STALLED_ENV);

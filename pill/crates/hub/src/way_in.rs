@@ -14099,8 +14099,7 @@ mod future_sizes {
         assert!(over.is_empty(), "{}", over.join("; "));
     }
 
-    // Each beside what rust-toolchain.toml's compiler (1.100.1) made of it,
-    // unoptimised, when last set.
+    // Each beside what rustc 1.100.1 made of it, unoptimised, when last set.
     const APPLY_NOW_UNBOXED: usize = 3 * 1024; // 2456
     const BESIDE_UNBOXED: usize = 3 * 1024; // 2672
     const FINISH_APPROVED_UNBOXED: usize = 1536; // 1392

@@ -15,6 +15,9 @@
 //!   its folder and that folder's direct children (notify's own rule);
 //! - pathless events (inotify queue overflow → rescan) reach every registration,
 //!   since an overflow loses events for all of them;
+//! - a rescan that names a path (FSEvents: "look at this folder and all below
+//!   it again") reaches the registrations that cover the path and those at or
+//!   under it, no others;
 //! - dropping the [`FsWatch`] handle stops delivery immediately and releases the
 //!   OS watch once no other registration needs it.
 //!
@@ -27,10 +30,12 @@
 //! thread ([`BATCH_QUIET`] of quiet, at most [`BATCH_MAX`]) and applied in one
 //! pass, so a boot or a burst of entries is one reconcile, not one per path.
 //!
-//! **Restart gaps.** notify 7's FSEvents backend stops the stream, joins its
-//! thread and starts a new stream (from "now" — the event id is not settable)
-//! on *every* `watch`/`unwatch`, so each change drops events for every other
-//! path for that moment. While a pass changes the main watcher, the hub runs
+//! **Restart gaps.** notify's FSEvents backend stops the stream, joins its
+//! thread and starts a new one when a `watch`/`unwatch` changes the stream's
+//! roots. notify 7 started it from "now", dropping every other path's events
+//! for that moment; notify 9 resumes from the last event id, so the bridge
+//! below is a second cover, and may deliver an event twice (callers
+//! debounce). While a pass changes the main watcher, the hub runs
 //! a temporary *bridge* stream on the surviving paths' common ancestor, started
 //! before the first restart and stopped after the last: the surviving paths
 //! stay covered throughout and nothing needs re-capturing. If the bridge cannot
@@ -95,6 +100,14 @@ impl Registration {
     fn covers(&self, path: &Path) -> bool {
         path.starts_with(&self.path)
             && (self.recursive || path == self.path || path.parent() == Some(self.path.as_path()))
+    }
+
+    /// Whether `event` is this registration's to hear.
+    fn hears(&self, event: &notify::Event) -> bool {
+        event.paths.is_empty()
+            || event.paths.iter().any(|path| {
+                self.covers(path) || (event.need_rescan() && self.path.starts_with(path))
+            })
     }
 }
 
@@ -556,7 +569,7 @@ fn dispatch(routes: &Mutex<Routes>, event: &notify::Event) {
     let handlers: Vec<Handler> = lock(routes)
         .regs
         .values()
-        .filter(|reg| event.paths.is_empty() || event.paths.iter().any(|path| reg.covers(path)))
+        .filter(|reg| reg.hears(event))
         .map(|reg| reg.handler.clone())
         .collect();
     for handler in handlers {
@@ -693,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn events_route_by_path_and_pathless_events_broadcast() {
+    fn events_route_by_path_rescans_by_their_folder_and_pathless_events_broadcast() {
         let routes = Mutex::new(Routes::default());
         let hits = Arc::new(Mutex::new(Vec::<&'static str>::new()));
         for (id, (name, path, recursive)) in [
@@ -724,7 +737,29 @@ mod tests {
         got.sort();
         assert_eq!(got, vec!["b", "flat"]); // `/r/b` is a direct child of `/r`
         dispatch(&routes, &notify::Event::new(notify::EventKind::Other));
-        assert_eq!(lock(&hits).len(), 3, "a rescan reaches every registration");
+        assert_eq!(
+            std::mem::take(&mut *lock(&hits)).len(),
+            3,
+            "a pathless event reaches every registration"
+        );
+        // A rescan names the folder to look at again, with all below it.
+        let rescan = |path: &str| {
+            dispatch(&routes, &rescan_event().add_path(PathBuf::from(path)));
+            let mut got = std::mem::take(&mut *lock(&hits));
+            got.sort();
+            got
+        };
+        assert_eq!(rescan("/r"), vec!["a", "b", "flat"], "those under it too");
+        assert_eq!(rescan("/"), vec!["a", "b", "flat"], "a folder above all");
+        assert_eq!(rescan("/r/a/target"), vec!["a"], "one busy checkout alone");
+        assert_eq!(rescan("/r/a"), vec!["a", "flat"], "a direct child of `/r`");
+        assert!(rescan("/elsewhere").is_empty());
+        assert!(rescan("/r/a-sibling/x").is_empty());
+        // Only a rescan reaches down: a plain event above says nothing here.
+        dispatch(&routes, &event("/"));
+        assert!(lock(&hits).is_empty());
+        dispatch(&routes, &rescan_event());
+        assert_eq!(lock(&hits).len(), 3, "a pathless rescan reaches all");
     }
 
     /// End to end through one real watcher: two folders, each event reaches

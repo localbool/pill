@@ -86,8 +86,8 @@ keeps its own license. pill/docs/licenses.md has the full inventory. In short:
 - Most are under MIT, Apache-2.0 or both. Others are under BSD-2-Clause,
   BSD-3-Clause, ISC, Zlib, 0BSD, CC0-1.0, BSL-1.0, Unicode-3.0, bzip2-1.0.6
   and CDLA-Permissive-2.0 (webpki-roots, the Mozilla CA list).
-- A few unmodified crates are under the Mozilla Public License 2.0: im,
-  sized-chunks and bitmaps (through loro, in the engine), option-ext (through
+- A few unmodified crates are under the Mozilla Public License 2.0: imbl
+  and imbl-sized-chunks (through loro, in the engine), option-ext (through
   dirs), and cssparser, cssparser-macros, selectors and dtoa-short (through
   Tauri, in the desktop app). Their source is available, unchanged, from
   crates.io at the versions in the lock files.

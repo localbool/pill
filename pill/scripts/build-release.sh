@@ -826,12 +826,13 @@ for t in ${build_targets[@]+"${build_targets[@]}"}; do
       exit 1
     fi
   done
-  # pill/Cargo.toml uses lto=false: CGU=16 is bit-for-bit reproducible on
-  # rustc 1.100.1 (verified identical SHA-256 across independent checkouts)
-  # and keeps pill-hub peak RSS at ~9.4-10.5 GiB instead of >16 GiB OOM on
-  # public 16 GB Linux runners at CGU=1. Cap Linux builds at 2 jobs so
-  # pill-hub never shares 16 GB RAM with 3 peers. pill-node (lto="thin",
-  # below) keeps CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$codegen_units (1).
+  # pill/Cargo.toml uses lto=false: CGU=16 was bit-for-bit reproducible on
+  # rustc 1.100.1 (identical SHA-256 across independent checkouts; not
+  # checked again on 1.101.0) and keeps pill-hub peak RSS at ~9.4-10.5 GiB
+  # instead of >16 GiB OOM on public 16 GB Linux runners at CGU=1. Cap Linux
+  # builds at 2 jobs so pill-hub never shares 16 GB RAM with 3 peers.
+  # pill-node (lto="thin", below) keeps
+  # CARGO_PROFILE_RELEASE_CODEGEN_UNITS=$codegen_units (1).
   (
     export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
     if [ "$os" = linux ]; then
