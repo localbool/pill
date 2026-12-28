@@ -16,16 +16,18 @@ import type { LineOptions } from "../src/line.js";
 import { NoDisk } from "../src/disk.js";
 import { Engine } from "../src/engine.js";
 import type { EngineOptions } from "../src/engine.js";
-import { FEATURES, SLOW_LINK_TUNING, VERSION } from "../src/frames.js";
+import { CUA_FRAME_DEFERRAL, FEATURES, LIVE_SCREEN_THREADS_MOST, SLOW_LINK_TUNING, VERSION } from "../src/frames.js";
 import { MultiLine } from "../src/multiline.js";
 import type { MultiLineOptions } from "../src/multiline.js";
+import type { Port } from "../src/client.js";
+import { Pill } from "../src/client.js";
 import type { LowBandwidth, Status, ToPage } from "../src/protocol.js";
 import { RECEIPT_FROM } from "../src/pace.js";
 import { RELAY_DIAL_MOST } from "../src/relay.js";
 import { directRoute, relayRoute } from "../src/routes.js";
 import type { LastRoute } from "../src/routes.js";
 
-type Said = { t: string; n?: number; low_bandwidth?: boolean; features?: string[] };
+type Said = { t: string; n?: number; low_bandwidth?: boolean; defer_live_screens?: boolean; live_screen_threads?: string[]; thread?: string; features?: string[] };
 
 interface Fake {
   url: string;
@@ -556,6 +558,163 @@ test("ways that come to a line open already on a slow relay go by what was measu
       assert.ok(kept()!.rttMs! > 300);
     });
   }
+});
+
+// -------------------------------------------------------- live screens
+
+const BOTH = [SLOW_LINK_TUNING, CUA_FRAME_DEFERRAL];
+const ONE = "thr_01JD0000000000000000000001";
+const TWO = "thr_01JD0000000000000000000002";
+const SESSION = "ise_01JD0000000000000000000001";
+
+/** An engine on a slow relay whose hub has `features`, ONE and TWO on screen; `pages`, what it told the page. */
+async function screensOn(t: TestContext, features = BOTH) {
+  const pages: ToPage[] = [];
+  const told: Status[] = [];
+  const on = await engineOn(t, 1_000, { post: (m) => void (pages.push(m), m.op === "status" && told.push(m.status)) }, features);
+  let id = 1;
+  const show = (thread: string) => {
+    const sub = id++;
+    on.engine.handle({ op: "sub", sub, what: { thread } });
+    return () => on.engine.handle({ op: "unsub", sub });
+  };
+  const hides = { [ONE]: show(ONE), [TWO]: show(TWO) };
+  /** Every `pace` of a line, without its `t`. */
+  const said = (ws = on.made.at(-1)!) => ws.sent.filter((f) => f.t === "pace").map(({ t: _t, ...rest }) => rest);
+  const screens = (thread: string) => pages.filter((m) => m.op === "live_screen" && m.thread === thread).at(-1) as Extract<ToPage, { op: "live_screen" }> | undefined;
+  return { ...on, pages, last: () => told.at(-1)!, show, hides, said, screens, hear: (frame: object) => (on.made.at(-1)!.hear(frame), settle()) };
+}
+
+const held = (thread_id: string, seq: number, more: object = {}) => ({ t: "live_screen_held", thread_id, seq, timestamp_ms: 1, active_app: "Safari", ...more });
+const picture = (thread_id: string, seq: number) => ({ t: "cua_pip", thread_id, seq, timestamp_ms: 1, mime_type: "image/png", width: 1, height: 1, data_base64: "AA==" });
+
+test("nothing is said of live screens until the page asks, and then only on a slow link", async (t) => {
+  assert.ok(FEATURES.includes(CUA_FRAME_DEFERRAL));
+  const { engine, said, last } = await screensOn(t);
+  assert.deepEqual(said(), [{ low_bandwidth: true }], "slow alone asks for nothing");
+  assert.equal(last().liveScreensDeferred, undefined);
+  engine.handle({ op: "defer_live_screens", defer: true });
+  engine.setDeferLiveScreens(true);
+  assert.deepEqual(said().slice(1), [{ low_bandwidth: true, defer_live_screens: true }], "once");
+  assert.equal(last().liveScreensDeferred, true);
+  engine.setLowBandwidth("off");
+  assert.deepEqual(said().at(-1), { low_bandwidth: false });
+  assert.equal(last().liveScreensDeferred, undefined);
+  engine.setLowBandwidth("on");
+  assert.deepEqual(said().at(-1), { low_bandwidth: true, defer_live_screens: true });
+  engine.setDeferLiveScreens(false);
+  assert.deepEqual(said().at(-1), { low_bandwidth: true });
+});
+
+test("a hub that did not say `cua_frame_deferral` is never sent its fields, on this line or the next", async (t) => {
+  for (const features of [[SLOW_LINK_TUNING], [CUA_FRAME_DEFERRAL], []]) {
+    await t.test(features.join() || "neither", async (t) => {
+      const { engine, made, redial, last } = await screensOn(t, features);
+      engine.setDeferLiveScreens(true);
+      engine.allowLiveScreen(ONE, true);
+      assert.equal(last().liveScreensDeferred, undefined);
+      await redial(1_000, features);
+      for (const ws of made) for (const f of ws.sent) assert.ok(!("defer_live_screens" in f) && !("live_screen_threads" in f), JSON.stringify(f));
+    });
+  }
+});
+
+test("a thread's live screen is asked for while it is on screen, and no longer", async (t) => {
+  const { engine, made, said, screens, hides, show } = await screensOn(t);
+  engine.setDeferLiveScreens(true);
+  engine.handle({ op: "live_screen", thread: ONE, allow: true });
+  engine.allowLiveScreen(ONE, true);
+  assert.deepEqual(said().at(-1), { low_bandwidth: true, defer_live_screens: true, live_screen_threads: [ONE] });
+  assert.equal(screens(ONE)?.allowed, true);
+  engine.allowLiveScreen(TWO, true);
+  assert.deepEqual(said().at(-1)!.live_screen_threads, [ONE, TWO]);
+  engine.allowLiveScreen(TWO, false);
+  assert.deepEqual(said().at(-1)!.live_screen_threads, [ONE]);
+  const before = said().length;
+  engine.allowLiveScreen("thr_01JD0000000000000000000009", true);
+  engine.allowLiveScreen("thr_bad", true);
+  assert.equal(said().length, before, "only of a thread on screen");
+  // Its last view gone, the asking goes with it: opened again, it is held back again.
+  const again = show(ONE);
+  hides[ONE]!();
+  assert.equal(screens(ONE)?.allowed, true, "another view of it is left");
+  again();
+  assert.deepEqual(made.at(-1)!.sent.slice(-2).map((f) => f.t), ["close", "pace"]);
+  assert.equal(said().at(-1)!.live_screen_threads, undefined);
+  assert.equal(screens(ONE)?.allowed, false);
+  show(ONE);
+  assert.equal(said().at(-1)!.live_screen_threads, undefined);
+});
+
+test("no more threads are asked for than a hub reads: the first asked for makes way", async (t) => {
+  const { engine, said, show, screens } = await screensOn(t);
+  engine.setDeferLiveScreens(true);
+  const threads = Array.from({ length: LIVE_SCREEN_THREADS_MOST + 1 }, (_, n) => `thr_01JD00000000000000000001${String(n).padStart(2, "0")}`);
+  for (const thread of threads) {
+    show(thread);
+    engine.allowLiveScreen(thread, true);
+  }
+  assert.deepEqual(said().at(-1)!.live_screen_threads, threads.slice(1));
+  assert.equal(screens(threads[0]!)?.allowed, false, "and the page is told");
+});
+
+test("a new line is told right after its hello, ahead of the threads it opens; one gone back to an older hub is not told after", async (t) => {
+  const { engine, made, redial, said, last } = await screensOn(t);
+  engine.setDeferLiveScreens(true);
+  engine.allowLiveScreen(TWO, true);
+  await redial(1_000, BOTH);
+  const sent = made.at(-1)!.sent;
+  assert.deepEqual(sent.slice(0, 2).map((f) => f.t), ["hello", "pace"]);
+  assert.equal(sent[0]!.low_bandwidth, true);
+  assert.deepEqual(said(), [{ low_bandwidth: true, defer_live_screens: true, live_screen_threads: [TWO] }], "once, whole");
+  assert.ok(sent.findIndex((f) => f.t === "open") > 1);
+  // Updated back to a hub that cannot: it held nothing, and is told so plainly.
+  await redial(1_000, [SLOW_LINK_TUNING]);
+  assert.deepEqual(said().at(-1), { low_bandwidth: true });
+  assert.equal(last().liveScreensDeferred, undefined);
+  await redial(1_000, [SLOW_LINK_TUNING]);
+  assert.deepEqual(said(), []);
+});
+
+test("what a held screen shows stands until its picture comes, each screen's its own", async (t) => {
+  const { engine, hear, screens, pages, hides } = await screensOn(t);
+  engine.setDeferLiveScreens(true);
+  await hear(held(ONE, 1));
+  await hear(held(ONE, 4, { active_app: "Mail", last_action_label: "Typed" }));
+  await hear({ t: "live_screen_held", thread_id: ONE, session_id: SESSION, seq: 9, timestamp_ms: 1, url: "https://example.com/" });
+  await hear(held("thr_01JD0000000000000000000009", 1));
+  assert.deepEqual(screens(ONE)?.held.map((h) => [h.session_id, h.seq, h.active_app, h.url]), [[undefined, 4, "Mail", undefined], [SESSION, 9, undefined, "https://example.com/"]]);
+  assert.equal(screens("thr_01JD0000000000000000000009"), undefined, "not on screen here");
+  assert.ok(!pages.some((m) => m.op === "cua_pip" || m.op === "integration_pip"), "never as a picture with none in it");
+  await hear(picture(ONE, 4));
+  assert.deepEqual(screens(ONE)?.held.map((h) => h.session_id), [SESSION], "the same number is its picture");
+  hides[ONE]!();
+  assert.deepEqual(screens(ONE)?.held, []);
+});
+
+test("the page reads how a thread's live screens stand, and asks", () => {
+  const posted: unknown[] = [];
+  let hear: (event: MessageEvent) => void = () => {};
+  const port: Port = { postMessage: (m) => void posted.push(m), addEventListener: (_type, listener) => void (hear = listener) };
+  const pill = new Pill(port);
+  const say = (m: object) => hear({ data: m } as MessageEvent);
+  const moved: string[] = [];
+  const off = pill.onLiveScreen((thread) => moved.push(thread));
+  assert.deepEqual(pill.liveScreen(ONE), { deferred: false, allowed: false, held: [] });
+  say({ op: "status", status: { ...pill.status, liveScreensDeferred: true } });
+  assert.deepEqual(pill.liveScreen(ONE), { deferred: true, allowed: false, held: [] });
+  const { t: _t, ...one } = held(ONE, 1);
+  say({ op: "live_screen", thread: ONE, allowed: false, held: [one] });
+  assert.deepEqual(pill.liveScreen(ONE), { deferred: true, allowed: false, held: [one] });
+  pill.setDeferLiveScreens(true);
+  pill.allowLiveScreen(ONE, true);
+  say({ op: "live_screen", thread: ONE, allowed: true, held: [one] });
+  assert.deepEqual(pill.liveScreen(ONE), { deferred: false, allowed: true, held: [one] }, "asked for, its picture on its way");
+  say({ op: "live_screen", thread: ONE, allowed: false, held: [] });
+  off();
+  say({ op: "live_screen", thread: TWO, allowed: true, held: [] });
+  assert.deepEqual(moved, [ONE, ONE, ONE]);
+  assert.deepEqual(posted.filter((m) => /live_screen/.test((m as { op: string }).op)), [{ op: "defer_live_screens", defer: true }, { op: "live_screen", thread: ONE, allow: true }]);
 });
 
 test("a dial through a relay is given both its answers' time", () => {

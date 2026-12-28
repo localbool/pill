@@ -32,9 +32,13 @@ struct FeedClient {
 
 impl FeedClient {
     async fn dial(address: &str, token: &str) -> FeedClient {
+        FeedClient::dial_with(address, token, &[]).await
+    }
+
+    async fn dial_with(address: &str, token: &str, features: &[&str]) -> FeedClient {
         let (line, _) = tokio_tungstenite::connect_async(format!("ws://{address}")).await.expect("the feed's port");
         let mut client = FeedClient { line };
-        client.say(json!({ "t": "hello", "token": token })).await;
+        client.say(json!({ "t": "hello", "token": token, "features": features })).await;
         client
     }
 
@@ -265,6 +269,31 @@ async fn a_nodes_computer_use_is_set_ordered_and_its_live_pictures_reach_only_th
     })
     .await;
     assert_eq!(seen_on_b, [(b_id.clone(), 1)], "never thread A's");
+
+    // On a slow link, a screen from before it could ask for a held picture is
+    // sent each; one that asks for them to be held back is told what they
+    // show, and has the newest at once when it asks for the thread's.
+    let slow = |defer: bool, shown: &[&ThreadId]| json!({ "t": "pace", "low_bandwidth": true, "defer_live_screens": defer, "live_screen_threads": shown });
+    let features = ["slow_link_tuning", "cua_frame_deferral"];
+    let mut older = FeedClient::dial_with(&address, &token, &features[..1]).await;
+    let mut deferring = FeedClient::dial_with(&address, &token, &features).await;
+    older.say(json!({ "t": "pace", "low_bandwidth": true })).await;
+    deferring.say(slow(true, &[])).await;
+    older.open(&a_id).await;
+    deferring.open(&a_id).await;
+    mac.send(&pip(&a_id, 2)).await;
+    let live = |frame: &FeedFrame| match frame {
+        FeedFrame::CuaPip(p) => Some(("picture", p.seq, p.active_app.clone())),
+        FeedFrame::LiveScreenHeld(h) => Some(("words", h.seq, h.active_app.clone())),
+        _ => None,
+    };
+    let app = Some("Safari".to_string());
+    assert_eq!(older.until("an older screen's picture", live).await, ("picture", 2, app.clone()));
+    assert_eq!(deferring.until("what a held picture shows", live).await, ("words", 2, app.clone()));
+    deferring.say(slow(true, &[&a_id])).await;
+    assert_eq!(deferring.until("the picture asked for", live).await, ("picture", 2, app.clone()));
+    mac.send(&pip(&a_id, 3)).await;
+    assert_eq!(deferring.until("the next", live).await, ("picture", 3, app));
 
     // Nothing of it is kept: the thread's list has no picture in it.
     let list = client.list(&a);

@@ -13,7 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_proto::client::{
     join, Behind, BoardChanged, BoardFrame, BoardGap, Bye, ByeWhy, CaughtUp, ClientFrame, CommandFrame, DeliverablesChanged, DetailReply, DetailRequest, Done, Failed, FeedFrame, FilesGot, SettingsGot,
     GetRequest, Got, Have, Health, HealthFrame, Hello, PageRead, PageRequest, PictureRead, Part, Piece, Pieces as PiecesFrame, Refused, Wanted, Warm, Welcome,
-    CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, FEED_VERSION, OTHER_ITEM_COUNTS_FEATURE, SLOW_LINK_TUNING_FEATURE, WORKING_SET_FEATURE,
+    CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, CUA_FRAME_DEFERRAL_FEATURE, FEED_VERSION, LiveScreenHeld, OTHER_ITEM_COUNTS_FEATURE, SLOW_LINK_TUNING_FEATURE, WORKING_SET_FEATURE,
 };
 use pill_proto::vault::{guarded_command, told_once_command, wipe_bytes, wipe_json, WipedIntake};
 use pill_proto::version::{intersect_features, negotiate, Range};
@@ -29,7 +29,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, pack, read_client, CodecError, Packing, Unread};
-use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits, Slow};
+use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits, ScreenPicture, Slow};
 use crate::mirror::{
     change_json, collection_of, given_to, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
     ThreadsPageFilters, Tier, WorkingSet, WORKING_SET_NOTICES_MOST,
@@ -791,49 +791,68 @@ impl Feed {
         conns.iter().filter(|conn| conn.push_kept(bytes.clone())).count()
     }
 
-    /// One live picture of the desktop an open thread drives with computer
-    /// use, for the lines that have that thread on screen
-    /// ([`ClientFrame::Open`](pill_proto::client::ClientFrame::Open)) and
-    /// no other. Kept nowhere: a line that opens the thread later waits for
-    /// the next. A line with no room for it is passed over. Returns how
-    /// many lines it went to.
     /// Whether a client has `thread` open now: a computer-use node takes
     /// live frames only of threads someone watches.
     pub fn watching(&self, thread: &ThreadId) -> bool {
         self.inner.tails.get(thread).is_some_and(|tail| !tail.open_conns().is_empty())
     }
 
+    /// One live picture of the desktop an open thread drives with computer
+    /// use, for the lines that have that thread on screen
+    /// ([`ClientFrame::Open`](pill_proto::client::ClientFrame::Open)) and
+    /// no other. A line that opens the thread later waits for the next. A
+    /// line with no room for it is passed over. One on a slow link that
+    /// asked for it ([`CUA_FRAME_DEFERRAL_FEATURE`]) is told in words what
+    /// it shows, and the newest is held in memory for that line alone, until
+    /// it asks for it or closes the thread; it is kept nowhere else. Returns
+    /// how many lines the picture went to.
     pub fn cua_pip(&self, frame: &pill_proto::cua::CuaPipFrameEvent) -> usize {
-        let Some(tail) = self.inner.tails.get(&frame.thread_id) else {
+        self.screen("", LiveScreenHeld::from(frame), frame.data_base64.len(), || FeedFrame::CuaPip(frame.clone()))
+    }
+
+    /// A live picture of `slot` (empty for computer use, an integration
+    /// session's id) that shows what `words` say, to the lines that have
+    /// its thread open; or the words, to one it is held back from.
+    fn screen(&self, slot: &str, words: LiveScreenHeld, size: usize, frame: impl FnOnce() -> FeedFrame) -> usize {
+        let thread = words.thread_id.clone();
+        let Some(tail) = self.inner.tails.get(&thread) else {
             return 0;
         };
         let conns = tail.open_conns();
         if conns.is_empty() {
             return 0;
         }
-        let bytes = self.inner.frame(&FeedFrame::CuaPip(frame.clone()));
-        conns.iter().filter(|conn| conn.push_pip(&frame.thread_id, bytes.clone())).count()
+        let picture = ScreenPicture { frame: Arc::new(frame()), size };
+        let hold = |conn: &Conn| conn.hold_screen(&thread, slot, &picture, &words, || self.inner.frame(&FeedFrame::LiveScreenHeld(words.clone())));
+        // Packed once, and only if a line takes it.
+        let mut packed: Option<Bytes> = None;
+        let mut went = 0;
+        for conn in &conns {
+            if hold(conn) {
+                continue;
+            }
+            let bytes = packed.get_or_insert_with(|| self.inner.frame(&picture.frame)).clone();
+            if conn.push_screen(&thread, slot, bytes) {
+                went += 1;
+            } else {
+                // Held back since it was looked at, if it is now.
+                hold(conn);
+            }
+        }
+        went
     }
 
     /// One live frame of a metered integration session (NI-P4), for the
     /// lines that have its thread on screen and no other, as
-    /// [`Feed::cua_pip`]: kept nowhere, passed over by a line with no room.
+    /// [`Feed::cua_pip`]: passed over by a line with no room, and held back
+    /// from one that asked for that.
     /// A session of no thread goes to none. Returns how many lines it went
     /// to.
     pub fn integration_pip(&self, frame: &pill_proto::IntegrationPipFrameEvent) -> usize {
-        let Some(thread) = frame.thread_id.as_ref() else {
+        let Some(words) = frame.held() else {
             return 0;
         };
-        let Some(tail) = self.inner.tails.get(thread) else {
-            return 0;
-        };
-        let conns = tail.open_conns();
-        if conns.is_empty() {
-            return 0;
-        }
-        let bytes = self.inner.frame(&FeedFrame::IntegrationPip(frame.clone()));
-        let slot = frame.session_id.as_str();
-        conns.iter().filter(|conn| conn.push_pip_slot(thread, slot, bytes.clone())).count()
+        self.screen(frame.session_id.as_str(), words, frame.data_base64.len(), || FeedFrame::IntegrationPip(frame.clone()))
     }
 
     /// A running cloud browser's whole live view, as it arrives or changes
@@ -2207,7 +2226,7 @@ async fn write<S>(
                     Counts::add(&counts.piece_frames, 1);
                     Counts::add(&counts.piece_bytes, size);
                 }
-                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Deliverables | Kind::Pip { .. } | Kind::Last { .. } | Kind::Terminal => {
+                Kind::Kept | Kind::CaughtUp | Kind::Board { .. } | Kind::Deliverables | Kind::Pip { .. } | Kind::ScreenHeld { .. } | Kind::Last { .. } | Kind::Terminal => {
                     Counts::add(&counts.other_frames, 1);
                     Counts::add(&counts.other_bytes, size);
                 }
@@ -2853,7 +2872,16 @@ async fn handle(
         }
         // Only from a line that agreed it: never answered.
         ClientFrame::Pace(_) if !conn.has_feature(SLOW_LINK_TUNING_FEATURE) => {}
-        ClientFrame::Pace(said) => pace(inner, conn, session, tasks, said.low_bandwidth),
+        ClientFrame::Pace(said) => {
+            // Live pictures are held back only on a slow line whose client
+            // asked for it: any other is sent them as ever.
+            let deferring = said.low_bandwidth && said.defer_live_screens && conn.has_feature(CUA_FRAME_DEFERRAL_FEATURE);
+            let released = conn.set_screens(deferring, said.live_screen_threads);
+            pace(inner, conn, session, tasks, said.low_bandwidth);
+            for released in released {
+                conn.push_released(&released, inner.frame(&released.picture.frame));
+            }
+        }
         ClientFrame::Ping(ping) => {
             conn.push_kept(inner.frame(&FeedFrame::Pong(ping)));
         }
@@ -2933,6 +2961,7 @@ async fn handle(
         ClientFrame::Close(close) => {
             let let_go = {
                 let mut state = conn.lock();
+                state.forget_screens(&close.thread);
                 match state.threads.get_mut(&close.thread) {
                     Some(cursor) => {
                         cursor.wanted = false;

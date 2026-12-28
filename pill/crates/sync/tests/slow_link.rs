@@ -17,7 +17,7 @@ fn agreed(token: &str) -> Hello {
 }
 
 fn pace(low_bandwidth: bool) -> ClientFrame {
-    ClientFrame::Pace(Pace { low_bandwidth })
+    ClientFrame::Pace(Pace { low_bandwidth, ..Pace::default() })
 }
 
 /// Batches 10 ms apart, gathered for 300 ms on a slow line. Nothing is kept

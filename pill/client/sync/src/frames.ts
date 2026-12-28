@@ -146,7 +146,16 @@ export const SLOW_LINK_TUNING = "slow_link_tuning";
  * `entities.resolve`. One that did not say so refuses a message that names one, so none is offered there.
  */
 export const VIEW_REF = "view_ref";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF];
+/**
+ * The feature a hub says when it can hold back the live pictures of screens (`cua_pip`, `integration_pip`) from a line on
+ * a slow link: only once its client asks for that (`Pace.defer_live_screens`), and then it says what they show in words
+ * (`live_screen_held`) until the client asks for a thread's (`Pace.live_screen_threads`). Asked only of a hub whose
+ * welcome said this and `slow_link_tuning`.
+ */
+export const CUA_FRAME_DEFERRAL = "cua_frame_deferral";
+/** The most threads a line may ask the live pictures of while the rest are held back (`Pace.live_screen_threads`). */
+export const LIVE_SCREEN_THREADS_MOST = 16;
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -596,7 +605,14 @@ export interface Expect { row: RowRef; rev: Rev }
 export interface Cmd { t: "cmd"; id: string; name: string; args: Json; expect?: Expect[] }
 export interface Ping { t: "ping"; n: number }
 /** Whether the line is on a slow link now, to a hub that said `slow_link_tuning`: never answered. */
-export interface Pace { t: "pace"; low_bandwidth: boolean }
+export interface Pace {
+  t: "pace";
+  low_bandwidth: boolean;
+  /** While on a slow link, live pictures of screens are held back and said in words. Only to a hub that said `cua_frame_deferral`. */
+  defer_live_screens?: boolean;
+  /** The open threads whose pictures are sent all the same: all of them, each time. Only with `defer_live_screens`. */
+  live_screen_threads?: string[];
+}
 /**
  * The board on screen (`board.sub`), or none: while it is, the hub pushes the messages that change in `scope`
  * (`*`, `dev/`, `dev/hub`) as `board_frame`s, resuming after the seq `after` and, with `rev` (the revision of the
@@ -1052,6 +1068,16 @@ export interface CuaPipFrame {
   t: "cua_pip"; thread_id: string; seq: number; timestamp_ms: number; mime_type: string; width: number; height: number;
   data_base64: string; active_app?: string; last_action_label?: string; cursor?: Json;
 }
+/**
+ * A live screen of an open thread whose pictures the hub holds back from this line (`pill_proto::client::LiveScreenHeld`):
+ * what the newest shows, in words. `session_id`: the metered session whose screen it is; none, the desktop the thread
+ * drives. `seq` is the held picture's own: it comes with that number once asked for.
+ */
+export interface LiveScreenHeldFrame {
+  t: "live_screen_held"; thread_id: string; session_id?: string; seq: number; timestamp_ms: Millis;
+  active_app?: string; last_action_label?: string; url?: string;
+}
+export type LiveScreenHeld = Omit<LiveScreenHeldFrame, "t">;
 /** What a metered integration session is (`pill_proto::integration_sessions::IntegrationSessionKind`); open, for a newer one's. */
 export type IntegrationSessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock";
 export type IntegrationSessionState = "active" | "stopping" | "stopped" | "reaped" | "teardown_failed";
@@ -1108,7 +1134,7 @@ export type HubFrame =
   | Welcome | Rows | CaughtUp | Behind | Done | Refused | Pieces | OnePiece | Warm | DetailReply | Got | FilesGot | PageRead | PictureRead | SettingsGot
   | Failed
   | Pong | Bye | HealthFrame | SignInLink | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | DeliverablesChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
-  | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
+  | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | LiveScreenHeldFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
   | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | TerminalClipboardGot | Unknown;
 
 // ------------------------------------------------------------ reading, writing
@@ -1126,7 +1152,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "no_outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url"],
   cmd: ["id", "name", "args", "expect"],
   ping: ["n"],
-  pace: ["low_bandwidth"],
+  pace: ["low_bandwidth", "defer_live_screens", "live_screen_threads"],
   board: ["project", "scope", "after", "rev"],
   deliverables: ["watch", "project"],
   focus: ["focused", "surface"],
@@ -1178,6 +1204,7 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   harness_sign_in: ["req", "harness", "nodes"],
   harness_updates: ["req", "harness", "nodes"],
   cua_pip: ["thread_id", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "active_app", "last_action_label", "cursor"],
+  live_screen_held: ["thread_id", "session_id", "seq", "timestamp_ms", "active_app", "last_action_label", "url"],
   integration_pip: ["session_id", "thread_id", "kind", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "last_action_label", "url"],
   integration_session_frames: ["req", "session_id", "frames", "live_url", "live_url_seq"],
   integration_session_live_url: ["session_id", "thread_id", "seq", "live_url"],

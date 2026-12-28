@@ -245,7 +245,7 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::ClientFrame, "register_push", ClientTransport, "this device's push token and key, kept sealed: an agent notifies with `notify_user`", &["notify_user"]),
     entry(Surface::ClientFrame, "unregister_push", ClientTransport, "this device takes no more pushes", &[]),
     entry(Surface::ClientFrame, "secret_intake", RawSecret, "a one-use intake link's own form, the secret typed in: no device's line, no agent's", &["secret_intake_link"]),
-    entry(Surface::ClientFrame, "pace", ClientTransport, "whether the screen's line is on a slow link now: how the feed gathers and packs what it sends that screen, never what it may send", &[]),
+    entry(Surface::ClientFrame, "pace", ClientTransport, "whether the screen's line is on a slow link now: how the feed gathers and packs what it sends that screen, and which live pictures it holds back at the screen's own word, never what it may send", &[]),
     entry(Surface::ClientFrame, "unknown", ClientTransport, "a frame from a newer client this hub does not know: ignored, no capability at all", &[]),
     // ------------------------------------------------------ kinds of row
     entry(Surface::RowKind, "integration_session", CoveredAlias, "a metered session as the member's chip and strip show it: a thread asks the integration itself how its own stands", &["integration_exec"]),
