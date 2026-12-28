@@ -7,8 +7,8 @@ The brand already says it: every stroke is a pill, one capsule, one dose of red.
 | Folder | What it holds |
 | --- | --- |
 | `hallmarks/` | Seven masters: Hive, Outcome, Inbox, Deliverable, Vault, Sandbox, Wiki |
-| `ui/` | 112 line icons on the same law |
-| `glyphs/` | 33 bare signs: arrows, chevrons, letters, dots |
+| `ui/` | 116 line icons on the same law |
+| `glyphs/` | 34 bare signs: arrows, chevrons, letters, dots |
 | `editor/` | 88 icons of the PDF, Docs, Sheets and Slides editors, the data grids and the tapbacks |
 | `editions/` | Built from the masters: `tone`, `signal-on-dark`, `signal-on-light` |
 | `inventory/` | Every icon Pill drew before the system (`INVENTORY.md`, `icons.json`), the first round's drawings the proof sheet compares with, the maps from master to symbol, `foreign-symbols.json`: the 14 drawings in the sprite that are not Pill's, each by its id and its drawing, `outside-sprite.json`: what may be drawn outside the sprite, and why; and `icon-weights.json`: the few line weights a stylesheet may set for itself, and why |
