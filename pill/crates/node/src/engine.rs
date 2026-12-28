@@ -588,6 +588,14 @@ impl Engine {
         self.runtime.core().doc_host.open_local(chat).unwrap().doc().queue_command(&entry).unwrap();
     }
 
+    /// [`Self::chat_row`] as the disk has it: what a crash now leaves.
+    #[cfg(test)]
+    pub(crate) fn saved_chat_row(&self, chat: &str) -> Option<zeron_proto::Chat> {
+        let (base, chain, tail) = self.runtime.core().doc_host.store().load_row_deltas(zeron_doc::REGISTRY_DOC_ID).unwrap()?;
+        let (saved, _) = zeron_doc::RegistryDoc::from_saved(&base, &chain, &tail, "a-reader").unwrap();
+        saved.read_chats().unwrap().into_iter().find(|row| row.id == chat)
+    }
+
     /// The harness, sandbox and access a thread's chat is set to in the
     /// engine, by the engine's own names (`claude-code`, `read-only`,
     /// `full-access`, …). None for a chat the engine does not hold, or one
@@ -633,12 +641,14 @@ impl Engine {
     /// journal with the markers beside it, as the engine's own delete does
     /// (without reaching other chats). For a thread that was removed, or a
     /// chat its thread has left for good as it is purged. A step that fails
-    /// is said and the others still run.
+    /// is said and the others still run. Its row is gone from the disk as
+    /// this returns ([`Self::save_rows`]).
     pub fn delete_chat(&self, chat: &str) {
         let core = self.runtime.core();
         if let Err(err) = core.workspace.delete_chat(chat) {
             tracing::warn!(%chat, error = %err, "a chat could not be deleted from the engine");
         }
+        self.save_rows(chat);
         core.doc_host.purge_chat(chat);
         core.sessions.discard_journal(chat);
     }
@@ -672,10 +682,22 @@ impl Engine {
     /// [`Self::purge_chat_doc`]. The row's title stays: a thread's chat is
     /// named by the node with the thread's own title (a helper's, taken from
     /// its task, is the hub's name for it too), and the engine would name an
-    /// untitled one after the next message.
+    /// untitled one after the next message. It is off the disk too as this
+    /// returns ([`Self::save_rows`]).
     pub fn forget_message_preview(&self, chat: &str) {
         if let Err(err) = self.runtime.core().workspace.forget_message_preview(chat) {
             tracing::warn!(%chat, error = %err, "the start of a chat's last message could not be taken off its row");
+        }
+        self.save_rows(chat);
+    }
+
+    /// Save the engine's chat rows at once, `chat`'s just blanked or deleted:
+    /// its doc's removal is on disk at once, and the purge then counts as
+    /// done, so a crash before the engine's own save, up to a second later,
+    /// would bring back what the row said with nothing left to take it.
+    pub(crate) fn save_rows(&self, chat: &str) {
+        if let Err(err) = self.runtime.core().workspace.save_now() {
+            tracing::warn!(%chat, error = %err, "a chat's changed row could not be saved at once: the engine's next save has it");
         }
     }
 

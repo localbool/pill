@@ -1629,6 +1629,14 @@ impl WorkspaceHost {
         self.inner.save_compacted();
     }
 
+    /// Save what was written now, not [`SNAPSHOT_DEBOUNCE_MS`] later: for a
+    /// caller about to say something is gone, which a crash meanwhile would
+    /// bring back. As small as a debounced save (a row delta, mostly). After
+    /// an error the debounced save still tries.
+    pub fn save_now(&self) -> Result<(), EngineError> {
+        self.inner.persist(false).map(drop)
+    }
+
     /// Shutdown: stamp our `lastSeenAt` (the only periodic-ish row write besides
     /// boot) and flush the snapshot.
     pub fn shutdown(&self) {
@@ -2506,6 +2514,58 @@ mod tests {
             on_disk().spaces.iter().find(|space| space.id == "kept").unwrap().name.as_deref(),
             Some("Renamed")
         );
+    }
+
+    /// What was taken off a chat's row, or the row itself, is off the disk
+    /// once `save_now` returns: a crash right after brings neither back. The
+    /// clock is paused and never let on, so no debounced save runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_crash_after_save_now_brings_back_no_preview_and_no_deleted_chat() {
+        use super::*;
+        let dir = tempfile::tempdir().unwrap();
+        let host = WorkspaceHost::open(
+            Arc::new(DocsStore::open(dir.path()).unwrap()),
+            WorkspaceHostConfig {
+                device_id: "test-device".into(),
+                device_name: "Test device".into(),
+                platform: "macos".into(),
+                org_id: "test-org".into(),
+                user_id: "test-user".into(),
+                edge: None,
+                local_only: true,
+            },
+        )
+        .unwrap();
+        let on_disk = |chat: &str| {
+            let store = DocsStore::open(dir.path()).unwrap();
+            let chats = load_registry(&store, "test-device")
+                .unwrap()
+                .unwrap()
+                .read_chats()
+                .unwrap();
+            chats.into_iter().find(|row| row.id == chat)
+        };
+        host.note_message("kept", "what was said");
+        host.note_message("left", "what was said");
+        host.save_now().unwrap();
+        for chat in ["kept", "left"] {
+            assert_eq!(
+                on_disk(chat).unwrap().last_message_preview.as_deref(),
+                Some("what was said")
+            );
+        }
+
+        assert!(host.forget_message_preview("kept").unwrap());
+        assert!(host.delete_chat("left").unwrap());
+        assert!(
+            on_disk("left").is_some(),
+            "the debounced save alone has not run"
+        );
+        host.save_now().unwrap();
+        let kept = on_disk("kept").expect("its row stays");
+        assert_eq!(kept.last_message_preview, None);
+        assert!(kept.last_message_at.is_some());
+        assert!(on_disk("left").is_none());
     }
 
     /// Row deltas don't wait on disk indefinitely: once the registry has
