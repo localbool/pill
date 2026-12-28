@@ -11,7 +11,6 @@
   "about": "Deploys services, reads build and runtime logs, and manages variables, domains and attached databases.",
   "tags": ["railway", "deploy", "hosting", "paas", "databases", "logs", "services", "env-vars"],
   "setup_url": "https://railway.com/account/tokens",
-  "setup_note": "Browser sign-in and an API token both act as your Railway account.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",

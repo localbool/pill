@@ -25,7 +25,6 @@
     "scaling"
   ],
   "setup_url": "https://dashboard.heroku.com/account/applications",
-  "setup_note": "Browser sign-in and an API token both act as your Heroku account.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",

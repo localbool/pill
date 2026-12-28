@@ -288,7 +288,7 @@ test("the guide: an address that is not safe is never a link, and its step keeps
   const page = { setupUrl: "https://example.com", setupStepItems: [] };
   assert.equal(S.guided(page), false);
   assert.equal(S.guided({ ...page, plugin: true }), true);
-  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id).sort(), ["aws", "cloudflare", "emails", "gitlab", "microsoft-365"], "every other built-in has guidance");
+  assert.deepEqual(CAT.filter((e) => !S.guided(e)).map((e) => e.id).sort(), ["aws", "cloudflare", "emails", "gitlab", "heroku", "microsoft-365", "netlify", "railway", "sanity"], "every other built-in has guidance");
 });
 
 test("a plugin whose page is all it says gets no empty guide where its form links to that page", () => {
@@ -322,7 +322,7 @@ test("a plugin whose page is all it says gets no empty guide where its form link
 test("built-ins whose ways each say their own setup have no line over them all (#75467)", () => {
   // Read from the manifest: vdirsyncer is held back from the catalog until its hub offers it (`STAGED_BUILT_INS`).
   const shipped = (id) => C.toEntry(BUNDLED_MANIFESTS.find((m) => m.folder === id));
-  for (const id of ["aws", "cloudflare", "gitlab", "microsoft-365"]) {
+  for (const id of ["aws", "cloudflare", "gitlab", "heroku", "microsoft-365", "netlify", "railway"]) {
     const e = shipped(id);
     assert.equal(e.setupNote, undefined, id);
     assert.equal(S.guided(e), false, `${id}: no Setup section on its page`);
@@ -341,6 +341,24 @@ test("built-ins whose ways each say their own setup have no line over them all (
   assert.match(key.create_note, /IAM user scoped/);
   assert.equal(key.hint, undefined);
   assert.match(waysOf(byId("gitlab"))[0].fields[0].hint, /own GitLab/);
+  // Whose access a token has is said at the token.
+  for (const [id, says] of [["netlify", /^Acts as your Netlify user/], ["railway", /^Acts as your Railway account/]]) assert.match(waysOf(shipped(id)).find((w) => w.id === "api_token").secrets[0].hint, says);
+  // These two keep their line: each way reaches different organizations, which is what the choice is about.
+  for (const [id, one] of [["flyctl", /org-scoped deploy token works in one/], ["planetscale", /service token works in one/]]) {
+    assert.match(shipped(id).setupNote, /^Browser sign-in works in all your organizations\./, id);
+    assert.match(shipped(id).setupNote, one);
+  }
+});
+
+test("Sanity says where its token is made once: beside the link, not over the form or again under the field", () => {
+  const e = byId("sanity");
+  assert.equal(e.setupNote, undefined);
+  assert.equal(S.guided(e), false, "no Setup section on its page");
+  const [token] = waysOf(e)[0].secrets;
+  assert.match(token.create_note, /under API, Tokens, choose Add API token/);
+  assert.equal(token.hint, undefined);
+  // The role to give it is said for each level, so no line has to name one.
+  assert.deepEqual(token.permissions, { read_only: ["Viewer"], standard: ["Editor"], admin: ["Editor"] });
 });
 
 test("Email's ways guide themselves, and a recommendation never stands over a guide: one panel at most (#57499)", () => {

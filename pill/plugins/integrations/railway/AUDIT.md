@@ -116,7 +116,7 @@ Named in `safety_notes`: `up`/`deploy`/`redeploy`/`restart`, `down`, `delete` (p
   `src/config.rs#L220` (`RAILWAY_API_TOKEN_ENV`), after the project-scoped `RAILWAY_TOKEN` (`#L216`). `test_args` stays
   `whoami --json`.
 - Triggers: `deploys.failed` was removed then; `deploys.status_changed` took its place (see [Triggers](#triggers)).
-- `setup_note` names Pill as the product.
+- No `setup_note`: the token's own hint says whose access it has.
 - Verification (commit `3c070a770`, on top of `39ef832b1`): in a clean cloud sandbox, the manifest validated against the Draft 2020-12 schema (python-jsonschema and ajv strict) and every pinned file was downloaded again (0 SHA-256 mismatches). A second sandbox run checked `from_json` + `check(None, true)` (passes) and `check(None, false)` (refused); the runner refused every blocked entry bare, behind flags, with a flag between its words and in upper case, refused every attack command found in review, and ran one normal call and `test_args` unblocked.
 
 ## Sign-in sheet (2026-12-14)

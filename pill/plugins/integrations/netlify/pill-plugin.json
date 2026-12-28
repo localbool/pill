@@ -11,7 +11,6 @@
   "about": "Deploys or rolls back a site, lists sites and deploys, and manages environment variables.",
   "tags": ["netlify", "deploy", "hosting", "jamstack", "functions", "env-vars", "sites", "websites", "forms", "rollback"],
   "setup_url": "https://app.netlify.com/user/applications#personal-access-tokens",
-  "setup_note": "Browser sign-in and an API token both act as your Netlify user.",
   "category": "software_cloud",
   "subcategory": "app_hosting",
   "tier": "open_source_cli",

@@ -131,7 +131,7 @@ Named in `safety_notes`: production deploys and deploy restore/rollback, `sites:
 - macOS profiles: on macOS the global config path ignores XDG, so every profile shares
   `~/Library/Preferences/netlify/config.json`. The profile's token in `NETLIFY_AUTH_TOKEN` is what keeps profiles apart; a
   safety note tells agents never to run commands that write global config. On Linux each profile's `config.json` is its own.
-- `setup_note` says "Pill".
+- No `setup_note`: the token's own hint says whose access it has.
 - Verification (commit `3c070a770`, against the manifest schema and checks at `39ef832b1`): in a clean cloud sandbox, the manifest validated against the Draft 2020-12 schema (python-jsonschema and ajv strict) and every pinned file was re-downloaded (0 SHA-256 mismatches). A second sandbox run confirmed that Pill's `from_json` + `check(None, true)` passes and `check(None, false)` refuses, that every blocked entry is refused bare, behind flags, with a flag between its words and upper-case, that every attack command found in review is refused, and that one normal call and `test_args` run unblocked.
 
 ## Further hardening

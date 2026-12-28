@@ -23,7 +23,6 @@
     "studio"
   ],
   "setup_url": "https://www.sanity.io/manage",
-  "setup_note": "In the project's API settings, add a token with the access it needs (Viewer for reading).",
   "category": "business_finance",
   "subcategory": "marketing_web_customers",
   "tier": "open_source_cli",
@@ -187,8 +186,7 @@
           "admin": [
             "Editor"
           ]
-        },
-        "hint": "Project, API, Tokens, Add API token."
+        }
       }
     ],
     "test_args": [
