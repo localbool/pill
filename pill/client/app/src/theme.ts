@@ -2,6 +2,7 @@
 // one (`?mode=paper` is Light, `?mode=ink` Dark), as the tests and shared links do; the CSS reads `data-mode`.
 
 import { createSignal } from "solid-js";
+import { contrast } from "./appearance/color";
 import { wordsBy } from "./kit/wordsBy";
 import { getPlatform, isConnectOnly } from "./platform";
 import { type Mode, type Theme, resolveMode, shownThemeFor } from "./themeChoice";
@@ -57,7 +58,7 @@ function syncNative(m: Mode) {
   if (!isConnectOnly()) return;
   const follows = followsSystem();
   void getPlatform()
-    .appearance?.setMode(m, follows, grounds?.[m], grounds ?? undefined)
+    .appearance?.setMode(follows ? m : wordsMode(m), follows, grounds?.[m], grounds ?? undefined)
     .then(() => {
       // iOS unpinning its style may change the device's scheme with no `change`: a picker's System reads it either way.
       syncDeviceMode();
@@ -93,6 +94,13 @@ let grounds: Readonly<Record<Mode, string>> | null = keptGrounds();
 /** The page's ground in `m`: what the chrome around it is drawn in. */
 export const groundOf = (m: Mode): string => (grounds ?? THEME_COLOR)[m];
 
+/**
+ * The mode the system's own words over the page's ground are drawn for (a phone's clock and battery, a window's title):
+ * the page's, but where a theme of the member's own has a ground they would not read on (a dark page for its Light), the
+ * other. The page moves its own text there by the same measure (`appearance/palettes.ts` `wholeCustom`).
+ */
+const wordsMode = (m: Mode): Mode => (contrast(m === "paper" ? "#000000" : "#FFFFFF", groundOf(m)) >= 3 ? m : m === "paper" ? "ink" : "paper");
+
 /** Takes a palette's grounds, or null for Pill Default's: the title bar and the native window follow at once. */
 export function setGrounds(next: Readonly<Record<Mode, string>> | null): void {
   if (next?.ink === grounds?.ink && next?.paper === grounds?.paper) return;
@@ -102,8 +110,8 @@ export function setGrounds(next: Readonly<Record<Mode, string>> | null): void {
   syncDesktop();
 }
 
-/** The desktop app's windows (the main one and every pop-out): their title bars take the theme chosen, on the page's ground. */
-const syncDesktop = (): void => syncDesktopWindowTheme(chosen, groundOf(shown));
+/** The desktop app's windows (the main one and every pop-out): their title bars on the page's ground, their words as they read on it. */
+const syncDesktop = (): void => syncDesktopWindowTheme(followsSystem() ? "system" : wordsMode(shown) === "paper" ? "light" : "dark", groundOf(shown));
 
 /** Called before the page takes on another mode: `main.tsx` has every transition held for that frame. */
 let beforeMode: () => void = () => {};

@@ -187,8 +187,11 @@ test("UX-10 syncThemeColor: every theme-color meta, one made where the page has 
 });
 
 const DUSK = { ink: "#1E1E2E", paper: "#EFF1F5" };
-/** A page's snapshot of a palette, as `appearance/apply.ts` keeps it for `boot-guard.js`. */
+/** A page's snapshot of a palette's two grounds alone, in the shape `appearance/apply.ts` keeps for `boot-guard.js`. */
 const snapshot = (dark, light) => ({ "pill.appearance.boot": JSON.stringify({ v: 1, attrs: {}, vars: {}, look: { dark: { "--u-ground": dark }, light: { "--u-ground": light } } }) });
+const [APPLY, PALETTES, DEVICE] = await loadMany(["appearance/apply", "appearance/palettes", "appearance/device"]);
+/** The snapshot itself, as the app writes it: `theme.ts` reads it by hand, so a version or a key moved there fails here. */
+const written = (palette) => ({ [APPLY.BOOT_KEY]: APPLY.bootOf({ palette, prefs: {}, device: DEVICE.DEVICE_DEFAULTS }) });
 
 test("top bar: a ground that changes is a new theme-color element, and the root and the body are painted in it", async () => {
   const doc = page({ real: true, metas: ["#121311"] });
@@ -221,7 +224,7 @@ test("top bar: the palette kept is the ground from the first word said, to the p
   globalThis.__PILL_DESKTOP__ = { setWindowTheme: async (...a) => void said.push(["desktop", ...a]) };
   const NATIVE = { "./platform": "const getPlatform = () => globalThis.__plat; const isConnectOnly = () => true;" };
   try {
-    const doc = page({ real: true, stored: "light", metas: ["#EFF1F5"], kept: snapshot(DUSK.ink, DUSK.paper) });
+    const doc = page({ real: true, stored: "light", metas: ["#EFF1F5"], kept: written(PALETTES.presetOf("catppuccin")) });
     const T = await load("theme", NATIVE);
     assert.deepEqual(said, [["native", "paper", false, "#EFF1F5", DUSK], ["desktop", "light", "#EFF1F5"]], "never Pill Default's first");
     assert.equal(doc.body.style.backgroundColor, "#EFF1F5");
@@ -259,6 +262,38 @@ test("top bar: the device turning on System turns the title bars' ground too", a
     mq.turn();
     assert.deepEqual(said, [[null, "#1E1E2E"], [null, "#EFF1F5"]]);
   } finally {
+    delete globalThis.__PILL_DESKTOP__;
+  }
+});
+
+test("top bar: the clock, the battery and a window's title read on the page's ground, whatever a member's theme says it is", async () => {
+  const said = [];
+  globalThis.__plat = { appearance: { setMode: async (...a) => void said.push(["native", ...a]) } };
+  globalThis.__PILL_DESKTOP__ = { setWindowTheme: async (...a) => void said.push(["desktop", ...a]) };
+  try {
+    const mq = { matches: false, addEventListener() {} };
+    const open = async (stored, grounds, light = false) => {
+      page({ real: true, stored, kept: snapshot(grounds.ink, grounds.paper) });
+      globalThis.window.matchMedia = () => ({ ...mq, matches: light });
+      said.length = 0;
+      const T = await load("theme", { "./platform": "const getPlatform = () => globalThis.__plat; const isConnectOnly = () => true;" });
+      return [T.mode(), ...said];
+    };
+    // Every palette Pill has: the words are the mode's own.
+    for (const p of PALETTES.PALETTES.slice(1)) {
+      const grounds = { ink: p.dark.ground, paper: p.light.ground };
+      assert.deepEqual(await open("dark", grounds), ["ink", ["native", "ink", false, grounds.ink, grounds], ["desktop", "dark", grounds.ink]], p.id);
+      assert.deepEqual(await open("light", grounds), ["paper", ["native", "paper", false, grounds.paper, grounds], ["desktop", "light", grounds.paper]], p.id);
+    }
+    // A theme of the member's own, one page for both halves: white words on the dark one, black on the light, on that same ground.
+    const night = { ink: "#101418", paper: "#101418" };
+    assert.deepEqual(await open("light", night), ["paper", ["native", "ink", false, "#101418", night], ["desktop", "dark", "#101418"]]);
+    const day = { ink: "#FAFAF5", paper: "#FAFAF5" };
+    assert.deepEqual(await open("dark", day), ["ink", ["native", "paper", false, "#FAFAF5", day], ["desktop", "light", "#FAFAF5"]]);
+    // On System nothing is pinned: a style said there would hide the device's own scheme from the page.
+    assert.deepEqual(await open("system", night, true), ["paper", ["native", "paper", true, "#101418", night], ["desktop", null, "#101418"]]);
+  } finally {
+    delete globalThis.__plat;
     delete globalThis.__PILL_DESKTOP__;
   }
 });

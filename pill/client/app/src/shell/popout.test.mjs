@@ -221,7 +221,7 @@ test("theme.ts follows another window's choice (`storage`) and keeps the shell's
   assert.match(src, /import \{ syncDesktopWindowTheme \} from "\.\/shell\/popoutDesktop";/);
   assert.match(src, /window\.addEventListener\("storage", \(e\) => \{\n\s+if \(e\.key !== KEY \|\| e\.storageArea !== localStorage\) return;/);
   // Every window's title bar with the page: a mode taken on (chosen here, or the device's turned), a palette, and at boot.
-  assert.match(src, /const syncDesktop = \(\): void => syncDesktopWindowTheme\(chosen, groundOf\(shown\)\);/);
+  assert.match(src, /const syncDesktop = \(\): void => syncDesktopWindowTheme\(followsSystem\(\) \? "system" : wordsMode\(shown\) === "paper" \? "light" : "dark", groundOf\(shown\)\);/);
   assert.equal(src.match(/syncNative\((?:shown|m)\);\n\s*syncDesktop\(\);/g)?.length, 3);
   // The module theme.ts reads at boot imports nothing: no router, sync or toast before the page is up.
   assert.doesNotMatch(readFileSync(new URL("./popoutDesktop.ts", import.meta.url), "utf8"), /^import /m);

@@ -10,7 +10,7 @@ import WebKit
 /// does not find it in `capacitor.config.json` and it is registered here, before the web view loads.
 final class MainViewController: CAPBridgeViewController {
     /// The theme the chrome wears: from the bridge's load, the one the page gave on the last launch (see
-    /// `savedAppearance`), then whatever `PillNative.setAppearance` gives.
+    /// `ChromeGround.saved`), then whatever `PillNative.setAppearance` gives.
     private var appliedAppearance: ChromeAppearance?
     /// Holds the web view's document scroll at its top (kept here: the scroll view holds its delegate weakly).
     private var scrollLock: DocumentScrollLock?
