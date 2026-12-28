@@ -99,6 +99,17 @@ pub const HISTORY_KEPT: &[EventKind] = &[
     // himself from one that still counts (the hub's `cards::keep_always`).
     // His "off" let go of, a very old *Always* would turn it on again.
     EventKind::CardPublicLinksSet,
+    // Who handed an item on last, when and with what words (the check-in's
+    // `last_handed_on_by`, `hub::last_hold`): a busy item's hand-on let go
+    // of, a worker's hand-back would read as placed by Hive. With it, what
+    // says the hold it told of is over: the item came back from its park
+    // (`hub::park_over`), or a wait went off it whole (`hub::outlived`).
+    // Without those, its note would place it again, or the hand-on's old
+    // words be said again. A few an item, and a purge scrubs their words
+    // all the same.
+    EventKind::ItemHeld,
+    EventKind::ItemWoken,
+    EventKind::WaitRemoved,
 ];
 
 /// Where compaction's walk over the rows' histories goes on from: the row
