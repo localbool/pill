@@ -255,21 +255,42 @@ impl WriteTarget {
 /// would reach is always known here.
 const LINKS_MOST: usize = 40;
 
+/// The most places a path may pass through and leave again by a `..`
+/// ([`leads_to`]): each is held to what may be told of, with looks at the disk,
+/// and links made for it could name tens of thousands.
+const LEFT_MOST: usize = 256;
+
+/// What a place on the way to a path is to it ([`Leads::steps`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// Passed through, and left again by a `..`.
+    Left,
+    /// A link followed, by where it lies itself. Not where the path lies: one
+    /// may lead into an allowed folder from outside it (a Mac's `/tmp`, a
+    /// person's shortcut), so it is held only to what is closed to all.
+    Link,
+    /// A link that leads nowhere, or in a circle: that it is one is told by
+    /// why the path could not be resolved.
+    Astray,
+    /// Where the path leads: the last.
+    At,
+}
+
 /// Where a path leads ([`leads_to`]), whether or not anything is there.
 #[derive(Debug)]
 pub struct Leads {
     at: PathBuf,
-    by: Vec<PathBuf>,
+    by: Vec<(Step, PathBuf)>,
     /// Why it could not be resolved, when it could not.
     failed: Option<std::io::Error>,
 }
 
 impl Leads {
     /// Every place to hold to what may be told of or written, before anything
-    /// is said of what is there: the places it passes through and leaves
-    /// again, then where it leads.
-    pub fn places(&self) -> impl Iterator<Item = &Path> {
-        self.by.iter().chain([&self.at]).map(PathBuf::as_path)
+    /// is said of what is there, in the order the way comes to them. The first
+    /// one refused is then the same whatever is there, and so is what is said.
+    pub fn steps(&self) -> impl Iterator<Item = (Step, &Path)> {
+        self.by.iter().map(|(step, at)| (*step, at.as_path())).chain([(Step::At, self.at.as_path())])
     }
 
     /// Where it leads: resolved, or as far as it is there, the rest as named.
@@ -278,7 +299,7 @@ impl Leads {
     }
 
     /// Where it leads, there and resolved, else what the system said. Only
-    /// once its [`Leads::places`] are none of them refused.
+    /// once its [`Leads::steps`] are none of them refused.
     fn found(self) -> std::io::Result<PathBuf> {
         match self.failed {
             None => Ok(self.at),
@@ -294,22 +315,21 @@ impl Leads {
 /// where it lies the same way whatever is there, or not, and why it could not
 /// be resolved is said only where that may be known.
 ///
-/// Beside it, the places the way there says something of too: a folder named
-/// and left again by a `..` (`<theirs>/<name>/../../mine` leads to `mine` only
-/// while `<name>` is a folder), and, where it is not there, every link on the
-/// way that leads nowhere, or in a circle: that it is one is told by why. In
-/// the order the way comes to them.
+/// Beside it, the places the way there says something of too ([`Step`]): a
+/// folder named and left again by a `..` (`<theirs>/<name>/../../mine` leads to
+/// `mine` only while `<name>` is a folder), and every link followed.
 pub fn leads_to(path: &Path) -> Leads {
     let as_it_is = |at: PathBuf| std::fs::canonicalize(&at).unwrap_or(at);
     let (mut at, mut failed) = (PathBuf::new(), None);
-    // Each place left again (`false`) and each link followed (`true`), in the
-    // order the way comes to them: the first one refused is then the same one
-    // whatever is there, and so is what is said of it.
-    let mut by: Vec<(PathBuf, bool)> = Vec::new();
+    // Each place once, in the order the way comes to them.
+    let mut by: Vec<(Step, PathBuf)> = Vec::new();
+    let mut left = std::collections::HashSet::new();
     let mut links = 0usize;
     // How many names deep `at` is since the path, or the last link, began.
     let mut named = 0usize;
     let mut rest = path.to_path_buf();
+    // Given up on, however the system would take it: too much on the way.
+    let mut cut = false;
     loop {
         let mut parts = rest.components();
         let Some(part) = parts.next() else { break };
@@ -322,7 +342,19 @@ pub fn leads_to(path: &Path) -> Leads {
                     failed = Some(std::io::Error::from(std::io::ErrorKind::NotADirectory));
                 }
                 if named > 0 {
-                    by.push((as_it_is(at.clone()), false));
+                    if left.insert(at.clone()) {
+                        if left.len() > LEFT_MOST {
+                            // (Where it stops is held to as where it leads.)
+                            at = as_it_is(at);
+                            failed.get_or_insert_with(too_many_links);
+                            cut = true;
+                            break;
+                        }
+                        let place = (Step::Left, as_it_is(at.clone()));
+                        if !by.contains(&place) {
+                            by.push(place);
+                        }
+                    }
                     named -= 1;
                 }
                 at.pop();
@@ -344,7 +376,7 @@ pub fn leads_to(path: &Path) -> Leads {
                     Ok(Some(to)) => {
                         if links < LINKS_MOST {
                             links += 1;
-                            let link = (as_it_is(at.clone()).join(name), true);
+                            let link = (Step::Link, as_it_is(at.clone()).join(name));
                             if !by.contains(&link) {
                                 by.push(link);
                             }
@@ -369,14 +401,21 @@ pub fn leads_to(path: &Path) -> Leads {
         }
         rest = after;
     }
-    // Resolved by the system when it is there, as its drive spells it.
-    if let Ok(real) = std::fs::canonicalize(path) {
-        let by = by.into_iter().filter(|(_, link)| !link).map(|(place, _)| place).collect();
-        return Leads { at: real, by, failed: None };
+    if !cut {
+        match std::fs::canonicalize(path) {
+            // Resolved by the system when it is there, as its drive spells it.
+            Ok(real) => return Leads { at: real, by, failed: None },
+            // (A system may give up where this does not: a folder shut, or
+            // fewer links followed.)
+            Err(err) => failed = failed.or(Some(err)),
+        }
     }
-    by.retain(|(place, link)| !link || std::fs::canonicalize(place).is_err());
-    let by = by.into_iter().map(|(place, _)| place).collect();
-    Leads { at, by, failed: Some(failed.unwrap_or_else(|| std::io::Error::other("it leads elsewhere now"))) }
+    for (step, place) in &mut by {
+        if *step == Step::Link && std::fs::canonicalize(place).is_err() {
+            *step = Step::Astray;
+        }
+    }
+    Leads { at, by, failed }
 }
 
 /// What the system says of links that lead in a circle.
@@ -407,24 +446,34 @@ fn not_inside(places: &Places, shown: &str, at: &Path) -> Option<String> {
 /// `path` as an agent's (or a thread's) write: its folder inside one of
 /// `places`, and neither it nor its folder one that is never read, nor a
 /// file whose name says it holds secrets. It need not be there yet. A folder
-/// outside them is refused in the same words whatever is there, or not.
+/// outside them is refused in the same words whatever is there, or not; a link
+/// that lies outside them and leads into one is followed ([`Step::Link`]), and
+/// is the caller's to hold.
 pub fn target_in(places: &Places, path: &str) -> Result<WriteTarget, WriteError> {
-    target_held(places, path, |folder, err| WriteError::Refused(format!("{folder}: {err}")))
+    target_held(places, path, true, |folder, err| WriteError::Refused(format!("{folder}: {err}")))
 }
 
 /// As [`target_in`], for a caller not held to `places` alone: that the file's
-/// folder is not there is said as [`target_unrestricted`] says it.
+/// folder is not there is said as [`target_unrestricted`] says it, and only
+/// where the path leads is held to `places`. What it passes on the way there
+/// ([`Leads::steps`]) is the caller's to hold first.
 pub fn target_in_own(places: &Places, path: &str) -> Result<WriteTarget, WriteError> {
-    target_held(places, path, |_, err| io(path, err))
+    target_held(places, path, false, |_, err| io(path, err))
 }
 
-/// [`target_in`]; `unfound` says why a folder that lies inside `places` could
-/// not be resolved.
-fn target_held(places: &Places, path: &str, unfound: impl Fn(&str, std::io::Error) -> WriteError) -> Result<WriteTarget, WriteError> {
+/// [`target_in`]; `whole_way`: what the path passes is held to `places` too,
+/// not only where it leads; `unfound` says why a folder that lies inside
+/// `places` could not be resolved.
+fn target_held(places: &Places, path: &str, whole_way: bool, unfound: impl Fn(&str, std::io::Error) -> WriteError) -> Result<WriteTarget, WriteError> {
     let (folder, name) = split_target(path)?;
     let leads = leads_to(&folder);
     let shown = folder.to_string_lossy();
-    if let Some(why) = leads.places().find_map(|at| not_inside(places, &shown, at)) {
+    let held = |step: Step| match step {
+        Step::At => true,
+        Step::Left | Step::Astray => whole_way,
+        Step::Link => false,
+    };
+    if let Some(why) = leads.steps().filter(|(step, _)| held(*step)).find_map(|(_, at)| not_inside(places, &shown, at)) {
         return Err(WriteError::Refused(why));
     }
     let parent = leads.found().map_err(|err| unfound(&shown, err))?;
@@ -449,10 +498,12 @@ pub fn target_unrestricted(path: &str) -> Result<WriteTarget, WriteError> {
 }
 
 /// `folder`, resolved, for the file `shown`: refused where it is never read,
-/// there or not, before anything is said of what is there.
+/// there or not, before anything is said of what is there. (A link on the way
+/// is the caller's to hold: one in a thread's own folder, in Pill's state,
+/// lies where [`denied`] says nothing is read, and is that thread's.)
 fn folder_not_denied(folder: &Path, shown: &str) -> Result<PathBuf, WriteError> {
     let leads = leads_to(folder);
-    if leads.places().any(denied) {
+    if leads.steps().any(|(step, at)| matches!(step, Step::Left | Step::At) && denied(at)) {
         return Err(never_written(shown));
     }
     leads.found().map_err(|err| io(shown, err))
@@ -2753,6 +2804,53 @@ fn stage_from(store: &StageStore, token: &str, actor: &str, from: &Path) -> Resu
 
 pub use pill_proto::node_files::EntryKind;
 
+/// What a node refuses of a change ([`make_folder`], [`delete_entry`],
+/// [`move_entry`]), and why. A closure of [`Refusal::place`]'s holds a link on
+/// the way as it holds any place; [`ByPlaceOrLink`] says apart what it does
+/// with one.
+pub trait Refusal {
+    /// Why nothing is changed at `path` (resolved, or as far as it is there):
+    /// `itself`, what is changed; else a folder what is changed lies in, or
+    /// one the way there passes.
+    fn place(&self, path: &Path, itself: bool) -> Option<String>;
+
+    /// Why nothing is changed by way of `link`, one that resolves
+    /// ([`Step::Link`]).
+    fn link(&self, link: &Path) -> Option<String> {
+        self.place(link, false)
+    }
+}
+
+impl<F: Fn(&Path, bool) -> Option<String>> Refusal for F {
+    fn place(&self, path: &Path, itself: bool) -> Option<String> {
+        self(path, itself)
+    }
+}
+
+/// A [`Refusal`] of two closures: of a place, and of a link on the way.
+pub struct ByPlaceOrLink<P, L> {
+    pub place: P,
+    pub link: L,
+}
+
+impl<P: Fn(&Path, bool) -> Option<String>, L: Fn(&Path) -> Option<String>> Refusal for ByPlaceOrLink<P, L> {
+    fn place(&self, path: &Path, itself: bool) -> Option<String> {
+        (self.place)(path, itself)
+    }
+
+    fn link(&self, link: &Path) -> Option<String> {
+        (self.link)(link)
+    }
+}
+
+/// Why nothing is changed below where `leads` leads, by the way there.
+fn refused_on_the_way(leads: &Leads, refused: &dyn Refusal) -> Option<String> {
+    leads.steps().find_map(|(step, at)| match step {
+        Step::Link => refused.link(at),
+        Step::Left | Step::Astray | Step::At => refused.place(at, false),
+    })
+}
+
 /// Whether an agent never writes `target`: what is never read, or a file
 /// whose name says it holds secrets.
 fn agent_refused(target: &Path) -> bool {
@@ -2923,7 +3021,7 @@ fn whole(path: &Path) -> bool {
 /// is said of what is there: its folder missing, a file, a link that leads
 /// nowhere or in a circle, or one that may not be looked into, is told only
 /// where `refused` lets it be.
-fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Result<Entry, WriteError> {
+fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Refusal) -> Result<Entry, WriteError> {
     let named = path.trim();
     let bare = named.trim_end_matches(['/', '\\']);
     if bare.is_empty() {
@@ -2957,13 +3055,20 @@ fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Fn(&Path, bool
         .ok_or_else(|| WriteError::Refused(format!("{path} names no folder")))?;
     let leads = leads_to(folder);
     let full = leads.at.join(name);
-    if whole(&expanded) || whole(&full) {
-        return Err(WriteError::Refused(format!(
-            "{path} is a whole machine, volume, home or system folder: never moved or deleted"
-        )));
+    let too_much = || WriteError::Refused(format!("{path} is a whole machine, volume, home or system folder: never moved or deleted"));
+    let never = |why: String| WriteError::Refused(format!("{path} is never changed: {why}"));
+    if whole(&expanded) {
+        return Err(too_much());
     }
-    if let Some(why) = leads.places().find_map(|at| refused(at, false)).or_else(|| refused(&full, true)) {
-        return Err(WriteError::Refused(format!("{path} is never changed: {why}")));
+    // (Before it is said to lead to a whole folder: that a link there does.)
+    if let Some(why) = refused_on_the_way(&leads, refused) {
+        return Err(never(why));
+    }
+    if whole(&full) {
+        return Err(too_much());
+    }
+    if let Some(why) = refused.place(&full, true) {
+        return Err(never(why));
     }
     let parent = leads.found().map_err(|err| match err.kind() {
         std::io::ErrorKind::NotFound => WriteError::Refused(format!("{path}: its folder is not there")),
@@ -2980,7 +3085,7 @@ fn entry_at(path: &str, walls: Option<&Arc<Walls>>, refused: &dyn Fn(&Path, bool
         if spelled.parent() != Some(entry.parent.as_path()) {
             return Err(WriteError::Refused(format!("{path}: its name leads elsewhere")));
         }
-        if let Some(why) = refused(&spelled, true) {
+        if let Some(why) = refused.place(&spelled, true) {
             return Err(WriteError::Refused(format!("{path} is never changed: {why}")));
         }
         entry.path = spelled;
@@ -3122,10 +3227,12 @@ pub struct EntryDone {
 /// One there already is no error (`created: false`); a file there is, and so
 /// is a link that leads nowhere or in a circle, or a folder that may not be
 /// looked into, each said only where `refused` lets it be: the path is held
-/// to it by where it leads ([`leads_to`]) first, so in a place refused it is
-/// refused in the same words whatever is there, or nothing, by its own path
-/// or by a link straight at it.
-pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Result<EntryDone, WriteError> {
+/// to it by where it leads, and the way there ([`leads_to`]), first, so in a
+/// place refused it is refused in the same words whatever is there, or
+/// nothing, by its own path or by a link straight at it. A link on the way
+/// that resolves is held to [`Refusal::link`]: where that lets one be, it is
+/// followed.
+pub fn make_folder(path: &str, parents: bool, refused: &dyn Refusal) -> Result<EntryDone, WriteError> {
     let named = path.trim();
     let bare = named.trim_end_matches(['/', '\\']);
     let expanded = expand(bare);
@@ -3169,7 +3276,7 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
     // held to `refused` as itself. Asked before anything is said of what is
     // there, by where it leads.
     let leads = leads_to(&base);
-    if let Some(why) = leads.places().find_map(|at| refused(at, false)) {
+    if let Some(why) = refused_on_the_way(&leads, refused) {
         return Err(never(why));
     }
     let resolved = leads.found().map_err(|err| io(path, err))?;
@@ -3184,7 +3291,7 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
         let mut next = resolved;
         for name in &missing {
             next.push(name);
-            if let Some(why) = refused(&next, true) {
+            if let Some(why) = refused.place(&next, true) {
                 return Err(never(why));
             }
         }
@@ -3197,7 +3304,7 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
             return Err(WriteError::Refused(format!("{path} could be a staged save, and is never made")));
         }
         let next = at.join(name);
-        if let Some(why) = refused(&next, true) {
+        if let Some(why) = refused.place(&next, true) {
             return Err(never(why));
         }
         match within.make_dir(name) {
@@ -3214,7 +3321,7 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
         if spelled.parent() != Some(at.as_path()) {
             return Err(WriteError::Refused(format!("{path}: its name leads elsewhere")));
         }
-        if let Some(why) = refused(&spelled, true) {
+        if let Some(why) = refused.place(&spelled, true) {
             let _ = within.remove_dir(name);
             return Err(never(why));
         }
@@ -3239,7 +3346,7 @@ pub fn delete_entry(
     note: Option<&str>,
     expected_sha256: Option<&str>,
     walls: Option<&Arc<Walls>>,
-    refused: &dyn Fn(&Path, bool) -> Option<String>,
+    refused: &dyn Refusal,
 ) -> Result<EntryDone, WriteError> {
     check_actor(actor)?;
     check_note_of(note)?;
@@ -3284,8 +3391,8 @@ pub fn delete_entry(
 /// (`walls`, [`WriteTarget::walled`]).
 pub struct MoveRules<'a> {
     pub walls: Option<&'a Arc<Walls>>,
-    pub refused: &'a dyn Fn(&Path, bool) -> Option<String>,
-    pub folder_refused: &'a dyn Fn(&Path, bool) -> Option<String>,
+    pub refused: &'a dyn Refusal,
+    pub folder_refused: &'a dyn Refusal,
     pub note_folder: &'a dyn Fn(&Path),
 }
 
@@ -3319,7 +3426,7 @@ pub fn move_entry(
     // A folder, as it resolved: held to the rules of what it takes with it.
     let refused = if kind == EntryKind::Folder { rules.folder_refused } else { rules.refused };
     if kind == EntryKind::Folder {
-        if let Some(why) = refused(&source.path, true) {
+        if let Some(why) = refused.place(&source.path, true) {
             return Err(WriteError::Refused(format!("{from} is never moved: {why}")));
         }
     }
@@ -5264,7 +5371,7 @@ mod tests {
         for path in [work.join("round"), other.join("back"), work.join("theirs/back/x")] {
             let led = leads_to(&path);
             assert_eq!(led.failed.as_ref().and_then(std::io::Error::raw_os_error), Some(libc::ELOOP), "{}", path.display());
-            assert!([work.join("round"), other.join("back")].iter().all(|link| led.by.contains(link)), "{}: {:?}", path.display(), led.by);
+            assert!([work.join("round"), other.join("back")].iter().all(|link| led.by.contains(&(Step::Astray, link.clone()))), "{}: {:?}", path.display(), led.by);
         }
         // As many links as the system follows are followed, and one more is
         // not: by the system's own word, whatever its most is.
@@ -5276,20 +5383,66 @@ mod tests {
             }
             assert_eq!(at(&link(most - 1)) == other.join("missing"), most == LINKS_MOST);
         }
-        // A link that leads nowhere is told of where it is itself, not one that
-        // only leads to where something is missing.
+        // A link that leads nowhere is told from one that only leads to where
+        // something is missing.
+        let theirs = || (Step::Link, work.join("theirs"));
         symlink(work.join("nowhere"), other.join("astray")).unwrap();
         let led = leads_to(&work.join("theirs/astray/x"));
-        assert_eq!((led.at.as_path(), led.by.as_slice()), (work.join("nowhere/x").as_path(), [other.join("astray")].as_slice()));
-        assert!(leads_to(&work.join("theirs/missing/x")).by.is_empty());
+        assert_eq!((led.at.as_path(), led.by.as_slice()), (work.join("nowhere/x").as_path(), [theirs(), (Step::Astray, other.join("astray"))].as_slice()));
+        assert_eq!(leads_to(&work.join("theirs/missing/x")).by, [theirs()]);
+        assert_eq!(leads_to(&work.join("theirs/dir")).by, [theirs()]);
         // Before what is passed through past it, as the way comes to them.
         let led = leads_to(&work.join("theirs/astray/../../work/x"));
-        assert_eq!((led.at.as_path(), led.by.as_slice()), (work.join("x").as_path(), [other.join("astray"), work.join("nowhere"), work.clone()].as_slice()));
+        assert_eq!((led.at.as_path(), led.by.as_slice()), (work.join("x").as_path(), [theirs(), (Step::Astray, other.join("astray")), (Step::Left, work.join("nowhere")), (Step::Left, work.clone())].as_slice()));
         // What is passed through and left again is told of too, there or not.
         for name in ["dir", "missing", "file"] {
             let led = leads_to(&other.join(name).join("..").join("..").join("work"));
-            assert_eq!((led.at.as_path(), led.by.as_slice()), (work.as_path(), [other.join(name), other.clone()].as_slice()), "{name}");
+            assert_eq!((led.at.as_path(), led.by.as_slice()), (work.as_path(), [(Step::Left, other.join(name)), (Step::Left, other.clone())].as_slice()), "{name}");
         }
+        // By a link to the folder itself too, which the `..` after it leaves.
+        symlink(".", other.join("dot")).unwrap();
+        assert_eq!(leads_to(&other.join("dot/../work")).by, [(Step::Link, other.join("dot"))]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// However many times links lead through a place and back, it is one place to
+    /// hold; and a way through more than is ever wanted is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_way_through_a_great_many_places_is_bounded() {
+        use std::os::unix::fs::symlink;
+        let (root, work, _) = scratch("leads-many");
+        std::fs::create_dir(work.join("d")).unwrap();
+        std::fs::write(work.join("end"), b"x").unwrap();
+        symlink("end", work.join("l0")).unwrap();
+        for n in 1..38 {
+            symlink(format!("{}l{}", "d/../".repeat(800), n - 1), work.join(format!("l{n}"))).unwrap();
+        }
+        let led = leads_to(&work.join("l37"));
+        assert_eq!((led.at.as_path(), led.failed.is_none()), (work.join("end").as_path(), true));
+        assert_eq!(led.by.len(), 38 + 1, "each link, and `d` once");
+        // As many as are followed, and one more: said as the system says it of
+        // too many links, and held to where it stops.
+        for most in [LEFT_MOST, LEFT_MOST + 1] {
+            let mut path = work.clone();
+            for n in 0..most {
+                let _ = std::fs::create_dir(work.join(format!("p{n}")));
+                path.extend([format!("p{n}"), "..".to_owned()]);
+            }
+            let led = leads_to(&path.join("end"));
+            assert_eq!(led.by.len(), LEFT_MOST);
+            match led.failed {
+                None => assert_eq!((most, led.at), (LEFT_MOST, work.join("end"))),
+                Some(err) => assert_eq!((most, led.at, err.raw_os_error()), (LEFT_MOST + 1, work.join(format!("p{LEFT_MOST}")), Some(libc::ELOOP))),
+            }
+        }
+        // What the system says is kept where the way itself says nothing: a
+        // folder that may not be looked into, but by root.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(work.join("d"), std::fs::Permissions::from_mode(0o000)).unwrap();
+        let system = std::fs::canonicalize(work.join("d/../end")).err().and_then(|err| err.raw_os_error());
+        assert_eq!(leads_to(&work.join("d/../end")).failed.and_then(|err| err.raw_os_error()), system);
+        std::fs::set_permissions(work.join("d"), std::fs::Permissions::from_mode(0o700)).unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -5310,6 +5463,11 @@ mod tests {
         // One that leads nowhere, but to where that may be told.
         symlink(work.join("nowhere"), other.join("astray")).unwrap();
         names.push("astray".into());
+        // And ones that lead there, to the folder they are in, and to all.
+        for (name, to) in [("out", work.join("folder")), ("dot", ".".into()), ("root", "/".into())] {
+            symlink(to, other.join(name)).unwrap();
+            names.push(name.into());
+        }
         symlink(&other, work.join("theirs")).unwrap();
         std::fs::write(work.join("mine.txt"), b"mine").unwrap();
         std::fs::create_dir(work.join("folder")).unwrap();
@@ -5451,7 +5609,11 @@ mod tests {
             for folder in [other.join(name), work.join(format!("to-{n}")), other.join(name).join("../../work")] {
                 let shown = text(&folder);
                 let why = WriteError::Refused(format!("{shown} is not inside a place this request may read"));
-                assert_eq!((target_in(&within, &format!("{shown}/x")), target_in_own(&within, &format!("{shown}/x"))), (Err(why.clone()), Err(why)), "{name}");
+                assert_eq!(target_in(&within, &format!("{shown}/x")), Err(why.clone()), "{name}");
+                // (What is only passed is its caller's to hold.)
+                if !shown.contains("..") {
+                    assert_eq!(target_in_own(&within, &format!("{shown}/x")), Err(why), "{name}");
+                }
             }
             for folder in [work.join(".ssh").join(name), work.join(format!("keys-{n}"))] {
                 let shown = text(&folder);
