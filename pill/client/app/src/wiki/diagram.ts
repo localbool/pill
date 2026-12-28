@@ -290,7 +290,9 @@ export function cleanSvg(root: Element, reduced: boolean): void {
       continue;
     }
     if (name === "style") el.textContent = cleanCss(el.textContent ?? "", reduced);
-    if (name === "a") for (const n of ["text-decoration", "cursor", "target", "rel"]) el.removeAttribute(n);
+    // A node that opens something has the pointer on itself, not on its link.
+    el.removeAttribute("cursor");
+    if (name === "a") for (const n of ["text-decoration", "target", "rel"]) el.removeAttribute(n);
     for (const a of Array.from(el.attributes)) {
       const n = a.name.toLowerCase();
       const v = a.value;
