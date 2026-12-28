@@ -2539,6 +2539,7 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
     let answered = asks_answered_on(ctx, &item.id, &added)?;
     let ended = jobs_ended_on(ctx, &item.id, &added)?;
     let closed = items_closed_on(ctx, &item.id, &added)?;
+    let mut let_go = false;
     if a.replace {
         let now = ctx.now;
         let mut dropped = Vec::new();
@@ -2551,6 +2552,7 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
                 dropped.push(wait.on.clone());
             }
         }
+        let_go = dropped.iter().any(|on| !matches!(on, WaitOn::Needs { .. }));
         // The wakes set for waits that are gone go with them.
         for on in dropped {
             let wakes = ctx.list::<Wake>(
@@ -2577,6 +2579,9 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
     item.waits_on.extend(added);
     item.wake_due = hub::wake_due_of(ctx, &item.id)?;
     item.stuck = None;
+    if a.replace {
+        hub::drop_outlived_note(ctx, &mut item, let_go)?;
+    }
     ctx.put_item(&mut item)?;
     let mut detail = json!({ "on": on, "replace": a.replace });
     if !reconditioned.is_empty() {
@@ -3026,6 +3031,7 @@ pub(crate) fn resume(ctx: &mut Ctx, a: &OnItem) -> R<Output> {
     item.state = ItemState::Open;
     item.stuck = None;
     item.wake_due = hub::wake_due_of(ctx, &item.id)?;
+    hub::drop_outlived_note(ctx, &mut item, false)?;
     ctx.put_item(&mut item)?;
     ctx.emit(EventKind::ItemWoken, ctx::row_ref(&item), json!({ "resumed": true }));
     Ok(Output::Done)

@@ -3478,8 +3478,11 @@ pub struct Item {
     /// The note it was last handed on with (`item.hold`, trimmed; none when
     /// that hold gave none): what the next run is told, and what the
     /// check-in says of an item held back from the hub. Cleared once it is
-    /// claimed, released, closed or dropped. Left out (a row from before
-    /// it was kept, or none): the hub reads the newest hold's event.
+    /// claimed, released, closed or dropped, and, where it says the item
+    /// was placed (Hive's or the member's word on one that is Hive's to
+    /// place), once the last thing it waits on, or its hold until a time,
+    /// is over. Left out (a row from before it was kept, or none): the hub
+    /// reads the newest hold's event.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held_note: Option<String>,
     /// The routine whose run filed it or handed it on last (invariant 9):

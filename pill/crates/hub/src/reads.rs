@@ -17097,6 +17097,7 @@ mod check_in_state_cap {
             held: None,
             lanes: vec!["hub".into()],
             conflict: None,
+            worker_conflict: None,
             handed_back: None,
             hold_note: None,
             noted: false,
