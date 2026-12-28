@@ -26,7 +26,7 @@ const BASE = { "strict-transport-security": HSTS, "referrer-policy": "no-referre
 const RELAY = { ...BASE, "x-frame-options": "DENY" };
 const LOCKED = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const APP_CSP = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'";
-const CALLBACK_CSP = "default-src 'none'; script-src 'sha256-EPzktzIsQfZBlnRNhe46HdYnDWpSMPdMyWw4VpgEH7g='; frame-ancestors 'none'; base-uri 'none'";
+const CALLBACK_CSP = "default-src 'none'; script-src 'sha256-vUmR7wlSgw0yTNA4FQNdgXAUn0+QH0rBaDxNnjny3r4='; frame-ancestors 'none'; base-uri 'none'";
 const SECRETS_CSP = "default-src 'none'; script-src 'self'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const STORE = "no-store, no-cache, must-revalidate";
 const APP = { ...BASE, "cache-control": STORE, "permissions-policy": "camera=()", "content-security-policy": APP_CSP };
