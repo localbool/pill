@@ -8,14 +8,24 @@ use super::*;
 /// and a hub that ticks wakes it sooner still.
 pub(super) const GATEWAY_LINK_WAIT_MOST: Duration = Duration::from_secs(10);
 
+/// The longest a turn held for its API provider to answer waits before the
+/// provider is asked again ([`Runner::hold_provider_answer`]), whatever the
+/// hub's most is. The least is as long as no answer is kept
+/// ([`crate::codex_security::PROBE_UNVERIFIED_KEPT`]): sooner would only
+/// read it again.
+pub(super) const PROVIDER_ANSWER_WAIT_MOST: Duration = Duration::from_secs(60);
+
 /// What a turn that could not start waits for ([`Runner::hold_start`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum HoldFor {
+pub enum HoldFor {
     /// The record to say how it starts: watched by its harness's limit
     /// watch too.
     Record,
     /// Pill's gateway to connect to the hub.
     GatewayLink,
+    /// Its API provider to answer whether it is a pill-router, asked before
+    /// a turn of Codex Security starts there.
+    ProviderAnswer,
 }
 
 /// How long a turn held for a record that did not answer waits before its
@@ -3777,28 +3787,45 @@ impl Runner {
         self.hold_start(thread, message, "Pill's gateway is not connected to the hub yet", HoldFor::GatewayLink).await;
     }
 
-    /// [`Runner::hold_signin`] and [`Runner::hold_gateway_link`].
+    /// A turn of Codex Security whose API provider did not answer whether it
+    /// is a pill-router ([`crate::codex_security::TurnCheck::Defer`]) waits
+    /// as a turn held for the record does ([`Runner::hold_signin`]), its
+    /// message where it waits, and the provider is asked again after as long
+    /// as no answer is kept, doubled each try up to
+    /// [`PROVIDER_ANSWER_WAIT_MOST`]. Neither refused nor failed meanwhile,
+    /// so no node coming up tries it sooner. It is held for as long as any
+    /// held turn is, whatever its tries, and is not watched for a limit.
+    /// Past that it fails, not marked as lasting: whatever tries it again
+    /// holds it as long again, so it never fails often.
+    pub(super) async fn hold_provider_answer(&mut self, thread: &ThreadId, message: &str, why: &str) {
+        self.hold_start(thread, message, why, HoldFor::ProviderAnswer).await;
+    }
+
+    /// [`Runner::hold_signin`], [`Runner::hold_gateway_link`] and
+    /// [`Runner::hold_provider_answer`].
     pub(super) async fn hold_start(&mut self, thread: &ThreadId, message: &str, why: &str, kind: HoldFor) {
         let now = self.clock.now();
         let before = self.signin_held.get(thread).filter(|held| held.message == message).cloned();
         let attempts = before.as_ref().map_or(0, |held| held.attempts) + 1;
         let since = before.as_ref().map_or(now, |held| held.since);
         let held_for = u64::try_from(now.saturating_sub(since)).unwrap_or(0);
-        let for_gateway = kind == HoldFor::GatewayLink;
-        if (!for_gateway && attempts > self.config.retry_tries_most) || held_for >= self.config.retry_for_most_ms {
+        if (kind == HoldFor::Record && attempts > self.config.retry_tries_most) || held_for >= self.config.retry_for_most_ms {
             self.signin_held.remove(thread);
             let why = format!("the turn could not start: {why} (tried {} times over {}s)", attempts - 1, held_for / 1_000);
             eprintln!("pill-hub: warning: thread {thread}: {why}");
             self.fail_turn(thread, message, &why).await;
             return;
         }
-        let most = Duration::from_millis(self.config.retry_most_ms);
-        let most = if for_gateway { most.min(GATEWAY_LINK_WAIT_MOST) } else { most };
-        let wait = signin_wait(attempts, Duration::from_millis(self.config.retry_least_ms), most);
-        self.signin_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, for_gateway });
+        let (least, most) = (Duration::from_millis(self.config.retry_least_ms), Duration::from_millis(self.config.retry_most_ms));
+        let wait = match kind {
+            HoldFor::Record => signin_wait(attempts, least, most),
+            HoldFor::GatewayLink => signin_wait(attempts, least, most.min(GATEWAY_LINK_WAIT_MOST)),
+            HoldFor::ProviderAnswer => signin_wait(attempts, crate::codex_security::PROBE_UNVERIFIED_KEPT, PROVIDER_ANSWER_WAIT_MOST),
+        };
+        self.signin_held.insert(thread.clone(), LeaseHold { message: message.to_owned(), attempts, since, until: now + wait.as_millis() as Millis, hold: kind });
         eprintln!("pill-hub: warning: thread {thread}'s turn was not started: {why}; nothing was granted or taken back; reading again in {}ms (attempt {attempts})", wait.as_millis());
         self.later(wait, Msg::SigninRetry { thread: thread.clone(), message: message.to_owned() });
-        if !for_gateway {
+        if kind == HoldFor::Record {
             self.watch_held(thread).await;
         }
     }
@@ -3811,7 +3838,7 @@ impl Runner {
             return;
         }
         let now = self.clock.now();
-        let due: Vec<(ThreadId, String)> = self.signin_held.iter().filter(|(_, held)| held.for_gateway && held.until > now).map(|(thread, held)| (thread.clone(), held.message.clone())).collect();
+        let due: Vec<(ThreadId, String)> = self.signin_held.iter().filter(|(_, held)| held.hold == HoldFor::GatewayLink && held.until > now).map(|(thread, held)| (thread.clone(), held.message.clone())).collect();
         for (thread, message) in due {
             self.on_signin_retry(thread, message).await;
         }

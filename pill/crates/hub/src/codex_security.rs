@@ -337,7 +337,7 @@ pub fn pill_router_provider_refusal(account: &Account, model: Option<&str>, serv
 const PROBE_KEPT: std::time::Duration = std::time::Duration::from_secs(60);
 /// How long a provider that could not be asked is kept as such: on a
 /// private network it is refused meanwhile, never asked again on every turn.
-const PROBE_UNVERIFIED_KEPT: std::time::Duration = std::time::Duration::from_secs(15);
+pub const PROBE_UNVERIFIED_KEPT: std::time::Duration = std::time::Duration::from_secs(15);
 /// How long a provider is given to answer whether it is pill-router.
 pub const PROBE_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -548,6 +548,12 @@ pub enum TurnCheck {
     Allow,
     /// It is refused, with why (`AntigravityModelBlocked`).
     Refuse(String),
+    /// It may not start now, with why: its API provider, on a private
+    /// network, did not answer whether it is a pill-router
+    /// ([`RouterProbe::Unverified`]), and nothing else stands in its way.
+    /// Held and asked again, never refused for good: the provider may only
+    /// be restarting.
+    Defer(String),
     /// Its API provider must be asked whether it is a pill-router first:
     /// asked off the runner's loop ([`probe_in_background`]), the turn held
     /// meanwhile and checked again once the answer is kept.
@@ -559,6 +565,7 @@ impl std::fmt::Debug for TurnCheck {
         match self {
             TurnCheck::Allow => f.write_str("Allow"),
             TurnCheck::Refuse(why) => f.debug_tuple("Refuse").field(why).finish(),
+            TurnCheck::Defer(why) => f.debug_tuple("Defer").field(why).finish(),
             TurnCheck::Probe { address, key } => f.debug_struct("Probe").field("address", address).field("key", &key.as_ref().map(|_| "<redacted>")).finish(),
         }
     }
@@ -570,7 +577,8 @@ impl std::fmt::Debug for TurnCheck {
 /// ([`crate::harness_route::validate_codex_security_model`]), its API
 /// provider (OpenAI's own aside) judged by what asking it whether it is a
 /// pill-router found, by its address first ([`probe_cached_at`]); where it is
-/// not, [`TurnCheck::Probe`]. Every other harness: allowed.
+/// not, [`TurnCheck::Probe`]. One refused only because its provider gave no
+/// answer is [`TurnCheck::Defer`]. Every other harness: allowed.
 pub fn turn_check(harness: &str, model: Option<&str>, routing: &pill_proto::Routing, accounts: &[Account], pill_router: Option<&PillRouter>, keys: &crate::keys::Keys) -> TurnCheck {
     if !is_codex_security(harness) {
         return TurnCheck::Allow;
@@ -594,8 +602,12 @@ pub fn turn_check(harness: &str, model: Option<&str>, routing: &pill_proto::Rout
             }
         }
     }
-    match crate::harness_route::validate_codex_security_model(harness, model, routing, accounts, pill_router, probe) {
+    let judged = |probe| crate::harness_route::validate_codex_security_model(harness, model, routing, accounts, pill_router, probe);
+    match judged(probe) {
         Ok(()) => TurnCheck::Allow,
+        // It would start had its provider answered that it is no
+        // pill-router: only the missing answer stops it.
+        Err(why) if probe == Some(RouterProbe::Unverified) && judged(Some(RouterProbe::NotPillRouter)).is_ok() => TurnCheck::Defer(why),
         Err(why) => TurnCheck::Refuse(why),
     }
 }
@@ -1310,6 +1322,33 @@ mod tests {
         probe_is_pill_router(&plain.url, None).await;
         assert_eq!(check(&[provider(&plain.url)]), TurnCheck::Allow);
         assert_eq!(turn_check("codex", Some("gemini-4-neon"), &routing, &[provider(&router.url)], None, &keys), TurnCheck::Allow, "Codex is not held to it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A provider on a private network that gives no answer defers a turn it
+    /// would otherwise run, never refuses it for good; what no answer could
+    /// change is refused all the same, and one that has said it is
+    /// pill-router is refused through its silence.
+    #[test]
+    fn a_turn_whose_provider_gives_no_answer_is_deferred_not_refused() {
+        use pill_proto::api::{AuthMode, HarnessAuth};
+        let dir = std::env::temp_dir().join(format!("pill-hub-codex-security-defer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keys = crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        let address = "http://10.9.8.7:4321/v1";
+        let accounts = [account(serde_json::json!({ "name": "Custom", "provider": "api-custom", "address": address, "models": { "gpt-6-sol": "", "house": "gemini-4-neon" }, "api": { "preset": "custom", "label": "Custom", "wire": "openai_compatible" } }))];
+        let mut routing = pill_proto::Routing::default();
+        routing.harnesses.insert("codex-security".into(), HarnessAuth { mode: AuthMode::Api, provider: Some("Custom".into()) });
+        let check = |model: &str| turn_check("codex-security", Some(model), &routing, &accounts, None, &keys);
+        assert_eq!(remember_probe(address, None, RouterProbe::Unverified), RouterProbe::Unverified);
+        assert_eq!(check("gpt-6-sol"), TurnCheck::Defer(unverified_router_refusal()));
+        assert!(matches!(check("house"), TurnCheck::Refuse(why) if why == model_refusal()), "served as a Gemini model: no answer lifts that");
+        assert!(matches!(check("gemini-4-neon"), TurnCheck::Refuse(_)));
+        remember_probe(address, None, RouterProbe::NotPillRouter);
+        assert_eq!(check("gpt-6-sol"), TurnCheck::Allow, "it answered");
+        remember_probe(address, None, RouterProbe::PillRouter);
+        remember_probe(address, None, RouterProbe::Unverified);
+        assert!(matches!(check("gpt-6-sol"), TurnCheck::Refuse(_)), "a pill-router that is not the connected one, silent or not");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

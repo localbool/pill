@@ -29,6 +29,10 @@ pub(super) struct Ready {
     pub(super) input: pill_proto::ModelInput,
     pub(super) row: Thread,
     pub(super) runs: Runs,
+    /// The harness its role names, whatever the turn runs on: what a turn
+    /// with none is refused for says it
+    /// ([`super::dispatch::no_harness_why`]).
+    pub(super) role_harness: Option<String>,
     pub(super) opening: Opening,
     /// What goes before the turn's message about the thread's registration
     /// in the work registry: register first, or the hourly reminder.
@@ -3587,8 +3591,9 @@ pub(super) fn ready(store: &SqliteStore, thread: &ThreadId, given: Option<Runs>,
     // Never a reason the turn does not start: read with the rest, or none.
     let queued_helpers = store.queued_helpers(thread).unwrap_or_default();
     let context = ContextPolicy::of(role.as_ref());
+    let role_harness = role.as_ref().and_then(|role| role.harness.clone());
     let no_ai_attribution = !no_ai_attribution_repos(project.as_ref()).is_empty();
-    Ok(Some(Ready { row, runs, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools, on_assistant, queued_helpers, context, no_ai_attribution }))
+    Ok(Some(Ready { row, runs, role_harness, opening, preamble, quiet_after_ms, place, ask_before, reads_only, place_node, place_flexible, fallback_places, full_places, withheld, placing, gate, machines, input, caller, share, recall_held, tools, on_assistant, queued_helpers, context, no_ai_attribution }))
 }
 
 /// The repositories `project` links with `no_ai_attribution` set: those

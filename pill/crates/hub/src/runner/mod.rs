@@ -141,13 +141,13 @@ pub use context::{
 };
 #[cfg(test)]
 pub(crate) use context::{from_of, project_turn_context_in};
-pub use dispatch::{LeaseHold, WantHold};
+pub use dispatch::{LeaseHold, RunsRefusalKind, RunsRefused, WantHold};
 pub(crate) use recovery::says_transient as sandbox_says_transient;
 pub use lifecycle::{
     stuck_reason,
     HeldNudge,
 };
-pub use retry::MAX_TRANSIENT_RESUMES;
+pub use retry::{HoldFor, MAX_TRANSIENT_RESUMES};
 pub use steer::{
     Order,
     SentSteer,
@@ -772,6 +772,20 @@ pub(crate) struct Runner {
     /// it: of the routing, an account or a model, of a provider or of where
     /// it may run. Honoured only while `refused` names the same message.
     pub sandbox_start_refused: HashMap<ThreadId, String>,
+    /// Of `refused`, the messages refused for what their thread runs on
+    /// ([`Runner::refuse_runs`]): no harness named for it, a model
+    /// Antigravity cannot run (B129), or one Codex Security may not. Held
+    /// through a node or a sandbox link coming back (each would only fail it
+    /// again, without end), a hub's own line and a limit that ended; let go
+    /// by someone's message, an edit of it, a change to the thread itself,
+    /// or one of what it runs on: the routing, an account set up otherwise
+    /// ([`account_config_changed`]), or its own role, model or harness
+    /// ([`runs_on_lifts_refusal`]). pill-router answering again, or serving
+    /// a model again, lets go only of one that may have been judged by it
+    /// ([`RunsRefusalKind::PolicyOrRouter`]). Never a provider that gave no
+    /// answer, which is held instead ([`Runner::hold_provider_answer`]).
+    /// Honoured only while `refused` names the same message.
+    pub runs_refused: HashMap<ThreadId, RunsRefused>,
     /// What a turn that was cut under its harness was told, read from its
     /// transcript, to be run again ahead of the thread's queue.
     pub again: HashMap<ThreadId, QueuedMessage>,
@@ -2042,6 +2056,8 @@ impl Runner {
                     // that sandbox's link or what runs it: tried again at
                     // each node of the workspace coming up, it would fail
                     // each time, without end.
+                    // Nor one refused for what its thread runs on: no node
+                    // coming back names it a harness, or a model it may run.
                     let cut = Box::pin(self.refused_for_cut_recovery()).await;
                     let watch = &self.limit_watch;
                     let placed = &self.placement_refused;
@@ -2050,11 +2066,13 @@ impl Runner {
                     // back gives it its claim again.
                     let fenced = &self.fenced_refused;
                     let unstarted = &self.sandbox_start_refused;
+                    let runs = &self.runs_refused;
                     let (transcripts, links) = (&self.transcripts, self.sandbox_links.as_deref());
                     self.refused.retain(|thread, head| {
                         watch.is_watching(thread)
                             || placed.get(thread) == Some(head)
                             || fenced.get(thread) == Some(head)
+                            || runs.get(thread).is_some_and(|runs| runs.head == *head)
                             || ((parked.get(thread) == Some(head) || unstarted.get(thread) == Some(head) || cut.contains(thread)) && !runs_thread(transcripts, links, thread, &node))
                     });
                     let refused = &self.refused;
@@ -2062,6 +2080,7 @@ impl Runner {
                     self.sandbox_parked.retain(|thread, head| refused.get(thread) == Some(head));
                     self.fenced_refused.retain(|thread, head| refused.get(thread) == Some(head));
                     self.sandbox_start_refused.retain(|thread, head| refused.get(thread) == Some(head));
+                    self.runs_refused.retain(|thread, runs| refused.get(thread) == Some(&runs.head));
                     // Its threads are looked at now, settled and sent what
                     // was kept above first (Track C), a slice at a time
                     // ([`Runner::request_reconcile`]): only those still on
@@ -2805,8 +2824,22 @@ impl Runner {
         // role, its model, its harness) lifts it.
         let routing_moved = events.iter().any(|event| matches!(event.kind, pill_proto::EventKind::WorkspaceRoutingSet | pill_proto::EventKind::PillRouterSet));
         let runs_on: Vec<&Event> = events.iter().filter(|event| runs_on_changed(event)).collect();
-        let repaired = routing_moved || !runs_on.is_empty() || pill_router_ok || events.iter().any(account_usable_again);
-        if repaired && !self.refused.is_empty() {
+        // A model up again repairs only a refusal on what its role fell back
+        // on (`runs_refused`), never one of another kind: a limit's end says
+        // so too, over and over.
+        let repaired = routing_moved || runs_on.iter().any(|event| event.kind != EventKind::ModelStateSet) || pill_router_ok || events.iter().any(account_usable_again);
+        // One refused for what its thread runs on (`runs_refused`) is let go
+        // only by a change that may repair that: the routing, an account set
+        // up otherwise (never a limit that ended), what that thread itself
+        // runs on, or, where pill-router's word may have refused it,
+        // pill-router serving again. Tried again at any of the rest, it
+        // would only fail again, each time.
+        let runs_config_moved = !self.runs_refused.is_empty() && (routing_moved || events.iter().any(account_config_changed));
+        let runs_lifted = match runs_config_moved || self.runs_refused.is_empty() {
+            true => Default::default(),
+            false => self.runs_refused_lifted_by(&runs_on, events.iter().any(pill_router_serves_again)).await,
+        };
+        if (repaired || runs_config_moved || !runs_lifted.is_empty()) && !self.refused.is_empty() {
             let parked: Vec<ThreadId> = self.refused.keys().filter(|thread| self.limit_watch.is_outage_parked(thread)).cloned().collect();
             let mut lifted = Vec::new();
             if !runs_on.is_empty() {
@@ -2834,14 +2867,21 @@ impl Runner {
             let placed = &self.placement_refused;
             let parked = &self.sandbox_parked;
             let fenced = &self.fenced_refused;
+            let runs = &self.runs_refused;
             self.refused.retain(|thread, head| {
-                (watch.is_outage_parked(thread) && !lifted.contains(thread)) || placed.get(thread) == Some(head) || parked.get(thread) == Some(head) || fenced.get(thread) == Some(head) || cut.contains(thread)
+                let stays = match runs.get(thread).is_some_and(|runs| runs.head == *head) {
+                    true => !runs_config_moved && !runs_lifted.contains(thread),
+                    // Of another kind: only what may repair those lets it go.
+                    false => !repaired,
+                };
+                stays || (watch.is_outage_parked(thread) && !lifted.contains(thread)) || placed.get(thread) == Some(head) || parked.get(thread) == Some(head) || fenced.get(thread) == Some(head) || cut.contains(thread)
             });
             let refused = &self.refused;
             self.placement_refused.retain(|thread, head| refused.get(thread) == Some(head));
             self.sandbox_parked.retain(|thread, head| refused.get(thread) == Some(head));
             self.fenced_refused.retain(|thread, head| refused.get(thread) == Some(head));
             self.sandbox_start_refused.retain(|thread, head| refused.get(thread) == Some(head));
+            self.runs_refused.retain(|thread, runs| refused.get(thread) == Some(&runs.head));
             // Every thread is looked at again, once the rest of the batch
             // is taken up: by the caller, at the depth a node coming back
             // looks at its own (#25070). The refusals go now, so what the
@@ -3087,11 +3127,24 @@ impl Runner {
                 }
                 // Its harness's background work is done: a turn held for it
                 // (a handoff its node refused while that work ran) is tried
-                // again, never one its worker's fence left queued.
+                // again, never one its worker's fence left queued, nor one
+                // refused for what the thread runs on: neither is for that.
                 (EventKind::ThreadHoldsWorkSet, Some(thread)) if event.detail["holds_work"] == false => {
-                    if !self.fence_holds(&thread) && self.unrefuse(&thread).is_some() {
+                    if !self.fence_holds(&thread) && !self.runs_refusal_holds(&thread) && self.unrefuse(&thread).is_some() {
                         self.want(&thread).await;
                     }
+                }
+                // Handed on, as someone picks a model or a harness for a
+                // thread refused for having none it can run on: its refused
+                // message is tried on what it runs on now. The event is said
+                // too for another effort, speed or place alone, and by the
+                // record itself as a turn starts on what its message names:
+                // the first costs at most one more try, the second comes
+                // before that turn is refused, so neither goes round. Never
+                // any other refusal: this says nothing of those.
+                (EventKind::ThreadHandedOff, Some(thread)) if self.runs_refusal_holds(&thread) => {
+                    self.unrefuse(&thread);
+                    self.want(&thread).await;
                 }
                 // The message refused, cancelled: what waits behind it runs.
                 (EventKind::ThreadQueuedCancelled, Some(thread)) => {
@@ -3455,7 +3508,11 @@ impl Runner {
                         }
                     }
                     self.drain_kept(&thread).await;
-                    let why = if held.for_gateway { "it was stopped while it waited for Pill's gateway to connect" } else { "it was stopped while it waited for the record to say how it starts" };
+                    let why = match held.hold {
+                        HoldFor::Record => "it was stopped while it waited for the record to say how it starts",
+                        HoldFor::GatewayLink => "it was stopped while it waited for Pill's gateway to connect",
+                        HoldFor::ProviderAnswer => "it was stopped while it waited for its provider to answer",
+                    };
                     self.transcripts.set(&thread, Meta::Outcome { outcome: TurnOutcome::Interrupted, error: Some(why.into()) });
                     self.end_turn(&thread, format!("turn-ended:{thread}:signin-stop:{}", event.seq), HowEnded::Interrupted, Some(why.into())).await;
                 }
