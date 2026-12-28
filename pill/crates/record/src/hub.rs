@@ -11970,29 +11970,55 @@ fn unblock_to_check_in(ctx: &mut Ctx, project: &ProjectId, items: &[ItemId]) -> 
 
 /// Whether placing what `routine`'s run hands back or lets go of may be
 /// delegated to the project's own check-in ([`delegate_routine_placement`]),
-/// whose turn is nobody's run's: a live routine's, or one turned off since
-/// (one that made its last run, its worker still at work). Never one in test
-/// or only proposed, nor one whose row is gone: what those do stays their
-/// run's.
+/// whose turn is nobody's run's: a live routine's, or one turned off that
+/// has made a run of its own since it was last turned on or put in test
+/// (`Routine::since_on`: one that made its last run, its worker still at
+/// work). Never one in test or only proposed, one turned off from there, nor
+/// one whose row is gone: what those do stays their run's. One turned on and
+/// off again before a run of it ends is read so too.
 fn may_delegate_routine_placement(ctx: &Ctx, routine: &RoutineId) -> R<bool> {
-    Ok(ctx.get::<Routine>(routine.as_str())?.is_some_and(|row| matches!(row.state, RoutineState::On | RoutineState::Off)))
+    Ok(ctx.get::<Routine>(routine.as_str())?.is_some_and(|row| match row.state {
+        RoutineState::On => true,
+        RoutineState::Off => row.since_on > 0,
+        RoutineState::Test | RoutineState::Proposed => false,
+    }))
 }
 
 /// An item a routine's run handed back to Hive or let go of, for Hive to
 /// place: its placement is delegated to the project's own check-in
 /// ([`unblock_to_check_in`]), never to a worker of that run's, which could
 /// not place it freely (invariant 9) and whose reservation would hide it
-/// from that check-in ([`Placers::being_placed`]). False, and nothing
-/// changed, where no routine's run acts or its routine may not delegate
-/// ([`may_delegate_routine_placement`]): the caller wakes Hive as it would.
-pub(crate) fn delegate_routine_placement(ctx: &mut Ctx, project: &ProjectId, item: &ItemId) -> R<bool> {
+/// from that check-in ([`Placers::being_placed`]).
+///
+/// True: the project is marked, and its check-in would be told of the item
+/// as things stand ([`ready_now`]). False, and nothing changed: the caller
+/// wakes Hive as it would for any other. So where no routine's run acts, or
+/// its routine may not delegate ([`may_delegate_routine_placement`]); and
+/// where that check-in would not open or would pass the item by, its mark
+/// dropped as nothing new: a project not to be woken now ([`wakeable`]) or
+/// with no Hive, an item not placeable, under a parked or finished outcome
+/// or held back by an open ask, or one held for a role with no room (but
+/// for Hive's own, whose room never hides it). The caller has weighed
+/// whether the project's work sees the item ([`seen_by_project_work`]).
+pub(crate) fn delegate_routine_placement(ctx: &mut Ctx, project: &ProjectId, item: &Item) -> R<bool> {
     let Some(mark) = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())? else {
         return Ok(false);
     };
-    if !may_delegate_routine_placement(ctx, &mark)? {
+    if !may_delegate_routine_placement(ctx, &mark)? || !wakeable(ctx, project)? {
         return Ok(false);
     }
-    unblock_to_check_in(ctx, project, std::slice::from_ref(item))?;
+    let Some(hive) = may::project_role(ctx, project, ProjectRole::Hive)? else {
+        return Ok(false);
+    };
+    if !placeable(item, false) || !outcome_open(ctx, item)? || item_has_blocking_ask(ctx, item, true, &mut None)? {
+        return Ok(false);
+    }
+    if let Holder::Agent { role: Some(role) } = &item.holder {
+        if *role != hive.id && !role_has_room(ctx, role)? {
+            return Ok(false);
+        }
+    }
+    unblock_to_check_in(ctx, project, std::slice::from_ref(&item.id))?;
     Ok(true)
 }
 
@@ -14801,7 +14827,7 @@ fn item_held(ctx: &mut Ctx, event: &Event) -> R<()> {
         return Ok(());
     }
     // A routine's run's: the project's own check-in places it.
-    if delegate_routine_placement(ctx, &project, &item.id)? {
+    if delegate_routine_placement(ctx, &project, &item)? {
         return Ok(());
     }
     wake_dispatch(
@@ -14846,7 +14872,7 @@ fn item_released(ctx: &mut Ctx, event: &Event) -> R<()> {
         return Ok(());
     }
     // A routine's run's: the project's own check-in places it.
-    if delegate_routine_placement(ctx, &project, &item.id)? {
+    if delegate_routine_placement(ctx, &project, &item)? {
         return Ok(());
     }
     wake_dispatch(

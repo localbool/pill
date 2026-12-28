@@ -2056,6 +2056,11 @@ pub(crate) fn set_state(ctx: &mut Ctx, a: &OnRoutine, state: RoutineState, kind:
             *watch = RoutineWatchHealth { updated_at: ctx.now, ..Default::default() };
         }
     }
+    // In test, it is live no more: turned off from there, it reads as one
+    // that never ran (`hub::may_delegate_routine_placement`).
+    if state == RoutineState::Test {
+        row.since_on = 0;
+    }
     if !matches!(state, RoutineState::On | RoutineState::Test) {
         // Off, what was folded into its next run is dropped.
         row.pending = None;
@@ -3977,7 +3982,9 @@ fn end_run(ctx: &mut Ctx, a: &RunEnd, outcome: Option<RoutineRunOutcome>, counts
         }
         _ => {}
     }
-    if matches!(result, RunResult::Ok | RunResult::Failed) && !infra {
+    // One started live that ends once its routine is in test never counts:
+    // the test began it over ([`set_state`]).
+    if matches!(result, RunResult::Ok | RunResult::Failed) && !infra && row.state != RoutineState::Test {
         row.since_on += 1;
     }
     let mut ended: Option<String> = None;

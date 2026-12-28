@@ -2075,3 +2075,29 @@ fn the_notice_says_the_hubs_real_wait_and_gate_words_as_a_machine_and_a_check() 
     assert!(text.contains(&format!(" Last error: its check failed: {first}... It stays on")), "{text}");
     assert!(!text.contains("...."), "{text}");
 }
+
+/// A live run still going as its routine is put in test never counts once it
+/// ends: the test began its count over, so turned off from there it reads as
+/// one that made no live run since (`Routine::since_on`), which is what may
+/// not delegate its run's work (`hub::may_delegate_routine_placement`). Its
+/// runs in all still count it.
+#[test]
+fn a_live_run_that_ends_in_test_never_counts_as_one_since() {
+    let mut w = World::new();
+    let id: RoutineId = made(&w.ok(w.member(), Command::RoutineCreate(create(Scope::Workspace, "Backups", hourly(), script("restic backup /srv", None), None))));
+    w.pass(HOUR);
+    w.tick();
+    script_says(&mut w, &id, Some(0), Some("done"), None);
+    assert_eq!((routine(&w, &id).runs, routine(&w, &id).since_on), (1, 1), "the premise: a live run counts");
+
+    w.pass(HOUR);
+    w.tick();
+    assert!(routine(&w, &id).running.is_some_and(|open| !open.test), "the premise: a live run is going");
+    w.ok(w.member(), Command::RoutineTest(OnRoutine { routine: id.clone() }));
+    assert_eq!(routine(&w, &id).since_on, 0, "put in test, it begins over");
+    script_says(&mut w, &id, Some(0), Some("done"), None);
+    assert_eq!((routine(&w, &id).runs, routine(&w, &id).since_on), (2, 0), "ended in test, it counts in all alone");
+    w.ok(w.member(), Command::RoutineTurnOff(OnRoutine { routine: id.clone() }));
+    let row = routine(&w, &id);
+    assert_eq!((row.state, row.since_on), (RoutineState::Off, 0));
+}
