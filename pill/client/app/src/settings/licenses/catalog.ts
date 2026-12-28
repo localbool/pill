@@ -56,7 +56,6 @@ const KNOWN: Readonly<Record<string, Partial<Pick<LicenseText, "name" | "group" 
   "LICENSE-Apache-2.0.txt": { name: "Apache License 2.0", spdx: "Apache-2.0" },
   "LICENSE-GPL-3.0.txt": { name: "GNU General Public License 3.0", spdx: "GPL-3.0" },
   "LICENSE-LGPL-3.0.txt": { name: "GNU Lesser General Public License 3.0", spdx: "LGPL-3.0" },
-  "EPL-2.0.txt": { name: "Eclipse Public License 2.0", spdx: "EPL-2.0" },
   "LICENSE-Unicode-3.0.txt": { name: "Unicode License 3.0", spdx: "Unicode-3.0" },
   "LICENSE-cmaps.txt": { name: "PDF character maps", ...BSD },
   "LICENSE-standard-fonts.txt": { name: "PDF standard fonts", ...BSD },

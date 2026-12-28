@@ -1,7 +1,7 @@
 // The safety rules the adapters draw by, in one place the tests read: untrusted HTML only in the app's one interactive
 // frame (`viz/HtmlView`: scripts alone, an origin of its own, nothing loaded from anywhere), SVG only ever as a picture from a `data:`
 // address (the app's own rule, `md/imageRef`: never `blob:`, whose origin is the app's), Mermaid only at
-// `securityLevel: "strict"`, a 3D view only where WebGL starts, and every read bounded by what the main thread can
+// `securityLevel: "stricter"`, a 3D view only where WebGL starts, and every read bounded by what the main thread can
 // carry. Pure, no page.
 
 import { SVG, SVG_MOST, sniff } from "../../md/imageRef";
@@ -234,11 +234,11 @@ export function linksScripts(html: string): boolean {
 }
 
 /**
- * Mermaid's settings: strict, so labels are plain text and click handlers and HTML labels never run. The adapters draw
+ * Mermaid's settings: its strictest, so no link but a relative one and no picture in a label. The adapters draw
  * diagrams through the app's sandboxed diagram frame (`wiki/Mermaid.tsx`), which sets these same values and locks the
  * ones a diagram's own front matter could change.
  */
-export const MERMAID_CONFIG = Object.freeze({ securityLevel: "strict", startOnLoad: false, htmlLabels: false } as const);
+export const MERMAID_CONFIG = Object.freeze({ securityLevel: "stricter", startOnLoad: false, imageLabels: false } as const);
 
 /** The MIME type a picture's bytes are shown as. SVG is always `image/svg+xml`, so `<img>` draws it script-free. */
 export function imageMime(ext: string, mime: string): string {

@@ -3,10 +3,9 @@
 // it has an opaque origin of its own (no reach into the app's page, cookies or storage, none of its own) and a policy
 // of its own that lets nothing load from anywhere: no address, no font, no frame, no worker, no connection; pictures
 // only from `data:`; and only its own two scripts run, each with the frame's nonce, so no markup put in its page (an
-// `onerror=`, a `<script>` of a diagram's) ever runs. Mermaid itself may still try to load things a diagram names (a
-// picture shape, a participant's icon, a stylesheet); in this frame every such attempt is blocked by the browser
-// before it leaves the device, whether or not the page around it sends a policy of its own (a desktop hub serves the
-// app with none). The frame says it is ready on the window, handing the app a port of its own (a `MessageChannel`'s);
+// `onerror=`, a `<script>` of a diagram's) ever runs. Mermaid 13 writes its drawing as text and loads nothing; should
+// anything in this frame ever try to, the attempt is blocked by the browser before it leaves the device, whether or not
+// the page around it sends a policy of its own (a desktop hub serves the app with none). The frame says it is ready on the window, handing the app a port of its own (a `MessageChannel`'s);
 // every diagram, and every drawing back, goes over that port alone, so a page the frame has left for never receives
 // one nor answers one. It also says when it leaves. Only messages carrying the frame's own token are read. Its guard
 // (`shell/frameGuard.ts`) vouches for the frame's second load over that port when asked (`vouch`), and says `reset` as it
@@ -35,7 +34,7 @@ export function framePolicy(nonce: string): string {
   ].join("; ");
 }
 
-/** Where the frame sits: off screen, unseen, untouchable, but laid out at a real size so Mermaid can measure text. */
+/** Where the frame sits: off screen, unseen, untouchable, but laid out at a real size. */
 export const FRAME_STYLE = "position:fixed;left:-9999px;top:-9999px;width:1200px;height:800px;border:0;visibility:hidden;pointer-events:none";
 
 /** The most an SVG sent back may run to; anything longer is not a drawing the app shows. */
@@ -45,7 +44,7 @@ export const SVG_MOST = 8 << 20;
  * Script text as it may sit inside an inline `<script>`: every `</script` (any case) written `<\/script`, which reads
  * the same in a string, a regular expression, a template or a comment, so nothing ends the element early. The only
  * other way the HTML parser misreads a script is `<!--` followed later by `<script` (its escaped states); a script
- * holding both is refused rather than guessed at (Mermaid's bundle holds `<!--` and no `<script`).
+ * holding both is refused rather than guessed at (Mermaid's bundle holds neither).
  */
 export function inlineScript(js: string): string {
   const out = js.replace(/<\/(script)/gi, "<\\/$1");
@@ -67,7 +66,7 @@ function inScript(value: unknown): string {
  * `window.mermaid`), then the bridge, both scripts with `nonce`. The bridge runs once Mermaid's bundle has (before any
  * diagram is drawn): it takes the parent and its `postMessage` first, then says `{ token, t: "ready", ok }` on the
  * window, handing over a port; it reads only `draw` messages with `token` on that port, draws one diagram at a time,
- * takes out what Mermaid leaves in the page while it draws, and answers on the port `{ token, t: "drawn", id, ok, svg? }`
+ * and answers on the port `{ token, t: "drawn", id, ok, svg? }`
  * (with Mermaid's `why` when it didn't). As the page goes, by any way, it says `{ token, t: "leave" }` on the window.
  * Asked `vouch` on the port, its guard answers `{ token, t: "loaded" }` for its own finished, never-wiped document, else
  * `{ token, t: "reset" }`, which it also says unasked as it sees a wipe. It also keeps what the policy blocked (`securitypolicyviolation`), sent with each answer and when asked (`t: "csp"`), for
@@ -108,7 +107,6 @@ export function framePage(mermaid: string, token: string, nonce: string): string
         const r = await m.render(d.id, d.source);
         if (r && typeof r.svg === "string") svg = r.svg;
       } catch (err) { why = String((err && err.message) || err).slice(0, 300); }
-      for (const id of [d.id, "d" + d.id, "i" + d.id]) document.getElementById(id)?.remove();
       port.postMessage(svg === null ? { token, t: "drawn", id: d.id, ok: false, why, csp: blocked.splice(0) } : { token, t: "drawn", id: d.id, ok: true, svg, csp: blocked.splice(0) });
     });
   };

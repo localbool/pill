@@ -1225,16 +1225,17 @@ test("an .svgz is un-gzipped within svgzMost before it is looked at, never shown
   assert.match(c, /if \(!isSvgBytes\(bytes\)\) return setSvg/);
 });
 
-test("Mermaid is strict and drawn by the app's sandboxed diagram frame", () => {
-  assert.equal(SAFE.MERMAID_CONFIG.securityLevel, "strict");
-  assert.equal(SAFE.MERMAID_CONFIG.htmlLabels, false);
+test("Mermaid is at its strictest and drawn by the app's sandboxed diagram frame", () => {
+  assert.equal(SAFE.MERMAID_CONFIG.securityLevel, "stricter");
+  assert.equal(SAFE.MERMAID_CONFIG.imageLabels, false);
   const c = code("CodeAndDocsAdapter.tsx");
   assert.match(c, /import \{ MermaidBlock \} from "\.\.\/\.\.\/wiki\/Mermaid";/);
   assert.doesNotMatch(c, /from "mermaid"/, "no direct, unsandboxed Mermaid in the page");
   // The frame the adapters draw by keeps its own strict setting.
   const frame = readFileSync(resolve(HERE, "../src/wiki/Mermaid.tsx"), "utf8");
-  assert.match(frame, /securityLevel: "strict"/);
-  assert.doesNotMatch(frame, /securityLevel: "(loose|antiscript|sandbox)"/);
+  assert.match(frame, /securityLevel: "stricter"/);
+  assert.match(frame, /imageLabels: false/);
+  assert.doesNotMatch(frame, /securityLevel: "(strict|loose|antiscript|sandbox)"|imageLabels: true/);
   for (const f of readdirSync(ADAPTERS)) assert.doesNotMatch(code(f), /securityLevel:\s*["']loose/, f);
 });
 
@@ -1303,7 +1304,7 @@ test("the PDF worker is pdf.js's own build, bundled locally; nothing is fetched 
   assert.equal(pkg.dependencies["pdfjs-dist"], "6.5.438");
   assert.equal(pkg.dependencies.three, "0.187.0");
   assert.equal(pkg.devDependencies["@types/three"], "0.187.0");
-  assert.equal(pkg.dependencies.mermaid, "12.3.0");
+  assert.equal(pkg.dependencies.mermaid, "13.0.0");
   assert.equal(pkg.dependencies["@pierre/highlights"], "0.5.1");
   assert.equal(pkg.dependencies["@pierre/diffs"], "1.6.4");
 });

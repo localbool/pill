@@ -50,7 +50,7 @@ Instrument Sans and JetBrains Mono). The web, desktop, iOS and Android apps
 carry, in their licenses/ folder (pill/client/app/public/licenses/), this file,
 THIRD_PARTY_NOTICES.md, the full SIL Open Font License 1.1 text of every font
 the web client bundles, and the full license or notice texts for its bundled
-copyleft (LGPL-3.0 with GPL-3.0), EPL-2.0, Apache-2.0, Unicode-3.0 and vendored
+copyleft (LGPL-3.0 with GPL-3.0), Apache-2.0, Unicode-3.0 and vendored
 BSD components. They do not carry a separate license text for every npm, Rust
 or Android library: pill/docs/licenses.md and the lock files named below are
 the inventory of those.
@@ -95,10 +95,8 @@ keeps its own license. pill/docs/licenses.md has the full inventory. In short:
   @pierre/theming, @pierre/trees and @pierre/words (Apache-2.0); several carry
   a NOTICE.md that applies to the built client, given in full in
   THIRD_PARTY_NOTICES.md. The other packages the client ships are under MIT,
-  Apache-2.0, ISC, BSD-3-Clause or the Unlicense (robust-predicates), except
-  libheif-js (LGPL-3.0, below) and elkjs (used under EPL-2.0), the layout
-  engine inside Mermaid's standalone bundle; its text ships as licenses/EPL-2.0.txt. Two of them also carry
-  Unicode, Inc. data and code under Unicode-3.0: @f-office/core (the ICU4X
+  Apache-2.0, ISC or BSD-3-Clause, except libheif-js (LGPL-3.0, below). Two
+  of them also carry Unicode, Inc. data and code under Unicode-3.0: @f-office/core (the ICU4X
   crates) and @ironcalc/wasm-xlsx (CLDR locale data); that text ships as
   licenses/LICENSE-Unicode-3.0.txt. lightningcss (MPL-2.0) is a build tool only
   and is not shipped.

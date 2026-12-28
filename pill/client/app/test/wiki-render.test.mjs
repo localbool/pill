@@ -1,8 +1,8 @@
 // A wiki page's rich words in the real app (Spec Wiki S3), against a real hub: the wiki's own pictures read with the
 // page's project (another project's never drawn, and none in a reply); Mermaid diagrams of every common kind drawn,
-// everyday engineering ones included, a bad one shown as its source; Mermaid run only in its sandboxed frame, so that
-// diagrams Mermaid does fetch for (Review 2's live bypasses, a control shows they fetch when run outside it), drawn
-// in the frame with no refusal first, send not one request out of the app (watched over the browser's own protocol,
+// everyday engineering ones included, a bad one shown as its source; Mermaid run only in its sandboxed frame, so that a
+// drawing that loads from elsewhere, put in that frame's own page (a control shows it does load outside the frame), and
+// Review 2's live bypasses, drawn there with no refusal first, send not one request out of the app (watched over the browser's own protocol,
 // the frame's process included, and counted by a server of the test's own; the app served as a desktop hub serves it,
 // with no policy of its own), the frame's own policy seen blocking each; a frame that leaves its own page taken down at
 // once, the page it went to sent nothing; a diagram whose words plainly reach elsewhere refused; the drawing cleaned, and held
@@ -82,9 +82,15 @@ const DIAGRAMS = {
   getItems: "sequenceDiagram\n  Client->>HTTP: GET /items\n  HTTP-->>Client: 200 OK",
   classMembers: "classDiagram\n  class Avatar {\n    +img: Image\n    +getUrl() String\n  }",
   ampersand: "flowchart TD\nA-->B&C;",
+  xychart: "xychart-beta\n  x-axis [Mon, Tue, Wed]\n  y-axis 0 --> 10\n  bar [1, 5, 9]\n  line [2, 4, 8]",
+  pie: `pie title Time\n${Array.from({ length: 14 }, (_, i) => `  "s${i}" : ${30 - i}`).join("\n")}`,
+  // Names every object holds, as nodes (Mermaid 12 could not draw them where the prototype is frozen).
+  heldNames: "flowchart TD\n  constructor --> toString",
+  // An address of the app's own: drawn as words, never a link.
+  linked: 'flowchart TD\n  A["<a href=\'/settings\'>Settings</a>"] --> B\n  click B href "/b"',
   broken: "flowchart TD\n  A -->",
 };
-/** Review 2's live bypasses, exactly: each passed the old word list and made Mermaid 12.3.0 fetch from elsewhere. */
+/** Review 2's live bypasses, exactly: each passed the old word list and made Mermaid 12.3.0 fetch from elsewhere (13 does not). */
 const BYPASSES = {
   participantIcon: 'sequenceDiagram\nparticipant A\nproperties A: {"icon": "https%3A%2F%2Fexample.invalid/p.png"}',
   participantIconEscaped: 'sequenceDiagram\nparticipant A\nproperties A: {"icon": "h%74tps:example.invalid/p.png"}',
@@ -105,6 +111,24 @@ const FETCHING = {
   styled: "flowchart TD\n  A-->B\n  style A fill:url(http://example.invalid/s.png)",
 };
 const fence = (src) => "```mermaid\n" + src + "\n```";
+
+/**
+ * Diagrams whose drawing holds a picture from the test's own server, where Mermaid is let draw one (`imageLabels`, which
+ * the app never sets).
+ */
+const pictured = (port) => [`flowchart TD\n  A@{ img: "http://127.0.0.1:${port}/p4.png", label: "x", h: 40 }`, `flowchart TD\n  A["<img src='http://127.0.0.1:${port}/p5.png' width='40' height='40'/>"]`];
+
+/** Evaluates `expression` in the diagram frame: Chrome runs it in a process of its own, a target of its own. */
+async function inDiagramFrame(app, expression) {
+  const channel = (await app.run(`document.querySelector('iframe.wk-mmd-frame').getAttribute('src')`)).split("#")[1];
+  const { targetInfos } = await app.cdp("Target.getTargets", {});
+  const target = targetInfos.find((t) => t.type === "iframe" && t.url.endsWith(`#${channel}`));
+  assert.ok(target, `no diagram frame in ${q(targetInfos.map((t) => `${t.type} ${t.url}`))}`);
+  const { sessionId } = await app.cdp("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+  const r = await app.cdp("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, sessionId);
+  if (r.exceptionDetails) throw new Error(q(r.exceptionDetails).slice(0, 800));
+  return r.result.value;
+}
 
 /** What the `n`th diagram's picture holds, as text: the SVG inside its `data:` address. */
 const svgAt = (n) =>
@@ -207,7 +231,30 @@ test("wiki pages in the app: pictures by project, diagrams drawn with nothing fe
       const svg = await app.run(svgAt(i));
       assert.ok(svg && svg.startsWith("<svg"), `${Object.keys(DIAGRAMS)[i]}: ${String(svg).slice(0, 80)}`);
       assert.doesNotMatch(svg, /<image|<foreignObject|<script|\son[a-z]+=|https?:\/\/(?!www\.w3\.org)/i, Object.keys(DIAGRAMS)[i]);
+      // Its colours are its own: none waits on a variable the page would have to hold.
+      assert.doesNotMatch(svg, /var\(--/, Object.keys(DIAGRAMS)[i]);
     }
+    const linked = await app.run(svgAt(Object.keys(DIAGRAMS).indexOf("linked")));
+    assert.match(linked, />Settings</);
+    assert.doesNotMatch(linked, /href=|text-decoration|cursor=/, "a link's words, as plain words");
+    // What the app puts right in a drawing (`diagramLook.ts`), in the picture it shows.
+    const shown = async (kind, read) => app.run(`(() => { const d = new DOMParser().parseFromString(${svgAt(Object.keys(DIAGRAMS).indexOf(kind))}, 'image/svg+xml'); return (${read})(d); })()`);
+    for (const kind of ["flowchart", "state", "er"]) {
+      const labels = await shown(kind, `(d) => [...d.querySelectorAll('.edgeLabel > rect')].map((r) => [r.getAttribute('stroke'), Number(r.getAttribute('rx')) === Math.min(Number(r.getAttribute('height')) / 2, 13.2)])`);
+      assert.ok(labels.length > 0, `${kind} has a line with words`);
+      assert.ok(labels.every(([stroke, round]) => stroke === "none" && round), `${kind}: ${q(labels)}`);
+    }
+    const chart = await shown("xychart", `(d) => [d.querySelector('rect.background').getAttribute('fill'), [...d.querySelectorAll('[class^="line-plot"] > path')].map((p) => [p.getAttribute('stroke'), p.getAttribute('stroke-width'), p.getAttribute('d')])]`);
+    assert.match(chart[0], /^#[0-9a-f]{6}$/i);
+    assert.equal(chart[1].length, 2, "a line and its edge");
+    assert.deepEqual(chart[1][0], [chart[0], "6", chart[1][1][2]], "the edge first, in the chart's ground, along the line");
+    assert.equal(chart[1][1][1], "2.5");
+    assert.notEqual(chart[1][1][0], chart[0]);
+    const slices = await shown("pie", `(d) => [...d.querySelectorAll('path[fill]')].map((p) => p.getAttribute('fill').toLowerCase())`);
+    assert.equal(slices.length, 14);
+    assert.equal(new Set(slices).size, 6, `the app's six, over again: ${q(slices)}`);
+    assert.deepEqual(slices.slice(6, 12), slices.slice(0, 6));
+
     assert.deepEqual(app.requests.filter(outside(app.port)), [], "drawing diagrams asked for nothing outside the app");
     assert.equal(await app.run(`__pillDiagram.frames()`), 1, "one diagram frame, reused");
     assert.deepEqual(await app.run(`__pillDiagram.blocked()`), [], "the frame's policy blocked nothing while ordinary diagrams drew");
@@ -218,10 +265,25 @@ test("wiki pages in the app: pictures by project, diagrams drawn with nothing fe
     assert.match(scripts[0], /^script-src 'nonce-[0-9a-f]{32}'$/);
     assert.deepEqual(scripts.slice(1), [true, 2]);
 
-    step("the frame is the boundary: Review 2's bypasses, drawn in it with no refusal first, send nothing out of the app");
-    // The control: the very same Mermaid, run in a plain frame of the page (same origin, no policy), does fetch for
-    // these diagrams, so the silence below is the sandboxed frame's doing and not the diagrams'.
+    step("the frame is the boundary: a drawing that loads, put in its page, sends nothing out of the app; nor do Review 2's bypasses, drawn in it with no refusal first");
     const aimed = tracked(track.port);
+    // Mermaid with pictures let into its drawings, and each drawing put in the page around it, as markup.
+    const loads = `(async () => {
+      const m = window.mermaid;
+      m.initialize({ startOnLoad: false, securityLevel: 'strict', imageLabels: true });
+      const out = [];
+      for (const [i, src] of ${q(pictured(track.port))}.entries()) {
+        const { svg } = await m.render('ctl' + i, src);
+        const at = document.createElement('div');
+        at.innerHTML = svg;
+        document.body.append(at);
+        out.push(/<image /.test(svg));
+      }
+      await new Promise((r) => setTimeout(r, 1500));
+      return out;
+    })()`;
+    // The control: in a plain frame of the page (same origin, no policy) those do load, so the silence below is the
+    // sandboxed frame's doing and not the drawings'. The bypasses that made Mermaid 12 fetch make this one fetch nothing.
     const control = await app.run(`(async () => {
       const js = await __pillDiagram.script();
       const f = document.createElement('iframe');
@@ -231,38 +293,40 @@ test("wiki pages in the app: pictures by project, diagrams drawn with nothing fe
       document.body.append(f);
       await loaded;
       const m = f.contentWindow.mermaid;
-      m.initialize({ startOnLoad: false, securityLevel: 'strict', htmlLabels: false, flowchart: { htmlLabels: false } });
-      const out = [];
+      m.initialize({ startOnLoad: false, securityLevel: 'strict' });
+      const bypasses = [];
       for (const [i, src] of ${q(Object.values(aimed))}.entries()) {
-        try { await m.render('ctl' + i, src); out.push('drawn'); } catch { out.push('not drawn'); }
+        try { await m.render('byp' + i, src); bypasses.push('drawn'); } catch { bypasses.push('not drawn'); }
       }
-      await new Promise((r) => setTimeout(r, 1500));
-      f.remove();
-      return out;
+      await new Promise((r) => setTimeout(r, 1000));
+      window.__control = f;
+      return bypasses;
     })()`);
-    console.log(`control (unsandboxed): ${q(control)}, reached the test's server: ${q(track.hits)}`);
-    assert.deepEqual([...new Set(track.hits)].sort(), ["/p1.png", "/p2.png", "/p3.png"], "outside the frame, every bypass fetches");
+    assert.deepEqual(track.hits, [], `Mermaid itself fetches nothing: ${q(control)}`);
+    const loaded = await app.run(`window.__control.contentWindow.eval(${q(loads)}).then((out) => (window.__control.remove(), out))`);
+    console.log(`control (unsandboxed): ${q(control)}; drawings with a picture: ${q(loaded)}, reached the test's server: ${q(track.hits)}`);
+    assert.deepEqual(loaded, [true, true], "each drawing holds its picture");
+    assert.deepEqual([...new Set(track.hits)].sort(), ["/p4.png", "/p5.png"], "outside the frame, each loads");
     track.hits.length = 0;
     app.requests.length = 0;
     app.failures.length = 0;
-    // Now in the app's own diagram frame, with no refusal first: the exact bypasses, and the same aimed at the server.
+    // Now the same in the app's own diagram frame.
+    assert.deepEqual(await inDiagramFrame(app, loads), [true, true], "the same drawings, in the frame's page");
+    const frameBlocked = await app.run(`__pillDiagram.blocked()`);
+    console.log(`in the frame, its policy blocked: ${q(frameBlocked)}`);
+    // The frame's own evidence: its policy blocked each where it was asked for.
+    for (const file of ["/p4.png", "/p5.png"])
+      assert.ok(frameBlocked.some((b) => b.startsWith("img-src ") && b.includes(`127.0.0.1:${track.port}${file}`)), `the frame's policy blocked ${file}: ${q(frameBlocked)}`);
+    // And the bypasses, with no refusal first: the exact ones, and the same aimed at the server.
     const inFrame = {};
-    // What the frame's own policy blocked: with each answer (whether or not it is a drawing), and after.
-    const frameBlocked = [];
     for (const [k, src] of [...Object.entries(BYPASSES), ...Object.entries(aimed).map(([k, v]) => [`${k} (aimed)`, v])]) {
       assert.notEqual(await app.run(`__pillDiagram.refusal(${q(src)})`), null, `${k} is refused by the page too (defence in depth)`);
       const r = await app.run(`__pillDiagram.unguarded(${q(src)})`);
       inFrame[k] = r.ok ? "drawn" : `not drawn (${r.why})`;
-      frameBlocked.push(...r.csp);
       if (r.ok) assert.doesNotMatch(r.svg, /<image|example\.invalid|127\.0\.0\.1/, `${k}: cleaned`);
     }
+    console.log(`the bypasses in the frame: ${q(inFrame)}`);
     await settle(1500);
-    const blockedInFrame = await app.run(`__pillDiagram.blocked()`);
-    frameBlocked.push(...blockedInFrame);
-    console.log(`in the frame: ${q(inFrame)}; its policy blocked: ${q(frameBlocked)}`);
-    // The frame's own evidence: its policy blocked each of the three where it was asked for.
-    for (const file of ["/p1.png", "/p2.png", "/p3.png"])
-      assert.ok(frameBlocked.some((b) => b.startsWith("img-src ") && b.includes(`127.0.0.1:${track.port}${file}`)), `the frame's policy blocked ${file}: ${q(frameBlocked)}`);
     assert.deepEqual(track.hits, [], "not one request reached the test's server from the frame");
     assert.deepEqual(leftApp(app), [], "not one request left the app");
     assert.equal(leftApp(app).filter((r) => r.url.includes("example.invalid")).length, 0);
