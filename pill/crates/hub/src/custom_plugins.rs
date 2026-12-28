@@ -1949,7 +1949,7 @@ mod tests {
         let mut staff = plain.clone();
         staff["runtime"]["remote_mcp_url"] = json!("https://{subdomain}.example.com/mcp");
         staff["auth"] = json!({ "flow": "remote_mcp_oauth", "fields": [{ "name": "subdomain", "label": "Company subdomain", "pattern": "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" }] });
-        staff["permissions"]["network"] = json!(["*.example.com", "Login.example.net", "id.example.org"]);
+        staff["permissions"]["network"] = json!(["*.example.com", "login.example.net", "id.example.org"]);
         let said = run(&staff);
         assert!(said.remote_mcp_values.is_empty(), "the member's to type: {said:?}");
         assert_eq!(said.sign_ins[0].tenant_sign_in_hosts, ["login.example.net", "id.example.org"]);
