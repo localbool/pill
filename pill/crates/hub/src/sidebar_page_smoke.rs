@@ -1926,9 +1926,9 @@ mod tests {
         for taken in ["rapply=R.apply", "mSize=rdesc(MP,\"size\").get", "itNext=Object.getPrototypeOf(rapply(mKeys,new Table(),[])).next", "new Prox(target,{__proto__:null,"] {
             assert!(BOOT.contains(taken), "{taken}");
         }
-        // S3 marks `<html>` with the same four.
+        // S3 marks `<html>` with the same four. Its `lang` follows the app's; a check always runs in English.
         let sandbox = std::fs::read_to_string(at.with_file_name("sandbox.ts")).unwrap();
-        assert!(sandbox.contains("<html lang=\"en\" data-kit=\"${KIT_VERSION}\" data-mode=\"${theme.mode}\" data-frame=\"${theme.frame}\" data-pointer=\"${theme.pointer}\">"));
+        assert!(sandbox.contains("<html lang=\"${htmlLangFor(activeLocale())}\" data-kit=\"${KIT_VERSION}\" data-mode=\"${theme.mode}\" data-frame=\"${theme.frame}\" data-pointer=\"${theme.pointer}\">"));
         let types = std::fs::read_to_string(at.with_file_name("types.ts")).unwrap();
         assert!(types.contains(&format!("export const KIT_VERSION = {KIT};")), "the kit version is S3's");
     }
