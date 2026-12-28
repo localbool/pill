@@ -197,6 +197,9 @@ jobs:
       # release found, rolled out, staged and self-checked; exit 76; the
       # snapshot; a real 14 -> 15 migration (a hub the test builds with
       # next-schema); and a release that dies after it migrated put back.
+      # The release is held to its build provenance strictly
+      # (PILL_SLSA_VERIFY=enforce), one of the two by a Sigstore whose keys
+      # changed since the hub was built.
       # The test signs with the test keys, so every build in it (the hub
       # under test and the one it builds) is given the test root at compile
       # time, whatever keys/root.json holds once the YubiKeys are enrolled.

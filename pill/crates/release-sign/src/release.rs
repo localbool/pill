@@ -720,8 +720,15 @@ async fn next_seq(app: &App, dir: &WorkDir, wanted: Option<u64>) -> Result<u64, 
     }
 }
 
-/// The draft holds what `SHA256SUMS` lists, the bundle of their provenance
-/// and nothing else: a file beside them would be published with the release
+/// A newer Sigstore root, or its signature, put beside the bundle for installs
+/// whose own is out of date: `pill-release publish` holds it to the release
+/// keys.
+fn is_sigstore_root(name: &str) -> bool {
+    name.strip_suffix(".sig").unwrap_or(name) == pill_release::slsa::ROOT_UPDATE
+}
+
+/// The draft holds what `SHA256SUMS` lists, the bundle of their provenance (and
+/// a Sigstore root, [`is_sigstore_root`]) and nothing else: a file beside them would be published with the release
 /// and checked by no one. (`pill-release sign` then checks each against its
 /// sum, and the sums against the bundle.)
 fn only_listed_files(dist: &Path) -> Result<(), String> {
@@ -732,7 +739,7 @@ fn only_listed_files(dist: &Path) -> Result<(), String> {
         let name = entry.file_name().to_string_lossy().into_owned();
         if MADE_HERE.contains(&name.as_str()) {
             std::fs::remove_file(entry.path()).map_err(|err| format!("{name}: {err}"))?;
-        } else if name != "SHA256SUMS" && name != SLSA_BUNDLE && !listed.contains(&name.as_str()) {
+        } else if name != "SHA256SUMS" && name != SLSA_BUNDLE && !is_sigstore_root(&name) && !listed.contains(&name.as_str()) {
             return Err(format!("the draft holds {name}, which its SHA256SUMS does not list"));
         }
     }

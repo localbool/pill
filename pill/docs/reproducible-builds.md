@@ -20,6 +20,7 @@ on Linux, and up to Apple's signatures on macOS.
 | `install.sh`, `install.ps1` | The release's own installers, as they are in `pill/scripts/` at its commit. In `SHA256SUMS`, and by SHA-256 in the signed manifest's `installers`. Releases before these were added have none, and older manifests do not name them. |
 | `SHA256SUMS` | The SHA-256 of every file above. |
 | `slsa-provenance.sigstore.json` | The build provenance of `SHA256SUMS` and every file above, as one signed Sigstore bundle: what step 3 below checks, without asking GitHub's API. Made after `SHA256SUMS`, so not listed in it. Releases before this file was added have none; their provenance is on GitHub all the same. |
+| `sigstore-trusted-root.json`, `sigstore-trusted-root.json.sig` | Only once Sigstore has changed its keys: the keys the bundle above is checked against, signed by a release key, for installs from before the change ([the Sigstore root](sigstore-root.md)). Not listed in `SHA256SUMS`. |
 | `node-manifest.json`, `node-manifest.json.sig` | Only on a release that updates the hub alone: the signed manifest of the node build it names, so machines on that older build can still be checked. Not listed in `SHA256SUMS`. |
 | `manifest.json`, `manifest.json.sig` | The signed manifest: channel, version, a sequence number, an expiry date, and each file's URL, size and SHA-256; for the installers, the SHA-256 alone. |
 
@@ -55,7 +56,10 @@ PILL_VERSION=1.2.3 PILL_SHA256=<sha256 of the tarball> bash install.sh --cli-onl
 
 [`install.ps1`](../scripts/install.ps1) checks both formats the same way on Windows, with .NET in place of
 `openssl`. The hub, nodes and the desktop app run the same checks in Rust (`pill_release::TrustState`)
-before they apply an update.
+before they apply an update. For a `stable` one they also check its build provenance, step 3 below, themselves: against
+the Sigstore keys built into them, with no GitHub CLI and no GitHub API. For now an update whose provenance does not
+check is only noted in the log; run them with `PILL_SLSA_VERIFY=enforce` to have it refused
+([the Sigstore root](sigstore-root.md)).
 
 ## Checking a download by hand
 
@@ -116,6 +120,14 @@ manifest that names none is refused, unless you say which with `--source-digest`
 ```sh
 pill-release verify --manifest manifest.json --sig manifest.json.sig \
   --artifact pill-v1.2.3-linux-x86_64.tar.gz --slsa --bundle slsa-provenance.sigstore.json
+```
+
+With `--slsa-bundle` in place of `--slsa --bundle`, `pill-release` makes the check itself, as the hub, nodes and
+desktop app do, with no `gh` and no network:
+
+```sh
+pill-release verify --manifest manifest.json --sig manifest.json.sig \
+  --artifact pill-v1.2.3-linux-x86_64.tar.gz --slsa-bundle slsa-provenance.sigstore.json
 ```
 
 **4. The signed manifest.** The release keys are the root pinned in

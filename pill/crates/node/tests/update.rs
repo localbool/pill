@@ -271,6 +271,7 @@ impl Install {
             secrets: Vec::new(),
             restart: RestartStrategy::ExecInPlace,
             codesign: None,
+            slsa: pill_release::slsa::Mode::Enforce,
         }
     }
 
@@ -384,6 +385,93 @@ async fn a_signed_release_is_staged_swapped_and_done_once_the_hub_welcomes_it() 
     assert!(update::welcomed(&install.data, NEW, Some(&outcome)).is_none());
     assert!(update::take_outcome(&install.data).is_none());
     assert!(matches!(update::on_start(&install.data, NEW), Boot::Normal));
+}
+
+// --- its provenance --------------------------------------------------------------
+
+/// An install that holds a stable release to its provenance, and a relay that
+/// serves `files` of `/fleet/artifact/v<NEW>/` beside the release.
+async fn held_setup(name: &str, rel: &Release, files: &[(&str, Vec<u8>)]) -> (Install, Relay) {
+    let install = Install::new(name, script(&format!("pill-node {}", old()), "exit 0"));
+    install.put("pill-shim", b"the old shim");
+    let mut trust = pill_release::keys::test::seeded_trust();
+    pill_release::slsa::test::require_provenance(&mut trust);
+    trust.save(&install.data.join(update::TRUST_FILE)).unwrap();
+    let mut served = HashMap::from([(path(rel), rel.tarball.clone())]);
+    served.extend(files.iter().map(|(file, bytes)| (format!("/fleet/artifact/v{NEW}/{file}"), bytes.clone())));
+    let relay = start_relay(served, Some("Pill-Node nod_test the-node-key".into())).await;
+    (install, relay)
+}
+
+fn bundle_of(rel: &Release, by: pill_release::slsa::test::Sigstore) -> Vec<u8> {
+    let manifest = Manifest::parse(rel.manifest.as_bytes()).unwrap();
+    pill_release::slsa::test::Provenance::of(&manifest, 1_800_000_000).signed_by(by).bundle()
+}
+
+/// Its trust state now: which Sigstore root it holds, and the seq it has taken.
+fn trusted(install: &Install) -> (u64, Option<u64>) {
+    let trust: pill_release::TrustState = serde_json::from_slice(&std::fs::read(install.data.join(update::TRUST_FILE)).unwrap()).unwrap();
+    (trust.sigstore_root().sigstore_version, trust.seen.get("stable").map(|seen| seen.seq))
+}
+
+#[tokio::test]
+async fn a_stable_release_is_taken_only_with_the_provenance_the_hub_hands_on() {
+    use pill_release::slsa::{BUNDLE, Mode, test::{SIGSTORE, STRANGER}};
+    let rel = release(NEW, 7, &good_files());
+    let ordered = |id: &str| order(id, NEW, &rel, signed(&rel.manifest, "primary"), path(&rel));
+    for (name, files, code, kind) in [
+        ("update-unproven", vec![], "no_provenance", FailureCode::FetchFailed),
+        ("update-badly-proven", vec![(BUNDLE, bundle_of(&rel, STRANGER))], "bad_provenance", FailureCode::VerifyFailed),
+    ] {
+        let (install, relay) = held_setup(name, &rel, &files).await;
+        let before = install.read("pill-node").unwrap();
+        let (said, plan) = run(&install.ctx(&relay), &ordered(name)).await;
+        assert!(plan.is_none() && failed_with(&said, code), "{name}: {said:?}");
+        assert_eq!(last_kind(&said), Some(kind));
+        assert!(!relay.asked.lock().unwrap().iter().any(|(asked, _)| *asked == path(&rel)), "{name}: nothing of it was fetched");
+        assert_eq!((install.read("pill-node").unwrap(), install.no_staging(), trusted(&install)), (before, true, (1, None)));
+
+        // Only to be warned of: it goes on, on its signature.
+        let (install, relay) = held_setup(&format!("{name}-warned"), &rel, &files).await;
+        let ctx = Ctx { slsa: Mode::Warn, ..install.ctx(&relay) };
+        assert!(run(&ctx, &ordered(&format!("{name}-warned"))).await.1.is_some(), "{name}");
+    }
+    let (install, relay) = held_setup("update-proven", &rel, &[(BUNDLE, bundle_of(&rel, SIGSTORE))]).await;
+    let (said, plan) = run(&install.ctx(&relay), &ordered("update-proven")).await;
+    assert!(plan.is_some(), "{said:?}");
+    assert_eq!(trusted(&install), (1, Some(7)));
+    assert!(relay.asked.lock().unwrap().iter().all(|(_, auth)| auth.as_deref() == Some("Pill-Node nod_test the-node-key")));
+}
+
+/// A hub older than this node hands on no provenance: it is had from where the
+/// signed manifest says the file is published, and the node's key never is
+/// sent there.
+#[tokio::test]
+async fn provenance_an_older_hub_has_none_of_is_had_where_the_release_is_published() {
+    use pill_release::slsa::{BUNDLE, test::SIGSTORE};
+    let bundle = bundle_of(&release(NEW, 7, &good_files()), SIGSTORE);
+    let published = start_relay(HashMap::from([(format!("/v{NEW}/{BUNDLE}"), bundle)]), None).await;
+    let rel = release_with(NEW, 7, &good_files(), |m| m.artifacts[0].url = format!("http://127.0.0.1:{}/v{NEW}/{}", published.port, m.artifacts[0].name));
+    let (install, relay) = held_setup("update-published", &rel, &[]).await;
+    let (said, plan) = run(&install.ctx(&relay), &order("published", NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+    assert!(plan.is_some(), "{said:?}");
+    let asked = published.asked.lock().unwrap();
+    assert!(!asked.is_empty() && asked.iter().all(|(_, auth)| auth.is_none()), "{asked:?}");
+}
+
+/// Sigstore changed its keys since this node was built: the hub hands on the
+/// root signed by the release keys, and the node keeps it once it commits.
+#[tokio::test]
+async fn a_node_older_than_sigstores_keys_takes_the_release_that_brings_the_new() {
+    use pill_release::slsa::{BUNDLE, ROOT_UPDATE, test::{ROTATED, signed_root}};
+    let rel = release(NEW, 7, &good_files());
+    let next = ROTATED.root(3);
+    let signature = format!("{ROOT_UPDATE}.sig");
+    let files = [(BUNDLE, bundle_of(&rel, ROTATED)), (ROOT_UPDATE, next.clone().into_bytes()), (signature.as_str(), signed_root(&next).into_bytes())];
+    let (install, relay) = held_setup("update-rotated", &rel, &files).await;
+    let (said, plan) = run(&install.ctx(&relay), &order("rotated", NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+    assert!(plan.is_some(), "{said:?}");
+    assert_eq!(trusted(&install), (3, Some(7)));
 }
 
 type Progressed = Vec<(NodeUpdateState, UpdateProgress)>;
@@ -2234,6 +2322,7 @@ impl AppInstall {
             secrets: Vec::new(),
             restart: RestartStrategy::ExitForSupervisor { label: Some("dev.pill.node".into()) },
             codesign: Some(self.scratch.dir.join("codesign")),
+            slsa: pill_release::slsa::Mode::Enforce,
         }
     }
 

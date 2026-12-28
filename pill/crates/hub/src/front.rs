@@ -77,7 +77,8 @@
 //!   gzip, then the bytes as they are, otherwise.
 //!
 //! On the nodes' address, `GET /fleet/artifact/<name>` gives a paired node
-//! a release file the hub fetched and verified once ([`crate::release`]).
+//! a release file the hub fetched and verified once ([`crate::release`]), and
+//! `/fleet/artifact/v<version>/<file>` what proves where it was built.
 
 use std::collections::HashMap;
 use std::io::Write;

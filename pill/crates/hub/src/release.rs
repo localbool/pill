@@ -14,6 +14,11 @@
 //! kept, and relayed from disk to every node after. Every node checks the
 //! signature and the digest again itself.
 //!
+//! A `stable` file is held to its provenance as well, before it is fetched
+//! ([`Releases::attest`]): that this repository's release workflow built it.
+//! What proves it is kept beside the manifest and relayed with the file
+//! ([`Releases::held_provenance`]), so a node with no way out checks it too.
+//!
 //! A `redpill` hub looks on the mirror alone: the GitHub Release's
 //! `latest` is always the public `stable` one, so it is never a fallback
 //! for the internal track.
@@ -35,7 +40,8 @@ use std::time::Duration;
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use pill_proto::fleet::{DownloadThrottle, FailureCode, UpdateProgress, UpdateStage};
-use pill_release::{Check, Manifest, TrustState, Version, WhatsNewFeed, WhatsNewRelease, WHATS_NEW_SCHEMA};
+use pill_release::slsa::{self, Verdict};
+use pill_release::{Artifact, Check, Manifest, TrustState, Version, WhatsNewFeed, WhatsNewRelease, WHATS_NEW_SCHEMA};
 use serde::Serialize;
 use tokio::sync::OnceCell;
 
@@ -58,6 +64,11 @@ pub const LAST_CHECK_FILE: &str = "last-check.json";
 /// expire no sooner than the release: in that release's folder
 /// (`v<release>/node-manifest.json`), as `pill-release publish` uploads it.
 pub const NODE_MANIFEST: &str = "node-manifest.json";
+
+/// Where the hub keeps a release's provenance, as a folder among those it is
+/// published in ([`Releases::attest`]): never an address anything is fetched
+/// from.
+const KEPT: &str = "kept:";
 
 /// How long a node build named by a release must still have before it
 /// expires to be ordered as it is (an hour: a rollout's deadline is 15
@@ -118,6 +129,9 @@ pub struct Releases {
     /// `PILL_APP_VERSION` says.
     user_agent: String,
     trust: Mutex<TrustState>,
+    /// What a `stable` file whose provenance does not check comes to
+    /// ([`slsa::MODE_VAR`]), read once when made.
+    slsa: slsa::Mode,
     client: OnceCell<Result<crate::decisions::Https, String>>,
     /// One fetch of each release file at a time, shared by every asker.
     files: Mutex<HashMap<String, Arc<FileFetch>>>,
@@ -219,6 +233,7 @@ impl Releases {
             allow_http: std::env::var("PILL_RELEASE_ALLOW_HTTP").ok().as_deref() == Some("1"),
             user_agent: outbound_user_agent(),
             trust: Mutex::new(trust),
+            slsa: slsa::mode(),
             client: OnceCell::new(),
             files: Mutex::default(),
             fetches: Mutex::default(),
@@ -244,6 +259,17 @@ impl Releases {
     pub(crate) fn on_mirror(&mut self, base: String) {
         self.base = base;
         self.github = None;
+    }
+
+    /// Holds test releases to provenance by the test Sigstore, as `mode` says.
+    #[cfg(test)]
+    pub(crate) fn hold_to_provenance(&mut self, mode: slsa::Mode) {
+        self.slsa = mode;
+        let trust = self.trust.get_mut().unwrap();
+        // One that has moved on to a newer Sigstore root keeps it.
+        if !trust.needs_provenance(pill_release::keys::STABLE_CHANNEL) {
+            slsa::test::require_provenance(trust);
+        }
     }
 
     /// The GitHub Release fallback for `channel`: `stable`'s alone. GitHub's
@@ -864,8 +890,73 @@ impl Releases {
         Ok(release)
     }
 
+    /// Holds `artifact` of `release` to its provenance ([`slsa::attest`]):
+    /// what the hub keeps beside the manifest, else what is published beside
+    /// the release, whichever version it is: a node build carried by a newer
+    /// hub-only release has its own release's. What proves it is kept. In
+    /// [`slsa::Mode::Warn`] what fails is said in the log alone.
+    async fn attest(&self, release: &Release, artifact: &Artifact) -> Result<(), pill_release::Error> {
+        let manifest = &release.manifest;
+        let trust = self.trust.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        let dir = self.dir(&manifest.version);
+        let version = manifest.version.trim_start_matches('v');
+        let published = std::iter::once(format!("{}/v{version}", self.base)).chain(self.github_for(&manifest.channel).map(|g| format!("{g}/download/v{version}")));
+        let folders = slsa::folders(std::iter::once(KEPT.to_owned()).chain(published), artifact);
+        let fetch = |url: String| {
+            let kept = url.strip_prefix(KEPT).map(|name| dir.join(name.trim_start_matches('/')));
+            async move {
+                match kept {
+                    Some(path) => std::fs::read(&path).map_err(|_| "none is kept here".to_owned()),
+                    None => self.fetch(&url, slsa::MOST, WITHIN).await,
+                }
+            }
+        };
+        let evidence = match slsa::attest(&trust, manifest, artifact, &folders, self.slsa, fetch).await? {
+            Verdict::Exempt => return Ok(()),
+            Verdict::Unproven(err) => {
+                eprintln!("pill-hub: v{version} is taken on its signature alone: {err}");
+                return Ok(());
+            }
+            Verdict::Attested(evidence) => evidence,
+        };
+        {
+            let mut trust = self.trust.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if evidence.adopt(&mut trust)? {
+                if let Err(err) = trust.save(&self.data.join(pill_release::trust::TRUST_FILE)) {
+                    eprintln!("pill-hub: the release trust state was not kept: {err}");
+                }
+            }
+        }
+        // Not kept, it is had again where it was: nothing to fail for.
+        let mut files = vec![(slsa::BUNDLE.to_owned(), &evidence.bundle)];
+        if let Some((root, sig)) = &evidence.root_update {
+            files.extend([(slsa::ROOT_UPDATE.to_owned(), root), (format!("{}.sig", slsa::ROOT_UPDATE), sig)]);
+        }
+        for (name, bytes) in files {
+            let path = dir.join(name);
+            if std::fs::read(&path).ok().as_ref() != Some(bytes) {
+                if let Err(err) = pill_release::trust::write_atomic(&path, bytes) {
+                    eprintln!("pill-hub: v{version}'s provenance was not kept: {err}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A file of a release's provenance the hub keeps, for the relay, by its
+    /// name there: `v<version>/<file>`. A node checks it itself.
+    pub fn held_provenance(&self, name: &str) -> Option<Vec<u8>> {
+        let (version, file) = name.strip_prefix('v')?.split_once('/')?;
+        let known = file == slsa::BUNDLE || file.strip_suffix(".sig").unwrap_or(file) == slsa::ROOT_UPDATE;
+        if !known || !self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(version) {
+            return None;
+        }
+        std::fs::read(self.dir(version).join(file)).ok()
+    }
+
     /// A release file on the hub's disk, fetched once for every asker and
-    /// checked against the manifest first.
+    /// checked against the manifest first, and a `stable` one's provenance
+    /// before that.
     pub async fn artifact(&self, release: &Release, name: &str) -> Result<PathBuf, String> {
         self.artifact_saying(release, name, &|_| {}).await
     }
@@ -882,7 +973,7 @@ impl Releases {
     /// [`Releases::artifact_saying`], its failure with a code: `no_artifact`
     /// for a name the manifest does not list, `verify_failed` when bytes
     /// came from any address but did not check (never the network's
-    /// fault), else `fetch_failed` (refused, cut, no answer, an error
+    /// fault), or its provenance did not, else `fetch_failed` (refused, cut, no answer, an error
     /// status, or not written to disk).
     pub async fn artifact_coded(&self, release: &Release, name: &str, progress: &(dyn Fn(UpdateProgress) + Sync)) -> Result<PathBuf, (FailureCode, String)> {
         let artifact = release.manifest.artifacts.iter().find(|a| a.name == name).cloned().ok_or((FailureCode::NoArtifact, format!("{name} is not in v{}", release.manifest.version)))?;
@@ -905,6 +996,10 @@ impl Releases {
                 mine.store(true, std::sync::atomic::Ordering::Relaxed);
                 // What a fetch cut short said last is no word of this one.
                 file.said.send_replace(None);
+                if let Err(err) = self.attest(release, &artifact).await {
+                    let code = if matches!(err, pill_release::Error::NoProvenance { .. }) { FailureCode::FetchFailed } else { FailureCode::VerifyFailed };
+                    return Err((code, err.to_string()));
+                }
                 let path = dir.join(&artifact.name);
                 if pill_release::verify_file(&path, &artifact).is_ok() {
                     return Ok(path);
@@ -2048,6 +2143,114 @@ mod tests {
         std::fs::write(&at, &bytes).unwrap();
         let path = releases.artifact_coded(&release, name, &|_| {}).await.unwrap();
         assert_eq!(std::fs::read(path).unwrap(), bytes);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// `release`'s provenance, as published at `folder` of a mirror on disk.
+    fn attested(folder: &Path, release: &Release, by: slsa::test::Sigstore) {
+        std::fs::create_dir_all(folder).unwrap();
+        let mut provenance = slsa::test::Provenance::of(&release.manifest, 1_800_000_000);
+        std::fs::write(folder.join(slsa::BUNDLE), provenance.signed_by(by).bundle()).unwrap();
+    }
+
+    /// A `stable` file whose build nothing proves is refused before it is
+    /// fetched; one whose release has its provenance is taken, and what
+    /// proves it kept for the nodes and for a hub started again with nothing
+    /// to ask.
+    #[tokio::test]
+    async fn a_stable_file_is_held_to_its_provenance_and_a_redpill_one_is_not() {
+        let bytes = b"the real release".to_vec();
+        let name = "pill-v0.9.0-linux-x86_64.tar.gz";
+        let data = scratch("provenance");
+        let mirror = data.join("mirror");
+        let folder = mirror.join("v0.9.0");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(name), &bytes).unwrap();
+        let release = release_of_file("0.9.0", name, &bytes, format!("file://{}", folder.join(name).display()));
+        let on_mirror = |mode| {
+            let mut releases = Releases::new(&data, "0.1.0");
+            releases.on_mirror(format!("file://{}", mirror.display()));
+            releases.hold_to_provenance(mode);
+            releases
+        };
+        let releases = on_mirror(slsa::Mode::Enforce);
+        let refused = |code: FailureCode, why: &'static str| {
+            let (releases, release) = (&releases, &release);
+            async move {
+                let (got, err) = releases.artifact_coded(release, name, &|_| {}).await.unwrap_err();
+                assert!(got == code && err.contains(why), "{got:?}: {err}");
+                assert!(releases.fetches().is_empty(), "nothing of it was fetched");
+                assert!(!releases.has_file("0.9.0", name));
+            }
+        };
+        refused(FailureCode::FetchFailed, "nothing says where it was built").await;
+        attested(&folder, &release, slsa::test::STRANGER);
+        refused(FailureCode::VerifyFailed, "its provenance does not verify").await;
+        // Good, and of another build.
+        attested(&folder, &release_of_file("0.9.0", name, b"another", String::new()), slsa::test::SIGSTORE);
+        refused(FailureCode::VerifyFailed, "does not attest").await;
+
+        // A redpill release has none, and is asked for none.
+        let mut redpill = release.clone();
+        redpill.manifest.channel = "redpill".into();
+        redpill.manifest.version = "0.9.0-redpill.1".into();
+        assert!(releases.artifact(&redpill, name).await.is_ok());
+
+        // Only to be warned of: taken on its signature alone, and nothing kept.
+        let warned = on_mirror(slsa::Mode::Warn);
+        assert!(warned.artifact(&release, name).await.is_ok());
+        assert!(!warned.dir("0.9.0").join(slsa::BUNDLE).exists());
+        // On the disk already, it is held to it all the same.
+        let err = on_mirror(slsa::Mode::Enforce).artifact(&release, name).await.unwrap_err();
+        assert!(err.contains("does not attest"), "{err}");
+
+        attested(&folder, &release, slsa::test::SIGSTORE);
+        assert_eq!(std::fs::read(releases.artifact(&release, name).await.unwrap()).unwrap(), bytes);
+        // For the nodes: a release's held, by its name on the relay, and no other file.
+        let relayed = format!("v0.9.0/{}", slsa::BUNDLE);
+        assert_eq!(releases.held_provenance(&relayed), None, "of a release this hub does not hold");
+        releases.held.lock().unwrap().insert("0.9.0".into(), release.clone());
+        assert_eq!(releases.held_provenance(&relayed), Some(std::fs::read(folder.join(slsa::BUNDLE)).unwrap()));
+        for none in ["v0.9.0/manifest.json", "v0.9.0/../../release-trust.json", "v0.9.0/sigstore-trusted-root.json", "0.9.0/slsa-provenance.sigstore.json", slsa::BUNDLE] {
+            assert_eq!(releases.held_provenance(none), None, "{none}");
+        }
+        // Started again with nothing published: what it kept is enough.
+        std::fs::remove_dir_all(&mirror).unwrap();
+        assert!(on_mirror(slsa::Mode::Enforce).artifact(&release, name).await.is_ok());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Sigstore changed its keys since this hub was built: the root signed by
+    /// the release keys, beside the release, is taken, kept, and handed on.
+    #[tokio::test]
+    async fn a_hub_older_than_sigstores_keys_takes_the_release_that_brings_the_new() {
+        let name = "pill-v0.9.0-linux-x86_64.tar.gz";
+        let data = scratch("provenance-rotated");
+        let mirror = data.join("mirror");
+        let folder = mirror.join("v0.9.0");
+        let release = release_of_file("0.9.0", name, b"release", format!("file://{}", folder.join(name).display()));
+        attested(&folder, &release, slsa::test::ROTATED);
+        std::fs::write(folder.join(name), b"release").unwrap();
+        let on_mirror = || {
+            let mut releases = Releases::new(&data, "0.1.0");
+            releases.on_mirror(format!("file://{}", mirror.display()));
+            releases.hold_to_provenance(slsa::Mode::Enforce);
+            releases
+        };
+        let releases = on_mirror();
+        assert!(releases.artifact(&release, name).await.is_err());
+        let next = slsa::test::ROTATED.root(2);
+        std::fs::write(folder.join(slsa::ROOT_UPDATE), &next).unwrap();
+        std::fs::write(folder.join(format!("{}.sig", slsa::ROOT_UPDATE)), slsa::test::signed_root(&next)).unwrap();
+        assert!(releases.artifact(&release, name).await.is_ok());
+        releases.held.lock().unwrap().insert("0.9.0".into(), release.clone());
+        assert_eq!(releases.held_provenance(&format!("v0.9.0/{}", slsa::ROOT_UPDATE)), Some(next.into_bytes()));
+        assert!(releases.held_provenance(&format!("v0.9.0/{}.sig", slsa::ROOT_UPDATE)).is_some());
+        // Kept: a later release needs it no longer beside it.
+        let later = release_of_file("0.9.1", name, b"later", format!("file://{}", mirror.join("v0.9.1").join(name).display()));
+        attested(&mirror.join("v0.9.1"), &later, slsa::test::ROTATED);
+        std::fs::write(mirror.join("v0.9.1").join(name), b"later").unwrap();
+        assert!(on_mirror().artifact(&later, name).await.is_ok());
         let _ = std::fs::remove_dir_all(&data);
     }
 

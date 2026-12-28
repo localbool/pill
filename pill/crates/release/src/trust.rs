@@ -22,7 +22,9 @@
 //!    for a downgrade in so many words (`--allow-downgrade`).
 //!
 //! Then each artifact must match its SHA-256 and size exactly
-//! ([`verify_file`], [`verify_bytes`]) before it is unpacked.
+//! ([`verify_file`], [`verify_bytes`]) before it is unpacked, and a `stable`
+//! one must have been built by this repository's release workflow
+//! ([`crate::slsa`]).
 
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -54,6 +56,14 @@ pub struct TrustState {
     /// For each channel: the highest seq taken, and that manifest's digest.
     #[serde(default)]
     pub seen: BTreeMap<String, Seen>,
+    /// What `stable`'s provenance is checked against, once it is a later one
+    /// than this build pins: the exact text signed
+    /// ([`TrustState::advance_sigstore`]). Kept as text, so a state saved by
+    /// a build that reads more of it still loads here. Left out of the file
+    /// while there is none, and lost to an older build that saves the file:
+    /// it is found again beside the next release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sigstore: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,7 +93,7 @@ impl TrustState {
     /// A state whose `stable` root is `root`; every other channel on its
     /// pinned root.
     pub fn with_root(root: Root) -> TrustState {
-        TrustState { root, channel_roots: BTreeMap::new(), seen: BTreeMap::new() }
+        TrustState { root, channel_roots: BTreeMap::new(), seen: BTreeMap::new(), sigstore: None }
     }
 
     /// A state that trusts `root` for `channel` alone; every other channel
@@ -203,6 +213,7 @@ impl TrustState {
         if channel != crate::keys::STABLE_CHANNEL && crate::keys::pinned_root_for(channel).is_ok() {
             state.channel_roots.entry(channel.to_owned()).or_insert_with(|| pinned.clone());
         }
+        state.reconcile_sigstore();
         state
     }
 

@@ -35,6 +35,8 @@ use common::{free_port, wait, Client, Scratch};
 use futures_util::{SinkExt, StreamExt};
 use pill_proto::wire::{Carries, Hello, NodeFrame, WIRE_VERSION};
 use pill_proto::NodeId;
+use pill_release::slsa;
+use pill_release::slsa::test::{require_provenance, signed_root, Provenance, Sigstore, ROTATED, SIGSTORE};
 use pill_release::{Artifact, Manifest, ProtocolRange};
 use serde_json::{json, Value};
 use tokio_tungstenite::tungstenite::Message;
@@ -132,7 +134,7 @@ fn wrapper(path: &Path, real: &Path, version: &str, dies_after_s: Option<u32>) {
 }
 
 /// A release of `version` whose `pill-hub` is `real`, signed, on the mirror.
-fn publish(mirror: &Path, version: &str, seq: u64, real: &Path, dies_after_s: Option<u32>) {
+fn publish(mirror: &Path, version: &str, seq: u64, real: &Path, dies_after_s: Option<u32>, by: Sigstore) {
     let (os, arch) = (pill_release::manifest::this_os(), pill_release::manifest::this_arch());
     let name = pill_release::manifest::tarball_name(version, os, arch);
     let dir = mirror.join(format!("v{version}"));
@@ -179,6 +181,14 @@ fn publish(mirror: &Path, version: &str, seq: u64, real: &Path, dies_after_s: Op
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(&at, &text).unwrap();
         std::fs::write(at.with_extension("json.sig"), &sig).unwrap();
+    }
+    // Its provenance, by a Sigstore the hub knows, or one it does not yet:
+    // then with the root that names it, signed by the release keys.
+    std::fs::write(dir.join(slsa::BUNDLE), Provenance::of(&manifest, now).signed_by(by).bundle()).unwrap();
+    if by != SIGSTORE {
+        let root = by.root(2);
+        std::fs::write(dir.join(slsa::ROOT_UPDATE), &root).unwrap();
+        std::fs::write(dir.join(format!("{}.sig", slsa::ROOT_UPDATE)), signed_root(&root)).unwrap();
     }
 }
 
@@ -310,8 +320,10 @@ impl Lane {
         let (data, install) = (dir.join("hub"), dir.join("bin"));
         std::fs::create_dir_all(&install).unwrap();
         // The hub takes releases signed by the test keys, whichever root
-        // the build pins.
-        pill_release::keys::test::seed_trust(&data).unwrap();
+        // the build pins, and only with their provenance.
+        let mut trust = pill_release::keys::test::seeded_trust();
+        require_provenance(&mut trust);
+        trust.save(&data.join(pill_release::trust::TRUST_FILE)).unwrap();
         wrapper(&install.join("pill-hub"), hub, FROM, None);
         let made = clean(Command::new(install.join("pill-hub")))
             .args(["init", "--workspace", "A workspace", "--owner", "Its owner", "--timezone=UTC", "--data"])
@@ -334,6 +346,7 @@ impl Lane {
             .env("PILL_HUB_LOCAL_NODE", "off")
             .env("PILL_RELEASE_URL", format!("file://{}", mirror.display()))
             .env("PILL_RELEASE_GITHUB", "off")
+            .env(slsa::MODE_VAR, "enforce")
             .env("PILL_HUB_RELEASE_CHECK_MS", "300")
             .env("PILL_HUB_INTEGRATION_RECONCILE", "off")
             .env("PILL_HUB_FLEET_TICK_MS", "50")
@@ -423,7 +436,8 @@ fn the_hub_updates_itself_with_a_real_migration_while_nodes_of_every_age_stay_on
     let (hub, watchdog, next) = binaries();
     let scratch = Scratch::new("upgrade-real");
     let mirror = scratch.dir.join("mirror");
-    publish(&mirror, TO, 5, &next, None);
+    // Sigstore changed its keys since the hub was built.
+    publish(&mirror, TO, 5, &next, None, ROTATED);
     let lane = Lane::start(&scratch, &hub, &watchdog, &mirror);
     assert_eq!(schema(&lane.data), 20);
 
@@ -457,6 +471,10 @@ fn the_hub_updates_itself_with_a_real_migration_while_nodes_of_every_age_stay_on
     assert!(lane.install.join("pill-hub.prev").exists());
     let healthy: Value = serde_json::from_slice(&std::fs::read(lane.data.join("upgrade/healthy.json")).unwrap()).unwrap();
     assert!(healthy["version"].as_str().unwrap().starts_with(TO), "{healthy}");
+    // Held to its provenance, by the Sigstore root it brought.
+    let trust: pill_release::TrustState = serde_json::from_slice(&std::fs::read(lane.data.join(pill_release::trust::TRUST_FILE)).unwrap()).unwrap();
+    assert_eq!(trust.sigstore_root().sigstore_version, 2);
+    assert!(lane.data.join(format!("releases/v{TO}/{}", slsa::BUNDLE)).exists());
 
     // Every node is back, on the new hub.
     wait("every node back on the new hub", Duration::from_secs(30), || welcomes.iter().all(|(_, c)| c.load(Ordering::SeqCst) >= 2).then_some(()));
@@ -483,7 +501,7 @@ fn a_release_that_dies_after_it_migrated_is_put_back_with_the_old_record() {
     let scratch = Scratch::new("upgrade-rollback");
     let mirror = scratch.dir.join("mirror");
     // It comes up and migrates the record to 20, then dies in its probation.
-    publish(&mirror, TO, 5, &next, Some(3));
+    publish(&mirror, TO, 5, &next, Some(3), SIGSTORE);
     let lane = Lane::start(&scratch, &hub, &watchdog, &mirror);
     let mut client = lane.client();
     wait("the release found", Duration::from_secs(30), || {

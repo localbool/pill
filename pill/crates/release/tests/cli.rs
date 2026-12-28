@@ -940,6 +940,76 @@ fn sign_checks_the_provenance_of_the_commit_named_and_of_the_sums() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// The updaters' own check, and the Sigstore root it is made against: signed
+/// by the release keys, carried by a release, and with no `gh` anywhere.
+#[cfg(unix)]
+#[test]
+fn a_bundle_is_checked_with_no_gh_and_a_release_every_install_would_refuse_is_not_published() {
+    use pill_release::slsa::test::{Provenance, ROTATED, SIGSTORE, STRANGER};
+    let dir = scratch("slsa-bundle");
+    let mut root = test::root();
+    root.test = false;
+    std::fs::write(dir.join("root.json"), root.to_json()).unwrap();
+    dist(&dir, "1.7.0");
+    stub_attestations(&dir);
+    let run = |args: &[&str]| pr_stubbed(&dir, args);
+    let answer = |out: &Out| serde_json::from_str::<serde_json::Value>(&out.stdout).unwrap_or_else(|_| panic!("{}{}", out.stdout, out.stderr));
+    assert!(run(&["sign", "v1.7.0", "--dist", "dist", "--seq", "1", "--test-key", "primary", "--root", "root.json", "--protocol", "1..1", "--commit", COMMIT]).ok);
+    calls(&dir);
+    let manifest = pill_release::Manifest::parse(&std::fs::read(dir.join("dist/manifest.json")).unwrap()).unwrap();
+    let bundle = "dist/slsa-provenance.sigstore.json";
+    let attest = |by| std::fs::write(dir.join(bundle), Provenance::of(&manifest, 1_800_000_000).signed_by(by).bundle()).unwrap();
+
+    // A Sigstore root, signed as a release is and read back.
+    let next = "dist/sigstore-trusted-root.json";
+    std::fs::write(dir.join(next), SIGSTORE.root(2)).unwrap();
+    assert!(!run(&["sigstore-root", "verify", next, "--root", "root.json"]).ok, "not signed yet");
+    assert!(run(&["sigstore-root", "sign", next, "--test-key", "stranger"]).ok);
+    assert!(run(&["sigstore-root", "verify", next, "--root", "root.json"]).stderr.contains("unknown_key"));
+    let out = run(&["sigstore-root", "sign", next, "--test-key", "primary"]);
+    assert!(out.ok && answer(&out)["sigstore_version"] == 2, "{}", out.stderr);
+    assert!(run(&["sigstore-root", "verify", next, "--root", "root.json"]).ok);
+    std::fs::write(dir.join("bad.json"), "{}").unwrap();
+    assert!(!run(&["sigstore-root", "sign", "bad.json", "--test-key", "primary"]).ok && !dir.join("bad.json.sig").exists());
+    assert_eq!(answer(&run(&["sigstore-root", "show"]))["repository"], "https://github.com/pill-tech/pill");
+
+    let tarball = format!("dist/{TARBALL}");
+    let verify = |more: &[&str]| run(&[&["verify", "--root", "root.json", "--manifest", "dist/manifest.json"][..], more].concat());
+    let whole = ["--artifact", tarball.as_str(), "--slsa-bundle", bundle, "--sigstore-root", next];
+    attest(SIGSTORE);
+    let out = verify(&whole);
+    assert!(out.ok, "{}", out.stderr);
+    let said = answer(&out)["provenance"].clone();
+    assert!(said["commit"] == COMMIT && said["ref"] == "refs/heads/main" && said["runner"] == "github-hosted", "{said}");
+    // Against the root pinned it is a stranger's.
+    assert!(verify(&whole[..4]).stderr.contains("bad_provenance"));
+    for bad in [&whole[2..4], &["--artifact", tarball.as_str(), "--sigstore-root", next]] {
+        assert!(!verify(bad).ok, "{bad:?}");
+    }
+    assert!(calls(&dir).is_empty(), "nothing else was run");
+
+    // Published with the root beside the bundle; not in its sums.
+    assert!(run(&["sums", "--dist", "dist"]).ok);
+    assert!(!std::fs::read_to_string(dir.join("dist/SHA256SUMS")).unwrap().contains("sigstore"));
+    let publish = |more: &[&str]| run(&[&["publish", "v1.7.0", "--dist", "dist", "--root", "root.json", "--no-whats-new"][..], more].concat());
+    let out = publish(&["--dry-run"]);
+    assert!(out.ok, "{}", out.stderr);
+    for name in ["sigstore-trusted-root.json ", "sigstore-trusted-root.json.sig "] {
+        assert!(line_of(&out.stdout, &format!("/v1.7.0/{name}")) < line_of(&out.stdout, "channels/stable.json "), "{}", out.stdout);
+    }
+    assert!(out.stdout.lines().any(|l| l.starts_with("gh release upload") && l.contains(next)), "{}", out.stdout);
+    // What every install would refuse, whatever `gh` says of it.
+    for by in [STRANGER, ROTATED] {
+        attest(by);
+        for more in [&[][..], &["--dry-run"]] {
+            let out = publish(more);
+            assert!(!out.ok && out.stderr.contains("every install would refuse this release"), "{}", out.stderr);
+            assert!(!calls(&dir).iter().any(|c| c.starts_with("aws ") || c.starts_with("gh release ")));
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_stable_release_is_published_only_with_the_provenance_of_every_artifact_and_of_the_sums() {

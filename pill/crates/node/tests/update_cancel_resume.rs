@@ -234,6 +234,7 @@ impl Install {
             secrets: Vec::new(),
             restart: RestartStrategy::ExecInPlace,
             codesign: None,
+            slsa: pill_release::slsa::Mode::Enforce,
         }
     }
 
