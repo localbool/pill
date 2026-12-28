@@ -202,6 +202,18 @@ pub fn helps_in_vm(store: &crate::SqliteStore, row: &Thread) -> Result<HelpsInVm
 
 /// [`helps_in_vm`], over any [`FindRow`].
 pub(crate) fn helps_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<HelpsInVm, L::Error> {
+    line_in_vm(look, row, true)
+}
+
+/// [`helps_in_vm_by`], but by where the threads it helps are alone: never by
+/// where one is only set to run, which says nothing of where it is now. Not
+/// known where they are not all there, as there.
+pub(crate) fn helps_one_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<HelpsInVm, L::Error> {
+    line_in_vm(look, row, false)
+}
+
+/// Both of those: where one is only set to run counts where `sets`.
+fn line_in_vm<L: FindRow>(look: &L, row: &Thread, sets: bool) -> Result<HelpsInVm, L::Error> {
     if helped(row).is_none() {
         return Ok(HelpsInVm::No);
     }
@@ -213,7 +225,7 @@ pub(crate) fn helps_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<Helps
         if up.turn_in_vm || left_in_vm(up) {
             return Ok(up.placed_vm_host(set).map_or(HelpsInVm::Unknown, HelpsInVm::On));
         }
-        last_set = set.or(last_set);
+        last_set = set.filter(|_| sets).or(last_set);
     }
     if !whole {
         return Ok(HelpsInVm::Unknown);

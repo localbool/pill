@@ -6629,6 +6629,9 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
         None => None,
         Some(_) if on_vms_host => was_in.clone(),
         Some(up) => match ctx.get::<Thread>(up.thread.as_str())? {
+            // Or that one's work of its own is in the VM there (`Thread::holds_work`),
+            // though the task it was given since is in another's.
+            Some(up) if up.turn_in_vm && begun.node.is_some() && begun.node == up.node.as_ref() => begun.node.cloned().map(PlacedVmHost::On),
             Some(up) => parent_active_vm_host(ctx, &up)?.filter(|host| match host {
                 PlacedVmHost::On(vm) => begun.node == Some(vm),
                 PlacedVmHost::Unknown => true,
@@ -8654,11 +8657,23 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // that something of it is in there yet, and may ask for helpers meanwhile.
     let runs_in_one = helper.state == ThreadState::Running && (helper.turn_in_vm || !stamps);
     let its_turn = helper.turn.clone();
-    if parent_in_vm && !runs_in_one && (stamps || parents_vm.is_some()) {
-        let was_in = if stamps { None } else { Some(current_placed_vm_host(ctx, &helper)?) };
-        let host = caller_vm_host(ctx, parent)?;
-        left_behind = left_behind.or(helper.turn_placed_in_vm.clone().zip(was_in.filter(|was| *was != host)));
-        helper.turn_vm_host = placed_vm_host_for(helper.node.as_ref(), host);
+    if stamps && !runs_in_one {
+        helper.turn_vm_host = placed_vm_host_for(helper.node.as_ref(), caller_vm_host(ctx, parent)?);
+    }
+    // One marked already as in another machine's VM than its parent is in may be
+    // in either from here: this task runs where its parent's harness is, and what
+    // was left of it, or waits yet, is where it was. Its row can say one alone, and
+    // the harness on the other would begin its next out of any VM ([`run_begun`]):
+    // so which is not known, and neither machine's is taken for it. But where work
+    // of its own is what holds it there (`Thread::turn_in_vm`), its row says that
+    // one too, and a parent known to be in a VM says the task's.
+    if let Some(host) = parents_vm.clone().filter(|_| parent_in_vm && !stamps && (!runs_in_one || left_before)) {
+        let was_in = current_placed_vm_host(ctx, &helper)?;
+        if was_in != host {
+            let says_both = helper.turn_in_vm && (parent.turn_in_vm || parent.turn_vm_marked);
+            left_behind = left_behind.or(helper.turn_placed_in_vm.clone().map(|by| (by, was_in)));
+            helper.turn_vm_host = placed_vm_host_for(helper.node.as_ref(), if says_both { host } else { PlacedVmHost::Unknown });
+        }
     }
     // Marked by this task from here (below), one left in a VM before is in one
     // whatever its parent turns out to be in: for certain, as that mark goes.
@@ -8666,7 +8681,7 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     if restamps && left_before {
         helper.turn_vm_marked = true;
     }
-    if (parent_in_vm && !runs_in_one) || stamps || leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
+    if (parent_in_vm && !runs_in_one) || (restamps && left_before) || stamps || leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
         helper.turn_reply_on = on;
         helper.helper_of_turn = of_turn;
         helper.directed_by = directed;
@@ -8752,18 +8767,23 @@ fn current_placed_vm_host(ctx: &Ctx, row: &Thread) -> R<PlacedVmHost> {
 /// The machine of the Isolated VM `row` is in by whom it helps
 /// (`containment::helps_in_vm`), whatever its own row says; none, in none.
 fn vm_helped_in(ctx: &Ctx, row: &Thread) -> R<Option<PlacedVmHost>> {
+    Ok(said_in(super::containment::helps_in_vm_by(ctx, row)?))
+}
+
+/// The machine whomever one helps says it is in the Isolated VM of; none, in none.
+fn said_in(helps: super::containment::HelpsInVm) -> Option<PlacedVmHost> {
     use super::containment::HelpsInVm;
-    Ok(match super::containment::helps_in_vm_by(ctx, row)? {
+    match helps {
         HelpsInVm::No => None,
         HelpsInVm::On(host) => Some(PlacedVmHost::On(host)),
         HelpsInVm::Unknown => Some(PlacedVmHost::Unknown),
-    })
+    }
 }
 
 /// The machine of the Isolated VM `parent`'s harness is in now, if it is in one:
 /// by its own turn, by what its last left there, or by whom it helps. Never by
-/// where it is only set to run, as `targets::caller_in_vm` has it: one still on
-/// the machine, or in a cloud sandbox, runs its helpers there.
+/// where it, or one it helps, is only set to run, as `targets::caller_in_vm` has
+/// it: one still on the machine, or in a cloud sandbox, runs its helpers there.
 fn parent_active_vm_host(ctx: &Ctx, parent: &Thread) -> R<Option<PlacedVmHost>> {
     if super::containment::runs_off_machines(parent) {
         return Ok(None);
@@ -8771,14 +8791,17 @@ fn parent_active_vm_host(ctx: &Ctx, parent: &Thread) -> R<Option<PlacedVmHost>> 
     if parent.turn_in_vm || super::containment::left_in_vm(parent) {
         return Ok(Some(current_placed_vm_host(ctx, parent)?));
     }
-    vm_helped_in(ctx, parent)
+    Ok(said_in(super::containment::helps_one_in_vm_by(ctx, parent)?))
 }
 
 /// The machine of the Isolated VM a helper is held to by `parent`, itself held
-/// to one (`targets::caller_in_vm`): the one it is in, else the one it is set to
-/// run in.
+/// to one (`targets::caller_in_vm`): the one it is in, else the one whom it helps
+/// is set to run in, else the one it is itself.
 fn caller_vm_host(ctx: &Ctx, parent: &Thread) -> R<PlacedVmHost> {
     if let Some(host) = parent_active_vm_host(ctx, parent)? {
+        return Ok(host);
+    }
+    if let Some(host) = vm_helped_in(ctx, parent)?.filter(|_| !super::containment::runs_off_machines(parent)) {
         return Ok(host);
     }
     Ok(super::integrations::vm_host(ctx, parent)?.map_or(PlacedVmHost::Unknown, PlacedVmHost::On))
