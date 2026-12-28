@@ -2909,8 +2909,10 @@ fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
     lazy_opening_by(list, tier, lazy_note_rank)
 }
 
+type LazyNoteRank = fn(&str, Core, bool) -> Option<(u8, usize, usize)>;
+
 /// [`lazy_opening`], each tool ranked by `rank`.
-fn lazy_opening_by(list: &[ToolSpec], tier: Core, rank: fn(&str, Core, bool) -> Option<(u8, usize, usize)>) -> (Vec<String>, usize) {
+fn lazy_opening_by(list: &[ToolSpec], tier: Core, rank: LazyNoteRank) -> (Vec<String>, usize) {
     let stays_lazy: Vec<String> = pill_proto::command::note_lazy(tier).iter().map(|name| pill_hub::tools::tool_name(name)).collect();
     let tiered = list.iter().any(|tool| tool.name == TOOL_FIND);
     let mut ranked = Vec::new();
