@@ -1,3 +1,7 @@
+import java.nio.ByteBuffer
+import java.util.TreeSet
+import java.util.zip.ZipFile
+
 // Kotlin: AGP 9 compiles Kotlin itself (built-in Kotlin, on by default, with its bundled Kotlin Gradle plugin), so
 // 'org.jetbrains.kotlin.android' is not applied; applying it alongside AGP 9 is a build error.
 plugins {
@@ -152,11 +156,11 @@ abstract class GoogleNotices : DefaultTask() {
     @TaskAction
     fun write() {
         val order = String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder<String>())
-        val namesOf = HashMap<String, java.util.TreeSet<String>>()
-        for (library in libraries.files) for ((name, text) in noticesIn(library)) namesOf.getOrPut(text) { java.util.TreeSet(order) } += name
+        val namesOf = HashMap<String, TreeSet<String>>()
+        for (library in libraries.files) for ((name, text) in noticesIn(library)) namesOf.getOrPut(text) { TreeSet(order) } += name
         if (namesOf.isEmpty()) throw GradleException("None of Google's libraries has a third-party notice: is third_party_licenses.txt still where they keep them?")
         val rule = "=".repeat(80)
-        val sections = namesOf.entries.sortedWith(compareBy<Map.Entry<String, java.util.TreeSet<String>>, String>(order) { it.value.first() }.thenBy { it.key })
+        val sections = namesOf.entries.sortedWith(compareBy<Map.Entry<String, TreeSet<String>>, String>(order) { it.value.first() }.thenBy { it.key })
         val file = assets.get().file("play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt").asFile
         file.parentFile.mkdirs()
         file.writeText(
@@ -166,7 +170,7 @@ abstract class GoogleNotices : DefaultTask() {
     }
 
     /** Each notice in one library, by name: its words as they are, less the blank lines around them. A Firebase library has none. */
-    private fun noticesIn(library: File): List<Pair<String, String>> = java.util.zip.ZipFile(library).use { zip ->
+    private fun noticesIn(library: File): List<Pair<String, String>> = ZipFile(library).use { zip ->
         fun bytes(name: String): ByteArray? = zip.getEntry(name)?.let { entry -> zip.getInputStream(entry).use { it.readBytes() } }
         fun bad(why: String): Nothing = throw GradleException("${library.name}: $why")
         val index = bytes("third_party_licenses.json")
@@ -180,7 +184,7 @@ abstract class GoogleNotices : DefaultTask() {
             val start = ((at as? Map<*, *>)?.get("start") as? Number)?.toInt() ?: -1
             val length = ((at as? Map<*, *>)?.get("length") as? Number)?.toInt() ?: -1
             if (start < 0 || length <= 0 || length > texts.size - start) bad("$name is not where third_party_licenses.json says")
-            val text = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(texts, start, length)).toString()
+            val text = Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(texts, start, length)).toString()
             val words = text.replace("\r\n", "\n").replace('\r', '\n').replace(Regex("^(?:[ \\t]*\n)+"), "").trimEnd()
             if (words.isEmpty()) bad("$name has no words")
             name.toString() to words

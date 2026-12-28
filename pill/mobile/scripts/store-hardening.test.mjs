@@ -1411,7 +1411,9 @@ test("Firebase and Google Play services reach the play flavor alone", () => {
   assert.match(app, /create\("play"\) \{\s*dimension = "store"\s*isDefault = true\s*(buildConfigField\(.*\)\s*)*\}/);
   assert.match(app, /create\("foss"\) \{\s*dimension = "store"\s*((for \(name in .*\) )?buildConfigField\(.*\)\s*)*\}/);
   const google = app.split("\n").filter((l) => GOOGLE.test(l)).map((l) => l.trim());
-  assert.equal(google.length, 3, google.join("\n"));
+  assert.equal(google.length, 4, google.join("\n"));
+  // Which of play's libraries have their notices gathered: this asks for none (the test of the notices, below).
+  assert.match(google.shift(), /^componentFilter \{ it is ModuleComponentIdentifier && it\.group in setOf\(/);
   assert.match(google[0], /^"playImplementation"\(platform\("com\.google\.firebase:firebase-bom:/);
   assert.match(google[1], /^"playImplementation"\("com\.google\.firebase:firebase-messaging"\)$/);
   assert.equal(google[2], 'apply(plugin = "com.google.gms.google-services")');
@@ -1496,7 +1498,7 @@ test("the notices inside Google's libraries are gathered for play alone, outside
   const gradle = noComments(read("android/app/build.gradle.kts"));
   assert.ok(gradle.includes(`"${NOTICES_FROM}\\n"`), "the first line, word for word");
   const wired = bodyAfter(gradle, /^androidComponents \{/m);
-  assert.match(wired, /onVariants\(selector\(\)\.withFlavor\("store" to "play"\)\) \{ variant ->/);
+  assert.match(gradle, /^    onVariants\(selector\(\)\.withFlavor\("store" to "play"\)\) \{ variant ->/m);
   assert.equal(gradle.match(/register<GoogleNotices>/g).length, 1);
   assert.match(wired, /register<GoogleNotices>/);
   assert.match(wired, /variant\.sources\.assets!!\.addGeneratedSourceDirectory\(notices, GoogleNotices::assets\)/);
