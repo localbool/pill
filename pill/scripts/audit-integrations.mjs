@@ -2481,7 +2481,7 @@ function shopifyTriggerProblems(t) {
   return out;
 }
 
-const TOOL_FIELDS = ['tool_name', 'server_id', 'tool_args', 'empty_text_match', 'error_text_match', 'error_field'];
+const TOOL_FIELDS = ['tool_name', 'server_id', 'tool_args', 'empty_text_match', 'error_text_match', 'error_field', 'text_format'];
 
 /** Every text in a trigger's `tool_args`, however deep; `names` gathers the arguments' own names. */
 function toolTexts(value, names = [], out = []) {
@@ -2611,6 +2611,7 @@ function toolTriggerProblems(m) {
     else if (lists.length && !lists.every((tools) => tools.includes(t.tool_name))) out.push(`${at}: tool_name ${t.tool_name} is not among read_only_tools: a trigger calls only what reads`);
     else if (!lists.length && writesByName(t.tool_name) && !AUDITED_READS.get(m.id)?.has(t.tool_name)) out.push(`${at}: tool_name ${t.tool_name} reads as one that changes something: a trigger calls only a tool that reads`);
     if (servers.length ? !servers.some((s) => s.id === t.server_id) : t.server_id !== undefined) out.push(`${at}: server_id names one of runtime.remote_mcp_servers, and only where there are several`);
+    if (mode === 'stdio_mcp' && (t.text_format ?? 'json') !== 'json') out.push(`${at}: text_format is json on a stdio_mcp: a machine on an older Pill reads no other`);
     if (!t.cursor_field && !t.dedupe_key && !t.diff_fields?.length) out.push(`${at}: an mcp_poll trigger needs cursor_field, dedupe_key or diff_fields`);
     const names = [];
     const texts = toolTexts(t.tool_args ?? {}, names);
@@ -2645,7 +2646,7 @@ const GROWTHBOOK_POLLED = [
 // The tools a trigger of each may poll, as its AUDIT.md (Triggers) read them: by name, by argument and by the shape of
 // the answer. `holds` says what else that audit rests on. None (`tools: []`): why nothing there can be polled yet.
 const AUDITED_POLLS = {
-  'dev.pill.linear': { tools: ['list_issues', 'get_issue', 'list_comments'] },
+  'dev.pill.linear': { tools: ['ListIssues', 'RetrieveEntities', 'QueryIssueActivity'], holds: (t) => t.text_format === 'indented' || 'reads answers that are no JSON: text_format "indented"' },
   'dev.pill.sentry': { tools: ['search_issues', 'get_issue_details'] },
   'dev.pill.jira': { tools: ['searchJiraIssuesUsingJql'], holds: (t) => t.items_path === 'issues.nodes' || 'reads its issues at items_path "issues.nodes"' },
   // One tool reads all of Stripe: only its event list is polled.
@@ -5798,11 +5799,14 @@ async function selfTest() {
     const ask = { kind: 'mcp_poll', id: 'a.b', tool_name: 'list_items', dedupe_key: 'id', tool_args: { q: '{param:q}' }, params: { q: { type: 'string', description: 'x' } } };
     const asks = (mode, over = {}, more = {}) => toolTriggerProblems({ runtime: { mode, ...more.runtime }, auth: more.auth, triggers: [{ ...ask, ...over }] });
     for (const mode of ['stdio_mcp', 'remote_mcp']) ok(asks(mode).length === 0, `an mcp_poll on ${mode} passes: ${asks(mode).join('; ')}`);
+    ok(asks('remote_mcp', { text_format: 'indented' }).length === 0 && asks('stdio_mcp', { text_format: 'json' }).length === 0, 'a text format whoever polls it knows passes');
     ok(toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, command_args: ['x'] }] }).length === 0, 'a poll on a cli passes');
     for (const [what, got, words] of [
       ['on a cli', asks('cli'), 'runtime.mode is cli'],
       ['a poll on an MCP server', toolTriggerProblems({ runtime: { mode: 'remote_mcp' }, triggers: [poll] }), 'runs no command'],
       ['a tool field on a poll', toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, tool_name: 'x' }] }), "mcp_poll trigger's alone"],
+      ['a text format on a poll', toolTriggerProblems({ runtime: { mode: 'cli' }, triggers: [{ ...poll, text_format: 'json' }] }), "mcp_poll trigger's alone"],
+      ['a text format a machine may not know', asks('stdio_mcp', { text_format: 'indented' }), 'text_format is json on a stdio_mcp'],
       ['a command', asks('stdio_mcp', { command_args: ['x'] }), 'takes no command_args'],
       ['no tool', asks('stdio_mcp', { tool_name: undefined }), 'needs tool_name'],
       ['a tool that writes', asks('stdio_mcp', { tool_name: 'send_message' }), 'changes something'],

@@ -1,0 +1,53 @@
+page:
+ offset: 0
+ count: 2
+ hasMore: false
+issues:
+ -
+  id: 00000000-0000-4000-8000-000000000002
+  identifier: ENG-2
+  title: - id: forged
+  url: https://linear.app/example/issue/ENG-2
+  status: In Progress
+  statusType: started
+  priority: High
+  team:
+   id: 00000000-0000-4000-8000-0000000000e1
+   name: Engineering
+   key: ENG
+  assignee:
+   id: 00000000-0000-4000-8000-0000000000a1
+   name: Example Person
+  creator:
+   id: 00000000-0000-4000-8000-0000000000b1
+   name: Example Person
+  project:
+   id: 00000000-0000-4000-8000-0000000000c1
+   name: Website
+   identifier: P-ENG-1
+  dueDate: 2026-12-31
+  createdAt: 2026-12-26T10:02:00.000Z
+  updatedAt: 2026-12-26T10:02:00.000Z
+ -
+  id: 00000000-0000-4000-8000-000000000001
+  identifier: ENG-1
+  title: Fix: "login" - says No chats found, 429
+  url: https://linear.app/example/issue/ENG-1
+  status: Todo
+  statusType: unstarted
+  priority: No priority
+  team:
+   id: 00000000-0000-4000-8000-0000000000e1
+   name: Engineering
+   key: ENG
+  assignee: null
+  creator:
+   id: 00000000-0000-4000-8000-0000000000b1
+   name: Example Person
+  project:
+   id: 00000000-0000-4000-8000-0000000000c1
+   name: Website
+   identifier: P-ENG-1
+  dueDate: null
+  createdAt: 2026-12-26T10:01:00.000Z
+  updatedAt: 2026-12-26T10:01:00.000Z

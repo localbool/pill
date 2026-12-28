@@ -6320,6 +6320,7 @@
           "empty_text_match",
           "error_text_match",
           "error_field",
+          "text_format",
           "accepted_exit_codes",
           "empty_stdout",
           "items_key_field",
@@ -6455,7 +6456,7 @@
         },
         "tool_args": {
           "type": "object",
-          "description": "An `mcp_poll`'s: the tool's arguments. `{cursor}` and `{param:<name>}` are filled in its text values, never its names; a text that is one parameter whole becomes it in its own type. A value whose parameter is not set, or that reads `{cursor}` before there is one, is left out with its name. At most 4 KiB, nested at most 8 deep."
+          "description": "An `mcp_poll`'s: the tool's arguments. `{cursor}` and `{param:<name>}` are filled in its text values, never its names; a text that is one parameter whole becomes it in its own type. A value whose parameter is not set, or that reads `{cursor}` before there is one, is left out with its name, as is an object left with nothing in it for that. At most 4 KiB, nested at most 8 deep."
         },
         "empty_text_match": {
           "$ref": "#/$defs/trigger_texts",
@@ -6470,6 +6471,14 @@
           "maxLength": 256,
           "pattern": "^[A-Za-z0-9_-]+(\\.[A-Za-z0-9_-]+){0,15}$",
           "description": "An `mcp_poll`'s: the dotted path that is in the tool's JSON only when it failed, where its server does not say `isError` (`error`)."
+        },
+        "text_format": {
+          "enum": [
+            "json",
+            "indented"
+          ],
+          "default": "json",
+          "description": "An `mcp_poll`'s: what the tool's text answers are written in. `indented`: objects and lists laid out as in YAML, one field a line, with texts unquoted (Linear); a remote MCP server's alone. JSON is read whichever it is."
         },
         "accepted_exit_codes": {
           "type": "array",
@@ -6587,7 +6596,8 @@
               "tool_args": false,
               "empty_text_match": false,
               "error_text_match": false,
-              "error_field": false
+              "error_field": false,
+              "text_format": false
             },
             "required": [
               "command_args"
@@ -8545,6 +8555,31 @@
                 "type": "object",
                 "properties": {
                   "secret_config_file": false
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "runtime": {
+                "type": "object",
+                "properties": { "mode": { "const": "stdio_mcp" } },
+                "required": ["mode"]
+              }
+            },
+            "required": ["runtime"]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "triggers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": { "text_format": { "const": "json" } }
                 }
               }
             }

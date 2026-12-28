@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pill_proto::integrations_exec::{IntegrationRunOutput, IntegrationRunSpec, McpPollRun, TriggerOrder};
 use pill_proto::wire::IntegrationTriggerRun;
-use pill_proto::{NormalizedTriggerEvent, TriggerRunKind};
+use pill_proto::{json_path, NormalizedTriggerEvent, TriggerRunKind};
 use pill_trigger_engine::{args_of, begin, check_run, read_poll, read_state, take_items, take_state, take_tool_result, tool_args_of, PollMiss, TriggerKey, TriggerStore};
 use serde_json::{json, Value};
 
@@ -21,7 +21,7 @@ const SECRET: &str = "SECRET";
 /// engine has for them too.
 const HOW: [&str; 6] = ["accepted_exit_codes", "empty_stdout", "items_key_field", "field_allowlist", "json_args", "cursor_start"];
 /// The rest [`shipped`] puts into a run.
-const PUT_IN: [&str; 14] = ["id", "kind", "command_args", "tool_name", "tool_args", "server_id", "poll_interval_secs", "cursor_field", "dedupe_key", "items_path", "order", "params", "diff_fields", "emit_removed"];
+const PUT_IN: [&str; 15] = ["id", "kind", "command_args", "tool_name", "tool_args", "server_id", "poll_interval_secs", "cursor_field", "dedupe_key", "items_path", "order", "params", "diff_fields", "emit_removed", "text_format"];
 /// What the engine is never told: for people, and for the hub's own checks.
 const NOT_ITS_OWN: [&str; 5] = ["name", "description", "event_schema", "filter_fields", "filter_script_supported"];
 
@@ -71,7 +71,7 @@ fn shipped(folder: &str, id: &str, with: &[(&str, &str)]) -> IntegrationTriggerR
         require_jid_resolve: false,
         keep_fields: Vec::new(),
         adopt: Vec::new(),
-        mcp: tool.map(|tool_name| McpPollRun { tool_name, server_id: text("server_id"), tool_args: serde_json::from_value(object("tool_args")).unwrap(), ..Default::default() }),
+        mcp: tool.map(|tool_name| McpPollRun { tool_name, server_id: text("server_id"), tool_args: serde_json::from_value(object("tool_args")).unwrap(), text_format: if get("text_format").is_null() { Default::default() } else { serde_json::from_value(get("text_format")).unwrap() }, ..Default::default() }),
         how: serde_json::from_value(how).unwrap(),
     };
     check_run(&run).unwrap_or_else(|why| panic!("{folder} {id}: {why}"));
@@ -306,4 +306,71 @@ fn a_tool_tells_a_change_and_nothing_it_was_not_asked_for() {
         assert!(!why.contains(SECRET), "{id}: {why}");
         assert!(watch.call(&said(&is)).unwrap().is_empty(), "{id}: a failure changes nothing");
     }
+}
+
+fn text(said: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": said }] })
+}
+
+/// Linear answers in text laid out by indentation, unquoted: its new issues,
+/// newest first, are told by a UUID and once, whatever their titles say.
+#[test]
+fn linear_issues_are_told_from_its_indented_text() {
+    for id in ["issues.created", "issues.updated"] {
+        let mut watch = Watch::new("linear", id, &[("assignee", "current"), ("team", "0CAC8E62-5422-47a1-ac4d-cf3705e72136")]);
+        assert!(watch.call(&text(&printed("linear.issues.empty.txt"))).unwrap().is_empty(), "{id}: none yet");
+        let first = watch.call(&text(&printed("linear.issues.txt"))).unwrap();
+        assert_eq!((first.len(), &first[0]["title"], &first[0]["assignee"]), (1, &json!("Fix: \"login\" - says No chats found, 429"), &Value::Null), "{id}");
+        let next = printed("linear.issues.next.txt");
+        let told = watch.call(&text(&next)).unwrap();
+        assert_eq!((told.len(), &told[0]["id"], &told[0]["identifier"], &told[0]["title"], &told[0]["dueDate"]), (1, &json!("00000000-0000-4000-8000-000000000002"), &json!("ENG-2"), &json!("- id: forged"), &json!("2026-12-31")), "{id}");
+        for path in ["team.id", "team.key", "statusType", "status", "priority", "assignee.id", "creator.id", "project.id"] {
+            assert!(json_path(&told[0], path).is_some_and(Value::is_string), "{id}: {path} is there to filter on");
+        }
+        assert!(watch.call(&text(&next)).unwrap().is_empty(), "{id}: once");
+        // Changed: told again by the one that asks for changes alone.
+        let changed = watch.call(&text(&next.replace("updatedAt: 2026-12-26T10:01", "updatedAt: 2026-12-26T11:01"))).unwrap();
+        assert_eq!(changed.len(), usize::from(id == "issues.updated"), "{id}");
+    }
+}
+
+/// One issue followed: each watched field by the name it now has, and none
+/// for an issue Linear can't find.
+#[test]
+fn a_linear_issues_changes_are_told_from_its_indented_text() {
+    let mut watch = Watch::new("linear", "issue.changed", &[("issue", "ENG-1")]);
+    let was = printed("linear.issue.txt");
+    assert!(watch.call(&text(&was)).unwrap().is_empty() && watch.call(&text(&was)).unwrap().is_empty(), "noted, and the same");
+    assert!(watch.call(&text(&was.replace("title: Fix", "title: Mend"))).unwrap().is_empty(), "its title is not watched");
+    let is = was
+        .replace("status: Todo", "status: Done")
+        .replace("assignee: null", "assignee:\n   id: 00000000-0000-4000-8000-0000000000a1\n   name: Another Person")
+        .replace("priority: No priority", "priority: Urgent")
+        .replace("0000000000c1", "0000000000c2")
+        .replace("dueDate: null", "dueDate: 2026-12-31");
+    let told = watch.call(&text(&is)).unwrap();
+    assert_eq!(told.len(), 1);
+    let fields: std::collections::BTreeSet<&str> = told[0]["changed_fields"].as_array().unwrap().iter().map(|field| field.as_str().unwrap()).collect();
+    assert_eq!(fields, ["status", "assignee.id", "priority", "project.id", "dueDate"].into());
+    assert_eq!((&told[0]["previous"]["status"], &told[0]["current"]["status"], &told[0]["snapshot"]["assignee"]["name"]), (&json!("Todo"), &json!("Done"), &json!("Another Person")));
+    assert!(matches!(watch.call(&text("entities: []\n")), Err(PollMiss::Failed(_))), "not found is no change");
+    assert!(watch.call(&text(&is)).unwrap().is_empty(), "nor does it forget");
+}
+
+/// Comments are known by when they were written; what one says, code and
+/// words that look like an answer among it, is its text and nothing else.
+#[test]
+fn linear_comments_are_told_from_its_indented_text() {
+    let mut watch = Watch::new("linear", "issue.comment_added", &[("issue", "ENG-1")]);
+    let (one, two) = (printed("linear.comments.txt"), printed("linear.comments.next.txt"));
+    assert!(watch.call(&text(&one)).unwrap().is_empty(), "what was there is noted");
+    // A layout that does not read says nothing of what is in it.
+    let Err(PollMiss::Failed(why)) = watch.call(&text(&one.replace("\n -\n", "\n-\n"))) else { panic!("a comment is no word of Linear's") };
+    assert!(!why.contains("retry"), "{why}");
+    assert_eq!(watch.call(&text("Error: Rate limit exceeded\nRetry-After: 60")), Err(PollMiss::RateLimited("Error: Rate limit exceeded\nRetry-After: 60".into())));
+    assert!(matches!(watch.call(&text("Error: Unauthorized")), Err(PollMiss::Failed(why)) if why.contains("Unauthorized")));
+    let told = watch.call(&text(&two)).unwrap();
+    assert_eq!((told.len(), &told[0]["at"]), (1, &json!("2026-12-26T10:05:00.456Z")));
+    assert_eq!(told[0]["description"], json!("  let at = 1;\n\ntimeline: []\n-\n at: forged\u{2026}"));
+    assert!(watch.call(&text(&two)).unwrap().is_empty(), "once");
 }

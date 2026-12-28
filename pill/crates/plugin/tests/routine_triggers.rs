@@ -846,6 +846,18 @@ fn an_mcp_server_declares_a_tool_that_reads_and_nothing_else() {
         says(&set("empty_text_match", json!([" "])), "empty_text_match is at most");
         says(&set("error_text_match", json!(vec!["x"; 9])), "error_text_match is at most");
         says(&set("error_field", json!("a..b")), "error_field is not a dotted path");
+        use pill_proto::integrations_exec::ToolTextFormat::{Indented, Json};
+        for (written, read) in [(None, Json), (Some("json"), Json), (Some("indented"), Indented)] {
+            // Only the hub is sure to know it: never a server on a machine.
+            if (folder, read) == ("telegram", Indented) {
+                says(&set("text_format", json!(written)), "text_format is json on a stdio_mcp");
+                continue;
+            }
+            let laid_out = asked(folder, |t, _| if let Some(written) = written { t["text_format"] = json!(written) }).unwrap_or_else(|why| panic!("{folder}: {why}"));
+            let call = laid_out.trigger_tool(&laid_out.triggers[0], &params(&[]), None, pill_proto::CapabilityTier::ReadOnly).unwrap().unwrap();
+            assert_eq!(call.text_format, read, "{folder}: {written:?}");
+        }
+        assert!(asked(folder, |t, _| t["text_format"] = json!("xml")).is_err(), "{folder}");
         says(&|t, _| { t["kind"] = json!("poll"); t["command_args"] = json!(["x"]); }, "runs no command");
         assert!(asked(folder, |t, _| t["tool_args"] = json!(["x"])).is_err() && asked(folder, |t, _| t["tool_nmae"] = json!("x")).is_err());
     }
@@ -853,6 +865,9 @@ fn an_mcp_server_declares_a_tool_that_reads_and_nothing_else() {
     says(|t| { t["kind"] = json!("mcp_poll"); }, "runtime.mode is cli");
     says(|t| t["tool_name"] = json!("list_items"), "tool_name is an mcp_poll trigger's alone");
     says(|t| t["empty_text_match"] = json!(["none"]), "empty_text_match is an mcp_poll trigger's alone");
+    for format in ["indented", "json"] {
+        says(|t| t["text_format"] = json!(format), "text_format is an mcp_poll trigger's alone");
+    }
 }
 
 /// Where a manifest lists its reads, the list decides, whatever a name says.

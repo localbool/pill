@@ -2,7 +2,7 @@
 //! read as its trigger's manifest says; or why it is neither a page nor a
 //! state.
 
-use pill_proto::integrations_exec::{trigger_items_path_ok, IntegrationRunOutput, McpPollRun, TriggerOrder, EXEC_OUTPUT_MOST};
+use pill_proto::integrations_exec::{trigger_items_path_ok, IntegrationRunOutput, McpPollRun, ToolTextFormat, TriggerOrder, EXEC_OUTPUT_MOST};
 use pill_proto::wire::IntegrationTriggerRun;
 use pill_proto::{json_path, parse_poll_items, retry_after_secs, says_rate_limited, ROUTINE_ERROR_MAX};
 use serde_json::Value;
@@ -297,11 +297,186 @@ fn json_in(text: &str) -> Option<(&str, Value)> {
     read(after).filter(|value| !value.is_null()).map(|value| (before, value))
 }
 
+/// How deep an indented answer nests at most.
+const INDENTED_DEPTH_MAX: usize = 32;
+
+/// An answer laid out by indentation ([`ToolTextFormat::Indented`]), read a
+/// line at a time. Someone else wrote the texts in it: one stays on its line,
+/// or under its `|` and further in, so none is ever read as a field.
+struct Indented<'a> {
+    lines: Vec<&'a str>,
+    at: usize,
+}
+
+impl<'a> Indented<'a> {
+    /// The next line that is not blank: how far in it is, and what it says.
+    fn ahead(&mut self) -> Option<(usize, &'a str)> {
+        while self.lines.get(self.at).is_some_and(|line| line.trim().is_empty()) {
+            self.at += 1;
+        }
+        let line = self.lines.get(self.at)?;
+        let said = line.trim_start_matches(' ');
+        Some((line.len() - said.len(), said))
+    }
+
+    /// The object or the list whose lines are `indent` in, to its end.
+    fn block(&mut self, indent: usize, depth: usize) -> Option<Value> {
+        if depth > INDENTED_DEPTH_MAX {
+            return None;
+        }
+        let (mut fields, mut items) = (serde_json::Map::new(), Vec::new());
+        while let Some((at, said)) = self.ahead().filter(|(at, _)| *at >= indent) {
+            self.at += 1;
+            let bare = said.trim_end() == "-";
+            let is_item = bare || said.starts_with("- ");
+            // Further in than its own, under a line that opened nothing; or an
+            // item among fields, or a field among items.
+            if at != indent || (is_item && !fields.is_empty()) || (!is_item && !items.is_empty()) {
+                return None;
+            }
+            if bare {
+                items.push(self.under(indent, depth)?);
+            } else if let Some(item) = said.strip_prefix("- ") {
+                items.push(self.value(item, indent)?);
+            } else {
+                let (name, value) = said.split_once(':')?;
+                if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-$".contains(&b)) || !(value.is_empty() || value.starts_with(' ')) {
+                    return None;
+                }
+                let value = match value.trim() {
+                    "" => self.under(indent, depth)?,
+                    value => self.value(value, indent)?,
+                };
+                // One name twice is no answer to choose from.
+                if fields.insert(name.to_owned(), value).is_some() {
+                    return None;
+                }
+            }
+        }
+        match (fields.is_empty(), items.is_empty()) {
+            (false, _) => Some(Value::Object(fields)),
+            (_, false) => Some(Value::Array(items)),
+            _ => None,
+        }
+    }
+
+    /// What a line that says no value of its own opens; null for nothing.
+    fn under(&mut self, indent: usize, depth: usize) -> Option<Value> {
+        match self.ahead() {
+            Some((at, _)) if at > indent => self.block(at, depth + 1),
+            _ => Some(Value::Null),
+        }
+    }
+
+    /// What stands on a field's or an item's own line, `indent` in, or the
+    /// text of several lines it opens.
+    fn value(&mut self, said: &str, indent: usize) -> Option<Value> {
+        match opens_text(said.trim()) {
+            Some(further) => self.lines_under(indent, further).map(Value::String),
+            None => Some(scalar(said)),
+        }
+    }
+
+    /// A text of several lines: every one further in than `indent`, and the
+    /// blank ones among them, without what each is in by. That is as much
+    /// `further` as its `|2` says, none of them less; else what the line
+    /// least in is, so a text whose first line starts with spaces reads too.
+    fn lines_under(&mut self, indent: usize, further: Option<usize>) -> Option<String> {
+        let from = self.at;
+        let mut least = usize::MAX;
+        while let Some(line) = self.lines.get(self.at) {
+            if !line.trim().is_empty() {
+                let at = line.len() - line.trim_start_matches(' ').len();
+                if at <= indent {
+                    break;
+                }
+                least = least.min(at);
+            }
+            self.at += 1;
+        }
+        let strip = further.map_or(least, |further| indent + further);
+        if strip > least {
+            return None;
+        }
+        let text: Vec<&str> = self.lines[from..self.at].iter().map(|line| line.get(strip..).unwrap_or_default()).collect();
+        Some(text.join("\n").trim_end().to_owned())
+    }
+}
+
+/// Whether a value is the `|` that opens a text of several lines, and how much
+/// further in it says they are, where it does (`|2`): its writer says so of a
+/// text that starts with spaces. A `-` or `+` before or after that is of the
+/// text's last line breaks, which are left out whichever it is.
+fn opens_text(said: &str) -> Option<Option<usize>> {
+    let said = said.strip_prefix('|')?;
+    let further = said.strip_prefix(['-', '+']).or_else(|| said.strip_suffix(['-', '+'])).unwrap_or(said);
+    match further.as_bytes() {
+        [] => Some(None),
+        [digit @ b'1'..=b'9'] => Some(Some(usize::from(digit - b'0'))),
+        _ => None,
+    }
+}
+
+/// A value on its field's own line. Only what cannot be told from a text by
+/// how it is written is taken for something else.
+fn scalar(said: &str) -> Value {
+    let said = said.trim();
+    match said {
+        "null" => Value::Null,
+        "true" => Value::Bool(true),
+        "false" => Value::Bool(false),
+        "[]" => Value::Array(Vec::new()),
+        "{}" => Value::Object(serde_json::Map::new()),
+        _ => match said.parse::<i64>() {
+            Ok(number) if number.to_string() == said => Value::from(number),
+            _ => Value::from(said),
+        },
+    }
+}
+
+/// The object or list a whole text is, laid out by indentation; else the line
+/// it was read to. One line that says it failed, found nothing or must wait is
+/// words, though `Error: rate limited` could be a field.
+fn indented_in(text: &str, call: &McpPollRun) -> Result<Value, usize> {
+    let said = text.trim();
+    if !said.contains('\n') && (holds_any(said, &call.error_text_match) || holds_any(said, &call.empty_text_match) || says_rate_limited(said)) {
+        return Err(1);
+    }
+    let mut read = Indented { lines: text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect(), at: 0 };
+    let value = read.ahead().filter(|(indent, _)| *indent == 0).and_then(|_| read.block(0, 0));
+    value.filter(|_| read.ahead().is_none()).ok_or(read.at.max(1))
+}
+
+/// What an indented answer that is a failure says, where its server wrote
+/// words a field a line (`Error: Too many requests`, `Retry-After: 60`): the
+/// lines a failure has, never another field's, which someone else may have
+/// written. None for one that holds an object or a list, which no such words
+/// do, and for a state that only has a `status` or a `message` of its own.
+fn failure_laid_out(answer: &Value) -> Option<String> {
+    let fields = answer.as_object().filter(|fields| !fields.values().any(|value| value.is_object() || value.is_array()))?;
+    let plain = |name: &str| name.to_ascii_lowercase().replace(['-', '_'], "");
+    // By its whole name: an `errorCount` may be what a state is watched for.
+    let names_one = |name: &str| ["error", "errors", "errorcode", "errormessage", "errortype", "errordescription", "fault", "retryafter"].contains(&name);
+    let of_one = |name: &str| names_one(name) || ["message", "status", "statuscode", "code", "success", "ok"].contains(&name);
+    let says_so = fields.iter().any(|(name, value)| names_one(&plain(name)) && !nothing(value) && value.as_i64() != Some(0));
+    if !says_so && !(fields.keys().all(|name| of_one(&plain(name))) && reads_as_error(answer)) {
+        return None;
+    }
+    let said = fields.iter().filter(|(name, _)| of_one(&plain(name))).map(|(name, value)| format!("{name}: {}", value.as_str().map_or_else(|| value.to_string(), str::to_owned)));
+    Some(said.collect::<Vec<_>>().join("\n"))
+}
+
 /// What a tool's answer (`tools/call`'s `result`) says, as its trigger's
 /// manifest reads it. JSON is read from `structuredContent`, else from the
 /// first text of `content` that holds any. A server that answers in texts
 /// alone may have had them wrapped as `{"result": "<text>"}`: read as the
 /// text it is.
+///
+/// Where its manifest says its texts are laid out by indentation
+/// (`text_format`), its first text alone is read, as that or as JSON whole: any
+/// other may be one someone wrote. For the same reason one of several lines
+/// that does not read is searched for no words, and none of it is said again: a
+/// comment would say that nothing was found, or how long to wait.
 ///
 /// Never taken for a page or a state: `isError`; words that are no JSON,
 /// but for those its manifest says mean nothing was found; words its
@@ -324,13 +499,34 @@ pub fn read_tool_result(result: &Value, call: &McpPollRun, quote: bool, scrub: &
     }
     let structured = result.get("structuredContent").filter(|value| !value.is_null());
     let wrapped = structured.and_then(Value::as_object).filter(|map| map.len() == 1).and_then(|map| map.get("result")).and_then(Value::as_str);
-    let texts: Vec<&str> = wrapped.map_or(content, |text| vec![text]);
+    let mut texts: Vec<&str> = wrapped.map_or(content, |text| vec![text]);
+    let indented = call.text_format == ToolTextFormat::Indented;
+    if indented {
+        texts.truncate(1);
+    }
     let found = match structured.filter(|_| wrapped.is_none()) {
         Some(value) => Some((String::new(), value.clone())),
-        None => texts.iter().find_map(|text| json_in(text)).map(|(before, value)| (before.to_owned(), value)),
+        // An indented answer holds texts others wrote: JSON under a blank line
+        // in one is no answer of the server's.
+        None => texts.iter().find_map(|text| json_in(text).filter(|(before, _)| before.is_empty() || !indented)).map(|(before, value)| (before.to_owned(), value)),
     };
+    let mut laid_out = false;
+    let mut read_to = 0;
+    let found = found.or_else(|| match indented_in(texts.first().filter(|_| indented)?, call) {
+        Ok(value) => {
+            laid_out = true;
+            Some((String::new(), value))
+        }
+        Err(line) => {
+            read_to = line;
+            None
+        }
+    });
     let Some((before, mut json)) = found else {
         let said = texts.join("\n");
+        if indented && said.trim().contains('\n') {
+            return Err(PollMiss::Failed(format!("`{tool}` answered something that is not laid out as its trigger reads it: it was read to line {read_to}")));
+        }
         if holds_any(&said, &call.error_text_match) {
             return Err(tool_failed(tool, &said, quote));
         }
@@ -344,7 +540,7 @@ pub fn read_tool_result(result: &Value, call: &McpPollRun, quote: bool, scrub: &
             return Err(tool_failed(tool, &said, quote));
         }
         let said = if quote { last_bytes(said.trim(), ROUTINE_ERROR_MAX / 2) } else { WITHHELD };
-        return Err(PollMiss::Failed(format!("`{tool}` answered something that is not JSON: {said}")));
+        return Err(PollMiss::Failed(format!("`{tool}` answered something that is not {}: {said}", if indented { "laid out as its trigger reads it" } else { "JSON" })));
     };
     scrub(&mut json);
     if holds_any(&before, &call.error_text_match) {
@@ -358,6 +554,9 @@ pub fn read_tool_result(result: &Value, call: &McpPollRun, quote: bool, scrub: &
             Value::Number(code) => tool_failed(tool, &format!("its answer says `{field}` is {code}"), quote),
             why => tool_failed(tool, &why.as_str().map_or_else(|| why.to_string(), str::to_owned), quote),
         });
+    }
+    if let Some(said) = failure_laid_out(&json).filter(|_| laid_out) {
+        return Err(tool_failed(tool, &said, quote));
     }
     Ok(ToolSaid::Json(json))
 }

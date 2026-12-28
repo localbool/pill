@@ -1,6 +1,6 @@
 # Audit: Linear (`dev.pill.linear`)
 
-Audited 2026-12-23. The checks below are unauthenticated: no Linear account was used.
+Audited 2026-12-23, its triggers again on 2026-12-28. The checks below are unauthenticated: no Linear account was used, but for what Triggers says of a signed-in session.
 
 ## Upstream and provenance
 
@@ -51,22 +51,24 @@ Before version 0.3.0 this built-in ran the community `schpet/linear-cli` with a 
 
 ## Triggers
 
-Linear's documentation doesn't list its tools, so names, arguments and answers were read on 2026-12-26 from copies of the live `tools/list` and from answers others recorded. No Linear account was used.
+Linear replaced its snake_case tools (`list_issues`, `get_issue`, `list_comments`) with PascalCase ones in December 2026, and `tools/list` no longer names the old. The tools below, their arguments and their answers were read on 2026-12-28 UTC in a signed-in session that only read. No name, text or id from it is kept here.
 
 | Trigger | Tool and arguments | Answer |
 |---|---|---|
-| `issues.created` | `list_issues` `orderBy: "createdAt"`, `createdAt: "-P1D"`, `limit`, `team`, `assignee` | `{"issues": [{"id": "ENG-1", "uuid", "title", "status", "statusType", "createdAt", "updatedAt", ...}], "hasNextPage"}`, newest first |
-| `issues.updated` | the same, `orderBy: "updatedAt"`, `updatedAt: "-P1D"` | the same |
-| `issue.changed` | `get_issue` `id` | one issue, not wrapped |
-| `issue.comment_added` | `list_comments` `issueId`, `orderBy`, `limit` | `{"comments": [{"id", "body", "createdAt", ...}]}` |
+| `issues.created` | `ListIssues` `view: {"type": "All"}`, `filter: {"createdAt": {"$after": "-P1D"}, "team": {"$is"}, "assignee": {"$is"}}`, `select`, `orderBy: "createdAt"`, `orderDirection: "DESC"`, `limit: 50` | `page: {offset, count, hasMore}`, `issues: [{id, identifier, title, url, status, statusType, priority, team, assignee, creator, project, dueDate, createdAt, updatedAt}]`, newest first |
+| `issues.updated` | the same by `updatedAt` | the same |
+| `issue.changed` | `RetrieveEntities` `entities: [{"type": "Issue", "id"}]`, `selectByType: {"Issue": {...}}` | `entities: [{...}]`, the same fields; `[]` for an issue Linear can't find |
+| `issue.comment_added` | `QueryIssueActivity` `issues: [{"id"}]`, `include: ["comments"]`, `limit: 100` | `issue`, `pagination`, `timeline: [{at, type, actor, description}]`, newest first |
 
-- **Names and arguments:** https://docs.scalekit.com/agentkit/connectors/linearmcp/, a copy of the server's own definitions, each of the three marked read only.
-- **Answers:** https://aicraftbook.com/mcp/linear-mcp (server 1.0.2, 2026-10-23: `get_issue` and `list_comments`, as JSON in a text) and https://terraincognita.hashnode.dev/the-return-of-the-cli (2026-12-16: `list_issues`, one issue of it whole).
-- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why.
-- **The last day alone.** `createdAt` and `updatedAt` take a date or a duration back (`-P1D`), and give what is newer. Without them an old issue would come into the page as another left it, or as it was assigned to the person asked for, and be told as new. So `issues.created` never tells an old issue assigned to someone; `issues.updated` does. More than 50 in a day still leaves the older of them out of the page.
-- **Known by `id`**, the identifier (`ENG-1`), which every recorded answer has. An issue moved to another team gets a new one, so `issues.created` tells it again.
-- **A team or person Linear can't find** gives an empty list, not an error: the trigger then waits and says nothing. So `team` takes a key or an id alone, and `assignee` takes `me` or an id.
-- **Pace.** 30 and 60 seconds. 48 issues came to 48 KB, and an API key was seen to have 2,500 requests an hour. The allowance of an OAuth sign-in wasn't seen; told to wait, the trigger waits.
+- **Answers are text, not JSON.** They are laid out as YAML is, one space a level, but texts stand unquoted (`title: Fix: the login`) and those of several lines are under a `|`, so no YAML reader takes them. The triggers say `text_format: "indented"`. Whether `structuredContent` comes beside the text wasn't seen; where it does, that is read instead.
+- **Only reading.** The hub calls a tool only if the server's own `tools/list` gives it `readOnlyHint: true` and no `destructiveHint: true`, looked at under each sign-in; otherwise the trigger calls nothing and says why. The session above did not show the annotations. Two public copies of the listing mark all three as read only: https://drift.flanj.io/s/linear/ (2026-12-27) and https://docs.scalekit.com/agentkit/connectors/linearmcp/.
+- **Fields are asked for** (`select`): `createdAt`, `statusType` and `url` aren't in an answer otherwise. `id` always is. One that is asked for and not set is `null`. `priority` is a word (`High`), not a number.
+- **The last day alone.** `$after` takes a duration back (`-P1D`) or a date, not a time. Without it an old issue would come into the page as another left it, or as it was assigned to the person asked for, and be told as new. So `issues.created` never tells an old issue assigned to someone; `issues.updated` does. More than 50 in a day still leaves the older of them out of the page.
+- **Known by `id`**, a UUID that stays when an issue moves to another team and gets a new `identifier` (`ENG-1`).
+- **A team is a UUID or `myTeams`, a person a UUID or `current`.** Linear refuses a team's key and `me`. What it answers for a UUID of no team wasn't looked at: it may be an empty page, so a mistyped one may never fire. It refuses an empty filter too (`"assignee": {}`), so one that isn't set is left out.
+- **What `issue.changed` calls its fields.** Before version 0.4.0 `changed_fields` named `assigneeId`, `priority.value` and `projectId`; now it names `assignee.id`, `priority` and `project.id` (`status` and `dueDate` stay). A filter on `changed_fields` with an old name is still taken and never matches: write the new one.
+- **Comments** have no id there: one is known by `at`, when it was written, to the millisecond, which an edit leaves alone. Two written on one issue in the same millisecond count as one. `description` is cut at about 140 characters, and replies under a comment aren't listed. `RetrieveEntities` gives comments whole, but lists the oldest first, with replies inside the comment they answer. An issue Linear can't find reads as one with no comments: the trigger then waits and says nothing.
+- **Pace.** 30 and 60 seconds. An API key was seen to have 2,500 requests an hour. The allowance of an OAuth sign-in wasn't seen; told to wait, the trigger waits.
 
 ## Alternatives considered
 

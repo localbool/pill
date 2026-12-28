@@ -9554,14 +9554,14 @@ const KEPT_TO_THE_OWNERS_SWITCH: [(&str, &str); 11] = [
 fn linear_sentry_and_supabase_sign_in_to_their_vendors_hosted_servers() {
     use integ::{CapabilityTier::{Admin, ReadOnly, Standard}, ReadOnlyEnforcement::{Both, ToolAnnotations}};
     let all: BTreeMap<String, IntegrationManifest> = shipped().into_iter().collect();
-    for (folder, url, source, network, enforcement, scopes) in [
-        ("linear", "https://mcp.linear.app/mcp", None, &["mcp.linear.app"][..], Both, Some((&["read"][..], &["read", "write"][..]))),
-        ("sentry", "https://mcp.sentry.dev/mcp", Some("https://github.com/getsentry/toolkit"), &["mcp.sentry.dev"], ToolAnnotations, None),
-        ("supabase", "https://mcp.supabase.com/mcp", Some("https://github.com/supabase/mcp"), &["mcp.supabase.com", "api.supabase.com"], ToolAnnotations, None),
+    for (folder, version, url, source, network, enforcement, scopes) in [
+        ("linear", "0.4.0", "https://mcp.linear.app/mcp", None, &["mcp.linear.app"][..], Both, Some((&["read"][..], &["read", "write"][..]))),
+        ("sentry", "0.3.0", "https://mcp.sentry.dev/mcp", Some("https://github.com/getsentry/toolkit"), &["mcp.sentry.dev"], ToolAnnotations, None),
+        ("supabase", "0.3.0", "https://mcp.supabase.com/mcp", Some("https://github.com/supabase/mcp"), &["mcp.supabase.com", "api.supabase.com"], ToolAnnotations, None),
     ] {
         let m = &all[folder];
         assert_eq!(m.check(None, true), Ok(()), "{folder}");
-        assert_eq!((m.version.as_str(), m.license.as_str()), ("0.3.0", "LicenseRef-Proprietary-Remote-MCP"), "{folder}");
+        assert_eq!((m.version.as_str(), m.license.as_str()), (version, "LicenseRef-Proprietary-Remote-MCP"), "{folder}");
         assert_eq!(m.install.as_ref().map(|i| &i.strategy), Some(&InstallStrategy::RemoteMcp), "{folder}: nothing to install");
 
         // Run by the hub: no program, no machine, no level above Standard.
