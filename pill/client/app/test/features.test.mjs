@@ -111,6 +111,7 @@ test("the parts said to be on every hub, and those lived with on Redpill, are th
     { id: "cross_project_settings_propose", stage: "Stable" },
     { id: "view_references", stage: "Redpill" },
     { id: "antigravity_verification", stage: "Redpill" },
+    { id: "asks_notices_ux_v2", stage: "Redpill" },
   ]);
   // What a hub of each track says of cards, and how the app reads it.
   assert.equal(F.hasFeatureIn({ features: [...WIRE, ...saidAt("Stable", "Redpill")] }, "pill_link_cards"), true, "a Redpill hub");
@@ -128,6 +129,21 @@ test("a part is on only where the hub said it: never before a welcome, on an old
   assert.equal(F.hasFeatureIn(said, "terminal"), false, "a word with no prefix is a feature of the frames");
   assert.equal(F.hasFeatureIn(said, "view_data_contracts"), false, "the whole id, never the start of one");
   assert.equal(F.hasFeatureIn(said, "background_compaction"), false);
+});
+
+test("the second layout of asks and notices is drawn, and asked for, only where it is offered", () => {
+  const ON = 'hasFeature("asks_notices_ux_v2")';
+  const has = (path, ...parts) => {
+    const src = source(path);
+    for (const p of parts) assert.ok(src.includes(p), `${path}: ${p}`);
+  };
+  has("asks/AskView.tsx", `const sideBySide = createMemo(() => pinned() && !page() && ${ON});`, 'data-stage={sideBySide() ? "" : undefined}');
+  has("asks/AskPin.tsx", `const tabbed = createMemo(() => pins().length > 1 && ${ON});`, "<Show when={tabbed()}>");
+  has("asks/AskCard.tsx", `const shortCard = createMemo(() => !!props.inThread && ${ON});`, "const summed = createMemo(() => shortCard() &&", "<Show when={shortCard() && live() === null}><AskReceipt", '<Show when={shortCard() && a().state !== "withdrawn"}>\n            <AskFiles');
+  has("asks/NoticeView.tsx", `const v2 = createMemo(() => ${ON});`, "<Show when={v2()}", 'data-stage={v2() && ');
+  has("asks/NoticeDetailSheet.tsx", `const replies = createMemo(() => ${ON} && `);
+  // A spend's amount never waits on it.
+  assert.match(source("asks/AskCard.tsx"), /<Match when=\{s\(\)\.kind === "spend"\}>\s*<Money amount=/);
 });
 
 test("hasFeature reads the line's status as it is now", () => {

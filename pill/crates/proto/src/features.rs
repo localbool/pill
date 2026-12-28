@@ -361,6 +361,12 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // needs kit 3, and its guide and its lint are kit 2's
     // (`sidebar_pages::SidebarPages::with_kit`).
     hidden("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
+    // The app's alone: nothing new is asked of the hub. The rest of the redesign
+    // (the answers at an ask's head, its figures and money first, one foot to
+    // answer in) is drawn whatever is said here. Unsaid, files stand under each
+    // other, a card in a thread asks every question whole and leaves once it is
+    // answered, and a notice is answered through Comment.
+    redpill("asks_notices_ux_v2", "Asks and notices: files in tabs, beside the decision once expanded, short cards and receipts in threads, and a reply line on every notice"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -695,6 +701,20 @@ mod tests {
             assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
         }
     }
+
+    /// Until it has been lived with on Redpill, a public build draws an ask's
+    /// files, its card in a thread and a notice's Comment as they were.
+    #[test]
+    fn asks_and_notices_v2_are_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "asks_notices_ux_v2";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))) && !offers("1.0.2-redpill.3", Some("stable")));
+        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(ID)) && offers(public, Some("redpill")), "{public}");
+        }
+    }
+
     /// Until it has been lived with on Redpill, a public build offers no View
     /// as a reference, unless told to. The frames' own word for it, that a hub
     /// takes one, is said on either (`client::VIEW_REF_FEATURE`).
