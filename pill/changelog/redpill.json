@@ -3,6 +3,120 @@
   "channel": "redpill",
   "releases": [
     {
+      "version": "1.0.3-redpill.4",
+      "released_at": "2026-12-28T16:15:00Z",
+      "title": "Searchable API Provider Model Picker, Mermaid 13 Diagrams, Clearer Vault Scopes, and Smoother Live Screens",
+      "summary": "Adds a searchable API provider model picker for Pi and OpenCode in onboarding and Settings with context-window and capability details, upgrades Wiki and document diagrams to Mermaid 13 styled in Pill's light and dark themes, clarifies locked Vault item kinds and fill scope tips, and smooths live screens on slower connections. Also shows Sending immediately in threads, keeps Fast badges visible on collapsed model chips, refreshes Access Request and Sheets interactions, strengthens Your Browser isolation, and hardens Isolated VM helper containment and update rollbacks.",
+      "highlights": [
+        {
+          "id": "searchable-api-provider-model-picker",
+          "title": "Searchable API provider model picker in onboarding and Settings",
+          "description": "When adding an API provider for Pi or OpenCode during onboarding or in Settings, pick models from a searchable list with automatic context-window and capability details, custom provider names, and manual Model ID entry when a provider does not list a catalog. Toggling individual model switches now stays steady without locking the list or losing your scroll position."
+        },
+        {
+          "id": "mermaid-13-diagrams",
+          "title": "Mermaid 13 diagrams styled for Pill",
+          "description": "Upgrades Wiki and document diagrams to Mermaid 13 using Pill's own light and dark colors across charts, entity tables, group outlines, and multi-slice pies. Improves flowchart box sizing, line labels, and chart layering, and stops static diagram links from showing a clickable pointer."
+        },
+        {
+          "id": "clearer-vault-item-kinds-and-fill-scope",
+          "title": "Clearer Vault item kinds, fill-scope tips, and live unlock details",
+          "description": "Displays the real item kind on locked Vault unlock requests and shows Anywhere when a login can fill across websites, apps, and jobs, paired with a new info tooltip on Fill only on. Keeps open unlock asks and links current if a secret changes while waiting, smooths card limit editing so currency choices stay clearly readable with No limit, and protects Vault writes during hub moves and password-manager source removals."
+        },
+        {
+          "id": "smoother-live-screens-on-slow-links",
+          "title": "Smoother live screens on slow connections",
+          "description": "Holds back live Computer Use and browser session frames on slower links until you open the thread and request them, showing a text summary in the meantime. Held frames stay intact across reconnects and stalls, clear promptly when a session ends, and resend cleanly if a drop happens mid-frame."
+        },
+        {
+          "id": "instant-sending-status-and-compact-speed-badges",
+          "title": "Instant Sending status and compact Fast mode icons",
+          "description": "Switches the thread header to Sending the moment you press Send, and keeps Fast and Ultra Fast lightning icons visible beside collapsed model chips on narrow panes and phones."
+        }
+      ],
+      "sections": [
+        {
+          "id": "interface-and-documents",
+          "title": "Interface, Inbox & Documents",
+          "items": [
+            {
+              "id": "access-requests-phone-layout-and-rtl",
+              "title": "Refreshed Access Request screen, cleaner phone rows, and right-to-left polish",
+              "description": "Updates Access Request screens with a bottom-docked answer bar, inline errors, compact phone summaries, and keyboard hints shown only on hover-capable devices. Improves right-to-left option alignment, moves standing approval usage onto a second line on phones so project names never split mid-word, aligns cloud sandbox timestamps with the rest of Settings, and waits until machines load before showing No machine connected."
+            },
+            {
+              "id": "sheets-dropdowns-and-filter-switching",
+              "title": "Smoother spreadsheet dropdowns and filter switching",
+              "description": "Improves Alt+Down keyboard navigation for cell lists in Sheets, keeps wide-cell dropdowns cleanly inside the screen (including on iOS), and keeps column filter menus in sync when switching rapidly between columns."
+            },
+            {
+              "id": "updated-pdf-viewer-and-open-source-licenses",
+              "title": "Updated PDF viewer engine and complete Open Source Licenses",
+              "description": "Updates the built-in PDF viewer engine with safer cross-page image redaction, faster tiled JPEG 2000 rendering, consistent form and text-box fonts, and a slimmer download size. Refreshes Open Source Licenses in General Settings with complete third-party library notices and retries loading notices cleanly if a prior read failed."
+            }
+          ]
+        },
+        {
+          "id": "integrations-and-browser",
+          "title": "Integrations, Your Browser & Approvals",
+          "items": [
+            {
+              "id": "your-browser-isolation-and-polish",
+              "title": "Stronger Your Browser profile isolation and setup polish",
+              "description": "Isolates Your Browser sessions per profile, binds video recording commands to the active profile, and blocks shared machine-wide workflow recording and ledger commands so separate profiles cannot cross over. Also polishes first-browser pairing actions, late disconnect refusal notices, and Mac machine renames."
+            },
+            {
+              "id": "clearer-integration-errors-linear-and-mcp",
+              "title": "Clearer Last error details, updated Linear triggers, and steadier hosted MCP",
+              "description": "Distinguishes rate-limited errors from expired sign-ins in Last error and preserves reachability details when scrubbing messages. Updates Linear polling triggers to match Linear's latest hosted tools, retries hosted MCP tool calls smoothly when a server updates required headers, and revokes removed or replaced sign-ins accurately without disrupting other profiles."
+            },
+            {
+              "id": "xero-checks-and-spend-card-prompts",
+              "title": "Tighter Xero checks and clearer spend asks",
+              "description": "Binds Xero record IDs across amounts and batches, blocks changes to archived contacts, cuts down false refusals on legitimate Xero requests, and includes the payment card directly in spend approval requests so agents do not have to ask twice."
+            }
+          ]
+        },
+        {
+          "id": "agents-harnesses-and-reliability",
+          "title": "Agents, Harnesses & Reliability",
+          "items": [
+            {
+              "id": "antigravity-models-and-harness-errors",
+              "title": "Consistent Antigravity models, smoother Pi switching, and clearer harness errors",
+              "description": "Normalizes Antigravity account models and smooths switching a thread from Pi to Antigravity. Updates run errors to use the current Claude, ChatGPT, and Muse names without repeated Turn failed prefixes or typos, and waits for Claude sign-in renewals in the folder the CLI actually locks so accounts stay signed in."
+            },
+            {
+              "id": "thorough-chat-media-and-worktree-cleanup",
+              "title": "Thorough chat media cleanup and safer worktree pruning",
+              "description": "Cleans up leftover chat pictures, visuals, documents, and journals reliably when threads or projects are purged, without removing shared media still used by active threads. Prevents background cleanup from running Git inside repositories written by Isolated VMs while still removing stale worktrees once safe."
+            },
+            {
+              "id": "watchdog-rollbacks-and-faster-search",
+              "title": "Smarter hub update checks, rollback backups, and faster search",
+              "description": "Gives hub health checks a brief grace window after updates instead of rolling back on a single transient error, stops penalizing hubs that are already draining or reloading, trims older update backups automatically when disk space is tight while keeping failed-restore snapshots safe, and picks a fresh local models port automatically if another program took the saved one. Also speeds up multi-page Memory and board search, keeps sync cursors healthy after recovery rollbacks, preserves thread resume budgets when you open a file during a turn, and keeps task hold notes intact after parks end."
+            }
+          ]
+        },
+        {
+          "id": "security-and-isolation",
+          "title": "Security & Isolation",
+          "items": [
+            {
+              "id": "isolated-vm-helper-and-view-containment",
+              "title": "Stricter Isolated VM helper containment and View privacy",
+              "description": "Keeps helper threads bound to their parent's Isolated VM and host machine across late placements, cross-machine tasks, restarts, and archived parents, failing closed whenever a VM host is unknown. Strips placed-turn machine identifiers from Views so Views stay isolated from host machine details."
+            },
+            {
+              "id": "linked-folder-walls-and-secret-hygiene",
+              "title": "Tighter linked-folder walls, duplicate-header blocks, and secret scrubbing",
+              "description": "Treats linked thread folders as Pill-owned state so agents cannot reach other threads, Pill data folders, or home secrets on shared disks. Rejects case-insensitive duplicate environment variables and MCP server headers, validates secret-lease variable names up front, respects blank AWS profiles without falling back to default credentials, scrubs failed probe output even when secrets are split by terminal escapes, and keeps redacted comments cleanly separated from sender lines."
+            }
+          ]
+        }
+      ]
+    },
+    {
       "version": "1.0.3-redpill.3",
       "released_at": "2026-12-28T10:45:00Z",
       "title": "Drag and Tag Views, Simpler Harness Names, Unified Tooltips, and Unblocked Outward Drafts",
