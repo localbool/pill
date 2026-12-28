@@ -50,11 +50,11 @@ export function the(): Pill {
   return pill;
 }
 
-/** The engine running now, or null before the first starts: to tell a watch of one from a watch of the one after it. */
-export const engine = (): Pill | null => pill;
-
 /** As `the`, null before `start`. */
-export const started = engine;
+export const started = (): Pill | null => pill;
+
+/** The engine running now, or null before the first starts: to tell a watch of one from a watch of the one after it. */
+export const engine = started;
 
 const [status, setStatus] = createStatus();
 export { status };
