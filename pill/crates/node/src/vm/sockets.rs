@@ -182,23 +182,23 @@ impl Sockets {
         let Some(short) = self.standing() else { return Ok(()) };
         only_a_name(id)?;
         let mut done = Ok(());
-        for (role, socket) in EACH_VMS {
+        for (role, _) in EACH_VMS {
             let role = short.join(role);
             if !is_folder(&role) {
                 continue;
             }
-            let dir = role.join(id);
-            // The socket first and by itself: a reparse point on Windows. Not
-            // through a link in its folder's place, which goes as one below.
-            let gone = if is_folder(&dir) { af_unix::remove_stale(&dir.join(socket)) } else { Ok(()) };
-            done = done.and(gone.and_then(|()| pill_platform::sealed_root::at::remove_tree(&dir)));
+            // Whatever is there: a VMM may put anything in its guest socket's
+            // place. The socket goes as itself (a reparse point on Windows), and
+            // so does a link.
+            done = done.and(pill_platform::sealed_root::at::remove_tree(&role.join(id)));
         }
         done
     }
 
     /// Takes away what is left of VMs that are no more, as a node ended before
     /// it had: every VM's folder here whose own is not in the node's data. The
-    /// ids of those that would not go yet.
+    /// ids of those that would not go yet. What has no VM's name
+    /// (`desktop.ini`) is not one's, and stays.
     pub fn sweep(&self) -> Vec<String> {
         let Some(short) = self.standing() else { return Vec::new() };
         let instances = super::image::instances_dir(&self.data);
@@ -212,7 +212,7 @@ impl Sockets {
                 let name = entry.file_name();
                 // One that cannot be looked at may well be there.
                 let no_vm = std::fs::symlink_metadata(instances.join(&name)).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
-                if let (true, Some(id)) = (no_vm, name.to_str()) {
+                if let (true, Some(id)) = (no_vm, name.to_str().filter(|name| only_a_name(name).is_ok())) {
                     orphans.insert(id.to_owned());
                 }
             }
@@ -247,15 +247,15 @@ impl Sockets {
 /// yet or not: what the walls around Pill's data hold
 /// ([`crate::drive::pill_data_roots`]). None where there are no short ones.
 ///
-/// As Windows was asked for it and as it names it itself: a folder not made yet
-/// is found by its name alone, and what is held against it is often a path the
-/// system resolved.
+/// As Windows was asked for it and as it names it itself, as far down as it is
+/// there: a folder not made yet is found by its name alone (compared in any
+/// letter case, [`paths::below`]), and what is held against it is often a path
+/// the system resolved.
 pub fn short_socket_parents() -> Vec<PathBuf> {
     let Some(local) = local_app_data() else { return Vec::new() };
     let mut parents = vec![parent_in(&local)];
-    if let Ok(real) = std::fs::canonicalize(&local).map(|real| parent_in(&real))
-        && !parents.contains(&real)
-    {
+    let real = real_or_given(&parents[0]);
+    if !parents.contains(&real) {
         parents.push(real);
     }
     parents
@@ -289,14 +289,16 @@ fn local_app_data() -> Option<PathBuf> {
     }
 }
 
-/// `named`, else what `asked` gives; never one that is no full path.
+/// `named`, else what `asked` gives; never one that is no full path, or that
+/// goes back up (`..`): it is compared by its names.
 #[cfg(any(windows, test))]
 fn full_local(named: Option<std::ffi::OsString>, asked: impl FnOnce() -> Option<PathBuf>) -> Option<PathBuf> {
     let local = match named.filter(|named| !named.is_empty()) {
         Some(named) => PathBuf::from(named),
         None => asked()?,
     };
-    local.is_absolute().then(|| paths::plain(&local))
+    let full = local.is_absolute() && !local.components().any(|part| part == std::path::Component::ParentDir);
+    full.then(|| paths::plain(&local))
 }
 
 /// The name of the short folder of the node whose data is `data`: one for each,
@@ -323,14 +325,26 @@ fn real_or_given(path: &Path) -> PathBuf {
     path.to_owned()
 }
 
-/// Whether `path` is a folder itself, and no link to one.
+/// Whether `path` is a folder itself, and no link to one: on Windows no reparse
+/// point of any kind, as [`af_unix::private_dir`] has it.
 fn is_folder(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !is_reparse_point(&meta))
+}
+
+#[cfg(windows)]
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    std::os::windows::fs::MetadataExt::file_attributes(meta) & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &std::fs::Metadata) -> bool {
+    false
 }
 
 /// Refuses an id that is not one plain name: it is read back from a VM's
 /// folder, and names what is removed.
-fn only_a_name(id: &str) -> std::io::Result<()> {
+pub(super) fn only_a_name(id: &str) -> std::io::Result<()> {
     let plain = !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'));
     plain.then_some(()).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{id:?} is no VM's id")))
 }
@@ -352,6 +366,11 @@ pub(crate) mod testing {
 
     pub(super) fn here() -> Option<PathBuf> {
         HERE.with_borrow(Clone::clone)
+    }
+
+    /// Whether this thread's folders are as Windows has them.
+    pub(crate) fn stands_in() -> bool {
+        HERE.with_borrow(Option::is_some)
     }
 
     /// A `%LOCALAPPDATA%` and a node's data too deep for sockets, for as long as
@@ -513,6 +532,7 @@ mod tests {
         }
         assert_eq!(full_local(Some("AppData".into()), || Some(other)), None, "a relative one is not looked past");
         assert_eq!(full_local(None, || Some("AppData".into())), None);
+        assert_eq!(full_local(Some(full.join("x").join("..").join("y").into()), || Some(full.clone())), None, "nor one that goes back up");
         assert_eq!(full_local(None, || None), None);
     }
 
@@ -614,6 +634,80 @@ mod tests {
             assert!(all(&sockets, id)[1..].iter().all(|socket| socket.parent().unwrap().exists() == there), "{id}");
         }
         assert!(sockets.exec().exists());
+    }
+
+    /// What a VMM may write it may write anything in: a folder in its socket's
+    /// place, or a file that may not be written, is no reason to keep any of it.
+    #[test]
+    fn a_vms_folder_goes_whatever_its_vmm_put_in_its_sockets_place() {
+        let read_only = |path: &Path| {
+            let mut may = std::fs::metadata(path).unwrap().permissions();
+            may.set_readonly(true);
+            std::fs::set_permissions(path, may).unwrap();
+        };
+        let deep = Deep::new();
+        let sockets = Sockets::of(&deep.data);
+        for swept in [false, true] {
+            for (id, folder) in [("vm-folder", true), ("vm-file", false)] {
+                sockets.make_for(id, true).unwrap();
+                let socket = sockets.guest(id);
+                if folder {
+                    std::fs::create_dir_all(socket.join("deeper")).unwrap();
+                    std::fs::write(socket.join("deeper").join("x"), b"").unwrap();
+                    read_only(&socket.join("deeper").join("x"));
+                    read_only(&socket.join("deeper"));
+                } else {
+                    std::fs::write(&socket, b"").unwrap();
+                    read_only(&socket);
+                }
+                if !swept {
+                    sockets.remove_for(id).unwrap();
+                }
+            }
+            if swept {
+                assert_eq!(sockets.sweep(), Vec::<String>::new());
+            }
+            for id in ["vm-folder", "vm-file"] {
+                assert!(all(&sockets, id)[1..].iter().all(|socket| !socket.parent().unwrap().exists()), "{id}, swept: {swept}");
+            }
+        }
+    }
+
+    /// Windows puts a file of its own in a folder now and then: no VM's, so
+    /// never asked for again as one whose folder would not go.
+    #[test]
+    fn what_has_no_vms_name_is_not_swept_nor_asked_for_again() {
+        let deep = Deep::new();
+        let sockets = Sockets::of(&deep.data);
+        sockets.make_for("vm-gone", true).unwrap();
+        let g = sockets.guest("vm-gone").parent().unwrap().parent().unwrap().to_owned();
+        let stray = [g.join("desktop.ini"), g.join(".DS_Store")];
+        for file in &stray {
+            std::fs::write(file, b"").unwrap();
+        }
+        assert_eq!(sockets.sweep(), Vec::<String>::new());
+        assert!(!g.join("vm-gone").exists() && stray.iter().all(|file| file.exists()));
+    }
+
+    /// The walls hold the folder by where it really is too, as far as it is there.
+    #[test]
+    fn the_folder_is_known_by_where_it_really_is_before_it_is_made() {
+        let deep = Deep::new();
+        let real = |path: &Path| std::fs::canonicalize(path).unwrap();
+        assert!(short_socket_parents().contains(&parent_in(&real(&deep.local))));
+        #[cfg(unix)]
+        {
+            let moved = deep.at.join("moved");
+            std::fs::create_dir(&moved).unwrap();
+            std::os::unix::fs::symlink(&moved, deep.local.join("Pill")).unwrap();
+            assert_eq!(short_socket_parents(), [parent_in(&deep.local), real(&moved).join("s")]);
+        }
+        #[cfg(windows)]
+        {
+            let pill = deep.local.join("pill");
+            std::fs::create_dir(&pill).unwrap();
+            assert!(real(&pill).ends_with("pill") && short_socket_parents().contains(&real(&pill).join("s")));
+        }
     }
 
     /// A socket itself, bound where the layout says: a reparse point on Windows.
@@ -766,6 +860,22 @@ mod manager_tests {
         assert!(!deep.local.exists(), "nothing is made for sockets that do not fit");
     }
 
+    /// The exec socket is the shortest of the four: where it alone fits, no VM
+    /// runs, so it is not opened, and nothing is made for it.
+    #[tokio::test]
+    async fn the_exec_socket_is_not_opened_where_a_vms_do_not_fit() {
+        let mut deep = Deep::new();
+        let more = 70 - deep.local.as_os_str().len() - 1;
+        deep.local = deep.local.join("l".repeat(more));
+        testing::set(&deep.local);
+        let sockets = Sockets::of(&deep.data);
+        assert!(sockets.all_must_fit() && driver::socket_fits(&sockets.exec()).is_ok() && driver::socket_fits(&sockets.egress(LONGEST_ID)).is_err(), "the premise");
+        let vm = manager(&deep.data, Arc::default());
+        assert!(exec::serve(vm.clone()).is_err());
+        vm.run().unwrap();
+        assert!(!vm.serving.load(Ordering::SeqCst) && !deep.local.exists());
+    }
+
     /// What a node that was killed left goes as the next starts; what would not
     /// go is asked for again.
     #[test]
@@ -800,6 +910,23 @@ mod manager_tests {
         }
         let vm = manager(&deep.data, Arc::default());
         assert_eq!(["thr_vm-a", "thr_vm-b"].map(|key| vm.id_for(key).unwrap()), ["vm-a", "vm-b"]);
+    }
+
+    /// A folder no VM of this node's could have has none, and what is written in
+    /// it names no other's either.
+    #[test]
+    fn a_folder_whose_name_is_no_id_is_no_vm() {
+        use std::os::unix::ffi::OsStrExt;
+        let deep = Deep::new();
+        let instances = image::instances_dir(&deep.data);
+        let odd = [std::ffi::OsStr::new("vm.a"), std::ffi::OsStr::from_bytes(b"vm-\xff"), std::ffi::OsStr::new("vm-b")];
+        for (n, name) in odd.iter().enumerate() {
+            std::fs::create_dir_all(instances.join(name)).unwrap();
+            std::fs::write(instances.join(name).join("vm.json"), format!(r#"{{"id":"vm-b","key":"thr_{n}","folder":"/x","started_at":0}}"#)).unwrap();
+        }
+        let vm = manager(&deep.data, Arc::default());
+        assert_eq!(["thr_0", "thr_1", "thr_2"].map(|key| vm.id_for(key)), [None, None, Some("vm-b".to_owned())]);
+        assert!(odd.iter().all(|name| instances.join(name).join("vm.json").exists()), "left as they are");
     }
 
     /// No thread's folder is one of the sockets', nor one that holds them.

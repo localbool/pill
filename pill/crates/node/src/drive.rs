@@ -4502,12 +4502,13 @@ impl<'a> Placed<'a> {
     }
 
     /// What of this folder lies below `root` (empty: `root` itself), by
-    /// name with the data volume's other name taken off, or on Unix by
+    /// name (on Windows in any letter case, [`crate::vm::paths::below`]) with
+    /// the data volume's other name taken off, or on Unix by
     /// one of the folders above it being `root` on disk; `None` when it is
     /// not inside `root` at all.
     fn below(&self, root: &std::path::Path) -> Option<std::path::PathBuf> {
-        if let Ok(rest) = on_data_volume(self.path).strip_prefix(on_data_volume(root)) {
-            return Some(rest.to_path_buf());
+        if let Some(rest) = crate::vm::paths::below(&on_data_volume(self.path), &on_data_volume(root)) {
+            return Some(rest);
         }
         #[cfg(unix)]
         if let Some(theirs) = on_disk(root) {
@@ -6790,6 +6791,30 @@ mod tests {
             assert!(folder_refused(&folder, &deep.data).is_some_and(|why| why.contains("pill's own data")), "{}", folder.display());
         }
         assert_eq!(folder_refused(&beside, &deep.data), None);
+    }
+
+    /// As Windows compares names: a folder there under another letter case
+    /// (`install.ps1` makes `pill`) is the same one, itself or what a link
+    /// leads to.
+    #[test]
+    fn the_short_folder_of_vm_sockets_is_no_threads_in_any_letter_case() {
+        for (pill, s) in [("Pill", "S"), ("pill", "s"), ("PILL", "S")] {
+            let deep = crate::vm::sockets::testing::Deep::new();
+            let pill = deep.local.join(pill);
+            let (s, beside) = (pill.join(s), pill.join("app"));
+            for folder in [&s, &beside] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            let refused = |folder: &std::path::Path| folder_refused_for(folder, &deep.data, None, &[]);
+            assert!(refused(&s).is_some_and(|why| why.contains("part of pill's own data")), "{}", s.display());
+            assert_eq!(refused(&beside), None, "{}", beside.display());
+            #[cfg(unix)]
+            {
+                let link = deep.at.join("link");
+                std::os::unix::fs::symlink(&pill, &link).unwrap();
+                assert!(refused(&link).is_some_and(|why| why.contains("a folder that holds pill's own data")), "{}", pill.display());
+            }
+        }
     }
 
     /// As Windows says where that is, with nothing of a test's in its place.

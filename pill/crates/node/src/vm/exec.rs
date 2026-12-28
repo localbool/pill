@@ -48,7 +48,15 @@ fn keep_instances_private(instances: &Path) {
 /// system says is calling too.
 pub fn serve(manager: Arc<VmManager>) -> anyhow::Result<()> {
     let path = manager.exec_socket();
-    super::driver::socket_fits(&path)?;
+    // Where all four must fit, one that does not leaves no VM to serve, though
+    // this one, the shortest, may fit by itself.
+    if manager.sockets.all_must_fit() {
+        manager.sockets.fit()?;
+    } else {
+        super::driver::socket_fits(&path)?;
+    }
+    // (A short folder is looked at from the top down, before anything is made.)
+    manager.sockets.make()?;
     let dir = path.parent().expect("a parent");
     // (Where it really is: a person may keep it on another disk, by a link.)
     #[cfg(unix)]
@@ -57,8 +65,6 @@ pub fn serve(manager: Arc<VmManager>) -> anyhow::Result<()> {
         super::af_unix::private_dir(&dir.canonicalize()?)?;
         keep_instances_private(&super::image::instances_dir(manager.data()));
     }
-    // (A short folder is looked at from the top down.)
-    manager.sockets.make()?;
     #[cfg(not(unix))]
     super::af_unix::private_dir(dir)?;
     // One a killed run left. What cannot be removed, the bind refuses.

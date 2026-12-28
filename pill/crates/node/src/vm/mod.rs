@@ -948,21 +948,13 @@ fn share_checked_beside(folder: &Path, data: &Path, key: &str, homes: &[PathBuf]
     }
 }
 
-/// `path` as it is compared with another: on Windows as NTFS compares names
-/// not in a case-sensitive folder, each character by its one capital (`ß`
-/// has none of its own there, and is itself).
+/// `path` as it is compared with another: on Windows in any letter case
+/// ([`paths::capitals`]).
 fn told(path: &Path) -> PathBuf {
     if !cfg!(windows) {
         return path.to_owned();
     }
-    let capital = |c: char| {
-        let mut capitals = c.to_uppercase();
-        match (capitals.next(), capitals.next()) {
-            (Some(one), None) => one,
-            _ => c,
-        }
-    };
-    path.to_string_lossy().chars().map(capital).collect::<String>().into()
+    paths::capitals(&path.to_string_lossy()).into()
 }
 
 /// Why a thread's folder is not shared though it was before, as a screen says
@@ -1427,9 +1419,12 @@ impl VmManager {
             };
             // The one its folder has, whatever is written in there: its confined
             // VMM may write that file, and the id says whose sockets it is let at.
-            if let Some(id) = dir.file_name().and_then(|name| name.to_str()) {
-                meta.id = id.to_owned();
-            }
+            // One whose name is no id is no VM's of this node's: left as it is.
+            let Some(id) = dir.file_name().and_then(|name| name.to_str()).filter(|name| sockets::only_a_name(name).is_ok()) else {
+                tracing::warn!(folder = %dir.display(), "a folder among the VMs' own has a name no VM has: not loaded");
+                continue;
+            };
+            meta.id = id.to_owned();
             // What an earlier run left running for it is stopped first: a
             // VM is never booted twice on one disk.
             linux::reap_stale(&dir);

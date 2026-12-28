@@ -45,6 +45,7 @@ use pill_proto::wire::{
 };
 
 use crate::node::Node;
+use crate::vm::paths::below;
 
 /// The worktree the node makes for a thread, straight in its own folder.
 const WORKTREE: &str = "tree";
@@ -328,7 +329,7 @@ impl FileWriteState {
         } else {
             // Nor in a hub's data kept here, whoever saves, and whatever
             // folder it was given.
-            self.data_roots().iter().any(|root| place.starts_with(root))
+            self.in_data_roots(place)
         };
         if ours {
             return Some(format!("{path} is in Pill's own state, and is never saved"));
@@ -369,7 +370,7 @@ impl FileWriteState {
     /// is a link to a folder that holds one too (the disk both are on).
     fn below_threads<'a>(&self, threads: &Path, path: &'a Path) -> Option<&'a Path> {
         let rest = path.strip_prefix(threads).ok()?;
-        (!self.data_roots().iter().any(|root| root.starts_with(threads) && path.starts_with(root))).then_some(rest)
+        (!self.data_roots().iter().any(|root| root.starts_with(threads) && below(path, root).is_some())).then_some(rest)
     }
 
     /// Whether `link` (a link by where it lies) is one the node's own data is
@@ -541,7 +542,7 @@ impl FileWriteState {
             if pill_proto::path_is_secret(&rest) || secret_name(path) {
                 return Some("it holds keys or logins".to_owned());
             }
-        } else if self.data_roots().iter().any(|root| path.starts_with(root)) {
+        } else if self.in_data_roots(path) {
             // A hub's data kept on this machine (beside the node's, or where
             // `PILL_HUB_DATA` and the system's places say).
             return Some("it is in Pill's own state".to_owned());
@@ -567,6 +568,12 @@ impl FileWriteState {
         crate::drive::pill_data_roots(&self.data, &self.data)
     }
 
+    /// Whether `path` is one of [`FileWriteState::data_roots`] or lies in one,
+    /// on Windows in any letter case: a root may not be made yet.
+    fn in_data_roots(&self, path: &Path) -> bool {
+        self.data_roots().iter().any(|root| below(path, root).is_some())
+    }
+
     /// Why an agent never moves or deletes `path` whole, for what it holds:
     /// a folder that is never read at or below it ([`pill_files::holds_denied`]),
     /// or Pill's own data (the node's, its threads' folders, a hub's) at or
@@ -577,7 +584,7 @@ impl FileWriteState {
             return Some("it holds keys, logins or Pill's own state".to_owned());
         }
         let own = self.allowed_own_folders(allowed);
-        let holds_state = self.data_roots().iter().chain([&self.threads_dir()]).any(|root| root.starts_with(path) || (path.starts_with(root) && !own.iter().any(|own| path.starts_with(own) && path != own)));
+        let holds_state = self.data_roots().iter().chain([&self.threads_dir()]).any(|root| below(root, path).is_some() || (below(path, root).is_some() && !own.iter().any(|own| path.starts_with(own) && path != own)));
         holds_state.then(|| "it holds Pill's own state".to_owned())
     }
 
@@ -776,7 +783,7 @@ impl FileWriteState {
                 return Err(WriteError::Refused("this order names no one who may be told of a file".into()));
             }
             let target = self.member_target(path)?;
-            if self.data_roots().iter().chain([&self.threads_dir()]).any(|root| target.path().starts_with(root)) {
+            if self.in_data_roots(target.path()) || target.path().starts_with(self.threads_dir()) {
                 return Err(WriteError::Refused(format!("{path} is in Pill's own state")));
             }
             if let WriteAuthority::Scoped { roots, .. } = authority {
@@ -874,7 +881,7 @@ impl FileWriteState {
                     WriteAuthority::None => false,
                 };
         }
-        if place.starts_with(&self.data) || self.data_roots().iter().any(|root| place.starts_with(root)) || pill_files::denied(place) {
+        if place.starts_with(&self.data) || self.in_data_roots(place) || pill_files::denied(place) {
             return false;
         }
         match authority {
@@ -1443,6 +1450,59 @@ mod tests {
         assert!(!unmade.exists() && std::fs::read_to_string(&theirs).unwrap() == "theirs" && work.join("mine.json").is_file());
         crate::integrations::drop_short_tmp(&data, "agent-browser");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The folder Windows VMs' sockets are in is Pill's by any letter case, made
+    /// yet or not, and whatever case the one it is in has (`install.ps1` makes
+    /// `pill`): no one puts anything where it goes, and no agent moves or
+    /// deletes it or what holds it.
+    #[test]
+    fn nothing_is_changed_where_vm_sockets_are_in_any_letter_case() {
+        use pill_proto::node_files::{FileDeleteArgs, FileMkdirArgs, FileMoveArgs};
+        for (pill, s, made) in [("Pill", "S", false), ("pill", "s", false), ("PILL", "S", false), ("pill", "s", true)] {
+            let deep = crate::vm::sockets::testing::Deep::new();
+            let local = std::fs::canonicalize(&deep.local).unwrap();
+            let (pill, work) = (local.join(pill), local.join("work"));
+            let s = pill.join(s);
+            for folder in [&pill, &work.join("tree").join("g")] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::fs::write(work.join("mine.txt"), "mine").unwrap();
+            if made {
+                std::fs::create_dir(&s).unwrap();
+                std::fs::write(s.join("x.s"), "theirs").unwrap();
+            }
+            let state = FileWriteState::with_budget(&deep.data, 1 << 20).unwrap();
+            let agent = WriteAuthority::agent(Vec::new());
+            let scoped = WriteAuthority::Scoped { roots: vec![text(&pill)], thread: None };
+            for authority in [&agent, &scoped, &WriteAuthority::Member] {
+                for path in [s.clone(), s.join("x.s"), s.join("0123456789ab").join("x.s")] {
+                    let said = state.target_for(authority, &text(&path)).err().map(|err| failure(&err).message).unwrap_or_default();
+                    assert!(said.contains("Pill's own state"), "{authority:?}: {}: {said:?}", path.display());
+                }
+                assert!(state.target_for(authority, &text(&pill.join("notes.txt"))).is_ok(), "{authority:?}: beside it");
+            }
+            let mkdir = |path: &Path| state.mkdir(&FileMkdirOrder { id: "m".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileMkdirArgs { path: text(path), parents: true } }).error;
+            let moved = |from: &Path, to: &Path| state.move_entry(&FileMoveOrder { id: "v".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileMoveArgs { from: text(from), to: text(to), create_parents: true, ..FileMoveArgs::default() } }).error;
+            let deleted = |path: &Path| state.delete(&FileDeleteOrder { id: "d".into(), actor: "thread:t".into(), authority: agent.clone(), args: FileDeleteArgs { path: text(path), ..FileDeleteArgs::default() } }).error;
+            let refused = |what: &str, error: Option<FileWriteFailure>| assert!(error.as_ref().is_some_and(|error| error.message.contains("Pill's own state")), "{what}, {} (made: {made}): {error:?}", s.display());
+            refused("made", mkdir(&s.join("planted")));
+            refused("a file moved there", moved(&work.join("mine.txt"), &s.join("mine.txt")));
+            refused("a folder moved there", moved(&work.join("tree"), &s.join("tree")));
+            refused("what holds it moved", moved(&pill, &work.join("taken")));
+            refused("what holds it deleted", deleted(&pill));
+            if made {
+                refused("deleted from it", deleted(&s.join("x.s")));
+                refused("moved out of it", moved(&s.join("x.s"), &work.join("taken.txt")));
+                assert_eq!(std::fs::read(s.join("x.s")).unwrap(), b"theirs");
+            } else {
+                refused("a file moved in its place", moved(&work.join("mine.txt"), &s));
+                refused("a folder moved in its place", moved(&work.join("tree"), &s));
+                refused("made itself", mkdir(&s));
+                assert!(!s.exists(), "{}", s.display());
+            }
+            assert_eq!(moved(&work.join("tree"), &pill.join("app")).map(|error| error.message), None, "beside it, as ever");
+        }
     }
 
     /// The history folder is the node's own (0700), outside every place;
