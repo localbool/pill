@@ -585,6 +585,11 @@ export class Engine {
    * hub begins to send it: kept until all of it came, a line cut short would leave it for a later start to read.
    */
   private bloated = false;
+  /**
+   * The device's copy held all of `core` when it was read (its revision was past nothing), and nothing has emptied it
+   * since: what `coreWhole` goes by for a copy whose revisions were let go at the start so the hub sends it afresh.
+   */
+  private savedCore = false;
   /** When the line was first gone with a rest owed, and the wait since (`readOwedSoon`). */
   private owedSince: number | null = null;
   private owedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -709,7 +714,7 @@ export class Engine {
   private toldRev = 0;
   private owesRev = false;
   /** What the last status said of the copy: values go before a status that says more (`status`). */
-  private said = { caughtUp: false, first: false };
+  private said = { caughtUp: false, first: false, core: false };
   /** The device held no copy it could build on when this session started (`SyncProgress.initial`). */
   private startedEmpty = false;
   /** The hub sends catch-ups in parts (its welcome said `catch_up_parts`, and this side asked for them). */
@@ -1010,6 +1015,7 @@ export class Engine {
         if (regrown) this.counts.modeReset++;
         this.rest = regrown ? "owed" : bloated ? "left" : null;
         this.bloated = bloated;
+        this.savedCore = saved.have.core > 0;
         this.partial = saved.partial === true;
         this.wsSeedThreads = saved.wsSeedThreads;
         this.wsJobsBounded = saved.wsJobsBounded === true;
@@ -1039,6 +1045,7 @@ export class Engine {
       // nothing kept or dropped in it by number until it is (`tryAdopt`; the commands the last page left are sent then).
       this.outboxRead = false;
       this.outboxPending = true;
+      this.savedCore = false;
       this.copy.clear();
       this.hubOtherItemCounts = null;
     }
@@ -1278,6 +1285,7 @@ export class Engine {
         // catch-up that ended meanwhile was built on the rest, so it is caught up no more, and no part of one that came
         // whole is (`status.first`).
         Object.assign(this.copy.have, { core: 0, open: 0, threads: 0 });
+        this.savedCore = false;
         this.copy.whole.clear();
         this.unread = new Set((["core", "open"] as const).filter((c) => !since.reset.has(c)));
         this.emptied();
@@ -1800,7 +1808,10 @@ export class Engine {
         if (saysCounts(frame.other_items) && this.hubOtherItemCounts) this.setOtherCounts(otherCountsOf({ ...this.hubOtherItemCounts, ...frame.other_items }));
         // A collection sent whole after a move, or on a line that fell behind: no moment's catch-up, so it is said as
         // any other. One after a drop is said too: the lists it empties are drawn before it ends.
-        if (frame.to === undefined && frame.reset?.length) this.emptied();
+        if (frame.to === undefined && frame.reset?.length) {
+          if (frame.reset.includes("core")) this.savedCore = false;
+          this.emptied();
+        }
         // A catch-up's rows are held back from the page until a part of it the page draws ends (`releaseHeld`).
         heldBack = frame.to === undefined && this.copy.catching;
         this.changed(applied, heldBack);
@@ -3254,6 +3265,7 @@ export class Engine {
     this.counts.modeReset++;
     if (this.sinceStart) this.sinceStart.cleared = true;
     this.copy.clear();
+    this.savedCore = false;
     this.emptied();
     this.held.clear();
     this.forgetJobsAsked();
@@ -3272,11 +3284,15 @@ export class Engine {
 
   /**
    * The copy, or a collection of it, was just emptied and is sent again: not caught up until that ends. Said before any
-   * list is sent emptied, so the page never reads an empty list as the hub's own word.
+   * list is sent emptied, so the page never reads an empty list as the hub's own word. Before a first catch-up ended, or
+   * while one emptied is still being sent, only `core` may have been said: that it no longer holds is said at once too.
    */
   private emptied() {
     this.quietCatchUp = this.movedWarm = false;
-    if (this.resent || !this.everCaughtUp) return;
+    if (this.resent || !this.everCaughtUp) {
+      if (this.said.core && !this.coreWhole()) this.status();
+      return;
+    }
     this.resent = true;
     this.caughtUp = false;
     this.status();
@@ -4199,15 +4215,29 @@ export class Engine {
   }
 
   /**
-   * Tells the page how the line and the copy stand. `caughtUp` and `first` are said only once the rest of the device's
-   * copy is read too (`whole`): until then a list of any kind outside `FIRST` is empty for want of reading, not because
-   * the hub holds none. A status that begins to say either goes after every value it speaks for.
+   * The copy holds all of the hub's `core` (`Status.core`): nothing of it is left unread on the device, and it is caught
+   * up, or came whole in the catch-up going, or is held from a revision, or was whole on the device (`savedCore`).
+   */
+  private coreWhole(): boolean {
+    return (
+      this.signedOut === null &&
+      this.whole &&
+      !this.unread.has("core") &&
+      (this.caughtUp || this.copy.whole.has("core") || this.copy.have.core > 0 || this.savedCore)
+    );
+  }
+
+  /**
+   * Tells the page how the line and the copy stand. `caughtUp`, `first` and `core` are said only once the rest of the
+   * device's copy is read too (`whole`): until then a list of any kind outside `FIRST` is empty for want of reading, not
+   * because the hub holds none. A status that begins to say any of them goes after every value it speaks for.
    */
   private status(why?: string) {
     const caughtUp = this.whole && this.caughtUp;
     const first = caughtUp || (this.whole && this.copy.whole.has("first"));
-    const more = (caughtUp && !this.said.caughtUp) || (first && !this.said.first);
-    this.said = { caughtUp, first };
+    const core = this.coreWhole();
+    const more = (caughtUp && !this.said.caughtUp) || (first && !this.said.first) || (core && !this.said.core);
+    this.said = { caughtUp, first, core };
     if (more) this.flush();
     if (this.progressTimer) clearTimeout(this.progressTimer);
     this.progressTimer = null;
@@ -4224,6 +4254,7 @@ export class Engine {
       whole: this.whole && !this.short(),
       caughtUp,
       first,
+      core,
       ...(this.resent ? { resent: true as const } : {}),
       writer: this.writer,
       rev: this.copy.rev,
@@ -4480,6 +4511,7 @@ export class Engine {
     this.heard.clear();
     this.forgetJobsAsked();
     this.unread.clear();
+    this.savedCore = false;
     if (this.saveTimer) clearTimeout(this.saveTimer);
     this.saveTimer = null;
     // The tab that writes forgets what the device held; a tab that reads

@@ -400,7 +400,7 @@ export class Pill {
   /** What each board is watched with, moved on by each frame and gap delivered: put on screen again, it resumes from there. */
   private boardScope = new Map<string, BoardAt>();
   /** The state of the line and the copy. */
-  status: Status = { line: "offline", rttMs: null, slowLink: false, lowBandwidth: "auto", ready: false, whole: false, caughtUp: false, first: false, writer: false, rev: 0, member: null, waiting: 0, updateAvailable: null, updating: null };
+  status: Status = { line: "offline", rttMs: null, slowLink: false, lowBandwidth: "auto", ready: false, whole: false, caughtUp: false, first: false, core: false, writer: false, rev: 0, member: null, waiting: 0, updateAvailable: null, updating: null };
   /** Values the page was sent, and messages that carried them; messages the page posted, and subscriptions in them. */
   readonly counts = { values: 0, messages: 0, woken: 0, busy: 0, posted: 0, subs: 0 };
   /** Subscriptions made and let go since the last post: they go together, in one message. */

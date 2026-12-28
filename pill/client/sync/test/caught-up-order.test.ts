@@ -2,6 +2,8 @@
 // read. A screen that finds a list empty then reads what it looked for as gone (a provider's page goes back to Models),
 // so an empty list must never stand beside `caughtUp` while its rows are on their way: not at a catch-up's end, not
 // while the device's second read is out, not when that read fails, and not when a collection is sent again from nothing.
+// `Status.core` promises the same of the core kinds alone, from the moment they are all held: with no network, and while
+// the tasks and the threads are still on their way.
 
 import "fake-indexeddb/auto";
 import { test } from "node:test";
@@ -12,7 +14,7 @@ import { Pill } from "../src/client.js";
 import type { Port } from "../src/client.js";
 import { IdbDisk, NoDisk } from "../src/disk.js";
 import type { Disk, First, Rest } from "../src/disk.js";
-import { Engine } from "../src/engine.js";
+import { Engine, JOBS_KEPT_MOST, THREADS_KEPT_MOST } from "../src/engine.js";
 import type { Row } from "../src/frames.js";
 import type { Status, ToPage, Window } from "../src/protocol.js";
 import { until } from "./hub.js";
@@ -122,8 +124,13 @@ function watched(disk: Disk, extra: Record<string, unknown> = {}) {
     assert.ok(said.length > 0, "caught up, said");
     for (const s of said) assert.deepEqual([s.accounts, s.devices], [ACCOUNTS.length, DEVICES.length], "the lists beside caughtUp");
     for (const s of seen) if (s.status.first) assert.deepEqual([s.accounts, s.devices], [ACCOUNTS.length, DEVICES.length], "the lists beside first");
+    coreHolds();
   };
-  return { engine, posted, seen, line, holds, last: () => last };
+  /** No status said `core` over lists that lack an account or a device. */
+  const coreHolds = () => {
+    for (const s of seen) if (s.status.core) assert.deepEqual([s.accounts, s.devices], [ACCOUNTS.length, DEVICES.length], "the lists beside core");
+  };
+  return { engine, posted, seen, line, holds, coreHolds, last: () => last };
 }
 
 /** A device that held a copy at 5: accounts and devices are in the second read, which waits for `release`. */
@@ -442,7 +449,7 @@ test("back from the background: a quick catch-up is kept from the page, a copy s
   const listeners: Array<(e: MessageEvent) => void> = [];
   const port = { postMessage() {}, addEventListener: (_: string, fn: (e: MessageEvent) => void) => void listeners.push(fn) } as unknown as Port;
   const pill = new Pill(port);
-  const up: Status = { line: "open", rttMs: null, slowLink: false, lowBandwidth: "auto", ready: true, whole: true, caughtUp: true, first: true, writer: true, rev: 6, member: "mem_1", waiting: 0, updateAvailable: null, updating: null };
+  const up: Status = { line: "open", rttMs: null, slowLink: false, lowBandwidth: "auto", ready: true, whole: true, caughtUp: true, first: true, core: true, writer: true, rev: 6, member: "mem_1", waiting: 0, updateAvailable: null, updating: null };
   const say = (status: Partial<Status>) => listeners.forEach((fn) => fn({ data: { op: "status", status: { ...up, ...status } } } as MessageEvent));
   say({});
   const told: Status[] = [];
@@ -455,4 +462,310 @@ test("back from the background: a quick catch-up is kept from the page, a copy s
   say({});
   assert.equal(told.at(-1)!.caughtUp, true);
   pill.stop();
+});
+
+// ---- `Status.core` -----------------------------------------------------------------------------------------------------
+
+type Watched = ReturnType<typeof watched>;
+/** Runs `body` on an engine over `disk` that has read its first screen, the accounts and devices watched. */
+async function on(disk: { disk: Disk; release?: () => void }, body: (w: Watched, started: Promise<void>) => Promise<void>, extra: Record<string, unknown> = {}) {
+  const w = watched(disk.disk, extra);
+  const started = w.engine.start();
+  try {
+    await until(() => w.engine.ready, 2_000, "ready");
+    w.engine.handle({ op: "subs", subs: SUBS, unsubs: [] });
+    await body(w, started);
+    w.coreHolds();
+  } finally {
+    disk.release?.();
+    w.engine.stop();
+    await started.catch(() => {});
+  }
+}
+/** Every `core` said since the `from`th status, each run of the same one once. */
+const cores = (w: Watched, from = 0) => w.seen.slice(from).map((s) => s.status.core).filter((c, i, all) => c !== all[i - 1]);
+const WS = ["catch_up_parts", "working_set"];
+/** A working set grown past its bound by its jobs: taken afresh from a hub, its rest read only where none answers. */
+const REGROWN: Partial<First> = { workingSet: true, partial: true, wsJobsBounded: true, wsSeedJobs: 1, jobsKept: JOBS_KEPT_MOST + 1 };
+/** One from before its jobs were bounded, of too many threads: its rest is never read. */
+const BLOATED: Partial<First> = {
+  workingSet: true,
+  partial: true,
+  rows: Array.from({ length: THREADS_KEPT_MOST + 1 }, (_, n): [string, string, Row] => {
+    const id = `thr_031${String(n).padStart(23, "0")}`;
+    return ["thread", id, { id, rev: 1 }];
+  }),
+};
+
+for (const parted of [true, false]) {
+  test(`core, a first catch-up ${parted ? "in parts: said as its core part ends, the tasks still on their way" : "in one: said with its end"}`, async () => {
+    await on({ disk: new NoDisk() }, async (w) => {
+      const s = await w.line(1);
+      const frames = whole(6, parted);
+      s.say(welcome(6, parted ? undefined : []), frames[0]!);
+      assert.equal(w.last().core, false, "its rows taken, not yet all of them");
+      s.say(frames[1]!);
+      assert.deepEqual([w.last().core, w.last().first, w.last().caughtUp], [parted, false, false]);
+      s.say(...frames.slice(2));
+      assert.deepEqual([w.last().core, w.last().caughtUp], [true, true]);
+      assert.deepEqual(cores(w), [false, true], "once said, held to the end");
+      w.holds();
+    });
+  });
+}
+
+test("core, a kept copy with no network: said once the device's second read is in, after its rows", async () => {
+  const kept = warmDisk();
+  await on(
+    kept,
+    async (w, started) => {
+      assert.deepEqual([w.last().ready, w.last().core], [true, false], "the read still out");
+      kept.release();
+      await started;
+      assert.deepEqual([w.last().core, w.last().whole, w.last().caughtUp, w.last().line], [true, true, false, "offline"]);
+      assert.deepEqual(cores(w), [false, true]);
+    },
+    { offline: true },
+  );
+});
+
+test("core, the second read in just as a line cut short leaves rows to be told: those go before it is said", async () => {
+  const PROJECT = "prj_03100000000000000000000000";
+  const PROJECT_LIST = 3;
+  const kept = warmDisk();
+  kept.release();
+  const rest = await kept.disk.loadRest();
+  let answer!: () => void;
+  kept.disk.loadRest = () => new Promise<Rest>((resolve) => (answer = () => resolve(rest)));
+  await on(kept, async (w, started) => {
+    w.engine.handle({ op: "subs", subs: [{ sub: PROJECT_LIST, what: { list: { kind: "project" } } }], unsubs: [] });
+    // A project made since, among the rows held back until a part of the catch-up ends; the line goes before one does.
+    (await w.line(1)).say(welcome(6), { t: "rows", changes: [put("project", { id: PROJECT, name: "New", rev: 6 })] });
+    await new Promise((r) => setTimeout(r, 0)); // the welcome's own flush, out of the way
+    // In one turn, the device's answer first: what it brings is taken before the flush the line's end asked for.
+    answer();
+    w.engine.line.restart("cut short");
+    await started;
+    const said = w.seen.find((s) => s.status.core);
+    assert.deepEqual(said?.held.get(PROJECT_LIST), [PROJECT], "the list beside the first status that says core");
+  });
+});
+
+for (const [what, have, want] of [
+  ["among its threads", { core: 5, open: 0, threads: 0 }, true],
+  ["among its tasks", { core: 5, open: 0, threads: 5 }, true],
+  ["among its core rows", { core: 0, open: 0, threads: 0 }, false],
+] as const) {
+  test(`core, a copy whose first catch-up was cut short ${what}, with no network: ${want}`, async () => {
+    const kept = warmDisk(false, { have: { ...have } });
+    await on(
+      kept,
+      async (w, started) => {
+        kept.release();
+        await started;
+        assert.deepEqual([w.last().rev, w.last().whole, w.last().core], [0, true, want]);
+      },
+      { offline: true },
+    );
+  });
+}
+
+for (const [what, have, fail, want] of [
+  ["read in", { core: 5, open: 5, threads: 5 }, false, true],
+  ["read in, its core never whole", { core: 0, open: 5, threads: 5 }, false, false],
+  ["that cannot be read", { core: 5, open: 5, threads: 5 }, true, false],
+] as const) {
+  test(`core, a copy grown past its bound with no network, its rest ${what}: ${want}`, async () => {
+    const kept = warmDisk(fail, { ...REGROWN, have: { ...have } });
+    await on(
+      kept,
+      async (w, started) => {
+        await until(() => !w.engine.whole, 2_000, "the rest being read");
+        assert.equal(w.last().core, false, "not while it is unread");
+        kept.release();
+        await started;
+        await until(() => w.engine.whole, 2_000, "the read over");
+        assert.deepEqual([w.last().core, w.last().whole], [want, !fail]);
+        assert.deepEqual(w.engine.stats().have, { core: 0, open: 0, threads: 0 }, "taken afresh all the same");
+      },
+      { offline: true, workingSet: true },
+    );
+  });
+}
+
+for (const [what, over] of [["grown past its bound", REGROWN], ["bloated", BLOATED]] as const) {
+  test(`core, a ${what} copy: not said over what the device was never read of, and said as the hub's core part ends`, async () => {
+    await on(
+      warmDisk(false, over),
+      async (w) => {
+        const s = await w.line(1);
+        assert.deepEqual([w.engine.whole, w.last().core], [true, false], "left on the device");
+        s.say(welcome(6, WS), core(6));
+        assert.equal(w.last().core, false, "its rows taken, not yet all of them");
+        s.say({ t: "caught_up", rev: 6, part: "core" });
+        assert.deepEqual([w.last().core, w.last().whole, w.last().first], [true, false, false], "the tasks still unread");
+        s.say(...whole(6, true).slice(2));
+        assert.deepEqual([w.last().core, w.last().whole, w.last().caughtUp], [true, true, true]);
+        assert.deepEqual(cores(w), [false, true]);
+        w.holds();
+      },
+      { workingSet: true },
+    );
+  });
+}
+
+test("core, a bloated copy with no network: never said", async () => {
+  await on(
+    warmDisk(false, BLOATED),
+    async (w, started) => {
+      await started;
+      await new Promise((r) => setTimeout(r, 20));
+      assert.deepEqual([w.last().ready, w.last().whole, w.last().core], [true, false, false]);
+      assert.deepEqual(cores(w), [false]);
+    },
+    { offline: true, workingSet: true },
+  );
+});
+
+/** A kept copy, its second read in: what the page was told `core` of before any hub answered. */
+async function keptWhole(w: Watched, kept: { release: () => void }, started: Promise<void>) {
+  kept.release();
+  await started;
+  assert.deepEqual([w.last().core, w.last().caughtUp], [true, false]);
+}
+
+test("core, sent again before a first catch-up ended: taken back in the same turn, and said again as its part ends", async () => {
+  const kept = warmDisk();
+  await on(kept, async (w, started) => {
+    await keptWhole(w, kept, started);
+    const s = await w.line(1);
+    s.say(welcome(6));
+    assert.equal(w.last().core, true, "the hub answering takes nothing back");
+    const from = w.seen.length;
+    s.say(core(6));
+    assert.deepEqual([w.last().core, w.last().resent], [false, undefined]);
+    assert.equal(w.seen.length, from + 1, "at once, not at the next word of how far it is");
+    s.say({ t: "caught_up", rev: 6, part: "core" });
+    assert.deepEqual([w.last().core, w.last().caughtUp], [true, false]);
+    s.say(...whole(6, true).slice(2));
+    assert.deepEqual(cores(w), [false, true, false, true]);
+    w.holds();
+  });
+});
+
+for (const how of ["fallen behind", "after a drop"]) {
+  test(`core, sent again ${how}, after a catch-up ended: taken back at once, and said as its part ends, the copy still being sent`, async () => {
+    await on({ disk: new NoDisk() }, async (w) => {
+      let s = await w.line(1);
+      s.say(welcome(6), ...whole(6, true));
+      if (how === "fallen behind") s.say({ t: "behind", from: 6 });
+      else {
+        s.close();
+        s = await w.line(2);
+        assert.equal(w.last().core, true, "a drop takes nothing back");
+        s.say(welcome(7));
+      }
+      assert.equal(w.last().core, true);
+      s.say(core(7));
+      assert.deepEqual([w.last().core, w.last().resent], [false, true]);
+      s.say({ t: "caught_up", rev: 7, part: "core" });
+      assert.deepEqual([w.last().core, w.last().resent, w.last().caughtUp], [true, true, false]);
+      s.say(...whole(7, true).slice(2));
+      assert.deepEqual(cores(w), [false, true, false, true]);
+      w.holds();
+    });
+  });
+}
+
+test("core, only the tasks sent again: held throughout; then the core rows too, the tasks not done: taken back at once", async () => {
+  await on({ disk: new NoDisk() }, async (w) => {
+    const s = await w.line(1);
+    s.say(welcome(6), ...whole(6, true));
+    const from = w.seen.length;
+    s.say({ t: "behind", from: 6 }, { t: "rows", reset: ["open"], changes: [] });
+    assert.deepEqual([w.last().core, w.last().resent, w.last().caughtUp], [true, true, false]);
+    assert.deepEqual(cores(w, from), [true]);
+    // Said `resent` already: the lists that come short now are said by `core` alone.
+    s.say({ t: "behind", from: 6 }, core(7));
+    assert.deepEqual([w.last().core, w.last().resent], [false, true]);
+    s.say({ t: "caught_up", rev: 7, part: "core" });
+    assert.equal(w.last().core, true);
+  });
+});
+
+test("core, a line that goes in the middle of its rows: not said with some of them, whatever the device held before", async () => {
+  for (const over of [{}, REGROWN]) {
+    const kept = warmDisk(false, over);
+    await on(
+      kept,
+      async (w, started) => {
+        kept.release();
+        await started;
+        const s = await w.line(1);
+        s.say(welcome(6, WS), { t: "rows", reset: ["core"], changes: [put("account", { ...ACCOUNTS[0]!, rev: 6 })] });
+        const from = w.seen.length;
+        s.close();
+        await until(() => w.seen.slice(from).some((x) => x.status.line === "offline"), 2_000, "the line gone");
+        await until(() => w.engine.whole, 2_000, "what is left of the rest read");
+        assert.deepEqual(cores(w, from), [false]);
+      },
+      { workingSet: true, owedGrace: 0 },
+    );
+  }
+});
+
+test("core, a second read that fails: not said until the hub has sent it, even where it came whole meanwhile", async () => {
+  for (const came of [false, true]) {
+    const kept = warmDisk(true);
+    await on(kept, async (w, started) => {
+      const s = await w.line(1);
+      s.say(welcome(6), ...(came ? whole(6, true).slice(0, 2) : []));
+      kept.release();
+      await started;
+      assert.deepEqual([w.last().whole, w.last().core], [true, false]);
+      (await w.line(2)).say(welcome(6), ...whole(6, true));
+      assert.deepEqual(cores(w), [false, true]);
+      w.holds();
+    });
+  }
+});
+
+for (const ended of [false, true]) {
+  test(`core, the copy let go ${ended ? "after" : "before"} a first catch-up ended: taken back before any list is sent emptied`, async () => {
+    // A working set, and a hub that holds none.
+    const kept = warmDisk(false, { workingSet: true, partial: true, wsJobsBounded: true });
+    await on(
+      kept,
+      async (w, started) => {
+        await keptWhole(w, kept, started);
+        let n = 1;
+        if (ended) {
+          const s = await w.line(n++);
+          s.say(welcome(6, WS), { t: "caught_up", rev: 6 });
+          assert.equal(w.last().caughtUp, true);
+          s.close();
+        }
+        const s = await w.line(n++);
+        const from = w.seen.length;
+        s.say(welcome(6));
+        assert.deepEqual(cores(w, from), [false]);
+        (await w.line(n)).say(welcome(6), ...whole(6, true));
+        assert.equal(w.last().core, true);
+        w.holds();
+      },
+      { workingSet: true },
+    );
+  });
+}
+
+test("core, a device signed out: nothing of it is held", async () => {
+  const kept = warmDisk();
+  await on(kept, async (w, started) => {
+    await keptWhole(w, kept, started);
+    const s = await w.line(1);
+    s.say(welcome(6), { t: "caught_up", rev: 6 });
+    assert.equal(w.last().core, true);
+    s.say({ t: "bye", why: "token", reason: "this device was signed out" });
+    assert.deepEqual([w.last().signedOut, w.last().core], ["this device was signed out", false]);
+  });
 });

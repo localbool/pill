@@ -338,7 +338,7 @@ class FakeWorker extends EventTarget {
   }
 }
 
-const READY: Status = { line: "offline", rttMs: null, slowLink: false, lowBandwidth: "auto", ready: true, whole: false, caughtUp: false, first: false, writer: true, rev: 0, member: null, waiting: 0, updateAvailable: null, updating: null };
+const READY: Status = { line: "offline", rttMs: null, slowLink: false, lowBandwidth: "auto", ready: true, whole: false, caughtUp: false, first: false, core: false, writer: true, rev: 0, member: null, waiting: 0, updateAvailable: null, updating: null };
 
 const startOn = (w: FakeWorker, startTimeoutMs = 60_000) => Pill.start({ url: "wss://hub.example.com/", token: "t", worker: w as unknown as Port, startTimeoutMs });
 
