@@ -4383,11 +4383,13 @@ export class Engine {
   /**
    * The copy holds all of the hub's `core` (`Status.core`): nothing of it is left unread on the device, and it is caught
    * up, or came whole in the catch-up going, or is held from a revision, or was whole on the device (`savedCore`).
+   * While the rest left at the start is read (`readOwed`, which `whole` waits for) it holds as it did, unless `core` is
+   * itself among what is read (`unread`): the hub sent it, and that read takes nothing into it.
    */
   private coreWhole(): boolean {
     return (
       this.signedOut === null &&
-      this.whole &&
+      (this.whole || this.rest === "left") &&
       !this.unread.has("core") &&
       (this.caughtUp || this.copy.whole.has("core") || this.copy.have.core > 0 || this.savedCore)
     );
