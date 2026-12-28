@@ -644,12 +644,20 @@ async fn integration_session_members_stop_of_a_failed_one_ends_it_and_retries_ar
     assert_eq!(sessions.reap_now().await, 0, "eight tries spent: left to the member");
     assert_eq!(w.session(&capped).await.state, IntegrationSessionState::TeardownFailed);
 
-    // A hosted server's error is no machine away: failed, never stuck stopping.
-    let remote = Mock::answering(vec![Err(pill_hub::mcp_proxy::REMOTE_AWAY.into())]);
-    let sessions = w.supervise(config(), remote);
+    // A hosted server's error is no machine away: failed, never stuck
+    // stopping, and tried again by the reaper once its wait is over.
+    let said = || Err(pill_hub::mcp_proxy::REMOTE_AWAY.to_owned());
+    let remote = Mock::answering(vec![said(), said(), said(), Ok(Teardown::Stopped)]);
+    let sessions = w.supervise(config(), remote.clone());
     let away = start_sim(&w, &sessions, &thread, "sim_remote").await;
     sessions.finish(away.clone(), IntegrationSessionStopReason::IdleTtl).await;
     assert_eq!(w.session(&away).await.state, IntegrationSessionState::TeardownFailed);
+    assert_eq!(remote.calls.load(Ordering::SeqCst), 3);
+    // The capped one is due in this new supervisor too.
+    w.clock.advance(1_000);
+    sessions.reap_now().await;
+    let row = w.session(&away).await;
+    assert_eq!((row.state, row.stop_reason), (IntegrationSessionState::Reaped, Some(IntegrationSessionStopReason::IdleTtl)));
 }
 
 #[tokio::test]

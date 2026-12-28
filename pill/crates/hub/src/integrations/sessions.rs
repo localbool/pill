@@ -206,6 +206,13 @@ pub fn says_gone(message: &str) -> bool {
 /// Why a stop is tried again later, never kept failed: the machine that
 /// runs it is away, the hub or its engine is not up yet, the provider
 /// could not be reached or was too slow.
+///
+/// Never a hosted server's [`crate::mcp_proxy::REMOTE_AWAY`], an opening
+/// that ran out its own time among them: it says as much of a server that
+/// answered with an error as of one out of reach, and what it was to stop
+/// may still be running, and billed. So the member is shown it failed; the
+/// reaper tries it again all the same, as often and as soon as one kept
+/// `stopping` ([`Sessions::due`]).
 pub fn retry_later(said: &str) -> bool {
     let said = said.to_ascii_lowercase();
     [" is away", "still starting", "not up yet", "hub is stopping", "took too long", "timed out", "connection refused", "connection reset"].iter().any(|w| said.contains(w))
@@ -2579,7 +2586,8 @@ mod tests {
         assert_eq!(run_cloud_stopped(&gone), Ok(Teardown::AlreadyGone));
         assert_eq!(run_cloud_stopped(&json!({ "jsonrpc": "2.0", "id": 7, "result": { "content": [] } })), Ok(Teardown::Stopped));
         assert!(retry_later("MacBook Pro is away") && retry_later("this MCP server took too long to answer"));
-        // A hosted server's error is no machine away: kept failed, tried under the cap.
+        // A hosted server's error is no machine away: shown failed, and tried
+        // again under the same cap.
         assert!(!retry_later(crate::mcp_proxy::REMOTE_AWAY));
         assert!(!retry_later("500 upstream"));
     }

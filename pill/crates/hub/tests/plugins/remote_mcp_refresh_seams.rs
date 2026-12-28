@@ -194,7 +194,13 @@ struct Trial {
     /// The owner disconnects as the first session to be bound tells its
     /// server it is ready (`notifications/initialized`).
     disconnect_when_bound: bool,
-    /// The disconnect above has landed.
+    /// The server speaks 2026-07-28 alone, and does not say so unasked.
+    stateless: bool,
+    /// The owner disconnects as this method first reaches the server, which
+    /// answers it with this status and body (under the message's own id).
+    disconnect_at: Option<(&'static str, u16, Value)>,
+    /// A disconnect above has landed: every later `initialize` is answered
+    /// `503`, so one the hub would send again shows.
     disconnected: bool,
 }
 
@@ -375,7 +381,8 @@ impl Vendor {
         let method = if request.method == "POST" { said["method"].as_str().unwrap_or("response").to_owned() } else { request.method.to_owned() };
         let bearer = request.header("authorization").and_then(|value| value.strip_prefix("Bearer ")).map(str::to_owned);
         t.seen.push((host.to_owned(), method.clone(), bearer.clone()));
-        if method == "notifications/initialized" && t.disconnect_when_bound {
+        let at_this = t.disconnect_at.take_if(|(at, _, _)| *at == method);
+        if at_this.is_some() || (method == "notifications/initialized" && t.disconnect_when_bound) {
             // Under the trials' lock, so no other session's message is
             // answered between this one and the disconnect.
             t.disconnect_when_bound = false;
@@ -385,7 +392,14 @@ impl Vendor {
             if let Some(hub) = self.hub.get().and_then(Weak::upgrade) {
                 hub.forget_remote_sign_in(&key);
             }
-            return status(202);
+            let Some((_, code, mut body)) = at_this else { return status(202) };
+            if body.is_object() {
+                body["id"] = said["id"].clone();
+            }
+            return json_answer(code, body, &[]);
+        }
+        if t.disconnected && method == "initialize" {
+            return status(503);
         }
         if request.method == "DELETE" {
             return status(200);
@@ -399,6 +413,7 @@ impl Vendor {
             return status(401);
         }
         match method.as_str() {
+            "initialize" if t.stateless => json_answer(400, json!({ "jsonrpc": "2.0", "id": said["id"], "error": { "code": -32022, "message": "no" } }), &[]),
             "initialize" => json_answer(200, json!({ "jsonrpc": "2.0", "id": said["id"], "result": { "protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": { "name": "seams" } } }), &[("mcp-session-id", "srv-session")]),
             "tools/list" => json_answer(
                 200,
@@ -749,11 +764,13 @@ async fn a_bound_session_is_ended_by_a_disconnect_and_its_next_exchange_refused(
         assert!(seen.iter().all(|(_, method, _)| method != "tools/call"), "{what}: no tool call reached the server: {seen:?}");
         // Before the disconnect, only the sign-in's own token. After it, a
         // token goes only on another session's `initialize` already on its
-        // way (its token read before the disconnect); never on a session's
-        // later message, nor on a request to end one.
+        // way (its token read before the disconnect), never sent again though
+        // it fails in passing; never on a session's later message, nor on a
+        // request to end one.
         let at = seen.iter().position(|(_, method, _)| method == "notifications/initialized").expect("the disconnect's message");
         assert!(seen[..=at].iter().all(|(_, _, bearer)| bearer.as_deref() == Some(first.access_token.as_str())), "{what}: {seen:?}");
         assert!(seen[at + 1..].iter().all(|(_, method, bearer)| bearer.is_none() || method == "initialize"), "{what}: a token sent after the disconnect: {seen:?}");
+        assert!(seen.iter().filter(|(_, method, _)| method == "initialize").count() <= callers, "{what}: an opening sent again after the disconnect: {seen:?}");
         assert!(kept(&rig, &plan).is_none() && !rig.store().holds(&plan.token_key), "{what}: never resurrected");
         assert_eq!(rig.hub.remote_sessions(), 0, "{what}: no session left held");
         let asked = seen.len();
@@ -762,6 +779,41 @@ async fn a_bound_session_is_ended_by_a_disconnect_and_its_next_exchange_refused(
         assert!(kept(&rig, &plan).is_none(), "{what}: still let go");
         assert_eq!(rig.vendor.with(n, |t| (t.refreshes, t.seen.len())), (0, asked), "{what}: neither the provider nor the server is asked again");
         assert_eq!(rig.vendor.leaks(n), Vec::<String>::new(), "{what}");
+    }
+}
+
+/// 4c. A disconnect landing while a session of the hub's own is opened, its
+///     server asked what it speaks, or its tools listed, by a message that
+///     fails in passing (one sent again otherwise) or goes on to another:
+///     nothing more is sent under the token let go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nothing_is_sent_again_under_a_sign_in_let_go() {
+    let rig = Rig::new("disconnect-resend").await;
+    let unspoken = json!({ "jsonrpc": "2.0", "error": { "code": -32022, "message": "no" } });
+    let more = json!({ "jsonrpc": "2.0", "result": { "tools": [], "nextCursor": "2" } });
+    let whole = json!({ "jsonrpc": "2.0", "result": { "tools": [{ "name": "search", "inputSchema": { "type": "object" }, "annotations": { "readOnlyHint": true } }] } });
+    for (n, at, code, body, sent) in [
+        (1, "initialize", 503, Value::Null, vec!["initialize"]),
+        (2, "initialize", 400, unspoken, vec!["initialize"]),
+        (3, "server/discover", 503, Value::Null, vec!["initialize", "server/discover"]),
+        (4, "tools/list", 503, Value::Null, vec!["initialize", "notifications/initialized", "tools/list"]),
+        (5, "tools/list", 200, more, vec!["initialize", "notifications/initialized", "tools/list"]),
+        (6, "tools/list", 200, whole, vec!["initialize", "notifications/initialized", "tools/list"]),
+    ] {
+        let plan = standard(n);
+        begin(&rig, n, &plan, 0, false);
+        rig.vendor.with(n, |t| {
+            t.disconnect_at = Some((at, code, body));
+            t.stateless = at == "server/discover";
+        });
+        let what = format!("{n}: {at} answered {code}");
+        let got = call(&rig.hub, 0, &plan).await;
+        assert!(got.is_err(), "{what}: {got:?}");
+        assert!(rig.vendor.with(n, |t| t.disconnected), "{what}");
+        let seen: Vec<String> = rig.vendor.with(n, |t| t.seen.iter().map(|(_, method, _)| method.clone()).collect());
+        assert_eq!(seen, sent, "{what}");
+        assert!(kept(&rig, &plan).is_none(), "{what}: never resurrected");
+        assert_eq!(rig.hub.remote_sessions(), 0, "{what}: no session left held");
     }
 }
 
