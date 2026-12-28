@@ -5899,7 +5899,7 @@ impl McpHub {
     /// own. Never where the key store does not read: the one before may be
     /// kept still, and could end with it.
     fn revoke_unkept(&self, token_key: &str, renewed: &RemoteMcpTokens) {
-        use crate::integrations::{oauth_broker, oauth_pkce};
+        use crate::integrations::oauth_pkce;
         if !oauth_pkce::none_kept(&self.keys, token_key) {
             return;
         }
@@ -5908,7 +5908,7 @@ impl McpHub {
         match oauth_pkce::of_key(token_key) {
             Some((_, profile)) => oauth_pkce::revoke_or_leave(&way, &profile, gone),
             // A connection's own: no sign-in of it is ever left anything.
-            None => oauth_broker::spawn_revokes(&way, gone),
+            None => drop(crate::remote_mcp_oauth::revoke_past_removed(&way, gone, Default::default())),
         }
     }
 
@@ -11342,6 +11342,57 @@ mod tests {
         }
     }
 
+    /// A connection's own sign-in let go as it renews is revoked though a
+    /// removed profile's, by the same client at the same server, is there still:
+    /// it is no one's again. A live profile's holds it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connections_sign_in_let_go_is_never_held_back_by_a_removed_profiles() {
+        use crate::remote_mcp_oauth::tests::{a_hub, another_profile, removed_alone};
+        const REVOKED_AT: &str = "https://auth.example.com/revoke";
+        for live in [false, true] {
+            let (dir, hub, me) = a_hub(&format!("mcp-renew-removed-{live}"), None).await;
+            let pill_proto::Actor::Member { member } = &me else { unreachable!() };
+            let servers = hub.way.mcp().expect("the hub's servers").clone();
+            let (mid, vendor) = (Arc::new(SignInMidRenewal::default()), Arc::new(Script::default()));
+            servers.set_remote_transport(mid.clone());
+            hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+            for _ in 0..2 {
+                vendor.on("POST", REVOKED_AT, 200, &[], String::new());
+            }
+            let (store, transport) = (RemoteMcpTokenStore::new(hub.keys.clone()), servers.transport().unwrap());
+            let by_it = |access: &str| RemoteMcpTokens { revocation_endpoint: Some(REVOKED_AT.into()), ..running_out(access) };
+            let removed = another_profile(&hub.way, member, "better-stack").await;
+            store.save(&removed, &by_it("at-removed"), now_ms()).unwrap();
+            removed_alone(&hub.way, member, &removed).await;
+            if live {
+                store.save(&another_profile(&hub.way, member, "intercom").await, &by_it("at-live"), now_ms()).unwrap();
+            }
+            let key = crate::remote_mcp::token_key("better-stack", None);
+            store.save(&key, &by_it("at-old"), now_ms()).unwrap();
+            mid.script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "refresh_token": "rt-2", "token_type": "Bearer", "expires_in": 3600 }).to_string());
+            mid.arm({
+                let (store, key) = (store.clone(), key.clone());
+                move || assert!(store.remove(&key).unwrap())
+            });
+            let said = servers.renew_kept(&store, &transport, &key, &by_it("at-old"), "better-stack").await;
+            assert_eq!(said, Err(Renewal::SignedOut(NOT_SIGNED_IN.into())), "one live: {live}");
+
+            let expected: &[&str] = if live { &[] } else { &["token=rt-2", "token=at-new"] };
+            for _ in 0..500 {
+                if vendor.seen().len() >= expected.len() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let sent: Vec<String> = vendor.seen().into_iter().map(|request| String::from_utf8(request.body).unwrap().split('&').next().unwrap().to_owned()).collect();
+            assert_eq!(sent, expected, "one live: {live}");
+            assert!(store.holds(&removed), "its removal's to let go");
+            hub.stop().await;
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     /// A hosted server's sign-in let go, and revoked, as it renews, and its
     /// refresh token stays the same: what the renewal gave is let go too, and
     /// that token, which both have, is revoked once.
@@ -11365,7 +11416,7 @@ mod tests {
             let (store, key, old, way) = (store.clone(), key.clone(), old.clone(), hub.way.clone());
             move || {
                 assert!(store.remove(&key).unwrap());
-                crate::integrations::oauth_broker::spawn_revokes(&way, vec![old]);
+                crate::integrations::oauth_broker::spawn_revokes_past(&way, vec![old], Default::default());
             }
         });
         let said = servers.renew_kept(&store, &transport, &key, &old, "better-stack").await;
