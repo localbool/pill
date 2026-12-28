@@ -3373,8 +3373,21 @@ impl Fleet {
     /// never a sandbox's node. Failures are codes, never what a node or the hub
     /// said in its own words.
     pub async fn status(&self, args: &pill_proto::fleet::FleetStatusArgs, told: Option<&HashSet<NodeId>>) -> Value {
-        let ws = self.workspace().await;
+        self.status_with(args, told, std::future::ready(())).await
+    }
+
+    /// [`Fleet::status`], with `between` awaited between its two reads: the
+    /// tests' way to have a step land there.
+    async fn status_with(&self, args: &pill_proto::fleet::FleetStatusArgs, told: Option<&HashSet<NodeId>>, between: impl std::future::Future<Output = ()>) -> Value {
+        // The book first, then the record. A step tells the record its counts
+        // before a machine's fetch ([`Fleet::fetching_for`]) or the hub's own
+        // update ([`Fleet::update_hub`]) writes its progress into the book, so
+        // progress read here is never shown beside counts from before it. The
+        // other way round it could be. A record newer than the book is allowed
+        // for below (`of_rollout`, [`shown`]).
         let book = self.lock().clone();
+        between.await;
+        let ws = self.workspace().await;
         let limit = args.limit.unwrap_or(500).min(5000) as usize;
         let rollout = ws.as_ref().and_then(|w| w.fleet.clone());
         let local = ws.as_ref().and_then(|w| w.local_node.as_ref()).map(|n| n.to_string());
@@ -6579,6 +6592,82 @@ pub(crate) mod tests {
         assert_eq!(order.await.unwrap().expect("the order").version, NEXT);
         let entry = w.fleet.lock().nodes[w.node.as_str()].clone();
         assert_eq!((entry.state, entry.progress, entry.moved_at), (NodeUpdateState::Staging, None, None));
+        w.end().await;
+    }
+
+    /// A step landing between the two reads of `fleet.status` never has it
+    /// show the hub's fetch beside the counts from before that fetch: begun
+    /// before the step, it shows no progress; begun during the fetch, its
+    /// progress and the counts told before it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_fetch_is_never_shown_beside_the_counts_from_before_it() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        const NEXT: &str = "0.2.0-redpill.4";
+        let w = WithMachine::start("status-reads", true).await;
+        let bytes: Vec<u8> = (0..400_000u32).map(|i| (i % 251) as u8).collect();
+        // Half the file, then the rest once the test says so: the fetch is
+        // under way for as long as the test needs it, however slow the machine.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let body = bytes.clone();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            socket.write_all(format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+            let (first, rest) = body.split_at(body.len() / 2);
+            socket.write_all(first).await.unwrap();
+            finished.await.unwrap();
+            socket.write_all(rest).await.unwrap();
+        });
+        publish_artifact(&w.mirror, NEXT, 4, pill_release::Artifact { url, ..cli(NEXT, "linux", "x86_64", &bytes, &w.mirror) });
+        w.by_version(NEXT);
+        w.fleet.attach(w.hub.record.clone(), w.hub.nodes.clone());
+        let _line = w.connect("0.1.0").await;
+        let started = w.start_rollout("go", NEXT).await;
+        assert_eq!((started.counts.nodes, started.counts.updating), (0, 0));
+
+        let fetching = || w.fleet.lock().nodes.get(w.node.as_str()).and_then(|e| e.progress.as_ref()).and_then(|p| p.bytes_done).is_some();
+        let counts = |status: &Value| (status["rollout"]["counts"]["nodes"].clone(), status["rollout"]["counts"]["updating"].clone());
+
+        // Begun before the step: between the reads it tells the counts, and
+        // the fetch begins.
+        let mut step = None;
+        let status = w
+            .fleet
+            .status_with(&Default::default(), None, async {
+                let fleet = w.fleet.clone();
+                step = Some(tokio::spawn(async move { fleet.tick().await }));
+                tokio::time::timeout(Duration::from_secs(30), async {
+                    while !fetching() {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the fetch begins");
+            })
+            .await;
+        assert_eq!((&status["nodes"][0]["node"], &status["nodes"][0]["progress"]), (&json!(w.node), &Value::Null));
+        assert_eq!(counts(&status), (json!(1), json!(1)));
+
+        // Begun during the fetch: between the reads the step ends, and the
+        // fetch's progress is gone from the book.
+        let step = step.expect("the step was begun");
+        assert!(fetching() && !step.is_finished());
+        let status = w
+            .fleet
+            .status_with(&Default::default(), None, async {
+                finish.send(()).unwrap();
+                step.await.unwrap();
+                assert!(!fetching());
+            })
+            .await;
+        assert!(status["nodes"][0]["progress"]["bytes_done"].is_u64(), "{status}");
+        assert_eq!(counts(&status), (json!(1), json!(1)));
+        server.await.unwrap();
         w.end().await;
     }
 
