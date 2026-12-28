@@ -21,8 +21,10 @@
 //!   is read, in the same words whether it was named or inferred from an
 //!   `id`, so no View learns which rows are kept. Of an allowed collection's
 //!   rows, what reaches past the work itself ([`VIEW_UNSAID_FIELDS`]: a
-//!   place's node and the tools it gives, a member's own preferences) is
-//!   taken off before the View reads them.
+//!   place's node and the tools it gives, a member's own preferences, the
+//!   machine an item, a role or a project is pinned to; and, deeper in a
+//!   row, [`VIEW_UNSAID_NESTED_FIELDS`]) is taken off before the View reads
+//!   them.
 //! - **The member's approvals.** With the workspace asking first before
 //!   commands (`asks_first`: `commands` or `everything`), a Page sends none.
 //! - **Provenance.** Each command goes in under an id that names the Page
@@ -35,8 +37,8 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use pill_proto::reads::RowCollection;
-use pill_proto::{Actor, AsksFirst, Item, MemberId, Outcome, ProjectId, Rejected, RowKind, RowRef, SidebarPage, SidebarPageCallArgs, SidebarPageCallNoted, Thread, ThreadId, Workspace, WORKSPACE_KEY};
-use serde_json::{json, Value};
+use pill_proto::{Actor, AsksFirst, Item, MemberId, NodeId, Outcome, ProjectId, Rejected, RowKind, RowRef, SidebarPage, SidebarPageCallArgs, SidebarPageCallNoted, Thread, ThreadId, Workspace, WORKSPACE_KEY};
+use serde_json::{json, Map, Value};
 
 use crate::reads::{sight_from, Rows, Sight};
 use crate::record::Record;
@@ -519,8 +521,10 @@ pub const BLOCKED_RECORD_COLLECTIONS: &[RowCollection] = &[
 /// (`turn_node`) or whose VM that turn is in (`turn_vm_host`), the folders
 /// it was let read there, and where it is pinned to run (`target`, and a
 /// contact's `runs_at`: written `node:<nod_…>` or `vm:<nod_…>` for a
-/// machine). Beside a thread's `place`, any of these would give back each
-/// place's node.
+/// machine); and where an item's, a role's and a project's threads (and a
+/// project's new discussions) are pinned to run. Beside a `place`, any of
+/// these would give back each place's node. What a row holds deeper down is
+/// [`VIEW_UNSAID_NESTED_FIELDS`]'s.
 /// Taken off every row after the read ([`without_unsaid_fields`]), with
 /// any `<field>_truncated` a brief row says of them, `fields` named or
 /// not; the member's own reads keep them whole, and a thread's own reads
@@ -534,6 +538,35 @@ pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Places, &["node", "mcp_servers", "skills"]),
     (RowCollection::Members, &["notification_prefs", "ui_prefs", "whats_new_seen", "in_app_read_at"]),
     (RowCollection::Threads, &["node", "node_paths", "granted_paths", "target", "runs_at", "turn_vm_host", "turn_node"]),
+    (RowCollection::Items, &["target"]),
+    (RowCollection::Roles, &["target"]),
+    (RowCollection::Projects, &["target", "discussion_target"]),
+];
+
+/// The fields a View's `record.rows` never carries inside a key of an
+/// allowed collection's rows whose other fields it reads: each names a
+/// machine by its `nod_` id. `[]` is each element of a list. Taken out in
+/// place ([`without_unsaid_fields`]), all beside them kept:
+///
+/// - a project's word on folders for one machine, and the machine a folder
+///   sent with its work is on (its `path` stays);
+/// - where a routine's threads and its programs are pinned to run, and the
+///   machine its watcher is on. A `runs_on` goes only when it names a
+///   machine: one by `place`, by `kind` or the project's default stays;
+/// - in an ask's parts, the machine computer use is asked for on, the
+///   command a setting's yes sends (any command, so any machine in it), and
+///   the same fields of a routine proposed (`parts[].spec.of.routine`: the
+///   routine itself stays, scrubbed as a routine's row is). The words the
+///   record wrote of such a change stay, a machine's id in them said as
+///   [`A_MACHINE`].
+///
+/// Said to the agents writing Views beside [`VIEW_UNSAID_FIELDS`]
+/// ([`view_unsaid_fields_said`]), so an entry holds no `)`, and held to the
+/// rows' own keys by the same test.
+pub const VIEW_UNSAID_NESTED_FIELDS: &[(RowCollection, &[&str])] = &[
+    (RowCollection::Projects, &["settings.folder_access_machines", "settings.sent.folders[].node"]),
+    (RowCollection::Routines, &["settings.target", "does.runs_on", "when.runs_on", "gate.runs_on", "watch.status.node"]),
+    (RowCollection::Asks, &["parts[].spec.node", "parts[].spec.of.command", "parts[].spec.of.routine"]),
 ];
 
 /// A collection's name, as `record.rows` takes it (`integration_connections`).
@@ -547,17 +580,24 @@ pub(crate) fn allowed_record_collections_said() -> String {
     ALLOWED_RECORD_COLLECTIONS.iter().map(|c| format!("`{}`", row_collection_name(c))).collect::<Vec<_>>().join(", ")
 }
 
-/// [`VIEW_UNSAID_FIELDS`] as the guide says them, one clause a collection,
-/// joined by `; `: a ``places`` row comes without ``node``, ``mcp_servers``
-/// or ``skills``.
+/// The fields `list` keeps from a View of a collection's rows; none for a
+/// collection it does not name.
+fn unsaid_of(list: &[(RowCollection, &'static [&'static str])], collection: RowCollection) -> &'static [&'static str] {
+    list.iter().find(|(of, _)| *of == collection).map(|(_, fields)| *fields).unwrap_or_default()
+}
+
+/// [`VIEW_UNSAID_FIELDS`] and [`VIEW_UNSAID_NESTED_FIELDS`] as the guide
+/// says them, one clause a collection (its own keys, then those deeper
+/// down), in the order of [`ALLOWED_RECORD_COLLECTIONS`], joined by `; `:
+/// a ``places`` row comes without ``node``, ``mcp_servers`` or ``skills``.
 pub(crate) fn view_unsaid_fields_said() -> String {
-    let each: Vec<String> = VIEW_UNSAID_FIELDS
+    let each: Vec<String> = ALLOWED_RECORD_COLLECTIONS
         .iter()
-        .map(|(collection, fields)| {
-            let named: Vec<String> = fields.iter().map(|field| format!("`{field}`")).collect();
-            let (last, rest) = named.split_last().map(|(last, rest)| (last.clone(), rest.join(", "))).unwrap_or_default();
-            let fields = if rest.is_empty() { last } else { format!("{rest} or {last}") };
-            format!("a `{}` row comes without {fields}", row_collection_name(collection))
+        .filter_map(|collection| {
+            let named: Vec<String> = [VIEW_UNSAID_FIELDS, VIEW_UNSAID_NESTED_FIELDS].iter().flat_map(|list| unsaid_of(list, *collection)).map(|field| format!("`{field}`")).collect();
+            let (last, rest) = named.split_last()?;
+            let fields = if rest.is_empty() { last.clone() } else { format!("{} or {last}", rest.join(", ")) };
+            Some(format!("a `{}` row comes without {fields}", row_collection_name(collection)))
         })
         .collect();
     each.join("; ")
@@ -1146,21 +1186,128 @@ fn without_pins(mut answer: Value) -> Value {
 
 /// A View's `record.rows` answer, its rows without the fields
 /// [`VIEW_UNSAID_FIELDS`] keeps from a View for their collection, nor the
-/// `<field>_truncated` a brief row would say of one cut short. Any other
+/// `<field>_truncated` a brief row would say of one cut short, nor those
+/// [`VIEW_UNSAID_NESTED_FIELDS`] names deeper in them. Any other
 /// collection, and an answer with no `rows`, goes on as it came.
 fn without_unsaid_fields(collection: RowCollection, mut answer: Value) -> Value {
-    let Some((_, unsaid)) = VIEW_UNSAID_FIELDS.iter().find(|(of, _)| *of == collection) else {
-        return answer;
-    };
+    let unsaid = unsaid_of(VIEW_UNSAID_FIELDS, collection);
     if let Some(rows) = answer.get_mut("rows").and_then(Value::as_array_mut) {
         for row in rows.iter_mut().filter_map(Value::as_object_mut) {
-            for field in *unsaid {
+            for field in unsaid {
                 row.remove(*field);
                 row.remove(&format!("{field}_truncated"));
+            }
+            match collection {
+                RowCollection::Projects => scrub_project_row(row),
+                RowCollection::Routines => scrub_routine_row(row),
+                RowCollection::Asks => scrub_ask_row(row),
+                _ => {}
             }
         }
     }
     answer
+}
+
+/// The object a row keeps under `key`; none for a row without it (one read
+/// by `fields`, or brief) or one that keeps something else there.
+fn object_in<'a>(row: &'a mut Map<String, Value>, key: &str) -> Option<&'a mut Map<String, Value>> {
+    row.get_mut(key).and_then(Value::as_object_mut)
+}
+
+/// A project's row without the machines its settings name
+/// ([`VIEW_UNSAID_NESTED_FIELDS`]).
+fn scrub_project_row(row: &mut Map<String, Value>) {
+    let Some(settings) = object_in(row, "settings") else { return };
+    settings.remove("folder_access_machines");
+    let folders = object_in(settings, "sent").and_then(|sent| sent.get_mut("folders")).and_then(Value::as_array_mut);
+    // A folder on any machine is its bare path: nothing to take off.
+    for folder in folders.into_iter().flatten().filter_map(Value::as_object_mut) {
+        folder.remove("node");
+    }
+}
+
+/// A routine without the machines it names ([`VIEW_UNSAID_NESTED_FIELDS`]):
+/// its row, whole or brief (which keeps a short `when` whole), or one an
+/// ask proposes.
+fn scrub_routine_row(row: &mut Map<String, Value>) {
+    if let Some(settings) = object_in(row, "settings") {
+        settings.remove("target");
+    }
+    for key in ["does", "when", "gate"] {
+        let Some(program) = object_in(row, key) else { continue };
+        let on_a_machine = program.get("runs_on").and_then(Value::as_object).is_some_and(|on| on.contains_key("node") || on.get("kind").is_some_and(|kind| kind == "node"));
+        if on_a_machine {
+            program.remove("runs_on");
+        }
+    }
+    if let Some(status) = object_in(row, "watch").and_then(|watch| object_in(watch, "status")) {
+        status.remove("node");
+    }
+}
+
+/// An ask's row without the machines its parts name
+/// ([`VIEW_UNSAID_NESTED_FIELDS`]). A brief row's `parts` is their count.
+fn scrub_ask_row(row: &mut Map<String, Value>) {
+    for part in row.get_mut("parts").and_then(Value::as_array_mut).into_iter().flatten().filter_map(Value::as_object_mut) {
+        let Some(spec) = object_in(part, "spec") else { continue };
+        let is = |of: &Map<String, Value>, kind: &str| of.get("kind").is_some_and(|k| k == kind);
+        if is(spec, "computer_use") {
+            spec.remove("node");
+        }
+        if !is(spec, "change") {
+            continue;
+        }
+        if let Some(of) = object_in(spec, "of") {
+            if is(of, "setting") {
+                of.remove("command");
+            }
+            if is(of, "routine") {
+                if let Some(routine) = object_in(of, "routine") {
+                    scrub_routine_row(routine);
+                }
+            }
+        }
+        // The words the record wrote of the change: where a routine or a
+        // role runs is said there as it is kept (`node:<nod_…>`).
+        for words in ["before", "after"] {
+            if let Some(words) = spec.get_mut(words) {
+                machines_unnamed(words);
+            }
+        }
+        if let Some(blocks) = part.get_mut("blocks") {
+            machines_unnamed(blocks);
+        }
+    }
+}
+
+/// How a machine's id reads to a View in words the record wrote.
+const A_MACHINE: &str = "a machine";
+
+/// Every string in `value` with each machine's id in it said as
+/// [`A_MACHINE`].
+fn machines_unnamed(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains(NodeId::PREFIX) => *text = machine_ids_unsaid(text),
+        Value::Array(items) => items.iter_mut().for_each(machines_unnamed),
+        Value::Object(fields) => fields.values_mut().for_each(machines_unnamed),
+        _ => {}
+    }
+}
+
+/// `text` with each `nod_` id in it said as [`A_MACHINE`].
+fn machine_ids_unsaid(text: &str) -> String {
+    /// A ULID's characters, after the prefix.
+    const ULID: usize = 26;
+    let mut told = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(NodeId::PREFIX) {
+        let after = &rest[at + NodeId::PREFIX.len()..];
+        let is_id = after.len() >= ULID && after.bytes().take(ULID).all(|b| b.is_ascii_alphanumeric());
+        told.push_str(&rest[..at]);
+        told.push_str(if is_id { A_MACHINE } else { NodeId::PREFIX });
+        rest = if is_id { &after[ULID..] } else { after };
+    }
+    told + rest
 }
 
 /// Call only through [`call`].
@@ -1539,11 +1686,20 @@ mod tests {
         // What a brief row says of an unsaid field cut short goes with it.
         let cut = json!({ "rows": [{ "id": "mem_1", "name": "Ana", "whats_new_seen": "1.2.0", "whats_new_seen_truncated": true, "name_truncated": true }] });
         assert_eq!(without_unsaid_fields(RowCollection::Members, cut), json!({ "rows": [{ "id": "mem_1", "name": "Ana", "name_truncated": true }] }));
-        // Another collection's rows, even holding a field of the same name,
+        // Where an item's, a role's and a project's threads are pinned to
+        // run goes, cut short or not; its place and the rest stay.
+        for collection in [RowCollection::Items, RowCollection::Roles, RowCollection::Projects] {
+            let row = json!({ "rows": [{ "id": "row_1", "place": "plc_1", "target": "node:nod_1", "target_truncated": true, "rank": "a" }] });
+            assert_eq!(without_unsaid_fields(collection, row), json!({ "rows": [{ "id": "row_1", "place": "plc_1", "rank": "a" }] }), "{collection:?}");
+        }
+        let project = json!({ "rows": [{ "id": "prj_1", "name": "Launch", "target": "node:nod_1", "discussion_target": "vm:nod_1", "discussion_target_truncated": true }] });
+        assert_eq!(without_unsaid_fields(RowCollection::Projects, project), json!({ "rows": [{ "id": "prj_1", "name": "Launch" }] }));
+        // Another collection's rows, even holding fields of the same names,
         // and an answer with no rows, are left as they are.
-        let items = json!({ "collection": "items", "rows": [{ "id": "itm_1", "node": "nod_1", "skills": ["x"] }] });
-        assert_eq!(without_unsaid_fields(RowCollection::Items, items.clone()), items);
+        let outcomes = json!({ "collection": "outcomes", "rows": [{ "id": "out_1", "node": "nod_1", "target": "node:nod_1", "skills": ["x"], "settings": { "target": "node:nod_1" }, "parts": [{ "spec": { "kind": "computer_use", "node": "nod_1" } }] }] });
+        assert_eq!(without_unsaid_fields(RowCollection::Outcomes, outcomes.clone()), outcomes);
         assert_eq!(without_unsaid_fields(RowCollection::Places, json!({ "error": "x" })), json!({ "error": "x" }));
+        assert_eq!(without_unsaid_fields(RowCollection::Asks, json!({ "error": "x" })), json!({ "error": "x" }));
         // Every field named is one its collection's rows really hold.
         for (collection, fields) in VIEW_UNSAID_FIELDS {
             assert!(ALLOWED_RECORD_COLLECTIONS.contains(collection), "{collection:?} is a View's to read at all");
@@ -1554,17 +1710,157 @@ mod tests {
         }
     }
 
-    /// Default-deny for the keys of the rows [`VIEW_UNSAID_FIELDS`] scrubs,
-    /// as the commands, reads and collections are: each key of a `places`,
-    /// `members` and `threads` row is either shown to a View (listed here)
-    /// or kept from it (listed there), never both. A key added to `Place`,
-    /// `Member` or `Thread` fails here until someone decides which.
+    /// The values at a [`VIEW_UNSAID_NESTED_FIELDS`] path of a row
+    /// (`settings.sent.folders[].node`): none where the row holds none.
+    fn at_path<'a>(row: &'a Value, path: &str) -> Vec<&'a Value> {
+        path.split('.').fold(vec![row], |at, step| match step.strip_suffix("[]") {
+            Some(list) => at.into_iter().filter_map(|v| v.get(list)?.as_array()).flatten().collect(),
+            None => at.into_iter().filter_map(|v| v.get(step)).collect(),
+        })
+    }
+
+    /// Deeper in a View's `projects`, `routines` and `asks` rows
+    /// ([`VIEW_UNSAID_NESTED_FIELDS`]): every machine they name goes, and
+    /// all beside it stays.
+    #[test]
+    fn a_views_rows_keep_no_machine_deeper_in_them() {
+        const NODE: &str = "nod_01JD0000000000000000000001";
+        let on_node = json!({ "kind": "node", "node": NODE });
+        let pinned = format!("node:{NODE}");
+        let one = |collection: RowCollection, row: &Value| without_unsaid_fields(collection, json!({ "rows": [row] }))["rows"][0].clone();
+
+        let project = json!({ "id": "prj_1", "settings": {
+            "folder_access": "fine_grained",
+            "folder_access_machines": [{ "node": NODE, "mode": "all_folders" }],
+            "sent": { "folders": ["~/Books", { "path": "/srv/books", "node": NODE }], "credentials": ["DEPLOY_KEY"] },
+            "repos": [{ "repo": "acme/launch" }],
+            "task_places": [{ "place": "plc_1", "on": true }],
+        } });
+        assert_eq!(
+            one(RowCollection::Projects, &project),
+            json!({ "id": "prj_1", "settings": {
+                "folder_access": "fine_grained",
+                "sent": { "folders": ["~/Books", { "path": "/srv/books" }], "credentials": ["DEPLOY_KEY"] },
+                "repos": [{ "repo": "acme/launch" }],
+                "task_places": [{ "place": "plc_1", "on": true }],
+            } })
+        );
+
+        let script = json!({ "kind": "argv", "program": "tail" });
+        let routine = json!({
+            "id": "rtn_1",
+            "settings": { "ends": { "kind": "never" }, "place": "plc_1", "target": pinned, "limits": { "per_day": 4 } },
+            "does": { "kind": "script", "script": script, "runs_on": on_node },
+            "when": { "kind": "watch", "script": script, "runs_on": on_node, "coalesce": true },
+            "gate": { "script": script, "runs_on": on_node },
+            "watch": { "status": { "state": "running", "node": NODE, "started_at": 5 }, "consecutive_failures": 1, "updated_at": 6 },
+        });
+        let routine_told = json!({
+            "id": "rtn_1",
+            "settings": { "ends": { "kind": "never" }, "place": "plc_1", "limits": { "per_day": 4 } },
+            "does": { "kind": "script", "script": script },
+            "when": { "kind": "watch", "script": script, "coalesce": true },
+            "gate": { "script": script },
+            "watch": { "status": { "state": "running", "started_at": 5 }, "consecutive_failures": 1, "updated_at": 6 },
+        });
+        assert_eq!(one(RowCollection::Routines, &routine), routine_told);
+        // Where one runs that names no machine stays, wherever it is said.
+        for runs_on in [json!({ "kind": "place", "place": "plc_1" }), json!({ "kind": "kind", "node_kind": "any" }), json!({ "kind": "project_default" })] {
+            let elsewhere = json!({ "id": "rtn_2", "does": { "kind": "script", "runs_on": runs_on }, "when": { "kind": "watch", "runs_on": runs_on }, "gate": { "runs_on": runs_on }, "watch": { "status": { "state": "waiting", "reason": "no node is connected" } } });
+            assert_eq!(one(RowCollection::Routines, &elsewhere), elsewhere);
+        }
+        // Each state of a watcher that names its machine keeps the rest.
+        for (status, told) in [
+            (json!({ "state": "starting", "node": NODE }), json!({ "state": "starting" })),
+            (json!({ "state": "backoff", "node": NODE, "attempt": 2, "next_retry_at": 9, "last_error": "exit 1" }), json!({ "state": "backoff", "attempt": 2, "next_retry_at": 9, "last_error": "exit 1" })),
+            (json!({ "state": "waiting", "node": NODE, "reason": "it is offline" }), json!({ "state": "waiting", "reason": "it is offline" })),
+        ] {
+            assert_eq!(one(RowCollection::Routines, &json!({ "watch": { "status": status } })), json!({ "watch": { "status": told } }));
+        }
+        // A brief row keeps a short `when` whole: scrubbed the same.
+        let brief = crate::projection::brief_row(RowCollection::Routines, json!({ "id": "rtn_1", "name": "Feed", "state": "on", "when": { "kind": "watch", "script": script, "runs_on": on_node, "coalesce": true } }));
+        assert_eq!(brief["when"]["runs_on"], on_node, "short enough to be kept whole: {brief}");
+        assert_eq!(one(RowCollection::Routines, &brief)["when"], json!({ "kind": "watch", "script": script, "coalesce": true }));
+
+        let ask = json!({ "id": "ask_1", "title": "Pin it", "parts": [
+            { "id": "p1", "spec": { "kind": "computer_use", "node": NODE, "what": "Open the proofs", "permissions": ["automation"] } },
+            { "id": "p2", "spec": { "kind": "change", "of": { "kind": "setting", "command": { "name": "project.set_target", "args": { "project": "prj_1", "target": pinned } } }, "before": "Anywhere", "after": "Studio, directly" } },
+            { "id": "p3", "spec": { "kind": "change", "of": { "kind": "routine", "routine": routine }, "before": "", "after": format!("Its threads run: \"{pinned}\"\nEnds: never") }, "blocks": [{ "kind": "quote", "text": format!("vm:{NODE}, then {NODE}.") }] },
+            { "id": "p4", "spec": { "kind": "text", "question": "Which one?" } },
+        ] });
+        let ask_told = json!({ "id": "ask_1", "title": "Pin it", "parts": [
+            { "id": "p1", "spec": { "kind": "computer_use", "what": "Open the proofs", "permissions": ["automation"] } },
+            { "id": "p2", "spec": { "kind": "change", "of": { "kind": "setting" }, "before": "Anywhere", "after": "Studio, directly" } },
+            { "id": "p3", "spec": { "kind": "change", "of": { "kind": "routine", "routine": routine_told }, "before": "", "after": "Its threads run: \"node:a machine\"\nEnds: never" }, "blocks": [{ "kind": "quote", "text": "vm:a machine, then a machine." }] },
+            { "id": "p4", "spec": { "kind": "text", "question": "Which one?" } },
+        ] });
+        assert_eq!(one(RowCollection::Asks, &ask), ask_told);
+        // A brief ask's `parts` is their count.
+        let brief = json!({ "id": "ask_1", "kind": "change", "parts": 2 });
+        assert_eq!(one(RowCollection::Asks, &brief), brief);
+        // Words that only look like an id's start are left as they are.
+        assert_eq!(machine_ids_unsaid("nod_ and nod_short, nod_é"), "nod_ and nod_short, nod_é");
+
+        // The list the guide says and what is taken off are one: each path
+        // names a machine in the rows above, and none once scrubbed.
+        for (collection, fields) in VIEW_UNSAID_NESTED_FIELDS {
+            assert!(ALLOWED_RECORD_COLLECTIONS.contains(collection), "{collection:?} is a View's to read at all");
+            let row = match collection {
+                RowCollection::Projects => &project,
+                RowCollection::Routines => &routine,
+                RowCollection::Asks => &ask,
+                other => panic!("{other:?}: hold its nested fields to a row here"),
+            };
+            let told = one(*collection, row);
+            assert!(row.to_string().contains(NODE) && !told.to_string().contains(NODE), "{collection:?}: {told}");
+            for field in *fields {
+                assert!(at_path(row, field).iter().any(|value| value.to_string().contains(NODE)), "{collection:?} `{field}` names a machine: {row}");
+                assert!(!field.contains(')'), "the guide's clause is read to its first `)`: {field}");
+            }
+        }
+    }
+
+    /// Default-deny for the keys of the rows [`VIEW_UNSAID_FIELDS`] and
+    /// [`VIEW_UNSAID_NESTED_FIELDS`] scrub, as the commands, reads and
+    /// collections are: each key of such a row is shown to a View whole,
+    /// shown with fields inside it taken out (both listed here), or kept
+    /// from it (listed there), and only one of them. A key added to one of
+    /// their types fails here until someone decides which.
     #[test]
     fn every_key_of_a_scrubbed_collections_rows_is_classified_for_views() {
         use std::collections::BTreeSet;
         const SHOWN: &[(RowCollection, &[&str])] = &[
             (RowCollection::Places, &["id", "provider", "name", "kind", "where", "at_once", "when_full", "state", "keeps_idle", "updates", "region", "reach", "auto_node", "rev", "created_rev"]),
             (RowCollection::Members, &["id", "name", "role", "revoked", "rev", "created_rev"]),
+            (
+                RowCollection::Items,
+                &[
+                    "id", "project", "outcome", "thread", "title", "body", "rank", "holder", "closes_on", "waits_on", "state", "wake_due", "round", "max_runs", "helper_runs", "limit_ask", "loops", "gate", "lifted", "claim", "fenced", "repo", "sources", "proof", "overlaps", "drop_note", "stuck",
+                    "behind", "place", "paths", "lanes", "touches", "auto_dispatch", "auto_dispatches", "held_note", "from_routine", "local_key", "handoff", "placing", "past_claims", "past_count", "retention_sources", "rev", "created_rev",
+                ],
+            ),
+            (
+                RowCollection::Roles,
+                &[
+                    "id", "scope", "name", "built_in", "project_role", "model", "harness", "source", "effort", "speed", "fallbacks", "picks_up", "may_decide", "may_use", "drafts_outward", "reads_only", "auto_dispatch", "asks_first", "at_once", "compact", "context_window", "auto_compact_cold_over",
+                    "auto_rotate_over", "prompt_cache_ttl", "text", "stuck_if_silent", "rev", "created_rev",
+                ],
+            ),
+            (RowCollection::Projects, &["id", "name", "icon", "description", "rank", "state", "pause", "compartment", "vm_network", "hive_beat_at", "check_in_policy", "setup_thread", "rev", "created_rev"]),
+            (
+                RowCollection::Routines,
+                &[
+                    "id", "scope", "name", "state", "note", "reads", "position", "running", "last_started", "runs", "failures", "infra_failing", "since_on", "limited", "proposed_in", "waits_on", "held", "assistant", "last_thread", "last_item", "next_at", "local_key", "skips_today", "last_skip_at",
+                    "last_active_at", "pending", "rev", "created_rev",
+                ],
+            ),
+            (
+                RowCollection::Asks,
+                &[
+                    "id", "item", "thread", "to", "for_hive", "for_hive_sandbox", "via", "title", "attachments", "blocking", "gate", "gates", "state", "together", "raised", "withdrawn", "held", "surfaced_at", "surfaced_rev", "proved", "turn", "project", "behind", "brief", "merged", "combined", "from",
+                    "on_channel", "channel_prompt", "blocks", "updates", "retired_parts", "record_raised", "always_scope", "from_routine", "retention_sources", "pinned_deliverables_count", "pins_rev", "rev", "created_rev",
+                ],
+            ),
             (
                 RowCollection::Threads,
                 &[
@@ -1577,22 +1873,41 @@ mod tests {
                 ],
             ),
         ];
+        // Shown with the fields [`VIEW_UNSAID_NESTED_FIELDS`] names in them
+        // taken out.
+        const NESTED_SCRUBBED: &[(RowCollection, &[&str])] = &[
+            (RowCollection::Projects, &["settings"]),
+            (RowCollection::Routines, &["settings", "does", "when", "gate", "watch"]),
+            (RowCollection::Asks, &["parts"]),
+        ];
+        let named = |list: &[(RowCollection, &[&str])]| -> BTreeSet<String> { list.iter().map(|(c, _)| collection_name(*c)).collect() };
         // Every collection scrubbed is classified here, and only those.
-        let scrubbed: BTreeSet<String> = VIEW_UNSAID_FIELDS.iter().map(|(c, _)| collection_name(*c)).collect();
-        let classified: BTreeSet<String> = SHOWN.iter().map(|(c, _)| collection_name(*c)).collect();
-        assert_eq!(scrubbed, classified);
+        let scrubbed: BTreeSet<String> = named(VIEW_UNSAID_FIELDS).union(&named(VIEW_UNSAID_NESTED_FIELDS)).cloned().collect();
+        assert_eq!(scrubbed, named(SHOWN));
+        assert_eq!(named(NESTED_SCRUBBED), named(VIEW_UNSAID_NESTED_FIELDS));
+        for list in [SHOWN, NESTED_SCRUBBED, VIEW_UNSAID_FIELDS, VIEW_UNSAID_NESTED_FIELDS] {
+            assert_eq!(named(list).len(), list.len(), "a list names a collection twice");
+        }
         for (collection, shown) in SHOWN {
-            let hidden: &[&str] = VIEW_UNSAID_FIELDS.iter().find(|(c, _)| c == collection).map(|(_, f)| *f).unwrap_or_default();
             let (keys, open) = collection.row_keys();
             assert!(!open, "{collection:?} rows hold no key beyond their type's");
             let keys: BTreeSet<&str> = keys.iter().map(String::as_str).collect();
             let shown: BTreeSet<&str> = shown.iter().copied().collect();
-            let hidden: BTreeSet<&str> = hidden.iter().copied().collect();
-            let both: Vec<&&str> = shown.intersection(&hidden).collect();
-            assert!(both.is_empty(), "{collection:?}: {both:?} both shown and kept from a View");
-            let unclassified: Vec<&&str> = keys.iter().filter(|key| !shown.contains(*key) && !hidden.contains(*key)).collect();
-            assert!(unclassified.is_empty(), "{collection:?}: classify {unclassified:?} as shown to a View (here) or kept from it (VIEW_UNSAID_FIELDS)");
-            let gone: Vec<&&str> = shown.union(&hidden).filter(|key| !keys.contains(*key)).collect();
+            let hidden: BTreeSet<&str> = unsaid_of(VIEW_UNSAID_FIELDS, *collection).iter().copied().collect();
+            let nested: BTreeSet<&str> = unsaid_of(NESTED_SCRUBBED, *collection).iter().copied().collect();
+            // The keys scrubbed inside are those the nested fields start in.
+            let roots: BTreeSet<&str> = unsaid_of(VIEW_UNSAID_NESTED_FIELDS, *collection).iter().filter_map(|path| path.split(['.', '[']).next()).collect();
+            assert_eq!(nested, roots, "{collection:?}: NESTED_SCRUBBED (here) and VIEW_UNSAID_NESTED_FIELDS");
+            let full = crate::projection::row_entry_keys(*collection).full;
+            assert!(roots.iter().all(|root| full.iter().any(|key| key == root)), "{collection:?} rows hold each of {roots:?}: {full:?}");
+            for (one, other) in [(&shown, &hidden), (&shown, &nested), (&hidden, &nested)] {
+                let both: Vec<&&str> = one.intersection(other).collect();
+                assert!(both.is_empty(), "{collection:?}: {both:?} classified twice for a View");
+            }
+            let classified: BTreeSet<&str> = shown.iter().chain(&hidden).chain(&nested).copied().collect();
+            let unclassified: Vec<&&str> = keys.difference(&classified).collect();
+            assert!(unclassified.is_empty(), "{collection:?}: classify {unclassified:?} as shown to a View (here), scrubbed inside (here and VIEW_UNSAID_NESTED_FIELDS) or kept from it (VIEW_UNSAID_FIELDS)");
+            let gone: Vec<&&str> = classified.difference(&keys).collect();
             assert!(gone.is_empty(), "{collection:?}: {gone:?} are no longer keys of its rows");
         }
     }
