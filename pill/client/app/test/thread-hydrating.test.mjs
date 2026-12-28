@@ -95,6 +95,6 @@ test("\"Loading earlier…\" is said of neither window, only of older pieces ask
 test("a run looked for by its address, the hub's first page and the thread's opening wait for the whole window", () => {
   const look = (w) => taken("const runLook = createMemo(", "\n  }", { window: () => w, runParam: () => "r", addressed: () => true, runNow: () => null })();
   assert.deepEqual([look(first), look(whole), look({ ...whole, more: false })], ["", "more:20", "none"]);
-  assert.match(THREAD, /const wanted = messageable\(\) && startUnloaded\(w\) && !w!\.hydrating && status\(\)\?\.line !== "offline";/);
+  assert.match(THREAD, /const wanted = painted\(\) && !parked\(\) && messageable\(\) && startUnloaded\(w\) && !w!\.hydrating && status\(\)\?\.line !== "offline";/);
   assert.match(THREAD, /\(\) => !!window\(\) && !window\(\)\?\.loading && !window\(\)\?\.hydrating,\n\s*\(ready\) => \{\n\s*if \(ready\) follow\.opened\(OPEN_MS\);/);
 });

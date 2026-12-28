@@ -217,7 +217,7 @@ test("P2-3: every recogniser that can lead to a frame reads the hub's shape; a r
   // Routes: a thread's and an outcome's id are checked before a row, a window or a page is asked of the hub.
   const t = source("thread/Thread.tsx");
   assert.match(t, /const tid = \(\) => \(isThreadId\(props\.id\) \? props\.id : null\);\s*const row = useRow\("thread", tid\);/);
-  assert.match(t, /useThread\(tid\)/);
+  assert.match(t, /= useThread\(tid, 200, parked\);/);
   assert.match(t, /opensDiscussions\(\) && hubTid\(\) \?/);
   assert.match(t, /const isolated = useIsolated\(tid\);/, "R2-M1: the Isolated VM read asks only for an id the hub parses");
   const oc = source("outcome/Outcome.tsx");
