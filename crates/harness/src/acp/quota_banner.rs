@@ -1419,7 +1419,10 @@ impl QuotaBannerGate {
         // The turn fails on a verification banner: its host is told where
         // the account is verified ahead of the errored `Done`, which never
         // says it. Not once the turn's Done is out, nor on a stop.
-        if !done {
+        if done {
+            // Nor is its address, the token in it, kept for a later flush.
+            self.asked = AskedToVerify::default();
+        } else {
             out.extend(self.take_verification());
         }
         out
@@ -1477,7 +1480,8 @@ impl QuotaBannerGate {
     /// they are no reply, so they go nowhere: not to the transcript, nor to
     /// the turn's provider-error read, and they confirm no steer. A start
     /// that failed for a cause of its own still goes out as text: a stopped
-    /// turn has no error to say it in.
+    /// turn has no error to say it in. A verification banner held as its link
+    /// ends is caught, not let out: it is dropped, and no one is asked.
     pub(crate) fn flush_stopped(&mut self) -> Vec<AgentEvent> {
         let mut out = self.flush_release_catching_mcp_init();
         // A stopped turn fails on nothing: no one is asked to verify.
@@ -2222,9 +2226,13 @@ mod tests {
         }
         let mut gate = QuotaBannerGate::new(true);
         assert!(feed(&mut gate, &[&live, "\n"]).is_empty());
+        assert!(gate.asked.0.is_some());
         assert!(gate.flush_release().is_empty());
         assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID));
         assert_no_query(&gate);
+        // Its address, the token in it, is let go of there and then.
+        assert!(gate.asked.0.is_none());
+        assert!(gate.flush().is_empty() && gate.flush_catching_mcp_init().is_empty());
         // Past the preempt deadline the banner is read still: caught, and asked.
         let mut gate = QuotaBannerGate::new(true);
         assert!(feed(&mut gate, &[&live]).is_empty());
@@ -2383,6 +2391,7 @@ mod tests {
             (PAGE, "?plt="),
             (PAGE, "?plt=&continue=https://developers.google.com/x"),
             (PAGE, "?plt=x&continue=https://sites.google.com/view/phish"),
+            (PAGE, "?plt=x&continue=https://developers.google.com;@evil.example/x"),
             (PAGE, "?plt=x&continue=https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%2Fv2%2Fauth"),
         ] {
             for (before, after) in [("", ""), ("", "\n"), ("", "\n\nThen go on."), ("On it.\n", ""), ("On it.\n", " and go on")] {

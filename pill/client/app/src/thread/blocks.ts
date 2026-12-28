@@ -1729,9 +1729,11 @@ export function safeGoogleVerificationActionHref(url: unknown): string {
   if (!href) return "";
   const [, path, query = ""] = /^[^:]+:\/\/[^/?#]+([^?#]*)(?:\?([^#]*))?/.exec((url as string).trim()) ?? [];
   if (path !== VERIFY_PATH || new URL(href).pathname !== VERIFY_PATH) return "";
+  // `;` parts parameters to some that read them and to others is a value's own (`…=https://ours;@theirs/`): written so,
+  // none is known to say what it seems to.
+  if (query.includes(";")) return "";
   let token = false;
-  // `;` parted parameters once, and still does to some that read them.
-  for (const said of query.split(/[&;]/)) {
+  for (const said of query.split("&")) {
     const at = said.indexOf("=");
     const name = percentDecoded(at < 0 ? said : said.slice(0, at));
     const value = at < 0 ? "" : said.slice(at + 1);

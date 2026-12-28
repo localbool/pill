@@ -530,7 +530,7 @@ test("a link to verify at is offered for Google's own page for it alone, and a r
   for (const good of [
     `${GOOGLE}?plt=AKeyQ&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser`,
     `${GOOGLE}?plt=a`,
-    `${GOOGLE}?authuser&plt=a#b`,
+    `${GOOGLE}?authuser&plt=a#b;c`,
     `${GOOGLE}?continue=https%3A%2F%2Fcloud.google.com%2Fx%3Fa%3Db&plt=a`,
     `${GOOGLE}?plt=a&continue=HTTPS://Cloud.Google.com:443`,
     `${GOOGLE}?plt=a&followup=https://developers.google.com/x`,
@@ -563,9 +563,12 @@ test("a link to verify at is offered for Google's own page for it alone, and a r
     "/v3/signin/continue?plt",
     `/v3/signin/continue?plt=&continue=${ON}`,
     "/v3/signin/continue?plt=x&plt=",
+    "/v3/signin/continue?plt=x;",
+    `/v3/signin/continue?plt=x;continue=${ON}`,
+    `/v3/signin/continue?plt=x&continue=${ON};y`,
     "/v3/signin/continue?x=plt=x",
   ].map((path) => `https://accounts.google.com${path}`);
-  for (const to of ["", "/o/oauth2/v2/auth", "//developers.google.com/x", "http://developers.google.com/x", "https://accounts.google.com/o/oauth2/v2/auth", "https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%2Fv2%2Fauth", "https://sites.google.com/view/phish", "https://gemini.google.com/share/x", "https://script.google.com/x", "https://docs.google.com/x", "https://www.google.com/url?q=x", "https://developers.google.com.evil.example/", "https://developers.google.com@evil.example/", "https://developers.google.com:8443/", "https://evil.example%5C@developers.google.com/", "https://developers.google.com/%0d%0ax", "https://developers.google.com/%C3%A9", "https://developers.google.com/%zz"])
+  for (const to of ["", "/o/oauth2/v2/auth", "//developers.google.com/x", "http://developers.google.com/x", "https://accounts.google.com/o/oauth2/v2/auth", "https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%2Fv2%2Fauth", "https://sites.google.com/view/phish", "https://gemini.google.com/share/x", "https://script.google.com/x", "https://docs.google.com/x", "https://www.google.com/url?q=x", "https://developers.google.com.evil.example/", "https://developers.google.com@evil.example/", "https://developers.google.com:8443/", "https://evil.example%5C@developers.google.com/", "https://developers.google.com;@evil.example/x", "https://developers.google.com;@sites.google.com/view/phish", "https://developers.google.com;@gemini.google.com/share/x", "https://developers.google.com:443;@accounts.google.com/o/oauth2/v2/auth", "https://developers.google.com;.evil.example/x", "https://developers.google.com%3B@evil.example/x", "https://developers.google.com/%0d%0ax", "https://developers.google.com/%C3%A9", "https://developers.google.com/%zz"])
     for (const said of [`plt=x&continue=${to}`, `continue=${to}&plt=x`, `plt=x&continue=${ON}&continue=${to}`, `plt=x;continue=${to}`, `plt=x&%63ontinue=${to}`, `plt=x&Continue=${to}`, `plt=x&followup=${to}`, `followup=${to}&plt=x`, `plt=x&continue=${ON}&followup=${to}`, `plt=x&followup=${to}&continue=${ON}`, `plt=x&followup=${ON}&followup=${to}`, `plt=x;followup=${to}`, `plt=x&%66ollowup=${to}`, `plt=x&FollowUp=${to}`]) other.push(`${GOOGLE}?${said}`);
   for (const bad of other) {
     assert.equal(safeGoogleVerificationActionHref(bad), "", bad);

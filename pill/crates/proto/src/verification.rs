@@ -155,9 +155,14 @@ pub fn google_verification_action_url(link: &str) -> Option<&str> {
     if path[path.find('/')?..] != *VERIFICATION_PATH {
         return None;
     }
+    // `;` parts parameters to some that read them and to others is a value's
+    // own (`…=https://ours;@theirs/`): written so, none is known to say what
+    // it seems to.
+    if query.contains(';') {
+        return None;
+    }
     let mut token = false;
-    // `;` parted parameters once, and still does to some that read them.
-    for said in query.split(['&', ';']) {
+    for said in query.split('&') {
         let (name, value) = said.split_once('=').unwrap_or((said, ""));
         let name = percent_decoded(name)?;
         if name == "plt" {
@@ -268,7 +273,7 @@ mod tests {
         for good in [
             "?plt=AKeyQ&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser",
             "?plt=AKeyQ",
-            "?authuser&plt=AKeyQ#a",
+            "?authuser&plt=AKeyQ#a;b",
             "?continue=https%3A%2F%2Fcloud.google.com%2Fx%3Fa%3Db&plt=AKeyQ",
             "?plt=a&continue=HTTPS://Cloud.Google.com:443",
             "?plt=a&followup=https://developers.google.com/x",
@@ -320,6 +325,9 @@ mod tests {
             "/v3/signin/continue?plt=",
             "/v3/signin/continue?plt=&continue=https://developers.google.com/x",
             "/v3/signin/continue?plt=x&plt=",
+            "/v3/signin/continue?plt=x;",
+            "/v3/signin/continue?plt=x;continue=https://developers.google.com/x",
+            "/v3/signin/continue?plt=x&continue=https://developers.google.com/x;y",
             "/v3/signin/continue?xplt=x",
             "/v3/signin/continue?x=plt=x",
             "/v3/signin/continue?continue=https://developers.google.com/x",
@@ -351,6 +359,13 @@ mod tests {
             "https://me@developers.google.com/",
             "https://developers.google.com:8443/",
             "https://evil.example%5C@developers.google.com/",
+            // Ours up to the `;`, and a name before another's host after it.
+            "https://developers.google.com;@evil.example/x",
+            "https://developers.google.com;@sites.google.com/view/phish",
+            "https://developers.google.com;@gemini.google.com/share/x",
+            "https://developers.google.com:443;@accounts.google.com/o/oauth2/v2/auth",
+            "https://developers.google.com;.evil.example/x",
+            "https://developers.google.com%3B@evil.example/x",
             "https://developers.google.com%00.evil.example/",
             "https://developers.google.com/%0d%0ax",
             "https://developers.google.com/%C3%A9",
