@@ -216,6 +216,10 @@ the functions, and sit after the code: every number and offset stays what it
 was. `tests/trace_smoke.mjs` forces a trap on each build and reads it back.
 `client-wasm-sources.sh --check` fails if the map is not the module's.
 
+The Office engine is built the same way (`crates/office-wasm`; "The Office
+engine stopped"). Give `trace` its map:
+`--map crates/office-wasm/symbols/pill_office_wasm.symbols.txt.xz`.
+
 Why, measured at Darkline 1.7.9 (`735171a1166b`), wasm-bindgen's output each
 time, against a budget of 4,194,304 bytes of brotli-11:
 

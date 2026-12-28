@@ -82,6 +82,14 @@ file_set_check() {
   return "$rc"
 }
 
+# Fails unless SHA256SUMS in symbols/ is two well-formed lines, the map and the
+# module it is the map of, and both files are the ones it names. A malformed line
+# keeps its hash here, so it is never the line wanted: `sha256sum -c` skips one.
+map_check() {
+  [ "$(sed -E 's/^[0-9a-f]{64}  //' "$symbols/SHA256SUMS")" = "pill_pdf_wasm.symbols.txt.xz
+../../../$dest/pill_pdf_wasm_bg.wasm" ] && (cd "$symbols" && sha256_check SHA256SUMS)
+}
+
 # `<sha256>  <path from pill/>` of every input, sorted by path. A missing one
 # (the toolchain pin, a manifest, a folder) is an error, never left out.
 listing() {
@@ -120,9 +128,7 @@ else
     fail=1
   fi
 fi
-# Its SHA256SUMS names two files: the map, and the module it is the map of.
-if [ "$(cut -d' ' -f3- "$symbols/SHA256SUMS" 2>/dev/null)" != "pill_pdf_wasm.symbols.txt.xz
-../../../$dest/pill_pdf_wasm_bg.wasm" ] || ! (cd "$symbols" && sha256_check SHA256SUMS); then
+if ! map_check; then
   echo "FAIL: $symbols is not the map of $dest/pill_pdf_wasm_bg.wasm: run crates/pdf-wasm/scripts/sync-client-wasm.sh (on Boat)" >&2
   fail=1
 fi
