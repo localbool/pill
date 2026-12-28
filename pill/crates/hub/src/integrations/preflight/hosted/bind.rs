@@ -598,7 +598,7 @@ fn times(each: Each, args: &Value) -> Result<Decimal, String> {
 pub(super) fn amounts_fit(stated: &Stated, args: &Value, need: &Need, hosted: &Hosted, lines: &[PreflightLineItem], totals: &PreflightTotals) -> Result<(), String> {
     let currency = totals.currency.trim().to_ascii_uppercase();
     let known: Vec<&Known> = hosted.known.iter().filter(|k| k.amount.is_some()).collect();
-    let approved = approved_total(lines, Some(totals));
+    let approved = approved_total(lines, Some(totals))?;
     if hosted.known.iter().filter(|k| k.price).count() != stated.prices.len() {
         return Err("a price the call names was not read, so what it comes to is not known".into());
     }

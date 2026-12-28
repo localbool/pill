@@ -441,15 +441,20 @@ impl Says {
     fn writes_another_off(&self, words: &[String], gaps: &[Gap], (linked, at, end): (usize, usize, usize), verb: bool) -> bool {
         let word = |n: usize| words[n].as_str();
         let own = |n: usize| thing_at(words, n).is_some_and(|(thing, _)| self.own(thing));
-        let another = |n: usize| ["debt", "debts", "receivable", "receivables"].contains(&word(n)) || thing_at(words, n).is_some_and(|(thing, _)| !self.own(thing));
+        // What the books write off that is no record of theirs.
+        const ASSETS: [&str; 8] = ["debt", "receivable", "inventory", "inventories", "stock", "asset", "equipment", "loan"];
+        let another = |n: usize| ASSETS.contains(&singular(word(n)).as_str()) || ASSETS.contains(&word(n)) || thing_at(words, n).is_some_and(|(thing, _)| !self.own(thing));
         let joined = |n: &usize| gaps[*n] != Gap::Break;
         let first = (end + 1..words.len()).take_while(joined).find(|n| !ARTICLES.contains(&word(*n)) && !["of", "for", "against", "on"].contains(&word(*n)));
         let after: Vec<usize> = first.map(|first| (first..words.len()).take_while(joined).take_while(|n| !STOPS.contains(&word(*n))).collect()).unwrap_or_default();
         if after.iter().any(|n| own(*n)) {
             return !verb && first == Some(end + 1);
         }
+        // `The stock of credit note cn-1` is that note's own.
+        let past = after.last().map_or(words.len(), |last| last + 1);
+        let of_own = words.get(past).is_some_and(|next| next == "of") && (past..words.len()).take_while(joined).skip(1).take_while(|n| !STOPS.contains(&word(*n))).any(own);
         if after.iter().any(|n| another(*n)) {
-            return true;
+            return !of_own;
         }
         // Only what is said to be `written off` may stand past a mark from it.
         if word(at) != "written" && !(linked..=at).all(|n| joined(&n)) {
@@ -522,7 +527,7 @@ impl Says {
         }
 
         if let Some((rest, at)) = self.named(op, &action) {
-            if let Some(word) = stands(self, &rest, at + 1, Some(at)) {
+            if let Some(word) = stands(self, &action, &rest, at + 1, Some(at)) {
                 return Err(statement(word));
             }
             if let Some((thing, ..)) = object(&rest, at + 1, true).filter(|(thing, at, len)| !(self.own(thing) || self.signs() && self.goes_with(thing) || self.compound(&rest, *at, *len))) {
@@ -567,7 +572,7 @@ impl Says {
             }
         }
         let named = (start..words.len()).find(|at| thing_at(&words, *at).is_some());
-        if let Some(word) = stands(self, &words, start, named) {
+        if let Some(word) = stands(self, &action, &words, start, named) {
             return Err(statement(word));
         }
         turned(&words, start)?;
@@ -675,9 +680,9 @@ impl Says {
     }
 }
 
-/// What stands before a word: nothing but space, the hyphen that joins it to
-/// the one before (`write-off`), or a mark that sets it apart, as the text's
-/// beginning does.
+/// What stands before a word: what joins it to the one before, which is space
+/// in a line or an apostrophe (`Acme's`), or a hyphen (`write-off`); or anything
+/// else, which sets it apart, as the text's beginning does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gap {
     Space,
@@ -685,10 +690,11 @@ enum Gap {
     Break,
 }
 
-/// The gap before each of a text's words ([`tokens`]).
+/// The gap before each of a text's words ([`tokens`]). Only what is known to
+/// join two words does: any other mark, or more than one, sets them apart.
 fn gaps(text: &str) -> Vec<Gap> {
-    const MARKS: [char; 20] = [':', ';', ',', '.', '!', '?', '(', ')', '[', ']', '{', '}', '/', '|', '=', '>', '\n', '\r', '\u{2014}', '\u{2026}'];
-    const HYPHENS: [char; 4] = ['-', '\u{2010}', '\u{2011}', '\u{2013}'];
+    const HYPHENS: [&str; 4] = ["-", "\u{2010}", "\u{2011}", "\u{2013}"];
+    const LINES: [char; 7] = ['\n', '\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'];
     let mut out = Vec::new();
     let (mut gap, mut inside) = (String::new(), false);
     for c in text.chars() {
@@ -696,13 +702,12 @@ fn gaps(text: &str) -> Vec<Gap> {
             gap.push(c);
             inside = false;
         } else if !std::mem::replace(&mut inside, true) {
-            let hyphen = gap.contains(HYPHENS);
-            out.push(if out.is_empty() || gap.contains(MARKS) || (hyphen && gap.contains(char::is_whitespace)) {
-                Gap::Break
-            } else if hyphen {
-                Gap::Hyphen
-            } else {
-                Gap::Space
+            out.push(match gap.as_str() {
+                _ if out.is_empty() => Gap::Break,
+                "'" | "\u{2019}" => Gap::Space,
+                hyphen if HYPHENS.contains(&hyphen) => Gap::Hyphen,
+                space if space.chars().all(|c| c.is_whitespace() && !LINES.contains(&c)) => Gap::Space,
+                _ => Gap::Break,
             });
             gap.clear();
         }
@@ -838,14 +843,45 @@ fn trails(action: &str, at: usize, len: usize, target: &str) -> bool {
     false
 }
 
+/// Where a text's `wrong` is only of what some goods are like (`wrong-size
+/// parts`), each by how many words there are from it to the end: joined by a
+/// hyphen to a quality goods have (`the wrong model agency` is a wrong agency),
+/// with goods and nothing else named straight after. Nothing past them may be of
+/// money, of a record, of whom it is to or a name.
+fn misfits(text: &str) -> Vec<usize> {
+    const QUALITIES: [&str; 17] = ["size", "sized", "shape", "shaped", "colour", "coloured", "color", "colored", "fit", "fitting", "length", "width", "height", "style", "model", "voltage", "gauge"];
+    const GOODS: [&str; 73] = [
+        "part", "item", "good", "unit", "parcel", "package", "shipment", "stock", "inventory", "inventories", "supply", "supplies", "material", "component", "hardware", "equipment", "product", "merchandise", "replacement", "spare", "sample", "box", "boxes", "crate", "pallet", "carton", "container",
+        "chair", "desk", "table", "shelf", "shelves", "cabinet", "door", "window", "furniture", "tool", "cable", "pipe", "tube", "valve", "pump", "motor", "battery", "batteries", "bulb", "screw", "bolt", "tile", "panel", "tyre", "tire", "wheel", "filter", "frame", "screen", "kit", "pack", "set",
+        "garment", "shirt", "shoe", "boot", "glove", "jacket", "dress", "dresses", "uniform", "apparel", "clothing", "clothes", "fabric", "label",
+    ];
+    const NOT_GOODS: [&str; 87] = [
+        "account", "amount", "sum", "total", "subtotal", "balance", "price", "value", "figure", "rate", "fee", "charge", "cost", "tax", "vat", "gst", "currency", "money", "fund", "cash", "cheque", "check", "debit", "debt", "loan", "remittance", "wire", "payroll", "salary", "wage", "rent", "wallet", "usd", "eur", "gbp",
+        "payee", "payer", "recipient", "beneficiary", "beneficiaries", "sender", "receiver", "creditor", "debtor", "bank", "iban", "bic", "swift", "routing", "sort", "code", "number", "reference", "ref", "card", "record", "ledger",
+        "customer", "client", "supplier", "vendor", "merchant", "contractor", "contact", "company", "companies", "agency", "agencies", "studio", "firm", "entity", "entities", "person", "people", "party", "parties", "landlord", "tenant", "employee", "employer", "staff", "worker", "owner", "seller", "buyer", "shop", "store",
+    ];
+    const ENDS: [&str; 11] = ["that", "which", "again", "now", "today", "yesterday", "already", "last", "this", "late", "early"];
+    const DATES: [&str; 19] = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+    let (words, gaps) = (tokens(text), gaps(text));
+    let capital: Vec<bool> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.starts_with(char::is_uppercase)).collect();
+    let is = |all: &[&str], n: usize| all.contains(&words[n].as_str()) || all.contains(&singular(&words[n]).as_str());
+    let only_goods = |at: usize| {
+        let joined = words.get(at + 1).is_some_and(|word| QUALITIES.contains(&word.as_str())) && gaps[at + 1] == Gap::Hyphen;
+        let past = (at + 2..words.len()).find(|n| gaps[*n] != Gap::Space || capital[*n] || !is(&GOODS, *n)).unwrap_or(words.len());
+        let ends = words.get(past).is_none_or(|next| STOPS.contains(&next.as_str()) || ENDS.contains(&next.as_str()));
+        joined && past > at + 2 && ends && (at + 2..words.len()).all(|n| !is(&NOT_GOODS, n) && thing_at(&words, n).is_none() && (!capital[n] || DATES.contains(&words[n].as_str())))
+    };
+    (0..words.len()).filter(|at| words[*at] == "wrong" && only_goods(*at)).map(|at| words.len() - at).collect()
+}
+
 /// A word that makes an action a statement (`Invoice Acme is on hold`, `Payment
 /// to Acme was returned`, `Record the payment lapsed`), wherever past `from` it
 /// stands: but for one about a thing the action names (`the invoice that was
 /// agreed`, `the returned payment`). That the operation's own thing went wrong
 /// is one there too (`the payment that was returned`), and that it came or
 /// cleared is not (`the invoice that arrived today`). `thing`: where the thing
-/// is named.
-fn stands<'w>(says: &Says, words: &'w [String], from: usize, thing: Option<usize>) -> Option<&'w str> {
+/// is named; `text`: what the words are of, which may say more before them.
+fn stands<'w>(says: &Says, text: &str, words: &'w [String], from: usize, thing: Option<usize>) -> Option<&'w str> {
     const IS: [&str; 14] = ["is", "are", "was", "were", "has", "have", "had", "will", "would", "did", "does", "got", "gets", "stays"];
     const WRONG: [&str; 9] = ["lapsed", "returned", "missed", "lost", "expired", "dishonoured", "dishonored", "disputed", "unpaid"];
     const WENT: [&str; 5] = ["cleared", "arrived", "came", "went", "succeeded"];
@@ -859,10 +895,15 @@ fn stands<'w>(says: &Says, words: &'w [String], from: usize, thing: Option<usize
     // What these say, they say only with one of those (`has gone missing`).
     const TURNED: [&str; 2] = ["come", "gone"];
     const WHEN: [&str; 9] = ["again", "now", "today", "yesterday", "already", "last", "this", "late", "early"];
+    // Before one of those, each is of how a thing went, not of what it is like.
+    const HOW: [&str; 4] = ["right", "straight", "sadly", "very"];
     // Not what another thing is like: `for` says what for (`that came in for
-    // missing parcels`), and past `from`, or an `and` past `for`, only a word
-    // with none after it is of how it went (`that went from Acme right back`,
-    // not `from back office`). `To the wrong account` is wrong wherever it is.
+    // missing parcels`), and past `from`, or an `and` or `then` past `for`, only
+    // a word with none after it is of how it went (`that went from Acme right
+    // back`, not `from back office`), as is one past `for` with [`HOW`] before it
+    // (`for Acme right back`, not `for very bad debt`). `To the wrong account` is
+    // wrong wherever it is, but not `for wrong-size parts` ([`misfits`]).
+    let goods = misfits(text);
     let astray = |at: usize| {
         let mut past = "";
         for n in at + 1..words.len() {
@@ -873,12 +914,14 @@ fn stands<'w>(says: &Says, words: &'w [String], from: usize, thing: Option<usize
             past = match word {
                 "for" | "from" => word,
                 "but" => "",
-                "and" if past == "for" => "from",
+                "and" | "then" if past == "for" => "from",
                 _ => past,
             };
             let like = ARTICLES.contains(&words[n - 1].as_str()) || ["his", "her", "s"].contains(&words[n - 1].as_str());
             let last = words.get(n + 1).is_none_or(|next| [&STOPS[..], &WHICH, &WHEN].iter().any(|all| all.contains(&next.as_str())));
-            if ASTRAY.contains(&word) && (word == "wrong" || (!like && (past.is_empty() || (past == "from" && last)))) {
+            let how = HOW.contains(&words[n - 1].as_str());
+            let wrong = word == "wrong" && !(past == "for" && goods.contains(&(words.len() - n)));
+            if ASTRAY.contains(&word) && (wrong || (!like && (past.is_empty() || (last && (past == "from" || how))))) {
                 return true;
             }
         }
@@ -1471,6 +1514,57 @@ mod tests {
             (pay(), "Record the payment that came in for Acme and straight back"),
             (pay(), "Record the payment that cleared for the wrong amount"),
             (pay(), "Record the payment that went to bad debt"),
+            (pay(), "Record the payment that came in for Acme then right back"),
+            (pay(), "Record the payment that came in for Acme then back"),
+            (pay(), "Record the payment that came in for Acme right back"),
+            (pay(), "Record the payment that came in for Acme right back to us"),
+            (pay(), "Record the payment that came in for Acme straight back again"),
+            (pay(), "Record the payment that went for Acme sadly missing"),
+            (pay(), "Record the payment that went for Acme very wrong"),
+            (pay(), "Record the payment that went for Acme very bad"),
+            (pay(), "Record the payment that went wrong"),
+            // What is wrong is the payment's, not some goods'.
+            (pay(), "Record the payment that cleared for the wrong account"),
+            (pay(), "Record the payment that cleared for wrong amount"),
+            (pay(), "Record the payment that cleared for wrong payee"),
+            (pay(), "Record the payment that cleared for wrong bank"),
+            (pay(), "Record the payment that cleared for the wrong invoice"),
+            (pay(), "Record the payment that cleared for wrong-amount parts"),
+            (pay(), "Record the payment that cleared for wrong-account parts"),
+            (pay(), "Record the payment that cleared for wrong-size"),
+            (pay(), "Record the payment that cleared for wrong-size today"),
+            (pay(), "Record the payment that cleared for wrong-size 49"),
+            (pay(), "Record the payment that cleared for a wrong-size payment"),
+            (pay(), "Record the payment that cleared for wrong-size account"),
+            (pay(), "Record the payment that cleared for wrong-size bank details"),
+            (pay(), "Record the payment that cleared for wrong-size parts, wrong account"),
+            (pay(), "Record the payment that cleared for wrong-size parts right back"),
+            // One is joined to what goods are like, and goods alone come after.
+            (pay(), "Record the payment that came in for the wrong model agency"),
+            (pay(), "Record the payment that came in for the wrong fit-out contractor"),
+            (pay(), "Record the payment that came in for the wrong style studio"),
+            (pay(), "Record the payment that came in for wrong size parts"),
+            (pay(), "Record the payment that came in for wrong - size parts"),
+            (pay(), "Record the payment that came in for wrong-model merchant"),
+            (pay(), "Record the payment that came in for wrong-size value"),
+            (pay(), "Record the payment that came in for wrong size Northwind"),
+            (pay(), "Record the payment that came in for wrong-size Northwind"),
+            (pay(), "Record the payment that came in for wrong-size northwind"),
+            (pay(), "Record the payment that came in for wrong-size landlord"),
+            (pay(), "Record the payment that came in for wrong-size employee"),
+            (pay(), "Record the payment that came in for wrong-size USD"),
+            (pay(), "Record the payment that came in for wrong-size unit price"),
+            (pay(), "Record the payment that came in for wrong-size wire"),
+            (pay(), "Record the payment that came in for wrong-size parts agency"),
+            (pay(), "Record the payment that came in for wrong-size parts northwind"),
+            (pay(), "Record the payment that came in for wrong-size-parts"),
+            (pay(), "Record the payment that came in for wrong-size, parts"),
+            (pay(), "Record the payment that came in for wrong-size parts from Northwind"),
+            (pay(), "Record the payment that came in for wrong-size parts from the landlord"),
+            (pay(), "Record the payment that came in for wrong-size parts of USD 49"),
+            (pay(), "Run create_payment for the payment that came in for wrong-size landlord"),
+            (pay(), "Record the payment that went to wrong-size parts"),
+            (pay(), "Record the payment that went wrong-size parts"),
             (pay(), "Record the payment that arrived and was returned"),
             (pay(), "Record the payment that cleared but was disputed"),
             // It says that it did, or how it stands.
@@ -1527,6 +1621,15 @@ mod tests {
             (authorise(), "Approve the invoice that came in for parcels gone missing"),
             (authorise(), "Approve the invoice that arrived for bad-debt recovery"),
             (authorise(), "Approve the invoice that came in for back rent"),
+            (authorise(), "Approve the invoice that arrived for wrong-size parts"),
+            (authorise(), "Approve the invoice that arrived for the wrong-colour chairs"),
+            (pay(), "Record the payment that cleared for wrong-size parts"),
+            (pay(), "Record the payment that came in for wrong-size parts on Monday"),
+            (pay(), "Record the payment that came in for wrong-size table sets and boxes"),
+            (pay(), "Record the payment that came in for wrong-voltage equipment today"),
+            (pay(), "Run create_payment for the payment that came in for wrong-size parts"),
+            (pay(), "Record the payment that came in for very bad debt"),
+            (pay(), "Record the payment that came in for sadly missing parcels"),
             (xero("create_manual_journal"), "Post the journal that arrived for bad-debt write-off"),
             (xero_as("update_manual_journal", json!({ "ManualJournalID": "mj-1", "Status": "POSTED" })), "Post the journal that arrived for bad-debt write-off"),
             (authorise(), "Approve invoice inv-9, which arrived today"),
@@ -1594,6 +1697,17 @@ mod tests {
             (live(), "Approve credit note cn-1 for the write-off of invoice inv-9", "Acme"),
             (live(), "Approve credit note cn-1, a write-off for invoice inv-9", "Acme"),
             (live(), "Approve the credit note", "Write off invoice inv-9"),
+            // What the books hold is written off by a journal that is there too.
+            (posted(), "Post journal mj-1 to write off obsolete inventory", "Acme"),
+            (posted(), "Post the journal", "mj-1, inventory write-off"),
+            (posted(), "Post journal mj-1 to write off old stock", "Acme"),
+            (posted(), "Post journal mj-1 to write off the fixed assets", "Acme"),
+            (posted(), "Post journal mj-1 to write off old equipment", "Acme"),
+            (posted(), "Post journal mj-1 to write off the staff loans", "Acme"),
+            (posted(), "Post journal mj-1 for the inventories write-off", "Acme"),
+            (posted(), "Post journal mj-1 to write off Acme's debt", "Acme"),
+            (posted(), "Post journal mj-1 to write off Acme\u{2019}s\u{a0}debt", "Acme"),
+            (live(), "Approve credit note cn-1 for the stock write-off", "Acme"),
         ] {
             assert_eq!(fits(&need, action, target), Ok(()), "{}: {action} / {target}", need.op);
         }
@@ -1631,6 +1745,25 @@ mod tests {
             (live(), "Approve the credit note", "Invoice inv-9, cn-1 write-off"),
             (live(), "Approve the credit note", "Invoice inv-9, cn-1, to be written off"),
             (posted(), "Post a write-off: journal mj-1", "Acme"),
+            // Only what is known to join two words does.
+            (live(), "Approve a write-off \"credit note cn-1\"", "Acme"),
+            (live(), "Approve a write-off \u{201c}credit note cn-1\u{201d}", "Acme"),
+            (live(), "Approve a write-off 'credit note cn-1'", "Acme"),
+            (live(), "Approve a write-off \u{2018}credit note cn-1\u{2019}", "Acme"),
+            (live(), "Approve a write-off \u{2192} credit note cn-1", "Acme"),
+            (live(), "Approve a write-off # credit note cn-1", "Acme"),
+            (live(), "Approve a write-off \u{2022} credit note cn-1", "Acme"),
+            (live(), "Approve a write-off `credit note cn-1`", "Acme"),
+            (live(), "Approve a write-off & credit note cn-1", "Acme"),
+            (live(), "Approve a write-off -- credit note cn-1", "Acme"),
+            (live(), "Approve a write-off\u{2028}credit note cn-1", "Acme"),
+            (live(), "Approve a write-off\ncredit note cn-1", "Acme"),
+            // What is there already is still not written off itself.
+            (posted(), "Post journal mj-1 and write off the inventory journal", "Acme"),
+            (posted(), "Post the write-off of the asset journal", "mj-1"),
+            (posted(), "Post writing off the stock of journal mj-1", "Acme"),
+            (live(), "Approve writing off the loan credit note", "cn-1"),
+            (live(), "Approve writing off the debt of credit note cn-1", "Acme"),
             (posted(), "Post the journal", "mj-1 write-off"),
             (posted(), "Post journal mj-1 write-off", "Acme"),
             (posted(), "Post the journal and write it off", "mj-1"),
@@ -1649,6 +1782,24 @@ mod tests {
         ] {
             assert!(fits(&need, action, target).is_err(), "{}: {action} / {target}", need.op);
         }
+    }
+
+    /// The gap before each word: joined by space in a line, or by one hyphen or
+    /// one apostrophe inside a word, and by nothing else.
+    #[test]
+    fn only_a_known_joiner_joins_two_words() {
+        use super::Gap::{self, Break, Hyphen, Space};
+        use super::gaps;
+        for (text, gap) in [
+            ("a b", Space), ("a \t b", Space), ("a\u{a0}b", Space), ("a'b", Space), ("a\u{2019}b", Space),
+            ("a-b", Hyphen), ("a\u{2010}b", Hyphen), ("a\u{2011}b", Hyphen), ("a\u{2013}b", Hyphen),
+            ("a - b", Break), ("a- b", Break), ("a--b", Break), ("a 'b", Break), ("a' b", Break), ("a''b", Break), ("a\nb", Break), ("a \r\n b", Break), ("a\u{85}b", Break), ("a\u{2029}b", Break),
+            ("a, b", Break), ("a \"b", Break), ("a `b", Break), ("a \u{2192} b", Break), ("a #b", Break), ("a \u{2022} b", Break), ("a & b", Break), ("a_b", Break), ("a\u{200b}b", Break), ("a \u{1f600} b", Break),
+        ] {
+            assert_eq!(gaps(text), [Break, gap], "{text:?}");
+        }
+        assert_eq!(gaps(" a"), [Break]);
+        assert_eq!(gaps("--"), Vec::<Gap>::new());
     }
 
     /// What a refusal says to write fits, for every operation it is said of.
