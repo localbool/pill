@@ -63,8 +63,9 @@
 //!   after the watch ended or the hub restarted still cancels the request
 //!   at Link (`spend-request cancel`, as the owner; Link takes it for an
 //!   approved one too). Its outward action is marked cancelled only once
-//!   Link says the request ended ([`AtLink`]): else it stays open and says
-//!   so, and a payment Link let through says so on the ask. The cancel goes
+//!   Link says the request ended ([`AtLink`]): one Link let through is open,
+//!   and says so on the ask; with no word from Link it stays open, or as a
+//!   thread's `cancelled` left it, and says it is not confirmed. The cancel goes
 //!   out at once; what came of it is written in the request's turn, and never
 //!   over a newer end ([`denied_in_inbox`]).
 //!   `integration.spend_check` checks one now, and finishes a denial a
@@ -785,7 +786,12 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
             if let Some((id, _)) = upsert_outward(way, &asker, &request, profile, None, merchant.as_deref(), None, true).await {
                 extra.insert("pill_outward_id".into(), json!(id));
             }
-            denial_to_ask(way, &ask, &request.id, &AtLink::Ended(request.status.clone())).await;
+            // Over only once its action says so, as in [`denied_in_inbox`].
+            let id = request.id.clone();
+            let kept = way.record.read(move |store| payment_of(store, &id)).await;
+            if kept.is_ok_and(|kept| kept.is_some_and(|action| action.status == OutwardActionStatus::Cancelled)) {
+                denial_to_ask(way, &ask, &request.id, &AtLink::Ended(request.status.clone())).await;
+            }
         } else {
             let outward = outward_of(way, &request.id).await;
             if let Some(id) = &outward {
@@ -811,8 +817,9 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // for itself, and until it could, nothing is told to anyone.
     let mut unseen = false;
     let printed_yes = request.went_through();
-    // Nor by a yes that ran before the cancel it is told after.
-    let late = printed_yes && kept_ended(way, &request.id, open.as_ref().or(answered.as_ref())).await;
+    // Nor by a yes that ran before the cancel it is told after, or while an end
+    // is owed that no look has found yet (as in [`check_once`]).
+    let late = printed_yes && (kept.as_ref().is_some_and(|w| w.owed) || kept_ended(way, &request.id, open.as_ref().or(answered.as_ref())).await);
     let short = !request.said_whole() && (printed_yes || (raises && waits_on_member(&request)));
     if short || late || (unproven && (open.is_some() || answered.is_some())) {
         match look(way, profile, planned, node, &request.id).await {
@@ -1040,14 +1047,18 @@ async fn upsert_outward(
 const NOT_CONFIRMED: &str = "not confirmed: check the payment in Link";
 
 /// Where a request's outward action stands (none: as it does already), and
-/// what it says of it.
-async fn mark_outward(way: &WayIn, thread: &ThreadId, outward: &OutwardActionId, status: Option<OutwardActionStatus>, summary: &str) {
+/// what it says of it. Whether the record took it.
+async fn mark_outward(way: &WayIn, thread: &ThreadId, outward: &OutwardActionId, status: Option<OutwardActionStatus>, summary: &str) -> bool {
     let mut args = json!({ "id": outward, "summary": summary.chars().take(pill_proto::outward::OUTWARD_SUMMARY_MOST).collect::<String>() });
     if let Some(status) = status {
         args["status"] = json!(status);
     }
-    if let Err(err) = as_thread(way, thread, "outward.record", args).await {
-        eprintln!("pill-hub: a Stripe Link spend request's outward action was not updated: {err}");
+    match as_thread(way, thread, "outward.record", args).await {
+        Ok(_) => true,
+        Err(err) => {
+            eprintln!("pill-hub: a Stripe Link spend request's outward action was not updated: {err}");
+            false
+        }
     }
 }
 
@@ -1677,10 +1688,11 @@ async fn cancel_at_link(way: &WayIn, entry: &Entry, profile: Option<&Integration
 
 /// The member said no in Inbox: the request is cancelled at Link
 /// ([`cancel_at_link`]), so nobody approves it there later, and its action
-/// says what came of it: cancelled only once Link says it ended. One Link
-/// let through, or did not say of, stays open, to be checked. Their no
-/// stands on the ask whatever Link says; a payment that went through is said
-/// beside it. Where it stands at Link.
+/// says what came of it: marked cancelled only once Link says it ended. One
+/// Link let through is open, to be checked, and so is one it did not say of,
+/// unless it is called cancelled already: that is left, and said to be not
+/// confirmed. Their no stands on the ask whatever Link says; a payment that
+/// went through is said beside it. Where it stands at Link.
 ///
 /// The cancel waits for no call; what came of it is told in the request's
 /// turn, for another try, or a thread's own cancel, may have ended meanwhile.
@@ -1711,6 +1723,8 @@ async fn denied_in_inbox(way: &WayIn, denied: &Denied, id: &str) -> AtLink {
     }
     let request = id.to_owned();
     let kept = way.record.read(move |store| payment_of(store, &request)).await;
+    // With no action to mark, nothing is left to be put right.
+    let mut marked = kept.is_ok();
     // One called cancelled (or that cannot be read) is not opened again for
     // want of a word, and is not said to be confirmed either.
     let opens = kept.as_ref().is_ok_and(|kept| kept.as_ref().is_none_or(|action| action.status != OutwardActionStatus::Cancelled));
@@ -1722,9 +1736,10 @@ async fn denied_in_inbox(way: &WayIn, denied: &Denied, id: &str) -> AtLink {
             AtLink::WentAhead => (Some(OutwardActionStatus::Open), ", but Link let it through and did not cancel it: check the payment in Link".to_owned()),
             AtLink::Unknown => (opens.then_some(OutwardActionStatus::Open), ", not confirmed as cancelled at Link".to_owned()),
         };
-        mark_outward(way, &denied.thread, &outward, status, &format!("Stripe Link spend request {id} denied in Inbox{came}")).await;
+        marked = mark_outward(way, &denied.thread, &outward, status, &format!("Stripe Link spend request {id} denied in Inbox{came}")).await;
     }
-    if let Some(ask) = &denied.ask {
+    // Over on the ask only once its action says so: nobody checks it after.
+    if let Some(ask) = denied.ask.as_ref().filter(|_| marked || at == AtLink::WentAhead) {
         denial_to_ask(way, ask, id, &at).await;
     }
     at
