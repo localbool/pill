@@ -3632,10 +3632,11 @@ impl JobRun {
     /// logins or is open to all; and `--ephemeral` where it goes without
     /// background snapshots ([`pill_proto::JobSandbox::without_snapshots`]):
     /// one destroyed as the job ends, or one kept with `snapshots: false`. A
-    /// plugin that does not take that takes no such snapshots, so it is left
-    /// out there, never refused. A warm base or a time to live asked of a
-    /// plugin that cannot keep it is refused, never left out: the sandbox
-    /// would not be the one asked for.
+    /// plugin that does not declare `ephemeral` offers no such switch: the
+    /// flag is left out there, never refused, so a job still moves on to it,
+    /// and whether it takes snapshots is its own affair. A warm base or a
+    /// time to live asked of a plugin that cannot keep it is refused, never
+    /// left out: the sandbox would not be the one asked for.
     pub fn create_args(&self) -> Result<Vec<String>, String> {
         let takes = |o: &str| self.create.iter().any(|t| t == o);
         let mut args: Vec<String> = vec!["create".into(), "--image".into(), self.effective_image().into(), "--thread".into(), self.thread.clone()];

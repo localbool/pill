@@ -240,7 +240,7 @@ pub struct JobSandbox {
     /// bills) until someone destroys it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub keep: bool,
-    /// False: no background snapshots; a stop then erases it.
+    /// False: no background snapshots; a stop may erase it.
     ///
     /// For a kept sandbox whose containers a snapshot must never pause.
     /// Only as a sandbox is made: never with a running `sandbox`. Left out:
@@ -293,7 +293,7 @@ pub struct JobSandbox {
     /// Red or green: a later job reads this run's, never an older one's.
     #[serde(default, skip_serializing_if = "is_false")]
     pub force: bool,
-    /// `macos` where allowed; else Linux.
+    /// `macos` where allowed; unset: Linux.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub os: Option<String>,
 }
