@@ -43,7 +43,8 @@ use tokio::sync::OnceCell;
 pub const DEFAULT_BASE: &str = "https://releases.pill.dev";
 /// The GitHub Release, the canonical store and the fallback.
 pub const GITHUB_BASE: &str = "https://github.com/pill-tech/pill/releases";
-/// The most a manifest or a signature may be.
+/// The most a manifest or a signature may be (a What's New feed has its
+/// own: [`pill_release::WHATS_NEW_MOST`]).
 const SMALL_MOST: u64 = 1 << 20;
 /// The most a release file may be.
 const ARTIFACT_MOST: u64 = 1 << 30;
@@ -750,7 +751,10 @@ impl Releases {
     pub async fn fetch_whats_new(&self, channel: &str) -> Result<bool, String> {
         pill_release::keys::pinned_root_for(channel).map_err(|err| err.to_string())?;
         let url = format!("{}/channels/{channel}-whats-new.json", self.base);
-        let bytes = self.fetch(&url, SMALL_MOST, WITHIN).await?;
+        // The feed keeps every release and grows with each: it has its own
+        // room ([`pill_release::WHATS_NEW_MOST`], what `pill-release`
+        // refuses to publish past), well above a manifest's.
+        let bytes = self.fetch(&url, pill_release::WHATS_NEW_MOST, WITHIN).await?;
         let signature = String::from_utf8_lossy(&self.fetch(&format!("{url}.sig"), SMALL_MOST, WITHIN).await?).into_owned();
         self.take_whats_new(channel, bytes, signature)
     }
@@ -2223,6 +2227,44 @@ mod tests {
         releases.held.lock().unwrap().insert("0.2.0".into(), Release { manifest, bytes: vec![], signatures: vec![] });
         assert!(releases.release("0.2.0", "stable").await.is_ok());
         assert!(releases.release("0.2.0", "redpill").await.is_err());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[tokio::test]
+    async fn a_feed_past_a_mib_is_fetched_and_one_past_what_a_hub_fetches_is_refused() {
+        let data = scratch("feed-size");
+        let mut releases = Releases::new(&data, "0.1.0");
+        let mirror = data.join("mirror");
+        std::fs::create_dir_all(mirror.join("channels")).unwrap();
+        releases.base = format!("file://{}", mirror.display());
+        // A feed of `bytes` or more, newest `0.2.0-redpill.<newest>` first.
+        let grown = |newest: u32, bytes: usize| {
+            let sentence = "Projects open faster and stay put while they load. ";
+            let title = sentence.repeat(bytes / newest as usize / sentence.len() + 2);
+            let versions: Vec<String> = (1..=newest).rev().map(|n| format!("0.2.0-redpill.{n}")).collect();
+            let feed = feed_json("redpill", &versions.iter().map(String::as_str).collect::<Vec<_>>(), title.trim_end());
+            assert!(feed.len() >= bytes, "{} < {bytes}", feed.len());
+            feed
+        };
+        let put = |feed: &[u8]| {
+            std::fs::write(mirror.join("channels/redpill-whats-new.json"), feed).unwrap();
+            std::fs::write(mirror.join("channels/redpill-whats-new.json.sig"), signed(feed, "redpill-primary")).unwrap();
+        };
+
+        // Past the 1 MiB a manifest may be: fetched, verified and kept.
+        let big = grown(200, (1 << 20) + (1 << 19));
+        assert!(big.len() as u64 > SMALL_MOST);
+        put(&big);
+        assert!(releases.fetch_whats_new("redpill").await.unwrap());
+        assert_eq!(versions(&releases.whats_new("redpill", None)).len(), 200);
+        assert_eq!(std::fs::read(data.join("releases/whats-new-redpill.json")).unwrap(), big);
+
+        // Past what a hub fetches: refused, and the one held stays.
+        let huge = grown(201, pill_release::WHATS_NEW_MOST as usize + 1);
+        put(&huge);
+        let err = releases.fetch_whats_new("redpill").await.unwrap_err();
+        assert!(err.contains(&format!("larger than {}", pill_release::WHATS_NEW_MOST)), "{err}");
+        assert_eq!(versions(&releases.whats_new("redpill", None))[0], "0.2.0-redpill.200", "the last good one stays");
         let _ = std::fs::remove_dir_all(&data);
     }
 }

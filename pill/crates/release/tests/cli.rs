@@ -329,6 +329,78 @@ fn every_release_ships_a_whats_new_signed_by_its_channels_key() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A Redpill feed of at least `bytes`, newest `1.7.0-redpill.<count>` first,
+/// in plain words a person could read.
+fn big_feed(dir: &Path, name: &str, bytes: usize) -> String {
+    let count = 200;
+    let sentence = "Projects open faster and stay put while they load. ";
+    let description = sentence.repeat(bytes / count / sentence.len() + 1);
+    let releases = (1..=count)
+        .rev()
+        .map(|n| WhatsNewRelease {
+            version: format!("1.7.0-redpill.{n}"),
+            released_at: "2026-12-09".into(),
+            title: "Smoother updates".into(),
+            summary: "Updates arrive on their own.".into(),
+            highlights: vec![WhatsNewItem { id: "faster".into(), title: "Faster projects".into(), description: description.trim_end().into() }],
+            sections: vec![],
+        })
+        .collect();
+    let feed = WhatsNewFeed { schema: 1, channel: "redpill".into(), releases };
+    let path = dir.join(name);
+    std::fs::write(&path, feed.to_json()).unwrap();
+    assert!(std::fs::metadata(&path).unwrap().len() as usize >= bytes);
+    s(&path)
+}
+
+#[test]
+fn a_feed_past_a_mib_is_published_and_one_past_what_a_hub_fetches_is_refused() {
+    let dir = scratch("feed-size");
+    let (_, red) = roots(&dir);
+    let v = "v1.7.0-redpill.200";
+    dist(&dir, "1.7.0-redpill.200");
+    let sign_feed = |feed: &str| pr(&dir, &["whats-new", "sign", feed, "--channel", "redpill", "--root", &red, "--test-key", "redpill-primary"]);
+
+    // Past the 1 MiB a manifest may be, well within a feed's room: taken
+    // whole, said with its size, no warning.
+    let grown = big_feed(&dir, "grown.json", 3 << 19);
+    let out = pr(&dir, &["whats-new", "validate", &grown]);
+    assert!(out.ok, "{}", out.stderr);
+    assert!(!out.stderr.contains("oldest releases"), "{}", out.stderr);
+    let said: serde_json::Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(said["bytes"].as_u64().unwrap(), std::fs::metadata(&grown).unwrap().len());
+    assert_eq!(said["most_bytes"].as_u64().unwrap(), pill_release::WHATS_NEW_MOST);
+    assert!(sign_feed(&grown).ok);
+    let out = sign(&dir, v, "redpill", &red, "redpill-primary", &["--whats-new", &grown]);
+    assert!(out.ok, "{}", out.stderr);
+    let out = publish(&dir, v, &red, &["--whats-new", &grown]);
+    assert!(out.ok, "{}", out.stderr);
+    assert!(out.stdout.contains("channels/redpill-whats-new.json"), "{}", out.stdout);
+
+    // Nearing what a hub fetches: still taken, with a warning.
+    let near = big_feed(&dir, "near.json", pill_release::WHATS_NEW_WARN as usize + 1);
+    let out = pr(&dir, &["whats-new", "validate", &near]);
+    assert!(out.ok, "{}", out.stderr);
+    assert!(out.stderr.contains("drop its oldest releases soon"), "{}", out.stderr);
+
+    // Past it: no hub would fetch it, so nothing reads it to sign or publish.
+    let past = big_feed(&dir, "past.json", pill_release::WHATS_NEW_MOST as usize + 1);
+    for args in [vec!["whats-new", "validate", past.as_str()], vec!["whats-new", "render", past.as_str(), "--version", v]] {
+        let out = pr(&dir, &args);
+        assert!(!out.ok && out.stderr.contains("a hub fetches"), "{args:?}: {}", out.stderr);
+    }
+    let out = sign_feed(&past);
+    assert!(!out.ok && out.stderr.contains("a hub fetches"), "{}", out.stderr);
+    assert!(!Path::new(&format!("{past}.sig")).exists(), "never signed");
+    let out = sign(&dir, v, "redpill", &red, "redpill-primary", &["--whats-new", &past]);
+    assert!(!out.ok && out.stderr.contains("a hub fetches"), "{}", out.stderr);
+    let out = publish(&dir, v, &red, &["--whats-new", &past]);
+    assert!(!out.ok && out.stderr.contains("a hub fetches"), "{}", out.stderr);
+    let out = pr(&dir, &["github-notes", v, "--dist", &s(&dir.join("dist")), "--whats-new", &past]);
+    assert!(!out.ok && out.stdout.is_empty() && out.stderr.contains("a hub fetches"), "{}", out.stderr);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn no_attestation_is_for_test_keys_and_redpill_builds_alone() {
     let dir = scratch("attestation");
