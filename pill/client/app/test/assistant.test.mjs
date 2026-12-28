@@ -1189,6 +1189,11 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
       assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0, sms ? "nor by SMS" : "");
     }
 
+    step("her pre-approval, by name only, was given another name since: a sender with the old one is no match");
+    await fresh(app, { opts: { claim: "renamed" }, tab: "requests", sel: asId("arq", 4) });
+    assert.equal(await app.run(`document.querySelector('.asx .adp .adh h2')?.textContent.trim()`), "Sara");
+    assert.equal(await app.run(`document.querySelectorAll('.asx .adp .aflag, .asx .atb.k-claim').length`), 0);
+
     step("a match gone while its page is open: the banner and the badge go, and the page still follows");
     for (const claim of [true, "handle"]) {
       await fresh(app, { opts: { claim }, tab: "requests", sel: asId("arq", 4) });

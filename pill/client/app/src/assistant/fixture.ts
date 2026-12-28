@@ -33,8 +33,9 @@ export interface FixtureOptions {
    * her pre-approval was given a phone number that is not this sender's. `name`: by name only, though `sms`.
    * `handle` with `sms`: one sender, whose number she was pre-approved by with no kind given. `exact`: by the very number
    * this sender wrote from, as one held while where it runs is gone. `username`: the same on Telegram, by the username it
-   * vouched for beside the account's ID. `second`: by name only, another pre-approval than `true`'s. */
-  claim?: boolean | "name" | "handle" | "moved" | "exact" | "username" | "second";
+   * vouched for beside the account's ID. `second`: by that number too, another pre-approval than `true`'s. `renamed`:
+   * matched by her name, before her pre-approval, which has no handle, was given another. */
+  claim?: boolean | "name" | "handle" | "moved" | "exact" | "username" | "second" | "renamed";
   /** With `claim: true`: as Yes or Not them is said, the hub has found another match already, `second`'s. */
   claimMoves?: boolean;
   /** How long the hub takes to answer a command, in ms: at once, left out. */
@@ -506,8 +507,8 @@ function build(asked: FixtureOptions): Fixture {
   const preapprovals: Row[] = opts.empty
     ? []
     : [
-        { id: APV_SARA, line: opts.claim === "username" || (opts.claim === "handle" && !opts.sms) ? "Telegram" : "iMessage", ...(opts.claim === "handle" ? { handle: { kind: "handle", address: opts.sms ? "+15550100188" : "100002" } } : opts.claim === "moved" ? { handle: { kind: "phone", address: "+15550100177" } } : opts.claim === "username" ? { handle: { kind: "username", address: "@sara_k" } } : opts.claim === "exact" || (opts.sms && opts.claim !== "name") ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: opts.claim === "second" ? "Sara B" : "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.lostPlace === "named" ? `place:${id("plc", 9)}` : opts.lostPlace ? `sandbox:${id("sbx", 9)}` : opts.noProviders ? (SAFE ?? `node:${NOD_HOME}`) : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
-        ...(opts.claimMoves ? [{ id: APV_SECOND, line: "iMessage", name_hint: "Sara B", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 17, 0) }] : []),
+        { id: APV_SARA, line: opts.claim === "username" || (opts.claim === "handle" && !opts.sms) ? "Telegram" : "iMessage", ...(opts.claim === "handle" ? { handle: { kind: "handle", address: opts.sms ? "+15550100188" : "100002" } } : opts.claim === "moved" ? { handle: { kind: "phone", address: "+15550100177" } } : opts.claim === "username" ? { handle: { kind: "username", address: "@sara_k" } } : opts.claim === "exact" || opts.claim === "second" || (opts.sms && opts.claim !== "name") ? { handle: { kind: "phone", address: "+15550100188" } } : {}), name_hint: opts.claim === "second" || opts.claim === "renamed" ? "Sara B" : "Sara", note: "Interior designer, sofa delivery", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: opts.lostPlace === "named" ? `place:${id("plc", 9)}` : opts.lostPlace ? `sandbox:${id("sbx", 9)}` : opts.noProviders ? (SAFE ?? `node:${NOD_HOME}`) : `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 18, 0) },
+        ...(opts.claimMoves ? [{ id: APV_SECOND, line: "iMessage", handle: { kind: "phone", address: "+15550100188" }, name_hint: "Sara B", expires_at: now + 7 * DAY - HOUR, tier: "trusted", caps: capsOf("trusted"), runs_at: `sandbox:${SBX_HOME}`, state: "waiting", at: ago(1, 17, 0) }] : []),
         { id: APV_HADDAD, line: "iMessage", handle: { kind: "phone", address: "+15550100177" }, name_hint: "Haddad Dental", note: "Appointment reminders", expires_at: now + 6 * DAY - HOUR, tier: "read_only", caps: capsOf("read_only"), runs_at: SAFE, state: "waiting", at: ago(1, 18, 5) },
       ];
   const routine = (n: number, name: string, when: Row, owner: string | null, line: string, on: boolean, last: number | null): Row => ({
