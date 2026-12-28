@@ -1,22 +1,30 @@
 //! `probation-sleep`: `pill-watchdog`'s probation clocks, its own
-//! (`Said::hear`, [`stalled`], [`through_probation`]) and its gateway's
-//! stage ([`GatewayProbe`]), driven through a [`VirtualClock`] on which the
-//! machine is awake for a while, then sleeps (a laptop's lid shut, a VM
-//! suspended), then wakes.
+//! (`Said::hear`, [`stalled`], [`through_probation`], and [`HubProbe`] at
+//! its end) and its gateway's stage ([`GatewayProbe`]), driven through a
+//! [`VirtualClock`] on which the machine is awake for a while, then sleeps (a
+//! laptop's lid shut, a VM suspended), then wakes.
 //!
 //! The watchdog judges every wait by [`Instant`]s, which count the time the
 //! machine was awake (`CLOCK_MONOTONIC` on Linux, `CLOCK_UPTIME_RAW` on
 //! macOS): here each is the trial's first instant plus the clock's awake
 //! time. The hub says lines on its pipe (healthy, a beat, booting again,
-//! something with no phase), `/healthz` answers in the gateway's stage,
-//! healthy or failing (a 503), and the clock moves awake or asleep. Held,
-//! after every step, of the real functions' verdicts:
+//! something with no phase), `/healthz` answers at the end of the hub's own
+//! stage and in the gateway's, healthy or failing (a 503), and the clock
+//! moves awake or asleep. The gateway's stage begins where the watchdog
+//! begins it: at the first healthy answer that says a gateway is still to be
+//! replaced. Held, after every step, of the real functions' verdicts:
 //!
 //! - a hub is stalled exactly when it has said nothing for longer than the
 //!   stall in awake time (`probation-stall-awake-only`);
 //! - its own stage is through exactly when it has been healthy, without a
 //!   break, for the whole probation in awake time
 //!   (`probation-through-awake-only`);
+//! - `/healthz` asked then ends that stage at its first healthy answer, and
+//!   fails it at once on a gateway in trouble, else only once it has failed
+//!   or not answered for the whole grace ([`GATEWAY_UNHEALTHY_GRACE`], or the
+//!   probation if shorter) in awake time, or not answered three times in a
+//!   row; a hub no longer healthy on its pipe is asked anew after a whole
+//!   probation (`probation-hub-awake-only`);
 //! - the gateway's stage passes only once the gateway has been ready, without
 //!   a break or a failing answer, for the whole settle, and fails for a budget
 //!   only once that budget is spent in awake time, at the first answer after
@@ -29,7 +37,7 @@
 //!   over (`probation-gateway-awake-only` too);
 //! - a sleep, however long, changes no verdict, nor the watchdog's clock: a
 //!   probation is neither passed nor failed by the machine being asleep,
-//!   and no wait of the gateway's stage runs down while it is
+//!   and no wait of either stage runs down while it is
 //!   (`probation-sleep-neutral`).
 //!
 //! That a sleep adds no awake time is the platforms' (their `Instant`), not
@@ -44,7 +52,7 @@
 
 use std::time::{Duration, Instant};
 
-use pill_watchdog::{stalled, through_probation, GatewayBudgets, GatewayProbe, GatewayUpgrade, Said, GATEWAY_UNHEALTHY_GRACE};
+use pill_watchdog::{stalled, through_probation, GatewayBudgets, GatewayProbe, GatewayUpgrade, HubProbe, Said, GATEWAY_UNHEALTHY_GRACE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tear_host::{Choice, CoverRequirement, Failure, Host, HostCtx, Hosts, Sent, Test, TestInfo, World};
@@ -66,7 +74,10 @@ const SETTLE: u64 = 300;
 /// The watchdog's own, which nothing sets.
 const GRACE: u64 = GATEWAY_UNHEALTHY_GRACE.as_millis() as u64;
 const _: () = assert!(GRACE < START && START < DRAIN);
-/// `/healthz` unanswered this many times in a row fails the stage.
+/// The grace at the end of the hub's own stage: never longer than the
+/// probation, which is the shorter here.
+const HUB_GRACE: u64 = if GRACE < PROBATION { GRACE } else { PROBATION };
+/// `/healthz` unanswered this many times in a row fails either stage.
 const UNANSWERED: u32 = 3;
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -102,11 +113,8 @@ pub enum ProbAct {
     Awake { ms: u64 },
     /// The machine sleeps for `ms`.
     Sleep { ms: u64 },
-    /// The hub is through its own stage: the gateway's begins, the gateway
-    /// said `said`.
-    Gateway { said: Answer },
-    /// `/healthz` answers, in the gateway's stage: healthy, or `failing` (a
-    /// 503, the hub's runner stalled).
+    /// `/healthz` answers, at the end of the hub's own stage or in the
+    /// gateway's: healthy, or `failing` (a 503, the hub's runner stalled).
     Healthz { answer: Answer, failing: bool },
 }
 
@@ -117,6 +125,9 @@ pub struct Verdicts {
     pub clock_ms: u64,
     pub stalled: bool,
     pub through: bool,
+    /// The end of the hub's own stage: None while `/healthz` is not asked,
+    /// `going`, `passed`, `on:<word>` to the gateway's, or `failed:…`.
+    pub hub: Option<String>,
     /// The gateway's stage: None before it, `going`, `passed` or `failed:…`.
     pub gateway: Option<String>,
 }
@@ -134,6 +145,10 @@ pub struct ProbApp {
     clock: VirtualClock,
     base: Instant,
     said: Said,
+    hub_probe: Option<HubProbe>,
+    hub: Option<String>,
+    /// The hub's own stage came to a verdict: it is not asked again.
+    hub_over: bool,
     probe: Option<GatewayProbe>,
     gateway: Option<String>,
     bug: bool,
@@ -182,6 +197,7 @@ impl ProbApp {
             clock_ms: now.saturating_duration_since(self.base).as_millis() as u64,
             stalled: stalled(&self.said, now, Duration::from_millis(STALL)),
             through: through_probation(&self.said, now, Duration::from_millis(PROBATION)),
+            hub: self.hub.clone(),
             gateway: self.gateway.clone(),
         }
     }
@@ -195,15 +211,6 @@ impl ProbApp {
             }
             ProbAct::Awake { ms } => self.clock.advance(ms),
             ProbAct::Sleep { ms } => self.clock.sleep(ms),
-            ProbAct::Gateway { said } => {
-                let word = match said {
-                    Answer::Starting => GatewayUpgrade::Starting,
-                    Answer::Draining => GatewayUpgrade::Draining,
-                    _ => GatewayUpgrade::Waiting,
-                };
-                self.probe = Some(GatewayProbe::new_at(word, self.now()));
-                self.gateway = Some("going".into());
-            }
             ProbAct::Healthz { answer, failing } => {
                 let now = self.now();
                 if let Some(probe) = self.probe.as_mut() {
@@ -218,8 +225,28 @@ impl ProbApp {
                             self.probe = None;
                         }
                     }
+                } else if !self.hub_over && through_probation(&self.said, now, Duration::from_millis(PROBATION)) {
+                    let probe = self.hub_probe.get_or_insert_with(|| HubProbe::new_at(Duration::from_millis(PROBATION), now));
+                    let verdict = probe.hear(health(answer, failing).as_ref(), now);
+                    self.hub_over = verdict.is_some();
+                    self.hub = Some(match verdict {
+                        None => "going".into(),
+                        Some(Ok(GatewayUpgrade::Settled)) => "passed".into(),
+                        Some(Ok(GatewayUpgrade::Degraded)) => "failed:degraded".into(),
+                        Some(Ok(waiting)) => {
+                            self.probe = Some(GatewayProbe::new_at(waiting, now));
+                            self.gateway = Some("going".into());
+                            format!("on:{}", waiting.word())
+                        }
+                        Some(Err(why)) => format!("failed:{why}"),
+                    });
                 }
             }
+        }
+        // As the watchdog's loop: what `/healthz` said before counts for
+        // nothing once the hub is not healthy for the whole probation.
+        if !self.hub_over && !through_probation(&self.said, self.now(), Duration::from_millis(PROBATION)) {
+            (self.hub_probe, self.hub) = (None, None);
         }
         ProbReply { before, after: self.verdicts(), awake_ms: self.clock.active_elapsed(), slept_ms: self.clock.slept_ms() }
     }
@@ -237,7 +264,7 @@ impl Host for ProbHost {
         let base = Instant::now();
         // The hub has just started: it said nothing yet, at the first instant.
         let said = Said { last: base, phase_since: base, ..Said::default() };
-        Ok(ProbApp { clock: VirtualClock::new(0), base, said, probe: None, gateway: None, bug: ctx.bug.as_deref() == Some(BUG) })
+        Ok(ProbApp { clock: VirtualClock::new(0), base, said, hub_probe: None, hub: None, hub_over: false, probe: None, gateway: None, bug: ctx.bug.as_deref() == Some(BUG) })
     }
 
     fn act(&self, app: &mut ProbApp, action: ProbAct, _ctx: &HostCtx) -> Result<ProbReply, Failure> {
@@ -246,6 +273,32 @@ impl Host for ProbHost {
 
     fn observe(&self, app: &ProbApp, _ctx: &HostCtx) -> Option<Value> {
         Some(json!({ "verdicts": app.verdicts(), "awake_ms": app.clock.active_elapsed(), "slept_ms": app.clock.slept_ms(), "phase": app.said.phase }))
+    }
+}
+
+/// The end of the hub's own stage as the test counts it, in awake ms.
+#[derive(Clone, Debug, Default, Serialize)]
+struct HubEnd {
+    /// Failing, or not answering, since.
+    failing: Option<u64>,
+    /// Unanswered in a row.
+    unanswered: u32,
+}
+
+impl HubEnd {
+    /// What that stage should come to at an answer at `t`: None while it is
+    /// asked again, `Ok` with where the gateway is, `Err` with what failed it.
+    fn answered(&mut self, answer: Answer, failing: bool, t: u64) -> Option<Result<Answer, &'static str>> {
+        match answer {
+            Answer::Silent => self.unanswered += 1,
+            Answer::Degraded => return Some(Err("degraded")),
+            healthy if !failing => return Some(Ok(healthy)),
+            _ => self.unanswered = 0,
+        }
+        if self.unanswered >= UNANSWERED {
+            return Some(Err("unanswered"));
+        }
+        (t - *self.failing.get_or_insert(t) >= HUB_GRACE).then_some(Err("grace"))
     }
 }
 
@@ -336,25 +389,32 @@ pub struct ProbState {
     awake: u64,
     last_line: u64,
     healthy_since: Option<u64>,
-    /// The gateway's stage; over once a verdict came.
+    /// The end of the hub's own stage, once `/healthz` was asked; over once
+    /// a verdict came.
+    hub: Option<HubEnd>,
+    hub_over: bool,
+    /// The gateway's stage, until a verdict came.
     stage: Option<Stage>,
-    stage_over: bool,
     reached: Vec<(usize, &'static str)>,
 }
 
 /// Each label, with its `cover:` floor (%): `tear-cover-calibrate.mjs`'s
-/// over seeds 1..12, held on 13..24 (TEAR-W7-FU1). The gateway's rarer
-/// verdicts, too few in 200 trials on some seed for a floor of their own, are
-/// held to one trial in 200 (`0`).
-const REACHED: [(&str, f64); 11] = [
+/// over seeds 1..12, held on 13..24 (TEAR-W7-FU1). The rarer verdicts of both
+/// stages, too few in 200 trials on some seed for a floor of their own, are
+/// held to one trial in 200 (`0`); `stalled`, in every trial, may miss a few.
+const REACHED: [(&str, f64); 15] = [
     ("stalled", 98.0),
-    ("slept-on-probation", 44.0),
-    ("slept-past-every-budget", 57.0),
-    ("through-probation", 91.0),
-    ("slept-in-gateway-stage", 20.0),
+    ("slept-on-probation", 59.0),
+    ("slept-past-every-budget", 83.0),
+    ("through-probation", 98.0),
+    ("slept-while-the-hub-failed", 0.0),
+    ("hub-passed-after-a-failure", 6.0),
+    ("hub-failed-past-the-grace", 0.0),
+    ("hub-failed-unanswered", 0.0),
+    ("slept-in-gateway-stage", 19.0),
     ("gateway-passed", 3.0),
-    ("gateway-failed-for-time", 0.0),
-    ("gateway-failed-past-the-grace", 3.0),
+    ("gateway-failed-for-time", 3.0),
+    ("gateway-failed-past-the-grace", 5.0),
     ("gateway-failed-on-and-off", 0.0),
     ("gateway-passed-after-a-failure", 0.0),
     ("unanswered-while-ready-past-a-budget", 0.0),
@@ -362,12 +422,26 @@ const REACHED: [(&str, f64); 11] = [
 
 /// Weights that bring a trial to the gateway's stage with steps left to
 /// spend its budgets: how often a healthy hub is awake for its whole
-/// probation, the stage is begun once it may be, and the machine is awake
-/// for the whole grace in it.
+/// probation, `/healthz` then says a gateway is still to be replaced, and the
+/// machine is awake for the whole grace while either stage may fail for it.
 const PROBATION_WEIGHT: u32 = 3;
-const GATEWAY_WEIGHT: u32 = 12;
+const GATEWAY_WEIGHT: u32 = 16;
 const GRACE_WEIGHT: u32 = 10;
-/// What `/healthz` answers in that stage, each with how often it is healthy
+/// How often it says so once it has failed at the end of the hub's own stage:
+/// seldom enough that some trials spend that grace.
+const RECOVERED_WEIGHT: u32 = 4;
+/// How often it does not answer there, at first and once it has not.
+const SILENT_WEIGHTS: (u32, u32) = (10, 24);
+/// What else it answers there, as [`ANSWERS`].
+const HUB_ANSWERS: [(Answer, u32, u32); 6] = [
+    (Answer::Ready, 1, 3),
+    (Answer::Waiting, 0, 3),
+    (Answer::Draining, 0, 1),
+    (Answer::Starting, 0, 3),
+    (Answer::Degraded, 1, 1),
+    (Answer::Unnamed, 1, 2),
+];
+/// What `/healthz` answers in the gateway's stage, each with how often it is healthy
 /// and how often failing.
 const ANSWERS: [(Answer, u32, u32); 7] = [
     (Answer::Ready, 12, 12),
@@ -388,8 +462,8 @@ impl Test for ProbTest {
     fn info(&self) -> TestInfo {
         TestInfo {
             id: "probation-sleep".to_owned(),
-            description: Some("pill-watchdog's probation and gateway-stage clocks across sleeps: verdicts come of awake time alone, and a sleep changes none".to_owned()),
-            max_steps: Some(24),
+            description: Some("pill-watchdog's probation and gateway-stage clocks across sleeps, the hub's own end of it among them: verdicts come of awake time alone, and a sleep changes none".to_owned()),
+            max_steps: Some(40),
             bug: Some(BUG.to_owned()),
             services: None,
             hosts: vec![HOST.to_owned()],
@@ -425,9 +499,23 @@ impl Test for ProbTest {
         if s.healthy_since.is_some() && !through {
             choices.push(Choice::exact(ProbAct::Awake { ms: PROBATION }).weight(PROBATION_WEIGHT));
         }
-        if through && s.stage.is_none() && !s.stage_over {
-            for said in [Answer::Waiting, Answer::Draining, Answer::Starting] {
-                choices.push(Choice::exact(ProbAct::Gateway { said }).weight(GATEWAY_WEIGHT));
+        if through && !s.hub_over {
+            let failing_since = s.hub.as_ref().and_then(|hub| hub.failing);
+            let on = if failing_since.is_some() { RECOVERED_WEIGHT } else { GATEWAY_WEIGHT };
+            for answer in [Answer::Waiting, Answer::Draining, Answer::Starting] {
+                choices.push(Choice::exact(ProbAct::Healthz { answer, failing: false }).weight(on));
+            }
+            for (answer, healthy, failing) in HUB_ANSWERS {
+                for (failing, weight) in [(false, healthy), (true, failing)] {
+                    if weight > 0 {
+                        choices.push(Choice::exact(ProbAct::Healthz { answer, failing }).weight(weight));
+                    }
+                }
+            }
+            let silent = if s.hub.as_ref().is_some_and(|hub| hub.unanswered > 0) { SILENT_WEIGHTS.1 } else { SILENT_WEIGHTS.0 };
+            choices.push(Choice::exact(ProbAct::Healthz { answer: Answer::Silent, failing: false }).weight(silent));
+            if failing_since.is_some() {
+                choices.push(Choice::exact(ProbAct::Awake { ms: HUB_GRACE }).weight(GRACE_WEIGHT));
             }
         }
         if s.stage.is_some() {
@@ -456,6 +544,7 @@ impl Test for ProbTest {
         let s = &mut w.state;
         s.reached.retain(|(at, _)| *at == step);
         // What the watchdog should have made of it, in awake time.
+        let mut expected_hub: Option<Option<Result<Answer, &'static str>>> = None;
         let mut expected_gateway: Option<Result<(), &'static str>> = None;
         let mut failed_before = false;
         match action {
@@ -480,12 +569,12 @@ impl Test for ProbTest {
                 if ms > DRAIN && s.healthy_since.is_some() {
                     s.reached.push((step, "slept-past-every-budget"));
                 }
+                if !s.hub_over && s.hub.as_ref().is_some_and(|hub| hub.failing.is_some()) {
+                    s.reached.push((step, "slept-while-the-hub-failed"));
+                }
                 if s.stage.is_some() {
                     s.reached.push((step, "slept-in-gateway-stage"));
                 }
-            }
-            ProbAct::Gateway { said } => {
-                s.stage = Some(Stage::begun(said, s.awake));
             }
             ProbAct::Healthz { answer, failing } => {
                 if let Some(stage) = s.stage.as_mut() {
@@ -496,10 +585,21 @@ impl Test for ProbTest {
                     }
                     if expected_gateway.is_some() {
                         s.stage = None;
-                        s.stage_over = true;
                     }
+                } else if !s.hub_over && s.healthy_since.is_some_and(|since| s.awake - since >= PROBATION) {
+                    let hub = s.hub.get_or_insert_default();
+                    failed_before = hub.failing.is_some();
+                    let verdict = hub.answered(answer, failing, s.awake);
+                    s.hub_over = verdict.is_some();
+                    if let Some(Ok(said @ (Answer::Waiting | Answer::Draining | Answer::Starting))) = verdict {
+                        s.stage = Some(Stage::begun(said, s.awake));
+                    }
+                    expected_hub = Some(verdict);
                 }
             }
+        }
+        if s.healthy_since.is_none() && !s.hub_over {
+            s.hub = None;
         }
         let stalled = s.awake - s.last_line > STALL;
         if r.after.stalled != stalled {
@@ -508,6 +608,33 @@ impl Test for ProbTest {
         let through = s.healthy_since.is_some_and(|since| s.awake - since >= PROBATION);
         if r.after.through != through {
             return fail("probation-through-awake-only", format!("through {} after {:?} ms awake healthy (the probation is {PROBATION} ms)", r.after.through, s.healthy_since.map(|since| s.awake - since)));
+        }
+        if !s.hub_over && s.hub.is_none() && r.after.hub.is_some() {
+            return fail("probation-hub-awake-only", format!("the end of the hub's stage is {:?} with nothing asked since it was last healthy", r.after.hub));
+        }
+        if let (ProbAct::Healthz { answer, failing }, Some(want)) = (action, expected_hub) {
+            let got = r.after.hub.as_deref().unwrap_or_default();
+            let ok = match want {
+                None => got == "going",
+                Some(Ok(Answer::Waiting)) => got == "on:waiting",
+                Some(Ok(Answer::Draining)) => got == "on:draining",
+                Some(Ok(Answer::Starting)) => got == "on:starting",
+                Some(Ok(_)) => got == "passed",
+                Some(Err("degraded")) => got == "failed:degraded",
+                // It says what failed last: the answer, or that none came.
+                Some(Err(_)) if answer == Answer::Silent => got == "failed:nothing",
+                Some(Err(_)) => got.starts_with("failed:{"),
+            };
+            if !ok {
+                let how = if failing { ", failing," } else { "" };
+                return fail("probation-hub-awake-only", format!("/healthz said {answer:?}{how} at {} ms awake, at the end of the hub's stage: {got:?}, want {want:?}", s.awake));
+            }
+            match want {
+                Some(Ok(_)) if failed_before => s.reached.push((step, "hub-passed-after-a-failure")),
+                Some(Err("grace")) => s.reached.push((step, "hub-failed-past-the-grace")),
+                Some(Err("unanswered")) => s.reached.push((step, "hub-failed-unanswered")),
+                _ => {}
+            }
         }
         if let ProbAct::Healthz { answer, failing } = action {
             let got = r.after.gateway.as_deref();

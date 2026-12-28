@@ -467,6 +467,10 @@ const GATEWAY_POLL: Duration = Duration::from_millis(250);
 /// `/healthz` not answering this many times in a row fails either stage of a
 /// probation: one a busy box drops is not.
 const GATEWAY_UNANSWERED: u32 = 3;
+/// How long a hub whose `/healthz` gave no answer is given to be seen to have
+/// exited: a process that dies closes its sockets a moment before it can be
+/// waited for.
+const EXIT_SEEN: Duration = Duration::from_millis(100);
 /// How long `/healthz` may fail (not 200, or not `ok`) without a break
 /// during the gateway's stage before it fails the stage. A hub whose runner
 /// is just past its stall limit says 503 for a poll or two and moves again:
@@ -3612,6 +3616,12 @@ impl Watchdog {
                             std::thread::sleep(Duration::from_millis(20));
                             continue;
                         }
+                        // A replacement started before the hub was through
+                        // (the old gateway exited while it was held, or none
+                        // ran): however this stage ends, a rollback stops it.
+                        if said.as_ref().is_some_and(|h| matches!(GatewayUpgrade::of(h), GatewayUpgrade::Starting | GatewayUpgrade::Degraded)) {
+                            self.gateway_replaced.store(true, Ordering::SeqCst);
+                        }
                         let first = probe.failing_since.is_none();
                         match probe.hear(said.as_ref(), heard) {
                             None => {
@@ -3624,10 +3634,6 @@ impl Watchdog {
                                 on_passed(same);
                             }
                             Some(Ok(GatewayUpgrade::Degraded)) => {
-                                // A replacement started before the hub was
-                                // through (no `pending.json` stage held it)
-                                // and is in trouble.
-                                self.gateway_replaced.store(true, Ordering::SeqCst);
                                 let _ = child.kill();
                                 let _ = child.wait();
                                 break Ended::Unhealthy { said: degraded_said() };
@@ -3635,9 +3641,6 @@ impl Watchdog {
                             Some(Ok(waiting)) => {
                                 if to_gateway() {
                                     eprintln!("pill-watchdog: the hub is through its probation; its gateway is {}, and is replaced on probation now", waiting.word());
-                                    if waiting == GatewayUpgrade::Starting {
-                                        self.gateway_replaced.store(true, Ordering::SeqCst);
-                                    }
                                     gate = Some(GatewayProbe::new(waiting));
                                 } else {
                                     eprintln!("pill-watchdog: the hub is through its probation; its gateway ({}) is replaced with no probation of its own", waiting.word());
@@ -3676,10 +3679,17 @@ impl Watchdog {
     /// in either stage of a probation: while it was asked, which may take
     /// seconds, the hub ended (how it did is the verdict, and an exit 75 a
     /// reload), was told to stop, or began to drain. `/healthz` may say it
-    /// drains before its pipe does.
+    /// drains before its pipe does, and give no answer before the hub's exit
+    /// can be seen: that is waited for a moment ([`EXIT_SEEN`]).
     fn not_judged(&self, child: &mut Child, health: Option<&Value>) -> bool {
-        stopping()
-            || matches!(child.try_wait(), Ok(Some(_)))
+        let until = Instant::now() + EXIT_SEEN;
+        let mut exited = matches!(child.try_wait(), Ok(Some(_)));
+        while !exited && health.is_none() && !stopping() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(2));
+            exited = matches!(child.try_wait(), Ok(Some(_)));
+        }
+        exited
+            || stopping()
             || health.is_some_and(|h| h["phase"] == "draining")
             || self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).phase != "healthy"
     }
@@ -4381,10 +4391,10 @@ impl Watchdog {
                         self.keep_held(&p.to, file.as_ref());
                     }
                     // A gateway the hub started from the new program before
-                    // it was through (`degraded` on the hub's own stage)
-                    // counts as one the gateway's stage started: the
-                    // rollback's marker keeps it, so a rollback a stop cuts
-                    // short and the next start finishes stops it too.
+                    // it was through (`starting` or `degraded` on the hub's
+                    // own stage) counts as one the gateway's stage started:
+                    // the rollback's marker keeps it, so a rollback a stop
+                    // cuts short and the next start finishes stops it too.
                     p.gateway_entered |= self.gateway_replaced.load(Ordering::SeqCst);
                     self.roll_back(&p, &ended.why());
                     if p.gateway_entered {

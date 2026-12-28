@@ -52,6 +52,13 @@ reload = [False]
 def on_hup(*_):
     reload[0] = True
 signal.signal(signal.SIGHUP, on_hup)
+# A stop, passed on by the watchdog: only the mode that is asked to stop
+# while `/healthz` is being asked drains for it, the others end at once.
+stop = [False]
+def on_term(*_):
+    stop[0] = True
+if MODE == "hub_stops":
+    signal.signal(signal.SIGTERM, on_term)
 listener = socket.socket(fileno=int(os.environ["PILL_HUB_CLIENTS_FD"]))
 say(phase="booting", part="record")
 if VERSION != "0.1.0":
@@ -89,6 +96,10 @@ def gateway():
         return None
     if GW == "none":
         return "none"
+    # The old gateway was gone before this hub looked: the new one is started
+    # in the hub's own stage, and never says hello.
+    if GW == "early":
+        return "starting"
     now = stage()
     if now != seen[0]:
         seen[0] = now
@@ -118,6 +129,9 @@ starts = 0
 again = os.path.exists(os.path.join(data, "said-503"))
 # How long `/healthz` says it drains before the pipe does.
 LAG_S = 1.2 if MODE == "hub_hup" else 0.3
+# Past the grace (as long as the probation, 0.6 s) by the time it returns.
+def outlast_the_grace():
+    time.sleep(1.0)
 # Ends at once with `code`, asked but not answered: the connection stays open
 # for `hold` seconds more, so the watchdog is still asking when it has ended.
 def die_asked(code, hold):
@@ -171,9 +185,27 @@ while True:
             # The runner stalled at the end of the hub's own stage, for two
             # answers or for good, or in the gateway's: for a moment, or for
             # good.
-            own = MODE in ("hub_stalled", "hub_exits", "hub_dies") or MODE == "hub_grazed" and failed < 2 or MODE in ("hub_hup", "hub_restarts") and not again
+            own = MODE in ("hub_stalled", "hub_exits", "hub_dies", "hub_closes", "hub_stops") or MODE == "hub_grazed" and failed < 2 or MODE in ("hub_hup", "hub_restarts", "hub_drains") and not again
             if own and failed == 1 and MODE in ("hub_dies", "hub_restarts"):
                 die_asked(3 if MODE == "hub_dies" else 75, 1.0)
+            if own and failed == 1 and MODE == "hub_closes":
+                # Its connection ends a moment before it does.
+                outlast_the_grace()
+                conn.close(); time.sleep(0.01); os._exit(3)
+            if own and failed == 1 and MODE == "hub_drains":
+                # The pipe alone says it drains: this is never answered.
+                say(phase="draining"); outlast_the_grace()
+                conn.close(); time.sleep(0.7); os._exit(75)
+            if own and failed == 1 and MODE == "hub_stops":
+                # Told to stop while it is asked, which is never answered; the
+                # pipe says healthy still. It takes a while to stop.
+                open(os.path.join(data, "asked"), "w").close()
+                until = time.time() + 20
+                while not stop[0] and time.time() < until:
+                    time.sleep(0.01)
+                outlast_the_grace()
+                conn.close(); time.sleep(0.7)
+                open(os.path.join(data, "stopped-whole"), "w").close(); os._exit(0)
             if MODE == "gateway_dies" and g == "starting":
                 starts += 1
                 if starts == 2:
@@ -532,6 +564,46 @@ fn a_hub_that_exits_while_healthz_is_being_asked_is_said_to_have_exited() {
     assert_eq!(lane.read("gateway-stopped"), "");
 }
 
+/// (b''') So is one whose connection closes a moment before its exit can be
+/// seen.
+#[test]
+fn a_hub_whose_connection_closes_just_before_it_exits_is_said_to_have_exited() {
+    let lane = Lane::start("hub-closes", "hub_closes", "slow", 0.3, &[]);
+    lane.ask_swap();
+    lane.rolled_back("it exited (3) before it was healthy");
+    assert_eq!(lane.read("said-503"), "x", "{}", lane.log());
+    assert_eq!(lane.read("gateway-stopped"), "");
+}
+
+/// (b''') One whose new gateway is started already (none ran when it looked),
+/// and whose `/healthz` keeps failing, is rolled back with that gateway
+/// stopped.
+#[test]
+fn a_gateway_started_in_the_hubs_own_stage_is_stopped_when_that_stage_fails() {
+    let lane = Lane::start("hub-stalled-early", "hub_stalled", "early", 0.3, &[]);
+    lane.ask_swap();
+    lane.rolled_back("/healthz said {");
+    let detail = pill_watchdog::rollback_detail(&lane.last(Duration::ZERO)).unwrap_or_default();
+    assert!(detail.contains("gateway_upgrade starting"), "{detail}");
+    assert!(!lane.log().contains("replaced on probation"), "the gateway's stage was entered\n{}", lane.log());
+    assert_eq!(lane.read("gateway-stopped"), "0.1.0\n");
+}
+
+/// (b''') The watchdog told to stop while `/healthz` is being asked there:
+/// the hub is left to stop in its own time, not killed for an answer that
+/// never came, and its probation is still to be gone through.
+#[test]
+fn a_stop_while_healthz_is_being_asked_leaves_the_hub_to_stop() {
+    let mut lane = Lane::start("hub-stops", "hub_stops", "slow", 0.3, &[]);
+    lane.ask_swap();
+    lane.until("/healthz asked again", Duration::from_secs(20), || lane.data.join("asked").exists());
+    lane.stop();
+    assert!(lane.data.join("stopped-whole").exists(), "the hub was killed as it stopped\n{}", lane.log());
+    assert!(!lane.log().contains("probation failed"), "{}", lane.log());
+    assert_eq!(lane.pending_stage().as_deref(), Some("hub"));
+    assert!(!lane.data.join("upgrade/last.json").exists(), "{}", lane.log());
+}
+
 /// (b''') One that exits 75 there has reloaded: no rollback, and the hub that
 /// starts for it goes through the probation again.
 #[test]
@@ -544,6 +616,13 @@ fn a_hub_that_restarts_while_healthz_is_being_asked_is_a_reload() {
 #[test]
 fn a_sighup_to_the_hub_itself_at_the_end_of_its_probation_is_a_reload() {
     reloaded_at_the_end_of_its_probation("hub-hup", "hub_hup");
+}
+
+/// (b''') And one whose pipe alone says it drains while `/healthz` is being
+/// asked, which then says nothing.
+#[test]
+fn a_hub_whose_pipe_says_it_drains_while_healthz_is_being_asked_is_a_reload() {
+    reloaded_at_the_end_of_its_probation("hub-drains", "hub_drains");
 }
 
 fn reloaded_at_the_end_of_its_probation(name: &str, mode: &str) {
