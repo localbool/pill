@@ -1006,9 +1006,12 @@ const POLICIES = {
       if (!has(m.runtime?.blocked_subcommands, words)) err(`Your Browser must block ${JSON.stringify(words)}: it names every profile's sessions`);
       for (const prefix of readOnly) if (words.every((word, i) => prefix[i] === word)) err(`Read-only may not run ${JSON.stringify(prefix)}: it names every profile's sessions`);
     }
+    // One recording for the machine, and `record stop` names no browser or
+    // session: both are blocked until upstream tells them apart.
+    if (!has(m.runtime?.blocked_subcommands, ['record'])) err('Your Browser must block ["record"]: record stop ends any profile\'s recording and is given its trace');
     if (m.profiles?.session_scope_env !== 'BSK_SCOPE') err('Your Browser keeps each profile\'s sessions under its own name: profiles.session_scope_env BSK_SCOPE');
     const bound = (m.profiles?.arg_bindings ?? []).map((b) => [b.subcommand.join(' '), b.flag, b.field, b.unless_flag ?? null]);
-    const binds = [['session start', null], ['open', null], ['record start', null], ['recipe run', '--session'], ...['status', 'stop', 'save', 'list', 'discard'].map((sub) => [`video ${sub}`, null])].map(([sub, unless]) => [sub, '--browser', 'browser_id', unless]);
+    const binds = [['session start', null], ['open', null], ['recipe run', '--session'], ...['status', 'stop', 'save', 'list', 'discard'].map((sub) => [`video ${sub}`, null])].map(([sub, unless]) => [sub, '--browser', 'browser_id', unless]);
     if (!deepEqual(bound, binds)) err(`Your Browser binds the profile's browser_id to --browser on every command that picks one: ${binds.map(([sub]) => sub).join(', ')}`);
     if (m.auth?.flow !== 'extension_pair') err('Your Browser signs in with extension_pair');
     const stores = Object.fromEntries((m.auth?.extension_pair?.stores ?? []).map((s) => [s.browser, s.url]));
@@ -5345,9 +5348,11 @@ async function selfTest() {
       ['ledger', 'must block ["ledger"]', unblock('ledger')],
       ['ledger blocked in part', 'must block ["ledger"]', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.map((p) => (p[0] === 'ledger' ? ['ledger', 'status'] : p)); }],
       ['Read-only ledger status', 'Read-only may not run ["ledger","status"]', (m) => { m.runtime.tier_subcommands.read_only.push(['ledger', 'status']); }],
+      ['record', 'must block ["record"]', unblock('record')],
+      ...['start', 'stop'].map((sub) => [`only record ${sub} blocked`, 'must block ["record"]', (m) => { m.runtime.blocked_subcommands = m.runtime.blocked_subcommands.map((p) => (p[0] === 'record' ? ['record', sub] : p)); }]),
       ['one scope for every profile', 'session_scope_env BSK_SCOPE', (m) => { delete m.profiles.session_scope_env; }],
       ['a video command left unbound', 'on every command that picks one', (m) => { m.profiles.arg_bindings = m.profiles.arg_bindings.filter((b) => b.subcommand.join(' ') !== 'video list'); }],
-      ...['open', 'record'].map((word) => [`${word}'s binding let go by a flag`, 'on every command that picks one', (m) => { m.profiles.arg_bindings.find((b) => b.subcommand[0] === word).unless_flag = '--session'; }]),
+      ["open's binding let go by a flag", 'on every command that picks one', (m) => { m.profiles.arg_bindings.find((b) => b.subcommand[0] === 'open').unless_flag = '--session'; }],
       ...['eval', 'js', 'back', 'forward', 'scroll', 'browser'].map((word) => [`Read-only ${word}`, `Read-only may not run ["${word}"]`, (m) => { m.runtime.tier_subcommands.read_only.push([word]); }]),
     ]) {
       const m = JSON.parse(JSON.stringify(shipped));

@@ -959,8 +959,8 @@ and the value a plain id (letters, digits, `.`, `_`, `:`, `-`), never a
 secret. `unless_flag` leaves the binding out when the caller gives that
 flag a value (`"unless_flag": "--session"`: a session it names already has
 its browser); one given none (`--session=`, `--session ""`) names nothing,
-so the argument is still bound, and so does the flag in another case
-(`--SESSION`). Leave `unless_flag` out where the CLI takes both flags and
+so the argument is still bound, and it stays bound for the flag in another
+case (`--SESSION`). Leave `unless_flag` out where the CLI takes both flags and
 checks one against the other, as `bsk open` does: the call is then held to
 the profile's value too. A profile with no value kept is refused a
 call that would be bound. At most 16. The host's own setup steps are never

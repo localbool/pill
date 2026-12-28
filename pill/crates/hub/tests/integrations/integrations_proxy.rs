@@ -1807,7 +1807,7 @@ async fn a_threads_browser_calls_keep_to_the_profile_they_name() {
             assert_eq!(w.result(&call).await.error, None);
         }
     }
-    for args in [&["snapshot", "--scope", "pill.dev.pill.your-browser.chrome"][..], &["close", "--all"], &["status", "--json"], &["ledger", "status"]] {
+    for args in [&["snapshot", "--scope", "pill.dev.pill.your-browser.chrome"][..], &["close", "--all"], &["status", "--json"], &["ledger", "status"], &["record", "start"], &["record", "stop"]] {
         assert!(w.refused(EXEC_TOOL, json!({ "integration": "your-browser", "profile": "brave", "args": args })).await.contains("blocked"), "{args:?}");
     }
 }

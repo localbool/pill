@@ -13997,7 +13997,7 @@ pub(crate) mod tests {
         let mut row = with_values(7, "your-browser", None, &[("browser_id", "b-2"), ("browser_app", "Google Chrome"), ("browser_name", "Chrome 2")]);
         row.slug = "chrome-2".into();
         let run = plan_profile(&browser, Some(&row), plan_run(&browser, "chrome-2", &v(&["session", "start", "--json"])).unwrap()).unwrap();
-        assert_eq!(run.arg_bindings.len(), 9, "session start, open, record start, recipe run and five of video: {:?}", run.arg_bindings);
+        assert_eq!(run.arg_bindings.len(), 8, "session start, open, recipe run and five of video: {:?}", run.arg_bindings);
         assert_eq!(run.arg_bindings[0], ArgBinding { subcommand: v(&["session", "start"]), flag: "--browser".into(), value: "b-2".into(), unless_flag: None });
         assert_eq!(pill_proto::integrations_exec::bind_args(&run.arg_bindings, &run.prefix_args, &run.fixed_args, &run.argv).unwrap(), v(&["session", "start", "--browser", "b-2", "--json"]));
         // A caller's own `--browser` is refused when planned.
@@ -14021,7 +14021,7 @@ pub(crate) mod tests {
         // browser: a call that would be bound is refused, never run on
         // whichever browser is online; one that is not bound runs.
         let old = plan_profile(&browser, Some(&profile(8, "Old")), plan_setup(&browser, "old").unwrap()).unwrap();
-        assert!(old.arg_bindings.iter().all(|b| b.value.is_empty()) && old.arg_bindings.len() == 9);
+        assert!(old.arg_bindings.iter().all(|b| b.value.is_empty()) && old.arg_bindings.len() == 8);
         for picks in [&["video", "list"][..], &["open", "--session=", "x"], &["open", "--session", "s-1", "x"]] {
             assert!(bound_args(&old, &v(picks)).is_err(), "{picks:?}");
         }
@@ -14060,7 +14060,7 @@ pub(crate) mod tests {
             assert_eq!(scope(&plan_setup(&browser, profile).unwrap()), format!("pill.dev.pill.your-browser.{profile}"), "its owner's test too");
         }
         assert_eq!(names.len(), 4, "no two threads or profiles share one: {names:?}");
-        for argv in [&["snapshot", "--scope", "pill.dev.pill.your-browser.chrome"][..], &["--scope=default", "read"], &["close", "--all"], &["session", "stop", "--all"], &["status", "--json"], &["session", "list"], &["logs"], &["ledger", "status"], &["--json", "ledger", "status"], &["ledger", "resolve", "--operation-id", "op-1"]] {
+        for argv in [&["snapshot", "--scope", "pill.dev.pill.your-browser.chrome"][..], &["--scope=default", "read"], &["close", "--all"], &["session", "stop", "--all"], &["status", "--json"], &["session", "list"], &["logs"], &["ledger", "status"], &["--json", "ledger", "status"], &["ledger", "resolve", "--operation-id", "op-1"], &["record", "start"], &["record", "stop"], &["--json", "record", "stop"]] {
             assert!(plan_run(&browser, "chrome-2", &v(argv)).unwrap_err().contains("blocked"), "{argv:?}");
         }
         // One with no such service is told no name.

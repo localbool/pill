@@ -633,8 +633,8 @@ fn your_browser_binds_each_profiles_own_browser_and_keeps_callers_from_another()
     let browser = IntegrationManifest::from_json(&your_browser_text()).expect("it reads");
     assert_eq!(browser.check(None, true), Ok(()));
     let spec = browser.profile_spec();
-    // Every command that picks a browser at `cli-v0.7.1` picks the
-    // profile's; `recipe run`, which takes a session or a browser and never
+    // Every command an agent may run that picks a browser at `cli-v0.7.1`
+    // picks the profile's; `recipe run`, which takes a session or a browser and never
     // both, leaves it out for a session.
     let bound: Vec<(Vec<String>, Option<String>)> = spec.arg_bindings.iter().map(|b| (b.subcommand.clone(), b.unless_flag.clone())).collect();
     let words = |w: &[&str]| w.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
@@ -643,7 +643,6 @@ fn your_browser_binds_each_profiles_own_browser_and_keeps_callers_from_another()
         vec![
             (words(&["session", "start"]), None),
             (words(&["open"]), None),
-            (words(&["record", "start"]), None),
             (words(&["recipe", "run"]), Some("--session".to_owned())),
             (words(&["video", "status"]), None),
             (words(&["video", "stop"]), None),
@@ -659,7 +658,6 @@ fn your_browser_binds_each_profiles_own_browser_and_keeps_callers_from_another()
         (words(&["open", "https://x.example"]), words(&["open", "--browser", "b-2", "https://x.example"])),
         // `bsk` refuses a session in another browser than the one named.
         (words(&["open", "--session", "s-1", "https://x.example"]), words(&["open", "--browser", "b-2", "--session", "s-1", "https://x.example"])),
-        (words(&["record", "start"]), words(&["record", "start", "--browser", "b-2"])),
         (words(&["recipe", "run", "login"]), words(&["recipe", "run", "--browser", "b-2", "login"])),
         (words(&["recipe", "run", "login", "--session=s-1"]), words(&["recipe", "run", "login", "--session=s-1"])),
         (words(&["tab", "list"]), words(&["tab", "list"])),
@@ -678,8 +676,9 @@ fn your_browser_binds_each_profiles_own_browser_and_keeps_callers_from_another()
         assert_eq!(bind_args(&bindings, &[], &[], &call).unwrap(), ran, "{call:?}");
     }
     // No call reaches every browser's sessions, nor the stdio MCP server,
-    // nor the service's log or ledger, which name each session it runs.
-    for call in [&["session", "list"][..], &["mcp"], &["--json", "session", "list"], &["logs"], &["logs", "-f"], &["ledger"], &["ledger", "status"], &["--json", "ledger", "status"], &["ledger", "resolve", "--operation-id", "op-1"]] {
+    // nor the service's log or ledger, which name each session it runs, nor
+    // the machine's one recording, which `record stop` ends whoever began it.
+    for call in [&["session", "list"][..], &["mcp"], &["--json", "session", "list"], &["logs"], &["logs", "-f"], &["ledger"], &["ledger", "status"], &["--json", "ledger", "status"], &["ledger", "resolve", "--operation-id", "op-1"], &["record", "start"], &["record", "stop"], &["--json", "record", "stop"], &["record", "--json", "start", "--url", "https://x.example"]] {
         let call = words(call);
         assert!(pill_plugin::runner::check_blocked_subcommands(&browser, &call).is_err(), "{call:?}");
     }
