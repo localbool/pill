@@ -8316,7 +8316,7 @@ fn your_files_to_come() -> YourFiles {
     s.w.ok(Actor::Hub, Command::HubChannelReceived(r));
     let request = requests(&s.w).remove(0).id;
     s.w.ok(s.w.member(), Command::AssistantContactAddOwnerLine(OwnerLineAdd { line: "telegram".into(), handle: "@alex_r".into() }));
-    let phone = made(&s.w.ok(s.w.member(), Command::DevicePair(DevicePair { id: None, name: "A phone".into(), public_key: format!("sha256:{}", "5d".repeat(32)) })));
+    let phone = made(&s.w.ok(s.w.member(), Command::DevicePair(DevicePair { id: None, name: "A phone".into(), public_key: format!("sha256:{}", "5d".repeat(32)), node: None })));
     let mut yours = YourFiles { s, mine, request, phone: Shown::Device(phone), landed: 0 };
     for message in yours.row().queued {
         yours.s.w.hub(Command::HubQueuedSent(QueuedOne { thread: yours.mine.clone(), message: message.id })).unwrap();

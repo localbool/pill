@@ -744,6 +744,12 @@ pub struct Device {
     /// never kept true in the record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connected: bool,
+    /// The machine it runs on, where that is a node of the workspace's: said
+    /// as it was paired, or since (`device.set_node`), never guessed from a
+    /// name. While it is linked the hub tells the device as connected when
+    /// either is, and last seen when the later of the two was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
     #[serde(default)]
     pub revoked: bool,
     /// Its push registration, as the record shows it: never its token nor

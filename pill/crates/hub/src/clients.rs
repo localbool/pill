@@ -877,6 +877,10 @@ pub struct Lines {
     /// Whether this hub offers the card they are opened from
     /// ([`Lines::offer_verifications`]): not until it is said.
     verifies: Arc<std::sync::atomic::AtomicBool>,
+    /// The nodes: a device linked to a machine is told by both
+    /// ([`Lines::set_nodes`]). Never asked with `inner` held, nor these
+    /// lines with a lock of theirs.
+    nodes: Arc<std::sync::OnceLock<crate::nodes::WeakNodes>>,
     /// Tests' stand-in lines while no feed is up: each its member, its
     /// device and the notification frames it was sent.
     #[cfg(test)]
@@ -1451,19 +1455,34 @@ impl Lines {
         let _ = self.record.set(record);
     }
 
+    /// The machines devices are linked to (`Device::node`), asked how each
+    /// stands from now on. Held weakly: the nodes hold these lines.
+    pub fn set_nodes(&self, nodes: &crate::nodes::Nodes) {
+        let _ = self.nodes.set(nodes.downgrade());
+    }
+
+    fn nodes(&self) -> Option<crate::nodes::Nodes> {
+        self.nodes.get().and_then(crate::nodes::WeakNodes::upgrade)
+    }
+
     /// Says again of every device that was ever seen how it stands. A screen
     /// keeps the rows it was sent, a device's `connected` among them, and
     /// coming back is sent only what the record changed since: a leave that
     /// was never written (the hub killed, or stopped before a slow line
     /// ended; the record frozen for a move's copy) would have it show a
     /// device that is gone as active now, for good. Each one's row moves
-    /// with the time it has, never a later one than it was seen at.
+    /// with the time it has, never a later one than it was seen at: its own,
+    /// not its machine's, which is said again beside it
+    /// ([`crate::nodes::Nodes::say_again`]).
     pub async fn say_again(&self) {
         let Some(record) = self.record.get() else { return };
         let devices = match record.read(|store| store.all::<Device>()).await {
             Ok(devices) => devices,
             Err(err) => return eprintln!("pill-hub: which devices are connected was not said again: {err}"),
         };
+        if let Some(nodes) = self.nodes() {
+            nodes.say_again(record, &devices).await;
+        }
         for device in devices.into_iter().filter(|device| !device.revoked) {
             let Some(at) = device.last_seen.max(self.standing(&device.id).1) else { continue };
             let id = format!("device-seen:{}", self.held().ids.ulid(record.now()));
@@ -1581,7 +1600,8 @@ impl Lines {
 
     /// A row as a reader is to see it: a device's says whether it is
     /// connected now, and when it was last seen where that is newer than
-    /// the record's. Any other row is as it was.
+    /// the record's, by the machine it is linked to as by itself. Any other
+    /// row is as it was.
     pub fn current(&self, row: AnyRow) -> AnyRow {
         match row {
             AnyRow::Device(device) => AnyRow::Device(self.current_device(device)),
@@ -1593,7 +1613,7 @@ impl Lines {
     /// has it, never connected, though its line may take a moment to close.
     pub fn current_device(&self, mut device: Device) -> Device {
         if !device.revoked {
-            let (connected, seen) = self.standing(&device.id);
+            let (connected, seen) = self.standing_with_node(&device.id, device.node.as_ref());
             device.connected = connected;
             device.last_seen = device.last_seen.max(seen);
         }
@@ -1606,6 +1626,16 @@ impl Lines {
     pub fn standing(&self, device: &DeviceId) -> (bool, Option<Millis>) {
         let open = self.held();
         (open.connected(device), open.seen.get(device).map(|seen| seen.at))
+    }
+
+    /// [`Lines::standing`] of a device linked to `node`, as every reader is
+    /// told it: connected when either is, and last seen when the later of
+    /// the two was.
+    pub fn standing_with_node(&self, device: &DeviceId, node: Option<&pill_proto::NodeId>) -> (bool, Option<Millis>) {
+        let (connected, seen) = self.standing(device);
+        let Some((nodes, node)) = self.nodes().zip(node) else { return (connected, seen) };
+        let (node_connected, node_seen) = nodes.standing(node);
+        (connected || node_connected, seen.max(node_seen))
     }
 
     /// Closes every line of a device, saying why: the feed sends each
@@ -2603,6 +2633,7 @@ mod who_tests {
             connected: false,
             revoked,
             push: None,
+            node: None,
             rev: Revision::ZERO,
             created_rev: Revision::ZERO,
         }
@@ -2698,7 +2729,7 @@ mod who_tests {
         let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
         let (record, owner, _transcripts) = workspace(&dir);
         let as_owner = |id: &str, command: Command| Envelope::new(id.to_owned(), Actor::Member { member: owner.clone() }, command);
-        let pair = DevicePair { id: None, name: "A phone".into(), public_key: crate::keys::digest("the-phones-token") };
+        let pair = DevicePair { id: None, name: "A phone".into(), public_key: crate::keys::digest("the-phones-token"), node: None };
         let phone = match record.apply(as_owner("pair", Command::DevicePair(pair))).await.unwrap().output {
             Output::Created { row } => DeviceId::parse(&row.id).unwrap(),
             other => panic!("{other:?}"),

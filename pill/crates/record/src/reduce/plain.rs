@@ -170,6 +170,7 @@ const TITLES: &[(&str, &str, &str)] = &[
     ("source.rescan", "Read a folder of past sessions again", ""),
     ("device.pair_link", "Make a link to pair a device", ""),
     ("device.rename", "Rename the device {}", "a device"),
+    ("device.set_node", "Change which machine the device {} runs on", "a device"),
     ("device.revoke", "Revoke the device {}", "a device"),
     ("node.join_token", "Make a token for a machine to join", ""),
     ("agent_node.attach", "Attach the server {} for agents to manage", "a new server"),

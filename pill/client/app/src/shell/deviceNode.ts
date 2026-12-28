@@ -1,0 +1,70 @@
+// The desktop app's own screen, linked to the machine it runs on (`Device.node`, `device.set_node`), so its hub tells the
+// two as one: active while either is. The shell pairs a new one so; this links one paired before it did, once. Never
+// again after: a link its member took away stays away. Fetched as the app starts, by the desktop app alone (`App.tsx`).
+
+import { createEffect, createRoot, runWithOwner } from "solid-js";
+import type { Row } from "@pill/sync";
+import { deviceNodeOffered } from "../features";
+import { hereMachine } from "../settings/integrations/api";
+import { selfDevice } from "../settings/deviceState";
+import { send, useRow } from "../sync";
+import { str } from "../ui";
+import { desktopMode } from "./workspace";
+
+/** Where this device keeps that its link to a machine was made, or asked for, before. */
+export const triedKey = (device: string, node: string): string => `pill.device-node.${device}.${node}`;
+
+/**
+ * What to do of this screen's link to the machine it is on: `link` it; `keep` that it was linked, so it is never linked
+ * again by itself; or nothing (either is not known yet or has no access, a sandbox, or it was tried before).
+ */
+export function linkStep(device: Row | null | undefined, node: Row | null | undefined, tried: boolean): "link" | "keep" | "" {
+  if (tried || !device || device.revoked) return "";
+  if (str(device.node)) return "keep";
+  return node && !node.revoked && !node.sandbox ? "link" : "";
+}
+
+const tried = (key: string): boolean => {
+  try {
+    return localStorage.getItem(key) !== null;
+  } catch {
+    // Where nothing can be kept, nothing is linked by itself: it could not be known to be the first time.
+    return true;
+  }
+};
+const keep = (key: string): void => {
+  try {
+    localStorage.setItem(key, "1");
+  } catch {}
+};
+
+let following = false;
+/** Follows this screen's device and its machine for as long as the page lasts, and links the two once. */
+export function linkThisDevice(): void {
+  const here = hereMachine();
+  // Connected to another device's Pill, the machine is that hub's to know, and its member's to say.
+  if (following || !here || desktopMode() !== "local") return;
+  following = true;
+  runWithOwner(null, () =>
+    createRoot(() => {
+      const self = () => (deviceNodeOffered() ? selfDevice() : "");
+      const device = useRow("device", self);
+      const node = useRow("node", () => (self() ? here : ""));
+      const asked = new Set<string>();
+      createEffect(
+        () => {
+          const id = self();
+          const key = id ? triedKey(id, here) : "";
+          return { id, key, step: id && device()?.id === id ? linkStep(device(), node(), asked.has(key) || tried(key)) : "" };
+        },
+        ({ id, key, step }) => {
+          if (!step) return;
+          if (step === "keep") return keep(key);
+          asked.add(key);
+          // Answered, whichever way, it is not asked again; one whose answer was lost is, at the next start.
+          send("device.set_node", { device: id, node: here }).answer.then(() => keep(key), () => undefined);
+        },
+      );
+    }),
+  );
+}

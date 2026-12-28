@@ -426,6 +426,7 @@ fn nodes_and_devices_are_paired_renamed_and_revoked_by_the_member() {
             id: None,
             name: name.into(),
             public_key: key,
+            node: None,
         })
     };
     // A thread's is asked of the member first.

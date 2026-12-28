@@ -288,10 +288,40 @@ fn short(text: &str) -> String {
     text.trim().chars().take(80).collect()
 }
 
+/// The machine a device may say it runs on: one paired and not revoked,
+/// never a provider's sandbox.
+fn a_devices_machine(ctx: &Ctx, node: Option<&NodeId>) -> R<()> {
+    let Some(id) = node else { return Ok(()) };
+    let node: Node = ctx.need(id.as_str())?;
+    if node.revoked {
+        return invalid(format!("the machine {} is revoked: a device runs on one that is paired", node.name));
+    }
+    if node.sandbox.is_some() {
+        return invalid(format!("{} is a cloud sandbox: a device runs on a machine", node.name));
+    }
+    Ok(())
+}
+
+/// Every device with its access that is linked to `node`, written with
+/// `change`: its row moves, so every screen is sent it again as the hub lays
+/// how it stands over it. Its own time is never touched here.
+fn each_linked_device(ctx: &mut Ctx, node: &NodeId, change: impl Fn(&mut Device)) -> R<()> {
+    for mut device in ctx.list::<Device>("1", &[])? {
+        if !device.revoked && device.node.as_ref() == Some(node) {
+            device.connected = false;
+            change(&mut device);
+            ctx.put(&mut device)?;
+        }
+    }
+    Ok(())
+}
+
 /// A device row, the member's own, paired with the digest of its token.
-pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &str, member: MemberId, about: About<'_>) -> R<Device> {
+/// `node`: the machine it runs on, where it said one.
+pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &str, member: MemberId, about: About<'_>, node: Option<&NodeId>) -> R<Device> {
     digest(public_key, "device's token")?;
     key_free(ctx, public_key)?;
+    a_devices_machine(ctx, node)?;
     let mut row = Device {
         id,
         name: name.trim().to_owned(),
@@ -301,6 +331,7 @@ pub(crate) fn pair_device(ctx: &mut Ctx, id: DeviceId, name: &str, public_key: &
         client: short(about.client),
         last_seen: None,
         connected: false,
+        node: node.cloned(),
         revoked: false,
         push: None,
         rev: Revision::ZERO,
@@ -367,6 +398,8 @@ pub(crate) fn revoke(ctx: &mut Ctx, mut row: Node) -> R<()> {
         }
     }
     ctx.put(&mut row)?;
+    // It says nothing more of the devices that ran on it.
+    each_linked_device(ctx, &row.id, |device| device.node = None)?;
     // The turns it runs are ended by the hub, which is told here which they
     // are and then reports each end.
     let running: Vec<ThreadId> = ctx
@@ -404,7 +437,7 @@ pub(crate) fn device_pair(ctx: &mut Ctx, a: &DevicePair) -> R<Output> {
     named(&a.name, "a device's name")?;
     digest(&a.public_key, "device's token")?;
     let id: DeviceId = ctx.new_id(RowKind::Device, &a.id)?;
-    let row = pair_device(ctx, id, &a.name, &a.public_key, member.clone(), About { os: "", client: "" })?;
+    let row = pair_device(ctx, id, &a.name, &a.public_key, member.clone(), About { os: "", client: "" }, a.node.as_ref())?;
     ctx.emit(
         EventKind::DevicePaired,
         ctx::row_ref(&row),
@@ -432,6 +465,29 @@ pub(crate) fn device_rename(ctx: &mut Ctx, a: &DeviceRename) -> R<Output> {
     Ok(Output::Done)
 }
 
+/// Says which machine a device runs on, or none. A member says it of their
+/// own devices, and of one that names no member; the owner of any.
+pub(crate) fn device_set_node(ctx: &mut Ctx, a: &DeviceSetNode) -> R<Output> {
+    let member = ctx.member("device.set_node")?;
+    let mut row: Device = ctx.need(a.device.as_str())?;
+    if row.member.as_ref().is_some_and(|of| of != &member) && !super::places::is_owner(ctx, &member)? {
+        return not_allowed(format!("{} is another member's device: only they or the owner say which machine it runs on", row.name));
+    }
+    if row.revoked {
+        return invalid(format!("{} is signed out", row.name));
+    }
+    a_devices_machine(ctx, a.node.as_ref())?;
+    if row.node == a.node {
+        return Ok(Output::Skipped { reason: "it is already so".into() });
+    }
+    row.node = a.node.clone();
+    // Laid over the row by the hub as it is read, and never kept.
+    row.connected = false;
+    ctx.put(&mut row)?;
+    ctx.emit(EventKind::DeviceNodeSet, ctx::row_ref(&row), json!({ "node": row.node }));
+    Ok(Output::Done)
+}
+
 /// A device was connected at `a.at`: when it was last seen moves on, never
 /// back. Its event says only that the row moved: the workspace's revision,
 /// which every screen is sent changes by, moves with an event alone.
@@ -448,6 +504,27 @@ pub(crate) fn hub_device_seen(ctx: &mut Ctx, a: &DeviceSeen) -> R<Output> {
     row.connected = false;
     ctx.put(&mut row)?;
     ctx.emit(EventKind::DeviceSeen, ctx::row_ref(&row), json!({}));
+    Ok(Output::Done)
+}
+
+/// A machine was connected at `a.at`: when it was last seen moves on, never
+/// back. As it connects or leaves (`a.force`) every device linked to it is
+/// written too, its own time as it was: screens are sent a device's row only
+/// when it moves, and the hub tells each by its machine as well.
+pub(crate) fn hub_node_seen(ctx: &mut Ctx, a: &NodeSeen) -> R<Output> {
+    let Some(mut row) = ctx.get::<Node>(a.node.as_str())?.filter(|row| !row.revoked && row.sandbox.is_none()) else {
+        return Ok(Output::Skipped { reason: "it is no machine paired".into() });
+    };
+    let next = row.last_seen.map_or(a.at, |prev| prev.max(a.at));
+    if !a.force && row.last_seen == Some(next) {
+        return Ok(Output::Skipped { reason: "it was seen then, or later, already".into() });
+    }
+    row.last_seen = Some(next);
+    ctx.put(&mut row)?;
+    if a.force {
+        each_linked_device(ctx, &row.id, |_| {})?;
+    }
+    ctx.emit(EventKind::NodeSeen, ctx::row_ref(&row), json!({}));
     Ok(Output::Done)
 }
 

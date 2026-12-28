@@ -61,6 +61,14 @@ export function defaultVia(c: ReturnType<typeof connectionOf>): Via {
 /** What a device runs: its system and what it runs in, where it said either. */
 export const runsOf = (d: Row): string => [str(d.os), str(d.client)].filter(Boolean).join(", ");
 
+/**
+ * The machines a device may be said to run on, by name: those with their access, never a cloud sandbox nor a server an
+ * agent made for itself. The one it is linked to (`linked`) stays listed whatever it is.
+ */
+export function linkableMachines(nodes: readonly Row[], linked: string): Row[] {
+  return nodes.filter((n) => str(n.id) === linked || (!n.revoked && !n.sandbox && !n.agent_managed)).sort((a, b) => str(a.name).localeCompare(str(b.name)));
+}
+
 // When devices were last active. `kept`, in each below: whether the hub this screen is on says it keeps that
 // (`hasFeature("device_last_active")`). Where it does not, a row's `connected` and `last_seen` are not read at all: this
 // device may still hold them from a newer hub, and one from before them would never take back either.

@@ -714,7 +714,12 @@ impl Places {
         }
         // An Agent-Managed node detached or revoked: its tunnel is closed.
         match (command, &applied.output) {
-            (Command::AgentNodeDetach(a) | Command::NodeDetachAgentManaged(a), Output::AgentNodeDetached { .. }) => self.agent_nodes.let_go(&self.record, &a.node).await,
+            (Command::AgentNodeDetach(a) | Command::NodeDetachAgentManaged(a), Output::AgentNodeDetached { .. }) => {
+                self.agent_nodes.let_go(&self.record, &a.node).await;
+                if let Some(nodes) = self.nodes.get() {
+                    nodes.forget_seen(&a.node);
+                }
+            }
             (Command::NodeRevoke(a), Output::Done) => self.agent_nodes.let_go(&self.record, &a.node).await,
             _ => {}
         }

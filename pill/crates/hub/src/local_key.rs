@@ -147,7 +147,7 @@ const COMMANDS_OPEN: &[&str] = &[
     // Pairing by a link: `pill`, at the hub's machine, does it with a device
     // paired, by the owner's decision (the socket's own words say what that
     // lets in). A device's token put in by hand is held (`device.pair`).
-    "device.approve_pairing", "device.deny_pairing", "device.pair_link", "device.rename", "device.set_push_meta",
+    "device.approve_pairing", "device.deny_pairing", "device.pair_link", "device.rename", "device.set_node", "device.set_push_meta",
     "dictation.local_model_download", "dictation.local_model_remove", "dictation.set_cleanup", "dictation.vocab_add", "dictation.vocab_import_csv", "dictation.vocab_remove",
     "discussion.create",
     "fleet.update_cancel", "fleet.update_pause", "fleet.update_resume", "fleet.update_start",

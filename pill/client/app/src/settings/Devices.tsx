@@ -12,12 +12,12 @@ import type { Row } from "@pill/sync";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@ui-sdk/solid/collapsible";
-import { hasFeature } from "../features";
+import { deviceNodeOffered, hasFeature } from "../features";
 import { useModel } from "../model";
 import { qrSvg } from "../qr";
-import { asked, read, send, status, useRows, useRowsLoaded } from "../sync";
+import { asked, read, send, status, useRow, useRows, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
-import { Why, uid, useAct } from "./Form";
+import { LWords, Why, uid, useAct } from "./Form";
 import { Cmd, clock, plural, useSecond } from "./Overlay";
 import { makerOf } from "./pairing";
 import { hubWords } from "./AttachPlugin";
@@ -40,7 +40,7 @@ import { signOutThisDevice } from "../shell/leave";
 import { desktopMode } from "../shell/workspace";
 import { DisconnectOther } from "../shell/DisconnectOther";
 import { ConnectedTo } from "./ConnectedTo";
-import { connectionOf, defaultVia, deviceActivityOf, deviceLineOf, deviceSaidAsDate, runsOf, selfDevice, sortDevices } from "./deviceState";
+import { connectionOf, defaultVia, deviceActivityOf, deviceLineOf, deviceSaidAsDate, linkableMachines, runsOf, selfDevice, sortDevices } from "./deviceState";
 import type { Via } from "./deviceState";
 import "../design/r5b-ops.css";
 
@@ -789,7 +789,7 @@ export function devicesIndex(): Array<{ words: string; name: string; path: strin
     { name: "Pair a device", path: ["pair"], words: "pairing link code scan qr add phone tablet sign in tailscale relay pill.link" },
     { name: "Signed in", path: [], words: `devices sessions screens${activityKept() ? " last active" : ""}` },
     { name: "Connections", path: ["connections"], words: "ways to reach your hub this device route address pill.link tailscale local network lan pin hub key trust" },
-    ...deviceNames().map((d) => ({ name: d.name, path: [d.id], words: `${d.runs} rename` })),
+    ...deviceNames().map((d) => ({ name: d.name, path: [d.id], words: `${d.runs} rename${deviceNodeOffered() ? " machine" : ""}` })),
     { name: "Sign out a device", path: [], words: "revoke remove log out" },
   ];
 }
@@ -1087,6 +1087,56 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
   );
 }
 
+/**
+ * "Machine": which of the workspace's machines a device runs on, `None` until one is said. The device's own member, and
+ * the owner, choose it from a sheet; anyone else reads it. Drawn on a hub that keeps it alone, where there is a machine
+ * to choose or one is chosen.
+ */
+function MachineRow(props: { d: Row; mine: boolean }): JSX.Element {
+  const nodes = useRows("node", () => ({ kind: "node", order: [{ field: "name" }] }));
+  const me = useRow("member", () => status()?.member);
+  const { why, busy, act, setWhy } = useAct("Not saved");
+  const [open, setOpen] = createSignal(false);
+  const linked = () => str(props.d.node);
+  const machines = createMemo(() => linkableMachines(nodes(), linked()));
+  const name = () => (linked() ? str(machines().find((n) => str(n.id) === linked())?.name) || "A machine" : "None");
+  const mayChoose = () => props.mine || me()?.role === "owner";
+  const choose = (node: string) => {
+    if (busy()) return;
+    if (node === linked()) return void setOpen(false);
+    void act("device.set_node", { device: str(props.d.id), node: node || null }).then((ok) => ok && setOpen(false));
+  };
+  const value = () => <span class="u-set-v">{name()}</span>;
+  const option = (node: string, label: string, line?: string) => (
+    <li role="none">
+      <button type="button" class="us-row" role="radio" data-machine={node} aria-checked={node === linked() ? "true" : "false"} aria-disabled={busy() ? "true" : undefined} onClick={() => choose(node)}>
+        <LWords name={label} line={line} />
+        <span class="us-row-e">
+          <Ic i="i-check" class="ic s" />
+        </span>
+      </button>
+    </li>
+  );
+  return (
+    <Show when={deviceNodeOffered() && (machines().length > 0 || !!linked())}>
+      <li>
+        <Show when={mayChoose()} fallback={<LRow name="Machine" trail={value()} />}>
+          <LRow name="Machine" trail={value()} chevron onClick={() => (setWhy(""), setOpen(true))} />
+        </Show>
+        <Sheet open={open()} title="Machine" onClose={() => setOpen(false)} initialFocus="[role=radio][aria-checked=true]">
+          <ul class="us-rows us-checks" role="radiogroup" aria-label="Machine" aria-busy={busy() ? "true" : undefined}>
+            {option("", "None")}
+            <For each={machines()} keyed={(n) => str(n.id)}>
+              {(n) => option(str(n().id), str(n().name) || "A machine", str(n().os) || undefined)}
+            </For>
+          </ul>
+          <Why why={why()} />
+        </Sheet>
+      </li>
+    </Show>
+  );
+}
+
 /** A device's page: its name (a text that renames it), its facts, what is kept on this one, and signing it out last. */
 function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
   const d = useDevicesData();
@@ -1153,6 +1203,7 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
                 </li>
               )}
             </Show>
+            <MachineRow d={x()!} mine={own()} />
             <Show when={activityKept()}>
               <li>
                 <LRow name="Last active" second={lastAt()} trail={<LastActive page d={x()!} here={here()} now={now()} />} />

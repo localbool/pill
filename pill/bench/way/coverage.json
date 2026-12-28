@@ -1500,6 +1500,12 @@
       "flat": false,
       "exempt": "Acts on a paired phone or tablet; the isolated world has no paired device to rename or revoke."
     },
+    "device_set_node": {
+      "kind": "command",
+      "core": null,
+      "flat": false,
+      "exempt": "Acts on a paired phone or tablet; the isolated world has no paired device to rename or revoke."
+    },
     "device_set_push_meta": {
       "kind": "command",
       "core": null,

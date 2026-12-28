@@ -974,7 +974,7 @@ pub(crate) fn device_joined(ctx: &mut Ctx, a: &DeviceJoined) -> R<Output> {
         return invalid("this pairing link has no member to pair the device to");
     };
     let about = super::pairing::About { os: &a.os, client: &a.client };
-    let row = super::pairing::pair_device(ctx, id, &a.name, &a.public_key, member, about)?;
+    let row = super::pairing::pair_device(ctx, id, &a.name, &a.public_key, member, about, None)?;
     ctx.emit(EventKind::DeviceJoined, ctx::row_ref(&row), json!({ "name": row.name }));
     Ok(super::created(&row))
 }
@@ -1102,7 +1102,7 @@ pub(crate) fn approve_pairing(ctx: &mut Ctx, a: &OnPairing) -> R<Output> {
     held.device = Some(id.clone());
     ctx.put(&mut row)?;
     let about = super::pairing::About { os: &request.os, client: &request.client };
-    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about)?;
+    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None)?;
     ctx.emit_shown(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id }));
     ctx.emit_shown(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member }));
     Ok(super::created(&device))
@@ -1178,7 +1178,7 @@ fn revoke_joined(ctx: &mut Ctx, joined: &[String]) -> R<()> {
     Ok(())
 }
 
-fn is_owner(ctx: &Ctx, member: &MemberId) -> R<bool> {
+pub(super) fn is_owner(ctx: &Ctx, member: &MemberId) -> R<bool> {
     Ok(ctx.get::<Member>(member.as_str())?.is_some_and(|m| m.role == MemberRole::Owner && !m.revoked))
 }
 
@@ -1220,7 +1220,7 @@ fn review_approved(ctx: &mut Ctx, mut row: Workspace, enrollment: EnrollmentId, 
     row.pairing_requests.push(request.clone());
     ctx.put(&mut row)?;
     let about = super::pairing::About { os: &request.os, client: &request.client };
-    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about)?;
+    let device = super::pairing::pair_device(ctx, id, &request.name, &request.public_key, member.clone(), about, None)?;
     ctx.emit(EventKind::PairingRequested, ctx::row_ref(&row), json!({ "request": request.id, "enrollment": enrollment, "name": request.name, "os": request.os, "client": request.client, "expires_at": request.expires_at, "review": true }));
     ctx.emit(EventKind::DeviceJoined, ctx::row_ref(&device), json!({ "name": device.name, "request": request.id, "review": true }));
     ctx.emit(EventKind::PairingApproved, ctx::row_ref(&row), json!({ "request": request.id, "device": device.id, "by": member, "review": true }));

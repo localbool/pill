@@ -473,7 +473,15 @@ fn sign_in_with(data: &Path, store: Option<&dyn TokenStore>, programs: &Programs
         return Err(unlock(unread));
     }
     crate::device_token::ready(data, store).map_err(unlock)?;
-    let paired = run_once(&programs.hub, &["device", &machine_name()], env, data).and_then(|out| read_token(&out).ok_or_else(|| "pill-hub device printed no token".to_owned()));
+    let name = machine_name();
+    let pair = |more: &[&str]| run_once(&programs.hub, &[&["device", name.as_str()], more].concat(), env, data).and_then(|out| read_token(&out).ok_or_else(|| "pill-hub device printed no token".to_owned()));
+    // Linked to this computer's node, where the hub has said which it is, so
+    // the two are told as one: active while either is. A node the hub no
+    // longer takes never keeps this computer from signing in.
+    let paired = match crate::host_proof::read_local_node_id(data) {
+        Some(node) => pair(&["--node", &node]).or_else(|_| pair(&[])),
+        None => pair(&[]),
+    };
     match (paired, kept.token) {
         (Ok(token), _) => {
             // Tried just now, so this is rare (a full disk, a store locked
@@ -1010,16 +1018,22 @@ mod tests {
     }
 
     /// A stand-in `pill-hub` for [`sign_in`]: `get rows` answers `rows`,
-    /// `device` answers `device`, each run noted in `ran`.
+    /// `device` answers `device`, each run noted in `ran`, its words whole in
+    /// `words`.
     #[cfg(unix)]
     fn stand_in_hub(name: &str, rows: &str, device: &str) -> (PathBuf, Programs) {
         let dir = std::env::temp_dir().join(format!("pill-desktop-sign-in-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let hub = dir.join("pill-hub");
-        let script = format!("#!/bin/sh\necho \"$1\" >>'{}/ran'\ncase \"$1\" in get) echo '{rows}' ;; device) echo '{device}'; case '{device}' in *'\"ok\":false'*) exit 1 ;; esac ;; esac\n", dir.display());
+        let script = format!("#!/bin/sh\necho \"$1\" >>'{0}/ran'\necho \"$*\" >>'{0}/words'\ncase \"$1\" in get) echo '{rows}' ;; device) echo '{device}'; case '{device}' in *'\"ok\":false'*) exit 1 ;; esac ;; esac\n", dir.display());
         crate::test_programs::write_program(&hub, &script);
         (dir.clone(), Programs { hub, node: None, gateway: None, watchdog: None, app: None, plugins: None })
+    }
+
+    #[cfg(unix)]
+    fn words(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("words")).unwrap_or_default()
     }
 
     // A folder in the temporary directory is never given a system store
@@ -1039,6 +1053,7 @@ mod tests {
         std::fs::remove_file(dir.join("ran")).unwrap();
         assert_eq!(sign_in(&dir, &programs, &[]).unwrap().as_str(), "ab12");
         assert_eq!(ran(&dir), "get\n");
+        assert!(words(&dir).contains("device ") && !words(&dir).contains("--node"), "no node of this computer's known");
         let _ = std::fs::remove_dir_all(&dir);
         // Every device reset: the one kept is nobody's, a new one is made.
         let (dir, programs) = stand_in_hub("reset", RESET, NEW);
@@ -1057,6 +1072,36 @@ mod tests {
         assert!(why.contains("sign-in was not found") && why.contains("a device is already paired with this hub"), "{why}");
         assert!(!dir.join("device-token").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// This computer is paired as running on its own node, once the hub has
+    /// said which that is; and all the same without it, should the hub not
+    /// take that node.
+    #[cfg(unix)]
+    #[test]
+    fn this_computer_is_paired_as_running_on_its_own_node() {
+        use std::os::unix::fs::PermissionsExt;
+        const NODE: &str = "nod_01M9WRB5Z3M5EAWVSR3GH9H04N";
+        const NEW: &str = r#"{"ok":true,"device":"dev_1","token":"ab12"}"#;
+        for taken in [true, false] {
+            let (dir, programs) = stand_in_hub(&format!("own-node-{taken}"), r#"{"ok":true,"result":[]}"#, NEW);
+            if !taken {
+                let script = format!("#!/bin/sh\necho \"$*\" >>'{0}/words'\ncase \"$1 $*\" in get*) echo '{{\"ok\":true,\"result\":[]}}' ;; *--node*) echo '{{\"ok\":false,\"error\":\"revoked\"}}'; exit 1 ;; *) echo '{NEW}' ;; esac\n", dir.display());
+                crate::test_programs::write_program(&programs.hub, &script);
+            }
+            let id = dir.join("hub/local-node/id");
+            std::fs::create_dir_all(id.parent().unwrap()).unwrap();
+            std::fs::write(&id, NODE).unwrap();
+            std::fs::set_permissions(&id, std::fs::Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(crate::host_proof::read_local_node_id(&dir).as_deref(), Some(NODE));
+            assert_eq!(sign_in(&dir, &programs, &[]).unwrap().as_str(), "ab12");
+            let said = words(&dir);
+            let paired: Vec<&str> = said.lines().filter(|line| line.starts_with("device ")).collect();
+            assert!(paired[0].ends_with(&format!(" --node {NODE}")), "{said}");
+            assert_eq!(paired.len(), if taken { 1 } else { 2 }, "{said}");
+            assert!(taken || !paired[1].contains("--node"), "{said}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     /// A key store nobody unlocks: this computer is not paired with a token

@@ -94,6 +94,9 @@ pub const HISTORY_KEPT: &[EventKind] = &[
     // few minutes, which would push both out of its newest events.
     EventKind::DevicePaired,
     EventKind::DeviceRenamed,
+    // And what a machine was called, for the same reason: one connected
+    // writes `node.seen` as often.
+    EventKind::NodeRenamed,
     // A scope's blanket approval for public card links, turned on or off:
     // rare, and what tells an *Always* given before the member set it
     // himself from one that still counts (the hub's `cards::keep_always`).

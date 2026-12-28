@@ -1627,7 +1627,7 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
         return Err(crate::tools::SNIPPETS_NOT_OFFERED.to_owned());
     }
     let job_by_id = asked.collection == RowCollection::Jobs && asked.id.is_some();
-    let live = HeldLive::of(asked.collection, with);
+    let live = HeldLive::of(asked.collection, with).with_machines(record).await?;
     let answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, live)).await?;
     Ok(rows_answer_said(answer, inferred.is_some(), job_by_id))
 }
@@ -1663,8 +1663,10 @@ enum HeldLive {
     /// Nodes: how each one's update stands, as its `update`.
     Updates(NodeUpdates),
     /// Devices: which are connected now, and when each was last seen, as
-    /// clients are told them ([`crate::clients::Lines::current_device`]).
-    Devices(crate::clients::Lines),
+    /// clients are told them ([`crate::clients::Lines::current_device`]);
+    /// with when each machine one may be linked to was last seen, as the
+    /// record has it: none revoked, nor a sandbox.
+    Devices(crate::clients::Lines, HashMap<pill_proto::NodeId, Option<pill_proto::Millis>>),
     /// The workspace: which secrets' names its policies may tell the caller.
     Names(NamesTold),
 }
@@ -1674,10 +1676,19 @@ impl HeldLive {
     fn of(collection: RowCollection, with: &ReadWith<'_>) -> HeldLive {
         match (collection, with.way) {
             (RowCollection::Nodes, way) => HeldLive::Updates(node_updates(way)),
-            (RowCollection::Devices, Some(way)) => HeldLive::Devices(way.lines.clone()),
+            (RowCollection::Devices, Some(way)) => HeldLive::Devices(way.lines.clone(), HashMap::new()),
             (RowCollection::Workspace, _) => HeldLive::Names(names_told(with)),
             _ => HeldLive::Nothing,
         }
+    }
+
+    /// The machines' own times read from the record, for the devices linked
+    /// to them.
+    async fn with_machines(self, record: &Record) -> Result<HeldLive, String> {
+        let HeldLive::Devices(lines, _) = self else { return Ok(self) };
+        let nodes = record.read(|store| store.all::<pill_proto::Node>()).await.map_err(store_err)?;
+        let machines = nodes.into_iter().filter(|node| !node.revoked && node.sandbox.is_none()).map(|node| (node.id, node.last_seen)).collect();
+        Ok(HeldLive::Devices(lines, machines))
     }
 
     /// Lays it over one row of its collection.
@@ -1692,10 +1703,12 @@ impl HeldLive {
                     row["update"] = update.clone();
                 }
             }
-            HeldLive::Devices(lines) => {
+            HeldLive::Devices(lines, machines) => {
                 // One signed out is as the record has it.
                 let Some(device) = row["id"].as_str().filter(|_| row["revoked"] != true).and_then(|id| pill_proto::DeviceId::parse(id).ok()) else { return };
-                let (connected, seen) = lines.standing(&device);
+                let node = row["node"].as_str().and_then(|id| pill_proto::NodeId::parse(id).ok()).and_then(|id| machines.get_key_value(&id));
+                let (connected, seen) = lines.standing_with_node(&device, node.map(|(id, _)| id));
+                let seen = seen.max(node.and_then(|(_, kept)| *kept));
                 if connected {
                     row["connected"] = json!(true);
                 }

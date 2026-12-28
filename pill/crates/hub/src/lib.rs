@@ -1108,6 +1108,7 @@ impl Hub {
         integrations::sync_catalog_lazy(&record, || way.custom_plugins.for_agents(), &keys).await;
 
         nodes.let_join(record.clone());
+        nodes.seed_seen(&record).await;
         let _ = places.nodes.set(nodes.clone());
 
         stages.enter(phase::Phase::Booting { part: "setup" });
@@ -1329,6 +1330,7 @@ impl Hub {
         nodes.serve_mcp(mcp_hub.clone());
         way.set_mcp(mcp_hub.clone());
         nodes.set_lines(way.lines.clone());
+        way.lines.set_nodes(&nodes);
         files.terminals().set_lines(way.lines.clone());
         files.set_way(Arc::downgrade(&way));
         // Before any machine is on its line: what removed profiles left on those
@@ -2718,6 +2720,8 @@ impl Hub {
                 relay.settle().await;
             }
         }
+        // The machines still connected were seen until now.
+        self.nodes.stopping_seen();
         // Every file stream ticket goes, with no clients' address too: a
         // ticket never outlives the hub that made it. Nor does a download
         // link, and a download under way through the relay stops.
@@ -3377,7 +3381,7 @@ async fn move_pairings(record: &Record, keys: &Keys) {
     }
     for device in devices.iter().filter(|device| !have_devices.iter().any(|row| row.id == device.id)) {
         let actor = pill_proto::Actor::Member { member: device.member.clone() };
-        let pair = DevicePair { id: Some(device.id.clone()), name: device.name.clone(), public_key: device.public_key.clone() };
+        let pair = DevicePair { id: Some(device.id.clone()), name: device.name.clone(), public_key: device.public_key.clone(), node: None };
         apply(format!("moved:{}", device.id), actor.clone(), pill_proto::Command::DevicePair(pair)).await;
         if device.revoked {
             apply(format!("moved-revoked:{}", device.id), actor, pill_proto::Command::DeviceRevoke(OnDevice { device: device.id.clone() })).await;

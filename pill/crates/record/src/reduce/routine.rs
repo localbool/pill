@@ -214,6 +214,10 @@ fn check_in(
             if name == EventKind::DeviceSeen.as_str() {
                 return invalid(format!("a routine never runs on `{name}`: it says only when a device was last connected"));
             }
+            // Nor by a machine's, written as often.
+            if name == EventKind::NodeSeen.as_str() {
+                return invalid(format!("a routine never runs on `{name}`: it says only when a machine was last connected"));
+            }
             // Nor by a draft kept or let go: that is told to its member's own
             // screens alone.
             if name.starts_with("composer_draft.") {

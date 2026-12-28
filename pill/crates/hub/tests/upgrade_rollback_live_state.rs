@@ -418,7 +418,7 @@ fn live_record(path: &Path, wiki: bool) -> LiveState {
         send(&mut w, member.clone(), Command::ContactAdd(ContactAdd { id: None, name: name.into(), addresses: vec![address], place: None, projects: Vec::new() }), &mut refused);
     }
     let studio = send(&mut w, member.clone(), Command::NodePair(NodePair { id: None, name: "Studio laptop".into(), public_key: format!("sha256:{}", "7a".repeat(32)) }), &mut refused).map(|a| made::<NodeId>(&a));
-    send(&mut w, member.clone(), Command::DevicePair(DevicePair { id: None, name: "Studio tablet".into(), public_key: format!("sha256:{}", "5d".repeat(32)) }), &mut refused);
+    send(&mut w, member.clone(), Command::DevicePair(DevicePair { id: None, name: "Studio tablet".into(), public_key: format!("sha256:{}", "5d".repeat(32)), node: None }), &mut refused);
     for (term, aliases) in [("Kubernetes", vec!["kube"]), ("Northwind", vec!["north wind"]), ("pill.dev", vec!["pill dev"])] {
         let vocab: Command = serde_json::from_value(json!({ "name": "dictation.vocab_add", "args": { "term": term, "aliases": aliases, "note": "synthetic" } })).unwrap();
         send(&mut w, member.clone(), vocab, &mut refused);

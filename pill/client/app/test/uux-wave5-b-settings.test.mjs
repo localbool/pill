@@ -40,10 +40,10 @@ const COMMANDS = {
 };
 const commandsOf = (src) => [...new Set([...src.matchAll(/"((?:device|token|workspace|harness|account|api_provider|pill_router|dictation|reach|places|node|fleet)\.[a-z_]+)"/g)].map((m) => m[1]))].sort();
 
-test("each file still sends every command it sent before; Devices adds device.rename, Models the two that moved from the window (Install, Default model) harness.set_model and harness.set (Behavior)", () => {
+test("each file still sends every command it sent before; Devices adds device.rename and device.set_node, Models the two that moved from the window (Install, Default model) harness.set_model and harness.set (Behavior)", () => {
   // pill-router's page and its connect page put harnesses on it and take them off (`harness.set_auth`, #39412;
   // `harness.set_sources` for one on several sources).
-  const added = { Devices: ["device.rename"], Harnesses: ["harness.add", "harness.set", "harness.set_model", "workspace.set_default_model"], PillRouter: ["harness.set_auth", "harness.set_sources"] };
+  const added = { Devices: ["device.rename", "device.set_node"], Harnesses: ["harness.add", "harness.set", "harness.set_model", "workspace.set_default_model"], PillRouter: ["harness.set_auth", "harness.set_sources"] };
   for (const f of FILES) assert.deepEqual(commandsOf(tsx[f]), [...COMMANDS[f], ...(added[f] ?? [])].sort(), f);
 });
 
@@ -339,7 +339,7 @@ const speaking = (locale, read) => {
 const deviceSays = () => {
   const state = read("settings/deviceState.ts");
   const body = `${read("attach/entityMeta.ts").match(/export function fullTime[\s\S]*?\n\}/)[0]}\n${state.slice(state.indexOf("/** What a device runs"))}`;
-  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, deviceActivityOf, deviceLineOf, deviceSaidAsDate, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const js = ts.transpileModule(`${STR}\n${body.replaceAll("export ", "")}\nreturn { runsOf, linkableMachines, deviceActivityOf, deviceLineOf, deviceSaidAsDate, sortDevices };`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
   return new Function("ago", "saysDate", js)(ago, saysDate);
 };
 
@@ -588,6 +588,43 @@ test("a hub that does not say it keeps when devices were last active: what this 
   assert.match(D, /<Show when=\{activityKept\(\)\}>\s*<li>\s*<LRow name="Last active"/);
   assert.match(D, /activityKept\(\) \? "Last active" : "Last seen"/);
   for (const f of ["Devices.tsx", "Notifications.tsx"]) assert.doesNotMatch(read(`settings/${f}`), /\.(last_seen|connected)\b/, `${f} reads neither by itself`);
+});
+
+test("a device's Machine: which may be chosen, by whom, and only on a hub that keeps it", () => {
+  const { linkableMachines } = deviceSays();
+  const nodes = [
+    { id: "mini", name: "Mac mini" },
+    { id: "air", name: "Air" },
+    { id: "gone", name: "Old Mac", revoked: true },
+    { id: "boat", name: "bt-1f2e", sandbox: "sbx_1" },
+    { id: "srv", name: "Server", agent_managed: { integration_id: "aws" } },
+  ];
+  assert.deepEqual(linkableMachines(nodes, "").map((n) => n.id), ["air", "mini"], "paired machines alone, by name");
+  assert.deepEqual(linkableMachines(nodes, "mini").map((n) => n.id), ["air", "mini"]);
+  assert.deepEqual(linkableMachines(nodes, "srv").map((n) => n.id), ["air", "mini", "srv"], "the one it is linked to stays listed");
+  const row = tsx.Devices.match(/function MachineRow[\s\S]*?\n\}/)[0];
+  assert.match(row, /<Show when=\{deviceNodeOffered\(\) && \(machines\(\)\.length > 0 \|\| !!linked\(\)\)\}>/);
+  assert.match(row, /const mayChoose = \(\) => props\.mine \|\| me\(\)\?\.role === "owner";/);
+  assert.match(row, /act\("device\.set_node", \{ device: str\(props\.d\.id\), node: node \|\| null \}\)/);
+  assert.match(tsx.Devices, /<MachineRow d=\{x\(\)!\} mine=\{own\(\)\} \/>\s*<Show when=\{activityKept\(\)\}>\s*<li>\s*<LRow name="Last active"/, "above Last active");
+  assert.doesNotMatch(row, /[>"`](Node|Nodes)\b/, "a machine, never a node");
+  // Offered only where the hub said both: it knows the command, and shows when devices were last active.
+  assert.match(read("features.ts"), /export const deviceNodeOffered = \(\): boolean => hasFeature\("device_last_active"\) && status\(\)\?\.features\?\.includes\(DEVICE_NODE_LINK_FEATURE\) === true;/);
+  const wire = readFileSync(resolve(SRC, "../../../crates/proto/src/client.rs"), "utf8");
+  assert.equal(read("features.ts").match(/DEVICE_NODE_LINK_FEATURE = "([^"]+)"/)[1], wire.match(/DEVICE_NODE_LINK_FEATURE: &str = "([^"]+)"/)[1], "the hub's own word");
+});
+
+test("the desktop app's screen is linked to its machine once, and never again after it was", () => {
+  const src = read("shell/deviceNode.ts");
+  const linkStep = new Function(ts.transpileModule(`${STR}\n${src.match(/export function linkStep[\s\S]*?\n\}/)[0].replace("export ", "")}\nreturn linkStep;`, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)();
+  const [device, node] = [{ id: "dev" }, { id: "nod" }];
+  assert.equal(linkStep(device, node, false), "link");
+  assert.equal(linkStep(device, node, true), "", "tried before, or its member took it away");
+  assert.equal(linkStep({ ...device, node: "nod" }, node, false), "keep", "linked as it was paired: known, so taken away it stays away");
+  assert.equal(linkStep({ ...device, node: "other" }, node, false), "keep", "its member's own choice");
+  for (const [d, n] of [[undefined, node], [null, node], [{ ...device, revoked: true }, node], [device, undefined], [device, null], [device, { ...node, revoked: true }], [device, { ...node, sandbox: "sbx" }]]) assert.equal(linkStep(d, n, false), "");
+  assert.match(src, /desktopMode\(\) !== "local"/, "never connected to another device's Pill");
+  assert.match(read("App.tsx"), /"__pillHere" in globalThis && import\("\.\/shell\/deviceNode"\)/, "fetched by the desktop app alone");
 });
 
 test("the list of areas: what Models, Voice and Devices say of themselves, and what waits there", () => {

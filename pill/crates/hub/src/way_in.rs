@@ -6275,7 +6275,7 @@ impl WayIn {
             }
             // A reviewer link revoked takes the devices it paired: their
             // open lines end now (`beside_again`), not when they next dial.
-            Command::NodePair(_) | Command::NodeRename(_) | Command::NodeRevoke(_) | Command::DevicePair(_) | Command::DeviceRename(_) | Command::DeviceRevoke(_) | Command::TokenRevoke(_) | Command::UsageSetSettings(_) => {
+            Command::NodePair(_) | Command::NodeRename(_) | Command::NodeRevoke(_) | Command::DevicePair(_) | Command::DeviceRename(_) | Command::DeviceSetNode(_) | Command::DeviceRevoke(_) | Command::TokenRevoke(_) | Command::UsageSetSettings(_) => {
                 built_on_heap(|| self.beside_again(id, &command, &applied)).await?;
             }
             // A job the record took goes to its thread's node now; a stop
@@ -6574,7 +6574,7 @@ impl WayIn {
             // dropped by a guess at its name (it may be the member's own).
             // Its own secret goes with the first answer (`let_go_of`).
             Command::AccountRemove(_) | Command::ApiProviderRemove(_) => {}
-            Command::NodePair(_) | Command::NodeRename(_) | Command::DevicePair(_) | Command::DeviceRename(_) => {
+            Command::NodePair(_) | Command::NodeRename(_) | Command::DevicePair(_) | Command::DeviceRename(_) | Command::DeviceSetNode(_) => {
                 let _ = crate::mirror(&self.record, &self.keys).await;
             }
             Command::NodeRevoke(on) => {
@@ -6593,6 +6593,9 @@ impl WayIn {
                 let _ = crate::mirror(&self.record, &self.keys).await;
                 // Its line, and the tokens of the threads it ran.
                 self.outbox.drop_node(&on.node, pill_proto::wire::NODE_REMOVED);
+                if let Some(nodes) = self.places.nodes.get() {
+                    nodes.forget_seen(&on.node);
+                }
                 for (thread, _) in self.transcripts.threads_on(&on.node) {
                     let _ = self.tokens.forget(&thread);
                 }

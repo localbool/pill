@@ -6379,12 +6379,23 @@ pub struct DevicePair {
     pub id: Option<DeviceId>,
     pub name: String,
     pub public_key: String,
+    /// The machine it runs on, where that is a node of the workspace's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<NodeId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceRename {
     pub device: DeviceId,
     pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceSetNode {
+    pub device: DeviceId,
+    /// The machine it runs on. Left out: none.
+    #[serde(default)]
+    pub node: Option<NodeId>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -6983,6 +6994,18 @@ pub struct DeviceSeen {
     pub at: Millis,
     /// It connected or left just now: its row is written even where its time
     /// does not move, so every screen is told how it stands.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub force: bool,
+}
+
+/// `hub.node_seen`: a paired machine was connected to the hub at `at`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NodeSeen {
+    pub node: NodeId,
+    pub at: Millis,
+    /// It connected or left just now: its row, and that of every device
+    /// linked to it, is written even where its time does not move, so every
+    /// screen is told how they stand.
     #[serde(default, deserialize_with = "null_as_default")]
     pub force: bool,
 }
@@ -8801,6 +8824,7 @@ commands! {
     "member.set_notification_prefs" => MemberSetNotificationPrefs(crate::notifications::MemberSetNotificationPrefs), Member, None, "Change the member's own notification choices, for every device of his, never another member's: `enabled`, `categories`, `quiet_hours`, `suppress_when_focused_elsewhere` (quiet while another device is in use), `badge_source`, `preview_privacy`, `sound`, `category_sounds`, and per-device and per-project overrides (`null` lets one go). A patch: a field left out stays as it was.\n\nCategories `inbox_notices`, `inbox_asks_blocking`, `thread_done`, `discussion_done` (discussions listed under the member's Discussions, Hive's he took up included) and `agent_pings` are on unless chosen off; `inbox_asks_nonblocking`, `agent_activity` (discussions still under the project's Agent Activity, told quietly once settled) and `task_done` are off unless chosen on. `in_app_assistant` (the assistant's In-app messages) is on by default and Home's alone, never a project's; `quiet_hours.allow_in_app_assistant` lets it through quiet hours.";
     "device.pair" => DevicePair(DevicePair), Member, None, "Pair a device as the member's own: its name and `public_key` (`sha256:` and the digest of its token, in hex).";
     "device.rename" => DeviceRename(DeviceRename), Member, None, "Rename a device.";
+    "device.set_node" => DeviceSetNode(DeviceSetNode), Member, None, "Say which machine (`node`) a device runs on, or none (left out). While linked, the device is active when either is, and last active when the later of the two was. A member links only their own devices; the owner, any.";
     "device.revoke" => DeviceRevoke(OnDevice), Member, None, "Remove a device's access. Its row stays, revoked. A member revokes only their own devices.";
     "device.pair_link" => DevicePairLink(DevicePairLink), Member, None, "Make a link another screen pairs with, once, within 15 minutes: the hub's address (the tailnet's when on and preferred) with the hub's key and a one-time token after the `#`; with `via: \"relay\"`, through the relay. With `replaces`, the member's earlier link is revoked unless it was used or a screen waits on it. Answered with the link and the token, once.\n\nMake a link another screen pairs with, once, within 15 minutes: the hub's address (the tailnet's when it is on and preferred), with the hub's key and a one-time token after the `#`; with `via: \"relay\"`, `<relay>/pair/<hub_id>#k=<hub's Ed25519 key>&t=<token>`. With `replaces`, the member's link it takes the place of is revoked, unless it was used or a screen waits on it. Answered with the link and the token, once.";
     "device.approve_pairing" => DeviceApprovePairing(OnPairing), Member, None, "Let in a screen that showed a pairing link and waits: it is paired as a device of the member who made the link, and the link is spent. Only that member approves it.";
@@ -8908,6 +8932,7 @@ commands! {
     "hub.review_pairing" => HubReviewPairing(ReviewPairing), Hub, None, "A hub started in review mode says its reviewer pairing link: up to `max_uses` screens over `days` days, each paired at once as `member` (no owner), with nobody asked. A link said before with another token is revoked. With no `digest` (a hub not in review mode), every reviewer link is revoked.";
     "hub.pairing_ended" => HubPairingEnded(PairingEnded), Hub, None, "A pairing request nobody answered in time, or whose screen went away: it is not let in, and its link is revoked.";
     "hub.device_seen" => HubDeviceSeen(DeviceSeen), Hub, None, "A paired device connected to the hub, left it, or is still in use there: when it was last seen moves on, never back.";
+    "hub.node_seen" => HubNodeSeen(NodeSeen), Hub, None, "A paired machine connected to the hub, left it, or is still connected there: when it was last seen moves on, never back.";
     "hub.connection_found" => HubConnectionFound(ConnectionFound), Hub, None, "What the hub found at start, or when it was asked to look again (`refresh`): its machine's name and system, its loopback address and its address on the tailnet. A hub that was turned off runs again at its start.";
     "hub.node_reported" => HubNodeReported(NodeReported), Hub, None, "What a node said of its machine when it connected: its system.";
     "hub.node_vm_reported" => HubNodeVmReported(NodeVmReported), Hub, None, "What a node said of its Isolated VM: whether its machine can run one (and if not, why), what runs it, and the VMs it has now, running or asleep.";
@@ -11049,6 +11074,7 @@ mod tests {
             "workspace.set_default_model",
             "device.pair",
             "device.rename",
+            "device.set_node",
             "device.revoke",
             "device.approve_pairing",
             "device.deny_pairing",

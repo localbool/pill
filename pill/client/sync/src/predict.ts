@@ -2881,7 +2881,7 @@ export const PREDICT: Record<string, Predict> = {
   //
   // Nor (OPT-2), each for what only the hub knows or does:
   // - The hub acts first or finishes it (`hub_acts_first`, `hub_finishes`): `workspace.set_release_channel`,
-  //   `workspace.set_auto_update`, `node.rename`, `node.enable_on_hub`, `device.rename`, `device.revoke`, `account.remove`, `skill.set_access`,
+  //   `workspace.set_auto_update`, `node.rename`, `node.enable_on_hub`, `device.rename`, `device.set_node`, `device.revoke`, `account.remove`, `skill.set_access`,
   //   `skill.delete`, `sandbox_provider.update`, `sandbox_provider.remove`, `integration.update`, `.disconnect`,
   //   `.profile_update`, `.profile_remove`, `.set_access`, `.revoke_once` and `.plugin_remove`.
   // - Removed commands the record refuses: `workspace.set_routing`, `workspace.set_api_routing`, `account.set_cap`,
