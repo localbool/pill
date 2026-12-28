@@ -6,7 +6,7 @@
 //! pulling an `.ipa`). It is served on the relay's downloads origin when it
 //! has one, else on its own, never on the cards origin, and always as an
 //! attachment that nothing can run: the
-//! relay forces [`DOWNLOAD_CSP`], `nosniff`, `private, no-store`, a
+//! relay forces [`DOWNLOAD_CSP`], `nosniff`, `private, no-store, no-transform`, a
 //! non-active `Content-Type` ([`download_content_type`]) and an
 //! `attachment` disposition ([`download_content_disposition`]), and passes
 //! on only the few headers a file transfer needs
@@ -41,20 +41,28 @@ pub const DOWNLOAD_LIFETIME_MS: u64 = 1_800_000;
 /// The bounds of `PILL_LINK_DOWNLOAD_LIFETIME_SECS`: 1 minute to 4 hours.
 pub const MIN_DOWNLOAD_LIFETIME_SECS: u64 = 60;
 pub const MAX_DOWNLOAD_LIFETIME_SECS: u64 = 14_400;
-/// The hub's credit toward the relay on a download stream (`CardOpen`'s
-/// window; cards get the relay's `window`, 256 KiB on Cloudflare). A
+/// The most credit a hub gets toward the relay on a download stream
+/// (`CardOpen`'s window; cards get the relay's `window`, 256 KiB on Cloudflare). A
 /// stream moves at most a window per round trip, so a download's
-/// throughput is about `DOWNLOAD_WINDOW / RTT` (1 MiB at 100 ms: ~10 MiB/s).
-/// The Rust relay holds it to an eighth of a hub's card share (256 KiB at
-/// its default 2 MiB), so eight slow callers' windows always fit it.
-pub const DOWNLOAD_WINDOW: u32 = 1024 * 1024;
+/// throughput is about `DOWNLOAD_WINDOW / RTT` (2 MiB at 100 ms: ~20 MiB/s).
+/// It holds three of the Cloudflare relay's largest frames (512 KiB + 64),
+/// so a hub sends the next while the last is granted back. Downloads open
+/// at once share the hub's card memory: on both relays each opens with a
+/// quarter of what the others were not promised, so slow callers' windows
+/// fit it together.
+pub const DOWNLOAD_WINDOW: u32 = 2 * 1024 * 1024;
+/// What the offline and busy answers to a download ask callers to wait
+/// (`Retry-After`), in seconds: a hub whose connection dropped is back in
+/// one or two.
+pub const DOWNLOAD_RETRY_AFTER_S: u64 = 5;
 /// The `Content-Security-Policy` on every download answer: nothing loads,
 /// runs, submits or frames it.
 pub const DOWNLOAD_CSP: &str =
     "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 /// The `Cache-Control` on every download answer: a one-shot link is never
-/// stored on the way.
-pub const DOWNLOAD_CACHE_CONTROL: &str = "private, no-store";
+/// stored on the way, nor compressed there (`no-transform`), which would
+/// cost it its `Content-Length`.
+pub const DOWNLOAD_CACHE_CONTROL: &str = "private, no-store, no-transform";
 /// The methods a download takes, as an `Allow` header.
 pub const DOWNLOAD_ALLOW: &str = "GET, HEAD";
 /// The `Content-Type` of anything the relay will not pass on as typed.

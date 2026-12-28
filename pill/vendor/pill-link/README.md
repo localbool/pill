@@ -174,20 +174,11 @@ changes since the earlier copy:
   one line of `crates/server/src/limit.rs` (`is_multiple_of`), one comment in
   its `card.rs` and one `if` in `handshake.rs`, none of which changes what
   the code does.
-- Not copied, from between `c04d06e` and `b056b90`: MCP requests over the
-  relay (`/mcp/{hub_id}`, with an origin of its own for the OAuth page), the
-  agent skill (`/agent/`), and the fixes to `Content-Length` and
-  `no-transform` on cards and downloads, with their parts of
-  `docs/protocol.md`.
-- Not copied either, though it matters for cards and downloads too: a `Debug`
-  in `crates/protocol/src/card.rs` that leaves out what must not be logged.
-  [`f5a0363`](https://github.com/pill-tech/pill-link/commit/f5a03634a0f25e663e92b9720bfc28812cbd0bd2)
-  leaves out `CardRequestHead`'s token, query and header values, but still
-  prints a download's filename.
-  [`79bf9f8`](https://github.com/pill-tech/pill-link/commit/79bf9f8530c9303e50cb884ecd002f1f4b32ef58)
-  leaves out that filename too, and `CardResponseHead`'s header values. This
-  copy still derives `Debug` for both, so never log either; take both commits
-  at the next sync.
+- Not copied then, from between `c04d06e` and `b056b90`: MCP requests over the
+  relay, the agent skill (`/agent/`), the fixes to `Content-Length` and
+  `no-transform` on cards and downloads, and the `Debug` that leaves out what
+  must not be logged. All but the first two have been taken since ("downloads
+  that hold up on slow links", below).
 
 ## Since then: the stack wipe is upstream (pill-link `25532ed`)
 
@@ -211,6 +202,45 @@ does not cover. A test checks that the largest frames still seal and open on a
 but for its `Cargo.toml` (adapted as before). Only tests changed: a new one in
 `handshake.rs` checks that `Initiator` holds its secret behind a pointer, and a
 comment on one in `channel.rs` is corrected. The rest is as above.
+
+## Since then: downloads that hold up on slow links (pill-link `1f0e273`)
+
+`crates/protocol`, `crates/client`, `crates/server` and `docs/protocol.md` are
+pill-link's `main` at
+[`e4f3b34`](https://github.com/pill-tech/pill-link/commit/e4f3b34c4c6755ac767811ab3768d2167c7fcef8)
+(their last change is
+[`1f0e273`](https://github.com/pill-tech/pill-link/commit/1f0e2733efc295cd475aab9975aa1085e068f002)), but for
+MCP (below), `crates/client`'s own changes (see "What changed in the copy")
+and each `Cargo.toml` (adapted as before). `crates/crypto` has not changed
+upstream since `5922668`. Upstream's changes since the earlier copy:
+
+- `a22125c`, `a7fb69e`: an answer that declares a `content-length` carries
+  exactly that many bytes or fails, so a file cut short never reads as whole.
+  A card passes on only its first plain `content-length`, and downloads go out
+  `no-transform`.
+- `369673c`, `9eb5ead`: a download's window is at most 2 MiB
+  (`DOWNLOAD_WINDOW`), and a hub's open downloads share its card memory
+  (`WindowShare`), so slow callers do not cut each other off. Offline and busy
+  answers to a download say `Retry-After: 5`. The hub's connection to the
+  relay has TCP keepalive (`crates/client` now needs `socket2`, already in
+  Pill's lock), and without the `tls` feature a `wss` relay is refused before
+  it is dialed. Their slow-caller idle clock and credit fixes are to the
+  Cloudflare relay (`cf/`), not copied here.
+- `1f0e273`: the relay's default write timeout is 45 s, not 20 s.
+- From `f5a0363` and `79bf9f8`, only what is not about MCP: `CardRequestHead`
+  and `CardResponseHead` no longer print tokens, queries, header values or a
+  download's filename in `Debug`; the wait for a head ends with the stream's
+  lifetime; and `CardSlot` is built on `Slot`. Upstream's test of that `Debug`
+  is in its `mcp.rs`, so `card.rs` has one of its own here.
+
+**Not copied: MCP over the relay and the agent skill.** That is
+`crates/protocol/src/mcp.rs`; `mcp.rs`, `agent_skill.rs`, `agent-skill/` and
+`tests/mcp.rs` in `crates/server`; `HubOptions::mcp` and the request bodies put
+together in `crates/client/src/hub.rs`; their settings, routes, metrics and
+limits in the relay; and their parts of `docs/protocol.md`. It is a feature of
+its own (public routes that are not end-to-end encrypted, and a sign-in page),
+Pill's hub does not dial with `?mcp=1`, and the relay here runs in tests and
+development only. Take `f5a0363` and `79bf9f8` whole if the hub is to offer it.
 
 ## What changed in the copy
 

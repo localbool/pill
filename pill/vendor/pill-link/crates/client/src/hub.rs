@@ -19,14 +19,18 @@ use pill_link_protocol::download::DOWNLOADS_QUERY;
 use pill_link_protocol::frame::data_cost;
 use pill_link_protocol::{Frame, HubId, HubMessage, Limits, PROTOCOL_VERSION, RelayMessage, close, unix_ms};
 use rand_core::{OsRng, RngCore};
+use socket2::{SockRef, TcpKeepalive};
+use tokio::net::TcpStream;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::error::{Error as WsError, UrlError};
 use tokio_tungstenite::tungstenite::handshake::client::Request;
 use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::http::header::USER_AGENT;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 use crate::card::{CardReply, CardRequest};
 use crate::stream::SecureStream;
@@ -40,6 +44,15 @@ const MAX_WS_MESSAGE: usize = 1024 * 1024 + 64;
 const DATA_SLOTS: usize = 256;
 /// The most streams a hub keeps room for, whatever the relay announces.
 const MAX_STREAMS: usize = 65_536;
+/// How long a hub's connection may be quiet before the system probes the
+/// relay's end of it (TCP keepalive), and how long it waits between probes.
+/// It keeps a NAT's entry for a quiet connection alive, and finds one that
+/// was dropped while quiet. It does not find a dead link sooner while data
+/// is unacknowledged (Linux sends no probes then), the heartbeat's own ping
+/// included: the heartbeat ends such a connection, once the relay has been
+/// silent for three pings (60 s at the usual 20 s apart).
+const KEEPALIVE_IDLE: Duration = Duration::from_secs(20);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(5);
 /// The largest per-stream window a hub accepts from a relay.
 const MAX_WINDOW: u32 = 16 * 1024 * 1024;
 
@@ -273,6 +286,54 @@ fn hub_request(url: String, user_agent: Option<&str>) -> Result<Request, ClientE
     Ok(request)
 }
 
+/// Turns TCP keepalive on ([`KEEPALIVE_IDLE`], [`KEEPALIVE_INTERVAL`]).
+fn keep_alive(socket: &TcpStream) -> std::io::Result<()> {
+    let keepalive = TcpKeepalive::new()
+        .with_time(KEEPALIVE_IDLE)
+        .with_interval(KEEPALIVE_INTERVAL);
+    SockRef::from(socket).set_tcp_keepalive(&keepalive)
+}
+
+/// The TCP connection to `request`'s host (the port its scheme names unless
+/// it has one), without Nagle's delay and with keepalive on.
+async fn dial(request: &Request) -> Result<TcpStream, WsError> {
+    let uri = request.uri();
+    let host = uri.host().ok_or(UrlError::NoHostName)?;
+    let port = match (uri.port_u16(), uri.scheme_str()) {
+        (Some(port), _) => port,
+        (None, Some("wss")) => 443,
+        (None, Some("ws")) => 80,
+        (None, _) => return Err(UrlError::UnsupportedUrlScheme.into()),
+    };
+    // An IPv6 host keeps its brackets, as an address with a port wants them.
+    let socket = TcpStream::connect(format!("{host}:{port}")).await?;
+    socket.set_nodelay(true)?;
+    if let Err(error) = keep_alive(&socket) {
+        // The connection works without it.
+        tracing::debug!(%error, "no TCP keepalive on the relay connection");
+    }
+    Ok(socket)
+}
+
+/// Dials the relay ([`dial`]) and opens the WebSocket, over TLS for `wss`.
+async fn open_socket(
+    request: Request,
+    config: WebSocketConfig,
+) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, WsError> {
+    // Before dialing: there is no TLS to speak on the connection.
+    #[cfg(not(feature = "tls"))]
+    if request.uri().scheme_str() != Some("ws") {
+        return Err(UrlError::TlsFeatureNotEnabled.into());
+    }
+    let socket = dial(&request).await?;
+    #[cfg(feature = "tls")]
+    let (ws, _) = tokio_tungstenite::client_async_tls_with_config(request, socket, Some(config), None).await?;
+    #[cfg(not(feature = "tls"))]
+    let (ws, _) =
+        tokio_tungstenite::client_async_with_config(request, MaybeTlsStream::Plain(socket), Some(config)).await?;
+    Ok(ws)
+}
+
 impl HubConnection {
     /// Connects to `relay` (such as `https://pill.link`) as the hub with
     /// `identity`.
@@ -296,12 +357,9 @@ impl HubConnection {
             .max_message_size(Some(MAX_WS_MESSAGE))
             .max_frame_size(Some(MAX_WS_MESSAGE));
         let timeout = options.auth_timeout;
-        let (ws, _) = tokio::time::timeout(
-            timeout,
-            tokio_tungstenite::connect_async_with_config(request, Some(config), true),
-        )
-        .await
-        .map_err(|_| ClientError::Timeout("connecting to the relay"))??;
+        let ws = tokio::time::timeout(timeout, open_socket(request, config))
+            .await
+            .map_err(|_| ClientError::Timeout("connecting to the relay"))??;
         let (mut sink, mut source) = ws.split();
         // The proof is bound to the relay this hub dialed, never to one the
         // relay names, so another relay cannot use it.
@@ -1175,6 +1233,50 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_relay_connection_has_keepalive_and_no_nagle_delay() {
+        for host in ["127.0.0.1", "[::1]"] {
+            let Ok(listener) = tokio::net::TcpListener::bind(format!("{host}:0")).await else {
+                assert_ne!(host, "127.0.0.1");
+                continue; // No IPv6 here.
+            };
+            let port = listener.local_addr().unwrap().port();
+            let request = hub_request(format!("ws://{host}:{port}/v1/hub/connect/x"), None).unwrap();
+            let socket = dial(&request).await.unwrap();
+            assert!(socket.nodelay().unwrap(), "{host}");
+            let socket = SockRef::from(&socket);
+            assert!(socket.keepalive().unwrap(), "{host}");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                assert_eq!(socket.tcp_keepalive_time().unwrap(), KEEPALIVE_IDLE, "{host}");
+                assert_eq!(socket.tcp_keepalive_interval().unwrap(), KEEPALIVE_INTERVAL, "{host}");
+            }
+        }
+    }
+
+    #[cfg(not(feature = "tls"))]
+    #[tokio::test]
+    async fn without_tls_a_wss_relay_is_refused_before_it_is_dialed() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let request = hub_request(format!("wss://127.0.0.1:{port}/v1/hub/connect/x"), None).unwrap();
+        let result = open_socket(request, WebSocketConfig::default()).await;
+        assert!(matches!(result, Err(WsError::Url(UrlError::TlsFeatureNotEnabled))));
+        let dialed = tokio::time::timeout(Duration::from_millis(100), listener.accept()).await;
+        assert!(dialed.is_err(), "nothing connected");
+    }
+
+    #[tokio::test]
+    async fn a_relay_that_cannot_be_dialed_is_an_error_not_a_panic() {
+        // A port nothing listens on.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let identity = Arc::new(HubIdentity::generate());
+        let result = HubConnection::connect(&format!("http://127.0.0.1:{port}"), identity).await;
+        assert!(matches!(result, Err(ClientError::Connect(_))));
+    }
 
     #[test]
     fn the_heartbeat_is_an_rfc6455_ping_with_a_fresh_nonce() {

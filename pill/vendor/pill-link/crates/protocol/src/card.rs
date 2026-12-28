@@ -112,7 +112,7 @@ pub const LOCKED_PAGE: &str = "<!doctype html><html lang=\"en\"><head><meta char
 <body><h1>Too many attempts</h1><p>Wait a while before trying the password again.</p></body></html>";
 
 /// A card request, as the relay hands it to the hub (`CardOpen`'s head).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardRequestHead {
     /// `GET`, `HEAD` or `POST`.
     pub method: String,
@@ -129,11 +129,44 @@ pub struct CardRequestHead {
     pub headers: Vec<(String, String)>,
 }
 
+impl std::fmt::Debug for CardRequestHead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The token, the query and header values (`authorization`, `cookie`)
+        // are credentials, and a download's filename is its owner's: never in
+        // logs.
+        let path = match self.download_filename() {
+            Some(Some(_)) => "/d/<filename>",
+            _ => self.path.as_str(),
+        };
+        f.debug_struct("CardRequestHead")
+            .field("method", &self.method)
+            .field("path", &path)
+            .field("origin", &self.origin)
+            .field("headers", &names(&self.headers))
+            .finish_non_exhaustive()
+    }
+}
+
+/// Headers' names, without their values.
+fn names(headers: &[(String, String)]) -> Vec<&str> {
+    headers.iter().map(|(name, _)| name.as_str()).collect()
+}
+
 /// The hub's answer head (`CardHead`'s JSON).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardResponseHead {
     /// Response headers, in order.
     pub headers: Vec<(String, String)>,
+}
+
+impl std::fmt::Debug for CardResponseHead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Values may be credentials (`set-cookie`, an OAuth code in
+        // `location`): never in logs.
+        f.debug_struct("CardResponseHead")
+            .field("headers", &names(&self.headers))
+            .finish()
+    }
 }
 
 /// What follows a card's token.
@@ -957,5 +990,29 @@ mod tests {
         assert_eq!(rw("\u{feff}a=1").as_deref(), Some("\u{feff}a=1; Path=/c/H/T"));
         assert_eq!(rw("\t a=1 ").as_deref(), Some("a=1; Path=/c/H/T"));
         assert_eq!(rw("a=1\u{85}").as_deref(), Some("a=1\u{85}; Path=/c/H/T"));
+    }
+
+    #[test]
+    fn a_heads_debug_never_shows_what_it_carries() {
+        let head = |path: &str, headers: &[(&str, &str)]| CardRequestHead {
+            method: "GET".into(),
+            token: "CapabilityToken00".into(),
+            path: path.into(),
+            query: "code=querysecret".into(),
+            origin: "https://relay.example".into(),
+            headers: headers.iter().map(|(n, v)| ((*n).into(), (*v).into())).collect(),
+        };
+        let text = format!("{:?}", head("/unlock", &[("cookie", "session=cookiesecret")]));
+        assert!(text.contains("/unlock") && text.contains("cookie"), "{text}");
+        for secret in ["cookiesecret", "CapabilityToken00", "querysecret"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        let text = format!("{:?}", head("/d/Severance%20Letter.pdf", &[]));
+        assert!(text.contains("/d/") && !text.contains("Severance"), "{text}");
+        let answer = CardResponseHead {
+            headers: vec![("set-cookie".into(), "auth=s3cret".into())],
+        };
+        let text = format!("{answer:?}");
+        assert!(text.contains("set-cookie") && !text.contains("s3cret"), "{text}");
     }
 }

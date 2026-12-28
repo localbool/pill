@@ -56,7 +56,7 @@ or Android library: pill/docs/licenses.md and the lock files named below are
 the inventory of those.
 
 pill/vendor/pill-link holds the source of the pill.link relay and its client
-crates, vendored at commit 77ad9c1 and synced since (latest 7bc0476;
+crates, vendored at commit 77ad9c1 and synced since (latest e4f3b34;
 pill/vendor/pill-link/README.md says which commit and how it is kept). They are pill.dev's own, under the same MIT License
 (pill/vendor/pill-link/LICENSE).
 
