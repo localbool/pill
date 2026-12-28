@@ -1827,6 +1827,11 @@ async fn a_sandbox_said_to_be_updating_is_said_of_the_turn_that_waits_for_it_alo
 
     say(&hub, &owner, &thread, "go").await;
     waits_for_its_sandbox(&hub, &thread).await;
+    // The task that makes it says `Starting` once more, off the runner's
+    // loop, before it keeps the binding: waited for and dealt with, so it
+    // never comes after the `Updating` told here.
+    within("its provider is asked to make it", || async { hub.sandbox_links.binding(&thread).map(drop) }).await;
+    hub.settle().await;
     assert_eq!(row_of(&hub, &thread).await.sandbox_status, Some(pill_proto::SandboxReadying::Starting));
     tell(&hub, updating());
     hub.settle().await;
