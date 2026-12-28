@@ -2042,8 +2042,8 @@ const screen = async (t, turns, queued, state, now, { taking = null, takes = sta
 };
 const sentAs = (word, text = "plan the launch") => ({ drawn: [text], listed: [], word });
 const TEXT = "plan the launch";
-/** One the hub has not said it has: nothing said of it for a moment (the head as it was), then that it is being sent. */
-const onItsWay = (ms, was = "Idle") => sentAs(ms < FEEDBACK_MS ? was : "Sending");
+/** One the hub has not said it has: the head says it is being sent from the moment of Send, whatever it said before. */
+const onItsWay = sentAs("Sending");
 const localRow = (cmd, at) => ({ ...byMe(cmd, TEXT, at), local: true, cmd });
 /** Lets go of whatever a thread still draws, so no later test's timers see it. */
 const clear = async (t) => {
@@ -2059,8 +2059,8 @@ test("bounce: a new thread's first message, 45 s before the hub starts its turn:
     sentNow(t, TEXT, []);
     predictedHere("cmd-b");
     await settle();
-    assert.deepEqual(await screen(t, [], [], "asleep", now), onItsWay(0), "the moment it is sent");
-    assert.deepEqual(await screen(t, [], [localRow("cmd-b", now)], "asleep", now + 5), onItsWay(5), "the device's own copy");
+    assert.deepEqual(await screen(t, [], [], "asleep", now), onItsWay, "the moment it is sent");
+    assert.deepEqual(await screen(t, [], [localRow("cmd-b", now)], "asleep", now + 5), onItsWay, "the device's own copy");
     // The hub's row takes its place, under the hub's id; then the command is answered.
     const row = byMe("01HB", TEXT, now + 20);
     assert.deepEqual(await screen(t, [], [{ ...row, cmd: "cmd-b" }], "asleep", now + 100), sentAs("Starting"), "the hub's id");
@@ -2350,7 +2350,7 @@ test("rest: a device that missed the turn that failed says Failed too, and one w
   sentNow(v, TEXT, []);
   await settle();
   const before = { lastHow: "failed", failedAt: now + 2_000 };
-  assert.deepEqual(await screen(v, [], [localRow("cmd-rm", now)], "warm", now, before), onItsWay(0, "Failed"));
+  assert.deepEqual(await screen(v, [], [localRow("cmd-rm", now)], "warm", now, before), onItsWay);
   for (const ms of [100, 45_000]) assert.deepEqual(await screen(v, [], [{ ...byMe("rm-2", TEXT, now + 2_050), cmd: "cmd-rm" }], "warm", now + ms, before), sentAs("Starting"), `at ${ms}`);
   await clear(v);
   assert.equal(turnFailedAt({ last_turn: { how: "failed", at: 5 } }), 5);
@@ -2422,7 +2422,7 @@ test("rest: the hub's id taking the device's place across a look with no row: st
   sentNow(t, TEXT, []);
   predictedHere("cmd-blink");
   await settle();
-  assert.deepEqual(await screen(t, [], [localRow("cmd-blink", now)], "asleep", now), onItsWay(0));
+  assert.deepEqual(await screen(t, [], [localRow("cmd-blink", now)], "asleep", now), onItsWay);
   await screen(t, [], [], "", now + 100, { ready: false, takes: true });
   for (const ms of [200, 45_000]) assert.deepEqual(await screen(t, [], [byMe("blink-1", TEXT, now + 50)], "asleep", now + ms), sentAs("Starting"), `at ${ms}`);
   await clear(t);
@@ -2588,7 +2588,7 @@ test("rest: a wait cancelled, then a reload or another device: listed from the f
   const u = "t-rest-cancelled-after";
   sentNow(u, TEXT, []);
   await settle();
-  assert.deepEqual(await screen(u, [], [localRow("cmd-wc", now + 4_000)], "asleep", now + 5_100, { cancelledAt }), onItsWay(5_100));
+  assert.deepEqual(await screen(u, [], [localRow("cmd-wc", now + 4_000)], "asleep", now + 5_100, { cancelledAt }), onItsWay);
   for (const ms of [5_200, 45_000]) assert.deepEqual(await screen(u, [], [{ ...byMe("wc-2", TEXT, now + 5_100), cmd: "cmd-wc" }], "asleep", now + ms, { cancelledAt }), sentAs("Starting"), `at ${ms}`);
   await clear(u);
   assert.equal(waitCancelledAt({ wait_cancelled_at: 7 }), 7);
@@ -3017,8 +3017,8 @@ test("sent with what it carries and answered long before the hub starts its turn
   sentNow(t, WORDS, [], true);
   await settle();
   const say = { drawn: [WORDS], listed: [], word: "Starting" };
-  assert.deepEqual(await screen(t, [], [], "asleep", now), { ...say, word: "Idle" }, "the moment it is sent");
-  assert.deepEqual(await screen(t, [], [member("cmd_att_z", WORDS, now, { local: true, cmd: "cmd_att_z", carries: true })], "asleep", now + 5), { ...say, word: "Idle" }, "the device's own copy");
+  assert.deepEqual(await screen(t, [], [], "asleep", now), { ...say, word: "Sending" }, "the moment it is sent");
+  assert.deepEqual(await screen(t, [], [member("cmd_att_z", WORDS, now, { local: true, cmd: "cmd_att_z", carries: true })], "asleep", now + 5), { ...say, word: "Sending" }, "the device's own copy");
   assert.deepEqual(await screen(t, [], [member("cmd_att_z", WORDS, now, { local: true, cmd: "cmd_att_z", carries: true })], "asleep", now + 500), { ...say, word: "Sending" }, "on its way");
   const row = member("01HUBZ", HUB_WORDS, now + 20, { attached: true });
   for (const ms of [600, 20_000, 45_000]) assert.deepEqual(await screen(t, [], [row], "asleep", now + ms), say, `at ${ms}`);
@@ -3281,7 +3281,7 @@ test("local: a send the hub never answered is drawn as sent for as long as that 
   sentNow(t, TEXT, []);
   await settle();
   const row = localRow("cmd-ln", now);
-  for (const ms of [5, SETTLE_MS + 1, 121_000, RESTS_MS + 60_000, 3 * RESTS_MS]) assert.deepEqual(await screen(t, [], [row], "warm", now + ms), onItsWay(ms), `at ${ms}`);
+  for (const ms of [5, SETTLE_MS + 1, 121_000, RESTS_MS + 60_000, 3 * RESTS_MS]) assert.deepEqual(await screen(t, [], [row], "warm", now + ms), onItsWay, `at ${ms}`);
   // Heard at last: the hub's own time to start its turn runs from then, not from the Send.
   const heard = now + 3 * RESTS_MS + 1_000;
   const hubs = { ...byMe("01HL", TEXT, heard), cmd: "cmd-ln" };
@@ -3296,7 +3296,7 @@ test("local: the same after a reload, from the device's own copy alone", async (
   const t = "t-local-reload";
   const now = Date.now();
   const row = localRow("cmd-lr", now - RESTS_MS - 60_000);
-  for (const ms of [0, SETTLE_MS + 1, 121_000]) assert.deepEqual(await screen(t, [], [row], "warm", now + ms), onItsWay(ms), `at ${ms}`);
+  for (const ms of [0, SETTLE_MS + 1, 121_000]) assert.deepEqual(await screen(t, [], [row], "warm", now + ms), onItsWay, `at ${ms}`);
   await clear(t);
 });
 
@@ -3341,7 +3341,7 @@ const DOWN = [
 ];
 
 test("the head and the line under a message say the same of it, from one reading: a thread at rest, and a settled one", async () => {
-  for (const [state, rest] of [["warm", "Idle"], ["asleep", "Idle"], ["archived", "Settled"]]) {
+  for (const state of ["warm", "asleep", "archived"]) {
     const t = `t-agree-${state}`;
     const now = Date.now();
     sentNow(t, TEXT, []);
@@ -3351,10 +3351,10 @@ test("the head and the line under a message say the same of it, from one reading
     const later = now + FEEDBACK_MS + 50;
     // Before its row is here, and with it.
     for (const queued of [[], local]) {
-      assert.deepEqual(on(queued, now + 100), [rest, null], `${state}: nothing for a moment, the head as it was`);
+      assert.deepEqual(on(queued, now + 100), ["Sending", null], `${state}: the head at once, the line not for a moment`);
       assert.deepEqual(on(queued, later), ["Sending", "Sending"], `${state}: on its way`);
       for (const [link, head, line] of DOWN) for (const at of [now + 1, later]) assert.deepEqual(on(queued, at, link), [head, line], `${state}: ${link.word}`);
-      assert.deepEqual(on(queued, now + 100, LINE("Reconnecting", false)), [rest, null], `${state}: a quick redial is not said`);
+      assert.deepEqual(on(queued, now + 100, LINE("Reconnecting", false)), ["Sending", null], `${state}: a quick redial is not said`);
       assert.deepEqual(on(queued, later, LINE("Reconnecting", false)), ["Sending", "Sending"], `${state}: nor once it is sending`);
       assert.deepEqual(on(queued, later, LINE("Syncing")), ["Sending", "Sending"], `${state}: reached again`);
     }
@@ -3378,7 +3378,8 @@ test("the moment after Send is woken as it ends; a steer, a turn that runs, and 
   sentNow(t, TEXT, []);
   await settle();
   const local = [localRow("cmd-mo", now)];
-  assert.deepEqual(said(t, local, now + 1), ["Idle", null]);
+  // Up to the end of the moment the head alone says it, however the thread's last turn ended.
+  for (const lastHow of [null, "failed", "interrupted"]) for (const ms of [0, 1, FEEDBACK_MS - 1]) assert.deepEqual(said(t, local, now + ms, { lastHow }), ["Sending", null], `${lastHow}, at ${ms}`);
   assert.ok(wakeDue() <= Date.now() + FEEDBACK_MS + 100, "woken");
   assert.deepEqual(said(t, local, now + 500, { state: "running", takes: false, link: LINE("Offline") }), ["Running", null], "its turn's own line");
   await clear(t);
@@ -3400,7 +3401,7 @@ test("a message sent into a settled thread never blocks itself: drawn as sent pa
   const takes = takesNow("archived", alone, [], false, false, hubHolds([row]));
   assert.equal(takes, true);
   for (const ms of [5, SETTLE_MS + 100, 121_000, RESTS_MS + 60_000]) {
-    assert.deepEqual(await screen(alone, [], [row], "archived", now + ms, { takes }), onItsWay(ms, "Settled"), `at ${ms}`);
+    assert.deepEqual(await screen(alone, [], [row], "archived", now + ms, { takes }), onItsWay, `at ${ms}`);
     assert.deepEqual(await screen(alone, [], [row], "archived", now + ms, { takes, link: LINE("Offline") }), sentAs("Waiting to send"), `offline, at ${ms}`);
   }
   await clear(alone);

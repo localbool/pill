@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // What a message just sent waits on, and where a Send and Jump to latest come to rest (UI Quality Gate, layer 3), on the
 // running app (a real hub, the built client): Desktop 1440x900, Tablet 834x1194 and Phone 390x844 (a finger), in Ink and
-// Paper: `Sending`, `Reconnecting · Sending`, `Waiting to send` (down for more than 20 s, the app's own Offline bar
-// over it; on the phone with a long machine name too) and `Starting`, the head saying the same each time. The
+// Paper: the moment after Send, the head alone saying `Sending` (the page's clock is held in it, as a picture takes longer
+// than the moment lasts), `Sending`, `Reconnecting · Sending`, `Waiting to send` (down for more than 20 s, the app's own
+// Offline bar over it; on the phone with a long machine name too) and `Starting`, the head saying the same each time. The
 // hub is paused for the lines it would answer at once, and what it says next is let in a message at a time for `Starting`,
 // so each is the app's own drawing of a real state.
 //
@@ -30,6 +31,9 @@ const SIZES = [
 ];
 const ASK = "show me the times";
 const SEND = ".th .sendc .snd";
+/** The page's clock (`Date.now`) held where it is, so the moment after Send lasts; `HELD_OFF`: let go. */
+const HELD = `(() => { const real = Date.now, at = real.call(Date); Date.now = () => at; window.__letGo = () => { Date.now = real; return true; }; return true; })()`;
+const HELD_OFF = `window.__letGo()`;
 /** What the hub says kept, then let in one message at a time until the hub has the message and no turn of it runs. */
 const KEEP = `(() => { const p = __pill.the(); const take = Object.getPrototypeOf(p).receive; window.__kept = []; p.receive = (m) => void window.__kept.push(m); window.__one = () => window.__kept.length ? (take.call(p, window.__kept.shift()), true) : false; window.__free = () => { delete p.receive; while (window.__kept.length) take.call(p, window.__kept.shift()); return true; }; return true; })()`;
 
@@ -65,7 +69,14 @@ try {
       process.kill(pid, "SIGSTOP");
       try {
         await page.type(ASK);
+        await page.run(HELD);
         await page.press(SEND);
+        await page.until(`${STATE(ASK)}.anchor === 'anchored'`, 10_000);
+        await sleep(400);
+        const s = await page.run(STATE(ASK));
+        if (s.head !== "Sending" || s.says !== null) throw new Error(`${name} ${mode}: just sent, the head alone says so: ${J(s)}`);
+        await shot("a0-just-sent");
+        await page.run(HELD_OFF);
         await page.until(`${STATE(ASK)}.kind === 'sending' && ${STATE(ASK)}.anchor === 'anchored'`, 10_000);
         await sleep(400);
         await shot("a1-sending");
