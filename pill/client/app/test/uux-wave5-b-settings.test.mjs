@@ -611,7 +611,12 @@ test("a device's Machine: which may be chosen, by whom, and only on a hub that k
   // Offered only where the hub said both: it knows the command, and shows when devices were last active.
   assert.match(read("features.ts"), /export const deviceNodeOffered = \(\): boolean => hasFeature\("device_last_active"\) && status\(\)\?\.features\?\.includes\(DEVICE_NODE_LINK_FEATURE\) === true;/);
   const wire = readFileSync(resolve(SRC, "../../../crates/proto/src/client.rs"), "utf8");
-  assert.equal(read("features.ts").match(/DEVICE_NODE_LINK_FEATURE = "([^"]+)"/)[1], wire.match(/DEVICE_NODE_LINK_FEATURE: &str = "([^"]+)"/)[1], "the hub's own word");
+  const word = wire.match(/DEVICE_NODE_LINK_FEATURE: &str = "([^"]+)"/)[1];
+  assert.equal(read("features.ts").match(/DEVICE_NODE_LINK_FEATURE = "([^"]+)"/)[1], word, "the hub's own word");
+  // The hub answers with the frames' features both sides named: one this client never says is never said to it.
+  const frames = readFileSync(resolve(SRC, "../../sync/src/frames.ts"), "utf8");
+  assert.equal(frames.match(/DEVICE_NODE_LINK = "([^"]+)"/)[1], word);
+  assert.match(frames, /export const FEATURES: readonly string\[\] = \[[^\]]*\bDEVICE_NODE_LINK\b[^\]]*\];/, "said in the hello");
 });
 
 test("the desktop app's screen is linked to its machine once, and never again after it was", () => {

@@ -133,7 +133,8 @@ noticeRefOfferedBy(() => status()?.features?.includes(NOTICE_REF_FEATURE) === tr
  */
 export const VIEW_REF_FEATURE = "view_ref";
 viewRefOfferedBy(() => status()?.features?.includes(VIEW_REF_FEATURE) === true && hasFeature("view_references"));
-// And whether a device may be linked to the machine it runs on (`device.set_node`): the hub's word for the command, on a
-// hub that shows when devices were last active, which is all the link is for.
+
+// And whether a device may be linked to the machine it runs on (`device.set_node`): a feature of the frames, not a part of
+// the app (`@pill/sync` `DEVICE_NODE_LINK`), on a hub that shows when devices were last active, which is all the link is for.
 export const DEVICE_NODE_LINK_FEATURE = "device_node_link";
 export const deviceNodeOffered = (): boolean => hasFeature("device_last_active") && status()?.features?.includes(DEVICE_NODE_LINK_FEATURE) === true;
