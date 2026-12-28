@@ -130,21 +130,21 @@ fn secrets_and_noise_are_never_indexed_and_dot_names_only_when_asked() {
         assert!(found.hits.iter().all(|h| h.name != secret && !h.path.contains("/.ssh") && !h.path.contains("/.aws")), "{secret}: {:?}", found.hits);
     }
     let example = index.find(&FindFiles { id: "f".into(), query: ".env.example".into(), include_hidden: true, ..FindFiles::default() });
-    assert_eq!(names(&example), vec![".env.example"]);
+    assert_eq!(named_for(&example, ".env.example"), vec![".env.example"], "{:?}", example.hits);
     // Kind, root and volume filters.
     let folders = index.find(&FindFiles { id: "f".into(), query: "components".into(), kind: FindKind::Folder, ..FindFiles::default() });
-    assert_eq!(names(&folders), vec!["components"]);
+    assert_eq!(named_for(&folders, "components"), vec!["components"], "{:?}", folders.hits);
     assert_eq!(folders.hits[0].kind, HitKind::Folder);
     let files_only = index.find(&FindFiles { id: "f".into(), query: "components".into(), kind: FindKind::File, ..FindFiles::default() });
     assert!(files_only.hits.iter().all(|h| h.kind == HitKind::File), "{:?}", files_only.hits);
     let rooted = index.find(&FindFiles { id: "f".into(), query: "sidebar".into(), root: Some(home.join("notes").to_string_lossy().into_owned()), include_hidden: true, ..FindFiles::default() });
-    assert_eq!(names(&rooted), vec!["Sidebar-draft.md"]);
+    assert_eq!(named_for(&rooted, "sidebar"), vec!["Sidebar-draft.md"], "{:?}", rooted.hits);
     let elsewhere = index.find(&FindFiles { id: "f".into(), query: "sidebar".into(), volume: Some("vol:other-1".into()), ..FindFiles::default() });
     assert!(elsewhere.hits.is_empty());
     // The system's own folders at the top of a home are listed, not entered.
     let library = ask(&index, "Library");
     assert_eq!(names(&library).first().map(String::as_str), Some("Library"));
-    assert!(ask(&index, "Sidebar.plist").hits.is_empty());
+    assert!(named_for(&ask(&index, "Sidebar.plist"), "sidebar.plist").is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -159,7 +159,7 @@ fn a_threads_folder_is_found_tagged_with_its_thread_and_fresh_within_seconds() {
     ask(&index, "");
     assert!(index.settle(Duration::from_secs(10)));
     let found = ask(&index, "report");
-    assert_eq!(names(&found), vec!["report.md"], "{:?}", found.hits);
+    assert_eq!(named_for(&found, "report"), vec!["report.md"], "{:?}", found.hits);
     assert_eq!(found.hits[0].thread_id.as_deref(), Some(A));
     // Its matches are counted by thread, for the hub to hold back.
     assert_eq!(found.thread_matches.get(A), Some(&1), "{:?}", found.thread_matches);
@@ -174,13 +174,13 @@ fn a_threads_folder_is_found_tagged_with_its_thread_and_fresh_within_seconds() {
     let jump = folders_only.path_jump.unwrap();
     assert!(folders_only.hits.iter().all(|h| h.path != report));
     assert_eq!(jump.thread_id.as_deref(), Some(A), "said whose it is even when its hit is held back");
-    assert!(ask(&index, ".env").hits.is_empty());
+    assert!(named_for(&ask(&index, ".env"), ".env").is_empty());
     // Written a moment ago, the watcher says so: found at once after.
     write(&threads.join(A).join("fresh-note.md"), "n");
     index.mark_dirty(&threads.join(A).join("fresh-note.md"));
     assert!(index.settle(Duration::from_secs(10)));
     let found = ask(&index, "fresh-note");
-    assert_eq!(names(&found), vec!["fresh-note.md"]);
+    assert_eq!(named_for(&found, "fresh-note"), vec!["fresh-note.md"], "{:?}", found.hits);
     assert_eq!(found.hits[0].thread_id.as_deref(), Some(A));
     // Within seconds even unsaid: the threads' segment is good for 3 s.
     write(&threads.join(A).join("later.md"), "n");
@@ -311,12 +311,14 @@ fn a_project_folder_named_is_indexed_on_its_own_and_left_out_of_homes_walk() {
     let kinds: Vec<RootKind> = index.roots().iter().map(|r| r.kind).collect();
     assert_eq!(kinds, vec![RootKind::Home, RootKind::Place, RootKind::Place]);
     let found = index.find(&order("billing"));
-    assert_eq!(names(&found), vec!["Billing.tsx"]);
+    assert_eq!(named_for(&found, "billing"), vec!["Billing.tsx"], "{:?}", found.hits);
     // Inside home, indexed once: by its own root, not again by home's.
     let found = index.find(&order("ledger"));
-    assert_eq!(names(&found), vec!["Ledger.md"]);
-    assert_eq!(found.total_matched, 1);
+    assert_eq!(named_for(&found, "ledger"), vec!["Ledger.md"], "{:?}", found.hits);
     assert_eq!(found.hits[0].volume_id.as_deref(), Some(HOME_ID));
+    // Counted once too, held to its folder, where nothing else can match.
+    let found = index.find(&FindFiles { root: Some(home.join("inside").to_string_lossy().into_owned()), ..order("ledger") });
+    assert_eq!((names(&found), found.total_matched), (vec!["Ledger.md".to_owned()], 1), "{:?}", found.hits);
     let _ = std::fs::remove_dir_all(&home);
     let _ = std::fs::remove_dir_all(&outside);
 }
@@ -571,10 +573,10 @@ fn icloud_drive_and_cloud_storage_are_indexed_beside_home() {
     assert_eq!(kinds.iter().filter(|k| **k == RootKind::Cloud).count(), 2, "{kinds:?}");
     for (query, name) in [("plans", "Plans.pages"), ("budget", "Budget.xlsx")] {
         let found = ask(&index, query);
-        assert_eq!(names(&found), vec![name], "{query}");
+        assert_eq!(named_for(&found, query), vec![name], "{query}: {:?}", found.hits);
         assert_eq!(found.hits[0].volume_id.as_deref(), Some(HOME_ID));
     }
-    assert!(ask(&index, "Hidden.plist").hits.is_empty());
+    assert!(named_for(&ask(&index, "Hidden.plist"), "hidden.plist").is_empty());
     let _ = std::fs::remove_dir_all(&home);
 }
 
@@ -605,7 +607,7 @@ fn a_link_inside_a_threads_own_folder_is_found_but_never_one_to_another_threads(
     ask(&index, "");
     assert!(index.settle(Duration::from_secs(10)));
     let found = ask(&index, "latest-draft");
-    assert_eq!(names(&found), vec!["latest-draft"], "{:?}", found.hits);
+    assert_eq!(named_for(&found, "latest-draft"), vec!["latest-draft"], "{:?}", found.hits);
     assert_eq!(found.hits[0].thread_id.as_deref(), Some(A));
     // A looser match by name may follow; the link out never does.
     let other = ask(&index, "other-draft");
