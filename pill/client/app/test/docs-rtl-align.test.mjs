@@ -459,8 +459,12 @@ test("in a real app: Arabic and Hebrew stand at the right, Latin at the left, in
               const m = await app.run(measureLists(root));
               const bad = wrongLists(m, dir, docs);
               if (what === "lists-compare") {
-                const shown = await app.run(readouts([".dlv-step-pill [role=status]", ".dlv-step-where", ".dlv-office-diff-sum", ...(device.name === "desktop" ? [".dlv-cmp-head[data-side=before] strong", ".dlv-cmp-head[data-side=after] strong"] : [])]));
+                // Both sides beside each other (desktop): each is named, and the summary of what changed is not drawn, so
+                // they stand line for line (deliverables.css). One side at a time (tablet, phone): the summary is.
+                const wide = device.name === "desktop";
+                const shown = await app.run(readouts([".dlv-step-pill [role=status]", ".dlv-step-where", ...(wide ? [".dlv-cmp-head[data-side=before] strong", ".dlv-cmp-head[data-side=after] strong"] : [".dlv-office-diff-sum"])]));
                 bad.push(...wrongReadouts(shown, dir));
+                if (wide && (await app.run(`[...document.querySelectorAll(${J(`${root} .dlv-office-diff`)})].some((e) => e.getClientRects().length > 0)`))) bad.push("the summary of what changed is drawn over one side alone");
                 m.readouts = shown;
               }
               return { m, bad };
