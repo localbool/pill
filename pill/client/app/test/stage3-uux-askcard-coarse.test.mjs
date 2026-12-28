@@ -443,7 +443,7 @@ const VIEW_ORIGIN = (keep = false, view = "Open bugs", task = "Triage the stale 
  * (`.akb`) measured against the pane (`.main.akv`). With `tall` > 0 a block that tall is added to the ask's body (taken
  * away after, unless `keep`), and the bar is read at the top of the scroll, half way and at its end: docked on the
  * pane's foot each time (sticky on a desktop's and an iPad's frame), and at the end 56px or more under the last of the
- * ask's words (24px of the ask's gap and 36px of the bar's margin). `flush` is the pane's bottom less the bar's, `over`
+ * ask's words (24px of the ask's gap and 36px of the bar's margin), on a phone the ask's 24px alone. `flush` is the pane's bottom less the bar's, `over`
  * how far the pane scrolls past its height, `edges` the bar's left and right less the pane's (its client box),
  * `center` the bar's middle less the pane's.
  */
@@ -820,7 +820,8 @@ for (const cell of CELLS) {
       // The answer bar on the pane's foot whatever the ask's length (owner's visual sign-off, 20 Dec 2026): a short
       // ask's bar meets the pane's foot with nothing to scroll; on a desktop's and an iPad's frame it stays docked
       // (sticky, square at its foot, end to end across the pane), and a tall ask keeps it on the foot from the top of the
-      // scroll to its end, 56px or more under the ask's words there (the phone's ends the ask, on the foot at the end).
+      // scroll to its end, 56px or more under the ask's words there (the phone's ends the ask, on the foot at the end, 24px
+      // under them).
       // The tall ask's end is pictured, then put back.
       const foot = async (w, cell, mode) => {
         const what = `${cell} ${mode} Inbox`;
@@ -842,7 +843,7 @@ for (const cell of CELLS) {
         // Docked on a desktop's and an iPad's frame from the top of the scroll; the phone's bar ends the ask, on the
         // pane's foot at the end of the scroll.
         for (const p of w > 600 ? t.at : t.at.slice(-1)) assert.ok(Math.abs(p.flush) <= 1, `${what} (a tall ask): the bar on the pane's foot at ${p.top} ${J(t)}`);
-        assert.ok(t.at[2].clear >= 56, `${what} (a tall ask): 56px or more under its words at the end ${J(t)}`);
+        assert.ok(t.at[2].clear >= (w > 600 ? 56 : 23.5), `${what} (a tall ask): ${w > 600 ? 56 : 24}px or more under its words at the end ${J(t)}`);
         if (w > 600) assert.equal(t.position, "sticky", `${what} (a tall ask): the bar docked ${J(t)}`);
         await pause(100);
         await shot(`${cell}-${mode}-inbox-tall-end`);

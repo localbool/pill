@@ -865,9 +865,10 @@ async function tell(t, roles) {
     // each call under the hub's label, where the thread draws that call's card. Played once and not held open.
     if (t.origin?.kind !== "channel" && asked.startsWith(INTEGRATIONS_ASK)) {
       writeFileSync(join(DIR, "integration-turn.json"), JSON.stringify({ thread: t.id, at: Date.now() }));
-      // A word after it names the integration asked for ("show me integrations gitlab"); GitHub otherwise.
-      const named = String(turn.text ?? "").trim().slice(INTEGRATIONS_ASK.length).trim().split(/\s+/)[0]?.toLowerCase();
-      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github")), hold_ms: 0 });
+      // A word after it names the integration asked for ("show me integrations gitlab"); GitHub otherwise. A second, one
+      // profile of it ("show me integrations github personal"); the whole integration otherwise.
+      const [named, profile] = String(turn.text ?? "").trim().slice(INTEGRATIONS_ASK.length).trim().toLowerCase().split(/\s+/);
+      await ask("play", { thread: t.id, turn: turn.turn, steps: integrationsWork(turn.text, OWNER, await integrationCalls(t.id, named || "github", profile)), hold_ms: 0 });
       return;
     }
     // A new project's Project setup discussion (`project.create`): the hub's opening, as a node says it, then its Hive
@@ -932,9 +933,10 @@ const INTEGRATIONS_ASK = "show me integrations";
 
 /**
  * The two integration tools, called from the thread's seat as its agent would: a suggestion for a job nothing
- * connected does (Better Stack), and a request for GitHub (or the integration `asked` names) at Standard. What each answered is kept as the hub said it.
+ * connected does (Better Stack), and a request for GitHub (or the integration `asked` names, or its `profile` alone) at
+ * Standard. What each answered is kept as the hub said it.
  */
-async function integrationCalls(thread, asked = "github") {
+async function integrationCalls(thread, asked = "github", profile = "") {
   const call = async (tool, args) => {
     try {
       return { args, output: (await ask("tool", { thread, tool, arguments: args })).content };
@@ -944,7 +946,7 @@ async function integrationCalls(thread, asked = "github") {
   };
   const calls = {
     suggest: await call("integration_suggest", { task: "Watch the checkout service's errors in Better Stack" }),
-    access: await call("integration_request_access", { integration: asked, reason: "Open a pull request with the fix", tier: "standard" }),
+    access: await call("integration_request_access", { integration: asked, reason: "Open a pull request with the fix", tier: "standard", ...(profile ? { profile } : {}) }),
   };
   // What the hub answered, for a reader of the demo's folder (a screenshot run says it): nothing secret is in it.
   writeFileSync(join(DIR, "integration-calls.json"), JSON.stringify(calls));

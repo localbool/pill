@@ -8,7 +8,7 @@
 //
 //   open        the reason, the facts, "Grant to <place>" (the primary), "Allow once", "Deny"
 //   answered    one line: the title and "Answered". Open, the facts, "You answered", and after a grant a row to the
-//               profile's page in Settings
+//               profile's page in Settings. In Inbox, "You answered" is the last of the facts, and the way there a link
 //
 // The thread's card has no "Dismiss" beside "Deny" (Ruling 2): "Deny" is the way to say no, and leaving the card alone
 // is the way to say nothing; folding it is its chevron's. Where the request comes from a thread on another machine or
@@ -26,11 +26,14 @@ import { backLabelFor, liveNames, placeLabel } from "../../shell/backLabel";
 import { wideDetailBack } from "../../shell/wideBack";
 import { useRow } from "../../sync";
 import { useModel } from "../../model";
+import { Options } from "../../asks/Options";
+import { sameContent } from "../../asks/sameContent";
 import { ProjectTag } from "../../asks/Provenance";
 import { backToList, listPlace, openAsk } from "../../asks/openAsk";
 import { collapseExpandedAsk, expandAsk, expandedFromSplit, isAskExpanded } from "../../asks/askExpand";
 import { escapeTaken } from "../../asks/PinFrame";
 import { inboxBeside, inboxWide } from "../../shell/inboxSplit";
+import { shownScreen } from "../../shell/shownPlace";
 import { matchesInboxScope } from "../../asks/inboxScope";
 import type { InboxScopeId } from "../../asks/inboxScope";
 import { sweepableTick } from "../../asks/inboxSweep";
@@ -304,14 +307,16 @@ function useAnswer(id: () => string, onDone?: (d: AccessDecision) => void, proxy
   return { busy, why, given, answer };
 }
 
+/** Where an answer that gives access now shows in Settings; nowhere after a Deny, or for one with no page there. */
+const grantedAt = (e: Entry | undefined, p: ProfileRow | undefined, d: AccessDecision | null | undefined): string[] => (e && (d === "grant_to_project" || d === "allow_once") ? settingsPathOf(e, p) : []);
+
 /** After an answer that gives access, a row to where it now shows in Settings, with the level given. */
 function Made(props: { entry: Entry | undefined; profile: ProfileRow | undefined; decision: AccessDecision | null | undefined; level: Level | undefined }): JSX.Element {
   const r = createMemo(() => {
     const e = props.entry;
-    if (!e || (props.decision !== "grant_to_project" && props.decision !== "allow_once")) return null;
     const p = props.profile;
-    const path = settingsPathOf(e, p);
-    if (!path.length) return null;
+    const path = grantedAt(e, p, props.decision);
+    if (!e || !path.length) return null;
     return {
       name: p?.account_label ? `${e.name} as ${p.account_label}` : p ? `${e.name} as ${p.name}` : e.name,
       side: props.decision === "allow_once" ? "This thread only" : levelWord(props.level),
@@ -348,9 +353,9 @@ function Made(props: { entry: Entry | undefined; profile: ProfileRow | undefined
 /**
  * The facts of what is asked: Integration, Profile (or "Every profile"), Level, and Other machines where its owner
  * turned them off for a thread that runs elsewhere (with its Remote cap, where its manifest holds calls from elsewhere
- * to a level). The title names the place.
+ * to a level); and, on its page once answered, the answer (`answer`). The title names the place.
  */
-function Asked(props: { name: string; profile: ProfileRow | undefined; level: Level | undefined; others?: string; cap?: string }): JSX.Element {
+function Asked(props: { name: string; profile: ProfileRow | undefined; level: Level | undefined; others?: string; cap?: string; answer?: string }): JSX.Element {
   return (
     <dl class="u-facts um-int-asked">
       <div>
@@ -383,6 +388,14 @@ function Asked(props: { name: string; profile: ProfileRow | undefined; level: Le
           <div>
             <dt>Remote cap</dt>
             <dd>{c()}</dd>
+          </div>
+        )}
+      </Show>
+      <Show when={props.answer}>
+        {(w) => (
+          <div>
+            <dt>You answered</dt>
+            <dd class="um-int-answer">{w()}</dd>
           </div>
         )}
       </Show>
@@ -624,8 +637,13 @@ function RequestRow(props: { request: AccessRequestRow; showProject: boolean; sw
     const title = str(q.thread()?.title).trim();
     return q.named() ? [q.named(), title && `in ${title}`].filter(Boolean).join(", ") : title || q.who();
   };
+  // Open beside the list, its row is marked as an ask's is (NeedsYou.tsx).
+  const openHere = () => {
+    const s = shownScreen();
+    return s.kind === "needs" && s.ask === props.request.id;
+  };
   return (
-    <li class={{ akr: true, "um-int-rq": true, tk: true, swept: props.swept }} data-request-id={props.request.id}>
+    <li class={{ akr: true, "um-int-rq": true, tk: true, swept: props.swept, "akr-op": openHere() }} data-request-id={props.request.id}>
       <button type="button" class="ar akr" onClick={() => openAsk(props.request.id)}>
         <span class="akr-pi" aria-hidden="true">
           <Ic i="i-plug" class="ic s" />
@@ -729,6 +747,11 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
   const open = () => !!q.row() && isOpen(q.row()!) && !a.given();
   const decision = () => q.row()?.decision ?? a.given();
   const group = `irq-${props.id}`;
+  const asks = () => `Give ${q.place()} this access?`;
+  // By what they say: any project's row written makes the projects anew, and a list of new objects would draw the
+  // answers again, the one under the keyboard with them.
+  const choices = createMemo(() => DECISIONS.map((d) => ({ id: d, label: answerWord(d, q.place()), consequence: answerSays(d, q.place(), q.row()?.requested_tier, q.who()) })), { equals: sameContent });
+  const manage = () => grantedAt(q.entry(), q.profile(), decision());
   /** Where Back lands: the screen the request was opened from (its thread's card, a search), else its Inbox. */
   const backTo = () => previousPlace() ?? listPlace();
   /** Back to where it was opened from; to the list (its row taking the keyboard) when that is the Inbox or nothing. */
@@ -869,6 +892,11 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                 </div>
               </Show>
               <div class="akv-m">
+                <Show when={!open()}>
+                  <span class="akv-st" data-state="answered">
+                    Answered
+                  </span>
+                </Show>
                 <ProjectTag project={q.projectId() || null} />
                 <span class="q akv-from">{[q.who(), str(q.thread()?.title) ? `in ${str(q.thread()?.title)}` : ""].filter(Boolean).join(", ")}</span>
               </div>
@@ -884,58 +912,52 @@ export function AccessRequestPage(props: { id: string }): JSX.Element {
                   </section>
                 )}
               </Show>
-              <section class="akv-pt akq um-int-q" aria-labelledby={`${group}-q`}>
+              {/* An ask's question card (`.akq-card`, asks-focus.css): the facts and the three answers in it. */}
+              <section class="akv-pt akq akq-card um-int-q" aria-labelledby={`${group}-q`}>
                 <h2 class="akq-h" id={`${group}-q`}>
-                  Give {q.place()} this access?
+                  <span class="akv-q">{asks()}</span>
                 </h2>
-                <Asked name={q.name()} profile={q.profile()} level={r().requested_tier} others={open() ? q.onlyOn() : ""} cap={q.remoteCap()} />
-                <OnlyOn says={open() ? q.onlyOn() : ""} entry={q.entry()} on={proxy()} onChange={(on) => setProxy(on)} busy={!!a.busy()} cannot={q.cannot()} />
-                <Show
-                  when={open()}
-                  fallback={
-                    <>
-                      <div class="ue-qa">
-                        <span class="ue-k">You answered</span>
-                        <div class="ue-qa-t">
-                          <p>{answerWord(decision(), q.place())}</p>
-                        </div>
-                      </div>
-                      <Made entry={q.entry()} profile={q.profile()} decision={decision()} level={r().requested_tier} />
-                    </>
-                  }
-                >
-                  <div class="um-int-picks" role="radiogroup" aria-labelledby={`${group}-q`}>
-                    <For each={DECISIONS}>
-                      {(d) => (
-                        <label class="um-int-pick" data-picked={pick() === d ? "" : undefined}>
-                          <input type="radio" name={group} value={d} checked={pick() === d} onChange={() => setPick(d)} />
-                          <span class="um-int-pick-t">
-                            <span class="um-int-pick-n">
-                              {answerWord(d, q.place())}
-                              <Show when={d === "grant_to_project"}>
-                                <span class="q"> Recommended</span>
-                              </Show>
-                            </span>
-                            <span class="um-int-pick-s">{answerSays(d, q.place(), r().requested_tier, q.who())}</span>
-                          </span>
-                        </label>
-                      )}
-                    </For>
-                  </div>
-                  <div class="ue-acts">
-                    <Btn kind="pri" disabled={!!a.busy()} aria-busy={a.busy() ? "true" : undefined} onClick={() => void give(pick())}>
-                      {answerWord(pick(), q.place())}
-                    </Btn>
-                  </div>
-                  <Show when={a.why()}>
-                    <p class="ask-err" role="alert">
-                      <Ic i="i-fault" class="ic s" />
-                      <span>{a.why()}</span>
-                    </p>
+                <div class="akq-b">
+                  <Asked name={q.name()} profile={q.profile()} level={r().requested_tier} others={open() ? q.onlyOn() : ""} cap={q.remoteCap()} answer={open() ? "" : answerWord(decision(), q.place())} />
+                  <OnlyOn says={open() ? q.onlyOn() : ""} entry={q.entry()} on={proxy()} onChange={(on) => setProxy(on)} busy={!!a.busy()} cannot={q.cannot()} />
+                  <Show
+                    when={open()}
+                    fallback={
+                      <Show when={manage().length > 0}>
+                        <button type="button" class="lk um-int-only-go" onClick={() => openIntegrations(...manage())}>
+                          Open {q.name()}
+                        </button>
+                      </Show>
+                    }
+                  >
+                    <Options
+                      name={group}
+                      legend={asks()}
+                      choices={choices()}
+                      recommended="grant_to_project"
+                      picked={[pick()]}
+                      onPick={([d]) => d && setPick(d as AccessDecision)}
+                    />
                   </Show>
-                </Show>
+                </div>
               </section>
             </div>
+            {/* The ask's answer bar, docked as any ask's (asks-focus.css, ask-view.css). */}
+            <Show when={open()}>
+              <div class="akb" role="group" aria-label="Your answer">
+                <Show when={a.why()}>
+                  <p class="ask-err" role="alert">
+                    <Ic i="i-fault" class="ic s" />
+                    <span>{a.why()}</span>
+                  </p>
+                </Show>
+                <div class="acts akb-acts">
+                  <button type="button" class="btn pri" data-hold="" disabled={!!a.busy()} aria-busy={a.busy() ? "true" : undefined} onClick={() => void give(pick())}>
+                    {answerWord(pick(), q.place())}
+                  </button>
+                </div>
+              </div>
+            </Show>
           </article>
         )}
       </Show>

@@ -400,8 +400,9 @@ test("one chrome pill a viewport: the sidebar's foot, the drawer, a phone's thre
   assert.match(asx, /\n\.asx \.amh>\.scp-at\{display:flex;flex:1 1 auto;align-items:center;justify-content:flex-end;min-width:0\}/, "the pill's mount takes the line's free room");
   assert.match(asx, /\n\.asx \.amh>\.scp-at>\.scp\[data-at="head"\]\{max-width:320px;margin-inline:0\}/, "the capsule at its end, one gap before the model");
   const akv = source("asks/ask-view.css");
-  assert.match(akv, /\n\.bd \.akv-nav>\.akv-end:empty\{display:none\}/, "an ask's empty end takes no gap (#43050 m-b)");
-  assert.match(akv, /\n\.bd \.akv-nav>\.scp-at:has\(\+\.akv-end:empty\)>\.scp,\.bd \.akv-nav>\.sy-st:has\(\+\.akv-end:empty\)\{margin-inline-end:0\}/, "what stands last keeps the column's end");
+  assert.match(akv, /\n\.bd \.akv-nav>\.akv-end\{display:none;/, "an ask's end with no keys drawn in it takes no gap (#43050 m-b)");
+  assert.match(akv, /\n\.bd \.akv-nav>\.scp-at:has\(\+\.akv-end\)>\.scp,\.bd \.akv-nav>\.sy-st:has\(\+\.akv-end\)\{margin-inline-end:0\}/, "what stands last keeps the column's end");
+  assert.match(akv, /\n@media \(hover:hover\) and \(pointer:fine\)\{\s*@container akv-pane \(min-width:593px\)\{\s*\.bd \.akv-kh,\.bd \.akv-nav>\.akv-end:not\(:empty\)\{display:flex\}/, "drawn with its keys alone: a mouse, a wide pane");
   const scpCss = source("shell/session-chrome-pill.css");
   for (const next of [".u-bar>.scp-at+.u-bar-tools", ".bd .akv-nav>.scp-at+.akv-end", ".iac-h>.scp-at+.iac-tools", ".ccbar>.scp-at+.cctools", ".dlv-bar>.scp-at+.dlv-bar-slot[data-slot=right]"])
     assert.ok(scpCss.includes(next), `what follows the pill gives up its push: ${next}`);

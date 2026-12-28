@@ -94,7 +94,7 @@ test("#24147 + #24394 P2-1: the ask's answer bar docks on the pane's very foot p
   // Nor a second in another sheet: Note on the whole deliverable (asks-pages.css) clears the bar by this rule.
   assert.ok(!/scroll-margin/.test(css("design/asks-pages.css")), "no clearance of its own in asks-pages.css");
   // The phone's bar ends the ask (static) and is pinned to the viewport's foot (b22e1c37eb), untouched.
-  assert.ok(focus.includes(".bd .phn .akv .akb{position:static;margin-bottom:-16px;padding-block:10px max(12px,var(--u-safe-b,0px))}"), "the phone's bar ends the ask over the one safe area, never 12px on top of it (12px, the keys up: --u-safe-b is 0)");
+  assert.ok(focus.includes(".bd .phn .akv .akb{position:static;margin-top:0;margin-bottom:-16px;padding-block:10px max(12px,var(--u-safe-b,0px))}"), "the phone's bar ends the ask over the one safe area, never 12px on top of it (12px, the keys up: --u-safe-b is 0)");
   assert.ok(focus.includes(".bd .app.r27.phn>.main.akv>.akv-a>:is(.akb,.akn-foot){order:2}"), "the bar (and Notice Focus's foot) after the spacer, on the pane's foot");
 });
 

@@ -389,7 +389,7 @@ html[data-mode="paper"] .dla-review-chip{--dlv-over:color-mix(in srgb,var(--u-te
 /* A column's name on the head's middle line, as its button has it (`--u-tap` tall: 32px, 44px under a finger). */
 .dla-grid-h-edit>.dla-grid-in{padding-block:calc((var(--u-tap) - 20px)/2)}
 /* A number is typed where it stands: against its column's end edge, its header's name with it. */
-:is(.dla-grid-c,.dla-grid-h)[data-num]>.dla-grid-in{text-align:right}
+:is(.dla-grid-c,.dla-grid-h)[data-num]>.dla-grid-in{text-align:end}
 /* The row numbers stay over a cell being typed, and a column scrolled almost out of view leaves no sliver beside them. */
 .dla-grid-row>.dla-grid-num{z-index:2}
 .dla-grid[data-scrolled-x] .dla-grid-row>.dla-grid-num,.dla-grid[data-scrolled-x] .dla-grid-head>.dla-grid-num{box-shadow:4px 0 0 var(--u-panel)}

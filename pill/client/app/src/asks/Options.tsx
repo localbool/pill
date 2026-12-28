@@ -12,7 +12,7 @@ export function Options(props: {
   name: string;
   /** What the group asks, for a screen reader: the question shown above it. */
   legend: string;
-  choices: Choice[];
+  choices: readonly Pick<Choice, "id" | "label" | "consequence">[];
   recommended?: string | null;
   picked: string[];
   several?: boolean;

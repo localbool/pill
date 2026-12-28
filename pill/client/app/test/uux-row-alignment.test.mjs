@@ -154,7 +154,9 @@ test("Asks, access choices, notices and the phone's machines centre their one tr
   assert.ok(declares(asksFixes, ".phn .aop .aop-o", { "min-height": "44px", "padding-block": "12px" }));
   assert.ok(declares(asksFocus, ".bd .akq .aop-m", { "margin-top": "3px" }), "the Inbox ask page's 24px option line: its mark on that line's middle");
   assert.ok(declares(asksFocus, ".bd .akq .aop .aop-o>input:checked~:where(.aop-t) .aop-l>b", { font: "var(--u-t-read)", "font-weight": "600" }), "a chosen option keeps the page's 15/24 face, so its mark stays on its line");
-  assert.ok(declares(integrations, ".um-int-pick", { "align-items": "start", "align-content": "center" }));
+  // An access request's three answers are an ask's own options, no list of its own.
+  assert.match(read("settings/integrations/AccessRequestCard.tsx"), /<Options\s+name=\{group\}/);
+  assert.doesNotMatch(read("design/integrations.css"), /\.um-int-pick/);
   assert.ok(declares(asksFocus, ".bd .app ul.al.akrl>li.akno>.ar.akno-face", { "align-content": "center" }));
   assert.ok(declares(places, 'html[data-u-at=phone] .plc2 .pls-nodes .nds>li.ndr-p .pnm-p>.an', { "align-content": "center" }));
 });

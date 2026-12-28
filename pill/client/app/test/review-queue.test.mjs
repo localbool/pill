@@ -331,7 +331,7 @@ test("review-queue.css: tokens only, no :dir() nor mid-dot nor orange, 44px on a
   assert.ok(rules.includes(":is([dir=rtl],[dir=rtl] *)"), "right to left by the attribute");
   assert.ok(!css.includes("·"), "no mid-dot");
   for (const m of rules.matchAll(/\b(?:background|color|border(?:-color)?):\s*([^;}]+)/g)) {
-    assert.ok(/^(none|var\(--u-[a-z0-9-]+\)|1px solid var\(--u-[a-z0-9-]+\)|currentColor|inherit|transparent)$/.test(m[1].trim()), `a token: ${m[0]}`);
+    assert.ok(/^(none|var\(--u-[a-z0-9-]+\)|color-mix\(in srgb,var\(--u-text\) \d+%,var\(--step\)\)|1px solid var\(--u-[a-z0-9-]+\)|currentColor|inherit|transparent)$/.test(m[1].trim()), `a token: ${m[0]}`);
   }
   // Moves by opacity and transform alone.
   for (const m of rules.matchAll(/transition:\s*([^;}]+)/g)) assert.match(m[1], /^(none$|(transform|opacity) )/, m[0]);
@@ -345,9 +345,11 @@ test("review-queue.css: tokens only, no :dir() nor mid-dot nor orange, 44px on a
   assert.ok(fine.includes("::after{") && fine.includes("counter(rq-opt)"), "the keycaps only there");
   assert.ok(!blocks.reduce((r, b) => r.replace(b, ""), rules).includes("counter(rq-opt)"), "no keycap anywhere else");
   assert.match(rules, /\.bd \.phn \.rq-kh\{display:none !important\}/);
-  // A keycap on the picked option, whose fill is the keycap's own, takes the card's; and a count is a chip on the panel
-  // alone: All clear's has no panel under it, nor a box.
-  assert.match(fine, /\.aop-o:is\(:hover,:has\(>input:checked\)\)::after\{background:var\(--u-surf\)\}/);
+  // A keycap on a picked or hovered option, whose fill is the keycap's own, steps past it with Recommended's own tone
+  // (asks-fixes.css); and a count is a chip on the panel alone: All clear's has no panel under it, nor a box.
+  const step = "background:color-mix(in srgb,var(--u-text) 8%,var(--step))";
+  assert.ok(fine.includes(`.aop-o:is(:hover,:has(>input:checked))::after{${step};color:var(--u-text)}`));
+  assert.ok(read("design/asks-fixes.css").includes(`.aop .aop-o:is(:hover,:has(>input:checked)) .aop-r{${step}}`), "Recommended's tone on the same row");
   assert.match(rules, /\.bd \.rq-done-t>li\{(?![^}]*background)[^}]*\}/);
   assert.match(rules, /\.bd \.rq-done-b>\.rq-done-t>li\{background:var\(--u-control\)\}/);
   // A finger: 44px controls.

@@ -516,7 +516,7 @@ test("uux-edge-clearance: an ask's answer bar docked on its pane's foot not said
     assert.equal(short.geo.foot, 4);
     assert.equal(paneFoot, 0, "flush on its pane's own foot");
     assert.deepEqual(short.keys, ["div.akb.short@viewport-bottom"]);
-    // Not sticky (the phone's bar ends the ask in its flow): said.
+    // Not sticky, off the phone (whose own bar ends the ask in its flow, below): said.
     const still = await atEnd(ask(docked("still", "position:static")));
     assert.deepEqual(still.keys, ["div.akb.still@viewport-bottom"]);
     // Its sides are still measured: a docked bar flush on the window's left edge (its pane at the edge, the bar through
@@ -549,6 +549,19 @@ test("uux-edge-clearance: an ask's answer bar docked on its pane's foot not said
     // Round at the top against the pane's sides, or not sticky: said, as any card there.
     assert.deepEqual((await atEnd(ask(wide("cap", "border-radius:12px 12px 0 0;"), 0))).keys, ["div.akb.cap@viewport-left"]);
     assert.deepEqual((await atEnd(ask(wide("loose", "position:static;"), 0))).keys.sort(), ["div.akb.loose@viewport-bottom", "div.akb.loose@viewport-left"]);
+    // The phone's own bar ends the ask in its flow, edge to edge on the screen's foot, round at the top: not said. One
+    // short of a side, one off the foot and one round at the foot are cards, said; and so is that same bar off the phone.
+    const onPhone = (style, app = "app phn", inner = "") => atEnd(`<div class="${app}"><div class="main akv" style="position:fixed;inset:0;overflow:auto;box-sizing:border-box;padding:0 16px"><div class="akv-a"><div style="height:1600px"></div><div class="akb foot" style="position:static;margin:0 -16px;box-sizing:border-box;height:66px;border-radius:12px 12px 0 0;background:#333;${style}">${inner}</div></div></div></div>`);
+    assert.deepEqual((await onPhone("")).geo, { end: true, foot: 0 });
+    assert.deepEqual((await onPhone("")).keys, []);
+    assert.deepEqual((await onPhone("margin-left:-12px")).keys.sort(), ["div.akb.foot@viewport-bottom", "div.akb.foot@viewport-left"]);
+    assert.ok((await onPhone("margin-bottom:4px")).keys.includes("div.akb.foot@viewport-bottom"));
+    assert.ok((await onPhone("border-radius:12px")).keys.includes("div.akb.foot@viewport-bottom"));
+    assert.ok((await onPhone("", "app")).keys.includes("div.akb.foot@viewport-bottom"));
+    // Its controls are held to the same 8px of its edges: one 16px in is clear, one 4px in is said.
+    const tap = (left) => `<button type="button" class="lint-ctl" style="display:inline-block;vertical-align:top;box-sizing:border-box;width:120px;height:44px;margin:10px 0 0 ${left}px">Approve</button>`;
+    assert.deepEqual((await onPhone("", "app phn", tap(16))).keys, []);
+    assert.deepEqual((await onPhone("", "app phn", tap(4))).keys, ["button.lint-ctl@bar-left"]);
     // A composer in the ask's pane, square-footed and on the foot: never let off.
     const comp = await atEnd(ask('<div class="comp" style="position:sticky;bottom:-24px;margin:36px 0 -24px;height:60px;border:1px solid #888;border-radius:12px 12px 0 0;background:#333"></div>'));
     assert.deepEqual(comp.keys, ["div.comp@viewport-bottom"]);
