@@ -6571,6 +6571,7 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     // another machine than its row names, if it names one ([`helper_wanted`]),
     // or a sandbox's link, began it. By this turn from here, which is the one
     // what it starts itself names (`Thread::helper_of_turn`).
+    let marked = row.turn_placed_in_vm.clone();
     let in_parents_vm = row.turn_placed_in_vm.take().filter(|_| {
         let helps = row.parent.as_ref().is_some_and(|p| p.parent_as == ParentAs::Helper);
         helps && row.turn_node.is_none() && begun.sandbox_provider.is_none() && (begun.node.is_none() || row.node.is_none() || begun.node == row.node.as_ref())
@@ -6581,6 +6582,7 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     // paired node began is on that node, whatever sandbox is named with it.
     row.turn_off_machines = begun.sandbox_provider.filter(|_| begun.node.is_none()).and(row.turn.clone());
     row.turn_placed_in_vm = if row.turn_in_vm || in_parents_vm.is_some() { row.turn.clone().or(in_parents_vm) } else { None };
+    marked_anew(ctx, row, marked.as_ref())?;
     row.turn_in_sandbox = false;
     row.turn_sandbox_provider = None;
     row.turn_sandbox_workspace = None;
@@ -8567,11 +8569,41 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     if parent_in_vm {
         let mut after: Thread = ctx.need(id.as_str())?;
         if after.turn.is_some() && after.turn_placed_in_vm != after.turn {
+            let marked = after.turn_placed_in_vm.take();
             after.turn_placed_in_vm = after.turn.clone();
             ctx.put(&mut after)?;
+            marked_anew(ctx, &after, marked.as_ref())?;
         }
     }
     Ok(out)
+}
+
+/// `row`'s running `turn` is about to end. A helper started in its
+/// parent's Isolated VM is marked with that one's turn as it is made
+/// ([`helper_wanted`]), and nothing marks it anew in its first run: said by
+/// its own from here, for what it started in it, which may go on there
+/// (`containment::runs_in_vm_of`). Later runs are marked as they begin.
+fn first_run_over(row: &mut Thread, turn: &TurnId) {
+    if row.last_turn.is_none() && super::containment::left_in_vm(row) {
+        row.turn_placed_in_vm = Some(turn.clone());
+    }
+}
+
+/// `row`, in an Isolated VM still, says so by another turn than `was`, the one
+/// it said it by: a helper it started in that one, running yet, was held by
+/// that word alone (`containment::runs_in_vm_of`). So it is said on that
+/// helper's own row from here, as on one given a task from a VM
+/// ([`helper_again`]), and let go of as that is.
+fn marked_anew(ctx: &mut Ctx, row: &Thread, was: Option<&TurnId>) -> R<()> {
+    let Some(was) = was.filter(|was| row.turn_placed_in_vm.as_ref().is_some_and(|now| now != *was)) else { return Ok(()) };
+    for mut helper in children_of(ctx, &row.id)? {
+        let helps = helper.parent.as_ref().is_some_and(|p| p.parent_as == ParentAs::Helper);
+        if helps && helper.helper_of_turn.as_ref() == Some(was) && helper.turn_placed_in_vm.is_none() && !super::containment::runs_off_machines(&helper) {
+            helper.turn_placed_in_vm = helper.turn.clone().or_else(|| Some(was.clone()));
+            ctx.put(&mut helper)?;
+        }
+    }
+    Ok(())
 }
 
 /// A thread's turn is over without its node saying so: a running turn is
@@ -8579,6 +8611,7 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
 pub(crate) fn turn_gone(row: &mut Thread, now: Millis, why: &str) {
     if let Some(turn) = row.turn.take() {
         if row.state == ThreadState::Running {
+            first_run_over(row, &turn);
             row.last_turn = Some(TurnOver {
                 turn,
                 how: HowEnded::Interrupted,
@@ -8777,6 +8810,7 @@ fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<Strin
     let of_turn = row.helper_of_turn.take();
     let unanswered = take_peer_questions(row, true);
     if let Some(turn) = &turn {
+        first_run_over(row, turn);
         row.last_turn = Some(TurnOver {
             turn: turn.clone(),
             how,

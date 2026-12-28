@@ -2122,10 +2122,10 @@ fn a_helpers_helper_is_held_by_the_vm_turn_its_parent_was_given() {
 
 /// So is one asked for by a helper a VM started: marked with its parent's turn
 /// as it is made, and with its own from the first its harness begins by itself.
+/// And by one still in its first run, which nothing marks anew before it ends.
 #[test]
 fn a_helpers_helper_is_held_by_the_vm_a_helper_was_started_in() {
-    {
-        let begins = true;
+    for begins in [true, false] {
         let what = |when: &str| format!("its parent's harness began the turn {begins}: {when}");
         let mut lab = lab();
         let studio = lab.studio();
@@ -2152,6 +2152,59 @@ fn a_helpers_helper_is_held_by_the_vm_a_helper_was_started_in() {
         lab.held_on_mac(&last, &what("the VM's thread on another machine"));
         lab.ends(&last);
         lab.on_the_machine(&last, &what("its own turn over"));
+    }
+}
+
+/// And as whom it helps is given another task there, or its harness begins
+/// another turn by itself, and so is marked with that turn instead: one still
+/// running from the turn before is marked itself, and let go of as any is.
+#[test]
+fn a_helpers_helper_is_held_as_whom_it_helps_goes_on_to_another_turn_in_the_vm() {
+    for (placed, begins) in [(true, false), (false, false), (false, true)] {
+        let what = |when: &str| format!("whom it helps placed in the VM {placed}, its next begun by its harness {begins}: {when}");
+        let mut lab = lab();
+        let top = lab.thread(None);
+        lab.in_the_vm(&top);
+        let middle = lab.helper_of(&top);
+        lab.ends(&middle);
+        if placed {
+            lab.wanted(&middle);
+            lab.on_mac(&middle, true);
+        } else {
+            lab.asks_again(&top, &middle);
+        }
+        lab.set(&middle, Some(lab.on()));
+        let [last, over] = [(); 2].map(|()| lab.helper_of(&middle));
+        for helps in [&last, &over] {
+            lab.set(helps, Some(lab.on()));
+            lab.placed_beside(&middle, helps);
+        }
+        lab.ends(&over);
+        lab.ends(&middle);
+        let before = lab.row(&middle).turn_placed_in_vm;
+        lab.held_on_mac(&last, &what("past the turn it was asked for in"));
+        if begins {
+            // Woken as the other ended, or not, its harness begins the next.
+            if lab.row(&middle).state == ThreadState::Running {
+                lab.ends(&middle);
+            }
+            lab.begun(&middle, false);
+        } else {
+            lab.asks_again(&top, &middle);
+        }
+        let row = lab.row(&middle);
+        assert!(row.turn.is_some() && row.turn_placed_in_vm == row.turn && row.turn_placed_in_vm != before, "{}: {row:?}", what("the premise"));
+        let row = lab.row(&last);
+        assert!(row.state == ThreadState::Running && row.turn_placed_in_vm == row.turn, "{}: {row:?}", what("marked itself"));
+        assert_eq!(lab.with_helped(&last), Some(Kept::Vm), "{}", what("running on"));
+        for by in [lab.w.member(), World::agent(&last)] {
+            assert_eq!(lab.not_allowed(by, job_on(&last, None), "running on"), LEFT_IN_VM, "{}", what("running on"));
+        }
+        assert_eq!(lab.row(&over).turn_placed_in_vm, None, "{}", what("one over by then is not marked"));
+        lab.on_the_machine(&over, &what("one over by then"));
+        lab.ends(&last);
+        lab.runs_on_mac(&last);
+        lab.on_the_machine(&last, &what("placed on the machine by the hub"));
     }
 }
 
