@@ -14,7 +14,7 @@ import { Words } from "../../md/Words";
 import { licenseSections, licenseText, rowValue, sectionName } from "./catalog";
 import type { LicenseText } from "./catalog";
 import { fencedParts, isMarkdown, mdSections, paragraphs } from "./textShape";
-import { appNotices } from "./notices";
+import { appNotices, askNotices } from "./notices";
 import { readLicense } from "./texts";
 import "../../design/licenses.css";
 
@@ -22,6 +22,7 @@ import "../../design/licenses.css";
 export function Licenses(props: { path: string[]; open: (id: string) => void }): JSX.Element {
   // The filter outlives the list, so Back from a text is to what was found.
   const [q, setQ] = createSignal("");
+  onSettled(() => askNotices());
   return (
     <Show when={licenseText(props.path[0], appNotices() ?? [])} keyed fallback={<Show when={props.path.length} fallback={<LicenseList q={q()} onFilter={setQ} open={props.open} />}><Waiting /></Show>}>
       {(text) => <LicensePage text={text} />}

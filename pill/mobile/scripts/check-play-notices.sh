@@ -17,6 +17,8 @@ FILE = "play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt"
 FIRST = "Upstream third-party open-source notices extracted verbatim from Google Play services and Firebase SDK archives bundled in the Google Play build of Pill."
 RULE = "=" * 80
 NAMED = ["Animal Sniffer", "Checker Framework Annotations", "Guava JDK5", "J2ObjC", "JSR 305", "Kotlin", "Protocol Buffers for Java"]
+# In a library Firebase brings in that is neither Firebase's nor Play services' by name (com.google.android.datatransport).
+WORDS = ["Copyright 2012 The Dagger Authors"]
 
 
 def problems(path):
@@ -40,6 +42,7 @@ def problems(path):
         out.append("its lines do not all end in LF")
     names = {n for title in re.findall(rf"^{RULE}\n((?:.+\n)+?){RULE}$", text, re.M) for n in title.splitlines()}
     out += [f"no notice of {n}" for n in NAMED if n not in names]
+    out += [f"no \"{w}\"" for w in WORDS if w not in text]
     return out, data
 
 

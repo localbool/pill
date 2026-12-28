@@ -114,7 +114,7 @@ test("a text that does not load says so, and loads when asked again", async (t) 
 const ANDROID = (notices) => `(() => {
   const own = {
     addListener: () => Promise.resolve({ remove() {} }),
-    ...(${J(notices)} ? { buildNotices: async () => (await new Promise((r) => setTimeout(r, 300)), { notices: ${J(notices)} }) } : {}),
+    ...(${J(notices)} ? { buildNotices: async () => ((window.__asked = (window.__asked ?? 0) + 1), await new Promise((r) => setTimeout(r, 300)), (window.__answered = true), { notices: ${J(notices)} }) } : {}),
     clipboardWrite: async ({ text }) => ((window.__copied = text), { ok: true }),
     clipboardRead: async () => ({ status: "empty" }),
   };
@@ -157,6 +157,17 @@ test("in an Android app with licence texts of its own: listed with the notices, 
     await app.until(`document.querySelectorAll('.lic-list button.us-row').length === 1`, 5_000);
     assert.deepEqual(await app.run(names), [`license:${id}`]);
     assert.deepEqual(await app.run(`performance.getEntriesByType('resource').map((e) => e.name).filter((u) => u.includes(${J(notice.file)}))`), [], "never asked for as a file");
+    // Asked as General opens, so the list is drawn with it: once, though the pages open after it.
+    await open([notice], "#/settings/general");
+    await app.until(`window.__answered === true && !!document.querySelector('button.us-row[data-detail-key="general:licenses"]')`, 30_000);
+    const first = await app.run(`new Promise((done) => {
+      const look = () => document.querySelector('.lic-list button.us-row') && (seen.disconnect(), done(${names}));
+      const seen = new MutationObserver(look);
+      seen.observe(document.body, { childList: true, subtree: true });
+      document.querySelector('button.us-row[data-detail-key="general:licenses"]').click();
+    })`);
+    assert.deepEqual(first, [...shared, `license:${id}`], "in the list as it is first drawn");
+    assert.equal(await app.run(`window.__asked`), 1);
     // An app from before it.
     await open(null, "#/settings/general/licenses");
     await app.until(`document.querySelectorAll('.lic-list button.us-row').length === ${LICENSE_TEXTS.length}`, 10_000);

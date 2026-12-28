@@ -509,6 +509,17 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
       return isBusyRejection(e) ? BUSY : null;
     }
   };
+  /** The licence texts the app carries: none where it has no such method. Rejects when it has them and could not read them. */
+  const notices = async (): Promise<AppNotice[]> => {
+    if (typeof plugin?.buildNotices !== "function") return [];
+    try {
+      const said: unknown = await plugin.buildNotices({});
+      return noticesOf(isObj(said) ? said.notices : null);
+    } catch (e) {
+      if ((isObj(e) || e instanceof Error) && (e as { code?: unknown }).code === "UNREADABLE") throw e;
+      return [];
+    }
+  };
   const webKey = (key: string) => VAULT_KEY.test(key) && !NATIVE_ONLY_KEYS.test(key);
   const nativeSave = FILE_SAVE_METHODS.every((m) => typeof plugin?.[m] === "function");
   /**
@@ -547,7 +558,7 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
     connectOnly: true,
     // An app from before the bridge has no such method, and lets the page ask by itself.
     ...(kind === "android" && typeof plugin?.hubBridgeInfo === "function" ? { plainWay: async () => plainWayOf(await Promise.race([call("hubBridgeInfo"), new Promise<null>((none) => setTimeout(() => none(null), PLAIN_WAY_MOST))])) } : {}),
-    ...(kind === "android" ? { notices: async () => noticesOf((await call("buildNotices"))?.notices) } : {}),
+    ...(kind === "android" ? { notices } : {}),
     vault: {
       async get(key) {
         if (!webKey(key)) return null;

@@ -141,7 +141,8 @@ android {
 
 /**
  * Writes the open-source notices Google ships inside its own libraries (`third_party_licenses.txt`, and the `.json` that says
- * where in it each one is) as one text. Each licence is given once, whole, under every name that has it: two libraries may
+ * where in it each one is) as one text. Every library is looked in, whoever's it is: Firebase brings in some under other
+ * names than its own (`com.google.android.datatransport`), and the next one is not to be missed. Each licence is given once, whole, under every name that has it: two libraries may
  * give one name different texts (Kotlin's), and then both are there. The same libraries always give the same file.
  */
 @CacheableTask
@@ -158,7 +159,7 @@ abstract class GoogleNotices : DefaultTask() {
         val order = String.CASE_INSENSITIVE_ORDER.thenComparing(Comparator.naturalOrder<String>())
         val namesOf = HashMap<String, TreeSet<String>>()
         for (library in libraries.files) for ((name, text) in noticesIn(library)) namesOf.getOrPut(text) { TreeSet(order) } += name
-        if (namesOf.isEmpty()) throw GradleException("None of Google's libraries has a third-party notice: is third_party_licenses.txt still where they keep them?")
+        if (namesOf.isEmpty()) throw GradleException("None of the libraries has a third-party notice: is third_party_licenses.txt still where Google keeps them?")
         val rule = "=".repeat(80)
         val sections = namesOf.entries.sortedWith(compareBy<Map.Entry<String, TreeSet<String>>, String>(order) { it.value.first() }.thenBy { it.key })
         val file = assets.get().file("play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt").asFile
@@ -169,7 +170,7 @@ abstract class GoogleNotices : DefaultTask() {
         )
     }
 
-    /** Each notice in one library, by name: its words as they are, less the blank lines around them. A Firebase library has none. */
+    /** Each notice in one library, by name: its words as they are, less the blank lines around them. Most libraries have none. */
     private fun noticesIn(library: File): List<Pair<String, String>> = ZipFile(library).use { zip ->
         fun bytes(name: String): ByteArray? = zip.getEntry(name)?.let { entry -> zip.getInputStream(entry).use { it.readBytes() } }
         fun bad(why: String): Nothing = throw GradleException("${library.name}: $why")
@@ -200,7 +201,7 @@ androidComponents {
             libraries.from(
                 variant.runtimeConfiguration.incoming.artifactView {
                     attributes { attribute(ArtifactTypeDefinition.ARTIFACT_TYPE_ATTRIBUTE, "aar") }
-                    componentFilter { it is ModuleComponentIdentifier && it.group in setOf("com.google.android.gms", "com.google.firebase") }
+                    componentFilter { it is ModuleComponentIdentifier }
                 }.files,
             )
         }

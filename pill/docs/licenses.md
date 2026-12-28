@@ -188,10 +188,11 @@ Settings, General, About, Open Source Licenses lists every text in that folder a
 app, from its own files; a text added there is listed at the next build. A font's text is listed by where
 the app uses the font (App, Office or PDF), which `pill/client/app/src/settings/licenses/catalog.ts` says.
 
-The Android app's `play` build also carries, whole, the open-source notices inside Google's proprietary libraries
-(`third_party_licenses.txt` in each Google Play services and Firebase `.aar`), which the Android SDK License (3.5 and 3.8)
-leaves in force. `GoogleNotices` in `pill/mobile/android/app/build.gradle.kts` gathers them from the libraries as they were
-resolved, each text once under every name that has it, into the app's own assets
+The Android app's `play` build also carries, whole, the open-source notices inside Google's libraries
+(`third_party_licenses.txt` in an `.aar`). The Google Play services ones are proprietary, and the Android SDK License (3.5 and
+3.8) leaves the notices in them in force; Firebase and what it brings in (`com.google.android.datatransport`) are Apache-2.0.
+`GoogleNotices` in `pill/mobile/android/app/build.gradle.kts` looks in every library the build resolved, by no list of names,
+and gathers each text once under every name that has it, into the app's own assets
 (`play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt`). The app reads that out to the page (`buildNotices`, from app
 1.0.5), so Open Source Licenses lists it under Notices whether the screens are the app's own or an in-app UI update's. It is
 in no other build and never in the repository: not `foss` (`pill/mobile/scripts/check-foss-apk.sh` refuses it), iOS, the

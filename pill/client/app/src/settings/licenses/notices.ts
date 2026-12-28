@@ -10,13 +10,20 @@ const NONE: readonly LicenseText[] = [];
 const [own, setOwn] = createSignal<readonly LicenseText[] | null>(null, { ownedWrite: true });
 let asked = false;
 
-/** This app's own texts, asked for the first time they are read; null until it has answered. None in a browser. */
-export function appNotices(): readonly LicenseText[] | null {
+/** Asks the app for its own texts, as General opens (so the list has them when it is drawn) and as the licences do. Once:
+ *  again only when it could not read them. */
+export function askNotices(): void {
   const ask = getPlatform().notices;
-  if (!ask) return NONE;
-  if (!asked) {
-    asked = true;
-    void ask().then((notices) => setOwn(ownTexts(notices)), () => setOwn(NONE));
-  }
-  return own();
+  if (!ask || asked) return;
+  asked = true;
+  void ask().then(
+    (notices) => setOwn(ownTexts(notices)),
+    () => {
+      asked = false;
+      setOwn(NONE);
+    },
+  );
 }
+
+/** This app's own texts; null until it has answered (`askNotices`). None in a browser. */
+export const appNotices = (): readonly LicenseText[] | null => (getPlatform().notices ? own() : NONE);

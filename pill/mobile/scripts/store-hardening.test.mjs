@@ -1411,9 +1411,7 @@ test("Firebase and Google Play services reach the play flavor alone", () => {
   assert.match(app, /create\("play"\) \{\s*dimension = "store"\s*isDefault = true\s*(buildConfigField\(.*\)\s*)*\}/);
   assert.match(app, /create\("foss"\) \{\s*dimension = "store"\s*((for \(name in .*\) )?buildConfigField\(.*\)\s*)*\}/);
   const google = app.split("\n").filter((l) => GOOGLE.test(l)).map((l) => l.trim());
-  assert.equal(google.length, 4, google.join("\n"));
-  // Which of play's libraries have their notices gathered: this asks for none (the test of the notices, below).
-  assert.match(google.shift(), /^componentFilter \{ it is ModuleComponentIdentifier && it\.group in setOf\(/);
+  assert.equal(google.length, 3, google.join("\n"));
   assert.match(google[0], /^"playImplementation"\(platform\("com\.google\.firebase:firebase-bom:/);
   assert.match(google[1], /^"playImplementation"\("com\.google\.firebase:firebase-messaging"\)$/);
   assert.equal(google[2], 'apply(plugin = "com.google.gms.google-services")');
@@ -1502,6 +1500,8 @@ test("the notices inside Google's libraries are gathered for play alone, outside
   assert.equal(gradle.match(/register<GoogleNotices>/g).length, 1);
   assert.match(wired, /register<GoogleNotices>/);
   assert.match(wired, /variant\.sources\.assets!!\.addGeneratedSourceDirectory\(notices, GoogleNotices::assets\)/);
+  // Every library that has notices, by no list of names: Firebase brings in one that is neither its own nor Play services'.
+  assert.match(wired, /componentFilter \{ it is ModuleComponentIdentifier \}/);
   assert.match(gradle, /file\("play-licenses\/THIRD_PARTY_NOTICES-google-play-services\.txt"\)/);
   assert.match(read("android/app/src/play/java/dev/pill/app/BuildNotices.kt"), /const val FILE = "THIRD_PARTY_NOTICES-google-play-services\.txt"/);
   assert.match(noComments(read("android/app/src/foss/java/dev/pill/app/BuildNotices.kt")), /List<BuildNotice> = emptyList\(\)/);
@@ -1524,8 +1524,8 @@ test("the play check wants the notices of Google's libraries whole, once, and th
   };
   const rule = "=".repeat(80);
   const at = "assets/play-licenses/THIRD_PARTY_NOTICES-google-play-services.txt";
-  const titles = [["Animal Sniffer"], ["Checker Framework Annotations"], ["Dagger", "Guava JDK5"], ["J2ObjC"], ["JSR 305"], ["Kotlin"], ["Kotlin"], ["Protocol Buffers for Java"]];
-  const text = (list = titles) => `${NOTICES_FROM}\n${list.map((names) => `\n${rule}\n${names.join("\n")}\n${rule}\n\nWords.\n`).join("")}`;
+  const titles = [["Animal Sniffer"], ["Checker Framework Annotations"], ["Dagger"], ["Dagger", "Guava JDK5"], ["J2ObjC"], ["JSR 305"], ["Kotlin"], ["Kotlin"], ["Protocol Buffers for Java"]];
+  const text = (list = titles) => `${NOTICES_FROM}\n${list.map((names) => `\n${rule}\n${names.join("\n")}\n${rule}\n\n${names.join() === "Dagger" ? "Copyright 2012 The Dagger Authors" : "Words."}\n`).join("")}`;
   const good = realZip({ [at]: text() });
   assert.match(check(good).output, /^check-play-notices: \d+ bytes, sha256 [0-9a-f]{64}\n$/);
   assert.equal(check(realZip({ [`base/${at}`]: text() })).status, 0, "a bundle");
@@ -1537,6 +1537,7 @@ test("the play check wants the notices of Google's libraries whole, once, and th
     ["no first line", [realZip({ [at]: text().slice(1) })], /does not say where it is from/],
     ["CRLF", [realZip({ [at]: text().replaceAll("\n", "\r\n") })], /do not all end in LF/],
     ["one missing", [realZip({ [at]: text(titles.filter(([n]) => n !== "J2ObjC")) })], /no notice of J2ObjC$/m],
+    ["Dagger's own missing, its name there", [realZip({ [at]: text(titles.filter((names) => names.join() !== "Dagger")) })], /no "Copyright 2012 The Dagger Authors"$/m],
     ["two that differ", [good, realZip({ [at]: `${text()}\n` })], /do not have the same notices/],
   ]) {
     const r = check(...files);

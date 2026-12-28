@@ -22,7 +22,7 @@ import { DevicesArea, SignOutHere, devicesIndex, devicesSays, devicesTitle, devi
 import { LEGAL_LINKS } from "../home/legal";
 import { Licenses } from "./licenses/Licenses";
 import { licensesTitle } from "./licenses/catalog";
-import { appNotices } from "./licenses/notices";
+import { appNotices, askNotices } from "./licenses/notices";
 import { NotificationsArea, notificationsIndex, notificationsSaysNow, notificationsTitle } from "./Notifications";
 import { getPlatform, isConnectOnly } from "../platform";
 import { appLockOn, biometricName, promptOwner, setAppLock } from "../platform/bridgeRuntime";
@@ -709,6 +709,8 @@ function GeneralPage(props: { settings: Row[]; go: GoTo }): JSX.Element {
   // Time zone's defaults asked beside the record's list as the page opens, and again on each line that opens until
   // answered, so its line comes in with the page rather than under it.
   createEffect(link, () => void (untrack(defaultsSettled) || readDefaults()));
+  // Before Open Source Licenses is opened, so its list is drawn with the app's own texts and none moves the rest down.
+  onSettled(() => askNotices());
   // Drawn whole or not at all: until the record's list, the workspace's row, the member's own, Time zone's defaults and
   // Resources are in, the page is its flat bars, so no row comes in above another after the page is drawn (a cold load
   // moved every row under Your name by some 230), nor grows as its value comes (on a phone Merge drafts said "Never" on

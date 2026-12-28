@@ -363,7 +363,8 @@ export interface PlatformBridge {
 
   /**
    * The licence texts the app carries beside the web client's own (Android: Google Play's app has those inside Google's
-   * libraries). None from an app that has none, or is too old to say; left out where there is no such app.
+   * libraries). None from an app that has none, or is too old to say; refused by one that could not read its own just then;
+   * left out where there is no such app.
    */
   notices?(): Promise<AppNotice[]>;
 

@@ -112,6 +112,57 @@ test("the app's own texts are listed after Pill's notices, found, titled and ope
   assert.deepEqual(C.ownTexts([{ file: "NOTICE.txt", name: "Another", text: "x" }]), []);
 });
 
+test("the app is asked for its own texts once, however often the pages open; again only when it could not read them", async () => {
+  const given = { file: "THIRD_PARTY_NOTICES-app-libraries.txt", name: "App libraries", text: "Words\n" };
+  const fresh = (platform) => load("settings/licenses/notices", {
+    "../../platform": `const getPlatform = () => globalThis.${platform};`,
+    "solid-js": "const createSignal = (v) => [() => v, (next) => (v = next)];",
+  });
+  const answered = () => new Promise((r) => setTimeout(r));
+  const names = (N) => N.appNotices()?.map((t) => t.name) ?? null;
+  let asked = 0;
+  let answer = async () => [given];
+  globalThis.__noticesApp = { notices: () => (asked++, answer()) };
+  try {
+    const N = await fresh("__noticesApp");
+    assert.equal(names(N), null, "read before it is asked: not said to be missing");
+    assert.equal(asked, 0, "reading them asks nothing");
+    N.askNotices();
+    N.askNotices();
+    await answered();
+    N.askNotices();
+    assert.deepEqual([asked, names(N)], [1, ["App libraries"]]);
+    // An app that has none has said so: not asked again.
+    asked = 0;
+    answer = async () => [];
+    const none = await fresh("__noticesApp");
+    none.askNotices();
+    await answered();
+    none.askNotices();
+    assert.deepEqual([asked, names(none)], [1, []]);
+    // One that could not read them: none for now, asked again when the pages next open, and by nothing before that.
+    asked = 0;
+    answer = async () => { throw Object.assign(new Error("no"), { code: "UNREADABLE" }); };
+    const failing = await fresh("__noticesApp");
+    failing.askNotices();
+    failing.askNotices();
+    await answered();
+    assert.deepEqual([asked, names(failing)], [1, []]);
+    answer = async () => [given];
+    failing.askNotices();
+    await answered();
+    failing.askNotices();
+    assert.deepEqual([asked, names(failing)], [2, ["App libraries"]]);
+    // A browser has no such app.
+    globalThis.__noticesApp = {};
+    const web = await fresh("__noticesApp");
+    web.askNotices();
+    assert.deepEqual(names(web), []);
+  } finally {
+    delete globalThis.__noticesApp;
+  }
+});
+
 test("a text drawn keeps every character of its file, in order", () => {
   for (const t of C.LICENSE_TEXTS) {
     const whole = text(t.file);

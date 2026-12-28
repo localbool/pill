@@ -2185,6 +2185,9 @@ test("the licence texts an Android app carries: each whole, and what is not one 
   // foss has none; an app that answers something else, or refuses, has none to list.
   for (const answer of [{ notices: [] }, {}, { notices: "x" }]) assert.deepEqual(await read(answer), []);
   assert.deepEqual(await native.createNativeBridge("android", null).notices(), []);
+  for (const code of ["UNIMPLEMENTED", undefined]) assert.deepEqual(await read(Object.assign(new Error("no"), { code })), [], String(code));
+  // One that has them and could not read them says so, and is not taken for one with none.
+  await assert.rejects(read(Object.assign(new Error("The notices could not be read"), { code: "UNREADABLE" })), { code: "UNREADABLE" });
   assert.equal(native.createNativeBridge("ios", mockPlugin({}).plugin).notices, undefined);
 });
 
