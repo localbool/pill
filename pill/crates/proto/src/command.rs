@@ -5507,7 +5507,9 @@ pub struct JobStateSet {
     /// most [`crate::JOB_ENDED_TAIL_BYTES`] bytes on a character boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_tail: Option<String>,
-    /// The sandbox a job made and keeps (`sandbox.keep`), once made.
+    /// The sandbox a job made and keeps (`sandbox.keep`), once made. Said of
+    /// an ended job too, with where it is (`placement`), where its row names
+    /// none: it ended before the record was told.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_id: Option<String>,
     /// The sandbox it kept is destroyed. Said of an ended job too, in its

@@ -5752,18 +5752,56 @@ fn journaled_reason(said: &str) -> String {
 
 /// Why the journal could not be read.
 enum Unread {
-    /// It is there, and not whole.
-    Broken(String),
+    /// It is there, and not whole: why, and what is there.
+    Broken(String, Vec<u8>),
     Failed(String),
 }
 
 impl From<Unread> for String {
     fn from(why: Unread) -> String {
         match why {
-            Unread::Broken(why) => format!("it is not whole: {why}"),
+            Unread::Broken(why, _) => format!("it is not whole: {why}"),
             Unread::Failed(why) => why,
         }
     }
+}
+
+/// The notes as they are to be changed ([`JobRollbackJournal::read_or_salvage`]).
+struct NotesRead {
+    notes: RollbackNotes,
+    /// What is on the disk is not whole, and these are what reads of it: to
+    /// be written whether or not they are changed.
+    salvaged: bool,
+}
+
+/// Puts `bytes` at `path`, whole and on the disk once this returns, or
+/// leaves what is there: through a file of its own beside it, renamed over
+/// it.
+fn write_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let tmp = PathBuf::from(tmp);
+    let written = std::fs::File::create(&tmp)
+        .and_then(|mut file| {
+            use std::io::Write;
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| std::fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+        return written;
+    }
+    // The rename itself, where a folder can be synced: there already, so one
+    // that cannot be costs a stop of the machine the newest note alone.
+    #[cfg(unix)]
+    if let Err(err) = std::fs::File::open(dir).and_then(|dir| dir.sync_all()) {
+        eprintln!("pill-hub: {} could not be synced: {err}", dir.display());
+    }
+    Ok(())
 }
 
 /// The sandbox jobs the hub took on lately and how each ended, kept on its
@@ -5776,11 +5814,14 @@ impl From<Unread> for String {
 /// One that is not whole is put aside, and what reads of it goes on: waiting
 /// would not mend it. Bounded: jobs last heard of over [`JobRollbackJournal::KEPT_MS`] ago go,
 /// and the oldest past [`JobRollbackJournal::JOBS_MOST`]. Written whole
-/// through a file of its own renamed over the last. Every call reads or
-/// writes that file: made off the hub's async threads.
+/// ([`write_whole`]). Every call reads or writes that file: made off the
+/// hub's async threads.
 pub struct JobRollbackJournal {
     path: PathBuf,
     lock: Mutex<()>,
+    /// In tests alone: how many writes to come fail.
+    #[cfg(test)]
+    pub(crate) unwritten: std::sync::atomic::AtomicUsize,
 }
 
 impl JobRollbackJournal {
@@ -5791,9 +5832,17 @@ impl JobRollbackJournal {
     pub const ROLLBACKS_MOST: usize = 16;
     /// As much of a reason as the record keeps of one.
     pub const REASON_MOST: usize = 500;
+    /// How many journals that were not whole are kept to look at: the
+    /// earliest, and the last.
+    pub const BROKEN_MOST: usize = 3;
 
     pub fn new(path: PathBuf) -> JobRollbackJournal {
-        JobRollbackJournal { path, lock: Mutex::new(()) }
+        JobRollbackJournal {
+            path,
+            lock: Mutex::new(()),
+            #[cfg(test)]
+            unwritten: std::sync::atomic::AtomicUsize::new(0),
+        }
     }
 
     fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
@@ -5803,28 +5852,29 @@ impl JobRollbackJournal {
     /// Nothing where there is none yet: never where it could not be read.
     fn read(&self) -> Result<RollbackNotes, Unread> {
         match std::fs::read(&self.path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| Unread::Broken(e.to_string())),
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| Unread::Broken(e.to_string(), bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RollbackNotes::default()),
             Err(e) => Err(Unread::Failed(e.to_string())),
         }
     }
 
     fn write(&self, notes: &RollbackNotes) -> Result<(), String> {
-        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        if let Some(dir) = self.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        #[cfg(test)]
+        {
+            use std::sync::atomic::Ordering;
+            if self.unwritten.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1)).is_ok() {
+                return Err("no space left (injected)".into());
+            }
         }
-        let tmp = self.path.with_extension(format!("{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let bytes = serde_json::to_vec(notes).map_err(|e| e.to_string())?;
-        std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &self.path)).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            e.to_string()
-        })
+        write_whole(&self.path, &bytes).map_err(|e| e.to_string())
     }
 
-    /// Changes `before` with `f`, held to the journal's bounds, and writes
-    /// it if that changed it; its caller holds [`JobRollbackJournal::guard`].
-    fn write_changed<T>(&self, before: &RollbackNotes, now_ms: i64, f: impl FnOnce(&mut RollbackNotes) -> T) -> Result<T, String> {
+    /// Changes `read` with `f`, held to the journal's bounds, and writes it
+    /// if that changed it, or what is there is not whole; its caller holds
+    /// [`JobRollbackJournal::guard`].
+    fn write_changed<T>(&self, read: &NotesRead, now_ms: i64, f: impl FnOnce(&mut RollbackNotes) -> T) -> Result<T, String> {
+        let before = &read.notes;
         let mut notes = before.clone();
         let got = f(&mut notes);
         notes.jobs.retain(|job| now_ms.saturating_sub(job.last_ms()) < JobRollbackJournal::KEPT_MS);
@@ -5834,7 +5884,7 @@ impl JobRollbackJournal {
         }
         let old = notes.rollbacks.len().saturating_sub(JobRollbackJournal::ROLLBACKS_MOST);
         notes.rollbacks.drain(..old);
-        if notes != *before {
+        if read.salvaged || notes != *before {
             self.write(&notes)?;
         }
         Ok(got)
@@ -5842,23 +5892,42 @@ impl JobRollbackJournal {
 
     /// The notes, to change them. A journal that cannot be read is left as
     /// it is, never written over; one that is not whole is put aside, and
-    /// begun again with what reads of it ([`RollbackNotes::salvaged`]). Its
-    /// caller holds [`JobRollbackJournal::guard`].
-    fn read_or_salvage(&self) -> Result<RollbackNotes, String> {
-        let why = match self.read() {
-            Ok(notes) => return Ok(notes),
+    /// what reads of it ([`RollbackNotes::salvaged`]) is what it is begun
+    /// again with, by [`JobRollbackJournal::write_changed`]. Its caller holds
+    /// [`JobRollbackJournal::guard`].
+    fn read_or_salvage(&self) -> Result<NotesRead, String> {
+        let (why, bytes) = match self.read() {
+            Ok(notes) => return Ok(NotesRead { notes, salvaged: false }),
             Err(Unread::Failed(why)) => return Err(why),
-            Err(Unread::Broken(why)) => why,
+            Err(Unread::Broken(why, bytes)) => (why, bytes),
         };
         // Copied aside first: a stop before it is begun again leaves it as
         // it was, to be salvaged then.
-        let aside = self.path.with_extension("json.broken");
-        let bytes = std::fs::read(&self.path).map_err(|e| e.to_string())?;
-        std::fs::write(&aside, &bytes).map_err(|e| format!("it is not whole ({why}), and could not be put aside: {e}"))?;
+        let aside = self.put_aside(&bytes).map_err(|e| format!("it is not whole ({why}), and could not be put aside: {e}"))?;
         let notes = RollbackNotes::salvaged(&bytes);
-        self.write(&notes)?;
         eprintln!("pill-hub: {} is not whole, so it is put aside as {} and begun again with the {} jobs and {} rollbacks that read: {why}", self.path.display(), aside.display(), notes.jobs.len(), notes.rollbacks.len());
-        Ok(notes)
+        Ok(NotesRead { notes, salvaged: true })
+    }
+
+    /// Keeps `bytes`, a journal that is not whole, to look at: beside it, as
+    /// `<name>.broken`, `.broken-2` and so on, never over another but the
+    /// newest once there are [`JobRollbackJournal::BROKEN_MOST`]. One kept
+    /// already (a stop, or a write that failed, before it was begun again) is
+    /// kept once. Answers where.
+    fn put_aside(&self, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        let mut to = self.path.with_extension("json.broken");
+        for n in 1..=JobRollbackJournal::BROKEN_MOST {
+            if n > 1 {
+                to = self.path.with_extension(format!("json.broken-{n}"));
+            }
+            match std::fs::read(&to) {
+                Ok(kept) if kept == bytes => return Ok(to),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                _ => {}
+            }
+        }
+        write_whole(&to, bytes)?;
+        Ok(to)
     }
 
     /// Notes something of a job ([`JobRollbackJournal::read_or_salvage`]).
@@ -5942,7 +6011,7 @@ impl JobRollbackJournal {
     pub fn jobs_to_begin_with(&self) -> Result<HashMap<String, JournaledJob>, String> {
         let _held = self.guard();
         let notes = match self.read() {
-            Err(Unread::Broken(_)) => RollbackNotes::salvaged(&std::fs::read(&self.path).map_err(|e| e.to_string())?),
+            Err(Unread::Broken(_, bytes)) => RollbackNotes::salvaged(&bytes),
             read => read?,
         };
         Ok(notes.jobs.into_iter().map(|job| (job.job.clone(), job)).collect())
@@ -5959,10 +6028,12 @@ impl JobRollbackJournal {
     pub fn begin(&self, restore: &pill_proto::wire::HubRestored, earlier: &[pill_proto::wire::HubRestored], now_ms: i64) -> Result<Option<RollbackPlan>, String> {
         let _held = self.guard();
         let before = self.read_or_salvage()?;
-        if before.rollbacks.iter().any(|rollback| rollback.id == restore.id && rollback.reconciled_at.is_some()) {
+        if before.notes.rollbacks.iter().any(|rollback| rollback.id == restore.id && rollback.reconciled_at.is_some()) {
+            // Written where it was not whole, and only there.
+            self.write_changed(&before, now_ms, |_| {})?;
             return Ok(None);
         }
-        let mut rollbacks = before.rollbacks.clone();
+        let mut rollbacks = before.notes.rollbacks.clone();
         for one in earlier.iter().filter(|one| one.id != restore.id) {
             if !rollbacks.iter().any(|rollback| rollback.id == one.id) {
                 let at = rollbacks.iter().position(|rollback| rollback.id == restore.id || rollback.at > one.at).unwrap_or(rollbacks.len());
@@ -5986,13 +6057,14 @@ impl JobRollbackJournal {
         }
         let woken = rollbacks[this].woken_threads.iter().cloned().collect();
         self.write_changed(&before, now_ms, |notes| notes.rollbacks = rollbacks)?;
-        let jobs = before.jobs.into_iter().map(|job| (job.job.clone(), job)).collect();
+        let jobs = before.notes.jobs.into_iter().map(|job| (job.job.clone(), job)).collect();
         Ok(Some(RollbackPlan { jobs, undone, woken }))
     }
 
     /// Changes what is noted of the rollback `id` ([`JobRollbackJournal::begin`]),
-    /// the last of those `f` is given, and of those before it.
-    fn note_rollback(&self, id: &str, now_ms: i64, f: impl FnOnce(&mut [JournaledRollback])) {
+    /// the last of those `f` is given, and of those before it. False where
+    /// that could not be written.
+    fn note_rollback(&self, id: &str, now_ms: i64, f: impl FnOnce(&mut [JournaledRollback])) -> bool {
         let _held = self.guard();
         let noted = self.read_or_salvage().and_then(|before| {
             self.write_changed(&before, now_ms, |notes| {
@@ -6001,13 +6073,15 @@ impl JobRollbackJournal {
                 }
             })
         });
-        if let Err(err) = noted {
+        if let Err(err) = &noted {
             eprintln!("pill-hub: what was done after rollback {id} could not be noted at {}: {err}", self.path.display());
         }
+        noted.is_ok()
     }
 
     /// `thread` was told of the jobs the rollback `id` undid, or never can
-    /// be: not told of it again.
+    /// be: not told of it again. Not noted, it is sent the same message again
+    /// at the next look, which the record takes once.
     pub fn note_woken(&self, id: &str, thread: &str, now_ms: i64) {
         self.note_rollback(id, now_ms, |rollbacks| {
             let Some(rollback) = rollbacks.last_mut() else { return };
@@ -6021,8 +6095,10 @@ impl JobRollbackJournal {
     /// stay noted for as long as any: a later rollback to a copy made before
     /// this undoes what was done for them too. So were those of each earlier
     /// one never put right, which it counted with its own: but where its
-    /// copy's time is not known, when none but its own could be told.
-    pub fn reconcile(&self, id: &str, now_ms: i64) {
+    /// copy's time is not known, when none but its own could be told. False
+    /// where it could not be noted: it is to be put right again, or a later
+    /// start takes it for one that never was.
+    pub fn reconcile(&self, id: &str, now_ms: i64) -> bool {
         self.note_rollback(id, now_ms, |rollbacks| {
             let Some((this, earlier)) = rollbacks.split_last_mut() else { return };
             this.reconciled_at.get_or_insert(now_ms);
@@ -6031,7 +6107,7 @@ impl JobRollbackJournal {
                     rollback.reconciled_at.get_or_insert(now_ms);
                 }
             }
-        });
+        })
     }
 
     /// Whether the hub's jobs were put right after the rollback `id`
@@ -16870,7 +16946,9 @@ esac
         assert!(!journal.reconciled("r1").unwrap());
         let again = JobRollbackJournal::new(at.clone());
         assert_eq!(again.begin(&restore, &[], 32).unwrap().unwrap().woken, ["thr_a".to_owned()].into(), "told already");
-        again.reconcile("r1", 33);
+        again.unwritten.store(1, std::sync::atomic::Ordering::Release);
+        assert!(!again.reconcile("r1", 33) && !again.reconciled("r1").unwrap(), "not noted, and said so");
+        assert!(again.reconcile("r1", 33));
         assert!(again.reconciled("r1").unwrap() && !again.reconciled("r2").unwrap());
         assert_eq!(again.begin(&restore, &[], 34), Ok(None), "put right once");
         assert_eq!(again.jobs().unwrap().len(), 3, "what it undid is kept for a later one");
@@ -16994,20 +17072,36 @@ esac
             journal.note_ended(&row_at(id, 5), pill_proto::JobState::Failed, Some(3), Some("said \"jobs\":[{ é"), false, None, 5);
         }
         let whole = std::fs::read(&at).unwrap();
-        let aside = dir.0.join("journal.json.broken");
+        // Each is kept beside those before it, but for the newest once there
+        // are as many as are kept.
+        let asides = ["", "-2", "-3", "-3"].map(|n| dir.0.join(format!("journal.json.broken{n}")));
         let last = whole.windows(ids[2].len()).position(|part| part == ids[2].as_bytes()).unwrap();
-        for (cut, jobs, woken) in [(whole.len() - 1, 3, 1), (last + 4, 2, 1), (30, 0, 0), (0, 0, 0)] {
+        for ((cut, jobs, woken), aside) in [(whole.len() - 1, 3, 1), (last + 4, 2, 1), (30, 0, 0), (0, 0, 0)].into_iter().zip(&asides) {
             std::fs::write(&at, &whole[..cut]).unwrap();
+            // Its first write failing: it is left as it is, to be salvaged
+            // again, and put aside once.
+            journal.unwritten.store(1, std::sync::atomic::Ordering::Release);
+            assert!(journal.begin(&restore, &[], 5).is_err());
+            assert_eq!(std::fs::read(&at).unwrap(), whole[..cut], "{cut}: left as it is");
             assert!(journal.jobs().is_err(), "{cut}: never taken for none");
             let plan = journal.begin(&restore, &[], 5).unwrap().unwrap();
             assert_eq!((plan.jobs.len(), plan.woken.len()), (jobs, woken), "{cut}");
             assert!(plan.jobs.values().all(|job| job.ended.as_ref().is_some_and(|end| end.exit_code == Some(3))));
-            assert_eq!(std::fs::read(&aside).unwrap(), whole[..cut], "{cut}: not lost");
+            assert_eq!(std::fs::read(aside).unwrap(), whole[..cut], "{cut}: not lost");
             assert_eq!(journal.jobs().unwrap(), plan.jobs, "{cut}: whole again");
         }
+        assert_eq!(std::fs::read(&asides[0]).unwrap(), whole[..whole.len() - 1], "the first is never written over");
         std::fs::write(&at, &whole[..last + 4]).unwrap();
         journal.note_started(&row_at("job_01JD0000000000000000000004", 5), 5);
         assert_eq!(journal.jobs().unwrap().len(), 3, "by the next job noted too");
+        // Put right already: written whole again all the same.
+        assert!(journal.reconcile("r1", 6));
+        let done = std::fs::read(&at).unwrap();
+        std::fs::write(&at, &done[..done.len() - 1]).unwrap();
+        assert_eq!(journal.begin(&restore, &[], 7), Ok(None));
+        assert_eq!(journal.jobs().unwrap().len(), 3);
+        let files: std::collections::BTreeSet<_> = std::fs::read_dir(&dir.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(files, ["journal.json", "journal.json.broken", "journal.json.broken-2", "journal.json.broken-3"].map(str::to_owned).into(), "no other left");
         std::fs::remove_file(&at).unwrap();
         std::fs::create_dir(&at).unwrap();
         journal.note_started(&row_at("job_01JD0000000000000000000001", 5), 5);

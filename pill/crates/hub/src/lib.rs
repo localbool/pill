@@ -652,11 +652,12 @@ impl Hub {
         // copy told. Before anything is served or given a turn, and
         // only once nothing refuses the start: a copy a move left is not
         // written. Its notices wait in queues, so before those are looked at.
-        rollback::reconcile(&record, &restores, &config.data, &config.record_path(), shadow).await;
-        // The record may be past the revisions lost with no event at the one
-        // it is at: nothing for the runner to take in, so no lag of its.
+        let past = rollback::reconcile(&record, &restores, &config.data, &config.record_path(), shadow).await;
+        // The record went on past the revisions lost with no event at the one
+        // it went on to: nothing for the runner to take in, so no lag of its.
+        // The notices written after are, until it has.
         if !shadow {
-            runner_health.set_seen(record.revision());
+            runner_health.set_seen(past);
         }
         stages.part("rollback");
         // The hub's tools, every schema made and compacted: pure, and the

@@ -1011,7 +1011,14 @@ pub fn restored_marker(marked: &Pending, at: i64, before: Option<&Value>) -> Val
     said
 }
 
-/// How many restores before the last [`restored_marker`] names.
+/// How many restores before the last [`restored_marker`] names. More than
+/// there are databases kept of: [`KEEP_FAILED`] failed runs' folders, and the
+/// last rollback's, are all a prune leaves, and fewer on a disk short of room
+/// ([`make_room`]). Not held for these: nothing here says which of them the
+/// hub has put right, which is nearly always all of them, and each is a whole
+/// copy of its databases. The hub still goes far past the revisions of one
+/// whose folders are gone, and has its sandbox jobs put right by its own
+/// notes: a name and two times are worth keeping without the databases.
 pub const EARLIER_RESTORES_MOST: usize = 8;
 
 /// A restore as [`restored_marker`] says it, read back (the hub's, as it
