@@ -1111,6 +1111,22 @@ impl Lines {
         self.feed.get().map_or(0, |feed| feed.cua_pip(frame))
     }
 
+    /// A thread drives a desktop no more: what was held back of its picture
+    /// from any line goes ([`pill_sync::Feed::cua_ended`]).
+    pub fn cua_ended(&self, thread: &pill_proto::ThreadId) {
+        if let Some(feed) = self.feed.get() {
+            feed.cua_ended(thread);
+        }
+    }
+
+    /// An integration session ended, as [`Lines::cua_ended`]
+    /// ([`pill_sync::Feed::integration_screen_ended`]).
+    pub fn integration_screen_ended(&self, session: &pill_proto::IntegrationSessionId) {
+        if let Some(feed) = self.feed.get() {
+            feed.integration_screen_ended(session);
+        }
+    }
+
     /// A frame for each of `lines` alone, kept nowhere: a terminal's events
     /// to the lines that watch it ([`crate::terminals`]). Each line is
     /// [`pill_sync::LinePush::Gone`] before the feed is up.

@@ -88,6 +88,16 @@ impl Seen {
     fn nothing(&self) -> bool {
         self.desktop.is_empty() && self.sessions.is_empty() && self.held.is_empty() && self.live_urls == 0
     }
+
+    fn add(&mut self, frame: FeedFrame) {
+        match frame {
+            FeedFrame::CuaPip(frame) => self.desktop.push((frame.thread_id, frame.seq)),
+            FeedFrame::IntegrationPip(frame) => self.sessions.push((frame.thread_id.expect("a thread's"), frame.seq)),
+            FeedFrame::LiveScreenHeld(held) => self.held.push(held),
+            FeedFrame::IntegrationSessionLiveUrl(_) => self.live_urls += 1,
+            _ => {}
+        }
+    }
 }
 
 /// Everything sent before now, told by a ping's answer behind it.
@@ -96,13 +106,46 @@ async fn seen(client: &mut Client, n: u64) -> Seen {
     let mut seen = Seen::default();
     loop {
         match client.next(Duration::from_secs(20)).await.unwrap_or_else(|| panic!("the line ended: {:?}", client.bye)) {
-            FeedFrame::CuaPip(frame) => seen.desktop.push((frame.thread_id, frame.seq)),
-            FeedFrame::IntegrationPip(frame) => seen.sessions.push((frame.thread_id.expect("a thread's"), frame.seq)),
-            FeedFrame::LiveScreenHeld(held) => seen.held.push(held),
-            FeedFrame::IntegrationSessionLiveUrl(_) => seen.live_urls += 1,
             FeedFrame::Pong(pong) if pong.n == n => return seen,
-            _ => {}
+            frame => seen.add(frame),
         }
+    }
+}
+
+/// A client back on a new line, its first `pace` said ahead of the threads
+/// it opens, and all it is sent of live screens from its hello on: until
+/// that is `enough`, and then for a moment more, so one too many is seen.
+async fn back_with(hub: &Hub, first: Option<ClientFrame>, threads: &[&ThreadId], enough: impl Fn(&Seen) -> bool) -> (Client, Seen) {
+    let mut client = Client::dial(hub.addr, able()).await;
+    if let Some(first) = first {
+        client.send(first).await;
+    }
+    for thread in threads {
+        client.open(thread, 0).await;
+    }
+    let seen = gather(&mut client, |client, seen| threads.iter().all(|thread| client.tail(thread).live) && enough(seen)).await;
+    (client, seen)
+}
+
+/// What comes until `enough`, and for a moment more.
+async fn gather(client: &mut Client, enough: impl Fn(&Client, &Seen) -> bool) -> Seen {
+    let mut seen = Seen::default();
+    let mut end = tokio::time::Instant::now() + Duration::from_secs(20);
+    let mut had = false;
+    loop {
+        if !had && enough(client, &seen) {
+            had = true;
+            end = tokio::time::Instant::now() + Duration::from_millis(200);
+        }
+        let left = end.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            assert!(had, "it never came: {seen:?}");
+            return seen;
+        }
+        if let Some(frame) = client.next(left).await {
+            seen.add(frame);
+        }
+        assert!(!client.closed, "the line ended: {:?}", client.bye);
     }
 }
 
@@ -279,12 +322,13 @@ async fn a_quick_link_has_its_pictures_back_at_once() {
         hub.feed.cua_pip(&desktop(one, 3, "Clicked", 4_000));
         let now = seen(&mut client, 3).await;
         assert_eq!((now.desktop, now.held.len()), (vec![(one.clone(), 3)], 0));
-        // Slow again: held back again, in words.
+        // Slow again: held back again, and said in words at once.
         client.send(pace(true, true, &[])).await;
-        client.settle().await;
-        hub.feed.cua_pip(&desktop(one, 4, "Clicked", 4_000));
         let now = seen(&mut client, 4).await;
-        assert_eq!((now.desktop.len(), now.held.len()), (0, 1));
+        assert_eq!((now.desktop.len(), now.held.iter().map(|held| held.seq).collect::<Vec<_>>()), (0, vec![3]));
+        hub.feed.cua_pip(&desktop(one, 4, "Typed", 4_000));
+        let now = seen(&mut client, 5).await;
+        assert_eq!((now.desktop.len(), now.held.iter().map(|held| held.seq).collect::<Vec<_>>()), (0, vec![4]));
     }
 }
 
@@ -312,6 +356,137 @@ async fn said_with_the_hello_it_holds_from_the_first_picture() {
     let now = seen(&mut client, 1).await;
     assert_eq!(now.desktop, [(two.clone(), 1)]);
     assert_eq!(now.held.iter().map(|held| &held.thread_id).collect::<Vec<_>>(), [one]);
+}
+
+/// A slow link drops often, and a screen at rest makes no other picture: a
+/// client back on a new line is told of what was held back from the last, and
+/// has it as it asks. The hub need not have noticed that the last one is gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_client_back_on_a_new_line_can_have_what_was_held_back() {
+    let (hub, threads) = hub_with(&["One"]).await;
+    let one = &threads[0];
+    let mut old = watching(&hub, able(), Some(pace(true, true, &[])), &[one]).await;
+    for seq in 1..=2 {
+        hub.feed.cua_pip(&desktop(one, seq, "Clicked", 4_000));
+        hub.feed.integration_pip(&browser(one, seq, "https://example.com/"));
+    }
+    assert_eq!(seen(&mut old, 1).await.desktop, []);
+    let mut old = Some(old);
+    for (n, first_pace) in [true, false, true].into_iter().enumerate() {
+        // The first back while the line before is still up; the second a page
+        // loaded again, which says how it is paced after it opened its threads.
+        if n > 0 {
+            old.take();
+        }
+        let (mut back, told) = if first_pace {
+            back_with(&hub, Some(pace(true, true, &[])), &[one], |seen| seen.held.len() >= 2).await
+        } else {
+            let (mut back, first) = back_with(&hub, None, &[one], |_| true).await;
+            assert!(first.nothing(), "a line that did not ask is sent what comes next, as before: {first:?}");
+            back.send(pace(true, true, &[])).await;
+            let told = gather(&mut back, |_, seen| seen.held.len() >= 2).await;
+            (back, told)
+        };
+        assert_eq!((told.desktop.len(), told.sessions.len()), (0, 0), "words alone");
+        let told = told.held;
+        assert_eq!(told.iter().map(|held| (held.session_id.is_some(), held.seq)).collect::<Vec<_>>(), [(false, 2), (true, 2)], "each once");
+        back.send(pace(true, true, &[one])).await;
+        let now = seen(&mut back, 300).await;
+        assert_eq!((now.desktop, now.sessions), (vec![(one.clone(), 2)], vec![(one.clone(), 2)]));
+        old = Some(back);
+    }
+
+    // It asked for the thread's and has them: a line after that one is not
+    // sent the same twice, but is sent one taken while it was away.
+    old.take();
+    let (back, again) = back_with(&hub, Some(pace(true, true, &[one])), &[one], |_| true).await;
+    assert!(again.nothing(), "{again:?}");
+    drop(back);
+    for _ in 0..500 {
+        if !hub.feed.watching(one) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(hub.feed.cua_pip(&desktop(one, 3, "Clicked", 4_000)), 0, "nobody is there");
+    let (mut back, now) = back_with(&hub, Some(pace(true, true, &[one])), &[one], |seen| !seen.desktop.is_empty()).await;
+    assert_eq!((now.desktop, now.sessions.len()), (vec![(one.clone(), 3)], 0));
+
+    // Closed by the last that had it, nothing of it is left.
+    back.close(one).await;
+    back.settle().await;
+    let (_, now) = back_with(&hub, Some(pace(true, true, &[])), &[one], |_| true).await;
+    assert!(now.nothing(), "{now:?}");
+}
+
+/// The one picture asked for, of a screen at rest, comes though the line
+/// takes nothing for a while and all that is live is let go of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_asked_for_outlasts_a_line_that_stalls() {
+    let hub = Hub::start(pill_sync::Config { stall: Duration::from_millis(200), queue_bytes: 32 << 20, ..quick() }).await;
+    // More of them than the system's own buffers take on the loopback.
+    let threads: Vec<ThreadId> = (0..8).map(|n| hub.record.thread(None, &format!("Thread {n}"))).collect();
+    hub.level().await;
+    let mut client = Client::dial_with(hub.addr, able(), Some(4_096)).await;
+    client.catch_up().await;
+    client.send(pace(true, true, &[])).await;
+    for thread in &threads {
+        client.open(thread, 0).await;
+        assert!(client.until(Duration::from_secs(20), |client| client.tail(thread).live).await);
+        hub.feed.cua_pip(&desktop(thread, 1, "Clicked", LARGE));
+    }
+    assert_eq!(seen(&mut client, 1).await.desktop, []);
+    let before = hub.feed.stats().stalls;
+    client.send(pace(true, true, &threads.iter().collect::<Vec<_>>())).await;
+    // It reads nothing meanwhile.
+    for _ in 0..500 {
+        if hub.feed.stats().stalls > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(hub.feed.stats().stalls > before, "the line never stalled");
+    let mut came = Vec::new();
+    for ask in 0..50 {
+        came.extend(seen(&mut client, 10 + ask).await.desktop);
+        if came.len() >= threads.len() {
+            break;
+        }
+    }
+    came.sort();
+    let mut all: Vec<(ThreadId, u64)> = threads.iter().map(|thread| (thread.clone(), 1)).collect();
+    all.sort();
+    assert_eq!(came, all, "each, and once");
+}
+
+/// A screen that is no more is held back from nobody: its picture goes, on
+/// every line and for those that come after, and a client told of it is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_screen_that_ends_lets_go_of_its_picture() {
+    let (hub, threads) = hub_with(&["One", "Two"]).await;
+    let (one, two) = (&threads[0], &threads[1]);
+    let mut client = watching(&hub, able(), Some(pace(true, true, &[])), &[one, two]).await;
+    let mut older = watching(&hub, with(&[SLOW_LINK_TUNING_FEATURE]), Some(pace(true, false, &[])), &[one]).await;
+    hub.feed.cua_pip(&desktop(one, 1, "Clicked", 4_000));
+    hub.feed.cua_pip(&desktop(two, 1, "Clicked", 4_000));
+    hub.feed.integration_pip(&browser(one, 1, "https://example.com/"));
+    assert_eq!(seen(&mut client, 1).await.held.len(), 3);
+
+    hub.feed.cua_ended(one);
+    hub.feed.integration_screen_ended(&SESSION.parse().unwrap());
+    let told = seen(&mut client, 2).await.held;
+    assert_eq!(told, [LiveScreenHeld::ended(one.clone(), None), LiveScreenHeld::ended(one.clone(), Some(SESSION.parse().unwrap()))]);
+    // Once: there is nothing more to end.
+    hub.feed.cua_ended(one);
+    client.send(pace(true, true, &[one, two])).await;
+    let now = seen(&mut client, 3).await;
+    assert_eq!((now.desktop, now.sessions.len(), now.held.len()), (vec![(two.clone(), 1)], 0, 0));
+    let (_, now) = back_with(&hub, Some(pace(true, true, &[])), &[one], |_| true).await;
+    assert!(now.nothing(), "{now:?}");
+
+    // One that holds nothing back was sent each, and is told of no end.
+    let now = seen(&mut older, 1).await;
+    assert_eq!((now.desktop.len(), now.sessions.len(), now.held.len()), (1, 1, 0));
 }
 
 /// Pictures, words, and a client that changes its mind, all at once: none

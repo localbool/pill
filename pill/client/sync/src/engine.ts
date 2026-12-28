@@ -232,12 +232,12 @@ const FAST_RTT = 300;
 /** How often a line through a relay is measured, at least, while the page is shown. */
 const MEASURE_EVERY = 15_000;
 
-/** The mode given, or `auto` for anything that is none. */
 /** What a hub takes a line for until it is told otherwise. */
 const NOT_PACED: Pace = { t: "pace", low_bandwidth: false };
 /** The most live screens of one thread kept as held back, as many as the hub keeps of a line. */
 const HELD_SCREENS_MOST = 32;
 
+/** The mode given, or `auto` for anything that is none. */
 function lowBandwidthOf(mode: unknown): LowBandwidth {
   return mode === "on" || mode === "off" ? mode : "auto";
 }
@@ -1536,6 +1536,8 @@ export class Engine {
     this.deliverablesLine = false;
     this.line.takesBytes = false;
     this.paceLine = false;
+    // The hub says anew what it holds back from this line, as its threads are opened on it: one before it said may not.
+    this.noneHeld();
     // Off the relay: what was measured of it says nothing of this way.
     if (!this.throughRelay()) this.measuredFast();
     // The catch-up begins at the hello: a hub known to pace a line is told in it, any other after its welcome.
@@ -1631,6 +1633,8 @@ export class Engine {
     if (state !== "open") {
       // A new line is connecting until its own welcome. `caughtUp` stays: the copy is still drawn from offline.
       this.welcomed = false;
+      // What was held back from the line is not to be had with none.
+      this.noneHeld();
       // A catch-up cut short: what it brought is saved now (its revisions say what it lacks), not left to the next one.
       const wasCatching = this.copy.catching;
       // What was in flight went with the line; what waited its turn goes again on the next (commands) or fails (reads).
@@ -2071,8 +2075,9 @@ export class Engine {
         break;
       }
       case "live_screen_held": {
-        const { t: _t, ...held } = frame;
-        this.screenHeld(held);
+        const { t: _t, ended, ...held } = frame;
+        if (ended) this.screenCame(held.thread_id, held.session_id);
+        else this.screenHeld(held);
         break;
       }
       case "integration_pip": {
@@ -2463,6 +2468,7 @@ export class Engine {
     // A busy line sends no pings of its own: one through a relay is measured all the same while the page is shown.
     this.line.measureEvery = relay && this.visible && this.lowBandwidth === "auto" ? MEASURE_EVERY : 0;
     this.sayPace();
+    if (!this.screensDeferred()) this.noneHeld();
   }
 
   /** Tells the hub how this line is to be paced, if it was told otherwise. */
@@ -2493,6 +2499,7 @@ export class Engine {
     if (this.deferScreens === (defer === true)) return;
     this.deferScreens = defer === true;
     this.sayPace();
+    if (!this.screensDeferred()) this.noneHeld();
     this.status();
   }
 
@@ -2519,14 +2526,21 @@ export class Engine {
 
   /** The hub held a live screen's picture back: what it shows is kept in place of what was said of that screen before. */
   private screenHeld(held: LiveScreenHeld) {
-    // Closed here while it was on its way.
-    if (!this.threadSubs.has(held.thread_id)) return;
+    // Closed here, or no longer held back, while it was on its way.
+    if (!this.threadSubs.has(held.thread_id) || !this.screensDeferred()) return;
     const others = (this.screensHeld.get(held.thread_id) ?? []).filter((other) => other.session_id !== held.session_id);
     this.screensHeld.set(held.thread_id, [...others, held].slice(-HELD_SCREENS_MOST));
     this.tellScreen(held.thread_id);
   }
 
-  /** A live picture of a screen came: it is not held back any more. */
+  /** Nothing is held back: no line, a new one, or one whose pictures all come. */
+  private noneHeld() {
+    const threads = [...this.screensHeld.keys()];
+    this.screensHeld.clear();
+    for (const thread of threads) this.tellScreen(thread);
+  }
+
+  /** A live picture of a screen came, or the screen is no more: it is not held back any more. */
   private screenCame(thread: string, session?: string) {
     const held = this.screensHeld.get(thread);
     if (!held) return;

@@ -29,12 +29,13 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, pack, read_client, CodecError, Packing, Unread};
-use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits, ScreenPicture, Slow};
+use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits, Released, ScreenPicture, ScreenWords, Slow};
 use crate::mirror::{
     change_json, collection_of, given_to, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
     ThreadsPageFilters, Tier, WorkingSet, WORKING_SET_NOTICES_MOST,
 };
 use crate::needs::{Needs, Read, Since};
+use crate::screens::KeptScreens;
 use crate::tails::{Keeping, Tails};
 use crate::warm::{choose, Opened, Times, Warmth};
 
@@ -398,6 +399,23 @@ async fn lapse_answers(inner: Arc<Inner>, mut stopping: watch::Receiver<bool>) {
     }
 }
 
+/// How often live pictures kept past their time are looked for.
+const LAPSE_SCREENS_EVERY: Duration = Duration::from_secs(15);
+
+/// Lets go of each live picture kept past its time ([`KeptScreens::lapse`]),
+/// and of all of them as the feed stops.
+async fn lapse_screens(inner: Arc<Inner>, mut stopping: watch::Receiver<bool>) {
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(LAPSE_SCREENS_EVERY) => {
+                let wanted: Vec<ThreadId> = inner.screens.threads().into_iter().filter(|thread| inner.open_conns(thread).iter().any(|conn| conn.defers_screens())).collect();
+                inner.screens.lapse(&wanted, Instant::now());
+            }
+            _ = stopping.changed() => return inner.screens.clear(),
+        }
+    }
+}
+
 /// What a repeat of a command is told once its answer was wiped.
 const ANSWER_GONE: &str = "this was answered already, and its answer is no longer kept: see how the Vault stands now, and ask anew if it is still needed";
 
@@ -413,6 +431,10 @@ struct Inner {
     /// lock, never the other way round.
     snapshots: Mutex<Snapshots>,
     tails: Tails,
+    /// The newest live picture of each screen some line has held back, for a
+    /// line that opens its thread next. Only a line's own state is locked
+    /// inside it.
+    screens: KeptScreens,
     answers: Mutex<Answers>,
     opened: Mutex<Opened>,
     times: Mutex<Times>,
@@ -690,6 +712,7 @@ impl Feed {
             snapshots: Mutex::new(Snapshots::new(config.snapshot_bytes)),
             mirror_rev: watch::channel(whole.rev).0,
             conns: Mutex::new(Conns::default()),
+            screens: KeptScreens::default(),
             answers: Mutex::new(Answers::default()),
             opened: Mutex::new(Opened::default()),
             times: Mutex::new(times),
@@ -707,6 +730,7 @@ impl Feed {
         tokio::spawn(board_frames(inner.clone()));
         tokio::spawn(send_health(inner.clone()));
         tokio::spawn(lapse_answers(inner.clone(), inner.stopping.subscribe()));
+        tokio::spawn(lapse_screens(inner.clone(), inner.stopping.subscribe()));
         Ok(Feed { inner })
     }
 
@@ -803,11 +827,38 @@ impl Feed {
     /// no other. A line that opens the thread later waits for the next. A
     /// line with no room for it is passed over. One on a slow link that
     /// asked for it ([`CUA_FRAME_DEFERRAL_FEATURE`]) is told in words what
-    /// it shows, and the newest is held in memory for that line alone, until
-    /// it asks for it or closes the thread; it is kept nowhere else. Returns
-    /// how many lines the picture went to.
+    /// it shows, and the newest is held in memory until it asks for it, it
+    /// closes the thread or the hold ends ([`Feed::cua_ended`]); and a while
+    /// past the line itself, for the one its client dials next. It is kept
+    /// nowhere else. Returns how many lines the picture went to.
     pub fn cua_pip(&self, frame: &pill_proto::cua::CuaPipFrameEvent) -> usize {
         self.screen("", LiveScreenHeld::from(frame), frame.data_base64.len(), || FeedFrame::CuaPip(frame.clone()))
+    }
+
+    /// A thread drives a desktop with computer use no more: what was held
+    /// back of its picture goes, on every line, and a client told of it is
+    /// told it is no more.
+    pub fn cua_ended(&self, thread: &ThreadId) {
+        self.screen_ended(Some(thread), "");
+    }
+
+    /// An integration session ended, as [`Feed::cua_ended`].
+    pub fn integration_screen_ended(&self, session: &pill_proto::IntegrationSessionId) {
+        self.screen_ended(None, session.as_str());
+    }
+
+    fn screen_ended(&self, thread: Option<&ThreadId>, slot: &str) {
+        self.inner.screens.ended(thread, slot);
+        let conns: Vec<Arc<Conn>> = match thread {
+            Some(thread) => self.inner.open_conns(thread),
+            None => locked(&self.inner.conns).values().cloned().collect(),
+        };
+        for conn in conns {
+            for thread in conn.end_screen(thread, slot) {
+                let session = (!slot.is_empty()).then(|| slot.parse().ok()).flatten();
+                conn.push_screen_ended(&thread, slot, self.inner.frame(&FeedFrame::LiveScreenHeld(LiveScreenHeld::ended(thread.clone(), session))));
+            }
+        }
     }
 
     /// A live picture of `slot` (empty for computer use, an integration
@@ -815,28 +866,27 @@ impl Feed {
     /// its thread open; or the words, to one it is held back from.
     fn screen(&self, slot: &str, words: LiveScreenHeld, size: usize, frame: impl FnOnce() -> FeedFrame) -> usize {
         let thread = words.thread_id.clone();
-        let Some(tail) = self.inner.tails.get(&thread) else {
-            return 0;
-        };
-        let conns = tail.open_conns();
-        if conns.is_empty() {
+        let conns = self.inner.open_conns(&thread);
+        if conns.is_empty() && !self.inner.screens.has(&thread, slot) {
             return 0;
         }
-        let picture = ScreenPicture { frame: Arc::new(frame()), size };
-        let hold = |conn: &Conn| conn.hold_screen(&thread, slot, &picture, &words, || self.inner.frame(&FeedFrame::LiveScreenHeld(words.clone())));
+        let picture = ScreenPicture { frame: Arc::new(frame()), size, seq: words.seq };
+        let words = Arc::new(ScreenWords { bytes: self.inner.frame(&FeedFrame::LiveScreenHeld(words.clone())), words });
+        let wanted = conns.iter().any(|conn| conn.defers_screens());
+        self.inner.screens.put(&thread, slot, &words, &picture, wanted, Instant::now());
         // Packed once, and only if a line takes it.
         let mut packed: Option<Bytes> = None;
         let mut went = 0;
         for conn in &conns {
-            if hold(conn) {
+            if conn.hold_screen(&thread, slot, &picture, &words) {
                 continue;
             }
             let bytes = packed.get_or_insert_with(|| self.inner.frame(&picture.frame)).clone();
-            if conn.push_screen(&thread, slot, bytes) {
+            if conn.push_screen(&thread, slot, &picture, &words, bytes) {
                 went += 1;
             } else {
                 // Held back since it was looked at, if it is now.
-                hold(conn);
+                conn.hold_screen(&thread, slot, &picture, &words);
             }
         }
         went
@@ -1038,6 +1088,11 @@ impl Inner {
 
     fn frame(&self, frame: &FeedFrame) -> Bytes {
         encode(frame, self.config.packing)
+    }
+
+    /// The lines that have `thread` on screen now.
+    fn open_conns(&self, thread: &ThreadId) -> Vec<Arc<Conn>> {
+        self.tails.get(thread).map(|tail| tail.open_conns()).unwrap_or_default()
     }
 
     /// How a line on a slow link is paced.
@@ -2236,6 +2291,13 @@ async fn write<S>(
                 born.extend(entry.born);
             }
         }
+        let pictures: Vec<(ThreadId, String, u64)> = entries
+            .iter()
+            .filter_map(|entry| match &entry.kind {
+                Kind::Pip { thread, slot, picture: Some(seq) } => Some((thread.clone(), slot.clone(), *seq)),
+                _ => None,
+            })
+            .collect();
         let ends_catch_up = entries.iter().filter(|entry| matches!(entry.kind, Kind::CaughtUp)).count() as u32;
         let sending = async {
             let mut last = false;
@@ -2274,6 +2336,9 @@ async fn write<S>(
         }
         if ends_catch_up > 0 {
             conn.catch_up_written(ends_catch_up);
+        }
+        for (thread, slot, seq) in &pictures {
+            inner.screens.written(thread, slot, *seq, &conn.member, conn.device.as_deref());
         }
         if !born.is_empty() {
             let now = Instant::now();
@@ -2822,6 +2887,31 @@ fn answer_unread(inner: &Inner, conn: &Conn, unread: Unread) {
     conn.push_kept(inner.frame(&frame));
 }
 
+/// Holds back from a line the live pictures kept of a thread it has open
+/// ([`KeptScreens`]), as from the lines that held them back before it.
+/// Returns those its client asks for, to be sent ([`send_released`]).
+fn resume_screens(inner: &Inner, conn: &Conn, thread: &ThreadId) -> Vec<Released> {
+    let mut released = Vec::new();
+    inner.screens.each(thread, |kept| {
+        let had = kept.had_by(&conn.member, conn.device.as_deref());
+        released.extend(conn.resume_screen(thread, &kept.slot, &kept.picture, &kept.words, had));
+    });
+    released.reverse();
+    released
+}
+
+/// Packs the live pictures a line is owed, the first of them first, off the
+/// async threads when large, and sends them.
+async fn send_released(inner: &Inner, conn: &Conn, released: Vec<Released>) {
+    for released in released {
+        // A frame is plain data: it always has a JSON form.
+        let json = serde_json::to_vec(&*released.picture.frame).unwrap_or_else(|_| b"{}".to_vec());
+        if let Some(bytes) = pack_frame(json, inner.config.packing).await {
+            conn.push_released(&released, bytes);
+        }
+    }
+}
+
 /// Paces a client's line for a slow link, or as any other again. What a
 /// slow line gathers is sent from a task of its own, so it goes on time
 /// whatever the client's line waits on.
@@ -2876,11 +2966,16 @@ async fn handle(
             // Live pictures are held back only on a slow line whose client
             // asked for it: any other is sent them as ever.
             let deferring = said.low_bandwidth && said.defer_live_screens && conn.has_feature(CUA_FRAME_DEFERRAL_FEATURE);
-            let released = conn.set_screens(deferring, said.live_screen_threads);
+            let begins = deferring && !conn.defers_screens();
+            let mut released = conn.set_screens(deferring, said.live_screen_threads);
             pace(inner, conn, session, tasks, said.low_bandwidth);
-            for released in released {
-                conn.push_released(&released, inner.frame(&released.picture.frame));
+            // A page loaded again says it after the threads it opened.
+            if begins {
+                for thread in conn.open_threads() {
+                    released.extend(resume_screens(inner, conn, &thread));
+                }
             }
+            send_released(inner, conn, released).await;
         }
         ClientFrame::Ping(ping) => {
             conn.push_kept(inner.frame(&FeedFrame::Pong(ping)));
@@ -2925,6 +3020,8 @@ async fn handle(
                     Ok(()) => {
                         if inner.tails.get(&open.thread).is_some_and(|now| Arc::ptr_eq(&now, &tail)) {
                             tail.attach(&conn, open.have, opening);
+                            let released = resume_screens(&inner, &conn, &open.thread);
+                            send_released(&inner, &conn, released).await;
                         }
                     }
                     Err(reason) => {
@@ -2981,6 +3078,9 @@ async fn handle(
                 }
                 if let_go {
                     inner.tails.release(&close.thread);
+                }
+                if inner.open_conns(&close.thread).is_empty() {
+                    inner.screens.forget(&close.thread);
                 }
             }
         }

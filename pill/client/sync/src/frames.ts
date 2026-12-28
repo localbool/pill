@@ -1071,13 +1071,14 @@ export interface CuaPipFrame {
 /**
  * A live screen of an open thread whose pictures the hub holds back from this line (`pill_proto::client::LiveScreenHeld`):
  * what the newest shows, in words. `session_id`: the metered session whose screen it is; none, the desktop the thread
- * drives. `seq` is the held picture's own: it comes with that number once asked for.
+ * drives. `seq` is the number of the picture the words were first said of: the one that comes once asked for has this
+ * number or a later one. `ended`: the screen is no more, nothing of it is held back, and there are no words.
  */
 export interface LiveScreenHeldFrame {
   t: "live_screen_held"; thread_id: string; session_id?: string; seq: number; timestamp_ms: Millis;
-  active_app?: string; last_action_label?: string; url?: string;
+  active_app?: string; last_action_label?: string; url?: string; ended?: boolean;
 }
-export type LiveScreenHeld = Omit<LiveScreenHeldFrame, "t">;
+export type LiveScreenHeld = Omit<LiveScreenHeldFrame, "t" | "ended">;
 /** What a metered integration session is (`pill_proto::integration_sessions::IntegrationSessionKind`); open, for a newer one's. */
 export type IntegrationSessionKind = "run_cloud_ios" | "run_cloud_android" | "browser_use_cloud" | "vault_unlock";
 export type IntegrationSessionState = "active" | "stopping" | "stopped" | "reaped" | "teardown_failed";
@@ -1204,7 +1205,7 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   harness_sign_in: ["req", "harness", "nodes"],
   harness_updates: ["req", "harness", "nodes"],
   cua_pip: ["thread_id", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "active_app", "last_action_label", "cursor"],
-  live_screen_held: ["thread_id", "session_id", "seq", "timestamp_ms", "active_app", "last_action_label", "url"],
+  live_screen_held: ["thread_id", "session_id", "seq", "timestamp_ms", "active_app", "last_action_label", "url", "ended"],
   integration_pip: ["session_id", "thread_id", "kind", "seq", "timestamp_ms", "mime_type", "width", "height", "data_base64", "last_action_label", "url"],
   integration_session_frames: ["req", "session_id", "frames", "live_url", "live_url_seq"],
   integration_session_live_url: ["session_id", "thread_id", "seq", "live_url"],

@@ -692,6 +692,71 @@ test("what a held screen shows stands until its picture comes, each screen's its
   assert.deepEqual(screens(ONE)?.held, []);
 });
 
+test("nothing stands as held back that a hub may not send: no line, a new one, or one whose pictures all come", async (t) => {
+  const { engine, made, redial, hear, screens, last } = await screensOn(t);
+  engine.setDeferLiveScreens(true);
+  const seqs = (thread = ONE) => screens(thread)?.held.map((h) => h.seq);
+  const hold = async (seq: number) => {
+    await hear(held(ONE, seq));
+    await hear(held(TWO, seq));
+    assert.deepEqual([seqs(ONE), seqs(TWO)], [[seq], [seq]]);
+  };
+
+  // Asked for, it stands until its picture comes.
+  await hold(1);
+  engine.allowLiveScreen(ONE, true);
+  assert.deepEqual([screens(ONE)?.allowed, seqs(ONE)], [true, [1]]);
+  engine.allowLiveScreen(ONE, false);
+
+  // The line drops: gone at once, and told anew on the next.
+  const dropped = made.at(-1)!;
+  dropped.readyState = 3;
+  dropped.onclose?.({ type: "close", code: 1006, reason: "gone" });
+  dropped.onclose = null;
+  await settle();
+  assert.deepEqual([seqs(ONE), seqs(TWO)], [[], []]);
+  await redial(1_000, BOTH);
+  await hold(2);
+
+  // A new line, the asking kept: the hub is asked for it again, and sends it.
+  engine.allowLiveScreen(ONE, true);
+  await redial(1_000, BOTH);
+  assert.deepEqual([screens(ONE)?.allowed, seqs(ONE), seqs(TWO)], [true, [], []]);
+  assert.deepEqual(made.at(-1)!.sent.find((f) => f.t === "pace")!.live_screen_threads, [ONE]);
+  await hear(picture(ONE, 2));
+  engine.allowLiveScreen(ONE, false);
+
+  // Its pictures all come: turned off, or the link quick; words still on their way say nothing.
+  for (const [off, on] of [
+    [() => engine.setDeferLiveScreens(false), () => engine.setDeferLiveScreens(true)],
+    [() => engine.setLowBandwidth("off"), () => engine.setLowBandwidth("on")],
+  ] as const) {
+    await hold(3);
+    off();
+    assert.equal(last().liveScreensDeferred, undefined);
+    assert.deepEqual([seqs(ONE), seqs(TWO)], [[], []]);
+    await hear(held(ONE, 4));
+    assert.deepEqual(seqs(ONE), []);
+    on();
+  }
+
+  // A hub gone back to one that cannot.
+  await hold(5);
+  await redial(1_000, [SLOW_LINK_TUNING]);
+  assert.deepEqual([seqs(ONE), seqs(TWO)], [[], []]);
+});
+
+test("a screen that is no more is not held back, and says no words", async (t) => {
+  const { engine, hear, screens } = await screensOn(t);
+  engine.setDeferLiveScreens(true);
+  await hear(held(ONE, 1));
+  await hear(held(ONE, 2, { session_id: SESSION }));
+  await hear({ t: "live_screen_held", thread_id: ONE, session_id: SESSION, seq: 0, timestamp_ms: 0, ended: true });
+  assert.deepEqual(screens(ONE)?.held.map((h) => [h.session_id, h.seq]), [[undefined, 1]]);
+  await hear({ t: "live_screen_held", thread_id: ONE, seq: 0, timestamp_ms: 0, ended: true });
+  assert.deepEqual(screens(ONE)?.held, []);
+});
+
 test("the page reads how a thread's live screens stand, and asks", () => {
   const posted: unknown[] = [];
   let hear: (event: MessageEvent) => void = () => {};

@@ -281,9 +281,16 @@ async fn a_nodes_computer_use_is_set_ordered_and_its_live_pictures_reach_only_th
     deferring.say(slow(true, &[])).await;
     older.open(&a_id).await;
     deferring.open(&a_id).await;
+    let driven = |generation: u64, by: Option<&ThreadId>| {
+        let mut driven = status(generation);
+        driven.lease.holder = by.cloned();
+        NodeFrame::Cua(driven)
+    };
+    mac.send(&driven(3, Some(&a_id))).await;
     mac.send(&pip(&a_id, 2)).await;
     let live = |frame: &FeedFrame| match frame {
         FeedFrame::CuaPip(p) => Some(("picture", p.seq, p.active_app.clone())),
+        FeedFrame::LiveScreenHeld(h) if h.ended => Some(("ended", h.seq, h.active_app.clone())),
         FeedFrame::LiveScreenHeld(h) => Some(("words", h.seq, h.active_app.clone())),
         _ => None,
     };
@@ -293,7 +300,34 @@ async fn a_nodes_computer_use_is_set_ordered_and_its_live_pictures_reach_only_th
     deferring.say(slow(true, &[&a_id])).await;
     assert_eq!(deferring.until("the picture asked for", live).await, ("picture", 2, app.clone()));
     mac.send(&pip(&a_id, 3)).await;
-    assert_eq!(deferring.until("the next", live).await, ("picture", 3, app));
+    assert_eq!(deferring.until("the next", live).await, ("picture", 3, app.clone()));
+    // An older screen is sent every one, whoever drives.
+    assert_eq!(older.until("an older screen's next", live).await, ("picture", 3, app.clone()));
+
+    // Held back again as the thread lets the desktop go: the picture goes,
+    // the screen is told so, and asking for it gets nothing of it. Nor is one
+    // taken before that and here after it kept.
+    deferring.say(slow(true, &[])).await;
+    deferring.say(json!({ "t": "ping", "n": 1 })).await;
+    deferring.until("its word read", |frame| matches!(frame, FeedFrame::Pong(p) if p.n == 1).then_some(())).await;
+    mac.send(&pip(&a_id, 4)).await;
+    assert_eq!(deferring.until("held back again", live).await, ("words", 4, app.clone()));
+    assert_eq!(older.until("an older screen's, held back elsewhere", live).await, ("picture", 4, app.clone()));
+    mac.send(&driven(4, Some(&b_id))).await;
+    assert_eq!(deferring.until("the desktop let go", live).await, ("ended", 0, None));
+    mac.send(&pip(&a_id, 5)).await;
+    // Its words are taken back when they were not sent yet, so they may not
+    // come; that it is no more always does.
+    let mut late = deferring.until("one that came late", live).await;
+    if late == ("words", 5, app.clone()) {
+        late = deferring.until("and is let go too", live).await;
+    }
+    assert_eq!(late, ("ended", 0, None));
+    assert_eq!(older.until("an older screen's, taken before the desktop was let go", live).await, ("picture", 5, app.clone()));
+    deferring.say(slow(true, &[&a_id])).await;
+    deferring.say(json!({ "t": "ping", "n": 2 })).await;
+    let shown = deferring.until("nothing of it", |frame| if matches!(frame, FeedFrame::Pong(p) if p.n == 2) { Some(None) } else { live(frame).map(Some) }).await;
+    assert_eq!(shown, None);
 
     // Nothing of it is kept: the thread's list has no picture in it.
     let list = client.list(&a);

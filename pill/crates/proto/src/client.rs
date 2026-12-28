@@ -497,7 +497,10 @@ pub struct Pace {
 /// A live screen whose pictures are held back from this line
 /// ([`CUA_FRAME_DEFERRAL_FEATURE`]): what its newest one shows, in words.
 /// Said when the pictures are first held, and again only when the words
-/// change. Only to a line that has the thread open.
+/// change; once more, `ended` and with no words, when the screen is no more.
+/// Only to a line that has the thread open. A line that opens the thread
+/// while one is held back from others, or shortly after (a client back on a
+/// new line), is told of it at once.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LiveScreenHeld {
     pub thread_id: ThreadId,
@@ -505,8 +508,9 @@ pub struct LiveScreenHeld {
     /// thread drives with computer use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<crate::IntegrationSessionId>,
-    /// The number of the picture held back. The picture itself, if asked for
-    /// next, comes with this same number.
+    /// The number of the picture these words were first said of. The picture
+    /// that comes once asked for has this number or a later one: the newest
+    /// is kept, and the same words are not said again of it.
     pub seq: u64,
     pub timestamp_ms: crate::Millis,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -516,9 +520,41 @@ pub struct LiveScreenHeld {
     /// The page a cloud browser was on, `https://` alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// The screen is no more (its session ended, the thread drives the
+    /// desktop no longer): nothing of it is held back, and none comes if it
+    /// is asked for.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ended: bool,
 }
 
+/// The most bytes of an app's name or a step's words said of a held picture
+/// ([`LiveScreenHeld`]): longer ones are cut.
+pub const LIVE_SCREEN_WORDS_MOST: usize = 256;
+/// The most bytes of a page's address said of one: a longer one is left out,
+/// as part of an address is another page's.
+pub const LIVE_SCREEN_URL_MOST: usize = 2_048;
+
 impl LiveScreenHeld {
+    pub(crate) fn of(thread_id: ThreadId, session_id: Option<crate::IntegrationSessionId>, seq: u64, timestamp_ms: crate::Millis) -> LiveScreenHeld {
+        LiveScreenHeld { thread_id, session_id, seq, timestamp_ms, active_app: None, last_action_label: None, url: None, ended: false }
+    }
+
+    /// With what the picture shows, within the bounds of the words.
+    pub(crate) fn saying(self, active_app: Option<&str>, last_action_label: Option<&str>, url: Option<&str>) -> LiveScreenHeld {
+        let cut = |said: Option<&str>| said.map(|said| crate::routine_script::truncate_utf8(said, LIVE_SCREEN_WORDS_MOST).0.to_owned());
+        LiveScreenHeld {
+            active_app: cut(active_app),
+            last_action_label: cut(last_action_label),
+            url: url.filter(|url| url.len() <= LIVE_SCREEN_URL_MOST).map(str::to_owned),
+            ..self
+        }
+    }
+
+    /// The screen is no more.
+    pub fn ended(thread_id: ThreadId, session_id: Option<crate::IntegrationSessionId>) -> LiveScreenHeld {
+        LiveScreenHeld { ended: true, ..LiveScreenHeld::of(thread_id, session_id, 0, 0) }
+    }
+
     /// Whether both say the same of the same screen, whichever pictures they
     /// are of.
     pub fn says_as(&self, other: &LiveScreenHeld) -> bool {
@@ -527,20 +563,13 @@ impl LiveScreenHeld {
             && self.active_app == other.active_app
             && self.last_action_label == other.last_action_label
             && self.url == other.url
+            && self.ended == other.ended
     }
 }
 
 impl From<&crate::cua::CuaPipFrameEvent> for LiveScreenHeld {
     fn from(frame: &crate::cua::CuaPipFrameEvent) -> LiveScreenHeld {
-        LiveScreenHeld {
-            thread_id: frame.thread_id.clone(),
-            session_id: None,
-            seq: frame.seq,
-            timestamp_ms: frame.timestamp_ms,
-            active_app: frame.active_app.clone(),
-            last_action_label: frame.last_action_label.clone(),
-            url: None,
-        }
+        LiveScreenHeld::of(frame.thread_id.clone(), None, frame.seq, frame.timestamp_ms).saying(frame.active_app.as_deref(), frame.last_action_label.as_deref(), None)
     }
 }
 
@@ -3677,6 +3706,8 @@ mod tests {
                 "active_app": "Safari", "last_action_label": "Clicked \"Save\" in Safari"})),
             ("hub-live_screen_held-session", json!({"t": "live_screen_held", "thread_id": THR, "session_id": "ise_01JD0000000000000000000001", "seq": 3,
                 "timestamp_ms": 1794873600000u64, "last_action_label": "Opened the pricing page", "url": "https://example.com/pricing"})),
+            ("hub-live_screen_held-ended", json!({"t": "live_screen_held", "thread_id": THR, "session_id": "ise_01JD0000000000000000000001", "seq": 0,
+                "timestamp_ms": 0, "ended": true})),
             ("hub-dictation_status", json!({"t": "dictation_status", "req": 22, "status": {"configured": true,
                 "transcription": {"mode": "api", "local_model": "whisper-base-en-q5_1", "provider": "openrouter", "base_url": "https://openrouter.ai/api/v1",
                     "wire_format": "chat_input_audio", "model": "google/gemini-2.5-flash", "key_ref": "dictation:openrouter", "language": "en"},
@@ -3954,6 +3985,20 @@ mod tests {
         assert!(held.says_as(&LiveScreenHeld::from(&frame)));
         frame.last_action_label = Some("Typed".into());
         assert!(!held.says_as(&LiveScreenHeld::from(&frame)));
+
+        // Words of any length are cut, between characters; an address is
+        // whole or not said.
+        frame.active_app = Some("é".repeat(10_000));
+        let app = LiveScreenHeld::from(&frame).active_app.unwrap();
+        assert!(app.len() <= LIVE_SCREEN_WORDS_MOST && app.len() > LIVE_SCREEN_WORDS_MOST - 4 && app.chars().all(|c| c == 'é'));
+        let at = |url: String| LiveScreenHeld::of(thread(), None, 1, 1).saying(None, None, Some(&url)).url;
+        let long = format!("https://example.com/{}", "a".repeat(LIVE_SCREEN_URL_MOST));
+        assert_eq!(at(long[..LIVE_SCREEN_URL_MOST].to_owned()).map(|url| url.len()), Some(LIVE_SCREEN_URL_MOST));
+        assert_eq!(at(long), None);
+
+        // One that is no more says nothing else.
+        let ended = serde_json::to_value(FeedFrame::LiveScreenHeld(LiveScreenHeld::ended(thread(), None))).unwrap();
+        assert_eq!(ended, serde_json::json!({ "t": "live_screen_held", "thread_id": thread(), "seq": 0, "timestamp_ms": 0, "ended": true }));
     }
 
     /// A page's scopes ride the `get` only when given, under a feature of
