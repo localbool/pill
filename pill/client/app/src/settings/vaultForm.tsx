@@ -106,7 +106,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
           </Show>
         </label>
         <Show when={props.help}>
-          <Help id={`${props.id}-tip`} label={props.name} class={["us-help", "us-tip"]}>
+          <Help id={`${props.id}-tip`} label={props.name} class={["us-help", "us-tip"]} side="top">
             {props.help}
           </Help>
         </Show>

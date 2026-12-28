@@ -110,13 +110,15 @@ test("a login kept to no sites is said to go anywhere only on a hub that lets it
 });
 
 test("Fill only on says what it does behind the info mark, true of the hub it is on, and the mark is beside the label, never in it", () => {
-  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" [^\n]*help=\{loginAnywhereOn\(\) \? "Leave empty to fill on any website\. Add websites to limit where agents can use this login\." : "Leave empty to fill on this login's saved websites\. Add websites to limit it further\."\}/);
+  assert.match(code("settings/VaultAccess.tsx"), /<TokenField id="vt-ad" name="Fill only on" [^\n]*help=\{loginAnywhereOn\(\) \? "Leave empty for any website, app or job\. Add websites to allow only those\." : "Leave empty to fill on this login's saved websites\. Add websites to limit it further\."\}/);
   const form = code("settings/vaultForm.tsx");
   const field = form.slice(form.indexOf("export function TokenField("), form.indexOf('<div class="vt-tf-f"'));
   assert.match(field, /help\?: string \}\): JSX\.Element/);
   // Settings' one info mark, in the row that draws it, after the label's end.
-  assert.match(field, /<div class="us-row-nb">\s*<label class="vt-tf-n" for=\{`\$\{props\.id\}-in`\}>[\s\S]*<\/label>\s*<Show when=\{props\.help\}>\s*<Help id=\{`\$\{props\.id\}-tip`\} label=\{props\.name\} class=\{\["us-help", "us-tip"\]\}>\s*\{props\.help\}\s*<\/Help>\s*<\/Show>\s*<\/div>/);
+  assert.match(field, /<div class="us-row-nb">\s*<label class="vt-tf-n" for=\{`\$\{props\.id\}-in`\}>[\s\S]*<\/label>\s*<Show when=\{props\.help\}>\s*<Help id=\{`\$\{props\.id\}-tip`\} label=\{props\.name\} class=\{\["us-help", "us-tip"\]\} side="top">\s*\{props\.help\}\s*<\/Help>\s*<\/Show>\s*<\/div>/);
   for (const [label] of form.matchAll(/<label\b[\s\S]*?<\/label>/g)) assert.ok(!label.includes("<Help"), "no info mark in a label");
+  // It opens over the mark, off the field right under it; every other tip still opens below.
+  assert.match(code("settings/Tip.tsx"), /side=\{props\.side \?\? "bottom"\} align="start"/);
   // Quiet at rest, the text's own tone while its tip is open or a mouse is on it.
   const css = src("design/settings2.css");
   assert.match(css, /\.us-row-nb > \.inf\.us-help\[data-open\] \{\s*color: var\(--u-text\);/);

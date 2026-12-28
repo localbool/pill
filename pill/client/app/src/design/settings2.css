@@ -494,8 +494,8 @@ html[data-u-at="phone"] .us-rows:not(.us-checks):has(> li > .us-row > .us-row-e 
   max-width: min(320px, calc(100vw - 16px));
   padding: 10px 12px;
   border-radius: var(--u-r-panel);
-  /* The menus' float tone: in Light the frame's --control (#DEDED9), never the page's own paper. */
-  background: var(--control, var(--u-panel));
+  /* A step off the menus' float tone (`--control`), as Settings' search-pick is: its edge holds over a button or a field. */
+  background: color-mix(in srgb, var(--u-text) 5%, var(--control, var(--u-panel)));
   color: var(--u-text);
   font: var(--u-t-ui);
   user-select: text;

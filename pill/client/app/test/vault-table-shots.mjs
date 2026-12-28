@@ -320,7 +320,7 @@ for (const finger of [false, true]) {
         const said = await app.run(`(() => { const e = document.querySelector("#vt-ad-in"); e.closest(".vt-tf").scrollIntoView({ block: "center" }); return e.placeholder; })()`);
         if (said !== (ANYWHERE ? "Anywhere" : "Any of its websites")) throw new Error("Fill only on says " + J(said));
       });
-      // What it does, behind its info mark: pressed, the tip is whole in the window and the field is left alone.
+      // What it does, behind its info mark: pressed, the tip is whole in the window, off the field it is about and a step off all it lies over, and the field is left alone.
       await take("fill-on-help", async () => {
         const MARK = `document.querySelector('.vt-tf[data-chips=vt-ad] > .us-row-nb > button.us-help[aria-label="Fill only on help"]')`;
         const TIP = `document.querySelector("#vt-ad-tip")`;
@@ -332,12 +332,21 @@ for (const finger of [false, true]) {
           const under = (e) => { for (let p = e; p; p = p.parentElement) { const v = rgb(getComputedStyle(p).backgroundColor); if (v[3] === 255) return v; } return [0, 0, 0, 255]; };
           const contrast = (e) => { const a = lum(rgb(getComputedStyle(e).color)), b = lum(under(e)); return Math.round(((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)) * 10) / 10; };
           const at = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
-          return { text: t.textContent.trim(), box: [r.left, r.top, r.right, r.bottom].map(Math.round), inside: r.left >= 7.5 && r.top >= 7.5 && r.right <= innerWidth - 7.5 && r.bottom <= innerHeight - 7.5, cut: t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1, mark: contrast(m), words: contrast(t), lit: getComputedStyle(m).color === getComputedStyle(document.querySelector(".vt-tf-n[for=vt-ad-in]")).color, own: !!at && m.contains(at), field: document.activeElement?.id === "vt-ad-in", inLabel: !!m.closest("label") };
+          // What lies under the tip along its edges, and the least its fill differs from any of it.
+          const fill = lum(under(t)), over = [];
+          for (let i = 0; i <= 12; i++) for (const y of [r.top + 2, r.top + r.height / 2, r.bottom - 2]) {
+            const e = document.elementsFromPoint(r.left + 14 + ((r.width - 28) * i) / 12, y).find((x) => !t.contains(x) && !x.contains(t));
+            if (e) { const b = lum(under(e)); over.push((Math.max(fill, b) + 0.05) / (Math.min(fill, b) + 0.05)); }
+          }
+          const w = document.createRange(), fr = m.closest(".vt-tf").querySelector(".vt-tf-f").getBoundingClientRect();
+          w.selectNodeContents(t);
+          const lines = new Set([...w.getClientRects()].map((x) => Math.round(x.top))).size;
+          return { text: t.textContent.trim(), box: [r.left, r.top, r.right, r.bottom].map(Math.round), inside: r.left >= 7.5 && r.top >= 7.5 && r.right <= innerWidth - 7.5 && r.bottom <= innerHeight - 7.5, cut: t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1, mark: contrast(m), words: contrast(t), lit: getComputedStyle(m).color === getComputedStyle(document.querySelector(".vt-tf-n[for=vt-ad-in]")).color, own: !!at && m.contains(at), field: document.activeElement?.id === "vt-ad-in", inLabel: !!m.closest("label"), covers: r.left < fr.right && r.right > fr.left && r.top < fr.bottom && r.bottom > fr.top, lines, step: over.length ? Math.round(Math.min(...over) * 1000) / 1000 : 0 };
         })()`);
-        const HELP = ANYWHERE ? "Leave empty to fill on any website. Add websites to limit where agents can use this login." : "Leave empty to fill on this login's saved websites. Add websites to limit it further.";
+        const HELP = ANYWHERE ? "Leave empty for any website, app or job. Add websites to allow only those." : "Leave empty to fill on this login's saved websites. Add websites to limit it further.";
         const right = (how, s) => {
-          if (s.text !== HELP || !s.inside || s.cut || s.mark < 4.5 || s.words < 4.5 || !s.lit || !s.own || s.field || s.inLabel) throw new Error(`the tip, ${how}: ${J(s)}`);
-          console.log(`${TAG}fill-on-help-${of}, ${how}: mark ${s.mark}:1, words ${s.words}:1, at ${s.box.join(", ")}`);
+          if (s.text !== HELP || !s.inside || s.cut || s.mark < 4.5 || s.words < 4.5 || !s.lit || !s.own || s.field || s.inLabel || s.covers || s.lines !== 2 || s.step < 1.08) throw new Error(`the tip, ${how}: ${J(s)}`);
+          console.log(`${TAG}fill-on-help-${of}, ${how}: mark ${s.mark}:1, words ${s.words}:1, ${s.step}:1 off what it lies over, ${s.lines} lines, at ${s.box.join(", ")}`);
         };
         await vault();
         await vault("SUPPLIER_PORTAL");
