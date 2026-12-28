@@ -9916,13 +9916,20 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // for in ([`helper_wanted`]), it was in its parent's VM before the hub said
     // it placed it on a machine: that word, come late, names that VM's host at
     // most. Whom it helps may say the VM no more by now (it waited on it by
-    // name, went on to another turn, or its own is over): so it is marked again
-    // where it was, while its parent is in one yet, or, if that was certain,
-    // whatever its parent says: it may say so now and no more after. One that
-    // parent was only set to run in holds nothing.
+    // name, went on to another turn, or its own is over), or say another
+    // machine's, having given it a task from there ([`helper_again`]): so it is
+    // marked again where it was, while its parent is in one yet, or, if that was
+    // certain, whatever its parent says: it may say so now and no more after. One
+    // that parent was only set to run in holds nothing.
     let by_its_task = marked.is_some() && (marked.as_ref() == Some(&a.turn) || marked == row.helper_of_turn);
     let late = !a.in_vm && a.node.is_some() && by_its_task && !super::containment::runs_off_machines(&row);
-    if late && (was_certain || !super::targets::helps_in_vm(ctx, &row)?) {
+    let same_host = late
+        && !was_certain
+        && matches!(
+            (super::containment::helps_in_vm_by(ctx, &row)?, &was_in),
+            (super::containment::HelpsInVm::On(line), Some(PlacedVmHost::On(was))) if line == *was
+        );
+    if late && !same_host {
         let held = match row.parent.as_ref().filter(|p| p.parent_as == ParentAs::Helper) {
             _ if was_certain => was_in,
             Some(up) => match ctx.get::<Thread>(up.thread.as_str())? {

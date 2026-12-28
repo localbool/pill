@@ -2921,6 +2921,45 @@ fn a_late_word_takes_no_certain_mark_while_the_line_says_a_vm() {
     }
 }
 
+/// So is one marked by its task alone, given another from another machine's VM
+/// before that word comes: its line says that VM by then, never the one it runs
+/// in, whichever machine the word names. Nor is it in that one where its own is
+/// on no machine known.
+#[test]
+fn a_late_word_leaves_a_helper_given_a_task_from_another_vm_in_its_own() {
+    for (on_mac, known) in [(true, true), (false, true), (true, false), (false, false)] {
+        let what = format!("said to be on the first {on_mac}, its VM's machine known {known}");
+        let (mut lab, path) = lab_on_disk(&format!("late-from-another-vm-{on_mac}-{known}"));
+        let (mac, studio) = (lab.mac.clone(), lab.studio());
+        let (top, line) = lab.bare_line(1);
+        let helps = &line[0];
+        lab.in_the_vm(&top);
+        lab.asks_again(&top, helps);
+        lab.ends(&top);
+        lab.moves_to(&top, &studio);
+        lab.ends(&top);
+        lab.in_vm_of(&top, &studio);
+        if !known {
+            patch(&path, helps, serde_json::json!({ "turn_vm_host": PlacedVmHost::Unknown }));
+        }
+        lab.asks_again(&top, helps);
+        let row = lab.row(helps);
+        assert!(row.state == ThreadState::Running && row.turn_placed_in_vm == row.turn && !row.turn_vm_marked, "{what}, the premise: marked by its task alone: {row:?}");
+        assert_eq!(lab.helps_in(helps), pill_record::HelpsInVm::On(studio.clone()), "{what}, the premise: its line says the other VM");
+        let its_own = known.then(|| EffectiveRuntime::Vm { host_node: mac.clone() });
+        assert_eq!(lab.runtime(helps), its_own, "{what}, the premise");
+
+        lab.on_node(helps, if on_mac { &mac } else { &studio }, false);
+        lab.marked_itself(helps, &format!("{what}: the word come late"));
+        assert_eq!(lab.runtime(helps), its_own, "{what}: the word come late");
+        lab.ends(&top);
+        lab.moves_to(&top, &studio);
+        assert_eq!(lab.helps_in(helps), pill_record::HelpsInVm::No, "{what}, the premise: its line says no VM");
+        lab.marked_itself(helps, &format!("{what}: its parent on the machine"));
+        assert_eq!(lab.runtime(helps), its_own, "{what}: its parent on the machine");
+    }
+}
+
 /// One only just made is marked by its parent's turn, not its own: that word come
 /// late takes it out of no VM either.
 #[test]
