@@ -679,13 +679,29 @@ fn has_status(text: &str, code: &str) -> bool {
     })
 }
 
-/// Each reason a sandbox start failed, lowercase: those of every provider
-/// tried, where none of several could make it, else the one it said.
+/// `said` with what follows each `://` left out, up to a space or a quote:
+/// an address (a repository's, say `https://github.com/acme/billing.git`)
+/// holds a name, never why a start failed.
+fn without_addresses(said: &str) -> String {
+    let mut out = String::with_capacity(said.len());
+    let mut rest = said;
+    while let Some(at) = rest.find("://") {
+        let (head, tail) = rest.split_at(at + 3);
+        out.push_str(head);
+        rest = tail.find(|c: char| c.is_whitespace() || matches!(c, '`' | '\'' | '"')).map_or("", |end| &tail[end..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Each reason a sandbox start failed, lowercase and with no address in it
+/// ([`without_addresses`]): those of every provider tried, where none of
+/// several could make it, else the one it said.
 fn sandbox_start_reasons(why: &str) -> Vec<String> {
     let why = why.trim().to_lowercase();
     match why.strip_prefix(NO_PROVIDER_COULD) {
-        Some(each) => each.split("; ").map(str::trim).filter(|said| !said.is_empty()).map(str::to_owned).collect(),
-        None => vec![why],
+        Some(each) => each.split("; ").map(str::trim).filter(|said| !said.is_empty()).map(without_addresses).collect(),
+        None => vec![without_addresses(&why)],
     }
 }
 
@@ -3623,6 +3639,35 @@ mod tests {
         // A bare `endpoint:` says nothing of its own: neither, unless the
         // rest of its words do.
         assert!(!is_transient_sandbox_start_error("endpoint: something odd") && !is_permanent_sandbox_start_error("endpoint: something odd"));
+    }
+
+    /// A repository's address is no reason: one named for a word of a
+    /// refusal, or of a failure for now, or for a status, is read by what
+    /// is said beside it.
+    #[test]
+    fn a_repositorys_address_never_says_why_a_start_failed() {
+        for repo in ["https://github.com/acme/billing.git", "https://github.com/acme/Disabled", "https://git.corp.invalid/scm/authentication/401.git"] {
+            for why in [
+                format!("{repo} could not be seeded: its checkout failed: it exited 124"),
+                format!("{repo} could not be seeded: its checkout failed: Updating files (it exited 124)"),
+                format!("{repo} could not be seeded: its clone failed: fatal: unable to access '{repo}/': the requested URL returned error: 503"),
+                format!("no sandbox provider could make this thread's sandbox: Lab: {repo} could not be seeded: seeding ran out of time (timed out); Mock: unauthorized: create: no"),
+                // Its address last, before the next provider's.
+                format!("no sandbox provider could make this thread's sandbox: Lab: timed out on {repo}; Mock: unauthorized: create: no"),
+                format!("no sandbox provider could make this thread's sandbox: Lab: something odd on {repo}; Mock: network: create: no"),
+            ] {
+                assert!(is_transient_sandbox_start_error(&why), "for now: {why}");
+                assert!(!is_permanent_sandbox_start_error(&why), "never for good: {why}");
+            }
+            let refused = format!("{repo} could not be seeded: its clone failed: fatal: Authentication failed for '{repo}/' (timed out)");
+            assert!(is_permanent_sandbox_start_error(&refused) && !is_transient_sandbox_start_error(&refused), "{refused}");
+            let other = format!("{repo} could not be seeded: its checkout failed: No space left on device");
+            assert!(!is_transient_sandbox_start_error(&other) && !is_permanent_sandbox_start_error(&other), "neither: {other}");
+        }
+        let named = "https://github.com/acme/rate_limit.git could not be seeded: its checkout failed: No space left on device";
+        assert!(!is_transient_sandbox_start_error(named), "{named}");
+        assert_eq!(without_addresses("a `https://x.invalid/billing` b http://y.invalid/401"), "a `https://` b http://");
+        assert_eq!(without_addresses("the plugin gave no https:// address"), "the plugin gave no https:// address");
     }
 
     /// #44807: a sandbox server reached whose handshake stalled or broke,
