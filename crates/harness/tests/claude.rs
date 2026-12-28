@@ -2785,7 +2785,7 @@ fn done(events: &[AgentEvent]) -> (DoneStatus, Option<String>, Option<String>) {
 fn session_lost(events: &[AgentEvent]) -> bool {
     let note = events.iter().position(|e| {
         matches!(e, AgentEvent::Error { message } if message
-            == "Claude Code couldn't restore the earlier session, so this reply starts a new one \
+            == "Claude couldn't restore the earlier session, so this reply starts a new one \
                 without the conversation so far")
     });
     let Some(note) = note else {

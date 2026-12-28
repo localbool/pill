@@ -1524,7 +1524,7 @@ async fn resume_falls_back_to_fresh_thread() {
         assert_eq!(
             notices[0],
             format!(
-                "Codex couldn't restore the earlier session ({reason}), so this reply starts \
+                "ChatGPT couldn't restore the earlier session ({reason}), so this reply starts \
                  a new one without the conversation so far"
             )
         );
@@ -1727,7 +1727,7 @@ async fn a_cross_mode_fork_of_a_lost_thread_starts_fresh_with_a_notice() {
         .collect();
     assert_eq!(
         notices,
-        ["Codex couldn't restore the earlier session (it isn't saved on this device), so this \
+        ["ChatGPT couldn't restore the earlier session (it isn't saved on this device), so this \
           reply starts a new one without the conversation so far"],
         "{events:?}"
     );
@@ -2108,7 +2108,7 @@ async fn retry_notices_stay_out_of_the_transcript_and_the_final_error_lands_once
     assert_eq!(*status, DoneStatus::Errored);
     let error = error.as_deref().unwrap();
     assert!(
-        error.starts_with("Codex usage limit reached — it resets in 2h 1"),
+        error.starts_with("Usage limit reached — it resets in 2h 1"),
         "{error}"
     );
     assert_eq!(

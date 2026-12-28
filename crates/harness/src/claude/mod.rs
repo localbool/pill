@@ -2580,7 +2580,7 @@ fn allows_account_switch(exe: &std::path::Path) -> bool {
 /// Shown when a chat's Claude session could not be restored: the same words
 /// as ACP's, Codex's, OpenCode's, Pi's and Muse's restore notes. No session
 /// id or raw error: those go to the log.
-const SESSION_LOST: &str = "Claude Code couldn't restore the earlier session, so this reply starts \
+const SESSION_LOST: &str = "Claude couldn't restore the earlier session, so this reply starts \
      a new one without the conversation so far";
 
 /// The inline `--mcp-config` JSON for an injected server (the CLI accepts a
