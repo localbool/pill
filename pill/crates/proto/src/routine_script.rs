@@ -79,8 +79,9 @@ pub const ROUTINE_ENV_DENIED: &[&str] = &[
     "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "CLASSPATH",
     // Commands git, `less` and `gh` run, as `PAGER` and `EDITOR` are.
     "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "LESSOPEN", "LESSCLOSE", "BROWSER", "GH_BROWSER",
-    // Windows' own shell, and what it runs for a bare name.
-    "COMSPEC", "PATHEXT",
+    // Windows' own shell, what it runs for a bare name, and where PowerShell
+    // (which runs a job there) loads modules from, `-NoProfile` or not.
+    "COMSPEC", "PATHEXT", "PSMODULEPATH",
     // Code other runtimes load before the program's own.
     "LUA_INIT", "LUA_PATH", "LUA_CPATH", "DOTNET_STARTUP_HOOKS", "BUN_OPTIONS", "GEM_HOME", "GEM_PATH",
     // Turn a Bun-compiled program into `bun`, and an Electron app into `node`.
@@ -400,8 +401,9 @@ fn shell_quoted(arg: &str) -> String {
 }
 
 /// Checks a list of environment names a script is given: each a plain
-/// identifier (`GITHUB_TOKEN`), never a value, none twice, at most
-/// [`ROUTINE_ENV_KEYS_MAX`].
+/// identifier (`GITHUB_TOKEN`), never a value, none twice in any case
+/// (Windows reads `gh_token` as `GH_TOKEN`, so one would silently win), at
+/// most [`ROUTINE_ENV_KEYS_MAX`].
 pub fn validate_env_keys(keys: &[String]) -> Result<(), String> {
     if keys.len() > ROUTINE_ENV_KEYS_MAX {
         return Err(format!("a script is given at most {ROUTINE_ENV_KEYS_MAX} environment names"));
@@ -426,7 +428,7 @@ pub fn validate_env_keys(keys: &[String]) -> Result<(), String> {
         if ROUTINE_ENV_DENIED.contains(&upper.as_str()) || ROUTINE_ENV_DENIED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) {
             return Err(format!("`{key}` changes what a shell or loader runs: a script is never given it"));
         }
-        if keys[..i].contains(key) {
+        if keys[..i].iter().any(|other| other.eq_ignore_ascii_case(key)) {
             return Err(format!("`{key}` is named twice"));
         }
     }
@@ -435,7 +437,8 @@ pub fn validate_env_keys(keys: &[String]) -> Result<(), String> {
 
 /// Checks the environment variables a program (a routine's, or a job's) is
 /// given a kept secret under by another name (`env_secrets`: each
-/// variable's name to the secret's): no name both there and in `env_keys`,
+/// variable's name to the secret's): no name both there and in `env_keys`
+/// (in any case, as Windows reads them),
 /// every name as [`validate_env_keys`] checks them all together (at most
 /// [`ROUTINE_ENV_KEYS_MAX`] in all), and each secret named as a kept one
 /// is ([`crate::ask::secret_name_ok`]), never one the hub keeps for itself
@@ -444,7 +447,7 @@ pub fn validate_env_secrets(env_keys: &[String], env_secrets: &BTreeMap<String, 
     if env_secrets.is_empty() {
         return validate_env_keys(env_keys);
     }
-    if let Some(both) = env_secrets.keys().find(|key| env_keys.contains(key)) {
+    if let Some(both) = env_secrets.keys().find(|key| env_keys.iter().any(|other| other.eq_ignore_ascii_case(key))) {
         return Err(format!("`{both}` is in both `env_keys` and `env_secrets`: name each variable once"));
     }
     let all: Vec<String> = env_keys.iter().chain(env_secrets.keys()).cloned().collect();
@@ -1882,6 +1885,12 @@ mod tests {
         assert!(validate_env_keys(&["TOKEN=abc".into()]).is_err());
         assert!(validate_env_keys(&["ghp_abc def".into()]).is_err());
         assert!(validate_env_keys(&["A".into(), "A".into()]).is_err());
+        // Nor twice in another case: Windows reads both as one.
+        for twice in [["GH_TOKEN", "gh_token"], ["gh_token", "GH_TOKEN"], ["Gh_Token", "gH_tOKEN"]] {
+            let why = validate_env_keys(&twice.map(str::to_owned)).unwrap_err();
+            assert_eq!(why, format!("`{}` is named twice", twice[1]));
+        }
+        assert!(validate_env_keys(&["GH_TOKEN".into(), "gh_token_2".into()]).is_ok());
         let many: Vec<String> = (0..=ROUTINE_ENV_KEYS_MAX).map(|i| format!("K{i}")).collect();
         assert!(validate_env_keys(&many).is_err());
     }
@@ -2108,6 +2117,11 @@ mod tests {
         // One variable in both: refused, naming it.
         let both = validate_env_secrets(&["GH_TOKEN".into()], &map(&[("GH_TOKEN", "github-token")])).unwrap_err();
         assert!(both.contains("both `env_keys` and `env_secrets`"), "{both}");
+        // In another case too, and two of `env_secrets` alone.
+        let both = validate_env_secrets(&["GH_TOKEN".into()], &map(&[("gh_token", "github-token")])).unwrap_err();
+        assert!(both.contains("`gh_token` is in both `env_keys` and `env_secrets`"), "{both}");
+        let twice = validate_env_secrets(&[], &map(&[("GH_TOKEN", "github-token"), ("gh_token", "other-token")])).unwrap_err();
+        assert!(twice.contains("`gh_token` is named twice"), "{twice}");
         // The variable's name: the same deny-list.
         for bad in ["PATH", "LD_PRELOAD", "GCONV_PATH", "PILL_JOB", "NODE_OPTIONS", "GIT_SSH_COMMAND", "1X", "A-B"] {
             assert!(validate_env_secrets(&[], &map(&[(bad, "github-token")])).is_err(), "{bad}");
@@ -2130,7 +2144,7 @@ mod tests {
             "GCONV_PATH", "PPID", "UID", "EUID", "BASH_VERSINFO",
             "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4", "DOTNET_STARTUP_HOOKS", "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES",
             "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "CLASSPATH", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "LESSOPEN", "LESSCLOSE", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
-            "BROWSER", "GH_BROWSER", "GEM_HOME", "GEM_PATH", "BUN_BE_BUN", "ELECTRON_RUN_AS_NODE", "COMSPEC", "PATHEXT", "NPM_CONFIG_SCRIPT_SHELL", "NPM_CONFIG_USERCONFIG"] {
+            "BROWSER", "GH_BROWSER", "GEM_HOME", "GEM_PATH", "BUN_BE_BUN", "ELECTRON_RUN_AS_NODE", "COMSPEC", "PATHEXT", "PSMODULEPATH", "NPM_CONFIG_SCRIPT_SHELL", "NPM_CONFIG_USERCONFIG"] {
             assert!(validate_env_keys(&[key.to_owned()]).is_err(), "{key}");
         }
         // In any case: every name and prefix of the lists, and as Windows
@@ -2141,7 +2155,7 @@ mod tests {
             assert!(validate_env_keys(std::slice::from_ref(&name)).is_err(), "{name}");
             assert!(validate_env_keys(&[name.to_ascii_lowercase()]).is_err(), "{name} in lower case");
         }
-        for key in ["Path", "ComSpec", "PathExt", "ld_preload", "Ld_Preload", "lua_path_5_4", "npm_config_script_shell"] {
+        for key in ["Path", "ComSpec", "PathExt", "PSModulePath", "ld_preload", "Ld_Preload", "lua_path_5_4", "npm_config_script_shell"] {
             let why = validate_env_keys(&[key.to_owned()]).unwrap_err();
             assert!(why.contains(&format!("`{key}` changes what a shell or loader runs")), "{why}");
             assert!(validate_env_secrets(&[], &BTreeMap::from([(key.to_owned(), "github-token".to_owned())])).is_err(), "{key}");

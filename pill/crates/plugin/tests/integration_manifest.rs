@@ -1634,6 +1634,7 @@ fn overrides_are_opt_out_switches_only() {
     for name in [
         "PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "XDG_CONFIG_HOME", "NODE_OPTIONS", "GIT_SSH_COMMAND", "GIT_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_PARAMETERS",
         "BROWSER", "GH_BROWSER", "HTTPS_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "DOTNET_STARTUP_HOOKS", "GCONV_PATH", "NPM_CONFIG_REGISTRY", "PYTHONPATH", "JAVA_TOOL_OPTIONS", "LESSOPEN", "SHELL",
+        "PSMODULEPATH",
     ] {
         let mut manifest = cli_manifest();
         set(&mut manifest, &["runtime", "env_overrides"], json!({ name: "1" }));

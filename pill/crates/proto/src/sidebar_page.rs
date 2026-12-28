@@ -95,7 +95,8 @@ pub const SIDEBAR_PAGE_REFRESHING_MOST: u64 = SIDEBAR_PAGE_TIMEOUT_MOST as u64 +
 pub const SIDEBAR_PAGE_CLOSURE_VERSION: u32 = 1;
 /// Environment names an action is never given beyond a routine's
 /// ([`crate::ROUTINE_ENV_DENIED`]): what changes where `uv` fetches from or
-/// installs to.
+/// installs to. Upper case, as they are compared: in any case, since Windows
+/// reads `uv_index_url` as `UV_INDEX_URL`.
 pub const SIDEBAR_PAGE_ENV_DENIED_PREFIXES: &[&str] = &["UV_", "PIP_"];
 /// The longest key of a page's store, in characters.
 pub const SIDEBAR_PAGE_KEY_MOST: usize = 128;
@@ -1765,10 +1766,17 @@ pub fn sidebar_page_actions(actions: &[SidebarPageAction]) -> Result<Vec<Sidebar
     Ok(kept)
 }
 
+/// Whether `name` is one of `uv`'s or pip's own
+/// ([`SIDEBAR_PAGE_ENV_DENIED_PREFIXES`]), whatever its case.
+fn moves_uv_or_pip(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    SIDEBAR_PAGE_ENV_DENIED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
+}
+
 /// An action's environment, checked: its plain values' and its secrets'
 /// names held as a routine's script's are (never `PATH`, `HOME`, a loader's
 /// or an interpreter's own, nor `PILL_`), nor `uv`'s or pip's; each name
-/// once across both; at most [`SIDEBAR_PAGE_SECRET_REFS_MOST`] secrets,
+/// once across both, whatever its case; at most [`SIDEBAR_PAGE_SECRET_REFS_MOST`] secrets,
 /// each `name`, `hub:name` or `node:name`; no value holding a NUL.
 pub fn sidebar_page_action_env(action: &SidebarPageAction) -> Result<(), String> {
     let keys: Vec<String> = action.env.keys().chain(action.secret_refs.keys()).chain(action.auth_refs.keys()).cloned().collect();
@@ -1786,18 +1794,18 @@ pub fn sidebar_page_action_env(action: &SidebarPageAction) -> Result<(), String>
                 return Err(format!("`{env}` is too long for a sign-in's name: its `{}` would pass {} characters", &derived[env.len()..], crate::ROUTINE_ENV_KEY_MAX));
             }
             crate::validate_env_keys(std::slice::from_ref(&derived)).map_err(|why| format!("the sign-in `{env}` would set `{derived}`: {why}"))?;
-            if SIDEBAR_PAGE_ENV_DENIED_PREFIXES.iter().any(|prefix| derived.starts_with(prefix)) {
+            if moves_uv_or_pip(&derived) {
                 return Err(format!("the sign-in `{env}` would set `{derived}`, which changes where `uv` or pip fetch from: name another"));
             }
-            if keys.contains(&derived) {
+            if keys.iter().any(|key| key.eq_ignore_ascii_case(&derived)) {
                 return Err(format!("`{derived}` is the name the sign-in `{env}` is given its other parts under: name another"));
             }
-            if action.auth_refs.keys().any(|other| other != env && page_auth_derived_env(other).contains(&derived)) {
+            if action.auth_refs.keys().any(|other| other != env && page_auth_derived_env(other).iter().any(|name| name.eq_ignore_ascii_case(&derived))) {
                 return Err(format!("`{derived}` would be named twice by two sign-ins"));
             }
         }
     }
-    if let Some(key) = keys.iter().find(|key| SIDEBAR_PAGE_ENV_DENIED_PREFIXES.iter().any(|prefix| key.starts_with(prefix))) {
+    if let Some(key) = keys.iter().find(|key| moves_uv_or_pip(key)) {
         return Err(format!("`{key}` changes where `uv` or pip fetch from: an action is never given it"));
     }
     if action.env.values().any(|value| value.contains('\0') || value.len() > crate::ROUTINE_ARG_MAX) {
@@ -2835,7 +2843,7 @@ mod tests {
     fn an_actions_environment_secrets_timeout_and_schedule_are_checked() {
         let action = py_action();
         assert!(sidebar_page_actions(std::slice::from_ref(&action)).is_ok());
-        for key in ["PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PILL_PAGE", "UV_INDEX_URL", "PIP_INDEX_URL", "BASH_ENV", "1BAD", "A-B"] {
+        for key in ["PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "PYTHONPATH", "PILL_PAGE", "UV_INDEX_URL", "uv_index_url", "Uv_Index_Url", "PIP_INDEX_URL", "pip_index_url", "Pip_Index_Url", "PSModulePath", "BASH_ENV", "1BAD", "A-B"] {
             let env = SidebarPageAction { env: [(key.to_owned(), "x".to_owned())].into(), ..action.clone() };
             assert!(sidebar_page_actions(&[env]).is_err(), "env {key}");
             let secret = SidebarPageAction { secret_refs: [(key.to_owned(), "github".to_owned())].into(), env: BTreeMap::new(), ..action.clone() };
@@ -2844,6 +2852,12 @@ mod tests {
         // A name given both plainly and as a secret is named twice.
         let twice = SidebarPageAction { env: [("GITHUB_TOKEN".to_owned(), "x".to_owned())].into(), ..action.clone() };
         assert!(sidebar_page_actions(&[twice]).unwrap_err().contains("twice"));
+        // In another case too: Windows reads both as one.
+        let cased = SidebarPageAction { env: [("github_token".to_owned(), "x".to_owned())].into(), ..action.clone() };
+        assert!(sidebar_page_actions(&[cased]).unwrap_err().contains("twice"));
+        // One that only starts like `uv`'s or pip's.
+        let fine = SidebarPageAction { env: [("uvicorn_port".to_owned(), "1".to_owned()), ("PIPELINE".to_owned(), "x".to_owned())].into(), ..action.clone() };
+        assert!(sidebar_page_actions(&[fine]).is_ok());
         assert!(sidebar_page_actions(&[SidebarPageAction { env: [("A".to_owned(), "a\0b".to_owned())].into(), ..action.clone() }]).is_err());
         for bad in ["", "bad/name", " lead", "node:", "hub:"] {
             let refs = SidebarPageAction { secret_refs: [("TOKEN".to_owned(), bad.to_owned())].into(), ..action.clone() };
@@ -3225,12 +3239,15 @@ mod tests {
         for taken in ["GH_TOKEN_TYPE", "GH_REFRESH_TOKEN", "GH_EXPIRES_AT", "GH_COOKIE_JAR", "GH_HEADERS_FILE", "GH_WRITEBACK_FILE"] {
             let clash = SidebarPageAction { env: [(taken.to_owned(), "x".to_owned())].into(), ..signed(&[("GH", "github")]) };
             assert!(sidebar_page_actions(&[clash]).unwrap_err().contains(taken), "{taken}");
+            // In any case, as Windows reads them.
+            let cased = SidebarPageAction { env: [(taken.to_ascii_lowercase(), "x".to_owned())].into(), ..signed(&[("GH", "github")]) };
+            assert!(sidebar_page_actions(&[cased]).unwrap_err().contains(taken), "{taken} in lower case");
         }
         assert!(sidebar_page_actions(&[signed(&[("GH", "github"), ("GH_COOKIE_JAR", "other")])]).is_err());
         let long = "A".repeat(120);
         assert!(sidebar_page_actions(&[signed(&[(long.as_str(), "github")])]).unwrap_err().contains("too long"));
         // A name whose other parts land in a reserved or denied namespace.
-        for reserved in ["PILL", "LD", "DYLD", "UV", "PIP"] {
+        for reserved in ["PILL", "LD", "DYLD", "UV", "PIP", "uv", "Pip"] {
             let why = sidebar_page_actions(&[signed(&[(reserved, "github")])]).unwrap_err();
             assert!(why.contains(&format!("`{reserved}_")), "{reserved}: {why}");
         }
