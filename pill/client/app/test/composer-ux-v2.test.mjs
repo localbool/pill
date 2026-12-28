@@ -563,7 +563,7 @@ test("on a hub that offers it: @ cites a thread, an outcome or a task as a chip,
     step("a long draft: opened to the thread's height, its words and its row of controls kept, Escape or the button gives it back");
     const own = made(app, "thread.create", { title: "A long draft", project });
     await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id: own } })}), true)`);
-    await app.until(`location.hash.includes(${J(own)}) && !!${M}`, 15_000);
+    await app.until(`location.hash.includes(${J(own)}) && !!document.querySelector('.th:not(.fresh,.home-th)>.cmp #msg')`, 15_000);
     await words(app, "a short draft");
     await sleep(300);
     assert.equal(await app.run(`!!document.querySelector('.comp-full')`), false, "not for a short one");
@@ -701,7 +701,7 @@ test("the @ list never keeps Enter to itself with nothing to put in: while its k
     const project = app.world.projects[0];
     const id = await app.run(`__pill.the().send("thread.create", ${J({ project, title: "Names nobody has", harness: "claude-code" })}).answer.then((a) => a.output.row.id)`);
     await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id } })}), true)`);
-    await app.until(`location.hash.includes(${J(id)}) && !!${M} && ${offered}`, 15_000);
+    await app.until(`location.hash.includes(${J(id)}) && !!document.querySelector('.th:not(.fresh,.home-th)>.cmp #msg') && ${offered}`, 15_000);
     await listen(app);
     const shown = `[${listOpen}, (${names}).length, ${M}.value]`;
     // The last list gone from the page, not only shutting.
