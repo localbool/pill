@@ -141,14 +141,6 @@ pub use pill_proto::integrations_exec::{is_dangerous_env, DANGEROUS_ENV, DANGERO
 /// configuring.
 pub const OPT_OUT_VALUES: &[&str] = &["", "0", "1", "true", "false", "on", "off", "yes", "no", "never", "none", "disabled", "auto"];
 
-/// The `stdio_mcp` built-ins whose `HOME` is the profile's own on macOS too
-/// (`profiles.isolate_home`), each allowed by the owner by name; any other MCP
-/// server keeps the person's own there (`rules` section 3). WHOOP's reads its
-/// sign-in from `~/.whoop-mcp` and nowhere else, needs neither the Keychain nor
-/// `~/Library`, and is handed that sign-in only on a machine that keeps it in
-/// the profile's home ([`OauthTokenFormat::home_file`]).
-pub const ISOLATED_HOME_SERVERS: &[&str] = &["dev.pill.whoop"];
-
 /// Exact `name = value` overrides allowed beyond [`OPT_OUT_VALUES`], each
 /// as written: a switch whose only "off" spelling is a word of its own, or
 /// a limit that keeps a server's answers within what the hub holds.
@@ -2217,8 +2209,9 @@ pub struct ProfileSpec {
     /// Linux (left out, `false`: macOS keeps the person's own). For a CLI
     /// that keeps state under `~` whatever its XDG folders say (Contabo's
     /// `cntb`: `~/.cache/cntb/token`), so profiles never share it with each
-    /// other or with the person. Only a `cli` that needs neither the login
-    /// Keychain nor `~/Library`: macOS finds both from `HOME`.
+    /// other or with the person. Only a `cli` or a built-in's `stdio_mcp`
+    /// server that needs neither the login Keychain nor `~/Library`: macOS
+    /// finds both from `HOME`.
     #[serde(default, skip_serializing_if = "is_false")]
     pub isolate_home: bool,
 }
@@ -6760,18 +6753,19 @@ impl IntegrationManifest {
         }
     }
 
-    /// `profiles.isolate_home`: a `cli`'s runs alone, each held to a node
-    /// that knows to move `HOME` (the hub hands a `stdio_mcp` server to its
-    /// machine with no such check, and a remote one runs no program), but for
-    /// the MCP servers the owner allowed by name ([`ISOLATED_HOME_SERVERS`]);
-    /// and nothing macOS finds from the person's own `HOME`: no Keychain
-    /// namespace, no folder shared by a machine's profiles, no macOS-only
-    /// integration, no OS permission, the package's or a way in's.
+    /// `profiles.isolate_home`: a `cli`'s runs, or a built-in's `stdio_mcp`
+    /// server, each held to a node that knows to move `HOME`; never a plugin's
+    /// own server, nor a remote one, which runs no program. And nothing macOS
+    /// finds from the person's own `HOME`: no Keychain namespace, no folder
+    /// shared by a machine's profiles, no macOS-only integration, no OS
+    /// permission, the package's or a way in's.
     fn check_isolate_home(&self, profiles: &ProfileSpec, wrong: &mut Vec<String>) {
         let here = "profiles.isolate_home";
-        let allowed = self.built_in && self.runtime.mode == RuntimeMode::StdioMcp && ISOLATED_HOME_SERVERS.contains(&self.id.as_str());
-        if self.runtime.mode != RuntimeMode::Cli && !allowed {
-            wrong.push(format!("{here} is for a cli: no MCP server's machine is checked to know it before it is sent one"));
+        match self.runtime.mode {
+            RuntimeMode::Cli => {}
+            RuntimeMode::StdioMcp if self.built_in => {}
+            RuntimeMode::StdioMcp => wrong.push(format!("{here} is for a cli or a built-in's stdio_mcp server: a plugin's own server keeps the person's HOME on macOS")),
+            RuntimeMode::RemoteMcp => wrong.push(format!("{here} is for a cli or a built-in's stdio_mcp server: a remote MCP server runs no program")),
         }
         if profiles.isolation == ProfileIsolationStrategy::KeychainNamespace {
             wrong.push(format!("{here} and profiles.isolation keychain_namespace: macOS finds the login Keychain from the person's own HOME"));

@@ -2421,6 +2421,15 @@ pub fn mcp_needs_egress_cidrs(entry: &Entry) -> bool {
     mcp_confined(entry) && !manifest_cidrs(&entry.manifest).is_empty()
 }
 
+/// Whether a `stdio_mcp` server runs only on a machine that gives it a
+/// `HOME` of the profile's own (`profiles.isolate_home`): one that says
+/// [`pill_proto::integrations_exec::INTEGRATION_ISOLATE_HOME_FEATURE`], or a
+/// Linux one. An older Mac would drop the ask without a word, and run it in
+/// its owner's own.
+pub fn mcp_needs_isolate_home(entry: &Entry) -> bool {
+    entry.manifest.runtime.mode == RuntimeMode::StdioMcp && entry.manifest.profile_spec().isolate_home
+}
+
 /// Whether a thread's use of an MCP integration at `tier` must pass through
 /// the hub even on the server's own machine: every Read-only grant, whose
 /// tools the hub alone holds to reading. One rule wherever its caller is:
@@ -13825,6 +13834,9 @@ pub(crate) mod tests {
         // out for a pasted session, whose server is held the same.
         assert_eq!(served["install"]["with"], json!(["python-socks==3.2.2"]));
         served["install"].as_object_mut().unwrap().remove("with");
+        // The home of its own it has been run with since, on macOS too:
+        // where its server keeps its lock, and nothing of the way in.
+        assert_eq!(served["profiles"].as_object_mut().unwrap().remove("isolate_home"), Some(json!(true)));
         // The one word of its form said better since.
         let hint = served.pointer_mut("/auth/secrets/1/hint").unwrap();
         *hint = json!(format!("{}.", hint.as_str().unwrap().strip_suffix(SAME_APP).unwrap()));
@@ -15162,6 +15174,26 @@ pub(crate) mod tests {
         let mut shared = contabo.clone();
         shared.manifest.profiles.as_mut().unwrap().isolate_home = false;
         assert!(planned(&shared).iter().all(|run| !run.isolate_home), "left out, macOS keeps the person's HOME");
+    }
+
+    /// `itm_01MAYDR01JN1K9GMNX5QF09MWS`: a built-in's `stdio_mcp` server that
+    /// asks for a `HOME` of the profile's own is planned with it, its own runs
+    /// and its Connect check alike, and goes only to a machine that gives one;
+    /// a server that does not ask needs nothing new.
+    #[test]
+    fn a_stdio_server_that_asks_for_a_home_of_its_own_is_planned_with_it() {
+        let catalog = bundled();
+        for (id, provider, asks) in [("telegram", Some("telegram_login"), true), ("telegram", Some("session_string"), true), ("whoop", None, true), ("perplexity", None, false)] {
+            let entry = catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled"));
+            let row = with_values(1, id, provider, if provider == Some("session_string") { &[("api_id", "12345")] } else { &[] });
+            assert_eq!(mcp_needs_isolate_home(entry), asks, "{id}");
+            assert_eq!(plan_mcp_run(entry, Some(&row)).unwrap().isolate_home, asks, "{id}, {provider:?}");
+            let probe = plan_probe(entry, Some(&row), 5_000).unwrap();
+            assert_eq!(probe.needs_isolate_home_feature(), asks, "{id}, {provider:?}");
+            assert_eq!(crate::files::isolate_home_gate(&probe, false, "Studio").is_err(), asks, "{id}: its check, on an older Mac");
+        }
+        // A program's runs are gated as orders, never as a server's calls.
+        assert!(!mcp_needs_isolate_home(catalog.get("contabo").unwrap()));
     }
 
     /// `itm_01M9WFBJET4S81Z8PMY4NYWDV1`: Stripe Link as the hub plans it. A

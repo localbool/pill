@@ -35,8 +35,9 @@
 
 - **`multi_profile: false`.** One WHOOP account per connection.
 - **`isolate_home: true`.** The token folder is under `~` and cannot be moved.
-  The owner allowed WHOOP by name on 2026-12-27; every other MCP server keeps
-  the person's own `HOME` on macOS.
+  The owner allowed it for WHOOP on 2026-12-27, and for any built-in
+  `stdio_mcp` server that needs neither the Keychain nor `~/Library` on
+  2026-12-28; one that does not ask keeps the person's own `HOME` on macOS.
 - **No Windows.** `doctor` never passes there (it takes no token file as
   private on `win32`), and the server finds its home from `USERPROFILE`.
 

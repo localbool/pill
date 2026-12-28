@@ -3054,9 +3054,10 @@ fn a_session_scope_reads_alike_in_the_schema_and_the_validator() {
     }, "/runtime/mode", "const");
 }
 
-/// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home`, a `cli`'s
-/// alone and never beside what macOS finds from the person's own `HOME`, as
-/// the schema and `IntegrationManifest::check` both read it.
+/// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: `profiles.isolate_home`, a `cli`'s or
+/// a built-in's `stdio_mcp` server's and never beside what macOS finds from
+/// the person's own `HOME`, as the schema and `IntegrationManifest::check`
+/// both read it.
 #[test]
 fn isolate_home_reads_alike_in_the_schema_and_the_validator() {
     let schema = schema();
@@ -3076,26 +3077,43 @@ fn isolate_home_reads_alike_in_the_schema_and_the_validator() {
         m["profiles"]["profile_env_var"] = json!("EXAMPLE_PROFILE");
     });
     cases.refused("a word for it", template(), |m| m["profiles"]["isolate_home"] = json!("yes"), at, "type");
-    cases.refused("a stdio MCP server", on(), |m| {
-        m["runtime"]["mode"] = json!("stdio_mcp");
-        m.as_object_mut().unwrap().remove("triggers");
+    let server = |built_in: bool| {
+        let mut manifest = on();
+        manifest["runtime"]["mode"] = json!("stdio_mcp");
+        manifest.as_object_mut().unwrap().remove("triggers");
+        if built_in {
+            manifest["built_in"] = json!(true);
+            manifest["tier"] = json!("open_source_mcp");
+            manifest["summary"] = json!("Deploys and their status");
+        }
+        manifest
+    };
+    cases.valid("a built-in's stdio MCP server", server(true), |_| {});
+    cases.refused("a plugin's own stdio MCP server", server(false), |_| {}, at, "const");
+    cases.refused("one that says it is not built in", server(false), |m| m["built_in"] = json!(false), at, "const");
+    cases.refused("a built-in's remote MCP server", remote(), |m| {
+        m["built_in"] = json!(true);
+        m["summary"] = json!("Deploys and their status");
+        m["profiles"] = json!({ "multi_profile": true, "isolation": "xdg_env", "isolate_home": true });
     }, at, "const");
     cases.refused("a remote MCP server", remote(), |m| m["profiles"] = json!({ "multi_profile": true, "isolation": "xdg_env", "isolate_home": true }), at, "const");
-    cases.refused("a Keychain namespace", on(), |m| {
-        m["profiles"]["isolation"] = json!("keychain_namespace");
-        m["profiles"]["profile_env_var"] = json!("EXAMPLE_PROFILE");
-    }, "/profiles/isolation", "not");
-    cases.refused("a folder the machine's profiles share", on(), |m| {
-        m["profiles"]["config_dir_scope"] = json!("per_machine");
-        m["runtime"]["per_machine"] = json!(true);
-        m["runtime"]["execution_locality"] = json!("local_host_only");
-    }, "/profiles/config_dir_scope", "not");
-    cases.refused("a macOS-only tool", on(), |m| {
-        m["runtime"]["execution_locality"] = json!("macos_node_only");
-        m["runtime"]["os_support"] = json!(["macos"]);
-    }, "/runtime/execution_locality", "not");
-    cases.refused("an OS permission", on(), |m| m["permissions"]["os_permissions"] = json!(["automation"]), "/permissions/os_permissions", "maxItems");
-    cases.refused("a way in's OS permission", on(), |m| m["auth"]["os_permissions"] = json!(["contacts"]), "/auth/os_permissions", "false");
+    for (who, asks) in [("a cli", on()), ("a built-in's server", server(true))] {
+        cases.refused(&format!("{who} with a Keychain namespace"), asks.clone(), |m| {
+            m["profiles"]["isolation"] = json!("keychain_namespace");
+            m["profiles"]["profile_env_var"] = json!("EXAMPLE_PROFILE");
+        }, "/profiles/isolation", "not");
+        cases.refused(&format!("{who} in a folder the machine's profiles share"), asks.clone(), |m| {
+            m["profiles"]["config_dir_scope"] = json!("per_machine");
+            m["runtime"]["per_machine"] = json!(true);
+            m["runtime"]["execution_locality"] = json!("local_host_only");
+        }, "/profiles/config_dir_scope", "not");
+        cases.refused(&format!("{who} for macOS only"), asks.clone(), |m| {
+            m["runtime"]["execution_locality"] = json!("macos_node_only");
+            m["runtime"]["os_support"] = json!(["macos"]);
+        }, "/runtime/execution_locality", "not");
+        cases.refused(&format!("{who} with an OS permission"), asks.clone(), |m| m["permissions"]["os_permissions"] = json!(["automation"]), "/permissions/os_permissions", "maxItems");
+        cases.refused(&format!("{who} with a way in's OS permission"), asks, |m| m["auth"]["os_permissions"] = json!(["contacts"]), "/auth/os_permissions", "false");
+    }
     let ways = |asks: bool| {
         let mut manifest = on();
         let mut plain = manifest["auth"].take();

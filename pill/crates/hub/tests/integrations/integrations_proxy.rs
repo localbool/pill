@@ -3923,7 +3923,7 @@ async fn a_telegram_sign_in_is_answered_by_its_owner_and_nothing_typed_is_kept()
     const PHONE: &str = "+1 555 555 0100";
     const CODE: &str = "typed-code-48151";
     const PASSWORD: &str = "  correct horse battery ";
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
     let mut w = World::open_with("integrations-proxy-telegram", &features, Runs::Laptop, |hub, plugins, _| with_telegram_login(hub, plugins))
     .await;
     let studio = w.studio_id.clone();
@@ -4060,7 +4060,7 @@ async fn welcomed(w: &World, features: &[&str]) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn telegrams_in_app_sign_in_is_offered_by_every_hub_but_one_told_to_leave_it_out() {
     const OFFERED: &str = "feat:telegram_in_app_login";
-    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE];
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_TELEGRAM_AUTH_FEATURE, INTEGRATION_TELEGRAM_DEFAULT_APP_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
     let auth_of = |catalog: Value| catalog["entries"].as_array().unwrap().iter().find(|entry| entry["id"] == "telegram").expect("Telegram is listed")["auth"].clone();
     // As a screen that draws the sign-in reads it, and as one from before.
     let read_as = |w: &World, args: Value| {
@@ -4128,7 +4128,7 @@ async fn telegrams_in_app_sign_in_is_offered_by_every_hub_but_one_told_to_leave_
 /// anything.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_telegram_sign_in_goes_only_to_a_machine_that_can() {
-    let before = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE];
+    let before = [INTEGRATION_EXEC_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_PROFILES_V2_FEATURE, INTEGRATION_RUNTIME_V3_FEATURE, INTEGRATION_OWNER_STEP_STREAM_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE];
     for (name, more, words) in [("old", None, "from before Telegram sign-in: update Pill"), ("no-app", Some(INTEGRATION_TELEGRAM_AUTH_FEATURE), "built without Telegram sign-in. Install an official Pill build")] {
         let features: Vec<&str> = before.into_iter().chain(more).collect();
         let mut w = World::open_with(&format!("integrations-proxy-telegram-{name}"), &features, Runs::Laptop, |hub, plugins, _| with_telegram_login(hub, plugins))

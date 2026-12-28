@@ -3244,7 +3244,7 @@
         "isolate_home": {
           "type": "boolean",
           "default": false,
-          "description": "`HOME` is the profile's own `home` folder on macOS too, as it always is on Linux. Left out, macOS keeps the person's own `HOME`. For a tool that keeps state under `~` whatever its XDG folders say (Contabo: `cntb` caches its token in `~/.cache/cntb`), so no profile shares it with another or with the person. Only for a `cli` that needs neither the login Keychain nor `~/Library`: never with `isolation` `keychain_namespace`, `config_dir_scope` `per_machine`, `runtime.execution_locality` `macos_node_only`, or any `os_permissions` (`permissions` or a way in's). Needs a node that says `integration_isolate_home`. One MCP server is allowed it by name: WHOOP's, whose sign-in is read from `~/.whoop-mcp` alone."
+          "description": "`HOME` is the profile's own `home` folder on macOS too, as it always is on Linux. Left out, macOS keeps the person's own `HOME`. For a tool that keeps state under `~` whatever its XDG folders say (Contabo: `cntb` caches its token in `~/.cache/cntb`), so no profile shares it with another or with the person. Only for a `cli`, or a built-in's `stdio_mcp` server, that needs neither the login Keychain nor `~/Library`: never with `isolation` `keychain_namespace`, `config_dir_scope` `per_machine`, `runtime.execution_locality` `macos_node_only`, or any `os_permissions` (`permissions` or a way in's). Needs a node that says `integration_isolate_home`, or a Linux one."
         }
       },
       "required": [
@@ -8603,13 +8603,12 @@
             "required": ["runtime"],
             "not": {
               "type": "object",
-              "description": "The MCP servers the owner allowed by name (`ISOLATED_HOME_SERVERS`).",
+              "description": "A built-in's own `stdio_mcp` server.",
               "properties": {
-                "id": { "enum": ["dev.pill.whoop"] },
                 "built_in": { "const": true },
                 "runtime": { "type": "object", "properties": { "mode": { "const": "stdio_mcp" } } }
               },
-              "required": ["id", "built_in"]
+              "required": ["built_in"]
             }
           },
           "then": {

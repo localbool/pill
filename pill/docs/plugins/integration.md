@@ -876,9 +876,11 @@ runs in would not let it write:
 "profiles": { "multi_profile": true, "isolation": "xdg_env", "isolate_home": true }
 ```
 
-It is for a `cli` alone: a manifest with `stdio_mcp` or `remote_mcp` is
-refused, but for WHOOP's, allowed by name (its server reads its sign-in from
-`~/.whoop-mcp` and nowhere else). So is one that also has any of these:
+It is for a `cli`, or a built-in's `stdio_mcp` server (WHOOP's reads its
+sign-in from `~/.whoop-mcp` and nowhere else; Telegram's keeps its session
+locks in `~/.local/state`). A plugin's own `stdio_mcp` server that asks for it
+is refused, and so is a `remote_mcp`, which runs no program. So is one that
+also has any of these:
 
 - `profiles.isolation` `keychain_namespace`
 - `profiles.config_dir_scope` `per_machine`
@@ -889,7 +891,8 @@ refused, but for WHOOP's, allowed by name (its server reads its sign-in from
 
 Nothing else is checked: leave it out for any other tool that needs the
 login Keychain or `~/Library`. It needs a node that says
-`integration_isolate_home`; an older one is never sent the run.
+`integration_isolate_home`, or a Linux one; an older Mac is never sent the
+run, nor a call of the server.
 
 `config_dir_scope` says whose that config folder is: each profile's own
 (`per_profile`, left out), or one per machine that every profile there

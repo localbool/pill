@@ -4402,8 +4402,15 @@ impl Files {
     /// or its system does so for every run ([`Files::note_system`]): an older
     /// Linux machine runs one as it always has.
     pub fn isolates_integration_home(&self, node: &NodeId) -> bool {
-        let yes = |map: &Mutex<HashMap<NodeId, bool>>| map.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false);
-        yes(&self.integration_isolate_home) || yes(&self.integration_own_home)
+        let said = self.integration_isolate_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false);
+        said || self.has_own_integration_home(node)
+    }
+
+    /// Whether `node`'s system gives every run a `HOME` of the profile's own,
+    /// whatever its connection said ([`Files::note_system`]): a Linux one.
+    /// Not known is no.
+    pub fn has_own_integration_home(&self, node: &NodeId) -> bool {
+        self.integration_own_home.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(node).copied().unwrap_or(false)
     }
 
     /// Whether `node` said, at its last welcome, that it starts a run in the
@@ -10297,6 +10304,7 @@ mod integration_gate_tests {
             files.note_system(&node, os);
             files.note_features(&node, &if says { vec![INTEGRATION_ISOLATE_HOME_FEATURE.to_owned()] } else { vec![] }, false);
             assert_eq!(sent(&node).is_ok(), runs, "{os:?}, says {says}: {:?}", sent(&node));
+            assert_eq!(files.has_own_integration_home(&node), n < 2 || n == 5, "{os:?}: by its system alone, whatever it says");
             if !runs {
                 assert!(sent(&node).unwrap_err().contains("update Pill on that machine"), "{os:?}");
             }
@@ -10305,6 +10313,7 @@ mod integration_gate_tests {
         files.note_system(&node(0), "macOS 27.1");
         files.forget_node(&node(1));
         assert!(sent(&node(0)).is_err() && sent(&node(1)).is_err());
+        assert!(!files.has_own_integration_home(&node(0)) && !files.has_own_integration_home(&node(1)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
