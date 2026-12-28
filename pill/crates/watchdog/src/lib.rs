@@ -84,12 +84,13 @@
 //!   healthy (a SIGHUP sent to it straight drains it) is not judged: it
 //!   exits 75 for a reload as in the hub's stage. It is rolled
 //!   back, binaries and databases, when the hub says the new gateway is in
-//!   trouble (`degraded`), the hub stops or `/healthz` fails, or the old
-//!   gateway takes longer than `PILL_WATCHDOG_GATEWAY_DRAIN_MS` (190 s) to
-//!   make way or the new one longer than `PILL_WATCHDOG_GATEWAY_START_MS`
-//!   (60 s) to say hello; a new gateway already started is stopped then,
-//!   so the old hub starts its own old one, and one that takes no SIGTERM
-//!   is killed. Every start on probation (after a reload, or a watchdog
+//!   trouble (`degraded`), the hub stops, `/healthz` fails for 10 s on end
+//!   (a shorter stall is no failed update) or does not answer three times
+//!   in a row, or the old gateway takes longer than
+//!   `PILL_WATCHDOG_GATEWAY_DRAIN_MS` (190 s) to make way or the new one
+//!   longer than `PILL_WATCHDOG_GATEWAY_START_MS` (60 s) to say hello; a
+//!   new gateway already started is stopped then, so the old hub starts its
+//!   own old one, and one that takes no SIGTERM is killed. Every start on probation (after a reload, or a watchdog
 //!   started again) begins with the hub's stage again, `pending.json`
 //!   keeping that the gateway's was entered (`gateway_entered`): the hub
 //!   then watches a gateway it finds on the new program, or starts fresh,
@@ -448,6 +449,11 @@ const GATEWAY_POLL: Duration = Duration::from_millis(250);
 /// `/healthz` not answering this many times in a row during the gateway's
 /// stage fails it: one a busy box drops is not.
 const GATEWAY_UNANSWERED: u32 = 3;
+/// How long `/healthz` may fail (not 200, or not `ok`) without a break
+/// during the gateway's stage before it fails the stage. A hub whose runner
+/// is just past its stall limit says 503 for a poll or two and moves again:
+/// a rollback for that costs the restore of every database.
+pub const GATEWAY_UNHEALTHY_GRACE: Duration = Duration::from_secs(10);
 
 /// The programs a swap puts in the install folder. Anything else in a
 /// release's folder (`LICENSE`, `README.md`) is left out.
@@ -783,6 +789,91 @@ pub fn rollback_last(marked: &Pending, why: &str, problems: &[String], at: i64) 
     json!({ "result": "rolled_back", "from": marked.from, "to": marked.to, "reason": why, "problems": problems, "kept": kept.first(), "kept_folders": kept, "rollback_id": marked.rollback_id, "at": at })
 }
 
+/// The reason of a swap the watchdog was stopped in the middle of.
+const SWAP_INTERRUPTED: &str = "the watchdog stopped in the middle of the swap";
+
+/// How the reason of a swap that was not made begins; what follows may be an
+/// OS error or a path.
+const SWAP_NOT_MADE: &str = "the swap was not made: ";
+
+/// Every reason a rollback is made for ([`Ended::why`], and a swap cut
+/// short) in the watchdog's own fixed words, but for a `/healthz` body:
+/// `{n}` a number, `{w}` a code word ([`fits`]).
+const ROLLBACK_REASONS: &[&str] = &[
+    SWAP_INTERRUPTED,
+    "it exited ({n})",
+    "it exited ({n}) before it was healthy",
+    "it exited ({n}) during the gateway's probation",
+    "it was killed (signal {n}) before it was healthy",
+    "it was killed (signal {n}) during the gateway's probation",
+    "it said nothing for too long while {w}",
+    "it said nothing for too long while {w}:{w}",
+    "/healthz said nothing",
+    "/healthz said nothing {n} times in a row while the gateway was {w}",
+    "/healthz said failures on and off for longer than {n} s once the gateway was ready",
+    "/healthz said gateway_upgrade starting for longer than {n} s: the new pill-gateway did not say hello on the hub's link",
+    "/healthz said gateway_upgrade {w} for longer than {n} s: the gateway the update replaces did not make way",
+    "/healthz said gateway_upgrade degraded: the new pill-gateway did not come up (it never said hello on the hub's link, or kept exiting)",
+];
+
+/// What may follow a `/healthz` body in a reason: nothing (the hub's own
+/// stage), or where the gateway's was (the first, from a watchdog that
+/// waited out no failure).
+const ROLLBACK_BODY_ENDS: &[&str] = &["", " while the gateway was {w}", " for {n} s while the gateway was {w}"];
+
+/// The words and the numbers of a `/healthz` body a rollback's reason is
+/// said with.
+const ROLLBACK_BODY_SAYS: &[&str] = &["status", "phase", "part", "gateway_upgrade", "runner", "runner_lag_ms", "runner_rev_lag"];
+
+/// A code word (`migrating_schema`): short, and never a path, a name or a
+/// sentence.
+fn is_code_word(word: &str) -> bool {
+    (1..=40).contains(&word.len()) && word.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// Whether `text` is `template` with a number for each `{n}` (no longer than
+/// an `i64` is written) and a code word for each `{w}`, and nothing else.
+fn fits(template: &str, text: &str) -> bool {
+    let Some(at) = template.find('{') else { return template == text };
+    let (Some(rest), after) = (text.strip_prefix(&template[..at]), &template[at + 3..]) else { return false };
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-')).unwrap_or(rest.len());
+    let (hole, rest) = rest.split_at(end);
+    let filled = if template[at..].starts_with("{n}") { hole.len() <= 20 && hole.parse::<i64>().is_ok() } else { is_code_word(hole) };
+    filled && fits(after, rest)
+}
+
+/// Why `last` (a `last.json`) says an update was rolled back, fit to be
+/// shown: the watchdog's own words, a `/healthz` body cut to its state words
+/// and numbers, and of a swap that was not made only that. One reader beside
+/// the writer ([`Ended::why`]), and of the reason alone, so one an older
+/// watchdog wrote reads too. None for any other result, and for a reason in words that are not the watchdog's (an
+/// OS error, a path), which stays in the log.
+pub fn rollback_detail(last: &Value) -> Option<String> {
+    let reason = last["reason"].as_str().filter(|_| last["result"] == "rolled_back")?;
+    if ROLLBACK_REASONS.iter().any(|template| fits(template, reason)) {
+        return Some(reason.to_owned());
+    }
+    if reason.starts_with(SWAP_NOT_MADE) {
+        return Some("the swap could not be made".to_owned());
+    }
+    let body = reason.strip_prefix("/healthz said ").filter(|said| said.starts_with('{'))?;
+    let mut values = serde_json::Deserializer::from_str(body).into_iter::<Value>();
+    let health = values.next()?.ok()?;
+    let end = &body[values.byte_offset()..];
+    if !ROLLBACK_BODY_ENDS.iter().any(|template| fits(template, end)) {
+        return None;
+    }
+    let says: Vec<String> = ROLLBACK_BODY_SAYS
+        .iter()
+        .filter_map(|key| match &health[*key] {
+            Value::String(word) if is_code_word(word) => Some(format!("{key} {word}")),
+            Value::Number(number) if number.is_u64() => Some(format!("{key} {number}")),
+            _ => None,
+        })
+        .collect();
+    (!says.is_empty()).then(|| format!("/healthz said {}{end}", says.join(", ")))
+}
+
 /// Where a restore of the databases is said to the hub
 /// (`<data>/upgrade/restored.json`, [`restored_marker`]): the hub reads it
 /// as it starts and names it in node welcomes while it is recent (within
@@ -937,6 +1028,11 @@ pub struct GatewayProbe {
     starting: Option<Instant>,
     /// Since when it has been said `ready` without a break.
     ready_since: Option<Instant>,
+    /// When it was first said `ready` since it was last said anything else,
+    /// failures between or not.
+    first_ready: Option<Instant>,
+    /// Since when `/healthz` has failed without a healthy answer between.
+    unhealthy_since: Option<Instant>,
     last: GatewayUpgrade,
     next: Instant,
     unanswered: u32,
@@ -949,13 +1045,15 @@ impl GatewayProbe {
 
     /// The stage begun at `now`, the gateway said `said`.
     pub fn new_at(said: GatewayUpgrade, now: Instant) -> GatewayProbe {
-        GatewayProbe { since: now, starting: (said == GatewayUpgrade::Starting).then_some(now), ready_since: None, last: said, next: now + GATEWAY_POLL, unanswered: 0 }
+        GatewayProbe { since: now, starting: (said == GatewayUpgrade::Starting).then_some(now), ready_since: None, first_ready: None, unhealthy_since: None, last: said, next: now + GATEWAY_POLL, unanswered: 0 }
     }
 
     /// Takes what `/healthz` said (none: it did not answer) at `now`:
     /// `Some(Ok)` when the gateway is through (`ready` for the whole
     /// settle), `Some(Err)` with why when the stage failed, None while it
-    /// goes on.
+    /// goes on. An answer that is not healthy fails it only once they have
+    /// gone on for [`GATEWAY_UNHEALTHY_GRACE`]; one that says the gateway is
+    /// `degraded` does at once, healthy or not.
     pub fn hear(&mut self, health: Option<Value>, now: Instant, budgets: GatewayBudgets) -> Option<Result<(), String>> {
         let GatewayBudgets { drain, start, settle } = budgets;
         match health {
@@ -965,29 +1063,57 @@ impl GatewayProbe {
                     return Some(Err(format!("nothing {} times in a row while the gateway was {}", self.unanswered, self.last.word())));
                 }
             }
-            Some(h) if h["status"] != 200 || h["ok"] != true => return Some(Err(format!("{h} while the gateway was {}", self.last.word()))),
             Some(h) => {
                 self.unanswered = 0;
-                self.last = GatewayUpgrade::of(&h);
+                let healthy = h["status"] == 200 && h["ok"] == true;
+                // One that fails and names no stage says nothing of it,
+                // rather than that it is ready.
+                if healthy || h["gateway_upgrade"].is_string() {
+                    self.last = GatewayUpgrade::of(&h);
+                }
                 match self.last {
-                    GatewayUpgrade::Settled => {
-                        let since = *self.ready_since.get_or_insert(now);
-                        if now.saturating_duration_since(since) >= settle {
-                            return Some(Ok(()));
-                        }
-                        // Ready, not yet for long enough: no budget runs out
-                        // while it is.
-                        return None;
-                    }
                     GatewayUpgrade::Degraded => return Some(Err(degraded_said())),
+                    GatewayUpgrade::Settled => {
+                        self.first_ready.get_or_insert(now);
+                    }
                     GatewayUpgrade::Starting => {
-                        // Ready, then started again: it fell over.
+                        // Ready, then started again: it fell over. The start's
+                        // budget, from the first start, bounds how often.
                         self.ready_since = None;
+                        self.first_ready = None;
                         self.starting.get_or_insert(now);
                     }
-                    GatewayUpgrade::Waiting | GatewayUpgrade::Draining => self.ready_since = None,
+                    GatewayUpgrade::Waiting | GatewayUpgrade::Draining => {
+                        self.ready_since = None;
+                        self.first_ready = None;
+                    }
+                }
+                if healthy {
+                    self.unhealthy_since = None;
+                    if self.last == GatewayUpgrade::Settled && now.saturating_duration_since(*self.ready_since.get_or_insert(now)) >= settle {
+                        return Some(Ok(()));
+                    }
+                } else {
+                    // Not `ready` without a break: the settle begins again.
+                    self.ready_since = None;
+                    let failing = now.saturating_duration_since(*self.unhealthy_since.get_or_insert(now));
+                    if failing >= GATEWAY_UNHEALTHY_GRACE {
+                        return Some(Err(format!("{h} for {} s while the gateway was {}", failing.as_secs(), self.last.word())));
+                    }
                 }
             }
+        }
+        if self.last == GatewayUpgrade::Settled {
+            // Ready, not yet for long enough: neither budget runs out while
+            // it is. A hub that keeps failing in between, never for the
+            // whole grace, is not waited for without end.
+            let most = start.saturating_add(settle);
+            return match self.first_ready {
+                Some(at) if self.unhealthy_since.is_some() && now.saturating_duration_since(at) > most => {
+                    Some(Err(format!("failures on and off for longer than {} s once the gateway was ready", most.as_secs())))
+                }
+                _ => None,
+            };
         }
         match self.starting {
             Some(at) if now.saturating_duration_since(at) > start => {
@@ -3409,7 +3535,7 @@ impl Watchdog {
         }
         let _ = fs::remove_file(self.intent_path());
         eprintln!("pill-watchdog: it stopped in the middle of the swap to {to}; the old binaries are back");
-        self.last(json!({ "result": "rolled_back", "from": from, "to": to, "reason": "the watchdog stopped in the middle of the swap", "problems": problems, "at": now_ms() }));
+        self.last(json!({ "result": "rolled_back", "from": from, "to": to, "reason": SWAP_INTERRUPTED, "problems": problems, "at": now_ms() }));
     }
 
     /// A rollback the watchdog was stopped in the middle of (`pending.json`
@@ -3457,7 +3583,7 @@ impl Watchdog {
             Ok(pending) => Some(pending),
             Err((result, reason)) => {
                 eprintln!("pill-watchdog: the swap was not made: {reason}");
-                self.last(json!({ "result": result, "from": from, "to": to, "reason": format!("the swap was not made: {reason}"), "problems": [], "at": now_ms() }));
+                self.last(json!({ "result": result, "from": from, "to": to, "reason": format!("{SWAP_NOT_MADE}{reason}"), "problems": [], "at": now_ms() }));
                 None
             }
         }
@@ -4973,9 +5099,8 @@ mod tests {
 
     /// The gateway's stage: a slow drain is waited for up to its own budget
     /// and never failed for the hub's probation being over; the start has
-    /// its own budget from when the new gateway is started; trouble, a
-    /// `/healthz` that fails, or one that does not answer three times in a
-    /// row fails it.
+    /// its own budget from when the new gateway is started; trouble, or a
+    /// `/healthz` that does not answer three times in a row fails it.
     #[test]
     fn the_gateways_stage_waits_out_a_slow_drain_and_fails_a_new_gateway_in_trouble() {
         let budgets = GatewayBudgets { drain: Duration::from_secs(190), start: Duration::from_secs(60), settle: Duration::from_secs(3) };
@@ -5013,10 +5138,8 @@ mod tests {
         let failed = probe.hear(said("degraded"), Instant::now(), budgets).unwrap().unwrap_err();
         assert!(failed.contains("degraded"), "{failed}");
 
-        // `/healthz` fails, or does not answer three times in a row (two
-        // are forgiven once it answers again).
-        let mut probe = GatewayProbe::new(GatewayUpgrade::Draining);
-        assert!(probe.hear(Some(json!({ "status": 503, "ok": false })), Instant::now(), budgets).unwrap().is_err());
+        // `/healthz` does not answer three times in a row (two are forgiven
+        // once it answers again).
         let mut probe = GatewayProbe::new(GatewayUpgrade::Draining);
         assert_eq!(probe.hear(None, Instant::now(), budgets), None);
         assert_eq!(probe.hear(None, Instant::now(), budgets), None);
@@ -5024,6 +5147,218 @@ mod tests {
         assert_eq!(probe.hear(None, Instant::now(), budgets), None);
         assert_eq!(probe.hear(None, Instant::now(), budgets), None);
         assert!(probe.hear(None, Instant::now(), budgets).unwrap().unwrap_err().contains("3 times in a row"));
+    }
+
+    const PROBE_BUDGETS: GatewayBudgets = GatewayBudgets { drain: Duration::from_secs(190), start: Duration::from_secs(60), settle: Duration::from_secs(3) };
+
+    /// `/healthz` of a hub whose gateway is `word`: healthy, or its runner
+    /// stalled.
+    fn runner_said(runner: &str, word: &str) -> Option<Value> {
+        let ok = runner != "stalled";
+        Some(json!({ "status": if ok { 200 } else { 503 }, "ok": ok, "phase": "healthy", "version": "0.2.0", "gateway_upgrade": word, "runner": runner, "runner_lag_ms": if ok { 12 } else { 60_186 }, "runner_rev_lag": 4 }))
+    }
+
+    /// A hub that fails `/healthz` for less than the grace is no failed
+    /// update, however often, as long as it is healthy in between; one that
+    /// fails it for the whole grace is, and says what `/healthz` said.
+    #[test]
+    fn a_healthz_that_fails_for_a_moment_is_waited_out_and_one_that_keeps_failing_is_not() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let hear = |probe: &mut GatewayProbe, runner: &str, word: &str, ms: u64| probe.hear(runner_said(runner, word), at(ms), PROBE_BUDGETS);
+
+        // One poll of it, then again for just under the grace.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Draining, t0);
+        assert_eq!(hear(&mut probe, "stalled", "draining", 250), None, "one poll");
+        assert_eq!(hear(&mut probe, "healthy", "draining", 1_250), None);
+        assert_eq!(probe.unhealthy_since, None);
+        for ms in (2_000..12_000).step_by(250) {
+            assert_eq!(hear(&mut probe, "stalled", "draining", ms), None, "{ms} ms");
+        }
+        assert_eq!(hear(&mut probe, "healthy", "starting", 12_000), None, "healthy again: the streak is over");
+        assert_eq!(hear(&mut probe, "stalled", "starting", 12_250), None, "a new streak");
+        assert_eq!(hear(&mut probe, "healthy", "ready", 13_000), None);
+        assert_eq!(hear(&mut probe, "healthy", "ready", 16_000), Some(Ok(())));
+
+        // The whole grace; a poll with no answer in it ends no streak.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Draining, t0);
+        assert_eq!(hear(&mut probe, "stalled", "draining", 1_000), None);
+        assert_eq!(probe.hear(None, at(5_000), PROBE_BUDGETS), None);
+        assert_eq!(hear(&mut probe, "stalled", "draining", 10_999), None);
+        let failed = hear(&mut probe, "stalled", "draining", 11_000).unwrap().unwrap_err();
+        assert!(failed.contains("60186") && failed.ends_with(" for 10 s while the gateway was draining"), "{failed}");
+
+        // 200 with `ok` false is no better.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        let not_ok = || Some(json!({ "status": 200, "ok": false }));
+        assert_eq!(probe.hear(not_ok(), at(0), PROBE_BUDGETS), None);
+        assert_eq!(probe.last, GatewayUpgrade::Starting, "it named no stage: not taken for ready");
+        assert!(probe.hear(not_ok(), at(10_000), PROBE_BUDGETS).unwrap().is_err());
+    }
+
+    /// What does not wait for the grace: a gateway said to be in trouble,
+    /// and the budgets, which run on through failures.
+    #[test]
+    fn a_failing_healthz_still_fails_at_once_on_a_degraded_gateway_or_a_spent_budget() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        assert_eq!(probe.hear(runner_said("stalled", "degraded"), at(1), PROBE_BUDGETS), Some(Err(degraded_said())));
+        assert_eq!(probe.last, GatewayUpgrade::Degraded);
+
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Draining, t0);
+        assert_eq!(probe.hear(runner_said("healthy", "draining"), at(189), PROBE_BUDGETS), None);
+        let failed = probe.hear(runner_said("stalled", "draining"), at(191), PROBE_BUDGETS).unwrap().unwrap_err();
+        assert!(failed.contains("draining for longer than 190 s"), "{failed}");
+
+        // A new gateway first said started by an answer that failed: its
+        // budget runs from there.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Draining, t0);
+        assert_eq!(probe.hear(runner_said("stalled", "starting"), at(5), PROBE_BUDGETS), None);
+        assert_eq!(probe.starting, Some(at(5)));
+        assert_eq!(probe.hear(runner_said("healthy", "starting"), at(65), PROBE_BUDGETS), None);
+        assert!(probe.hear(runner_said("healthy", "starting"), at(66), PROBE_BUDGETS).unwrap().unwrap_err().contains("did not say hello"));
+    }
+
+    /// A failure breaks the settle, which begins again; past the start's
+    /// budget too, where no failure to say hello is made of it. A hub that
+    /// goes on failing now and then is not waited for without end.
+    #[test]
+    fn a_failing_healthz_begins_the_settle_again_but_not_for_ever() {
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        assert_eq!(probe.hear(runner_said("healthy", "ready"), at(58), PROBE_BUDGETS), None);
+        assert_eq!(probe.hear(runner_said("stalled", "ready"), at(60), PROBE_BUDGETS), None);
+        assert_eq!(probe.hear(None, at(61), PROBE_BUDGETS), None);
+        assert_eq!(probe.hear(runner_said("healthy", "ready"), at(62), PROBE_BUDGETS), None, "4 s since the first ready, not without a break");
+        assert_eq!(probe.hear(runner_said("healthy", "ready"), at(65), PROBE_BUDGETS), Some(Ok(())));
+
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        let ended = (1..200).find_map(|s| probe.hear(runner_said(if s % 2 == 0 { "stalled" } else { "healthy" }, "ready"), at(s), PROBE_BUDGETS).map(|verdict| (s, verdict)));
+        let (s, verdict) = ended.expect("it ends");
+        assert_eq!(s, 66, "past the start's budget and a settle, from the first ready at 1 s");
+        assert!(verdict.unwrap_err().contains("on and off"));
+    }
+
+    /// A gateway that was ready, fell over and is ready again has the whole
+    /// grace for a failure after that: the time since it was first ready,
+    /// before it fell over, does not cut it short.
+    #[test]
+    fn a_gateway_ready_again_after_a_restart_has_the_whole_grace() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        for fell_to in ["starting", "waiting", "draining"] {
+            let ready_again = || {
+                let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+                assert_eq!(probe.hear(runner_said("healthy", "ready"), at(2_000), PROBE_BUDGETS), None);
+                assert_eq!(probe.hear(runner_said("healthy", fell_to), at(3_000), PROBE_BUDGETS), None);
+                assert_eq!(probe.first_ready, None, "{fell_to}");
+                assert_eq!(probe.hear(runner_said("healthy", "ready"), at(59_500), PROBE_BUDGETS), None);
+                for ms in (62_000..72_000).step_by(250) {
+                    assert_eq!(probe.hear(runner_said("stalled", "ready"), at(ms), PROBE_BUDGETS), None, "{fell_to}: {ms} ms");
+                }
+                probe
+            };
+            // Healthy again just inside the grace: through, a settle later.
+            let mut probe = ready_again();
+            assert_eq!(probe.hear(runner_said("healthy", "ready"), at(71_999), PROBE_BUDGETS), None);
+            assert_eq!(probe.hear(runner_said("healthy", "ready"), at(74_999), PROBE_BUDGETS), Some(Ok(())), "{fell_to}");
+            // Not healthy by its end: failed for that, not for "on and off".
+            let failed = ready_again().hear(runner_said("stalled", "ready"), at(72_000), PROBE_BUDGETS).unwrap().unwrap_err();
+            assert!(failed.ends_with(" for 10 s while the gateway was ready"), "{fell_to}: {failed}");
+        }
+
+        // Falling over again and again is still bounded, by the start's
+        // budget from the first start.
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        let ended = (1..200).find_map(|s| probe.hear(runner_said("healthy", if s % 2 == 0 { "starting" } else { "ready" }), at(s * 1_000), PROBE_BUDGETS).map(|verdict| (s, verdict)));
+        let (s, verdict) = ended.expect("it ends");
+        assert_eq!(s, 62);
+        assert!(verdict.unwrap_err().contains("did not say hello"));
+
+        // Budgets as long as can be add up to no overflow.
+        let longest = GatewayBudgets { drain: Duration::MAX, start: Duration::MAX, settle: Duration::MAX };
+        let mut probe = GatewayProbe::new_at(GatewayUpgrade::Starting, t0);
+        assert_eq!(probe.hear(runner_said("stalled", "ready"), at(1_000), longest), None);
+    }
+
+    /// Every reason the watchdog rolls back for reads back as one that can
+    /// be shown, so the reader never drifts from the writers.
+    #[test]
+    fn every_rollback_reason_the_watchdog_writes_can_be_shown() {
+        let detail = |reason: &str| rollback_detail(&json!({ "result": "rolled_back", "reason": reason }));
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let mut unhealthy = vec!["nothing".to_owned(), degraded_said()];
+        let mut fail = |from: GatewayUpgrade, heard: &[(Option<Value>, u64)]| {
+            let mut probe = GatewayProbe::new_at(from, t0);
+            let said = heard.iter().find_map(|(said, s)| probe.hear(said.clone(), at(*s), PROBE_BUDGETS)).expect("a verdict").unwrap_err();
+            unhealthy.push(said);
+        };
+        fail(GatewayUpgrade::Draining, &[(None, 1), (None, 2), (None, 3)]);
+        fail(GatewayUpgrade::Draining, &[(runner_said("healthy", "draining"), 191)]);
+        fail(GatewayUpgrade::Starting, &[(runner_said("healthy", "starting"), 61)]);
+        fail(GatewayUpgrade::Starting, &[(runner_said("healthy", "ready"), 1), (runner_said("stalled", "ready"), 65)]);
+        let exited = |code, signal, healthy, during_gateway| Ended::Exited { code, signal, healthy, during_gateway };
+        let mut ends: Vec<Ended> = unhealthy.into_iter().map(|said| Ended::Unhealthy { said }).collect();
+        ends.extend([
+            exited(Some(3), None, false, false),
+            exited(Some(3), None, false, true),
+            exited(None, Some(9), false, false),
+            exited(None, Some(9), false, true),
+            exited(None, None, false, false),
+            Ended::Stalled { phase: "booting".into(), part: Some("clients".into()) },
+            Ended::Stalled { phase: "binding".into(), part: None },
+        ]);
+        for ended in ends {
+            assert_eq!(detail(&ended.why()), Some(ended.why()));
+        }
+
+        // A swap cut short is said as it is; one not made, without why.
+        assert_eq!(detail(SWAP_INTERRUPTED).as_deref(), Some("the watchdog stopped in the middle of the swap"));
+        for why in ["the swap: /home/ada/.pill/bin/pill-hub: Permission denied (os error 13)", "pending.json: No space left on device (os error 28)", ""] {
+            assert_eq!(detail(&format!("{SWAP_NOT_MADE}{why}")).as_deref(), Some("the swap could not be made"), "{why}");
+        }
+
+        // A body is cut to its state words and numbers, whichever stage it
+        // failed and whichever watchdog wrote it.
+        let body = runner_said("stalled", "draining").unwrap();
+        let shown = "/healthz said status 503, phase healthy, gateway_upgrade draining, runner stalled, runner_lag_ms 60186, runner_rev_lag 4";
+        for end in ["", " while the gateway was draining", " for 10 s while the gateway was draining"] {
+            assert_eq!(detail(&format!("/healthz said {body}{end}")), Some(format!("{shown}{end}")));
+        }
+    }
+
+    /// Words that are not the watchdog's own are never shown: an OS error, a
+    /// path, or what a `/healthz` body holds beside its state.
+    #[test]
+    fn a_rollback_reason_never_shows_a_path_an_error_or_a_secret() {
+        let detail = |reason: &str| rollback_detail(&json!({ "result": "rolled_back", "reason": reason }));
+        for reason in [
+            "",
+            "not healthy",
+            "the swap: /home/ada/.pill/bin/pill-hub: Permission denied (os error 13)",
+            "pending.json: No space left on device (os error 28)",
+            "it exited (3) before it was healthy: token=abc",
+            "it exited (three) before it was healthy",
+            "it exited (000000000000000000003) before it was healthy",
+            "the watchdog stopped in the middle of the swap: /home/ada",
+            "it said nothing for too long while booting:/home/ada",
+            "/healthz said {\"status\":503",
+            "/healthz said {} while the gateway was draining",
+            "/healthz said {\"status\":503} and /home/ada",
+        ] {
+            assert_eq!(detail(reason), None, "{reason}");
+        }
+        let long = "a".repeat(41);
+        let body = json!({ "status": 503, "phase": "/home/ada", "runner": "Bearer abc", "part": long, "runner_lag_ms": -1, "error": "secret", "gateway_upgrade": { "token": "abc" } });
+        assert_eq!(detail(&format!("/healthz said {body}")).as_deref(), Some("/healthz said status 503"));
+        for result in ["done", "refused"] {
+            assert_eq!(rollback_detail(&json!({ "result": result, "reason": "it exited (3) before it was healthy" })), None);
+        }
     }
 
     /// A new gateway that says hello and falls over at once (`ready`, then

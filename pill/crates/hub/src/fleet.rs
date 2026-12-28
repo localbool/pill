@@ -441,6 +441,11 @@ pub struct HubEntry {
     /// restarting): only while it is [`busy`], cleared once it is not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<UpdateProgress>,
+    /// Why it was rolled back, in the watchdog's own fixed words
+    /// ([`pill_watchdog::rollback_detail`]): never a path or an OS error.
+    /// None when it was not, or the reason given is only fit for the log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// The release a rollout is of, pinned when the rollout first had it: its
@@ -1245,7 +1250,7 @@ pub fn swap_stop(book: &Book, now: Option<&FleetRollout>, staged_for: &FleetRoll
 fn settle_stopped(book: &mut Book, why: SwapStop, staged_for: &FleetRollout, at: Millis) {
     if book_matches(book, staged_for) {
         book.hub = match why {
-            SwapStop::Cancelled => HubEntry { state: NodeUpdateState::Current, code: None, at, halted: false, progress: None },
+            SwapStop::Cancelled => HubEntry { state: NodeUpdateState::Current, code: None, at, halted: false, progress: None, detail: None },
             SwapStop::Replaced | SwapStop::Unreadable => HubEntry::default(),
         };
     }
@@ -1276,7 +1281,7 @@ pub fn stop_before_swap(book: &mut Book, now: Option<&FleetRollout>, staged_for:
             Some(why)
         }
         None => {
-            book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at, halted: false, progress: Some(UpdateProgress::at(UpdateStage::Restarting)) };
+            book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at, halted: false, progress: Some(UpdateProgress::at(UpdateStage::Restarting)), detail: None };
             None
         }
     }
@@ -1307,7 +1312,7 @@ pub fn record_hub_failure(book: &mut Book, rollout: &FleetRollout, code: Failure
         return false;
     }
     let state = if matches!(code, FailureCode::DesktopManaged | FailureCode::NoWatchdog) { NodeUpdateState::Skipped } else { NodeUpdateState::Failed };
-    book.hub = HubEntry { state, code: Some(code), at, halted: false, progress: None };
+    book.hub = HubEntry { state, code: Some(code), at, halted: false, progress: None, detail: None };
     true
 }
 
@@ -1613,9 +1618,9 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
         // target, failed a deadline after its last word.
         if busy(book.hub.state) {
             if at_or_past(hub.running, &target) {
-                book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None };
+                book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None, detail: None };
             } else if now - book.hub.at > deadline_ms {
-                book.hub = HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::TimedOut), at: now, halted: false, progress: None };
+                book.hub = HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::TimedOut), at: now, halted: false, progress: None, detail: None };
             }
         }
     }
@@ -1715,7 +1720,7 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
         }
         if state == RolloutState::Rolling && wave == HUB_WAVE {
             if at_or_past(hub.running, &target) {
-                book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None };
+                book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None, detail: None };
                 state = RolloutState::Done;
             } else if hub.desktop_managed || hub.no_watchdog || book.hub.state == NodeUpdateState::Skipped {
                 // The desktop app updates its own hub, and a hub no watchdog
@@ -1723,19 +1728,19 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
                 // and never halts for it.
                 if book.hub.state != NodeUpdateState::Skipped {
                     let code = if hub.desktop_managed { FailureCode::DesktopManaged } else { FailureCode::NoWatchdog };
-                    book.hub = HubEntry { state: NodeUpdateState::Skipped, code: Some(code), at: now, halted: false, progress: None };
+                    book.hub = HubEntry { state: NodeUpdateState::Skipped, code: Some(code), at: now, halted: false, progress: None, detail: None };
                 }
                 state = RolloutState::Done;
             } else {
                 if busy(book.hub.state) && now - book.hub.at > deadline_ms {
-                    book.hub = HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::TimedOut), at: now, halted: false, progress: None };
+                    book.hub = HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::TimedOut), at: now, halted: false, progress: None, detail: None };
                 }
                 // Its download failed (the network, not the release): begun
                 // again a while later, longer each time, before the rollout
                 // halts for it. It waits from the failure's time.
                 if book.hub.state == NodeUpdateState::Failed && book.hub.code == Some(FailureCode::FetchFailed) && book.hub_retries < HUB_FETCH_RETRIES {
                     book.hub_retries += 1;
-                    book.hub = HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: book.hub.at, halted: false, progress: None };
+                    book.hub = HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: book.hub.at, halted: false, progress: None, detail: None };
                 }
                 if matches!(book.hub.state, NodeUpdateState::RolledBack | NodeUpdateState::Failed) {
                     // Halted until the member resumes it: then it is tried again.
@@ -1743,7 +1748,8 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
                     state = RolloutState::Halted;
                     let rolled_back = book.hub.state == NodeUpdateState::RolledBack;
                     halted = Some(if rolled_back {
-                        "The hub's update was rolled back: its new version did not start".into()
+                        let why = book.hub.detail.as_deref().unwrap_or("its new version did not start, or did not stay healthy");
+                        format!("The hub's update was rolled back: {why}")
                     } else if book.hub.code == Some(FailureCode::FetchFailed) {
                         format!("The hub's update could not be downloaded in {} tries", HUB_FETCH_RETRIES + 1)
                     } else {
@@ -1753,7 +1759,7 @@ pub fn step(book: &mut Book, rollout: &FleetRollout, views: &[NodeView], local: 
                 } else if hub_retry_pending(&book.hub) && now < book.hub.at.saturating_add(hub_fetch_backoff_ms(book.hub_retries)) {
                     // Its wait is not over: still rolling, nothing begun.
                 } else if !busy(book.hub.state) {
-                    book.hub = HubEntry { state: NodeUpdateState::Staging, code: None, at: now, halted: false, progress: None };
+                    book.hub = HubEntry { state: NodeUpdateState::Staging, code: None, at: now, halted: false, progress: None, detail: None };
                     out.hub_due = true;
                 }
             }
@@ -2938,7 +2944,8 @@ impl Fleet {
     /// `done`, `rolled_back` or `refused`, `reason`, `at`). A swap the
     /// watchdog refused, or one of another version, fails the hub's part;
     /// one it rolled back is rolled back, even when the new hub had marked
-    /// itself done before it died. Either halts the rollout until the
+    /// itself done before it died, with why where that can be shown
+    /// ([`HubEntry::detail`]). Either halts the rollout until the
     /// member resumes it. A stage cut short by the restart is begun again.
     pub fn settle_hub(&self) {
         // A warm snapshot left by an update cut short, or by a swap a
@@ -2981,12 +2988,12 @@ impl Fleet {
         eprintln!("pill-hub: the watchdog said of the hub's update to {to}: {result}: {}", last["reason"].as_str().unwrap_or("no reason given"));
         let now = crate::now_ms();
         book.hub = if !same_version(to, &book.target) {
-            HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None }
+            HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None, detail: None }
         } else {
             match result {
-                "done" => HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None },
-                "rolled_back" => HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: now, halted: false, progress: None },
-                _ => HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None },
+                "done" => HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None, detail: None },
+                "rolled_back" => HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: now, halted: false, progress: None, detail: pill_watchdog::rollback_detail(&last) },
+                _ => HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None, detail: None },
             }
         };
         self.keep_book(&mut book);
@@ -4632,7 +4639,7 @@ pub(crate) mod tests {
     fn swapping(fleet: &Fleet, target: &str) {
         let mut book = fleet.lock();
         book.target = target.into();
-        book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at: crate::now_ms() - 5_000, halted: false, progress: None };
+        book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at: crate::now_ms() - 5_000, halted: false, progress: None, detail: None };
     }
 
     #[test]
@@ -4654,6 +4661,40 @@ pub(crate) mod tests {
         }
     }
 
+    /// Why the watchdog rolled the hub back is kept with its part and said
+    /// where the rollout halts; a reason in any other words (a path, an OS
+    /// error) is neither, and the halt says no more than it knows.
+    #[test]
+    fn a_hub_rolled_back_says_why_but_never_a_path_or_an_error() {
+        let body = json!({ "status": 503, "ok": false, "phase": "healthy", "version": "0.2.0", "gateway_upgrade": "draining", "local_node": true, "runner": "stalled", "runner_lag_ms": 60_186, "runner_rev_lag": 3 });
+        let stalled = "/healthz said status 503, phase healthy, gateway_upgrade draining, runner stalled, runner_lag_ms 60186, runner_rev_lag 3 while the gateway was draining";
+        for (reason, detail) in [
+            (format!("/healthz said {body} while the gateway was draining"), Some(stalled)),
+            ("it exited (101) before it was healthy".to_owned(), Some("it exited (101) before it was healthy")),
+            ("the swap: /home/ada/.pill/bin/pill-hub: Permission denied (os error 13)".to_owned(), None),
+        ] {
+            let dir = scratch("rolled-back-why");
+            let fleet = Fleet::new(&dir, FROM);
+            swapping(&fleet, TO);
+            std::fs::write(dir.join("upgrade/last.json"), json!({ "from": FROM, "to": TO, "result": "rolled_back", "reason": reason }).to_string()).unwrap();
+            fleet.settle_hub();
+            let hub = fleet.lock().hub.clone();
+            assert_eq!((hub.state, hub.code, hub.detail.as_deref()), (NodeUpdateState::RolledBack, Some(FailureCode::StartFailed), detail), "{reason}");
+            let said = serde_json::to_value(&hub).unwrap();
+            assert_eq!(said.get("detail").and_then(Value::as_str), detail, "{said}");
+            assert_eq!(serde_json::from_value::<HubEntry>(said).unwrap(), hub, "kept in the book as it is");
+
+            let (rollout, mut book) = hub_turn();
+            book.hub = hub;
+            let (_, progress) = hub_step(&mut book, &rollout, crate::now_ms());
+            assert_eq!((progress.state, progress.halted_code), (RolloutState::Halted, Some(FailureCode::StartFailed)));
+            let why = detail.unwrap_or("its new version did not start, or did not stay healthy");
+            assert_eq!(progress.halted, Some(format!("The hub's update was rolled back: {why}")));
+            assert_eq!(book.hub.detail.as_deref(), detail, "still said once the rollout has halted");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     #[test]
     fn a_hub_rolled_back_after_it_marked_itself_done_is_rolled_back() {
         let dir = scratch("done-then-back");
@@ -4661,7 +4702,7 @@ pub(crate) mod tests {
         {
             let mut book = fleet.lock();
             book.target = "0.2.0".into();
-            book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: crate::now_ms() - 5_000, halted: false, progress: None };
+            book.hub = HubEntry { state: NodeUpdateState::Done, code: None, at: crate::now_ms() - 5_000, halted: false, progress: None, detail: None };
         }
         let last = json!({ "from": "0.1.0", "to": "0.2.0", "result": "rolled_back", "reason": "it died in its probation", "at": crate::now_ms() });
         std::fs::write(dir.join("upgrade/last.json"), last.to_string()).unwrap();
@@ -5033,7 +5074,7 @@ pub(crate) mod tests {
     #[test]
     fn the_hubs_own_progress_is_kept_only_while_its_part_is_under_way() {
         let rollout = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let mut book = Book { target: TO.into(), started_at: rollout.started_at, hub: staging, ..Book::default() };
 
         assert!(set_hub_progress(&mut book, &rollout, UpdateProgress::at(UpdateStage::FetchingManifest), 2_000), "a new stage: written");
@@ -5254,7 +5295,7 @@ pub(crate) mod tests {
     fn the_hubs_own_update_under_way_is_settled_on_a_cancelled_rollout() {
         let rollout = cancelled_rollout();
         let mut book = Book { target: TO.into(), started_at: 10, ..Book::default() };
-        book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at: 1_000, halted: false, progress: None };
+        book.hub = HubEntry { state: NodeUpdateState::Swapping, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let mut swapped = book.clone();
         step(&mut swapped, &rollout, &[], None, &HubSide { running: TO, ..hub_side() }, 2_000, DEADLINE);
         assert_eq!(swapped.hub.state, NodeUpdateState::Done);
@@ -5541,9 +5582,9 @@ pub(crate) mod tests {
     #[test]
     fn the_hubs_swap_is_asked_only_while_its_rollout_is_still_the_one_under_way() {
         let staged_for = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let book_of = |started_at| Book { target: TO.into(), started_at, hub: staging.clone(), ..Book::default() };
-        let swapping = HubEntry { state: NodeUpdateState::Swapping, code: None, at: 2_000, halted: false, progress: Some(UpdateProgress::at(UpdateStage::Restarting)) };
+        let swapping = HubEntry { state: NodeUpdateState::Swapping, code: None, at: 2_000, halted: false, progress: Some(UpdateProgress::at(UpdateStage::Restarting)), detail: None };
 
         // Still under way, rolling, paused, halted: the swap goes ahead,
         // and the hub's part is swapping.
@@ -5558,7 +5599,7 @@ pub(crate) mod tests {
         let mut book = book_of(10);
         let now = FleetRollout { state: RolloutState::Cancelled, ..staged_for.clone() };
         assert_eq!(stop_before_swap(&mut book, Some(&now), &staged_for, 2_000), Some(SwapStop::Cancelled));
-        assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Current, code: None, at: 2_000, halted: false, progress: None });
+        assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Current, code: None, at: 2_000, halted: false, progress: None, detail: None });
 
         // Called off and started again while it staged, of the same
         // version or another: rolling, but not the rollout it staged for.
@@ -5619,7 +5660,7 @@ pub(crate) mod tests {
     #[test]
     fn the_hub_never_stages_for_a_rollout_called_off_or_replaced_while_it_waited() {
         let staged_for = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let book_of = |started_at| Book { target: TO.into(), started_at, hub: staging.clone(), ..Book::default() };
 
         let mut book = book_of(10);
@@ -5683,7 +5724,7 @@ pub(crate) mod tests {
             let (due, progress) = hub_step(&mut book, &rollout, now);
             assert!(!due, "not before its wait is over: {now}");
             assert_eq!((progress.state, progress.wave, progress.halted, progress.halted_code), (RolloutState::Rolling, HUB_WAVE, None, None), "{now}");
-            assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None });
+            assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None, detail: None });
             assert_eq!(book.hub_retries, 1);
         }
         let (due, progress) = hub_step(&mut book, &rollout, 2_000 + HUB_FETCH_FIRST_MS);
@@ -5770,7 +5811,7 @@ pub(crate) mod tests {
             // Rolled back by the watchdog.
             let (rollout, mut book) = hub_turn();
             book.hub_retries = retries;
-            book.hub = HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: 2_000, halted: false, progress: None };
+            book.hub = HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: 2_000, halted: false, progress: None, detail: None };
             let (due, progress) = hub_step(&mut book, &rollout, 2_000);
             assert!(!due);
             assert_eq!((progress.state, progress.halted_code), (RolloutState::Halted, Some(FailureCode::StartFailed)));
@@ -5788,7 +5829,7 @@ pub(crate) mod tests {
     #[test]
     fn a_new_rollout_or_a_resume_while_the_hub_waits_starts_its_tries_again() {
         let waiting = |book: &mut Book| {
-            book.hub = HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None };
+            book.hub = HubEntry { state: NodeUpdateState::Waiting, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None, detail: None };
             book.hub_retries = 3;
         };
         let (rollout, mut book) = hub_turn();
@@ -5827,17 +5868,17 @@ pub(crate) mod tests {
     #[test]
     fn a_hub_failure_lands_only_in_the_book_of_its_own_rollout() {
         let rollout = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         let book_of = |target: &str, started_at| Book { target: target.into(), started_at, hub: staging.clone(), ..Book::default() };
 
         let mut book = book_of(TO, 10);
         assert!(record_hub_failure(&mut book, &rollout, FailureCode::FetchFailed, 2_000));
-        assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None });
+        assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::FetchFailed), at: 2_000, halted: false, progress: None, detail: None });
 
         for code in [FailureCode::DesktopManaged, FailureCode::NoWatchdog] {
             let mut book = book_of(TO, 10);
             assert!(record_hub_failure(&mut book, &rollout, code, 2_000));
-            assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Skipped, code: Some(code), at: 2_000, halted: false, progress: None }, "{code:?}");
+            assert_eq!(book.hub, HubEntry { state: NodeUpdateState::Skipped, code: Some(code), at: 2_000, halted: false, progress: None, detail: None }, "{code:?}");
         }
 
         // A `v`-prefixed target is the same rollout.
@@ -6523,7 +6564,7 @@ pub(crate) mod tests {
         let (record, owner, _node, _transcripts) = with_a_node(&dir).await;
         let fleet = Fleet::new(&dir.join("fleet"), FROM);
         let _ = fleet.record.set(record.clone());
-        let skipped = HubEntry { state: NodeUpdateState::Skipped, code: Some(FailureCode::DesktopManaged), at: 1_000, halted: false, progress: None };
+        let skipped = HubEntry { state: NodeUpdateState::Skipped, code: Some(FailureCode::DesktopManaged), at: 1_000, halted: false, progress: None, detail: None };
         *fleet.lock() = Book { target: TO.into(), started_at: 1_000, hub: skipped, ..Book::default() };
         let start = Command::FleetUpdateStart(pill_proto::fleet::FleetUpdateStart { version: Some(TO.into()), include_hub: true });
         record.apply(pill_proto::Envelope::new("again", Actor::Member { member: owner }, start)).await.unwrap();
@@ -6535,6 +6576,11 @@ pub(crate) mod tests {
         fleet.lock().started_at = started_at;
         let hub = fleet.status(&Default::default(), None).await["hub"].clone();
         assert_eq!((&hub["state"], &hub["code"]), (&json!("skipped"), &json!("desktop_managed")));
+        assert!(hub.get("detail").is_none(), "{hub}");
+        // Rolled back: why, too.
+        fleet.lock().hub = HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: 2_000, halted: true, progress: None, detail: Some("it exited (3) before it was healthy".into()) };
+        let hub = fleet.status(&Default::default(), None).await["hub"].clone();
+        assert_eq!((&hub["state"], &hub["detail"]), (&json!("rolled_back"), &json!("it exited (3) before it was healthy")));
         drop(record);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6911,7 +6957,7 @@ pub(crate) mod tests {
         let release = Release { manifest, bytes: Vec::new(), signatures: vec![sig] };
 
         let rollout = FleetRollout { include_hub: true, ..rolling_rollout() };
-        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None };
+        let staging = HubEntry { state: NodeUpdateState::Staging, code: None, at: 1_000, halted: false, progress: None, detail: None };
         *fleet.lock() = Book { target: TO.into(), started_at: rollout.started_at, hub: staging, ..Book::default() };
 
         let ahead = {

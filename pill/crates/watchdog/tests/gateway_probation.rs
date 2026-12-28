@@ -16,7 +16,9 @@
 //! the SIGHUP or the hub itself was (`/healthz` 503 `draining` first). A
 //! hub that exits in the gateway's stage is rolled back, its gateway
 //! stopped; a reload or a restart of the watchdog once the new gateway is
-//! started keeps checking it rather than pass it unseen.
+//! started keeps checking it rather than pass it unseen. A hub whose
+//! `/healthz` fails for a moment in the gateway's stage is not rolled back;
+//! one whose goes on failing is.
 
 // A stand-in hub handed the clients' socket and status pipe as descriptors
 // (`PILL_HUB_CLIENTS_FD`, `PILL_HUB_STATUS_FD`) and run as a script: Unix's.
@@ -145,7 +147,13 @@ while True:
             g = gateway()
             if g is not None:
                 said["gateway_upgrade"] = g
-            body = json.dumps(said); status = "200 OK"
+            status = "200 OK"
+            # The runner stalled in the gateway's stage: for a moment, or
+            # for good.
+            if go[0] is not None and (MODE == "stalled" or MODE == "grazed" and time.time() - go[0] < 1.0):
+                said.update(ok=False, runner="stalled", runner_lag_ms=60186); status = "503 Service Unavailable"
+                open(os.path.join(data, "said-503"), "a").write("x")
+            body = json.dumps(said)
         else:
             body = "hub " + VERSION; status = "200 OK"
         conn.sendall(("HTTP/1.1 %s\r\ncontent-length: %d\r\nconnection: close\r\n\r\n%s" % (status, len(body), body)).encode())
@@ -410,6 +418,30 @@ fn a_new_gateway_that_never_says_hello_rolls_the_update_back() {
     let lane = Lane::start("wedged", "good", "wedged", 0.3, &[]);
     lane.ask_swap();
     lane.rolled_back("did not say hello");
+    assert_eq!(lane.read("gateway-stopped"), "0.1.0\n");
+}
+
+/// (b') `/healthz` fails for a second while the old gateway drains (a
+/// runner just past its stall limit): no rollback, the update is through.
+#[test]
+fn a_hub_whose_healthz_fails_for_a_moment_in_the_gateways_stage_is_not_rolled_back() {
+    let lane = Lane::start("grazed", "grazed", "slow", 2.5, &[]);
+    lane.ask_swap();
+    let last = lane.last(Duration::from_secs(30));
+    assert_eq!(last["result"], "done", "{last}\n{}", lane.log());
+    assert!(!lane.read("said-503").is_empty(), "/healthz never failed\n{}", lane.log());
+    assert_eq!(lane.read("gateway-stopped"), "");
+}
+
+/// (b'') One whose `/healthz` goes on failing is rolled back, long before
+/// the drain's budget is spent, and `last.json` says what it said.
+#[test]
+fn a_hub_whose_healthz_keeps_failing_in_the_gateways_stage_is_rolled_back() {
+    let lane = Lane::start("stalled", "stalled", "slow", 60.0, &[("PILL_WATCHDOG_GATEWAY_DRAIN_MS", "60000")]);
+    lane.ask_swap();
+    lane.rolled_back("s while the gateway was draining");
+    let detail = pill_watchdog::rollback_detail(&lane.last(Duration::ZERO)).unwrap_or_default();
+    assert!(detail.starts_with("/healthz said status 503, phase healthy, gateway_upgrade draining, runner stalled, runner_lag_ms 60186 for "), "{detail}");
     assert_eq!(lane.read("gateway-stopped"), "0.1.0\n");
 }
 

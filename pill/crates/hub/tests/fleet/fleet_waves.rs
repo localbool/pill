@@ -515,7 +515,7 @@ fn a_hub_no_watchdog_runs_is_skipped_and_the_rollout_finishes() {
 fn a_rollout_halted_on_a_hub_with_no_watchdog_finishes_on_resume() {
     let mut world = World::new(sims(5));
     world.run_until(60, |w| w.hub_due > 0);
-    world.book.hub = pill_hub::fleet::HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::Unsupported), at: world.now, halted: false, progress: None };
+    world.book.hub = pill_hub::fleet::HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::Unsupported), at: world.now, halted: false, progress: None, detail: None };
     world.run_until(5, |w| w.rollout.state == RolloutState::Halted);
     world.no_watchdog = true;
     world.resume();
