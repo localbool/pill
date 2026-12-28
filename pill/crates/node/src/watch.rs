@@ -2,9 +2,10 @@
 //!
 //! On Linux the system says which file changed (inotify), for the folder and
 //! every folder under it, new ones included. On macOS (FSEvents) and Windows
-//! the `notify` crate's native watcher says the same for the whole tree. Only
-//! when no native watch can be had is the folder looked at again, once a
-//! minute: its names, sizes and times; no file is read for that.
+//! the `notify` crate's native watcher says the same for the whole tree;
+//! Windows ends it on a fatal error and when the folder is removed, and it is
+//! then put back. Only when no native watch can be had is the folder looked at
+//! again, once a minute: its names, sizes and times; no file is read for that.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,8 +27,8 @@ pub enum Change {
 /// stream on macOS) is stopped and released with it.
 pub struct Watch {
     stop: Arc<AtomicBool>,
-    /// The native watcher, where one runs; dropped (and so stopped) with the
-    /// watch.
+    /// The native watcher, where one runs (`native::Native`); dropped (and so
+    /// stopped) with the watch.
     _native: Option<Box<dyn Send>>,
 }
 
@@ -79,8 +80,8 @@ fn parse_safety_look(value: Option<&str>) -> Duration {
 pub fn watch(root: &Path, send: tokio::sync::mpsc::UnboundedSender<Change>) -> Watch {
     let stop = Arc::new(AtomicBool::new(false));
     #[cfg(not(target_os = "linux"))]
-    match native::start(root, send.clone()) {
-        Ok(watcher) => return Watch { stop, _native: Some(Box::new(watcher)) },
+    match native::start(root, send.clone(), cfg!(windows)) {
+        Ok(native) => return Watch { stop, _native: Some(Box::new(native)) },
         Err(err) => {
             tracing::warn!(folder = %root.display(), error = %err, "the system will not say what changes in this folder: it is looked at every 60 s instead");
         }
@@ -219,31 +220,180 @@ fn files_under(dir: &Path, out: &mut Vec<Change>) {
 }
 
 /// The native watcher where inotify is not used: FSEvents on macOS,
-/// ReadDirectoryChangesW on Windows.
-#[cfg(not(target_os = "linux"))]
+/// ReadDirectoryChangesW on Windows. Built for the tests on Linux too, over
+/// `notify`'s inotify, which also ends the watch of a folder that is removed.
+#[cfg(any(not(target_os = "linux"), test))]
 mod native {
     use super::*;
     use notify::Watcher;
+    use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
+    use std::time::Instant;
 
-    pub fn start(root: &Path, send: tokio::sync::mpsc::UnboundedSender<Change>) -> notify::Result<notify::RecommendedWatcher> {
+    /// How long after a failed try an ended watch is tried again: this, then
+    /// twice as long each time, up to [`FALLBACK_POLL`].
+    const REWATCH_FIRST: Duration = Duration::from_secs(1);
+
+    /// A native watcher on one folder, put back when it ends.
+    pub struct Native {
+        root: PathBuf,
+        send: tokio::sync::mpsc::UnboundedSender<Change>,
+        /// `None` until it watches. Never held by the watcher's own callback:
+        /// on Windows a watcher call waits for the thread that runs it.
+        pub(super) watcher: Mutex<Option<notify::RecommendedWatcher>>,
+        pub(super) repair: Mutex<Repair>,
+    }
+
+    /// How an ended watch is put back.
+    #[derive(Debug, Default, PartialEq)]
+    pub(super) struct Repair {
+        /// It ended, and the thread that puts it back has not seen so yet.
+        pub(super) ended: bool,
+        /// A thread is putting it back.
+        pub(super) running: bool,
+        /// Tries since the watch last held.
+        pub(super) tries: u32,
+        /// When it was last put back.
+        pub(super) back_at: Option<Instant>,
+    }
+
+    impl Repair {
+        /// How long to wait before the next try: none at first, then ever
+        /// longer, until a watch put back has held for [`FALLBACK_POLL`]. So
+        /// neither a folder gone for good nor a watch that ends as soon as it
+        /// starts is tried in a tight loop.
+        pub(super) fn wait(&mut self, now: Instant) -> Duration {
+            if self.back_at.take().is_some_and(|at| now.saturating_duration_since(at) >= FALLBACK_POLL) {
+                self.tries = 0;
+            }
+            let wait = match self.tries {
+                0 => Duration::ZERO,
+                tries => REWATCH_FIRST.saturating_mul(1 << (tries - 1).min(16)).min(FALLBACK_POLL),
+            };
+            self.tries = self.tries.saturating_add(1);
+            wait
+        }
+    }
+
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+        mutex.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Watch `root`. `ends`: whether the system ends a watch it reports an
+    /// error for, and one whose folder is removed, even if the folder comes
+    /// back (Windows): such a watch is put back. FSEvents watches a path,
+    /// whatever is there, and needs none of it.
+    pub fn start(root: &Path, send: tokio::sync::mpsc::UnboundedSender<Change>, ends: bool) -> notify::Result<Arc<Native>> {
+        let native = Arc::new(Native { root: root.to_owned(), send: send.clone(), watcher: Mutex::default(), repair: Mutex::default() });
         let mapper = Mapper::new(root);
-        let folder = root.to_owned();
-        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| match event {
-            Ok(event) => {
-                for change in mapper.changes(&event) {
-                    if send.send(change).is_err() {
-                        return;
+        let (folder, me) = (root.to_owned(), Arc::downgrade(&native));
+        let mut watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            let ended = ends && ended(&folder, &event);
+            match event {
+                Ok(event) => {
+                    for change in mapper.changes(&event) {
+                        if send.send(change).is_err() {
+                            return;
+                        }
                     }
                 }
+                Err(err) => {
+                    // Events may have been lost with it.
+                    tracing::warn!(folder = %folder.display(), error = %err, "a folder's watch reported an error: the folder is looked at again");
+                    let _ = send.send(Change::All);
+                }
             }
-            Err(err) => {
-                // Events may have been lost with it.
-                tracing::warn!(folder = %folder.display(), error = %err, "a folder's watch reported an error: the folder is looked at again");
-                let _ = send.send(Change::All);
+            if ended {
+                Native::put_back(&me);
             }
         })?;
         watcher.watch(root, notify::RecursiveMode::Recursive)?;
-        Ok(watcher)
+        *lock(&native.watcher) = Some(watcher);
+        Ok(native)
+    }
+
+    /// Whether `event` says the watch on `root` ended: Windows names the folder
+    /// as it was watched, for an error and a removal both.
+    pub(super) fn ended(root: &Path, event: &notify::Result<notify::Event>) -> bool {
+        match event {
+            Ok(event) => matches!(event.kind, notify::EventKind::Remove(_)) && event.paths.iter().any(|path| path == root),
+            Err(err) => err.paths.is_empty() || err.paths.iter().any(|path| path == root),
+        }
+    }
+
+    impl Native {
+        /// The watch ended: a thread puts it back, and ends once it has.
+        pub(super) fn put_back(me: &Weak<Native>) {
+            let Some(native) = me.upgrade() else { return };
+            {
+                let mut repair = lock(&native.repair);
+                repair.ended = true;
+                if std::mem::replace(&mut repair.running, true) {
+                    return;
+                }
+            }
+            // It holds the watch only while it tries, so a dropped one goes.
+            let me = me.clone();
+            if let Err(err) = std::thread::Builder::new().name("pill-node-rewatch".into()).spawn(move || Self::keep_trying(&me)) {
+                lock(&native.repair).running = false;
+                tracing::warn!(folder = %native.root.display(), error = %err, "a folder's watch ended and could not be put back");
+            }
+        }
+
+        fn keep_trying(me: &Weak<Native>) {
+            let mut looked = Instant::now();
+            let mut watching = false;
+            loop {
+                let wait = {
+                    let Some(native) = me.upgrade() else { return };
+                    let mut repair = lock(&native.repair);
+                    // It may have ended again since it was put back.
+                    if !std::mem::take(&mut repair.ended) && watching {
+                        repair.running = false;
+                        return;
+                    }
+                    repair.wait(Instant::now())
+                };
+                let due = Instant::now() + wait;
+                loop {
+                    let left = due.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        break;
+                    }
+                    std::thread::sleep(left.min(STOP_CHECK));
+                    if me.strong_count() == 0 {
+                        return;
+                    }
+                }
+                let Some(native) = me.upgrade() else { return };
+                watching = native.watch_again();
+                if watching {
+                    lock(&native.repair).back_at = Some(Instant::now());
+                } else if looked.elapsed() < FALLBACK_POLL || !native.root.exists() {
+                    continue;
+                }
+                // Back: what changed meanwhile was not seen. Not back, though
+                // the folder is there: looked at as one never watched is.
+                looked = Instant::now();
+                if native.send.send(Change::All).is_err() {
+                    return;
+                }
+            }
+        }
+
+        fn watch_again(&self) -> bool {
+            let mut slot = lock(&self.watcher);
+            // Still being started: tried again in a moment.
+            let Some(watcher) = slot.as_mut() else { return false };
+            // An error: the watcher let go of it already.
+            let _ = watcher.unwatch(&self.root);
+            match watcher.watch(&self.root, notify::RecursiveMode::Recursive) {
+                Ok(()) => true,
+                Err(err) => {
+                    tracing::debug!(folder = %self.root.display(), error = %err, "a folder's watch could not be put back yet");
+                    false
+                }
+            }
+        }
     }
 }
 
@@ -465,6 +615,116 @@ mod tests {
         assert_eq!(mapper.changes(&event(EventKind::Create(CreateKind::File), &real_file)), vec![Change::File(link.join("p/s.jsonl"))]);
         let real_root = std::fs::canonicalize(&real).unwrap();
         assert_eq!(mapper.changes(&event(EventKind::Remove(RemoveKind::Folder), &real_root)), vec![Change::All]);
+    }
+
+    /// Everything told until nothing more is for a moment.
+    async fn quiet(changes: &mut tokio::sync::mpsc::UnboundedReceiver<Change>) {
+        while tokio::time::timeout(Duration::from_millis(400), changes.recv()).await.is_ok_and(|change| change.is_some()) {}
+    }
+
+    async fn told(changes: &mut tokio::sync::mpsc::UnboundedReceiver<Change>, want: &Change) {
+        tokio::time::timeout(Duration::from_secs(30), async { while changes.recv().await.expect("the watch holds the channel") != *want {} })
+            .await
+            .unwrap_or_else(|_| panic!("{want:?} is told in time"));
+    }
+
+    #[test]
+    fn a_native_watch_ends_with_its_own_folder_or_an_error_only() {
+        let root = Path::new("/r/a");
+        let removed = |path: &str| Ok(event(EventKind::Remove(RemoveKind::Folder), Path::new(path)));
+        let error = || notify::Error::generic("the read failed");
+        assert!(native::ended(root, &removed("/r/a")));
+        assert!(native::ended(root, &Err(error())), "any folder");
+        assert!(native::ended(root, &Err(error().add_path("/r/a".into()))));
+        assert!(!native::ended(root, &Err(error().add_path("/r/b".into()))));
+        assert!(!native::ended(root, &removed("/r/a/deep")));
+        assert!(!native::ended(root, &removed("/r")));
+        assert!(!native::ended(root, &Ok(event(EventKind::Modify(ModifyKind::Any), root))));
+        assert!(!native::ended(root, &Ok(Event::new(EventKind::Other).set_flag(Flag::Rescan))));
+    }
+
+    /// At once, then ever less often, until a watch put back has held a while.
+    #[test]
+    fn an_ended_watch_is_not_put_back_in_a_loop() {
+        let start = std::time::Instant::now();
+        let mut repair = native::Repair::default();
+        let waits: Vec<u64> = (0..40).map(|_| repair.wait(start).as_secs()).collect();
+        assert_eq!(waits[..9], [0, 1, 2, 4, 8, 16, 32, 60, 60]);
+        assert!(waits[9..].iter().all(|wait| *wait == 60));
+        // Put back, and ended again as soon: still the long wait.
+        repair.back_at = Some(start);
+        assert_eq!(repair.wait(start + Duration::from_secs(1)), FALLBACK_POLL);
+        // Put back, and held.
+        repair.back_at = Some(start);
+        assert_eq!(repair.wait(start + FALLBACK_POLL), Duration::ZERO);
+    }
+
+    #[tokio::test]
+    async fn a_native_watch_comes_back_with_its_folder() {
+        let root = scratch("native-gone");
+        let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let native = native::start(&root, send, true).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        // It went.
+        told(&mut changes, &Change::All).await;
+        quiet(&mut changes).await;
+        std::fs::create_dir(&root).unwrap();
+        // It is watched again.
+        told(&mut changes, &Change::All).await;
+        let file = root.join("s.jsonl");
+        std::fs::write(&file, "{}").unwrap();
+        told(&mut changes, &Change::File(file)).await;
+        // The thread that put it back is done.
+        let done = tokio::time::timeout(Duration::from_secs(5), async {
+            while native.repair.lock().unwrap().running {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        assert!(done.await.is_ok(), "{:?}", native.repair.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_native_watch_that_ended_with_an_error_is_put_back() {
+        use notify::Watcher;
+        let root = scratch("native-error");
+        let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let native = native::start(&root, send, true).unwrap();
+        quiet(&mut changes).await;
+        // As Windows does: the system lets go of the watch, then says so.
+        native.watcher.lock().unwrap().as_mut().unwrap().unwatch(&root).unwrap();
+        native::Native::put_back(&Arc::downgrade(&native));
+        told(&mut changes, &Change::All).await;
+        let file = root.join("s.jsonl");
+        std::fs::write(&file, "{}").unwrap();
+        told(&mut changes, &Change::File(file)).await;
+    }
+
+    /// Dropped while its folder is gone, the watch ends with the thread that
+    /// would put it back.
+    #[tokio::test]
+    async fn a_native_watch_dropped_while_gone_lets_go_of_the_channel() {
+        let root = scratch("native-dropped");
+        let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let native = native::start(&root, send, true).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        told(&mut changes, &Change::All).await;
+        quiet(&mut changes).await;
+        assert!(native.repair.lock().unwrap().running);
+        drop(native);
+        let ended = tokio::time::timeout(Duration::from_secs(5), async { while changes.recv().await.is_some() {} }).await;
+        assert!(ended.is_ok(), "the watch still holds the channel after it was dropped");
+    }
+
+    /// macOS watches the path, whatever is there: nothing is put back.
+    #[tokio::test]
+    async fn a_native_watch_that_does_not_end_is_left_alone() {
+        let root = scratch("native-left");
+        let (send, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let native = native::start(&root, send, false).unwrap();
+        std::fs::remove_dir(&root).unwrap();
+        told(&mut changes, &Change::All).await;
+        quiet(&mut changes).await;
+        assert_eq!(*native.repair.lock().unwrap(), native::Repair::default());
     }
 
     #[test]
