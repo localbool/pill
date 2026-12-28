@@ -772,6 +772,8 @@ enum Job {
     /// An index-only write on the writer's connection, between commands:
     /// no row changes, no event, no revision ([`Record::maintain`]).
     Maintain(Maintenance),
+    /// The revisions a rollback left dead ([`Record::record_rollback_rev_gap`]).
+    RevGap(RevGapWrite),
     Tick,
     /// A project's check-in prepared, or none where it could not be: opened
     /// by the tick that follows ([`prepare_check_ins`]).
@@ -782,6 +784,15 @@ enum Job {
 
 /// One index-only write, run on the writer's connection.
 type Maintenance = Box<dyn FnOnce(&SqliteStore) + Send>;
+
+/// What [`SqliteStore::record_rollback_rev_gap`] is given, and who waits.
+struct RevGapWrite {
+    rollback_id: String,
+    restored_rev: Revision,
+    floor_rev: Revision,
+    at: pill_proto::Millis,
+    done: oneshot::Sender<Result<Revision, String>>,
+}
 
 /// What a frozen record still takes: the demotion that ends a move's copy,
 /// or the resume that calls it off.
@@ -1425,6 +1436,24 @@ impl Record {
     /// writes.
     pub async fn mark_rollback_reconciled(&self, rollback_id: String, at: pill_proto::Millis) -> Result<(), RecordError> {
         self.maintain(move |store| store.mark_rollback_reconciled(&rollback_id, at)).await
+    }
+
+    /// [`SqliteStore::record_rollback_rev_gap`], on the connection that
+    /// writes, telling whoever follows the revision where it is now. A job of
+    /// its own, since [`Record::maintain`] moves no revision; refused while
+    /// the record is frozen, as that is.
+    pub async fn record_rollback_rev_gap(&self, rollback_id: String, restored_rev: Revision, floor_rev: Revision, at: pill_proto::Millis) -> Result<Revision, RecordError> {
+        if self.is_frozen() {
+            return Err(RecordError::Stopped);
+        }
+        let (done, wait) = oneshot::channel();
+        self.tx.send(Job::RevGap(RevGapWrite { rollback_id, restored_rev, floor_rev, at, done })).map_err(|_| RecordError::Stopped)?;
+        wait.await.map_err(|_| RecordError::Stopped)?.map_err(RecordError::Store)
+    }
+
+    /// [`SqliteStore::rollback_rev_gaps`].
+    pub async fn rollback_rev_gaps(&self) -> Result<Vec<(Revision, Revision)>, RecordError> {
+        self.read(|store| store.rollback_rev_gaps()).await
     }
 
     /// Reads the record. The closure runs on a connection of its own, inside
@@ -2158,6 +2187,14 @@ fn run(
                 let began = Instant::now();
                 write(&store);
                 say(slow_job("maintain", began.elapsed(), ""));
+            }
+            // As a maintenance write: dropped while frozen.
+            Next::Other(Job::RevGap(_)) if frozen.load(std::sync::atomic::Ordering::SeqCst) => {}
+            Next::Other(Job::RevGap(gap)) => {
+                let noted = store.record_rollback_rev_gap(&gap.rollback_id, gap.restored_rev, gap.floor_rev, gap.at).map_err(|err| err.to_string());
+                // Before it is answered, so its caller reads it moved.
+                revision.send_replace(store.revision());
+                let _ = gap.done.send(noted);
             }
             // Opened by a tick of its own, as any tick runs: after what
             // waits already, never frozen or demoted.
@@ -2971,6 +3008,7 @@ mod tests {
                 Next::Apply(batch) => batch.iter().map(|(command, ..)| command.id.to_string()).collect::<Vec<_>>().join("+"),
                 Next::Other(Job::Tick) => "tick".into(),
                 Next::Other(Job::Maintain(_)) => "maintain".into(),
+                Next::Other(Job::RevGap(_)) => "rev gap".into(),
                 Next::Other(Job::Barrier(_)) => "barrier".into(),
                 Next::Other(Job::Apply(..)) => "apply alone".into(),
                 Next::Other(Job::Prepared(..)) => "prepared".into(),

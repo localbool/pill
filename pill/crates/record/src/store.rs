@@ -674,7 +674,9 @@ fn may_expect_row(actor: &Actor, row: &RowRef) -> bool {
     row.kind != RowKind::ComposerDraft || matches!(actor, Actor::Member { member } if composer_draft_is_of(&row.id, member))
 }
 
-/// The last revision and the last event's number in the history.
+/// The last revision and the last event's number in the history. The
+/// revision is never below the floor a rollback of the record left
+/// ([`SqliteStore::record_rollback_rev_gap`]), though no event is at it yet.
 fn last(conn: &Connection) -> Result<(Revision, u64), StoreError> {
     // Two lookups, each from the end of an index. Asked for together they
     // would read the whole history.
@@ -684,7 +686,23 @@ fn last(conn: &Connection) -> Result<(Revision, u64), StoreError> {
     let seq: i64 = conn.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
         row.get(0)
     })?;
-    Ok((Revision(rev as u64), seq as u64))
+    let floor: i64 = with_rollback_gaps(conn.prepare_cached("SELECT COALESCE(MAX(floor_rev), 0) FROM rollback_rev_gaps").and_then(|mut stmt| stmt.query_row([], |row| row.get(0))))?.unwrap_or(0);
+    Ok((Revision(rev.max(floor) as u64), seq as u64))
+}
+
+/// A row of `rollback_rev_gaps`, its `restored_rev` and `floor_rev` read.
+fn rev_gap(row: &rusqlite::Row<'_>) -> rusqlite::Result<(Revision, Revision)> {
+    Ok((Revision(row.get::<_, i64>(0)? as u64), Revision(row.get::<_, i64>(1)? as u64)))
+}
+
+/// What a read of `rollback_rev_gaps` found; none where the record has no
+/// such table: a reader's connection makes none, and the build that wrote
+/// the record may be one before it.
+fn with_rollback_gaps<T>(read: rusqlite::Result<T>) -> rusqlite::Result<Option<T>> {
+    match read {
+        Err(err) if err.to_string().contains("no such table: rollback_rev_gaps") => Ok(None),
+        read => read.map(Some),
+    }
 }
 
 /// The causes a stale-work wake's message is queued under (HM-16): a
@@ -3534,6 +3552,54 @@ impl SqliteStore {
     pub fn mark_rollback_reconciled(&self, rollback_id: &str, at: Millis) -> Result<(), StoreError> {
         self.conn.execute("INSERT OR IGNORE INTO rollback_reconciled (rollback_id, at) VALUES (?1, ?2)", params![rollback_id, at])?;
         Ok(())
+    }
+
+    /// Notes that the revisions after `restored_rev` and before `floor_rev`
+    /// are dead: given to changes the rollback `rollback_id` undid (or that
+    /// cannot be told from those), so a client that has one holds rows of a
+    /// record that is gone. The record goes on past `floor_rev`: no revision
+    /// up to it is given to a change from here on. Noted again for the same
+    /// rollback, the two only widen. Appends no event. Nothing where no
+    /// revision is dead. Answers the revision the record is at.
+    pub fn record_rollback_rev_gap(&mut self, rollback_id: &str, restored_rev: Revision, floor_rev: Revision, at: Millis) -> Result<Revision, StoreError> {
+        // As they are kept, so that the record is where it will be found when
+        // it is opened again.
+        let kept = |rev: Revision| Revision(cursor(rev.0) as u64);
+        let (restored_rev, floor_rev) = (kept(restored_rev), kept(floor_rev));
+        if floor_rev <= restored_rev {
+            return Ok(self.rev);
+        }
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "INSERT INTO rollback_rev_gaps (rollback_id, restored_rev, floor_rev, at) VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(rollback_id) DO UPDATE SET restored_rev = MIN(restored_rev, excluded.restored_rev), floor_rev = MAX(floor_rev, excluded.floor_rev)",
+            params![rollback_id, cursor(restored_rev.0), cursor(floor_rev.0), at],
+        )?;
+        tx.commit()?;
+        self.rev = self.rev.max(floor_rev);
+        Ok(self.rev)
+    }
+
+    /// The dead revisions noted for the rollback `rollback_id`, as
+    /// [`SqliteStore::rollback_rev_gaps`] gives them; none where none were.
+    pub fn rollback_rev_gap(&self, rollback_id: &str) -> Result<Option<(Revision, Revision)>, StoreError> {
+        let read = || {
+            let mut stmt = self.conn.prepare_cached("SELECT restored_rev, floor_rev FROM rollback_rev_gaps WHERE rollback_id = ?1")?;
+            stmt.query_row([rollback_id], rev_gap).optional()
+        };
+        Ok(with_rollback_gaps(read())?.flatten())
+    }
+
+    /// The dead revisions of every rollback of the record
+    /// ([`SqliteStore::record_rollback_rev_gap`]), each as the revision
+    /// before the first and the one after the last, lowest first.
+    pub fn rollback_rev_gaps(&self) -> Result<Vec<(Revision, Revision)>, StoreError> {
+        let read = || -> rusqlite::Result<Vec<(Revision, Revision)>> {
+            let mut stmt = self.conn.prepare_cached("SELECT restored_rev, floor_rev FROM rollback_rev_gaps WHERE floor_rev > restored_rev ORDER BY restored_rev ASC")?;
+            let gaps = stmt.query_map([], rev_gap)?;
+            gaps.collect()
+        };
+        Ok(with_rollback_gaps(read())?.unwrap_or_default())
     }
 
     /// One message, by its seq.
@@ -8979,6 +9045,92 @@ mod open_threads_tests {
         }
         assert_eq!(store.thread_with_registration(&id(16)).unwrap(), None, "gone");
         assert_eq!(store.thread_with_registration(&id(40)).unwrap(), None, "never held");
+    }
+}
+
+#[cfg(test)]
+mod rollback_rev_gap_tests {
+    use pill_proto::command::ProjectCreate;
+    use pill_proto::{Actor, Command, Envelope, MemberId, Revision};
+    use rusqlite::Connection;
+
+    use super::{RecordStore, SqliteStore, CURRENT_SCHEMA_VERSION};
+
+    fn made(store: &mut SqliteStore, owner: &MemberId, id: &str) -> Revision {
+        let project = ProjectCreate { id: None, name: id.into(), icon: None, description: None, metadata: None, setup_thread: None, rank: None, hive: None, workhorse: None };
+        store.apply(&Envelope::new(id, Actor::Member { member: owner.clone() }, Command::ProjectCreate(project)), 2_000).unwrap().revision
+    }
+
+    /// itm_01MAWPZNZX29RED78E7YS85MGV: the record goes on past the revisions
+    /// a rollback lost, on the connection that writes, on every reader and
+    /// when it is opened again, before any event is written there; noted
+    /// again, the dead ones only widen.
+    #[test]
+    fn the_record_goes_on_past_the_revisions_a_rollback_lost() {
+        let dir = std::env::temp_dir().join(format!("pill-record-rev-gap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "Its owner", 1_000).unwrap();
+        let restored = made(&mut store, &owner, "before");
+        let reader = SqliteStore::open_reader(&path).unwrap();
+        assert_eq!((store.rollback_rev_gaps().unwrap(), store.rollback_rev_gap("r1").unwrap()), (Vec::new(), None));
+
+        // None is dead: nothing is noted.
+        assert_eq!(store.record_rollback_rev_gap("r0", restored, restored, 5).unwrap(), restored);
+        assert!(store.rollback_rev_gaps().unwrap().is_empty());
+
+        let floor = Revision(restored.0 + 51);
+        for _ in 0..2 {
+            assert_eq!(store.record_rollback_rev_gap("r1", restored, floor, 5).unwrap(), floor);
+            for at in [&store, &reader, &SqliteStore::open(&path).unwrap(), &SqliteStore::open_reader(&path).unwrap()] {
+                assert_eq!((at.revision(), at.rollback_rev_gaps().unwrap()), (floor, vec![(restored, floor)]));
+            }
+        }
+        // Said narrower, it is as it was; wider, it is that.
+        store.record_rollback_rev_gap("r1", Revision(restored.0 + 5), Revision(restored.0 + 9), 6).unwrap();
+        assert_eq!((store.revision(), store.rollback_rev_gap("r1").unwrap()), (floor, Some((restored, floor))));
+        assert_eq!(made(&mut store, &owner, "after"), Revision(floor.0 + 1));
+        assert_eq!(reader.revision(), Revision(floor.0 + 1));
+        assert_eq!(store.record_rollback_rev_gap("r1", Revision(1), Revision(floor.0 + 10), 7).unwrap(), Revision(floor.0 + 10));
+        // Another's floor below where the record is moves it nowhere.
+        assert_eq!(store.record_rollback_rev_gap("r2", Revision(2), Revision(4), 8).unwrap(), Revision(floor.0 + 10));
+        assert_eq!(store.rollback_rev_gaps().unwrap(), [(Revision(1), Revision(floor.0 + 10)), (Revision(2), Revision(4))]);
+        assert_eq!(made(&mut store, &owner, "last"), Revision(floor.0 + 11));
+        // One past what the record can keep is the last it can, and the
+        // record is there now as it is when opened again.
+        let last = Revision(i64::MAX as u64);
+        assert_eq!(store.record_rollback_rev_gap("r3", last, Revision(u64::MAX), 9).unwrap(), Revision(floor.0 + 11));
+        assert_eq!(store.record_rollback_rev_gap("r3", floor, Revision(u64::MAX), 9).unwrap(), last);
+        assert_eq!((store.revision(), reader.revision()), (last, last));
+        drop((store, reader));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A record from before the table is read as one never rolled back, and
+    /// gains it as it is opened to write, its schema version as it was.
+    #[test]
+    fn a_record_from_before_the_gaps_is_read_and_gains_them() {
+        let dir = std::env::temp_dir().join(format!("pill-record-rev-gap-before-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("record.db");
+        let mut store = SqliteStore::open(&path).unwrap();
+        let owner = store.init("A workspace", "Its owner", 1_000).unwrap();
+        let at = made(&mut store, &owner, "before");
+        drop(store);
+        Connection::open(&path).unwrap().execute_batch("DROP TABLE rollback_rev_gaps;").unwrap();
+        let reader = SqliteStore::open_reader(&path).unwrap();
+        assert_eq!((reader.revision(), reader.rollback_rev_gaps().unwrap(), reader.rollback_rev_gap("r1").unwrap()), (at, Vec::new(), None));
+
+        let mut store = SqliteStore::open(&path).unwrap();
+        assert_eq!((store.schema_version().unwrap(), store.revision()), (CURRENT_SCHEMA_VERSION, at));
+        crate::schema::verify(&store.conn).unwrap();
+        store.record_rollback_rev_gap("r1", at, Revision(at.0 + 7), 5).unwrap();
+        assert_eq!(reader.revision(), Revision(at.0 + 7));
+        drop((store, reader));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

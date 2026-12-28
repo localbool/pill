@@ -647,6 +647,11 @@ impl Hub {
         // only once nothing refuses the start: a copy a move left is not
         // written. Its notices wait in queues, so before those are looked at.
         rollback::reconcile(&record, transcripts.last_restore(), &config.data, &config.record_path(), shadow).await;
+        // The record may be past the revisions lost with no event at the one
+        // it is at: nothing for the runner to take in, so no lag of its.
+        if !shadow {
+            runner_health.set_seen(record.revision());
+        }
         stages.part("rollback");
         // The hub's tools, every schema made and compacted: pure, and the
         // costliest part of a start's own work (HC-1E: 240-380 ms), and

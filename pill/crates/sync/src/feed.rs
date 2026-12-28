@@ -671,6 +671,7 @@ impl Feed {
     pub async fn start(config: Config, needs: Needs) -> Result<Feed, String> {
         let whole = needs.rows.whole(SyncCollection::ALL.to_vec()).await?;
         let mut mirror = Mirror::new(config.packing, config.markers_kept);
+        mirror.set_rev_gaps(needs.rows.rev_gaps().await?);
         mirror.load(whole.rows, whole.rev);
         let counts = Arc::new(Counts::default());
         let keeping = Keeping {
@@ -1129,6 +1130,11 @@ async fn pump(inner: Arc<Inner>) {
     }
 }
 
+// What `tell_boards` and `tell_deliverables` ask for (`board_touched`,
+// `board_schedules_touched`, `deliverables_touched`) is asked from the
+// copy's own revision before a batch, never from one a client kept: the copy
+// starts past every revision a rollback left dead, so theirs never is one.
+
 /// Tells each client watching a message board that it changed after `at`,
 /// which of its channels, and whether its schedules moved: the board's rows
 /// are in no collection, so no batch carries them. Nothing is read when
@@ -1326,8 +1332,23 @@ pub const BOARD_FRAME_MOST: usize = 256;
 /// not. With `after` alone: the messages after it. Either way past
 /// [`BOARD_FRAME_MOST`] it is a gap. With neither: from now on, from the
 /// board's head as it is now.
+///
+/// A `rev` of a record that is gone ([`rev_is_gone`]) says nothing of what
+/// the client holds: messages the record no longer has, and none of what
+/// their revisions were to say. It is told a gap from past the board's head,
+/// and reads its newest page afresh in place of what it holds: a gap of the
+/// board's own messages it may only fill, and keep the lost ones beside them.
 async fn resume_board(inner: &Inner, conn: &Conn, project: ProjectId, after: Option<u64>, rev: Option<Revision>, n: u64) {
+    let gone = match rev {
+        Some(rev) => rev_is_gone(inner, rev).await,
+        None => false,
+    };
     let read = match (rev, after) {
+        (Some(_), _) if gone => inner.needs.rows.board_after(project.clone(), i64::MAX as u64, 1).await.map(|mut read| {
+            read.msgs.clear();
+            read.more = true;
+            read
+        }),
         (Some(rev), _) => inner.needs.rows.board_changed(project.clone(), rev, BOARD_FRAME_MOST + 1).await,
         (None, Some(after)) => inner.needs.rows.board_after(project.clone(), after, BOARD_FRAME_MOST + 1).await,
         // Nothing past the head: the read gives the head and the revision
@@ -1349,10 +1370,14 @@ async fn resume_board(inner: &Inner, conn: &Conn, project: ProjectId, after: Opt
         let mut board = locked(&conn.board);
         let Some(sub) = board.as_mut().filter(|sub| sub.n == n) else { return };
         sub.rev = Some(read.rev);
-        if after.is_none() && rev.is_none() {
+        if gone || (after.is_none() && rev.is_none()) {
             sub.after = read.head;
         }
-        board_frame_for(inner, sub, &read)
+        let mut pushed = board_frame_for(inner, sub, &read);
+        if let Some(push) = &mut pushed.push {
+            push.afresh = gone;
+        }
+        pushed
     };
     push_board_changes(inner, conn, pushed);
 }
@@ -1362,14 +1387,31 @@ async fn resume_board(inner: &Inner, conn: &Conn, project: ProjectId, after: Opt
 struct BoardPush {
     bytes: Bytes,
     gap: BoardGap,
+    /// What the client holds is of a record that is gone: whatever this is
+    /// collapsed with, the client is to read the board afresh.
+    afresh: bool,
+}
+
+impl BoardPush {
+    /// Where the queue is told this starts. One to be read afresh is told as
+    /// from before every message, so that it is the oldest of any.
+    fn queued_from(&self) -> u64 {
+        if self.afresh { 0 } else { self.gap.from }
+    }
+
+    /// The one gap for this and the queued frames it is collapsed with, the
+    /// oldest of which starts at `oldest` ([`Self::queued_from`]).
+    fn collapsed(&self, oldest: u64) -> BoardGap {
+        let from = if oldest == 0 { self.gap.to + 1 } else { oldest.min(self.gap.from) };
+        BoardGap { from, ..self.gap.clone() }
+    }
 }
 
 /// Queues a board frame, within the client's bound: past it the board's
 /// queued frames are dropped for one gap that spans them.
 fn push_board(inner: &Inner, conn: &Conn, push: BoardPush) {
-    let BoardPush { bytes, gap } = push;
-    let collapsed = |from: u64| inner.frame(&FeedFrame::BoardGap(BoardGap { from: from.min(gap.from), ..gap.clone() }));
-    conn.push_board(bytes, gap.from, collapsed);
+    let collapsed = |oldest: u64| inner.frame(&FeedFrame::BoardGap(push.collapsed(oldest)));
+    conn.push_board(push.bytes.clone(), push.queued_from(), collapsed);
 }
 
 /// What one client is pushed of a board's changes: a frame of those in its
@@ -1414,7 +1456,7 @@ fn board_frame_for(inner: &Inner, sub: &mut BoardSub, read: &crate::needs::Board
         let gap = BoardGap { project: project.clone(), rev: read.rev, from: sub.after + 1, to: newest };
         sub.after = sub.after.max(newest);
         let bytes = inner.frame(&FeedFrame::BoardGap(gap.clone()));
-        return BoardChanges { push: Some(BoardPush { bytes, gap }), tasks: tasks_at(!matches!(sub.scope, BoardScope::All)) };
+        return BoardChanges { push: Some(BoardPush { bytes, gap, afresh: false }), tasks: tasks_at(!matches!(sub.scope, BoardScope::All)) };
     }
     let (inside, outside): (Vec<&BoardPost>, Vec<&BoardPost>) = read.msgs.iter().partition(|m| sub.scope.covers(&m.path));
     let tasks = tasks_at(outside.iter().any(|m| m.task.is_some() || matches!(m.kind, BoardPostKind::Notice)));
@@ -1428,7 +1470,7 @@ fn board_frame_for(inner: &Inner, sub: &mut BoardSub, read: &crate::needs::Board
     let (from, to) = (msgs.iter().map(|m| m.seq).min().unwrap_or(0), msgs.iter().map(|m| m.seq).max().unwrap_or(0));
     let gap = BoardGap { project: project.clone(), rev: read.rev, from: was + 1, to: sub.after };
     let bytes = inner.frame(&FeedFrame::BoardFrame(BoardFrame { project, rev: read.rev, from, to, msgs }));
-    BoardChanges { push: Some(BoardPush { bytes, gap }), tasks }
+    BoardChanges { push: Some(BoardPush { bytes, gap, afresh: false }), tasks }
 }
 
 /// Pushes each board on screen what changed on it, gathered for
@@ -1492,7 +1534,12 @@ async fn board_frames(inner: Arc<Inner>) {
 /// Waits until the feed's copy is at `rev` or later. False if it is not
 /// within `within`.
 async fn copy_reaches(inner: &Inner, rev: Revision, within: Duration) -> bool {
-    let mut at = inner.mirror_rev.subscribe();
+    reaches(inner.mirror_rev.subscribe(), rev, within).await
+}
+
+/// Waits until what `at` follows is at `rev` or later. False if it is not
+/// within `within`.
+async fn reaches(mut at: watch::Receiver<Revision>, rev: Revision, within: Duration) -> bool {
     let reached = async {
         loop {
             if *at.borrow_and_update() >= rev {
@@ -1504,6 +1551,24 @@ async fn copy_reaches(inner: &Inner, rev: Revision, within: Duration) -> bool {
         }
     };
     tokio::time::timeout(within, reached).await.unwrap_or(false)
+}
+
+/// How long a client ahead of the feed's copy, or of the record as it is
+/// followed, waits for it to get there: the copy may be a batch behind the
+/// record.
+const AHEAD_WAIT: Duration = Duration::from_secs(1);
+
+/// Whether a revision a client kept is of a record that is gone: a rollback
+/// left it dead, or the record is not there. The record is asked, never the
+/// feed's copy alone: a client may have read the record itself a moment ago,
+/// and the copy may be any time behind it. So may the revision followed be,
+/// but by no more than a commit being told.
+async fn rev_is_gone(inner: &Inner, rev: Revision) -> bool {
+    let (invalid, dead) = {
+        let mirror = locked(&inner.mirror);
+        (mirror.rev_invalid(rev), mirror.rev_is_dead(rev))
+    };
+    invalid && (dead || !reaches(inner.needs.rows.follow(), rev, AHEAD_WAIT).await)
 }
 
 /// Changes as they are sent, in JSON.
@@ -1664,14 +1729,20 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
         conn.push_kept(inner.frame(&FeedFrame::Behind(Behind { from })));
     }
 
-    let mut plan = locked(&inner.mirror).plan(&have);
+    let (mut plan, copy_rev) = {
+        let mirror = locked(&inner.mirror);
+        (mirror.plan(&have), mirror.rev)
+    };
     // A client ahead of the copy: the copy may be a batch behind the
     // record. If it stays behind, the client holds rows of a record that
-    // is gone, and takes everything afresh.
+    // is gone, and takes everything afresh; so does one at a revision a
+    // rollback left dead, which nothing is waited for.
     if plan.contains(&Tier::Ahead) {
         let most = have.core.max(have.open).max(have.threads);
-        copy_reaches(&inner, most, Duration::from_secs(1)).await;
-        plan = locked(&inner.mirror).plan(&have);
+        if most > copy_rev {
+            copy_reaches(&inner, most, AHEAD_WAIT).await;
+            plan = locked(&inner.mirror).plan(&have);
+        }
         for collection in SyncCollection::ALL {
             if plan[index(collection)] == Tier::Ahead {
                 have.set(collection, Revision::ZERO);
@@ -3312,13 +3383,17 @@ impl Binary {
 /// plain (bytes already packed) goes plain there too.
 async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetRequest, binary: Binary, slow: Option<Packing>) -> Bytes {
     let frame = match get.what {
-        Wanted::ClosedItems { project, since } => match inner.needs.rows.closed_items(project, since).await {
-            Ok(whole) => {
-                let rows: Vec<AnyRow> = whole.rows;
-                FeedFrame::Got(Got { req: get.req, rev: whole.rev, rows })
+        Wanted::ClosedItems { project, since } => {
+            // From a revision of a record that is gone: every one of them.
+            let since = if rev_is_gone(inner, since).await { Revision::ZERO } else { since };
+            match inner.needs.rows.closed_items(project, since).await {
+                Ok(whole) => {
+                    let rows: Vec<AnyRow> = whole.rows;
+                    FeedFrame::Got(Got { req: get.req, rev: whole.rev, rows })
+                }
+                Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
             }
-            Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
-        },
+        }
         Wanted::Unknown => FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "this hub does not know what was asked for".into() }),
         Wanted::Settings => {
             let mut list = pill_proto::settings_json();
@@ -5117,5 +5192,38 @@ mod handshake_tests {
         task.await.unwrap();
         assert_eq!(noted(), (0, 0));
         feed.stop();
+    }
+}
+
+#[cfg(test)]
+mod board_afresh {
+    use super::*;
+
+    /// A client told to read a board afresh is told so still where its queue
+    /// is full and the board's frames are collapsed into one gap: those that
+    /// came before, those that come after, and each time again.
+    #[test]
+    fn a_board_to_be_read_afresh_is_so_whatever_it_is_collapsed_with() {
+        let project = ProjectId::parse("prj_01JD0000000000000000000001").unwrap();
+        let push = |from: u64, to: u64, afresh: bool| BoardPush { bytes: Bytes::new(), gap: BoardGap { project: project.clone(), rev: Revision(to), from, to }, afresh };
+        let told = |pushes: &[BoardPush]| {
+            let conn = Conn::new(1, MemberId::parse("mem_01JD0000000000000000000011").unwrap(), None, Limits { frames: 1, bytes: 1 << 20, held: 16, low: 0 });
+            let mut last = None;
+            for push in pushes {
+                conn.push_board(push.bytes.clone(), push.queued_from(), |oldest| {
+                    let gap = push.collapsed(oldest);
+                    last = Some((gap.from, gap.to));
+                    Bytes::new()
+                });
+            }
+            last
+        };
+        // Alone it is sent as it is, and frames of no lost record collapse
+        // as ever: from the oldest.
+        assert_eq!(told(&[push(6, 5, true)]), None);
+        assert_eq!(told(&[push(3, 4, false), push(5, 9, false)]), Some((3, 9)));
+        assert_eq!(told(&[push(6, 5, true), push(6, 8, false)]), Some((9, 8)));
+        assert_eq!(told(&[push(3, 4, false), push(6, 5, true)]), Some((6, 5)));
+        assert_eq!(told(&[push(6, 5, true), push(6, 8, false), push(9, 12, false)]), Some((13, 12)));
     }
 }

@@ -36,6 +36,7 @@ use pill_proto::{
 use pill_proto::ids::{ContactId, RoleId, RoutineId};
 
 use crate::codec::{pack, Packing};
+use crate::needs::RevGap;
 
 /// The place of a collection in the copy.
 pub(crate) fn index(collection: SyncCollection) -> usize {
@@ -525,12 +526,16 @@ pub(crate) enum Tier {
     /// The client is behind what the copy knows of rows that left: the
     /// record is asked.
     Store,
-    /// The client says it is ahead of the copy.
+    /// The client says it is ahead of the copy, or at a revision a rollback
+    /// of the record left dead ([`RevGap`]).
     Ahead,
 }
 
 pub(crate) struct Mirror {
     pub rev: Revision,
+    /// The revisions no client can be brought up to date from
+    /// ([`crate::needs::Rows::rev_gaps`]).
+    rev_gaps: Vec<RevGap>,
     collections: [Collection; 3],
     /// The most markers of rows that left kept for each collection.
     tombs_most: usize,
@@ -650,6 +655,7 @@ impl Mirror {
     pub(crate) fn new(packing: Packing, tombs_most: usize) -> Mirror {
         Mirror {
             rev: Revision::ZERO,
+            rev_gaps: Vec::new(),
             collections: Default::default(),
             tombs_most: tombs_most.max(1),
             stamped: 0,
@@ -672,6 +678,23 @@ impl Mirror {
             access_request_threads: HashMap::new(),
             drafts: BTreeSet::new(),
         }
+    }
+
+    /// The revisions rollbacks left dead. The copy taken afresh keeps them.
+    pub(crate) fn set_rev_gaps(&mut self, gaps: Vec<RevGap>) {
+        self.rev_gaps = gaps;
+    }
+
+    /// Whether a rollback left `rev` dead: what changed after it says nothing
+    /// of the rows a client that has it holds.
+    pub(crate) fn rev_is_dead(&self, rev: Revision) -> bool {
+        self.rev_gaps.iter().any(|gap| gap.contains(rev))
+    }
+
+    /// Whether no client can be brought up to date from `rev`: the copy is
+    /// not there yet, or it is dead.
+    pub(crate) fn rev_invalid(&self, rev: Revision) -> bool {
+        rev > self.rev || self.rev_is_dead(rev)
     }
 
     /// Takes every row afresh, as of `rev`.
@@ -1030,7 +1053,7 @@ impl Mirror {
             let rev = have.of(collection);
             plan[n] = if rev == Revision::ZERO {
                 Tier::Whole
-            } else if rev > self.rev {
+            } else if self.rev_invalid(rev) {
                 Tier::Ahead
             } else if rev >= self.collections[n].floor {
                 Tier::Memory
@@ -1043,7 +1066,7 @@ impl Mirror {
 
     /// Whether what left collection `n` after `rev` is known here.
     pub(crate) fn knows_since(&self, n: usize, rev: Revision) -> bool {
-        rev >= self.collections[n].floor && rev <= self.rev
+        rev >= self.collections[n].floor && !self.rev_invalid(rev)
     }
 
     /// Whether the copy holds a row only `member`'s screens are given: theirs
@@ -3185,6 +3208,40 @@ mod tests {
         assert_eq!(mirror.plan(&have(12))[2], Tier::Memory);
         assert_eq!(mirror.plan(&have(11))[0], Tier::Memory);
         assert_eq!(mirror.delta(2, &anyone(), Revision(12), false).len(), 2);
+    }
+
+    /// A client at a revision a rollback left dead holds rows of a record
+    /// that is gone, however far the record has gone on since; one at either
+    /// end of the gap does not.
+    #[test]
+    fn a_client_at_a_revision_a_rollback_left_dead_is_never_sent_changes() {
+        let have = |rev: u64| Have::all(Revision(rev));
+        // Started before anything was written past the floor, and since.
+        for at in [151, 400] {
+            let mut mirror = Mirror::new(Packing::default(), 100);
+            mirror.set_rev_gaps(vec![RevGap { restored: Revision(100), floor: Revision(151) }, RevGap { restored: Revision(20), floor: Revision(31) }]);
+            mirror.load(Vec::new(), Revision(at));
+            for dead in [21, 30, 101, 130, 150] {
+                assert_eq!(mirror.plan(&have(dead)), [Tier::Ahead; 3], "{dead} at {at}");
+                assert!(mirror.rev_invalid(Revision(dead)));
+            }
+            for good in [1, 20, 31, 100] {
+                assert_eq!(mirror.plan(&have(good)), [Tier::Store; 3], "{good} at {at}");
+            }
+            assert_eq!(mirror.plan(&have(151)), [if at == 151 { Tier::Memory } else { Tier::Store }; 3]);
+            assert_eq!(mirror.plan(&have(0)), [Tier::Whole; 3]);
+            assert_eq!(mirror.plan(&have(at + 1)), [Tier::Ahead; 3]);
+        }
+
+        // What left is remembered from before the gap: still not from in it.
+        let mut mirror = Mirror::new(Packing::default(), 100);
+        mirror.load(Vec::new(), Revision(100));
+        mirror.set_rev_gaps(vec![RevGap { restored: Revision(100), floor: Revision(151) }]);
+        mirror.apply(Vec::new(), Revision(200));
+        assert_eq!([100, 101, 150, 151, 200, 201].map(|rev| mirror.knows_since(0, Revision(rev))), [true, false, false, true, true, false]);
+        assert_eq!([100, 101, 150, 151].map(|rev| mirror.plan(&have(rev))[0]), [Tier::Memory, Tier::Ahead, Tier::Ahead, Tier::Memory]);
+        // One collection alone at a dead revision: that one.
+        assert_eq!(mirror.plan(&Have { core: Revision(160), open: Revision(120), threads: Revision(90) }), [Tier::Memory, Tier::Ahead, Tier::Store]);
     }
 
     /// Notices are read by the member's `needs_you` mark alone: a stale
