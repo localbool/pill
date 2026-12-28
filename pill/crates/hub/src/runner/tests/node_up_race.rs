@@ -690,6 +690,53 @@ async fn a_stop_kept_for_a_turn_begun_as_its_node_up_waits_is_never_dropped() {
     world.end().await;
 }
 
+/// A turn its node took on the line before, and ran while it was away: its
+/// hello names none live, and the turn's start, said right behind it, is
+/// written before the runner takes the `NodeUp`. That hello says nothing of
+/// it: it is never cut, stopped nor handed again, and ends as it did. One
+/// that was open as the node came back without it is cut as ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_turn_run_while_its_node_was_away_is_not_cut_for_a_hello_from_before_its_start() {
+    for (name, open_before) in [("ran-away", false), ("lost-away", true)] {
+        let world = World::start(name).await;
+        let (mut old, go) = world.dial_into_the_window(READS).await;
+        world.up(&go).await;
+        world.send().await;
+        let turn = old.made_and_handed().await;
+        old.applied(&turn.id).await;
+        if open_before {
+            old.begin(&turn, 1).await;
+            world.shows_open(true).await;
+        }
+        world.hub.settle().await;
+        let (mut line, go) = world.dial_into_the_window(READS).await;
+        // Its frames are read once its `NodeUp` is said to the runner, which
+        // takes it only after the turn shows open.
+        let held = world.hub.pause_runner().await;
+        go.notify_one();
+        if !open_before {
+            line.piece(1, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None })).await;
+            world.shows_open(true).await;
+        }
+        // Said to the runner by now, whichever it is.
+        tokio::time::sleep(A_WHILE).await;
+        drop(held);
+        if open_before {
+            assert!(matches!(line.next(SOON).await, Some(HubFrame::Interrupt(_))), "{name}: stopped there");
+            assert_ne!(world.hub.transcripts.view(&world.thread).unwrap().cut_seq, 0, "{name}");
+        } else {
+            line.hears_no_more().await;
+            assert_eq!(world.hub.transcripts.view(&world.thread).unwrap().cut_seq, 0, "{name}");
+            line.piece(2, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })).await;
+            world.row_is("its turn over", |row| row.last_turn.is_some() && row.turn.is_none()).await;
+            let last = world.row().await.last_turn.unwrap();
+            assert_eq!(last.how, HowEnded::Completed, "{name}: {last:?}");
+            line.hears_no_more().await;
+        }
+        world.end().await;
+    }
+}
+
 /// A steer answered on the line before once the new one is put, its `NodeUp`
 /// still to come, and another kept behind it: that answer never lets the
 /// second out on the new line ahead of its `NodeUp`. The turn live there, it

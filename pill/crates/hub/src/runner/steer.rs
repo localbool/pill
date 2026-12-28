@@ -2005,7 +2005,10 @@ impl Runner {
     ///
     /// `conn` is the connection the node said `live` on: a turn handed on
     /// that same connection was handed after it said so, and is never cut
-    /// for not being among it ([`cut_on_settle`]). Each turn cut is stopped
+    /// for not being among it ([`cut_on_settle`]). Nor is one whose start
+    /// came on it since (`open`: what was open there as it was welcomed): a
+    /// turn the node ran while it was away, its end on its way behind its
+    /// start. Each turn cut is stopped
     /// on the node at once (`interrupt:{thread}:away:{started}`, the same
     /// id a later hand-off sends), never left running there unowned until
     /// the thread is next handed something.
@@ -2014,7 +2017,7 @@ impl Runner {
     /// record's, standalone or with one waiting behind it: let go of on its
     /// own, first ([`Runner::compaction_lost`]), never cut as one. The turn
     /// waiting runs its message with the reconcile that follows.
-    pub(super) async fn settle(&mut self, node: &NodeId, conn: u64, live: &[ThreadId]) {
+    pub(super) async fn settle(&mut self, node: &NodeId, conn: u64, live: &[ThreadId], open: &HashMap<ThreadId, u64>) {
         for (thread, view) in self.transcripts.threads_on(node) {
             let handed_here = self.handed.get(&thread).is_some_and(|(to, on, _, _)| to == node && *on == conn);
             if !live.contains(&thread) && !handed_here {
@@ -2023,7 +2026,7 @@ impl Runner {
         }
         // Taken up again in Ranked Outcomes order, spread apart, so a node
         // or host that came back never starts every harness at once (HC-R2).
-        let gone: Vec<(ThreadId, ThreadView)> = self.transcripts.threads_on(node).into_iter().filter(|(thread, view)| cut_on_settle(view, thread, live, self.handed.get(thread), node, conn)).collect();
+        let gone: Vec<(ThreadId, ThreadView)> = self.transcripts.threads_on(node).into_iter().filter(|(thread, view)| cut_on_settle(view, thread, live, open.get(thread).copied(), self.handed.get(thread), node, conn)).collect();
         let order = self.in_recovery_order(gone.iter().map(|(thread, _)| thread.clone()).collect()).await;
         let mut taken_up = 0;
         for thread in order {
@@ -2434,10 +2437,13 @@ impl Runner {
 
 /// [`Runner::settle`]'s rule for one turn on the node that came back on
 /// connection `conn` saying `live`: cut when it is open there, not cut
-/// already, not among `live`, and not handed on that same connection
-/// (`handed`, [`Runner::handed`]): a turn handed after the node said what
-/// is live is never cut for not being among it. One handed on an earlier
-/// connection, or whose hand-off was let go, is cut.
-pub(super) fn cut_on_settle(view: &ThreadView, thread: &ThreadId, live: &[ThreadId], handed: Option<&(NodeId, u64, String, Option<String>)>, node: &NodeId, conn: u64) -> bool {
-    view.turn_open && view.cut_seq == 0 && !live.contains(thread) && !handed.is_some_and(|(to, on, _, _)| to == node && *on == conn)
+/// already, not among `live`, was open as the node said so (`taken`: the last
+/// piece the hub had of the thread then, none where none was open), and not
+/// handed on that same connection (`handed`, [`Runner::handed`]): a turn
+/// begun, or handed, after the node said what is live is never cut for not
+/// being among it. One handed on an earlier connection, or whose hand-off was
+/// let go, is cut.
+pub(super) fn cut_on_settle(view: &ThreadView, thread: &ThreadId, live: &[ThreadId], taken: Option<u64>, handed: Option<&(NodeId, u64, String, Option<String>)>, node: &NodeId, conn: u64) -> bool {
+    let was_open = taken.is_some_and(|taken| view.started_seq <= taken);
+    view.turn_open && was_open && view.cut_seq == 0 && !live.contains(thread) && !handed.is_some_and(|(to, on, _, _)| to == node && *on == conn)
 }

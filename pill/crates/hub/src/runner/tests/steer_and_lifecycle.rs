@@ -3745,7 +3745,7 @@ impl Orphaned {
     /// The node says hello on connection `conn`: what that one is sent.
     fn connects(&self, conn: u64) -> Heard {
         let heard = self.opens(conn);
-        self.tell(Msg::NodeUp { node: self.node.clone(), conn, live: Some(Vec::new()), speaks: Self::speaks(), await_word_conn: None });
+        self.tell(Msg::NodeUp { node: self.node.clone(), conn, live: Some(Vec::new()), open: self.hub.transcripts.may_be_open_on(&self.node), speaks: Self::speaks(), await_word_conn: None });
         heard
     }
 
@@ -4289,15 +4289,19 @@ fn a_turn_handed_on_the_connection_a_node_came_back_on_is_never_settled_as_cut()
     let open = ThreadView { turn_open: true, started_seq: 4, last_seq: 6, ..ThreadView::default() };
     let handed = |to: &NodeId, on: u64| (to.clone(), on, "m1".to_owned(), Some("turn-1".to_owned()));
     // Handed on this connection: the node said what is live before it.
-    assert!(!cut_on_settle(&open, &thread, &[], Some(&handed(&node, 7)), &node, 7), "handed on (node, conn): never cut");
+    assert!(!cut_on_settle(&open, &thread, &[], Some(6), Some(&handed(&node, 7)), &node, 7), "handed on (node, conn): never cut");
     // Handed on the connection before: the node came back without it.
-    assert!(cut_on_settle(&open, &thread, &[], Some(&handed(&node, 6)), &node, 7), "handed on an older connection: cut");
-    assert!(cut_on_settle(&open, &thread, &[], Some(&handed(&other, 7)), &node, 7), "handed to another node: cut");
-    assert!(cut_on_settle(&open, &thread, &[], None, &node, 7), "its hand-off let go: cut");
+    assert!(cut_on_settle(&open, &thread, &[], Some(6), Some(&handed(&node, 6)), &node, 7), "handed on an older connection: cut");
+    assert!(cut_on_settle(&open, &thread, &[], Some(6), Some(&handed(&other, 7)), &node, 7), "handed to another node: cut");
+    assert!(cut_on_settle(&open, &thread, &[], Some(6), None, &node, 7), "its hand-off let go: cut");
     // Never cut whatever was handed: named live, not open, or cut already.
-    assert!(!cut_on_settle(&open, &thread, std::slice::from_ref(&thread), Some(&handed(&node, 6)), &node, 7), "named live");
-    assert!(!cut_on_settle(&ThreadView { turn_open: false, ..open.clone() }, &thread, &[], None, &node, 7), "no turn open");
-    assert!(!cut_on_settle(&ThreadView { cut_seq: 4, ..open.clone() }, &thread, &[], None, &node, 7), "cut already");
+    assert!(!cut_on_settle(&open, &thread, std::slice::from_ref(&thread), Some(6), Some(&handed(&node, 6)), &node, 7), "named live");
+    assert!(!cut_on_settle(&ThreadView { turn_open: false, ..open.clone() }, &thread, &[], Some(6), None, &node, 7), "no turn open");
+    assert!(!cut_on_settle(&ThreadView { cut_seq: 4, ..open.clone() }, &thread, &[], Some(6), None, &node, 7), "cut already");
+    // Begun since the node said what is live: it said nothing of it.
+    assert!(!cut_on_settle(&open, &thread, &[], None, Some(&handed(&node, 6)), &node, 7), "none was open then");
+    assert!(!cut_on_settle(&open, &thread, &[], Some(3), Some(&handed(&node, 6)), &node, 7), "another was, before it");
+    assert!(cut_on_settle(&open, &thread, &[], Some(4), Some(&handed(&node, 6)), &node, 7), "its start was the last heard");
 }
 
 /// A node's `NodeUp` for a connection a newer one replaced is passed over:

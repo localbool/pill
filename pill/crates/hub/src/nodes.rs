@@ -3755,7 +3755,7 @@ impl Inner {
             let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let up = self.outbox.connection(&node) == Some(conn);
             if up {
-                let _ = self.runner.send(Msg::NodeUp { node: node.clone(), conn, live, speaks, await_word_conn: awaited.then_some(conn) });
+                let _ = self.runner.send(Msg::NodeUp { node: node.clone(), conn, live, open: self.transcripts.may_be_open_on(&node), speaks, await_word_conn: awaited.then_some(conn) });
             } else {
                 self.undo_overtaken_link_up(&node);
             }
@@ -4239,7 +4239,7 @@ impl Inner {
             let _noting = self.noting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             let up = self.outbox.connection(&link) == Some(conn);
             if up {
-                let _ = self.runner.send(Msg::NodeUp { node: link.clone(), conn, live, speaks, await_word_conn: awaited.then_some(conn) });
+                let _ = self.runner.send(Msg::NodeUp { node: link.clone(), conn, live, open: self.transcripts.may_be_open_on(&link), speaks, await_word_conn: awaited.then_some(conn) });
             } else if present {
                 self.undo_overtaken_link_up(&link);
             }

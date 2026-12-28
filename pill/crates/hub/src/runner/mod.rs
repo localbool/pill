@@ -288,7 +288,10 @@ pub enum Msg {
     /// `conn`: the connection it was welcomed on, what it says is live is
     /// kept against ([`Runner::back_live`]), never whichever it has by the
     /// time this is read.
-    NodeUp { node: NodeId, conn: u64, live: Option<Vec<ThreadId>>, speaks: Speaks, await_word_conn: Option<u64> },
+    /// `open`: the turns the hub had open there as it was welcomed
+    /// ([`Transcripts::may_be_open_on`]), before any frame of `conn` was read:
+    /// what it says is live says nothing of one begun since.
+    NodeUp { node: NodeId, conn: u64, live: Option<Vec<ThreadId>>, open: HashMap<ThreadId, u64>, speaks: Speaks, await_word_conn: Option<u64> },
     NodeDown { node: NodeId, at: Millis },
     /// A thread's draining slot on `node` is done, lost, or kept as the
     /// foreground after a handoff it refused (NH-3).
@@ -1939,7 +1942,7 @@ impl Runner {
                 Msg::NodeUp { node, conn, .. } if superseded_node_up(self.outbox.connection(&node), conn) => {
                     eprintln!("pill-hub: node {node}'s connection {conn} was replaced before it was taken up: its NodeUp is passed over");
                 }
-                Msg::NodeUp { node, conn, live, speaks, await_word_conn } => {
+                Msg::NodeUp { node, conn, live, open, speaks, await_word_conn } => {
                     self.up_on.insert(node.clone(), conn);
                     // What an earlier connection's sweep still reads is
                     // this one's to look at, once its threads are.
@@ -2046,10 +2049,11 @@ impl Runner {
                     // is live: one it no longer has was cut. One handed on
                     // this very connection (after it was put in the outbox,
                     // before this was taken) is not among what it said, and
-                    // is never cut for it.
+                    // is never cut for it; nor is one it ran while it was
+                    // away and has said the start of since.
                     let mut sub = health.enter("msg:node_up:settle", None);
                     if let Some(live) = &live {
-                        built_on_heap(|| self.settle(&node, conn, live)).await;
+                        built_on_heap(|| self.settle(&node, conn, live, &open)).await;
                     } else {
                         built_on_heap(|| self.recover_pending(&node, 0)).await;
                     }

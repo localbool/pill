@@ -4263,6 +4263,15 @@ impl Transcripts {
             .collect()
     }
 
+    /// The threads on `node` with a turn open, or a piece taken and not yet
+    /// written that may open one: each with the last piece taken of it. A
+    /// turn found open there later began after this where its thread is not
+    /// among them, or where the piece that marks its start is after that one.
+    pub fn may_be_open_on(&self, node: &NodeId) -> HashMap<ThreadId, u64> {
+        let threads = self.inner.shared.threads();
+        threads.iter().filter(|(_, mem)| (mem.view.turn_open || mem.taken > mem.view.last_seq) && mem.view.held_by(node)).map(|(thread, mem)| (thread.clone(), mem.taken)).collect()
+    }
+
     /// Every thread with a turn to take up again (HC-R2,
     /// [`ThreadView::pending_recovery`]), and that turn.
     pub fn pending_recoveries(&self) -> Vec<(ThreadId, PendingRecovery)> {
