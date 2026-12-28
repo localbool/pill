@@ -233,13 +233,13 @@ test("top bar: the palette kept is the ground from the first word said, to the p
     said.length = 0;
     // Pill Default says no ground to the phone's app, which then forgets the palette's.
     T.setGrounds(null);
-    assert.deepEqual(said, [["native", "ink", false], ["desktop", "dark", "#121311"]]);
+    assert.deepEqual(said, [["native", "ink", false, undefined, undefined], ["desktop", "dark", "#121311"]]);
     // A hub known not to offer the choices, an accent alone, a snapshot of another shape: Pill Default's.
     for (const kept of [{ ...snapshot(DUSK.ink, DUSK.paper), "pill.appearance.off": "1" }, snapshot(undefined, undefined), snapshot("red", DUSK.paper), { "pill.appearance.boot": "{" }, { "pill.appearance.boot": "null" }]) {
       said.length = 0;
       page({ real: true, kept });
       await load("theme", NATIVE);
-      assert.deepEqual(said, [["native", "ink", false], ["desktop", "dark", "#121311"]], JSON.stringify(kept));
+      assert.deepEqual(said, [["native", "ink", false, undefined, undefined], ["desktop", "dark", "#121311"]], JSON.stringify(kept));
     }
   } finally {
     delete globalThis.__plat;

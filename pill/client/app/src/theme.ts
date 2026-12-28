@@ -57,7 +57,7 @@ function syncNative(m: Mode) {
   if (!isConnectOnly()) return;
   const follows = followsSystem();
   void getPlatform()
-    .appearance?.setMode(m, follows, ...(grounds ? ([grounds[m], grounds] as const) : []))
+    .appearance?.setMode(m, follows, grounds?.[m], grounds ?? undefined)
     .then(() => {
       // iOS unpinning its style may change the device's scheme with no `change`: a picker's System reads it either way.
       syncDeviceMode();
