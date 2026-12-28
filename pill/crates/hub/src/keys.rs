@@ -1142,6 +1142,16 @@ impl Keys {
             .flatten()
     }
 
+    /// Who made the link of an intake token's digest, while it is good (a
+    /// thread, or the member): as [`Keys::put_intake_token`] was told.
+    pub(crate) fn intake_minter(&self, digest: &str, now: Millis) -> Option<String> {
+        self.conn()
+            .query_row("SELECT minter FROM secret_intake_token WHERE digest = ?1 AND expires_at > ?2", params![digest, now], |row| row.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     /// Spends an intake token, once: its spec when it was good and is
     /// spent now, none when it was spent, lapsed or never made. Two submits
     /// at once spend it once.

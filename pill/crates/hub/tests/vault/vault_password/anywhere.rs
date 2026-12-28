@@ -829,6 +829,404 @@ async fn each_unlock_of_an_ask_follows_its_own_item_put_back_too() {
     h.hub.stop().await;
 }
 
+/// An unlock link made before its item was saved as another kind shows it as
+/// it is now: its kind, label and card, and the use a yes is of. A wrong
+/// password's answer and the unlock's own say the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_unlock_link_shows_its_item_as_it_is_now() {
+    let h = start_hub("va-link-kind").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let (_, token) = h.enable().await;
+    let mut agent = h.thread(&thread);
+    let save = |name: &str, kind: &str, label: &str, value: &str| json!({ "name": name, "kind": kind, "label": label, "value": value, "replace": true, "settings_token": token });
+
+    let key = unlock_link(&mut agent, "DEPLOY_KEY", "secret_env");
+    assert_eq!(link_shows(&h, &key).await, (SecretKind::ApiKey, Some("The api_key".into()), None, Some("secret_env")));
+    h.send("secret.save", save("DEPLOY_KEY", "generic", "The deploy key", API_KEY)).await.expect("another kind");
+    let now = (SecretKind::Generic, Some("The deploy key".to_owned()), None, Some("secret_env"));
+    assert_eq!(link_shows(&h, &key).await, now);
+    let wrong = h.answer(submit(&key, "a wrong password")).await.spec.expect("good for its other tries");
+    assert_eq!((wrong.secret_kind, wrong.label.as_deref(), wrong.attempts_remaining), (SecretKind::Generic, Some("The deploy key"), Some(2)));
+    let kept = h.answer(submit(&key, PASSWORD)).await.kept.expect("unlocked");
+    assert_eq!((kept.kind, kept.label.as_deref()), (SecretKind::Generic, Some("The deploy key")));
+
+    // Asked for its kind's own use: that of the kind it is now.
+    let card = unlock_link(&mut agent, "TRAVEL_CARD", "use");
+    assert_eq!(link_shows(&h, &card).await, (SecretKind::Card, Some("The card".into()), Some("Visa 4242".into()), Some("card_fill")));
+    h.send("secret.save", save("TRAVEL_CARD", "totp", "The code", SEED)).await.expect("another kind");
+    assert_eq!(link_shows(&h, &card).await, (SecretKind::Totp, Some("The code".into()), None, Some("totp")));
+
+    // Asked for a use its kind has no more: shown as it is, and refused.
+    let code = unlock_link(&mut agent, "OPS_TOTP", "totp");
+    h.send("secret.save", save("OPS_TOTP", "generic", "Not a code", API_KEY)).await.expect("another kind");
+    assert_eq!(link_shows(&h, &code).await, (SecretKind::Generic, Some("Not a code".into()), None, Some("totp")));
+    let refused = h.answer(submit(&code, PASSWORD)).await.error.expect("refused");
+    assert!(refused.contains("has no `totp` use"), "{refused}");
+    h.hub.stop().await;
+}
+
+/// Its asker has the link too: one whose item is no longer the asker's to
+/// know of (given to another project, hidden from projects' lists, let go,
+/// or let go and another kept under its name elsewhere) is refused, however
+/// it is sent, in the same words for each. Within reach again, its item is
+/// shown as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_unlock_link_never_tells_of_an_item_its_asker_may_not_know_of() {
+    const KEYS: [&str; 3] = ["GIVEN_KEY", "REMADE_KEY", "GONE_KEY"];
+    let h = start_hub("va-link-walls").await;
+    let assistant = assistant_thread(&h);
+    let (_, thread) = h.project_and_thread();
+    for name in KEYS {
+        h.send("secret.save", json!({ "name": name, "kind": "api_key", "label": "As it was", "value": API_KEY })).await.expect("kept");
+    }
+    // Only a login, a card or a code is hidden from projects' lists.
+    let login = json!({ "username": "me", "password": LOGIN_PASSWORD, "urls": ["https://github.com"] }).to_string();
+    h.send("secret.save", json!({ "name": "HIDDEN_KEY", "kind": "password", "label": "As it was", "value": login })).await.expect("kept");
+    let (_, token) = h.enable().await;
+    let elsewhere = h.client().created("project.create", json!({ "name": "Elsewhere" }));
+    let mut agent = h.thread(&thread);
+    let links = KEYS.map(|name| (name, unlock_link(&mut agent, name, "secret_env")));
+    // For a use a card has none of, and for whichever its kind has.
+    let [sign_in, any_use] = ["login_fill", "use"].map(|action| {
+        let ask = raise(&mut agent, unlock_part("HIDDEN_KEY", action)).expect("raised");
+        let link = link_for(&mut agent, &ask, "u").expect("a link");
+        (ask, link)
+    });
+    let of_login = (SecretKind::Password, Some("As it was".to_owned()), None, Some("login_fill"));
+    for (_, link) in [&sign_in, &any_use] {
+        assert_eq!(link_shows(&h, link).await, of_login);
+    }
+
+    let with = |args: Value| over(args, json!({ "settings_token": token }));
+    let other = |name: &str, extra: Value| with(over(json!({ "name": name, "kind": "generic", "label": "Not to be told", "value": API_KEY, "replace": true }), extra));
+    let hide = |hidden: bool| with(json!({ "secret": "HIDDEN_KEY", "allow_projects_list": !hidden }));
+    let theirs = format!("project:{elsewhere}");
+    h.send("secret.set_owner", with(json!({ "name": "GIVEN_KEY", "owner": theirs }))).await.expect("given");
+    h.send("secret.set_policy", hide(true)).await.expect("hidden");
+    for name in ["REMADE_KEY", "GONE_KEY"] {
+        h.send("secret.delete", with(json!({ "name": name }))).await.expect("let go");
+    }
+    for (name, extra) in [("GIVEN_KEY", json!({})), ("HIDDEN_KEY", json!({ "kind": "card", "value": CARD })), ("REMADE_KEY", json!({ "owner": theirs }))] {
+        h.send("secret.save", other(name, extra)).await.expect("another kind");
+    }
+    for (name, kind) in [("GIVEN_KEY", Some(SecretKind::Generic)), ("REMADE_KEY", Some(SecretKind::Generic)), ("GONE_KEY", None), ("HIDDEN_KEY", Some(SecretKind::Card))] {
+        assert_eq!(h.hub.keys.secret_typed(name).map(|typed| typed.kind), kind, "the premise: {name} is another kind, or gone");
+    }
+    let not_kept = "nothing is kept under `X` that this ask's work reaches: name one `secrets_list` lists";
+    let hidden = [("HIDDEN_KEY", &sign_in.1), ("HIDDEN_KEY", &any_use.1)];
+    for (name, link) in links.iter().map(|(name, link)| (*name, link)).chain(hidden) {
+        assert_eq!(link_refused(&h, link).await, NOT_TOLD, "{name}");
+    }
+    // Nor does another link for the same ask tell of it, whoever makes it.
+    for (ask, _) in [&sign_in, &any_use] {
+        for client in [&mut agent, &mut h.thread(&assistant), &mut h.client()] {
+            let refused = link_for(client, ask, "u").expect_err("none is made");
+            assert_eq!(refused.replace("HIDDEN_KEY", "X"), not_kept);
+        }
+        assert_eq!(h.client().ask_row(ask)["state"], "open", "unanswered");
+    }
+
+    h.send("secret.set_owner", with(json!({ "name": "GIVEN_KEY", "owner": "workspace" }))).await.expect("given back");
+    h.send("secret.set_policy", hide(false)).await.expect("listed");
+    let given = &links[0].1;
+    assert_eq!(link_shows(&h, given).await, (SecretKind::Generic, Some("Not to be told".into()), None, Some("secret_env")), "its asker's again");
+    let of_card = |action| (SecretKind::Card, Some("Not to be told".to_owned()), Some("Visa 4242".to_owned()), Some(action));
+    assert_eq!(link_shows(&h, &any_use.1).await, of_card("card_fill"), "listed again");
+    assert_eq!(link_shows(&h, &sign_in.1).await, of_card("login_fill"), "listed again");
+    // No password was tried on either, and one is taken now.
+    let wrong = h.answer(submit(&any_use.1, "a wrong password")).await;
+    assert_eq!(wrong.spec.expect("good still").attempts_remaining, Some(2));
+    assert_eq!(h.answer(submit(&any_use.1, PASSWORD)).await.kept.expect("unlocked").kind, SecretKind::Card);
+    h.hub.stop().await;
+}
+
+/// A purchase's link shows its card as it is now, asked for by a thread or,
+/// from no thread, for its project: and none shows, or unlocks, a card given
+/// to another project. One hidden from projects' lists still pays on the
+/// owner's yes: his own link and his assistant's show it as it is and
+/// unlock it, while the asker's own tells nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_purchase_link_shows_its_card_only_to_whom_may_know_of_it() {
+    let h = start_hub("va-link-spend").await;
+    let assistant = assistant_thread(&h);
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let (_, token) = h.enable().await;
+    let (mut agent, mut mine, mut member) = (h.thread(&thread), h.thread(&assistant), h.client());
+    let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
+    let unthreaded = purchase_from_no_thread(&h, &project, spend(25000)).await;
+    let threaded = raise(&mut agent, spend(30000)).expect("raised");
+    // In no project, as the assistant is, and not the assistant.
+    let helper = member.created("thread.create", json!({ "title": "An errand", "harness": "a-harness" }));
+    assert!(helper != assistant, "the premise: another thread");
+    let mut helper = h.thread(&helper);
+    let errand = raise(&mut helper, spend(35000)).expect("raised");
+    let askers = [("a thread's own", link_for(&mut agent, &threaded, "pay").expect("a link")), ("an errand's own", link_for(&mut helper, &errand, "pay").expect("a link"))];
+    let owners = [("no thread's, the assistant's", &mut mine, &unthreaded), ("no thread's, the owner's", &mut member, &unthreaded)].map(|(whose, client, ask)| (whose, link_for(client, ask, "pay").expect("a link")));
+    let theirs = [("a thread's, the assistant's", &mut mine), ("a thread's, the owner's", &mut member)].map(|(whose, client)| (whose, link_for(client, &threaded, "pay").expect("a link")));
+    let owners: Vec<_> = owners.into_iter().chain(theirs).collect();
+    let with = |args: Value| over(args, json!({ "settings_token": token }));
+    let save = |label: &str, number: &str| with(json!({ "name": "TRAVEL_CARD", "kind": "card", "label": label, "value": CARD.replace("4242 4242 4242 4242", number), "replace": true }));
+    let hide = |hidden: bool| with(json!({ "secret": "TRAVEL_CARD", "allow_projects_list": !hidden }));
+    let give = |owner: String| with(json!({ "name": "TRAVEL_CARD", "owner": owner }));
+    let card = |label: &str, shown: &str| (SecretKind::Card, Some(label.to_owned()), Some(shown.to_owned()), Some("card_fill"));
+    let not_kept = "nothing is kept under `TRAVEL_CARD` that this ask's work reaches: name one `secrets_list` lists";
+    for (whose, link) in owners.iter().chain(&askers) {
+        assert_eq!(link_shows(&h, link).await, card("The card", "Visa 4242"), "{whose}");
+    }
+
+    h.send("secret.set_policy", hide(true)).await.expect("hidden");
+    h.send("secret.save", save("A second card", "4111 1111 1111 1111")).await.expect("another card");
+    for (whose, link) in &askers {
+        assert_eq!(link_refused(&h, link).await, NOT_TOLD, "{whose}, hidden");
+    }
+    for (client, ask) in [(&mut agent, &threaded), (&mut helper, &errand)] {
+        assert_eq!(link_for(client, ask, "pay").expect_err("none is made"), not_kept, "hidden: another of its own");
+    }
+    for (whose, link) in &owners {
+        assert_eq!(link_shows(&h, link).await, card("A second card", "Visa 1111"), "{whose}, hidden: as it is");
+    }
+    for client in [&mut mine, &mut member] {
+        for ask in [&unthreaded, &threaded, &errand] {
+            let another = link_for(client, ask, "pay").expect("made of a hidden card");
+            assert_eq!(link_shows(&h, &another).await, card("A second card", "Visa 1111"));
+        }
+    }
+    // Hidden, and no card any more: nobody's to be told of by a link.
+    let login = json!({ "username": "me", "password": LOGIN_PASSWORD, "urls": ["https://github.com"] }).to_string();
+    h.send("secret.save", with(json!({ "name": "TRAVEL_CARD", "kind": "password", "label": "Not to be told", "value": login, "replace": true }))).await.expect("another kind");
+    for (whose, link) in owners.iter().chain(&askers) {
+        assert_eq!(link_refused(&h, link).await, NOT_TOLD, "{whose}, hidden and a login");
+    }
+    h.send("secret.save", save("A second card", "4111 1111 1111 1111")).await.expect("a card again");
+
+    // Beyond its asker's reach, hidden or not: the owner's yes would give it
+    // to nobody.
+    for hidden in [true, false] {
+        h.send("secret.set_policy", hide(hidden)).await.expect("the policy");
+        h.send("secret.set_owner", give(format!("project:{elsewhere}"))).await.expect("given");
+        for (whose, link) in owners.iter().chain(&askers) {
+            assert_eq!(link_refused(&h, link).await, NOT_TOLD, "{whose}, given to another project, hidden: {hidden}");
+        }
+        for client in [&mut mine, &mut member] {
+            assert_eq!(link_for(client, &threaded, "pay").expect_err("none is made"), not_kept, "hidden: {hidden}");
+        }
+        h.send("secret.set_owner", give("workspace".into())).await.expect("given back");
+    }
+    for (whose, link) in owners.iter().chain(&askers) {
+        assert_eq!(link_shows(&h, link).await, card("A second card", "Visa 1111"), "{whose}, listed and given back: as it is");
+    }
+    for ask in [&unthreaded, &threaded, &errand] {
+        assert_eq!(member.ask_row(ask)["state"], "open", "unanswered");
+    }
+
+    // Hidden, the assistant's link for a thread's and the owner's for no
+    // thread's each unlock the card they show; no try was counted before.
+    h.send("secret.set_policy", hide(true)).await.expect("hidden");
+    for (link, ask) in [(&owners[2].1, &threaded), (&owners[1].1, &unthreaded)] {
+        let wrong = h.answer(submit(link, "a wrong password")).await.spec.expect("good for its other tries");
+        assert_eq!((wrong.card_label.as_deref(), wrong.attempts_remaining), (Some("Visa 1111"), Some(2)));
+        let kept = h.answer(submit(link, PASSWORD)).await.kept.expect("unlocked");
+        assert_eq!((kept.kind, kept.label.as_deref(), kept.unlocked_until.is_some()), (SecretKind::Card, Some("A second card"), true));
+        assert_eq!(member.ask_row(ask)["parts"][0]["answer"]["value"]["kind"], "yes");
+    }
+    h.hub.stop().await;
+}
+
+/// A hidden card's purchase, its project sealed since: the assistant's link
+/// is refused as any is, and the owner's tells no more of the card than the
+/// asker's own does. Listed, the owner's shows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hidden_cards_purchase_link_is_refused_once_its_ask_is_sealed() {
+    let h = start_hub("va-link-hidden-sealed").await;
+    let assistant = assistant_thread(&h);
+    let (project, thread) = h.project_and_thread();
+    h.send("secret.save", json!({ "name": "CASE_CARD", "kind": "card", "label": "As it was", "value": CARD, "owner": format!("project:{project}") })).await.expect("kept");
+    let (_, token) = h.enable().await;
+    let (mut agent, mut mine, mut member) = (h.thread(&thread), h.thread(&assistant), h.client());
+    let hide = |hidden: bool| json!({ "secret": "CASE_CARD", "allow_projects_list": !hidden, "settings_token": token });
+    h.send("secret.set_policy", hide(true)).await.expect("hidden");
+    let threaded = raise(&mut agent, over(spend(30000), json!({ "card": "CASE_CARD" }))).expect("raised, though hidden");
+    let unthreaded = purchase_from_no_thread(&h, &project, over(spend(25000), json!({ "card": "CASE_CARD" }))).await;
+    let asks = [&threaded, &unthreaded];
+    let assistants = asks.map(|ask| link_for(&mut mine, ask, "pay").expect("open work's"));
+    let owners = asks.map(|ask| link_for(&mut member, ask, "pay").expect("the owner's"));
+    let was = (SecretKind::Card, Some("As it was".to_owned()), Some("Visa 4242".to_owned()), Some("card_fill"));
+    for link in assistants.iter().chain(&owners) {
+        assert_eq!(link_shows(&h, link).await, was);
+    }
+
+    let wall = member.created("compartment.create", json!({ "name": "Legal", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": project, "compartment": wall }));
+    for link in &assistants {
+        let refused = link_refused(&h, link).await;
+        assert!(refused.contains("sealed compartment") && !refused.contains("CASE_"), "{refused}");
+    }
+    for link in &owners {
+        assert_eq!(link_refused(&h, link).await, NOT_TOLD);
+    }
+    for ask in asks {
+        assert!(link_for(&mut mine, ask, "pay").expect_err("none is made").contains("sealed compartment"));
+        assert!(link_for(&mut member, ask, "pay").expect_err("none is made").contains("nothing is kept"));
+        assert_eq!(member.ask_row(ask)["state"], "open", "unanswered");
+    }
+    h.send("secret.set_policy", hide(false)).await.expect("listed");
+    for link in &owners {
+        assert_eq!(link_shows(&h, link).await, was, "the owner's own, of a card its asker may know of");
+    }
+    h.hub.stop().await;
+}
+
+/// The assistant's link for another thread's ask, or for one from no
+/// thread, is held outside the ask's project: a sealed compartment's wall
+/// put round that project since shuts it, whatever became of its item. The
+/// asking thread's own link, and the owner's, are as good as they were.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_assistants_unlock_link_is_refused_once_its_ask_is_sealed() {
+    let h = start_hub("va-link-sealed").await;
+    let assistant = assistant_thread(&h);
+    let (project, thread) = h.project_and_thread();
+    let its = format!("project:{project}");
+    h.send("secret.save", json!({ "name": "CASE_KEY", "kind": "api_key", "label": "As it was", "value": API_KEY, "owner": its })).await.expect("kept");
+    h.send("secret.save", json!({ "name": "CASE_CARD", "kind": "card", "label": "As it was", "value": CARD, "owner": its })).await.expect("kept");
+    let (_, token) = h.enable().await;
+    let (mut agent, mut mine, mut member) = (h.thread(&thread), h.thread(&assistant), h.client());
+    let key = raise(&mut agent, unlock_part("CASE_KEY", "secret_env")).expect("raised");
+    let bought = purchase_from_no_thread(&h, &project, over(spend(25000), json!({ "card": "CASE_CARD" }))).await;
+    let outside = [(&key, "u"), (&bought, "pay")].map(|(ask, part)| link_for(&mut mine, ask, part).expect("open work's"));
+    let own = link_for(&mut agent, &key, "u").expect("its own");
+    let owners = link_for(&mut member, &bought, "pay").expect("the owner's");
+    for link in &outside {
+        assert_eq!(link_shows(&h, link).await.1.as_deref(), Some("As it was"));
+    }
+
+    let wall = member.created("compartment.create", json!({ "name": "Legal", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": project, "compartment": wall }));
+    let save = |name: &str, kind: &str, value: String| json!({ "name": name, "kind": kind, "label": "Not to be told", "value": value, "replace": true, "settings_token": token });
+    h.send("secret.save", save("CASE_KEY", "generic", API_KEY.to_owned())).await.expect("another kind");
+    h.send("secret.save", save("CASE_CARD", "card", CARD.replace("4242 4242 4242 4242", "4111 1111 1111 1111"))).await.expect("another card");
+    for link in &outside {
+        let refused = link_refused(&h, link).await;
+        assert!(refused.contains("sealed compartment") && !refused.contains("CASE_"), "{refused}");
+    }
+    for ask in [&key, &bought] {
+        assert_eq!(member.ask_row(ask)["state"], "open", "unanswered");
+    }
+
+    assert_eq!(link_shows(&h, &own).await, (SecretKind::Generic, Some("Not to be told".into()), None, Some("secret_env")));
+    assert_eq!(link_shows(&h, &owners).await, (SecretKind::Card, Some("Not to be told".into()), Some("Visa 1111".into()), Some("card_fill")));
+    for link in [&own, &owners] {
+        assert!(h.answer(submit(link, PASSWORD)).await.kept.is_some_and(|kept| kept.unlocked_until.is_some()), "unlocked");
+    }
+    h.hub.stop().await;
+}
+
+/// A link whose ask was answered, withdrawn or rewritten since, or its part
+/// taken out of it, says no more of its item than it was made with, and is
+/// refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_link_whose_ask_waits_no_more_stays_as_it_was_made() {
+    let h = start_hub("va-link-over").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let (_, token) = h.enable().await;
+    let mut agent = h.thread(&thread);
+    let mut asked = |part: Value| {
+        let id = part["id"].as_str().unwrap().to_owned();
+        let ask = raise(&mut agent, part).expect("raised");
+        let link = link_for(&mut agent, &ask, &id).expect("a link");
+        (ask, link)
+    };
+    // Each for a reason of its own: the very same ask, raised again at once,
+    // is taken for a retry of the first.
+    let [answered, withdrawn, open] = ["Print the label", "Send the parcel", "Track the parcel"].map(|why| asked(over(unlock_part("DEPLOY_KEY", "secret_env"), json!({ "reason": why }))));
+    assert!(answered.0 != withdrawn.0 && withdrawn.0 != open.0 && open.0 != answered.0, "the premise: three asks");
+    let rewritten = asked(spend(25000));
+    let two = json!({ "title": "The vault", "context": "The booking needs an item the owner keeps locked in the vault.", "parts": [unlock_part("DEPLOY_KEY", "secret_env"), { "id": "q", "kind": "text", "question": "Which flight?" }] });
+    let taken_out = agent.cmd("ask.raise", two).expect("raised")["output"]["ask"]["id"].as_str().unwrap().to_owned();
+    let taken_out = (link_for(&mut agent, &taken_out, "u").expect("a link"), taken_out);
+    let key = link_shows(&h, &open.1).await;
+    let card = link_shows(&h, &rewritten.1).await;
+    h.output("vault.unlock_for_ask", json!({ "ask": answered.0, "part": "u", "deny": true })).await;
+    h.send("ask.withdraw", json!({ "ask": withdrawn.0 })).await.expect("withdrawn");
+    agent.cmd("ask.update", json!({ "ask": taken_out.1, "reason": "No key is needed", "remove_parts": ["u"] })).expect("taken out");
+    // The record rewrites neither an unlock nor a spend today, only takes a
+    // new ask: a newer revision is put on the row by hand, as a rewrite
+    // would leave it.
+    {
+        let db = rusqlite::Connection::open(h.hub.config.record_path()).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!(db.execute("UPDATE r_ask SET body = json_set(body, '$.parts[0].updated_rev', 1000000) WHERE id = ?1", [&rewritten.0]).unwrap(), 1, "rewritten");
+    }
+
+    let save = |name: &str, kind: &str, value: &str| json!({ "name": name, "kind": kind, "label": "As it is now", "value": value, "replace": true, "settings_token": token });
+    h.send("secret.save", save("DEPLOY_KEY", "generic", API_KEY)).await.expect("another kind");
+    h.send("secret.save", save("TRAVEL_CARD", "card", &CARD.replace("4242 4242 4242 4242", "4111 1111 1111 1111"))).await.expect("another card");
+    assert_eq!(link_shows(&h, &open.1).await, (SecretKind::Generic, Some("As it is now".into()), None, Some("secret_env")), "the premise: one that waits follows it");
+    for (link, was, why) in [(&answered.1, &key, "no open part"), (&withdrawn.1, &key, "no open ask"), (&taken_out.0, &key, "no open part"), (&rewritten.1, &card, "changed since")] {
+        assert_eq!(link_shows(&h, link).await, *was, "{why}: as it was made");
+        let refused = h.answer(submit(link, PASSWORD)).await;
+        assert!(refused.kept.is_none() && refused.error.as_deref().is_some_and(|error| error.contains(why)), "{why}: {refused:?}");
+    }
+    h.hub.stop().await;
+}
+
+/// What a form is told of an item its link's holder may not be told of,
+/// whatever became of it. It names no item, and says none of the words the
+/// form tells other refusals by (`SecretForm.tsx`): "key", "used", "expired".
+const NOT_TOLD: &str = "nothing is kept for this request";
+
+/// The token of an unlock link `agent` makes for an ask of its own.
+fn unlock_link(agent: &mut Client, secret: &str, action: &str) -> String {
+    let ask = raise(agent, unlock_part(secret, action)).expect("raised");
+    link_for(agent, &ask, "u").expect("a link")
+}
+
+/// The token of an unlock link `client` makes for `part` of `ask`, or why
+/// none is made.
+fn link_for(client: &mut Client, ask: &str, part: &str) -> Result<String, String> {
+    match client.cmd("secret.intake_link", json!({ "mode": "vault_unlock", "ask": ask, "part": part })) {
+        Ok(made) => Ok(token_of(made["output"]["url"].as_str().unwrap())),
+        refused => Err(said(refused)),
+    }
+}
+
+/// A purchase the owner asks for himself, for `project`: from no thread.
+async fn purchase_from_no_thread(h: &Hubbed, project: &str, part: Value) -> String {
+    let mut member = h.client();
+    let item = member.done("item.file", json!({ "project": project, "title": "Book it" }))["output"]["item"].as_str().unwrap().to_owned();
+    let args = json!({ "title": "Pay for the flight", "context": "The flight is held until tonight and needs paying for.", "item": item, "parts": [part] });
+    let ask = h.output("ask.raise", args).await["ask"]["id"].as_str().expect("an ask").to_owned();
+    let row = member.ask_row(&ask);
+    assert!(row.get("thread").is_none_or(Value::is_null) && row["project"] == project, "the premise: from no thread, for its project: {row}");
+    ask
+}
+
+/// What an unlock link's form says of its item: its kind, label and card,
+/// and the use asked for.
+async fn link_shows(h: &Hubbed, token: &str) -> (SecretKind, Option<String>, Option<String>, Option<&'static str>) {
+    let spec = h.answer(SecretIntake::GetSpec { token: token.to_owned(), hub_key: None }).await.spec.expect("a form");
+    (spec.secret_kind, spec.label, spec.card_label, spec.action.map(|action| action.as_str()))
+}
+
+/// Why an unlock link is refused: the same as its form is read, and as it is
+/// answered with no password, a wrong one, the right one or a no, with
+/// nothing of its form shown by any.
+async fn link_refused(h: &Hubbed, token: &str) -> String {
+    let no = SecretIntake::Submit { token: token.to_owned(), hub_key: None, label: None, payload: Value::Null, deny: true, use_recovery_key: false };
+    let frames = [SecretIntake::GetSpec { token: token.to_owned(), hub_key: None }, submit(token, ""), submit(token, "a wrong password"), submit(token, PASSWORD), no];
+    let mut told = Vec::new();
+    for frame in frames {
+        let reply = h.answer(frame).await;
+        assert!(!reply.ok && reply.spec.is_none() && reply.kept.is_none(), "{reply:?}");
+        told.push(reply.error.expect("why"));
+    }
+    told.dedup();
+    assert_eq!(told.len(), 1, "told apart: {told:?}");
+    told.remove(0)
+}
+
 /// Waits until every item changed so far was looked at for the unlocks
 /// waiting: `canary`'s own item, an API key within its reach, saved as
 /// another kind and back. The second is looked at once all that was heard

@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pill_proto::vault::{CardApprovalOption, CardApprovalSpec, SecretIntake, SecretIntakeKept, SecretIntakeMode, SecretIntakeReply, SecretIntakeSpec, INTAKE_TOKEN_PREFIX, SECRET_INTAKE_PICTURE_MOST, VAULT_UNLOCK_TRIES_MOST};
-use pill_proto::{Actor, Command, Envelope, Member, MemberRole, Workspace, WORKSPACE_KEY};
+use pill_proto::{Actor, Command, Envelope, Member, MemberRole, Rejected, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 use zeroize::Zeroizing;
 
@@ -67,6 +67,21 @@ impl Failed {
         while list.front().is_some_and(|at| now.saturating_duration_since(*at) >= FAILED_WINDOW) {
             list.pop_front();
         }
+    }
+}
+
+/// Why an unlock link's answer was not taken.
+enum NotUnlocked {
+    /// What was typed: the form is shown again while its link is good.
+    /// Only ever said once the link itself was weighed.
+    Tried(String),
+    /// The link itself, as things are now: nothing of it is shown.
+    Untold(String),
+}
+
+impl From<String> for NotUnlocked {
+    fn from(why: String) -> NotUnlocked {
+        NotUnlocked::Tried(why)
     }
 }
 
@@ -140,7 +155,7 @@ impl Intake {
             self.count_failed(&peer, now);
             return SecretIntakeReply::refused(EXPIRED);
         };
-        let Ok(ticket) = serde_json::from_str::<Ticket>(&spec) else {
+        let Ok(mut ticket) = serde_json::from_str::<Ticket>(&spec) else {
             return SecretIntakeReply::refused(EXPIRED);
         };
         if ticket.mode == SecretIntakeMode::CardApprove {
@@ -150,22 +165,28 @@ impl Intake {
             // Told to unlock in the app alone since it was sent, a link says
             // nothing of the ask it was for.
             SecretIntake::GetSpec { .. } if ticket.mode == SecretIntakeMode::VaultUnlock && self.way.channels_may_unlock().await.is_err() => SecretIntakeReply::refused(IN_THE_APP_ALONE),
+            SecretIntake::GetSpec { .. } if ticket.mode == SecretIntakeMode::VaultUnlock => {
+                let Some(minter) = self.way.keys.intake_minter(&digest, at) else { return SecretIntakeReply::refused(EXPIRED) };
+                match self.unlock_shown(&mut ticket, &minter).await {
+                    Ok(()) => SecretIntakeReply { ok: true, spec: Some(self.spec(&ticket, &digest, expires_at).await), kept: None, error: None },
+                    Err(why) => SecretIntakeReply::refused(why),
+                }
+            }
             SecretIntake::GetSpec { .. } => SecretIntakeReply { ok: true, spec: Some(self.spec(&ticket, &digest, expires_at).await), kept: None, error: None },
             SecretIntake::Submit { payload, deny, use_recovery_key, .. } if ticket.mode != SecretIntakeMode::Intake => {
                 let raw = Zeroizing::new(payload.as_str().unwrap_or_default().to_owned());
                 wipe(payload);
                 let done = match ticket.mode {
-                    SecretIntakeMode::VaultPasswordSetup => self.set_up(&digest, raw).await,
-                    _ => self.unlock(&ticket, &digest, *deny, *use_recovery_key, raw).await,
+                    SecretIntakeMode::VaultPasswordSetup => self.set_up(&digest, raw).await.map_err(NotUnlocked::Tried),
+                    _ => self.unlock(&mut ticket, &digest, *deny, *use_recovery_key, raw).await,
                 };
                 match done {
                     Ok(kept) => SecretIntakeReply { ok: true, spec: None, kept: Some(kept), error: None },
+                    Err(NotUnlocked::Untold(why)) => SecretIntakeReply::refused(why),
                     // A wrong password leaves the link good for its other
-                    // tries: the form is told how many are left. Told to
-                    // unlock in the app alone, it says nothing of its ask
-                    // here either, as `GetSpec` does not.
-                    Err(why) => {
-                        let good = ticket.mode == SecretIntakeMode::VaultUnlock && self.way.keys.intake_spec(&digest, self.way.clock.now()).is_some() && self.way.channels_may_unlock().await.is_ok();
+                    // tries: the form is told how many are left.
+                    Err(NotUnlocked::Tried(why)) => {
+                        let good = ticket.mode == SecretIntakeMode::VaultUnlock && self.way.keys.intake_spec(&digest, self.way.clock.now()).is_some();
                         let left = if good { Some(self.spec(&ticket, &digest, expires_at).await) } else { None };
                         SecretIntakeReply { ok: false, spec: left, kept: None, error: Some(why) }
                     }
@@ -351,23 +372,48 @@ impl Intake {
         SecretIntakeSpec { card: Some(card), ..self.spec(ticket, digest, expires_at).await }
     }
 
+    /// An unlock link's ticket as it may be shown now, or why nothing of it
+    /// is ([`WayIn::unlock_ticket_shown`]). What could not be read is not
+    /// taken for what the link was made with: it is asked for again.
+    async fn unlock_shown(&self, ticket: &mut Ticket, minter: &str) -> Result<(), String> {
+        self.way.unlock_ticket_shown(ticket, minter).await.map_err(|rejected| match rejected {
+            Rejected::Failed { error } => {
+                eprintln!("pill-hub: an unlock link's item was not read: {error}");
+                "the hub could not read this request: try again".to_owned()
+            }
+            refused => said(&refused),
+        })
+    }
+
     /// The Vault password typed for one ask (VP-1): the ask answered yes and
     /// its item unlocked for its thread, once; or, with `deny`, answered no.
     /// The link is spent on either, and on the last of
     /// [`VAULT_UNLOCK_TRIES_MOST`] wrong passwords; each try is counted
     /// before its password is checked, so tries sent at once get no more.
-    async fn unlock(&self, ticket: &Ticket, digest: &str, deny: bool, recovery: bool, raw: Zeroizing<String>) -> Result<SecretIntakeKept, String> {
-        let (Some(ask), Some(part)) = (&ticket.ask, &ticket.part) else { return Err(EXPIRED.into()) };
+    /// `ticket` is brought up to its item as it is now.
+    async fn unlock(&self, ticket: &mut Ticket, digest: &str, deny: bool, recovery: bool, raw: Zeroizing<String>) -> Result<SecretIntakeKept, NotUnlocked> {
+        let (Some(ask), Some(part)) = (ticket.ask.clone(), ticket.part.clone()) else { return Err(NotUnlocked::Untold(EXPIRED.into())) };
+        let (ask, part) = (&ask, &part);
         let way = &self.way;
-        way.channels_may_unlock().await.map_err(|rejected| said(&rejected))?;
+        let Some(minter) = way.keys.intake_minter(digest, way.clock.now()) else { return Err(NotUnlocked::Untold(EXPIRED.into())) };
+        // Told to unlock in the app alone since it was sent, a link says
+        // nothing of its ask here either, as `GetSpec` does not.
+        way.channels_may_unlock().await.map_err(|rejected| NotUnlocked::Untold(said(&rejected)))?;
         // One answer to an ask at a time, wherever it is typed: held from
         // reading what is asked to the answer given.
         let _turn = way.keys.unlocks.turn(ask).await;
         // An ask answered, withdrawn or rewritten since is told so before
         // any password is tried.
-        let target = way.vault_unlock_target(ask, part, None, deny).await.map_err(|rejected| said(&rejected))?;
+        let target = way.vault_unlock_target(ask, part, ticket.part_rev, deny).await;
+        // Whether the link may still be taken is weighed once its item is
+        // read, and comes before all that was read says: an item hidden
+        // from its asker is neither unlocked nor told apart from one gone,
+        // by a refusal's words or by a password asked for.
+        self.unlock_shown(ticket, &minter).await.map_err(NotUnlocked::Untold)?;
+        let ticket = &*ticket;
+        let target = target.map_err(|rejected| said(&rejected))?;
         if ticket.part_rev != Some(target.part_rev) {
-            return Err("this ask was answered, withdrawn or changed since: ask for a new link".into());
+            return Err("this ask was answered, withdrawn or changed since: ask for a new link".to_owned().into());
         }
         let member = self.owner().await?;
         let id = format!("vault-unlock:{digest}");
@@ -379,23 +425,23 @@ impl Intake {
             return Ok(kept(None, true));
         }
         if raw.is_empty() {
-            return Err("type the Vault password".into());
+            return Err("type the Vault password".to_owned().into());
         }
         let now = way.clock.now();
-        let Some(left) = way.keys.intake_try(digest, VAULT_UNLOCK_TRIES_MOST, now)? else { return Err(EXPIRED.into()) };
+        let Some(left) = way.keys.intake_try(digest, VAULT_UNLOCK_TRIES_MOST, now)? else { return Err(EXPIRED.to_owned().into()) };
         let proof = if recovery { Proof::Recovery(raw) } else { Proof::Password(raw) };
         let opened = match way.keys.vault_open(proof, now).await {
             Ok(opened) => opened,
             Err(why @ NotOpened::Wrong { .. }) => {
                 if left == 0 {
                     let _ = burnt();
-                    return Err(format!("{}: this link is used up; ask for a new one", why.said()));
+                    return Err(format!("{}: this link is used up; ask for a new one", why.said()).into());
                 }
-                return Err(format!("{}: {left} {} left", why.said(), if left == 1 { "try" } else { "tries" }));
+                return Err(format!("{}: {left} {} left", why.said(), if left == 1 { "try" } else { "tries" }).into());
             }
             Err(why) => {
                 way.keys.intake_try_back(digest);
-                return Err(why.said());
+                return Err(why.said().into());
             }
         };
         burnt()?;

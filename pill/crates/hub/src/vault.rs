@@ -2801,7 +2801,9 @@ impl WayIn {
     /// A link that takes the Vault password for one ask's part (VP-1): a
     /// `vault_unlock`, or a spend naming a card. The asking thread's own, or
     /// the owner's assistant's for any ask outside every sealed
-    /// compartment, only while the owner lets his channels unlock.
+    /// compartment, only while the owner lets his channels unlock, and
+    /// never of an item its holder may not be told of
+    /// ([`WayIn::vault_unlock_for_link`]).
     async fn ticket_for_unlock(&self, caller: &VaultCaller, actor: &Actor, ask: &AskId, part: &str, requester: String) -> Result<Ticket, Rejected> {
         let id = ask.clone();
         let row = self.record.read_fast(move |store| store.find::<pill_proto::Ask>(id.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
@@ -2813,9 +2815,17 @@ impl WayIn {
         if others && crate::way_in::secret_ask_reach(&self.record, &row, None).await.map_err(|error| Rejected::Failed { error })?.sealed {
             return Err(Rejected::not_allowed("a sealed compartment's ask is answered in the app: no unlock link is made for it"));
         }
-        let target = self.vault_unlock_target(ask, part, None, false).await?;
+        // The link shows its item to whoever has it, its asker's own too:
+        // what was read of one its holder may not be told of, a refusal's
+        // words among it, goes unsaid.
+        let found = row.part(part);
+        let target = self.vault_unlock_target(ask, part, found.map(pill_proto::ask::Part::changed_rev), false).await;
+        let typed = match found.and_then(crate::vault_unlock::unlocks_item) {
+            Some((secret, _)) => self.vault_unlock_for_link(&row, part, secret, self.keys.secret_typed(secret), caller.thread.is_none() || caller.assistant).await?,
+            None => Typed::default(),
+        };
+        let target = target?;
         self.channels_may_unlock().await?;
-        let typed = self.keys.secret_typed(&target.secret).unwrap_or_default();
         Ok(Ticket {
             title: row.title.clone(),
             what: target.reason.clone(),
@@ -2835,6 +2845,52 @@ impl WayIn {
             card_label: card_label(&typed),
             ..Ticket::default()
         })
+    }
+
+    /// An unlock link's ticket brought up to its item as it is now: its
+    /// kind, label and card, and the use a yes would be of, all of one read.
+    /// Left as it was made once its part is answered, withdrawn or
+    /// rewritten. Refused, whatever is asked of the link: made by `minter`
+    /// for another thread's ask, once a sealed compartment holds that ask
+    /// ([`WayIn::ticket_for_unlock`] makes none for one either); and while
+    /// its item is not `minter`'s to be told of
+    /// ([`WayIn::vault_unlock_for_link`]). A refusal is read on the form, by
+    /// whoever has the link: it never names the item.
+    pub(crate) async fn unlock_ticket_shown(&self, ticket: &mut Ticket, minter: &str) -> Result<(), Rejected> {
+        let gone = || Rejected::invalid("no open ask by that id");
+        let (Some(ask), Some(part)) = (&ticket.ask, &ticket.part) else { return Err(gone()) };
+        let id = ask.clone();
+        let read = self.record.read_fast(move |store| Ok((store.find::<pill_proto::Ask>(id.as_str())?, store.find::<Workspace>(WORKSPACE_KEY)?)));
+        let (row, ws) = read.await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+        let row = row.ok_or_else(gone)?;
+        // Read before any wall is looked at: what is shown is never of an
+        // item saved behind one put up meanwhile.
+        let typed = self.keys.secret_typed(&ticket.name);
+        // The member's own link, or the asking thread's: any other thread's
+        // is outside the ask's walls.
+        let members = pill_proto::MemberId::parse(minter).is_ok();
+        let own = members || row.thread.as_ref().is_some_and(|thread| thread.as_str() == minter);
+        if !own && crate::cards::approve_link::walled(self, &row).await.map_err(|error| Rejected::Failed { error })? {
+            return Err(Rejected::not_allowed("a sealed compartment's ask is answered in the app: no unlock link is taken for it"));
+        }
+        // His assistant by the workspace's own word, as `vault_caller` reads
+        // it: any other thread outside projects is not.
+        let assistants = ws.as_ref().and_then(|ws| ws.assistant_thread.as_ref()).is_some_and(|thread| thread.as_str() == minter);
+        let typed = self.vault_unlock_for_link(&row, part, &ticket.name, typed, members || assistants).await.map_err(|rejected| match rejected {
+            unread @ Rejected::Failed { .. } => unread,
+            _ => Rejected::invalid("nothing is kept for this request"),
+        })?;
+        let waits = matches!(row.state, pill_proto::AskState::Open | pill_proto::AskState::Answered) && row.part_is_active(part);
+        let found = row.part(part).filter(|found| waits && found.answer.is_none() && ticket.part_rev == Some(found.changed_rev()));
+        let Some((_, action)) = found.and_then(crate::vault_unlock::unlocks_item) else { return Ok(()) };
+        // Of no use its kind has now: a yes is refused, and says so.
+        if let Ok(action) = self.vault_unlock_use(&ticket.name, &typed, action, ws.as_ref()) {
+            ticket.action = Some(action);
+        }
+        ticket.kind = typed.kind;
+        ticket.card_label = card_label(&typed);
+        ticket.label = typed.label;
+        Ok(())
     }
 
     /// A link that answers a card's share (PC-2 N3d): its approval ask, as

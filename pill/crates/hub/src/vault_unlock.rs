@@ -45,7 +45,7 @@ use pill_proto::{
 use zeroize::Zeroizing;
 
 use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, Tries, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
-use crate::keys::Keys;
+use crate::keys::{Keys, Typed};
 use crate::record::Record;
 use crate::vault::{gone_upstream, SPEND_CHECKOUT_MS, SPEND_FILLS_MOST, SPEND_PRE_ENTRY_REFUSALS_MOST};
 use crate::way_in::WayIn;
@@ -749,6 +749,21 @@ impl From<NotOpened> for Rejected {
             NotOpened::Other(rejected) => rejected,
             why => Rejected::not_allowed(why.said()),
         }
+    }
+}
+
+/// An item its asker may not know of, or that is not there: told alike.
+fn not_kept(secret: &str) -> Rejected {
+    Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"))
+}
+
+/// The item `part` asks to unlock, and for what use: a `vault_unlock`'s, or
+/// a spend's card.
+pub(crate) fn unlocks_item(part: &pill_proto::ask::Part) -> Option<(&str, VaultUnlockAction)> {
+    match &part.spec {
+        PartSpec::VaultUnlock { secret, action, .. } => Some((secret.trim(), *action)),
+        PartSpec::Spend { card: Some(card), .. } => Some((card.trim(), VaultUnlockAction::CardFill)),
+        _ => None,
     }
 }
 
@@ -1618,16 +1633,50 @@ impl WayIn {
     /// from no thread (none with a `vault_unlock` part is: the record
     /// refuses it) is read by its project's, so it is weighed as theirs.
     async fn vault_unlock_told(&self, ask: &Ask, secret: &str) -> Result<bool, Rejected> {
+        Ok(!self.vault_unlock_hidden(ask, secret).await? && self.vault_unlock_known(ask.thread.as_ref(), secret).await?)
+    }
+
+    /// Whether the owner keeps the item under `secret` from the lists of
+    /// `ask`'s asker. Refused for an ask from no thread whose project does
+    /// not reach it.
+    async fn vault_unlock_hidden(&self, ask: &Ask, secret: &str) -> Result<bool, Rejected> {
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
         let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == secret));
-        let hidden = match &ask.thread {
+        Ok(match &ask.thread {
             Some(thread) => self.kept_from(&self.vault_caller(&Actor::Thread { thread: thread.clone() }).await?, secret, policy),
             None => {
                 self.vault_unlock_reached(ask.project.as_ref(), secret).await?;
                 self.kept_from_project(ask.project.as_ref(), secret, policy)
             }
+        })
+    }
+
+    /// The item under `secret`, `typed` as it was read, as whoever holds a
+    /// link to unlock it for `part` of `ask` may be told of it: only while
+    /// its asker may ([`WayIn::vault_unlock_told`]), as the asker has its own
+    /// link too. A card hidden from the asker still pays on the owner's yes:
+    /// a spend's link that is the `owners` own, or his assistant's, tells of
+    /// it, the asker having neither, while no sealed compartment holds the
+    /// ask. Hidden, given away, let go or never kept, it is else refused in
+    /// the same words, so a link tells none of these apart. The item is read
+    /// before any of this is weighed, so what is told is only ever of one
+    /// that might be told of after that; whatever else is read of it goes
+    /// unsaid until this is.
+    pub(crate) async fn vault_unlock_for_link(&self, ask: &Ask, part: &str, secret: &str, typed: Option<Typed>, owners: bool) -> Result<Typed, Rejected> {
+        let pays = || typed.as_ref().is_some_and(|typed| typed.kind == SecretKind::Card) && ask.part(part).is_some_and(|part| matches!(&part.spec, PartSpec::Spend { card: Some(card), .. } if card.trim() == secret));
+        // Hidden from the asker, it is from those two only behind a wall.
+        let hidden = match self.vault_unlock_hidden(ask, secret).await {
+            Ok(true) if owners && pays() => crate::cards::approve_link::walled(self, ask).await.map_err(failed),
+            hidden => hidden,
         };
-        Ok(!hidden && self.vault_unlock_known(ask.thread.as_ref(), secret).await?)
+        let told = match hidden {
+            Ok(false) => self.vault_unlock_known(ask.thread.as_ref(), secret).await,
+            hidden => hidden.map(|_| false),
+        };
+        match told {
+            Err(unread @ Rejected::Failed { .. }) => Err(unread),
+            told => typed.filter(|_| told.unwrap_or(false)).ok_or_else(|| not_kept(secret)),
+        }
     }
 
     /// The use `action` is of the item under `secret`, and the item's kind,
@@ -1637,11 +1686,17 @@ impl WayIn {
     /// raise). `ws`: whose sources say which locked logins are fetched live,
     /// so may have a TOTP key nothing here tells of.
     async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<(VaultUnlockAction, SecretKind), Rejected> {
-        let not_kept = || Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"));
-        let typed = self.keys.secret_typed(secret).ok_or_else(not_kept)?;
+        let typed = self.keys.secret_typed(secret).ok_or_else(|| not_kept(secret))?;
         if hidden == Some(true) || !self.vault_unlock_known(thread, secret).await? {
-            return Err(not_kept());
+            return Err(not_kept(secret));
         }
+        Ok((self.vault_unlock_use(secret, &typed, action, ws)?, typed.kind))
+    }
+
+    /// The use `action` is of the item under `secret`, `typed` as it was
+    /// read: refused where its kind has none, or its owner keeps it from
+    /// that use.
+    pub(crate) fn vault_unlock_use(&self, secret: &str, typed: &Typed, action: VaultUnlockAction, ws: Option<&Workspace>) -> Result<VaultUnlockAction, Rejected> {
         let has_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true)) || (typed.kind == SecretKind::Password && self.is_synced_jit(secret, ws));
         // A login's password is a job's variable only where this hub gives one.
         let taken = action.of_kind(typed.kind, has_totp).filter(|action| typed.kind != SecretKind::Password || *action != VaultUnlockAction::SecretEnv || self.keys.gives_logins_anywhere());
@@ -1659,7 +1714,7 @@ impl WayIn {
         if typed.kind == SecretKind::Password && action == VaultUnlockAction::SecretEnv && kept_to_sites() {
             return Err(Rejected::not_allowed(crate::vault::kept_to_sites(secret, "given to no command")));
         }
-        Ok((action, typed.kind))
+        Ok(action)
     }
 
     /// Refuses an unlock that `thread`, in an Isolated VM, could never use:
