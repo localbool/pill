@@ -772,9 +772,11 @@ const insetOf = (host: Element) => parseFloat(getComputedStyle(host).getProperty
 /**
  * A picker's host the shell moves (`PICKER`): one the library sees no keys under (no `data-keyboard`), or any under the
  * native app's keys or bar (`native`), whose word is the bridge's whatever WebKit's viewport has the library read. A host
- * the library marks on the web is its own: it slides it itself, on every jump (a second one too).
+ * the library marks on the web is its own: it slides it itself, on every jump (a second one too). Since 0.1.0-beta.26 it
+ * marks a host whenever keys are up, and still moves it by its own reading alone: marked with that at 0 (an iOS
+ * home-screen app) it sees none under it, and the host is the shell's (the same split in kit/model-picker.css, app.css).
  */
-const ours = (host: Element, native: boolean) => !host.hasAttribute("data-keyboard") || native;
+const ours = (host: HTMLElement, native: boolean) => !host.hasAttribute("data-keyboard") || host.style.getPropertyValue("--keyboard-inset").trim() === "0px" || native;
 
 /** A motion a sheet's driver runs on it (the library's WAAPI): not our slide, not a style's animation or transition. */
 const driven = (a: Animation) => a.id !== SLIDE_ID && !("animationName" in a) && !("transitionProperty" in a);

@@ -218,20 +218,22 @@ async function page({ innerHeight = 844, innerWidth = 390, touch = true, reduce 
   /**
    * The model picker's phone sheet (400px tall) in its host (the library's `[popover]`), under the library's `driver`
    * (`data-driver`; none said: the scroll-snap one). The library writes its own reading on the host (`lib.inset`, with
-   * `data-keyboard` while it is over 0); with `data-u-kb` (or `data-u-kb-bar`) on the root, a host it does not mark, or
-   * any under the native app's keys or bar (`native`), reads the shell's `--kb` instead (kit/model-picker.css, app.css).
+   * `data-keyboard` while it is over 0, or while keys are up at all, `lib.marked`, as ui-sdk's beta.26 does); with
+   * `data-u-kb` (or `data-u-kb-bar`) on the root, a host it does not mark or reads 0 for, or any under the native app's
+   * keys or bar (`native`), reads the shell's `--kb` instead (kit/model-picker.css, app.css).
    * The sheet stands on what the host reads, moved by any slide on the host; `height` its height for where its foot is
    * laid out (400px whatever it is; a clamped sheet's: what the keys leave it).
    */
   const picker = ({ driver = "scroll-snap", height = () => 400 } = {}) => {
-    const lib = { inset: 0 };
+    const lib = { inset: 0, marked: false };
     const host = animated({
       matches: (sel) => sel === "[popover]",
-      hasAttribute: (a) => a === "data-keyboard" && lib.inset > 0,
+      hasAttribute: (a) => a === "data-keyboard" && (lib.marked || lib.inset > 0),
+      style: { getPropertyValue: (n) => (n === "--keyboard-inset" ? `${lib.inset}px` : "") },
       box: () => ({ top: 0, bottom: win.layoutH ?? 844, height: win.layoutH ?? 844 }),
     });
     const native = () => root.dataset.uKb === "native" || root.dataset.uKbBar === "native";
-    const shells = () => (root.hasAttribute("data-u-kb") || root.hasAttribute("data-u-kb-bar")) && (!host.hasAttribute("data-keyboard") || native());
+    const shells = () => (root.hasAttribute("data-u-kb") || root.hasAttribute("data-u-kb-bar")) && (lib.inset === 0 || native());
     const reads = () => (shells() ? parseFloat(root.style.getPropertyValue("--kb")) || 0 : lib.inset);
     const sheet = animated({
       parentElement: host,
@@ -1468,27 +1470,32 @@ test("the model picker's host: the library slides it where it sees the keys, the
   assert.equal(sheet.getBoundingClientRect().bottom, 508, "0px jump as the slide starts");
   assert.equal(sheet.anims.length, 0, "the host is slid, not the sheet inside it");
 
-  // An iOS home-screen app (A.1): the window as short as the visual viewport, the library's reading 0 both ways.
-  const a = await page();
-  const pk = a.picker();
-  a.focus(a.field());
-  a.win.innerHeight = 508;
-  a.win.layoutH = 844;
-  a.vv.height = 508;
-  a.resize();
-  a.frame();
-  assert.equal(a.prop("--kb"), "336px");
-  assert.equal(pk.host.anims.length, 1, "slid up by the shell");
-  assert.deepEqual(pk.host.anims[0].frames[0], { translate: "0 336px" });
-  pk.host.anims[0].playState = "finished";
-  await sleep(60);
-  a.blur();
-  a.win.innerHeight = 844;
-  a.vv.height = 844;
-  a.resize();
-  a.frame();
-  assert.equal(pk.host.anims.length, 2, "and down");
-  assert.deepEqual(pk.host.anims[1].frames[0], { translate: "0 -336px" });
+  // An iOS home-screen app (A.1): the window as short as the visual viewport, the library's reading 0 both ways, whether
+  // it marks the host for the keys (ui-sdk from 0.1.0-beta.26, a field in it focused) or not.
+  for (const marked of [false, true]) {
+    const a = await page();
+    const pk = a.picker();
+    pk.lib.marked = marked;
+    a.focus(a.field());
+    a.win.innerHeight = 508;
+    a.win.layoutH = 844;
+    a.vv.height = 508;
+    a.resize();
+    a.frame();
+    assert.equal(a.prop("--kb"), "336px");
+    assert.equal(pk.host.anims.length, 1, "slid up by the shell");
+    assert.deepEqual(pk.host.anims[0].frames[0], { translate: "0 336px" });
+    pk.host.anims[0].playState = "finished";
+    await sleep(60);
+    pk.lib.marked = false;
+    a.blur();
+    a.win.innerHeight = 844;
+    a.vv.height = 844;
+    a.resize();
+    a.frame();
+    assert.equal(pk.host.anims.length, 2, "and down");
+    assert.deepEqual(pk.host.anims[1].frames[0], { translate: "0 -336px" });
+  }
 });
 
 test("a field brought into sight while a jump's slide still runs (a small step, a focus) reads the pinned bar where it comes to rest", async () => {

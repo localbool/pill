@@ -96,13 +96,14 @@
    does not slide the host to it, the shell does (shell/viewport.ts `PICKER`). The host is the library's popover, named
    as such: with the keys up no other element is a candidate for the `:has()`. An iPad's Shortcuts Bar alone
    (`data-u-kb-bar`) is read the same way: the sheet stands on the bar, not under it. A host the library marks as on
-   the keys on the web (`[data-keyboard]`) keeps its own reading, written at once on every jump (a second one too):
+   the keys on the web (`[data-keyboard]`, its reading over 0: since 0.1.0-beta.26 it marks a host whenever keys are up,
+   the ones it reads 0 for too) keeps its own reading, written at once on every jump (a second one too):
    the shell's, a frame later, held it where the keys were while the library saw no move to slide. Under the native
    app's keys or bar (`native`) the shell's is read whatever WebKit has the library mark. That split is the pointer
    driver's alone: the scroll-snap driver's sheet (a finger's) is sized from `--app-h` a frame later, so its host keeps
    the shell's reading under the keys or a bar, as it always has. */
 html:is([data-u-kb], [data-u-kb-bar]) [popover]:has(> .u-mp.u-mp-sheet:not([data-driver="pointer"]), > .u-mp[data-presentation="sheet"]:not([data-driver="pointer"])),
-html:is([data-u-kb], [data-u-kb-bar]) [popover]:not([data-keyboard]):has(> .u-mp.u-mp-sheet[data-driver="pointer"], > .u-mp[data-presentation="sheet"][data-driver="pointer"]),
+html:is([data-u-kb], [data-u-kb-bar]) [popover]:is(:not([data-keyboard]), [style*="--keyboard-inset: 0px"]):has(> .u-mp.u-mp-sheet[data-driver="pointer"], > .u-mp[data-presentation="sheet"][data-driver="pointer"]),
 html:is([data-u-kb="native"], [data-u-kb-bar="native"]) [popover]:has(> .u-mp.u-mp-sheet[data-driver="pointer"], > .u-mp[data-presentation="sheet"][data-driver="pointer"]) {
   --keyboard-inset: var(--kb, 0px) !important;
 }
@@ -110,8 +111,8 @@ html:is([data-u-kb="native"], [data-u-kb-bar="native"]) [popover]:has(> .u-mp.u-
    of the visual viewport (`--visual-viewport-height`, written with its inset), so it is at its new size as the library
    measures it for its slide, the keys growing or shrinking: never a frame later from `--app-h`, which the driver sprang
    to on top of the slide. The scroll-snap driver places the sheet in its own viewport, and is left as it is. */
-html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard] > .u-mp.u-mp-sheet[data-driver="pointer"],
-html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard] > .u-mp[data-presentation="sheet"][data-driver="pointer"] {
+html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard]:not([style*="--keyboard-inset: 0px"]) > .u-mp.u-mp-sheet[data-driver="pointer"],
+html:not([data-u-kb="native"], [data-u-kb-bar="native"]) [popover][data-keyboard]:not([style*="--keyboard-inset: 0px"]) > .u-mp[data-presentation="sheet"][data-driver="pointer"] {
   height: min(
     86dvh,
     calc(100% - var(--_sheet-gap)),
