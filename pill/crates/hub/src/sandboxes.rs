@@ -5292,6 +5292,12 @@ pub struct ReadFrom {
     pub out_at: u64,
     #[serde(default)]
     pub err_at: u64,
+    /// How much the hub kept of the job's output, all it said itself
+    /// included, as this was noted (none: nothing told it, or a hub from
+    /// before it was kept): what it keeps is behind it only where its
+    /// databases were put back to an earlier copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_end: Option<u64>,
 }
 
 /// A place in a job's log a restart may read again from: where, the
@@ -5372,6 +5378,7 @@ impl ReadProgress {
                 log_skip_err: self.skip_err,
                 out_at: out_at.saturating_sub(held_out),
                 err_at: err_at.saturating_sub(held_err),
+                kept_end: None,
             };
         }
         // Shown: all given out but what is held back, and what is still to
@@ -5382,7 +5389,7 @@ impl ReadProgress {
             self.marks.pop_front();
         }
         let mark = self.marks.front().cloned().unwrap_or(LogMark { at: 0, state: LogResume::default(), out: 0, err: 0 });
-        ReadFrom { log_at: mark.at, log_state: mark.state, log_skip_out: shown_out - mark.out, log_skip_err: shown_err - mark.err, out_at, err_at }
+        ReadFrom { log_at: mark.at, log_state: mark.state, log_skip_out: shown_out - mark.out, log_skip_err: shown_err - mark.err, out_at, err_at, kept_end: None }
     }
 }
 
@@ -5444,6 +5451,22 @@ pub struct ActiveJob {
     /// for files that are gone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exited: Option<i32>,
+    /// The thread it runs for, the one its end wakes (none: nobody,
+    /// [`woken_by`]) and when it was asked for: kept here too, as a rollback
+    /// of the hub's databases may leave no row of it to say so. None of them
+    /// in a note from a hub before it kept them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<i64>,
+}
+
+/// The thread `row`'s end wakes: none where it wakes nobody
+/// (`notify_on_end: false`).
+pub fn woken_by(row: &pill_proto::Job) -> Option<String> {
+    row.notify_on_end.then(|| row.notify_thread.as_ref().unwrap_or(&row.thread).to_string())
 }
 
 /// What a file of the hub's notes at `path` holds: nothing where there is
@@ -5539,6 +5562,347 @@ impl ActiveJobs {
     pub(crate) fn try_all(&self) -> Result<Vec<ActiveJob>, String> {
         let _held = self.guard();
         read_notes(&self.path)
+    }
+}
+
+/// How a sandbox job ended, as the hub notes it beside its databases
+/// ([`JobRollbackJournal`]): never what it ran or printed, and its reason
+/// only as the record keeps one (hidden, cut, blind where it is).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JournaledJobEnd {
+    pub state: pill_proto::JobState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub sandbox_destroyed: bool,
+    #[serde(default)]
+    pub ended_at_ms: i64,
+}
+
+/// The sandbox a job made and keeps, and whose it is
+/// ([`JournaledJob::kept`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JournaledKept {
+    pub provider: String,
+    pub sandbox: String,
+}
+
+/// A sandbox job this hub took on, and how it ended once it has
+/// ([`JobRollbackJournal`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JournaledJob {
+    pub job: String,
+    pub thread: String,
+    /// The thread its end wakes: none where it wakes nobody.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_thread: Option<String>,
+    pub created_at_ms: i64,
+    /// The sandbox it made and keeps, noted as its command's start is asked
+    /// and let go of once someone destroys it: once the job has ended,
+    /// nothing else outside the databases names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<JournaledKept>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<JournaledJobEnd>,
+    /// It ended in a way this hub cannot read ([`jobs_that_read`]).
+    #[serde(skip)]
+    pub ended_unread: bool,
+}
+
+impl JournaledJob {
+    /// `row`, as the hub takes it on.
+    fn of(row: &pill_proto::Job) -> JournaledJob {
+        JournaledJob { job: row.id.to_string(), thread: row.thread.to_string(), notify_thread: woken_by(row), created_at_ms: row.at, kept: None, ended: None, ended_unread: false }
+    }
+
+    /// When it was last heard of: what it is kept by.
+    fn last_ms(&self) -> i64 {
+        self.ended.as_ref().map_or(self.created_at_ms, |end| end.ended_at_ms.max(self.created_at_ms))
+    }
+}
+
+/// A rollback of the hub's databases this hub started after: which copy was
+/// put back and when, when its jobs were put right after it (none: not yet),
+/// and the threads told of the jobs it undid.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct JournaledRollback {
+    id: String,
+    copy_at: i64,
+    at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reconciled_at: Option<i64>,
+    woken_threads: Vec<String>,
+}
+
+/// What [`JobRollbackJournal`] holds on disk.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct RollbackNotes {
+    /// The oldest first.
+    rollbacks: Vec<JournaledRollback>,
+    #[serde(deserialize_with = "jobs_that_read")]
+    jobs: Vec<JournaledJob>,
+}
+
+/// Each job that reads: after a rollback the hub that reads the journal is
+/// older than the one that wrote it. One whose end it does not know is kept
+/// without it ([`JournaledJob::ended_unread`]), and one it cannot read at
+/// all is left out: neither costs it the rest.
+fn jobs_that_read<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<JournaledJob>, D::Error> {
+    let all: Vec<Value> = serde::Deserialize::deserialize(from)?;
+    let read = |mut job: Value| {
+        serde_json::from_value(job.clone()).ok().or_else(|| {
+            job.as_object_mut()?.remove("ended")?;
+            serde_json::from_value(job).ok().map(|job| JournaledJob { ended_unread: true, ..job })
+        })
+    };
+    Ok(all.into_iter().filter_map(read).collect())
+}
+
+/// What a hub that starts after a rollback needs of the journal to put its
+/// jobs right ([`JobRollbackJournal::begin`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RollbackPlan {
+    /// Every job noted, by its id.
+    pub jobs: HashMap<String, JournaledJob>,
+    /// Between which times (a copy made, and put back) what was asked for is
+    /// in the databases no more: this rollback's, and each earlier one's
+    /// whose jobs were put right only after this copy was made, or never, so
+    /// that what the record was told of them then is gone as well.
+    pub undone: Vec<(i64, i64)>,
+    /// The threads told of this rollback already.
+    pub woken: std::collections::HashSet<String>,
+}
+
+/// Why the journal could not be read.
+enum Unread {
+    /// It is there, and not whole.
+    Broken(String),
+    Failed(String),
+}
+
+impl From<Unread> for String {
+    fn from(why: Unread) -> String {
+        match why {
+            Unread::Broken(why) => format!("it is not whole: {why}"),
+            Unread::Failed(why) => why,
+        }
+    }
+}
+
+/// The sandbox jobs the hub took on lately and how each ended, kept on its
+/// disk outside its databases, beside [`ActiveJobs`]: when the watchdog puts
+/// the databases back to the copy made before an update that failed, the
+/// record forgets every job started since, and has those that ended since
+/// open again. A hub that starts after one ([`crate::jobs::Jobs::sweep`])
+/// reads here how those ended and whom to tell of the others; and which
+/// rollbacks it did so for, so a later restart is never taken for one.
+/// Bounded: jobs last heard of over [`JobRollbackJournal::KEPT_MS`] ago go,
+/// and the oldest past [`JobRollbackJournal::JOBS_MOST`]. Written whole
+/// through a file of its own renamed over the last. Every call reads or
+/// writes that file: made off the hub's async threads.
+pub struct JobRollbackJournal {
+    path: PathBuf,
+    lock: Mutex<()>,
+}
+
+impl JobRollbackJournal {
+    /// Twice as long as a rollback is told of
+    /// ([`pill_proto::wire::HUB_RESTORE_RECENT_MS`]).
+    pub const KEPT_MS: i64 = 2 * pill_proto::wire::HUB_RESTORE_RECENT_MS;
+    pub const JOBS_MOST: usize = 1_024;
+    pub const ROLLBACKS_MOST: usize = 16;
+    /// As much of a reason as the record keeps of one.
+    pub const REASON_MOST: usize = 500;
+
+    pub fn new(path: PathBuf) -> JobRollbackJournal {
+        JobRollbackJournal { path, lock: Mutex::new(()) }
+    }
+
+    fn guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Nothing where there is none yet: never where it could not be read.
+    fn read(&self) -> Result<RollbackNotes, Unread> {
+        match std::fs::read(&self.path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| Unread::Broken(e.to_string())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RollbackNotes::default()),
+            Err(e) => Err(Unread::Failed(e.to_string())),
+        }
+    }
+
+    fn write(&self, notes: &RollbackNotes) -> Result<(), String> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if let Some(dir) = self.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let tmp = self.path.with_extension(format!("{}-{}.tmp", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let bytes = serde_json::to_vec(notes).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &self.path)).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })
+    }
+
+    /// Changes `before` with `f`, held to the journal's bounds, and writes
+    /// it if that changed it; its caller holds [`JobRollbackJournal::guard`].
+    fn write_changed<T>(&self, before: &RollbackNotes, now_ms: i64, f: impl FnOnce(&mut RollbackNotes) -> T) -> Result<T, String> {
+        let mut notes = before.clone();
+        let got = f(&mut notes);
+        notes.jobs.retain(|job| now_ms.saturating_sub(job.last_ms()) < JobRollbackJournal::KEPT_MS);
+        if notes.jobs.len() > JobRollbackJournal::JOBS_MOST {
+            notes.jobs.sort_by_key(JournaledJob::last_ms);
+            notes.jobs.drain(..notes.jobs.len() - JobRollbackJournal::JOBS_MOST);
+        }
+        let old = notes.rollbacks.len().saturating_sub(JobRollbackJournal::ROLLBACKS_MOST);
+        notes.rollbacks.drain(..old);
+        if notes != *before {
+            self.write(&notes)?;
+        }
+        Ok(got)
+    }
+
+    /// Notes something of a job. A journal that cannot be read is left as it
+    /// is, never written over; one that is not whole is put aside, and begun
+    /// again.
+    fn note(&self, now_ms: i64, f: impl FnOnce(&mut RollbackNotes)) {
+        let _held = self.guard();
+        let before = match self.read() {
+            Err(Unread::Broken(why)) => {
+                let aside = self.path.with_extension("json.broken");
+                eprintln!("pill-hub: {} is not whole, so it is put aside as {} and begun again: {why}", self.path.display(), aside.display());
+                std::fs::rename(&self.path, &aside).map(|()| RollbackNotes::default()).map_err(|e| e.to_string())
+            }
+            read => read.map_err(String::from),
+        };
+        if let Err(err) = before.and_then(|before| self.write_changed(&before, now_ms, f)) {
+            eprintln!("pill-hub: a sandbox job could not be noted at {}: {err}", self.path.display());
+        }
+    }
+
+    /// `row`, a sandbox job, is taken on: noted before it waits for
+    /// anything. One noted already is left as it is.
+    pub fn note_started(&self, row: &pill_proto::Job, now_ms: i64) {
+        self.note(now_ms, |notes| {
+            if !notes.jobs.iter().any(|job| job.job == row.id.as_str()) {
+                notes.jobs.push(JournaledJob::of(row));
+            }
+        });
+    }
+
+    /// `job` made a sandbox it keeps: noted before its command's start is
+    /// asked. None: that sandbox was destroyed, and is nobody's to give back.
+    pub fn note_kept(&self, job: &str, kept: Option<JournaledKept>, now_ms: i64) {
+        self.note(now_ms, |notes| {
+            if let Some(job) = notes.jobs.iter_mut().find(|noted| noted.job == job) {
+                job.kept = kept;
+            }
+        });
+    }
+
+    /// `row`, a sandbox job, ended so: noted whether or not its start was
+    /// (a hub from before the journal may have started it). `reason` is
+    /// one already hidden from the job's secrets. `kept`: the sandbox it
+    /// keeps, where its caller knows of one; else as noted before.
+    #[allow(clippy::too_many_arguments)]
+    pub fn note_ended(&self, row: &pill_proto::Job, state: pill_proto::JobState, exit_code: Option<i32>, reason: Option<&str>, sandbox_destroyed: bool, kept: Option<JournaledKept>, now_ms: i64) {
+        // Cut before it is capped, so the cap never leaves part of a key.
+        let reason = reason.map(|said| link_tokens::redact(said).chars().take(JobRollbackJournal::REASON_MOST).collect());
+        let ended = JournaledJobEnd { state, exit_code, reason, sandbox_destroyed, ended_at_ms: now_ms };
+        self.note(now_ms, |notes| {
+            let at = notes.jobs.iter().position(|job| job.job == row.id.as_str()).unwrap_or_else(|| {
+                notes.jobs.push(JournaledJob::of(row));
+                notes.jobs.len() - 1
+            });
+            let job = &mut notes.jobs[at];
+            job.ended = Some(ended);
+            job.kept = kept.or(job.kept.take());
+        });
+    }
+
+    /// Every job noted, by its id. Err where they could not be read, never
+    /// taken for none.
+    pub fn jobs(&self) -> Result<HashMap<String, JournaledJob>, String> {
+        let _held = self.guard();
+        Ok(self.read()?.jobs.into_iter().map(|job| (job.job.clone(), job)).collect())
+    }
+
+    /// The hub starts after `restore`: noted, before anything is done for
+    /// it, and what to do it by. None: its jobs were put right already. Err
+    /// where the journal could not be read or written: nothing is known of
+    /// what the rollback undid, nor could what is done for it be noted.
+    pub fn begin(&self, restore: &pill_proto::wire::HubRestored, now_ms: i64) -> Result<Option<RollbackPlan>, String> {
+        let _held = self.guard();
+        let before = self.read()?;
+        let noted = before.rollbacks.iter().position(|rollback| rollback.id == restore.id);
+        if noted.is_some_and(|at| before.rollbacks[at].reconciled_at.is_some()) {
+            return Ok(None);
+        }
+        let earlier = &before.rollbacks[..noted.unwrap_or(before.rollbacks.len())];
+        let mut undone = vec![(restore.copy_at, restore.at)];
+        // The oldest copy counted so far: what was done for an earlier
+        // rollback since it was made went with it. Not known, only one
+        // whose jobs were never put right counts.
+        let mut oldest = if restore.copy_at > 0 { restore.copy_at } else { i64::MAX };
+        for rollback in earlier.iter().rev().filter(|rollback| rollback.copy_at > 0) {
+            if rollback.reconciled_at.is_none_or(|at| at >= oldest) {
+                undone.push((rollback.copy_at, rollback.at));
+                oldest = oldest.min(rollback.copy_at);
+            }
+        }
+        let woken = noted.map(|at| before.rollbacks[at].woken_threads.iter().cloned().collect()).unwrap_or_default();
+        if noted.is_none() {
+            self.write_changed(&before, now_ms, |notes| {
+                notes.rollbacks.push(JournaledRollback { id: restore.id.clone(), copy_at: restore.copy_at, at: restore.at, reconciled_at: None, woken_threads: Vec::new() });
+            })?;
+        }
+        let jobs = before.jobs.into_iter().map(|job| (job.job.clone(), job)).collect();
+        Ok(Some(RollbackPlan { jobs, undone, woken }))
+    }
+
+    /// Changes what is noted of the rollback `id` ([`JobRollbackJournal::begin`]).
+    fn note_rollback(&self, id: &str, now_ms: i64, f: impl FnOnce(&mut JournaledRollback)) {
+        let _held = self.guard();
+        let noted = self.read().map_err(String::from).and_then(|before| {
+            self.write_changed(&before, now_ms, |notes| {
+                if let Some(rollback) = notes.rollbacks.iter_mut().find(|rollback| rollback.id == id) {
+                    f(rollback);
+                }
+            })
+        });
+        if let Err(err) = noted {
+            eprintln!("pill-hub: what was done after rollback {id} could not be noted at {}: {err}", self.path.display());
+        }
+    }
+
+    /// `thread` was told of the jobs the rollback `id` undid, or never can
+    /// be: not told of it again.
+    pub fn note_woken(&self, id: &str, thread: &str, now_ms: i64) {
+        self.note_rollback(id, now_ms, |rollback| {
+            if !rollback.woken_threads.iter().any(|woken| woken == thread) {
+                rollback.woken_threads.push(thread.to_owned());
+            }
+        });
+    }
+
+    /// The hub's jobs were put right after the rollback `id`. Those it undid
+    /// stay noted for as long as any: a later rollback to a copy made before
+    /// this undoes what was done for them too.
+    pub fn reconcile(&self, id: &str, now_ms: i64) {
+        self.note_rollback(id, now_ms, |rollback| {
+            rollback.reconciled_at.get_or_insert(now_ms);
+        });
+    }
+
+    /// Whether the hub's jobs were put right after the rollback `id`
+    /// already.
+    pub fn reconciled(&self, id: &str) -> Result<bool, String> {
+        let _held = self.guard();
+        Ok(self.read()?.rollbacks.iter().any(|rollback| rollback.id == id && rollback.reconciled_at.is_some()))
     }
 }
 
@@ -6313,12 +6677,19 @@ pub struct PendingCreate {
     /// soon after.
     #[serde(default)]
     pub gen: u64,
+    /// The thread the job's end wakes, and whether it wakes one at all
+    /// ([`woken_by`]). Neither for a thread's own sandbox, nor in a note
+    /// from a hub before it kept them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notify_on_end: Option<bool>,
 }
 
 impl PendingCreate {
     /// `thread`'s own sandbox, asked of `provider` at `at_ms`.
     pub fn of_thread(provider: &str, thread: &str, at_ms: i64) -> PendingCreate {
-        PendingCreate { provider: provider.to_owned(), job: thread.to_owned(), thread: thread.to_owned(), at_ms, gen: 0 }
+        PendingCreate { provider: provider.to_owned(), job: thread.to_owned(), thread: thread.to_owned(), at_ms, gen: 0, notify_thread: None, notify_on_end: None }
     }
 }
 
@@ -6390,7 +6761,10 @@ impl PendingCreates {
 
     /// Notes that `run`'s sandbox is about to be asked, before it is.
     pub fn note_creating(&self, run: &JobRun) -> Creating<'_> {
-        self.note(PendingCreate { provider: run.provider_id.clone(), job: run.job.clone(), thread: run.thread.clone(), at_ms: self.clock.now(), gen: 0 })
+        // Whom its end wakes, as its own note will say it: not known of a
+        // run that notes none.
+        let noted = run.active.as_ref().map(|active| &active.entry).filter(|entry| entry.thread.is_some());
+        self.note(PendingCreate { provider: run.provider_id.clone(), job: run.job.clone(), thread: run.thread.clone(), at_ms: self.clock.now(), gen: 0, notify_thread: noted.and_then(|entry| entry.notify_thread.clone()), notify_on_end: noted.map(|entry| entry.notify_thread.is_some()) })
     }
 
     /// Notes that `provider` is about to be asked for `thread`'s own
@@ -16277,7 +16651,7 @@ esac
     fn the_journal_of_running_jobs_is_kept_whole_and_holds_no_secret() {
         let dir = tempdir::Dir::new("active-journal");
         let journal = ActiveJobs::new(dir.0.join("sandbox-active-jobs.json"));
-        let entry = |job: &str| ActiveJob { job: job.into(), provider_id: "sbx_01JD0000000000000000000003".into(), sandbox_id: "sb-1".into(), made: true, keep: false, state_dir: "/tmp".into(), phase: ActivePhase::Running, deadline_epoch_ms: 5, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None };
+        let entry = |job: &str| ActiveJob { job: job.into(), provider_id: "sbx_01JD0000000000000000000003".into(), sandbox_id: "sb-1".into(), made: true, keep: false, state_dir: "/tmp".into(), phase: ActivePhase::Running, deadline_epoch_ms: 5, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None, thread: None, notify_thread: None, created_at_ms: None };
         journal.put(entry("job_a"));
         journal.put(entry("job_b"));
         journal.update("job_a", |a| a.read.log_at = 42);
@@ -16291,11 +16665,152 @@ esac
         assert!(std::fs::read_dir(&dir.0).unwrap().flatten().all(|e| !e.file_name().to_string_lossy().ends_with(".tmp")), "no file of its own left");
     }
 
+    /// A sandbox job's row, asked for at `at`.
+    fn row_at(id: &str, at: i64) -> pill_proto::Job {
+        serde_json::from_value(json!({ "id": id, "thread": "thr_01JD0000000000000000000001", "command": format!("curl -H 'X-Key: {SECRET}' x"), "sandbox": {}, "state": "running", "at": at, "notify_on_end": true, "rev": 1, "created_rev": 1 })).unwrap()
+    }
+
+    /// What the hub notes of its jobs outside its databases is there for a
+    /// hub that starts again: whom each end wakes, how each ended (one whose
+    /// start was never noted too), and the rollbacks put right. Never a
+    /// command, nor a link's key in a reason, and never more of one than the
+    /// record keeps.
+    #[test]
+    fn the_rollback_journal_is_kept_whole_and_holds_no_secret() {
+        let dir = tempdir::Dir::new("rollback-journal");
+        let at = dir.0.join("data/sandbox-job-journal.json");
+        let journal = JobRollbackJournal::new(at.clone());
+        assert!(journal.jobs().unwrap().is_empty() && !journal.reconciled("r1").unwrap(), "none yet");
+        let ids = ["job_01JD0000000000000000000001", "job_01JD0000000000000000000002", "job_01JD0000000000000000000003"];
+        let asker: pill_proto::ThreadId = "thr_01JD0000000000000000000002".parse().unwrap();
+        journal.note_started(&pill_proto::Job { notify_thread: Some(asker.clone()), ..row_at(ids[0], 10) }, 10);
+        journal.note_started(&pill_proto::Job { notify_on_end: false, ..row_at(ids[1], 11) }, 11);
+        let key = "k3y-0123456789";
+        let why = format!("see https://h/f?_token={key}&x=1 {}", "é".repeat(JobRollbackJournal::REASON_MOST));
+        journal.note_ended(&row_at(ids[0], 10), pill_proto::JobState::Failed, Some(3), Some(&why), true, None, 20);
+        journal.note_ended(&row_at(ids[2], 12), pill_proto::JobState::Done, Some(0), None, false, None, 21);
+        // Said to start again, it has ended all the same.
+        journal.note_started(&row_at(ids[0], 10), 22);
+        let jobs = JobRollbackJournal::new(at.clone()).jobs().unwrap();
+        let ended = jobs[ids[0]].ended.clone().unwrap();
+        assert_eq!((ended.state, ended.exit_code, ended.sandbox_destroyed, ended.ended_at_ms), (pill_proto::JobState::Failed, Some(3), true, 20));
+        assert_eq!(ended.reason.unwrap().chars().count(), JobRollbackJournal::REASON_MOST);
+        assert_eq!(jobs[ids[0]].notify_thread.as_deref(), Some(asker.as_str()));
+        assert_eq!((jobs[ids[1]].notify_thread.as_deref(), jobs[ids[1]].ended.as_ref()), (None, None), "its end wakes nobody");
+        assert_eq!(jobs[ids[2]].notify_thread.as_deref(), Some("thr_01JD0000000000000000000001"), "its own thread");
+        let text = std::fs::read_to_string(&at).unwrap();
+        assert!(!text.contains(SECRET) && !text.contains(key) && !text.contains("curl"), "{text}");
+
+        // The sandbox it keeps, noted as it runs, stays with its end, until
+        // someone destroys it.
+        let kept = JournaledKept { provider: "sbx_a".into(), sandbox: "sb-1".into() };
+        journal.note_kept(ids[1], Some(kept.clone()), 23);
+        journal.note_ended(&row_at(ids[1], 11), pill_proto::JobState::Done, Some(0), None, false, None, 24);
+        assert_eq!(journal.jobs().unwrap()[ids[1]].kept, Some(kept));
+        journal.note_kept(ids[1], None, 25);
+        assert_eq!(journal.jobs().unwrap()[ids[1]].kept, None);
+
+        let restore = pill_proto::wire::HubRestored { id: "r1".into(), at: 30, copy_at: 5 };
+        assert!(journal.begin(&restore, 30).unwrap().is_some_and(|plan| plan.jobs.len() == 3 && plan.undone == [(5, 30)] && plan.woken.is_empty()));
+        journal.note_woken("r1", "thr_a", 31);
+        assert!(!journal.reconciled("r1").unwrap());
+        let again = JobRollbackJournal::new(at.clone());
+        assert_eq!(again.begin(&restore, 32).unwrap().unwrap().woken, ["thr_a".to_owned()].into(), "told already");
+        again.reconcile("r1", 33);
+        assert!(again.reconciled("r1").unwrap() && !again.reconciled("r2").unwrap());
+        assert_eq!(again.begin(&restore, 34), Ok(None), "put right once");
+        assert_eq!(again.jobs().unwrap().len(), 3, "what it undid is kept for a later one");
+        let files: Vec<_> = std::fs::read_dir(at.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(files, ["sandbox-job-journal.json"], "no file of its own left");
+    }
+
+    /// The journal never grows past its bounds: jobs last heard of too long
+    /// ago go, then the oldest, and the oldest rollbacks.
+    #[test]
+    fn the_rollback_journal_keeps_to_its_bounds() {
+        let dir = tempdir::Dir::new("rollback-journal-bounds");
+        let at = dir.0.join("journal.json");
+        let journal = JobRollbackJournal::new(at.clone());
+        let most = JobRollbackJournal::JOBS_MOST;
+        let noted: Vec<Value> = (0..most).map(|n| json!({ "job": format!("job_{n}"), "thread": "thr_a", "created_at_ms": 100 + n })).collect();
+        std::fs::write(&at, json!({ "jobs": noted }).to_string()).unwrap();
+        journal.note_started(&row_at("job_01JD0000000000000000000001", 5_000), 5_000);
+        let jobs = journal.jobs().unwrap();
+        assert!(jobs.len() == most && !jobs.contains_key("job_0") && jobs.contains_key("job_1") && jobs.contains_key("job_01JD0000000000000000000001"));
+        for n in 0..=JobRollbackJournal::ROLLBACKS_MOST {
+            let id = format!("r{n}");
+            journal.begin(&pill_proto::wire::HubRestored { id: id.clone(), at: 5_000, copy_at: 4_000 }, 5_000).unwrap().unwrap();
+            journal.reconcile(&id, 5_000);
+        }
+        assert!(!journal.reconciled("r0").unwrap() && journal.reconciled("r1").unwrap() && journal.reconciled("r16").unwrap());
+        // An end is heard of when it comes, however long the job ran.
+        journal.note_ended(&row_at("job_01JD0000000000000000000001", 5_000), pill_proto::JobState::Done, Some(0), None, false, None, 5_000 + JobRollbackJournal::KEPT_MS);
+        assert_eq!(journal.jobs().unwrap().into_keys().collect::<Vec<_>>(), ["job_01JD0000000000000000000001"]);
+    }
+
+    /// A rollback undoes its own jobs, and those of each earlier one whose
+    /// jobs were put right after its copy was made, or never: that went with
+    /// it, and so, in turn, did what was done for the ones before.
+    #[test]
+    fn a_rollback_counts_the_earlier_ones_it_undoes() {
+        let dir = tempdir::Dir::new("rollback-journal-chain");
+        let journal = JobRollbackJournal::new(dir.0.join("journal.json"));
+        let undone = |id: &str, copy_at: i64, at: i64| journal.begin(&pill_proto::wire::HubRestored { id: id.into(), at, copy_at }, at).unwrap().unwrap().undone;
+        assert_eq!(undone("r1", 100, 200), [(100, 200)]);
+        journal.reconcile("r1", 210);
+        assert_eq!(undone("r2", 205, 300), [(205, 300), (100, 200)], "its copy is from before the first was put right");
+        journal.reconcile("r2", 310);
+        assert_eq!(undone("r3", 305, 400), [(305, 400), (205, 300), (100, 200)], "and what the second did for the first went too");
+        journal.reconcile("r3", 410);
+        assert_eq!(undone("r4", 500, 600), [(500, 600)], "all of it is in this copy");
+        assert_eq!(undone("r5", 700, 800), [(700, 800), (500, 600)], "never put right");
+        assert_eq!(undone("r6", 0, 900), [(0, 900), (700, 800), (500, 600)], "a copy of no known time");
+    }
+
+    /// Notes of another hub's read: from one before these fields, whom a job
+    /// ends for is not known; and one job a newer hub noted in a way this
+    /// one does not know costs none of the rest. One that cannot be read is
+    /// never taken for none, nor written over.
+    #[test]
+    fn notes_of_jobs_from_another_version_are_read() {
+        let old: ActiveJob = serde_json::from_value(json!({ "job": "job_a", "provider_id": "sbx_a", "sandbox_id": "sb-1", "made": true, "keep": false, "state_dir": "/tmp", "phase": "running", "deadline_epoch_ms": 5 })).unwrap();
+        assert_eq!((&old.thread, &old.notify_thread, old.created_at_ms), (&None, &None, None));
+        assert!(!serde_json::to_string(&old).unwrap().contains("notify"));
+        let old: PendingCreate = serde_json::from_value(json!({ "provider": "sbx_a", "job": "job_a", "thread": "thr_a", "at_ms": 5 })).unwrap();
+        assert_eq!((&old.notify_thread, old.notify_on_end), (&None, None));
+        assert_eq!(serde_json::to_value(PendingCreate::of_thread("sbx_a", "thr_a", 5)).unwrap(), json!({ "provider": "sbx_a", "job": "thr_a", "thread": "thr_a", "at_ms": 5, "gen": 0 }));
+
+        let dir = tempdir::Dir::new("rollback-journal-read");
+        let at = dir.0.join("journal.json");
+        let journal = JobRollbackJournal::new(at.clone());
+        std::fs::write(&at, json!({ "later": 1, "jobs": [
+            { "job": "job_a", "thread": "thr_a", "created_at_ms": 5, "later": true, "ended": { "state": "done" } },
+            { "job": "job_b", "thread": "thr_a", "created_at_ms": 5, "ended": { "state": "a_later_state" } },
+        ] }).to_string()).unwrap();
+        let jobs = journal.jobs().unwrap();
+        assert_eq!((jobs.len(), jobs["job_a"].ended.as_ref().map(|end| end.state), jobs["job_a"].ended_unread), (2, Some(pill_proto::JobState::Done), false));
+        assert_eq!((&jobs["job_b"].ended, jobs["job_b"].ended_unread), (&None, true), "ended, in a way not known here");
+        // Not whole: read as nothing by nobody, and put aside, not lost, by
+        // the next job noted.
+        let restore = pill_proto::wire::HubRestored { id: "r1".into(), at: 5, copy_at: 1 };
+        std::fs::write(&at, "{\"jobs\":[{").unwrap();
+        journal.reconcile("r1", 5);
+        assert!(journal.begin(&restore, 5).is_err() && journal.jobs().is_err());
+        assert_eq!(std::fs::read_to_string(&at).unwrap(), "{\"jobs\":[{");
+        journal.note_started(&row_at("job_01JD0000000000000000000001", 5), 5);
+        assert_eq!(journal.jobs().unwrap().len(), 1);
+        assert_eq!(std::fs::read_to_string(dir.0.join("journal.json.broken")).unwrap(), "{\"jobs\":[{");
+        std::fs::remove_file(&at).unwrap();
+        std::fs::create_dir(&at).unwrap();
+        journal.note_started(&row_at("job_01JD0000000000000000000001", 5), 5);
+        assert!(journal.jobs().is_err() && journal.reconciled("r1").is_err() && journal.begin(&restore, 5).is_err());
+    }
+
     /// A job's run, noted in a journal in `dir`, its output seen: on a task
     /// of its own, so a test can stop it as a hub's crash stops it.
     fn noted_run(run: &mut JobRun, dir: &Path) -> Arc<ActiveJobs> {
         let journal = Arc::new(ActiveJobs::new(dir.join("sandbox-active-jobs.json")));
-        let entry = ActiveJob { job: run.job.clone(), provider_id: run.provider_id.clone(), sandbox_id: String::new(), made: false, keep: run.asked.keep, state_dir: run.state_dir.clone(), phase: ActivePhase::Running, deadline_epoch_ms: 0, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None };
+        let entry = ActiveJob { job: run.job.clone(), provider_id: run.provider_id.clone(), sandbox_id: String::new(), made: false, keep: run.asked.keep, state_dir: run.state_dir.clone(), phase: ActivePhase::Running, deadline_epoch_ms: 0, node_id: None, isolated: false, project: None, receipt: None, git: None, read: ReadFrom::default(), exited: None, thread: None, notify_thread: None, created_at_ms: None };
         run.active = Some(ActiveRun { journal: journal.clone(), entry, read_to: None, flush: None });
         journal
     }

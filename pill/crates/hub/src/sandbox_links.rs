@@ -9685,7 +9685,7 @@ esac
             crate::sandboxes::Ledger::new(w.hub.config.data.join("sandbox-jobs.json")).add(crate::sandboxes::Leased { provider: first.provider.id.to_string(), sandbox: "sb-job".into(), job: job.into(), doomed: false, kept: false });
 
             let jobs = w.hub.places.jobs.get().unwrap().clone();
-            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0 };
+            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None };
             let asking = jobs.creating_for_tests().note(asked);
             w.past_settling();
             w.links().reconcile_creates().await;
@@ -9800,7 +9800,7 @@ esac
 
             first.unset("list-fails");
             let jobs = w.hub.places.jobs.get().unwrap().clone();
-            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0 };
+            let asked = crate::sandboxes::PendingCreate { provider: first.provider.id.to_string(), job: "job_01JD0000000000000000000002".into(), thread: thread.to_string(), at_ms: w.clock.now(), gen: 0, notify_thread: None, notify_on_end: None };
             let asking = jobs.creating_for_tests().note(asked);
             w.links().reconcile_creates().await;
             assert_eq!((first.destroyed().len(), w.left_creating().len()), (0, 1), "it may be a job's: never given up on the first look since");

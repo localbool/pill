@@ -1215,6 +1215,12 @@ fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
 /// belongs to, it is played back on it; left behind beside a restored
 /// database, it would be played back onto that one, bringing back the
 /// failed run's pages.
+///
+/// Never the hub's notes of its sandboxes and their jobs
+/// (`sandbox-*.json`), left out on purpose: they name what runs, and bills,
+/// at a provider now, whatever the databases are put back to. An older copy
+/// of them would forget a sandbox made since, and nothing would destroy it.
+/// The hub weighs them against a restore ([`restored_path`]) as it starts.
 pub fn database_files(data: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = fs::read_dir(data)
         .into_iter()
@@ -5334,6 +5340,27 @@ mod tests {
         assert_eq!(parse_restored(&restored_marker(&Pending { rollback_id: None, ..marked.clone() }, 2_000)), None, "no rollback named");
         assert_eq!(parse_restored(&json!({ "rollback_id": " ", "at": 2_000 })), None, "an empty name");
         assert_eq!(restored_path(&dir), dir.join("upgrade/restored.json"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A restore puts the databases back and leaves the hub's notes of its
+    /// sandboxes and their jobs as the failed run left them: a sandbox made
+    /// since the copy is there still, and bills, whatever the record says.
+    #[test]
+    fn a_restore_leaves_the_notes_of_sandboxes_as_they_are() {
+        let dir = scratch("restore-sandbox-notes");
+        let notes = ["sandbox-active-jobs.json", "sandbox-creating-jobs.json", "sandbox-job-journal.json", "sandbox-jobs.json"];
+        fs::write(dir.join("record.db"), "before").unwrap();
+        notes.iter().for_each(|name| fs::write(dir.join(name), "before").unwrap());
+        let snap = snapshot(&dir, "0.2.0").unwrap();
+        fs::write(dir.join("record.db"), "since").unwrap();
+        notes.iter().for_each(|name| fs::write(dir.join(name), "since").unwrap());
+        restore(&dir, &snap, "0.2.0").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("record.db")).unwrap(), "before");
+        for name in notes {
+            assert!(!snap.join(name).exists(), "{name}");
+            assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), "since", "{name}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 
