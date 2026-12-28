@@ -146,7 +146,7 @@ test("a thread's run and lineage are read from the screen shown; what its pane w
   assert.match(th, /const addressed = \(\) => \{\s*const s = place\(\)\.screen;\s*return s\.kind === "thread" && s\.id === props\.id;\s*\};/);
   // Its two writes over the address (the panel closed by hand, a run the thread does not hold): never over a move.
   assert.match(th, /onVisitClosed: \(\) => void \(addressed\(\) && replacePlace\(withoutLineage\(\)\)\),/);
-  assert.match(th, /if \(!runParam\(\) \|\| !addressed\(\) \|\| runNow\(\) \|\| !w \|\| w\.loading\) return "";/);
+  assert.match(th, /if \(!runParam\(\) \|\| !addressed\(\) \|\| runNow\(\) \|\| !w \|\| w\.loading \|\| w\.hydrating\) return "";/);
   assert.equal(th.split("replacePlace(").length - 1, 2, "no other write over the address");
 });
 
