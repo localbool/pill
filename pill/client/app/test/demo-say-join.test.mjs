@@ -55,3 +55,36 @@ test("a line's message that comes in mid-turn joins it: the turn runs to its own
     await app.close();
   }
 });
+
+test("a turn stopped before the demo tells it is never told: the thread stays stopped, no turn of its own opened in it", { timeout: 120_000 }, async (t) => {
+  const app = await openApp({ signal: t.signal });
+  try {
+    // Stopped the moment it runs, several times over: the demo looks for new turns every 700 ms, so most of these land
+    // before it tells the turn. Told all the same, its start came after its end and opened a turn that ran for half a
+    // minute (composer-ux-v2's "Stop pressed at once").
+    let early = 0;
+    for (let i = 0; i < 6; i++) {
+      const { id } = await ownThread(app, `Stopped before it is told ${i}`);
+      const got = await app.run(`(async () => {
+        const p = __pill.the(), row = () => p.row('thread', ${J(id)});
+        const sent = await p.send("thread.send", { thread: ${J(id)}, text: "show me live work" }).answer;
+        for (const end = Date.now() + 30_000; row()?.state !== 'running' && Date.now() < end; ) await new Promise((r) => setTimeout(r, 5));
+        const turn = row()?.turn ?? null, told = Number(row()?.last_seq ?? 0);
+        const stopped = await p.send("thread.interrupt", { thread: ${J(id)} }).answer;
+        return { sent: sent.ok, turn, told, stopped: stopped.ok };
+      })()`);
+      assert.ok(got.sent && got.turn && got.stopped, J(got));
+      if (got.told === 0) early++;
+      const row = `__pill.the().row('thread', ${J(id)})`;
+      await app.until(`(${row})?.state !== 'running'`, 8_000);
+      // Past the demo's next looks for turns.
+      for (const end = Date.now() + 2_500; Date.now() < end; await sleep(100)) {
+        const now = await app.run(`({ state: (${row})?.state, turn: (${row})?.turn ?? null })`);
+        assert.ok(now.state !== "running" && !now.turn, `stopped, and stays so: ${J({ i, got, now })}`);
+      }
+    }
+    assert.ok(early > 0, "the premise: one at least stopped before it was told");
+  } finally {
+    await app.close();
+  }
+});

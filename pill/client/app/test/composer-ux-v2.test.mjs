@@ -220,14 +220,18 @@ async function hubSays(what, f, ms = 10_000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(150)) if (await f()) return;
   assert.fail(`not in ${ms} ms: ${what}`);
 }
-/** A thread of the test's own with a turn running in it, on screen: the stand-in plays it for some twenty seconds. */
+/**
+ * A thread of the test's own with a turn running in it, on screen: the stand-in plays it for some twenty seconds. The
+ * turn told too: it runs from when the hub hands it over, the message in it drawn (and a past message for Up) only
+ * once the node has written it.
+ */
 async function running(app, title) {
   const made = await app.run(`__pill.the().send("thread.create", ${J({ project: app.world.projects[0], title, harness: "claude-code" })}).answer`);
   assert.ok(made.ok, J(made));
   const t = made.output.row.id;
   await app.run(`__pill.the().send("thread.send", ${J({ thread: t, text: "show me live work" })}).answer.then(() => true)`);
   await app.run(`(__pill.go(${J({ project: app.world.projects[0], screen: { kind: "thread", id: t } })}), true)`);
-  await app.until(`!!${M} && (${ends}).includes('Stop') && __pill.the().row('thread', ${J(t)})?.state === 'running'`, 40_000).catch(say(app, ends));
+  await app.until(`!!${M} && (${ends}).includes('Stop') && __pill.the().row('thread', ${J(t)})?.state === 'running' && [...document.querySelectorAll('.th article.me[data-k]')].some((a) => a.textContent.includes('show me live work'))`, 40_000).catch(say(app, ends));
   return t;
 }
 async function finger(app, width, height) {
@@ -767,6 +771,7 @@ test("the @ list never keeps Enter to itself with nothing to put in: while its k
     await listen(app);
     await app.run(`(() => { const b = (l) => [...document.querySelectorAll('.cmp .sendc button')].find((x) => (x.getAttribute('aria-label') || x.textContent.trim()) === l); b('Steer').click(); b('Stop').click(); return true; })()`);
     assert.deepEqual([await app.run(told), (await value(app)).startsWith("the key is")], [[], true], "held back, its words kept");
+    assert.deepEqual(await app.run(`window.__told.map(([n]) => n).filter((n) => n === 'thread.interrupt')`), ["thread.interrupt"], "Stop asked, once");
     await hubSays("the turn stopped", () => row(app, busy)?.state !== "running", 8_000);
     await words(app, "");
     await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id } })}), true)`);
