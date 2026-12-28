@@ -4330,22 +4330,26 @@ impl McpHub {
         // a send, goes again only where its tool takes the very arguments it
         // did: it was held to the approval, or let by, by those.
         let calls = matches!(&shape, Some(Shape { method: Shaped::Call, .. }));
-        // Whether its tools were listed again here: what the session then
-        // holds is as its server has them now, sent again or not.
+        // Whether the tools it was held to were let go here and listed again:
+        // what the session then holds is as its server had them once it
+        // refused, sent again or not. A list another call kept since may be
+        // older than that.
         let mut relisted = false;
         if calls && era.stateless() && posted.as_ref().is_ok_and(|posted| posted.refused_code() == Some(crate::remote_mcp::HEADER_MISMATCH)) && Instant::now() < deadline {
             // Stopped while it is listed, it was never sent.
             if_stopped(&mut preflight, &mut outward_settle, Ended::NotSent);
-            if let Some(bound) = self.state().remote.get_mut(key) {
+            let let_go = self.state().remote.get_mut(key).is_some_and(|bound| {
                 // Unless another call has listed them since.
-                if bound.tools.as_ref().zip(tools.as_ref()).is_some_and(|(held, used)| Arc::ptr_eq(held, used)) {
+                let ours = bound.tools.as_ref().zip(tools.as_ref()).is_some_and(|(held, used)| Arc::ptr_eq(held, used));
+                if ours {
                     bound.tools = None;
                 }
-            }
+                ours
+            });
             let used = tokens.as_ref().map(|tokens| tokens.access_token.clone());
             let spoken = Spoken { session: session.as_deref(), protocol: protocol.as_deref(), era, client: &client, forms };
             if let Ok((listed, renewed)) = Box::pin(self.hydrate_remote(key, plan, &transport, spoken, used.as_deref())).await {
-                relisted = true;
+                relisted = let_go;
                 if let Some(fresh) = renewed {
                     secrets.extend(fresh.secrets());
                     tokens = Some(fresh);
@@ -4602,8 +4606,9 @@ impl McpHub {
                     bound.tools = Some(listed);
                 }
                 // Its tools ask for other headers than as listed: listed
-                // again before the next call, unless they just were.
-                if refused_code == Some(crate::remote_mcp::HEADER_MISMATCH) && !relisted {
+                // again before the next call, unless they just were (not
+                // before a round, in which they may have changed again).
+                if refused_code == Some(crate::remote_mcp::HEADER_MISMATCH) && (!relisted || mrtr_started) {
                     bound.tools = None;
                 }
             }
@@ -14206,8 +14211,8 @@ mod tests {
     /// the request named (by method, and how many of it came before) is never
     /// answered; where one is given, that call is refused its sign-in. Whether
     /// it is then known not to have been sent.
-    const STOPPED_AT: [(&str, usize, Option<usize>, bool); 6] =
-        [("tools/call", 0, None, false), ("renew", 0, Some(0), true), ("tools/list", 0, None, true), ("tools/call", 1, None, false), ("renew", 0, Some(1), true), ("tools/call", 2, Some(1), false)];
+    const STOPPED_AT: [(&str, usize, Option<usize>, bool); 7] =
+        [("tools/call", 0, None, false), ("renew", 0, Some(0), true), ("tools/call", 1, Some(0), false), ("tools/list", 0, None, true), ("tools/call", 1, None, false), ("renew", 0, Some(1), true), ("tools/call", 2, Some(1), false)];
 
     /// [`Turning`], as one of [`STOPPED_AT`] has it.
     fn stopping(strict: Strict, (method, nth, signed_out, _): (&'static str, usize, Option<usize>, bool)) -> Arc<Turning> {
@@ -14481,13 +14486,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `query`, its `zone` repeated in the header `mark` names.
+    fn zoned(mark: &str) -> serde_json::Value {
+        let mut tool = reads("query");
+        tool["inputSchema"]["properties"]["zone"] = serde_json::json!({ "type": "string", "x-mcp-header": mark });
+        tool
+    }
+
+    fn call_zoned(id: u64) -> serde_json::Value {
+        serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "query", "arguments": { "zone": "a" } } })
+    }
+
+    /// Tools listed again before its server asked for more are not kept where
+    /// the call is then refused for its headers: they may have changed again
+    /// in that round. The next call lists them, and goes right at once.
+    #[tokio::test]
+    async fn tools_listed_again_before_a_round_are_not_kept() {
+        let server = Turning::new(Strict::new(vec![vec![zoned("Zone")]], sends_when_asked_again), |asked, before| if (asked, before) == ("tools/call", 2) { Turn::Says(mismatched()) } else { Turn::Strict });
+        let (dir, _record, _me, hub, plan, key, node) = speaking("mcp-proxy-stateless-round-kept", &server, false).await;
+        answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+        hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![reads("query")]));
+        let before = server.strict.methods().len();
+        let got = answered(&hub, &key, &plan, &node, call_zoned(2)).await;
+        assert_eq!(got["error"]["code"], -32020, "{got}");
+        assert_eq!(server.strict.methods()[before..], ["tools/call", "tools/list", "tools/call", "tools/call"], "refused, listed, asked for more, refused");
+        assert!(hub.state().remote.get(&key).unwrap().tools.is_none(), "not kept");
+
+        server.strict.pages.lock().unwrap()[0] = vec![zoned("Area")];
+        let before = server.strict.methods().len();
+        let got = answered(&hub, &key, &plan, &node, call_zoned(3)).await;
+        assert!(got["result"]["content"].is_array(), "{got}");
+        assert_eq!(server.strict.methods()[before..], ["tools/list", "tools/call", "tools/call"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Nor is a list another call kept while this one was with its server: it
+    /// was not listed for this refusal, and may be older than it.
+    #[tokio::test]
+    async fn tools_another_call_listed_are_not_kept_for_a_refused_one() {
+        let holder: Arc<std::sync::OnceLock<(std::sync::Weak<McpHub>, SessionKey)>> = Arc::default();
+        let held = holder.clone();
+        let server = Turning::new(Strict::new(vec![vec![zoned("Zone")]], |_, _| says("ok")), move |asked, before| {
+            if (asked, before) == ("tools/call", 0) {
+                let (hub, key) = held.get().unwrap();
+                hub.upgrade().unwrap().state().remote.get_mut(key).unwrap().tools = Some(Arc::new(vec![reads("query")]));
+            }
+            Turn::Strict
+        });
+        let (dir, _record, _me, hub, plan, key, node) = speaking("mcp-proxy-stateless-others-list", &server, false).await;
+        assert!(holder.set((Arc::downgrade(&hub), key.clone())).is_ok());
+        answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+        hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![reads("query")]));
+        let before = server.strict.methods().len();
+        let got = answered(&hub, &key, &plan, &node, call_zoned(2)).await;
+        assert_eq!(got["error"]["code"], -32020, "{got}");
+        assert_eq!(server.strict.methods()[before..], ["tools/call"], "the other's list taken, none asked for");
+        assert!(hub.state().remote.get(&key).unwrap().tools.is_none(), "not kept");
+
+        let before = server.strict.methods().len();
+        let got = answered(&hub, &key, &plan, &node, call_zoned(3)).await;
+        assert!(got["result"]["content"].is_array(), "{got}");
+        assert_eq!(server.strict.methods()[before..], ["tools/list", "tools/call"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// At Read-only, a tool that no longer says it only reads once it is
     /// listed again is not sent its call again, nor called after.
     #[tokio::test]
     async fn a_tool_that_no_longer_only_reads_is_not_called_again() {
         for (n, still) in [true, false].into_iter().enumerate() {
-            let mut now = reads("query");
-            now["inputSchema"]["properties"]["zone"] = serde_json::json!({ "type": "string", "x-mcp-header": "Zone" });
+            let mut now = zoned("Zone");
             now["annotations"]["readOnlyHint"] = still.into();
             let server = Arc::new(Strict::new(vec![vec![now]], |_, _| says("ok")));
             let (dir, _record, _me, hub, mut plan, key, node) = speaking(&format!("mcp-proxy-stateless-writes-{n}"), &server, false).await;
@@ -14495,12 +14563,11 @@ mod tests {
             fresh_session(&hub, &key, &plan, &node);
             answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
             hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![reads("query")]));
-            let zoned = |id: u64| serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "query", "arguments": { "zone": "a" } } });
-            let got = answered(&hub, &key, &plan, &node, zoned(2)).await;
+            let got = answered(&hub, &key, &plan, &node, call_zoned(2)).await;
             assert_eq!(got["error"]["code"].as_i64(), (!still).then_some(-32020), "{got}");
             let calls = if still { 2 } else { 1 };
             assert_eq!((server.bodies("tools/call").len(), server.bodies("tools/list").len()), (calls, 1), "{still}");
-            let next = hub.remote_exchange(&key, &plan, &zoned(3), &node).await;
+            let next = hub.remote_exchange(&key, &plan, &call_zoned(3), &node).await;
             assert!(if still { matches!(next, Exchanged::Answer(_)) } else { matches!(next, Exchanged::Refused((MCP_ACCESS_DENIED, TOOL_REFUSED))) }, "{next:?}");
             assert_eq!((server.bodies("tools/call").len(), server.bodies("tools/list").len()), (calls + usize::from(still), 1), "{still}");
             let _ = std::fs::remove_dir_all(&dir);
