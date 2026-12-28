@@ -10233,6 +10233,8 @@ esac
             let held = w.rollout(&at[0]).await;
             let thread = w.thread("Build").await;
             let link = w.ready(&thread, &at).await.expect("served as it is");
+            // Counted as the server reads it, just after the link is up.
+            until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
             assert_eq!(w.serves(&thread), "0.0.1", "what it is, so it is upgraded later");
             assert!(w.links().older_live(&thread).is_some());
             assert_eq!(w.links().use_live(&thread, &at, &EnsureOpts::default()).as_ref(), Some(&link), "handed to the turn that waits, not asked for again");
@@ -11067,6 +11069,8 @@ esac
         async fn a_transfer_never_makes_a_sandbox_gone_at_its_provider_again() {
             let mut w = World::start("gone").await;
             let (thread, _) = w.made("Build").await;
+            // Counted as the server reads it, just after the link is up.
+            until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
             assert_eq!(w.reaped().await, 1);
             std::fs::write(w.here.join("expire"), "").unwrap();
             let why = w.links().ensure_connected_for_thread(&thread, None).await.unwrap_err();
