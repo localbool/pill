@@ -537,10 +537,15 @@ pub const BLOCKED_RECORD_COLLECTIONS: &[RowCollection] = &[
 /// key of every allowed collection's to one or the other
 /// (`every_key_of_a_scrubbed_collections_rows_is_classified_for_views`).
 ///
-/// What this and the two lists below hold back is what the record itself
-/// writes of a machine. Free text is read as it was written: an id someone
-/// put in a title, a body, a rule's words or a routine's own script is not
-/// looked for there.
+/// What this and the two lists below hold back is a machine named in a
+/// field of its own, in a gate's key, in an event a routine keeps waiting
+/// and in the words the record writes of a change. Free text is read as it
+/// was written: an id someone put in a title, a body, a rule's words or a
+/// routine's own script is not looked for there. Nor is one in an event's
+/// payload that the record appends to such text (a message an event's
+/// routine queues, `threads.queued[].text`, or a task it files,
+/// `items.body`): what a payload says of a machine is for the hub, which
+/// builds it (`routines`), to leave out.
 pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Places, &["node", "mcp_servers", "skills"]),
     (RowCollection::Members, &["notification_prefs", "ui_prefs", "whats_new_seen", "in_app_read_at"]),
@@ -557,8 +562,10 @@ pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
 ///
 /// - a project's word on folders for one machine, and the machine a folder
 ///   sent with its work is on (its `path` stays);
-/// - where a routine's threads are pinned to run, and the machine its
-///   watcher is on;
+/// - where a routine's threads are pinned to run, the machine its watcher
+///   is on, and the payloads of the events it keeps waiting: each is a
+///   record event's whole detail as JSON text, any machine in it included
+///   (which event, how many and what set it off stay);
 /// - in an ask's parts, the machine computer use is asked for on, and the
 ///   command a setting's yes sends (any command, so any machine in it).
 ///
@@ -568,12 +575,14 @@ pub const VIEW_UNSAID_FIELDS: &[(RowCollection, &[&str])] = &[
 pub const VIEW_UNSAID_NESTED_FIELDS: &[(RowCollection, &[&str])] = &[
     (RowCollection::Projects, &["settings.folder_access_machines", "settings.sent.folders[].node"]),
     (RowCollection::Asks, &["parts[].spec.node", "parts[].spec.of.command"]),
-    (RowCollection::Routines, &["settings.target", "watch.status.node"]),
+    (RowCollection::Routines, &["settings.target", "watch.status.node", "pending.payloads"]),
 ];
 
 /// The fields a View's `record.rows` does carry, with any machine they name
 /// taken out, written as [`VIEW_UNSAID_NESTED_FIELDS`]'s are and said to
-/// the agents writing Views beside them:
+/// the agents writing Views beside them. `[kind=change]` is each element of
+/// a list whose `spec` is of that kind; what the others say there is free
+/// text, read as it was written:
 ///
 /// - an ask's gates, and the gate a standing approval covers: a remote
 ///   command's is `job.remote:<nod_…>:<where it holds>`, told with
@@ -586,7 +595,7 @@ pub const VIEW_UNSAID_NESTED_FIELDS: &[(RowCollection, &[&str])] = &[
 ///   when it names a machine; one by `place`, by `kind` or the project's
 ///   default stays.
 pub const VIEW_MACHINELESS_FIELDS: &[(RowCollection, &[&str])] = &[
-    (RowCollection::Asks, &["gate", "gates[]", "parts[].spec.of.routine", "parts[].spec.before", "parts[].spec.after", "parts[].blocks"]),
+    (RowCollection::Asks, &["gate", "gates[]", "parts[].spec.of.routine", "parts[kind=change].spec.before", "parts[kind=change].spec.after", "parts[kind=change].blocks"]),
     (RowCollection::Rules, &["kind.standing.gate"]),
     (RowCollection::Routines, &["does.runs_on", "when.runs_on", "gate.runs_on"]),
 ];
@@ -1264,7 +1273,9 @@ fn scrub_project_row(row: &mut Map<String, Value>) {
 /// A routine without the machines it names ([`VIEW_UNSAID_NESTED_FIELDS`],
 /// [`VIEW_MACHINELESS_FIELDS`]): its row, whole or brief (which keeps a
 /// short `when` whole), or one an ask proposes. What its own script says is
-/// left as it is.
+/// left as it is. The payloads of its waiting events go whole, never with
+/// their ids looked for: they are JSON text, where one after an escaped
+/// newline (`\nnod_…`) reads as the rest of another word.
 fn scrub_routine_row(row: &mut Map<String, Value>) {
     if let Some(settings) = object_in(row, "settings") {
         settings.remove("target");
@@ -1278,6 +1289,9 @@ fn scrub_routine_row(row: &mut Map<String, Value>) {
     }
     if let Some(status) = object_in(row, "watch").and_then(|watch| object_in(watch, "status")) {
         status.remove("node");
+    }
+    if let Some(pending) = object_in(row, "pending") {
+        pending.remove("payloads");
     }
 }
 
@@ -1801,10 +1815,15 @@ mod tests {
 
     /// The values at a [`VIEW_UNSAID_NESTED_FIELDS`] or
     /// [`VIEW_MACHINELESS_FIELDS`] path of a row
-    /// (`settings.sent.folders[].node`): none where the row holds none.
+    /// (`settings.sent.folders[].node`, `parts[kind=change].blocks`): none
+    /// where the row holds none.
     fn at_path<'a>(row: &'a Value, path: &str) -> Vec<&'a Value> {
-        path.split('.').fold(vec![row], |at, step| match step.strip_suffix("[]") {
-            Some(list) => at.into_iter().filter_map(|v| v.get(list)?.as_array()).flatten().collect(),
+        path.split('.').fold(vec![row], |at, step| match step.strip_suffix(']').and_then(|step| step.split_once('[')) {
+            Some((list, which)) => {
+                let kind = which.strip_prefix("kind=");
+                assert!(which.is_empty() || kind.is_some(), "`{path}` picks by `kind` alone");
+                at.into_iter().filter_map(|v| v.get(list)?.as_array()).flatten().filter(|one| kind.is_none_or(|kind| one["spec"]["kind"] == kind)).collect()
+            }
             None => at.into_iter().filter_map(|v| v.get(step)).collect(),
         })
     }
@@ -1837,6 +1856,13 @@ mod tests {
         );
 
         let script = json!({ "kind": "argv", "program": "tail" });
+        // Two events that wait for its next run, each as the hub writes it:
+        // its detail's machine by itself, and in words after a newline.
+        let payloads = [
+            json!({ "event": "thread.turn_running", "seq": 7, "detail": { "node": NODE } }).to_string(),
+            json!({ "event": "thread.target_set", "seq": 8, "detail": { "note": format!("Moved to\n{NODE}") } }).to_string(),
+        ];
+        assert!(payloads[1].contains(&format!("\\n{NODE}")) && machine_ids_unsaid(&payloads[1]).contains(NODE), "why they go whole: {}", payloads[1]);
         let routine = json!({
             "id": "rtn_1",
             "settings": { "ends": { "kind": "never" }, "place": "plc_1", "target": pinned, "limits": { "per_day": 4 } },
@@ -1844,6 +1870,7 @@ mod tests {
             "when": { "kind": "watch", "script": script, "runs_on": on_node, "coalesce": true },
             "gate": { "script": script, "runs_on": on_node },
             "watch": { "status": { "state": "running", "node": NODE, "started_at": 5 }, "consecutive_failures": 1, "updated_at": 6 },
+            "pending": { "event": "thread.target_set", "payloads": payloads, "truncated": true, "coalesced": 1, "dropped": 2, "cause": 8 },
         });
         let routine_told = json!({
             "id": "rtn_1",
@@ -1852,6 +1879,7 @@ mod tests {
             "when": { "kind": "watch", "script": script, "coalesce": true },
             "gate": { "script": script },
             "watch": { "status": { "state": "running", "started_at": 5 }, "consecutive_failures": 1, "updated_at": 6 },
+            "pending": { "event": "thread.target_set", "truncated": true, "coalesced": 1, "dropped": 2, "cause": 8 },
         });
         assert_eq!(one(RowCollection::Routines, &routine), routine_told);
         // Where one runs that names no machine stays, wherever it is said.
@@ -1886,6 +1914,9 @@ mod tests {
             { "id": "p4", "spec": { "kind": "text", "question": "Which one?" } },
         ] });
         assert_eq!(one(RowCollection::Asks, &ask), ask_told);
+        // Blocks an agent wrote on any other part are its own words.
+        let written = json!({ "id": "ask_4", "parts": [{ "id": "p1", "spec": { "kind": "text", "question": "Which one?" }, "blocks": [{ "kind": "quote", "text": format!("On {NODE}") }] }] });
+        assert_eq!(one(RowCollection::Asks, &written), written);
         // A brief ask's `parts` is their count.
         let brief = json!({ "id": "ask_1", "kind": "change", "parts": 2 });
         assert_eq!(one(RowCollection::Asks, &brief), brief);
@@ -2008,7 +2039,7 @@ mod tests {
                 RowCollection::Routines,
                 &[
                     "id", "scope", "name", "state", "note", "reads", "position", "running", "last_started", "runs", "failures", "infra_failing", "since_on", "limited", "proposed_in", "waits_on", "held", "assistant", "last_thread", "last_item", "next_at", "local_key", "skips_today", "last_skip_at",
-                    "last_active_at", "pending", "rev", "created_rev",
+                    "last_active_at", "rev", "created_rev",
                 ],
             ),
             (
@@ -2040,7 +2071,7 @@ mod tests {
         // taken out, and the machines in [`VIEW_MACHINELESS_FIELDS`]'s.
         const NESTED_SCRUBBED: &[(RowCollection, &[&str])] = &[
             (RowCollection::Projects, &["settings"]),
-            (RowCollection::Routines, &["settings", "does", "when", "gate", "watch"]),
+            (RowCollection::Routines, &["settings", "does", "when", "gate", "watch", "pending"]),
             (RowCollection::Asks, &["gate", "gates", "parts"]),
             (RowCollection::Rules, &["kind"]),
         ];

@@ -1250,7 +1250,7 @@ mod tests {
         // As its author reads two of them.
         for said in [
             "a `rules` row names no machine in `kind.standing.gate`",
-            "a `routines` row comes without `settings.target` or `watch.status.node` and names no machine in `does.runs_on`, `when.runs_on` and `gate.runs_on`",
+            "a `routines` row comes without `settings.target`, `watch.status.node` or `pending.payloads` and names no machine in `does.runs_on`, `when.runs_on` and `gate.runs_on`",
         ] {
             assert!(annotation.contains(said), "{said}: {annotation}");
         }
