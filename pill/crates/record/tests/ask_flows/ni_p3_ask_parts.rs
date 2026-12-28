@@ -684,6 +684,40 @@ fn a_preflight_pins_only_its_deliverables_own_revision() {
     }
 }
 
+/// The hub holds a pre-flight's pinned Deliverable to what it was when the ask
+/// was raised (`created_rev`), so none is ever added to an ask later, nor
+/// rewritten in place: not by its asker, and not by the member.
+#[test]
+fn a_preflight_is_never_appended_to_an_ask_nor_rewritten() {
+    let mut w = World::new();
+    let thread = w.thread(None, "Books");
+    let question = |id: &str| json!({ "id": id, "kind": "text", "question": "Which month?", "required": true });
+    let mut late = preflight(None)[0].clone();
+    late["id"] = json!("late");
+    let update = |ask: &AskId, change: Value| {
+        let mut args = json!({ "ask": ask, "reason": "One more thing." });
+        args.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        Command::AskUpdate(serde_json::from_value(args).unwrap())
+    };
+    let asked = raised(&mut w, &thread, json!([question("month")]));
+    let posted = raised(&mut w, &thread, preflight(None));
+    let mut again = late.clone();
+    again["id"] = json!("p1");
+    for (ask, change) in [(&asked, json!({ "add_parts": [late] })), (&asked, json!({ "replace_parts": [{ "id": "month", "kind": "text", "question": "Which?" }], "add_parts": [late] })), (&posted, json!({ "replace_parts": [again] })), (&posted, json!({ "replace_parts": [question("p1")] }))] {
+        for actor in [World::agent(&thread), w.member()] {
+            let before = w.ask(ask);
+            let no = w.refused(actor, update(ask, change.clone()));
+            assert!(no.to_string().contains("raised in an ask of its own"), "{change}: {no}");
+            assert_eq!(w.ask(ask), before, "{change}");
+        }
+    }
+    // A question added beside one leaves when it was asked as it was.
+    w.ok(World::agent(&thread), update(&posted, json!({ "add_parts": [question("month")] })));
+    let now = w.ask(&posted);
+    assert_eq!((now.parts.len(), now.parts[0].updated_rev), (2, Revision::ZERO));
+    assert!(now.created_rev < now.rev);
+}
+
 /// The same for a thread, which sees only some Deliverables: one it sees,
 /// pinned with a revision of one it does not (behind a sealed wall), is
 /// refused in the words a revision that is not there is, so nothing of the
