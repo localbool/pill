@@ -91,6 +91,19 @@ test("asks and notices: what is answered in the new layout is what the hub keeps
     await t.test("a refund is approved, and a pinned file sent back with words, from the page's foot", async () => {
       await go({ kind: "needs", ask: w.preflight.id });
       const foot = (id) => `${view(id)}?.querySelector('.akb.akb-slot')`;
+      // Each fact on a wide page is a row; on a phone its value goes under its label, nearer to it than the fact before.
+      const facts = () => app.run(`(() => {
+        const at = (e) => { const r = document.createRange(); r.selectNodeContents(e); return r.getBoundingClientRect(); };
+        return [...(${view(w.preflight.id)}?.querySelectorAll('.nip-pf .nip-kv > div') ?? [])].map((r) => { const k = at(r.querySelector('dt')), v = at(r.querySelector('dd')); return { top: k.top, label: k.bottom, value: v.top, end: v.bottom }; });
+      })()`);
+      await app.until(`${view(w.preflight.id)}?.querySelectorAll('.nip-pf .nip-kv > div').length === 5`, 20_000);
+      for (const f of await facts()) assert.ok(f.value < f.label, "a row on a wide page");
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 0, mobile: true });
+      await app.until(`(() => { const r = ${view(w.preflight.id)}?.querySelector('.nip-pf .nip-kv > div'); return !!r && r.querySelector('dd').getBoundingClientRect().top >= r.querySelector('dt').getBoundingClientRect().bottom; })()`, 10_000);
+      const stacked = await facts();
+      stacked.slice(1).forEach((f, i) => assert.ok(f.value - f.label < f.top - stacked[i].end, `a label by its own value: ${J([f, stacked[i]])}`));
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
+      await app.until(`innerWidth === 1440`, 5_000);
       await press(button(foot(w.preflight.id), "^Approve$"));
       await kept("the yes", () => ask(w.preflight.id)?.parts[0].answer?.value.kind === "yes");
       await go({ kind: "needs", ask: w.approve.id });

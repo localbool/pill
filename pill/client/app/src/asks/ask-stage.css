@@ -125,9 +125,10 @@
 .bd .akq-card .akfu[data-drag] .akfu-drop{background:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
 @media (pointer:coarse){.bd .akq .abn-cm{min-height:44px}}
 
-/* A pre-flight approval stands on the question's own surface: its facts are plain rows there, as an approval's. */
+/* A pre-flight approval stands on the question's own surface: its facts are plain rows there, as an approval's. In a narrow
+   column each value goes under its label (`ni-p3-asks.css`), nearer to it than to the fact before. */
 .bd .akq-card>.akq-b>.nip-pf{--u-rule:transparent;padding:0;background:none}
-.bd .akq-card>.akq-b>.nip-pf .nip-kv dt,.bd .akq-card>.akq-b>.nip-pf .nip-kv dd{padding-block:3px}
+@container (min-width:420.02px){.bd .akq-card>.akq-b>.nip-pf .nip-kv dt,.bd .akq-card>.akq-b>.nip-pf .nip-kv dd{padding-block:3px}}
 .bd .akq-card>.akq-b>.ask.akv-ctl.od-words{padding:0;background:none}
 .bd .akq-card>.akq-b>.ask.akv-ctl.od-words:not(:has(textarea,input)){display:none}
 
