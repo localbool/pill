@@ -20,6 +20,7 @@ import { learnKeys, migrate, racesWays, routesFor } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { sentByHand } from "./asks/byHand";
 import { HUB_KEY, holdHub, keepHub, unsealed } from "./shell/link";
+import { createStatus } from "./statusSignal";
 
 let pill: Pill | null = null;
 
@@ -52,7 +53,7 @@ export function the(): Pill {
 /** The engine running now, or null before the first starts: to tell a watch of one from a watch of the one after it. */
 export const engine = (): Pill | null => pill;
 
-const [status, setStatus] = createSignal<Status | null>(null, { ownedWrite: true });
+const [status, setStatus] = createStatus();
 export { status };
 
 /** Counts the hub's lines: one more each time a line opens, to this hub or another. What was asked of the last one is asked again. */
@@ -466,7 +467,7 @@ export async function start(a: HubConfig | string, b: string | null, p?: string 
   pill.onCaughtUp(() => setCaughtUps((n) => n + 1));
   pill.onStatus((s) => {
     if (fresh(s)) resetWriteLanes();
-    setStatus(() => s);
+    setStatus(s);
     if (s.hubKeyChanged) {
       // Said late, after another tab trusted that very key (or this device kept it before): trusted here too, once.
       const changed = s.hubKeyChanged;
