@@ -263,7 +263,7 @@ struct ShareSheetView: View {
             }
             .frame(maxHeight: contentHeight)
             .onPreferenceChange(ShareContentHeight.self) { contentHeight = $0 }
-            .modifier(ShareBounceWhenScrolling())
+            .scrollBounceBehavior(.basedOnSize)
             .scrollDismissesKeyboard(.interactively)
             saveButton
                 .padding(.top, 16)
@@ -739,17 +739,6 @@ private struct ShareRowStyle: ButtonStyle {
 private struct ShareContentHeight: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
-
-/// Bounces only when there is something to scroll (iOS 16.4 and later; 16.0 to 16.3 bounce as before).
-private struct ShareBounceWhenScrolling: ViewModifier {
-    func body(content: Content) -> some View {
-        if #available(iOS 16.4, *) {
-            content.scrollBounceBehavior(.basedOnSize)
-        } else {
-            content
-        }
-    }
 }
 
 /// What the sheet ends on (section 2 and 3). A save: the Saved pill, `Draft saved in <place>`, opaque, its foot 10 above

@@ -315,7 +315,6 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
  * strings cannot hold them, and Kotlin would pass them on: all three keep this, so one payload reads the same everywhere.
  */
 export function wellFormed(s: string): string {
-  // A loop, not a regex: lookbehind needs Safari 16.4, and the app runs on iOS 16.
   let out = "";
   for (let i = 0; i < s.length; i++) {
     const c = s.charCodeAt(i);

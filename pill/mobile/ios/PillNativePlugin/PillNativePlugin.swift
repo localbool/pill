@@ -485,12 +485,10 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
             kind = "face"
         case .touchID:
             kind = "touch"
+        case .opticID:
+            kind = "iris"
         default:
-            if #available(iOS 17.0, *), context.biometryType == .opticID {
-                kind = "iris"
-            } else {
-                kind = "none"
-            }
+            kind = "none"
         }
         call.resolve(["kind": kind, "secure": secure])
     }
@@ -1096,11 +1094,7 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     private func requestMicrophone(_ done: @escaping (Bool) -> Void) {
-        if #available(iOS 17.0, *) {
-            AVAudioApplication.requestRecordPermission(completionHandler: done)
-        } else {
-            AVAudioSession.sharedInstance().requestRecordPermission(done)
-        }
+        AVAudioApplication.requestRecordPermission(completionHandler: done)
     }
 
     // MARK: - Appearance
@@ -1366,8 +1360,8 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     /// Whether a sign-in may come back to the app's own page and be taken by this app. Never yet: iOS first asks
     /// https://app.pill.link/.well-known/apple-app-site-association whose app this is, which is there only once a stable
-    /// release has put it there. Until then sign-ins stay on the loopback. itm_01MAVNBR8JZCPH9V8K64T8JY6Z turns it on, from
-    /// iOS 17.4 (a session holds an https return since then), with the two entitlements for `app.pill.link`.
+    /// release has put it there. Until then sign-ins stay on the loopback. itm_01MAVNBR8JZCPH9V8K64T8JY6Z turns it on, with
+    /// the two entitlements for `app.pill.link`.
     @objc func oauthLinkReady(_ call: CAPPluginCall) {
         call.resolve(["ready": false])
     }
@@ -1411,10 +1405,8 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
             }
             if !onPage {
                 session = ASWebAuthenticationSession(url: page, callbackURLScheme: OauthLink.scheme, completionHandler: ended)
-            } else if #available(iOS 17.4, *) {
-                session = ASWebAuthenticationSession(url: page, callback: .https(host: OauthLink.appHost, path: OauthLink.appPath), completionHandler: ended)
             } else {
-                return failed("this iOS takes no https return")
+                session = ASWebAuthenticationSession(url: page, callback: .https(host: OauthLink.appHost, path: OauthLink.appPath), completionHandler: ended)
             }
             // Safari's own sign-ins, so one already signed in there is one tap here.
             session?.prefersEphemeralWebBrowserSession = false
@@ -1907,8 +1899,7 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
     private let sessionQueue = DispatchQueue(label: "dev.pill.app.qr")
     private var preview: AVCaptureVideoPreviewLayer?
     private var camera: AVCaptureDevice?
-    /// `AVCaptureDevice.RotationCoordinator` on iOS 17 and later (typed loosely: the app still runs on iOS 16).
-    private var rotationCoordinator: AnyObject?
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     private var rotationObservation: NSKeyValueObservation?
     private var finished = false
     private var ready = false
@@ -1968,10 +1959,9 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
     // MARK: Rotation
 
     /// The preview keeps the scene upright whichever way the phone or iPad is held (an iPad in landscape showed it on its
-    /// side). iOS 17 and later: the camera's own rotation coordinator, followed as it changes. iOS 16: the interface
-    /// orientation, applied on each layout and rotation.
+    /// side): the camera's own rotation coordinator, followed as it changes.
     private func trackRotation() {
-        guard #available(iOS 17.0, *), let camera, let preview else { return }
+        guard let camera, let preview else { return }
         let coordinator = AVCaptureDevice.RotationCoordinator(device: camera, previewLayer: preview)
         rotationCoordinator = coordinator
         rotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.initial, .new]) { [weak self] _, _ in
@@ -1981,31 +1971,10 @@ final class QRScannerViewController: UIViewController, AVCaptureMetadataOutputOb
 
     /// Main thread only.
     private func applyRotation() {
-        guard let connection = preview?.connection else { return }
-        if #available(iOS 17.0, *) {
-            guard let coordinator = rotationCoordinator as? AVCaptureDevice.RotationCoordinator else { return }
-            let angle = coordinator.videoRotationAngleForHorizonLevelPreview
-            if connection.videoRotationAngle != angle, connection.isVideoRotationAngleSupported(angle) {
-                connection.videoRotationAngle = angle
-            }
-        } else {
-            guard connection.isVideoOrientationSupported,
-                  let orientation = Self.videoOrientation(for: view.window?.windowScene?.interfaceOrientation) else { return }
-            if connection.videoOrientation != orientation {
-                connection.videoOrientation = orientation
-            }
-        }
-    }
-
-    /// The interface orientation and the capture orientation name the same four sides (unlike the device orientation,
-    /// whose landscape sides are swapped).
-    private static func videoOrientation(for interface: UIInterfaceOrientation?) -> AVCaptureVideoOrientation? {
-        switch interface {
-        case .portrait: return .portrait
-        case .portraitUpsideDown: return .portraitUpsideDown
-        case .landscapeLeft: return .landscapeLeft
-        case .landscapeRight: return .landscapeRight
-        default: return nil
+        guard let connection = preview?.connection, let coordinator = rotationCoordinator else { return }
+        let angle = coordinator.videoRotationAngleForHorizonLevelPreview
+        if connection.videoRotationAngle != angle, connection.isVideoRotationAngleSupported(angle) {
+            connection.videoRotationAngle = angle
         }
     }
 
