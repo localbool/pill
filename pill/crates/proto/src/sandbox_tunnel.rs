@@ -68,6 +68,15 @@ pub const HOP_BY_HOP: &[&str] = &[
     "host",
 ];
 
+/// How the hub ends ([`GatewayHttpEnd::error`]) a request whose body stopped
+/// coming over the tunnel; how long it waited follows. The node has the
+/// harness try again on it, and the hub's runner reads it as Pill's own
+/// relay away, never as the provider's fault. Lowercase, as the runner reads
+/// errors.
+pub const BODY_STALLED: &str = "no more of the sandbox's request body came for";
+/// As [`BODY_STALLED`], of a body cut before its end was said.
+pub const BODY_CUT: &str = "the sandbox's request body was cut off";
+
 /// Header names whose values a frame's `Debug` never prints.
 const SECRET_HEADERS: &[&str] = &["authorization", "proxy-authorization", "x-api-key", "api-key", "cookie", "set-cookie", "x-goog-api-key"];
 
@@ -222,8 +231,10 @@ pub fn is_one_hop(name: &str, named: &[String]) -> bool {
 }
 
 /// The headers without the hop-by-hop ones, nor any the `connection`
-/// header names, nor `content-length` (the sender sets its own), nor any
-/// whose name or value is not plain header text. At most [`HEADERS_MAX`].
+/// header names, nor `content-length` (the sender sets its own), nor
+/// `expect` (each hop's server answers its own caller's `100-continue`; the
+/// next hop sends the body without asking), nor any whose name or value is
+/// not plain header text. At most [`HEADERS_MAX`].
 pub fn strip_hop_by_hop(headers: &[(String, String)]) -> Vec<(String, String)> {
     let named = connection_names(headers.iter().filter(|(name, _)| name.eq_ignore_ascii_case("connection")).map(|(_, value)| value.as_bytes()));
     headers
@@ -231,6 +242,7 @@ pub fn strip_hop_by_hop(headers: &[(String, String)]) -> Vec<(String, String)> {
         .filter(|(name, value)| {
             !is_one_hop(name, &named)
                 && !name.eq_ignore_ascii_case("content-length")
+                && !name.eq_ignore_ascii_case("expect")
                 && is_token(name)
                 && !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
         })
@@ -413,6 +425,18 @@ mod tests {
         }
         for on in ["x-three", "content-length", "authorization", ""] {
             assert!(!is_one_hop(on, &named), "{on}");
+        }
+    }
+
+    /// `Expect: 100-continue` is between a caller and the server it dialled:
+    /// passed on, the next hop would wait for a `100` nobody sends it.
+    #[test]
+    fn expect_is_never_passed_on_however_it_is_written() {
+        for name in ["Expect", "expect", "EXPECT"] {
+            let headers = [(name, "100-continue"), ("Content-Type", "application/json"), ("X-Expect", "kept")].map(|(n, v)| (n.to_owned(), v.to_owned()));
+            let kept = strip_hop_by_hop(&headers);
+            let names: Vec<&str> = kept.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, ["Content-Type", "X-Expect"], "{name}");
         }
     }
 
