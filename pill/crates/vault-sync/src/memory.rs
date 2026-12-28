@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use tokio::sync::Semaphore;
 use zeroize::Zeroizing;
 
 use crate::*;
@@ -30,6 +31,28 @@ pub struct MemoryVault {
     /// Each batch of write-backs asked for, by its source and how many it
     /// held (VS-4R1).
     pub batches: Vec<(String, usize)>,
+    /// What each source's pulls and write-backs are held by, by its id
+    /// ([`MemoryAdapter::hold`]).
+    pub holds: BTreeMap<String, Arc<Hold>>,
+}
+
+/// Holds a source's manager as it is asked, until the test lets it answer.
+#[derive(Debug)]
+pub struct Hold {
+    asked: Semaphore,
+    answers: Semaphore,
+}
+
+impl Hold {
+    /// Once its manager is being asked: each pull or write-back counts once.
+    pub async fn asked(&self) {
+        self.asked.acquire().await.expect("never closed").forget();
+    }
+
+    /// Lets one pull or write-back be answered.
+    pub fn answer(&self) {
+        self.answers.add_permits(1);
+    }
 }
 
 /// The setting a stand-in reads alone under (`read_only`).
@@ -124,6 +147,26 @@ impl MemoryAdapter {
     pub fn remove_upstream(&self, external_id: &str) {
         self.lock().items.remove(external_id);
     }
+
+    /// Holds each pull and write-back of `source_id` from here on.
+    pub fn hold(&self, source_id: &str) -> Arc<Hold> {
+        let hold = Arc::new(Hold { asked: Semaphore::new(0), answers: Semaphore::new(0) });
+        self.lock().holds.insert(source_id.to_owned(), hold.clone());
+        hold
+    }
+
+    /// Holds `source_id`'s no more.
+    pub fn let_go(&self, source_id: &str) {
+        self.lock().holds.remove(source_id);
+    }
+
+    async fn held(&self, source_id: &str) {
+        let hold = self.lock().holds.get(source_id).cloned();
+        if let Some(hold) = hold {
+            hold.asked.add_permits(1);
+            hold.answers.acquire().await.expect("never closed").forget();
+        }
+    }
 }
 
 #[async_trait]
@@ -165,6 +208,7 @@ impl VaultSyncAdapter for MemoryAdapter {
     }
 
     async fn pull(&self, req: &PullRequest) -> Result<PullBatch, SyncError> {
+        self.held(&req.source_id).await;
         if let Some(ms) = req.settings.get(MEMORY_PULL_MS).and_then(|ms| ms.parse().ok()) {
             tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
         }
@@ -178,6 +222,7 @@ impl VaultSyncAdapter for MemoryAdapter {
     }
 
     async fn push(&self, req: &PushRequest) -> Result<PushOutcome, SyncError> {
+        self.held(&req.source_id).await;
         let delay = self.lock().push_delay;
         if let Some(delay) = delay {
             tokio::time::sleep(delay).await;
