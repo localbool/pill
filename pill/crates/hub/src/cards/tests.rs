@@ -1837,3 +1837,96 @@ async fn an_action_goes_to_the_thread_the_card_is_drawn_in() {
     assert_eq!(actions.try_recv().unwrap().thread, thread(), "drawn nowhere: its own thread");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+// ---------------------------------------------------- cards of blocks (V2)
+
+fn of_blocks() -> CardPayload {
+    CardPayload::Structured { template: CardTemplate::Blocks, title: "Lunch".into(), subtitle: None, summary: None, data: json!({ "blocks": [{ "type": "trend", "value": 81.4, "unit": "kg" }, { "type": "text", "text": "Closes Wednesday" }] }), accent: None }
+}
+
+/// An approval given before this hub still opens the card it was given for:
+/// the digest it is bound to is of the same bytes as ever.
+#[test]
+fn a_card_kept_before_has_the_digest_its_approval_was_given_for() {
+    let kept = include_str!("../../../proto/src/card_payloads_kept.txt");
+    assert_eq!(kept.lines().count(), 8);
+    for line in kept.lines() {
+        let [name, digest, body] = line.splitn(3, ' ').collect::<Vec<_>>()[..] else { panic!("{line}") };
+        let payload: CardPayload = serde_json::from_str(body).unwrap();
+        assert_eq!(content_digest(&payload, None).unwrap(), digest, "{name}");
+    }
+}
+
+/// Every write of a card goes through the store, which has the last word: a
+/// card of blocks is never kept public, and one found so has no page.
+#[tokio::test]
+async fn a_card_of_blocks_is_never_kept_public_nor_served() {
+    let (cards, _, dir) = open();
+    let public = card(1, of_blocks());
+    assert_eq!(cards.store.put_checked(&public, None, None, None), Err(store::PutError::StaysInPill));
+    assert!(cards.store.get(&public.id).unwrap().is_none());
+    let mut inside = public.clone();
+    inside.visibility = CardVisibility::InAppOnly;
+    cards.store.put(&inside, None).unwrap();
+    assert_eq!(cards.store.get(&inside.id).unwrap().unwrap().payload, public.payload, "kept as it was given");
+    let shared = app::share(&cards, app::ShareArgs { card: inside.id.clone(), password: None, expires_in_days: None, no_expiry: false, hide_preview_metadata: None }, NOW).await;
+    assert_eq!(shared.unwrap_err(), blocks::STAYS_FOR_MEMBER);
+    // Written public past the store, as no hub does.
+    let db = rusqlite::Connection::open(dir.join("cards.db")).unwrap();
+    db.execute("UPDATE card SET body = ?1 WHERE id = ?2", rusqlite::params![serde_json::to_string(&public).unwrap(), public.id.as_str()]).unwrap();
+    for path in ["/", "/og.png"] {
+        assert_eq!(cards.serve(get(&public.token, path)).await.status, 404, "{path}");
+    }
+    let refused = channel::channel_card(&public, "https://cards.example/c/hub", NOW).unwrap_err();
+    assert!(refused.contains("stays in Pill") && !refused.contains("visibility"), "{refused}");
+    assert!(templates::render(&templates::Structured { template: CardTemplate::Blocks, title: "Lunch", subtitle: None, summary: None, data: &json!({}), accent: None, built_at_ms: NOW }).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// What the app is given of one: its blocks as they were given, and in
+/// `summary`, all an app from before blocks draws of it, its words.
+#[tokio::test]
+async fn an_older_app_is_given_a_card_of_blocks_in_words() {
+    let (cards, _, dir) = open();
+    let summary_of = |payload: CardPayload| {
+        let card = card(1, payload);
+        app::content(&cards, &card).unwrap()
+    };
+    let content = summary_of(of_blocks());
+    assert_eq!((content["kind"].as_str(), content["template"].as_str()), (Some("structured"), Some("blocks")));
+    assert_eq!(content["summary"], json!("81.40 kg \u{b7} Closes Wednesday"));
+    assert_eq!(content["data"]["blocks"][1], json!({ "type": "text", "text": "Closes Wednesday" }));
+    let mut own = of_blocks();
+    if let CardPayload::Structured { summary, .. } = &mut own {
+        *summary = Some("Down a little".into());
+    }
+    assert_eq!(summary_of(own)["summary"], json!("Down a little"), "its own stands");
+    let CardPayload::Structured { template, title, data, .. } = stat("Weight") else { unreachable!() };
+    let bare = CardPayload::Structured { template, title, subtitle: None, summary: None, data, accent: None };
+    assert_eq!(summary_of(bare)["summary"], json!(null), "no other card is given one");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A hub from before a template reads its card as this one reads one from
+/// after it: that card is not there, and every other is as it was.
+#[test]
+fn a_card_of_a_template_from_a_later_hub_holds_up_no_other() {
+    let (cards, _, dir) = open();
+    let (later, other) = (card(1, stat("Later")), card(2, stat("Other")));
+    for one in [&later, &other] {
+        cards.store.put(one, None).unwrap();
+    }
+    let body = serde_json::to_string(&later).unwrap().replace("\"template\":\"stat\"", "\"template\":\"from_a_later_hub\"");
+    let db = rusqlite::Connection::open(dir.join("cards.db")).unwrap();
+    db.execute("UPDATE card SET body = ?1 WHERE id = ?2", rusqlite::params![body, later.id.as_str()]).unwrap();
+    assert!(cards.store.get(&later.id).unwrap().is_none());
+    let listed: Vec<CardId> = cards.store.list(None, None, NOW, usize::MAX).unwrap().into_iter().map(|card| card.id).collect();
+    assert_eq!(listed, std::slice::from_ref(&other.id));
+    let mut changed = other;
+    changed.version += 1;
+    cards.store.put(&changed, None).unwrap();
+    // Kept as it is, for the hub that reads it.
+    let still: String = db.query_row("SELECT body FROM card WHERE id = ?1", [later.id.as_str()], |row| row.get(0)).unwrap();
+    assert_eq!(still, body);
+    let _ = std::fs::remove_dir_all(dir);
+}

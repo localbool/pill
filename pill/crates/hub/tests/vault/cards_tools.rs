@@ -302,7 +302,7 @@ async fn keep_in_app_only_on_a_loosening_takes_the_link_in() {
 }
 
 /// The card as the hub keeps it.
-fn kept_card(s: &Started, card: &str) -> pill_proto::cards::Card {
+pub(crate) fn kept_card(s: &Started, card: &str) -> pill_proto::cards::Card {
     let cards = pill_hub::cards::Cards::open(&s.hub.config.data.join("cards"), None, None, std::sync::Arc::new(ManualClock::at(T0))).unwrap();
     cards.store().get(&CardId::parse(card).unwrap()).unwrap().unwrap()
 }
@@ -312,7 +312,7 @@ pub(crate) fn is_public(s: &Started, card: &str) -> bool {
 }
 
 /// Whether the approval was spent.
-async fn spent(s: &Started, ask: &str) -> bool {
+pub(crate) async fn spent(s: &Started, ask: &str) -> bool {
     app_read(s, &Actor::Member { member: s.owner.clone() }, "cards.approval", json!({ "ask": ask })).await.unwrap()["used"] == true
 }
 
@@ -3415,7 +3415,7 @@ async fn an_agent_changes_a_members_password_only_with_a_yes() {
 
 /// The thread's turn made the member's own: a message of the member's, its
 /// turn running on a paired machine (as `agent_parity` starts one).
-async fn members_turn(s: &Started, thread: &ThreadId) {
+pub(crate) async fn members_turn(s: &Started, thread: &ThreadId) {
     let mut member = Client::connect(&s.hub.config.socket, json!({ "kind": "member", "member": s.owner.to_string(), "key": s.hub.keys.local_key() }));
     member.created("node.pair", json!({ "name": "Office", "public_key": format!("sha256:{}", "7c".repeat(32)) }));
     member.done("thread.send", json!({ "thread": thread, "text": "Go ahead" }));

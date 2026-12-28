@@ -956,6 +956,7 @@ impl Hub {
             let spotlight = way.offers_feature(pill_proto::spotlight::SPOTLIGHT_UI_FEATURE);
             let cross_project = way.offers_feature(pill_proto::command::CROSS_PROJECT_SETTINGS_FEATURE);
             let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
+            let card_blocks = way.offers_feature(cards::blocks::FEATURE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
@@ -977,6 +978,8 @@ impl Hub {
                 let catalog = if cross_project { catalog } else { catalog.without_cross_project_settings() };
                 // Nor of a login typed into an app or given to a job.
                 let catalog = if login_anywhere { catalog } else { catalog.without_login_anywhere() };
+                // Nor of cards composed of blocks, which no screen draws.
+                let catalog = if card_blocks { catalog } else { catalog.without_card_blocks() };
                 // Nor are the tools of live subscriptions, where they are not.
                 if subscriptions { catalog } else { catalog.without_integration_subscriptions() }
             }

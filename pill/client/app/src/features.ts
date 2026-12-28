@@ -92,6 +92,7 @@ export const PRODUCT_FEATURE_IDS = [
   "cross_project_settings_propose",
   "i18n_chinese",
   "view_references",
+  "cards_ux_v2",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

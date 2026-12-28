@@ -220,6 +220,8 @@ pub enum PutError {
     Full { used: u64, most: u64 },
     /// The card's files were let go to make room, after it expired.
     Released,
+    /// A card kept in Pill ([`super::blocks::stays`]) was to be public.
+    StaysInPill,
     Store(String),
 }
 
@@ -230,6 +232,7 @@ impl std::fmt::Display for PutError {
             PutError::ApprovalUsed => f.write_str("that approval was used for a card already: an approval opens one card"),
             PutError::Full { used, most } => f.write_str(&full_words(*used, *most)),
             PutError::Released => f.write_str("this card expired and its files were let go to make room for newer cards: make a new card"),
+            PutError::StaysInPill => f.write_str(super::blocks::STAYS_FOR_MEMBER),
             PutError::Store(why) => f.write_str(why),
         }
     }
@@ -610,6 +613,11 @@ impl Store {
     /// sooner ends none. Spent, never forgotten: *Keep in-app only* said on
     /// one later still takes the link down.
     pub fn put_ending(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<(Card, Vec<(AskId, ThreadId)>), PutError> {
+        // Every way to a public link ends here: the last word on a card that
+        // has none, whoever asked and whatever was answered.
+        if card.visibility == CardVisibility::PublicLink && super::blocks::stays(&card.payload) {
+            return Err(PutError::StaysInPill);
+        }
         let mut conn = self.conn();
         let tx = writing(&mut conn)?;
         let before: Option<String> = tx.query_row("SELECT body FROM card WHERE id = ?1", [card.id.as_str()], |row| row.get(0)).optional()?;

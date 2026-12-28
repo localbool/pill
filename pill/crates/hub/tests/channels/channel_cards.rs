@@ -188,7 +188,7 @@ async fn a_card_goes_on_a_line_as_an_app_card_or_its_link_and_changes_in_place()
     let scratch = Scratch::new("channel-cards");
     let hub = HubProcess::start(
         &scratch.dir,
-        &[("PILL_HUB_HOOKS", "127.0.0.1:0"), ("PILL_HUB_HOOKS_URL", "https://hub.example"), ("PILL_HUB_HARNESS", "a-harness"), ("PILL_LINK_CARDS_ORIGIN", ORIGIN), ("PILL_FEATURES", "pill_link_cards")],
+        &[("PILL_HUB_HOOKS", "127.0.0.1:0"), ("PILL_HUB_HOOKS_URL", "https://hub.example"), ("PILL_HUB_HARNESS", "a-harness"), ("PILL_LINK_CARDS_ORIGIN", ORIGIN), ("PILL_FEATURES", "pill_link_cards,cards_ux_v2")],
     );
     let mut client = hub.client();
     client.harness("a-harness");
@@ -237,13 +237,15 @@ async fn a_card_goes_on_a_line_as_an_app_card_or_its_link_and_changes_in_place()
     let shown: Value = serde_json::from_str(&shown.content).unwrap();
     assert!(shown["show"].as_str().is_some_and(|show| show.contains(&format!("[[pill:card:{}]]", shown["card"]["id"].as_str().unwrap()))), "{shown}");
 
-    // Refused, with nothing sent: a card kept in Pill, one turned off, and
-    // one that is not the thread's own.
+    // Refused, with nothing sent: a card kept in Pill, one of blocks (which
+    // is never told to go public first), one turned off, and one that is not
+    // the thread's own.
+    let blocks = card(&mut node, "k1b", &id, json!({ "title": "Lunch", "template": "blocks", "data": { "blocks": [{ "type": "text", "text": "Friday" }] } })).await;
     let inside = card(&mut node, "k1", &id, json!({ "title": "Notes", "template": "list", "data": { "items": ["a"] } })).await;
     let off = card(&mut node, "k2", &id, page("Old plan", "Old plan")).await;
     let revoked = tool(&mut node, "k3", &id, "card_revoke", json!({ "card": off })).await;
     assert_eq!(revoked.error, None, "{revoked:?}");
-    for (call, named, why) in [("r1", inside.as_str(), "kept in Pill"), ("r2", off.as_str(), "turned off"), ("r3", "crd_01JD0000000000000000000099", "names no card of yours")] {
+    for (call, named, why) in [("r1", inside.as_str(), "kept in Pill"), ("r1b", blocks.as_str(), "stays in Pill for now"), ("r2", off.as_str(), "turned off"), ("r3", "crd_01JD0000000000000000000099", "names no card of yours")] {
         let refused = tool(&mut node, call, &id, "channel_send", json!({ "messages": ["Here"], "attachments": [named] })).await;
         assert!(refused.error.as_deref().is_some_and(|said| said.contains(why)), "{call}: {refused:?}");
     }
