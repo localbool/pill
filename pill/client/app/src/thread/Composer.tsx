@@ -2067,7 +2067,8 @@ export function Composer(props: {
    *  of it the draft from here on. */
   const drawReturned = () => {
     if (!field) return;
-    const [words, spoken] = [returned, returnedSpoken];
+    // Spoken by the draft's own mark too, where it came after the words.
+    const [words, spoken] = [returned, returnedSpoken || untrack(() => dictatedOf(shownKey))];
     pastesFor(shownKey);
     if (browsing(hist)) {
       const text = withReturned(hist.stash?.text ?? "");

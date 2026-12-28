@@ -115,8 +115,8 @@ export interface EditorApi {
    */
   restore(value: Value, handles: UploadHandle[]): void;
   /**
-   * Words put in before what the field holds, a blank line between: what it holds stays as it is (its caret, its chips,
-   * those still uploading). Not counted as typing.
+   * Words put in before what the field holds, a blank line between: what it holds stays as it is (its caret, or the
+   * end of what is selected, its chips, those still uploading). Not counted as typing.
    */
   prepend(words: string): void;
   /**
@@ -705,6 +705,9 @@ export function RichEditor(props: {
   // And as the field loses the focus (a button, the picker's window): seen in the capture, before the editor lets go
   // of its caret.
   const onBlurCapture = () => keepSel();
+  /** The caret of a selection: its end. The editor is given a caret by putting nothing in there (`ctl.insert("")`), and
+   *  what it is given is taken out for it: a run of words selected would be lost. */
+  const caretOf = (sel: TextRange): TextRange => ({ start: sel.end, end: sel.end });
   /** Where an insertion from outside goes: the caret, or where it last stood, else the end. */
   const insertionPoint = (): TextRange | null => {
     const sel = ctl.editor.selection() ?? lastSel;
@@ -1159,7 +1162,7 @@ export function RichEditor(props: {
       // Back where the caret last stood (after words just put in): the editor moves its caret only while it has the
       // focus, so it is focused first and then given the place, without a change to its words.
       if (keep && el && lastSel) {
-        const at = lastSel;
+        const at = (lastSel = caretOf(lastSel));
         el.focus({ preventScroll: true });
         ctl.insert("", { at });
         return;
@@ -1293,17 +1296,17 @@ export function RichEditor(props: {
       const at = insertionPoint();
       const focused = !!el && el.contains(document.activeElement);
       const before = [...(codec.parse(words) as unknown as Value), ...(serialize(cur).text.trim() || cur.some(isChip) ? ["\n\n"] : [])] as Value;
+      const by = flat(before).length;
       loading = true;
       try {
         ctl.setValue([...before, ...cur] as unknown as TokenInputValue);
+        lastSel = at && caretOf({ start: at.start + by, end: at.end + by });
+        // The editor moves its caret only while it has the focus.
+        if (focused && lastSel) ctl.insert("", { at: lastSel });
       } finally {
         loading = false;
       }
       atFloor = false;
-      const by = flat(before).length;
-      lastSel = at && { start: at.start + by, end: at.end + by };
-      // The editor moves its caret only while it has the focus.
-      if (focused && lastSel) ctl.insert("", { at: lastSel });
       markSoon();
     },
     clearSent() {

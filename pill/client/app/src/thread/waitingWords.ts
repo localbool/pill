@@ -55,8 +55,9 @@ function giveBack(of: string): void {
     if (more) {
       // The pastes first: the words that name them are read after. As the member's own, so the hub is told of them.
       for (const part of ["pastes", "cites", "notes", "refs"] as const) if (d[part].length) keepPart(part, thread, [...d[part], ...partOf(part, thread)]);
+      // Nor that they were spoken: a composer open on it takes the words in as they are written, with what is said of them.
+      if (d.dictated && d.words.trim()) keepDictated(thread, true);
       keepDraft(thread, [d.words.trim(), draftOf(thread)].filter((w) => w.trim()).join("\n\n"));
-      if (d.dictated) keepDictated(thread, true);
     }
     putDraft(key, null);
   }

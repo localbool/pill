@@ -965,8 +965,9 @@ export function threwAway(key: string, words: string): boolean {
   return !!words && !!r?.cleared?.slice(pastIn(r)).includes(fingerprint(words));
 }
 
-/** Whether the words kept under `key` are these very ones, or were until they were thrown away, as this page knows. */
-export const wasKept = (key: string, words: string): boolean => (!!words && known.get(WORDS + key)?.value === words) || threwAway(key, words);
+/** Whether the words kept under `key` are these very ones (as this page knows, or as the store has them, not heard of here
+ *  yet), or were until they were thrown away. */
+export const wasKept = (key: string, words: string): boolean => (!!words && (known.get(WORDS + key)?.value === words || rawAny(WORDS + key) === words)) || threwAway(key, words);
 
 /** The keys of every draft this device holds anything of, or knows it threw away. */
 export function draftKeys(): string[] {

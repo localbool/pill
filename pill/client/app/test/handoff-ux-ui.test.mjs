@@ -403,6 +403,31 @@ for (const synced of [true, false])
       assert.match((await app.run(`window.__texts`))[0], /^only this\.*$/);
       await app.until(`${words} === 'still here'`, 6_000);
       assert.equal(await app.run(stored), "still here");
+
+      // All of theirs selected as they are drawn, and what came back spoken: nothing selected goes, nor is that a change
+      // of theirs, and the message is still marked as spoken.
+      await app.run(type(""));
+      await wait(2_000);
+      const aloud = await leftWaiting("said aloud");
+      await aloud.run(`(() => { const k = Object.keys(localStorage).find((k) => k.startsWith('pill:draft:waiting:')); localStorage.setItem(k.replace('pill:draft:', 'pill:dictated:'), '1'); return true; })()`);
+      await key("keep all of this");
+      await aloud.close();
+      for (let i = 0; i < 60 && !(await app.run(`(${stored} ?? '').includes('said aloud')`)); i++) await (key("."), wait(150));
+      const theirs = await app.run(words);
+      assert.match(theirs, /^keep all of this\.*$/, "not drawn yet");
+      const mark = `!!document.querySelector('.cmp .comp-r.has-vcd')`;
+      assert.equal(await app.run(mark), false);
+      await app.run(`(document.getSelection().selectAllChildren(document.querySelector('#msg')), true)`);
+      await wait(100);
+      assert.equal(await app.run(`document.getSelection().toString().replace(/\\u200b/g, '')`), theirs, "selected");
+      const both = `said aloud\n\n${theirs}`;
+      await app.until(`${words} === ${J(both)}`, 6_000);
+      await wait(300);
+      assert.deepEqual(await app.run(`[${words}, ${stored}]`), [both, both], "nothing selected is lost");
+      assert.equal(await app.run(mark), true, "spoken");
+      assert.equal(await app.run(`localStorage.getItem(${J(`pill:dictated:${id}`)})`), "1");
+      await key("!");
+      assert.equal(await app.run(words), `${both}!`, "the caret where what was selected ended");
     } finally {
       await app.close();
     }

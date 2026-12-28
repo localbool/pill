@@ -390,6 +390,28 @@ test("a page gone with words waiting: they come back to their thread's draft, be
     assert.equal(D3.draftOf(T), whole, "in every tab");
   }));
 
+test("words given back that were spoken are said to be before they are there, for a composer open on the draft", () =>
+  onADevice(async ({ store, page, closed }) => {
+    const [W1] = await page();
+    W1.waitingWords(T).put(draft("spoken", { dictated: true }));
+    // Nothing said, but a comment: it says nothing of the words typed there.
+    W1.waitingWords("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB").put(draft("", { dictated: true, notes: [{ id: "n1" }] }));
+    await turns();
+    const [W2, D2] = await page();
+    D2.keepDraft("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB", "typed");
+    const given = W2.giveBackWaiting();
+    await turns();
+    const wrote = [];
+    const set = store.set.bind(store);
+    store.set = (k, v) => (wrote.push(k), set(k, v));
+    closed();
+    await given;
+    const [said, words] = [wrote.indexOf(`pill:dictated:${T}`), wrote.indexOf(`pill:draft:${T}`)];
+    assert.ok(said >= 0 && said < words, wrote.join());
+    assert.deepEqual([D2.draftOf(T), D2.dictatedOf(T)], ["spoken", true]);
+    assert.deepEqual([D2.draftOf("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB"), D2.dictatedOf("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB")], ["typed", false]);
+  }));
+
 test("a page that sent its words just before it went: nothing of them comes back, though this one never heard they went", () =>
   onADevice(async ({ store, page, closed }) => {
     const [W1, D1] = await page();
@@ -435,4 +457,15 @@ test("what was given back to a draft is told from any other change of it", () =>
     assert.equal(before("", "first of all"), "");
     assert.equal(before("", `${both}\n\nand more`), "");
     assert.equal(W2.givenBefore("thr_01ARZ3NDEKTSV4RRFFQ69G5FBB", "", "first"), "", "another thread's");
+  }));
+
+test("words another tab has just left waiting are known as such, though this one has not heard of them yet", () =>
+  onADevice(async ({ page }) => {
+    const [[W1], [W2, D2]] = [await page(), await page()];
+    // This page's look at the store is from before they were there.
+    assert.equal(D2.draftOf(T), "");
+    W1.waitingWords(T).put(draft("first"));
+    await turns();
+    assert.equal(W2.givenBefore(T, "", "first"), "first");
+    assert.equal(W2.givenBefore(T, "", "firs"), "");
   }));
