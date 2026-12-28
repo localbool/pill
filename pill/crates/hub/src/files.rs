@@ -4579,33 +4579,10 @@ impl Files {
         Ok(())
     }
 
-    /// What profiles left that went with no wipe reserved for them (a Git
-    /// account's, removed with it), known from here on to be still to be wiped:
-    /// before another of the same slug uses it, and across a restart.
-    pub(crate) async fn mark_gone(&self) {
-        let Some(way) = self.way.get().and_then(std::sync::Weak::upgrade) else { return };
-        let all = self.used_places();
-        let found = way.record.read(move |store| {
-            let mut gone = Vec::new();
-            for used in all {
-                if crate::integrations::used_places::owed(store, &used)? {
-                    gone.push(used);
-                }
-            }
-            Ok(gone)
-        });
-        // Not known here, each is looked at again as it is next used.
-        let unkept = |err: &str| eprintln!("pill-hub: what removed profiles left on machines could not be read: {err}");
-        match found.await {
-            Ok(gone) => {
-                for used in &gone {
-                    if let Err(err) = self.mark_owed(used).await {
-                        unkept(&err);
-                    }
-                }
-            }
-            Err(err) => unkept(&err.to_string()),
-        }
+    /// What a wipe of `key` left beside on its machine
+    /// ([`crate::integrations::tell_left`]).
+    pub(crate) fn tell_left(&self, key: &ProfileOnNode, alert: Option<LeftAlert>, left: &str) {
+        crate::integrations::tell_left(self.way.get().and_then(std::sync::Weak::upgrade).as_deref(), key, alert, left);
     }
 
     /// The removal whose files may still be there, if any.
@@ -4760,11 +4737,13 @@ impl Files {
         let not_clean = |why: &str| IntegrationCallError::Other(format!("an earlier sign-in that was removed is still on {}, under the same name, and could not be cleared yet: {why}", self.name_of(node)));
         match self.integration_asked(node, op, Duration::from_millis(PAIR_STEP_MS), false).await? {
             IntegrationResult::ProfileWiped { left, .. } => {
-                let alert = self.unwiped().get(key).and_then(|unwiped| unwiped.alert.clone());
-                self.clear_unwiped(key, removal).map_err(|why| not_clean(&why))?;
+                // Told first: the machine says it once, so it would be lost with
+                // a wipe that could not be kept as done.
                 if let Some(left) = left {
-                    crate::integrations::tell_left(self.way.get().and_then(std::sync::Weak::upgrade).as_deref(), key, alert, &left);
+                    let alert = self.unwiped().get(key).and_then(|unwiped| unwiped.alert.clone());
+                    self.tell_left(key, alert, &left);
                 }
+                self.clear_unwiped(key, removal).map_err(|why| not_clean(&why))?;
                 Ok(true)
             }
             IntegrationResult::Refused { reason } => Err(not_clean(&reason)),

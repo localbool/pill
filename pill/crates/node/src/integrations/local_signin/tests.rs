@@ -1716,40 +1716,49 @@ async fn a_log_that_cannot_be_emptied_keeps_a_profile_marked() {
 }
 
 /// Waiting for another program that reads the database holds up nothing else
-/// this machine does.
+/// this machine does, however the profile signed in: at once, as a live
+/// session, or by a sign-in's second step.
 #[tokio::test]
 async fn a_wait_to_empty_the_log_holds_nothing_else_up() {
-    let (_dir, runner, live) = shares_gcloud("log-waits").await;
-    gcloud_signs_in(&live, "new@example.com", "1//a-new-one");
-    let reads = credentials(&live, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
-    reads.pragma_update(None, "journal_mode", "wal").unwrap();
-    reads.execute_batch("BEGIN; SELECT count(*) FROM credentials;").unwrap();
-    // On the one thread everything here runs on: when it last got a turn, and
-    // the longest it went without one.
-    let turns = std::sync::Arc::new(std::sync::Mutex::new((std::time::Instant::now(), Duration::ZERO)));
-    let ticks = tokio::spawn({
-        let turns = turns.clone();
-        async move {
-            loop {
-                {
-                    let (last, longest) = &mut *turns.lock().unwrap();
-                    *longest = (*longest).max(last.elapsed());
-                    *last = std::time::Instant::now();
+    for way in ["at once", "live", "second step"] {
+        let (_dir, runner, live) = shares_gcloud("log-waits").await;
+        gcloud_signs_in(&live, "new@example.com", "1//a-new-one");
+        let reads = credentials(&live, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
+        reads.pragma_update(None, "journal_mode", "wal").unwrap();
+        reads.execute_batch("BEGIN; SELECT count(*) FROM credentials;").unwrap();
+        // On the one thread everything here runs on: when it last got a turn,
+        // and the longest it went without one.
+        let turns = std::sync::Arc::new(std::sync::Mutex::new((std::time::Instant::now(), Duration::ZERO)));
+        let ticks = tokio::spawn({
+            let turns = turns.clone();
+            async move {
+                loop {
+                    {
+                        let (last, longest) = &mut *turns.lock().unwrap();
+                        *longest = (*longest).max(last.elapsed());
+                        *last = std::time::Instant::now();
+                    }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(20)).await;
             }
+        });
+        let began = std::time::Instant::now();
+        if way == "second step" {
+            let run = gcloud_run(&["auth", "login", pill_proto::integrations_exec::OWNER_STEP_CODE_ARG]);
+            let said = runner.answer(IntegrationOp::OwnerStep { run, step: OwnerStep::LoginComplete, timeout_ms: 20_000, code: Some(pill_proto::integrations_exec::SecretString::new("4/a-code-0001")) }).await;
+            assert!(matches!(&said, IntegrationResult::Ran(out) if out.exit_code == Some(0)), "{said:?}");
+        } else {
+            signs_in(&runner, way == "live", 0).await;
         }
-    });
-    let began = std::time::Instant::now();
-    signs_in(&runner, true, 0).await;
-    // With the wait it is still in: this may go on before it has its turn.
-    let longest = {
-        let (last, longest) = *turns.lock().unwrap();
-        longest.max(last.elapsed())
-    };
-    ticks.abort();
-    assert!(began.elapsed() >= LOG_EMPTIED_WITHIN && live.join(SHARED).exists(), "the premise: it waited");
-    assert!(longest < LOG_EMPTIED_WITHIN, "{longest:?}");
+        // With the wait it is still in: this may go on before it has its turn.
+        let longest = {
+            let (last, longest) = *turns.lock().unwrap();
+            longest.max(last.elapsed())
+        };
+        ticks.abort();
+        assert!(began.elapsed() >= LOG_EMPTIED_WITHIN && live.join(SHARED).exists(), "the premise: it waited, {way}");
+        assert!(longest < LOG_EMPTIED_WITHIN, "{way}: {longest:?}");
+    }
 }
 
 /// A live sign-out refused for its session, one of that name running or as

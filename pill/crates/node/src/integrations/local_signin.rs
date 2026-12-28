@@ -1791,7 +1791,7 @@ pub(super) fn sign_out_shared(runner: &Runner, integration: &str, profile: &str)
 
 /// The mark of a sign-in shared with this machine ([`SHARED`]) as one of the
 /// profile's own starts: what may be let go of once that has passed
-/// ([`signed_in_anew`]).
+/// ([`settle_signed_in_anew`]).
 pub(super) struct Shared(String);
 
 /// What a profile shares with this machine as `step` starts, under the
@@ -1816,8 +1816,9 @@ pub(super) fn shared_before(runner: &Runner, integration: &str, profile: &str, s
 /// Under the profile's lock. A profile removed, signed out or adopted for
 /// again meanwhile has another mark or none, and is left alone.
 ///
-/// Blocks, for as long as [`LOG_EMPTIED_WITHIN`]: never on an async thread.
-pub(super) fn signed_in_anew(runner: &Runner, integration: &str, profile: &str, Shared(mark): &Shared) {
+/// Blocks, for as long as [`LOG_EMPTIED_WITHIN`]: never on an async thread
+/// ([`settle_signed_in_anew`]).
+fn signed_in_anew(runner: &Runner, integration: &str, profile: &str, Shared(mark): &Shared) {
     let let_go = || -> Result<(), String> {
         let dir = runner.profile_dir(integration, profile)?;
         if shared_mark(&dir)?.as_ref() != Some(mark) {
@@ -1848,6 +1849,22 @@ pub(super) fn signed_in_anew(runner: &Runner, integration: &str, profile: &str, 
     };
     if let Err(why) = let_go() {
         tracing::warn!(integration, profile, "a profile signed in anew is still held to share this machine's own sign-in, so signing it out revokes nothing: {}", runner.redact(&why));
+    }
+}
+
+/// [`signed_in_anew`], off the async threads: it waits for whatever else reads
+/// the database. `turn`, the profile's lock, goes with it: held until it is
+/// done, though nobody waits for this any more.
+pub(super) async fn settle_signed_in_anew(runner: &Runner, integration: &str, profile: &str, shared: Shared, turn: tokio::sync::OwnedMutexGuard<()>) {
+    let settled = tokio::task::spawn_blocking({
+        let (runner, integration, profile) = (runner.clone(), integration.to_owned(), profile.to_owned());
+        move || {
+            let _turn = turn;
+            signed_in_anew(&runner, &integration, &profile, &shared);
+        }
+    });
+    if let Err(err) = settled.await {
+        tracing::warn!(integration, profile, "whether a profile signed in anew still shares this machine's own sign-in could not be settled: {err}");
     }
 }
 

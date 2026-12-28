@@ -2341,7 +2341,7 @@ impl Runner {
             IntegrationOp::OwnerStep { run, step: OwnerStep::LoginComplete, timeout_ms, code } => {
                 let Some(code) = code else { return refused("a sign-in's second step needs the code its page showed") };
                 let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
-                let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+                let turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
                 // Removed while this waited: its folder is never made again.
                 if local_import::wipes_of(self, &run.integration_id, &run.profile) != wipes {
                     return refused(owner_step::PROFILE_REMOVED);
@@ -2354,7 +2354,7 @@ impl Runner {
                 if let Some(shared) = shared
                     && matches!(&result, IntegrationResult::Ran(out) if out.exit_code == Some(0))
                 {
-                    local_signin::signed_in_anew(self, &run.integration_id, &run.profile, &shared);
+                    local_signin::settle_signed_in_anew(self, &run.integration_id, &run.profile, shared, turn).await;
                 }
                 result
             }
@@ -3717,8 +3717,8 @@ impl Runner {
         {
             // Over by now: a removal that holds the turn never waits for it.
             drop(under_way);
-            let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
-            local_signin::signed_in_anew(self, &run.integration_id, &run.profile, &shared);
+            let turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+            local_signin::settle_signed_in_anew(self, &run.integration_id, &run.profile, shared, turn).await;
         }
         match ended {
             Ok(ended) if ended.timed_out => refused(&format!("{} timed out after {}s", run.program, wait.as_secs())),

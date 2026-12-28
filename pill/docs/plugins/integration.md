@@ -2537,7 +2537,8 @@ each machine a profile is used on before the first order that may leave anything
 there, and keeps that list across its own restarts.
 
 - **Removed, or its integration disconnected:** what it kept goes from every one
-  of those machines, the ones it was moved off included.
+  of those machines, the ones it was moved off included. So does what the profile
+  made for a Git account kept, as that account is removed.
 - **Given another slug:** what it kept under the old one goes the same way. It is
   not checked any more, and signs in again under the new one. A sign-in the hub
   itself keeps stays, and is handed over again.

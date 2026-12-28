@@ -3806,6 +3806,14 @@ impl WayIn {
             Some(bytes) => built_on_heap(|| self.keep_page_icon(bytes)).await?,
             None => None,
         };
+        // What the profile of a Git account it may remove, itself or by his
+        // yes to a thread's ask, leaves on its machines: read while the
+        // profile is there to say who may be told of it.
+        let leaving = if may_drop && (matches!(command, Command::GitAccountRemove(_)) || !drops_secrets_direct(&command)) {
+            built_on_heap(|| crate::integrations::leaving_with_git_account(self, &command)).await
+        } else {
+            crate::integrations::Renaming::default()
+        };
         // One of them gone already: refused here, never told to the record,
         // and what was kept for the command is let go of below.
         let mut applied = match built_on_heap(|| self.named_still_kept(&id, &command)).await {
@@ -4027,13 +4035,10 @@ impl WayIn {
             self.end_pairing_of(&command).await;
         }
         // A Git account removed, by whatever command did it, takes the
-        // profile made for it, with no wipe reserved: what that left on its
-        // machines is known to be wiped still, in a task of its own.
-        if let (Ok(done), Some(files)) = (&applied, self.files()) {
-            if !done.replayed && done.events.iter().any(|event| event.kind == pill_proto::EventKind::GitAccountRemoved) {
-                let files = files.clone();
-                tokio::spawn(async move { files.mark_gone().await });
-            }
+        // profile made for it: what that left on its machines is wiped, as
+        // any removed profile's is.
+        if let Ok(done) = &applied {
+            crate::integrations::spawn_git_account_wipes(self, done, leaving);
         }
         // A skill deleted, or its files changed (by the member's command or
         // his yes to a thread's ask): files no live skill names any more are
