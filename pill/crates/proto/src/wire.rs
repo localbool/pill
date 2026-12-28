@@ -383,6 +383,7 @@ pub const WIRE_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_RUN_FOLDER_FEATURE,
     crate::integrations_exec::INTEGRATION_HOME_SECRET_FILES_FEATURE,
     crate::integrations_exec::INTEGRATION_OAUTH_DEVICE_FEATURE,
+    crate::verification::VERIFICATION_REQUIRED_FEATURE,
 ];
 
 /// `tool_result_images`: the node reads [`ToolResult::images`] and gives
@@ -1118,6 +1119,12 @@ pub enum NodeFrame {
     /// the hub sends it only to the screens that have that thread open,
     /// and keeps it nowhere. Sent only when both have `computer_use`.
     CuaPip(crate::cua::CuaPipFrameEvent),
+    /// A thread's turn fails on an account its person must verify, with the
+    /// one-time address to do it at: said only of an account of their own,
+    /// told on only to the screens that have the thread open, and written
+    /// nowhere. Sent only to a hub that says
+    /// [`crate::verification::VERIFICATION_REQUIRED_FEATURE`].
+    VerificationRequired(crate::verification::VerificationRequiredFrame),
     /// A thread here asks another machine's computer use through the hub
     /// ([`crate::remote_cua`]). Answered with [`HubFrame::CuaRpcReply`].
     /// Sent only when both say [`crate::remote_cua::REMOTE_CUA_FEATURE`].
@@ -10318,6 +10325,13 @@ mod tests {
             }),
             NodeFrame::SignInLink(SignInLinkFrame { id: "sign-in:a".into(), account: "gemini".into(), link: "https://p.invalid/sign-in".into(), code: Some("AB-12".into()) }),
             NodeFrame::SignInEnded(SignInEndedFrame { id: "sign-in:a".into(), account: "gemini".into(), failed: Some("refused".into()) }),
+            NodeFrame::VerificationRequired(crate::verification::VerificationRequiredFrame {
+                thread: thread(),
+                harness: "antigravity".into(),
+                reason: "Verify your account to continue.".into(),
+                verification_url: "https://accounts.google.com/v3/signin/continue?plt=a".into(),
+                credentials_cleared: true,
+            }),
             NodeFrame::Changes(ChangesFrame {
                 id: "c".into(),
                 thread: thread(),

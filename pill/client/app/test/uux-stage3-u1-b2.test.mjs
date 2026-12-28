@@ -617,8 +617,9 @@ test("P2-2, M-8: What's new waits out a sheet and typing, never comes up mid-mov
 
 test("P2-3, P2-4, M-2, M-4, M-5, M-6: room for Updating over the dock, said once per offer, Close first, Try again", () => {
   const css = source("shell/sync.css");
-  assert.match(css, /\.bd \.app\.r27\.phn\.dock:has\(>\.uphr\[data-at="dock"\] \.uph\)/);
-  assert.match(css, /\.phn\.dock:not\(\.side\):has\(>\.uphr\[data-at="dock"\] \.uph\)\{padding-bottom:calc\(var\(--u-dock,0px\) \+ 76px\)\}/);
+  // Said on the frame (`updatingOverDock`), not asked of the page with `:has()` at each of its changes.
+  assert.match(css, /\.bd \.app\.r27\.phn\.dock\.uph-on,/);
+  assert.match(css, /\.phn\.dock:not\(\.side\)\.uph-on\{padding-bottom:calc\(var\(--u-dock,0px\) \+ 76px\)\}/);
   const upd = source("shell/Update.tsx");
   assert.match(upd, /let lastSaid: string \| null = null;/);
   assert.match(upd, /if \(!o \|\| o === lastSaid\) return;/);

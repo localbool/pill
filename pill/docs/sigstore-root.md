@@ -123,11 +123,12 @@ one kept and the new one, installs on either side of the change each find two th
 `sigstore-root sign` the release root that still names it (`--root <old root.json>`): it signs with no key its root does
 not name.
 
-`sigstore-root sign`, and every install that takes the root, keep a good signature by a key they do not know (16
-signatures at most, and of two by one key, the one made with its PIN). It never counts towards their own two.
+`sigstore-root sign`, and every install that takes the root, keep a good signature by a key they do not know. It never
+counts towards their own two. They keep 16 signatures at most, and of two by one key, known or not, the one made with
+its PIN.
 
-A signature by a key the release root revokes is left out whenever `sign` writes the file, and whenever an install
-saves the root or hands on the one it holds. A file already published, or already in a hub's release folder, stays as
+A signature by a key the release root revokes is left out whenever `sign` writes the file, whenever an install saves
+the root, and whenever a hub hands one on to its nodes, from its release folder too. A file already published stays as
 it is: a revoked signature may still be in it, and counts for nothing where the key is known to be revoked.
 
 All three signatures also keep older releases mirrorable. `mirror.yml` checks the root a release carries against the
@@ -164,7 +165,13 @@ on, and each is checked against the release keys:
 
    The trust file also holds the **release root**, which says whose signature a manifest needs. `adopt` checks the
    Sigstore roots against it. If this `pill-release` pins a later release root, that one takes its place, as it would
-   when a build that pins it starts. To keep the one the file holds, give that very one as `--root`. `--root` never
-   puts another there, because nothing shows who made it: `adopt` refuses any other, or any at all where there is no
-   trust file yet, and changes nothing. If a YubiKey was replaced so that the install's release root no longer takes the
-   newer Sigstore roots, use the first way.
+   when a build that pins it starts. To keep the one the file holds, give that very one as `--root`, taken from the
+   trust file's own `root`: a published `root.json` of the same version may lack a key the install knows is revoked.
+
+   ```sh
+   jq .root <data folder>/release-trust.json > held-root.json   # then: adopt … --root held-root.json
+   ```
+
+   `--root` never puts another there, because nothing shows who made it: `adopt` refuses any other, or any at all where
+   there is no trust file yet, and changes nothing. So does `pill-release verify --accept --state`. If a YubiKey was
+   replaced so that the install's release root no longer takes the newer Sigstore roots, use the first way.

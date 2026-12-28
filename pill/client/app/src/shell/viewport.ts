@@ -920,8 +920,12 @@ function changed(): void {
   later();
 }
 
+/** No keyboard here to follow the focus: a desktop's, its viewport as last measured, nothing of a keyboard's nor of a clamp's on the root. */
+const noKeys = () => !touch() && !kbShown() && !nativeKb && !clamped && !root.style.getPropertyValue("--app-h") && (window.visualViewport?.height ?? 0) === lastVvH;
+
 /** A field took the focus: measured now, and again as the keyboard settles; a field already up is kept in sight. */
 function focused(): void {
+  if (noKeys()) return;
   const f = activeField();
   later();
   // Only a field keeps the keys: the focus handed back to a button (a sheet closing) is still a field let go, its
@@ -939,6 +943,7 @@ function focused(): void {
 
 /** A field let go: kept while the keyboard may still be up, checked as it goes. */
 function blurred(): void {
+  if (noKeys()) return;
   // The focus moving to another field says so in its own focusin, right after.
   const at = (blurAt = now());
   blurDrawn = false;

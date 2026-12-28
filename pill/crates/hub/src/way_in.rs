@@ -4957,7 +4957,14 @@ impl WayIn {
                 }
                 not_kept(current.iter().find_map(sign_in_now))
             }
-            said => said.map(|_| ()),
+            said => {
+                // Antigravity is signed in again: what its threads were
+                // asked to verify is behind them.
+                if said.is_ok() && ours.is_some() && crate::signed_in::provider_matches(pill_proto::ANTIGRAVITY_PROVIDER, &row.provider) {
+                    self.lines.verifications_over(self.clock.now());
+                }
+                said.map(|_| ())
+            }
         }
     }
 
@@ -6253,12 +6260,14 @@ impl WayIn {
             // A job not started yet taken out of the queue is stopped by
             // the record (`queue_cancel`): as a stop, its wait for a
             // sandbox slot is let go and those waiting on its end wake.
+            // Noted before this is answered: no rollback has it queued again.
             Command::QueueCancel(pill_proto::command::OnQueued { who: pill_proto::Runner::Job { job } })
                 if applied.events.iter().any(|event| event.kind == pill_proto::EventKind::JobEnded && event.row == pill_proto::RowRef::new(pill_proto::RowKind::Job, job.as_str())) =>
             {
                 if let Some(jobs) = self.files.get().and_then(|f| f.jobs()) {
                     jobs.stop(job);
                     jobs.notify_ended(job);
+                    built_on_heap(|| jobs.stopped_unstarted(job)).await;
                 }
             }
             // A sandbox job waiting for a slot said to run next: first in
@@ -6278,9 +6287,11 @@ impl WayIn {
                 if let Some(jobs) = self.files.get().and_then(|f| f.jobs()) {
                     jobs.stop(&on.job);
                     // One still queued is ended by the stop itself: those
-                    // waiting on it wake now (`op_wait`).
+                    // waiting on it wake now (`op_wait`), and it is noted,
+                    // as above.
                     if applied.events.iter().any(|event| event.kind == pill_proto::EventKind::JobEnded) {
                         jobs.notify_ended(&on.job);
+                        built_on_heap(|| jobs.stopped_unstarted(&on.job)).await;
                     }
                 }
             }
@@ -14099,8 +14110,7 @@ mod future_sizes {
         assert!(over.is_empty(), "{}", over.join("; "));
     }
 
-    // Each beside what rust-toolchain.toml's compiler (1.100.1) made of it,
-    // unoptimised, when last set.
+    // Each beside what rustc 1.100.1 made of it, unoptimised, when last set.
     const APPLY_NOW_UNBOXED: usize = 3 * 1024; // 2456
     const BESIDE_UNBOXED: usize = 3 * 1024; // 2672
     const FINISH_APPROVED_UNBOXED: usize = 1536; // 1392

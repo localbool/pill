@@ -207,6 +207,12 @@ pub trait RunEnvironment: Send + Sync {
         _plan_label: Option<String>,
     ) {
     }
+
+    /// The run of `chat_id` fails on an account its person must verify, told
+    /// ahead of the turn's end ([`zeron_proto::AgentEvent::VerificationAction`]).
+    /// Its address is a one-time sign-in the engine keeps nowhere: whom it is
+    /// handed to, if anyone, is the host's to decide. Never waits.
+    fn verification_action(&self, _chat_id: &str, _action: &zeron_proto::VerificationAction) {}
 }
 
 enum Slot {
@@ -399,6 +405,14 @@ impl HarnessRegistry {
             .into_iter()
             .filter_map(|slot| slot.lock().unwrap_or_else(PoisonError::into_inner).clone())
             .collect()
+    }
+
+    /// [`RunEnvironment::verification_action`], to the environment installed
+    /// for runs (nothing without one).
+    pub(crate) fn verification_action(&self, chat_id: &str, action: &zeron_proto::VerificationAction) {
+        for environment in self.environments() {
+            environment.verification_action(chat_id, action);
+        }
     }
 
     pub fn set_commit_credit(&self, credit: Arc<crate::commit_credit::CommitCredit>) {

@@ -5539,6 +5539,12 @@ pub struct SandboxDestroying {
 pub struct JobObserved {
     pub job: JobId,
     pub thread: ThreadId,
+    /// The turn whose call answered it (an `op_wait`, `op_cancel` or
+    /// `job_start` that waited), when one did: skipped once that turn no
+    /// longer runs, so a wait its node let go never takes the end from a
+    /// later turn. Left out (`job_output`, or an older hub): unchecked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnId>,
 }
 
 /// `hub.peer_observed`: a thread's `op_wait` (or `op_cancel`) answered it
@@ -5551,6 +5557,13 @@ pub struct PeerObserved {
     pub asker: ThreadId,
     /// The question's bare id, as the record keeps it.
     pub question: String,
+    /// The turn whose call answered it, when one did: skipped once that
+    /// turn no longer runs (it ended, held work between turns, or a later
+    /// turn took its place), so the message stays to wake the thread. Left
+    /// out (an older hub, or a call made between turns): the asker need
+    /// only run or hold work.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnId>,
 }
 
 /// `hub.cancel_peer`: the thread that asked a peer a question withdrew it

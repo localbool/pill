@@ -64,7 +64,7 @@ impl Answering {
     /// How much of the guard has passed, while no key answers it yet.
     fn guard(&self, tick: u64) -> Option<f64> {
         let passed = self.seen.map_or(0, |seen| tick.saturating_sub(seen));
-        (passed < GUARD_MS).then(|| passed as f64 / GUARD_MS as f64)
+        (passed < GUARD_MS).then_some(passed as f64 / GUARD_MS as f64)
     }
 
     /// Whether that is on the screen, filling up.

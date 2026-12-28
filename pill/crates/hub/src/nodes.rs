@@ -5343,6 +5343,37 @@ impl Inner {
         grants.report_bound_failure_early(piece.thread.as_str(), node, grant, error, self.clock.now());
     }
 
+    /// A thread's turn fails on an account its person must verify, with the
+    /// one-time address to do it at. Taken only of a thread `node` runs, for
+    /// an address of Google's ([`crate::verifications::checked`]), and only
+    /// of an account known to be the person's own, whatever the node says (it
+    /// drops the others itself): a leased account's address is no member's
+    /// to open. Nor on a hub that offers no card to open it from
+    /// ([`crate::clients::Lines::offer_verifications`]). Told to the owner's
+    /// screens that have the thread open, and written nowhere.
+    async fn verification_required(&self, node: &NodeId, frame: pill_proto::verification::VerificationRequiredFrame) {
+        if !self.lines.get().is_some_and(|lines| lines.offers_verifications()) {
+            return;
+        }
+        let thread = frame.thread.clone();
+        if !self.transcripts.view(&thread).is_some_and(|view| view.node.as_ref() == Some(node) || view.link.as_ref() == Some(node)) {
+            return;
+        }
+        let Some(required) = crate::verifications::checked(frame, self.clock.now()) else {
+            eprintln!("pill-hub: node {node} said thread {thread}'s account must be verified at no address of Google's: dropped");
+            return;
+        };
+        let (Some(lines), Some(grants), Some(record)) = (self.lines.get(), self.grants.get(), self.record.get()) else { return };
+        let context = record
+            .read(|store| Ok((store.find::<pill_proto::Workspace>(pill_proto::WORKSPACE_KEY)?.map(|ws| ws.routing).unwrap_or_default(), store.all::<pill_proto::Account>()?)))
+            .await;
+        if !context.is_ok_and(|(routing, accounts)| grants.runs_on_own_account(thread.as_str(), &routing, &accounts)) {
+            eprintln!("pill-hub: thread {thread}'s account must be verified, but it is not known to be the person's own: its address is dropped");
+            return;
+        }
+        lines.verification_required(required, &self.clock).await;
+    }
+
     /// What of `frame` is taken from the sandbox's link `link`: none when it
     /// is dropped whole.
     fn said_by_link(&self, link: &NodeId, mut frame: NodeFrame) -> Option<NodeFrame> {
@@ -5406,6 +5437,7 @@ impl Inner {
             NodeFrame::ToolCall(call) => Some(&call.thread),
             NodeFrame::McpProxyReq(req) => Some(&req.thread),
             NodeFrame::CuaRpcReq(req) => Some(&req.thread),
+            NodeFrame::VerificationRequired(said) => Some(&said.thread),
             _ => None,
         };
         if let Some(thread) = as_thread {
@@ -5441,6 +5473,12 @@ impl Inner {
                         // against the wiki's watched paths, never waited on.
                         self.note_written_files(&piece);
                         self.report_failed_lease_early(node, &piece);
+                        // Its account serves it: nothing left to verify.
+                        if matches!(piece.turn, Some(pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Completed, .. })) {
+                            if let Some(lines) = self.lines.get() {
+                                lines.verification_over(&piece.thread, self.clock.now());
+                            }
+                        }
                         self.transcripts.write(node, piece).await
                     }
                     Taken::Repeat { have } => {
@@ -5591,6 +5629,7 @@ impl Inner {
                     }
                 }
             }
+            NodeFrame::VerificationRequired(frame) => self.verification_required(node, frame).await,
             // Remote computer use ([`remote_cua`]): a call of a thread this
             // link runs, a cancel of one, a machine's answer, and what a
             // machine says in a calling thread's list.
@@ -6010,6 +6049,7 @@ fn link_scope(frame: &NodeFrame) -> Option<ThreadId> {
         NodeFrame::ReadAttachment(req) => &req.thread,
         NodeFrame::SlotDrained(frame) => &frame.thread,
         NodeFrame::PreviewsMade(frame) => &frame.thread,
+        NodeFrame::VerificationRequired(frame) => &frame.thread,
         NodeFrame::Applied(applied) => return applied.id.split(':').nth(1).and_then(|t| ThreadId::parse(t).ok()),
         _ => return None,
     };

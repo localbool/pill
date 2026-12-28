@@ -6,7 +6,7 @@ export type { PageNote, PageText, RelayPairedDevice, TerminalEvent, TerminalLoca
 export { TERMINAL_INPUT_HELD_BYTES, TERMINAL_INPUT_HELD_FULL, TERMINAL_INPUT_HELD_MOST } from "./client.js";
 export { DEFAULT_RELAY, E2E_KEY_MISMATCH, PairLinkError, RELAY_DIAL_MOST, RELAY_MAX_MESSAGE, RELAY_MAX_QUEUED, TunnelError, closeOf, connectionOf, e2eSocket, parsePairLink, relayLineUrl, relaySocket } from "./relay.js";
 export type { DirectPairLink, HubConnection, PairLink, RelayPairLink, RelayTarget, TunnelOptions } from "./relay.js";
-export type { PairAbout, PairedDevice, Port, StartOptions, ThreadWatch, Sent, SignInLinkGiven, BoardGot, BoardReadAsk, BoardEvent, BoardChange, BoardAt, DeliverablesEvent } from "./client.js";
+export type { PairAbout, PairedDevice, Port, StartOptions, ThreadWatch, Sent, SignInLinkGiven, VerificationRequiredGiven, BoardGot, BoardReadAsk, BoardEvent, BoardChange, BoardAt, DeliverablesEvent } from "./client.js";
 export { ENVELOPE, Pacer, RELAY_IN_FLIGHT, RELAY_MESSAGE_MOST, RELAY_SMALL, TOO_LARGE_FOR_RELAY, base64Cost, base64Most, relayCost } from "./pace.js";
 export type { Turn } from "./pace.js";
 export { LISTS } from "./lists.js";

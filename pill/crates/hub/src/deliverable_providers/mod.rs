@@ -792,7 +792,7 @@ fn purge_plan(kept: &Kept, copies: &[CopyLine], profile: Option<&str>, include_b
         };
         // The copy's last account: a head whose account was never kept is
         // its intent's, the sync after the one kept.
-        let intended_head = copy.head.as_ref().filter(|head| !attributed.contains_key(*head)).and_then(&own);
+        let intended_head = copy.head.as_ref().filter(|head| !attributed.contains_key(*head)).and_then(own);
         let account = intended_head.as_deref().or_else(|| kept.accounts.get(&copy.deliverable).map(String::as_str));
         let owned = account == Some(target);
         let bare = account.is_none() && include_bare;

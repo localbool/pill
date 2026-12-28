@@ -62,6 +62,9 @@ export const dropLater = (node: string, id: string): void => {
 /** The terminals as held now (not waiting for the signal to settle). */
 export const sessionsNow = (): readonly TerminalSessionInfo[] => list.now;
 
+/** Of those, the ones surely still open, for a project's Terminal to go back to (`SessionList.sure`). */
+export const sessionsSure = (): readonly TerminalSessionInfo[] => list.sure();
+
 /** The machines of the terminals held that a list may still speak of (not of those that ended here, kept to read). */
 export const nodesHeld = (): string[] => list.nodes();
 

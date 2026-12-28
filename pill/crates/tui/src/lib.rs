@@ -39,29 +39,6 @@ mod ui;
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod given {
-    use super::*;
-
-    #[test]
-    fn a_data_folder_that_would_write_lines_of_its_own_is_refused() {
-        let args = |data: &str| ["status".to_owned(), "--data".into(), data.into()];
-        for bad in ["/srv/pill\nExecStart=/bin/sh", "/srv/pill\r", "/srv/\u{1b}[2J"] {
-            assert!(read(&args(bad), "1").unwrap_err().contains("one line"), "{bad:?}");
-        }
-        assert_eq!(read(&args("/srv/my pill"), "1").unwrap().data, Some("/srv/my pill".into()));
-    }
-
-    #[test]
-    fn hub_only_is_for_a_hub_being_enabled() {
-        let given = |args: &str| read(&args.split(' ').map(Into::into).collect::<Vec<_>>(), "1");
-        assert!(given("service enable --hub-only").unwrap().hub_only && given("service --hub-only enable").unwrap().hub_only);
-        for args in ["service --hub-only", "service restart --hub-only", "service enable --node --hub-only", "status --hub-only"] {
-            assert!(given(args).is_err(), "{args}");
-        }
-    }
-}
-
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -272,4 +249,27 @@ fn answer(given: Given) -> Result<ExitCode, String> {
         say(&line);
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(test)]
+mod given {
+    use super::*;
+
+    #[test]
+    fn a_data_folder_that_would_write_lines_of_its_own_is_refused() {
+        let args = |data: &str| ["status".to_owned(), "--data".into(), data.into()];
+        for bad in ["/srv/pill\nExecStart=/bin/sh", "/srv/pill\r", "/srv/\u{1b}[2J"] {
+            assert!(read(&args(bad), "1").unwrap_err().contains("one line"), "{bad:?}");
+        }
+        assert_eq!(read(&args("/srv/my pill"), "1").unwrap().data, Some("/srv/my pill".into()));
+    }
+
+    #[test]
+    fn hub_only_is_for_a_hub_being_enabled() {
+        let given = |args: &str| read(&args.split(' ').map(Into::into).collect::<Vec<_>>(), "1");
+        assert!(given("service enable --hub-only").unwrap().hub_only && given("service --hub-only enable").unwrap().hub_only);
+        for args in ["service --hub-only", "service restart --hub-only", "service enable --node --hub-only", "status --hub-only"] {
+            assert!(given(args).is_err(), "{args}");
+        }
+    }
 }

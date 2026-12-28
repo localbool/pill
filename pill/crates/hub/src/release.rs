@@ -929,8 +929,14 @@ impl Releases {
         }
         // Not kept, it is had again where it was: nothing to fail for.
         let mut files = vec![(slsa::BUNDLE.to_owned(), &evidence.bundle)];
+        let signature = format!("{}.sig", slsa::ROOT_UPDATE);
+        // One kept here before, and of no use to this hub now, stays for the
+        // nodes: less the signatures of keys revoked since.
+        let left = if evidence.root_update.is_none() { self.kept_root_signatures(version) } else { None };
         if let Some((root, sig)) = &evidence.root_update {
-            files.extend([(slsa::ROOT_UPDATE.to_owned(), root), (format!("{}.sig", slsa::ROOT_UPDATE), sig)]);
+            files.extend([(slsa::ROOT_UPDATE.to_owned(), root), (signature, sig)]);
+        } else if let Some(sig) = &left {
+            files.push((signature, sig));
         }
         for (name, bytes) in files {
             let path = dir.join(name);
@@ -944,14 +950,29 @@ impl Releases {
     }
 
     /// A file of a release's provenance the hub keeps, for the relay, by its
-    /// name there: `v<version>/<file>`. A node checks it itself.
+    /// name there: `v<version>/<file>`. A node checks it itself. Of a Sigstore
+    /// root's signatures, those good now ([`Releases::kept_root_signatures`]):
+    /// a key may have been revoked since the file was kept.
     pub fn held_provenance(&self, name: &str) -> Option<Vec<u8>> {
         let (version, file) = name.strip_prefix('v')?.split_once('/')?;
         let known = file == slsa::BUNDLE || file.strip_suffix(".sig").unwrap_or(file) == slsa::ROOT_UPDATE;
         if !known || !self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains_key(version) {
             return None;
         }
+        if file.ends_with(".sig") {
+            return self.kept_root_signatures(version);
+        }
         std::fs::read(self.dir(version).join(file)).ok()
+    }
+
+    /// The signature file of the Sigstore root kept with a release, as it is
+    /// handed on now ([`slsa::signature_file`]): never with one by a key the
+    /// release root held revokes. None where no such root and file are kept.
+    fn kept_root_signatures(&self, version: &str) -> Option<Vec<u8>> {
+        let path = self.dir(version).join(slsa::ROOT_UPDATE);
+        let (root, sig) = (std::fs::read(&path).ok()?, std::fs::read(sig_path(&path)).ok()?);
+        let release = self.trust.lock().unwrap_or_else(std::sync::PoisonError::into_inner).root.clone();
+        Some(slsa::signature_file(&release, &root, &slsa::signatures_of(&sig)))
     }
 
     /// A release file on the hub's disk, fetched once for every asker and
@@ -2335,6 +2356,48 @@ mod tests {
         attested(&mirror.join("v0.9.1"), &later, slsa::test::ROTATED);
         std::fs::write(mirror.join("v0.9.1").join(name), b"later").unwrap();
         assert!(on_mirror().artifact(&later, name).await.is_ok());
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// A key revoked since a release's Sigstore root was kept, and that root one
+    /// this hub has no use for: the key's signature is handed on no more, from
+    /// the start, and is gone from the disk once the release is looked at again.
+    #[tokio::test]
+    async fn a_signature_by_a_key_revoked_since_it_was_kept_is_handed_on_no_more() {
+        use pill_release::keys::test::{backup, openssh, primary, rotated, stranger};
+        let name = "pill-v0.9.0-linux-x86_64.tar.gz";
+        let data = scratch("provenance-revoked");
+        let folder = data.join("mirror/v0.9.0");
+        let release = release_of_file("0.9.0", name, b"release", format!("file://{}", folder.join(name).display()));
+        attested(&folder, &release, slsa::test::SIGSTORE);
+        std::fs::write(folder.join(name), b"release").unwrap();
+        let mut releases = Releases::new(&data, "0.1.0");
+        releases.on_mirror(format!("file://{}", data.join("mirror").display()));
+        releases.hold_to_provenance(slsa::Mode::Enforce);
+        let signed = |root: &str, keys: &[ed25519_dalek::SigningKey]| -> Vec<String> { keys.iter().map(|key| pill_release::sshsig::sign_ed25519(key, root.as_bytes(), slsa::SIGSTORE_ROOT_NAMESPACE)).collect() };
+        // The release root has a third key now, and revokes the backup's; the
+        // Sigstore root held is by the two that are left.
+        let (older, held) = (slsa::test::SIGSTORE.root(0), slsa::test::SIGSTORE.root(1));
+        let trust = releases.trust.get_mut().unwrap();
+        trust.root.keys.push(pill_release::RootKey { id: "third".into(), key: openssh(&rotated()), require_uv: false, device: Some("third".into()) });
+        trust.root.revoked = vec![pill_release::root::ReleaseKey::parse(&openssh(&backup())).unwrap().fingerprint()];
+        trust.sigstore = Some(pill_release::trust::SignedSigstoreRoot { signatures: signed(&held, &[primary(), rotated()]), root: held });
+
+        let (kept, signature) = (releases.dir("0.9.0"), format!("{}.sig", slsa::ROOT_UPDATE));
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(kept.join(slsa::ROOT_UPDATE), &older).unwrap();
+        // One by a key this hub does not know stays: a node may know it.
+        let all = signed(&older, &[primary(), backup(), rotated(), stranger()]).concat().into_bytes();
+        let good = signed(&older, &[primary(), rotated(), stranger()]).concat().into_bytes();
+        std::fs::write(kept.join(&signature), &all).unwrap();
+        releases.held.lock().unwrap().insert("0.9.0".into(), release.clone());
+        let on_disk = || std::fs::read(kept.join(&signature)).unwrap();
+        let handed_on = |file: &str| releases.held_provenance(&format!("v0.9.0/{file}"));
+        assert_eq!((handed_on(&signature), on_disk()), (Some(good.clone()), all));
+
+        releases.artifact(&release, name).await.unwrap();
+        assert_eq!((handed_on(&signature), on_disk()), (Some(good.clone()), good));
+        assert_eq!(handed_on(slsa::ROOT_UPDATE), Some(older.into_bytes()));
         let _ = std::fs::remove_dir_all(&data);
     }
 

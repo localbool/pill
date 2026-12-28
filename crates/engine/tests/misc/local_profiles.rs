@@ -26,6 +26,7 @@ fn config(
         workos_client_id: workos_client_id.map(str::to_string),
         local_only: false,
         behind_launcher: None,
+        disable_previews: false,
     }
 }
 

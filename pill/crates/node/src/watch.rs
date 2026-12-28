@@ -131,10 +131,11 @@ fn poll(send: &tokio::sync::mpsc::UnboundedSender<Change>, stop: &AtomicBool, ev
 pub(crate) struct Mapper {
     /// The folder as it was named.
     root: PathBuf,
-    /// The folder as the system names it, where that differs: FSEvents
-    /// reports real paths, so a folder reached through a symlink (a home
-    /// moved to another disk, `/tmp` on macOS) has its events renamed back
-    /// under `root`, else none of them would be found under it.
+    /// The folder's real path, where that differs (a home moved to another
+    /// disk, `/tmp` on macOS). notify 9 names a change under the folder as it
+    /// was given to it, but a real path may still come (a rescan above the
+    /// folder, a watcher that resolves links): it is renamed back under
+    /// `root`, else it would not be found under it.
     real: Option<PathBuf>,
 }
 

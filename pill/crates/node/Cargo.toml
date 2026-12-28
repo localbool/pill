@@ -111,7 +111,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["ring",
 webpki-roots = "0.26"
 rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }  # an Isolated VM run's own authority, for the one address its egress proxy answers for
 base64 = "0.22"                                                                     # live computer-use frames: a screenshot's size, read from its header
-notify = "7"                                                                        # FSEvents on macOS (and Windows's watcher): a folder's changes without polling
+notify = "9.0.1"                                                                    # FSEvents on macOS (and Windows's watcher): a folder's changes without polling
 getrandom = "0.3"                                                                   # secrets and host proofs from the OS's CSPRNG on every OS (no /dev/urandom on Windows); already in this lockfile
 zeroize = "1"                                                                       # a card's value, wiped once typed into a page (`vault_fill`)
 

@@ -927,6 +927,27 @@ fn an_unknown_repository_is_answered_with_those_the_project_has() {
         format!("`repo` is not one of Spring launch's repositories; configured: {} and 2 more", many[..8].join(", "))
     );
 
+    // One set with spaces around it is told, and taken, without them.
+    w.ok(w.member(), set(&[" acme/site ".into()]));
+    assert_eq!(said(&mut w, World::agent(&worker), under("acme/web")), "`repo` is not one of Spring launch's repositories; configured: acme/site");
+    let (item, _) = w.file(World::agent(&worker), ItemFile { repo: Some("acme/site".into()), ..item_under(&outcome, "Fix the page") });
+    assert_eq!(w.item(&item).repo.as_deref(), Some("acme/site"));
+
+    // One that reads as holding a key is counted, never named, also where
+    // each of them does.
+    let keys = ["owner/ghp_SECRETa1b2c3d4e5f6a7b8".to_owned(), "owner/glpat-SECRET_a1-B2c3_D4-e5".to_owned()];
+    for (repos, told) in [
+        (vec!["acme/site".to_owned(), keys[0].clone()], "acme/site and 1 more"),
+        (vec![keys[0].clone(), "acme/site".to_owned()], "acme/site and 1 more"),
+        (vec![keys[0].clone()], "1, not named here"),
+        (keys.to_vec(), "2, not named here"),
+    ] {
+        w.ok(w.member(), set(&repos));
+        let reason = said(&mut w, World::agent(&worker), under("acme/web"));
+        assert_eq!(reason, format!("`repo` is not one of Spring launch's repositories; configured: {told}"));
+        assert!(!reason.contains("SECRET"), "{reason}");
+    }
+
     // Sealed in, its account left out of the vault: it has none again.
     w.ok(w.member(), set(&[]));
     let vault: CompartmentId = made(&w.ok(w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Vault".into(), sealed: true })));

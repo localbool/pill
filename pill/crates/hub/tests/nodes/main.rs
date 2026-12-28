@@ -25,3 +25,4 @@ mod places;
 mod real;
 mod remote_cua;
 mod terminal_owner_gate;
+mod verification;

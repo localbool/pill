@@ -370,6 +370,15 @@ impl PeerWaits {
         self.inner().asked.len()
     }
 
+    /// Forgets every outcome settled lately, as a restart (or one let go
+    /// past [`SETTLED_KEPT`]) would: tests alone.
+    #[doc(hidden)]
+    pub fn clear_settled_for_tests(&self) {
+        let mut inner = self.inner();
+        inner.settled.clear();
+        inner.settled_order.clear();
+    }
+
     /// How many threads are watched now, and calls given up still kept:
     /// tests alone.
     #[doc(hidden)]

@@ -3,7 +3,8 @@
 //
 // - Addresses: `#/terminal` (the last terminal shown, or the first); `#/terminal/<node>` opens a new shell there (in
 //   `?cwd=` when given) and the address becomes its own, or, where remote commands are off and none can start, shows a
-//   terminal already open there, else where they are turned on; `#/terminal/<node>/<session>` shows that one.
+//   terminal already open there, else where they are turned on; `#/terminal/<node>/<session>` shows that one. From a
+//   project's menu the first ends at a terminal already open there, if one is (`projectTarget.ts`).
 // - Tabs: every terminal open on any machine, as tokens (machine, program, folder). Closing one that runs a program
 //   asks first, naming the program (`terminalStatus`); an idle or ended one closes at once. `+` opens a new one on any
 //   machine, cloud node or cloud sandbox online. A thread's sandbox is no machine of the workspace: it is read off the
@@ -36,7 +37,8 @@ import { mode } from "../theme";
 import { Ic, str } from "../ui";
 import { nodeOnline } from "../files/explorer";
 import { isApplePlatform } from "../shell/newShortcut";
-import { SyncChromeStatus } from "../shell/InitialSync";
+import { SyncChromeStatus, SyncOfflineBar, syncOfflineShown } from "../shell/InitialSync";
+import { useSync } from "../shell/hub";
 import { setSearching } from "../search/state";
 import { copyText } from "../clipboard";
 import { TerminalFoot } from "./Foot";
@@ -44,6 +46,7 @@ import type { FootControl, Panel } from "./Foot";
 import { CLIPBOARD_TOAST, createGetClipboard } from "./getClipboard";
 import { MODS_OFF, ModKeys } from "./mods";
 import { keepPanes } from "./panes";
+import { openAt, reuseAsked, reuseDone } from "./projectTarget";
 import type { Pane } from "./pane";
 import { TerminalView } from "./TerminalView";
 import type { ViewApi } from "./TerminalView";
@@ -53,7 +56,7 @@ import type { TerminalSandbox } from "./sandboxes";
 import { exitOf } from "./pane";
 import { createCloser, createSlots, doneWithin, oneAtATime } from "./screen";
 import type { CloseAsk } from "./screen";
-import { dropLater, dropSession, isNamed, isSandboxNode, listAsked, listed, nameSandboxes, nodeName, nodesHeld, programOf, putSession, sessionLabel, sessionWords, sessionsNow, setNodeNames, terminalNotes, terminalSessions } from "./sessions";
+import { dropLater, dropSession, isNamed, isSandboxNode, listAsked, listed, nameSandboxes, nodeName, nodesHeld, programOf, putSession, sessionLabel, sessionWords, sessionsNow, sessionsSure, setNodeNames, terminalNotes, terminalSessions } from "./sessions";
 import { fontStep, keepFontPct, keptFontPct } from "./theme";
 import { terminals } from "./live";
 import "../design/terminal.css";
@@ -311,8 +314,8 @@ export function TerminalScreen(): JSX.Element {
     () => {
       const s = screen();
       if (!s.node || s.session) return "";
-      // Known first: whether a shell may start there, and if not, what is open there.
-      if (!nodesLoaded() || (watchOnlyAt(s.node) && !listedOnce())) return "wait";
+      // Known first: whether a shell may start there, and if not, or one open there will do, what is open there.
+      if (!nodesLoaded() || ((watchOnlyAt(s.node) || reuseAsked(s.node, s.cwd)) && !listedOnce())) return "wait";
       return `${s.node}\u0000${s.cwd ?? ""}\u0000${place().screen.kind}`;
     },
     (k) => {
@@ -322,6 +325,10 @@ export function TerminalScreen(): JSX.Element {
       opened = k;
       const s = untrack(screen);
       if (!s.node) return;
+      // From a project's menu: the terminal already open in its folder, where there is one.
+      const again = reuseAsked(s.node, s.cwd) ? openAt(sessionsSure(), s.node, s.cwd) : null;
+      reuseDone();
+      if (again) return void replacePlace(addressKey(again));
       // Remote commands off, as far as this device knows: what is open there. Nothing open, it is asked all the same (they
       // may have been turned on a moment ago), and a refusal leads to where they are.
       const there = untrack(() => watchOnlyAt(s.node!)) ? sessionsNow().filter((t) => t.node === s.node) : [];
@@ -476,7 +483,7 @@ export function TerminalScreen(): JSX.Element {
     setFinding(true);
     // Drawn now, and its field given the focus inside the press: iOS brings no keyboard for one given later.
     flush();
-    findInput?.focus();
+    findInput?.focus({ preventScroll: true });
     findInput?.select();
   };
   const closeFind = () => {
@@ -579,6 +586,11 @@ export function TerminalScreen(): JSX.Element {
   /** The keyboard is kept away: from the deck's opening until letters are asked for, the deck closed or not. */
   const [noLetters, setNoLetters] = createSignal(false, { ownedWrite: true });
   let foot: FootControl | undefined;
+  /** The deck is sliding: the panes wait to be fitted. */
+  const [footMoving, setFootMoving] = createSignal(false, { ownedWrite: true });
+  /** The page's Offline bar is up (`SyncOfflineBar`). */
+  const sync = useSync();
+  const offline = createMemo(() => syncOfflineShown(sync()));
   const onPanel = (p: Panel) => {
     setPanel(p);
     if (p === "deck") setNoLetters(true);
@@ -820,6 +832,8 @@ export function TerminalScreen(): JSX.Element {
       shown={slotOf(k) !== null}
       quiet={split() && slotOf(k) !== null && inUse() !== k}
       letters={!noLetters()}
+      moving={footMoving()}
+      offline={offline()}
       apple={apple}
       takeMods={() => modKeys.take()}
       onActive={() => setFocusPane(untrack(() => slotOf(k)) ?? 0)}
@@ -914,6 +928,7 @@ export function TerminalScreen(): JSX.Element {
             </Show>
           </div>
         </header>
+        <SyncOfflineBar />
         {/* Tabs: on a desktop and an iPad with a pointer; a finger has the session pill and its sheet. None open, the page
             itself says where one can start, and holds no empty row of them (unless there are more places than it shows). */}
         <Show when={!byFinger() && (sessions().length > 0 || targets().length > STARTS_MOST)}>
@@ -1006,6 +1021,7 @@ export function TerminalScreen(): JSX.Element {
           <TerminalFoot
             term={inUse()}
             api={api}
+            panes={() => shownKeys().flatMap((k) => apis.at(k) ?? [])}
             width={width()}
             modKeys={modKeys}
             mods={mods()}
@@ -1013,6 +1029,7 @@ export function TerminalScreen(): JSX.Element {
             away={!!standing()?.offline}
             panel={panel()}
             onPanel={onPanel}
+            onMoving={setFootMoving}
             selection={selected()}
             onCopy={copyHere}
             finding={finding()}

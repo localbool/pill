@@ -243,6 +243,17 @@ test("the Terminal under a finger: keys, letters and Controls, selection, scroll
     await sleep(300);
     assert.equal(await marks(), 0);
     assert.ok(await press(app, ".tm-find-b", /^Close find$/));
+    // Nothing found yet as its tab goes: not looked for any more either, when it comes.
+    await typeLine(app, "clear; (sleep 3; echo NOT''YET) &");
+    assert.ok(await press(app, ".tm-tool", /^Find$/));
+    await app.until("!!document.querySelector('.tm-find-i')", 3_000);
+    await app.send("Input.insertText", { text: "NOTYET" });
+    await app.until("document.querySelector('.tm-find-n').textContent.trim() === '0/0'", 2_000);
+    await go(c);
+    assert.ok(await press(app, ".tm-find-b", /^Close find$/));
+    assert.ok(await until(async () => /NOTYET/.test((await textOf(app, a)) ?? ""), 8_000), "it came");
+    await sleep(400);
+    assert.deepEqual([await marks(), await app.run(`__pillTerminals[${J(a)}].selected().word ?? null`)], [0, null], "unmarked, in the shell's own colours");
     });
 
     await part("Paste of what Get clipboard brought goes into the terminal it was asked from, or nowhere", async () => {
@@ -569,10 +580,14 @@ test("the Terminal under a finger: keys, letters and Controls, selection, scroll
     assert.ok(shifts.size >= 4, `the rows follow between two lines: ${J([...shifts])}`);
     const lifted = await scroll();
     assert.ok(lifted.at < low.at - 4, J({ low, lifted }));
+    // A flick to end on, nothing read between its moves: at 5 px a round trip, a slow machine's finger is one that has
+    // all but stopped, and the rows rightly rest where it left them.
+    for (let i = 1; i <= 6; i++) await touch(app, "touchMove", m.x, m.y + 150 + i * 18);
     await touch(app, "touchEnd");
+    const gone = await scroll();
     await sleep(500);
     const on = await scroll();
-    assert.ok(on.at < lifted.at, `it glides on: ${J({ lifted, on })}`);
+    assert.ok(on.at < gone.at, `it glides on once the finger is off: ${J({ lifted, gone, on })}`);
     await touch(app, "touchStart", m.x, m.y);
     await touch(app, "touchEnd");
     await sleep(300);

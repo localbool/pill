@@ -264,7 +264,7 @@ fn a_queued_answer_of_a_routines_a_wait_reads_makes_the_turn_the_runs() {
     let question = asked(&w.ok(World::agent(&o.clean), ask(&o.peer, "Which port?", false)));
     w.ok(World::agent(&o.peer), answers(&question));
     let before = files(&mut w, &o.clean, &o.outcome, "Before");
-    let read = w.hub(Command::HubPeerObserved(PeerObserved { asker: o.clean.clone(), question })).unwrap();
+    let read = w.hub(Command::HubPeerObserved(PeerObserved { asker: o.clean.clone(), question, turn: None })).unwrap();
     assert_eq!(read.output, Output::Done);
     let gone = one(&read, EventKind::ThreadQueuedCancelled);
     assert_eq!((&gone.detail["routine"], &gone.detail["read_by_wait"]), (&serde_json::json!(o.maker), &serde_json::json!(true)));
@@ -421,7 +421,7 @@ fn holds_work(w: &mut World, thread: &ThreadId) {
 }
 
 fn observed(asker: &ThreadId, question: &str) -> Command {
-    Command::HubPeerObserved(PeerObserved { asker: asker.clone(), question: question.into() })
+    Command::HubPeerObserved(PeerObserved { asker: asker.clone(), question: question.into(), turn: None })
 }
 
 /// Read by work its harness holds between turns, a routine's answer makes
@@ -478,6 +478,41 @@ fn a_routines_answer_stays_queued_while_no_turn_can_carry_its_mark() {
         let row = thread_row(&w, &asker);
         assert_eq!((&row.queued, &row.turn_routine), (&before.queued, &before.turn_routine), "waiting {waiting}: as it was");
         assert_eq!(row.queued.last().and_then(|m| m.from_routine.as_ref()), Some(&o.maker));
+    }
+}
+
+/// A wait that names its turn reads a routine's answer into that turn alone.
+/// Once that turn is over (at rest, work held between turns, or a later turn
+/// in its place) there is nothing of the call's to mark: it is refused, the
+/// answer stays queued as it was, and no other turn takes its mark.
+#[test]
+fn a_routines_answer_is_read_only_into_the_turn_that_called() {
+    for then in ["it runs on", "at rest", "work held", "a later turn"] {
+        let (mut w, o) = world();
+        let question = asked(&w.ok(World::agent(&o.clean), ask(&o.peer, "Which port?", false)));
+        let turn = thread_row(&w, &o.clean).turn.expect("the premise: its turn runs");
+        if then != "it runs on" {
+            turn_over(&mut w, &o.clean);
+        }
+        match then {
+            "work held" => holds_work(&mut w, &o.clean),
+            "a later turn" => on_his_turn(&mut w, &o.clean),
+            _ => {}
+        }
+        w.ok(World::agent(&o.peer), answers(&question));
+        let before = thread_row(&w, &o.clean);
+        assert_eq!(before.queued.last().and_then(|m| m.from_routine.as_ref()), Some(&o.maker), "{then}: the premise: it waits, marked");
+        assert_eq!(before.turn.as_ref() == Some(&turn), then == "it runs on", "{then}");
+        let read = w.hub(Command::HubPeerObserved(PeerObserved { asker: o.clean.clone(), question, turn: Some(turn) }));
+        let row = thread_row(&w, &o.clean);
+        if then == "it runs on" {
+            assert_eq!(read.unwrap().output, Output::Done);
+            assert_eq!(row.turn_routine.as_ref(), Some(&o.maker), "the turn that read it is the run's");
+            assert!(row.queued.iter().all(|m| m.from_routine.is_none()), "told once: {:?}", row.queued);
+        } else {
+            assert!(matches!(&read, Err(Rejected::Conflict { reason }) if reason.contains("a turn of its own")), "{then}: {read:?}");
+            assert_eq!((&row.queued, &row.turn_routine), (&before.queued, &before.turn_routine), "{then}: as it was");
+        }
     }
 }
 

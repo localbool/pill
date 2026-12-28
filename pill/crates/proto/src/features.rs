@@ -352,6 +352,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // `blocks` template (`cards::CardTemplate::Blocks`), only where this is
     // said. A `blocks` card made while it was is kept, and read, as any other.
     hidden("cards_ux_v2", "Cards drawn in their second design, and cards an agent composes of blocks"),
+    // A failed turn says it either way. Unsaid, the hub keeps and tells no
+    // address, and the app offers no card over the composer and no button to
+    // verify with. Said, the address is told to the workspace's owner alone.
+    redpill("antigravity_verification", "Antigravity's account verification: a card over the composer to verify, reconnect and retry"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -728,6 +732,17 @@ mod tests {
     #[test]
     fn when_devices_were_last_active_is_offered_by_a_redpill_build_and_no_public_one() {
         const ID: &str = "device_last_active";
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
+        assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));
+        for public in ["0.1.1", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(ID)), "{public}");
+        }
+    }
+
+    #[test]
+    fn antigravitys_verification_card_is_offered_by_a_redpill_build_and_no_public_one() {
+        const ID: &str = "antigravity_verification";
         assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == ID).map(|feature| feature.stage), Some(FeatureStage::Redpill));
         let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{ID}"));
         assert!(offers("1.0.2-redpill.3", None) && !offers("1.0.2-redpill.3", Some(&format!("-{ID}"))));

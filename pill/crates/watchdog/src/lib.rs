@@ -97,7 +97,8 @@
 //!   new gateway already started is stopped then, so the old hub starts its
 //!   own old one, and one that takes no SIGTERM is killed. Every start on probation (after a reload, or a watchdog
 //!   started again) begins with the hub's stage again, `pending.json`
-//!   keeping that the gateway's was entered (`gateway_entered`): the hub
+//!   keeping that the gateway's was entered, or a new gateway started
+//!   before it was (`gateway_entered`): the hub
 //!   then watches a gateway it finds on the new program, or starts fresh,
 //!   until it says hello, and a rollback stops it.
 //!
@@ -756,7 +757,8 @@ pub struct Pending {
     /// does not know, is the hub's.
     #[serde(default, deserialize_with = "stage_or_hub")]
     pub stage: Stage,
-    /// The gateway's stage was entered, in this run of the hub or one
+    /// The gateway's stage was entered, or the hub said in its own that it
+    /// had started a new gateway already, in this run of the hub or one
     /// before a reload or a restart of the watchdog: a gateway from the
     /// new program may be running, and a rollback stops it. Kept when the
     /// stage goes back to the hub's.
@@ -802,6 +804,13 @@ pub fn rollback_marker(pending: &Pending, why: &str, folder: &Path, new_id: impl
     Pending { rolling_back: Some(pending.rolling_back.clone().unwrap_or_else(|| why.to_owned())), rollback_id: Some(id), kept, ..pending.clone() }
 }
 
+/// The folders of `marked` (a [`rollback_marker`]) that were made, oldest
+/// first: a stop before one was leaves it named and nothing moved to it. The
+/// hub takes one it is told of and cannot find for one taken away since.
+fn folders_made(marked: &Pending) -> Vec<&PathBuf> {
+    marked.kept.iter().filter(|dir| dir.is_dir()).collect()
+}
+
 /// The `last.json` a rollback ends with, for `marked` (its
 /// [`rollback_marker`]): rolled back, why, what went wrong (`problems`),
 /// its name (`rollback_id`), and where the failed run's databases are:
@@ -811,7 +820,7 @@ pub fn rollback_marker(pending: &Pending, why: &str, folder: &Path, new_id: impl
 /// whole copy of the databases from before the update, so it is never
 /// deleted while `last.json` names it ([`backups_in`]).
 pub fn rollback_last(marked: &Pending, why: &str, problems: &[String], at: i64) -> Value {
-    let kept: Vec<&PathBuf> = marked.kept.iter().filter(|dir| dir.is_dir()).collect();
+    let kept = folders_made(marked);
     let mut last = json!({ "result": "rolled_back", "from": marked.from, "to": marked.to, "reason": why, "problems": problems, "kept": kept.first(), "kept_folders": kept, "rollback_id": marked.rollback_id, "at": at });
     if !problems.is_empty() {
         last["snapshots"] = json!([marked.snapshot]);
@@ -909,19 +918,43 @@ pub fn rollback_detail(last: &Value) -> Option<String> {
 /// as it starts and names it in node welcomes while it is recent (within
 /// `HUB_RESTORE_RECENT_MS`, a day), so a node that finds
 /// the hub holds less of a thread than it acknowledged knows whether a
-/// restore is why. Only a restore writes it, and the next overwrites it:
-/// never a database file, so no restore puts an older one back.
+/// restore is why. Only a restore writes it, and the next writes it again,
+/// naming those before it too ([`restored_marker`]): never a database file,
+/// so no restore puts an older one back.
 pub fn restored_path(data: &Path) -> PathBuf {
     upgrade_dir(data).join("restored.json")
 }
 
 /// What [`restored_path`] says of `marked`'s restore (its
 /// [`rollback_marker`]), done at `at`: its name (`rollback_id`), the two
-/// versions, when (`at`), and when the copy put back was made (`copy_at`,
-/// the swap's `pending.at`: the snapshot is made just before it).
-pub fn restored_marker(marked: &Pending, at: i64) -> Value {
-    json!({ "rollback_id": marked.rollback_id, "from": marked.from, "to": marked.to, "at": at, "copy_at": marked.at })
+/// versions, when (`at`), when the copy put back was made (`copy_at`,
+/// the swap's `pending.at`: the snapshot is made just before it), and where
+/// the failed run's databases are (`kept_folders`, as [`rollback_last`] says
+/// them: `last.json` names the last rollback's alone). `before`
+/// is what the file said until now: its restore, and those it named, are
+/// kept as `earlier`, the oldest first and at most
+/// [`EARLIER_RESTORES_MOST`], so one the hub never started whole after is
+/// not lost to the next. A rollback resumed is never named as its own
+/// earlier one.
+pub fn restored_marker(marked: &Pending, at: i64, before: Option<&Value>) -> Value {
+    let mut said = json!({ "rollback_id": marked.rollback_id, "from": marked.from, "to": marked.to, "at": at, "copy_at": marked.at, "kept_folders": folders_made(marked) });
+    let mut earlier: Vec<Value> = before.and_then(|before| before["earlier"].as_array().cloned()).unwrap_or_default();
+    earlier.extend(before.cloned().map(|mut last| {
+        if let Some(last) = last.as_object_mut() {
+            last.remove("earlier");
+        }
+        last
+    }));
+    earlier.retain(|one| parse_restored(one).is_some_and(|one| Some(&one.rollback_id) != marked.rollback_id.as_ref()));
+    earlier.drain(..earlier.len().saturating_sub(EARLIER_RESTORES_MOST));
+    if !earlier.is_empty() {
+        said["earlier"] = Value::Array(earlier);
+    }
+    said
 }
+
+/// How many restores before the last [`restored_marker`] names.
+pub const EARLIER_RESTORES_MOST: usize = 8;
 
 /// A restore as [`restored_marker`] says it, read back (the hub's, as it
 /// starts): one reader beside the one writer, so the two never drift.
@@ -933,13 +966,25 @@ pub struct Restored {
     pub at: i64,
     /// When the copy put back was made (ms since the epoch); 0 when not said.
     pub copy_at: i64,
+    /// The folders the failed run's databases were moved to, oldest first;
+    /// none when not said (a watchdog from before it was).
+    pub kept_folders: Vec<PathBuf>,
 }
 
 /// What [`restored_marker`] wrote, read back: None for one that names no
 /// rollback.
 pub fn parse_restored(said: &Value) -> Option<Restored> {
     let rollback_id = said["rollback_id"].as_str().map(str::trim).filter(|id| !id.is_empty())?.to_owned();
-    Some(Restored { rollback_id, at: said["at"].as_i64().unwrap_or(0), copy_at: said["copy_at"].as_i64().unwrap_or(0) })
+    let kept_folders = said["kept_folders"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect();
+    Some(Restored { rollback_id, at: said["at"].as_i64().unwrap_or(0), copy_at: said["copy_at"].as_i64().unwrap_or(0), kept_folders })
+}
+
+/// Every restore [`restored_marker`] named, the oldest first and the one it
+/// was written for last: none where that names no rollback.
+pub fn parse_restores(said: &Value) -> Vec<Restored> {
+    let Some(last) = parse_restored(said) else { return Vec::new() };
+    let earlier = said["earlier"].as_array().into_iter().flatten().filter_map(parse_restored).filter(|one| one.rollback_id != last.rollback_id);
+    earlier.chain([last.clone()]).collect()
 }
 
 /// Whether `last` (`last.json`) already says `pending`'s rollback is done,
@@ -1751,8 +1796,10 @@ enum Copying<'a> {
     /// A swap's snapshot, made from this warm copy if any.
     Snapshot { warm: Option<&'a Path> },
     /// The databases a rollback copies back. It moves the failed run's aside
-    /// and writes `last.json` anew, so what an earlier rollback left is
-    /// neither the newest any more nor looked for by the hub.
+    /// and writes `last.json` anew, so what an earlier rollback left is not
+    /// the newest any more. A hub that never put that one right still looks
+    /// for it (`restored.json`), and takes what it held for lost once it is
+    /// gone.
     Restore,
 }
 
@@ -3228,7 +3275,8 @@ pub struct Watchdog {
     reload_killed: AtomicBool,
     /// The hub running now said, on probation, that it started a new
     /// gateway in place of the one the update replaces: a rollback stops
-    /// it, so the old hub starts its own.
+    /// it, so the old hub starts its own, and the next hub on probation
+    /// watches it (kept as [`Pending::gateway_entered`]).
     gateway_replaced: AtomicBool,
     /// When the last run ended, and when it first said `updating` in it.
     last_exit: Mutex<Option<(Instant, Option<Instant>)>>,
@@ -3618,7 +3666,12 @@ impl Watchdog {
                         }
                         // A replacement started before the hub was through
                         // (the old gateway exited while it was held, or none
-                        // ran): however this stage ends, a rollback stops it.
+                        // ran): from this answer on, a rollback stops it, and
+                        // the hub a reload starts watches it. A hub that ends
+                        // before it is asked here leaves it unknown: a
+                        // reload's hub takes that gateway as it is, and after
+                        // a rollback the old hub finds it on another program
+                        // file, and replaces it itself.
                         if said.as_ref().is_some_and(|h| matches!(GatewayUpgrade::of(h), GatewayUpgrade::Starting | GatewayUpgrade::Degraded)) {
                             self.gateway_replaced.store(true, Ordering::SeqCst);
                         }
@@ -4094,7 +4147,9 @@ impl Watchdog {
             // Said to the hub before it starts again, so its first welcome
             // names the restore.
             Ok(()) => {
-                if let Err(err) = write_json(&restored_path(&self.options.data), &restored_marker(&marked, now_ms())) {
+                let said = restored_path(&self.options.data);
+                let before = fs::read(&said).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+                if let Err(err) = write_json(&said, &restored_marker(&marked, now_ms(), before.as_ref())) {
                     eprintln!("pill-watchdog: restored.json: {err}");
                 }
             }
@@ -4358,14 +4413,23 @@ impl Watchdog {
                 }
                 *self.crashes.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Crashes { known_good: true, ..Crashes::default() };
             });
-            if entered.get() {
-                // Kept through a reload or a rollback from here on: the
+            let passed = matches!(ended, Ended::Exited { healthy: true, .. }) || (pending.is_some() && !self.pending_path().exists());
+            if let Some(p) = pending.as_mut() {
+                // A gateway the hub started from the new program before it
+                // was through (`starting` or `degraded` in the hub's own
+                // stage) counts as one the gateway's stage started. Kept
+                // through a reload, a stop or a rollback from here on: the
                 // stage goes back to the hub's, never this.
-                if let Some(p) = pending.as_mut() {
-                    p.gateway_entered = true;
+                let replaced = self.gateway_replaced.load(Ordering::SeqCst);
+                let on_disk = p.gateway_entered || entered.get();
+                p.gateway_entered = on_disk || replaced;
+                if replaced && !on_disk && !passed {
+                    // Written before anything else starts: the next hub
+                    // reads it there, and watches that gateway rather than
+                    // take it as it is.
+                    self.keep_pending(p);
                 }
             }
-            let passed = matches!(ended, Ended::Exited { healthy: true, .. }) || (pending.is_some() && !self.pending_path().exists());
             if passed {
                 healthy_file = Some(file.clone());
                 crashes = 0;
@@ -4373,7 +4437,7 @@ impl Watchdog {
             let reloaded = self.reloaded(&ended);
             // Passed a reload, however the run then ended.
             let forwarded = self.reloading.load(Ordering::SeqCst);
-            if let Some(mut p) = pending.take() {
+            if let Some(p) = pending.take() {
                 if !passed && !stopping() && reloaded {
                     // Reloaded before its probation was through: not a
                     // failure. It runs on probation again.
@@ -4390,12 +4454,9 @@ impl Watchdog {
                         // what the next start holds on.
                         self.keep_held(&p.to, file.as_ref());
                     }
-                    // A gateway the hub started from the new program before
-                    // it was through (`starting` or `degraded` on the hub's
-                    // own stage) counts as one the gateway's stage started:
-                    // the rollback's marker keeps it, so a rollback a stop
-                    // cuts short and the next start finishes stops it too.
-                    p.gateway_entered |= self.gateway_replaced.load(Ordering::SeqCst);
+                    // The rollback's marker keeps `gateway_entered`, so a
+                    // rollback a stop cuts short and the next start finishes
+                    // stops that gateway too.
                     self.roll_back(&p, &ended.why());
                     if p.gateway_entered {
                         // The gateway the failed hub started from the new
@@ -4403,8 +4464,10 @@ impl Watchdog {
                         // one started between two looks, or before a
                         // reload or a restart, too): stopped, so the hub
                         // that starts next starts its own, from the program
-                        // put back. Never on a failure in the hub's own
-                        // stage, which leaves the gateway as it was.
+                        // put back. On a failure in the hub's own stage,
+                        // only where `/healthz` said `starting` or `degraded`
+                        // there, or the gateway's stage was entered before a
+                        // reload or a restart; else it is left as it was.
                         eprintln!("pill-watchdog: stopping the gateway started on probation");
                         self.stop_gateway();
                     }
@@ -6663,11 +6726,45 @@ mod tests {
     #[test]
     fn a_restore_marker_reads_back_as_it_was_written() {
         let dir = scratch("restored-marker");
-        let marked = Pending { rollback_id: Some("r7".into()), at: 1_000, ..pending_for(&dir) };
-        assert_eq!(parse_restored(&restored_marker(&marked, 2_000)), Some(Restored { rollback_id: "r7".into(), at: 2_000, copy_at: 1_000 }));
-        assert_eq!(parse_restored(&restored_marker(&Pending { rollback_id: None, ..marked.clone() }, 2_000)), None, "no rollback named");
+        let marked = Pending { rollback_id: Some("r7".into()), at: 1_000, kept: vec![dir.join("a"), dir.join("never made"), dir.join("b")], ..pending_for(&dir) };
+        for made in ["a", "b"] {
+            fs::create_dir_all(dir.join(made)).unwrap();
+        }
+        assert_eq!(parse_restored(&restored_marker(&marked, 2_000, None)), Some(Restored { rollback_id: "r7".into(), at: 2_000, copy_at: 1_000, kept_folders: vec![dir.join("a"), dir.join("b")] }));
+        assert_eq!(parse_restored(&json!({ "rollback_id": "r7" })), Some(Restored { rollback_id: "r7".into(), at: 0, copy_at: 0, kept_folders: Vec::new() }), "an older watchdog's, or one cut");
+        assert_eq!(parse_restored(&restored_marker(&Pending { rollback_id: None, ..marked.clone() }, 2_000, None)), None, "no rollback named");
         assert_eq!(parse_restored(&json!({ "rollback_id": " ", "at": 2_000 })), None, "an empty name");
         assert_eq!(restored_path(&dir), dir.join("upgrade/restored.json"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A restore after another names both, in order, however many came
+    /// before, to a bound; one resumed is never its own earlier one, and
+    /// what cannot be read of the last file is passed over.
+    #[test]
+    fn a_restore_marker_names_the_restores_before_it() {
+        let dir = scratch("restored-earlier");
+        let marked = |id: &str, at: i64| Pending { rollback_id: Some(id.into()), at, kept: vec![dir.join(id)], ..pending_for(&dir) };
+        let ids = |said: &Value| parse_restores(said).into_iter().map(|one| one.rollback_id).collect::<Vec<_>>();
+        for made in ["r1", "r2"] {
+            fs::create_dir_all(dir.join(made)).unwrap();
+        }
+        let first = restored_marker(&marked("r1", 1_000), 2_000, None);
+        assert_eq!((ids(&first), first.get("earlier")), (vec!["r1".to_owned()], None));
+        let second = restored_marker(&marked("r2", 3_000), 4_000, Some(&first));
+        assert_eq!(parse_restores(&second), [Restored { rollback_id: "r1".into(), at: 2_000, copy_at: 1_000, kept_folders: vec![dir.join("r1")] }, Restored { rollback_id: "r2".into(), at: 4_000, copy_at: 3_000, kept_folders: vec![dir.join("r2")] }]);
+        assert_eq!(parse_restored(&second).map(|last| last.rollback_id).as_deref(), Some("r2"), "read as the last by one that knows no other");
+        assert_eq!(ids(&restored_marker(&marked("r2", 3_000), 5_000, Some(&second))), ["r1", "r2"], "resumed");
+        let mut said = second;
+        for n in 3..=20 {
+            said = restored_marker(&marked(&format!("r{n}"), n * 1_000), n * 1_000 + 1, Some(&said));
+        }
+        assert_eq!(ids(&said), (12..=20).map(|n| format!("r{n}")).collect::<Vec<_>>());
+        assert!(said["earlier"].as_array().unwrap().iter().all(|one| one.get("earlier").is_none()), "{said}");
+        for before in [json!(null), json!([1]), json!({ "at": 1 }), json!({ "rollback_id": " ", "earlier": "r0" })] {
+            assert_eq!(ids(&restored_marker(&marked("r1", 1_000), 2_000, Some(&before))), ["r1"], "{before}");
+        }
+        assert!(parse_restores(&json!({ "earlier": [{ "rollback_id": "r1" }] })).is_empty(), "its own names none");
         let _ = fs::remove_dir_all(&dir);
     }
 

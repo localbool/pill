@@ -68,6 +68,13 @@ test("a harness's own name, its account's provider, and which have a toggle", ()
   assert.equal(H.harnessOfAccount({ kind: "sign_in", provider: "google-gemini-cli" }), null);
 });
 
+test("Antigravity's account is the member's own to verify only on its own sign-in, never a pool's or a provider's", () => {
+  const on = (mode, provider) => ({ harnesses: { antigravity: { mode, ...(provider ? { provider } : {}) } } });
+  const listsIt = api("Gateway", "openai_compatible", ["antigravity"]);
+  for (const [accounts, routing] of [[[ag], null], [[ag, router], on("account")], [[], null], [[], on("account")]]) assert.equal(H.antigravityPooled(accounts, routing), false, JSON.stringify(routing));
+  for (const [accounts, routing] of [[[ag], on("pill_router")], [[], on("pill_router")], [[{ ...ag, leased: true }], null], [[{ ...ag, leased: true, state: "off" }], on("account")], [[ag, listsIt], on("api", "Gateway")], [[ag], on("api")]]) assert.equal(H.antigravityPooled(accounts, routing), true, JSON.stringify(routing));
+});
+
 test("how a harness runs now: the route set wins, then its sign-in, then the first API provider listing it, else not set up", () => {
   const accounts = [claudeMax, zen, router, legacyKey];
   // No route: Claude Code on its sign-in; Codex with none on the first provider that lists it; OpenCode likewise.

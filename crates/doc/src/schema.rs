@@ -3541,7 +3541,7 @@ mod tests {
         let now = a.doc().state_frontiers();
         a.doc().checkout(&before).unwrap();
         same(&a, "checkout");
-        a.doc().checkout_to_latest();
+        a.doc().try_checkout_to_latest().unwrap();
         assert_eq!(a.doc().state_frontiers(), now);
         same(&a, "back to latest");
 

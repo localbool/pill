@@ -2406,13 +2406,13 @@ fn let_go_of_servers(ctx: &mut Ctx, moved: &ThreadId, what: &str) -> R<Vec<LetGo
         }
         let reaching = super::reach::reaching(ctx, &row)?;
         let refused = |node: &NodeId| server_refuses(ctx, &row, &reaching, node);
-        let node = row.node.as_ref().map(&refused).transpose()?.unwrap_or(false);
+        let node = row.node.as_ref().map(refused).transpose()?.unwrap_or(false);
         if node && row.state == ThreadState::Running {
             let title = if row.title.is_empty() { row.id.to_string() } else { format!("{} ({})", row.title, row.id) };
             running.push(format!("the thread {title} through its Agent-Managed server"));
             continue;
         }
-        let target = target.as_ref().map(&refused).transpose()?.unwrap_or(false);
+        let target = target.as_ref().map(refused).transpose()?.unwrap_or(false);
         let mut kept = Vec::with_capacity(row.node_paths.len());
         for grant in &row.node_paths {
             if !refused(&grant.node)? {

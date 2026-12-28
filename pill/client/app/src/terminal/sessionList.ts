@@ -65,6 +65,14 @@ export class SessionList {
     return [...new Set(this.now.filter((t) => !this.ended.has(keyOf(t.node, t.id))).map((t) => t.node))];
   }
 
+  /**
+   * Those surely open: not one kept for a machine the last list said nothing of, which may as well have had its last
+   * terminal closed on another device. For what would go back to one unseen, where a new one does as well.
+   */
+  sure(): TerminalSessionInfo[] {
+    return this.now.filter((t) => !this.missed.has(t.node) || this.touched.has(keyOf(t.node, t.id)));
+  }
+
   /** One terminal whole, added or in its place: a program it no longer names has ended, and would stay on its tab. */
   set(t: TerminalSessionInfo): void {
     this.touch(t.node, t.id);

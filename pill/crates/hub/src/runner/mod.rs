@@ -143,6 +143,8 @@ pub use context::{
 pub(crate) use context::{from_of, project_turn_context_in};
 pub use dispatch::{LeaseHold, RunsRefusalKind, RunsRefused, WantHold};
 pub(crate) use recovery::says_transient as sandbox_says_transient;
+#[cfg(test)]
+pub(crate) use recovery::is_unplanned_crash;
 pub use lifecycle::{
     stuck_reason,
     HeldNudge,

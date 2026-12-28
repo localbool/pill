@@ -625,6 +625,7 @@ for old in "pill-release 0.0.9" "pill-release unknown" ""; do
 done
 echo "pill-release 999.0.0" >"$v/says-version"
 check "verified: a later pill-release" run
+( unset HOME XDG_CACHE_HOME; run ) >"$tmp/out" 2>"$tmp/err" && ok "verified: with no HOME" || bad "verified: with no HOME: $(cat "$tmp/err")"
 mkdir -p "$v/pill/target/release"
 printf '#!/bin/sh\n[ "$*" != --version ] || { echo "pill-release %s"; exit 0; }\necho "checkout $*" >>"%s/calls"\nexit 1\n' "$of_checkout" "$v" >"$v/pill/target/release/pill-release"
 chmod 755 "$v/pill/target/release/pill-release"

@@ -358,6 +358,16 @@ pub trait Devices: Send + Sync + 'static {
         let _ = (member, push);
     }
 
+    /// What a member's device that just put `thread` on screen is told beside
+    /// its pieces, of things kept in no row: each frame goes to its line
+    /// alone, while it still has the thread open. Its line is among those the
+    /// thread is told to by now ([`crate::Feed::to_viewers`]), so what
+    /// changes from here on reaches it too.
+    fn opened(&self, member: MemberId, thread: ThreadId) -> Fut<'_, Vec<pill_proto::client::FeedFrame>> {
+        let _ = (member, thread);
+        Box::pin(async { Vec::new() })
+    }
+
     /// A device's line had something from it: the device is in use now. Said
     /// at most once every [`crate::Config::seen_every`] for a line, and never
     /// for its hello, which [`Devices::who`] is asked of. Never waits. A hub

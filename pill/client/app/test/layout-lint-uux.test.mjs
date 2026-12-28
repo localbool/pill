@@ -438,6 +438,10 @@ test("uux-edge-clearance: flush edges said by edge and pane, 8px and full-bleed 
         '<button class="u-btn foot" style="position:absolute;left:20px;bottom:6px;width:140px;height:32px;border:0;background:#36c">Save</button></footer></div>',
     );
     assert.deepEqual(keysOf(bar, "uux-edge-clearance"), ["button.u-btn.pri@viewport-right", "div.card.top6@viewport-top"]);
+    // Kept laid out and not drawn (`content-visibility: hidden` on what holds it): not said. The same one drawn is.
+    const kept = (how) => p.measure(`<div style="position:fixed;inset:0;content-visibility:${how}"><div role="dialog" style="position:absolute;inset:0"><button class="btn stowed" style="position:absolute;right:2px;top:300px;width:90px;height:32px">Go</button></div></div>`);
+    assert.deepEqual(keysOf(await kept("hidden"), "uux-edge-clearance"), []);
+    assert.deepEqual(keysOf(await kept("visible"), "uux-edge-clearance"), ["button.btn.stowed@viewport-right"]);
     // Only what sits within the bar's own box is the bar's, and never through a popup: ui-sdk renders every popup in
     // place (a descendant of the bar), as [popover] when the browser has showPopover, yet it paints in the top layer.
     // A sheet declared in a foot bar, its action 2px off the bottom and inside the bar's box: said. A menu from a top

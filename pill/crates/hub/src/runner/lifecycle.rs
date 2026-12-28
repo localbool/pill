@@ -2003,7 +2003,9 @@ impl Runner {
     /// that began a turn since is its turn's to sweep. One only written to
     /// since, or whose pieces still wait to be written where something was
     /// found, is read again after this sweep, and it alone: what was found
-    /// may say failed of a handoff that has got somewhere by now. At most
+    /// may say failed of a handoff that has got somewhere by now. So is one
+    /// whose node said it wrote more than has come ([`Runner::holds_all`]),
+    /// whatever was found: the handoff itself may be still to come. At most
     /// [`ORPHAN_AGAIN_MOST`] times, so one that never stands still holds up
     /// nothing: it is left to its turn's end, or its node's next connection.
     pub(super) fn on_orphan_handoffs_swept(&mut self, node: &NodeId, conn: u64, generation: u64, looked: Vec<HandoffLooked>, last: bool) {
@@ -2020,7 +2022,7 @@ impl Runner {
             if !sweeps_as_idle(&view, self.handoffs.contains_key(&thread), self.handoffs_swept.contains(&thread), self.busy.contains_key(&thread)) {
                 continue;
             }
-            if view.last_seq != through || (!open.is_empty() && self.transcripts.unwritten(&thread)) {
+            if view.last_seq != through || !self.holds_all(&thread, &view) || (!open.is_empty() && self.transcripts.unwritten(&thread)) {
                 moved.push(thread);
                 continue;
             }
@@ -4956,7 +4958,8 @@ const ORPHAN_AGAIN_AFTER: Duration = Duration::from_millis(100);
 pub(crate) struct OrphanSweep {
     pub generation: u64,
     pub conn: u64,
-    /// The threads it read that were written to since: read again after.
+    /// The threads it read that were written to since, or are still to be:
+    /// read again after.
     pub moved: Vec<ThreadId>,
     /// How many times such threads were read again before this read.
     pub again: u32,

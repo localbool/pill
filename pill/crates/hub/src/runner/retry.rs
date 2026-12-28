@@ -1133,6 +1133,11 @@ pub(crate) fn signin_refused(error: &str) -> bool {
         Some(_) => return false,
         None => {}
     }
+    // Google wants the account verified: a node from before says so behind
+    // `isn't signed in`, and no fresh sign-in gets past it.
+    if crate::grant_broker::validation_required(error) {
+        return false;
+    }
     let error = error.to_lowercase();
     // A context its provider refused, whose fallback model then failed on a
     // 401: a fresh sign-in meets the same refusal.

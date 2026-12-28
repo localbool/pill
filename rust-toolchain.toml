@@ -3,5 +3,5 @@
 # RUSTUP_TOOLCHAIN), so a local or Boat build compiles, lints and sizes
 # futures as CI does. Bumped with them: pill/scripts/tests/rust-toolchain.sh
 # fails when they differ.
-channel = "1.100.1"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]

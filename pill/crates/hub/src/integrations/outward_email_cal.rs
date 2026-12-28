@@ -2196,16 +2196,26 @@ pub fn refused_answer(id: Option<&Value>, why: &str) -> Value {
 
 /// A gated send claimed and on its way to a hosted server: settled from
 /// its answer ([`Settling::finish`]), or, dropped unanswered (the call
-/// failed before any answer, or was stopped), cancelled.
+/// failed before any answer, or was stopped), cancelled: not confirmed,
+/// unless [`Settling::unsent_if_dropped`] last said it was not sent.
 #[derive(Debug)]
 pub struct Settling {
     way: std::sync::Weak<WayIn>,
     approved: Option<ApprovedOutwardDraft>,
+    /// Why it was not sent, should it be dropped now; none: it may have been.
+    unsent: Option<&'static str>,
 }
 
 impl Settling {
     pub fn new(way: &Arc<WayIn>, approved: ApprovedOutwardDraft) -> Settling {
-        Settling { way: Arc::downgrade(way), approved: Some(approved) }
+        Settling { way: Arc::downgrade(way), approved: Some(approved), unsent: None }
+    }
+
+    /// How it is settled if dropped from here on: as not sent, `why` said,
+    /// while its server has it turned away unread, or (none, as at first) as
+    /// not confirmed, from right before it leaves again.
+    pub fn unsent_if_dropped(&mut self, why: Option<&'static str>) {
+        self.unsent = why;
     }
 
     /// Settled as not sent: the server turned the call away before reading
@@ -2243,9 +2253,10 @@ impl Settling {
 impl Drop for Settling {
     fn drop(&mut self) {
         let (Some(approved), Some(way)) = (self.approved.take(), self.way.upgrade()) else { return };
+        let why = self.unsent.map_or_else(|| format!("{UNCONFIRMED}the server gave no answer"), str::to_owned);
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = settle(&way, &approved, Err(format!("{UNCONFIRMED}the server gave no answer"))).await;
+                let _ = settle(&way, &approved, Err(why)).await;
             });
         }
     }

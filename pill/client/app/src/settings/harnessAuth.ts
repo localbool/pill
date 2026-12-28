@@ -476,6 +476,15 @@ export function signInOf(harness: string, accounts: readonly Row[]): Row | undef
   return accounts.filter((a) => isSignIn(a) && !ownTurns(a) && providerOf(a) === provider).sort((x, y) => leasedFirst(x, y) || rev(x) - rev(y) || byName(x, y))[0];
 }
 
+/**
+ * Whether Antigravity's turns run on accounts that are not the member's own to verify or sign in: a pool's (pill-router's,
+ * or one leased), or an API provider's, which may be one too. The hub hands out no address of theirs either.
+ */
+export function antigravityPooled(accounts: readonly Row[], routing: unknown): boolean {
+  const { mode } = effectiveAuth("antigravity", accounts, routing);
+  return mode === "pill_router" || mode === "api" || isLeased(signInOf("antigravity", accounts));
+}
+
 /** What a leased sign-in's row says while it is on. */
 export const LEASED_WORDS = "Via pill-router";
 

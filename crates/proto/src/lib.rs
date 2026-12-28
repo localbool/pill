@@ -24,6 +24,7 @@ pub mod relay_gen;
 pub mod providers;
 pub mod run_errors;
 pub mod sidebar_pins;
+pub mod verification;
 pub mod view;
 pub mod voice;
 pub mod workspace;
@@ -34,6 +35,7 @@ pub use entities::*;
 pub use preview::*;
 pub use program_status::*;
 pub use sidebar_pins::*;
+pub use verification::*;
 pub use workspace::*;
 
 /// Parse "0.2.12" (tolerating a `-suffix`/`+build` tail on the last part)

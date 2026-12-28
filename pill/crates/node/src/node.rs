@@ -338,7 +338,15 @@ pub struct Shared {
     /// never reaches the agent never spends the note. In memory alone: one
     /// lost to a restart only tells the next turn the note again.
     lazy_steers: Mutex<std::collections::HashMap<String, Vec<crate::drive::ToldSteer>>>,
+    /// Where an account's verification goes ([`RunHook::verification_action`]):
+    /// the hub's line, while the hub of the session now reads one
+    /// ([`pill_proto::verification::VERIFICATION_REQUIRED_FEATURE`]). None
+    /// until a hub says so: it is then dropped.
+    verifications_to: Mutex<Option<VerificationsTo>>,
 }
+
+/// Takes a thread's verification to the hub ([`Shared::send_verifications_to`]).
+pub type VerificationsTo = Box<dyn Fn(pill_proto::verification::VerificationRequiredFrame) + Send + Sync>;
 
 /// A turn's credit for the resets of fresh sessions it began told their
 /// lazy harness's note ([`Shared::lazy_credits`]): the thread's count of
@@ -422,6 +430,12 @@ impl Shared {
         self.hub_skills.load(std::sync::atomic::Ordering::Acquire)
     }
 
+    /// Where threads' verifications go from now on, as the hub was welcomed:
+    /// none to one that reads none.
+    pub fn send_verifications_to(&self, to: Option<VerificationsTo>) {
+        *self.verifications_to.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = to;
+    }
+
     /// What the hub said at its welcome of taking Codex Security's sealed
     /// scans.
     pub fn set_hub_takes_codex_security_scan(&self, takes: bool) {
@@ -492,7 +506,8 @@ impl Shared {
         // this node's own folder (its installs, profiles and secrets).
         let mcp: Arc<crate::mcp_proxy::McpProxy> = Arc::default();
         mcp.host.set_data(config.data.clone());
-        Ok(Self { config, store, settings: RwLock::new(settings), tool_servers, skills, tools, node, machine, starts, starts_taken: Mutex::new(Some(taken)), vm, cua, api_models: Mutex::default(), host_access: Mutex::default(), model_options: Mutex::default(), ephemeral: Mutex::default(), gateway_override: RwLock::new(None), gateway_proxy: std::sync::OnceLock::new(), journals: std::sync::OnceLock::new(), sandbox_server: std::sync::atomic::AtomicBool::new(false), hub_skills: std::sync::atomic::AtomicBool::new(false), hub_takes_codex_security_scan: std::sync::atomic::AtomicBool::new(false), harness_installs: crate::sandbox_server::HarnessInstalls::default(), mcp, lazy_credits: Mutex::default(), lazy_absorbed: Mutex::default(), lazy_steers: Mutex::default(), launched: Mutex::default(), retention: crate::retention::Live::default(), spotlight: crate::spotlight::Live::default() })
+        Ok(Self { config, store, settings: RwLock::new(settings), tool_servers, skills, tools, node, machine, starts, starts_taken: Mutex::new(Some(taken)), vm, cua, api_models: Mutex::default(), host_access: Mutex::default(), model_options: Mutex::default(), ephemeral: Mutex::default(), gateway_override: RwLock::new(None), gateway_proxy: std::sync::OnceLock::new(), journals: std::sync::OnceLock::new(), sandbox_server: std::sync::atomic::AtomicBool::new(false), hub_skills: std::sync::atomic::AtomicBool::new(false), hub_takes_codex_security_scan: std::sync::atomic::AtomicBool::new(false), harness_installs: crate::sandbox_server::HarnessInstalls::default(), mcp, lazy_credits: Mutex::default(), lazy_absorbed: Mutex::default(), lazy_steers: Mutex::default(),
+            verifications_to: Mutex::default(), launched: Mutex::default(), retention: crate::retention::Live::default(), spotlight: crate::spotlight::Live::default() })
     }
 
     /// The settings as runs read them: the hub's, with a sandbox server's
@@ -925,6 +940,50 @@ impl RunHook for Shared {
             }
             Ok(None) => {}
             Err(err) => tracing::warn!(chat, error = %err, "whose chat's processes ended could not be read: its tool sessions over HTTP end when idle"),
+        }
+    }
+
+    /// Only an account known to be the person's own
+    /// ([`crate::grants::runs_on_own_account`]): the address of one leased
+    /// from a pool, or of one that cannot be told, goes no further than
+    /// here. Nor does a system job's or a consult's, which is no thread's.
+    fn may_ask_to_verify(&self, chat: &str) -> bool {
+        if self.ephemeral_of(chat).is_some() {
+            return false;
+        }
+        let own = crate::grants::runs_on_own_account(chat);
+        if !own {
+            tracing::info!(chat, "an account must be verified, but it is not known to be the person's own: its address is dropped");
+        }
+        own
+    }
+
+    /// A thread's account must be verified by its person
+    /// ([`Self::may_ask_to_verify`], asked first): said to the hub at once,
+    /// and to nobody else. Not where its address is none to offer
+    /// ([`pill_proto::verification::google_verification_action_url`]).
+    fn verification_action(&self, chat: &str, action: &zeron_proto::VerificationAction) {
+        let thread = match self.store.thread_id_of_chat(chat) {
+            Ok(Some(thread)) => thread,
+            Ok(None) => return,
+            Err(err) => {
+                tracing::warn!(chat, error = %err, "whose account must be verified could not be read: nobody is asked");
+                return;
+            }
+        };
+        let Some(verification_url) = pill_proto::verification::google_verification_action_url(&action.verification_url) else {
+            tracing::warn!(%thread, "an account must be verified at an address that is none to offer: dropped");
+            return;
+        };
+        let frame = pill_proto::verification::VerificationRequiredFrame {
+            thread,
+            harness: action.harness.clone(),
+            reason: action.reason.clone(),
+            verification_url: verification_url.to_owned(),
+            credentials_cleared: action.credentials_cleared,
+        };
+        if let Some(to) = &*self.verifications_to.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            to(frame);
         }
     }
 
@@ -2953,6 +3012,88 @@ mod tests {
         shared.processes_ended("no-such-chat", std::time::Instant::now());
         drop(shared);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A thread's account to verify is said to the hub only while its
+    /// process is known to run on the person's own: never of a lease, of a
+    /// sign-in that moved under it, or through the gateway; nor of a chat no
+    /// thread's, to a hub that reads none, or with an address that is not
+    /// Google's.
+    #[test]
+    fn only_the_persons_own_accounts_verification_reaches_the_hub() {
+        use crate::grants::{RunAuth, SignedIn, forget_started, started_mode, started_on};
+        let place = test_node::Place::new("verification");
+        let shared = place.shared();
+        let thread: pill_proto::ThreadId = "thr_01M9ECNYV31QHP2887N7N10840".parse().unwrap();
+        let chat = "chat-verification";
+        shared
+            .store
+            .add_thread(&crate::store::ThreadRow {
+                thread: thread.clone(),
+                chat: chat.into(),
+                title: String::new(),
+                harness: "antigravity".into(),
+                model: None,
+                folder: place.work().to_string_lossy().into_owned(),
+                parent: None,
+                token: None,
+                merge: String::new(),
+                quiet_after_ms: None,
+                created_at: 1,
+                ask_before: Default::default(),
+                effort: None,
+                run_auth: None,
+            })
+            .unwrap();
+        let action = zeron_proto::VerificationAction {
+            harness: "antigravity".into(),
+            reason: "Verify your account to continue.".into(),
+            verification_url: "https://accounts.google.com/v3/signin/continue?plt=SECRET".into(),
+            credentials_cleared: true,
+        };
+        let sent: Arc<Mutex<Vec<pill_proto::verification::VerificationRequiredFrame>>> = Arc::default();
+        let runs_on = |on: SignedIn, mode: RunAuth| {
+            started_on(chat, on);
+            started_mode(chat, mode);
+        };
+        // As the engine's host hears it ([`crate::engine`]).
+        let says = |chat: &str, action: &zeron_proto::VerificationAction| {
+            if shared.may_ask_to_verify(chat) {
+                shared.verification_action(chat, action);
+            }
+        };
+        let own = || SignedIn::Renewable { account: "Antigravity".into() };
+        // No hub that reads one yet: dropped.
+        runs_on(own(), RunAuth::Account);
+        says(chat, &action);
+        let to = sent.clone();
+        shared.send_verifications_to(Some(Box::new(move |frame| to.lock().unwrap().push(frame))));
+        let leased = SignedIn::Leased { account: "pill-router:ag-1".into(), token: "digest".into(), proxied: true };
+        for (on, mode) in [(leased, RunAuth::Account), (SignedIn::Unknown, RunAuth::Account), (SignedIn::Own, RunAuth::Api)] {
+            runs_on(on.clone(), mode);
+            says(chat, &action);
+            assert!(sent.lock().unwrap().is_empty(), "{on:?} {mode:?}");
+        }
+        forget_started(chat);
+        says(chat, &action);
+        runs_on(own(), RunAuth::Account);
+        says("no-such-chat", &action);
+        for bad in ["https://evilgoogle.com/x", "https://accounts.google.com/o/oauth2/v2/auth?plt=SECRET", "https://accounts.google.com/v3/signin/continue", "https://accounts.google.com/v3/signin/continue?plt=SECRET&continue=https://sites.google.com/x"] {
+            says(chat, &zeron_proto::VerificationAction { verification_url: bad.into(), ..action.clone() });
+        }
+        assert!(sent.lock().unwrap().is_empty());
+        for on in [own(), SignedIn::Own] {
+            runs_on(on, RunAuth::Account);
+            says(chat, &action);
+        }
+        let told = sent.lock().unwrap();
+        assert_eq!(told.len(), 2);
+        assert_eq!((&told[0].thread, told[0].verification_url.as_str(), told[0].credentials_cleared), (&thread, action.verification_url.as_str(), true));
+        // Nothing of it in the node's own folder.
+        for entry in std::fs::read_dir(place.data()).unwrap().map(Result::unwrap).filter(|entry| entry.file_type().unwrap().is_file()) {
+            assert!(!std::fs::read(entry.path()).unwrap().windows(6).any(|at| at == b"SECRET"), "{:?}", entry.path());
+        }
+        forget_started(chat);
     }
 
     /// P2-1 and Minor #4 of Review 1 #30002 (M6): a gateway turn on

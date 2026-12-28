@@ -17,6 +17,7 @@ async fn the_restart_hook_reaches_the_live_engine_and_holds_none_after() {
         workos_client_id: Some("client_test".into()),
         local_only: false,
         behind_launcher: None,
+        disable_previews: false,
     };
     let auth = Engine::build_auth(&config).await;
     let scope = Engine::initial_workspace_scope(&auth);

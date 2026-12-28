@@ -677,8 +677,8 @@ impl Patcher {
         let doc = self.work.xml(&part)?;
         let mut edits: Vec<Splice> = Vec::new();
         self.check_sheet_structures(&doc, &part, &shift)
-            .map_err(&refuse)?;
-        shift_sheet_data(&doc, &local, &mut edits).map_err(&refuse)?;
+            .map_err(refuse)?;
+        shift_sheet_data(&doc, &local, &mut edits).map_err(refuse)?;
 
         // Everything else on the sheet that holds positions.
         for e in doc.root.elements() {
@@ -687,7 +687,7 @@ impl Patcher {
                     if let Some(r) = e.attr("ref").and_then(|v| RangeRef::parse(v).ok()) {
                         let to = shift
                             .map_range(r)
-                            .map_err(&refuse)?
+                            .map_err(refuse)?
                             .map_or_else(|| "A1".to_string(), crate::shift::range_text);
                         if to != crate::shift::range_text(r) {
                             edits.push(Splice::replace(
@@ -699,7 +699,7 @@ impl Patcher {
                     }
                 }
                 "cols" if shift.axis == Axis::Cols => {
-                    shift_cols(e, &shift, &mut edits).map_err(&refuse)?;
+                    shift_cols(e, &shift, &mut edits).map_err(refuse)?;
                 }
                 "mergeCells" => {
                     for m in e.children_named("mergeCell") {
@@ -713,13 +713,13 @@ impl Patcher {
                             // A merge shrinks as in Excel while its first
                             // cell (which holds its value) survives and it
                             // still spans two cells.
-                            let shrunk = shift.map_range(r).map_err(&refuse)?;
+                            let shrunk = shift.map_range(r).map_err(refuse)?;
                             let keeps_anchor = lo < shift.at;
                             if !keeps_anchor || shrunk.is_none_or(|t| t.cell_count() < 2) {
                                 return Err(refuse(format!("it would cut the merged cells {r}")));
                             }
                         }
-                        if let Some(to) = shift.map_range(r).map_err(&refuse)? {
+                        if let Some(to) = shift.map_range(r).map_err(refuse)? {
                             if to != r {
                                 edits.push(Splice::replace(
                                     m.start,
@@ -738,7 +738,7 @@ impl Patcher {
                     for h in e.children_named("hyperlink") {
                         let mut set: Vec<(&str, String)> = Vec::new();
                         if let Some(r) = h.attr("ref") {
-                            match shift_sqref(r, &shift).map_err(&refuse)? {
+                            match shift_sqref(r, &shift).map_err(refuse)? {
                                 Some(to) if to != r => set.push(("ref", to)),
                                 Some(_) => {}
                                 None => {
@@ -749,7 +749,7 @@ impl Patcher {
                             }
                         }
                         if let Some(l) = h.attr("location") {
-                            if let Some(to) = shift_formula(l, &local).map_err(&refuse)? {
+                            if let Some(to) = shift_formula(l, &local).map_err(refuse)? {
                                 set.push(("location", to));
                             }
                         }
@@ -770,7 +770,7 @@ impl Patcher {
                             && !f.self_closing
                         {
                             if let Some(to) =
-                                shift_validation_formula(&f.text(), &local).map_err(&refuse)?
+                                shift_validation_formula(&f.text(), &local).map_err(refuse)?
                             {
                                 edits.push(replace_inner(f, &escape_text(&to)));
                             }
@@ -799,7 +799,7 @@ impl Patcher {
                 }
                 continue;
             }
-            check_shared_groups(&sdoc, &elsewhere).map_err(&refuse)?;
+            check_shared_groups(&sdoc, &elsewhere).map_err(refuse)?;
             let mut edits = Vec::new();
             let in_validation =
                 |e: &Element| matches!(e.local_name(), "formula" | "formula1" | "formula2");
@@ -812,7 +812,7 @@ impl Patcher {
                     } else {
                         shift_formula(&e.text(), &elsewhere)
                     }
-                    .map_err(&refuse)?;
+                    .map_err(refuse)?;
                     if let Some(to) = to {
                         edits.push(replace_inner(e, &escape_text(&to)));
                     }
@@ -822,7 +822,7 @@ impl Patcher {
                         .attr("location")
                         .map(|l| shift_formula(l, &elsewhere))
                         .transpose()
-                        .map_err(&refuse)?
+                        .map_err(refuse)?
                         .flatten()
                     {
                         edits.push(Splice::replace(
@@ -856,7 +856,7 @@ impl Patcher {
                 if !mentions(&text, &name) {
                     continue;
                 }
-                if let Some(to) = shift_formula(&text, &names_ctx).map_err(&refuse)? {
+                if let Some(to) = shift_formula(&text, &names_ctx).map_err(refuse)? {
                     wedits.push(replace_inner(d, &escape_text(&to)));
                 }
             }
@@ -867,7 +867,7 @@ impl Patcher {
         }
 
         // What cannot be rewritten here may not refer to the moved cells.
-        check_dependents(&self.work, &wb, &part, &name, &elsewhere).map_err(&refuse)?;
+        check_dependents(&self.work, &wb, &part, &name, &elsewhere).map_err(refuse)?;
 
         // Bookkeeping for the collateral check and the recalculation.
         let moved: BTreeSet<(u32, String)> = self

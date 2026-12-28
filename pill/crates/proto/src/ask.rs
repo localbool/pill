@@ -946,7 +946,7 @@ pub enum PartSpec {
         item_ref: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target_integration: Option<String>,
-        /// The variable the run is given it as.
+        /// The variable the run is given it as, in capitals (`API_TOKEN`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         env: Option<String>,
         // What follows is the hub's alone (`SECRET_LEASE_HUB_FIELDS`): a
@@ -2368,11 +2368,23 @@ impl PartSpec {
                 need(vault_profile.as_deref().is_some_and(|p| !plain_ok(p, PART_PROFILE_MOST, false, true)), &format!("a `vault_profile` of at most {PART_PROFILE_MOST} plain characters"));
                 need(item_ref.as_deref().is_some_and(|r| !plain_ok(r, LEASE_ITEM_REF_MOST, false, true)), &format!("an `item_ref` (the entry's id or path, never its value) of at most {LEASE_ITEM_REF_MOST} characters"));
                 need(target_integration.as_deref().is_some_and(|id| !integration_id_ok(id)), "a `target_integration` that is an integration's id");
-                // As the run it is lent to takes one (`integrations_exec::env_name_ok`):
-                // in capitals, so no lease is approved that could never be used.
+                // As the run it is lent to takes one, so no lease is approved that
+                // could never be used: in capitals (`integrations_exec::env_name_ok`),
+                // and none that every run it may go to refuses
+                // (`integrations_exec::lease_env_never_taken`). What one run alone
+                // sets is checked as it is made.
+                let named = |e: &str| e.len() <= SECRET_ENV_MOST && crate::integrations_exec::env_name_ok(e);
                 need(
-                    env.as_deref().is_some_and(|e| e.len() > SECRET_ENV_MOST || !crate::integrations_exec::env_name_ok(e)),
+                    env.as_deref().is_some_and(|e| !named(e)),
                     &format!("an `env` that is a variable's name in capitals (`API_TOKEN`), at most {SECRET_ENV_MOST} characters"),
+                );
+                let target = target_integration.as_deref();
+                need(
+                    env.as_deref().is_some_and(|e| named(e) && crate::integrations_exec::lease_env_never_taken(target, e)),
+                    match target {
+                        Some(_) => "an `env` its `target_integration` may be given: one ending in KEY, TOKEN, SECRET, PASSWORD, PASSPHRASE or PAT, or `LEASED_VALUE`, never a setting or one pill.dev sets (`PATH`, `PILL_…`)",
+                        None => "an `env` a run may be given (`API_TOKEN`), never one a shell or loader reads or pill.dev sets (`PATH`, `LD_PRELOAD`, `PILL_…`)",
+                    },
                 );
                 need(lease_id.as_deref().is_some_and(|id| !lease_id_ok(id)), "a `lease_id` that is a lease's (`slse_…`)");
             }
@@ -5644,6 +5656,40 @@ mod tests {
             let missing = missing(bad.into());
             assert!(matches!(&missing[..], [one] if one.contains("in capitals")), "{bad:?}: {missing:?}");
         }
+    }
+
+    /// `#85100`: nor is one asked for that every run it may go to refuses.
+    /// Lent to one integration, only its program takes it; lent to none, a
+    /// job may too, whose command reads any name but a reserved one.
+    #[test]
+    fn a_lease_names_no_variable_every_run_refuses() {
+        let missing = |target: Option<&str>, env: &str| -> Vec<String> {
+            let mut part = PartKind::SecretLease.example();
+            part["env"] = env.into();
+            if let Some(target) = target {
+                part["target_integration"] = target.into();
+            }
+            let part: NewPart = serde_json::from_value(part).unwrap();
+            check_parts(&[part]).into_iter().flat_map(|refusal| refusal.missing).collect()
+        };
+        for env in ["PATH", "HOME", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "HTTPS_PROXY", "PILL_FOO", "PILL_THREAD_ID", "PILL_API_TOKEN"] {
+            assert!(matches!(&missing(None, env)[..], [one] if one.contains("a run may be given")), "{env}");
+            assert!(matches!(&missing(Some("cloudflare"), env)[..], [one] if one.contains("`target_integration` may be given")), "{env}");
+        }
+        // A setting's name: no program's, but fine in a job.
+        for env in ["CLOUDFLARE_ZONE", "DATABASE_URL", "CLOUDFLARE_EMAIL"] {
+            assert_eq!(missing(None, env), Vec::<String>::new(), "{env}");
+            for target in ["cloudflare", "Cloudflare"] {
+                assert!(matches!(&missing(Some(target), env)[..], [one] if one.contains("`target_integration` may be given")), "{target}: {env}");
+            }
+        }
+        for env in ["CLOUDFLARE_API_TOKEN", "CF_API_KEY", "NEW_PASSWORD", "GITHUB_PAT", "LEASED_VALUE", "DB_USER", "PYTHON_TOKEN"] {
+            for target in [None, Some("cloudflare")] {
+                assert_eq!(missing(target, env), Vec::<String>::new(), "{target:?}: {env}");
+            }
+        }
+        // One that is no name at all is told that alone.
+        assert!(matches!(&missing(Some("cloudflare"), "path")[..], [one] if one.contains("in capitals")));
     }
 
     /// A `vault_unlock` part's `secret_kind` is the hub's stamp: a part from

@@ -371,6 +371,27 @@ test("the list: a slow answer neither takes away what was opened since it was as
   assert.deepEqual(ids(), ["old", "later"]);
 });
 
+test("the list: what a project's Terminal goes back to is surely open, never one kept for a machine the last list said nothing of", () => {
+  const S = (node, id, at) => ({ node, id, created_at: at, busy: false, exited: false });
+  const list = new SessionList(() => {});
+  const sure = () => list.sure().map((t) => t.id);
+  const both = [S("n1", "a", 1), S("n2", "b", 2)];
+  list.listed(both, new Set(), list.asking());
+  assert.deepEqual(sure(), ["a", "b"]);
+  // Its last terminal closed on another device: the hub names the machine no more. The tab stays a list longer.
+  list.listed([both[1]], new Set(), list.asking());
+  assert.deepEqual([list.now.map((t) => t.id), sure()], [["a", "b"], ["b"]]);
+  // One opened there since is one there is.
+  list.set(S("n1", "c", 3));
+  assert.deepEqual(sure(), ["b", "c"]);
+  // A machine known to be slow or away has what it had: being away is why the list named none of its.
+  list.listed([both[1]], new Set(["n1"]), list.asking());
+  assert.deepEqual(sure(), ["a", "b", "c"]);
+  // Back, and still not named: in doubt again.
+  list.listed([both[1]], new Set(), list.asking());
+  assert.deepEqual([list.now.map((t) => t.id), sure()], [["a", "b", "c"], ["b"]]);
+});
+
 test("the list: a machine it says nothing of keeps its terminals once, as one that just went offline; the next list takes them", () => {
   const S = (node, id, at) => ({ node, id, created_at: at, busy: false, exited: false });
   let said = [];

@@ -3001,7 +3001,7 @@ async fn job_output_answer(
     if observe {
         if let Some(caller) = caller {
             let id = format!("job-observed:{}:{caller}", job.id);
-            let observed = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: caller });
+            let observed = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: caller, turn: None });
             record.hub_detached(id, observed, format!("job {}'s read could not be noted", job.id));
         }
     }

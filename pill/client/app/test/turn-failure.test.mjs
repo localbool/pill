@@ -7,7 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SYNC_FRAMES, load } from "./ts.mjs";
 
-const { read, turnFailure, runningAbove } = await load("thread/blocks", SYNC_FRAMES);
+const { read, turnFailure, runningAbove, safeGoogleVerificationHref, safeGoogleVerificationActionHref } = await load("thread/blocks", SYNC_FRAMES);
 const { failureNews } = await load("thread/failureNews", SYNC_FRAMES);
 
 const start = (seq) => ({ seq, at: seq, block: 0, turn: { mark: "started", harness: "claude-code", model: "claude-opus-5-5" } });
@@ -439,4 +439,125 @@ test("came live just after a steer, then the turn ends failed with nothing said 
   const { told } = sliding(all, 4);
   assert.equal(told, 1);
   assert.equal(failures(all)[0].ended, 5);
+});
+
+const GOOGLE = "https://accounts.google.com/v3/signin/continue";
+const REFUSAL = `E1228 onboard.py:77] google3.ccpa_connection.onboard.IneligibleUserError: User is ineligible for free-tier. Reason: Your current account is not eligible for Antigravity. Verify your account to continue. Alternatively, try signing in with another personal Google account.. Verification URL: ${GOOGLE}`;
+const WHY = "Your current account is not eligible for Antigravity. Verify your account to continue. Alternatively, try signing in with another personal Google account.";
+const failed = (raw) => turnFailure(ags([start(1), ended(2, { outcome: "failed", error: raw })])[0]);
+
+test("an account Google wants verified is said so, in Google's words, whether the harness says it or an older node's stderr does", () => {
+  const canonical = failed(`Verify your account to continue.\n\nVerify your account: ${GOOGLE}\n\nReason: ${WHY}\n\nstderr: ${REFUSAL}\nCleared credential file at PosixPath('/x')`);
+  assert.deepEqual([canonical.head, canonical.reason, canonical.verification], ["Verification required", WHY, { harness: "antigravity", reason: WHY, credentialsCleared: true }]);
+  assert.match(canonical.detail, /IneligibleUserError/, "the error as it came, behind Details");
+
+  const banner = failed(`Verify your account to continue.\n\nVerify your account: ${GOOGLE}`);
+  assert.deepEqual(banner.verification, { harness: "antigravity", reason: "Verify your account to continue.", credentialsCleared: false });
+
+  const older = failed(`Antigravity isn't signed in. Open Settings → Providers → Antigravity and connect an account.; stderr: ${REFUSAL}`);
+  assert.deepEqual([older.head, older.reason, older.verification.credentialsCleared], ["Verification required", WHY, true]);
+  assert.doesNotMatch(older.head + older.reason, /signed in\.|IneligibleUserError|stderr/);
+});
+
+test("a one-time sign-in never shows, and no other error reads as one to verify", () => {
+  for (const raw of [`Verify your account to continue.\n\nVerify your account: ${GOOGLE}?plt=SECRET#SECRET`, `${REFUSAL}?plt=SECRET&continue=https://x.example/SECRET`]) {
+    const f = failed(raw);
+    assert.ok(f.verification, raw);
+    assert.doesNotMatch(JSON.stringify(f), /SECRET|plt=/);
+  }
+  for (const raw of [
+    "Antigravity isn't signed in. Open Settings → Providers → Antigravity and connect an account.",
+    "Verify your account to continue.",
+    "Verify your account to continue.\n\nVerify your account: https://evilgoogle.com/x",
+    "Note: Verify your account to continue.\nVerify your account: https://accounts.google.com/x",
+    "IneligibleUserError: this region is not served.",
+    "IneligibleUserError: no. Verification URL: https://google.com.evil.com/x",
+  ]) {
+    const f = failed(raw);
+    assert.equal(f.verification, undefined, raw);
+    assert.notEqual(f.head, "Verification required", raw);
+  }
+});
+
+test("only Google's own https addresses are a person's to open", () => {
+  for (const good of [`${GOOGLE}?plt=a&continue=https://x.example/`, "https://accounts.google.com/", "HTTPS://Accounts.Google.COM:443/x", " https://accounts.google.com/v#a "]) assert.equal(safeGoogleVerificationHref(good), new URL(good.trim()).href, good);
+  for (const bad of [
+    "http://accounts.google.com/x",
+    // Google's, but anyone's pages or a way on to any address.
+    "https://google.com/",
+    "https://myaccount.google.com/v",
+    "https://sites.google.com/view/phish?next=https://accounts.google.com/",
+    "https://www.google.com/url?q=https://evil.example/&r=https://accounts.google.com/",
+    "https://x.accounts.google.com/x",
+    "https://evilgoogle.com/x",
+    "https://google.com.evil.com/x",
+    "https://accounts.google.com@evil.com/x",
+    "https://user:pw@accounts.google.com/x",
+    "https://accounts.google.com:8443/x",
+    "https://evil.com\\@accounts.google.com/x",
+    "https://evil.com\\.google.com/x",
+    "https://evil.com?.google.com",
+    "https://evil.com#.google.com",
+    "https://.google.com/x",
+    "https://accounts.google.com./x",
+    "https://accounts.goog\u200ble.com/x",
+    "https://accounts.google.com/a b",
+    "https:/accounts.google.com/x",
+    "javascript:alert(1)//https://accounts.google.com/",
+    `https://accounts.google.com/${"a".repeat(4096)}`,
+    "",
+    null,
+    undefined,
+    { href: GOOGLE },
+  ]) assert.equal(safeGoogleVerificationHref(bad), "", String(bad));
+});
+
+test("a link to verify at is offered for Google's own page for it alone, and a refusal at any other is one still", () => {
+  const ON = "https://developers.google.com/x";
+  for (const good of [
+    `${GOOGLE}?plt=AKeyQ&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser`,
+    `${GOOGLE}?plt=a`,
+    `${GOOGLE}?authuser&plt=a#b`,
+    `${GOOGLE}?continue=https%3A%2F%2Fcloud.google.com%2Fx%3Fa%3Db&plt=a`,
+    `${GOOGLE}?plt=a&continue=HTTPS://Gemini.Google.com:443`,
+    `${GOOGLE}?plt=a&continue=https://antigravity.google/x`,
+    " HTTPS://Accounts.Google.COM:443/v3/signin/continue?plt=a ",
+  ]) assert.equal(safeGoogleVerificationActionHref(good), new URL(good.trim()).href, good);
+  const other = [
+    "/o/oauth2/v2/auth?client_id=x&redirect_uri=https://evil.example/cb&plt=x",
+    `/v3/signin/identifier?plt=x&continue=${ON}`,
+    `/signin/continue?plt=x&continue=${ON}`,
+    "/ServiceLogin?plt=x&continue=https://sites.google.com/view/phish",
+    `/AccountChooser?plt=x&continue=${ON}`,
+    "/Logout",
+    "",
+    "/",
+    "/V3/signin/continue?plt=x",
+    "/v3/signin/continue/?plt=x",
+    "/v3//signin/continue?plt=x",
+    "/v3/signin/continue/../../../o/oauth2/v2/auth?plt=x",
+    "/v3/signin/continue/../../../o/oauth2/v2/auth",
+    "/o/../v3/signin/continue?plt=x",
+    "/o/%2e%2e/v3/signin/continue?plt=x",
+    "/v3/signin%2fcontinue?plt=x",
+    "/v3/signin/continue",
+    "/v3/signin/continue#?plt=x",
+    "/v3/signin/continue?plt",
+    `/v3/signin/continue?plt=&continue=${ON}`,
+    "/v3/signin/continue?plt=x&plt=",
+    "/v3/signin/continue?x=plt=x",
+  ].map((path) => `https://accounts.google.com${path}`);
+  for (const to of ["", "/o/oauth2/v2/auth", "//developers.google.com/x", "http://developers.google.com/x", "https://accounts.google.com/o/oauth2/v2/auth", "https%3A%2F%2Faccounts.google.com%2Fo%2Foauth2%2Fv2%2Fauth", "https://sites.google.com/view/phish", "https://script.google.com/x", "https://docs.google.com/x", "https://www.google.com/url?q=x", "https://developers.google.com.evil.example/", "https://developers.google.com@evil.example/", "https://developers.google.com:8443/", "https://evil.example%5C@developers.google.com/", "https://developers.google.com/%0d%0ax", "https://developers.google.com/%C3%A9", "https://developers.google.com/%zz"])
+    for (const said of [`plt=x&continue=${to}`, `continue=${to}&plt=x`, `plt=x&continue=${ON}&continue=${to}`, `plt=x;continue=${to}`, `plt=x&%63ontinue=${to}`, `plt=x&Continue=${to}`]) other.push(`${GOOGLE}?${said}`);
+  for (const bad of other) {
+    assert.equal(safeGoogleVerificationActionHref(bad), "", bad);
+    assert.notEqual(safeGoogleVerificationHref(bad), "", bad);
+    // A turn Google refused there is to verify all the same: the card has its way out with no link.
+    for (const raw of [`Verify your account to continue.\n\nVerify your account: ${bad}`, `IneligibleUserError: no. Verification URL: ${bad}`]) {
+      const f = failed(raw);
+      assert.ok(f.verification, raw);
+      assert.equal(f.head, "Verification required", raw);
+    }
+  }
+  for (const bad of ["https://evilgoogle.com/v3/signin/continue?plt=x", "http://accounts.google.com/v3/signin/continue?plt=x", "javascript:alert(1)", "", null, undefined, {}]) assert.equal(safeGoogleVerificationActionHref(bad), "", String(bad));
 });

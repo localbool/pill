@@ -16,11 +16,11 @@
 //! the SIGHUP or the hub itself was (`/healthz` 503 `draining` first). A
 //! hub that exits in the gateway's stage is rolled back, its gateway
 //! stopped; a reload or a restart of the watchdog once the new gateway is
-//! started keeps checking it rather than pass it unseen. A hub whose
-//! `/healthz` fails for a moment, in the gateway's stage or at the end of its
-//! own, is not rolled back; one whose goes on failing is, and one that exits
-//! while it fails is at once. One that ends or drains while `/healthz` is
-//! being asked is judged by that, never by the answer.
+//! started, in either stage, keeps checking it rather than pass it unseen. A
+//! hub whose `/healthz` fails for a moment, in the gateway's stage or at the
+//! end of its own, is not rolled back; one whose goes on failing is, and one
+//! that exits while it fails is at once. One that ends or drains while
+//! `/healthz` is being asked is judged by that, never by the answer.
 
 // A stand-in hub handed the clients' socket and status pipe as descriptors
 // (`PILL_HUB_CLIENTS_FD`, `PILL_HUB_STATUS_FD`) and run as a script: Unix's.
@@ -75,7 +75,9 @@ seen = [None]
 # nothing.
 entered = [None]
 try:
-    if json.load(open(os.path.join(data, "upgrade", "pending.json"))).get("gateway_entered") is True:
+    kept = json.load(open(os.path.join(data, "upgrade", "pending.json"))).get("gateway_entered")
+    open(os.path.join(data, "entered-seen"), "a").write(str(kept) + "\n")
+    if kept is True:
         entered[0] = time.time()
 except Exception:
     pass
@@ -100,6 +102,11 @@ def gateway():
     # in the hub's own stage, and never says hello.
     if GW == "early":
         return "starting"
+    # The same, and the hub that starts after a reload finds that gateway on the
+    # program on disk: it watches it only where `gateway_entered` says so, and
+    # else takes it as it is, with nothing to replace.
+    if GW == "early_found":
+        return "none" if again and entered[0] is None else "starting"
     now = stage()
     if now != seen[0]:
         seen[0] = now
@@ -637,6 +644,37 @@ fn reloaded_at_the_end_of_its_probation(name: &str, mode: &str) {
     assert_eq!(lane.stages_seen(), ["hub", "hub", "gateway", "None"], "{}", lane.log());
     assert_eq!(lane.read("record.db"), "migrated by 0.2.0", "the databases were put back");
     assert_eq!((lane.read("gateway-recycled"), lane.read("gateway-stopped")), ("0.2.0\n".to_owned(), String::new()));
+}
+
+/// (b''') One whose new gateway is started already, and that reloads there
+/// before it is through: the hub that starts for it is told so in
+/// `pending.json`, watches that gateway, which never says hello, and the
+/// update is rolled back with it stopped, not passed with nothing to replace.
+#[test]
+fn a_reload_in_the_hubs_own_stage_still_checks_a_gateway_started_there() {
+    let lane = Lane::start("hub-restarts-early", "hub_restarts", "early_found", 0.3, &[]);
+    lane.ask_swap();
+    lane.rolled_back("did not say hello");
+    assert!(lane.log().contains("reloaded on probation"), "{}", lane.log());
+    // The first hub was in its own stage to the end, and the next one read
+    // what it had said as it started.
+    assert_eq!(lane.read("said-503"), "x", "{}", lane.log());
+    assert_eq!(lane.read("entered-seen"), "False\nTrue\n", "{}", lane.log());
+    assert_eq!(lane.log().matches("replaced on probation now").count(), 1, "{}", lane.log());
+    assert_eq!(lane.read("gateway-stopped"), "0.1.0\n");
+}
+
+/// (b''') So it is when the watchdog is stopped there: `pending.json` keeps
+/// it for the next start, in the hub's stage still.
+#[test]
+fn a_stop_in_the_hubs_own_stage_keeps_that_a_gateway_was_started_there() {
+    let mut lane = Lane::start("hub-stops-early", "hub_stops", "early", 0.3, &[]);
+    lane.ask_swap();
+    lane.until("/healthz asked again", Duration::from_secs(20), || lane.data.join("asked").exists());
+    lane.stop();
+    let left: serde_json::Value = serde_json::from_str(&lane.read("upgrade/pending.json")).unwrap();
+    assert_eq!((&left["stage"], &left["gateway_entered"]), (&serde_json::json!("hub"), &serde_json::json!(true)), "{left}\n{}", lane.log());
+    assert_eq!(lane.read("gateway-stopped"), "", "{}", lane.log());
 }
 
 /// (c) A hub that fails its own probation never moves it on: its gateway is

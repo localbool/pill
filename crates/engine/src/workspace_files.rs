@@ -964,6 +964,12 @@ fn normalize_watch_events(
                 continue;
             }
         };
+        // Changes were lost, and none of them is named: a path here is only
+        // where to look again, and may be the root or a folder above it.
+        if event.need_rescan() {
+            resync_required = true;
+            continue;
+        }
         if matches!(
             event.kind,
             EventKind::Modify(ModifyKind::Name(RenameMode::Both))
@@ -3377,6 +3383,43 @@ mod tests {
                 && change.old_path.is_none()
                 && change.kind == WorkspaceFileChangeKind::Modified
         }));
+    }
+
+    #[test]
+    fn watch_resyncs_when_changes_were_lost_wherever_the_rescan_points() {
+        use notify::EventKind;
+        use notify::event::{Flag, ModifyKind};
+
+        let root = Path::new("/workspace/app");
+        let rescan = || notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        for (case, event) in [
+            ("no path", rescan()),
+            ("the root", rescan().add_path(root.to_path_buf())),
+            (
+                "a folder above the root",
+                rescan().add_path(PathBuf::from("/workspace")),
+            ),
+            (
+                "a folder inside the root",
+                rescan().add_path(root.join("src")),
+            ),
+        ] {
+            let (resync, changes) = normalize_watch_events(root, vec![Ok(event)]);
+            assert!(resync, "{case}");
+            assert!(changes.is_empty(), "{case}: {changes:?}");
+        }
+        // The changes named beside it are still said.
+        let (resync, changes) = normalize_watch_events(
+            root,
+            vec![
+                Ok(rescan()),
+                Ok(notify::Event::new(EventKind::Modify(ModifyKind::Any))
+                    .add_path(root.join("src/lib.rs"))),
+            ],
+        );
+        assert!(resync);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].path, "src/lib.rs");
     }
 
     #[test]

@@ -283,9 +283,9 @@ impl SigstoreRoot {
 /// `release` is held ([`Root::check_devices`]), but an install whose own release
 /// root is an older one may need them: once a YubiKey is replaced, one install
 /// knows the old one and another the new, and the root goes from one to the
-/// other. Of two by one such key, the one its PIN was given for, which that
-/// install may ask for. Never one by a key `release` revokes, nor one that is
-/// not of `root`.
+/// other. Of two by one key, named or not, the one its PIN was given for, which
+/// another install may ask for. Never one by a key `release` revokes, nor one
+/// that is not of `root`.
 ///
 /// Anyone can make a key and sign with it, so no more than [`MOST_SIGNATURES`]
 /// are kept, nor more than [`MOST`] bytes of them, those that count first.
@@ -302,12 +302,17 @@ pub fn kept_signatures(release: &Root, root: &[u8], signatures: &[String]) -> Ve
         kept.len() < MOST_SIGNATURES
     };
     let mut room = true;
+    let mut without_pin = Vec::new();
     for (at, sig) in signatures.iter().enumerate() {
-        if let Ok(key) = release.signer(root, SIGSTORE_ROOT_NAMESPACE, sig) {
-            room = keep(at, (true, key.id.clone()));
+        match release.signer_and_pin(root, SIGSTORE_ROOT_NAMESPACE, sig) {
+            Ok((key, true)) => room = keep(at, (true, key.id.clone())),
+            Ok((key, false)) => without_pin.push((at, key.id.clone())),
+            Err(_) => {}
         }
     }
-    let mut without_pin = Vec::new();
+    for (at, id) in without_pin.drain(..) {
+        room = keep(at, (true, id));
+    }
     for (at, sig) in signatures.iter().enumerate() {
         if !room {
             break;
@@ -333,7 +338,7 @@ pub fn signatures_of(file: &[u8]) -> Vec<String> {
 /// The signature file `root` is handed on with, by a verifier that holds
 /// `release` ([`kept_signatures`], asked again: a key may have been revoked
 /// since they were kept).
-fn signature_file(release: &Root, root: &[u8], signatures: &[String]) -> Vec<u8> {
+pub fn signature_file(release: &Root, root: &[u8], signatures: &[String]) -> Vec<u8> {
     // Each on lines of its own, whether or not its last one was ended.
     kept_signatures(release, root, signatures).into_iter().map(|sig| if sig.ends_with('\n') { sig } else { format!("{sig}\n") }).collect::<String>().into_bytes()
 }

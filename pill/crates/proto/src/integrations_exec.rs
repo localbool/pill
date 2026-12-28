@@ -5803,6 +5803,33 @@ pub fn ephemeral_env_reserved(run: &IntegrationRunSpec, name: &str) -> bool {
         || !(says_a_credential(name) || (says_a_value(name) && !of_the_programs_own(run, name)))
 }
 
+/// Whether a leased value may not go in `name` in a `job_start`, in any
+/// case: what [`env_reserved`] holds, and what the record and the machine
+/// refuse of any job's variables ([`crate::validate_env_keys`]: every
+/// `PILL_*`, `PYTHON*`, `GIT_PAGER`). Unlike a program's
+/// ([`ephemeral_env_reserved`]), it need not say what it holds: a job's
+/// command is the agent's own, and reads what it names.
+pub fn job_lease_env_reserved(name: &str) -> bool {
+    env_reserved(name) || crate::validate_env_keys(&[name.to_owned()]).is_err()
+}
+
+/// Whether no run could ever be given a leased value in `name`, so a lease
+/// naming it is refused as it is asked for, never approved in vain. Only
+/// what is refused whatever the run:
+///
+/// - lent to one integration (`target`), it goes to that one's
+///   `integration_exec` alone, never a job: [`ephemeral_env_reserved`] of a
+///   run that sets nothing. All a real run sets only adds to what that
+///   refuses, and is checked as it is made.
+/// - lent to none, either may take it: only what both an
+///   `integration_exec` and a `job_start` ([`job_lease_env_reserved`])
+///   refuse. `CLOUDFLARE_ZONE` is fine in a job, `PYTHON_TOKEN` in a
+///   program.
+pub fn lease_env_never_taken(target: Option<&str>, name: &str) -> bool {
+    let bare = IntegrationRunSpec { integration_id: target.unwrap_or_default().to_owned(), ..IntegrationRunSpec::default() };
+    ephemeral_env_reserved(&bare, name) && (target.is_some() || job_lease_env_reserved(name))
+}
+
 /// Whether `server` may be set as a Bitwarden profile's own server: an
 /// `https://` address of at most [`URL_MOST`] bytes with a host (and a port
 /// from 1 to 65535, if any) and nothing else that could steer it: no user,
@@ -18264,6 +18291,39 @@ mod tests {
         let cloudflare = IntegrationRunSpec { integration_id: "cloudflare".into(), program: "cf".into(), ..IntegrationRunSpec::default() };
         for (name, taken) in [("CLOUDFLARE_API_TOKEN", true), ("CF_API_KEY", true), ("CLOUDFLARE_BASE_URL", false), ("CLOUDFLARE_COMPAT", false), ("CLOUDFLARE_ACCOUNT_ID", false)] {
             assert_eq!(!ephemeral_env_reserved(&cloudflare, name), taken, "{name}");
+        }
+    }
+
+    /// `#85100`: what no run could take is known as a lease is asked for, by
+    /// where it may go: an integration's own lease only to its program, any
+    /// other to a program or a job. Nothing a run could take is refused.
+    #[test]
+    fn a_lease_no_run_could_take_is_told_by_where_it_may_go() {
+        // (name, never for `cloudflare`, never for any, never in a job)
+        for (name, targeted, untargeted, job) in [
+            ("PATH", true, true, true),
+            ("HOME", true, true, true),
+            ("LD_PRELOAD", true, true, true),
+            ("DYLD_INSERT_LIBRARIES", true, true, true),
+            ("HTTPS_PROXY", true, true, true),
+            ("PILL_FOO", true, true, true),
+            ("PILL_API_TOKEN", true, true, true),
+            ("GIT_PAGER", true, true, true),
+            // No program's, but a job's command may read any name.
+            ("CLOUDFLARE_ZONE", true, false, false),
+            ("DATABASE_URL", true, false, false),
+            // The program's own family: its sign-in's name, never a lease's.
+            ("CLOUDFLARE_EMAIL", true, false, false),
+            // No job's, but a program may be given it.
+            ("PYTHON_TOKEN", false, false, true),
+            ("CLOUDFLARE_API_TOKEN", false, false, false),
+            ("LEASED_VALUE", false, false, false),
+            ("DB_USER", false, false, false),
+        ] {
+            assert_eq!((lease_env_never_taken(Some("cloudflare"), name), lease_env_never_taken(None, name), job_lease_env_reserved(name)), (targeted, untargeted, job), "{name}");
+            // A real run refuses all that the bare one does.
+            let run = IntegrationRunSpec { integration_id: "cloudflare".into(), program: "cf".into(), secret_envs: vec!["CLOUDFLARE_API_KEY".into()], ..IntegrationRunSpec::default() };
+            assert!(!targeted || ephemeral_env_reserved(&run, name), "{name}");
         }
     }
 

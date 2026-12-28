@@ -117,3 +117,37 @@ test("what an action was given and returned comes when asked, and a thread kept 
     await hub.stop();
   }
 });
+
+test("an account a thread's person must verify reaches a screen that has the thread open, and is kept nowhere", async () => {
+  const hub = await StandIn.start();
+  try {
+    const project = (await hub.ask("project", { name: "A launch" })).id as string;
+    const thread = (await hub.ask("thread", { project, title: "Writing the plan" })).id as string;
+    await hub.ask("say", { thread, count: 3, per_block: 1 });
+    const { pill, engine, close } = await startLocal({ url: hub.url, token: hub.token, ...quick });
+    try {
+      await pill.until((s) => s.caughtUp);
+      const required = { thread, harness: "antigravity", reason: "Verify your account to continue.", verification_url: "https://accounts.google.com/v3/signin/continue?plt=one-time", credentials_cleared: true, expires_at: Date.now() + 60_000 };
+      const got: unknown[] = [];
+      const over: string[] = [];
+      const stops = [pill.onVerificationRequired((v) => got.push(v)), pill.onVerificationCleared((t) => over.push(t))];
+      assert.equal((await hub.ask("verification_required", required)).sent, 0, "no screen has it open");
+      pill.watchThread(thread, () => {}, 100_000);
+      await until(() => pill.thread(thread)?.live === true, 10_000, "the thread open");
+      const before = engine.digest().digest;
+      assert.equal((await hub.ask("verification_required", required)).sent, 1);
+      await until(() => got.length > 0, 5_000, "the address on the page");
+      assert.deepEqual(got, [required]);
+      assert.equal((await hub.ask("verification_cleared", { thread })).sent, 1);
+      await until(() => over.length > 0, 5_000, "its end on the page");
+      assert.deepEqual(over, [thread]);
+      assert.equal(engine.digest().digest, before, "not in the copy, nor in what is saved");
+      assert.doesNotMatch(JSON.stringify(pill.thread(thread)), /one-time/);
+      for (const stop of stops) stop();
+    } finally {
+      await close();
+    }
+  } finally {
+    await hub.stop();
+  }
+});

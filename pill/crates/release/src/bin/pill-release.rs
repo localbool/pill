@@ -17,6 +17,7 @@
 //!     [--slsa [--repo pill-tech/pill] [--signer-workflow <repo>/.github/workflows/release.yml]
 //!      [--source-digest <sha>] [--deny-self-hosted-runners] [--bundle <slsa-provenance.sigstore.json>]]
 //!     [--slsa-bundle <slsa-provenance.sigstore.json> [--sigstore-root <f>]]   the updaters' own check: no gh, no network
+//!     --accept keeps in --state that the manifest was taken: with --root, only where that is the very one --state holds
 //! pill-release publish <vX.Y.Z> --dist <dir> [--repo pill-tech/pill] [--bucket releases-pill-dev]
 //!     (--whats-new <changelog.json> [--whats-new-sig <f>] | --no-whats-new) [--github-release] [--dry-run]
 //!     [--deny-self-hosted-runners] [--progress] [--node-slsa-bundle <slsa-provenance.sigstore.json>]
@@ -250,6 +251,35 @@ fn root_of(args: &Args, channel: &str) -> Result<Root, String> {
         Some(path) => Root::parse(&read(Path::new(path))?).map_err(|e| e.to_string()),
         None => Ok(pinned),
     }
+}
+
+/// The trust state in the file at `path`, just as it is there: not yet made to
+/// agree with the roots this build pins. None where there is no file.
+fn saved_state(path: &Path) -> Result<Option<TrustState>, String> {
+    let bytes = match std::fs::read(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        read => read.map_err(|err| format!("{}: {err}", path.display()))?,
+    };
+    serde_json::from_slice(&bytes).map(Some).map_err(|err| format!("{}: {err}", path.display()))
+}
+
+/// Refuses `--root` in a command that writes the trust state at `path`, unless
+/// it is the very root `saved` there holds for `channel`. Nobody signed it, and
+/// what is written is what an install checks its next manifest against. `given`
+/// is what the caller read there and goes on to use: read again, a pipe is empty
+/// and a file may hold another.
+fn only_the_root_held(args: &Args, given: &Root, channel: &str, path: &Path, saved: Option<&TrustState>) -> Result<(), String> {
+    if args.one("root").is_none() {
+        return Ok(());
+    }
+    let held = saved.map(|saved| saved.root_for(channel)).transpose().map_err(fail)?;
+    let holds = match held {
+        Some(held) if held == *given => return Ok(()),
+        Some(held) if held.root_version == given.root_version => format!("holds another release root {}, whose keys, threshold or revoked keys differ", held.root_version),
+        Some(held) => format!("holds another, release root {}", held.root_version),
+        None => "holds none yet".to_owned(),
+    };
+    Err(format!("--root is no way to change the release root an install trusts, and {} {holds}: leave --root out, or install a newer release over this one\n{0} is as it was", path.display()))
 }
 
 /// A What's New feed from a file, checked whole and for its size
@@ -1302,18 +1332,22 @@ fn cmd_verify(args: &Args) -> Result<(), String> {
     // channel is checked against.
     let channel = args.one("channel").unwrap_or(keys::STABLE_CHANNEL);
     let pinned = root_of(args, channel)?;
+    // Only looked at, any will do; saved, it would be what the install trusts.
+    if let Some(path) = state_path.as_ref().filter(|_| args.on("accept") && args.one("root").is_some()) {
+        only_the_root_held(args, &pinned, channel, path, saved_state(path)?.as_ref())?;
+    }
     let mut state = match (&state_path, args.one("root")) {
         // The state kept, with `--root` for this channel alone: every other
         // channel's root (walked forward or not) stays as it was.
-        (_, Some(_)) => match state_path.as_ref().and_then(|path| TrustState::load_channel_with(path, channel, &pinned).ok()) {
-            Some(mut held) => {
-                held.set_channel_root(channel, pinned).map_err(fail)?;
-                held
-            }
-            None => TrustState::with_channel_root(channel, pinned).map_err(fail)?,
-        },
+        // One that does not read is refused, not taken for one that has seen
+        // no release: an older one would pass.
+        (Some(path), Some(_)) => {
+            let mut held = TrustState::load_channel_with(path, channel, &pinned).map_err(fail)?;
+            held.set_channel_root(channel, pinned).map_err(fail)?;
+            held
+        }
         (Some(path), None) => TrustState::load_channel_with(path, channel, &pinned).map_err(fail)?,
-        (None, None) => TrustState::with_channel_root(channel, pinned).map_err(fail)?,
+        (None, _) => TrustState::with_channel_root(channel, pinned).map_err(fail)?,
     };
     let now: u64 = args.one("now").map(|n| n.parse().map_err(|_| "--now is unix seconds")).transpose()?.unwrap_or_else(now_secs);
     let check = Check { channel, now, current: args.one("current"), allow_downgrade: args.on("allow-downgrade") };
@@ -1757,9 +1791,9 @@ fn cmd_root(args: &Args) -> Result<(), String> {
 /// signs it with one YubiKey, and adds that to the signatures of it already in
 /// `<path>.sig`: an install takes it once two different YubiKeys have signed.
 fn sign_sigstore_root(args: &Args, path: &Path) -> Result<(), String> {
-    let bytes = read(path)?;
     // One this build cannot check a bundle with, or that an install would
-    // refuse, is never signed.
+    // refuse, or not fetch whole, is never signed.
+    let bytes = read_as_fetched(path)?;
     let root = SigstoreRoot::parse(&bytes).map_err(fail)?;
     let pinned = SigstoreRoot::pinned();
     let (new, old) = (root.describe(), pinned.describe());
@@ -1796,11 +1830,12 @@ fn sign_sigstore_root(args: &Args, path: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(left);
     }
     let made = made?;
-    let by = release.signer(&bytes, SIGSTORE_ROOT_NAMESPACE, &made).map_err(|err| format!("not kept: {}", fail(err)))?;
+    let (by, with_pin) = release.signer_and_pin(&bytes, SIGSTORE_ROOT_NAMESPACE, &made).map_err(|err| format!("not kept: {}", fail(err)))?;
     // Those of these very bytes, each key's once, and this key's the one just
-    // made: by the keys trusted still, and by any this root does not name, for
-    // an install that holds an older one may have only those to go by.
-    let others = held.into_iter().filter(|sig| release.signer(&bytes, SIGSTORE_ROOT_NAMESPACE, sig).map_or(true, |key| key.id != by.id));
+    // made, unless only the one there was made with its PIN: by the keys trusted
+    // still, and by any this root does not name, for an install that holds an
+    // older one may have only those to go by.
+    let others = held.into_iter().filter(|sig| release.signer_and_pin(&bytes, SIGSTORE_ROOT_NAMESPACE, sig).map_or(true, |(key, pin)| key.id != by.id || pin && !with_pin));
     let all: Vec<String> = others.chain([made]).collect();
     let signatures = slsa::kept_signatures(&release, &bytes, &all);
     let mut said = BTreeSet::new();
@@ -1842,20 +1877,16 @@ fn sign_sigstore_root(args: &Args, path: &Path) -> Result<(), String> {
 /// of an older one, as at the start of any build that pins it.
 fn adopt_sigstore_roots(args: &Args, files: &[String]) -> Result<(), String> {
     let state_path = PathBuf::from(args.need("state")?);
-    let kept: Option<TrustState> = if state_path.exists() {
-        Some(serde_json::from_slice(&read(&state_path)?).map_err(|err| format!("{}: {err}", state_path.display()))?)
-    } else {
+    let kept = saved_state(&state_path)?;
+    let given = root_of(args, keys::STABLE_CHANNEL)?;
+    only_the_root_held(args, &given, keys::STABLE_CHANNEL, &state_path, kept.as_ref())?;
+    if kept.is_none() {
         eprintln!("pill-release: {} is not there yet: an install that has taken no update has none, so check the folder is right", state_path.display());
-        None
-    };
-    let mut state = TrustState::load_channel_with(&state_path, keys::STABLE_CHANNEL, &root_of(args, keys::STABLE_CHANNEL)?).map_err(fail)?;
+    }
+    let mut state = TrustState::load_channel_with(&state_path, keys::STABLE_CHANNEL, &given).map_err(fail)?;
     // Made to agree with the release root pinned here, as a build that pins it
     // does at its next start: said below, for here another program does it.
     let other_root = kept.as_ref().is_some_and(|kept| kept.root != state.root);
-    if args.one("root").is_some() && (kept.is_none() || other_root) {
-        let holds = kept.map_or("holds none yet".to_owned(), |kept| format!("holds another, release root {}", kept.root.root_version));
-        return Err(format!("--root is no way to change the release root an install trusts, and {} {holds}: leave --root out, or install a newer release over this one\n{0} is as it was", state_path.display()));
-    }
     let from = state.sigstore_root().sigstore_version;
     let mut taken = Vec::new();
     for file in files {

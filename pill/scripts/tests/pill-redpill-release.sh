@@ -59,7 +59,8 @@
 # runs: this checkout's before PATH's, refused before anything is done when
 # older than pill/Cargo.toml's version or not saying one; and the signed
 # manifest held to the release's files, so one that leaves out the web UI or
-# any other never gets to publish, dry run or not. Runs under macOS's
+# any other never gets to publish, dry run or not; what was built kept when
+# that, sign or verify fails. Runs under macOS's
 # /bin/bash 3.2 too.
 #
 #   bash pill/scripts/tests/pill-redpill-release.sh
@@ -202,7 +203,8 @@ cat >"$bin/pill-release" <<'EOF'
 # manifest, as the real one does, but for: FAKE_SIGN_DROP_WEB_UI=1 and
 # FAKE_SIGN_DROP_ARTIFACT=<name>, left out as an older build leaves out what
 # it does not know (a line on stderr, exit 0); FAKE_SIGN_BAD_WEB_UI_SHA=1;
-# FAKE_SIGN_DUP_WEB_UI=1, named twice; FAKE_SIGN_DROP_MIN_NATIVE=1.
+# FAKE_SIGN_DUP_WEB_UI=1, named twice; FAKE_SIGN_DROP_MIN_NATIVE=1. sign
+# exits FAKE_SIGN_RC (0) once it has written, verify FAKE_VERIFY_RC (0).
 set -euo pipefail
 echo "pill-release $*" >>"$CALLS"
 if [ "$*" = --version ]; then
@@ -266,8 +268,9 @@ case "$1 ${2:-}" in
       '{channel: $channel, version: $version, manifest_seq: $seq}
         + (if $oldest == "" then {} else {min_native_version: $oldest} end)
         + {artifacts: [inputs | split(" ") | {name: .[0], kind: .[1], os: .[2], arch: .[3], sha256: .[4]}]}' >"$d/manifest.json"
-    echo sig >"$d/manifest.json.sig"; echo sig >"$f.sig" ;;
-  verify*) echo '{"ok":true}' ;;
+    echo sig >"$d/manifest.json.sig"; echo sig >"$f.sig"
+    exit "${FAKE_SIGN_RC:-0}" ;;
+  verify*) [ "${FAKE_VERIFY_RC:-0}" = 0 ] || exit "$FAKE_VERIFY_RC"; echo '{"ok":true}' ;;
   publish*)
     echo "aws s3 cp manifest.json s3://releases-pill-dev/channels/redpill.json"
     echo "publish-env AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID-unset} AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN-unset} AWS_PROFILE=${AWS_PROFILE-unset} AWS_DEFAULT_REGION=${AWS_DEFAULT_REGION-unset}" >>"$CALLS"
@@ -1182,6 +1185,12 @@ old_pr "of two numbers" "--version says no version (pill-release X.Y.Z) but 'pil
 old_pr "failing" "--version failed" FAKE_PILL_RELEASE_VERSION_RC=1
 version_ok() { env "FAKE_PILL_RELEASE_VERSION=$1" CALLS="$log" bash -c '. "$1"; check_pill_release_version "$2"' _ "$script" "$bin/pill-release"; }
 for v in 0.1.0 0.1.1 0.10.0 1.0.0 0.1.0-redpill.3 0.1.0+abc; do check "pill-release $v is new enough for 0.1.0" version_ok "$v"; done
+# The renderers source the script for that check, in whatever environment
+# they are run: one with no HOME and no XDG_CACHE_HOME too.
+check "sourced under set -u with no HOME" env -i PATH="$PATH" CALLS="$log" PILL_REDPILL_CARGO_TOML="$cargo" bash -c 'set -u; . "$1"; check_pill_release_version "$2"' _ "$script" "$bin/pill-release"
+holds "  ... nothing said of it" test ! -s "$tmp/err"
+exits "a run with no HOME is refused" 2 env -i PATH="$bin:$PATH" CALLS="$log" bash "$script" --version 0.1.1-redpill.2 --changelog "$feed" --dry-run
+says "  ... by name" "$tmp/err" "pill-redpill-release: HOME is not set"
 
 # ---------------------------------------- the signed manifest, whole
 # sign exits 0 having left a file out, as a pill-release of this version but
@@ -1204,12 +1213,23 @@ half_signed() { # name says VAR=value
   says "  ... it was signed" "$log" "pill-release sign v0.1.1-redpill.2"
   says_not "  ... nothing published" "$log" "pill-release publish"
 }
+run_with() { # VAR=value args...: run, with it set
+  ( export "${1?}"; shift; run "$@" )
+}
 half_signed "a manifest with no web UI" "leaves out pill-web-ui-v0.1.1-redpill.2.zip" FAKE_SIGN_DROP_WEB_UI=1
 says "  ... pill-release's own line is there to read" "$tmp/err" "pill-release: pill-web-ui-v0.1.1-redpill.2.zip is not a release artifact of v0.1.1-redpill.2; left out of the manifest"
 half_signed "a manifest with no Linux tarball" "leaves out pill-v0.1.1-redpill.2-linux-x86_64.tar.gz" FAKE_SIGN_DROP_ARTIFACT=pill-v0.1.1-redpill.2-linux-x86_64.tar.gz
 half_signed "a manifest with no x86_64 guest image" "leaves out $vmi" "FAKE_SIGN_DROP_ARTIFACT=$vmi"
 half_signed "a manifest with another web UI's SHA-256" "gives pill-web-ui-v0.1.1-redpill.2.zip the SHA-256 $(printf '%064d' 0)" FAKE_SIGN_BAD_WEB_UI_SHA=1
 half_signed "a manifest naming the web UI twice" "names pill-web-ui-v0.1.1-redpill.2.zip more than once" FAKE_SIGN_DUP_WEB_UI=1
+# A sign or a verify that fails says so, and --dist's own files stay put.
+for how in "FAKE_SIGN_RC=1 pill-release sign failed" "FAKE_VERIFY_RC=1 the signed manifest does not verify"; do
+  : >"$log"
+  exits "--dist, ${how%% *}: nothing ships" 1 run_with "${how%% *}" --version 0.1.1-redpill.2 --changelog "$feed" --dist "$dist" --key "$key" --dry-run
+  holds "  ... said, and no more" grep -qx "pill-redpill-release: ${how#* }" "$tmp/err"
+  says_not "  ... --dist's files not kept again" "$tmp/err" "files are kept"
+  says_not "  ... publish not even as a dry run" "$log" "pill-release publish"
+done
 half_signed "a manifest with no min_native_version" "min_native_version is none, not $(jq -r .min_native_version "$here/../mobile/ota-compat.json")" FAKE_SIGN_DROP_MIN_NATIVE=1
 
 # check_signed_manifest itself, sourced: a folder with a file of each kind.
@@ -1582,9 +1602,25 @@ exits "--dist with a macOS build whose manifest leaves a file out" 1 runmac FAKE
   "${keepargs[@]}" --dist "$tmp/windist" --app-dist "$appd" --include-macos
 says "  ... for that reason" "$tmp/err" "leaves out pill-web-ui-v0.1.1-redpill.2.zip"
 kept="$(sed -n "s/.*the release's files are kept in \([^:]*\)\/dist: .*/\1/p" "$tmp/err")"
+says "  ... in place of the --dist it was given, and every flag that shapes a build" "$tmp/err" "in place of --dist $tmp/windist and what shapes a build (--include-macos, --all-arches, --sign-macos, --rebuild-vm-image)"
+says "  ... once pill-release is built again" "$tmp/err" "with pill-release built again, run this again with --dist $kept/dist"
+says_not "  ... never of a --build it was not" "$tmp/err" "in place of --build"
 for f in linux-x86_64.tar.gz macos-aarch64.tar.gz windows-x86_64.tar.gz windows-x86_64.sums; do holds "  ... keeps the $f" test -f "$kept/dist/pill-v0.1.1-redpill.2-$f"; done
 exits "  ... which a run that builds nothing takes" 0 run "${keepargs[@]}" --dist "$kept/dist"
 says "  ... macOS' with them" "$tmp/out" "pill-v0.1.1-redpill.2-macos-aarch64.tar.gz"
+# The flags named are those a run with --dist alone refuses, each of them.
+for f in --all-arches --sign-macos --rebuild-vm-image; do
+  exits "  ... $f with it is refused" 2 run "${keepargs[@]}" --dist "$kept/dist" "$f"
+done
+for how in "FAKE_SIGN_RC=1 pill-release sign failed" "FAKE_VERIFY_RC=1 the signed manifest does not verify"; do
+  exits "--dist with a macOS build, ${how%% *}: nothing ships" 1 runmac FAKE_UNAME_M=arm64 FAKE_ARM64=1 "${how%% *}" TMPDIR="$tmp" -- \
+    "${keepargs[@]}" --dist "$tmp/windist" --app-dist "$appd" --include-macos
+  kept="$(sed -n "s/.*the release's files are kept in \([^:]*\)\/dist: .*/\1/p" "$tmp/err")"
+  says "  ... why, and how to go on" "$tmp/err" "${how#* }; the release's files are kept in $kept/dist: once that is fixed, run this again with --dist $kept/dist"
+  says "  ... in place of the --dist it was given" "$tmp/err" "in place of --dist $tmp/windist and what shapes a build"
+  exits "  ... a run that builds nothing takes what was kept" 0 run "${keepargs[@]}" --dist "$kept/dist"
+  says "  ... macOS' with it" "$tmp/out" "pill-v0.1.1-redpill.2-macos-aarch64.tar.gz"
+done
 
 # ---------------- --include-macos: PILL_PACKAGE_ALLOW_MISSING, never inherited
 # The operator's shell may carry PILL_PACKAGE_ALLOW_MISSING=1: the macOS
@@ -3762,7 +3798,7 @@ exits "a --build publish whose manifest leaves a file out" 1 cg_build FAKE_GATE_
 says "  ... the file named" "$tmp/err" "the signed manifest leaves out pill-web-ui-v0.1.1-redpill.2.zip"
 says_not "  ... nothing published" "$log" "pill-release publish"
 kept="$(sed -n "s/.*the release's files are kept in \([^:]*\)\/dist: .*/\1/p" "$tmp/err")"
-says "  ... and how to go on from them" "$tmp/err" "run this again with --dist $kept/dist --commit $cg_sha --connect-gate $kept/gate.json in place of --build"
+says "  ... and how to go on from them" "$tmp/err" "with pill-release built again, run this again with --dist $kept/dist --commit $cg_sha --connect-gate $kept/gate.json in place of --build and what shapes a build (--include-macos, --all-arches, --sign-macos, --rebuild-vm-image)"
 holds "  ... the tarball kept" test -f "$kept/dist/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
 holds "  ... and the guest images" test -f "$kept/dist/$vmi"
 holds "  ... nothing that was signed" sh -c '[ -d "$1" ] && [ -z "$(ls "$1" | grep -E "^(SHA256SUMS|manifest\.json|node-manifest\.json)")" ]' _ "$kept/dist"
@@ -3787,6 +3823,23 @@ chmod 755 "$tmp/nomv/mv"
 exits "a build that cannot be kept" 1 cg_build FAKE_SIGN_DROP_WEB_UI=1 TMPDIR="$tmp" PATH="$tmp/nomv:$bin:$PATH"
 says "  ... says so" "$tmp/err" "the release's files could not be kept; build again"
 says_not "  ... and never that it was" "$tmp/err" "files are kept in"
+exits "  ... nor one whose sign fails" 1 cg_build FAKE_SIGN_RC=1 TMPDIR="$tmp" PATH="$tmp/nomv:$bin:$PATH"
+says "  ... says both" "$tmp/err" "pill-release sign failed; the release's files could not be kept; build again"
+# A sign that fails, and a manifest that does not verify: the build is kept
+# the same way, with nothing sign had written.
+for how in "FAKE_SIGN_RC=1 pill-release sign failed" "FAKE_VERIFY_RC=1 the signed manifest does not verify"; do
+  : >"$log"
+  exits "a --build publish, ${how%% *}: nothing ships" 1 cg_build FAKE_GATE_SCOPE=all "${how%% *}" TMPDIR="$tmp"
+  says_not "  ... nothing published" "$log" "pill-release publish"
+  kept="$(sed -n "s/.*the release's files are kept in \([^:]*\)\/dist: .*/\1/p" "$tmp/err")"
+  says "  ... why, and how to go on" "$tmp/err" "${how#* }; the release's files are kept in $kept/dist: once that is fixed, run this again with --dist $kept/dist --commit $cg_sha --connect-gate $kept/gate.json in place of --build and"
+  holds "  ... the tarball kept" test -f "$kept/dist/pill-v0.1.1-redpill.2-linux-x86_64.tar.gz"
+  holds "  ... nothing that was signed" sh -c '[ -d "$1" ] && [ -z "$(ls "$1" | grep -E "^(SHA256SUMS|manifest\.json|node-manifest\.json)")" ]' _ "$kept/dist"
+  : >"$log"
+  exits "  ... that run ships them" 0 cg FAKE_GATE_SCOPE=all PILL_HARNESS_SMOKE_GIT="$cg_repo" -- --dist "$kept/dist" --commit "$cg_sha" --connect-gate "$kept/gate.json"
+  says "  ... published" "$log" "PUBLISHED publish v0.1.1-redpill.2 --dist"
+  says_not "  ... nothing built again" "$log" "home-rust new"
+done
 
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

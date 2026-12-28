@@ -20,6 +20,9 @@
 //!   ([`HEAVY`]: Blender's headless session) to being found
 //!   ([`background_op`]). The member's own `Test connection` still runs
 //!   the whole test.
+//!   The one thing a node does after it: a helper's shared service left
+//!   from before an update is started again, where no session is open in it
+//!   (the node's `integrations::helper_service`).
 //! - **When.** A local tool (CLI, a machine's permission, a browser
 //!   session, a QR link, an extension) every [`LOCAL_EVERY`]; a server
 //!   (stdio or hosted MCP, OAuth, a site) every [`SERVER_EVERY`]; one found

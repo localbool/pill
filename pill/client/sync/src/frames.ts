@@ -783,6 +783,16 @@ export interface HealthFrame { t: "health"; row: Row }
  */
 export interface SignInLink { t: "sign_in_link"; account: string; link: string; code?: string }
 /**
+ * An open thread's turn failed on an account its person must verify (`pill_proto::verification`): the address to do it
+ * at carries a one-time sign-in, so it is only for a thread this client has open, never kept, and offered until
+ * `expires_at`. `credentials_cleared`: the harness is signed out too.
+ */
+export interface VerificationRequiredFrame {
+  t: "verification_required"; thread: string; harness: string; reason: string; verification_url: string; credentials_cleared?: boolean; expires_at: Millis;
+}
+/** An open thread's verification stands no longer: a turn of it completed, or the account was signed in again. */
+export interface VerificationClearedFrame { t: "verification_cleared"; thread: string }
+/**
  * How the catchers of a sign-in's return stand (`OauthCaptureSaid`): `none`, `starting`, `listening`, `port_in_use`,
  * `unavailable` or `caught`; open, for a newer hub's.
  */
@@ -1140,7 +1150,7 @@ export interface Unknown { t: "unknown" }
 export type HubFrame =
   | Welcome | Rows | CaughtUp | Behind | Done | Refused | Pieces | OnePiece | Warm | DetailReply | Got | FilesGot | PageRead | PictureRead | SettingsGot
   | Failed
-  | Pong | Bye | HealthFrame | SignInLink | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | DeliverablesChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
+  | Pong | Bye | HealthFrame | SignInLink | VerificationRequiredFrame | VerificationClearedFrame | OauthCapture | FoundGot | ChangesGot | SinceSeenGot | ChannelSentGot | BoardGot | BoardFrame | BoardGap | BoardChanged | DeliverablesChanged | ProvidersGot | Paired | PairWaiting | SecretIntakeReply | ReadGot
   | UsageDashboardGot | UsageTickFrame | UsageSettingsGot | DictationResultGot | DictationStatusGot | HarnessSignInGot | HarnessUpdatesGot | CuaPipFrame | LiveScreenHeldFrame | IntegrationPipFrame | IntegrationSessionFramesGot | IntegrationSessionLiveUrlFrame | NotifyFrame | NotifyDismissFrame | SidebarPageStoreChanged | ViewContractChanged | SidebarPageAuthGot | SidebarPageAuthChanged | PageGot
   | TerminalOpenedGot | TerminalListedGot | TerminalSubscribedGot | TerminalStatusGot | TerminalAckGot | TerminalEventFrame | TerminalClipboardGot | Unknown;
 
@@ -1192,6 +1202,8 @@ export const HUB_FIELDS: Readonly<Record<Exclude<HubFrame["t"], "unknown">, read
   bye: ["why", "reason", "to"],
   health: ["row"],
   sign_in_link: ["account", "link", "code"],
+  verification_required: ["thread", "harness", "reason", "verification_url", "credentials_cleared", "expires_at"],
+  verification_cleared: ["thread"],
   oauth_capture: ["account", "flow_id", "state", "port"],
   found: ["req", "found"],
   changes: ["req", "thread", "branch", "files", "additions", "deletions", "truncated", "notes"],

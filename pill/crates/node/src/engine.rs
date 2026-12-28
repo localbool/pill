@@ -218,6 +218,18 @@ pub trait RunHook: Send + Sync + 'static {
     /// opened before then (an HTTP tool session, HC-2A) can end with them.
     /// One a process started after `since` opened is not theirs.
     fn processes_ended(&self, _chat: &str, _since: std::time::Instant) {}
+
+    /// `chat`'s turn fails on an account its person must verify, said right
+    /// before its end, as its process still stands. The address in it is a
+    /// one-time sign-in: never written, logged or kept. Never waits on the
+    /// hub.
+    fn verification_action(&self, _chat: &str, _action: &zeron_proto::VerificationAction) {}
+
+    /// Whether such an account is one whose person may be asked: read as the
+    /// run says it, from memory alone.
+    fn may_ask_to_verify(&self, _chat: &str) -> bool {
+        false
+    }
 }
 
 /// A run one thread's agent wants to start in another thread.
@@ -490,6 +502,10 @@ impl Engine {
             // The engine's updates are of the harness itself, never of the
             // launcher its variable names on Windows.
             behind_launcher: Some(crate::vm::exec::behind_launcher),
+            // Pill shows no local previews (a sandbox's are asked for by
+            // name), and looking for them sends every port an agent opens a
+            // `HEAD /` it may not survive.
+            disable_previews: true,
         };
         let auth = zeron_engine::Engine::build_auth(&config).await;
         let scope = zeron_engine::Engine::initial_workspace_scope(&auth);
@@ -1739,6 +1755,18 @@ impl RunEnvironment for Hooked {
         // Read from the node's store and settings: never on the runtime's own threads.
         tokio::task::spawn_blocking(move || hook.run_fingerprint(&harness, chat.as_deref())).await.ok().flatten()
     }
+
+    fn verification_action(&self, chat_id: &str, action: &zeron_proto::VerificationAction) {
+        // Asked now, while the process it is said of is the thread's.
+        if !self.hook.may_ask_to_verify(chat_id) {
+            return;
+        }
+        let (hook, chat, action) = (self.hook.clone(), chat_id.to_owned(), action.clone());
+        // Whose chat it is, is read from the node's store: never on the
+        // runtime's own threads. Not waited for: the turn's end is not held
+        // back for it.
+        tokio::task::spawn_blocking(move || hook.verification_action(&chat, &action));
+    }
 }
 
 impl Hooked {
@@ -2434,6 +2462,61 @@ mod tests {
         let (dir, engine) = started_on(Some(0)).await;
         let engine = engine.expect("the engine starts");
         answers_on_its_port(&dir.0, &engine).await;
+        engine.shutdown().await;
+    }
+
+    /// A port a thread's agent opened is never connected to: whatever it
+    /// speaks, the node has nothing to ask it. (The engine's own test,
+    /// `with_previews_off_no_agents_port_is_ever_connected_to`, has the same
+    /// listener found by an engine with previews on.)
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_port_a_threads_agent_opens_is_ever_connected_to() {
+        use std::io::BufRead as _;
+
+        struct Kill(std::process::Child);
+        impl Drop for Kill {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        const SERVER: &str = "import socket
+s = socket.create_server(('127.0.0.1', 0))
+print('listening', flush=True)
+s.accept()
+print('accepted', flush=True)";
+
+        let (dir, engine) = started_on(Some(0)).await;
+        let engine = engine.expect("the engine starts");
+        let core = engine.runtime.core();
+        let chat = format!("unasked-{}", uuid::Uuid::new_v4());
+        core.workspace.create_chat(&chat, None, Some(&core.device_id), None, Some(dir.0.to_string_lossy().into_owned())).unwrap();
+
+        // In a process of its own, marked as the chat's agent's is.
+        let mut child = std::process::Command::new("python3")
+            .args(["-c", SERVER])
+            .current_dir(&dir.0)
+            .env(zeron_proto::ORIGIN_ENV, zeron_proto::chat_origin(&chat))
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let _agent = Kill(child);
+        assert_eq!(said.next().unwrap().unwrap(), "listening");
+        let (heard, accepted) = std::sync::mpsc::channel();
+        std::thread::spawn(move || heard.send(said.next()));
+
+        // A chat that changes is what would have discovery look again; then
+        // longer than its cadence (2 s).
+        core.previews.rescan();
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert!(matches!(accepted.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "something connected to an agent's port");
+        assert!(core.previews.catalog().snapshot().services.is_empty());
+        // The preview proxy and discovery start with the engine's links to
+        // other devices: without those, neither runs.
+        let unavailable = core.previews.open_peer_stream("peer", "service").await.err().expect("no device links");
+        assert!(unavailable.to_string().contains("aren't available"), "{unavailable:#}");
         engine.shutdown().await;
     }
 

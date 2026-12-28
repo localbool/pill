@@ -2303,12 +2303,22 @@ pub fn in_use_refusal(sandbox: &str, active: &[Job]) -> Option<String> {
 /// the job leaves any `job-ended:` message still waiting in its queue (the
 /// message goes when no other job is left in it). A job not ended yet is
 /// left as it is: reading it while it runs never stops its end's wake.
+/// Named with the turn whose call answered it (`turn`: an `op_wait`,
+/// `op_cancel` or a `job_start` that waited), it is skipped, nothing let
+/// go, once that turn no longer runs: a wait its node let go never takes
+/// the end from the thread. Left out (`job_output`), unchecked.
 pub(crate) fn observed(ctx: &mut Ctx, a: &JobObserved) -> R<Output> {
     let Some(mut job) = ctx.get::<Job>(a.job.as_str())? else {
         return Ok(Output::Skipped { reason: "no such job".into() });
     };
     if !job.state.ended() {
         return Ok(Output::Skipped { reason: "the job has not ended".into() });
+    }
+    if let Some(turn) = &a.turn {
+        let running = ctx.get::<Thread>(a.thread.as_str())?.is_some_and(|row| row.state == ThreadState::Running && row.turn.as_ref() == Some(turn));
+        if !running {
+            return Ok(Output::Skipped { reason: "calling turn is no longer running".into() });
+        }
     }
     let fresh = !job.notified_threads.contains(&a.thread);
     if fresh {

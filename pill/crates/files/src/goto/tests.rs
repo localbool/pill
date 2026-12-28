@@ -196,6 +196,109 @@ fn a_threads_folder_is_found_tagged_with_its_thread_and_fresh_within_seconds() {
 }
 
 #[test]
+fn changes_the_watcher_lost_are_found_with_no_path_named() {
+    let home = scratch("lost-home", line!());
+    let threads = scratch("lost-threads", line!());
+    write(&home.join("notes.md"), "n");
+    write(&threads.join(A).join("report.md"), "r");
+    let index = index_of(&home, Some(&threads), 10_000);
+    // Watched: looked at again on a timer only once a minute, so what is
+    // found sooner was found because it was marked.
+    index.set_watched(vec![threads.clone()]);
+    ask(&index, "");
+    assert!(index.settle(Duration::from_secs(10)));
+    write(&threads.join(A).join("lost-note.md"), "n");
+    let marked = Instant::now();
+    index.mark_lost(None);
+    let until = marked + Duration::from_secs(10);
+    while named_for(&ask(&index, "lost-note"), "lost-note").is_empty() {
+        assert!(Instant::now() < until, "the lost change is found");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&threads);
+}
+
+/// The roots marked to be walked again by `mark`, by path, each unmarked
+/// after. No planner goes (nothing was asked), so nothing else marks one.
+fn marked(index: &QuickIndex, mark: impl FnOnce(&QuickIndex)) -> Vec<String> {
+    mark(index);
+    let mut state = index.shared.state();
+    let mut out: Vec<String> = state.slots.iter_mut().filter_map(|slot| std::mem::take(&mut slot.dirty).then(|| slot.root.path.to_string_lossy().into_owned())).collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_rescan_marks_only_watched_roots_at_under_or_around_its_folder() {
+    let home = scratch("rescan-home", line!());
+    let index = index_of(&home, Some(Path::new("/m/data/threads")), 10_000);
+    let root = |kind: RootKind, path: &str| Root { kind, path: PathBuf::from(path), volume_id: None };
+    for root in [
+        root(RootKind::Home, "/m"),
+        root(RootKind::Volume, "/drive"),
+        root(RootKind::Cloud, "/m/work/app/cloud"),
+        root(RootKind::Place, "/m/work/app"),
+        root(RootKind::Place, "/m/work/site"),
+        // Named, but its watch could not start: on its own timer.
+        root(RootKind::Place, "/m/unwatched"),
+        root(RootKind::Threads, "/m/data/threads"),
+    ] {
+        index.install(root, &[]);
+    }
+    index.set_watched(["/m/work/app", "/m/work/site", "/m/data/threads"].map(PathBuf::from).to_vec());
+    let lost = |under: Option<&str>| marked(&index, |index| index.mark_lost(under.map(Path::new)));
+    let all = vec!["/m/data/threads", "/m/work/app", "/m/work/site"];
+    // Nowhere named: every watched root, never Home, a drive or a cloud folder.
+    assert_eq!(lost(None), all);
+    // A folder above: the watched roots under it.
+    assert_eq!(lost(Some("/")), all);
+    assert_eq!(lost(Some("/m")), all);
+    assert_eq!(lost(Some("/m/work")), vec!["/m/work/app", "/m/work/site"]);
+    // A root, or a folder in one: that one alone.
+    assert_eq!(lost(Some("/m/work/app")), vec!["/m/work/app"]);
+    assert_eq!(lost(Some("/m/work/app/src")), vec!["/m/work/app"]);
+    // Folders never walked into: nothing in them is indexed.
+    for pruned in ["/m/work/app/target", "/m/work/app/target/debug/deps", "/m/work/site/node_modules/pkg", "/m/work/app/.git"] {
+        assert!(lost(Some(pruned)).is_empty(), "{pruned}");
+    }
+    // Where nothing is watched, or a name that only starts the same.
+    for elsewhere in ["/m/notes", "/drive/x", "/m/unwatched/x", "/m/work/application", "/m/work/app/cloud/x"] {
+        assert!(lost(Some(elsewhere)).is_empty(), "{elsewhere}");
+    }
+    // Nothing marked wakes nothing.
+    let nudged = index.shared.state().nudged;
+    index.mark_lost(Some(Path::new("/m/work/app/target")));
+    assert_eq!(index.shared.state().nudged, nudged);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn a_rescan_in_one_threads_folder_looks_at_that_thread_alone() {
+    const B: &str = "thr_01JD0000000000000000000002";
+    let home = scratch("rescan-threads-home", line!());
+    let threads = scratch("rescan-threads", line!());
+    write(&threads.join(A).join("one.md"), "1");
+    write(&threads.join(B).join("one.md"), "1");
+    let index = index_of(&home, Some(&threads), 10_000);
+    let cache = index.shared.threads.clone().unwrap();
+    index.install(Root { kind: RootKind::Threads, path: threads.clone(), volume_id: None }, &[]);
+    index.set_watched(vec![threads.clone()]);
+    let held = |thread: &str| cache.scan(thread, 100).unwrap().entries.len();
+    assert_eq!((held(A), held(B)), (1, 1));
+    write(&threads.join(A).join("two.md"), "2");
+    write(&threads.join(B).join("two.md"), "2");
+    // Watched: each look stands until the watcher says otherwise.
+    assert_eq!((held(A), held(B)), (1, 1));
+    index.mark_lost(Some(&threads.join(A)));
+    assert_eq!((held(A), held(B)), (2, 1), "its thread alone");
+    index.mark_lost(Some(&threads));
+    assert_eq!((held(A), held(B)), (2, 2), "every thread");
+    let _ = std::fs::remove_dir_all(&home);
+    let _ = std::fs::remove_dir_all(&threads);
+}
+
+#[test]
 fn a_project_folder_named_is_indexed_on_its_own_and_left_out_of_homes_walk() {
     let home = scratch("place-home", line!());
     let outside = scratch("place", line!());

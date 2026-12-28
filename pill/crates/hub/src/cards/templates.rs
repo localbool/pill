@@ -1039,7 +1039,7 @@ fn t_list(cx: &Ctx) -> Result<Out, String> {
         kicker: cx.title.to_owned(),
         big: format!("{big} {sub}"),
         line: next.map(|t| format!("Next: {t}")).unwrap_or_else(|| first.join(" · ")),
-        progress: check.then(|| n_done as f64 / n as f64),
+        progress: check.then_some(n_done as f64 / n as f64),
         ..Og::default()
     };
     Ok(Out { body, meta, og })

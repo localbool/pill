@@ -23,6 +23,9 @@ import { useWarmTop } from "../hive/warmTop";
 import { cancelWarmIntent, hubConfig, send, status, the, useHealth, useList, useOtherItemCount, usePage, usePicks, useRow, useRows, warm, warmIntent } from "../sync";
 import type { PageHandle } from "../sync";
 import { terminalOffered } from "../terminal/offered";
+import { askReuse, projectTerminalPlace, resolveProjectTerminalTarget } from "../terminal/projectTarget";
+import { sessionsSure } from "../terminal/sessions";
+import { nodeOnline } from "../files/online";
 import { useMoreKept } from "./moreKept";
 import { foldCount } from "../paging";
 import { sendSaid } from "./sendSaid";
@@ -2721,6 +2724,14 @@ function OutcomePager(props: { left: number; limit: number; total: number; fewer
 
 function ProjectHead(props: { project: Row }): JSX.Element {
   const id = () => str(props.project.id);
+  const health = useHealth();
+  /** On the machine and in the folder the project's work runs in, in the terminal already open there if there is one. */
+  const terminal = () => {
+    const places = health()?.places as Row[] | undefined;
+    const to = resolveProjectTerminalTarget(props.project, (node) => nodeOnline({ id: node }, places), place().screen.kind === "terminal" ? sessionsSure() : []);
+    askReuse(to);
+    go(projectTerminalPlace(to));
+  };
   const act = (value: string) => {
     if (value === "overview") go({ project: id(), screen: { kind: "none" } });
     if (value === "deliverables") go({ project: id(), screen: { kind: "deliverables" } });
@@ -2728,6 +2739,7 @@ function ProjectHead(props: { project: Row }): JSX.Element {
     if (value === "board") go({ project: id(), screen: { kind: "board" } });
     if (value === "agent-discussions") go({ project: id(), screen: { kind: "agent-discussions" } });
     if (value === "settings") go(settingsAt("projects", id()));
+    if (value === "terminal") terminal();
     if (value === "pause" || value === "stop") setStopping(value);
   };
   const [stopping, setStopping] = createSignal<"pause" | "stop" | null>(null);
@@ -2764,6 +2776,12 @@ function ProjectHead(props: { project: Row }): JSX.Element {
           <MenuItem class="mi" value="board">
             {t("common.messageBoard")}
           </MenuItem>
+          {/* A shell where the project's work runs: on every frame, a phone's too. */}
+          <Show when={terminalOffered()}>
+            <MenuItem class="mi" value="terminal">
+              {t("common.terminal")}
+            </MenuItem>
+          </Show>
           <MenuItem class="mi sep" value="pause">
             {t("common.pause")}
           </MenuItem>

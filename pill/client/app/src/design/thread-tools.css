@@ -89,6 +89,39 @@
 .th .tfail-o{margin:0;padding:8px 10px;border-radius:8px;background:var(--panel);color:var(--text);font:var(--t-code);white-space:pre-wrap;overflow-wrap:anywhere;max-height:12lh;overflow-y:auto;overscroll-behavior-y:auto}
 .phn .th .tfail-d>summary{min-height:44px;padding-block:12px}
 @media (pointer:coarse){.th .tfail-d>summary{min-height:44px;padding-block:12px}}
+/* Its way out, where the thread has no composer to say it over (an account to verify). */
+.th .tfail-a{display:flex;flex-wrap:wrap;gap:8px;min-width:0;padding-block:6px 2px}
+.th .tfail-a>.u-btn{border-radius:var(--u-r-pill,999px);max-width:100%;text-decoration:none}
+@media (pointer:coarse){.th .tfail-a>.u-btn{min-height:44px}}
+.phn .th .tfail-a>.u-btn{min-height:44px}
+
+/* An account to verify, over the composer (VerificationCard.tsx): one soft container on the composer's own tone, no line
+   round it, its controls pills, as a thread with no model is said (composer-model.css). Its words with Dismiss on their
+   first line, its actions under them; from 640px of pane, all on one row, Dismiss last. --_x is Dismiss's box: it hangs
+   out of the title's 20px line, so it never makes a one-line title stand lower than a two-line one. */
+.th .th-verify{--_x:32px;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"w x" "a a";align-items:start;column-gap:8px;margin:0;padding-block:12px;padding-inline:16px 8px;border-radius:var(--u-r-window,16px);background:var(--u-panel,var(--panel));color:var(--text)}
+.th .th-verify-w{grid-area:w;display:grid;gap:2px;min-width:0}
+.th .th-verify-w>b{font:var(--t-name);color:var(--text)}
+.th .th-verify-w>p{margin:0;font:var(--t-ui);color:var(--text-2);overflow-wrap:anywhere;text-wrap:pretty}
+.th .th-verify-w>p[data-bad]{color:var(--fault)}
+.th .th-verify-w>p:empty{display:none}
+.th .th-verify-a{grid-area:a;display:flex;flex-wrap:wrap;gap:8px;min-width:0;margin-block-start:12px;padding-inline-end:8px}
+.th .th-verify-a:empty{display:none}
+.th .th-verify-a>.u-btn{border-radius:var(--u-r-pill,999px);max-width:100%;text-decoration:none}
+.th .th-verify-x{grid-area:x;width:var(--_x);height:var(--_x);margin-block:calc((20px - var(--_x)) / 2);border-radius:var(--u-r-pill,999px);color:var(--text-2)}
+@media (hover:hover),(any-hover:hover) and (any-pointer:fine){.th .th-verify-x:hover{background-color:var(--u-step);color:var(--text)}}
+.th[data-pw~="ge640"] .th-verify{grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:"w a x";align-items:center;padding-block:10px}
+.th[data-pw~="ge640"] .th-verify-a{margin-block-start:0;padding-inline-end:0}
+.th[data-pw~="ge640"] .th-verify-x{margin-block:0}
+@media (pointer:coarse){
+  .th .th-verify{--_x:44px}
+  .th .th-verify-a>.u-btn{min-height:44px}
+  .app.r27:not(.phn) .th .th-verify{padding-inline-start:20px} /* on the composer's own words, 20px in under a finger */
+}
+/* A phone's actions share the row evenly, and each takes a row of its own only where its words need it. */
+.phn .th .th-verify{--_x:44px}
+.phn .th .th-verify-a>.u-btn{flex:1 1 0;min-width:fit-content;min-height:44px}
+.phn .th .th-verify-x{margin-inline-end:-4px}
 
 /* A subagent of the harness's own: one quiet line, its task in weight, what it does now after it. */
 .th .sab{justify-items:stretch}

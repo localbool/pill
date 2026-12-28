@@ -288,6 +288,7 @@ impl LastTextRun {
             | AgentEvent::ContextUsage { .. }
             | AgentEvent::PlanUsage { .. }
             | AgentEvent::AvailableCommands { .. }
+            | AgentEvent::VerificationAction(_)
             | AgentEvent::Subagent { .. } => {}
             // A tool call or result: the run is closed, and the
             // next text starts a new one. Its text is kept until then, so
