@@ -2011,6 +2011,29 @@ fn a_chat_another_thread_is_at_work_in_is_not_owed() {
     assert!(!fake.has_pictures(&chat));
 }
 
+/// A thread purged once it has left a chat has no claim to it any more: one
+/// that runs there after that has its own pictures taken by its own purge,
+/// not left for the first, which is never purged again.
+#[test]
+fn a_chat_left_and_purged_is_the_next_threads_alone() {
+    let fake = Fake::new("left-and-purged");
+    let mut ids = IdGen::new();
+    let (first, next) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    let chat = uuid::Uuid::new_v4().to_string();
+    for runs_in in [&chat, &uuid::Uuid::new_v4().to_string()] {
+        assert!(fake.store.set_thread_chat_at(&first.thread, runs_in, 0).unwrap());
+    }
+    assert!(fake.store.chats_of_thread(&first.thread).unwrap().contains(&chat) && !fake.store.has_thread_or_slot_chat(&chat).unwrap(), "left");
+    fake.pictures(&chat, 1, 1);
+    assert_eq!(taken(&fake, &first).images, 1);
+
+    slot(&fake, &next.thread, "a", &chat, "idle");
+    fake.pictures(&chat, 2, 20);
+    let swept = taken(&fake, &next);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (2, 0, 0));
+    assert!(!fake.has_pictures(&chat));
+}
+
 /// Two threads owe a chat one of them still runs in: the other's debt, let go
 /// in the same look, does not keep the pictures from going.
 #[test]
@@ -2735,51 +2758,87 @@ async fn a_rotation_and_a_removal_that_leave_pictures_start_a_watcher() {
     }
 }
 
-/// A thread is removed as the hub asks for it while a chat it has left is
-/// still at work: the pictures there are go at once, and one stored after
-/// that goes by the watcher the removal started, once the chat is idle.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_removal_with_a_chat_at_work_ends_with_its_watcher_taking_the_rest() {
-    use crate::node::test_node::{Place, run_up};
+/// A picture of one pixel, stored for `chat` as one its agent showed.
+fn shown_picture(node: &Node, chat: &str, id: &str) -> PathBuf {
     use base64::Engine as _;
-    use pill_proto::wire::{ArchiveThread, HubFrame};
-    use zeron_engine::uploads::shown_image_id;
-    let place = Place::new("removed-at-work");
-    let node = place.node().await;
-    let row = place.thread(node.store(), "removed", None);
-    let chat = &row.chat;
-    run_up(&node, &row).await;
-    assert!(node.store().set_thread_chat_at(&row.thread, &uuid::Uuid::new_v4().to_string(), 0).unwrap(), "it goes on in another chat");
-    let uploads = zeron_engine::Uploads::from_root(&node.engine.journals_dir().parent().unwrap().join("uploads"));
-    // One pixel.
     let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==").unwrap();
-    let store_one = |id: &str| PathBuf::from(uploads.store_shown_image(&shown_image_id(chat, id), "1.png", &png).unwrap().path);
-    let before = store_one("before");
-    assert!(before.exists());
+    let uploads = zeron_engine::Uploads::from_root(&node.engine.journals_dir().parent().unwrap().join("uploads"));
+    let path = PathBuf::from(uploads.store_shown_image(&zeron_engine::uploads::shown_image_id(chat, id), "1.png", &png).unwrap().path);
+    assert!(path.exists());
+    path
+}
 
-    let frame = HubFrame::ArchiveThread(ArchiveThread { id: "remove".into(), thread: row.thread.clone(), remove: true });
-    let raw = serde_json::to_string(&frame).unwrap();
-    crate::drive::apply(&node, frame, raw).await;
-    let watched = || images_deferred().contains_key(&row.thread);
-    assert!(node.store().thread(&row.thread).unwrap().is_none(), "removed");
-    assert!(node.engine.has_process(chat), "the chat it left is at work still");
-    assert!(!before.exists(), "taken all the same");
-    assert_eq!(node.store().images_owed(None).unwrap(), [(row.thread.clone(), chat.clone())]);
-    assert!(watched());
-
-    let after = store_one("after");
-    node.engine.end_processes(chat).await.unwrap();
-    assert!(after.exists() && !node.engine.has_process(chat));
-    // Nothing but the watcher is left to take it.
-    tokio::time::timeout(3 * DEFER_LOOK_EVERY, async {
-        while watched() {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+/// Waits for `thread`'s watcher ([`defer_images`]) to end by itself.
+async fn unwatched(thread: &ThreadId) {
+    tokio::time::timeout(DEFER_LOOK_EVERY, async {
+        while images_deferred().contains_key(thread) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("its watcher ends once nothing is owed");
+}
+
+/// A thread is removed as the hub asks for it while a chat it has left is
+/// still at work: the pictures there are go at once, and one stored after
+/// that goes by the watcher the removal started, once the chat is idle (its
+/// run is ended by the engine, as the chat is deleted).
+///
+/// On one thread: the watcher begins, and the engine goes on, only as the
+/// test waits.
+#[tokio::test]
+async fn a_removal_with_a_chat_at_work_ends_with_its_watcher_taking_the_rest() {
+    use crate::node::test_node::{Place, run_up};
+    use pill_proto::wire::{ArchiveThread, HubFrame};
+    let place = Place::new("removed-at-work");
+    let node = place.node().await;
+    // As a node that is up: the engine takes no picture of a thread's chat.
+    keep_threads_pictures(&node);
+    let row = place.thread(node.store(), "removed", None);
+    let chat = &row.chat;
+    run_up(&node, &row).await;
+    assert!(node.store().set_thread_chat_at(&row.thread, &uuid::Uuid::new_v4().to_string(), 0).unwrap(), "it goes on in another chat");
+    let before = shown_picture(&node, chat, "before");
+    assert!(node.engine.has_process(chat), "the chat it left is at work still");
+
+    let frame = HubFrame::ArchiveThread(ArchiveThread { id: "remove".into(), thread: row.thread.clone(), remove: true });
+    let raw = serde_json::to_string(&frame).unwrap();
+    crate::drive::apply(&node, frame, raw).await;
+    // Nothing is waited for from here until `after` is stored.
+    assert!(node.store().thread(&row.thread).unwrap().is_none(), "removed");
+    assert!(!before.exists(), "taken all the same");
+    assert_eq!(node.store().images_owed(None).unwrap(), [(row.thread.clone(), chat.clone())], "it was at work");
+    assert!(images_deferred().contains_key(&row.thread));
+    let after = shown_picture(&node, chat, "after");
+
+    // Nothing but the watcher is left to take it.
+    unwatched(&row.thread).await;
+    assert!(!node.engine.has_process(chat), "its run ended with the chat");
     assert!(!after.exists(), "stored since the removal, gone with the chat's end");
     assert!(node.store().images_owed(None).unwrap().is_empty() && !node.store().names_chat(chat).unwrap());
+    node.engine.shutdown().await;
+}
+
+/// The watcher of a thread that goes on leaves its owed pictures for as long
+/// as their chat is at work, however often it looks, and takes them after.
+#[tokio::test]
+async fn a_watcher_leaves_a_chat_at_work_until_it_is_done() {
+    use crate::node::test_node::{Place, run_up};
+    let place = Place::new("watched-at-work");
+    let node = place.node().await;
+    keep_threads_pictures(&node);
+    let row = place.thread(node.store(), "watched", None);
+    run_up(&node, &row).await;
+    let picture = shown_picture(&node, &row.chat, "owed");
+    node.store().owe_images(&row.thread, &row.chat).unwrap();
+    defer_owed_images(&node, &row.thread);
+    tokio::time::sleep(5 * IMAGES_LOOK_EVERY).await;
+    assert!(node.engine.has_process(&row.chat));
+    assert!(picture.exists() && images_deferred().contains_key(&row.thread), "left, and watched still");
+
+    node.engine.end_processes(&row.chat).await.unwrap();
+    unwatched(&row.thread).await;
+    assert!(!picture.exists() && node.store().images_owed(None).unwrap().is_empty());
     node.engine.shutdown().await;
 }
 

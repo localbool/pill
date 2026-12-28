@@ -4522,7 +4522,7 @@ pub(crate) fn defer_owed_images(node: &Arc<Node>, thread: &ThreadId) {
 }
 
 /// Tries again at `thread`'s owed pictures until none is left to try, every
-/// [`DEFER_LOOK_EVERY`] while a chat of its is at work, after a [`Backoff`]
+/// [`IMAGES_LOOK_EVERY`] while a chat of its is at work, after a [`Backoff`]
 /// when a try fails, for at most [`DEFER_FOR`]: one watcher a thread. What is
 /// left then (or by the node stopping) is each sweep's
 /// ([`sweep_with_mode`]).
@@ -4536,7 +4536,7 @@ fn defer_images(node: &Arc<Node>, thread: &ThreadId) {
     tokio::spawn(async move {
         let until = tokio::time::Instant::now() + DEFER_FOR;
         let mut backoff = Backoff::default();
-        let mut wait = DEFER_LOOK_EVERY;
+        let mut wait = IMAGES_LOOK_EVERY;
         loop {
             tokio::time::sleep(wait).await;
             if let Some(again) = images_deferred().get_mut(&thread) {
@@ -4561,7 +4561,7 @@ fn defer_images(node: &Arc<Node>, thread: &ThreadId) {
                 backoff.wait()
             } else {
                 backoff.reset();
-                DEFER_LOOK_EVERY
+                IMAGES_LOOK_EVERY
             };
         }
     });
@@ -4759,6 +4759,9 @@ const DEFER_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often a deferred purge looks again whatever the engine says: a
 /// background shell's end, say, wakes no watcher of its state.
 const DEFER_LOOK_EVERY: Duration = Duration::from_secs(30);
+/// How often a thread's owed pictures are tried again ([`defer_images`]):
+/// [`DEFER_LOOK_EVERY`], but soon in this crate's tests, which wait for it.
+const IMAGES_LOOK_EVERY: Duration = if cfg!(test) { Duration::from_millis(100) } else { DEFER_LOOK_EVERY };
 /// How long a purge waits for its thread's line of orders
 /// ([`crate::drive::purge_on_line`]) before it is answered deferred: the
 /// hub waits a minute at most for the answer to the whole of

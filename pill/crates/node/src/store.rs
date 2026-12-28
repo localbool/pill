@@ -641,8 +641,9 @@ CREATE TABLE IF NOT EXISTS thread_harness_sessions (
     PRIMARY KEY (thread_id, slot_id)
 );
 -- Every engine chat a thread has run in, its slots' too, those it has left
--- since as well (a slot's row names only its chat now): what the pictures
--- the engine stored are found by as the thread is purged or removed.
+-- since as well (a slot's row names only its chat now), until a purge has
+-- taken what is kept of one it has left: what the pictures the engine stored
+-- are found by as the thread is purged or removed.
 -- `images_owed`: a purge could not take the chat's pictures (it was at
 -- work, or a step failed), and they are to go yet; such a row outlives its
 -- thread's removal. Only added to: a binary from before never reads it.
@@ -2714,7 +2715,9 @@ impl Store {
         Ok(self.has_thread_or_slot_chat(chat)? || self.db().query_row("SELECT EXISTS(SELECT 1 FROM thread_chats WHERE chat_id = ?1)", [chat], |row| row.get(0))?)
     }
 
-    /// Every engine chat `thread` has run in, those it has left included.
+    /// Every engine chat `thread` has run in, those it has left included
+    /// until they are purged ([`Store::images_purged`]) or left to another
+    /// thread ([`Store::leave_images_to_others`]).
     pub fn chats_of_thread(&self, thread: &ThreadId) -> anyhow::Result<Vec<String>> {
         let db = self.db();
         let mut statement = db.prepare_cached("SELECT chat_id FROM thread_chats WHERE thread_id = ?1 ORDER BY chat_id")?;
@@ -2778,26 +2781,26 @@ impl Store {
     }
 
     /// All that was to go of `thread`'s chat `chat` is gone, its pictures
-    /// last: owed no longer, and with the thread gone too, nothing more is
-    /// kept of the chat.
+    /// last: owed no longer, and unless it runs there still (it may store
+    /// more), nothing more is kept of the chat for it
+    /// ([`Store::owe_nothing`]).
     pub fn images_purged(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
-        let mut db = self.db();
-        let tx = db.transaction()?;
-        tx.execute("UPDATE thread_chats SET images_owed = 0 WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed != 0", [thread.as_str(), chat])?;
-        tx.execute(
-            "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2 AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1)",
-            [thread.as_str(), chat],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.owe_nothing(thread, chat)
     }
 
     /// The pictures of `chat` are another thread's to take
     /// ([`Store::other_thread_uses_chat`]), not `thread`'s: it owes them no
-    /// longer, nor its doc and journal. Unless it runs there still, nothing
-    /// more is kept of the chat for it: its row, owed nothing, would be a
-    /// claim of its own again, and keep the pictures from the other.
+    /// longer, nor its doc and journal, and unless it runs there still,
+    /// nothing more is kept of the chat for it ([`Store::owe_nothing`]).
     pub fn leave_images_to_others(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        self.owe_nothing(thread, chat)
+    }
+
+    /// `thread` owes nothing of `chat` any more. Its row goes too unless it
+    /// runs there still, in its own chat or a slot's: owed nothing, the row
+    /// would be a claim of its own again, and keep the pictures from another
+    /// thread's purge ([`Store::other_thread_uses_chat`]).
+    fn owe_nothing(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
         tx.execute(
@@ -5633,7 +5636,9 @@ mod tests {
         assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-1"], "it runs there still");
 
         // Every chat it ran in, one of them its pictures alone; no other
-        // thread's.
+        // thread's. A slot of its runs in the second, so its row stays once
+        // purged.
+        store.note_slot_turn(thread, "fg:codex", "codex", "c-2", "/w", "f", "i", 1).unwrap();
         store.owe_images(thread, "c-2").unwrap();
         store.images_purged(thread, "c-2").unwrap();
         store.owe_thread_purge(thread, Some("c-1")).unwrap();
@@ -5682,6 +5687,38 @@ mod tests {
         assert!(!store.chat_is_owed("c-1").unwrap() && !store.chat_is_owed("none").unwrap());
         store.owe_images(&made.thread, "c-1").unwrap();
         assert!(store.chat_is_owed("c-1").unwrap() && !store.chat_is_owed("c-2").unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Pictures purged forget the chat for a living thread that has left it,
+    /// owing or not, so it is no claim against one that runs there later;
+    /// one that runs there still, in its own chat or a slot's, keeps it.
+    #[test]
+    fn pictures_purged_leave_no_claim_of_a_thread_gone_from_the_chat() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut ids) };
+        let other = ThreadRow { chat: "o-1".into(), ..row(&mut ids) };
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        let thread = &made.thread;
+        assert!(store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        assert!(store.set_thread_chat_at(thread, "c-3", 0).unwrap());
+        store.note_slot_turn(thread, "fg:codex", "codex", "c-4", "/w", "f", "i", 1).unwrap();
+        for chat in ["c-1", "c-3", "c-4"] {
+            store.owe_images(thread, chat).unwrap();
+        }
+        for chat in ["c-1", "c-2", "c-3", "c-4"] {
+            store.images_purged(thread, chat).unwrap();
+        }
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-3", "c-4"]);
+        assert!(store.images_owed(None).unwrap().is_empty());
+        for chat in ["c-1", "c-2"] {
+            assert!(!store.names_chat(chat).unwrap() && !store.other_thread_uses_chat(&other.thread, chat).unwrap(), "{chat}");
+        }
+        for chat in ["c-3", "c-4"] {
+            assert!(store.other_thread_uses_chat(&other.thread, chat).unwrap(), "{chat}");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
