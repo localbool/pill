@@ -23,7 +23,10 @@
 //! `<realpath(config)>.lock` (older CLIs take only that one). [`settle`] waits
 //! out a live holder before a Claude child is signalled; [`RefreshLock`] takes
 //! both locks the way the CLI does, so a login swap never interleaves with a
-//! refresh.
+//! refresh. The legacy one is beside the dir: where its parent can't be
+//! written, the CLI renews with the current one alone, and so do we; in a dir
+//! that can't be written itself it takes no lock and renews nothing
+//! (live-probed on 2.1.358).
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -154,9 +157,38 @@ fn config_dir_in(
 /// Both lock paths for `config_dir`: the current one, then the legacy one.
 pub fn lock_paths(config_dir: &Path) -> [PathBuf; 2] {
     let real = std::fs::canonicalize(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
+    [config_dir.join(LOCK_NAME), legacy_lock(real)]
+}
+
+/// The legacy lock of the dir whose real path is `real`: beside it.
+fn legacy_lock(real: PathBuf) -> PathBuf {
     let mut legacy = real.into_os_string();
     legacy.push(".lock");
-    [config_dir.join(LOCK_NAME), PathBuf::from(legacy)]
+    PathBuf::from(legacy)
+}
+
+/// Whether `err` says that a lock can't be made where it goes, whoever holds
+/// it: its folder is not this user's to write, or is on a read-only disk.
+pub fn is_unwritable(err: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{PermissionDenied, ReadOnlyFilesystem};
+    matches!(err.kind(), PermissionDenied | ReadOnlyFilesystem)
+}
+
+/// Whether two real paths lead to one dir: a bind mount gives it a second.
+fn same_dir(one: &Path, other: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let id = |dir: &Path| {
+            let found = std::fs::metadata(dir).ok()?;
+            Some((found.dev(), found.ino()))
+        };
+        one == other || id(one).is_some_and(|one| id(other) == Some(one))
+    }
+    #[cfg(not(unix))]
+    {
+        one == other
+    }
 }
 
 /// Lock age, `None` when there is no lock at `path`.
@@ -203,9 +235,11 @@ pub async fn settle(config_dir: &Path, max: Duration) -> bool {
     true
 }
 
-/// Both of Claude Code's refresh locks (of each dir asked for), held. While held no CLI refreshes
-/// (each retries until it can take the lock, then re-reads the store), so
-/// the stored login can be read and replaced as one step. Released on drop.
+/// Both of Claude Code's refresh locks (of each dir asked for), held; the
+/// current one alone where the legacy one can't be made. While held no CLI
+/// refreshes (each retries until it can take the lock, then re-reads the
+/// store), so the stored login can be read and replaced as one step. Released
+/// on drop.
 pub struct RefreshLock {
     held: Vec<PathBuf>,
     touch: Option<tokio::task::JoinHandle<()>>,
@@ -219,19 +253,24 @@ impl RefreshLock {
     }
 
     /// [`Self::acquire`] for each of `config_dirs`, as one: all of their
-    /// locks or none, within one `timeout`. A dir named twice, by a link
-    /// too, is locked once.
+    /// locks or none, within one `timeout`. A dir named twice, by a link or
+    /// a bind mount too, is locked once. One whose current lock can't be made
+    /// fails them all ([`is_unwritable`]); a legacy one that can't is left
+    /// out, as the CLI does.
     pub async fn acquire_all(config_dirs: &[&Path], timeout: Duration) -> std::io::Result<Self> {
-        let mut dirs = Vec::new();
-        let mut paths = Vec::new();
+        let mut dirs: Vec<PathBuf> = Vec::new();
         for dir in config_dirs {
             std::fs::create_dir_all(dir)?;
             let real = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
-            if !dirs.contains(&real) {
+            if !dirs.iter().any(|dir| same_dir(dir, &real)) {
                 dirs.push(real);
-                paths.extend(lock_paths(dir));
             }
         }
+        // By the real path, which a link changed meanwhile leaves as it is.
+        let locks: Vec<(PathBuf, bool)> = dirs
+            .into_iter()
+            .flat_map(|real| [(real.join(LOCK_NAME), false), (legacy_lock(real), true)])
+            .collect();
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let mut lock = Self {
@@ -239,26 +278,30 @@ impl RefreshLock {
                 touch: None,
             };
             let mut busy = false;
-            for path in &paths {
-                match try_take(path)? {
-                    true => lock.held.push(path.clone()),
-                    false => {
+            for (path, legacy) in &locks {
+                match try_take(path) {
+                    Ok(true) => lock.held.push(path.clone()),
+                    Ok(false) => {
                         busy = true;
                         break;
                     }
+                    Err(err) if *legacy && is_unwritable(&err) => {}
+                    Err(err) => return Err(err),
                 }
             }
             if !busy {
                 let held = lock.held.clone();
-                lock.touch = Some(tokio::spawn(async move {
-                    loop {
-                        tokio::time::sleep(TOUCH_EVERY).await;
-                        let now = filetime::FileTime::now();
-                        for path in &held {
-                            let _ = filetime::set_file_mtime(path, now);
+                if !held.is_empty() {
+                    lock.touch = Some(tokio::spawn(async move {
+                        loop {
+                            tokio::time::sleep(TOUCH_EVERY).await;
+                            let now = filetime::FileTime::now();
+                            for path in &held {
+                                let _ = filetime::set_file_mtime(path, now);
+                            }
                         }
-                    }
-                }));
+                    }));
+                }
                 return Ok(lock);
             }
             // Release a partial hold before waiting: never sit on one lock
@@ -276,7 +319,8 @@ impl RefreshLock {
 }
 
 /// `mkdir` the lock (proper-lockfile's primitive). `false` = a live holder
-/// has it; a dead holder's lock is removed and taken.
+/// has it; a dead holder's lock is removed and taken, and is an error where
+/// it can't be removed ([`is_unwritable`]), not a holder to wait for.
 fn try_take(path: &Path) -> std::io::Result<bool> {
     match std::fs::create_dir(path) {
         Ok(()) => Ok(true),
@@ -285,7 +329,11 @@ fn try_take(path: &Path) -> std::io::Result<bool> {
                 Some(age) if age < LIVE_WINDOW => Ok(false),
                 // Gone in between, or abandoned: take it.
                 _ => {
-                    let _ = std::fs::remove_dir_all(path);
+                    if let Err(err) = std::fs::remove_dir_all(path)
+                        && is_unwritable(&err)
+                    {
+                        return Err(err);
+                    }
                     match std::fs::create_dir(path) {
                         Ok(()) => Ok(true),
                         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
@@ -354,7 +402,68 @@ mod tests {
             RefreshLock::acquire_all(&[&link, &one], Duration::ZERO)
                 .await
                 .unwrap();
+            // As a bind mount's, two paths of one dir are told by the dir.
+            assert!(same_dir(&link, &one) && !same_dir(&one, &other));
         }
+        let none = RefreshLock::acquire_all(&[], Duration::ZERO).await.unwrap();
+        assert!(none.touch.is_none(), "nothing to keep fresh");
+    }
+
+    /// Where the legacy lock can't be made, the current one is held alone, as
+    /// the CLI does; a live legacy one is waited for all the same, and a dead
+    /// one no one can remove is not. A dir that can't be written is an error.
+    /// Root writes anywhere: it can't run this.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_lock_that_cannot_be_made_is_left_out_only_if_legacy() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root writes anywhere");
+            return;
+        }
+        let writable = |dir: &Path, yes: bool| {
+            let mode = if yes { 0o755 } else { 0o555 };
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let kind = |taken: std::io::Result<RefreshLock>| taken.err().map(|err| err.kind());
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("parent");
+        let dir = parent.join("claude");
+        std::fs::create_dir_all(&dir).unwrap();
+        let [current, legacy] = lock_paths(&dir);
+
+        writable(&parent, false);
+        let denied = std::fs::create_dir(&legacy).unwrap_err();
+        assert!(is_unwritable(&denied), "{denied}");
+        let lock = RefreshLock::acquire(&dir, Duration::ZERO).await.unwrap();
+        assert!(current.is_dir() && !legacy.exists());
+        let second = RefreshLock::acquire(&dir, Duration::ZERO).await;
+        assert_eq!(kind(second), Some(std::io::ErrorKind::WouldBlock));
+        drop(lock);
+        assert!(!current.exists());
+
+        writable(&parent, true);
+        std::fs::create_dir(&legacy).unwrap();
+        writable(&parent, false);
+        let busy = RefreshLock::acquire(&dir, Duration::ZERO).await;
+        assert_eq!(kind(busy), Some(std::io::ErrorKind::WouldBlock));
+        assert!(!current.exists());
+        age_lock(&legacy, Duration::from_secs(120));
+        let lock = RefreshLock::acquire(&dir, Duration::ZERO).await.unwrap();
+        assert!(current.is_dir() && legacy.is_dir());
+        drop(lock);
+
+        writable(&parent, true);
+        std::fs::remove_dir(&legacy).unwrap();
+        writable(&dir, false);
+        let other = tmp.path().join("other");
+        let denied = RefreshLock::acquire_all(&[&other, &dir], Duration::ZERO).await;
+        assert_eq!(kind(denied), Some(std::io::ErrorKind::PermissionDenied));
+        for lock in lock_paths(&other).iter().chain([&current, &legacy]) {
+            assert!(!lock.exists(), "{}", lock.display());
+        }
+        writable(&dir, true);
     }
 
     #[test]

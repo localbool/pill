@@ -1380,20 +1380,35 @@ impl AgentAccounts {
     /// Claude Code's own refresh lock (see
     /// [`zeron_harness::claude::refresh_lock`]), held while the live Claude
     /// login is read and replaced: in each of
-    /// [`AgentAccountsConfig::claude_lock_dirs`].
+    /// [`AgentAccountsConfig::claude_lock_dirs`]. Where the one it is renewed
+    /// in can't be written, Claude Code takes no lock there and renews
+    /// nothing, so the one it is swapped in is locked alone.
     async fn claude_refresh_lock(
         &self,
     ) -> Result<zeron_harness::claude::refresh_lock::RefreshLock, EngineError> {
-        let dirs = self
+        use zeron_harness::claude::refresh_lock::{RefreshLock, is_unwritable};
+        let [renewed, swapped] = self
             .inner
             .config
             .claude_lock_dirs(|| zeron_harness::claude::sign_in_dir(&Default::default()));
-        zeron_harness::claude::refresh_lock::RefreshLock::acquire_all(
-            &dirs.each_ref().map(PathBuf::as_path),
-            CLAUDE_REFRESH_LOCK_WAIT,
-        )
-        .await
-        .map_err(|err| match err.kind() {
+        let deadline = tokio::time::Instant::now() + CLAUDE_REFRESH_LOCK_WAIT;
+        let mut taken =
+            RefreshLock::acquire_all(&[&renewed, &swapped], CLAUDE_REFRESH_LOCK_WAIT).await;
+        if let Err(error) = &taken
+            && is_unwritable(error)
+            && renewed != swapped
+        {
+            tracing::warn!(
+                sign_in = %renewed.display(),
+                config = %swapped.display(),
+                %error,
+                "can't lock both of Claude Code's login folders; locking its config folder alone"
+            );
+            // Fails too where that is the one that can't be written.
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            taken = RefreshLock::acquire(&swapped, left).await;
+        }
+        taken.map_err(|err| match err.kind() {
             std::io::ErrorKind::WouldBlock => EngineError::Other(
                 "Claude Code is still saving a refreshed login — try again in a moment.".into(),
             ),
@@ -6526,7 +6541,10 @@ mod login_tests {
                 ..config(tmp.path())
             };
             let dirs = config.claude_lock_dirs(|| unreachable!("one is named"));
-            assert_eq!(dirs, [tmp.path().join("sign-in"), tmp.path().join("claude")]);
+            assert_eq!(
+                dirs,
+                [tmp.path().join("sign-in"), tmp.path().join("claude")]
+            );
             let accounts = AgentAccounts::new(config.clone());
             write_live_claude(tmp.path(), "acct-a", "a@example.com", "live");
             let other = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
@@ -6552,6 +6570,81 @@ mod login_tests {
             for lock in dirs.iter().flat_map(|dir| lock_paths(dir)) {
                 assert!(!lock.exists(), "{}", lock.display());
             }
+        }
+    }
+
+    /// A sign-in folder that can't be written, or made, is no reason to fail
+    /// a switch: the config folder is locked alone. That one's own errors are,
+    /// and so is a refresh in flight in either. Root writes anywhere: it can't
+    /// run this.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn a_claude_switch_locks_its_config_folder_alone_where_the_other_is_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        use zeron_harness::claude::refresh_lock::lock_paths;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            eprintln!("skipped: root writes anywhere");
+            return;
+        }
+        let writable = |dir: &Path, yes: bool| {
+            let mode = if yes { 0o755 } else { 0o555 };
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for made in [true, false] {
+            let tmp = tempfile::tempdir().unwrap();
+            let shut = tmp.path().join("shut");
+            std::fs::create_dir(&shut).unwrap();
+            let sign_in = shut.join(if made { "" } else { "sign-in" });
+            let config = AgentAccountsConfig {
+                claude_refresh_lock_dir: Some(sign_in.clone()),
+                ..config(tmp.path())
+            };
+            let accounts = AgentAccounts::new(config.clone());
+            write_live_claude(tmp.path(), "acct-a", "a@example.com", "live");
+            let other = claude_slot("acct-b", "b@example.com", "rt-b", now_ms() + 3_600_000);
+            accounts.write_slot(&other).unwrap();
+            writable(&shut, false);
+
+            let lock = accounts.claude_refresh_lock().await.unwrap();
+            let [current, legacy] = lock_paths(&config.claude_config_dir);
+            assert!(current.is_dir() && legacy.is_dir(), "made: {made}");
+            assert!(!lock_paths(&sign_in).iter().any(|lock| lock.exists()));
+            let busy = accounts.claude_refresh_lock().await.err().unwrap();
+            assert!(busy.to_string().contains("still saving"), "{busy}");
+            drop(lock);
+            accounts
+                .activate(HarnessId::ClaudeCode, &other.id)
+                .await
+                .unwrap();
+            let live = read_json(&config.claude_creds_file()).unwrap();
+            assert_eq!(live["claudeAiOauth"]["refreshToken"], "rt-b");
+
+            writable(&config.claude_config_dir, false);
+            let denied = accounts.claude_refresh_lock().await.err().unwrap();
+            assert!(denied.to_string().contains("Couldn't lock"), "{denied}");
+            writable(&config.claude_config_dir, true);
+            writable(&shut, true);
+        }
+    }
+
+    /// A refresh that never ends in the sign-in folder fails the switch: it
+    /// is not taken for a folder that can't be locked.
+    #[tokio::test(start_paused = true)]
+    async fn a_refresh_in_flight_in_the_sign_in_folder_is_never_passed_over() {
+        use zeron_harness::claude::refresh_lock::lock_paths;
+        let tmp = tempfile::tempdir().unwrap();
+        let config = AgentAccountsConfig {
+            claude_refresh_lock_dir: Some(tmp.path().join("sign-in")),
+            ..config(tmp.path())
+        };
+        let accounts = AgentAccounts::new(config.clone());
+        let [held, _] = lock_paths(&tmp.path().join("sign-in"));
+        std::fs::create_dir_all(&held).unwrap();
+        let busy = accounts.claude_refresh_lock().await.err().unwrap();
+        assert!(busy.to_string().contains("still saving"), "{busy}");
+        for lock in lock_paths(&config.claude_config_dir) {
+            assert!(!lock.exists(), "{}", lock.display());
         }
     }
 
@@ -6599,10 +6692,7 @@ mod login_tests {
         write(&home.join("settings.json"), &settings.to_string());
         assert_eq!(renewed(&[], &[(SIGN_IN, "/own")]), Path::new("/homes"));
         let admins = [(SIGN_IN, "/admins"), (CONFIG, "/theirs")];
-        assert_eq!(
-            renewed(&admins, &[(SIGN_IN, "/own")]),
-            Path::new("/admins")
-        );
+        assert_eq!(renewed(&admins, &[(SIGN_IN, "/own")]), Path::new("/admins"));
         assert_eq!(
             renewed(&[(SIGN_IN, " ")], &[(SIGN_IN, "/own")]),
             Path::new("/homes")

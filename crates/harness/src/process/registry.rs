@@ -1224,19 +1224,22 @@ mod tests {
     async fn a_callers_claude_config_is_recorded_over_the_commands_own() {
         let data = tempfile::tempdir().unwrap();
         let attached = attach(data.path());
-        let mut command = Command::new("sleep");
-        command
-            .arg("30")
-            .env("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/tmp/secure")
-            .kill_on_drop(true);
-        let by_environment = claude_config_of(&command);
+        let sleeper = || {
+            let mut command = Command::new("sleep");
+            command
+                .arg("30")
+                .env("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/tmp/secure")
+                .kill_on_drop(true);
+            command
+        };
+        let by_environment = claude_config_of(&sleeper());
         for (said, want) in [
             (Some(PathBuf::from("/tmp/said")), PathBuf::from("/tmp/said")),
             (None, by_environment),
         ] {
             let mut child = match &said {
-                Some(_) => spawn_with_claude_config(&mut command, said.clone()).unwrap(),
-                None => spawn(&mut command).unwrap(),
+                Some(_) => spawn_with_claude_config(&mut sleeper(), said.clone()).unwrap(),
+                None => spawn(&mut sleeper()).unwrap(),
             };
             let pid = child.id().unwrap() as i32;
             // As the next engine on this data dir reads it.
