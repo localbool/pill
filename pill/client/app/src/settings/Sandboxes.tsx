@@ -23,7 +23,8 @@ import { sandboxRunsThreads } from "../thread/execLocation";
 import { RUNS_FAIL } from "./placesWords";
 import { isInternalName, sandboxDisplayName } from "./sandboxNames";
 import { Select } from "../Select";
-import { Ic, ago, cap as roleCap, str } from "../ui";
+import { Ic, cap as roleCap, str } from "../ui";
+import { ago } from "../kit/say";
 import { toast } from "../kit/Toast";
 import { Chip } from "../kit/Button";
 import { Toggle as KitToggle } from "../kit/Field";
@@ -120,12 +121,11 @@ export function startingOf(live: unknown, running: number | null, other: number,
   return Math.max(0, runningOf(live) - Math.max(0, runningOf(running) - runningOf(other)));
 }
 
-/** How long ago, in words: "Just now" under a minute (never "now ago"), else "5 min ago"; nothing for no time. */
+/** How long ago, as the kit says it: "Just now", "5 min ago", and the date from a week on; nothing for no time. */
 export const agoWords = (at: unknown, now?: number): string => {
   const t = num(at);
   if (t === undefined || t <= 0) return "";
-  const a = ago(t, now);
-  return !a ? "" : a === "now" ? "Just now" : `${a} ago`;
+  return ago(t, now);
 };
 
 export { isInternalName, sandboxDisplayName };

@@ -52,17 +52,11 @@ const createSignal = (v) => {
 const hubWords = (r, fallback) => str(r) || fallback;
 let answer = { ok: true };
 const send = () => ({ answer: answer instanceof Error ? Promise.reject(answer) : Promise.resolve(answer) });
-/** ui.tsx's `ago`, as it words a time: "now" under a minute. */
-const ago = (at, now = Date.now()) => {
-  if (!at) return "";
-  const t = Math.max(0, (now - at) / 1000);
-  return t < 60 ? "now" : t < 3600 ? `${Math.round(t / 60)} min` : t < 86_400 ? `${Math.round(t / 3600)} h` : `${Math.round(t / 86_400)} d`;
-};
 /** thread/execLocation.ts's `sandboxRunsThreads`: an integrated provider with a private address, else a plugin whose sandboxes take an endpoint. */
 const INTEGRATED_THREADS = new Set(["boat.dev", "instabox.sh", "daytona.io", "e2b.dev", "sprites.dev", "modal.com", "blaxel.ai"]);
 const sandboxRunsThreads = (p) => (!p ? false : str(p.kind) === "integrated" ? INTEGRATED_THREADS.has(str(p.plugin)) : p.capabilities?.endpoint === true);
 const { RUNS_FAIL } = await load("settings/placesWords");
-const sb = await loadTsx("settings/Sandboxes", { "./placesWords": { RUNS_FAIL }, "../ui": { str, cap, ago }, "solid-js": { createSignal }, "./AttachPlugin": { hubWords }, "../sync": { send }, "../thread/execLocation": { sandboxRunsThreads }, "./sandboxNames": await load("settings/sandboxNames"), "../terminal/offered": { terminalOffered: () => true }, "../terminal/sandboxes": { awayWords: async () => new Map(), sandboxTerminal: () => null } });
+const sb = await loadTsx("settings/Sandboxes", { "./placesWords": { RUNS_FAIL }, "../ui": { str, cap }, "../kit/say": await load("kit/say"), "solid-js": { createSignal }, "./AttachPlugin": { hubWords }, "../sync": { send }, "../thread/execLocation": { sandboxRunsThreads }, "./sandboxNames": await load("settings/sandboxNames"), "../terminal/offered": { terminalOffered: () => true }, "../terminal/sandboxes": { awayWords: async () => new Map(), sandboxTerminal: () => null } });
 const S = source("settings/Sandboxes.tsx");
 
 test("Settings 14: a provider's row says what runs there now, and ends in its rank among several", () => {
@@ -770,12 +764,24 @@ test("Active table: a sandbox is named by its thread's title or its job's comman
   assert.deepEqual(sb.KIND_WORDS, { thread: "Thread", job: "Job" });
 });
 
-test("Active table: a time is \"Just now\" under a minute, never \"now ago\"", () => {
-  const now = Date.now();
-  assert.equal(sb.agoWords(now - 5_000, now), "Just now");
-  assert.equal(sb.agoWords(now - 5 * 60_000, now), "5 min ago");
-  assert.equal(sb.agoWords(now - 3 * 3_600_000, now), "3 h ago");
-  for (const none of [undefined, null, 0, "", "x"]) assert.equal(sb.agoWords(none, now), "", String(none));
+test("Cloud sandboxes: a time is said in the kit's own words, and is the date from a week on", () => {
+  const [S_, MIN, H, D] = [1000, 60_000, 3_600_000, 86_400_000];
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  for (const [gone, text] of [
+    [0, "Just now"],
+    [5 * S_, "Just now"],
+    [MIN - 1, "Just now"],
+    [MIN, "1 min ago"],
+    [5 * MIN, "5 min ago"],
+    [3 * H, "3 h ago"],
+    [6 * D, "6 d ago"],
+    [7 * D - 1, "6 d ago"],
+    [7 * D, "20 Dec"],
+    [14 * D, "13 Dec"],
+    [400 * D, "22 Nov 2025"],
+  ]) assert.equal(sb.agoWords(now - gone, now), text, `${gone / S_} s`);
+  assert.equal(sb.agoWords(Date.now()), "Just now", "with no moment given, now");
+  for (const none of [undefined, null, 0, -1, Number.NaN, Infinity, "", "x"]) assert.equal(sb.agoWords(none, now), "", String(none));
   assert.doesNotMatch(S, /\$\{ago\([^)]*\)\} ago/, "every time is worded by agoWords");
 });
 

@@ -12,4 +12,4 @@ export function since(at: number, now: number): string {
 }
 
 /** Whether a time as `ago` or `since` said it is a date by now (`13 Dec`, `13 Dec 2025`), no longer how long ago. */
-export const saysDate = (said: string): boolean => said !== "" && said !== "Just now" && !said.endsWith(" ago");
+export const saysDate = (said: string): boolean => said !== "" && said.toLowerCase() !== "just now" && !said.endsWith(" ago");

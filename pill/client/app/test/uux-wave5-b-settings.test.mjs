@@ -322,7 +322,7 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
 });
 
 /** `since` and the `ago` it hands over to from a minute on, as the app has them. */
-const [{ since, saysDate }, { ago }] = await loadMany(["settings/since", "kit/say"]);
+const [{ since, saysDate }, { ago }, { ruleUse }] = await loadMany(["settings/since", "kit/say", "settings/remoteCommands"]);
 
 /** `deviceState.ts`'s own words of when devices were last active, run as they are over the app's own `ago`. */
 const deviceSays = () => {
@@ -364,7 +364,10 @@ test("how long ago in Settings: the seconds of the first minute, then the words 
 
 test("a time said as a date is told from how long ago it was", () => {
   for (const date of ["13 Dec", "1 Jan", "13 Dec 2025"]) assert.equal(saysDate(date), true, date);
-  for (const said of ["", "Just now", "0 s ago", "14 min ago", "3 h ago", "6 d ago"]) assert.equal(saysDate(said), false, said);
+  for (const said of ["", "Just now", "just now", "JUST NOW", "0 s ago", "14 min ago", "3 h ago", "6 d ago"]) assert.equal(saysDate(said), false, said);
+  // So an approval used a moment ago is never "last just now", however the word is cased.
+  for (const said of ["Just now", "just now", "JUST NOW"]) assert.deepEqual(ruleUse(3, said), { runs: "3 runs", ago: said });
+  assert.deepEqual(ruleUse(3, "13 Dec"), { runs: "3 runs", ago: "last 13 Dec" });
 });
 
 /** `Devices.tsx`'s own name for a device's More, run as it is. */

@@ -72,7 +72,7 @@ test("Places' words: the summary, a machine's one token, and a standing approval
   assert.deepEqual(rc.ruleUse(0, "2 h ago"), { runs: "Unused", ago: null }, "never used: no time");
   assert.deepEqual(rc.ruleUse(1), { runs: "1 run", ago: null });
   assert.deepEqual(rc.ruleUse(3, "2 h ago"), { runs: "3 runs", ago: "2 h ago" });
-  for (const said of ["Just now", "12 s ago", "14 min ago", "3 d ago"]) assert.equal(rc.ruleUse(3, said).ago, said, "how long ago stands as it is");
+  for (const said of ["Just now", "just now", "12 s ago", "14 min ago", "3 d ago"]) assert.equal(rc.ruleUse(3, said).ago, said, "how long ago stands as it is");
   // A date beside the runs says it is the last of them, never the day all three ran; said so already, it stays.
   assert.deepEqual(rc.ruleUse(3, "13 Dec"), { runs: "3 runs", ago: "last 13 Dec" });
   assert.deepEqual(rc.ruleUse(3, "13 Dec 2025"), { runs: "3 runs", ago: "last 13 Dec 2025" });
@@ -242,7 +242,7 @@ test("Inbox: a remote command and a machine's remote commands ask their own ques
   const q = source("asks/Questions.tsx");
   assert.match(q, /isProjectSetup\(p\) \? "Create this project\?" : \(changeQuestion\(p\) \?\? "Make this change\?"\)/);
   // In the open ask, FullWords follows ReviewBlocks (as AskCard has it), never above the blocks.
-  const body = q.slice(q.indexOf("words={false} />"));
+  const body = q.slice(q.indexOf("words={false} placing={props.placing} />"));
   assert.ok(body.indexOf("<ReviewBlocks") >= 0 && body.indexOf("<ReviewBlocks") < body.indexOf("<FullWords"), "Full change under the blocks");
 });
 

@@ -2052,6 +2052,14 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
     const p = m.projects().find((x) => str(x.id) === r.place);
     return <ProjectIcon name={str(p?.name) || "Removed project"} icon={p?.icon} class="ic s" />;
   };
+  const usage = (r: () => RemoteRule) => (
+    <span class="rcf prc-use">
+      <span class="num">{used(r()).runs}</span>
+      <Show when={used(r()).ago}>
+        <span class="num">{used(r()).ago}</span>
+      </Show>
+    </span>
+  );
   const revoke = (r: RemoteRule) => void ruleAct.act("rule.remove", { rule: r.id });
   const allow = () => {
     const p = picked();
@@ -2101,14 +2109,9 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
                   <LRow
                     name={where(r())}
                     lead={mark(r())}
-                    value={
-                      <span class="rcf prc-use">
-                        <span class="num">{used(r()).runs}</span>
-                        <Show when={used(r()).ago}>
-                          <span class="num">{used(r()).ago}</span>
-                        </Show>
-                      </span>
-                    }
+                    // Its use: under the name on the phone, where beside it a long name would break mid-word; else at the row's end.
+                    line={phone() ? usage(r) : undefined}
+                    value={phone() ? undefined : usage(r)}
                     data={{ "data-rule": r().id }}
                     // On the phone Revoke is behind a quiet More (#19458), as Active VMs' Stop; the desktop keeps the button.
                     more={phone() ? { label: `More for ${where(r())}`, items: [{ value: "revoke", label: "Revoke", danger: true, disabled: ruleAct.busy() }], onSelect: () => revoke(r()) } : undefined}
