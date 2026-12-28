@@ -278,6 +278,7 @@ async fn read_stream(
     let mut batch = batch_of(inner, spec, run);
     let mut exited: Option<std::io::Result<std::process::ExitStatus>> = None;
     let mut drain_by: Option<Instant> = None;
+    let mut removed = std::pin::pin!(stream.removed());
     let failed = loop {
         let deadline = batch.deadline;
         tokio::select! {
@@ -289,6 +290,8 @@ async fn read_stream(
                 }
                 return ChildEnd::Stopped(how);
             }
+            // Its profile's removal waits for it: ended, whole, at once.
+            why = &mut removed => break Some(why),
             _ = tokio::time::sleep_until(deadline.unwrap_or_else(Instant::now)), if deadline.is_some() => {
                 if let Some(out) = batch.flush(Instant::now()) {
                     send(says, seq, out);
@@ -337,7 +340,8 @@ async fn read_stream(
     if let Some(out) = batch.flush(Instant::now()) {
         send(says, seq, out);
     }
-    // Its state could not be kept: it is ended, whole, before it fails.
+    // Its state could not be kept, or its profile is gone: it is ended,
+    // whole, before it fails.
     if let Some(why) = failed {
         terminate_process_group_within(&mut stream.child, group, inner.config.grace, inner.config.reap_wait).await;
         return ChildEnd::Failed(why);
@@ -1180,6 +1184,34 @@ echo "{\"success\":true,\"data\":{\"messages\":[$msgs],\"page\":{\"has_more\":$m
         assert!(!crate::routines::group_alive(pid as i32), "its group is gone");
         // SAFETY: signal 0 only asks whether the process is there.
         assert!(unsafe { libc::kill(child, 0) } != 0, "what it started is gone too");
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    /// A profile's removal ends its trigger's stream, whole, before the
+    /// profile's folder goes.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_streams_whole_group_ends_with_its_removed_profile() {
+        let (data, sup) = node_with("stream-removed", "ex-stream", STREAM).await;
+        let state = data.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let mut run = trigger_run("ex-stream", &["watch", "--after", "{cursor}"], TriggerRunKind::Stream);
+        run.run.profile_env = BTreeMap::from([("EX_STATE".to_owned(), state.to_string_lossy().into_owned())]);
+        let routine: RoutineId = IdGen::new().id(now_ms());
+        let frames = Frames::default();
+        sup.sync(vec![spec_of(&routine, run)], frames.emit()).await;
+        let child: i32 = frames
+            .wait("the child's pid", |_| std::fs::read_to_string(state.join("child")).ok().and_then(|t| t.trim().parse().ok()))
+            .await;
+        let pid = sup.watcher_pid(&routine).await.expect("it runs");
+        let runner = Runner { data: data.clone(), path: std::ffi::OsString::from("/usr/bin:/bin"), clipboard: Clipboard::Unavailable, mcp: None };
+        let wiped = runner.answer(IntegrationOp::ProfileWipe { integration_id: "example".into(), profile: "work".into() }).await;
+        assert!(matches!(wiped, IntegrationResult::ProfileWiped { removed_profile_dir: true, .. }), "{wiped:?}");
+        // As the removal returns, with nothing waited for here.
+        assert!(!crate::routines::group_alive(pid as i32), "its group is gone");
+        // SAFETY: signal 0 only asks whether the process is there.
+        assert!(unsafe { libc::kill(child, 0) } != 0, "what it started is gone too");
+        frames.wait("why it ended", |f| f.reports().iter().any(|r| matches!(r, RoutineWatchReport::Failed { error, .. } if error.contains("removed while it ran"))).then_some(())).await;
+        sup.sync(Vec::new(), frames.emit()).await;
         let _ = std::fs::remove_dir_all(data);
     }
 

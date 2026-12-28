@@ -60,6 +60,13 @@ const TOKEN_HEADROOM: i64 = 60;
 const CLIENT_HEADROOM: i64 = 60 * 60;
 /// How long one call to AWS may take.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a sign-in waits for its profile's turn: well inside what the hub
+/// waits for its start ([`PAIR_STEP_MS`] and a grace).
+///
+/// [`PAIR_STEP_MS`]: pill_proto::integrations_exec::PAIR_STEP_MS
+const START_TURN_WAIT: Duration = Duration::from_millis(pill_proto::integrations_exec::PAIR_STEP_MS);
+/// What it says when that turn did not come.
+const START_BUSY: &str = "this profile is busy, most likely renewing its AWS credentials: try again in a moment";
 /// The most of an answer read.
 const BODY_MOST: usize = 64 * 1024;
 /// The name the client registers under: Pill's own, nothing of the person's.
@@ -437,7 +444,12 @@ impl Runner {
         // Started beside its profile's removal as a program's sign-in is
         // ([`Runner::owner_step_start`]).
         let wipes = wipes_of(self, &run.integration_id, &run.profile);
-        let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+        // Behind its credentials being renewed ([`Runner::aws_sso_ready`]),
+        // which may wait on AWS for longer than the hub waits for this: said
+        // while the hub still listens, never started with no screen to show.
+        let Ok(_turn) = tokio::time::timeout(START_TURN_WAIT, self.profile_lock(&run.integration_id, &run.profile).lock_owned()).await else {
+            return refused(START_BUSY);
+        };
         if wipes_of(self, &run.integration_id, &run.profile) != wipes {
             return refused(PROFILE_REMOVED);
         }

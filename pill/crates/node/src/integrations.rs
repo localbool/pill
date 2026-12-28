@@ -133,6 +133,8 @@ pub(crate) use remote_browser::held as browser_held;
 pub use remote_browser::end_all as end_held_browsers;
 mod prereqs;
 mod remote_browser;
+#[cfg(all(test, unix))]
+mod removal_tests;
 mod run_folder;
 mod short_dirs;
 mod telegram_auth;
@@ -912,6 +914,36 @@ struct Prepared {
     /// ([`IntegrationRunSpec::terminal_enter_on`]): a live session's alone
     /// ([`owner_step`]) answers it.
     enter_on: Option<String>,
+    /// Known to its profile's removal, which ends it before the folder goes
+    /// ([`owner_step::end_removed`]): for one prepared by
+    /// [`Runner::prepare_giving`]. Any other is an install's, or is ended
+    /// another way (a live session, an MCP server, WhatsApp's sync). Dropped
+    /// last: over only once its own folders are gone.
+    under_way: Option<owner_step::UnderWay>,
+}
+
+impl Prepared {
+    /// Whether its profile was removed since it was prepared.
+    fn called_off(&self) -> bool {
+        self.under_way.as_ref().is_some_and(owner_step::UnderWay::called_off)
+    }
+
+    /// Done once its profile is removed; never, where it is not or nothing
+    /// of a removal reaches it.
+    async fn until_called_off(&self) {
+        match &self.under_way {
+            Some(under_way) => under_way.until_called_off().await,
+            None => std::future::pending().await,
+        }
+    }
+
+    /// Why it ended with its profile, in words the hub reads as a run that
+    /// had started ([`pill_proto::integrations_exec::refused_after_start`]):
+    /// what it does may be done.
+    fn removed_while(&self) -> String {
+        let name = self.program.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        format!("{name} could not be waited for: {}", owner_step::REMOVED_WHILE)
+    }
 }
 
 impl Prepared {
@@ -983,6 +1015,19 @@ impl TriggerStream {
     /// in every form, and the manifest's pairing link.
     pub(crate) fn scrubber(&self) -> TriggerScrub {
         self.prepared.scrubber()
+    }
+
+    /// Why it is to end now, once its profile is removed; never, where it is
+    /// not. Its caller ends it: the removal waits for this to be dropped.
+    pub(crate) fn removed(&self) -> impl Future<Output = String> + Send + use<> {
+        let (under_way, why) = (self.prepared.under_way.clone(), self.prepared.removed_while());
+        async move {
+            match under_way {
+                Some(under_way) => under_way.until_called_off().await,
+                None => std::future::pending().await,
+            }
+            why
+        }
     }
 }
 
@@ -1922,7 +1967,7 @@ impl Runner {
         }
         let program = self.installer(first).ok_or_else(|| format!("{first} is not on this machine: install it, then try again"))?;
         let args: Vec<String> = rest.iter().map(|word| word.replace(INSTALL_DIR, dir_text)).collect();
-        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, _browser: None, terminal: false, enter_on: None };
+        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, _browser: None, terminal: false, enter_on: None, under_way: None };
         bounded(&prepared, wait, 16 * 1024, false).await
     }
 
@@ -1990,7 +2035,7 @@ impl Runner {
         let scratch = own_scratch(&self.data.join(DIR)).ok()?;
         let env = start_check_env(&self.path, &scratch.0, |name| std::env::var(name).ok());
         let cwd = scratch.0.clone();
-        let prepared = Prepared { umask: None, program: at.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: Some(scratch), _browser: None, terminal: false, enter_on: None };
+        let prepared = Prepared { umask: None, program: at.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: Some(scratch), _browser: None, terminal: false, enter_on: None, under_way: None };
         let said = library_missing_said(at);
         bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await.err().filter(|why| *why == said)
     }
@@ -2028,7 +2073,7 @@ impl Runner {
         let bare = expected.strip_prefix('v').unwrap_or(expected);
         let env = self.install_env(&BTreeMap::new(), program.parent().unwrap_or(program))?;
         let cwd = std::env::temp_dir();
-        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, _browser: None, terminal: false, enter_on: None };
+        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, _browser: None, terminal: false, enter_on: None, under_way: None };
         let ended = bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await?;
         let said = format!("{}\n{}", ended.stdout, ended.stderr);
         let found = said.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '/' | '@')).any(|word| word.trim_start_matches('v') == bare);
@@ -2231,6 +2276,9 @@ impl Runner {
     pub async fn answer(&self, op: IntegrationOp) -> IntegrationResult {
         match op {
             IntegrationOp::Exec { run, timeout_ms, max_output_bytes, stdin, raw_stdout, ephemeral_secrets, input_files, input_spool } => {
+                // Read before anything is waited for: a removal that ends
+                // meanwhile is seen too.
+                let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
                 // Files staged for it are taken before anything else is
                 // looked at: used up by this order, whatever comes of it.
                 // Decoding and removing them blocks: never on this worker.
@@ -2260,7 +2308,7 @@ impl Runner {
                 // once it ends. Never the vault's own session.
                 // Its helper's shared service is never started again under it.
                 let using = helper_service::in_use(self, &run).await;
-                let result = self.exec(&run, timeout_ms, max_output_bytes, stdin.as_deref().map(str::as_bytes), raw_stdout, &ephemeral_secrets, given).await;
+                let result = self.exec(&run, timeout_ms, max_output_bytes, stdin.as_deref().map(str::as_bytes), raw_stdout, &ephemeral_secrets, given, wipes).await;
                 drop(using);
                 drop(ephemeral_secrets);
                 drop(paused);
@@ -2275,9 +2323,10 @@ impl Runner {
                 }
             }
             IntegrationOp::Probe { run, timeout_ms, cleanup_args, http, mcp, expect_json } => {
+                let holds = wacli::holds_of(self, &run);
                 let result = self.probe(&run, timeout_ms, &cleanup_args, http.as_ref(), mcp.as_ref(), &expect_json).await;
                 if matches!(result, IntegrationResult::Probed { ok: true, .. }) {
-                    wacli::signed_in(self, &run);
+                    wacli::signed_in(self, &run, holds);
                 }
                 result
             }
@@ -2360,6 +2409,7 @@ impl Runner {
             }
             IntegrationOp::OwnerStep { code: Some(_), .. } => refused("only a sign-in's second step takes a code"),
             IntegrationOp::OwnerStep { run, step, timeout_ms, code: None } => {
+                let holds = wacli::holds_of(self, &run);
                 // Read before anything is waited for: a removal that ends
                 // while the background sync makes way is seen too.
                 let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
@@ -2383,7 +2433,7 @@ impl Runner {
                     change.finish().await;
                 }
                 if step == pill_proto::integrations_exec::OwnerStep::Probe && matches!(&result, IntegrationResult::Ran(out) if out.exit_code == Some(0) && wacli::says_authenticated(&out.stdout)) {
-                    wacli::signed_in(self, &run);
+                    wacli::signed_in(self, &run, holds);
                 }
                 result
             }
@@ -2457,17 +2507,22 @@ impl Runner {
             IntegrationOp::ProfileLocalSigninCancel { integration_id, profile, attempt } => local_signin::cancel(self, &integration_id, &profile, &attempt),
             IntegrationOp::ProfileWipe { integration_id, profile } => {
                 let _turn = self.change_turn(&integration_id, &profile).await;
-                // Held back first: a trigger's read or a run finishing
-                // meanwhile never starts it again on the removed profile.
+                // Counted before anything is waited for: a one-click read
+                // under way for it keeps nothing ([`local_import`]), and no
+                // run or check of it that began before goes on
+                // ([`Runner::let_on`]).
+                let _removing = local_import::note_wipe(self, &integration_id, &profile);
+                // Held back: a trigger's read or a run finishing meanwhile
+                // never starts it again on the removed profile, nor does a
+                // check that began before and passes.
                 wacli::disarm(self, &integration_id, &profile, true).await;
                 // Nor does an MCP server of its write its sign-in back.
                 let change = self.sign_change(&integration_id, &profile, true).await;
-                // A one-click read under way for it keeps nothing ([`local_import`]).
-                local_import::note_wipe(self, &integration_id, &profile);
                 // A vault open for it is open no more ([`vault_lease`]).
                 vault_lease::forget(self, &integration_id, &profile);
-                // A sign-in under way for it is ended before its folder goes,
-                // so none writes a login back there ([`owner_step`]).
+                // A sign-in, a run or a check under way for it is ended before
+                // its folder goes, so none writes a login back there
+                // ([`owner_step`]).
                 owner_step::end_removed(self, &integration_id, &profile).await;
                 // What an adoption cut short still keeps of it goes too
                 // ([`local_signin`]), said on the disk to be never put back
@@ -2565,6 +2620,9 @@ impl Runner {
     }
 
     fn spawn_prepared_stream(prepared: Prepared) -> Result<TriggerStream, String> {
+        if prepared.called_off() {
+            return Err(owner_step::REMOVED_BEFORE.into());
+        }
         let mut command = confined_command(&prepared, None)?;
         command.env_clear().envs(&prepared.env).current_dir(&prepared.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
@@ -3003,10 +3061,26 @@ impl Runner {
 
     /// [`Runner::prepare_async`], the run's folder holding what it is
     /// `given` ([`input_spool`]).
+    ///
+    /// Its profile's removal knows of it from here until what it gives is
+    /// dropped ([`Prepared::under_way`]), and of the thread that makes it for
+    /// as long as that runs, past the wait too: one still held once its
+    /// profile is removed makes no folder. Refused while a removal is under
+    /// way; one that began and ended since the run's order came is its
+    /// caller's to see, under the profile's lock or by [`Runner::let_on`].
     async fn prepare_giving(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool, given: input_spool::Given) -> Result<Prepared, String> {
+        let under_way = owner_step::UnderWay::new(self, run);
+        if local_import::being_removed(self, &run.integration_id, &run.profile) {
+            return Err(owner_step::REMOVED_BEFORE.into());
+        }
         let (runner, spec, words) = (self.clone(), run.clone(), argv.to_vec());
         let key = PathBuf::from(format!("integration-prepare/{}", run.integration_id));
-        match crate::fs_probe::probe_bounded_async(&key, PREPARE_WAIT, move || runner.prepare_given(&spec, &words, owner_step, require_secrets, pill_printenv_bin().as_deref(), &given)).await {
+        let prepare = move || {
+            let mut prepared = runner.prepare_given(&spec, &words, owner_step, require_secrets, pill_printenv_bin().as_deref(), &given, Some(&under_way))?;
+            prepared.under_way = Some(under_way);
+            Ok(prepared)
+        };
+        match crate::fs_probe::probe_bounded_async(&key, PREPARE_WAIT, prepare).await {
             Ok(prepared) => prepared,
             Err(failed) => Err(format!("{} was not run: {}", run.integration_id, prepare_failed(&failed, PREPARE_WAIT))),
         }
@@ -3019,12 +3093,14 @@ impl Runner {
     /// [`Runner::prepare`], Pill's own `pill-printenv` at `secret_env_helper`
     /// (none: this machine has none).
     fn prepare_with(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool, secret_env_helper: Option<&Path>) -> Result<Prepared, String> {
-        self.prepare_given(run, argv, owner_step, require_secrets, secret_env_helper, &input_spool::Given::Nothing)
+        self.prepare_given(run, argv, owner_step, require_secrets, secret_env_helper, &input_spool::Given::Nothing, None)
     }
 
     /// [`Runner::prepare_with`], what the run is `given` put in its folder as
-    /// soon as that is made, before anything is granted on it.
-    fn prepare_given(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool, secret_env_helper: Option<&Path>, given: &input_spool::Given) -> Result<Prepared, String> {
+    /// soon as that is made, before anything is granted on it. `under_way`:
+    /// what its profile's removal knows it by.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_given(&self, run: &IntegrationRunSpec, argv: &[String], owner_step: bool, require_secrets: bool, secret_env_helper: Option<&Path>, given: &input_spool::Given, under_way: Option<&owner_step::UnderWay>) -> Result<Prepared, String> {
         check_argv(argv)?;
         // Its helper programs, checked again here whoever sent them: one
         // that is not a bare helper's name refuses the run.
@@ -3138,6 +3214,11 @@ impl Runner {
         if names_shared {
             dirs.extend(shared.parent().map(Path::to_path_buf));
             dirs.push(shared.clone());
+        }
+        // What came before may have been held for minutes (a privacy prompt
+        // of macOS's), its caller long gone and its profile removed since.
+        if under_way.is_some_and(owner_step::UnderWay::called_off) {
+            return Err(owner_step::REMOVED_BEFORE.into());
         }
         for folder in &dirs {
             private_dir(folder)?;
@@ -3650,7 +3731,7 @@ impl Runner {
             }
             pill_proto::integrations_exec::terminal_enter_on_check(words).map_err(|why| format!("what {} prints before it waits for a key {why}", run.program))?;
         }
-        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), _browser: browser.map(|(room, _)| room), terminal, enter_on })
+        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), _browser: browser.map(|(room, _)| room), terminal, enter_on, under_way: None })
     }
 
     /// One of the manifest's own setup commands for the owner on this
@@ -3663,10 +3744,12 @@ impl Runner {
     ///
     /// `wipes`: how often its profile was wiped as the order came
     /// ([`local_import::wipes_of`]). Prepared under the profile's lock, and
-    /// known to its removal ([`owner_step::OneShot`]) from before its folder
+    /// known to its removal ([`Prepared::under_way`]) from before its folder
     /// is made until its program has ended: a removal that ran first refuses
     /// it, and one that comes while it runs ends it before the folder goes.
-    /// The lock is let go before it runs, which may be for minutes.
+    /// The lock is let go before it runs, which may be for minutes, and where
+    /// preparing it was given up on: the thread that still does makes no
+    /// folder of a profile removed since ([`Runner::prepare_giving`]).
     /// `lock_held`: the caller already holds the profile's lock (a sign-out,
     /// which keeps it until its program ends so no MCP check runs beside it).
     async fn owner_step(&self, run: &IntegrationRunSpec, step: pill_proto::integrations_exec::OwnerStep, timeout_ms: u64, wipes: u64, lock_held: bool) -> IntegrationResult {
@@ -3700,23 +3783,22 @@ impl Runner {
             }
         }
         let shared = local_signin::shared_before(self, &run.integration_id, &run.profile, step);
-        let under_way = owner_step::OneShot::new(self, run);
         let prepared = match self.prepare_async(run, &run.argv, true, step == pill_proto::integrations_exec::OwnerStep::Probe).await {
             Ok(prepared) => prepared,
             Err(why) => return refused(&why),
         };
         drop(turn);
         let wait = Duration::from_millis(timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS));
-        let ended = bounded_in(&prepared, wait, PAIR_OUTPUT_MOST, false, None, None, Raw::Text, Some(under_way.told())).await;
+        let ended = bounded(&prepared, wait, PAIR_OUTPUT_MOST, false).await;
         // However it ended: what it kept goes with the profile.
-        if under_way.called_off() {
+        if prepared.called_off() {
             return refused(owner_step::PROFILE_REMOVED);
         }
         if let Some(shared) = shared
             && matches!(&ended, Ok(ended) if !ended.timed_out && ended.exit_code == Some(0))
         {
             // Over by now: a removal that holds the turn never waits for it.
-            drop(under_way);
+            drop(prepared);
             let turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
             local_signin::settle_signed_in_anew(self, &run.integration_id, &run.profile, shared, turn).await;
         }
@@ -3775,16 +3857,20 @@ impl Runner {
     ///
     /// `given` (`input_files`): put in its folder before it starts
     /// ([`input_spool`]).
+    ///
+    /// `wipes`: how often its profile was wiped as its order came
+    /// ([`Runner::let_on`]). Its profile removed while it runs, it is ended
+    /// before the folder goes, and says so.
     #[allow(clippy::too_many_arguments)] // The order's own fields.
-    async fn exec(&self, run: &IntegrationRunSpec, timeout_ms: u64, max_output_bytes: usize, stdin: Option<&[u8]>, raw_stdout: bool, leased: &BTreeMap<String, SecretString>, given: input_spool::Given) -> IntegrationResult {
-        self.exec_with(run, timeout_ms, max_output_bytes, stdin, raw_stdout, leased, given, browser_use_live::BROWSER_USE).await
+    async fn exec(&self, run: &IntegrationRunSpec, timeout_ms: u64, max_output_bytes: usize, stdin: Option<&[u8]>, raw_stdout: bool, leased: &BTreeMap<String, SecretString>, given: input_spool::Given, wipes: u64) -> IntegrationResult {
+        self.exec_with(run, timeout_ms, max_output_bytes, stdin, raw_stdout, leased, given, wipes, browser_use_live::BROWSER_USE).await
     }
 
     /// [`Self::exec`], a cloud browser's live view looked up at
     /// `browser_use` where the hub asks for it ([`browser_use_live`]): in a
     /// run of its own, which is given nothing `leased`.
     #[allow(clippy::too_many_arguments)] // `exec`'s own, and where Browser Use is.
-    async fn exec_with(&self, run: &IntegrationRunSpec, timeout_ms: u64, max_output_bytes: usize, stdin: Option<&[u8]>, raw_stdout: bool, leased: &BTreeMap<String, SecretString>, given: input_spool::Given, browser_use: browser_use_live::Api<'_>) -> IntegrationResult {
+    async fn exec_with(&self, run: &IntegrationRunSpec, timeout_ms: u64, max_output_bytes: usize, stdin: Option<&[u8]>, raw_stdout: bool, leased: &BTreeMap<String, SecretString>, given: input_spool::Given, wipes: u64, browser_use: browser_use_live::Api<'_>) -> IntegrationResult {
         // The hub held it to this already; held here again. Its size alone
         // is said, never what it holds.
         if let Some(bytes) = stdin
@@ -3806,6 +3892,10 @@ impl Runner {
         if let Err(why) = self.aws_sso_ready(run, timeout_ms.clamp(1, EXEC_TIMEOUT_MOST_MS)).await {
             return refused(&why);
         }
+        let under_way = match self.let_on(run, wipes).await {
+            Ok(under_way) => under_way,
+            Err(why) => return refused(why),
+        };
         let mut prepared = match self.prepare_giving(run, &run.argv, false, true, given).await {
             Ok(prepared) => vault_lease::Wiping(prepared),
             Err(why) => return refused(&why),
@@ -3835,7 +3925,16 @@ impl Runner {
             Ok(ended) if ended.timed_out => refused(&format!("{} timed out after {}s", run.program, wait.as_secs())),
             Ok(ended) => {
                 use base64::Engine as _;
-                let live_view_url = if ended.exit_code == Some(0) { browser_use_live::look_up(self, browser_use, run, &prepared).await } else { None };
+                let live_view_url = if ended.exit_code == Some(0) {
+                    tokio::select! {
+                        biased;
+                        // Its profile removed: never held up for this.
+                        () = under_way.until_called_off() => None,
+                        url = browser_use_live::look_up(self, browser_use, run, &prepared) => url,
+                    }
+                } else {
+                    None
+                };
                 let mut stdout_spool_error = None;
                 let (stdout_base64, stdout_spool) = match ended.stdout_raw {
                     Some(bytes) if bytes.len() > EXEC_OUTPUT_FILE_INLINE_MOST => {
@@ -3871,11 +3970,15 @@ impl Runner {
     /// renews it, so none runs beside a sign-out or a removal, nor undoes
     /// one. An order that changes the profile meanwhile stops it
     /// ([`Runner::change_turn`]) and it is run once more after, so what it
-    /// says is of the profile as it is left; never for a removed one.
-    async fn probe_mcp(&self, run: &IntegrationRunSpec, mcp: &McpProbe, expect_json: &BTreeMap<String, Value>, wait: Duration) -> IntegrationResult {
+    /// says is of the profile as it is left; never for a removed one
+    /// (`wipes`: how often it was wiped as the check's order came).
+    async fn probe_mcp(&self, run: &IntegrationRunSpec, mcp: &McpProbe, expect_json: &BTreeMap<String, Value>, wait: Duration, wipes: u64) -> IntegrationResult {
         let mut wanted = self.wanted(&run.integration_id, &run.profile, tokio::sync::watch::Sender::subscribe);
         for again in [false, true] {
             let _turn = self.profile_lock(&run.integration_id, &run.profile).lock_owned().await;
+            if local_import::wipes_of(self, &run.integration_id, &run.profile) != wipes {
+                return refused(owner_step::REMOVED_BEFORE);
+            }
             if again && !self.profile_dir(&run.integration_id, &run.profile).is_ok_and(|dir| dir.is_dir()) {
                 break;
             }
@@ -3908,8 +4011,12 @@ impl Runner {
     /// cleanup (`auth.test_cleanup_args`); or the site's own check
     /// ([`HttpProbe`]); or a stdio MCP server's own ([`McpProbe`]: its
     /// handshake and its read-only test tool). Each held to none of the
-    /// agents' blocked subcommands or flags.
+    /// agents' blocked subcommands or flags. A profile removed meanwhile is
+    /// refused, never found signed out: what ran is ended first
+    /// ([`Runner::let_on`]).
     async fn probe(&self, run: &IntegrationRunSpec, timeout_ms: u64, cleanup: &[String], http: Option<&HttpProbe>, mcp: Option<&McpProbe>, expect_json: &BTreeMap<String, Value>) -> IntegrationResult {
+        // Before anything is waited for.
+        let wipes = local_import::wipes_of(self, &run.integration_id, &run.profile);
         match self.locate(run) {
             // A script whose interpreter is not here (WP-CLI's PHP): what
             // to install, never `env: php: No such file or directory`.
@@ -3955,7 +4062,7 @@ impl Runner {
             if let Some(Err(why)) = mcp.tool.as_ref().map(mcp_probe_tool_check) {
                 return IntegrationResult::Probed { found: true, ok: false, reason: Some(why) };
             }
-            return self.probe_mcp(run, mcp, expect_json, wait).await;
+            return self.probe_mcp(run, mcp, expect_json, wait, wipes).await;
         }
         // An IAM Identity Center profile is signed in only while its
         // session mints the role's credentials: one that has ended fails
@@ -3980,6 +4087,10 @@ impl Runner {
             }
             return IntegrationResult::Probed { found: true, ok: true, reason: None };
         }
+        let under_way = match self.let_on(run, wipes).await {
+            Ok(under_way) => under_way,
+            Err(why) => return refused(why),
+        };
         let tested = match self.prepare_async(run, &run.argv, true, true).await {
             Ok(prepared) => bounded_said(&prepared, wait, if expect_json.is_empty() { PROBE_OUTPUT_MOST } else { PROBE_JSON_MOST }, false).await,
             Err(why) => Err(why),
@@ -3993,6 +4104,9 @@ impl Runner {
                 Err(why) => Err(why),
             })
         };
+        if under_way.called_off() {
+            return refused(owner_step::REMOVED_WHILE);
+        }
         let (ok, reason) = match tested {
             Ok(ended) if ended.timed_out => (false, Some(format!("its test timed out after {}s", wait.as_secs()))),
             // A test that exits 0 whatever it found (Stripe Link's `auth
@@ -7151,12 +7265,12 @@ async fn bounded_fed(prepared: &Prepared, wait: Duration, cap: usize, keep_group
         && prepared.confine.is_none()
         && let Some(scope) = systemd_scope()
     {
-        let ended = bounded_in(prepared, wait, cap, keep_group, Some(&scope), stdin, raw, None).await?;
+        let ended = bounded_in(prepared, wait, cap, keep_group, Some(&scope), stdin, raw).await?;
         if ended.timed_out || ended.exit_code == Some(0) || !scope_failed(&ended.stderr) {
             return Ok(ended);
         }
     }
-    bounded_in(prepared, wait, cap, keep_group, None, stdin, raw, None).await
+    bounded_in(prepared, wait, cap, keep_group, None, stdin, raw).await
 }
 
 /// How a program Windows could not load ends (`STATUS_DLL_NOT_FOUND`,
@@ -7231,11 +7345,12 @@ fn stdout_of(child: &mut tokio::process::Child, terminal: Option<StdoutReader>) 
 /// [`bounded`], once, in `scope` where given, `stdin` piped to it where
 /// given ([`feed_stdin`]). `raw`: its standard output read as bytes to
 /// that cap ([`finished_raw`]), `cap` then its standard error's alone.
-/// `off`: set, it is ended there and then, as one past its time is
-/// ([`Ended::timed_out`]): its caller knows which. Only an owner's step has
-/// one, which never runs confined ([`bounded_confined`]).
-#[allow(clippy::too_many_arguments)]
-async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group: bool, scope: Option<&Scope>, stdin: Option<&[u8]>, raw: Raw, off: Option<tokio::sync::watch::Receiver<bool>>) -> Result<Ended, String> {
+/// Its profile removed ([`Prepared::under_way`]), it is ended there and
+/// then, as one past its time is, and is an error that says so.
+async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group: bool, scope: Option<&Scope>, stdin: Option<&[u8]>, raw: Raw) -> Result<Ended, String> {
+    if prepared.called_off() {
+        return Err(owner_step::REMOVED_BEFORE.into());
+    }
     // A step at a terminal reads the terminal, never a pipe.
     if stdin.is_some() && prepared.terminal {
         return Err(format!("{} runs at a terminal here: it takes no `stdin`", prepared.program.display()));
@@ -7302,19 +7417,14 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
     // included) but the one that lets a service run on.
     let out = AbortOnDrop::new(tokio::spawn(read_capped(stdout_of(&mut child, terminal)?, keep(out_cap), out_read.clone())));
     let err = AbortOnDrop::new(tokio::spawn(read_capped(child.stderr.take().ok_or("no stderr")?, keep(cap), err_read.clone())));
-    // One called off already, before it started, is seen here too.
-    let called_off = async {
-        if let Some(mut off) = off
-            && off.wait_for(|off| *off).await.is_ok()
-        {
-            return;
-        }
-        std::future::pending().await
-    };
+    let mut called_off = false;
     let ended = tokio::select! {
         biased;
         ended = child.wait() => Some(ended),
-        () = called_off => None,
+        () = prepared.until_called_off() => {
+            called_off = true;
+            None
+        }
         () = tokio::time::sleep(wait) => None,
     };
     let status = match ended {
@@ -7325,9 +7435,17 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
             // leader, waited on [`REAP`] at most (one stuck in the kernel
             // holds up its caller no longer than `REAP` past its deadline or
             // its being called off); its writer and readers go as this
-            // returns.
+            // returns. One not reaped by then is known to its profile's
+            // removal until it is.
             group.fire();
-            kill_within(&mut child, REAP).await;
+            if !kill_within(&mut child, REAP).await
+                && let Some(under_way) = &prepared.under_way
+            {
+                owner_step::reaped_later(child, under_way.clone());
+            }
+            if called_off {
+                return Err(prepared.removed_while());
+            }
             return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), said: String::new(), truncated: false, duration_ms: elapsed(started), timed_out: true });
         }
     };
@@ -7429,7 +7547,19 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
     // What it waited for its place is of the call's time, not besides it:
     // the hub gives up on one that takes much longer.
     let left = wait.saturating_sub(started.elapsed());
-    let code = match tokio::task::spawn_blocking(move || waiting.wait(Some(left))).await {
+    let waited = tokio::select! {
+        biased;
+        waited = tokio::task::spawn_blocking(move || waiting.wait(Some(left))) => waited,
+        // Its profile removed: ended whole before the folder goes, which
+        // ends that wait too.
+        () = prepared.until_called_off() => {
+            out_abort.abort();
+            err_abort.abort();
+            run.end().await;
+            return Err(prepared.removed_while());
+        }
+    };
+    let code = match waited {
         Ok(Ok(Some(code))) => code,
         Ok(Ok(None)) => {
             out_abort.abort();
@@ -19832,6 +19962,7 @@ mod windows_tests {
             _browser: None,
             terminal: false,
             enter_on: None,
+            under_way: None,
         };
         let fed = prepared(&["/d", "/c", "echo w0-bounded& more"]);
         let ended = bounded_fed(&fed, Duration::from_secs(60), 4096, false, Some(b"fed-in\r\n"), Raw::Text).await.expect("runs confined");
@@ -19892,6 +20023,7 @@ mod windows_tests {
             _browser: None,
             terminal: false,
             enter_on: None,
+            under_way: None,
         };
         let ended = bounded(&prepared, Duration::from_secs(60), 64 * 1024, false).await.expect("runs confined");
         println!("live: bounded exit {:?}; {} bytes out; err {:?}", ended.exit_code, ended.stdout.len(), ended.stderr);

@@ -875,6 +875,25 @@ async fn a_sign_in_that_runs_out_after_its_profiles_removal_reads_as_called_off(
     assert_eq!(mock.lock().unwrap().registers, 0);
 }
 
+/// A sign-in that waits behind a credential refresh AWS is slow to answer is
+/// refused while the hub still listens for its start, never started later
+/// with no screen to show its code.
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_behind_a_slow_refresh_says_so_while_the_hub_waits() {
+    let dir = scratch("busy-start");
+    let runner = runner(&dir);
+    let _refreshing = runner.profile_lock("aws", "work").lock_owned().await;
+    let asked = tokio::time::Instant::now();
+    let id = format!("awssso_{}", uuid::Uuid::new_v4().simple());
+    let said = runner.answer(IntegrationOp::OwnerStepStart { session_id: id.clone(), run: spec("zz-busy-start-1"), step: OwnerStep::Login, timeout_ms: 60_000, stdin_pipe: false }).await;
+    assert_eq!(said, IntegrationResult::Refused { reason: super::START_BUSY.to_owned() });
+    // What the hub waits for a start: a step's time and a grace of 15 s.
+    let hub_waits = std::time::Duration::from_millis(pill_proto::integrations_exec::PAIR_STEP_MS) + std::time::Duration::from_secs(15);
+    assert!(asked.elapsed() + std::time::Duration::from_secs(5) < hub_waits, "{:?}", asked.elapsed());
+    let polled = runner.answer(IntegrationOp::OwnerStepPoll { session_id: id, after_seq: 0, wait_ms: 0 }).await;
+    assert!(matches!(polled, IntegrationResult::Refused { .. }), "no session was started: {polled:?}");
+}
+
 /// Review 1 m3: a device code said to last for ever is held to the live
 /// sign-in's own limit, never overflowing its clock.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
