@@ -82,10 +82,44 @@ async fn it_is_raised_only_for_a_card_its_thread_could_fill() {
         assert!(raise(&mut agent, over(save(), json!({ field: value }))).is_err(), "{field}: {value:?}");
     }
     assert!(raise(&mut agent, over(save(), json!({ "recommended": "yes" }))).is_err());
-    let in_vm = member.created("thread.create", json!({ "project": project, "title": "In the VM", "target": in_the_vm() }));
-    let refused = raise(&mut h.thread(&in_vm), save()).unwrap_err();
-    assert!(refused_in_a_vm(&refused), "{refused}");
     raise(&mut agent, save()).expect("raised");
+    mac.close().await;
+    h.hub.stop().await;
+}
+
+/// Asking tells of no card its thread may not know of. In an Isolated VM
+/// every name is refused in the same words, one kept, hidden or not there;
+/// outside one, a card the owner keeps from projects' lists reads as one not
+/// kept, while his assistant, who is shown it, may ask.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn asking_tells_of_no_card_its_thread_may_not_know_of() {
+    let h = start_hub("vcs-oracle").await;
+    let mut member = h.client();
+    let assistant = assistant_thread(&h);
+    let mac = vm_machine(&h).await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let in_vm = member.created("thread.create", json!({ "project": project, "title": "In the VM", "target": in_the_vm() }));
+    let (mut agent, mut boxed, mut mine) = (h.thread(&thread), h.thread(&in_vm), h.thread(&assistant));
+    let named = |card: &str| over(save(), json!({ "card": card }));
+    let refusal = |agent: &mut Client, card: &str| raise(agent, named(card)).expect_err(card).replace(card, "X");
+    let missing = refusal(&mut agent, "NO_SUCH");
+    assert!(missing.contains("no card is kept under"), "{missing}");
+    for hidden in [false, true] {
+        h.send("secret.set_policy", json!({ "secret": "TRAVEL_CARD", "allow_projects_list": !hidden })).await.expect("set");
+        for card in ["TRAVEL_CARD", "NO_SUCH", "DEPLOY_KEY"] {
+            let refused = refusal(&mut boxed, card);
+            assert!(refused_in_a_vm(&refused), "{card}: {refused}");
+            assert_eq!(refused, refusal(&mut boxed, "NO_SUCH"), "{card}, hidden {hidden}");
+        }
+        if hidden {
+            assert_eq!(refusal(&mut agent, "TRAVEL_CARD"), missing, "hidden, as one not kept");
+            assert_eq!(refusal(&mut agent, " TRAVEL_CARD "), missing.replace("`X`", "`TRAVEL_CARD`"), "spaces around it change nothing");
+        } else {
+            raise(&mut agent, save()).expect("the premise: shown to it, it may ask");
+        }
+        raise(&mut mine, save()).expect("the owner's assistant is shown it");
+    }
     mac.close().await;
     h.hub.stop().await;
 }
@@ -218,6 +252,64 @@ async fn no_grant_stands_in_for_the_owners_yes() {
     h.hub.stop().await;
 }
 
+/// Nor does a part that is not the card's own open a grant again: one that
+/// is not there, one asked no more, or one that approves no fill, whether
+/// the owner said nothing yet or no. Only a `spend` of the card asked beside
+/// it is let off, as it is in an ask of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_part_that_is_no_spend_of_it_opens_no_grant() {
+    let h = start_hub("vcs-part").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let mut node = machine(&h).await;
+    let mut agent = h.thread(&thread);
+    let within = json!({ "amount_minor": 100, "currency": "EUR" });
+    let how = json!({ "id": "how", "kind": "choice", "question": "Which way?", "options": [{ "id": "file", "label": "Keep it on file" }, { "id": "later", "label": "Not now" }] });
+    let asked_if = |option: &str| over(save(), json!({ "when": { "selected": { "part": "how", "option": option } } }));
+    let choose = |ask: String, option: &'static str| {
+        let h = &h;
+        async move { h.send("ask.answer", json!({ "ask": ask, "part": "how", "value": { "kind": "chosen", "options": [option] }, "through": "web" })).await.expect("chosen") }
+    };
+    for rule in [json!({ "mode": "blanket" }), json!({ "mode": "blanket", "max_amount_minor": 50000, "currency": "EUR" })] {
+        granted(&h, &project, rule.clone()).await;
+        assert!(filled(&h, &mut node, &thread, "secret.card_fill", fill(None, within.clone())).await.is_ok(), "the premise: its grant fills");
+        for denied in [false, true] {
+            // Asked now: only the part's name is wrong.
+            let ask = raise_all(&mut agent, json!([how, asked_if("file")]));
+            choose(ask.clone(), "file").await;
+            if denied {
+                h.send("ask.answer", json!({ "ask": ask, "part": "file", "value": { "kind": "no" }, "through": "web" })).await.expect("no");
+            }
+            for part in ["card", "how", "FILE"] {
+                let refused = filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), over(within.clone(), json!({ "part": part })))).await.expect_err(part);
+                assert!(refused.contains("no `card_save` of"), "{rule}, denied {denied}, `{part}`: {refused}");
+            }
+            // Asked no more, by its own name, another's or none.
+            let ask = raise_all(&mut agent, json!([how, asked_if("file")]));
+            if denied {
+                choose(ask.clone(), "file").await;
+                h.send("ask.answer", json!({ "ask": ask, "part": "file", "value": { "kind": "no" }, "through": "web" })).await.expect("no");
+                h.send("ask.take_back", json!({ "ask": ask, "part": "how" })).await.expect("taken back");
+            }
+            choose(ask.clone(), "later").await;
+            let answer = h.client().ask_row(&ask)["parts"][1]["answer"]["value"]["kind"].clone();
+            assert_eq!(answer == "no", denied, "the premise: what it was told stands: {answer}");
+            for extra in [json!({ "part": "file" }), json!({ "part": "card" }), json!({})] {
+                let refused = filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), over(within.clone(), extra.clone()))).await.expect_err("ruled out");
+                assert!(refused.contains("no `card_save` of"), "{rule}, denied {denied}, {extra}: {refused}");
+            }
+        }
+        // Naming a spend of the card beside it is as it was without one.
+        let ask = raise_all(&mut agent, json!([spend(25000), save()]));
+        for part in ["pay", " pay "] {
+            let args = fill(Some(&ask), over(within.clone(), json!({ "part": part })));
+            assert_eq!(filled(&h, &mut node, &thread, "secret.card_fill", args).await.as_deref(), Ok(PAN), "{rule}");
+        }
+    }
+    node.close().await;
+    h.hub.stop().await;
+}
+
 /// Beside a spend of the same card, never guessed between; and a spend's
 /// fill for nothing says what it takes, and what saves a card instead.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -313,6 +405,70 @@ async fn locked_it_takes_the_password_and_its_asker_alone_uses_it() {
     h.hub.stop().await;
 }
 
+/// Beside the card's own `vault_unlock`, which counts only once it is said
+/// yes to: unanswered or refused, the one approved is used with no part
+/// named, a card saved on file and a spend alike. Both said yes to, they are
+/// told apart by name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_not_said_yes_to_stands_in_no_ones_way() {
+    let h = start_hub("vcs-beside").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let mut node = machine(&h).await;
+    let mut agent = h.thread(&thread);
+    let paid = json!({ "amount_minor": 25000, "currency": "EUR" });
+    for (part, id, terms) in [(save(), "file", json!({})), (spend(25000), "pay", paid)] {
+        for denied in [false, true] {
+            let ask = raise_all(&mut agent, json!([unlock_part("TRAVEL_CARD", "card_fill"), part]));
+            assert!(filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), terms.clone())).await.unwrap_err().contains(LOCKED), "{id}: nothing said yet");
+            if denied {
+                h.output("vault.unlock_for_ask", json!({ "ask": ask, "part": "u", "deny": true })).await;
+            }
+            h.unlock(&ask, id).await;
+            assert_eq!(filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), terms.clone())).await.as_deref(), Ok(PAN), "{id}, denied {denied}");
+            assert!(filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), over(terms.clone(), json!({ "part": "u" })))).await.unwrap_err().contains(LOCKED), "{id}: never on the one not said yes to");
+        }
+    }
+    let ask = raise_all(&mut agent, json!([unlock_part("TRAVEL_CARD", "card_fill"), save()]));
+    for part in ["u", "file"] {
+        h.unlock(&ask, part).await;
+    }
+    assert!(filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), json!({}))).await.unwrap_err().contains("pass `part`"));
+    assert_eq!(filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), json!({ "part": "file" }))).await.as_deref(), Ok(PAN));
+    node.close().await;
+    h.hub.stop().await;
+}
+
+/// Locked, its four hours are to begin the checkout in, as a spend's are:
+/// one begun just before they end has its own window whole, and no longer;
+/// one not begun by then opens nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_locked_checkout_begun_in_time_is_not_cut_short() {
+    let h = start_hub("vcs-late").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    h.enable().await;
+    let mut node = machine(&h).await;
+    let mut agent = h.thread(&thread);
+    let ask = raise(&mut agent, save()).unwrap();
+    h.unlock(&ask, "file").await;
+    h.clock.advance(4 * HOUR - MINUTE);
+    for wait in [0, 2 * MINUTE] {
+        h.clock.advance(wait);
+        assert_eq!(filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), json!({}))).await.as_deref(), Ok(PAN), "{wait} ms into it");
+    }
+    h.clock.advance(4 * MINUTE);
+    assert!(filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), json!({}))).await.unwrap_err().contains(LOCKED), "its window is over");
+
+    let ask = raise(&mut agent, save()).unwrap();
+    h.unlock(&ask, "file").await;
+    h.clock.advance(4 * HOUR);
+    assert!(filled(&h, &mut node, &thread, "secret.card_fill", fill(Some(&ask), json!({}))).await.unwrap_err().contains(LOCKED), "not begun in time");
+    node.close().await;
+    h.hub.stop().await;
+}
+
 /// On a link, the form is told its terms and, where one from before
 /// `card_save` reads them, the risk as its reason and the merchant as where:
 /// never an amount, and never a plain "unlock for one use".
@@ -358,6 +514,8 @@ async fn its_link_shows_its_card_only_to_whom_may_know_of_it() {
     let (mut agent, mut mine, mut member) = (h.thread(&thread), h.thread(&assistant), h.client());
     let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
     let ask = raise(&mut agent, save()).unwrap();
+    // Asked while its thread may know of the card: hidden, it may not.
+    let sealed = raise(&mut agent, over(save(), json!({ "vendor": "Another Cloud" }))).unwrap();
     let own = link_for(&mut agent, &ask, "file").expect("a link");
     let owners = [&mut mine, &mut member].map(|client| link_for(client, &ask, "file").expect("a link"));
     let with = |args: Value| over(args, json!({ "settings_token": token }));
@@ -399,7 +557,7 @@ async fn its_link_shows_its_card_only_to_whom_may_know_of_it() {
     assert!(h.answer(submit(&owners[0], PASSWORD)).await.kept.is_some_and(|kept| kept.unlocked_until.is_some()), "unlocked");
     assert_eq!(member.ask_row(&ask)["parts"][0]["answer"]["value"]["kind"], "yes");
 
-    let ask = raise(&mut agent, over(save(), json!({ "vendor": "Another Cloud" }))).unwrap();
+    let ask = sealed;
     let assistants = link_for(&mut mine, &ask, "file").expect("open work's");
     let wall = member.created("compartment.create", json!({ "name": "Legal", "sealed": true }));
     member.done("project.set_compartment", json!({ "project": project, "compartment": wall }));

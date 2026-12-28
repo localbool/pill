@@ -739,10 +739,11 @@ pub struct SecretCardFill {
     /// Only a frame whose host is, or ends with, this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<String>,
-    /// An approved `spend` ask naming the card; left out: a blanket grant.
+    /// An approved `spend` or `card_save` ask naming the card; left out: a
+    /// blanket grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ask: Option<crate::ids::AskId>,
-    /// Part id of `ask` when it holds more than one approved `spend`.
+    /// Part id of `ask` when it holds more than one approved part.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
     /// What is paid, in minor units: required on a capped grant, held to

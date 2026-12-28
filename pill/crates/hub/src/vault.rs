@@ -1401,18 +1401,42 @@ fn saves_card(part: &pill_proto::Part, card: &str) -> bool {
     matches!(&part.spec, pill_proto::PartSpec::CardSave { card: named, .. } if named.trim() == card)
 }
 
+/// Whether a fill of `card` naming `row` is weighed by that ask alone, never
+/// let through by a blanket grant: it has a `card_save` of the card, asked
+/// now or not, whatever `part` the fill names. Only one that names a `spend`
+/// of the card asked now is let off: a part that is not there, is asked no
+/// more or approves no fill opens no grant, or a wrong id would set aside
+/// the owner's no.
+fn held_to_card_save(row: &pill_proto::Ask, card: &str, part: Option<&str>) -> bool {
+    let spends = |part: &pill_proto::Part| matches!(&part.spec, pill_proto::PartSpec::Spend { card: Some(named), .. } if named.trim() == card);
+    let names_a_spend = part.is_some() && parts_named(row, part).is_ok_and(|named| !named.is_empty() && named.into_iter().all(spends));
+    !names_a_spend && row.parts.iter().any(|part| saves_card(part, card))
+}
+
+/// Whether the owner said yes to `part`, a `vault_unlock` of `card`, with
+/// the Vault password. Whether what that unlocked is still there is its
+/// unlock's to say.
+fn card_unlocked(part: &pill_proto::Part, card: &str) -> bool {
+    let (pill_proto::PartSpec::VaultUnlock { secret, .. }, Some(answer)) = (&part.spec, &part.answer) else { return false };
+    secret.trim() == card && matches!(answer.value, pill_proto::AnswerValue::Yes) && answer.lapsed.is_none() && answer.through == v::VAULT_UNLOCK_THROUGH
+}
+
 /// Who said yes to `part`, a `card_save` naming `card`, when it is approved
-/// now: not lapsed, within 4 hours, and never by his assistant, whatever the
-/// card's `channels_may_approve` says of its spends. `unlocked`: it is asked
-/// of a yes given with the Vault password (whose unlock says how long it
-/// holds), else of one given without, each good for itself alone, as a
+/// now: not lapsed, and never by his assistant, whatever the card's
+/// `channels_may_approve` says of its spends. `unlocked`: it is asked of a
+/// yes given with the Vault password, whose unlock says how long it holds (a
+/// checkout begun in its four hours has its own window whole), else of one
+/// given without, good for 4 hours. Each is good for itself alone, as a
 /// spend's is ([`spend_unlocked`], [`spend_approval`]).
 fn card_save_approval(part: &pill_proto::Part, card: &str, now: i64, unlocked: bool) -> Option<pill_proto::MemberId> {
     let answer = part.answer.as_ref().filter(|_| saves_card(part, card))?;
     if !matches!(answer.value, pill_proto::AnswerValue::Yes) || answer.lapsed.is_some() || answer.through == ASSISTANT_THROUGH {
         return None;
     }
-    if (answer.through == v::VAULT_UNLOCK_THROUGH) != unlocked || answer.at.saturating_add(SPEND_FILL_WINDOW_MS) <= now {
+    if (answer.through == v::VAULT_UNLOCK_THROUGH) != unlocked {
+        return None;
+    }
+    if !unlocked && answer.at.saturating_add(SPEND_FILL_WINDOW_MS) <= now {
         return None;
     }
     answer.by.clone()
@@ -1830,7 +1854,9 @@ impl WayIn {
     /// card the raising thread reaches (M6), checked before the record raises
     /// it. A `card_save` is raised only where this hub offers it, and by no
     /// thread in an Isolated VM, which could never fill one: the yes is its
-    /// asker's alone.
+    /// asker's alone. That is said before any card is looked for, so none
+    /// learns there which are kept; and one the owner keeps from projects'
+    /// lists is to a `card_save` as one not kept.
     pub(crate) async fn check_spend_cards(&self, actor: &Actor, parts: &[pill_proto::NewPart]) -> Result<(), Rejected> {
         let cards: Vec<&str> = parts
             .iter()
@@ -1846,10 +1872,21 @@ impl WayIn {
         if saves && !self.offers_feature(v::VAULT_CARD_SAVE_FEATURE) {
             return Err(Rejected::invalid(CARD_SAVE_NOT_OFFERED));
         }
+        let mut hidden = Vec::new();
+        if saves && matches!(actor, Actor::Thread { .. }) {
+            self.fills_from_outside_a_vm(actor).await?;
+            let caller = self.vault_caller(actor).await?;
+            let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
+            let kept_from = |card: &str| self.kept_from(&caller, card, ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == card)));
+            hidden.extend(parts.iter().filter_map(|part| match &part.spec {
+                pill_proto::PartSpec::CardSave { card, .. } => Some(card.trim()).filter(|card| kept_from(card)),
+                _ => None,
+            }));
+        }
         for card in cards {
             let refused = || Rejected::invalid(format!("no card is kept under `{card}` that this ask's work reaches: name one `secrets_list` lists"));
             let typed = self.keys.try_secret_typed(card);
-            if matches!(&typed, Ok(typed) if typed.as_ref().is_none_or(|typed| typed.kind != SecretKind::Card)) || self.hub_keeps(card) {
+            if hidden.contains(&card) || matches!(&typed, Ok(typed) if typed.as_ref().is_none_or(|typed| typed.kind != SecretKind::Card)) || self.hub_keeps(card) {
                 return Err(refused());
             }
             if let Actor::Thread { thread } = actor {
@@ -1860,9 +1897,6 @@ impl WayIn {
             // Not read is not "not kept": said once it is known to be one
             // the thread reaches, so a refusal tells of no other.
             typed.map_err(|error| Rejected::Failed { error })?;
-        }
-        if saves && matches!(actor, Actor::Thread { .. }) {
-            self.fills_from_outside_a_vm(actor).await?;
         }
         Ok(())
     }
@@ -2181,9 +2215,7 @@ impl WayIn {
             Some(ask) => Some(self.vault_ask_named(thread, ask).await?),
             None => None,
         };
-        // A `part` that names none of the ask is refused below: the whole ask
-        // is looked at here, so it opens no grant either.
-        let saves = matches!(&named, Some(NamedAsk::Ours(row)) if parts_named(row, fill.part.as_deref()).or_else(|_| parts_named(row, None))?.iter().any(|part| saves_card(part, card)));
+        let saves = matches!(&named, Some(NamedAsk::Ours(row)) if held_to_card_save(row, card, fill.part.as_deref()));
         // A blanket grant fills at once, within its cap; a capped one that
         // misses (or names no amount) falls through to an approved spend
         // when one is named, so the owner's yes to a larger purchase still
@@ -2327,8 +2359,9 @@ impl WayIn {
             spend_unlocked(part, card, now).map(CardApproval::Spend)
         };
         let approved: Vec<_> = parts.iter().filter_map(|part| Some((part.id.as_str(), approval(part)?))).collect();
-        // The card's own unlock, in an ask of its own, names no amount.
-        let part = match parts.iter().find(|part| matches!(&part.spec, pill_proto::PartSpec::VaultUnlock { secret, .. } if secret.trim() == card)) {
+        // The card's own unlock, in an ask of its own, names no amount. One
+        // not said yes to unlocks nothing, and stands in no other's way.
+        let part = match parts.iter().find(|part| card_unlocked(part, card)) {
             // Its asker's alone, unlike a spend, which its project shares.
             Some(_) if !unlock_is_for(&row, thread) => return Err(locked()),
             // Beside a card saved on file, which takes no charge, the two

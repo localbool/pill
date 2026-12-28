@@ -1570,9 +1570,12 @@ impl Socket {
                 // (`WayIn::check_vault_unlock_parts`), which this goes past.
                 // Nor a secret to lend: whether its target could take it is
                 // the way in's to check too (`vault_lease::check_targets`).
+                // Nor a card to save on file: its asker's alone, checked there
+                // too (`WayIn::check_spend_cards`).
                 let vaults = raise.parts.iter().find_map(|p| match p.spec {
                     pill_proto::PartSpec::VaultUnlock { .. } => Some("vault_unlock"),
                     pill_proto::PartSpec::SecretLease { .. } => Some("secret_lease"),
+                    pill_proto::PartSpec::CardSave { .. } => Some("card_save"),
                     _ => None,
                 });
                 if let Some(kind) = vaults {
