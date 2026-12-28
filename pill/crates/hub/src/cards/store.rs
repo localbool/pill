@@ -1141,7 +1141,7 @@ mod tests {
             created_by: Actor::Hub,
             created_at: at,
             updated_at: at,
-            payload: CardPayload::Structured { template: CardTemplate::List, title: format!("Card {n}"), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None },
+            payload: CardPayload::Structured { template: CardTemplate::List, title: format!("Card {n}"), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None, action_schema: None, actions: Vec::new() },
             visibility: CardVisibility::PublicLink,
             og_mode: CardOgMode::Rich,
             password_hash: None,
@@ -1195,7 +1195,7 @@ mod tests {
         store.put(&c, Some(&[])).unwrap();
         let mut a = c.clone();
         a.version = 2;
-        a.payload = CardPayload::Structured { template: CardTemplate::List, title: "A".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None };
+        a.payload = CardPayload::Structured { template: CardTemplate::List, title: "A".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None, action_schema: None, actions: Vec::new() };
         assert_eq!(store.put_checked(&a, Some(1), None, None).unwrap().version, 2);
         let mut b = c.clone();
         b.version = 2;
@@ -1257,7 +1257,7 @@ mod tests {
         // A write that does not grow what is kept goes ahead over the room.
         store.set_blobs_most(10);
         let mut renamed = store.get(&one.id).unwrap().unwrap();
-        renamed.payload = CardPayload::Structured { template: CardTemplate::List, title: "Renamed".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None };
+        renamed.payload = CardPayload::Structured { template: CardTemplate::List, title: "Renamed".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None, action_schema: None, actions: Vec::new() };
         store.put_checked(&renamed, Some(1), None, None).unwrap();
         with_files(&store, renamed, &[("index", bytes(b'a', 60))]).unwrap();
         let _ = std::fs::remove_dir_all(dir);

@@ -260,6 +260,14 @@ pub enum CardPayload {
         /// The header colour, `#rrggbb`; left out, the house colour.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         accent: Option<String>,
+        /// The JSON Schema its presses are held to, and the actions it
+        /// declares, both as an interactive card's below. Last, and left out
+        /// when it has none: a card kept before them keeps its bytes, which
+        /// approvals are bound to.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action_schema: Option<Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<String>,
     },
     InteractiveHtml {
         title: String,
@@ -312,6 +320,16 @@ impl CardPayload {
             CardPayload::Structured { .. } => "structured",
             CardPayload::InteractiveHtml { .. } => "interactive_html",
             CardPayload::Preview { .. } => "preview",
+        }
+    }
+
+    /// The actions it declares, and the schema they are held to: the one
+    /// place every way to send an action reads them. None for a preview,
+    /// which takes no action.
+    pub fn actions(&self) -> Option<(&[String], Option<&Value>)> {
+        match self {
+            CardPayload::Structured { actions, action_schema, .. } | CardPayload::InteractiveHtml { actions, action_schema, .. } => Some((actions, action_schema.as_ref())),
+            CardPayload::Preview { .. } => None,
         }
     }
 
@@ -569,12 +587,12 @@ pub struct CardCreate {
     pub caption: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subcaption: Option<String>,
-    /// The JSON Schema an interactive card's actions are held to: it must
-    /// allow `action`, which each carries.
+    /// The JSON Schema an interactive or structured card's actions are held
+    /// to: it must allow `action`, which each carries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_schema: Option<Value>,
-    /// The actions an interactive card declares, by name: what its public
-    /// page may send (each body's `action`). None: it sends nothing.
+    /// The actions an interactive or structured card declares, by name: what
+    /// its public link takes (each body's `action`). None: it takes nothing.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<String>,
     /// A preview's kind; its bytes come from `source`.
@@ -629,7 +647,8 @@ pub struct CardUpdate {
     pub html_attachment: Option<AttachmentId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assets: Option<Vec<CardAsset>>,
-    /// An interactive card's declared actions, replaced; empty: none.
+    /// An interactive or structured card's declared actions, replaced;
+    /// empty: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<String>>,
     /// The JSON Schema its actions are held to, replaced (`{}`: any JSON
@@ -712,7 +731,7 @@ mod tests {
             created_by: Actor::Hub,
             created_at: 10,
             updated_at: 10,
-            payload: CardPayload::Structured { template: CardTemplate::Stat, title: "Weight".into(), subtitle: None, summary: None, data: serde_json::json!({ "value": 81.4 }), accent: None },
+            payload: CardPayload::Structured { template: CardTemplate::Stat, title: "Weight".into(), subtitle: None, summary: None, data: serde_json::json!({ "value": 81.4 }), accent: None, action_schema: None, actions: Vec::new() },
             visibility: CardVisibility::PublicLink,
             og_mode: CardOgMode::Rich,
             password_hash: Some("$argon2id$v=19$m=19456,t=2,p=1$c2FsdA$aGFzaA".into()),
@@ -780,6 +799,25 @@ mod tests {
             let read: CardPayload = serde_json::from_str(body).unwrap();
             assert_eq!(serde_json::to_string(&read).unwrap(), body);
         }
+    }
+
+    /// A structured card's actions are written after all it had before, and
+    /// not at all where it has none, however that was said.
+    #[test]
+    fn a_structured_cards_actions_are_written_only_where_it_has_some() {
+        let bare = r#"{"kind":"structured","template":"stat","title":"Weight","data":{"value":81.4}}"#;
+        let said = r#"{"kind":"structured","template":"stat","title":"Weight","data":{"value":81.4},"action_schema":null,"actions":[]}"#;
+        for body in [bare, said] {
+            let read: CardPayload = serde_json::from_str(body).unwrap();
+            assert_eq!(read.actions(), Some((&[][..], None)));
+            assert_eq!(serde_json::to_string(&read).unwrap(), bare);
+        }
+        let some = r##"{"kind":"structured","template":"list","title":"Groceries","data":{"items":["Mint"]},"accent":"#2f6fdb","action_schema":{"type":"object"},"actions":["check"]}"##;
+        let read: CardPayload = serde_json::from_str(some).unwrap();
+        assert_eq!(read.actions(), Some((&["check".to_owned()][..], Some(&serde_json::json!({ "type": "object" })))));
+        assert_eq!(serde_json::to_string(&read).unwrap(), some);
+        let preview: CardPayload = serde_json::from_value(serde_json::json!({ "kind": "preview", "preview": "data", "title": "Q3", "source": { "kind": "inline", "data": {} } })).unwrap();
+        assert_eq!(preview.actions(), None);
     }
 
     /// PC-4's delivery rule: a native app card only where the line sends

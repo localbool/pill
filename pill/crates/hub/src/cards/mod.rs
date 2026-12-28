@@ -49,8 +49,8 @@
 //!   until the ask is answered anywhere or withdrawn ([`burn_links`]).
 //! - **Seven days** a public link lives unless told otherwise, and
 //!   `card_revoke` turns it off at once, with every unlock cookie.
-//! - **Actions** an interactive card posts (`POST /action`) reach its
-//!   owning thread as a message from the hub, marked as a card's and fenced
+//! - **Actions** an interactive or structured card posts (`POST /action`)
+//!   or takes in the app (`cards.action`) reach its owning thread as a message from the hub, marked as a card's and fenced
 //!   as untrusted data ([`actions_message`]). Only the actions a card
 //!   declares, on a public one. The turn they start is the hub's: it carries
 //!   none of the member's word, so nothing in an action approves anything.
@@ -221,7 +221,7 @@ pub fn specs() -> Vec<ToolSpec> {
     ]
 }
 
-/// An action an interactive card took, on its way to its thread.
+/// An action a card took, on its way to its thread.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CardAction {
     pub card: CardId,
@@ -465,7 +465,7 @@ impl Cards {
         Ok(row.is_some_and(|row| row.state != ThreadState::Archived))
     }
 
-    /// Hands an interactive card's action on to its thread.
+    /// Hands a card's action on to its thread.
     pub(crate) fn deliver_action(&self, card: &Card, payload: Value) -> Result<(), String> {
         let thread = card.thread.clone().ok_or("the card has no thread to tell")?;
         self.deliver_action_to(card, thread, payload)
@@ -1170,7 +1170,7 @@ fn faces(payload: &CardPayload, now: Millis) -> Result<(Option<String>, String, 
         CardPayload::Structured { template: CardTemplate::Blocks, title, subtitle, summary, data, .. } => {
             (None, title.clone(), subtitle.clone().unwrap_or_default(), summary.clone().or_else(|| Some(blocks::words(data))))
         }
-        CardPayload::Structured { template, title, subtitle, summary, data, accent } => {
+        CardPayload::Structured { template, title, subtitle, summary, data, accent, .. } => {
             let rendered = templates::render(&templates::Structured { template: *template, title, subtitle: subtitle.as_deref(), summary: summary.as_deref(), data, accent: accent.as_deref(), built_at_ms: now })?;
             (Some(rendered.og_svg), rendered.meta.caption, rendered.meta.subcaption, summary.clone().or(Some(rendered.meta.description)))
         }
@@ -1389,7 +1389,7 @@ fn read_capped(path: &Path, most: u64) -> Result<Vec<u8>, String> {
 fn payload_ok(payload: &CardPayload) -> Result<(), String> {
     title_ok(payload.title())?;
     match payload {
-        CardPayload::Structured { template, subtitle, summary, data, accent, .. } => {
+        CardPayload::Structured { template, subtitle, summary, data, accent, action_schema, actions, .. } => {
             text_ok("subtitle", subtitle.as_deref(), CARD_TEXT_MOST)?;
             text_ok("summary", summary.as_deref(), CARD_TEXT_MOST)?;
             text_ok("accent", accent.as_deref(), CARD_ACCENT_MOST)?;
@@ -1405,17 +1405,17 @@ fn payload_ok(payload: &CardPayload) -> Result<(), String> {
                     return Err("a `blocks` card takes no `accent`: its colours are its data's".into());
                 }
             }
+            actions_ok(actions, action_schema.as_ref())?;
+            if *template == CardTemplate::Blocks {
+                blocks::presses_declared(data, actions)?;
+            }
         }
         CardPayload::InteractiveHtml { caption, subcaption, summary, assets, action_schema, actions, .. } => {
             text_ok("caption", caption.as_deref(), CARD_TEXT_MOST)?;
             text_ok("subcaption", subcaption.as_deref(), CARD_TEXT_MOST)?;
             text_ok("summary", summary.as_deref(), CARD_TEXT_MOST)?;
             assets_ok(assets)?;
-            schema::names_ok(actions)?;
-            if let Some(schema) = action_schema {
-                schema::schema_ok(schema)?;
-                schema::takes_declared(schema, actions)?;
-            }
+            actions_ok(actions, action_schema.as_ref())?;
         }
         CardPayload::Preview { description, source, .. } => {
             text_ok("description", description.as_deref(), CARD_TEXT_MOST)?;
@@ -1427,6 +1427,17 @@ fn payload_ok(payload: &CardPayload) -> Result<(), String> {
                 _ => {}
             }
         }
+    }
+    Ok(())
+}
+
+/// Whether a card may declare these `actions`, held to this `action_schema`:
+/// one rule for an interactive card and a structured one.
+fn actions_ok(actions: &[String], action_schema: Option<&Value>) -> Result<(), String> {
+    schema::names_ok(actions)?;
+    if let Some(schema) = action_schema {
+        schema::schema_ok(schema)?;
+        schema::takes_declared(schema, actions)?;
     }
     Ok(())
 }
@@ -1455,7 +1466,16 @@ fn payload_of(a: &CardCreate) -> Result<(CardPayload, Given), String> {
     }
     let title = a.title.trim().to_owned();
     let payload = if let Some(template) = a.template {
-        CardPayload::Structured { template, title, subtitle: a.subtitle.clone(), summary: a.summary.clone(), data: a.data.clone().unwrap_or_else(|| json!({})), accent: a.accent.clone() }
+        CardPayload::Structured {
+            template,
+            title,
+            subtitle: a.subtitle.clone(),
+            summary: a.summary.clone(),
+            data: a.data.clone().unwrap_or_else(|| json!({})),
+            accent: a.accent.clone(),
+            action_schema: a.action_schema.clone(),
+            actions: a.actions.clone(),
+        }
     } else if html_given {
         CardPayload::InteractiveHtml {
             title,
@@ -2573,8 +2593,9 @@ const MEMBERS_PASSWORD_NOTE: &str = "The member set this link's password when ap
 const KEPT_IN_NOTE: &str = "The member chose to keep it in Pill: its public link is off, and it is in-app only now.";
 /// Said beside a card whose yes was changed or taken back as it was made.
 const TAKEN_BACK_NOTE: &str = "The member took that yes back as the card was made: its public link is off, and it is in-app only now.";
-/// Said beside an interactive card as its public link is made, while it
-/// declares no `actions`: its page looks right, and nothing it sends arrives.
+/// Said beside a card made to be pressed ([`pressed_in_vain`]) as its public
+/// link is made, while it declares no `actions`: its page looks right, and
+/// nothing it sends arrives.
 const NO_ACTIONS_NOTE: &str = "Its public page sends you nothing: the card declares no `actions`. To take some, name them with `card_update`'s `actions`.";
 /// Said beside a card whose link opened while an ask for it still waited.
 const WITHDRAWN_NOTE: &str = "The ask still waiting for this same share was withdrawn: its link is out without it. Ask anything else it asked again.";
@@ -2628,6 +2649,17 @@ fn show_hint(card: &Card) -> String {
     format!("To show it, write [[pill:card:{id}]] on a line of its own in your reply{send}.")
 }
 
+/// Whether a card is made to be pressed, yet a public link of it takes
+/// nothing: it declares no `actions`. An interactive card is; a structured one
+/// is where it was given an `action_schema`, as most only show what they hold.
+fn pressed_in_vain(payload: &CardPayload) -> bool {
+    match payload {
+        CardPayload::InteractiveHtml { actions, .. } => actions.is_empty(),
+        CardPayload::Structured { actions, action_schema, .. } => actions.is_empty() && action_schema.is_some(),
+        CardPayload::Preview { .. } => false,
+    }
+}
+
 /// What a tool answers about a card: its view, the reference screens and
 /// sends name it by, and its bubble's words; and, only with cards on
 /// (`cards_enabled`, [`WayIn::cards_enabled`]), how to place it (`show`): with them off
@@ -2648,7 +2680,7 @@ fn made_answer(card: &Card, base: Option<&str>, now: Millis, drawn: Option<&Draw
     }
     let public = card.visibility == CardVisibility::PublicLink;
     let off = (public && base.is_none()).then_some(NO_ORIGIN_NOTE);
-    let quiet = (public && opened && matches!(&card.payload, CardPayload::InteractiveHtml { actions, .. } if actions.is_empty())).then_some(NO_ACTIONS_NOTE);
+    let quiet = (public && opened && pressed_in_vain(&card.payload)).then_some(NO_ACTIONS_NOTE);
     let said: Vec<&str> = notes.iter().copied().flatten().chain(quiet).chain(off).collect();
     if !said.is_empty() {
         out["note"] = json!(said.join(" "));
@@ -2896,9 +2928,9 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
         }
     };
     match &mut card.payload {
-        CardPayload::Structured { title, subtitle, summary, data, accent, .. } => {
-            if a.html.is_some() || a.html_attachment.is_some() || a.source.is_some() || a.assets.is_some() || a.actions.is_some() || a.action_schema.is_some() {
-                return Err("a structured card changes by its `data`, `title`, `subtitle`, `summary` and `accent`".into());
+        CardPayload::Structured { title, subtitle, summary, data, accent, action_schema, actions, .. } => {
+            if a.html.is_some() || a.html_attachment.is_some() || a.source.is_some() || a.assets.is_some() {
+                return Err("a structured card changes by its `data`, `title`, `subtitle`, `summary`, `accent`, `actions` and `action_schema`".into());
             }
             // A structured card draws its own picture: an `og_attachment`
             // is not its to take.
@@ -2910,6 +2942,12 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
             set(accent, &a.accent);
             if let Some(d) = &a.data {
                 *data = d.clone();
+            }
+            if let Some(new) = &a.actions {
+                *actions = new.clone();
+            }
+            if let Some(new) = &a.action_schema {
+                *action_schema = Some(new.clone());
             }
         }
         CardPayload::InteractiveHtml { title, caption, subcaption, summary, html, assets, og_attachment, action_schema, actions } => {

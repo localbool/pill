@@ -57,7 +57,7 @@ fn card(n: u8, payload: CardPayload) -> Card {
 }
 
 fn stat(title: &str) -> CardPayload {
-    CardPayload::Structured { template: CardTemplate::Stat, title: title.into(), subtitle: None, summary: Some("Secret summary words".into()), data: json!({ "value": 81.4, "unit": "kg", "change": -1.2, "change_note": "vs last month" }), accent: None }
+    CardPayload::Structured { template: CardTemplate::Stat, title: title.into(), subtitle: None, summary: Some("Secret summary words".into()), data: json!({ "value": 81.4, "unit": "kg", "change": -1.2, "change_note": "vs last month" }), accent: None, action_schema: None, actions: Vec::new() }
 }
 
 fn interactive() -> CardPayload {
@@ -834,7 +834,13 @@ fn an_answer_says_that_a_public_page_sends_nothing() {
     assert_eq!(said(&quiet, false), "Kept.", "not at each change after");
     quiet.visibility = CardVisibility::InAppOnly;
     assert_eq!(said(&quiet, true), "Kept.", "in Pill a card need declare none");
-    assert_eq!(said(&card(2, stat("Weight")), true), "Kept.", "a structured card has no page to send any");
+    assert_eq!(said(&card(2, stat("Weight")), true), "Kept.", "a structured card that only shows something was made to send nothing");
+    // One given a schema for its presses was made to be pressed.
+    let mut listed = card(3, checklist(&[]));
+    assert_eq!(said(&listed, true), format!("Kept. {NO_ACTIONS_NOTE}"));
+    assert_eq!(said(&listed, false), "Kept.");
+    listed.payload = checklist(&["check"]);
+    assert_eq!(said(&listed, true), "Kept.", "it declares one");
 }
 
 /// A made or changed card's answer says how to place it only with cards on:
@@ -1841,7 +1847,7 @@ async fn an_action_goes_to_the_thread_the_card_is_drawn_in() {
 // ---------------------------------------------------- cards of blocks (V2)
 
 fn of_blocks() -> CardPayload {
-    CardPayload::Structured { template: CardTemplate::Blocks, title: "Lunch".into(), subtitle: None, summary: None, data: json!({ "blocks": [{ "type": "trend", "value": 81.4, "unit": "kg" }, { "type": "text", "text": "Closes Wednesday" }] }), accent: None }
+    CardPayload::Structured { template: CardTemplate::Blocks, title: "Lunch".into(), subtitle: None, summary: None, data: json!({ "blocks": [{ "type": "trend", "value": 81.4, "unit": "kg" }, { "type": "text", "text": "Closes Wednesday" }] }), accent: None, action_schema: None, actions: Vec::new() }
 }
 
 /// An approval given before this hub still opens the card it was given for:
@@ -1855,6 +1861,175 @@ fn a_card_kept_before_has_the_digest_its_approval_was_given_for() {
         let payload: CardPayload = serde_json::from_str(body).unwrap();
         assert_eq!(content_digest(&payload, None).unwrap(), digest, "{name}");
     }
+}
+
+// ------------------------------------------- structured cards' actions (V3)
+
+/// A first template's checklist, held to a schema, that declares `names`.
+fn checklist(names: &[&str]) -> CardPayload {
+    CardPayload::Structured {
+        template: CardTemplate::List,
+        title: "Groceries".into(),
+        subtitle: None,
+        summary: None,
+        data: json!({ "items": [{ "text": "Labneh", "done": true }, { "text": "Mint", "done": false }] }),
+        accent: None,
+        action_schema: Some(json!({ "type": "object", "required": ["item", "done"], "properties": { "action": { "const": "check" }, "item": { "enum": ["Labneh", "Mint"] }, "done": { "type": "boolean" } }, "additionalProperties": false })),
+        actions: names.iter().map(|name| (*name).to_owned()).collect(),
+    }
+}
+
+const TICK: &[u8] = br#"{"action":"check","item":"Mint","done":true}"#;
+
+fn tick() -> serde_json::Value {
+    serde_json::from_slice(TICK).unwrap()
+}
+
+/// What a card may be sent is part of what its approval is given for.
+#[test]
+fn a_structured_cards_actions_are_in_its_digest() {
+    let of = |payload: &CardPayload| content_digest(payload, None).unwrap();
+    let (none, some) = (checklist(&[]), checklist(&["check"]));
+    let mut bare = none.clone();
+    let CardPayload::Structured { action_schema, .. } = &mut bare else { unreachable!() };
+    *action_schema = None;
+    assert!(of(&none) != of(&some) && of(&bare) != of(&none));
+}
+
+/// A press on a structured card, one of the first templates or of blocks, is
+/// held in Pill as a mini-app's is: revoked, rate, size, shape, name, schema.
+#[tokio::test]
+async fn a_press_on_a_structured_card_is_held_as_a_mini_apps_is() {
+    let (cards, _, dir) = open();
+    let mut woken = cards.take_actions().unwrap();
+    let mut poll = of_blocks();
+    let CardPayload::Structured { data, action_schema, actions, .. } = &mut poll else { unreachable!() };
+    *data = json!({ "blocks": [{ "type": "choice", "action": "check", "options": [{ "id": "Mint", "label": "Mint" }, { "id": "Labneh", "label": "Labneh" }] }] });
+    let CardPayload::Structured { action_schema: held_to, .. } = checklist(&[]) else { unreachable!() };
+    (*action_schema, *actions) = (held_to, vec!["check".into()]);
+    for (n, payload) in [(1, checklist(&["check"])), (2, poll)] {
+        payload_ok(&payload).unwrap();
+        let mut c = card(n, payload);
+        c.visibility = CardVisibility::InAppOnly;
+        cards.store.put(&c, Some(&[])).unwrap();
+        let press = |payload: serde_json::Value, at: Millis| app::action(&cards, &c, payload, at, None);
+        // Revoked: said first, and none of its rate is taken.
+        let mut revoked = c.clone();
+        revoked.revoked_at = Some(NOW);
+        for _ in 0..=ACTIONS_PER_MINUTE {
+            assert_eq!(app::action(&cards, &revoked, tick(), NOW, None).await.unwrap_err(), "this card was revoked");
+        }
+        press(tick(), NOW).await.unwrap();
+        let took = woken.try_recv().unwrap();
+        assert_eq!((took.payload, took.thread, took.card), (tick(), thread(), c.id.clone()));
+        // Drawn in another thread, it goes there.
+        let there = ThreadId::parse("thr_01JD0000000000000000000002").unwrap();
+        app::action(&cards, &c, tick(), NOW, Some(there.clone())).await.unwrap();
+        assert_eq!(woken.try_recv().unwrap().thread, there);
+        let long = "x".repeat(http::ACTION_STRING_MOST + 1);
+        let wrong = [
+            (json!({ "action": "pay", "item": "Mint", "done": true }), "not one this card declares"),
+            (json!({ "item": "Mint", "done": true }), "not one this card declares"),
+            (json!({ "action": ["check"], "item": "Mint", "done": true }), "not one this card declares"),
+            (json!({ "action": "check", "item": "Caviar", "done": true }), "/item"),
+            (json!({ "action": "check", "item": "Mint", "done": "yes" }), "/done"),
+            (json!({ "action": "check", "item": "Mint", "done": true, "more": 1 }), "does not fit"),
+            (json!({ "action": "check", "item": long }), "a string in an action"),
+            (json!({ "action": "check", "item": vec!["x".repeat(1_000); 9] }), "at most 8 KiB"),
+            (json!(["check"]), "a JSON object"),
+        ];
+        let sent = 2 + wrong.len();
+        for (payload, says) in wrong {
+            let refused = press(payload.clone(), NOW).await.unwrap_err();
+            assert!(refused.contains(says), "{payload}: {refused}");
+        }
+        // Each of those took of its rate; past it, nothing is looked at.
+        for _ in sent..ACTIONS_PER_MINUTE {
+            press(json!({ "action": "pay" }), NOW).await.unwrap_err();
+        }
+        for next in [tick(), json!({ "action": "pay" })] {
+            assert!(press(next, NOW).await.unwrap_err().contains("try again in a minute"));
+        }
+        assert!(woken.try_recv().is_err(), "nothing refused woke a thread");
+        press(tick(), NOW + 61_000).await.unwrap();
+        assert_eq!(woken.try_recv().unwrap().payload, tick());
+    }
+    // In Pill, where only the member presses, one need declare none.
+    let mut free = card(3, of_blocks());
+    free.visibility = CardVisibility::InAppOnly;
+    app::action(&cards, &free, json!({ "action": "choose", "choice": "0" }), NOW, None).await.unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `POST /action` on a structured card's link takes what it takes of a
+/// mini-app's, in the same order, and wakes its thread with nothing else.
+#[tokio::test]
+async fn a_structured_cards_link_takes_only_the_actions_it_declares() {
+    let (cards, clock, dir) = open();
+    let mut woken = cards.take_actions().unwrap();
+    let json_post = |token: &str, body: &[u8]| post(token, "/action", "application/json", body);
+    // With none declared, as every structured card before: a 404 each time,
+    // past a minute's worth too, for its rate is never taken; in the app too.
+    for (n, payload) in [(1, stat("Weight")), (2, checklist(&[]))] {
+        let quiet = card(n, payload);
+        cards.store.put(&quiet, Some(&[])).unwrap();
+        for _ in 0..=ACTIONS_PER_MINUTE {
+            let refused = cards.serve(json_post(&quiet.token, TICK)).await;
+            assert_eq!((refused.status, text(&refused)), (404, json!({ "error": schema::NO_ACTIONS }).to_string()));
+            assert_eq!(app::action(&cards, &quiet, tick(), NOW, None).await.unwrap_err(), schema::NO_ACTIONS);
+        }
+        for _ in 0..ACTIONS_PER_MINUTE {
+            cards.limiter.take(&quiet.id, NOW).expect("its whole minute is still there");
+        }
+    }
+    let c = card(3, checklist(&["check"]));
+    cards.store.put(&c, Some(&[])).unwrap();
+    // Its page draws it as ever, and gives no key to post with.
+    let page = text(&cards.serve(get(&c.token, "/")).await);
+    assert!(page.contains("Labneh") && !page.contains("/action") && !page.contains("pillCard"), "{page}");
+    // From elsewhere: refused before its rate is taken.
+    for _ in 0..=ACTIONS_PER_MINUTE {
+        for (from, status) in [
+            (with_header(json_post(&c.token, TICK), "origin", "https://evil.example"), 403),
+            (post(&c.token, "/action", "text/plain", TICK), 403),
+            (post_q(&c.token, "/action", "t=1.bogus", "text/plain", TICK), 403),
+            (post(&c.token, "/action", "application/x-www-form-urlencoded", TICK), 415),
+        ] {
+            assert_eq!(cards.serve(from).await.status, status);
+        }
+    }
+    let big = [TICK, &[b' '; http::ACTION_BODY_MOST]].concat();
+    let wrong: [(&[u8], u16); 5] = [(br#"{"action":"pay","item":"Mint","done":true}"#, 400), (br#"{"action":"check","item":"Caviar","done":true}"#, 400), (br#"["check"]"#, 400), (b"check", 400), (&big, 413)];
+    for (body, status) in wrong {
+        assert_eq!(cards.serve(json_post(&c.token, body)).await.status, status, "{}", String::from_utf8_lossy(&body[..40.min(body.len())]));
+    }
+    assert!(woken.try_recv().is_err(), "nothing woke a thread");
+    for _ in wrong.len()..ACTIONS_PER_MINUTE {
+        assert_eq!(cards.serve(json_post(&c.token, TICK)).await.status, 202);
+        let took = woken.try_recv().unwrap();
+        assert_eq!((took.payload, took.thread), (tick(), thread()));
+    }
+    let limited = cards.serve(json_post(&c.token, TICK)).await;
+    assert_eq!((limited.status, limited.header("retry-after")), (429, Some("60")));
+    // Guarded: its unlock first, declared or not.
+    clock.set(NOW + 61_000);
+    let guarded: [(u8, &[&str], u16); 2] = [(4, &["check"], 202), (5, &[], 404)];
+    for (n, names, unlocked) in guarded {
+        let mut guarded = card(n, checklist(names));
+        guarded.password_hash = Some(secret::hash_password("hunter22".into()).await.unwrap());
+        guarded.password_epoch = 1;
+        cards.store.put(&guarded, Some(&[])).unwrap();
+        assert_eq!(cards.serve(json_post(&guarded.token, TICK)).await.status, 401);
+        let opened = cards.serve(post(&guarded.token, "/unlock", "application/json", br#"{"password":"hunter22"}"#)).await;
+        let cookie = opened.header("set-cookie").unwrap().split(';').next().unwrap().to_owned();
+        assert_eq!(cards.serve(with_header(json_post(&guarded.token, TICK), "cookie", &cookie)).await.status, unlocked);
+    }
+    assert_eq!(woken.try_recv().unwrap().payload, tick());
+    // Revoked, its link is over.
+    cards.revoke(&c.id).await.unwrap();
+    assert_eq!(cards.serve(json_post(&c.token, TICK)).await.status, 410);
+    assert!(woken.try_recv().is_err());
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// Every write of a card goes through the store, which has the last word: a
@@ -1877,6 +2052,11 @@ async fn a_card_of_blocks_is_never_kept_public_nor_served() {
     for path in ["/", "/og.png"] {
         assert_eq!(cards.serve(get(&public.token, path)).await.status, 404, "{path}");
     }
+    let mut pressed = public.clone();
+    let CardPayload::Structured { actions, .. } = &mut pressed.payload else { unreachable!() };
+    actions.push("vote".into());
+    db.execute("UPDATE card SET body = ?1 WHERE id = ?2", rusqlite::params![serde_json::to_string(&pressed).unwrap(), public.id.as_str()]).unwrap();
+    assert_eq!(cards.serve(post(&public.token, "/action", "application/json", br#"{"action":"vote"}"#)).await.status, 404, "nor does it take a press");
     let refused = channel::channel_card(&public, "https://cards.example/c/hub", NOW).unwrap_err();
     assert!(refused.contains("stays in Pill") && !refused.contains("visibility"), "{refused}");
     assert!(templates::render(&templates::Structured { template: CardTemplate::Blocks, title: "Lunch", subtitle: None, summary: None, data: &json!({}), accent: None, built_at_ms: NOW }).is_err());
@@ -1902,7 +2082,7 @@ async fn an_older_app_is_given_a_card_of_blocks_in_words() {
     }
     assert_eq!(summary_of(own)["summary"], json!("Down a little"), "its own stands");
     let CardPayload::Structured { template, title, data, .. } = stat("Weight") else { unreachable!() };
-    let bare = CardPayload::Structured { template, title, subtitle: None, summary: None, data, accent: None };
+    let bare = CardPayload::Structured { template, title, subtitle: None, summary: None, data, accent: None, action_schema: None, actions: Vec::new() };
     assert_eq!(summary_of(bare)["summary"], json!(null), "no other card is given one");
     let _ = std::fs::remove_dir_all(dir);
 }

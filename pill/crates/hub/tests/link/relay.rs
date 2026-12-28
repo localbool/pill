@@ -326,7 +326,7 @@ async fn a_public_card_is_served_only_while_the_hub_has_cards_on() {
         created_by: pill_proto::Actor::Thread { thread },
         created_at: 1,
         updated_at: 1,
-        payload: CardPayload::Structured { title: "Weight".into(), subtitle: None, summary: None, template: CardTemplate::Stat, data: json!({ "value": 81.4 }), accent: None },
+        payload: CardPayload::Structured { title: "Weight".into(), subtitle: None, summary: None, template: CardTemplate::Stat, data: json!({ "value": 81.4 }), accent: None, action_schema: None, actions: Vec::new() },
         visibility: CardVisibility::PublicLink,
         og_mode: CardOgMode::Rich,
         password_hash: None,

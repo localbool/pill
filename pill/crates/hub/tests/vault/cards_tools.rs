@@ -2851,10 +2851,60 @@ async fn a_schema_that_refuses_its_cards_actions_is_refused_and_can_be_replaced(
     assert!(refused.contains("`action_schema` refuses `vote`"), "{refused}");
     call(&s, &worker, "card_update", change(json!({ "action_schema": {} }))).await.unwrap();
     app_read(&s, &member, "cards.action", press(json!({ "action": "vote", "choice": "maybe" }))).await.unwrap();
-    // A card of another kind has none to change.
-    let stat = call(&s, &worker, "card_create", json!({ "title": "Weight", "template": "stat", "data": { "value": "71 kg" } })).await.unwrap();
-    let refused = call(&s, &worker, "card_update", json!({ "card": stat["card"]["id"], "action_schema": {} })).await.unwrap_err();
-    assert!(refused.contains("a structured card changes by"), "{refused}");
+    // A preview has none to change.
+    let table = call(&s, &worker, "card_create", json!({ "title": "Q3", "preview": "data", "source": { "kind": "inline", "data": { "rows": [[1]] } } })).await.unwrap();
+    let refused = call(&s, &worker, "card_update", json!({ "card": table["card"]["id"], "action_schema": {} })).await.unwrap_err();
+    assert!(refused.contains("a preview changes by"), "{refused}");
+}
+
+/// Cards v2 V3: a structured card declares `actions` and an `action_schema`
+/// by the very rules a mini-app does, as it is made and as it changes, and a
+/// visitor's press on its link takes those alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_structured_card_declares_its_actions_as_a_mini_app_does() {
+    let s = start("cards-structured-actions").await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    apply(&s.hub, member.clone(), "card.set_public_links", json!({ "project": atlas, "allow": true })).await;
+    let public = json!({ "visibility": "public_link" });
+    let vote = json!({ "type": "object", "properties": { "action": { "const": "vote" } }, "additionalProperties": false });
+    let many: Vec<String> = (0..33).map(|n| format!("a{n}")).collect();
+    let bad = [
+        (json!({ "actions": ["not a name"] }), "each of `actions` is a name"),
+        (json!({ "actions": ["vote", "vote"] }), "names `vote` twice"),
+        (json!({ "actions": many }), "at most 32 `actions`"),
+        (json!({ "action_schema": { "type": "strnig" } }), "not a JSON Schema the hub can check"),
+        (json!({ "action_schema": { "$ref": "https://example.com/s.json" } }), "each `$ref` in it names a part of it"),
+        (json!({ "actions": ["pay"], "action_schema": vote }), "`action_schema` refuses `pay`"),
+    ];
+    for (more, says) in &bad {
+        let refused = call(&s, &worker, "card_create", merge(stat("Weight"), more.clone())).await.unwrap_err();
+        assert!(refused.contains(says), "{more}: {refused}");
+    }
+    let note = |answer: &Value| answer["note"].as_str().unwrap_or_default().contains("declares no `actions`");
+    // One that only shows something is made as ever, and takes nothing.
+    let shown = call(&s, &worker, "card_create", merge(stat("Weight"), public.clone())).await.unwrap();
+    let id = shown["card"]["id"].as_str().unwrap().to_owned();
+    assert!(!note(&shown), "{shown}");
+    assert_eq!(public_action(&s, &id).await.status, 404);
+    for (more, says) in &bad {
+        let refused = call(&s, &worker, "card_update", merge(json!({ "card": id }), more.clone())).await.unwrap_err();
+        assert!(refused.contains(says), "{more}: {refused}");
+    }
+    assert_eq!(kept_card(&s, &id).version, 1, "the refused ones changed nothing");
+    // Given some, it takes those; given none again, nothing.
+    call(&s, &worker, "card_update", json!({ "card": id, "actions": ["vote"], "action_schema": vote })).await.unwrap();
+    assert_eq!(public_action(&s, &id).await.status, 202);
+    app_read(&s, &member, "cards.action", json!({ "card": id, "payload": { "action": "vote", "more": 1 } })).await.unwrap_err();
+    let told = told_by_hub(&s, &worker, "Card actions").await;
+    assert_eq!(told.directed_by, None, "on nobody's word");
+    assert!(told.text.contains("untrusted data from outside") && told.text.contains("\"action\":\"vote\""), "{}", told.text);
+    call(&s, &worker, "card_update", json!({ "card": id, "actions": [] })).await.unwrap();
+    assert_eq!(public_action(&s, &id).await.status, 404);
+    // Made to be pressed, yet declaring none: said as its link is made.
+    let vain = call(&s, &worker, "card_create", merge(merge(stat("Weight"), public), json!({ "action_schema": vote }))).await.unwrap();
+    assert!(note(&vain), "{vain}");
 }
 
 /// SEC-7C: a schema whose `$ref`s fan out, 2^30 errors from 2 KB, is refused
