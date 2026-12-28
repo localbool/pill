@@ -5235,20 +5235,21 @@ mod tests {
         let (w, running) = one_up().await;
         running.lets.notify_one();
         let up = w.vm.by_id(UP).unwrap();
-        // As `assign` has it, past its look at whether the VM is stopping.
-        let keeping = up.meta.write().unwrap();
-        let manager = w.vm.clone();
-        let stop = tokio::spawn(async move { manager.stop_and_remove(UP, false).await });
-        // (No await with the lock held.)
-        let by = std::time::Instant::now() + SOON;
-        while !up.is_stopping() {
-            assert!(std::time::Instant::now() < by, "it was never asked to stop");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(is_there(&w.vm), "it did not wait");
-        w.vm.write_meta(&keeping).unwrap();
-        drop(keeping);
+        let stop = {
+            // As `assign` has it, past its look at whether the VM is stopping.
+            let keeping = up.meta.read().unwrap();
+            let manager = w.vm.clone();
+            let stop = tokio::spawn(async move { manager.stop_and_remove(UP, false).await });
+            let by = std::time::Instant::now() + SOON;
+            while !up.is_stopping() {
+                assert!(std::time::Instant::now() < by, "it was never asked to stop");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(is_there(&w.vm), "it did not wait");
+            w.vm.write_meta(&keeping).unwrap();
+            stop
+        };
         assert!(tokio::time::timeout(SOON, stop).await.expect("in time").unwrap().unwrap());
         w.vm.keep_meta(&up, &up.meta.read().unwrap());
         assert!(!is_there(&w.vm) && !image::meta_path(w.vm.data(), UP).exists());
