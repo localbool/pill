@@ -106,10 +106,11 @@ impl Model {
         self.noted.lock().unwrap().len()
     }
 
-    /// Whether an agent, asking for the first time since the first `from` with
-    /// anything said before, went on with a conversation it had.
+    /// Whether the agent went on with a conversation it had: told by the first it
+    /// asked since the first `from`, as one that started afresh has answers of this
+    /// turn's own in all it asks after.
     pub fn went_on(&self, from: usize) -> bool {
-        self.since(from).iter().any(|line| line.rsplit_once(" | answered before: ").is_some_and(|(_, n)| n != "0"))
+        self.since(from).iter().find_map(|line| line.rsplit_once(" | answered before: ")?.1.parse::<usize>().ok()).is_some_and(|n| n > 0)
     }
 
     /// Each time since the first `from`: what for, with which key, and what the
@@ -152,7 +153,7 @@ async fn serve(noted: Arc<Mutex<Vec<String>>>, armed: Arc<AtomicUsize>) -> Strin
                 let asked: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
                 let nth = {
                     let mut noted = noted.lock().unwrap();
-                    noted.push(format!("{line} | {key} | {} | answered before: {}", came_to(&asked), answered(&asked)));
+                    noted.push(format!("{line} | {key} | {} | answered before: {}", came_to(&asked), answered(&asked).map_or("-".into(), |n| n.to_string())));
                     noted.len()
                 };
                 let (kind, body) = answer(&line, &asked, &armed, nth);
@@ -190,11 +191,9 @@ fn came_to(asked: &serde_json::Value) -> String {
 /// a conversation, and some in one it goes on with. Only of an agent that can run
 /// something: Muse Code has another look on, which is asked again and again in a
 /// conversation of its own.
-fn answered(asked: &serde_json::Value) -> usize {
-    if shell(asked, "").is_none() {
-        return 0;
-    }
-    [&asked["messages"], &asked["input"]].into_iter().filter_map(|list| list.as_array()).flatten().filter(|item| item["role"] == "assistant").count()
+fn answered(asked: &serde_json::Value) -> Option<usize> {
+    shell(asked, "")?;
+    Some([&asked["messages"], &asked["input"]].into_iter().filter_map(|list| list.as_array()).flatten().filter(|item| item["role"] == "assistant").count())
 }
 
 /// `nth`: of all it was asked. No two calls have one name: a result whose
