@@ -39,7 +39,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use pill_proto::vault::{
     OneTimeSecret, SecretKind, VaultLockSettings, VaultUnlockAction, VAULT_PASSWORD_FEATURE, VAULT_SETTINGS_IDLE_MS, VAULT_SETTINGS_TOKEN_PREFIX, VAULT_UNLOCK_THROUGH, VAULT_UNLOCK_TTL_MS,
 };
-use pill_proto::{Actor, AnswerValue, Applied, Ask, AskId, AskState, Command, Envelope, Member, MemberId, MemberRole, Millis, Output, PartSpec, ProjectId, Rejected, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{
+    Actor, AnswerValue, Applied, Ask, AskId, AskState, AskUnlockKind, Command, Envelope, EventKind, Member, MemberId, MemberRole, Millis, Output, PartSpec, ProjectId, Rejected, RowKind, ThreadId, Workspace, WORKSPACE_KEY,
+};
 use zeroize::Zeroizing;
 
 use crate::keys::vault_lock::{is_vault_locked_err, password_ok, vault_locked_err, LockRow, Locked, OpenFailed, Proof, Tries, VaultSecretKey, ALREADY_ON, LOCK_CHANGED, NOT_ON, VAULT_LOCKED};
@@ -47,6 +49,52 @@ use crate::keys::Keys;
 use crate::record::Record;
 use crate::vault::{gone_upstream, SPEND_CHECKOUT_MS, SPEND_FILLS_MOST, SPEND_PRE_ENTRY_REFUSALS_MOST};
 use crate::way_in::WayIn;
+
+/// Keeps each waiting `vault_unlock` part's kind its item's own: it is
+/// stamped as the part is raised, and the item may be saved as another kind
+/// while the part waits. Looked over once at the start (an item saved as the
+/// hub stopped), then for each item [`Keys::on_secret_change`] names, by
+/// whichever way it was written, and each ask raised or taken back (its item
+/// saved as it was stamped, or once it was answered).
+///
+/// Only what is shown: an unlock reads the item's kind for itself. And only
+/// to an asker that may still know of the item, as when it was raised.
+pub(crate) fn listen(way: &Arc<WayIn>) {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Moved>();
+    let _ = tx.send(Moved::All);
+    let asked = tx.clone();
+    way.record.subscribe(move |events| {
+        for event in events {
+            if event.row.kind == RowKind::Ask && matches!(event.kind, EventKind::AskRaised | EventKind::AskTakenBack) {
+                let _ = asked.send(Moved::Ask(event.row.id.clone()));
+            }
+        }
+    });
+    way.keys.on_secret_change(move |name| {
+        let _ = tx.send(Moved::Item(name.to_owned()));
+    });
+    let weak = Arc::downgrade(way);
+    tokio::spawn(async move {
+        while let Some(first) = rx.recv().await {
+            let Some(way) = weak.upgrade() else { return };
+            // Many at once (a sync, a password turned on) are one look.
+            let mut moved = vec![first];
+            while let Ok(next) = rx.try_recv() {
+                moved.push(next);
+            }
+            way.unlock_kinds_shown(&moved).await;
+        }
+    });
+}
+
+/// What [`listen`] heard may leave a waiting unlock saying another kind.
+enum Moved {
+    All,
+    /// An ask, by its id.
+    Ask(String),
+    /// An item, by the name it is kept under.
+    Item(String),
+}
 
 /// Passwords hashed at once: each takes 64 MiB, so a burst of guesses waits
 /// rather than taking the machine's memory.
@@ -1548,6 +1596,40 @@ impl WayIn {
         Ok(())
     }
 
+    /// Whether `thread` may be told of the item kept under `secret`: not the
+    /// hub's own, not gone upstream, and within its reach. Asked once the
+    /// item is read, so one given to other work meanwhile is not told of.
+    async fn vault_unlock_known(&self, thread: Option<&ThreadId>, secret: &str) -> Result<bool, Rejected> {
+        if self.hub_keeps(secret) {
+            return Ok(false);
+        }
+        if let Some(thread) = thread {
+            if !self.vault_reaches(thread, secret).await? {
+                return Ok(false);
+            }
+        }
+        Ok(!self.keys.provenance(secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream))
+    }
+
+    /// Whether an ask raised already may be told what is kept under `secret`
+    /// now, as [`WayIn::check_vault_unlock_parts`] weighed it when it was
+    /// raised: the item may have been given to other work since, kept from
+    /// projects' lists, or let go and another kept under its name. An ask
+    /// from no thread (none with a `vault_unlock` part is: the record
+    /// refuses it) is read by its project's, so it is weighed as theirs.
+    async fn vault_unlock_told(&self, ask: &Ask, secret: &str) -> Result<bool, Rejected> {
+        let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
+        let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == secret));
+        let hidden = match &ask.thread {
+            Some(thread) => self.kept_from(&self.vault_caller(&Actor::Thread { thread: thread.clone() }).await?, secret, policy),
+            None => {
+                self.vault_unlock_reached(ask.project.as_ref(), secret).await?;
+                self.kept_from_project(ask.project.as_ref(), secret, policy)
+            }
+        };
+        Ok(!hidden && self.vault_unlock_known(ask.thread.as_ref(), secret).await?)
+    }
+
     /// The use `action` is of the item under `secret`, and the item's kind,
     /// checked for the thread asking: kept, not the hub's own, not gone upstream, of a kind
     /// that has that use, and within its reach. `hidden`: said as not kept
@@ -1557,15 +1639,7 @@ impl WayIn {
     async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<(VaultUnlockAction, SecretKind), Rejected> {
         let not_kept = || Rejected::invalid(format!("nothing is kept under `{secret}` that this ask's work reaches: name one `secrets_list` lists"));
         let typed = self.keys.secret_typed(secret).ok_or_else(not_kept)?;
-        if self.hub_keeps(secret) || hidden == Some(true) {
-            return Err(not_kept());
-        }
-        if let Some(thread) = thread {
-            if !self.vault_reaches(thread, secret).await? {
-                return Err(not_kept());
-            }
-        }
-        if self.keys.provenance(secret).filter(|prov| !prov.source_id.is_empty()).as_ref().is_some_and(gone_upstream) {
+        if hidden == Some(true) || !self.vault_unlock_known(thread, secret).await? {
             return Err(not_kept());
         }
         let has_totp = typed.meta.as_ref().is_some_and(|meta| meta["has_totp"] == serde_json::json!(true)) || (typed.kind == SecretKind::Password && self.is_synced_jit(secret, ws));
@@ -1606,6 +1680,58 @@ impl WayIn {
                 }
             }
             _ => Ok(()),
+        }
+    }
+
+    /// Each waiting `vault_unlock` part `moved` reaches says its item's kind
+    /// as it is now ([`listen`]). One whose item is gone, or is no longer
+    /// its asker's to know of ([`WayIn::vault_unlock_told`]), stays as it was.
+    async fn unlock_kinds_shown(&self, moved: &[Moved]) {
+        // Demoted by a hub move: the asks are the other hub's to write.
+        if self.record.is_demoted() {
+            return;
+        }
+        // Asks alone are read by their ids; an item may be any ask's.
+        let named: Option<Vec<String>> = moved.iter().map(|one| if let Moved::Ask(id) = one { Some(id.clone()) } else { None }).collect();
+        let read = self.record.read(move |store| match named {
+            Some(ids) => ids.iter().filter_map(|id| store.find::<Ask>(id).transpose()).collect(),
+            None => store.vault_unlock_asks(),
+        });
+        let asks: Vec<Ask> = match read.await {
+            Ok(asks) => asks,
+            Err(err) => return eprintln!("pill-hub: the unlocks waiting could not be read for their items' kinds: {err}"),
+        };
+        for ask in &asks {
+            for part in ask.parts.iter().filter(|part| crate::secret_leases::takes_unlock(ask, part)) {
+                let PartSpec::VaultUnlock { secret, secret_kind, .. } = &part.spec else { continue };
+                let secret = secret.trim();
+                let reached = moved.iter().any(|one| match one {
+                    Moved::All => true,
+                    Moved::Ask(id) => id == ask.id.as_str(),
+                    Moved::Item(name) => name == secret,
+                });
+                let Some(kind) = reached.then(|| self.keys.secret_typed(secret)).flatten().map(|typed| typed.kind) else { continue };
+                if *secret_kind == Some(kind) {
+                    continue;
+                }
+                // Weighed once the kind is read: what is told is only ever
+                // of an item its asker still knew of after that.
+                match self.vault_unlock_told(ask, secret).await {
+                    Ok(true) => {}
+                    Err(Rejected::Failed { error }) => {
+                        eprintln!("pill-hub: whether an unlock waiting may say its item's kind now could not be read: {error}");
+                        continue;
+                    }
+                    Ok(false) | Err(_) => continue,
+                }
+                if self.record.is_demoted() {
+                    return;
+                }
+                let said = Command::HubAskUnlockKind(AskUnlockKind { ask: ask.id.clone(), part: part.id.clone(), secret_kind: kind });
+                if let Err(err) = self.record.hub(format!("unlock-kind:{}", self.fresh_ulid()), said).await {
+                    eprintln!("pill-hub: an unlock waiting was not shown as its item's kind now: {err}");
+                }
+            }
         }
     }
 

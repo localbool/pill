@@ -985,7 +985,9 @@ pub enum PartSpec {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         target: Option<String>,
         /// What kind of item it is, for how the part is shown: the hub's
-        /// alone, stamped as the part is raised. None from an older hub.
+        /// alone, stamped as the part is raised and again should the item
+        /// be kept as another while it waits ([`AskUnlockKind`]). None from
+        /// an older hub.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(skip)]
         secret_kind: Option<crate::vault::SecretKind>,
@@ -1803,6 +1805,15 @@ pub struct AskSecretLeaseStatus {
     /// never a secret.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verified_via: Option<String>,
+}
+
+/// `hub.ask_unlock_kind`: the item a `vault_unlock` part names is kept as
+/// this kind now, so the part still waiting is shown as what it is.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct AskUnlockKind {
+    pub ask: AskId,
+    pub part: String,
+    pub secret_kind: crate::vault::SecretKind,
 }
 
 /// How the member may prove it was him on his device before a vault is

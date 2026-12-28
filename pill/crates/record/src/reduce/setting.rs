@@ -1360,6 +1360,7 @@ pub(crate) fn names_chosen_id(command: &Command) -> bool {
         | Command::IntegrationRevokeOnce(_)
         | Command::HubAskSpendStatus(_)
         | Command::HubAskSecretLeaseStatus(_)
+        | Command::HubAskUnlockKind(_)
         | Command::IntegrationResolveAccessRequest(_)
         | Command::IntegrationInstall(_)
         | Command::IntegrationProfileSecretSet(_)

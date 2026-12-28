@@ -1641,6 +1641,8 @@ impl Hub {
             integrations::web_deploy::listen(&way);
             // A lease a member's yes lent is held live from the answer.
             secret_leases::listen(&way);
+            // An unlock still waiting is shown as the kind its item is now.
+            vault_unlock::listen(&way);
             // *Keep in-app only* takes a card's live link down from the
             // answer, whether or not its agent takes it up.
             cards::listen(&way);

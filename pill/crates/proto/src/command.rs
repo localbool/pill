@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::ask::{AnswerValue, AskSecretLeaseStatus, AskSpendStatus, Attachment, NewPart};
+use crate::ask::{AnswerValue, AskSecretLeaseStatus, AskSpendStatus, AskUnlockKind, Attachment, NewPart};
 use crate::event::CommandId;
 use crate::ids::*;
 use crate::rank::Rank;
@@ -8983,6 +8983,7 @@ commands! {
     "hub.integration_ask" => HubIntegrationAsk(IntegrationAsk), Hub, None, "Several integrations of one kind could serve a thread, none scoped closer than another: the record asks the member once, on the thread, which it uses. A new one of the kind is asked about again.";
     "hub.integration_request_access" => HubIntegrationRequestAccess(IntegrationRequestAccess), Hub, None, "A thread asks for an integration, or one profile of it, its place cannot use: the record keeps the request with the thread's own place and a tier never past the profile's own, for the member to answer.";
     "hub.ask_secret_lease_status" => HubAskSecretLeaseStatus(AskSecretLeaseStatus), Hub, None, "A `secret_lease` part's vault lock or lease moved on (unlocked, locked, minted, used, expired, revoked): kept on the part, never a secret's value.";
+    "hub.ask_unlock_kind" => HubAskUnlockKind(AskUnlockKind), Hub, None, "The vault item a waiting `vault_unlock` part names was saved as another kind: the part says that one from now on.";
     "hub.ask_spend_status" => HubAskSpendStatus(AskSpendStatus), Hub, None, "A payment provider's request an ask's spend part names moved on (Stripe Link's spend request): its status and step-up kept on the part; approved, it is answered yes, denied, expired or cancelled, no, through the provider, and the asker is woken.";
     "hub.integration_profile_checked" => HubIntegrationProfileChecked(IntegrationProfileChecked), Hub, None, "How a profile's sign-in was found: signed in, signed out, locked, or a machine's permission taken back.";
     "hub.integration_grants_expire" => HubIntegrationGrantsExpire(IntegrationGrantsExpire), Hub, None, "End every Allow once grant past its time, or whose thread is archived or gone.";

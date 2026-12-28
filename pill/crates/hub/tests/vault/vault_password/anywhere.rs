@@ -660,6 +660,204 @@ async fn a_kind_its_asker_says_is_refused_before_the_vault_is_looked_at() {
     h.hub.stop().await;
 }
 
+/// An item saved as another kind while its unlock waits is shown as that
+/// one, by whichever way it was saved: by its owner, as the hub was down, or
+/// once the part was answered and that was taken back. Only the parts still
+/// waiting that name it move, and none is a changed ask for it: a yes on its
+/// way is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_unlock_is_shown_as_the_kind_its_item_is_now() {
+    let h = start_hub("va-kind-moves").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let (_, token) = h.enable().await;
+    let mut agent = h.thread(&thread);
+    // Each for a job of its own: the very same ask raised again so soon is
+    // the first one's retry.
+    let [waiting, denied, other] = [("DEPLOY_KEY", "deploy"), ("DEPLOY_KEY", "roll-back"), ("GH_LOGIN", "deploy")]
+        .map(|(secret, job)| raise(&mut agent, over(unlock_part(secret, "secret_env"), json!({ "target": job }))).unwrap());
+    assert_ne!(waiting, denied, "two asks");
+    let deny = json!({ "ask": denied, "part": "u", "deny": true });
+    h.send("vault.unlock_for_ask", deny).await.expect("denied");
+    let row = |h: &Hubbed, ask: &str| {
+        let (record, id) = (h.hub.record.clone(), ask.to_owned());
+        async move { record.read(move |store| store.find::<pill_proto::Ask>(&id)).await.unwrap().expect("the ask") }
+    };
+    let before = row(&h, &waiting).await;
+    let save = |kind: &str| json!({ "name": "DEPLOY_KEY", "kind": kind, "value": API_KEY, "replace": true, "settings_token": token });
+
+    h.send("secret.save", save("generic")).await.expect("another kind");
+    shown_as(&h, &waiting, SecretKind::Generic).await;
+    assert_eq!(stamped(&h, &denied).await, [Some(SecretKind::ApiKey)], "answered: as it was");
+    assert_eq!(stamped(&h, &other).await, [Some(SecretKind::Password)], "another item's");
+    let after = row(&h, &waiting).await;
+    assert_eq!((after.parts[0].changed_rev(), after.updates.len()), (before.parts[0].changed_rev(), 0), "no newer a question");
+
+    // Asked again, it is what its item is by now.
+    h.send("ask.take_back", json!({ "ask": denied, "part": "u" })).await.expect("taken back");
+    shown_as(&h, &denied, SecretKind::Generic).await;
+
+    // Saved with the hub down (its file alone says so): seen as it starts.
+    drop(agent);
+    let Hubbed { hub, config, owner, clock, data, _scratch } = h;
+    hub.stop().await;
+    let kept = rusqlite::Connection::open(config.keys_path()).unwrap();
+    assert_eq!(kept.execute("UPDATE secret_meta SET kind = 'api_key' WHERE name = 'DEPLOY_KEY'", []).unwrap(), 1);
+    drop(kept);
+    let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+    let h = Hubbed { hub, config, owner, clock, data, _scratch };
+    for ask in [&waiting, &denied] {
+        shown_as(&h, ask, SecretKind::ApiKey).await;
+    }
+
+    // Its owner's yes, to the part as it was first read.
+    let yes = json!({ "ask": waiting, "part": "u", "password": PASSWORD, "expect_rev": before.rev });
+    let unlocked = h.output("vault.unlock_for_ask", yes).await;
+    assert!(unlocked["unlocked_until"].is_i64() || unlocked["unlocked_until"].is_u64(), "{unlocked}");
+    h.hub.stop().await;
+}
+
+/// The kind an item was saved as is told on a waiting unlock only while its
+/// asker may know of the item, as when it was raised: one given to another
+/// project or to Home, hidden from projects' lists, let go, or let go and
+/// another kept under its name elsewhere, behind a sealed wall or as the
+/// hub's own sign-in, leaves the ask saying what it said. So it does as the
+/// hub starts. Within reach again, it is told.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_unlock_never_tells_of_an_item_its_asker_may_not_know_of() {
+    const ITEMS: [&str; 7] = ["GIVEN_KEY", "HOME_KEY", "REMADE_KEY", "SEALED_KEY", "HIDDEN_KEY", "SIGN_IN_KEY", "GONE_KEY"];
+    /// The kind each is first: a policy, which keeps one from projects'
+    /// lists, is a card's, a login's or a code's.
+    fn was(name: &str) -> SecretKind {
+        if name == "HIDDEN_KEY" { SecretKind::Password } else { SecretKind::ApiKey }
+    }
+    let h = start_hub("va-kind-walls").await;
+    let (_, thread) = h.project_and_thread();
+    let login = json!({ "username": "me", "password": LOGIN_PASSWORD, "urls": [] }).to_string();
+    for name in ITEMS.into_iter().chain(["CANARY"]) {
+        let value = if was(name) == SecretKind::Password { login.as_str() } else { API_KEY };
+        h.send("secret.save", json!({ "name": name, "kind": was(name), "value": value })).await.expect("kept");
+    }
+    let (_, token) = h.enable().await;
+    let mut member = h.client();
+    let elsewhere = member.created("project.create", json!({ "name": "Elsewhere" }));
+    let sealed = member.created("project.create", json!({ "name": "Client" }));
+    let wall = member.created("compartment.create", json!({ "name": "Client", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": sealed, "compartment": wall }));
+
+    let mut agent = h.thread(&thread);
+    let canary = raise(&mut agent, unlock_part("CANARY", "secret_env")).unwrap();
+    let asks: Vec<(&str, String)> = ITEMS.into_iter().map(|name| (name, raise(&mut agent, unlock_part(name, "secret_env")).unwrap())).collect();
+    for (name, ask) in &asks {
+        assert_eq!(stamped(&h, ask).await, [Some(was(name))], "{name}");
+    }
+
+    let with = |args: Value| over(args, json!({ "settings_token": token }));
+    let generic = |name: &str, extra: Value| with(over(json!({ "name": name, "kind": "generic", "value": API_KEY, "replace": true }), extra));
+    h.send("secret.set_owner", with(json!({ "name": "GIVEN_KEY", "owner": format!("project:{elsewhere}") }))).await.expect("given");
+    h.send("secret.set_owner", with(json!({ "name": "HOME_KEY", "owner": "home" }))).await.expect("Home's");
+    h.send("secret.set_policy", with(json!({ "secret": "HIDDEN_KEY", "allow_projects_list": false }))).await.expect("hidden");
+    for name in ["REMADE_KEY", "SEALED_KEY", "SIGN_IN_KEY", "GONE_KEY"] {
+        h.send("secret.delete", with(json!({ "name": name }))).await.expect("let go");
+    }
+    for (name, extra) in [
+        ("GIVEN_KEY", json!({})),
+        ("HOME_KEY", json!({})),
+        ("HIDDEN_KEY", json!({})),
+        ("REMADE_KEY", json!({ "owner": format!("project:{elsewhere}") })),
+        ("SEALED_KEY", json!({ "owner": format!("project:{sealed}") })),
+    ] {
+        h.send("secret.save", generic(name, extra)).await.expect("another kind");
+    }
+    h.hub.keys.put_secret("SIGN_IN_KEY", &json!({ "pill_sign_in": 1, "access": "an-access-token" }).to_string(), T0).unwrap();
+    for name in ITEMS {
+        let now = h.hub.keys.secret_typed(name).map(|typed| typed.kind);
+        assert_eq!(now, (name != "GONE_KEY").then_some(SecretKind::Generic), "the premise: {name} is another kind, or gone");
+    }
+    listened(&h, &canary, &token).await;
+    for (name, ask) in &asks {
+        assert_eq!(stamped(&h, ask).await, [Some(was(name))], "{name}: as it was");
+    }
+
+    // Nor as the hub looks them all over, starting.
+    drop((agent, member));
+    let Hubbed { hub, config, owner, clock, data, _scratch } = h;
+    hub.stop().await;
+    let hub = Hub::start(config.clone(), clock.clone()).await.unwrap();
+    let h = Hubbed { hub, config, owner, clock, data, _scratch };
+    let open = h.output("vault.settings_unlock", json!({ "password": PASSWORD })).await;
+    let token = open["settings_token"].as_str().expect("Settings unlocked").to_owned();
+    listened(&h, &canary, &token).await;
+    for (name, ask) in &asks {
+        assert_eq!(stamped(&h, ask).await, [Some(was(name))], "{name}: as it was, the hub started again");
+    }
+
+    // Its asker's to know of again.
+    let with = |args: Value| over(args, json!({ "settings_token": token }));
+    h.send("secret.set_owner", with(json!({ "name": "GIVEN_KEY", "owner": "workspace" }))).await.expect("given back");
+    h.send("secret.set_policy", with(json!({ "secret": "HIDDEN_KEY", "allow_projects_list": true }))).await.expect("listed");
+    h.send("secret.save", with(json!({ "name": "HIDDEN_KEY", "kind": "generic", "value": API_KEY, "replace": true }))).await.expect("saved");
+    for (name, ask) in asks.iter().filter(|(name, _)| ["GIVEN_KEY", "HIDDEN_KEY"].contains(name)) {
+        shown_as(&h, ask, SecretKind::Generic).await;
+        assert_eq!(stamped(&h, ask).await, [Some(SecretKind::Generic)], "{name}");
+    }
+    h.hub.stop().await;
+}
+
+/// Each unlock an ask waits for is shown as its own item's kind, one put
+/// back to an earlier version of another kind among them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn each_unlock_of_an_ask_follows_its_own_item_put_back_too() {
+    let h = start_hub("va-kind-parts").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let mut agent = h.thread(&thread);
+    // As the tool sends it: a value is never taken from a command line.
+    let by = Actor::Thread { thread: ThreadId::parse(&thread).unwrap() };
+    h.hub.way.send(by, None, "secret.store", json!({ "name": "MADE_KEY", "kind": "api_key", "value": API_KEY }), vec![]).await.expect("made");
+    h.send("secret.save", json!({ "name": "MADE_KEY", "kind": "generic", "value": API_KEY, "replace": true })).await.expect("the owner's edit");
+    let (_, token) = h.enable().await;
+    let parts = [("MADE_KEY", "a"), ("DEPLOY_KEY", "b")].map(|(secret, id)| over(unlock_part(secret, "secret_env"), json!({ "id": id })));
+    let raised = agent.cmd("ask.raise", json!({ "title": "The vault", "context": "The deploy needs two items the owner keeps locked in the vault.", "parts": parts })).expect("raised");
+    let ask = raised["output"]["ask"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(stamped(&h, &ask).await, [Some(SecretKind::Generic), Some(SecretKind::ApiKey)]);
+
+    h.send("secret.restore_version", json!({ "name": "MADE_KEY", "version": 1, "settings_token": token })).await.expect("put back");
+    shown(&h, &ask, &[Some(SecretKind::ApiKey), Some(SecretKind::ApiKey)]).await;
+    h.send("secret.save", json!({ "name": "DEPLOY_KEY", "kind": "generic", "value": API_KEY, "replace": true, "settings_token": token })).await.expect("another kind");
+    shown(&h, &ask, &[Some(SecretKind::ApiKey), Some(SecretKind::Generic)]).await;
+    h.hub.stop().await;
+}
+
+/// Waits until every item changed so far was looked at for the unlocks
+/// waiting: `canary`'s own item, an API key within its reach, saved as
+/// another kind and back. The second is looked at once all that was heard
+/// with the first is done.
+async fn listened(h: &Hubbed, canary: &str, token: &str) {
+    for (kind, now) in [("generic", SecretKind::Generic), ("api_key", SecretKind::ApiKey)] {
+        h.send("secret.save", json!({ "name": "CANARY", "kind": kind, "value": API_KEY, "replace": true, "settings_token": token })).await.expect("another kind");
+        shown_as(h, canary, now).await;
+    }
+}
+
+/// Waits until the one part of `ask` says `kind`.
+async fn shown_as(h: &Hubbed, ask: &str, kind: SecretKind) {
+    shown(h, ask, &[Some(kind)]).await;
+}
+
+/// Waits until the parts of `ask`, in order, say `kinds`.
+async fn shown(h: &Hubbed, ask: &str, kinds: &[Option<SecretKind>]) {
+    let deadline = std::time::Instant::now() + SOON;
+    loop {
+        let now = stamped(h, ask).await;
+        if now == kinds {
+            return;
+        }
+        assert!(std::time::Instant::now() < deadline, "{ask} says {now:?}, not {kinds:?}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 /// A login its manager keeps is fetched as the job starts, on a machine:
 /// never asked for, nor fetched, for a thread in an Isolated VM. Whoever
 /// starts the job never waits for the manager, and one stopped meanwhile is

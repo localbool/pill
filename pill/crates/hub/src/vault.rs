@@ -1832,11 +1832,14 @@ impl WayIn {
     /// among them: said to it as one not kept. Never one its own project's
     /// agents made for it alone (AVW-1).
     pub(crate) fn kept_from(&self, caller: &VaultCaller, name: &str, policy: Option<&v::VaultPolicy>) -> bool {
-        if caller.thread.is_none() || caller.assistant || policy.is_none_or(|p| p.allow_projects_list) {
-            return false;
-        }
+        caller.thread.is_some() && !caller.assistant && self.kept_from_project(caller.works.project(), name, policy)
+    }
+
+    /// [`WayIn::kept_from`], of `project`'s work whoever does it (none: work
+    /// in no project).
+    pub(crate) fn kept_from_project(&self, project: Option<&ProjectId>, name: &str, policy: Option<&v::VaultPolicy>) -> bool {
         // Not known to be its own, kept from it.
-        !self.projects_own_agents(name, caller.works.project()).unwrap_or(false)
+        policy.is_some_and(|p| !p.allow_projects_list) && !self.projects_own_agents(name, project).unwrap_or(false)
     }
 
     /// The unlock a use of `name` is on while a Vault password is on: none

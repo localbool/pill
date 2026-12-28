@@ -389,6 +389,7 @@ fn run_command(ctx: &mut Ctx, command: &Command) -> R<Output> {
         }),
         C::HubAskSpendStatus(a) => ask::spend_status(ctx, a),
         C::HubAskSecretLeaseStatus(a) => ask::secret_lease_status(ctx, a),
+        C::HubAskUnlockKind(a) => ask::unlock_kind(ctx, a),
         C::NoticePost(a) => ask::notice_post(ctx, a),
         C::NoticeDismiss(a) => ask::notice_dismiss(ctx, a),
         C::NoticeWithdraw(a) => ask::notice_withdraw(ctx, a),
