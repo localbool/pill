@@ -14,7 +14,8 @@
 //!   no deadline for a start: a hub that keeps saying it is advancing is
 //!   given all the time it needs. It is stopped only when it says nothing
 //!   for the stall window (`PILL_WATCHDOG_STALL_MS`, 2 minutes), exits
-//!   before it is healthy, or fails `/healthz` at the end of its probation.
+//!   before it is healthy, or keeps failing `/healthz` at the end of its
+//!   probation (for 10 s more, or as long as the probation if shorter).
 //!   A hub that crashes `PILL_WATCHDOG_MAX_CRASHES` (5) times in a row
 //!   without ever being healthy makes the watchdog give up (exit 3), but
 //!   only a build never seen healthy: one that was healthy in this run, or
@@ -74,7 +75,9 @@
 //!   Such a hub says on `/healthz` where that replacement is
 //!   (`gateway_upgrade`: `none`, `waiting`, `draining`, `starting`, `ready`
 //!   or `degraded`). A probation is then in two stages. The hub's own: it
-//!   has been healthy for the probation and `/healthz` says so. If the
+//!   has been healthy for the probation and `/healthz` says so (one that
+//!   fails then is asked again for up to 10 s, or as long as the probation
+//!   if shorter, or until it does not answer three times in a row). If the
 //!   gateway has nothing to replace (`none`, `ready`, or a hub that does
 //!   not say), the update is through, as before. If it has, `pending.json`
 //!   moves to `stage` `gateway` (the hub's sign to replace it, the update
@@ -3315,10 +3318,7 @@ impl Watchdog {
                         let said = healthz(&self.address());
                         let heard = Instant::now();
                         probe.next = heard + GATEWAY_POLL;
-                        // `/healthz` may say it drains before its pipe does:
-                        // no verdict on that answer either.
-                        let draining = said.as_ref().is_some_and(|h| h["phase"] == "draining") || self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).phase != "healthy";
-                        if draining {
+                        if self.not_judged(&mut child, said.as_ref()) {
                             std::thread::sleep(Duration::from_millis(20));
                             continue;
                         }
@@ -3362,6 +3362,10 @@ impl Watchdog {
                         let said = healthz(&self.address());
                         let heard = Instant::now();
                         probe.next = heard + GATEWAY_POLL;
+                        if self.not_judged(&mut child, said.as_ref()) {
+                            std::thread::sleep(Duration::from_millis(20));
+                            continue;
+                        }
                         let first = probe.failing_since.is_none();
                         match probe.hear(said.as_ref(), heard) {
                             None => {
@@ -3395,9 +3399,6 @@ impl Watchdog {
                                     on_passed(same);
                                 }
                             }
-                            // It left `healthy` on its pipe while it was
-                            // asked (a drain): no verdict.
-                            Some(Err(_)) if self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).phase != "healthy" => {}
                             Some(Err(said)) => {
                                 eprintln!("pill-watchdog: the hub's probation failed: /healthz said {said}");
                                 let _ = child.kill();
@@ -3423,6 +3424,18 @@ impl Watchdog {
         self.serving.store(true, Ordering::SeqCst);
         let _ = reader.join();
         ended
+    }
+
+    /// Whether what `/healthz` just said (`health`) is no verdict on the hub,
+    /// in either stage of a probation: while it was asked, which may take
+    /// seconds, the hub ended (how it did is the verdict, and an exit 75 a
+    /// reload), was told to stop, or began to drain. `/healthz` may say it
+    /// drains before its pipe does.
+    fn not_judged(&self, child: &mut Child, health: Option<&Value>) -> bool {
+        stopping()
+            || matches!(child.try_wait(), Ok(Some(_)))
+            || health.is_some_and(|h| h["phase"] == "draining")
+            || self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).phase != "healthy"
     }
 
     /// The hub of the swap under way said `healthy` (first at `since`):

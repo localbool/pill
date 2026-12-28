@@ -19,7 +19,8 @@
 //! started keeps checking it rather than pass it unseen. A hub whose
 //! `/healthz` fails for a moment, in the gateway's stage or at the end of its
 //! own, is not rolled back; one whose goes on failing is, and one that exits
-//! while it fails is at once.
+//! while it fails is at once. One that ends or drains while `/healthz` is
+//! being asked is judged by that, never by the answer.
 
 // A stand-in hub handed the clients' socket and status pipe as descriptors
 // (`PILL_HUB_CLIENTS_FD`, `PILL_HUB_STATUS_FD`) and run as a script: Unix's.
@@ -110,14 +111,27 @@ said_draining = False
 # How often `/healthz` failed at the end of the hub's own probation, the
 # only time it is asked before the gateway's stage.
 failed = 0
+# How often `/healthz` said the new gateway is starting.
+starts = 0
+# A hub of this data folder failed at the end of its own probation before
+# this one: the modes that end in a reload fail the first only.
+again = os.path.exists(os.path.join(data, "said-503"))
+# How long `/healthz` says it drains before the pipe does.
+LAG_S = 1.2 if MODE == "hub_hup" else 0.3
+# Ends at once with `code`, asked but not answered: the connection stays open
+# for `hold` seconds more, so the watchdog is still asking when it has ended.
+def die_asked(code, hold):
+    if os.fork() == 0:
+        time.sleep(hold); os._exit(0)
+    os._exit(code)
 while True:
     g = gateway()
     if reload[0] and drain_at[0] is None:
         drain_at[0] = time.time()
     if drain_at[0] is not None:
-        if not said_draining and time.time() - drain_at[0] > 0.3:
+        if not said_draining and time.time() - drain_at[0] > LAG_S:
             say(phase="draining"); said_draining = True
-        if time.time() - drain_at[0] > 1.0:
+        if time.time() - drain_at[0] > LAG_S + 0.7:
             sys.exit(75)
     if MODE == "crash" and time.time() - started > 0.3:
         sys.exit(3)
@@ -157,11 +171,19 @@ while True:
             # The runner stalled at the end of the hub's own stage, for two
             # answers or for good, or in the gateway's: for a moment, or for
             # good.
-            own = MODE in ("hub_stalled", "hub_exits") or MODE == "hub_grazed" and failed < 2
+            own = MODE in ("hub_stalled", "hub_exits", "hub_dies") or MODE == "hub_grazed" and failed < 2 or MODE in ("hub_hup", "hub_restarts") and not again
+            if own and failed == 1 and MODE in ("hub_dies", "hub_restarts"):
+                die_asked(3 if MODE == "hub_dies" else 75, 1.0)
+            if MODE == "gateway_dies" and g == "starting":
+                starts += 1
+                if starts == 2:
+                    die_asked(3, 2.0)
             if own or go[0] is not None and (MODE == "stalled" or MODE == "grazed" and time.time() - go[0] < 1.0):
                 failed += 1
                 said.update(ok=False, runner="stalled", runner_lag_ms=60186); status = "503 Service Unavailable"
                 open(os.path.join(data, "said-503"), "a").write("x")
+                if MODE == "hub_hup":
+                    os.kill(os.getpid(), signal.SIGHUP)
             body = json.dumps(said)
         else:
             body = "hub " + VERSION; status = "200 OK"
@@ -498,6 +520,46 @@ fn a_hub_that_exits_while_its_healthz_fails_is_rolled_back_at_once() {
     assert_eq!(lane.read("gateway-stopped"), "");
 }
 
+/// (b''') One that ends while `/healthz` is being asked, past the grace by
+/// the time that fails, is rolled back for how it ended, not for
+/// `/healthz` saying nothing.
+#[test]
+fn a_hub_that_exits_while_healthz_is_being_asked_is_said_to_have_exited() {
+    let lane = Lane::start("hub-dies", "hub_dies", "slow", 0.3, &[]);
+    lane.ask_swap();
+    lane.rolled_back("it exited (3) before it was healthy");
+    assert_eq!(lane.read("said-503"), "x", "{}", lane.log());
+    assert_eq!(lane.read("gateway-stopped"), "");
+}
+
+/// (b''') One that exits 75 there has reloaded: no rollback, and the hub that
+/// starts for it goes through the probation again.
+#[test]
+fn a_hub_that_restarts_while_healthz_is_being_asked_is_a_reload() {
+    reloaded_at_the_end_of_its_probation("hub-restarts", "hub_restarts");
+}
+
+/// (b''') So has one sent a SIGHUP straight there: `/healthz` says 503
+/// `draining` for longer than the grace before its pipe does.
+#[test]
+fn a_sighup_to_the_hub_itself_at_the_end_of_its_probation_is_a_reload() {
+    reloaded_at_the_end_of_its_probation("hub-hup", "hub_hup");
+}
+
+fn reloaded_at_the_end_of_its_probation(name: &str, mode: &str) {
+    let lane = Lane::start(name, mode, "slow", 0.3, &[]);
+    lane.ask_swap();
+    let last = lane.last(Duration::from_secs(30));
+    assert_eq!(last["result"], "done", "{last}\n{}", lane.log());
+    assert_eq!(lane.read("said-503"), "x", "{}", lane.log());
+    assert!(!lane.log().contains("probation failed"), "{}", lane.log());
+    lane.until("the stand-in to see the probation over", Duration::from_secs(5), || lane.stages_seen().last().map(String::as_str) == Some("None"));
+    // The first hub never got to the gateway's stage.
+    assert_eq!(lane.stages_seen(), ["hub", "hub", "gateway", "None"], "{}", lane.log());
+    assert_eq!(lane.read("record.db"), "migrated by 0.2.0", "the databases were put back");
+    assert_eq!((lane.read("gateway-recycled"), lane.read("gateway-stopped")), ("0.2.0\n".to_owned(), String::new()));
+}
+
 /// (c) A hub that fails its own probation never moves it on: its gateway is
 /// never replaced nor stopped, and the update is rolled back as before.
 #[test]
@@ -564,6 +626,17 @@ fn a_sighup_to_the_hub_itself_in_the_gateways_stage_is_a_reload() {
     assert_eq!(lane.stages_seen(), ["hub", "gateway", "hub", "gateway", "None"], "{}", lane.log());
     assert_eq!(lane.read("record.db"), "migrated by 0.2.0", "the databases were put back");
     assert_eq!(lane.read("gateway-stopped"), "");
+}
+
+/// In the gateway's stage too, a hub that ends while `/healthz` is being
+/// asked, past the start's budget by the time that fails, is rolled back for
+/// how it ended.
+#[test]
+fn a_hub_that_exits_while_healthz_is_being_asked_in_the_gateways_stage_is_said_to_have_exited() {
+    let lane = Lane::start("gateway-dies", "gateway_dies", "wedged", 0.3, &[]);
+    lane.ask_swap();
+    lane.rolled_back("it exited (3) during the gateway's probation");
+    assert_eq!(lane.read("gateway-stopped"), "0.1.0\n");
 }
 
 /// A hub that exits in the gateway's stage, its new gateway started: the
