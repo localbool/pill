@@ -9,11 +9,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadMany } from "./ts.mjs";
+import { load, loadMany } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const source = (path) => readFileSync(resolve(SRC, path), "utf8");
 const [rt, model, qr] = await loadMany(["platform/bridgeRuntime", "settings/notificationsModel", "platform/quickReply"]);
+const foreground = await load("platform/foreground", { "../platform": "const getPlatform = () => null;" });
+const chat = await load("chat/inApp", { "../times": "const hm = () => '';" });
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const settle = async () => {
   for (let i = 0; i < 6; i++) await tick();
@@ -398,7 +400,6 @@ test("focus: a phone back in front as the app says it, its page still hidden, is
 test("focus: a phone in use over a hidden page is away at the next word of it, and stays away until it is back", async () => {
   const ends = {
     background: (s) => s.fire.background(),
-    blur: (s) => ((s.doc.hasFocus = () => false), s.winEvents.get("blur")()),
     pagehide: (s) => s.winEvents.get("pagehide")(),
     visibilitychange: (s) => s.docEvents.get("visibilitychange")(),
   };
@@ -422,6 +423,134 @@ test("focus: a phone in use over a hidden page is away at the next word of it, a
       r.stop();
     }
   }
+});
+
+/** The window's focus gone: into a frame of the page (`inPage`), or out of it (the shade, a system prompt). */
+function blur(s, inPage = false) {
+  s.doc.hasFocus = () => inPage;
+  s.winEvents.get("blur")();
+}
+
+test("focus: over a hidden page a blur is a blur alone: a frame taking focus changes nothing, the shade down and up is away and back", async () => {
+  for (const kind of ["ios", "android"]) {
+    const s = standIn(kind);
+    const r = rt.startBridgeRuntime(s.deps);
+    backStillHidden(s);
+    await settle();
+    const before = s.said.focus.length;
+    const registered = s.said.register.length;
+    blur(s, true);
+    assert.equal(r.focused(), true, `${kind}: focus into a frame of the page`);
+    assert.equal(s.said.focus.length, before, `${kind}: nothing said`);
+    // The shade down, then up with the window's focus alone.
+    blur(s);
+    assert.equal(r.focused(), false, `${kind}: under the shade`);
+    r.refreshFocus();
+    assert.equal(r.focused(), false, `${kind}: still under it`);
+    s.winEvents.get("focus")();
+    assert.equal(r.focused(), true, `${kind}: the shade up`);
+    // The shade down, then up with the app's word alone: the blur is over, as over a page shown.
+    blur(s);
+    s.fire.resume({ fromBackground: false });
+    assert.equal(r.focused(), true, `${kind}: up, as the app says it`);
+    await settle();
+    assert.equal(s.said.register.length, registered + 1, `${kind}: a return, as over a page shown`);
+    assert.deepEqual(s.said.focus.slice(before), [[false, "mobile"], [true, "mobile"], [false, "mobile"], [true, "mobile"]], kind);
+    // Put away from under the shade: the focus alone never brings it back.
+    blur(s);
+    s.fire.background();
+    s.winEvents.get("focus")();
+    assert.equal(r.focused(), false, `${kind}: put away`);
+    r.stop();
+  }
+});
+
+test("App lock: its prompt blurring a phone back over a hidden page leaves it in use once it opens, with no resume", async () => {
+  for (const kind of ["ios", "android"]) {
+    // The lock may open before the window has focus again, or after.
+    for (const focusFirst of [false, true]) {
+      const s = standIn(kind);
+      let locked = true;
+      s.deps.isLocked = () => locked;
+      const r = rt.startBridgeRuntime(s.deps);
+      backStillHidden(s);
+      blur(s);
+      assert.equal(r.focused(), false, kind);
+      const steps = [() => ((locked = false), r.refreshFocus()), () => s.winEvents.get("focus")()];
+      if (focusFirst) steps.reverse();
+      steps[0]();
+      assert.equal(r.focused(), false, `${kind}: both are needed`);
+      steps[1]();
+      assert.equal(r.focused(), true, `${kind}: opened`);
+      assert.deepEqual(s.said.focus, [[false, "mobile"], [true, "mobile"]], `${kind}: said once`);
+      r.stop();
+    }
+  }
+});
+
+/** `standIn` with a page several can listen to, as the app has it: the runtime and the foreground signal over one page. */
+function shared(kind) {
+  const s = standIn(kind);
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => true });
+  const win = new EventTarget();
+  Object.assign(s.deps, { doc, win });
+  const phone = kind === "ios" || kind === "android";
+  const fg = foreground.createForeground(() => ({ document: doc, window: win, platform: phone ? s.deps.platform : null }));
+  // As `shell/BridgeRuntime.tsx` holds them.
+  const now = { focused: false, visible: fg.isForeground() };
+  const off = fg.onEvent((e) => (now.visible = e.kind !== "background"));
+  const r = rt.startBridgeRuntime({ ...s.deps, onFocus: (f) => (now.focused = f) });
+  return {
+    ...s,
+    now,
+    inUse: (over = {}) => chat.chatInUse({ screen: "in-app", covered: false, locked: false, ...now, ...over }),
+    see: (v) => ((doc.visibilityState = v), doc.dispatchEvent(new Event("visibilitychange"))),
+    win: (type, more = {}) => win.dispatchEvent(Object.assign(new Event(type), more)),
+    stop: () => (r.stop(), off()),
+  };
+}
+
+test("IM-2 P2-1: the In-app chat is in use on a phone back in front over a page still hidden, as the hub is told; an Android app before 1.0.4 never is", async () => {
+  for (const kind of ["ios", "android"]) {
+    const s = shared(kind);
+    assert.equal(s.inUse(), true, kind);
+    s.see("hidden");
+    s.fire.background();
+    assert.equal(s.inUse(), false, `${kind}: put away`);
+    s.fire.resume({ fromBackground: true });
+    assert.deepEqual([s.now, s.inUse()], [{ focused: true, visible: true }, true], `${kind}: back, its page still hidden`);
+    assert.equal(s.inUse({ covered: true }), false);
+    assert.equal(s.inUse({ locked: true }), false);
+    s.fire.background();
+    assert.deepEqual([s.now, s.inUse()], [{ focused: false, visible: false }, false], `${kind}: put away again, its page silent`);
+    s.stop();
+  }
+  // Before 1.0.4 Android has no word for being put away: in front as far as anyone knows, so the focus keeps it unread.
+  const old = shared("android");
+  old.see("hidden");
+  old.fire.resume({ fromBackground: true });
+  assert.deepEqual([old.now, old.inUse()], [{ focused: false, visible: true }, false]);
+  old.see("visible");
+  assert.equal(old.inUse(), true, "its page's own word, as ever");
+  old.stop();
+});
+
+test("IM-2 P2-1: in a browser the In-app chat is in use by its page alone: hidden, left and restored", async () => {
+  const s = shared("web");
+  assert.equal(s.inUse(), true);
+  s.see("hidden");
+  assert.deepEqual(s.now, { focused: false, visible: false });
+  s.fire.resume({ fromBackground: true });
+  assert.equal(s.inUse(), false, "no app's word counts");
+  s.see("visible");
+  assert.equal(s.inUse(), true);
+  // Left for the back-forward cache and restored.
+  s.win("pagehide");
+  assert.equal(s.inUse(), false);
+  s.win("pageshow", { persisted: true });
+  s.win("focus");
+  assert.equal(s.inUse(), true);
+  s.stop();
 });
 
 test("focus: an Android app that never says it is put away (before 1.0.4) is not believed over a hidden page; iOS's says it late", async () => {
@@ -448,6 +577,18 @@ test("focus: an Android app that never says it is put away (before 1.0.4) is not
   i.fire.background();
   assert.equal(q.focused(), false);
   q.stop();
+});
+
+test("focus: started with an Android app in the back already, the first return waits for its page; one after its word is believed", () => {
+  const s = standIn("android");
+  s.doc.visibilityState = "hidden";
+  const r = rt.startBridgeRuntime(s.deps);
+  s.fire.resume({ fromBackground: true });
+  assert.equal(r.focused(), false, "its `background` came before anyone listened");
+  s.fire.background();
+  s.fire.resume({ fromBackground: true });
+  assert.equal(r.focused(), true);
+  r.stop();
 });
 
 test("App lock: a phone back over a hidden page is away while locked, a glance there is no return, and in use once it opens", async () => {
@@ -1391,7 +1532,9 @@ test("IM-2 focus: the assistant's chat on screen is told as the in-app surface a
   // IM-2 P2-1: the chat reads only while in use, the same truth the hub is told with the focus.
   assert.match(page, /\(\) => chatInUse\(chatScreen\(\)\),\s*\(on\) => void setInAppInUse\(on\),/);
   assert.match(page, /onFocus: setFocused,/);
-  assert.match(page, /setVisible\(document\.visibilityState === "visible"\);/);
+  assert.match(page, /createSignal\(isForeground\(\), \{ ownedWrite: true \}\);/);
+  assert.match(page, /const offFront = onForegroundEvent\(\(e\) => void setVisible\(e\.kind !== "background"\)\);/, "in front as every screen reads it, never the page's word alone");
+  assert.match(page, /return \(\) => \{\s*rt = null;[\s\S]*?offFront\(\);/, "let go with the runtime");
   assert.match(page, /runtime\.showing\(chatShown\(\) \? IN_APP_SURFACE : null\);/, "said as it starts too");
   const src = source("platform/bridgeRuntime.ts");
   assert.match(src, /showing\(on: string \| null\) \{\s*const next = on \|\| own;\s*if \(next === surface\) return;\s*surface = next;[^}]*if \(said === true\) line\.sendFocus\(true, surface\);/);
@@ -2578,7 +2721,7 @@ test("quick answers (N2): the drain checks pins after the part, before the answe
   assert.match(drain, /\.map\(\(answer\): Kept => \(\{ answer, taken: now, seen: catchUps, resume: resumes \}\)\)/, "each answer remembers the return it was taken in");
   assert.match(runtime, /const prompts = deps\.prompts \?\? ownerPrompts;/);
   const resumedFn = runtime.slice(runtime.indexOf("const resumed = (info?: ResumeInfo) => {"), runtime.indexOf("offs.push(platform.onResume(resumed))"));
-  assert.match(resumedFn, /^const resumed = \(info\?: ResumeInfo\) => \{(?:\s*\/\/[^\n]*)*\s*const glance = info\?\.fromBackground === false && \(focused \|\| backHidden\);(?:\s*\/\/[^\n]*)*\s*if \(!glance && clock\.now\(\) - prompts\.endedAt >= PROMPT_GRACE_MS\) resumes\+\+;/, "a real return counts one before it drains; a prompt's sheet does not");
+  assert.match(resumedFn, /^const resumed = \(info\?: ResumeInfo\) => \{(?:\s*\/\/[^\n]*)*\s*const glance = info\?\.fromBackground === false && \(focused \|\| \(backHidden && !blurred\)\);(?:\s*\/\/[^\n]*)*\s*if \(!glance && clock\.now\(\) - prompts\.endedAt >= PROMPT_GRACE_MS\) resumes\+\+;/, "a real return counts one before it drains; a prompt's sheet does not");
   assert.doesNotMatch(resumedFn, /prompts\.busy/, "the App lock's own prompt is up as a real return lands: never weighed");
   assert.equal(rt.JUST_TAKEN_MS, 30_000);
   assert.equal((drain.match(/deps\.open\(/g) ?? []).length, 1, "the one place the drain navigates");
