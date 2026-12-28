@@ -1200,7 +1200,8 @@ impl Runner {
                 // runner's own to say ([`Runner::refused_turn_ended`]),
                 // never this latch's: a node's word that it is at rest lets
                 // go of it off the wire, before its end is read here.
-                // Another turn's end lifts none here ([`Runner::astray_end`]).
+                // Another turn's end lifts none here, but for the last turn's
+                // own ([`Runner::lift_last_turns_refusal`]).
                 if stands == MarkStands::Running {
                     self.tokens.lift_refusal(&thread, seq);
                 }
@@ -1217,6 +1218,12 @@ impl Runner {
                 if end_accounted(self.transcripts.view(&thread).as_ref(), self.cut_from.get(&thread).copied(), seq) {
                     if self.settled.get(&thread).is_some_and(|ended| *ended <= seq) {
                         self.settled.remove(&thread);
+                    }
+                    // Ending nothing, it still lets go of its own refusal.
+                    if stands != MarkStands::Running {
+                        if let Some(row) = self.thread(&thread).await {
+                            self.lift_last_turns_refusal(&row, seq, of.as_ref());
+                        }
                     }
                     return;
                 }
@@ -1696,6 +1703,17 @@ impl Runner {
         if late { MarkStands::Late } else { MarkStands::Astray }
     }
 
+    /// The end at `seq` of `of`, a turn the record does not run, is the last
+    /// turn's own, which the hub stopped or refused before its node ended it:
+    /// that refusal ends with it. Any other's lifts none, nor does it one of
+    /// a turn begun since ([`crate::tokens::Tokens::lift_refusal`]): the run
+    /// again of a turn cut there keeps its own.
+    fn lift_last_turns_refusal(&self, row: &Thread, seq: u64, of: Option<&TurnId>) {
+        if of.is_some() && row.last_turn.as_ref().map(|last| &last.turn) == of {
+            self.tokens.lift_refusal(&row.id, seq);
+        }
+    }
+
     /// The end at `seq` of `of`, a turn of `thread` the record does not run
     /// ([`MarkStands::Astray`]): accounted for, so nothing looks at it again,
     /// and it ends, holds and reports nothing. A turn of the record's held
@@ -1710,11 +1728,7 @@ impl Runner {
             return;
         }
         self.transcripts.set(thread, Meta::Told(seq));
-        // The last turn's own, which the hub stopped or refused before its
-        // node ended it: that refusal ends with it. Any other's lifts none.
-        if of.is_some() && row.last_turn.as_ref().map(|last| &last.turn) == of {
-            self.tokens.lift_refusal(thread, seq);
-        }
+        self.lift_last_turns_refusal(&row, seq, of);
         // A compaction there holds the thread until its own end.
         if self.compacting.contains_key(thread) {
             return;

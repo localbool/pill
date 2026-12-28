@@ -1183,6 +1183,11 @@ impl Store {
         if let Err(err) = db.execute_batch("CREATE INDEX IF NOT EXISTS idx_inbox_unfinished ON inbox (at, id) WHERE done = 0") {
             eprintln!("pill-node: could not index the unfinished orders; tried again at the next start: {err}");
         }
+        // Not needed to run: a message left with the turn before names it
+        // on its marks, which the hub passes over.
+        if let Err(err) = name_turns_as_last_asked(&db) {
+            eprintln!("pill-node: could not look for turns a binary from before asked for again; tried again at the next start: {err}");
+        }
         // The walks over every row get their own connection, once the file
         // is in write-ahead mode and up to date. Not needed to run: where it
         // cannot be opened, `db` does them, as before.
@@ -4845,6 +4850,41 @@ fn upto_within(sizes: &[(i64, i64)], max_bytes: usize) -> Option<(i64, usize)> {
     upto.map(|upto| (upto, bytes))
 }
 
+/// A message names the record's turn it was last asked for in, also where a
+/// binary from before `messages.turn_id` was asked for it since (this one put
+/// back after a downgrade): that one leaves the name of the turn before, with
+/// or without a write to the row. Every binary keeps the orders it takes by
+/// their ids, and a turn's says which turn and message it is of
+/// ([`pill_proto::wire::StartTurn::turn_id`]): the newest of the message's,
+/// but for one refused, is its turn. Only for rows whose name is read again:
+/// a turn not ended, or a message its engine may yet show. One that names no
+/// turn is left so. How many named another.
+fn name_turns_as_last_asked(db: &Connection) -> rusqlite::Result<usize> {
+    let rows: Vec<(String, String, String)> = db
+        .prepare("SELECT thread, id, turn_id FROM messages WHERE steer = 0 AND (answered = 0 OR arrived = 0) AND turn_id IS NOT NULL")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    // `;` comes right after `:`: every id that starts so, by the key's index.
+    let mut orders = db.prepare("SELECT id FROM inbox WHERE id > 'turn:' || ?1 || ':' AND id < 'turn:' || ?1 || ';' AND (done = 0 OR ok = 1)")?;
+    let mut changed = 0;
+    for (thread, message, named) in rows {
+        let prefix = format!("turn:{thread}:");
+        let mut newest = TurnId::parse(&named).ok();
+        let mut asked = orders.query([&thread])?;
+        while let Some(order) = asked.next()? {
+            let id: String = order.get(0)?;
+            let Some((turn, of)) = id.strip_prefix(&prefix).and_then(|rest| rest.split_once(':')) else { continue };
+            if of == message {
+                newest = newest.max(TurnId::parse(turn).ok());
+            }
+        }
+        if let Some(turn) = newest.filter(|turn| turn.as_str() != named) {
+            changed += db.execute("UPDATE messages SET turn_id = ?3 WHERE thread = ?1 AND id = ?2", params![thread, message, turn.as_str()])?;
+        }
+    }
+    Ok(changed)
+}
+
 /// Messages looked at in one write when the prompts no one reads are blanked.
 const PROMPT_BATCH: i64 = 512;
 
@@ -6498,6 +6538,65 @@ mod tests {
         assert_eq!(steers, [("steer-yes".into(), Some(true)), ("steer-no".into(), Some(false))]);
         let back: Vec<(String, Option<bool>, bool)> = store.steers_to_put_back(&thread).unwrap().into_iter().map(|(m, untaken)| (m.id, m.attached, untaken)).collect();
         assert_eq!(back, [("steer-yes".into(), Some(true), false), ("steer-no".into(), Some(false), false)]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A node from before the column ran on the file since, and the hub asked
+    /// it for messages in newer turns: it leaves the name of the turn before,
+    /// whether it writes the row (a turn that ended, run again) or not (one
+    /// not ended yet). Opened again by this one, each names the turn it was
+    /// last asked for in, never the one before.
+    #[test]
+    fn a_turn_an_older_node_was_asked_for_since_is_the_one_its_message_names() {
+        let dir = std::env::temp_dir().join(format!("pill-node-store-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.sqlite3");
+        let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap();
+        let mut ids = IdGen::new();
+        let elsewhere: ThreadId = ids.id(1);
+        let [first, second, third]: [TurnId; 3] = std::array::from_fn(|n| ids.id(1 + n as i64));
+        let store = Store::open(&path).unwrap();
+        let asked = |store: &Store, thread: &ThreadId, turn: &str, message: &str, ok: Option<bool>| {
+            let id = format!("turn:{thread}:{turn}:{message}");
+            assert!(matches!(store.take(&id, "{}", 1).unwrap(), Inbox::New));
+            if let Some(ok) = ok {
+                store.finish(&id, ok, None).unwrap();
+            }
+        };
+        let messages = ["again", "running", "unfinished", "twice", "refused", "alone", "late", "unnamed"];
+        for id in messages {
+            let turn_id = (id != "unnamed").then(|| first.clone());
+            store.add_message(&thread, &MessageRow { id: id.into(), sender: "{}".into(), text: id.into(), prompt: id.into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id }).unwrap();
+            asked(&store, &thread, first.as_str(), id, Some(true));
+        }
+        let answered = ["again".to_owned(), "late".to_owned()];
+        store.append(&thread, &[], &answered, &answered[..1], &answered, "{}").unwrap();
+
+        // As the older node does: its own words for a turn asked for again.
+        store.db().execute("UPDATE messages SET answered = 0, again = 0 WHERE thread = ?1 AND id = 'again' AND steer = 0", [thread.as_str()]).unwrap();
+        for (id, ok) in [("again", Some(true)), ("running", Some(true)), ("unfinished", None), ("refused", Some(false)), ("late", Some(true)), ("unnamed", Some(true))] {
+            asked(&store, &thread, second.as_str(), id, ok);
+        }
+        // The newest it was asked for in, in whatever order they are read.
+        asked(&store, &thread, third.as_str(), "twice", Some(true));
+        asked(&store, &thread, second.as_str(), "twice", Some(true));
+        // Another thread's, another message's, and one of no turn: not its.
+        asked(&store, &elsewhere, third.as_str(), "alone", Some(true));
+        asked(&store, &thread, third.as_str(), "alone:more", Some(true));
+        asked(&store, &thread, "", "alone", Some(true));
+        let of = |store: &Store| messages.map(|id| store.message(&thread, id).unwrap().unwrap().turn_id);
+        assert_eq!(of(&store)[0], Some(first.clone()), "the premise: left with the turn before");
+        drop(store);
+
+        let store = Store::open(&path).unwrap();
+        let named = |turn: &TurnId| Some(turn.clone());
+        // A refused start asked for nothing that runs; one that names none
+        // may be any turn's, as an older node's.
+        let now = [named(&second), named(&second), named(&second), named(&third), named(&first), named(&first), named(&second), None];
+        assert_eq!(of(&store), now);
+        assert!(!store.turns_not_ended(&thread).unwrap().iter().any(|message| message.id == "again" && message.turn_id == Some(first.clone())));
+        drop(store);
+        assert_eq!(of(&Store::open(&path).unwrap()), now, "opened once more, nothing moves");
         let _ = std::fs::remove_dir_all(dir);
     }
 
