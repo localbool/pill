@@ -4224,8 +4224,9 @@ impl McpHub {
         // Refused before it ran, as its tool asks for other headers than when
         // it was listed: listed again, held to that, and sent once more where
         // its headers are now others. Still the one call, its yes spent once.
-        // One a member approved goes again only where its tool takes the very
-        // arguments it did: they were held to the approval by those.
+        // One a member approved, or that would have waited on one had it been
+        // a send, goes again only where its tool takes the very arguments it
+        // did: it was held to the approval, or let by, by those.
         let calls = matches!(&shape, Some(Shape { method: Shaped::Call, .. }));
         if calls && era.stateless() && posted.as_ref().is_ok_and(|posted| posted.refused_code() == Some(crate::remote_mcp::HEADER_MISMATCH)) && Instant::now() < deadline {
             failed(sends, true, &crate::remote_mcp::failure::refused("", 400, crate::remote_mcp::HEADER_MISMATCH as i32, None));
@@ -4244,7 +4245,7 @@ impl McpHub {
                     secrets.extend(fresh.secrets());
                     tokens = Some(fresh);
                 }
-                let approved = preflight.is_some() || outward_email_cal::mail_or_calendar_server(&plan.url);
+                let approved = preflight.is_some() || (outward_email_cal::gated(&plan.integration) && outward_email_cal::mail_or_calendar_server(&plan.url));
                 let named = |tools: &[Value]| tools.iter().find(|tool| tool.get("name") == message.pointer("/params/name")).cloned();
                 let same = || tools.as_deref().and_then(|tools| named(tools)).zip(named(&listed)).is_some_and(|(was, is)| crate::remote_mcp::same_but_marks(&was, &is));
                 let allowed = check_call(message, Some(listed.as_slice()), &policy_of(tokens.as_ref())).is_ok() && (!approved || same());
@@ -13973,6 +13974,30 @@ mod tests {
             let (used, logged) = said_of(&record, &ask, says).await;
             assert!(used && logged.summary.starts_with(says), "{n}: {}", logged.summary);
             assert_eq!(logged.references.iter().any(|reference| reference == "env-77"), calls == 2, "{n}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A call no approval bears on goes again whatever else its tool now
+    /// takes; one of a mail or calendar server, whose gate read the tool as
+    /// it was listed, only where nothing but its marks changed.
+    #[tokio::test]
+    async fn a_mail_servers_call_goes_again_only_as_its_tool_was_read() {
+        let zone = |mark: bool| {
+            let mut tool = reads("query");
+            tool["inputSchema"]["properties"]["zone"] = if mark { serde_json::json!({ "type": "string", "x-mcp-header": "Zone" }) } else { serde_json::json!({ "type": "string" }) };
+            tool
+        };
+        for (n, (integration, was, calls)) in [("better-stack", reads("query"), 2), ("google-workspace", reads("query"), 1), ("google-workspace", zone(false), 2)].into_iter().enumerate() {
+            let server = Arc::new(Strict::new(vec![vec![zone(true)]], |_, _| says("ok")));
+            let (dir, _record, _me, hub, mut plan, key, node) = speaking(&format!("mcp-proxy-stateless-read-{n}"), &server, false).await;
+            plan.integration = integration.into();
+            fresh_session(&hub, &key, &plan, &node);
+            answered(&hub, &key, &plan, &node, open_with("2025-11-25")).await;
+            hub.state().remote.get_mut(&key).unwrap().tools = Some(Arc::new(vec![was]));
+            let got = answered(&hub, &key, &plan, &node, serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "query", "arguments": { "zone": "a" } } })).await;
+            assert_eq!((server.bodies("tools/call").len(), server.bodies("tools/list").len()), (calls, 1), "{n}: {got}");
+            assert_eq!(got["error"]["code"].as_i64(), (calls == 1).then_some(-32020), "{n}: {got}");
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
