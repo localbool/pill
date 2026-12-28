@@ -26,6 +26,7 @@ import { lines } from "../outcome/Long";
 import { SyncChromeStatus, SyncOfflineBar } from "../shell/InitialSync";
 import { Notices, WaitingOnYou, WorkingNow } from "../glance/Glance";
 import { fill, flag, tally, type Tally } from "../glance/model";
+import { useReadPast } from "./readPast";
 
 /** An outcome's row: its name, how much of its open work is active, and what holds it up. */
 function OutcomeRow(props: { name: string; t: Tally; tag?: string; onOpen?: () => void }): JSX.Element {
@@ -70,15 +71,13 @@ export function Project(props: { id: string }): JSX.Element {
     return (id: string) => new Set(all(id));
   });
   const owed = createMemo(() => items().filter((i) => i.state === "open" || i.state === "later"));
-  /**
-   * The owed tasks "Load more" reads past: not those that came by Other's pages alone, which may stand behind every
-   * outcome's task in the project's own order. Counted, they would have one press read page after page to reach them.
-   */
-  const pastOwed = () => {
-    const own = new Set(itemsPage.state().ids);
-    const others = new Set(otherPage.state().ids.filter((id) => !own.has(id)));
-    return owed().filter((i) => !others.has(str(i.id))).length;
-  };
+  /** The owed tasks "Load more" reads past: not those that came by Other's pages alone, on this line or one before. */
+  const pastOwed = useReadPast(
+    () => props.id,
+    () => owed().map((i) => str(i.id)),
+    () => itemsPage.state().ids,
+    () => otherPage.state().ids,
+  );
   const tallyOf = (ids: ReadonlySet<string>): Tally => {
     const me = status()?.member ?? null;
     return tally(owed().filter((i) => ids.has(str(i.outcome))), (i) => stand(i, me));

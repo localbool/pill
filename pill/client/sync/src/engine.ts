@@ -2572,12 +2572,24 @@ export class Engine {
    * Before a catch-up's rows are taken, while its counts wait for its end: where the counts held have each item they
    * bring or take (`otherWas`), the first time alone, as a second catch-up finds the copy moved by one cut short. An item
    * the copy does not hold is in none of them when it was made since; one made before was only not held here (a working
-   * set), and is counted where its row has it.
+   * set), and is counted where its row has it. So is one last changed no later than those counts, whatever was held or
+   * kept of it: counts that stood before a line was cut are past the items that line never brought.
    */
   private keepOtherWas(frame: Rows) {
     if (!this.otherCountsNext || frame.to !== undefined) return;
-    const keep = (key: string, held: Row | undefined, came?: Row) => {
+    const keep = (key: string, held: Row | undefined, came?: Row, rev: unknown = came?.rev) => {
       const place = placeOf("item", key);
+      if (Number(rev ?? Infinity) <= this.otherCountsAt) {
+        const was = otherProjectOf(came);
+        this.otherWas.set(place, was);
+        // Moved here before its row came, from where the device held it: from where the counts have it now.
+        const moved = this.otherMovesHeld.get(place);
+        if (moved && moved.was !== was) {
+          this.otherMovesHeld.set(place, { ...moved, was });
+          this.otherCountsOwed = true;
+        }
+        return;
+      }
       if (this.otherWas.has(place)) return;
       const since = !held && this.otherCountsAt > 0 && Number(came?.created_rev ?? 0) > this.otherCountsAt;
       this.otherWas.set(place, since ? null : otherProjectOf(held ?? came));
@@ -2590,7 +2602,7 @@ export class Engine {
       if (change.change === "put") {
         const key = keyOf("item", change.row.row);
         keep(key, items.get(key), change.row.row);
-      } else if (change.change === "gone") keep(change.row.id, items.get(change.row.id));
+      } else if (change.change === "gone") keep(change.row.id, items.get(change.row.id), undefined, change.rev);
     }
   }
 
