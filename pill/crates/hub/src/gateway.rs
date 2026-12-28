@@ -1148,6 +1148,8 @@ pub const DRAIN_MOST: Duration = Duration::from_secs(120);
 const HELLO_WAIT: Duration = Duration::from_secs(5);
 /// How long a gateway told to stop is given before it is killed.
 const STOP_WAIT: Duration = Duration::from_secs(10);
+/// How long one that was killed is waited for.
+const KILL_WAIT: Duration = Duration::from_secs(2);
 /// The watchdog's file of an update on probation, under the hub's folder:
 /// while it is there, the hub that runs may yet be rolled back.
 pub const PENDING_FILE: &str = "upgrade/pending.json";
@@ -2211,9 +2213,10 @@ struct Stale {
 
 /// Keeps a gateway running: the one found running, or one started here, and
 /// another whenever that one exits. One found running that is `stale`
-/// (listening elsewhere than it now must) is stopped first, and one started
-/// in its place: at once, on an update's probation too, as what the hub set
-/// up is where it must listen now.
+/// (listening elsewhere than it now must) is stopped first (killed, when it
+/// does not stop in time: it may hold the ports the new one needs), and one
+/// started in its place: at once, on an update's probation too, as what the
+/// hub set up is where it must listen now.
 ///
 /// One found running is taken as it is when it runs the program file on
 /// disk now, or one that holds the same: a hub restarted with nothing new,
@@ -2260,8 +2263,14 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 Ok(Err(why)) => eprintln!("pill-hub: {why}"),
                 Err(err) => eprintln!("pill-hub: the earlier gateway (process {pid}) could not be stopped: {err}"),
             }
-            if is_ours(pid, &setup) {
-                eprintln!("pill-hub: the earlier gateway (process {pid}) is still running: the new one may find its ports taken until it goes");
+            // Killed here, not by `stop_pid`: `pill-hub gateway stop` never
+            // kills. That gave up on it and forgot its process id, so
+            // nothing later would find it.
+            match tell(pid, &setup, KILL) {
+                Ok(false) => {}
+                Ok(true) if gone(pid, &setup, Some(KILL_WAIT)).await => eprintln!("pill-hub: the earlier gateway (process {pid}) did not stop, and was killed"),
+                Ok(true) => eprintln!("pill-hub: the earlier gateway (process {pid}) is still there after it was killed: the new one may find its ports taken until it goes"),
+                Err(why) => eprintln!("pill-hub: the earlier gateway (process {pid}) did not stop, and could not be killed ({why}): the new one may find its ports taken until it goes"),
             }
             found = None;
         }
@@ -2380,9 +2389,13 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
             None => {
                 if watched {
                     set(&|now| {
-                        now.replacing = true;
-                        now.quick_exits = 0;
-                        now.recycle_degraded = None;
+                        // Watched already when the try before this one could
+                        // not be started: its tries go on being counted.
+                        if !now.replacing {
+                            now.replacing = true;
+                            now.quick_exits = 0;
+                            now.recycle_degraded = None;
+                        }
                         now.upgrade = Upgrade::Starting;
                     });
                 }
@@ -2695,7 +2708,7 @@ async fn recycle(data: &Path, setup: &Path, pid: u32, link: &HubLink, drain_most
     }
     match tell(pid, setup, KILL) {
         Ok(false) => done(told),
-        Ok(true) if gone(pid, setup, Some(Duration::from_secs(2))).await => done(format!("{told}; it did not stop, and was killed")),
+        Ok(true) if gone(pid, setup, Some(KILL_WAIT)).await => done(format!("{told}; it did not stop, and was killed")),
         Ok(true) => done(format!("{told}; it did not stop, and is still there after it was killed")),
         Err(why) => done(format!("{told}; it did not stop, and could not be killed ({why})")),
     }
@@ -4473,10 +4486,11 @@ mod tests {
     }
 
     #[cfg(unix)]
-    /// The same, with its own way of taking signals.
+    /// The same, with its own way of taking signals, set before it says it
+    /// ran: one seen to have run takes them so.
     fn stand_in_as(program: &Path, build: &str, traps: &str) {
         let ran = program.with_file_name("ran");
-        put_in_place(program, &format!("#!/bin/sh\necho {build} >> '{}'\n{traps}{LOOP}", ran.display()));
+        put_in_place(program, &format!("#!/bin/sh\n{traps}echo {build} >> '{}'\n{LOOP}", ran.display()));
     }
 
     #[cfg(unix)]
@@ -5183,6 +5197,49 @@ mod tests {
     }
 
     #[cfg(unix)]
+    /// A gateway that listens elsewhere and does not stop when it is told to
+    /// is killed before one is started in its place, on probation or not: it
+    /// may hold the ports the new one needs, and nothing would find it later.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_listening_elsewhere_that_does_not_stop_is_killed_before_another_is_started() {
+        async fn replaced(on_probation: bool) {
+            let root = scratch(&format!("listen-hung-{on_probation}"));
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            stand_in_as(&program, "v1", &format!("trap 'echo told >> \"{}\"' TERM\n", program.with_file_name("ran").display()));
+            let p = free_port();
+            let (mut running, old) = running_with(&program, &root, &[format!("100.64.0.10:{p}")]);
+            let setup = root.join(SETUP_FILE);
+            until("the earlier gateway did not come up", || is_ours(old, &setup)).await;
+            ran_in_turn(&program, &["v1"]).await;
+            stand_in(&program, "v2");
+            if on_probation {
+                std::fs::write(root.join(PENDING_FILE), r#"{"at":7,"stage":"hub","gateway_entered":false}"#).unwrap();
+            }
+
+            let kept = Kept::start(keeping_on(&program, &root, &format!("127.0.0.1:{p}")), empty_feed(&root)).unwrap();
+            // Told to stop (10 s), then killed.
+            until_within(20, "no gateway was started in its place", || kept.view().starts == 1 && kept.view().pid.is_some()).await;
+            let view = kept.view();
+            // Looked at before it is waited for, which would hang on one
+            // left running.
+            let left = is_ours(old, &setup);
+            if left {
+                kill(old);
+            }
+            let status = running.wait().unwrap();
+            assert!(!left, "the new gateway was started beside the hung one: {view:?}");
+            assert_eq!(std::os::unix::process::ExitStatusExt::signal(&status), Some(libc::SIGKILL), "{status:?}");
+            ran_in_turn(&program, &["v1", "told", "v2"]).await;
+            assert_eq!(view.upgrade, if on_probation { Upgrade::Starting } else { Upgrade::None }, "{view:?}");
+            kept.stop().await;
+            kill(view.pid.unwrap());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        tokio::join!(replaced(true), replaced(false));
+    }
+
+    #[cfg(unix)]
     /// A gateway that ran the program file on disk already and exits while an
     /// update is on probation is started again, not replaced: it is not
     /// written down as one the update waits for, or the next hub would watch
@@ -5344,6 +5401,45 @@ mod tests {
         assert!(view.recycle_degraded.as_deref().is_some_and(|why| why.contains("could not be started 3 times")), "{:?}", view.recycle_degraded);
         kept.stop().await;
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    /// So is an update's program file that cannot be run when it replaces no
+    /// gateway on another program: the first one started on probation, with
+    /// none running before it or one stopped for listening elsewhere. Its
+    /// tries are counted from one to the next.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_first_gateway_on_probation_that_cannot_be_started_is_said_to_be_in_trouble() {
+        for listens_elsewhere in [false, true] {
+            let root = scratch(&format!("unstartable-first-{listens_elsewhere}"));
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            let p = free_port();
+            let old = if listens_elsewhere {
+                stand_in(&program, "v1");
+                let (running, old) = running_with(&program, &root, &[format!("100.64.0.10:{p}")]);
+                until("the earlier gateway did not come up", || is_ours(old, &root.join(SETUP_FILE))).await;
+                ran_in_turn(&program, &["v1"]).await;
+                std::fs::rename(&program, program.with_extension("prev")).unwrap();
+                Some(running)
+            } else {
+                None
+            };
+            // Not a program: no interpreter line, and not executable.
+            std::fs::write(&program, [0u8, 1, 2, 3]).unwrap();
+            std::fs::write(root.join(PENDING_FILE), r#"{"at":7,"stage":"hub","gateway_entered":false}"#).unwrap();
+
+            let kept = Kept::start(keeping_on(&program, &root, &format!("127.0.0.1:{p}")), empty_feed(&root)).unwrap();
+            until("a first gateway that cannot start was not said to be in trouble", || kept.view().upgrade == Upgrade::Degraded).await;
+            if let Some(mut old) = old {
+                let _ = old.wait();
+            }
+            let view = kept.view();
+            assert_eq!((view.recycled, view.starts, view.pid), (0, 0, None), "{view:?}");
+            assert!(view.recycle_degraded.as_deref().is_some_and(|why| why.contains("could not be started 3 times")), "{:?}", view.recycle_degraded);
+            kept.stop().await;
+            let _ = std::fs::remove_dir_all(&root);
+        }
     }
 
     #[cfg(unix)]
