@@ -1430,6 +1430,8 @@ function AgentTurn(props: {
     const upto = replyForkPoint(props.turn);
     return upto && props.forkAt ? props.forkAt(upto) : null;
   });
+  // Said on the turn too (`data-tl`): one that ends in work leaves its row room under the fold (message-actions.css).
+  const hasRow = createMemo(() => !props.turn.live && !failure() && (words().length > 0 || forkHere() !== null));
   const laid = createMemo(() => layCrews(props.turn.blocks));
   // Answers only: a finished turn that said something has its work folded to one line of counts, opened by a press for
   // that turn. A turn at work, one that failed, or one of work alone is drawn whole, and so is what of a finished one
@@ -1447,7 +1449,7 @@ function AgentTurn(props: {
   const receiptOpen = () => props.workOpen(receiptKey());
   const drawn = createMemo(() => (receipt().length > 0 && !receiptOpen() ? laid().filter((b) => !resting().has(b.key)) : laid()));
   return (
-    <article class="ag" data-k={props.turn.key} ref={(el: HTMLElement) => watchOver((turnEl = el))}>
+    <article class="ag" data-k={props.turn.key} data-tl={hasRow() ? "" : undefined} ref={(el: HTMLElement) => watchOver((turnEl = el))}>
       <h3 class={guest() ? "hd hd-g" : "hd"}>
         <Show
           when={guest()}
@@ -1605,7 +1607,7 @@ function AgentTurn(props: {
           );
         }}
       </Show>
-      <Show when={!props.turn.live && !failure() && (words().length > 0 || forkHere())}>
+      <Show when={hasRow()}>
         <ReplyActions words={words} fork={forkHere()} />
       </Show>
     </article>

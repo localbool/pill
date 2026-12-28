@@ -8,15 +8,19 @@
 // a finger sees it, and an earlier lone action's row hovered, its Fork in the column of the work's marks. Not a test: a
 // step that fails is noted, and its picture taken as the screen stands.
 // CHROME=… node test/message-actions-shots.mjs <folder> [--dist <built app>] [--views a,b] [--work] [--themes dark]
+// `--home`: only the pictures of a Home thread whose turns wear the assistant's picture, its last turn at work: an earlier
+// reply's row over the running turn's picture, after words and after work, and that turn's header beside a finished one's.
+// `--project`: the same of a project's thread, whose turns wear their harness's mark.
 // `--work`: only the pictures of work (a before-and-after pair from two builds: `--dist`). `--themes`: only these.
+// `--density compact|comfortable`, with `--home` or `--project`: the thread at that density (its hub made to offer Appearance).
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { openApp } from "./browser.mjs";
+import { openAppWithRoom as openApp } from "./browser.mjs";
 import { SIG } from "./dictation-inputs-lib.mjs";
-import { ADD_SYS_ROW, GEOMETRY_EXPR, OPEN_WORK, TO_END, TRACKPAD_FLAGS, VIEWS, WORK_ALIGN_EXPR, bringIn, setView } from "./message-actions-geometry.mjs";
+import { ADD_SYS_ROW, GEOMETRY_EXPR, HEAD_EXPR, HIDE_BETWEEN, MARK_UNDER_EXPR, OPEN_WORK, TO_END, TRACKPAD_FLAGS, VIEWS, WORK_ALIGN_EXPR, bringIn, byKey, drawTurn, homeTurns, projectTurns, setView } from "./message-actions-geometry.mjs";
 import { ONE_ACTION_ASK, WORK_ONLY_ASK } from "../demo/seed.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -32,8 +36,14 @@ const views = VIEWS.filter((v) => (only ? only.includes(v.name) : !v.trackpad));
 const pad = views.some((v) => v.trackpad);
 if (pad && views.some((v) => !v.trackpad)) throw new Error("the trackpad's views run in a Chrome of their own: name them alone in --views");
 const workOnly = process.argv.includes("--work");
+// Which thread's marks: a Home thread's picture, a project's thread's plain mark, or neither (the rows' own pictures).
+const marks = ["home", "project"].find((k) => process.argv.includes(`--${k}`)) ?? "";
 const tat = process.argv.indexOf("--themes");
 const themes = tat > 0 ? process.argv[tat + 1].split(",") : ["dark", "light"];
+const dat = process.argv.indexOf("--density");
+const density = dat > 0 ? process.argv[dat + 1] : "";
+if (density && !marks) throw new Error("--density goes with --home or --project");
+if (density) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "appearance_customization" });
 mkdirSync(out, { recursive: true });
 const notes = [];
 const geometry = {};
@@ -42,6 +52,7 @@ const J = JSON.stringify;
 
 const app = await openApp(pad ? { chrome: TRACKPAD_FLAGS, dist } : { hover: true, dist });
 const hub = app.hub;
+if (marks) await markShots();
 const made = (r) => r.result.output.row.id;
 const thread = made(cmd(hub, "thread.create", { title: "Gateway address fix", harness: "claude-code" }));
 const go = () => app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(thread)} } })`);
@@ -86,7 +97,9 @@ const move = async (sel) => {
   if (!p) throw new Error(`nothing at ${sel}`);
   await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: p.x, y: p.y });
 };
-const away = () => app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+function away() {
+  return app.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 2, y: 2 });
+}
 async function shot(name, prepare) {
   try {
     await prepare();
@@ -98,9 +111,9 @@ async function shot(name, prepare) {
   await app.shot(file);
   console.log(`shot ${file}`);
 }
-const toEnd = async () => {
+async function toEnd() {
   for (let i = 0; i < 6; i++) (await app.run(TO_END), await wait(200));
-};
+}
 const lastIcon = (cls) => `[...document.querySelectorAll('.th .ag')].at(-1)?.querySelector('.ag-tl ${cls} svg')`;
 
 for (const view of views) {
@@ -115,6 +128,44 @@ for (const view of views) {
     if (!workOnly) await rows(view, theme, tag, hovers);
     await workShots(view, theme, tag, hovers);
   }
+}
+
+/** A Home or a project's thread's pictures (`--home`, `--project`), then the end of the run: the trackpad's in a run of their own, as below. */
+async function markShots() {
+  const mark = marks === "home" ? ".aav > img" : ".pg";
+  const keys = await (marks === "home" ? homeTurns : projectTurns)(app, (name, args) => cmd(hub, name, args));
+  if (density) await app.run(`(localStorage.setItem('pill.appearance.device', ${J(J({ density }))}), true)`);
+  for (const view of views) {
+    await setView(app, view, { trackpad: !!view.trackpad });
+    const hovers = !view.touch || view.trackpad;
+    geometry[view.name] = {};
+    for (const theme of themes)
+      for (const from of ["text", "work"]) {
+        const T = byKey(keys[from]);
+        await shot(`${view.name}-${theme}-${marks}-${from}-over-running`, async () => {
+          await away();
+          await app.run(`(localStorage.setItem('pill.theme', ${J(theme)}), location.reload(), true)`);
+          await wait(800);
+          await app.until(`typeof __pill !== 'undefined' && !!${byKey(keys.live)}?.querySelector(':scope > .hd > ${mark}') && (document.documentElement.dataset.uDensity ?? '') === ${J(density)}`, 30_000);
+          await toEnd();
+          if (!(await drawTurn(app, keys[from]))) throw new Error("the earlier reply is not drawn");
+          await app.run(HIDE_BETWEEN(keys[from], keys.live));
+          if (!(await bringIn(app, `(${T}).querySelector(':scope > .ag-tl')`))) throw new Error("its row is not on screen");
+          if (hovers) {
+            const p = await app.run(`(() => { const r = (${T}).querySelector(':scope > .ag-tl').previousElementSibling.getBoundingClientRect(); return { x: r.left + 40, y: r.bottom - 10 }; })()`);
+            await app.send("Input.dispatchMouseEvent", { type: "mouseMoved", ...p });
+          }
+          geometry[view.name][from] = { row: await app.run(MARK_UNDER_EXPR(T)), running: await app.run(HEAD_EXPR(byKey(keys.live))) };
+        });
+        // The same, close: the row and the picture under it, twice their size.
+        const c = await app.run(`(() => { const r = ${byKey(keys.live)}.getBoundingClientRect(); return { x: Math.max(0, r.left - 24), y: Math.max(0, r.top - 90) }; })()`).catch(() => null);
+        if (c) {
+          const g = await app.send("Page.captureScreenshot", { format: "png", clip: { ...c, width: 360, height: 190, scale: 2 } });
+          writeFileSync(join(out, `${view.name}-${theme}-${marks}-${from}-close.png`), Buffer.from(g.data, "base64"));
+        }
+      }
+  }
+  await finish();
 }
 
 /** The work thread's pictures: its last reply's run opened, its Fork hovered or as a finger sees it; an earlier lone action's row hovered. */
@@ -217,13 +268,18 @@ async function rows(view, theme, tag, hovers) {
   // Where a pointer hovers: the sentence's bubble hovered, its row shown under it beside the mark in the bubble.
   if (hovers) await shot(`${tag}-07b-dictated-row-hovered`, () => move(`(${firstDictated}).querySelector(':scope > .me-b')`));
 }
-const kept = (name, empty) => (only && existsSync(join(out, name)) ? readFileSync(join(out, name), "utf8") : empty);
-writeFileSync(join(out, "geometry.json"), J({ ...JSON.parse(kept("geometry.json", "{}")), ...geometry }, null, 2) + "\n");
-writeFileSync(join(out, "notes.txt"), kept("notes.txt", "") + notes.map((n) => n + "\n").join(""));
-console.log(notes.join("\n"));
-await app.close();
-if (!only) {
-  const trackpad = VIEWS.filter((v) => v.trackpad).map((v) => v.name);
-  if (trackpad.length) execFileSync(process.execPath, [fileURLToPath(import.meta.url), out, ...(dist ? ["--dist", dist] : []), ...(workOnly ? ["--work"] : []), ...(tat > 0 ? ["--themes", themes.join(",")] : []), "--views", trackpad.join(",")], { stdio: "inherit" });
+await finish();
+
+/** The numbers and notes written, the app closed, and the trackpad's views taken in a run of their own. */
+async function finish() {
+  const kept = (name, empty) => (only && existsSync(join(out, name)) ? readFileSync(join(out, name), "utf8") : empty);
+  writeFileSync(join(out, "geometry.json"), J({ ...JSON.parse(kept("geometry.json", "{}")), ...geometry }, null, 2) + "\n");
+  writeFileSync(join(out, "notes.txt"), kept("notes.txt", "") + notes.map((n) => n + "\n").join(""));
+  console.log(notes.join("\n"));
+  await app.close();
+  if (!only) {
+    const trackpad = VIEWS.filter((v) => v.trackpad).map((v) => v.name);
+    if (trackpad.length) execFileSync(process.execPath, [fileURLToPath(import.meta.url), out, ...(dist ? ["--dist", dist] : []), ...(workOnly ? ["--work"] : []), ...(marks ? [`--${marks}`] : []), ...(density ? ["--density", density] : []), ...(tat > 0 ? ["--themes", themes.join(",")] : []), "--views", trackpad.join(",")], { stdio: "inherit" });
+  }
+  process.exit(0);
 }
-process.exit(0);
