@@ -193,8 +193,12 @@ fn spend_request_of(spec: &PartSpec) -> Option<&str> {
 /// `request`, the first raised first: open and answered ones, on whichever
 /// thread, never one withdrawn. The id is looked for in each row's words
 /// first (it holds nothing JSON would escape, `SpendLink::id_ok`), so no
-/// other ask is read whole.
+/// other ask is read whole; no request has an empty one, which every row
+/// would hold.
 pub(crate) fn of_spend_request(conn: &rusqlite::Connection, request: &str) -> R<Vec<Ask>> {
+    if request.is_empty() {
+        return Ok(Vec::new());
+    }
     let mut asks = ctx::list::<Ask>(conn, "state != 'withdrawn' AND instr(body, ?) > 0", &[Sql::Text(request.to_owned())])?;
     asks.retain(|ask| ask.provider_spend() && ask.parts.iter().any(|part| spend_request_of(&part.spec) == Some(request)));
     asks.sort_by(|a, b| (a.raised.at, a.id.as_str()).cmp(&(b.raised.at, b.id.as_str())));

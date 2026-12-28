@@ -27,9 +27,11 @@
 //!   `--include card`) every [`SPEND_POLL_EVERY`], backing off on errors,
 //!   until it settles, lapses or [`SPEND_WATCH_MOST_MS`] pass; no webhook.
 //!   A settled request answers the ask (`hub.ask_spend_status`), which
-//!   wakes the asking thread. The member's own answer in Inbox, or the ask
-//!   withdrawn, stops the watch, and that request is never asked about nor
-//!   followed on that thread again. A final status the record did not take
+//!   wakes the asking thread. The member's own answer in Inbox stops the
+//!   watch, and that request is never asked about nor followed again. An ask
+//!   withdrawn stops it too: a look still out for it says nothing of the
+//!   request, and leaves the ask that took its place, held or followed, as
+//!   it is. A final status the record did not take
 //!   is sent again for a while of its own, whatever the request's lapse.
 //! - **Link's yes, held** ([`weighed`]): one in a currency or for an amount
 //!   that cannot be read, or for another amount or currency than the ask
@@ -46,7 +48,8 @@
 //!   against it and never raises a second, and a no on it holds for every
 //!   thread. Calls for one request that overlap take turns
 //!   ([`SpendWatchRegistry::line`]), so one that waited may bring word from
-//!   before the ask was answered: still waiting, it moves nothing. The
+//!   before the ask was answered: still waiting, however little of it is
+//!   printed, it moves nothing. The
 //!   record refuses a second ask too, and one that cannot be read is no
 //!   word that nobody was asked: nothing is raised or written then.
 //! - **A no in Inbox cancels at Link** ([`listen`]): driven by the answer
@@ -600,12 +603,21 @@ impl SpendWatchRegistry {
     }
 
     /// Follows `id`, or follows it on with what is newer; none when the
-    /// registry is full of others. The epoch a task follows it under.
+    /// registry is full of others. The epoch a task follows it under, and
+    /// whether that is a new one: another ask in place of the one followed is
+    /// a follow of its own, so whoever still asks after the old one ends
+    /// nothing of it, and what was owed to the old one is not owed to it.
     fn watch(&self, id: &str, mut watch: Watch) -> Option<(u64, bool)> {
         let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
         watches.retain(|_, w| w.deadline > now);
-        if let Some(kept) = watches.get_mut(id) {
+        let replaced = watches.get(id).is_some_and(|kept| kept.ask.is_some() && watch.ask.is_some() && kept.ask != watch.ask);
+        if let Some(old) = replaced.then(|| watches.remove(id)).flatten() {
+            watch.outward = watch.outward.or(old.outward);
+            watch.card_label = watch.card_label.or(old.card_label);
+            watch.merchant = watch.merchant.or(old.merchant);
+            watch.said = watch.said.or(old.said);
+        } else if let Some(kept) = watches.get_mut(id) {
             kept.ask = watch.ask.or(kept.ask.take());
             kept.outward = watch.outward.or(kept.outward.take());
             kept.card_label = watch.card_label.or(kept.card_label.take());
@@ -638,7 +650,8 @@ impl SpendWatchRegistry {
     fn owe(&self, id: &str, watch: &Watch) -> Option<u64> {
         let until = Instant::now() + Duration::from_millis(SPEND_RETRY_MS);
         if let Some(kept) = self.watches.lock().unwrap_or_else(PoisonError::into_inner).get_mut(id) {
-            if !kept.owed {
+            // Another ask's by now: nothing is owed to that one.
+            if kept.ask == watch.ask && !kept.owed {
                 kept.owed = true;
                 kept.deadline = kept.deadline.max(until);
             }
@@ -665,9 +678,10 @@ impl SpendWatchRegistry {
         }
     }
 
-    /// Keeps the status last sent to a request's ask.
+    /// Keeps the status last sent to a request's ask, while it is the one
+    /// followed.
     fn sent(&self, id: &str, sent: &AskSpendStatus) {
-        if let Some(w) = self.watches.lock().unwrap_or_else(PoisonError::into_inner).get_mut(id) {
+        if let Some(w) = self.watches.lock().unwrap_or_else(PoisonError::into_inner).get_mut(id).filter(|w| w.ask.as_ref() == Some(&sent.ask)) {
             w.sent = Some(sent.clone());
         }
     }
@@ -675,6 +689,14 @@ impl SpendWatchRegistry {
     fn forget(&self, id: &str, epoch: Option<u64>) {
         let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
         if epoch.is_none_or(|e| watches.get(id).is_some_and(|w| w.epoch == e)) {
+            watches.remove(id);
+        }
+    }
+
+    /// Follows `id` no longer, if it is followed for `ask`.
+    fn forget_ask(&self, id: &str, ask: Option<&AskId>) {
+        let mut watches = self.watches.lock().unwrap_or_else(PoisonError::into_inner);
+        if watches.get(id).is_some_and(|w| w.ask.as_ref() == ask) {
             watches.remove(id);
         }
     }
@@ -759,13 +781,16 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // The one ask open for it, on whichever thread: a request is asked about
     // once, and what is held there is never got around by asking again.
     let open = asked.open.clone().or_else(|| kept.as_ref().and_then(|w| w.ask.clone()));
-    let raises = asked.open.is_none() && asked.answered.is_none();
+    // The one answered already, with none open: its answer stands, and what
+    // is still said to wait is older than it.
+    let answered = asked.answered.filter(|_| asked.open.is_none());
+    let raises = asked.open.is_none() && answered.is_none();
     // What the thread's own call printed of a yes or a cancel is gone by only
     // whole, and so is what an ask is to be raised from: else the hub looks
     // for itself, and until it could, nothing is told to anyone.
     let mut unseen = false;
     let short = !request.said_whole() && (request.went_through() || (raises && waits_on_member(&request)));
-    if short || (unproven && open.is_some()) {
+    if short || (unproven && (open.is_some() || answered.is_some())) {
         match look(way, profile, planned, node, &request.id).await {
             Ok(seen) => request = seen,
             Err(why) => {
@@ -781,25 +806,22 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     let yes = request.went_through();
     let waits = waits_on_member(&request);
     let (ask, told, hold) = match &open {
+        _ if answered.is_some() && says_it_waits(&request) => (answered.clone(), Some(Told::Answered), None),
         Some(ask) if unseen => (Some(ask.clone()), None, standing(way, ask).await.ok().flatten().and_then(|stands| stands.hold)),
-        // Waiting on the member, with no ask open for it anywhere: raised,
-        // unless one was answered already.
-        _ if waits && asked.open.is_none() => match asked.answered {
-            Some(answered) => (Some(answered), Some(Told::Answered), None),
-            None => match raise_ask(way, thread, &request, profile, payment_method.as_deref()).await {
-                Ok(ask) => {
-                    let hold = request.unknown().filter(|_| ask.is_none());
-                    (ask, None, hold)
+        // Waiting on the member, with no ask for it anywhere: raised.
+        _ if waits && raises => match raise_ask(way, thread, &request, profile, payment_method.as_deref()).await {
+            Ok(ask) => {
+                let hold = request.unknown().filter(|_| ask.is_none());
+                (ask, None, hold)
+            }
+            // Most likely there is an ask for it that was not seen here: the
+            // next call is weighed against that one.
+            Err(NotTaken) => {
+                if let Some(id) = outward_of(way, &request.id).await {
+                    extra.insert("pill_outward_id".into(), json!(id));
                 }
-                // The record has an ask for it that was not seen here: the
-                // next call is weighed against that one.
-                Err(AskedAlready) => {
-                    if let Some(id) = outward_of(way, &request.id).await {
-                        extra.insert("pill_outward_id".into(), json!(id));
-                    }
-                    return extra;
-                }
-            },
+                return extra;
+            }
         },
         Some(ask) => {
             let said = tell(way, ask, &request, None).await;
@@ -816,9 +838,11 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     }
     // Said only once it is known what the ask made of it: a yes held there,
     // or not taken yet, is none here either. Nor does what is still said to
-    // wait say anything of a request whose ask is answered.
-    let kept_as_is = if unseen || told == Some(Told::Denied) || (told == Some(Told::Answered) && says_it_waits(&request)) { outward_of(way, &request.id).await } else { None };
-    let outward = if kept_as_is.is_some() || told == Some(Told::Denied) || (unseen && open.is_some()) {
+    // wait say anything of a request whose ask is answered: its action is
+    // left as it is, found or not.
+    let stands = told == Some(Told::Denied) || (told == Some(Told::Answered) && says_it_waits(&request));
+    let kept_as_is = if unseen || stands { outward_of(way, &request.id).await } else { None };
+    let outward = if kept_as_is.is_some() || stands || (unseen && (open.is_some() || answered.is_some())) {
         kept_as_is.map(|id| (id, None))
     } else {
         let confirmed = !(told == Some(Told::Refused) && yes) && hold.is_none_or(|_| waits && told.is_none());
@@ -831,7 +855,7 @@ pub async fn after_exec(way: &WayIn, thread: &ThreadId, profile: Option<&Integra
     // A final status the record did not take is followed on, and sent again:
     // its ask is never left open with nothing to settle it. So is one the hub
     // could not see whole, unless it is held there already.
-    let untaken = (told == Some(Told::Refused) && outward_status(&request.status) != OutwardActionStatus::Open) || (unseen && hold.is_none());
+    let untaken = (told == Some(Told::Refused) && outward_status(&request.status) != OutwardActionStatus::Open) || (unseen && hold.is_none() && told != Some(Told::Answered));
     let waits = waits && hold.is_none() && !matches!(told, Some(Told::Answered | Told::Denied | Told::Gone));
     // Followed only with an ask that settles by itself: a request whose ask
     // the member already answered (or none could be raised for) waits on
@@ -1126,11 +1150,12 @@ async fn asked_about(way: &WayIn, thread: &ThreadId, request: &str) -> Result<As
     way.record.read(move |store| Ok(Asked::of(&store.spend_request_asks(&id)?, &thread))).await
 }
 
-/// The record refused an ask: it has one for that request.
-struct AskedAlready;
+/// The record took no ask as things stand there: it has one for that request,
+/// or is being moved and takes nothing new.
+struct NotTaken;
 
 /// Raises the request's Inbox ask on the thread, as the hub's own.
-async fn raise_ask(way: &WayIn, thread: &ThreadId, request: &SpendRequest, profile: Option<&IntegrationProfileRow>, payment_method: Option<&str>) -> Result<Option<AskId>, AskedAlready> {
+async fn raise_ask(way: &WayIn, thread: &ThreadId, request: &SpendRequest, profile: Option<&IntegrationProfileRow>, payment_method: Option<&str>) -> Result<Option<AskId>, NotTaken> {
     // A spend part needs its amount and currency: one the request did not
     // say, or that cannot be read, is raised by the thread itself, never
     // guessed.
@@ -1182,7 +1207,7 @@ async fn raise_ask(way: &WayIn, thread: &ThreadId, request: &SpendRequest, profi
         Ok(_) => Ok(None),
         Err(err) => {
             eprintln!("pill-hub: a Stripe Link spend request's ask was not raised: {err}");
-            if matches!(err, Rejected::Conflict { .. }) { Err(AskedAlready) } else { Ok(None) }
+            if matches!(err, Rejected::Conflict { .. }) { Err(NotTaken) } else { Ok(None) }
         }
     }
 }
@@ -1401,6 +1426,12 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch) -> Result<Checked, Str
     // meanwhile is on its ask, and its action, before this is.
     let line = registry().line(id);
     let _turn = line.lock().await;
+    // Followed for another ask by now (this one was withdrawn while Link was
+    // asked, and the request asked about again): that one's own look says
+    // what comes of it. One checked from its ask alone is no follow.
+    if watch.epoch != 0 && registry().get(id).is_some_and(|now| now.ask != watch.ask) {
+        return Ok(Checked { status: request.status, settled: false, ended: true });
+    }
     let last = spend_settles(&request.status);
     let through = request.went_through();
     let merchant = request.merchant_name.clone().or_else(|| watch.merchant.clone());
@@ -1414,6 +1445,11 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch) -> Result<Checked, Str
     // itself ([`listen`]), which says what came of it.
     if told == Told::Denied {
         return Ok(Checked { status: "requires_action".into(), settled: false, ended: true });
+    }
+    // Withdrawn while Link was asked: it speaks for the request no longer,
+    // and another ask may, its yes held there.
+    if told == Told::Gone {
+        return Ok(Checked { status: request.status, settled: false, ended: true });
     }
     // Settled while Link was asked: that it waited then moves nothing.
     if told == Told::Answered && says_it_waits(&request) {
@@ -1433,7 +1469,7 @@ async fn check_once(way: &WayIn, id: &str, watch: &Watch) -> Result<Checked, Str
         registry().sent(id, status);
     }
     let stands = if hold.is_some() { "requires_action".to_owned() } else { request.status };
-    Ok(Checked { status: stands, settled: told == Told::Answered, ended: matches!(told, Told::Answered | Told::Gone) || hold.is_some() || (told == Told::Open && last.is_some()) })
+    Ok(Checked { status: stands, settled: told == Told::Answered, ended: told == Told::Answered || hold.is_some() || (told == Told::Open && last.is_some()) })
 }
 
 /// A request the member denied in Inbox, and where it is cancelled: the
@@ -1845,7 +1881,7 @@ async fn spend_check(way: &WayIn, actor: &Actor, args: &Value) -> Result<Applied
     }
     let checked = check_once(way, &id, &watch).await.map_err(|error| Rejected::Failed { error })?;
     if checked.ended {
-        registry().forget(&id, None);
+        registry().forget_ask(&id, watch.ask.as_ref());
     }
     Ok(Applied {
         revision: way.record.revision(),
@@ -2325,6 +2361,48 @@ mod tests {
         assert!(reg.get("lsrq_1").is_some(), "an older task never forgets a newer follow");
         reg.forget("lsrq_1", Some(epoch));
         assert!(reg.get("lsrq_1").is_none());
+    }
+
+    /// Another ask in place of the one followed is followed anew: whoever
+    /// still asks after the old one ends nothing of it, keeps nothing on it
+    /// and owes it nothing. What is known of the payment stays.
+    #[test]
+    fn another_ask_for_a_request_is_a_follow_of_its_own() {
+        let reg = SpendWatchRegistry::default();
+        let (first, second): (AskId, AskId) = ("ask_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(), "ask_01ARZ3NDEKTSV4RRFFQ69G5FA2".parse().unwrap());
+        let watch = |ask: &AskId, secs: u64| Watch {
+            thread: "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+            ask: Some(ask.clone()),
+            outward: None,
+            profile: None,
+            planned: Planned::Unconnected,
+            node: "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap(),
+            deadline: Instant::now() + Duration::from_secs(secs),
+            epoch: 0,
+            card_label: None,
+            merchant: None,
+            said: None,
+            sent: None,
+            owed: false,
+        };
+        let (old, _) = reg.watch("lsrq_1", Watch { merchant: Some("Shop".into()), ..watch(&first, 600) }).unwrap();
+        reg.owe("lsrq_1", &watch(&first, 600));
+        let polled = reg.get("lsrq_1").unwrap();
+        let (new, fresh) = reg.watch("lsrq_1", watch(&second, 60)).unwrap();
+        assert!(fresh && new != old, "a task of its own");
+        let kept = reg.get("lsrq_1").unwrap();
+        assert_eq!((kept.ask.as_ref(), kept.merchant.as_deref(), kept.owed), (Some(&second), Some("Shop"), false));
+        assert!(kept.deadline <= Instant::now() + Duration::from_secs(60), "its own while");
+
+        reg.sent("lsrq_1", &spend_status_of(&first, &SpendRequest { id: "lsrq_1".into(), ..Default::default() }, None));
+        assert_eq!(reg.owe("lsrq_1", &polled), None);
+        reg.forget("lsrq_1", Some(old));
+        reg.forget_ask("lsrq_1", Some(&first));
+        let kept = reg.get("lsrq_1").expect("followed still");
+        assert_eq!((kept.epoch, kept.sent.is_none(), kept.owed), (new, true, false));
+        assert_eq!(reg.len(), 1);
+        reg.forget_ask("lsrq_1", Some(&second));
+        assert!(reg.is_empty());
     }
 
     /// A final status the record did not take is sent again for a while of
