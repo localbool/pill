@@ -2193,6 +2193,24 @@ pub(crate) mod test_node {
         node.engine.call(engine::CALL_CHANGE, json!({ "op": "createChat", "chatId": chat, "deviceId": node.engine.device(), "cwd": folder, "config": config })).await.unwrap();
         node.engine.call(engine::CALL_CHANGE, json!({ "op": "renameChat", "chatId": chat, "title": "A thread" })).await.unwrap();
     }
+
+    /// A run up in `row`'s chat, in its folder: the engine's stand-in, waiting
+    /// on a question. Waited for until it has asked it: the engine lists a run
+    /// before the node is asked whether it may start ([`Shared::before_run`]),
+    /// so one only listed is refused, not up, where its thread is put under a
+    /// VM right after.
+    pub(crate) async fn run_up(node: &Node, row: &ThreadRow) {
+        chat_in_engine(node, &row.chat, Path::new(&row.folder)).await;
+        let request = json!({ "prompt": "hi", "harness": "mock", "model": null, "reasoning": null, "cwd": row.folder, "sandbox": "workspace-write", "autoApprove": false, "access": "supervised", "resume": null });
+        node.engine.call(engine::CALL_COMMAND, json!({ "chatId": row.chat, "command": { "kind": "run", "messageId": uuid::Uuid::new_v4().to_string(), "request": request } })).await.unwrap();
+        let mut journal = node.engine.journal(&row.chat, 0).unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while journal.next().await.expect("the engine is up").1["type"] != "inputRequested" {}
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{}: its run never started", row.title));
+        assert!(node.engine.has_process(&row.chat), "{}: its run is not up", row.title);
+    }
 }
 
 #[cfg(test)]

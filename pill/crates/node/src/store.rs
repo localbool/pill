@@ -2742,6 +2742,25 @@ impl Store {
         Ok(())
     }
 
+    /// The pictures of `chat` are another thread's to take
+    /// ([`Store::other_thread_uses_chat`]), not `thread`'s: it owes them no
+    /// longer. Unless it runs there still, nothing more is kept of the chat
+    /// for it: its row, owed nothing, would be a claim of its own again, and
+    /// keep the pictures from the other.
+    pub fn leave_images_to_others(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2
+                AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1 AND chat = ?2)
+                AND NOT EXISTS (SELECT 1 FROM thread_harness_sessions WHERE thread_id = ?1 AND chat_id = ?2)",
+            [thread.as_str(), chat],
+        )?;
+        tx.execute("UPDATE thread_chats SET images_owed = 0 WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed != 0", [thread.as_str(), chat])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The chats whose pictures are still to go, with the thread each was
     /// purged for: `thread`'s, or every thread's, one removed since included.
     pub fn images_owed(&self, thread: Option<&ThreadId>) -> anyhow::Result<Vec<(ThreadId, String)>> {
@@ -5449,6 +5468,36 @@ mod tests {
         store.images_purged(thread, "c-3").unwrap();
         assert!(store.chats_of_thread(thread).unwrap().is_empty() && !store.names_chat("c-3").unwrap());
         assert_eq!(store.chats_of_thread(&other.thread).unwrap(), ["o-1"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Leaving a chat's pictures to another thread forgets the chat for one
+    /// that has left it, owing or not, and only its debt for one that runs
+    /// there still, in its own chat or a slot's.
+    #[test]
+    fn pictures_left_to_others_leave_no_claim_of_a_thread_gone_from_the_chat() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut ids) };
+        let other = ThreadRow { chat: "o-1".into(), ..row(&mut ids) };
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        let thread = &made.thread;
+        assert!(store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        store.note_slot_turn(thread, "fg:codex", "codex", "c-3", "/w", "f", "i", 1).unwrap();
+        for chat in ["c-1", "c-2", "c-3", "o-1"] {
+            store.owe_images(thread, chat).unwrap();
+        }
+        store.owe_images(&other.thread, "o-1").unwrap();
+        for chat in ["c-1", "c-2", "c-3", "o-1"] {
+            store.leave_images_to_others(thread, chat).unwrap();
+        }
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-2", "c-3"]);
+        assert_eq!(store.images_owed(None).unwrap(), [(other.thread.clone(), "o-1".to_owned())], "another's debt is its own");
+        assert!(!store.other_thread_uses_chat(&other.thread, "o-1").unwrap());
+        assert!(store.set_thread_chat_at(thread, "c-4", 0).unwrap());
+        store.leave_images_to_others(thread, "c-2").unwrap();
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-3", "c-4"], "owing nothing, it goes too");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -4245,32 +4245,41 @@ enum BusyChat {
 /// Remove the pictures of each chat of `wanted`, for the thread beside it,
 /// with one look through the engine's folder. Never those of a chat another
 /// thread here runs or ran in: at work or not, `thread` owes nothing of it
-/// any more, and they go with the other's. One that cannot be told apart from
-/// that, whose pictures could not all be removed, or that is still at work
-/// (`busy`) is noted as owed, for [`retry_owed_images`]. Under [`gate`].
+/// any more, and they go with the other's, which `thread` no longer holds
+/// back once it has left the chat ([`Store::leave_images_to_others`]). One
+/// that cannot be told apart from that, whose pictures could not all be
+/// removed, or that is still at work (`busy`) is noted as owed, for
+/// [`retry_owed_images`]. Under [`gate`].
 fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String)>, busy: BusyChat, swept: &mut Swept) {
     let store = host.store();
     let mut free: BTreeMap<String, Vec<ThreadId>> = BTreeMap::new();
     let mut at_work: BTreeSet<String> = BTreeSet::new();
-    let mut shared: Vec<(ThreadId, String)> = Vec::new();
     let mut owed: Vec<(ThreadId, String)> = Vec::new();
     for (thread, chat) in wanted {
         match store.other_thread_uses_chat(&thread, &chat) {
             Ok(false) => {
                 // Asked before they are taken: one done by then stores no more.
                 if host.busy(&chat) {
-                    tracing::info!(%thread, %chat, "a thread's chat is at work: its pictures go once it is not");
-                    if busy == BusyChat::Leave {
-                        owed.push((thread, chat));
-                        continue;
+                    match busy {
+                        BusyChat::Leave => {
+                            tracing::info!(%thread, %chat, "a thread's chat is at work: its pictures go once it is not");
+                            owed.push((thread, chat));
+                            continue;
+                        }
+                        BusyChat::Take => {
+                            tracing::info!(%thread, %chat, "a removed thread's chat is at work: its pictures go now, and any it stores yet once it is not");
+                            at_work.insert(chat.clone());
+                        }
                     }
-                    at_work.insert(chat.clone());
                 }
                 free.entry(chat).or_default().push(thread);
             }
             Ok(true) => {
                 tracing::info!(%thread, %chat, "another thread runs in a thread's chat: its pictures are left");
-                shared.push((thread, chat));
+                if let Err(err) = store.leave_images_to_others(&thread, &chat) {
+                    tracing::warn!(%thread, %chat, error = %err, "that a shared chat's pictures are not a thread's to take could not be noted");
+                    swept.errors += 1;
+                }
             }
             Err(err) => {
                 tracing::warn!(%thread, %chat, error = %err, "whether another thread runs in a chat could not be read: its pictures are left for now");
@@ -4292,15 +4301,6 @@ fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String)>, busy: BusyChat
                 tracing::warn!(%thread, %chat, error = %err, "a chat's pictures are gone, which could not be noted");
                 swept.errors += 1;
             }
-        }
-    }
-    // Only once all were looked at: a thread that owes a chat's pictures has
-    // no claim to them, but has one again as soon as it owes them no longer,
-    // which would keep them from another thread that owes them too.
-    for (thread, chat) in &shared {
-        if let Err(err) = store.images_purged(thread, chat) {
-            tracing::warn!(%thread, %chat, error = %err, "that a shared chat's pictures are not a thread's to take could not be noted");
-            swept.errors += 1;
         }
     }
     for (thread, chat) in &owed {

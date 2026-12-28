@@ -7755,23 +7755,6 @@ mod tests {
         assert!(parked_on(&settings, "codex", started, row_of, has_process).is_empty());
     }
 
-    /// A run up in `row`'s chat: the engine's stand-in, waiting on a question.
-    /// Waited for until it has asked it: the engine lists a run before the node
-    /// is asked whether it may start (`Shared::before_run`), so one only listed
-    /// is refused, not up, where its thread is put under a VM right after.
-    async fn run_up(place: &crate::node::test_node::Place, node: &Arc<Node>, row: &ThreadRow) {
-        crate::node::test_node::chat_in_engine(node, &row.chat, &place.work()).await;
-        let request = json!({ "prompt": "hi", "harness": "mock", "model": null, "reasoning": null, "cwd": row.folder, "sandbox": "workspace-write", "autoApprove": false, "access": "supervised", "resume": null });
-        node.engine.call(engine::CALL_COMMAND, json!({ "chatId": row.chat, "command": { "kind": "run", "messageId": uuid::Uuid::new_v4().to_string(), "request": request } })).await.unwrap();
-        let mut journal = node.engine.journal(&row.chat, 0).unwrap();
-        tokio::time::timeout(Duration::from_secs(20), async {
-            while journal.next().await.expect("the engine is up").1["type"] != "inputRequested" {}
-        })
-        .await
-        .unwrap_or_else(|_| panic!("{}: its run never started", row.title));
-        assert!(node.engine.has_process(&row.chat), "{}: its run is not up", row.title);
-    }
-
     /// The turn of `row`'s that takes it into an Isolated VM.
     fn isolated_turn(row: &ThreadRow) -> StartTurn {
         serde_json::from_value(json!({
@@ -7798,7 +7781,7 @@ mod tests {
         let under_own = place.thread(node.store(), "under-own", Some(&own_vm));
         let beside = place.thread(node.store(), "beside", None);
         for row in [&parent, &bare, &deeper, &own_vm, &under_own, &beside] {
-            run_up(&place, &node, row).await;
+            crate::node::test_node::run_up(&node, row).await;
         }
         node.shared.vm.keep_in(own_vm.thread.as_str()).unwrap();
         let up = |row: &ThreadRow| node.engine.has_process(&row.chat);
@@ -7825,7 +7808,7 @@ mod tests {
         let parent = place.thread(node.store(), "parent", None);
         let bare = place.thread(node.store(), "bare", Some(&parent));
         let odd = place.thread(node.store(), "odd", Some(&parent));
-        run_up(&place, &node, &bare).await;
+        crate::node::test_node::run_up(&node, &bare).await;
         let rename = |from: &str, to: &str| assert_eq!(node.store().hold_db_for_test().execute("UPDATE threads SET thread = ?2 WHERE thread = ?1", [from, to]).unwrap(), 1);
         rename(odd.thread.as_str(), "no thread");
         assert!(end_bare_helpers(&node, &parent.thread).await.is_err());
@@ -7973,7 +7956,7 @@ mod tests {
         let node = place.node().await;
         let parent = place.thread(node.store(), "parent", None);
         let bare = place.thread(node.store(), "bare", Some(&parent));
-        run_up(&place, &node, &bare).await;
+        crate::node::test_node::run_up(&node, &bare).await;
         let key = parent.thread.as_str();
         let wait = Duration::from_millis(50);
         assert!(!node.shared.vm.keep_in(key).unwrap());
