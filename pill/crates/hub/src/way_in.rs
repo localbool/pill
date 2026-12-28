@@ -1681,8 +1681,7 @@ impl WayIn {
                 // Exactly what was let go here is revoked at its vendor: one a
                 // refused lowering keeps again meanwhile is let go by this, or
                 // by that lowering after it.
-                let gone = crate::remote_mcp_oauth::let_go(self, &sign_ins).gone;
-                crate::integrations::oauth_broker::spawn_revokes(self, gone);
+                crate::remote_mcp_oauth::let_go_removed(self, &sign_ins);
             }
             // What Pill keeps of a retention-bound integration's data goes
             // with it (its own task, including synced cloud document copies);

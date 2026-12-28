@@ -437,6 +437,32 @@ fn same_grantor(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
 /// as another version, is the same.
 pub(crate) type KeptTo = BTreeSet<(String, [u8; 32])>;
 
+/// What is let go for good and may be found kept all the same, so
+/// [`kept_to`] passes it over: it keeps no sign-in from being revoked. Any
+/// other is told as it ever is.
+#[derive(Default)]
+pub(crate) struct PassedOver {
+    /// The sign-ins the key store would not let go, each by its key and its
+    /// tokens: one signed in anew under that key since is another, and told.
+    stuck: KeptTo,
+    /// The keys of removed profiles, whatever is under them. A profile's id is
+    /// never another's, so nothing under its key is anyone's again.
+    removed: BTreeSet<String>,
+}
+
+impl PassedOver {
+    /// `tokens`, let go and kept under `key` still.
+    pub(crate) fn stuck(&mut self, key: &str, tokens: &RemoteMcpTokens) {
+        self.stuck.insert((key.to_owned(), told_by(tokens)));
+    }
+
+    /// The profiles' own of `keys`, removed. Never an integration's default
+    /// one: a new connection signs in under it again.
+    pub(crate) fn removed(&mut self, keys: &[String]) {
+        self.removed.extend(keys.iter().filter(|key| super::oauth_pkce::of_key(key).is_some()).cloned());
+    }
+}
+
 /// The sign-ins kept, by the client `gone` was made by, to the company it was
 /// to ([`same_company`]), or for a hosted MCP server's at its authorization
 /// server ([`same_grantor`]). None where that cannot be told: never taken as
@@ -447,19 +473,22 @@ pub(crate) type KeptTo = BTreeSet<(String, [u8; 32])>;
 /// the key store in one look, so it is never missed between the two, and in no
 /// turn of that profile's. Once the lowering is made, it is not.
 ///
+/// None of `past` is told, wherever it is found ([`PassedOver`]).
+///
 /// Read at once: whoever lets a sign-in go knows what else is kept before
 /// anything else is done, with no wait in which a new one could be kept
 /// unseen.
-pub(crate) fn kept_to(way: &WayIn, gone: &RemoteMcpTokens) -> Option<KeptTo> {
+pub(crate) fn kept_to(way: &WayIn, gone: &RemoteMcpTokens, past: &PassedOver) -> Option<KeptTo> {
     // Held while the key store is read: nothing is set aside or kept again
     // in between.
     let aside = way.remote_mcp_oauth.aside();
     let every = RemoteMcpTokenStore::new(way.keys.clone()).every().map_err(|why| eprintln!("pill-hub: the sign-ins kept could not be read: {why}")).ok()?;
-    // One set aside that did not read could be anyone's.
-    let aside: Vec<(&String, &RemoteMcpTokens)> = aside.iter().map(|(key, kept)| Some((key, kept.as_ref()?))).collect::<Option<_>>()?;
+    // One set aside that did not read could be anyone's, but a removed
+    // profile's.
+    let aside: Vec<(&String, &RemoteMcpTokens)> = aside.iter().filter(|(key, _)| !past.removed.contains(*key)).map(|(key, kept)| Some((key, kept.as_ref()?))).collect::<Option<_>>()?;
     let shares = |kept: &RemoteMcpTokens| kept.client_id == gone.client_id && (same_company(kept, gone) || same_grantor(kept, gone));
-    let kept = every.iter().map(|(key, _, kept)| (key, kept)).chain(aside);
-    Some(kept.filter(|(_, kept)| shares(kept)).map(|(key, kept)| (key.clone(), told_by(kept))).collect())
+    let kept = every.iter().map(|(key, _, kept)| (key, kept)).chain(aside).filter(|(key, kept)| !past.removed.contains(*key) && shares(kept));
+    Some(kept.map(|(key, kept)| (key.clone(), told_by(kept))).filter(|told| !past.stuck.contains(told)).collect())
 }
 
 /// A sign-in as [`KeptTo`] tells it: a hash of both its tokens.
@@ -633,8 +662,13 @@ async fn revoke_once(way: &WayIn, tokens: &RemoteMcpTokens, kept: &Confidential)
 /// whatever it says. What else is kept is read before this returns
 /// ([`kept_to`]), so under whatever turn its caller holds.
 pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>) {
+    spawn_revokes_past(way, gone, PassedOver::default());
+}
+
+/// [`spawn_revokes`], as if none of `past` were kept.
+pub(crate) fn spawn_revokes_past(way: &WayIn, gone: Vec<RemoteMcpTokens>, past: PassedOver) {
     let with_kept = |tokens: RemoteMcpTokens| {
-        let there = kept_to(way, &tokens);
+        let there = kept_to(way, &tokens, &past);
         (tokens, there)
     };
     let gone: Vec<(RemoteMcpTokens, Option<KeptTo>)> = gone.into_iter().filter(is_revoked).map(with_kept).collect();
@@ -644,7 +678,7 @@ pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>) {
     let Some(way) = way.me.get().and_then(Weak::upgrade) else { return };
     tokio::spawn(async move {
         let each = gone.iter().map(|(tokens, there)| async {
-            if let Err(why) = revoke(&way, tokens, there.as_ref(), &REVOKE_TRIES).await {
+            if let Err(why) = revoke(&way, tokens, there.as_ref(), &past, &REVOKE_TRIES).await {
                 eprintln!("pill-hub: a sign-in let go here could not be revoked at its vendor ({why}): it may still list Pill, and can end that access itself");
             }
         });
@@ -654,7 +688,8 @@ pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>) {
 
 /// Revokes one sign-in, tried again (`tries`: how long each waits first) while
 /// the vendor is away or busy. `there`: what else was kept as it was let go
-/// ([`kept_to`]).
+/// ([`kept_to`]), and `past` what is never told as kept, then or at a later
+/// try.
 ///
 /// A hosted MCP server's is revoked only while no other kept is by the same
 /// client at the same authorization server: that one could end with it. A
@@ -663,16 +698,16 @@ pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>) {
 ///
 /// A token another sign-in let go shares is sent once for both
 /// ([`Revocations`]).
-pub(crate) async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens, there: Option<&KeptTo>, tries: &[Duration]) -> Result<(), String> {
+pub(crate) async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens, there: Option<&KeptTo>, past: &PassedOver, tries: &[Duration]) -> Result<(), String> {
     let Some(kept) = &tokens.confidential else {
         if !there.is_some_and(BTreeSet::is_empty) {
             return Err(SHARED_GRANT.into());
         }
-        let alone = || kept_to(way, tokens).is_some_and(|now| now.is_empty());
+        let alone = || kept_to(way, tokens, past).is_some_and(|now| now.is_empty());
         let once = Once { way, transport: way.remote_mcp_oauth.transport(&way.trusted)? };
         return revoke_sign_in(&once, tokens, tries, alone).await;
     };
-    let as_it_was = || matches!((there, kept_to(way, tokens)), (Some(there), Some(now)) if now.is_subset(there));
+    let as_it_was = || matches!((there, kept_to(way, tokens, past)), (Some(there), Some(now)) if now.is_subset(there));
     let mut last = Err("not tried".to_owned());
     for (n, wait) in tries.iter().enumerate() {
         tokio::time::sleep(*wait).await;
