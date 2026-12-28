@@ -275,10 +275,18 @@ pub async fn read(way: &WayIn, actor: &Actor, name: &str, args: Value) -> Result
         }
         SHARE_READ => {
             let a: ShareArgs = args_of(name, args)?;
-            let (card, ended) = share_inner(&cards, a, now, async {}).await?;
-            super::end_older(way, &card.id, ended, None).await;
-            // Wherever it went out as a native app card, it changes in place.
-            super::channel::push_live(way, &card.id);
+            let way = way.me.get().and_then(std::sync::Weak::upgrade).ok_or("the hub is stopping")?;
+            // In a task of its own, which a dropped line does not end: the
+            // approvals it ended are spent with the card, so their asks are
+            // withdrawn, and an *Always* among them counted, now or never.
+            let sharing = async move {
+                let (card, ended) = share_inner(&cards, a, now, async {}).await?;
+                super::end_older(&way, &card.id, ended, None).await;
+                // Wherever it went out as a native app card, it changes in place.
+                super::channel::push_live(&way, &card.id);
+                Ok::<_, String>(card)
+            };
+            let card = tokio::spawn(sharing).await.map_err(|err| format!("the share stopped: {err}"))??;
             let view = card.view(now, base);
             let mut out = json!({ "card": view });
             if view.url.is_none() {
@@ -548,11 +556,7 @@ pub(crate) fn list(cards: &Cards, a: ListArgs, now: Millis, base: Option<&str>) 
     Ok(json!({ "cards": views, "counts": counts, "relay": base.is_some() }))
 }
 
-/// *Share as pill.link*: an in-app card made a public link (seven days
-/// unless told), or a public one's password, expiry or preview changed.
-/// A password is hashed (slowly) before anything is written, and the card
-/// is read again after: one revoked or changed meanwhile is never written
-/// over (never revived, never two changes at one version).
+/// [`share_inner`]'s card alone.
 #[cfg(test)]
 pub(crate) async fn share(cards: &Cards, a: ShareArgs, now: Millis) -> Result<Card, String> {
     share_inner(cards, a, now, async {}).await.map(|(card, _)| card)
@@ -565,9 +569,13 @@ pub(crate) async fn share_while_hashing<F: std::future::Future<Output = ()>>(car
     share_inner(cards, a, now, while_hashing).await.map(|(card, _)| card)
 }
 
-/// [`share`], and the approvals about the card it ended
-/// ([`store::Store::put_ending`]), whose asks the caller withdraws
-/// ([`super::end_older`]).
+/// *Share as pill.link*: an in-app card made a public link (seven days
+/// unless told), or a public one's password, expiry or preview changed.
+/// A password is hashed (slowly) before anything is written, and the card
+/// is read again after: one revoked or changed meanwhile is never written
+/// over (never revived, never two changes at one version). Answers the card,
+/// and the approvals about it this ended ([`store::Store::put_ending`]),
+/// whose asks the caller withdraws ([`super::end_older`]).
 async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: ShareArgs, now: Millis, while_hashing: F) -> Result<(Card, Vec<(AskId, ThreadId)>), String> {
     let id = a.card.clone();
     let before = cards.blocking(move |store| store.get(&id)).await??.ok_or_else(|| format!("{} names no card", a.card))?;

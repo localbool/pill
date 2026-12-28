@@ -1929,7 +1929,7 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
                 }
                 // It opened no link itself, or that was not kept yet.
                 if kept.opened_at.is_none() {
-                    return Err(format!("{ask} opens nothing any more: it was used for a card already, its answer was changed, or {card}'s link was put out or given a later end since it was asked. Nothing was changed. Call without `approval` to ask again"));
+                    return Err(format!("{ask} opens nothing any more: it was used for a card already, its answer was changed, or {card}'s link was put out, given a later end, or given a password by the member, since it was asked. Nothing was changed. Call without `approval` to ask again"));
                 }
                 return Err(format!("{ask} was used for a card already: an approval opens one card"));
             }
@@ -2169,18 +2169,19 @@ async fn withdraw_spent(way: &WayIn, cards: &Cards, card: &CardId, told: Option<
     .await;
 }
 
-/// What a write of `card` that put its link out, or moved its end later,
-/// `ended` ([`store::Store::put_ending`]): each ask that still waits is
-/// withdrawn, so nobody is left to answer one that opens nothing any more,
-/// and an *Always* among those answered stands for the project all the same.
-/// `told`: the thread whose change it was, told in its answer
-/// ([`ended_note`]).
+/// What a write of `card` that put its link out, moved its end later, or gave
+/// it a password of the member's, `ended` ([`store::Store::put_ending`]):
+/// each ask that still waits is withdrawn, so nobody is left to answer one
+/// that opens nothing any more, and an *Always* among those answered stands
+/// for the project all the same: read last, once none can be answered, so one
+/// pressed meanwhile counts too. `told`: the thread whose change it was, told
+/// in its answer ([`ended_note`]).
 async fn end_older(way: &WayIn, card: &CardId, ended: Vec<(AskId, ThreadId)>, told: Option<&ThreadId>) {
-    keep_voided_always(way, ended.clone()).await;
-    withdraw_ended(way, ended, told, "This card's link was put out, or given a later end, since this was asked.", |ask| {
-        format!("Your ask {ask} about {card}'s public link was withdrawn: that link was put out, or given a later end, since you asked. Nothing you asked for was done. Ask again if it is still needed.")
+    withdraw_ended(way, ended.clone(), told, "This card's link was put out, given a later end, or given a password of yours, since this was asked.", |ask| {
+        format!("Your ask {ask} about {card}'s public link was withdrawn: that link was put out, given a later end, or given a password by the member, since you asked. Nothing you asked for was done. Ask again if it is still needed.")
     })
     .await;
+    keep_voided_always(way, ended).await;
 }
 
 /// Withdraws those of `asks`, each spent, that the member has not answered:
@@ -2209,10 +2210,11 @@ async fn withdraw_ended(way: &WayIn, asks: Vec<(AskId, ThreadId)>, told: Option<
 
 /// Turns blanket approval on for each of `voided` the member answered
 /// *Always*: approvals about a card that opened nothing, as he kept that one
-/// card in Pill, or as its link went out or was given a later end without
-/// them. What he allowed for the rest of the project stands, unless he set it
-/// otherwise since ([`keep_always`]): on already, each is one more it stands
-/// on. Only ones just spent: one used before turned it on then.
+/// card in Pill, or as its link went out, or was given a later end or a
+/// password of his, without them. What he allowed for the rest of the
+/// project stands, unless he set it otherwise since ([`keep_always`]): on
+/// already, each is one more it stands on. Only ones just spent: one used
+/// before turned it on then.
 async fn keep_voided_always(way: &WayIn, voided: Vec<(AskId, ThreadId)>) {
     for (ask, thread) in voided {
         let id = ask.clone();
@@ -2258,11 +2260,14 @@ async fn kept_in_app(way: &WayIn, ask: &AskId) -> Result<(), String> {
     let says = share_answer(&row, ask).ok().map(|(how, _)| how);
     let (key, about) = (ask.clone(), id.clone());
     // The project alone, which a damaged card has still: that card's link
-    // waits to be mended, never the blanket approval of all the others.
-    let (scope, spent) = cards.blocking(move |store| Ok::<_, String>((store.project_of(&about)?, store.approval(&key)?))).await??;
-    let undone = match scope.filter(|_| says != Some(Answered::Always)) {
-        Some(project) => always_back(way, project.as_ref()).await,
-        None => Ok(()),
+    // waits to be mended, never the blanket approval of all the others. One
+    // not read is that half's failure alone: the link is taken down still.
+    let (scope, spent) = cards.blocking(move |store| Ok::<_, String>((store.project_of(&about), store.approval(&key)?))).await??;
+    let undone = match scope {
+        _ if says == Some(Answered::Always) => Ok(()),
+        Ok(Some(project)) => always_back(way, project.as_ref()).await,
+        Ok(None) => Ok(()),
+        Err(why) => Err(why),
     };
     let keeps = says == Some(Answered::InAppOnly);
     let since = match says {
@@ -2556,12 +2561,32 @@ fn left_open(left: &[AskId]) -> Option<String> {
     (!left.is_empty()).then(|| format!("Still waiting for the member, with this title and terms but other content: {asks}. Withdraw (`ask_withdraw`) any that was for this card: its answer would change nothing here. Leave any that is for another card."))
 }
 
-/// Said beside a card whose link this change put out, or gave a later end:
-/// what `thread` had asked about it before and not used, over with it
-/// ([`end_older`]). None of its own: nothing.
-fn ended_note(ended: &[(AskId, ThreadId)], thread: &ThreadId) -> Option<String> {
-    let asks = ended.iter().filter(|(_, asker)| asker == thread).map(|(ask, _)| ask.as_str()).collect::<Vec<_>>().join(", ");
-    (!asks.is_empty()).then(|| format!("Asked about this card before and not used, these open nothing any more, answered or not: {asks}. Its link was put out, or given a later end, without them. For what is still wanted, call without `approval` to ask again."))
+/// Said beside a card whose link this change put out, or gave a later end or
+/// a password of the member's: what `thread` had asked about it before and
+/// not used, over with it. Read before [`end_older`] withdraws those that
+/// wait: one the member said no to, or withdrawn already, is left out, never
+/// offered to be asked again. None of its own: nothing.
+async fn ended_note(way: &WayIn, ended: &[(AskId, ThreadId)], thread: &ThreadId) -> Option<String> {
+    let mut asks = Vec::new();
+    for (ask, _) in ended.iter().filter(|(_, asker)| asker == thread) {
+        let id = ask.clone();
+        // One not read is named: that it is over is told all the same.
+        let row = way.record.read(move |store| store.find::<Ask>(id.as_str())).await.ok().flatten();
+        if !row.is_some_and(|row| row.state == AskState::Withdrawn || said_no(&row, ask)) {
+            asks.push(ask.as_str());
+        }
+    }
+    let asks = asks.join(", ");
+    (!asks.is_empty()).then(|| format!("Asked about this card before and not used, these open nothing any more, answered or not: {asks}. Its link was put out, given a later end, or given a password by the member, without them. For what is still wanted, call without `approval` to ask again."))
+}
+
+/// Whether the member's own answer on a share is a no: *Decline*, or *Keep
+/// in-app only*.
+fn said_no(row: &Ask, ask: &AskId) -> bool {
+    match share_answer(row, ask) {
+        Ok((how, _)) => how == Answered::InAppOnly,
+        Err(why) => why == DECLINED,
+    }
 }
 
 /// How an agent places a card it made, by its id: in a reply (drawn in the
@@ -3052,8 +3077,9 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
         Box::pin(keep_voided_always(way, voided)).await;
         Box::pin(withdraw_spent(way, cards, &kept.id, Some(&caller.thread), ask)).await;
     }
-    let older = ended_note(&ended, &caller.thread);
+    let mut older = None;
     if !ended.is_empty() {
+        older = Box::pin(ended_note(way, &ended, &caller.thread)).await;
         Box::pin(end_older(way, &kept.id, ended, Some(&caller.thread))).await;
     }
     // Wherever it went out as a native app card, it changes in place.

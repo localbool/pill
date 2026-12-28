@@ -32,8 +32,8 @@
 //!   (`always_given`), so an *Always* pressed again later, which turned
 //!   nothing on, is not taken for one that did. One not used is held to the
 //!   link the member was asked about: a write that puts its card's link out,
-//!   or moves its end later, spends every other about that card
-//!   ([`Store::put_ending`]).
+//!   moves its end later, or gives it a password of his, spends every other
+//!   about that card ([`Store::put_ending`]).
 //! - **The member's last word on a card** (`card_word`): *kept*, once an
 //!   answer kept it in Pill, till it is public again; or *shared*, as the
 //!   member put its link out in the app or said yes to it, at the time he
@@ -429,6 +429,13 @@ fn outlasts(before: &Card, after: &Card) -> bool {
     after.visibility == CardVisibility::PublicLink && after.revoked_at.is_none() && (before.visibility != CardVisibility::PublicLink || ends_later(before.expires_at, after.expires_at))
 }
 
+/// Whether a write of a card gives it a password of the member's: its first,
+/// or another in place of the last (each hash has a salt of its own, so the
+/// same words set again count too).
+fn sets_his_password(before: &Card, after: &Card) -> bool {
+    after.password_by_member && after.password_hash.is_some() && after.password_hash != before.password_hash
+}
+
 /// The approvals where `cond` holds, oldest first, and who asked each.
 fn approvals_about(conn: &Connection, cond: &str, params: impl rusqlite::Params) -> rusqlite::Result<Vec<(AskId, ThreadId)>> {
     let mut stmt = conn.prepare(&format!("SELECT ask, thread FROM card_approval WHERE {cond} ORDER BY created_at, ask"))?;
@@ -582,11 +589,12 @@ impl Store {
     }
 
     /// [`Store::put_over`], and the approvals it ended, with who asked each.
-    /// Where it puts the card's link out, or moves its end later, those are
-    /// all others about the card not used yet, answered or not: each was
-    /// asked while the link was to end sooner, which their terms do not
-    /// always say, so none is ever used on this one. Spent, never forgotten:
-    /// *Keep in-app only* said on one later still takes the link down.
+    /// Where it puts the card's link out, moves its end later, or gives it a
+    /// password of the member's, those are all others about the card not used
+    /// yet, answered or not: each was asked while the link was to end sooner,
+    /// or had another password, which their terms do not always say, so none
+    /// is ever used on this one. Spent, never forgotten: *Keep in-app only*
+    /// said on one later still takes the link down.
     pub fn put_ending(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<(Card, Vec<(AskId, ThreadId)>), PutError> {
         let mut conn = self.conn();
         let tx = writing(&mut conn)?;
@@ -633,7 +641,7 @@ impl Store {
             keep_in(&tx, &kept.id, at, asked_by)?;
         }
         let mut ended = Vec::new();
-        if before.as_ref().is_some_and(|before| outlasts(before, &kept)) {
+        if before.as_ref().is_some_and(|before| outlasts(before, &kept) || sets_his_password(before, &kept)) {
             ended = approvals_about(&tx, "card = ?1 AND used_by IS NULL", [kept.id.as_str()])?;
             tx.execute(&format!("{SPEND} card = ?1"), [kept.id.as_str()])?;
         }
