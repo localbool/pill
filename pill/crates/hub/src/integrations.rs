@@ -1368,9 +1368,18 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     let blocked_flags = entry.blocked_flags_for(tier);
     // A flag blocked at the caller's level alone names the level that
     // allows it; one blocked at every level, or its level unknown, none.
-    let flag_refused = |rule: &BlockedFlagRule| match tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?))) {
-        Some((held, allowed_at)) => blocked_flag_reason_at(rule, entry.name(), held, allowed_at),
-        None => blocked_flag_reason(rule, entry.name()),
+    // `--profile` refused where Pill keeps the profiles says where one is
+    // named; never where there is only one to name.
+    let flag_refused = |rule: &BlockedFlagRule| {
+        let why = match tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?))) {
+            Some((held, allowed_at)) => blocked_flag_reason_at(rule, entry.name(), held, allowed_at),
+            None => blocked_flag_reason(rule, entry.name()),
+        };
+        if rule.flag == "--profile" && rule.subcommand.is_none() && spec.multi_profile {
+            format!("{why}; pass `profile` as a top-level argument to `integration_exec` instead")
+        } else {
+            why
+        }
     };
     if let Some(rule) = blocked_flag(&blocked_flags, &fixed, after, argv) {
         return Err(flag_refused(rule));
@@ -11434,6 +11443,50 @@ pub(crate) mod tests {
         let why = plan_run(github, "work", &v(&["extension", "install", "x", "--repo", "a/b"])).unwrap_err();
         assert_eq!(why, format!("`extension install` is blocked for {name}"));
         assert!(!plan_run(github, "work", &v(&["auth", "token"])).unwrap_err().contains(hint));
+    }
+
+    /// A refused `--profile` says to pass `profile` to `integration_exec`
+    /// where Pill keeps an integration's profiles, by either spelling and at
+    /// every level; one with a single profile, and every other blocked
+    /// flag, is refused in the words it always was.
+    #[test]
+    fn a_blocked_profile_flag_names_the_argument_only_where_there_are_profiles() {
+        let catalog = bundled();
+        let hint = "; pass `profile` as a top-level argument to `integration_exec` instead";
+        for (id, many) in [
+            ("aws", true),
+            ("alibaba-cloud", true),
+            ("proxmox", true),
+            ("resend", true),
+            ("uber", true),
+            ("zendesk", true),
+            ("agent-browser", false),
+            ("kubectl", false),
+        ] {
+            let entry = catalog.get(id).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(entry.manifest.profile_spec().multi_profile, many, "{id}");
+            let want = format!("the flag `--profile` is blocked for {}{}", entry.name(), if many { hint } else { "" });
+            for argv in [v(&["list", "--profile", "prod"]), v(&["list", "--profile=prod"])] {
+                assert_eq!(plan_run(entry, "work", &argv).unwrap_err(), want, "{id}: {argv:?}");
+                for tier in [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin] {
+                    assert_eq!(plan_run_for_tier(entry, "work", tier, &argv).unwrap_err(), want, "{id} at {tier:?}: {argv:?}");
+                }
+            }
+            for rule in entry.blocked_flags_for(Some(CapabilityTier::Admin)).iter().filter(|rule| rule.subcommand.is_none() && rule.flag != "--profile") {
+                let why = plan_run_for_tier(entry, "work", CapabilityTier::Admin, &v(&["list", &rule.flag])).unwrap_err();
+                assert_eq!(why, blocked_flag_reason(rule, entry.name()), "{id}");
+            }
+        }
+        // Another spelling of it (`runtime.normalize_blocked_flags`), and
+        // other flags of an integration with profiles.
+        let mut entry = catalog.get("aws").unwrap().clone();
+        entry.manifest.runtime.normalize_blocked_flags = Some(true);
+        entry.manifest.runtime.blocked_flags.extend(["--webhook", "--config"].map(|flag| serde_json::from_value(json!({ "flag": flag })).unwrap()));
+        let refused = |argv: &[&str]| plan_run(&entry, "work", &v(argv)).unwrap_err();
+        assert_eq!(refused(&["s3", "ls", "--PROFILE=prod"]), format!("the flag `--profile` is blocked for {}{hint}", entry.name()));
+        for flag in ["--webhook", "--config"] {
+            assert_eq!(refused(&["s3", "ls", flag, "x"]), format!("the flag `{flag}` is blocked for {}", entry.name()));
+        }
     }
 
     /// `runtime.allow_read_only_stdin` (INT-10 N1): an agent's run at
