@@ -5726,36 +5726,42 @@ async fn link_calls_that_overlap_a_slow_look_raise_one_ask_and_keep_its_hold() {
 }
 
 /// First calls for one request that end together, with nothing for the hub to
-/// look at: one of them asks, and the rest are told of that ask.
+/// look at: one of them asks, and the rest are told of that ask. The record
+/// takes no write until all have ended, so not one finds another's ask there
+/// by coming late.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn link_calls_that_end_together_raise_one_ask() {
     let mut w = link_world("integrations-proxy-link-together").await;
     let first = w.thread.clone();
-    let second = {
-        link_second_thread(&mut w).await;
-        w.thread.clone()
-    };
-    for id in ["lsrq_440", "lsrq_441", "lsrq_442"] {
-        let printed = json!([link_pending(id, &json!(2_500), "usd")]).to_string();
-        let (mut calls, mut orders) = (Vec::new(), Vec::new());
-        for n in 0..6 {
-            w.thread = if n % 2 == 0 { first.clone() } else { second.clone() };
-            calls.push(link_retrieve(&mut w, id).await);
-            orders.push(tokio::time::timeout(QUICK, w.studio.until("the call's run", order_of)).await.expect("the studio is asked"));
-        }
-        for order in &orders {
-            let ran = IntegrationRunOutput { exit_code: Some(0), stdout: printed.clone(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
-            w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
-        }
-        let ran = link_results(&mut w, &mut HashMap::new(), &calls.iter().collect::<Vec<_>>()).await;
-        assert_eq!(link_asks(&mut w, id), 1, "asked once: {ran:?}");
-        for told in &ran {
-            assert!(told["pill_ask_id"].is_string() && told["pill_outward_id"].is_string(), "{told}");
-            assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&ran[0]["pill_ask_id"], &ran[0]["pill_outward_id"]), "{told}");
-        }
-        // Its watch's first look, so the next request's runs come alone.
-        link_says(&mut w, &json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    link_second_thread(&mut w).await;
+    let second = w.thread.clone();
+    let (mut calls, mut orders) = (Vec::new(), Vec::new());
+    for (n, id) in ["lsrq_441"].into_iter().chain(["lsrq_440"; 6]).enumerate() {
+        w.thread = if n % 2 == 0 { first.clone() } else { second.clone() };
+        calls.push(link_retrieve(&mut w, id).await);
+        orders.push((id, tokio::time::timeout(QUICK, w.studio.until("the call's run", order_of)).await.expect("the studio is asked")));
     }
+    let db = rusqlite::Connection::open(w.hub.data.join("record.db")).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for (n, (id, order)) in orders.iter().enumerate() {
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: json!([link_pending(id, &json!(2_500), "usd")]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+        w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+        if n == 0 {
+            // The other request's ask is what the record is stuck on.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+    // Well within the 5 s the record waits for its file.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    db.execute_batch("COMMIT").unwrap();
+    let ran = link_results(&mut w, &mut HashMap::new(), &calls.iter().collect::<Vec<_>>()).await;
+    let (other, ran) = ran.split_first().unwrap();
+    assert_eq!(link_asks(&mut w, "lsrq_440"), 1, "asked once: {ran:?}");
+    for told in ran {
+        assert!(told["pill_ask_id"].is_string() && told["pill_outward_id"].is_string(), "{told}");
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&ran[0]["pill_ask_id"], &ran[0]["pill_outward_id"]), "{told}");
+    }
+    assert!(other["pill_ask_id"].is_string() && other["pill_ask_id"] != ran[0]["pill_ask_id"], "{other}");
 }
 
 /// A final status the record does not take is sent again until it does, on
