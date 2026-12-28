@@ -182,10 +182,27 @@ pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
     command.spawn()
 }
 
-/// The Claude config dir `command` will run with: its own environment over
-/// this process's.
+/// The Claude config dir `command` will lock: an administrator's, else by
+/// its own environment over this process's.
 #[cfg(unix)]
 fn claude_config_of(command: &Command) -> PathBuf {
+    claude_config_over(&crate::claude::refresh_lock::administrators_env(), command)
+}
+
+/// [`claude_config_of`], where an administrator's settings say `managed`:
+/// nothing to a command of an Isolated VM, whose guest has none of their
+/// files.
+#[cfg(unix)]
+fn claude_config_over(
+    managed: &std::collections::BTreeMap<String, String>,
+    command: &Command,
+) -> PathBuf {
+    let in_vm = command
+        .as_std()
+        .get_envs()
+        .any(|(key, value)| key == crate::ISOLATED_VM_ENV && value.is_some());
+    let nothing = Default::default();
+    let managed = if in_vm { &nothing } else { managed };
     let var = |name: &str| match command
         .as_std()
         .get_envs()
@@ -194,10 +211,7 @@ fn claude_config_of(command: &Command) -> PathBuf {
         Some((_, value)) => value.map(std::ffi::OsString::from),
         None => std::env::var_os(name),
     };
-    crate::claude::refresh_lock::config_dir_with(
-        var("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
-        var("CLAUDE_CONFIG_DIR"),
-    )
+    crate::claude::refresh_lock::config_dir_over(managed, var)
 }
 
 /// This process, as its ledger names it.
@@ -1141,6 +1155,40 @@ mod tests {
         assert_eq!(claude_config_of(&command), PathBuf::from("/tmp/cfg"));
         command.env("CLAUDE_SECURESTORAGE_CONFIG_DIR", "/tmp/secure");
         assert_eq!(claude_config_of(&command), PathBuf::from("/tmp/secure"));
+    }
+
+    /// An orphan's refresh is waited out where its CLI saves it: in the
+    /// folder an administrator names, but for a command of an Isolated VM.
+    #[cfg(unix)]
+    #[test]
+    fn the_claude_config_is_an_administrators_but_in_a_vm() {
+        const SIGN_IN: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+        let named = |name: &str, dir: &str| [(name.to_owned(), dir.to_owned())].into();
+        let (sign_in, config) = (
+            named(SIGN_IN, "/admins"),
+            named("CLAUDE_CONFIG_DIR", "/theirs"),
+        );
+        let mut command = Command::new("claude");
+        command
+            .env("HOME", "/home/ada")
+            .env_remove(SIGN_IN)
+            .env_remove("CLAUDE_CONFIG_DIR");
+        use claude_config_over as at;
+        assert_eq!(
+            at(&Default::default(), &command),
+            PathBuf::from("/home/ada/.claude")
+        );
+        assert_eq!(at(&config, &command), PathBuf::from("/theirs"));
+        command
+            .env(SIGN_IN, "/own")
+            .env("CLAUDE_CONFIG_DIR", "/cfg");
+        assert_eq!(at(&sign_in, &command), PathBuf::from("/admins"));
+        assert_eq!(at(&config, &command), PathBuf::from("/own"));
+        assert_eq!(at(&named(SIGN_IN, " "), &command), PathBuf::from("/own"));
+        command.env(crate::ISOLATED_VM_ENV, "vm_1");
+        assert_eq!(at(&sign_in, &command), PathBuf::from("/own"));
+        command.env_remove(crate::ISOLATED_VM_ENV);
+        assert_eq!(at(&sign_in, &command), PathBuf::from("/admins"));
     }
 
     /// A pid reused by a later agent: the earlier agent's late `forget`

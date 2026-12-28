@@ -1086,10 +1086,11 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
     for (name, value) in CLAUDE_QUIET {
         cmd.env(name, value);
     }
-    // The folder its sign-in and its refresh lock are in, said outright:
-    // the one the look found it signed in in, and settles on. Its settings
-    // say that one of its sign-in alone, and give it a config folder of its
-    // own, where nothing is planted ([`look_settings`]).
+    // The folder the look found it signed in in, said outright. Its
+    // settings say that one of its sign-in alone, but where another is named
+    // for it (an administrator's), and give it a config folder of its own,
+    // where nothing is planted ([`look_settings`]). Its refresh lock is
+    // where they say its sign-in is, and that is what the look settles on.
     cmd.env("CLAUDE_CONFIG_DIR", config);
     cmd.args(CLAUDE_ARGS);
     // Kept until it has ended, as it may read them until then.
@@ -1106,7 +1107,7 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
         .kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|why| format!("Claude could not be started: {why}"))?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        end_claude(&mut child, None, None, config).await;
+        end_claude(&mut child, None, None, settings.lock_dir()).await;
         return Err("Claude's host has no stdio".to_owned());
     };
     let mut stdin = Some(stdin);
@@ -1135,14 +1136,15 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
         Ok(answer) => answer,
         Err(_) => Err(format!("Claude did not list its models within {} s", limit.as_secs().max(1))),
     };
-    end_claude(&mut child, stdin.take(), Some(lines), config).await;
+    end_claude(&mut child, stdin.take(), Some(lines), settings.lock_dir()).await;
     answer
 }
 
 /// Ends a look's `claude` without ever killing it mid-renewal of its
 /// sign-in, and reaps it. A Claude.ai refresh token is single-use: a
 /// `claude` killed between posting it and saving the pair it got back
-/// leaves the sign-in in `config` spent (`zeron_harness::claude::refresh_lock`).
+/// leaves the sign-in in `lock_dir`, the folder it is in
+/// (`LookSettings::lock_dir`), spent (`zeron_harness::claude::refresh_lock`).
 ///
 /// Its stdout is read and dropped from the answer on until it is reaped
 /// (and a moment after), so a `claude` that goes on writing never stalls on
@@ -1165,19 +1167,19 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
 ///
 /// [`refresh_lock::settle`]: zeron_harness::claude::refresh_lock::settle
 /// [`refresh_lock::RefreshLock`]: zeron_harness::claude::refresh_lock::RefreshLock
-async fn end_claude(child: &mut zeron_harness::process::Child, stdin: Option<zeron_harness::process::ChildStdin>, lines: Option<Lines<zeron_harness::process::ChildStdout>>, config: &Path) {
+async fn end_claude(child: &mut zeron_harness::process::Child, stdin: Option<zeron_harness::process::ChildStdin>, lines: Option<Lines<zeron_harness::process::ChildStdout>>, lock_dir: &Path) {
     use zeron_harness::claude::refresh_lock;
     let mut draining = lines.map(|lines| tokio::spawn(drain_lines(lines)));
     #[cfg(unix)]
     let group = child.id();
     if matches!(child.try_wait(), Ok(None)) {
-        refresh_lock::settle(config, refresh_lock::SETTLE_MAX).await;
+        refresh_lock::settle(lock_dir, refresh_lock::SETTLE_MAX).await;
     }
     drop(stdin);
     if tokio::time::timeout(GRACE, child.wait()).await.is_err() {
         // Still there with its input closed: a renewal it began since is
         // waited out before it is killed.
-        refresh_lock::settle(config, refresh_lock::SETTLE_MAX).await;
+        refresh_lock::settle(lock_dir, refresh_lock::SETTLE_MAX).await;
         let _ = child.start_kill();
     }
     // Whatever it started goes with it.
@@ -2114,6 +2116,26 @@ fi
         assert!(began.elapsed() < Duration::from_secs(20), "in bounded time: {:?}", began.elapsed());
         assert!(!claude.config.join(".oauth_refresh.lock").exists());
         assert!(claude.log("rest.log").is_empty(), "nothing sent after the request");
+    }
+
+    /// So it is where its settings have its sign-in elsewhere than the
+    /// config folder the look found it signed in in: the lock waited on is
+    /// the one that `claude` takes.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_renewing_a_sign_in_kept_elsewhere_is_waited_out_there() {
+        let claude = StandInClaude::new("claude-renews-elsewhere");
+        claude.signed_in();
+        let elsewhere = claude.dir.join("sign-in");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(claude.config.join("settings.json"), json!({ "env": { "CLAUDE_SECURESTORAGE_CONFIG_DIR": elsewhere } }).to_string()).unwrap();
+        claude.told("renew", true);
+        claude.look(LOOK_LASTS).await.expect("listed").expect("signed in");
+        assert!(claude.log("env.log")[0].starts_with(&format!("{} ", elsewhere.display())), "{:?}", claude.log("env.log"));
+        assert_eq!(claude.log("renewed.log"), ["saved"], "its renewal saved, not killed mid-way");
+        assert_eq!(claude.log("lingered.log"), ["done"], "ended on its own after its input closed");
+        assert!(claude.gone(), "reaped");
+        assert!(!elsewhere.join(".oauth_refresh.lock").exists());
     }
 
     /// Within five minutes of a look's `claude`, the next starts none and

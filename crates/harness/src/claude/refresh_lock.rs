@@ -25,6 +25,7 @@
 //! both locks the way the CLI does, so a login swap never interleaves with a
 //! refresh.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -43,39 +44,94 @@ pub const SETTLE_MAX: Duration = Duration::from_secs(40);
 
 /// Claude Code's credential config dir: `CLAUDE_SECURESTORAGE_CONFIG_DIR`
 /// (an empty value meaning `~/.claude`), else `CLAUDE_CONFIG_DIR`, else
-/// `~/.claude` — the dir the CLI locks.
+/// `~/.claude` — the dir the CLI locks. An administrator's settings go over
+/// both ([`config_dir_over`]).
+///
+/// Of this process's environment alone: a launch goes by its home's settings
+/// too, and says itself which dir its CLI locks (`claude::lock_dir`,
+/// [`super::LookSettings::lock_dir`]).
 pub fn config_dir() -> PathBuf {
-    config_dir_with(
-        std::env::var_os("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
-        std::env::var_os("CLAUDE_CONFIG_DIR"),
+    config_dir_over(&administrators_env(), |name| std::env::var_os(name))
+}
+
+/// What an administrator's settings say on this machine. One that cannot be
+/// read is said in the log by the launch, not here.
+pub(crate) fn administrators_env() -> BTreeMap<String, String> {
+    super::managed_settings_env_or(super::managed_folder(), |_, _| {})
+}
+
+/// The dir a CLI started with the variables `var` has locks, where an
+/// administrator's settings say `managed`: the sign-in folder those name goes
+/// over anyone's, and the config folder they name over anyone's but a sign-in
+/// folder that is named; a blank one of theirs is none (live-probed on
+/// 2.1.358).
+pub(crate) fn config_dir_over(
+    managed: &BTreeMap<String, String>,
+    var: impl Fn(&str) -> Option<OsString>,
+) -> PathBuf {
+    let theirs = |name: &str| {
+        managed
+            .get(name)
+            .filter(|dir| !dir.trim().is_empty())
+            .map(OsString::from)
+    };
+    let own = var(super::SIGN_IN_FOLDER_ENV);
+    let (secure_storage, config) = match theirs("CLAUDE_CONFIG_DIR") {
+        // Said empty, a sign-in folder is no word against theirs: a launch
+        // then says theirs for it (`claude::own_config`).
+        Some(config) => (own.filter(|dir| !dir.is_empty()), Some(config)),
+        None => (own, var("CLAUDE_CONFIG_DIR")),
+    };
+    config_dir_in(
+        theirs(super::SIGN_IN_FOLDER_ENV).or(secure_storage),
+        config,
+        // On Windows the CLI's home is not `HOME`'s to say, but the system's.
+        || {
+            default_dir(
+                var("HOME")
+                    .filter(|home| cfg!(unix) && !home.is_empty())
+                    .map(PathBuf::from),
+            )
+        },
     )
 }
 
-/// [`config_dir`] for a run whose own environment may relocate the config.
-pub(crate) fn config_dir_for(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+/// The dir of a CLI whose config no one names: `.claude` in its `home`, else
+/// in this process's.
+pub(crate) fn default_dir(home: Option<PathBuf>) -> PathBuf {
+    home.unwrap_or_else(crate::executable::home_or_current_dir)
+        .join(".claude")
+}
+
+/// The dir a run in an Isolated VM with `env` locks: by its own environment
+/// over this process's, and no word of this machine's administrator, whose
+/// files are not in the guest.
+pub(crate) fn config_dir_for(env: &BTreeMap<String, String>) -> PathBuf {
     let var = |name: &str| {
         env.get(name)
             .map(OsString::from)
             .or_else(|| std::env::var_os(name))
     };
-    config_dir_with(
-        var("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
-        var("CLAUDE_CONFIG_DIR"),
-    )
+    config_dir_over(&BTreeMap::new(), var)
 }
 
-pub(crate) fn config_dir_with(
+#[cfg(test)]
+fn config_dir_with(secure_storage: Option<OsString>, config: Option<OsString>) -> PathBuf {
+    config_dir_in(secure_storage, config, || default_dir(None))
+}
+
+fn config_dir_in(
     secure_storage: Option<OsString>,
     config: Option<OsString>,
+    default: impl Fn() -> PathBuf,
 ) -> PathBuf {
-    let default = || crate::executable::home_or_current_dir().join(".claude");
     match secure_storage {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         Some(_) => default(),
         None => config
             .filter(|dir| !dir.is_empty())
             .map(PathBuf::from)
-            .unwrap_or_else(default),
+            .unwrap_or_else(&default),
     }
 }
 
@@ -245,6 +301,48 @@ mod tests {
             PathBuf::from("/s")
         );
         assert_eq!(config_dir_with(Some("".into()), Some("/c".into())), home);
+    }
+
+    /// An administrator's folders go over the environment's, as the CLI has
+    /// them; a blank one of theirs is none.
+    #[cfg(unix)]
+    #[test]
+    fn config_dir_goes_by_an_administrators_folders_first() {
+        const SIGN_IN: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
+        const CONFIG: &str = "CLAUDE_CONFIG_DIR";
+        let own = [("HOME", "/home/ada"), (SIGN_IN, "/own"), (CONFIG, "/c")];
+        let blank = [("HOME", "/home/ada"), (SIGN_IN, ""), (CONFIG, "/c")];
+        for (managed, vars, want) in [
+            (
+                &[(SIGN_IN, "/admins"), (CONFIG, "/theirs")][..],
+                &own[..],
+                "/admins",
+            ),
+            (&[(SIGN_IN, "/admins")], &[], "/admins"),
+            (&[(SIGN_IN, " ")], &own, "/own"),
+            (&[(SIGN_IN, "")], &own[..1], "/home/ada/.claude"),
+            (&[(CONFIG, "/theirs")], &own, "/own"),
+            (&[(CONFIG, "/theirs")], &own[2..], "/theirs"),
+            (&[(CONFIG, "/theirs")], &blank, "/theirs"),
+            (&[(CONFIG, " ")], &own[2..], "/c"),
+            (&[], &blank, "/home/ada/.claude"),
+            (&[], &own[..1], "/home/ada/.claude"),
+        ] {
+            let managed = managed
+                .iter()
+                .map(|(name, dir)| ((*name).to_owned(), (*dir).to_owned()))
+                .collect();
+            let var = |name: &str| {
+                vars.iter()
+                    .find(|(set, _)| *set == name)
+                    .map(|(_, value)| OsString::from(value))
+            };
+            assert_eq!(
+                config_dir_over(&managed, var),
+                PathBuf::from(want),
+                "{managed:?}, {vars:?}"
+            );
+        }
     }
 
     #[test]
