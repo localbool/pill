@@ -355,7 +355,9 @@ base64 -d > "$d/$1"
 /// exit, and a checkout that fails leaves nothing of itself. A checkout
 /// already there is left as it is; one still being made (by an earlier try
 /// whose `exec` was cut, marked `.git/.pill-seeding` until it is whole)
-/// fails, never taken for one made. Where Git has no `user.name` or
+/// fails ([`STILL_MADE`]), never taken for one made. Stopped by a signal it
+/// can clean up after, it ends as a shell says that signal (128 and it), so
+/// it reads as cut off, not as failed of its own. Where Git has no `user.name` or
 /// `user.email` for it, each missing one is set in the repository alone to
 /// the person's identity `$5`/`$6` ([`identity_of`]); the email to its
 /// `HEAD`'s author's instead where that is the same no-reply address, or it
@@ -374,7 +376,9 @@ finish() {
   if [ "$ok" -ne 1 ] && [ "$made" -eq 1 ]; then rm -rf "$mine"; fi
 }
 trap finish EXIT
-trap 'exit 1' HUP INT TERM
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [ -e "$dest/.git" ]; then
   if [ -e "$dest/.git/.pill-seeding" ]; then
     ok=1
@@ -448,6 +452,10 @@ if [ -n "$gname" ] && [ -n "$gmail" ] && { ! g config --get user.name >/dev/null
 fi
 echo "cloned"
 "#;
+
+/// What [`CHECKOUT`] says of a checkout an earlier try is still making, or
+/// was killed in.
+const STILL_MADE: &str = "an earlier checkout of it is still being made";
 
 /// Removes a clone received as `$1`, whole or in pieces, when it is not to
 /// be checked out.
@@ -2130,6 +2138,21 @@ impl std::fmt::Display for SeedError {
     }
 }
 
+/// `said`, why a script in a sandbox that ended with `code` failed, with its
+/// exit added where it was cut off from outside: stopped past its time, or
+/// ended by a signal. Those are the exits a sandbox start is tried again for
+/// ([`crate::runner::sandbox_says_transient`]), and what says so comes last
+/// on stderr, so it is lost where `said` was cut to a length: this is added
+/// after that cut. Never beside the plugin's own error (on `out`), which
+/// says itself whether it may pass, nor twice.
+pub(crate) fn with_cut_exit(said: String, code: Option<i32>, out: &str) -> String {
+    let exit = exec_failed(code, "", "");
+    if plugin_error(out).is_some() || said.contains(&exit) || !crate::runner::sandbox_says_transient(&exit) {
+        return said;
+    }
+    format!("{said} ({exit})")
+}
+
 /// How sending a clone and checking it out is tried again in the sandbox:
 /// one wait before each further attempt.
 #[derive(Clone, Copy)]
@@ -2286,7 +2309,7 @@ async fn send_in_pieces(sandboxes: &Sandboxes, provider: &SandboxProvider, sandb
                     }
                     let why = match sandboxes.exec_in(provider, sandbox, &["sh", "-c", RECEIVE, "pill", &as_name], Some(bytes), left.min(Duration::from_secs(115))).await {
                         Ok((Some(0), _, _)) => return Ok(()),
-                        Ok((code, out, err)) => format!("its clone could not be sent: {}", exec_failed(code, &out, &err)),
+                        Ok((code, out, err)) => format!("its clone could not be sent: {}", with_cut_exit(exec_failed(code, &out, &err), code, &out)),
                         Err(why) => why,
                     };
                     let left = until.saturating_duration_since(tokio::time::Instant::now());
@@ -2361,7 +2384,7 @@ async fn seed_with(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &
             let said = if said.is_empty() { said } else { format!(" (stdout: {said})") };
             return Err(SeedError::sandbox(format!("its workspace could not be made: it printed no workspace path{said}")));
         }
-        _ => return Err(SeedError::sandbox(format!("its workspace could not be made: {}", exec_failed(code, &out, &err)))),
+        _ => return Err(SeedError::sandbox(format!("its workspace could not be made: {}", with_cut_exit(exec_failed(code, &out, &err), code, &out)))),
     };
     use futures_util::StreamExt;
     // Each under its own name in the sandbox (its place in `seeds`), all by
@@ -2438,8 +2461,10 @@ impl From<SeedError> for SeedOneFail {
 /// already) is never tried again, and said to be so
 /// ([`SeedOneFail::permanent_checkout`]); the plugin's own error with that
 /// exit is no such refusal, nor is one once an earlier attempt got as far
-/// as its checkout, which may have left what is in the way. The clone on
-/// the hub is kept until its checkout is done.
+/// as its checkout, which may have left what is in the way. An attempt that
+/// fails on what an earlier one left there says why that one was cut off
+/// ([`Attempt::CutOff`]), which may pass, not what was in its way. The clone
+/// on the hub is kept until its checkout is done.
 #[allow(clippy::too_many_arguments)]
 async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &str, at: &str, seed: &Seed, n: usize, limits: &SeedLimits, until: tokio::time::Instant, retry: SendRetry<'_>) -> Result<(), SeedOneFail> {
     let left = until.saturating_duration_since(tokio::time::Instant::now());
@@ -2450,12 +2475,18 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
     let (gname, gmail) = seed.identity.as_ref().map_or(("", ""), |who| (who.name.as_str(), who.email.as_str()));
     let mut attempt = 0;
     let mut reached_checkout = false;
+    let mut cut_off: Option<SeedError> = None;
     loop {
         let fail = match send_and_check_out(sandboxes, provider, sandbox, at, seed, n, &cloned, (gname, gmail), until, retry.piece_backoffs, &mut reached_checkout).await {
             Ok(()) => break,
             Err(Attempt::Final(fail)) => return Err(fail.into()),
             Err(Attempt::Refused(error)) => return Err(SeedOneFail { error, permanent_checkout: true }),
             Err(Attempt::Again(fail)) => fail,
+            Err(Attempt::CutOff(fail)) => {
+                cut_off = Some(fail.clone());
+                fail
+            }
+            Err(Attempt::InTheWay(fail)) => cut_off.clone().unwrap_or(fail),
         };
         let Some(wait) = retry.backoffs.get(attempt).copied() else { return Err(fail.into()) };
         attempt += 1;
@@ -2475,6 +2506,12 @@ async fn seed_one(sandboxes: &Sandboxes, provider: &SandboxProvider, sandbox: &s
 /// checkout refused for good (never another either).
 enum Attempt {
     Again(SeedError),
+    /// Another: its checkout was cut off (stopped past its time, ended by a
+    /// signal, or its call lost), and may have left part of itself, or
+    /// still run.
+    CutOff(SeedError),
+    /// Another: its checkout found what an earlier attempt's left.
+    InTheWay(SeedError),
     Final(SeedError),
     Refused(SeedError),
 }
@@ -2507,14 +2544,25 @@ async fn send_and_check_out(sandboxes: &Sandboxes, provider: &SandboxProvider, s
             let plugins = plugin_error(&out).is_some();
             let both = format!("{} {}", redact_token(err.trim()), redact_token(out.trim()));
             let said = if plugins || both.trim().is_empty() { exec_failed(code, &out, &err) } else { both.trim().to_owned() };
-            let why: String = format!("its checkout failed: {said}").chars().take(300).collect();
+            let why = with_cut_exit(format!("its checkout failed: {said}").chars().take(300).collect(), code, &out);
             // Refused for good: the workspace is not empty, or its folder is
             // there already, and by no earlier checkout of ours.
-            Err(if code == Some(3) && !plugins && !earlier { Attempt::Refused(SeedError::sandbox(why)) } else { Attempt::Again(SeedError::sandbox(why)) })
+            let refused = code == Some(3) && !plugins;
+            let in_the_way = !plugins && (refused || (code == Some(1) && err.contains(STILL_MADE)));
+            let cut_off = crate::runner::sandbox_says_transient(&why.to_lowercase());
+            let fail = SeedError::sandbox(why);
+            Err(match () {
+                _ if refused && !earlier => Attempt::Refused(fail),
+                _ if in_the_way => Attempt::InTheWay(fail),
+                _ if cut_off => Attempt::CutOff(fail),
+                _ => Attempt::Again(fail),
+            })
         }
         Err(why) => {
             let _ = sandboxes.exec_in(provider, sandbox, &["sh", "-c", DISCARD, "pill", &name], None, Duration::from_secs(5)).await;
-            Err(Attempt::Again(SeedError::sandbox(format!("its checkout could not be run: {why}"))))
+            let why = format!("its checkout could not be run: {why}");
+            let cut_off = crate::runner::sandbox_says_transient(&why.to_lowercase());
+            Err(if cut_off { Attempt::CutOff(SeedError::sandbox(why)) } else { Attempt::Again(SeedError::sandbox(why)) })
         }
     }
 }
@@ -4514,7 +4562,10 @@ exit $rc
     /// runs a second late (or `receive.slow.for` seconds); the first of the
     /// piece `receive.drop` names fails, and every one a line of
     /// `receive.bad` (a pattern) matches, saying `receive.error` on stdout
-    /// where that is there.
+    /// where that is there. Each line of `checkout.cut` is a signal the next
+    /// `checkout` gets for real once its files are written, before it is
+    /// whole ([`CUT_GIT`]); with `checkout.late`, the plugin then says that
+    /// on stderr and exits 124.
     const SEEDING_PLUGIN: &str = r#"#!/bin/sh
 here=$(dirname "$0"); c="$1"; shift
 case "$c" in
@@ -4524,7 +4575,7 @@ exec) shift; id="$1"; shift
   case "$*" in *"base64 -d"*) kind=receive ;; *"is there already"*) kind=checkout ;; *"pwd -P"*) kind=prepare ;; esac
   echo "$kind" >> "$here/execs"
   n="$here/$kind.fails"
-  if [ -f "$n" ] && [ "$(cat "$n")" -gt 0 ]; then echo $(( $(cat "$n") - 1 )) > "$n"; cat > /dev/null; if [ -f "$here/$kind.exit" ]; then cat "$here/$kind.says"; exit "$(cat "$here/$kind.exit")"; fi; echo "the sandbox dropped it" >&2; exit 1; fi
+  if [ -f "$n" ] && [ "$(cat "$n")" -gt 0 ]; then echo $(( $(cat "$n") - 1 )) > "$n"; cat > /dev/null; if [ -f "$here/$kind.exit" ]; then cat "$here/$kind.says"; if [ -f "$here/$kind.errs" ]; then cat "$here/$kind.errs" >&2; fi; exit "$(cat "$here/$kind.exit")"; fi; echo "the sandbox dropped it" >&2; exit 1; fi
   if [ "$kind" = receive ]; then
     for a in "$@"; do piece="$a"; done
     echo "$piece" >> "$here/pieces"
@@ -4537,9 +4588,22 @@ exec) shift; id="$1"; shift
     if [ -f "$here/receive.bad" ]; then while read -r p; do case "$piece" in $p) bad=1 ;; esac; done < "$here/receive.bad"; fi
     if [ "$bad" -eq 1 ]; then drop; fi
   fi
+  if [ "$kind" = checkout ] && [ -s "$here/checkout.cut" ]; then
+    sig=$(head -n 1 "$here/checkout.cut"); sed 1d "$here/checkout.cut" > "$here/checkout.cut.rest"; mv "$here/checkout.cut.rest" "$here/checkout.cut"
+    code=0; (cd "$box" && CUT="$sig" CUT_PATH="$PATH" PATH="$here/cut:$PATH" HOME="$box/home" "$@") || code=$?
+    if [ -f "$here/checkout.late" ]; then cat "$here/checkout.late" >&2; exit 124; fi
+    exit "$code"
+  fi
   cd "$box" && HOME="$box/home" "$@" ;;
 *) echo '{"error":{"code":"unsupported","message":"no"}}'; exit 3 ;;
 esac
+"#;
+
+    /// A `git` that signals the script that ran it (`$CUT`) once that
+    /// script's files are written.
+    const CUT_GIT: &str = r#"#!/bin/sh
+PATH="$CUT_PATH" git "$@" || exit
+case "$*" in *"reset --hard"*) kill -s "$CUT" "$PPID" ;; esac
 "#;
 
     /// What a provider's plugin says where its machine was not reached.
@@ -4598,6 +4662,23 @@ esac
             std::fs::write(self.here.join(format!("{kind}.exit")), exit.to_string()).unwrap();
             std::fs::write(self.here.join(format!("{kind}.says")), says).unwrap();
             self.fail(kind, times);
+        }
+
+        /// [`Seeding::answer`], with `errs` on stderr and nothing on stdout.
+        fn complain(&self, kind: &str, times: u32, exit: i32, errs: &str) {
+            std::fs::write(self.here.join(format!("{kind}.errs")), errs).unwrap();
+            self.answer(kind, times, exit, "");
+        }
+
+        /// The next checkouts, one for each of `signals`, are ended by it
+        /// part made; with `late`, the plugin says that and exits 124.
+        fn cut(&self, signals: &[&str], late: Option<&str>) {
+            std::fs::create_dir_all(self.here.join("cut")).unwrap();
+            exec_ready_script(&self.here.join("cut").join("git"), CUT_GIT);
+            std::fs::write(self.here.join("checkout.cut"), signals.iter().map(|signal| format!("{signal}\n")).collect::<String>()).unwrap();
+            if let Some(late) = late {
+                std::fs::write(self.here.join("checkout.late"), late).unwrap();
+            }
         }
 
         fn execs(&self, kind: &str) -> usize {
@@ -5081,6 +5162,110 @@ esac
         assert!(fail.why.ends_with("its checkout failed: it exited 1"), "{}", fail.why);
     }
 
+    /// What a plugin says last of an `exec` it stopped past its time.
+    const RAN_PAST: &str = "pill-sandbox-mock: the command ran past 57 s and was stopped";
+
+    /// A step its plugin stopped past its time, or a signal cut, reads as
+    /// one that may pass however much it said before that: its exit is kept
+    /// past the cut of what it said. It is tried no more often than any other
+    /// failure on the way, so one that always runs out of time ends the
+    /// seeding after as many tries.
+    #[tokio::test]
+    async fn a_step_cut_off_reads_as_one_that_may_pass_however_much_it_said() {
+        let long = format!("{}\n{RAN_PAST}\n", "Receiving objects \u{e9} ".repeat(40));
+        assert!(long.chars().count() > 600);
+        for (kind, said, tries) in [("prepare", "its workspace could not be made: ", 1), ("receive", "its clone could not be sent: ", 12), ("checkout", "its checkout failed: ", 3)] {
+            for (name, exit, errs, ends) in [
+                ("short", 124, RAN_PAST, "the command ran past 57 s and was stopped (it exited 124)"),
+                ("long", 124, long.as_str(), " (it exited 124)"),
+                ("silent", 124, "", ": it exited 124"),
+                ("signal", 143, "Terminated", "Terminated (it exited 143)"),
+            ] {
+                let s = Seeding::new(&format!("seed-cut-{kind}-{name}"));
+                s.complain(kind, 99, exit, errs);
+                let fail = s.seed(&[required(URL, ".", None)]).await.unwrap_err();
+                assert_eq!(fail.kind, SeedFailKind::Sandbox, "{kind} {name}: {fail:?}");
+                assert!(fail.why.contains(said) && fail.why.ends_with(ends), "{kind} {name}: {}", fail.why);
+                assert_eq!(fail.why.matches("it exited").count(), 1, "{kind} {name}: {}", fail.why);
+                assert_eq!(fail.why.contains("ran past"), name == "short", "{kind} {name}: the note itself is cut: {}", fail.why);
+                assert!(crate::runner::sandbox_says_transient(&fail.why.to_lowercase()), "{kind} {name}: {}", fail.why);
+                assert_eq!(s.execs(kind), tries, "{kind} {name}");
+            }
+            // One that failed of its own is said as it was, and never waited
+            // out.
+            let s = Seeding::new(&format!("seed-cut-{kind}-own"));
+            s.complain(kind, 99, 1, &"No space left on device ".repeat(40));
+            let fail = s.seed(&[required(URL, ".", None)]).await.unwrap_err();
+            assert!(fail.why.contains("No space left") && !fail.why.contains("it exited"), "{kind}: {}", fail.why);
+            assert!(!crate::runner::sandbox_says_transient(&fail.why.to_lowercase()), "{kind}: {}", fail.why);
+        }
+
+        // A checkout that ran out of time once is made at its next try.
+        let s = Seeding::new("seed-cut-once");
+        s.complain("checkout", 1, 124, &long);
+        s.seed(&[required(URL, ".", None)]).await.unwrap();
+        assert_eq!(s.execs("checkout"), 2);
+    }
+
+    /// A checkout really cut off part made is what its seeding ends with,
+    /// though each later try fails on what it left: killed, its mark (never
+    /// removed under it, as it may still run); stopped by a signal it cleans
+    /// up after, the files it had written to the workspace itself.
+    #[tokio::test]
+    async fn a_checkout_cut_off_part_made_is_said_past_what_it_left() {
+        type Case<'a> = (&'a str, &'a str, &'a [&'a str], Option<&'a str>, &'a str);
+        let late = format!("{}\n{RAN_PAST}\n", "Updating files \u{e9} ".repeat(40));
+        let cases: [Case; 5] = [
+            ("killed-late", ".", &["KILL"], Some(late.as_str()), " (it exited 124)"),
+            ("killed-late-in", "site", &["KILL"], Some(late.as_str()), " (it exited 124)"),
+            ("killed", ".", &["KILL"], None, "it exited 137"),
+            ("stopped", ".", &["TERM"], None, "it exited 143"),
+            ("stopped-in", "site", &["TERM", "TERM", "HUP"], None, "it exited 129"),
+        ];
+        for (name, dir, signals, late, exit) in cases {
+            let s = Seeding::new(&format!("seed-part-{name}"));
+            s.cut(signals, late);
+            let fail = s.seed(&[required(URL, dir, None)]).await.unwrap_err();
+            assert_eq!(fail.kind, SeedFailKind::Sandbox, "{name}: {fail:?}");
+            assert!(fail.why.contains("its checkout failed: ") && fail.why.trim_end_matches(')').ends_with(exit.trim_end_matches(')')), "{name}: {}", fail.why);
+            assert!(!fail.why.contains(STILL_MADE) && !fail.why.contains("not empty"), "{name}: {}", fail.why);
+            assert!(crate::runner::sandbox_says_transient(&fail.why.to_lowercase()), "{name}: {}", fail.why);
+            assert_eq!(s.execs("checkout"), 3, "{name}");
+            let mark = s.workspace().join(dir).join(".git").join(".pill-seeding");
+            assert_eq!(mark.exists(), signals == ["KILL"], "{name}: a mark is left alone");
+        }
+
+        // Stopped once and cleaned up after, it is made at its next try.
+        let s = Seeding::new("seed-part-once");
+        s.cut(&["TERM"], None);
+        s.seed(&[required(URL, "site", None)]).await.unwrap();
+        assert_eq!(s.execs("checkout"), 2);
+
+        // One in the way that no try of this seeding was cut off in is said
+        // as it is.
+        let s = Seeding::new("seed-part-other");
+        std::fs::create_dir_all(s.workspace().join("site").join(".git")).unwrap();
+        std::fs::write(s.workspace().join("site").join(".git").join(".pill-seeding"), "").unwrap();
+        let fail = s.seed(&[required(URL, "site", None)]).await.unwrap_err();
+        assert!(fail.why.contains(STILL_MADE) && !crate::runner::sandbox_says_transient(&fail.why.to_lowercase()), "{}", fail.why);
+        assert_eq!(s.execs("checkout"), 3);
+    }
+
+    /// An exit is added only where it says the script was cut off, once, and
+    /// never beside the plugin's own error.
+    #[test]
+    fn an_exit_is_added_only_where_the_script_was_cut_off() {
+        for code in [Some(124), Some(129), Some(130), Some(137), Some(141), Some(143), None] {
+            let exit = exec_failed(code, "", "");
+            assert_eq!(with_cut_exit("said".into(), code, ""), format!("said ({exit})"));
+            assert_eq!(with_cut_exit(exit.clone(), code, ""), exit, "never twice");
+            assert_eq!(with_cut_exit("unauthorized: no".into(), code, r#"{"error":{"code":"unauthorized","message":"no"}}"#), "unauthorized: no");
+        }
+        for code in [1, 2, 3, 126, 127, 128, 134, 139] {
+            assert_eq!(with_cut_exit("said".into(), Some(code), ""), "said", "{code}");
+        }
+    }
+
     /// Every way a seeding runs out of time is said so, in words a sandbox
     /// start is tried again for; past its deadline it is not sent again.
     #[tokio::test]
@@ -5099,7 +5284,7 @@ esac
         let cloned = clone_on_hub_with(&seed, &s.forge.limits, Duration::from_secs(20), FAST).await.unwrap();
         match send_and_check_out(&s.sandboxes, &s.provider, "sb-1", "/nowhere", &seed, 0, &cloned, ("", ""), tokio::time::Instant::now(), &PIECE_BACKOFFS, &mut false).await {
             Err(Attempt::Final(fail)) => assert_eq!(fail, SeedError::sandbox(SEEDING_TIMED_OUT.into())),
-            Err(Attempt::Again(fail) | Attempt::Refused(fail)) => panic!("not said as out of time: {fail}"),
+            Err(Attempt::Again(fail) | Attempt::Refused(fail) | Attempt::CutOff(fail) | Attempt::InTheWay(fail)) => panic!("not said as out of time: {fail}"),
             Ok(()) => panic!("sent past its deadline"),
         }
 
@@ -5218,7 +5403,7 @@ esac
         packed(&root, &src, &home, "one.tgz");
         let ran = checkout(&home, &w, "site", "one.tgz");
         assert!(!ran.status.success());
-        assert!(String::from_utf8_lossy(&ran.stderr).contains("an earlier checkout of it is still being made"));
+        assert!(String::from_utf8_lossy(&ran.stderr).contains(STILL_MADE));
         assert!(w.join("site").join(".git").join(".pill-seeding").exists(), "never undone under the earlier try");
         // Whole: no mark left, and a checkout there already is left as it is.
         std::fs::remove_dir_all(w.join("site")).unwrap();

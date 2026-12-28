@@ -1690,6 +1690,17 @@ fn bootstrap_said(code: Option<i32>, out: &str, err: &str, secret: &str) -> Stri
     }
 }
 
+/// [`bootstrap_said`], cut to be shown: a server that stopped as it started
+/// by what it said last, any other by what it said first, with its exit
+/// where it was cut off ([`crate::sandbox_git::with_cut_exit`]).
+fn bootstrap_failed(code: Option<i32>, out: &str, err: &str, secret: &str) -> String {
+    let said = bootstrap_said(code, out, err, secret);
+    if code == Some(3) && said.contains(SERVER_STOPPED) {
+        return last_chars(&said, 600);
+    }
+    crate::sandbox_git::with_cut_exit(said.chars().take(300).collect(), code, out)
+}
+
 /// Which sandboxes' links a reader of [`SandboxLinks::node_versions_for`]
 /// is told of. Each link names its thread, so only the workspace's member
 /// (and the hub's own status) sees every one.
@@ -5213,9 +5224,7 @@ impl SandboxLinks {
             }
             if code != Some(0) {
                 tried.sandbox_failed = crate::sandbox_bin::plugin_error(&out).is_none();
-                let said = bootstrap_said(code, &out, &err, secret);
-                // A server that stopped as it started: what it said last.
-                let said: String = if code == Some(3) && said.contains(SERVER_STOPPED) { last_chars(&said, 600) } else { said.chars().take(300).collect() };
+                let said = bootstrap_failed(code, &out, &err, secret);
                 return Err(format!("the sandbox server could not be started in {}'s sandbox: {said}", provider.name));
             }
             return Ok((release, deferred));
@@ -8350,6 +8359,38 @@ pub(crate) mod tests {
         assert_eq!(bootstrap_said(Some(1), "", "plain", ""), "plain", "an empty secret hides nothing");
     }
 
+    /// A bootstrap its plugin stopped past its time, or a signal cut, reads
+    /// as one that may pass however much it said before that. A server that
+    /// itself stopped as it started never does, whatever ended it, nor does
+    /// a plugin's own refusal.
+    #[test]
+    fn a_bootstrap_cut_off_reads_as_one_that_may_pass_however_much_it_said() {
+        let passes = |said: &str| crate::runner::sandbox_says_transient(&said.to_lowercase());
+        let ran_past = "pill-sandbox-mock: the command ran past 57 s and was stopped";
+        let long = format!("{}\n{ran_past}", "s3cr3t-value starting ".repeat(40));
+        for (code, err, ends) in [
+            (Some(124), ran_past, "the command ran past 57 s and was stopped (it exited 124)"),
+            (Some(124), long.as_str(), " (it exited 124)"),
+            (Some(124), "", "it exited 124"),
+            (Some(137), "Killed", "Killed (it exited 137)"),
+            (Some(137), "", "it exited 137"),
+            (None, "starting", "starting (it was ended by a signal)"),
+        ] {
+            let said = bootstrap_failed(code, "", err, "s3cr3t-value");
+            assert!(said.ends_with(ends) && passes(&said), "{said}");
+            assert!(said.chars().count() < 340 && !said.contains("s3cr3t"), "{said}");
+            assert_eq!(said.matches("it exited").count() + said.matches("it was ended").count(), 1, "said once: {said}");
+        }
+        for (code, out, err) in [
+            (Some(3), "", format!("{SERVER_STOPPED} (exit 137)")),
+            (Some(1), "", "no space left on device ".repeat(40)),
+            (Some(124), r#"{"error":{"code":"unauthorized","message":"no such key"}}"#, String::new()),
+        ] {
+            let said = bootstrap_failed(code, out, &err, "s3cr3t-value");
+            assert!(!passes(&said) && !said.contains("it exited"), "{said}");
+        }
+    }
+
     /// An upgrade the hub's `pill-node` never got through to (its
     /// provider's plugin failed on the way) says the plugin's own words,
     /// redacted, and never that the sandbox's release is older nor how a
@@ -8378,6 +8419,8 @@ pub(crate) mod tests {
             "status: the API answered 503",
             "Mock Cloud's sandbox did not run within 300 s (last status error: status: connection refused)",
             "part 2 of 26 could not be sent: pill-sandbox-home: the command ran past 57 s and was stopped (it exited 124)",
+            // Each of its two words alone.
+            "pill-sandbox-home: the command ran past 57 s and was stopped",
             "it exited 124",
         ] {
             assert!(is_transient_provider_error(why), "{why}");
@@ -8862,7 +8905,8 @@ pub(crate) mod tests {
         /// none. A push's parts are noted in `parts` (each held while
         /// `parts-held` is there), and what it puts in place, the hub's, in
         /// `pushes`; `in-place` is the release already there, whatever still
-        /// runs. A server the bootstrap started is noted in `started`.
+        /// runs. A server the bootstrap started is noted in `started`; with
+        /// `bootstrap-late`, it is stopped past its time, that on its stderr.
         /// `glitches`:
         /// how many more `status` calls fail for now (`always`: each).
         /// `base`: the warm base it lists as ready; a sandbox made from it
@@ -8907,6 +8951,7 @@ exec) shift; id="$1"; [ -d "$root/$id" ] || exit 1; echo "$id" >> "$here/execs";
   *'WantedBy=multi-user.target'*) if [ -f "$here/node-missing" ]; then echo 'pill-node is not installed in this sandbox' >&2; exit 127; fi; exit 0 ;;
   *'.pill-node.sent'*) echo "$id" >> "$here/pushes"; rm -f "$here/version" "$here/wire" "$here/no-bases" "$here/node-missing"; exit 0 ;;
   *'cat > "$d/sandbox-secret"'*)
+    if [ -f "$here/bootstrap-late" ]; then cat "$here/bootstrap-late" >&2; exit 124; fi
     if [ -f "$here/node-missing" ]; then echo 'pill-node is not installed in this sandbox' >&2; exit 127; fi
     if [ -f "$here/in-place" ] && [ "$7" = "$(cat "$here/in-place")" ]; then rm -f "$here/version"; fi
     if [ -f "$here/version" ] && [ -n "$7" ] && [ "$7" != "$(cat "$here/version")" ]; then echo "this sandbox's pill-node is \"pill-node $(cat "$here/version")\", not release $7" >&2; exit 2; fi
@@ -10517,6 +10562,22 @@ esac
             assert_eq!(w.links().binding(&alone).unwrap().sandbox_id, kept);
             assert_eq!(w.noted("created").len(), 3, "never made again");
             assert_eq!(w.links().start_of(&w.links().binding(&alone).unwrap()), Start::Running, "welcomed since");
+        }
+
+        /// A bootstrap its plugin stopped past its time says so to the turn
+        /// that waits on it, however much came before on its stderr: the turn
+        /// is tried again, and reached once the sandbox is quick enough.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_bootstrap_out_of_time_is_said_so_past_a_long_stderr() {
+            let mut w = World::start("bootstrap-late").await;
+            let at = [w.provider.clone()];
+            let thread = w.thread("Slow to start").await;
+            w.tell("bootstrap-late", &format!("{}\npill-sandbox-mock: the command ran past 57 s and was stopped\n", "still starting ".repeat(40)));
+            let why = w.ready(&thread, &at).await.unwrap_err();
+            assert!(why.contains("the sandbox server could not be started in ") && why.contains("(it exited 124)") && !why.contains("ran past"), "{why}");
+            assert!(crate::runner::sandbox_says_transient(&why.to_lowercase()), "{why}");
+            std::fs::remove_file(w.here.join("bootstrap-late")).unwrap();
+            w.ready(&thread, &at).await.expect("reached at the next try");
         }
 
         /// A warm base's staging sandbox is given its `pill-node` at once with
