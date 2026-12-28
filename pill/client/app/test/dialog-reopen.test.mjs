@@ -1,7 +1,8 @@
 // A dialog opened, closed and opened again in the app: drawn whole each time, one deep, with the focus in it. ui-sdk's
-// 0.1.0-beta.26 nests a dialog in itself where its content comes by the signal that opens it: from its second opening
-// (its first, where the page starts without it) only its frame was drawn, and the page said "Maximum call stack size
-// exceeded". The setup guide, How priority works, and Settings' confirmation. The shape itself: dialog-reopen-static.test.mjs.
+// 0.1.0-beta.26 can nest a dialog in itself where its content comes by the signal that opens it: the setup guide opened a
+// second time by its address (`#/onboarding/welcome`, a link or Back) counted its depth until "Maximum call stack size
+// exceeded", and was left broken. Opened by the app's own call it never did, so both ways are here. How priority works and
+// Settings' confirmation had the same shape, though neither was seen to fail. The shape itself: dialog-reopen-static.test.mjs.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,8 +18,17 @@ test("the guide, How priority works and a confirmation, each opened three times"
     assert.ok(harness, "a harness that is added");
     const info = `document.querySelector(".col section[aria-label='Outcomes'] .cl-h .pri-i")`;
     const remove = `document.querySelector('.us-page .hx-rm button')`;
+    const settings = `(__pill.go({ project: null, screen: { kind: "settings-page", area: "memory" } }), true)`;
     const DIALOGS = [
-      { name: "the setup guide", at: ".onb", holds: "#onb-h", open: () => app.run(`(__pill.onboarding.open('welcome'), true)`), shut: () => app.run(`(__pill.onboarding.close(), true)`) },
+      {
+        name: "the setup guide by its address",
+        at: ".onb",
+        holds: "#onb-h",
+        before: () => app.run(settings),
+        open: () => app.run(`(location.hash = "#/onboarding/welcome", true)`),
+        shut: () => app.run(settings),
+      },
+      { name: "the setup guide by the app's call", at: ".onb", holds: "#onb-h", open: () => app.run(`(__pill.onboarding.open('welcome'), true)`), shut: () => app.run(`(__pill.onboarding.close(), true)`) },
       {
         name: "How priority works",
         at: ".prd",

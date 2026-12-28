@@ -159,7 +159,7 @@ export function Drawer(props: { open: boolean; title: string; onClose: () => voi
     (open) => void (!open && back()),
   );
   // Made with what it holds, inside `Show`: a dialog kept while closed, whose content arrives by the same signal that
-  // opens it, is shown twice by ui-sdk and nests in itself, which never ends (test/dialog-reopen.test.mjs).
+  // opens it, can be shown twice by ui-sdk and nest in itself, which never ends (test/dialog-reopen.test.mjs).
   return (
     <Show when={props.open}>
       <Dialog open={props.open} onOpenChange={(o: boolean) => !o && closed()}>
