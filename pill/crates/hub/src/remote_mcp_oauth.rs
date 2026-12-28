@@ -2396,7 +2396,55 @@ pub fn forget_sign_ins(way: &WayIn, keys: &[String]) -> bool {
 pub(crate) fn let_go_removed(way: &WayIn, keys: &[String]) {
     let LetGo { gone, mut past, .. } = let_go(way, keys);
     past.removed(keys);
+    #[cfg(test)]
+    tests::at_once(way, tests::Seam::Gone);
     crate::integrations::oauth_broker::spawn_revokes_past(way, gone, past);
+}
+
+/// The profiles' own keys a sign-in is kept under now, in the key store or
+/// [aside](Aside): both in one look, so none between the two is missed.
+fn profile_keys(way: &WayIn) -> Result<Vec<String>, String> {
+    let aside = way.remote_mcp_oauth.aside();
+    let mut keys = way.keys.secret_names_under(crate::remote_mcp::TOKEN_PREFIX)?;
+    keys.extend(aside.keys().cloned());
+    keys.retain(|key| crate::integrations::oauth_pkce::of_key(key).is_some());
+    Ok(keys)
+}
+
+/// What a lowering that finds its profile removed revokes its sign-in past
+/// ([`crate::integrations::oauth_broker::spawn_revokes_past`]): whatever is
+/// under the key of a profile the record has removed. One removed with it may
+/// be there still, its removal about to let go of it ([`let_go_removed`]) or
+/// not able to.
+///
+/// Only a profile the record had and has no more: one it never had is not
+/// known to be anyone's or no one's, and is told as any other. Nothing is
+/// passed over where the key store or the record does not read. The keys are
+/// read first, and a removed profile never comes back, so none is taken for
+/// removed that is not.
+async fn removed_profiles_past(way: &WayIn) -> crate::integrations::oauth_broker::PassedOver {
+    let mut past = crate::integrations::oauth_broker::PassedOver::default();
+    let removed = match profile_keys(way) {
+        Ok(keys) => way.record.read(move |store| {
+            let mut removed = Vec::new();
+            for key in keys {
+                let Some((_, profile)) = crate::integrations::oauth_pkce::of_key(&key) else { continue };
+                if store.id_taken(pill_proto::RowKind::IntegrationProfile, profile.as_str())? && store.find::<IntegrationProfileRow>(profile.as_str())?.is_none() {
+                    removed.push(key);
+                }
+            }
+            Ok(removed)
+        }),
+        Err(why) => {
+            eprintln!("pill-hub: the sign-ins of removed profiles could not be told: {why}");
+            return past;
+        }
+    };
+    match removed.await {
+        Ok(removed) => past.removed(&removed),
+        Err(why) => eprintln!("pill-hub: the sign-ins of removed profiles could not be told: {why}"),
+    }
+    past
 }
 
 /// What [`let_go`] let go.
@@ -2627,7 +2675,9 @@ fn how_it_stands(before: Option<CapabilityTier>, now: &Result<Option<CapabilityT
 /// did not find ([`let_go`]) is let go and revoked here, as it is by then. A
 /// renewal, kept in no turn either, may have written over it since: both are
 /// revoked, a token they share once
-/// ([`crate::integrations::oauth_broker::Revocations`]).
+/// ([`crate::integrations::oauth_broker::Revocations`]), and no other removed
+/// profile's holds them back ([`removed_profiles_past`]). One that cannot be
+/// let go is revoked all the same, as in [`let_go`].
 async fn put_back(way: &WayIn, store: &RemoteMcpTokenStore, profile: &pill_proto::IntegrationProfileId, key: &str, kept: RemoteMcpTokens, aside: Option<Aside<'_>>) {
     let put = serde_json::to_string(&kept).map_err(|err| err.to_string()).and_then(|text| {
         let put = || way.keys.put_hub_secret_if_absent(key, &text, way.clock.now());
@@ -2649,19 +2699,27 @@ async fn put_back(way: &WayIn, store: &RemoteMcpTokenStore, profile: &pill_proto
     if !matches!(level_of(way, profile).await, Ok(None)) {
         return;
     }
+    // Told before anything is let go: what was is revoked with no wait between.
+    let mut past = removed_profiles_past(way).await;
     // Whatever is there by now: nothing is kept for a removed profile again.
-    match take_kept(way, store, key) {
-        Ok(Some(taken)) => {
-            sessions_ended(way, key);
-            // What does not read any more is let go all the same, and the one
-            // it was kept as revoked.
-            let renewed = taken.filter(|taken| !crate::integrations::oauth_pkce::same_tokens(taken, &kept));
-            crate::integrations::oauth_broker::spawn_revokes(way, renewed.into_iter().chain([kept]).collect());
-        }
+    let taken = match take_kept(way, store, key) {
         // Its removal found it after all, and revokes it.
-        Ok(None) => {}
-        Err(err) => eprintln!("pill-hub: removed profile {profile}'s sign-in could not be let go: {err}"),
-    }
+        Ok(None) if crate::integrations::oauth_pkce::none_kept(&way.keys, key) => return,
+        Ok(None) => Err("the key store could not be read".to_owned()),
+        Ok(Some(taken)) => Ok(taken),
+        Err(err) => Err(err),
+    };
+    let taken = taken.unwrap_or_else(|err| {
+        eprintln!("pill-hub: removed profile {profile}'s sign-in could not be let go: {err}");
+        let (left, _) = store.load(key)?;
+        past.stuck(key, &left);
+        Some(left)
+    });
+    sessions_ended(way, key);
+    // What does not read any more is let go all the same, and the one it was
+    // kept as revoked.
+    let renewed = taken.filter(|taken| !crate::integrations::oauth_pkce::same_tokens(taken, &kept));
+    crate::integrations::oauth_broker::spawn_revokes_past(way, renewed.into_iter().chain([kept]).collect(), past);
 }
 
 /// An `integration.profile_update` that names a level, of a profile the hub
@@ -2747,10 +2805,12 @@ pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile:
     // Revoked at its vendor as one removed is, unless a sign-in of this
     // profile is being finished, which may be what lowered it: that one may
     // be to the same company, and sees to this one however it ends itself.
-    // Never while the profile does not read: it may stand as it did.
+    // Never while the profile does not read: it may stand as it did. Removed,
+    // it is not held back by those removed with it.
     if stands == Stands::Below {
+        let past = if now.is_none() { removed_profiles_past(way).await } else { Default::default() };
         let mine = way.remote_mcp_oauth.cli.leave_to_finish(profile.as_str(), kept.into_iter().collect());
-        crate::integrations::oauth_broker::spawn_revokes(way, mine);
+        crate::integrations::oauth_broker::spawn_revokes_past(way, mine, past);
     }
     if stuck || !store.holds(&key) {
         match stands {
@@ -2822,6 +2882,7 @@ pub(crate) fn waiting_for_tests(state: &str) -> RemoteMcpOauthRegistry {
 pub(crate) mod tests {
     use super::*;
     use crate::integrations::oauth_broker::{self, PassedOver};
+    use crate::integrations::oauth_pkce;
     use crate::remote_mcp::{start_authorization, AuthorizationServer, RESPONSE_MOST};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -4286,6 +4347,9 @@ pub(crate) mod tests {
         /// Between a profile removed and its sign-ins let go: in no turn, and
         /// never waited in ([`at_once`]).
         Forget,
+        /// Between a removed profile's sign-ins let go and what else is kept
+        /// looked at: never waited in either.
+        Gone,
         /// Between a lowering's turn over and its machines asked for what
         /// they hold.
         Lowered,
@@ -5274,7 +5338,7 @@ pub(crate) mod tests {
             let raw = rusqlite::Connection::open(keeping.hub.config.keys_path()).unwrap();
             raw.busy_timeout(Duration::from_secs(10)).unwrap();
             assert_eq!(raw.execute("UPDATE secret SET value = substr(value, 1, 20) WHERE name = ?1", [&keys[0]]).unwrap(), 1);
-            raw.execute_batch(&format!("CREATE TRIGGER stuck BEFORE DELETE ON secret WHEN OLD.name = '{}' BEGIN SELECT RAISE(ABORT, 'stuck'); END", keys[1])).unwrap();
+            raw.execute_batch(&never_let_go(&keys[1])).unwrap();
 
             let LetGo { gone, past, all } = let_go(way, &keys);
             assert_eq!(gone.iter().map(|tokens| tokens.access_token.as_str()).collect::<Vec<_>>(), ["at-stuck", "at-good"]);
@@ -5338,6 +5402,64 @@ pub(crate) mod tests {
         }
     }
 
+    /// Two profiles of one integration signed in by one client at one server,
+    /// as `first` ([`Keeping`]'s own) and `second`, about to be disconnected
+    /// together; and a `third` by that client there, of another integration.
+    struct Together {
+        keeping: Keeping,
+        vendor: Arc<Revokes>,
+        store: RemoteMcpTokenStore,
+        second: String,
+        third: String,
+        disconnect: pill_proto::Envelope,
+    }
+
+    /// `third`: "live", a profile's the record has; "unrecorded", one it never
+    /// had; "alone", not signed in.
+    async fn together(name: &str, third: &str) -> Together {
+        let keeping = Keeping::new(&format!("together-{name}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+        let vendor = Arc::new(Revokes::default());
+        keeping.hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+        let second = another_profile(&keeping, "intercom").await;
+        let store = RemoteMcpTokenStore::new(keeping.hub.keys.clone());
+        keeping.save(&revocable("first", AS_KEPT));
+        store.save(&second, &revocable("second", AS_KEPT), 1).unwrap();
+        let beside = if third == "live" { another_profile(&keeping, "better-stack").await } else { crate::remote_mcp::token_key("better-stack", Some("ipf_01ARZ3NDEKTSV4RRFFQ69G5F05")) };
+        if third != "alone" {
+            store.save(&beside, &revocable("third", AS_KEPT), 1).unwrap();
+        }
+        let disconnect = pill_proto::Envelope::new("disconnect", Actor::Member { member: keeping.flow.member.clone() }, keeping.disconnection().await);
+        Together { keeping, vendor, store, second, third: beside, disconnect }
+    }
+
+    /// The sign-in key of a profile added to `integration`, connected first
+    /// where it is not.
+    async fn another_profile(keeping: &Keeping, integration: &str) -> String {
+        let record = &keeping.hub.way.record;
+        let mut commands = vec![json!({ "name": "integration.profile_add", "args": { "integration_id": integration, "name": "Home", "slug": "home", "capability_tier": "standard", "fields": {} } })];
+        if integration != "intercom" {
+            commands.insert(0, json!({ "name": "integration.connect", "args": { "integration_id": integration } }));
+        }
+        for (n, command) in commands.into_iter().enumerate() {
+            let me = Actor::Member { member: keeping.flow.member.clone() };
+            record.apply(pill_proto::Envelope::new(format!("another-{integration}-{n}"), me, serde_json::from_value::<Command>(command).unwrap())).await.unwrap();
+        }
+        let row = record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.integration_id == integration && row.slug == "home").unwrap();
+        crate::remote_mcp::token_key(integration, Some(row.id.as_str()))
+    }
+
+    /// `sql`, straight to the key store at `path`.
+    fn in_keys(path: &std::path::Path, sql: &str) {
+        let raw = rusqlite::Connection::open(path).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        raw.execute_batch(sql).unwrap();
+    }
+
+    /// What keeps the secret under `key` from being let go from then on.
+    fn never_let_go(key: &str) -> String {
+        format!("CREATE TRIGGER stuck BEFORE DELETE ON secret WHEN OLD.name = '{key}' BEGIN SELECT RAISE(ABORT, 'stuck'); END")
+    }
+
     /// An integration disconnected with two profiles signed in by one client at
     /// one server, one of them out for a moment to a lowering: the other is
     /// revoked at once, not held back by the one that goes with it, and that
@@ -5347,22 +5469,8 @@ pub(crate) mod tests {
     async fn profiles_disconnected_together_never_hold_each_others_sign_in_back() {
         for (case, beside) in [("lowered", false), ("lowered", true), ("put-back", false), ("put-back", true), ("unread", false), ("unread", true)] {
             let name = format!("{case}-{beside}");
-            let keeping = Keeping::new(&format!("together-{name}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let Together { keeping, vendor, store, second, third, disconnect } = together(&name, if beside { "live" } else { "alone" }).await;
             let way = keeping.hub.way.clone();
-            let vendor = Arc::new(Revokes::default());
-            way.remote_mcp_oauth.set_transport(vendor.clone());
-            let me = Actor::Member { member: keeping.flow.member.clone() };
-            let add = json!({ "name": "integration.profile_add", "args": { "integration_id": "intercom", "name": "Home", "slug": "home", "capability_tier": "standard", "fields": {} } });
-            way.record.apply(pill_proto::Envelope::new("add-second", me.clone(), serde_json::from_value::<Command>(add).unwrap())).await.unwrap();
-            let second = way.record.read(|store| store.all::<IntegrationProfileRow>()).await.unwrap().into_iter().find(|row| row.slug == "home").unwrap();
-            let second = crate::remote_mcp::token_key("intercom", Some(second.id.as_str()));
-            let third = crate::remote_mcp::token_key("better-stack", Some("ipf_01ARZ3NDEKTSV4RRFFQ69G5F05"));
-            let store = RemoteMcpTokenStore::new(keeping.hub.keys.clone());
-            keeping.save(&revocable("first", AS_KEPT));
-            store.save(&second, &revocable("second", AS_KEPT), 1).unwrap();
-            if beside {
-                store.save(&third, &revocable("third", AS_KEPT), 1).unwrap();
-            }
             if case == "unread" {
                 way.keys.put_hub_secret(&keeping.key, "{", 1).unwrap();
             }
@@ -5377,7 +5485,6 @@ pub(crate) mod tests {
             let disconnected = Arc::new(AtomicUsize::new(0));
             at(&way, seam, {
                 let (way, first, vendor, expected, name, disconnected) = (way.clone(), keeping.key.clone(), vendor.clone(), by_disconnect.clone(), name.clone(), disconnected.clone());
-                let disconnect = pill_proto::Envelope::new("disconnect", me, keeping.disconnection().await);
                 Meanwhile::Wait(Box::pin(async move {
                     let out = || way.remote_mcp_oauth.aside().contains_key(&first);
                     assert!(out(), "{name}: out for a moment");
@@ -5398,6 +5505,222 @@ pub(crate) mod tests {
             assert_eq!([&keeping.key, &second, &third].map(|key| store.holds(key)), [false, false, beside], "{name}");
             assert!(way.remote_mcp_oauth.aside().is_empty(), "{name}");
         }
+    }
+
+    /// The same, the lowering told its profile is gone (by the change, or once
+    /// it was kept again) while the other's sign-in is there still: the
+    /// disconnect made and about to let go of both ("paused"), or done and not
+    /// able to let go of the other ("stuck"). The lowering's is revoked at
+    /// once, and the other by the disconnect. A third that stays, whether the
+    /// record knows its profile or never did, holds both back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_lowering_is_never_held_back_by_what_was_removed_with_its_profile() {
+        let cases = ["lowered", "put-back"].into_iter().flat_map(|path| ["paused", "stuck"].map(|other| (path, other)));
+        for ((path, other), third) in cases.flat_map(|case| ["alone", "live", "unrecorded"].map(|third| (case, third))) {
+            let name = format!("{path}-{other}-{third}");
+            let Together { keeping, vendor, store, second, third: beside, disconnect } = together(&name, third).await;
+            let way = keeping.hub.way.clone();
+            let alone = third == "alone";
+            let rev = keeping.row().await.rev;
+            if path == "put-back" {
+                // Refused for its revision, so about to be kept again.
+                keeping.at(Seam::Narrow, json!({ "name": "Operations" }));
+            }
+            let ((reached, about_to), (go_on, may_go)) = (tokio::sync::oneshot::channel(), std::sync::mpsc::channel::<()>());
+            if other == "paused" {
+                at(&way, Seam::Forget, Meanwhile::Do(Box::new(move |_| {
+                    reached.send(()).unwrap();
+                    tokio::task::block_in_place(|| may_go.recv_timeout(Duration::from_secs(30))).expect("told to go on");
+                })));
+            } else {
+                in_keys(&keeping.hub.config.keys_path(), &never_let_go(&second));
+            }
+            let (started, disconnecting) = tokio::sync::oneshot::channel();
+            at(&way, if path == "put-back" { Seam::PutBack } else { Seam::Narrow }, {
+                let (way, first, vendor, name) = (way.clone(), keeping.key.clone(), vendor.clone(), name.clone());
+                Meanwhile::Wait(Box::pin(async move {
+                    assert!(way.remote_mcp_oauth.aside().contains_key(&first), "{name}: out for a moment");
+                    let mut disconnecting = tokio::spawn({
+                        let way = way.clone();
+                        async move { way.apply(disconnect).await }
+                    });
+                    if other == "paused" {
+                        soon(about_to, &name).await.unwrap();
+                    } else {
+                        let done = soon(&mut disconnecting, &name).await.unwrap();
+                        disconnecting = tokio::spawn(async move { done });
+                        let expected = if alone { both("second") } else { vec![] };
+                        assert_eq!(vendor.sent(expected.len()).await, expected, "{name}: by the disconnect");
+                    }
+                    started.send(disconnecting).unwrap();
+                }))
+            });
+            let said = keeping.change("lower", json!({ "capability_tier": "read_only" }), Some(rev)).await;
+            assert!(said.is_err(), "{name}: {said:?}");
+            assert!(store.holds(&second), "{name}: there still");
+            if other == "paused" {
+                let expected = if alone { both("first") } else { vec![] };
+                assert_eq!(vendor.sent(expected.len()).await, expected, "{name}: by the lowering, before the disconnect let any go");
+                go_on.send(()).unwrap();
+            }
+            let done = soon(disconnecting.await.unwrap(), &name).await.unwrap().unwrap();
+            assert!(matches!(done.output, Output::Done), "{name}: {:?}", done.output);
+
+            let expected = if alone { [both("first"), both("second")].concat() } else { vec![] };
+            assert_eq!(sorted(vendor.sent(expected.len()).await), sorted(expected), "{name}: each once");
+            assert_eq!([&keeping.key, &second, &beside].map(|key| store.holds(key)), [false, other == "stuck", !alone], "{name}");
+            assert!(way.remote_mcp_oauth.aside().is_empty(), "{name}");
+        }
+    }
+
+    /// The same, the lowering's kept again in the key store as the disconnect
+    /// goes on: before it lets go of what is there ("found"), so both are its
+    /// to revoke; or once it has, and before it looks at what else is kept
+    /// ("missed"), so the other's is its own and this one the lowering's.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_in_kept_again_as_its_integration_goes_holds_no_other_back() {
+        for (how, third) in ["found", "missed"].into_iter().flat_map(|how| ["alone", "live"].map(|third| (how, third))) {
+            let name = format!("again-{how}-{third}");
+            let Together { keeping, vendor, store, second, third: beside, disconnect } = together(&name, third).await;
+            let way = keeping.hub.way.clone();
+            let alone = third == "alone";
+            let rev = keeping.row().await.rev;
+            keeping.at(Seam::Narrow, json!({ "name": "Operations" }));
+            let ((reached, about_to), (kept, again)) = (tokio::sync::oneshot::channel(), std::sync::mpsc::channel::<()>());
+            at(&way, if how == "found" { Seam::Forget } else { Seam::Gone }, Meanwhile::Do(Box::new(move |_| {
+                reached.send(()).unwrap();
+                tokio::task::block_in_place(|| again.recv_timeout(Duration::from_secs(30))).expect("kept again");
+            })));
+            let (started, disconnecting) = tokio::sync::oneshot::channel();
+            at(&way, Seam::PutBack, {
+                let (way, name) = (way.clone(), name.clone());
+                Meanwhile::Wait(Box::pin(async move {
+                    started.send(tokio::spawn({
+                        let way = way.clone();
+                        async move { way.apply(disconnect).await }
+                    })).unwrap();
+                    soon(about_to, &name).await.unwrap();
+                }))
+            });
+            let by_disconnect = match (alone, how) {
+                (false, _) => vec![],
+                (true, "found") => [both("first"), both("second")].concat(),
+                (true, _) => both("second"),
+            };
+            let looked = Arc::new(AtomicUsize::new(0));
+            at(&way, Seam::Back, {
+                let (store, first, vendor, expected, name, looked) = (store.clone(), keeping.key.clone(), vendor.clone(), by_disconnect.clone(), name.clone(), looked.clone());
+                Meanwhile::Wait(Box::pin(async move {
+                    assert!(store.holds(&first), "{name}: kept again");
+                    kept.send(()).unwrap();
+                    let done = soon(disconnecting.await.unwrap(), &name).await.unwrap().unwrap();
+                    assert!(matches!(done.output, Output::Done), "{name}: {:?}", done.output);
+                    assert_eq!(sorted(vendor.sent(expected.len()).await), sorted(expected), "{name}: by the disconnect");
+                    assert_eq!(store.holds(&first), how == "missed", "{name}");
+                    looked.fetch_add(1, Ordering::SeqCst);
+                }))
+            });
+            let said = keeping.change("lower", json!({ "capability_tier": "read_only" }), Some(rev)).await;
+            assert!(matches!(said, Err(Rejected::Expect { .. })), "{name}: {said:?}");
+            assert_eq!(looked.load(Ordering::SeqCst), 1, "{name}");
+
+            let expected = if alone { [both("first"), both("second")].concat() } else { vec![] };
+            assert_eq!(sorted(vendor.sent(expected.len()).await), sorted(expected), "{name}: each once");
+            assert_eq!([&keeping.key, &second, &beside].map(|key| store.holds(key)), [false, false, !alone], "{name}");
+        }
+    }
+
+    /// Kept again under a profile just removed, a sign-in the key store will
+    /// not let go ("stuck", or "renewed" over as well) is revoked all the same,
+    /// and so is one it cannot be asked for ("unseen"): never taken as let go
+    /// by its removal. Another that stays holds a hosted server's back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_put_back_that_will_not_go_is_revoked_all_the_same() {
+        for (case, beside) in [("stuck", false), ("stuck", true), ("renewed", false), ("unseen", false)] {
+            let name = format!("{case}-{beside}");
+            let keeping = Keeping::new(&format!("put-back-{name}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let way = keeping.hub.way.clone();
+            let vendor = Arc::new(Revokes::default());
+            way.remote_mcp_oauth.set_transport(vendor.clone());
+            // A company's is revoked whatever else is kept, or cannot be read.
+            let company = oauth_broker::Confidential { revoke_url: Some(REVOKE.into()), env: "production".into(), ..Default::default() };
+            keeping.save(&RemoteMcpTokens { confidential: (case == "unseen").then_some(company), ..revocable("kept", AS_KEPT) });
+            let store = RemoteMcpTokenStore::new(keeping.hub.keys.clone());
+            if beside {
+                store.save(&another_profile(&keeping, "better-stack").await, &revocable("beside", AS_KEPT), 1).unwrap();
+            }
+            let rev = keeping.row().await.rev;
+            keeping.at(Seam::Narrow, json!({ "name": "Operations" }));
+            let remove = pill_proto::Envelope::new("remove", Actor::Member { member: keeping.flow.member.clone() }, keeping.removal());
+            at(&way, Seam::PutBack, {
+                let way = way.clone();
+                Meanwhile::Wait(Box::pin(async move {
+                    way.apply(remove).await.unwrap();
+                }))
+            });
+            let (keys_path, key) = (keeping.hub.config.keys_path(), keeping.key.clone());
+            at(&way, Seam::Back, Meanwhile::Do(Box::new(move |way| {
+                let store = RemoteMcpTokenStore::new(way.keys.clone());
+                if case == "renewed" {
+                    let (_, version) = store.load(&key).expect("kept again");
+                    assert!(store.save_if(&key, &revocable("renewed", AS_KEPT), version, 1).unwrap().is_some());
+                }
+                let sql = if case == "unseen" { "ALTER TABLE secret RENAME TO secret_away".to_owned() } else { never_let_go(&key) };
+                in_keys(&keys_path, &sql);
+            })));
+            let said = keeping.change("lower", json!({ "capability_tier": "read_only" }), Some(rev)).await;
+            assert!(matches!(said, Err(Rejected::Expect { .. })), "{name}: {said:?}");
+            let expected = match (case, beside) {
+                (_, true) => vec![],
+                ("renewed", _) => [both("kept"), both("renewed")].concat(),
+                ("unseen", _) => vec![json!({ "token": "rt-kept" }).to_string()],
+                _ => both("kept"),
+            };
+            assert_eq!(sorted(vendor.sent(expected.len()).await), sorted(expected), "{name}");
+            if case == "unseen" {
+                in_keys(&keeping.hub.config.keys_path(), "ALTER TABLE secret_away RENAME TO secret");
+            }
+            assert!(store.holds(&keeping.key), "{name}: there still");
+        }
+    }
+
+    /// Passed over by a lowering whose profile is gone: what is under the key
+    /// of a profile the record had and has no more, in the key store or out of
+    /// it. Never a live profile's, one's the record never had, nor an
+    /// integration's default one; and nothing while the record does not read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn only_what_the_record_has_removed_is_passed_over() {
+        let keeping = Keeping::new("removed-past", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+        let way = &keeping.hub.way;
+        let store = RemoteMcpTokenStore::new(keeping.hub.keys.clone());
+        let removed = another_profile(&keeping, "intercom").await;
+        let (_, id) = oauth_pkce::of_key(&removed).unwrap();
+        let remove = json!({ "name": "integration.profile_remove", "args": { "profile": id } });
+        way.record.apply(pill_proto::Envelope::new("remove", Actor::Member { member: keeping.flow.member.clone() }, serde_json::from_value::<Command>(remove).unwrap())).await.unwrap();
+        let unrecorded = crate::remote_mcp::token_key("intercom", Some("ipf_01ARZ3NDEKTSV4RRFFQ69G5F05"));
+        let default = crate::remote_mcp::token_key("intercom", None);
+        let old = revocable("old", AS_KEPT);
+        let told = async || {
+            let past = removed_profiles_past(way).await;
+            oauth_broker::kept_to(way, &old, &past).unwrap().len()
+        };
+        for (key, tells) in [(&removed, 0), (&keeping.key, 1), (&unrecorded, 1), (&default, 1)] {
+            store.save(key, &revocable("other", AS_KEPT), 1).unwrap();
+            assert_eq!(told().await, tells, "{key}: in the key store");
+            assert!(store.remove(key).unwrap());
+            way.remote_mcp_oauth.aside().insert(key.clone(), Some(revocable("other", AS_KEPT)));
+            assert_eq!(told().await, tells, "{key}: out of it");
+            way.remote_mcp_oauth.aside().remove(key);
+        }
+
+        // A profile that does not read, among them.
+        store.save(&removed, &revocable("other", AS_KEPT), 1).unwrap();
+        way.remote_mcp_oauth.aside().insert(keeping.key.clone(), Some(revocable("live", ("other-client", AS_KEPT.1))));
+        assert_eq!(told().await, 0);
+        let raw = rusqlite::Connection::open(keeping.hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(raw.execute("UPDATE r_integration_profile SET body = '~' || body WHERE id = ?1", [keeping.profile()]).unwrap(), 1);
+        assert_eq!(told().await, 1, "nothing is passed over");
     }
 
     /// One profile removed beside another signed in by the same client at the
