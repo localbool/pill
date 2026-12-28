@@ -419,14 +419,17 @@ const TOOL_ALIAS_TAIL: usize = 9;
 const TOOL_ALIAS_DOMAIN: &[u8] = b"pill.mcp.tool-alias.v1\0";
 /// How long each attempt at one of MCP's own lists
 /// ([`pill_proto::MCP_ANY_TIME_LISTS`]) to a hosted server is waited on
-/// before a second is sent beside it ([`hedged_list`]): the whole list is
+/// before a second is sent beside it ([`hedged`]): the whole list is
 /// held to its 25 s window ([`list_window`]), which with its
 /// `notifications/initialized` waited on first ends inside a harness's own
 /// wait for a list (Claude Code's 30 s), so one stalled connection is
 /// tried again rather than leaving the session with no tools.
 pub const REMOTE_LIST_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
-/// The pause before a list's second attempt (shorter where the attempt's
-/// time is: a tenth of it).
+/// The most a session's opening (`initialize`, `server/discover`) is sent in
+/// one go ([`Hedge::to_open`]).
+const REMOTE_OPEN_ATTEMPTS_MOST: u32 = 3;
+/// The pause before a second attempt (shorter where the attempt's time is: a
+/// tenth of it), three times as long before a third.
 const REMOTE_LIST_RETRY_BACKOFF: Duration = Duration::from_millis(200);
 /// What a list's attempt that ran out of time is said as: read as a timeout
 /// ([`crate::remote_mcp::PostFailure`]), by the transport's own words
@@ -4317,12 +4320,15 @@ impl McpHub {
         };
         let post = |bearer: Option<String>, secrets: Vec<String>| post_as(wired.as_ref().clone(), mirrored.clone(), bearer, secrets);
         // One of MCP's own lists (idempotent, read-only) is hedged within its
-        // list window ([`hedged_list`]): an attempt that failed in passing
+        // list window ([`hedged`]): an attempt that failed in passing
         // (a timeout, a network or TLS failure, a `429` or `5xx`) is sent once
         // more, and one still unanswered at its attempt's time is kept while a
         // second goes beside it, the first answer taken; never once the server
-        // asked its owner something in it. Nothing else is ever sent twice but
-        // on a `401`, below.
+        // asked its owner something in it. A session's `initialize` is sent so
+        // too, up to twice more within its own time ([`Hedge::to_open`]): a
+        // harness told it failed goes the whole session without the server's
+        // tools. Only the attempt taken names the session kept. Nothing else
+        // is ever sent twice but on a `401`, below.
         let listing = message.get("method").and_then(Value::as_str).is_some_and(|method| pill_proto::MCP_ANY_TIME_LISTS.contains(&method));
         let attempt_time = self.remote_list_attempt_timeout();
         let backoff = REMOTE_LIST_RETRY_BACKOFF.min(attempt_time / 10);
@@ -4335,21 +4341,20 @@ impl McpHub {
             let sending = post(bearer, secrets.clone());
             async move { tokio::time::timeout(left(list_deadline), sending).await.unwrap_or_else(|_| (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), secrets)) }
         };
-        let error_of = |sent: &(Result<crate::remote_mcp::McpPosted, String>, Vec<String>)| sent.0.as_ref().err().cloned();
+        // A server opened its own way below has not failed: its refusal is
+        // taken at once, never sent again.
+        let error_of = |sent: &(Result<crate::remote_mcp::McpPosted, String>, Vec<String>)| sent.0.as_ref().err().filter(|why| !opening || !other_era(why)).cloned();
+        let may_send_again = || !elicited.load(Ordering::SeqCst);
         // What it came to, and how many times it was sent.
-        let (mut posted, seen, mut sends) = if !listing {
+        let ((mut posted, seen), mut sends) = if listing || opening {
+            let hedge = if opening { Hedge::to_open(attempt_time, deadline) } else { Hedge { attempt_time, backoff, deadline: list_deadline, most: 2 } };
+            hedged(hedge, || post(bearer.clone(), secrets.clone()), error_of, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), secrets.clone()), &failed, may_send_again).await
+        } else {
             let sent = post(bearer.clone(), secrets.clone()).await;
             if let Err(why) = &sent.0 {
-                // A server opened its own way below has not failed.
-                if !opening || !other_era(why) {
-                    failed(1, false, why);
-                }
+                failed(1, false, why);
             }
-            (sent.0, sent.1, 1u32)
-        } else {
-            let hedge = Hedge { attempt_time, backoff, deadline: list_deadline };
-            let ((sent, seen), sends) = hedged_list(hedge, || post(bearer.clone(), secrets.clone()), error_of, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), secrets.clone()), &failed, || !elicited.load(Ordering::SeqCst)).await;
-            (sent, seen, sends)
+            (sent, 1)
         };
         secrets = seen;
         // Refused its token: renewed once (once at a time), held to the
@@ -4371,14 +4376,31 @@ impl McpHub {
                         }
                     }
                     if_stopped(&mut preflight, &mut outward_settle, Ended::Unknown);
-                    // A list's, still within its window.
-                    let (again, seen) = if listing { within_window(Some(fresh.access_token.clone()), secrets.clone()).await } else { post(Some(fresh.access_token.clone()), secrets.clone()).await };
-                    sends += 1;
-                    if let Err(why) = &again {
-                        if !opening || !other_era(why) {
+                    let renewed = Some(fresh.access_token.clone());
+                    let (again, seen) = if opening {
+                        // Opened under it as under the first: what fails in
+                        // passing is sent again while its time lasts.
+                        let before = sends;
+                        let (sent, more) = hedged(
+                            Hedge::to_open(attempt_time, deadline),
+                            || post(renewed.clone(), secrets.clone()),
+                            error_of,
+                            || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), secrets.clone()),
+                            |attempt, retrying, why| failed(before + attempt, retrying, why),
+                            may_send_again,
+                        )
+                        .await;
+                        sends += more;
+                        sent
+                    } else {
+                        // A list's, still within its window.
+                        let sent = if listing { within_window(renewed, secrets.clone()).await } else { post(renewed, secrets.clone()).await };
+                        sends += 1;
+                        if let Err(why) = &sent.0 {
                             failed(sends, false, why);
                         }
-                    }
+                        sent
+                    };
                     (posted, secrets) = (again, seen);
                     tokens = Some(fresh);
                 }
@@ -4396,7 +4418,7 @@ impl McpHub {
             if other_era(why) {
                 let named = crate::remote_mcp::failure::versions_named(why) == Some(crate::remote_mcp::VersionsNamed::Stateless);
                 let bearer = tokens.as_ref().map(|tokens| tokens.access_token.clone());
-                match Box::pin(self.discover_remote(plan, &transport, &client, forms, bearer, named)).await {
+                match Box::pin(self.discover_remote(plan, &transport, &client, forms, bearer, named, deadline)).await {
                     Ok((discovered, fresh)) => {
                         secrets.extend(fresh.iter().flat_map(RemoteMcpTokens::secrets));
                         opened_as = McpEra::Stateless2026;
@@ -4759,27 +4781,38 @@ impl McpHub {
 
     /// What a server that refused an `initialize` for its version says it is
     /// (`server/discover`, 2026-07-28), under `bearer`, renewed once on a
-    /// `401`: its result, and the sign-in where it was renewed. No result
+    /// `401`: its result, and the sign-in where it was renewed. Sent again
+    /// within `deadline` where it fails in passing, as the `initialize` is
+    /// ([`Hedge::to_open`]), each attempt under an id of its own. No result
     /// where it does not answer that but `named` that revision already. One
     /// that does not speak it, or cannot be reached, is refused.
-    async fn discover_remote(&self, plan: &RemotePlan, transport: &SharedTransport, client: &Value, forms: bool, bearer: Option<String>, named: bool) -> Result<(Option<Value>, Option<RemoteMcpTokens>), Refusal> {
-        let id = format!("pill-hub-{}", self.id("discover"));
-        let message = crate::remote_mcp::discover_message(&id, client, forms);
+    #[allow(clippy::too_many_arguments)]
+    async fn discover_remote(&self, plan: &RemotePlan, transport: &SharedTransport, client: &Value, forms: bool, bearer: Option<String>, named: bool, deadline: Instant) -> Result<(Option<Value>, Option<RemoteMcpTokens>), Refusal> {
+        type Asked = (Result<crate::remote_mcp::McpPosted, String>, String);
         let started = Instant::now();
-        let ask = async |bearer: Option<&str>| crate::remote_mcp::mcp_post(transport, &plan.url, plan.auth.credential(bearer), &plan.headers, None, None, &message, MCP_PROXY_REPLY_MOST).await;
-        let mut posted = ask(bearer.as_deref()).await;
+        // Only its method is logged ([`logged_method`]), never its id.
+        let logged = serde_json::json!({ "method": crate::remote_mcp::DISCOVER });
+        // Under `bearer`, `before` attempts already made.
+        let ask = async |bearer: Option<&str>, before: u32| {
+            let send = || {
+                let id = format!("pill-hub-{}", self.id("discover"));
+                let message = crate::remote_mcp::discover_message(&id, client, forms);
+                async move { (crate::remote_mcp::mcp_post(transport, &plan.url, plan.auth.credential(bearer), &plan.headers, None, None, &message, MCP_PROXY_REPLY_MOST).await, id) }
+            };
+            let failed = |attempt: u32, retrying: bool, why: &str| log_remote_failure(&plan.integration, &logged, Some(before + attempt), retrying, started.elapsed(), &crate::remote_mcp::failure::logged(why));
+            let error = |sent: &Asked| sent.0.as_ref().err().cloned();
+            hedged(Hedge::to_open(self.remote_list_attempt_timeout(), deadline), send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || true).await
+        };
+        let ((mut posted, mut id), sends) = ask(bearer.as_deref(), 0).await;
         let mut renewed = None;
         if plan.auth.signs_in && posted.as_ref().is_ok_and(crate::remote_mcp::McpPosted::unauthorized) {
             let store = RemoteMcpTokenStore::new(self.keys.clone());
             let fresh = self.fresh_tokens(&store, transport, plan, Some(bearer.as_deref().unwrap_or_default())).await?;
-            posted = ask(Some(&fresh.access_token)).await;
+            ((posted, id), _) = ask(Some(&fresh.access_token), sends).await;
             renewed = Some(fresh);
         }
         let away = (MCP_HOST_OFFLINE, REMOTE_AWAY);
-        let posted = posted.map_err(|why| {
-            log_remote_failure(&plan.integration, &message, Some(1), false, started.elapsed(), &crate::remote_mcp::failure::logged(&why));
-            away
-        })?;
+        let posted = posted.map_err(|_| away)?;
         if posted.unauthorized() {
             return Err((MCP_ACCESS_DENIED, SIGNED_OUT));
         }
@@ -5513,7 +5546,7 @@ impl McpHub {
     /// before it is taken as signed out; the renewed sign-in is handed back
     /// with the list, so the call it was listed for is sent under it at
     /// once (#22611 N1). Each page is hedged as a harness's list is
-    /// ([`hedged_list`]), within [`HYDRATE_PAGE_WAIT`]: a page that failed
+    /// ([`hedged`]), within [`HYDRATE_PAGE_WAIT`]: a page that failed
     /// in passing or stalls past its attempt's time is sent once more.
     async fn hydrate_remote(&self, key: &SessionKey, plan: &RemotePlan, transport: &SharedTransport, spoken: Spoken<'_>, bearer: Option<&str>) -> Result<(Arc<Vec<Value>>, Option<RemoteMcpTokens>), Hydrate> {
         let mut bearer: Option<String> = bearer.map(str::to_owned);
@@ -5570,7 +5603,7 @@ impl McpHub {
 
     /// One page of a hosted server's tools the hub lists itself
     /// ([`McpHub::hydrate_remote`]), hedged within [`HYDRATE_PAGE_WAIT`]
-    /// ([`hedged_list`]): never an elicitation, so always sent again where
+    /// ([`hedged`]): never an elicitation, so always sent again where
     /// a list may be. Each attempt goes under a JSON-RPC id of its own
     /// (`pill-hub-list-<page>-<n>`, [`McpHub::hub_list_attempts`]), never
     /// one a sibling or an earlier listing in the session used; what it came
@@ -5578,7 +5611,7 @@ impl McpHub {
     async fn hydrate_page(&self, plan: &RemotePlan, transport: &SharedTransport, spoken: Spoken<'_>, bearer: Option<&str>, page: usize, params: &Value) -> (Result<crate::remote_mcp::McpPosted, String>, String) {
         let attempt_time = self.remote_list_attempt_timeout();
         let started = Instant::now();
-        let hedge = Hedge { attempt_time, backoff: REMOTE_LIST_RETRY_BACKOFF.min(attempt_time / 10), deadline: started + HYDRATE_PAGE_WAIT };
+        let hedge = Hedge { attempt_time, backoff: REMOTE_LIST_RETRY_BACKOFF.min(attempt_time / 10), deadline: started + HYDRATE_PAGE_WAIT, most: 2 };
         let send = || {
             let id = format!("pill-hub-list-{page}-{}", self.hub_list_attempts.fetch_add(1, Ordering::Relaxed).saturating_add(1));
             let message = spoken.era.dressed(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "method": "tools/list", "params": params }), spoken.client, spoken.forms).into_owned();
@@ -5588,7 +5621,7 @@ impl McpHub {
         let logged = serde_json::json!({ "method": "tools/list" });
         let failed = |attempt: u32, retrying: bool, why: &str| log_remote_failure(&plan.integration, &logged, Some(attempt), retrying, started.elapsed(), &crate::remote_mcp::failure::logged(why));
         let error = |sent: &(Result<crate::remote_mcp::McpPosted, String>, String)| sent.0.as_ref().err().cloned();
-        let (posted, _sends) = hedged_list(hedge, send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || true).await;
+        let (posted, _sends) = hedged(hedge, send, error, || (Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), String::new()), failed, || true).await;
         posted
     }
 
@@ -6094,7 +6127,7 @@ struct Elicitor<'a> {
     transport: SharedTransport,
     /// Set as soon as the server's elicitation is read, before its ask is
     /// looked into or raised ([`McpHub::elicit_marking`]): a list is then
-    /// never sent again beside or after it ([`hedged_list`]), so the owner
+    /// never sent again beside or after it ([`hedged`]), so the owner
     /// is never asked twice. One declined unasked leaves it unset, and one
     /// cancelled unasked (no one to ask, no id to raise it under) clears it
     /// again: nobody waits on it.
@@ -6463,105 +6496,105 @@ fn list_window(attempt_time: Duration, backoff: Duration) -> Duration {
     (attempt_time * 5 / 2).max(attempt_time * 2 + backoff)
 }
 
-/// One of MCP's own lists' attempts' times ([`hedged_list`]): each
-/// attempt's, the pause before one sent again after a failure, and when the
-/// whole list's window ends.
+/// How a message that may be sent again is ([`hedged`]): each attempt's
+/// time, the pause before a second sent after a failure, when it is all
+/// over, and how many times it may be sent.
 #[derive(Clone, Copy, Debug)]
 struct Hedge {
     attempt_time: Duration,
     backoff: Duration,
     deadline: Instant,
+    most: u32,
 }
 
-/// One of MCP's own lists (idempotent, read-only) sent by `send`, hedged
-/// within `hedge.deadline`: an attempt that failed in passing (a timeout, a
-/// network or TLS failure, a `429` or `5xx`:
-/// [`crate::remote_mcp::PostFailure::retryable`]) is sent once more after
-/// its pause, and one still unanswered at its attempt's time is kept while
-/// a second goes beside it, the first answer taken (the other dropped, its
-/// connection with it); both failing, the last's failure. Never a third,
-/// nor a second once `may_send_again` says no (the server asked its owner
-/// something in the first: [`Elicitor::elicited`]), the first then waited
-/// on to the window. `error` reads what an attempt came to, `timed_out` is
-/// what one past the window comes to, and `failed` hears each failure
-/// (its attempt, whether it is sent again, why). What it came to and how
-/// many times it was sent.
-async fn hedged_list<R, S, Fut>(hedge: Hedge, mut send: S, error: impl Fn(&R) -> Option<String>, timed_out: impl Fn() -> R, failed: impl Fn(u32, bool, &str), may_send_again: impl Fn() -> bool) -> (R, u32)
+impl Hedge {
+    /// How a session's opening (`initialize`, `server/discover`) is sent
+    /// within what is left to `deadline`: each attempt given a list's time,
+    /// and never more than half of what is left, so one that stalls leaves
+    /// a second as long (7.5 s each of an `initialize`'s 15 s).
+    fn to_open(list_attempt_time: Duration, deadline: Instant) -> Hedge {
+        let attempt_time = list_attempt_time.min(deadline.saturating_duration_since(Instant::now()) / 2);
+        Hedge { attempt_time, backoff: REMOTE_LIST_RETRY_BACKOFF.min(attempt_time / 10), deadline, most: REMOTE_OPEN_ATTEMPTS_MOST }
+    }
+}
+
+/// A message that is safe to send again (one of MCP's own lists, a session's
+/// opening) sent by `send`, hedged within `hedge.deadline`: where the newest
+/// attempt failed in passing (a timeout, a network or TLS failure, a `429`
+/// or `5xx`: [`crate::remote_mcp::PostFailure::retryable`]) another is sent
+/// after a pause (`hedge.backoff`, three times as long each time after), and
+/// where it is still unanswered at its attempt's time it is kept while
+/// another goes beside it. The first answer is taken (the others dropped,
+/// their connections with them); all failing, the last's failure. Never more
+/// than `hedge.most`, nor another once one failed for good or
+/// `may_send_again` says no (the server asked its owner something:
+/// [`Elicitor::elicited`]), those under way then waited on to the deadline.
+/// `error` reads what an attempt came to, `timed_out` is what one past the
+/// deadline comes to, and `failed` hears each failure (its attempt, whether
+/// it is sent again, why). What it came to and how many times it was sent.
+async fn hedged<R, S, Fut>(hedge: Hedge, mut send: S, error: impl Fn(&R) -> Option<String>, timed_out: impl Fn() -> R, failed: impl Fn(u32, bool, &str), may_send_again: impl Fn() -> bool) -> (R, u32)
 where
     S: FnMut() -> Fut,
     Fut: std::future::Future<Output = R>,
 {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
     let left = || hedge.deadline.saturating_duration_since(Instant::now());
-    let first = send();
-    tokio::pin!(first);
-    match tokio::time::timeout(hedge.attempt_time.min(left()), &mut first).await {
-        Ok(sent) => {
-            let Some(why) = error(&sent) else { return (sent, 1) };
-            let retrying = crate::remote_mcp::PostFailure::of(&why).retryable() && left() > hedge.backoff && may_send_again();
-            failed(1, retrying, &why);
-            if !retrying {
-                return (sent, 1);
-            }
-            tokio::time::sleep(hedge.backoff).await;
-            let again = tokio::time::timeout(left(), send()).await.unwrap_or_else(|_| timed_out());
-            if let Some(why) = error(&again) {
-                failed(2, false, &why);
-            }
-            (again, 2)
+    let numbered = |attempt: u32, sending: Fut| async move { (attempt, sending.await) };
+    let over = tokio::time::sleep(left());
+    // The newest attempt's time while it is under way, then the pause before
+    // the next.
+    let next = tokio::time::sleep(hedge.attempt_time);
+    tokio::pin!(over, next);
+    let mut sending = FuturesUnordered::new();
+    // The attempts under way, how many were sent, and whether another may be.
+    let (mut under_way, mut sends, mut more) = (Vec::new(), 0u32, true);
+    let mut pause = hedge.backoff;
+    let mut due = true;
+    let mut last: Option<R> = None;
+    loop {
+        if std::mem::take(&mut due) {
+            sends += 1;
+            more = sends < hedge.most;
+            under_way.push(sends);
+            sending.push(numbered(sends, send()));
+            next.as_mut().reset(tokio::time::Instant::now() + hedge.attempt_time);
         }
-        // Unanswered at its attempt's time, and the window over.
-        Err(_) if left().is_zero() => {
-            failed(1, false, LIST_ATTEMPT_TIMED_OUT);
-            (timed_out(), 1)
-        }
-        // Waiting on its owner: never another beside it, the first waited
-        // on to the window.
-        Err(_) if !may_send_again() => {
-            let sent = tokio::time::timeout(left(), &mut first).await.unwrap_or_else(|_| timed_out());
-            if let Some(why) = error(&sent) {
-                failed(1, false, &why);
-            }
-            (sent, 1)
-        }
-        // Unanswered at its attempt's time: kept, and a second sent beside
-        // it while the window lasts.
-        Err(_) => {
-            failed(1, true, LIST_ATTEMPT_TIMED_OUT);
-            let second = send();
-            tokio::pin!(second);
-            let window = tokio::time::sleep(left());
-            tokio::pin!(window);
-            let (mut first_over, mut second_over) = (false, false);
-            let mut last: Option<R> = None;
-            loop {
-                if first_over && second_over {
-                    break (last.unwrap_or_else(&timed_out), 2);
-                }
-                let (attempt, sent) = tokio::select! {
-                    sent = &mut first, if !first_over => {
-                        first_over = true;
-                        (1, sent)
-                    }
-                    sent = &mut second, if !second_over => {
-                        second_over = true;
-                        (2, sent)
-                    }
-                    () = &mut window => {
-                        for (attempt, over) in [(1, first_over), (2, second_over)] {
-                            if !over {
-                                failed(attempt, false, LIST_ATTEMPT_TIMED_OUT);
-                            }
-                        }
-                        break (last.unwrap_or_else(&timed_out), 2);
-                    }
-                };
-                // The first answer is taken; the other attempt is dropped
+        tokio::select! {
+            biased;
+            Some((attempt, sent)) = sending.next() => {
+                // The first answer is taken; any other attempt is dropped
                 // (its connection with it).
-                match error(&sent) {
-                    None => break (sent, 2),
-                    Some(why) => failed(attempt, false, &why),
+                let Some(why) = error(&sent) else { return (sent, sends) };
+                under_way.retain(|one| *one != attempt);
+                more = more && crate::remote_mcp::PostFailure::of(&why).retryable() && may_send_again();
+                // An older one's failure leaves the newest to go on.
+                let newest = attempt == sends;
+                if newest {
+                    more = more && left() > pause;
+                }
+                failed(attempt, newest && more, &why);
+                if newest && more {
+                    next.as_mut().reset(tokio::time::Instant::now() + pause);
+                    pause *= 3;
+                }
+                if under_way.is_empty() && !more {
+                    return (sent, sends);
                 }
                 last = Some(sent);
+            }
+            () = &mut over => {
+                for attempt in under_way {
+                    failed(attempt, false, LIST_ATTEMPT_TIMED_OUT);
+                }
+                return (last.unwrap_or_else(timed_out), sends);
+            }
+            () = &mut next, if more => {
+                // Waiting on its owner: never another beside it.
+                more = may_send_again();
+                due = more;
+                if due && under_way.contains(&sends) {
+                    failed(sends, true, LIST_ATTEMPT_TIMED_OUT);
+                }
             }
         }
     }
@@ -12576,6 +12609,8 @@ mod tests {
         Hang,
         /// Answers `200` at once with this result, under the message's own id.
         Echo(serde_json::Value),
+        /// Opens a session of this id after a while, as [`served`] says.
+        Open(Duration, &'static str),
         /// Answers `200` after a while with an event stream: its body.
         Stream(Duration, String),
         /// Says it was reached, waits to be let go on, then answers as
@@ -12594,11 +12629,18 @@ mod tests {
         ids: Mutex<Vec<(String, serde_json::Value)>>,
         /// Each message's `x-split-writes` header ([`split`]), by method.
         split: Mutex<Vec<(String, Option<String>)>>,
+        /// Each message's `authorization` header, by method (a renewal at
+        /// the token endpoint has none: `""`).
+        bearers: Mutex<Vec<(String, Option<String>)>>,
     }
 
     impl Flaky {
         fn headers(&self, method: &str) -> Vec<Option<String>> {
             self.split.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, sent)| sent.clone()).collect()
+        }
+
+        fn bearers(&self, method: &str) -> Vec<Option<String>> {
+            self.bearers.lock().unwrap().iter().filter(|(m, _)| m == method).map(|(_, sent)| sent.clone()).collect()
         }
 
         fn then(&self, method: &str, step: Step) {
@@ -12641,6 +12683,7 @@ mod tests {
             self.started.lock().unwrap().push((method.clone(), Instant::now()));
             self.ids.lock().unwrap().push((method.clone(), said["id"].clone()));
             self.split.lock().unwrap().push((method.clone(), request.header("x-split-writes").map(str::to_owned)));
+            self.bearers.lock().unwrap().push((method.clone(), request.header("authorization").map(str::to_owned)));
             let step = self.steps.lock().unwrap().get_mut(&method).and_then(VecDeque::pop_front);
             let out = match step {
                 Some(Step::Answer(after, status, body)) => {
@@ -12658,6 +12701,11 @@ mod tests {
                 Some(Step::Echo(result)) => {
                     let body = serde_json::json!({ "jsonrpc": "2.0", "id": said["id"].clone(), "result": result }).to_string();
                     Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into())], body: body.into_bytes() })
+                }
+                Some(Step::Open(after, session)) => {
+                    tokio::time::sleep(after).await;
+                    let body = serde_json::json!({ "jsonrpc": "2.0", "id": said["id"].clone(), "result": served("initialize") }).to_string();
+                    Ok(crate::remote_mcp::HttpResponse { status: 200, headers: vec![("content-type".into(), "application/json".into()), ("mcp-session-id".into(), session.into())], body: body.into_bytes() })
                 }
                 Some(Step::Stream(after, body)) => {
                     tokio::time::sleep(after).await;
@@ -12859,6 +12907,280 @@ mod tests {
         assert!(took >= Duration::from_millis(550) && took < window - Duration::from_millis(100), "at the last failure, before the window: {took:?}");
         assert_eq!(server.started("tools/list").len(), 4, "never a third");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// [`flaky`], its session not opened yet; signed in where `signs_in`.
+    async fn unopened(name: &str, signs_in: bool) -> (std::path::PathBuf, Arc<McpHub>, Arc<Flaky>, RemotePlan, SessionKey, NodeId, tokio::sync::mpsc::Receiver<crate::outbox::Out>) {
+        let (dir, hub, server, mut plan, key, node, sent) = flaky(name).await;
+        plan.auth.signs_in = signs_in;
+        if signs_in {
+            RemoteMcpTokenStore::new(hub.keys.clone()).save(&plan.token_key, &signed_in("at-1-0123456789"), now_ms()).unwrap();
+        }
+        fresh_session(&hub, &key, &plan, &node);
+        (dir, hub, server, plan, key, node, sent)
+    }
+
+    /// The session kept for `key`: its server's id for it, and its protocol.
+    fn kept_session(hub: &McpHub, key: &SessionKey) -> (Option<String>, Option<String>) {
+        hub.state().remote.get(key).map(|bound| (bound.mcp_session.clone(), bound.protocol.clone())).expect("open")
+    }
+
+    fn a_session(id: &str) -> (Option<String>, Option<String>) {
+        (Some(id.to_owned()), Some("2025-06-18".to_owned()))
+    }
+
+    const BROKE_OFF: &str = "https://mcp.example.com/mcp broke off its answer";
+
+    /// itm_01MAYPPHDBACKA9PYTBYMDRPKJ: a session's `initialize` that fails
+    /// in passing is sent again, up to twice, each after a longer pause, and
+    /// the session of the attempt that is answered is the one kept: a
+    /// server's brief blip never costs a harness its tools.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_opening_that_fails_in_passing_is_sent_again() {
+        let (dir, hub, server, plan, key, node, _sent) = unopened("mcp-proxy-open-retry", false).await;
+        let status = |status: u16| Step::Answer(Duration::ZERO, status, String::new());
+        let failures = [status(502), status(503), status(504), status(429), Step::Fail("https://mcp.example.com/mcp could not be reached"), Step::Fail("TLS to https://mcp.example.com/mcp failed"), Step::Fail(BROKE_OFF)];
+        for (n, failure) in failures.into_iter().enumerate() {
+            fresh_session(&hub, &key, &plan, &node);
+            let before = server.started("initialize").len();
+            server.then("initialize", failure);
+            server.then("initialize", Step::Open(Duration::ZERO, "srv-new"));
+            let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+            let Exchanged::Answer(opened) = got else { panic!("{n}: {got:?}") };
+            assert_eq!((&opened["id"], &opened["result"]["serverInfo"]["name"]), (&serde_json::json!(1), &serde_json::json!("logs")), "{n}");
+            assert_eq!(server.started("initialize").len() - before, 2, "{n}: sent once more");
+            assert_eq!(kept_session(&hub, &key), a_session("srv-new"), "{n}");
+        }
+
+        // Twice in a row: a third, after a longer pause (30 ms, then 90).
+        fresh_session(&hub, &key, &plan, &node);
+        let before = server.started("initialize").len();
+        server.then("initialize", status(502));
+        server.then("initialize", Step::Fail(BROKE_OFF));
+        server.then("initialize", Step::Open(Duration::ZERO, "srv-third"));
+        assert!(matches!(hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await, Exchanged::Answer(_)));
+        let at = server.started("initialize")[before..].to_vec();
+        assert_eq!(at.len(), 3);
+        assert!(at[1] - at[0] >= Duration::from_millis(30) && at[2] - at[1] >= Duration::from_millis(90), "{at:?}");
+        assert_eq!(kept_session(&hub, &key), a_session("srv-third"));
+
+        // Three times: refused, never a fourth, and no session kept.
+        fresh_session(&hub, &key, &plan, &node);
+        let before = server.started("initialize").len();
+        for _ in 0..3 {
+            server.then("initialize", status(503));
+        }
+        server.then("initialize", Step::Open(Duration::ZERO, "srv-fourth"));
+        let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+        assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{got:?}");
+        assert_eq!(server.started("initialize").len() - before, 3, "never a fourth");
+        assert_eq!(kept_session(&hub, &key), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An `initialize` refused for good is never sent again; one refused for
+    /// its version goes on at once to `server/discover`, itself sent again
+    /// where it fails in passing (each attempt under an id of its own), and
+    /// never where it is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_opening_refused_for_good_is_sent_once_and_its_discovery_is_tried_again() {
+        let (dir, hub, server, plan, key, node, _sent) = unopened("mcp-proxy-open-refused", false).await;
+        let status = |status: u16| Step::Answer(Duration::ZERO, status, String::new());
+        for (n, refusal) in [status(400), status(403), Step::Fail("https://mcp.example.com/mcp answered with neither JSON nor an event stream"), Step::Fail("not a public address")].into_iter().enumerate() {
+            server.steps.lock().unwrap().clear();
+            server.then("initialize", refusal);
+            server.then("initialize", Step::Open(Duration::ZERO, "srv-never"));
+            let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+            assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{n}: {got:?}");
+            assert_eq!(server.started("initialize").len(), n + 1, "{n}: sent once");
+        }
+        assert!(server.started("server/discover").is_empty());
+
+        let unspoken = || Step::Answer(Duration::ZERO, 400, serde_json::json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32022, "message": "no", "data": { "supported": ["2026-07-28"] } } }).to_string());
+        let discovered = || Step::Echo(serde_json::json!({ "supportedVersions": ["2026-07-28"], "capabilities": { "tools": {} }, "resultType": "complete", "_meta": { crate::remote_mcp::META_SERVER_INFO: { "name": "modern", "version": "1" } } }));
+        // Failing in passing, then stalled past its attempt's time.
+        for (n, failures) in [vec![status(503)], vec![Step::Fail(BROKE_OFF), status(502)], vec![Step::Hang]].into_iter().enumerate() {
+            server.steps.lock().unwrap().clear();
+            fresh_session(&hub, &key, &plan, &node);
+            let (opens, asks, most) = (server.started("initialize").len(), server.started("server/discover").len(), failures.len() + 1);
+            server.then("initialize", unspoken());
+            for failure in failures {
+                server.then("server/discover", failure);
+            }
+            server.then("server/discover", discovered());
+            let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+            let Exchanged::Answer(opened) = got else { panic!("{n}: {got:?}") };
+            assert_eq!(opened["result"]["serverInfo"]["name"], "modern", "{n}");
+            assert_eq!((server.started("initialize").len() - opens, server.started("server/discover").len() - asks), (1, most), "{n}");
+            assert!(hub.state().remote.get(&key).unwrap().era.stateless(), "{n}");
+        }
+        let ids: HashSet<String> = server.ids("server/discover").iter().map(Value::to_string).collect();
+        assert_eq!(ids.len(), server.started("server/discover").len(), "each attempt its own id");
+
+        // Refused for good: asked once.
+        server.steps.lock().unwrap().clear();
+        fresh_session(&hub, &key, &plan, &node);
+        let asks = server.started("server/discover").len();
+        server.then("initialize", unspoken());
+        server.then("server/discover", status(403));
+        server.then("server/discover", discovered());
+        let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+        assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{got:?}");
+        assert_eq!(server.started("server/discover").len() - asks, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An `initialize` (or its `server/discover`) answered `401` is never
+    /// sent again under the token refused: that is renewed once, and what is
+    /// then sent under the new one is sent again where it fails in passing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_opening_refused_its_token_is_renewed_once_then_tried_again() {
+        let status = |status: u16| Step::Answer(Duration::ZERO, status, String::new());
+        let renewal = || Step::Answer(Duration::ZERO, 200, serde_json::json!({ "access_token": "at-2-0123456789", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "rt-2" }).to_string());
+        let under = |tokens: &[u8]| tokens.iter().map(|n| Some(format!("Bearer at-{n}-0123456789"))).collect::<Vec<_>>();
+
+        let (dir, hub, server, plan, key, node, _sent) = unopened("mcp-proxy-open-renewed", true).await;
+        server.then("initialize", status(401));
+        server.then("", renewal());
+        server.then("initialize", status(503));
+        server.then("initialize", Step::Open(Duration::ZERO, "srv-renewed"));
+        let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+        assert!(matches!(got, Exchanged::Answer(_)), "{got:?}");
+        assert_eq!(server.bearers("initialize"), under(&[1, 2, 2]));
+        assert_eq!(server.started("").len(), 1, "renewed once");
+        assert_eq!(kept_session(&hub, &key), a_session("srv-renewed"));
+
+        // Refused the renewed one too: signed out, never sent again.
+        fresh_session(&hub, &key, &plan, &node);
+        server.then("initialize", status(401));
+        server.then("", Step::Answer(Duration::ZERO, 200, serde_json::json!({ "access_token": "at-3-0123456789", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "rt-3" }).to_string()));
+        server.then("initialize", status(401));
+        server.then("initialize", Step::Open(Duration::ZERO, "srv-never"));
+        let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+        assert!(matches!(got, Exchanged::Refused((MCP_ACCESS_DENIED, SIGNED_OUT))), "{got:?}");
+        assert_eq!(server.bearers("initialize")[3..], under(&[2, 3]));
+        assert_eq!(server.started("").len(), 2);
+
+        // A renewal that fails in passing is never itself sent again.
+        server.steps.lock().unwrap().clear();
+        fresh_session(&hub, &key, &plan, &node);
+        server.then("initialize", status(401));
+        server.then("", status(503));
+        server.then("", renewal());
+        let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+        assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{got:?}");
+        assert_eq!((server.started("initialize").len(), server.started("").len()), (6, 3));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // The same of the discovery.
+        let (dir, hub, server, plan, key, node, _sent) = unopened("mcp-proxy-discover-renewed", true).await;
+        server.then("initialize", Step::Answer(Duration::ZERO, 400, serde_json::json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32022, "message": "no" } }).to_string()));
+        server.then("server/discover", status(401));
+        server.then("", renewal());
+        server.then("server/discover", Step::Fail(BROKE_OFF));
+        server.then("server/discover", Step::Echo(serde_json::json!({ "supportedVersions": ["2026-07-28"], "capabilities": {} })));
+        let got = hub.remote_exchange(&key, &plan, &open_with("2025-06-18"), &node).await;
+        assert!(matches!(got, Exchanged::Answer(_)), "{got:?}");
+        assert_eq!((server.bearers("initialize"), server.bearers("server/discover")), (under(&[1]), under(&[1, 2, 2])));
+        assert_eq!(server.started("").len(), 1, "renewed once");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An `initialize` that stalls past its attempt's time is kept while
+    /// another goes beside it, within its own time: the first answered is
+    /// the session, whichever it is, and none is waited on past that time.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_opening_is_hedged_within_its_time() {
+        // By default: half of an `initialize`'s 15 s each.
+        let within = Duration::from_millis(pill_proto::MCP_PROXY_INIT_TIMEOUT_MS);
+        let hedge = Hedge::to_open(REMOTE_LIST_ATTEMPT_TIMEOUT, Instant::now() + within);
+        assert!(hedge.attempt_time <= within / 2 && hedge.attempt_time > within / 2 - Duration::from_millis(500), "{hedge:?}");
+        assert_eq!((hedge.backoff, hedge.most), (REMOTE_LIST_RETRY_BACKOFF, 3));
+
+        let (dir, hub, server, plan, key, node, _sent) = unopened("mcp-proxy-open-hedge", false).await;
+        let opening = open_with("2025-06-18");
+        let open = || hub.remote_exchange(&key, &plan, &opening, &node);
+        // Held to half its time (2 s of 4), however long a list's attempt is.
+        hub.call_budget_ms.store(4_000, Ordering::Relaxed);
+        hub.set_remote_list_attempt_timeout(Duration::from_secs(60));
+        server.then("initialize", Step::Hang);
+        server.then("initialize", Step::Open(Duration::ZERO, "srv-second"));
+        let at = Instant::now();
+        assert!(matches!(open().await, Exchanged::Answer(_)));
+        let took = at.elapsed();
+        assert!(took >= Duration::from_millis(1_900) && took < Duration::from_millis(3_500), "{took:?}");
+        assert_eq!(server.started("initialize").len(), 2);
+        assert_eq!(kept_session(&hub, &key), a_session("srv-second"));
+
+        // Slow but healthy: the first's own answer, and its session.
+        fresh_session(&hub, &key, &plan, &node);
+        hub.set_remote_list_attempt_timeout(Duration::from_millis(500));
+        server.then("initialize", Step::Open(Duration::from_millis(800), "srv-slow"));
+        server.then("initialize", Step::Hang);
+        assert!(matches!(open().await, Exchanged::Answer(_)));
+        assert_eq!(server.started("initialize").len(), 4);
+        assert_eq!(kept_session(&hub, &key), a_session("srv-slow"));
+
+        // Stalled, and the one beside it failing in passing: a third.
+        fresh_session(&hub, &key, &plan, &node);
+        server.then("initialize", Step::Hang);
+        server.then("initialize", Step::Answer(Duration::ZERO, 503, String::new()));
+        server.then("initialize", Step::Open(Duration::ZERO, "srv-third"));
+        assert!(matches!(open().await, Exchanged::Answer(_)));
+        assert_eq!(server.started("initialize").len(), 7);
+        assert_eq!(kept_session(&hub, &key), a_session("srv-third"));
+
+        // Never answered: over at its own time.
+        fresh_session(&hub, &key, &plan, &node);
+        hub.call_budget_ms.store(1_500, Ordering::Relaxed);
+        for _ in 0..4 {
+            server.then("initialize", Step::Hang);
+        }
+        let at = Instant::now();
+        let got = open().await;
+        let took = at.elapsed();
+        assert!(matches!(got, Exchanged::Refused((MCP_HOST_OFFLINE, REMOTE_AWAY))), "{got:?}");
+        assert!(took >= Duration::from_millis(1_400) && took < Duration::from_millis(3_000), "{took:?}");
+        assert!(server.started("initialize").len() <= 10, "never more than three");
+        assert_eq!(kept_session(&hub, &key), (None, None));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Each failure of a message sent again is said once as it happens, with
+    /// its attempt and whether another goes for it; and once its server may
+    /// be asking its owner something, no other is sent, for a failure or for
+    /// a stall.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hedged_messages_failures_are_said_as_they_are() {
+        type Said = Result<&'static str, String>;
+        /// The attempts as they go (after how long, and what each comes to),
+        /// whether another may be sent: what it came to, and what was said.
+        async fn run(steps: Vec<(u64, Said)>, may: bool) -> (Said, u32, Vec<(u32, bool, &'static str)>) {
+            let steps = Mutex::new(VecDeque::from(steps));
+            let said = Mutex::new(Vec::new());
+            let hedge = Hedge { attempt_time: Duration::from_millis(300), backoff: Duration::from_millis(20), deadline: Instant::now() + Duration::from_millis(1_500), most: 3 };
+            let send = || {
+                let (after, sent) = steps.lock().unwrap().pop_front().expect("never sent more often");
+                async move {
+                    tokio::time::sleep(Duration::from_millis(after)).await;
+                    sent
+                }
+            };
+            let failed = |attempt: u32, retrying: bool, why: &str| said.lock().unwrap().push((attempt, retrying, crate::remote_mcp::PostFailure::of(why).kind()));
+            let (sent, sends) = hedged(hedge, send, |sent: &Said| sent.clone().err(), || Err(LIST_ATTEMPT_TIMED_OUT.to_owned()), failed, || may).await;
+            (sent, sends, said.into_inner().unwrap())
+        }
+        let status = |status: u16| Err(crate::remote_mcp::failure::answered("it", status));
+        let never = 60_000;
+
+        assert_eq!(run(vec![(0, status(502)), (0, status(429)), (0, status(503))], true).await, (status(503), 3, vec![(1, true, "http_5xx"), (2, true, "http_4xx"), (3, false, "http_5xx")]));
+        assert_eq!(run(vec![(0, status(502)), (0, status(403))], true).await, (status(403), 2, vec![(1, true, "http_5xx"), (2, false, "http_4xx")]));
+        assert_eq!(run(vec![(never, Ok("late")), (0, status(503)), (0, Ok("third"))], true).await, (Ok("third"), 3, vec![(1, true, "timeout"), (2, true, "http_5xx")]));
+        // An older one's failure sends none beside the newest under way.
+        assert_eq!(run(vec![(400, status(503)), (200, Ok("second"))], true).await, (Ok("second"), 2, vec![(1, true, "timeout"), (1, false, "http_5xx")]));
+        // Its owner may be being asked.
+        assert_eq!(run(vec![(0, status(503))], false).await, (status(503), 1, vec![(1, false, "http_5xx")]));
+        assert_eq!(run(vec![(600, Ok("first"))], false).await, (Ok("first"), 1, vec![]));
     }
 
     /// m3: a list whose server asks its owner something (an elicitation) in
