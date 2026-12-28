@@ -2856,10 +2856,27 @@ fn lazy_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
     Some((rank, 0))
 }
 
+/// `node::lazy_tools::TIERED_FILL_HEAD`, said again here.
+const TIERED_FILL_HEAD: [&str; 6] = ["wiki_write", "wiki_verify", "items_closed", "wiki_split", "wiki_archive", "wiki_asset_list"];
+
 /// How early `node::lazy_tools::note_rank` says it in an opening (said again
 /// here, as [`lazy_rank`] is): on a tiered list a Hive's check-in tools just
-/// before `HIVE_CHECK_IN_BEFORE`, in their order; any other as [`lazy_rank`].
+/// before `HIVE_CHECK_IN_BEFORE`, in their order; any other as [`lazy_rank`];
+/// and on a project's tiered list one that ranks none after all of those,
+/// [`TIERED_FILL_HEAD`] in its order and then the rest.
 fn lazy_note_rank(name: &str, tier: Core, tiered: bool) -> Option<(u8, usize, usize)> {
+    let last = pill_proto::command::HIVE_CHECK_IN_FIRST_REACHED.len();
+    lazy_ranked_alone(name, tier, tiered).or_else(|| {
+        (tiered && matches!(tier, Core::Hive | Core::Worker)).then(|| match TIERED_FILL_HEAD.iter().position(|head| *head == name) {
+            Some(at) => (6, 0, at),
+            None => (7, 0, last),
+        })
+    })
+}
+
+/// [`lazy_note_rank`] without the fill: none for a tool no list ranks.
+/// What an opening said before it, so what it may never evict.
+fn lazy_ranked_alone(name: &str, tier: Core, tiered: bool) -> Option<(u8, usize, usize)> {
     use pill_proto::command::{HIVE_CHECK_IN_BEFORE, HIVE_CHECK_IN_FIRST_REACHED, HIVE_FIRST_REACHED};
     if tier == Core::Hive && tiered {
         if let Some(at) = HIVE_CHECK_IN_FIRST_REACHED.iter().position(|declared| pill_hub::tools::tool_name(declared) == name) {
@@ -2889,6 +2906,11 @@ fn lazy_tier(in_project: bool, list: &[ToolSpec]) -> Core {
 /// one the tier's opening leaves lazy (`pill_proto::command::note_lazy`).
 /// The names said, in that order, and the bytes they take.
 fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
+    lazy_opening_by(list, tier, lazy_note_rank)
+}
+
+/// [`lazy_opening`], each tool ranked by `rank`.
+fn lazy_opening_by(list: &[ToolSpec], tier: Core, rank: fn(&str, Core, bool) -> Option<(u8, usize, usize)>) -> (Vec<String>, usize) {
     let stays_lazy: Vec<String> = pill_proto::command::note_lazy(tier).iter().map(|name| pill_hub::tools::tool_name(name)).collect();
     let tiered = list.iter().any(|tool| tool.name == TOOL_FIND);
     let mut ranked = Vec::new();
@@ -2896,7 +2918,7 @@ fn lazy_opening(list: &[ToolSpec], tier: Core) -> (Vec<String>, usize) {
         if stays_lazy.contains(&tool.name) {
             continue;
         }
-        let Some(rank) = lazy_note_rank(&tool.name, tier, tiered) else { continue };
+        let Some(rank) = rank(&tool.name, tier, tiered) else { continue };
         let size = lazy_said(tool, tier);
         if size <= LAZY_PER_TOOL_MAX {
             ranked.push((rank, size, at, tool.name.as_str()));
@@ -3014,8 +3036,11 @@ fn lazy_first_reached_fit_the_opening() {
 /// integration or in a cloud sandbox. On the full surface, where every Hive
 /// is listed them, they stay lazy.
 ///
-/// 426 B are left (15,958 B said). Growth past that in any schema said evicts `item_file`,
-/// the last taken, and fails here: trim on purpose, never bump a constant.
+/// What room is left (428 B after 15,956 B) goes to its smallest unranked
+/// tools (`node::lazy_tools::note_rank`): `integration_catalog` where listed,
+/// and `hold_release`; `integration_exec` stays lazy. Growth in a schema said
+/// drops those first, then `item_file`, the last ranked one, and fails here:
+/// trim on purpose, never bump a constant.
 #[test]
 fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
     use pill_proto::command::{HIVE_CHECK_IN_BEFORE, HIVE_CHECK_IN_FIRST_REACHED, HIVE_FIRST_REACHED, HIVE_NOTE_LAZY};
@@ -3036,6 +3061,7 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
     let before = wanted.iter().position(|name| *name == pill_hub::tools::tool_name(HIVE_CHECK_IN_BEFORE)).unwrap();
     wanted.splice(before..before, trio.iter().cloned());
 
+    let (alone, with_cli): (&[&str], &[&str]) = (&["hold_release"], &["integration_catalog", "hold_release"]);
     for (kind, promoted, runs_a_cli) in [
         ("check-in", CHECK_IN_LISTED.to_vec(), false),
         ("check-in with a CLI integration", [CHECK_IN_LISTED, CLI_INTEGRATIONS_LISTED].concat(), true),
@@ -3049,6 +3075,8 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
         }
         let (said, used) = lazy_opening(&list, Core::Hive);
         eprintln!("LAZY {kind}: {} tools, {used} B of {LAZY_BUDGET}: {}", said.len(), said.join(", "));
+        let fill = if runs_a_cli { with_cli } else { alone };
+        let wanted: Vec<&str> = wanted.iter().map(String::as_str).chain(fill.iter().copied()).collect();
         assert_eq!(said, wanted, "{kind}: {used} B");
         assert!(used <= LAZY_BUDGET, "{kind}: {used}");
         for name in &trio {
@@ -3061,6 +3089,81 @@ fn a_check_ins_opening_says_its_ledger_state_and_hand_over_whole() {
     assert!(trio.iter().all(|name| full.iter().any(|tool| tool.name == *name)), "every Hive holds them there");
     let (said, _) = lazy_opening(&full, Core::Hive);
     assert!(!said.iter().any(|name| trio.contains(name)), "{said:?}");
+}
+
+/// Hill-Climb 26A+27: a project's tiered opening fills the room its ranked
+/// tools leave with the others it is listed (`node::lazy_tools::note_rank`),
+/// in the hub's own schemas: every ranked one is said first and as before, so
+/// none is ever evicted. A wiki review is told the wiki's writes it used to
+/// read schema files for; a Hive and a worker that may run a command-line
+/// integration, the two tools that run one. A Hive or a worker listed its
+/// core alone has nothing to fill with, and is told what it was.
+#[test]
+fn a_tiered_project_opening_fills_its_spare_room_and_evicts_nothing() {
+    let hive = AssistantCaller::Hive;
+    let worker = AssistantCaller::Worker { drafts_outward: false };
+    let writer = AssistantCaller::Worker { drafts_outward: true };
+    let with = |caller: &AssistantCaller, promoted: &[&[&'static str]]| {
+        let promoted = promoted.concat();
+        let omitted = if promoted.contains(&CLI_INTEGRATIONS_LISTED[0]) { cli_omitted(caller, false) } else { &[] };
+        listed_for_as(held_to(every_tool(), caller), caller, ToolSurface::Tiered, &Listing { promoted, omitted, ..Listing::default() })
+    };
+    let review = |in_sandbox: bool| {
+        let mut held = held_to(every_tool(), &hive);
+        held.retain(|tool| !WIKI_REVIEW_HELD.contains(&tool.name.as_str()));
+        listed_for_as(held, &hive, ToolSurface::Tiered, &Listing::wiki_review(in_sandbox))
+    };
+    // What each says beyond its ranked tools, in order (none: only that it
+    // evicts nothing, as which of the owner's file tools fit moves with
+    // every schema).
+    type Case = (&'static str, Core, Vec<ToolSpec>, Option<&'static [&'static str]>);
+    let cases: Vec<Case> = vec![
+        ("hive", Core::Hive, with(&hive, &[]), Some(&[])),
+        ("worker", Core::Worker, with(&worker, &[]), Some(&[])),
+        ("writer", Core::Worker, with(&writer, &[]), Some(&[])),
+        ("hive with a CLI integration", Core::Hive, with(&hive, &[CLI_INTEGRATIONS_LISTED]), Some(CLI_INTEGRATIONS_LISTED)),
+        ("worker with a CLI integration", Core::Worker, with(&worker, &[CLI_INTEGRATIONS_LISTED]), Some(CLI_INTEGRATIONS_LISTED)),
+        // Its channel tools leave no room for `integration_exec`.
+        ("writer with a CLI integration", Core::Worker, with(&writer, &[CLI_INTEGRATIONS_LISTED]), Some(&CLI_INTEGRATIONS_LISTED[..1])),
+        ("hive in a cloud sandbox", Core::Hive, with(&hive, &[SANDBOX_FILES_LISTED]), None),
+        ("worker in a cloud sandbox", Core::Worker, with(&worker, &[SANDBOX_FILES_LISTED]), None),
+        ("worker in a cloud sandbox with a CLI integration", Core::Worker, with(&worker, &[SANDBOX_FILES_LISTED, CLI_INTEGRATIONS_LISTED]), None),
+        ("wiki review", Core::Worker, review(false), None),
+        ("wiki review in a cloud sandbox", Core::Worker, review(true), None),
+    ];
+    for (kind, tier, list, wanted) in cases {
+        assert_eq!(lazy_tier(true, &list), tier, "{kind}");
+        let (before, was) = lazy_opening_by(&list, tier, lazy_ranked_alone);
+        let (said, used) = lazy_opening(&list, tier);
+        let fill = said.strip_prefix(before.as_slice()).unwrap_or_else(|| panic!("{kind}: a ranked tool is evicted or moved: {before:?} then {said:?}"));
+        eprintln!("LAZY-FILL {kind}: {} tools in {was} B, then {} in {used} B of {LAZY_BUDGET}: {}", before.len(), said.len(), fill.join(", "));
+        assert!(used <= LAZY_BUDGET, "{kind}: {used}");
+        if let Some(wanted) = wanted {
+            assert_eq!(fill, wanted, "{kind}: {used} B");
+        }
+        if kind.starts_with("wiki review") {
+            // All of them, first and in their order; how many of the rest fit
+            // is left open, as few bytes are.
+            assert!(fill.starts_with(&TIERED_FILL_HEAD.map(str::to_owned)), "{kind}: {fill:?}");
+        }
+    }
+
+    // Home's, the owner's and every full surface's are as they were, with the
+    // two tools listed too.
+    for (kind, caller, _) in callers() {
+        let tier = match caller {
+            AssistantCaller::Hive => Core::Hive,
+            AssistantCaller::Worker { .. } => Core::Worker,
+            _ => Core::Home,
+        };
+        for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+            if tier != Core::Home && matches!(surface, ToolSurface::Tiered) {
+                continue;
+            }
+            let list = listed_for_with(held_to(every_tool(), &caller), &caller, surface, CLI_INTEGRATIONS_LISTED);
+            assert_eq!(lazy_opening(&list, tier), lazy_opening_by(&list, tier, lazy_ranked_alone), "{kind} {surface:?}");
+        }
+    }
 }
 
 /// The tools a Hive coordinates by: its handoffs, merge posts and

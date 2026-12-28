@@ -187,9 +187,10 @@ pub fn tier(in_project: bool, tools: &[ToolSpec]) -> Core {
 /// every project is never told a project's core tools (its items, board
 /// and wiki): it has none, so only the flat-only ones and Home's follow.
 /// None for a tool none of them names: it stays lazy, as rarely reached
-/// for. Never a list of names kept here: the thread's own list and the
-/// record's declarations say it all, so a list on either surface is told
-/// the same first tools.
+/// for, but where a tiered opening has room to spare ([`note_rank`]). Never
+/// a list of names kept here: the thread's own list and the record's
+/// declarations say it all, so a list on either surface is told the same
+/// first tools.
 fn rank(name: &str, tier: Core) -> Option<(u8, usize)> {
     use pill_proto::command::{first_reached, COMMAND_CORE, FLAT_ONLY};
     use pill_proto::reads::READ_CORE;
@@ -226,6 +227,11 @@ fn pi_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
     }
 }
 
+/// What a tiered opening in a project says first of the tools [`rank`]
+/// names none of ([`note_rank`]), in this order: the ones a wiki review
+/// reaches for most, so growth elsewhere drops a rarer tool before them.
+const TIERED_FILL_HEAD: [&str; 6] = ["wiki_write", "wiki_verify", "items_closed", "wiki_split", "wiki_archive", "wiki_asset_list"];
+
 /// [`rank`] as an opening ranks a tool ([`note`]), never as Pi's bare tools
 /// are: on a tiered list (`tiered`: it holds `tool_find`) a Hive's check-in
 /// is told its own first tools
@@ -233,8 +239,16 @@ fn pi_rank(name: &str, tier: Core) -> Option<(u8, usize)> {
 /// `HIVE_CHECK_IN_BEFORE`, in their order. Only a check-in's tiered list
 /// holds them; a full one holds them for every Hive, so there they stay
 /// lazy. Every other tool keeps [`rank`]'s order.
+///
+/// A tool [`rank`] names none of fills what a tiered opening in a project
+/// leaves of [`BUDGET`], after every ranked one, so it never takes one's
+/// room: [`TIERED_FILL_HEAD`] in its order, then the rest, smallest first
+/// ([`note`]'s own order within a rank). A tiered list is short and picked
+/// for its thread, so whatever it holds is worth the spare room; a full one
+/// is the whole catalog, and Home's openings stay as they are.
 fn note_rank(name: &str, tier: Core, tiered: bool) -> Option<(u8, usize, usize)> {
     use pill_proto::command::{HIVE_CHECK_IN_BEFORE, HIVE_CHECK_IN_FIRST_REACHED, HIVE_FIRST_REACHED};
+    let last = HIVE_CHECK_IN_FIRST_REACHED.len();
     if tier == Core::Hive
         && tiered
         && let Some(at) = HIVE_CHECK_IN_FIRST_REACHED.iter().position(|declared| declared.replace('.', "_") == name)
@@ -242,7 +256,16 @@ fn note_rank(name: &str, tier: Core, tiered: bool) -> Option<(u8, usize, usize)>
         let before = HIVE_FIRST_REACHED.iter().position(|declared| *declared == HIVE_CHECK_IN_BEFORE).unwrap_or(HIVE_FIRST_REACHED.len());
         return Some((1, before, at));
     }
-    rank(name, tier).map(|(rank, at)| (rank, at, HIVE_CHECK_IN_FIRST_REACHED.len()))
+    if let Some((rank, at)) = rank(name, tier) {
+        return Some((rank, at, last));
+    }
+    if !(tiered && matches!(tier, Core::Hive | Core::Worker)) {
+        return None;
+    }
+    Some(match TIERED_FILL_HEAD.iter().position(|head| *head == name) {
+        Some(at) => (6, 0, at),
+        None => (7, 0, last),
+    })
 }
 
 /// A tool's input schema as an opening of a thread of `tier` says it, in
@@ -283,7 +306,7 @@ struct Candidate<'a> {
 /// [`BUDGET`], each as [`said_schema`] says it (a Hive's large one slim). Picked by
 /// [`note_rank`] and, among the core lists, smallest first, so a large schema
 /// never keeps several small everyday ones out; one over [`PER_TOOL_MAX`],
-/// [`rank`]ed none, or a Hive's in
+/// ranked none by [`note_rank`], or a Hive's in
 /// [`HIVE_NOTE_LAZY`](pill_proto::command::HIVE_NOTE_LAZY), stays lazy. Said in the order the server lists them.
 /// On the tiered surface (the list holds `tool_find`), `tool_find`'s index
 /// of the thread's other tools is said too, so the model knows what it may
@@ -692,7 +715,9 @@ mod tests {
             .map(|name| tool(name, json!({"type": "object", "description": "z".repeat(900)})))
             .collect();
         tools.iter_mut().find(|t| t.name == "threads_index").unwrap().input = json!({"type": "object", "description": "i".repeat(5_500)});
-        // Tools no core list holds: never said.
+        let ranked = note("antigravity", "pill", true, &tools).unwrap();
+        // Tools no core list holds: said only in the room those leave, and
+        // never on a full list.
         for n in 0..8 {
             tools.push(tool(&format!("wiki_write{n}"), json!({"type": "object", "description": "w".repeat(900)})));
         }
@@ -701,7 +726,12 @@ mod tests {
             assert!(said.contains(&format!("`{name}`")), "{name}: {said}");
         }
         assert!(said.find("`tool_find`").unwrap() < said.find("`board_post`").unwrap(), "{said}");
-        assert!(!said.contains("wiki_write"), "{said}");
+        let mut names = names_said(&said);
+        names.retain(|name| !name.starts_with("wiki_write"));
+        assert_eq!(names, names_said(&ranked), "none gives way to them");
+        assert!(names_said(&said).len() < tools.len(), "they do not all fit: {said}");
+        let full = note("antigravity", "pill", true, &tools[1..]).unwrap();
+        assert!(!full.contains("wiki_write"), "{full}");
         let schemas: usize = said.lines().filter_map(|line| line.split_once("`: ")).map(|(_, input)| input.len()).sum();
         assert!(schemas <= BUDGET, "{schemas}");
     }
@@ -1132,7 +1162,8 @@ mod tests {
     /// Hill-Climb 25A: a tiered Hive's check-in is told the schemas it read
     /// first, whole: its ledger, its state and an outcome handed over. They
     /// take the room `job_start` is given in any other Hive's opening, which
-    /// says everything else it did. 186 B are left at these sizes; the hub's
+    /// says everything else it did. The 186 B left at these sizes hold one of
+    /// its unranked tools, the smallest ([`note_rank`]); the hub's
     /// `a_check_ins_opening_says_its_ledger_state_and_hand_over_whole` weighs
     /// the schemas served now.
     #[test]
@@ -1145,12 +1176,12 @@ mod tests {
             let served = serde_json::to_string(&crate::tools::input_schema(tools.iter().find(|tool| tool.name == *name).unwrap())).unwrap();
             assert!(said.lines().any(|line| line == format!("- `{name}`: {served}")), "`{name}` is said whole: {said}");
         }
-        let mut wanted: Vec<&str> = HIVE_TIERED_SAID.iter().copied().filter(|name| *name != "job_start").chain(trio.iter().map(String::as_str)).collect();
+        let mut wanted: Vec<&str> = HIVE_TIERED_SAID.iter().copied().filter(|name| *name != "job_start").chain(trio.iter().map(String::as_str)).chain(["hold_release"]).collect();
         wanted.sort_unstable();
         let mut names = names_said(&said);
         names.sort_unstable();
         assert_eq!(names, wanted);
-        assert_eq!(schemas_said(&said), 16_198);
+        assert_eq!(schemas_said(&said), 16_198 + 118);
         assert!(schemas_said(&said) <= BUDGET);
 
         // In their order, just before `item_stuck`, after all before it.
@@ -1162,8 +1193,9 @@ mod tests {
 
     /// The check-in's ranks are its tiered opening's alone. An opening of any
     /// other Hive is, byte for byte, the schemas it said before them; one of
-    /// Home, a worker or a full-surface Hive says the same with the check-in's
-    /// tools listed as without.
+    /// Home or a full surface says the same with the check-in's tools listed as
+    /// without; a tiered worker's, never listed them, says all it did and only
+    /// fills the room left ([`note_rank`]).
     #[test]
     fn the_check_ins_ranks_change_no_other_opening() {
         let tools = live_tiered(Core::Hive);
@@ -1184,10 +1216,70 @@ mod tests {
             (Core::Home, "full", live_full(Core::Home)),
             (Core::Home, "tiered", live_tiered(Core::Home)),
             (Core::Worker, "full", live_full(Core::Worker)),
-            (Core::Worker, "tiered", live_tiered(Core::Worker)),
         ] {
             let in_project = tier != Core::Home;
             assert_eq!(note("antigravity", "pill", in_project, &with_check_in(tools.clone())), note("antigravity", "pill", in_project, &tools), "{tier:?} {surface}");
+        }
+        let worker = live_tiered(Core::Worker);
+        let (alone, beside) = (note("antigravity", "pill", true, &worker).unwrap(), note("antigravity", "pill", true, &with_check_in(worker)).unwrap());
+        told(&beside, &names_said(&alone));
+    }
+
+    /// Hill-Climb 26A+27: a tiered Hive or worker listed the two tools that
+    /// run a command-line integration is told both, in the room its ranked
+    /// tools leave, beside every one of them. The full surface and Home stay
+    /// as they were with the two listed.
+    #[test]
+    fn a_tiered_opening_in_a_project_is_told_the_unranked_tools_that_fit() {
+        // As the hub serves the two to a Hive, the larger of its listings.
+        let with_cli = |mut tools: Vec<ToolSpec>| {
+            tools.extend([tool("integration_catalog", padded(222)), tool("integration_exec", padded(1_144))]);
+            tools.sort_by_key(|tool| (!PI_HUB_META.contains(&tool.name.as_str()), tool.name.clone()));
+            tools
+        };
+        for tier in [Core::Hive, Core::Worker] {
+            let tools = live_tiered(tier);
+            let (before, after) = (note("antigravity", "pill", true, &tools).unwrap(), note("antigravity", "pill", true, &with_cli(tools)).unwrap());
+            let mut names = names_said(&after);
+            names.retain(|name| !name.starts_with("integration_"));
+            assert_eq!(names, names_said(&before), "{tier:?}: none evicted, none else added");
+            told(&after, &["integration_catalog", "integration_exec"]);
+            assert_eq!(schemas_said(&after), schemas_said(&before) + 222 + 1_144, "{tier:?}");
+        }
+        for (tier, tools) in [(Core::Home, live_tiered(Core::Home)), (Core::Home, live_full(Core::Home)), (Core::Hive, live_full(Core::Hive)), (Core::Worker, live_full(Core::Worker))] {
+            let in_project = tier != Core::Home;
+            assert_eq!(note("antigravity", "pill", in_project, &with_cli(tools.clone())), note("antigravity", "pill", in_project, &tools), "{tier:?}");
+            assert_eq!(pi_bare_tools(in_project, &with_cli(tools.clone())), pi_bare_tools(in_project, &tools), "{tier:?}: Pi");
+        }
+    }
+
+    /// The fill comes after every ranked tool: [`TIERED_FILL_HEAD`] in its
+    /// order, whatever its size, then the rest, smallest first; one that does
+    /// not fit is passed over. [`rank`] names none of them, so a full list and
+    /// Home leave them lazy.
+    #[test]
+    fn the_fill_says_the_wiki_reviews_tools_first_then_the_smallest() {
+        let find = ToolSpec { description: String::new(), ..tool("tool_find", padded(300)) };
+        let ranked = ["item_claim", "board_read", "wiki_read"].map(|name| tool(name, padded(4_900)));
+        // 1,384 B are left for these, listed smallest first.
+        let spare = [("recall_read", 100), ("wiki_verify", 200), ("hold_release", 400), ("wiki_write", 900)].map(|(name, bytes)| tool(name, padded(bytes)));
+        let list: Vec<ToolSpec> = std::iter::once(find).chain(spare).chain(ranked).collect();
+        assert_eq!(names_said(&note("antigravity", "pill", true, &list).unwrap()), ["tool_find", "recall_read", "wiki_verify", "wiki_write", "item_claim", "board_read", "wiki_read"]);
+        // Without `tool_find` it is no tiered list, and nothing is filled.
+        assert_eq!(names_said(&note("antigravity", "pill", true, &list[1..]).unwrap()), ["item_claim", "board_read", "wiki_read"]);
+
+        let last = pill_proto::command::HIVE_CHECK_IN_FIRST_REACHED.len();
+        for tier in [Core::Hive, Core::Worker] {
+            for (at, name) in TIERED_FILL_HEAD.iter().enumerate() {
+                assert_eq!(note_rank(name, tier, true), Some((6, 0, at)), "{tier:?} {name}");
+            }
+            assert_eq!(note_rank("integration_exec", tier, true), Some((7, 0, last)), "{tier:?}");
+        }
+        for name in TIERED_FILL_HEAD.iter().chain(&["integration_exec", "integration_catalog", "recall_read"]) {
+            assert_eq!(note_rank(name, Core::Home, true), None, "{name}");
+            for tier in [Core::Hive, Core::Worker, Core::Home] {
+                assert_eq!((rank(name, tier), note_rank(name, tier, false)), (None, None), "{tier:?} {name}");
+            }
         }
     }
 
