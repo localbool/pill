@@ -438,7 +438,20 @@ function oneAtATime(deadline) {
   };
 }
 
-/** Lists from Cloudflare: over its API with a token and account, and by the CLI without them or where the API lists nothing. */
+/** Runs `call`, adding how long it ran to `clock.ms`: null while nothing asked on that clock has run. */
+async function timed(clock, call) {
+  const started = performance.now();
+  try {
+    return await call();
+  } finally {
+    clock.ms = (clock.ms ?? 0) + performance.now() - started;
+  }
+}
+
+/**
+ * Lists from Cloudflare: over its API with a token and account, and by the CLI without them or where the API lists nothing.
+ * Each call's time goes on the `clock` it is given, without its wait for a turn.
+ */
 function cloudflare(ctx) {
   const { token, account } = ctx;
   const inTurn = oneAtATime(ctx.deadline);
@@ -449,11 +462,11 @@ function cloudflare(ctx) {
     if (!Array.isArray(result) || !result.length) throw new Error("Cloudflare's API lists nothing");
     return result;
   };
-  const byCli = async (args) => {
+  const byCli = async (args, clock) => {
     const answered = () => ctx.tries.push({ host: new URL(ctx.origins.cloudflare).hostname, error: null });
     let said;
     try {
-      said = await inTurn(() => ctx.runCf(["--profile", ctx.cfProfile, ...args], { timeout: ctx.timeoutMs, signal: ctx.deadline }));
+      said = await inTurn(() => timed(clock, () => ctx.runCf(["--profile", ctx.cfProfile, ...args], { timeout: ctx.timeoutMs, signal: ctx.deadline })));
     } catch (e) {
       if (cfAnswered(e.message)) answered();
       throw e;
@@ -462,42 +475,46 @@ function cloudflare(ctx) {
     answered();
     return answer;
   };
-  const list = async (path, args) => {
-    if (!token || !account) return byCli(args);
+  const list = async (path, args, clock) => {
+    if (!token || !account) return byCli(args, clock);
     let refused;
     try {
-      return await byApi(path);
+      return await timed(clock, () => byApi(path));
     } catch (e) {
       refused = e;
     }
     try {
-      return await byCli(args);
+      return await byCli(args, clock);
     } catch (e) {
       throw new Error(`${refused.message}; ${e.message}`);
     }
   };
   return {
     byCli,
-    deployments: (project) =>
-      list(`/pages/projects/${project}/deployments?env=production&per_page=25`, ["pages", "deployments", "list", "--project-name", project, "--env", "production", "--per-page", "25"]),
-    workers: (page) =>
-      list(`/workers/workers?per_page=100&page=${page}&order_by=name&order=asc`, ["workers", "list", "--per-page", "100", "--page", `${page}`, "--order-by", "name", "--order", "asc"]),
+    deployments: (project, clock) =>
+      list(`/pages/projects/${project}/deployments?env=production&per_page=25`, ["pages", "deployments", "list", "--project-name", project, "--env", "production", "--per-page", "25"], clock),
+    workers: (page, clock) =>
+      list(`/workers/workers?per_page=100&page=${page}&order_by=name&order=asc`, ["workers", "list", "--per-page", "100", "--page", `${page}`, "--order-by", "name", "--order", "asc"], clock),
   };
 }
 
-/** Runs `look(check)`; what it throws is Cloudflare not answering, which `access` tells once for all of them. */
-async function asked(name, refused, look) {
+const roundMs = ({ ms }) => (ms === null ? null : Math.round(ms));
+
+/**
+ * Runs `look(check, clock)`; what it throws is Cloudflare not answering, which `access` tells once for all of them. The
+ * check's latency is what its `clock` ran, one that checks share where they share the answer.
+ */
+async function asked(name, refused, look, clock = { ms: null }) {
   const check = new Check("cloudflare", name);
-  const started = performance.now();
   try {
-    await look(check);
+    await look(check, clock);
   } catch (e) {
     const reason = e instanceof SyntaxError ? "Cloudflare's answer is not JSON" : e.message;
     refused.push(`${name}: ${reason}`);
     check.anomalies = [];
     check.skip(reason, { expected: true });
   }
-  check.latency_ms = Math.round(performance.now() - started);
+  check.latency_ms = roundMs(clock);
   return check;
 }
 
@@ -514,11 +531,27 @@ function deployed(check, list) {
 async function cloudflareChecks(ctx, released) {
   const from = cloudflare(ctx);
   const refused = [];
-  const app = from.deployments("pill-app");
+  // Asked first, as `cf` runs one call at a time: the one P0 here is not to wait behind lists that hang.
+  const relay = asked("relay-worker", refused, async (c, clock) => {
+    let worker;
+    for (let page = 1; !worker && page <= 20; page++) {
+      const list = await from.workers(page, clock);
+      if (!Array.isArray(list) || (page === 1 && !list.length)) throw new Error("Cloudflare lists no Workers");
+      worker = list.find((w) => w.name === WORKER);
+      if (list.length < 100) break;
+    }
+    if (!worker) {
+      c.partial = true;
+      return c.fail("P0", "missing", `no Worker is named ${WORKER}`);
+    }
+    logging(c, worker);
+  });
+  const appClock = { ms: null };
+  const app = from.deployments("pill-app", appClock);
   const checks = await Promise.all([
     asked("pill-app-deploy", refused, async (c) => {
       deployed(c, newestFirst(await app, "pill-app deployments"));
-    }),
+    }, appClock),
     asked("pill-app-release", refused, async (c) => {
       const release = await released;
       if (!release) return c.skip("the stable release is not known", { expected: true });
@@ -529,24 +562,11 @@ async function cloudflareChecks(ctx, released) {
       const commit = live.deployment_trigger?.metadata?.commit_hash;
       c.detail = `v${release.version} ${release.commit.slice(0, 9)}`;
       if (commit !== release.commit) c.fail("P1", "drift", `app.pill.link is at ${String(commit).slice(0, 9)}, stable v${release.version} is ${release.commit.slice(0, 9)}`);
+    }, appClock),
+    asked("pill-secrets-deploy", refused, async (c, clock) => {
+      deployed(c, newestFirst(await from.deployments("pill-secrets", clock), "pill-secrets deployments"));
     }),
-    asked("pill-secrets-deploy", refused, async (c) => {
-      deployed(c, newestFirst(await from.deployments("pill-secrets"), "pill-secrets deployments"));
-    }),
-    asked("relay-worker", refused, async (c) => {
-      let worker;
-      for (let page = 1; !worker && page <= 20; page++) {
-        const list = await from.workers(page);
-        if (!Array.isArray(list) || (page === 1 && !list.length)) throw new Error("Cloudflare lists no Workers");
-        worker = list.find((w) => w.name === WORKER);
-        if (list.length < 100) break;
-      }
-      if (!worker) {
-        c.partial = true;
-        return c.fail("P0", "missing", `no Worker is named ${WORKER}`);
-      }
-      logging(c, worker);
-    }),
+    relay,
     usageCheck(ctx, from),
   ]);
   const access = new Check("cloudflare", "access");
@@ -606,11 +626,11 @@ async function usageCheck(ctx, from) {
 }
 
 /** The account whose usage `cf` is to read: the one named, else the only one it lists. Of several, none is guessed. */
-async function usageAccount(ctx, from) {
+async function usageAccount(ctx, from, clock) {
   if (ctx.account) return ctx.account;
   let listed;
   try {
-    listed = await from.byCli(["accounts", "list"]);
+    listed = await from.byCli(["accounts", "list"], clock);
   } catch (e) {
     throw new Error(`cf could not list accounts: ${e instanceof SyntaxError ? "its answer is not JSON" : e.message}`);
   }
@@ -622,17 +642,17 @@ async function usageAccount(ctx, from) {
 
 async function usageByCli(ctx, check, from) {
   const between = ["--time-since", new Date(ctx.now - DAY_MS).toISOString(), "--time-until", new Date(ctx.now).toISOString()];
-  const started = performance.now();
+  const clock = { ms: null };
   let account;
   const query = async (kind) => {
     // `cf` 1.0.0-rc.6 answers 422 without the account. 1.4.0 can do without, calls the flag deprecated, and still takes it.
-    const answer = await from.byCli(["sql", "query", USAGE_SQL[kind], "--scope-account", account, ...between]);
+    const answer = await from.byCli(["sql", "query", USAGE_SQL[kind], "--scope-account", account, ...between], clock);
     // This probe asks the relay itself, so a day with nothing in it was not read.
     if (!Array.isArray(answer?.data) || !answer.data.length) throw new Error("cf sql query answered no rows");
     return answer;
   };
   try {
-    account = await usageAccount(ctx, from);
+    account = await usageAccount(ctx, from, clock);
     const answers = await Promise.all([query("worker"), query("do")]);
     // Cut off at the limit: what is missing is not known to be well.
     check.partial = answers.some((answer) => Number(answer.rows_before_limit_at_least) > answer.data.length);
@@ -655,7 +675,7 @@ async function usageByCli(ctx, check, from) {
     // cf may say the account back, and which one it is is not for a log.
     check.skip(`usage could not be read: ${account ? reason.replaceAll(account, "[account]") : reason}`);
   }
-  check.latency_ms = Math.round(performance.now() - started);
+  check.latency_ms = roundMs(clock);
 }
 
 async function usageByApi(ctx, check) {
