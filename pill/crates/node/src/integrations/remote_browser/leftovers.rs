@@ -106,6 +106,8 @@ mod tests {
         there: RefCell<Vec<(i32, Look)>>,
         chain: RefCell<Option<Chain>>,
         lists: RefCell<i32>,
+        /// After how many lists it can no longer be listed, if ever.
+        lists_most: Option<i32>,
         ended: RefCell<Vec<i32>>,
     }
 
@@ -120,6 +122,9 @@ mod tests {
 
     impl Processes for Machine {
         fn list(&self) -> Option<Vec<i32>> {
+            if self.lists_most == Some(*self.lists.borrow()) {
+                return None;
+            }
             *self.lists.borrow_mut() += 1;
             let mut all: Vec<i32> = self.there.borrow().iter().map(|(pid, _)| *pid).collect();
             all.extend(self.chain.borrow().as_ref().map(|chain| chain.now));
@@ -152,16 +157,21 @@ mod tests {
         Machine { there: RefCell::new(there.to_vec()), chain: RefCell::new(chain), ..Machine::default() }
     }
 
-    const MOMENT: Duration = Duration::from_millis(30);
-
     /// One that starts another and is gone before it is asked after is never
     /// taken for none, whether what it leaves is gone or not yet waited for.
     #[test]
     fn what_is_gone_before_it_is_asked_after_is_not_taken_for_none() {
         for unwaited in [false, true] {
-            let machine = with(&[(10, Look::Another((1, 0)))], Some(Chain { now: 100, asked: 0, caught_at: u32::MAX, unwaited }));
-            assert!(!end(&machine, MOMENT), "it is still there");
-            assert!(machine.chain.borrow().as_ref().unwrap().asked > 3 && machine.ended.borrow().is_empty());
+            // However often it is looked for: so many times, not so long, as a
+            // machine with much to do may look only once or twice in a moment.
+            let fleeing = || with(&[(10, Look::Another((1, 0)))], Some(Chain { now: 100, asked: 0, caught_at: u32::MAX, unwaited }));
+            let machine = Machine { lists_most: Some(50), ..fleeing() };
+            assert!(!end(&machine, Duration::MAX), "it is still there");
+            assert!(machine.chain.borrow().as_ref().unwrap().asked == 50 && machine.ended.borrow().is_empty());
+            // And where its time is up first.
+            let machine = fleeing();
+            assert!(!end(&machine, Duration::ZERO), "it is still there");
+            assert!(machine.chain.borrow().as_ref().unwrap().asked == 1 && machine.ended.borrow().is_empty());
             // Caught in the end, it is ended, and then there is none.
             let machine = with(&[(10, Look::Another((1, 0)))], Some(Chain { now: 100, asked: 0, caught_at: 7, unwaited }));
             assert!(end(&machine, Duration::from_secs(10)));
@@ -195,6 +205,6 @@ mod tests {
             fn stop(&self, _pid: i32) {}
             fn end(&self, _pid: i32, _since: Since) {}
         }
-        assert!(!end(&Unlisted, MOMENT));
+        assert!(!end(&Unlisted, Duration::MAX));
     }
 }

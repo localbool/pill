@@ -11,6 +11,43 @@ thread_local! {
     pub(super) static LEFT_RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+/// How many tests may hold browsers at once. All of a program's tests share its
+/// [`rooms`], and one has two at most, one for each profile: together they stay
+/// below the [`ROOMS_MOST`] past which a call is refused.
+#[cfg(unix)]
+const HOLDING_MOST: usize = (ROOMS_MOST - 1) / 2;
+#[cfg(unix)]
+const _: () = assert!(HOLDING_MOST > 0, "or each waits for ever");
+
+/// One test's leave to hold browsers, until it is dropped.
+#[cfg(unix)]
+struct Leave;
+
+#[cfg(unix)]
+impl Leave {
+    fn taken() -> (&'static Mutex<usize>, &'static std::sync::Condvar) {
+        static TAKEN: (Mutex<usize>, std::sync::Condvar) = (Mutex::new(0), std::sync::Condvar::new());
+        (&TAKEN.0, &TAKEN.1)
+    }
+
+    /// Waits for one. Never asked for by a test that has one.
+    fn wait() -> Leave {
+        let (taken, given_back) = Self::taken();
+        let taken = taken.lock().unwrap_or_else(PoisonError::into_inner);
+        *given_back.wait_while(taken, |taken| *taken >= HOLDING_MOST).unwrap_or_else(PoisonError::into_inner) += 1;
+        Leave
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Leave {
+    fn drop(&mut self) {
+        let (taken, given_back) = Self::taken();
+        *taken.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+        given_back.notify_one();
+    }
+}
+
 /// A test's own folder, a node's data in it: used as the folder it is, and
 /// cleared as the test ends, whichever way. One that fails leaves no browser
 /// running for the next to find, nor any file but its own words.
@@ -20,12 +57,15 @@ struct Cleared {
     runner: Runner,
     /// What it made elsewhere.
     besides: Vec<PathBuf>,
+    /// Given back once its browsers are ended: a field goes after `drop`.
+    _leave: Leave,
 }
 
 #[cfg(unix)]
 impl Cleared {
+    /// Waits while as many tests as may hold browsers do ([`HOLDING_MOST`]).
     fn new(dir: PathBuf, runner: &Runner) -> Cleared {
-        Cleared { dir, runner: runner.clone(), besides: Vec::new() }
+        Cleared { dir, runner: runner.clone(), besides: Vec::new(), _leave: Leave::wait() }
     }
 }
 
@@ -504,9 +544,17 @@ def service(hidden, fleeing):
         alive.listen(1)
     # (Its own entry in /proc is this process's, not the one it forks.)
     fields = open("/proc/self/stat").read().rsplit(")", 1)[1].split()
+    # Out of its caller's group, which is ended as soon as the caller has
+    # returned: so the caller returns only once it is out.
+    out, still_in = os.pipe()
     if os.fork():
+        os.close(still_in)
+        os.read(out, 1)
+        os.close(out)
         return
     os.setsid()
+    os.close(out)
+    os.close(still_in)
     null = os.open("/dev/null", os.O_RDWR)
     for fd in (0, 1, 2):
         os.dup2(null, fd)
@@ -800,10 +848,11 @@ async fn live_what_takes_the_browser_over_reaches_nothing_of_this_machines() {
     let env = "AGENT_BROWSER_ARGS,AGENT_BROWSER_CONFIG,AGENT_BROWSER_DOWNLOAD_PATH,AGENT_BROWSER_EXECUTABLE_PATH,AGENT_BROWSER_IDLE_TIMEOUT_MS,AGENT_BROWSER_NO_VERSION_CHECK,AGENT_BROWSER_NO_XVFB,AGENT_BROWSER_PROXY,AGENT_BROWSER_PROXY_BYPASS,AGENT_BROWSER_SCREENSHOT_DIR,AGENT_BROWSER_SOCKET_DIR";
     assert_eq!(results["env"], env, "its own word for each, and no secret");
     assert!(!Path::new(results["home"]).starts_with(&profile), "{}", results["home"]);
-    host_tcp.set_nonblocking(true).unwrap();
+    let mut reached = first_lines(&host_tcp);
+    reached.retain(|line| !looks_for_servers(line));
     host_unix.set_nonblocking(true).unwrap();
     host_abstract.set_nonblocking(true).unwrap();
-    assert!(host_tcp.accept().is_err() && host_unix.accept().is_err() && host_abstract.accept().is_err(), "nothing of this machine's was ever reached");
+    assert!(reached.is_empty() && host_unix.accept().is_err() && host_abstract.accept().is_err(), "nothing of this machine's was ever reached: {reached:?}");
     assert!(!profile.join("planted").exists());
     let _ = victim.kill();
     let _ = victim.wait();
@@ -1259,6 +1308,32 @@ fn certificate_that_names(port: u16, dir: &Path) -> (Vec<u8>, String) {
     (std::fs::read(dir.join("own.der")).unwrap(), path)
 }
 
+/// macOS: forks, and says whether this is the one that goes on, out of its
+/// caller's group. That is ended as soon as the caller has returned: so the
+/// caller goes on only once the other is out.
+///
+/// # Safety
+///
+/// As fork(2): the one that goes on makes system calls alone.
+#[cfg(target_os = "macos")]
+unsafe fn goes_on() -> bool {
+    let mut out = [0; 2];
+    // SAFETY: system calls alone, with a buffer of its own.
+    unsafe {
+        assert_eq!(libc::pipe(out.as_mut_ptr()), 0);
+        if libc::fork() == 0 {
+            libc::setsid();
+            libc::close(out[0]);
+            libc::close(out[1]);
+            return true;
+        }
+        libc::close(out[1]);
+        libc::read(out[0], [0u8].as_mut_ptr().cast(), 1);
+        libc::close(out[0]);
+    }
+    false
+}
+
 /// macOS: stands in for Agent Browser where a test wants something of its left
 /// running: a listener in its sockets' folder, for a while.
 #[cfg(target_os = "macos")]
@@ -1268,11 +1343,9 @@ fn stands_in_and_stays() {
     let Some(sockets) = std::env::var_os("AGENT_BROWSER_SOCKET_DIR") else { return };
     let listener = std::os::unix::net::UnixListener::bind(Path::new(&sockets).join("stays.sock")).unwrap();
     std::fs::write("theirs.txt", "the other's").unwrap();
-    // SAFETY: fork(2); the one that stays makes system calls alone, and ends by
-    // itself.
+    // SAFETY: the one that stays makes system calls alone, and ends by itself.
     unsafe {
-        if libc::fork() == 0 {
-            libc::setsid();
+        if goes_on() {
             for fd in 0..3 {
                 libc::close(fd);
             }
@@ -1298,18 +1371,9 @@ fn stands_in_and_flees() {
         for fd in 0..3 {
             libc::dup2(nothing, fd);
         }
-        // Out of its caller's group, which is ended as soon as the caller has
-        // returned: so the caller returns only once it is out.
-        let mut out = [0; 2];
-        libc::pipe(out.as_mut_ptr());
-        if libc::fork() > 0 {
-            libc::close(out[1]);
-            libc::read(out[0], (&raw mut out).cast(), 1);
+        if !goes_on() {
             libc::_exit(0);
         }
-        libc::setsid();
-        libc::close(out[0]);
-        libc::close(out[1]);
         // (Not for ever, should the test that started it be stopped.)
         let stop = libc::time(std::ptr::null_mut()) + 10;
         while libc::time(std::ptr::null_mut()) < stop {
@@ -1527,16 +1591,16 @@ async fn live_what_takes_the_browser_over_reaches_nothing_on_a_mac() {
     // Each certificate names a path of its own, so that whoever else comes to
     // the port (see `looks_for_servers`) is not taken for what fetches it.
     let issuer = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let asked = |path: &str| {
-        let since = Instant::now();
+    // Whoever comes is answered until what asks is `over`, and it has three
+    // seconds to come from then on, however long the asking took.
+    let asked = |path: &str, over: &dyn Fn() -> bool| {
+        let (mut heard, mut since) = (false, None);
         loop {
             // Looked at before who waits is heard, so that all who came in time are.
-            let last = since.elapsed() >= Duration::from_secs(3);
-            if first_lines(&issuer).iter().any(|line| line.contains(path)) {
-                return true;
-            }
-            if last {
-                return false;
+            let waited = over().then(|| since.get_or_insert_with(Instant::now).elapsed());
+            heard |= first_lines(&issuer).iter().any(|line| line.contains(path));
+            if waited.is_some_and(|waited| heard || waited >= Duration::from_secs(3)) {
+                return heard;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -1548,8 +1612,9 @@ async fn live_what_takes_the_browser_over_reaches_nothing_on_a_mac() {
     // Answered while it asks: a host that let two fetches time out is asked for
     // nothing more for a minute, and the sandbox below would only seem to hold.
     let asking = std::thread::spawn(move || ask_whom_to_trust(&certificate));
-    assert!(asked(&path), "macOS's own service fetches what a certificate names");
+    let fetched = asked(&path, &|| asking.is_finished());
     asking.join().unwrap();
+    assert!(fetched, "macOS's own service fetches what a certificate names");
     let (certificate, path) = certificate_that_names(port, &made);
     let certificate: String = certificate.iter().map(|byte| format!("{byte:02x}")).collect();
     // Another profile's browser, held as this one is, and left running.
@@ -1583,7 +1648,7 @@ async fn live_what_takes_the_browser_over_reaches_nothing_on_a_mac() {
         other => panic!("{other:?}"),
     };
     let untouched = victim.try_wait().unwrap().is_none() && macos::marked(&theirs.mark) == [neighbour] && !beside.dirs.tmp.join("work/planted").exists();
-    let fetched = asked(&path);
+    let fetched = asked(&path, &|| true);
     let _ = (victim.kill(), victim.wait());
     let planted = PathBuf::from(format!("{}.planted", shared.display())).exists();
     for path in [&file, &shared, &socket] {
