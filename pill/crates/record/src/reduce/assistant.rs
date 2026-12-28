@@ -5031,7 +5031,7 @@ pub(crate) fn a2a_send(ctx: &mut Ctx, a: &A2aSend) -> R<Output> {
             words.push_str(", urgent");
         }
         if let Some(spend) = &a.spend {
-            words.push_str(&format!(", spend {} {:.2}{}", spend.currency, spend.amount as f64 / 100.0, spend.vendor.as_ref().map(|v| format!(" at {v}")).unwrap_or_default()));
+            words.push_str(&format!(", spend {} {}{}", spend.currency, pill_proto::currency::minor_decimal(spend.amount, &spend.currency), spend.vendor.as_ref().map(|v| format!(" at {v}")).unwrap_or_default()));
         }
         words.push_str(&format!(", message {}] {}", row.id, row.text));
         if to == A2aParty::Owner {

@@ -78,6 +78,15 @@ export function onAnswerTaken(ask: string, told: () => void): () => void {
   };
 }
 
+/** The screens showing the hub's record of an ask now, by its id: each told when a check asked here may have moved it. */
+const moved = new Map<string, Set<() => void>>();
+
+/** A check asked here (a denied spend looked at again in Link) may have changed what the record says of `ask`, which the copy
+ *  does not hold: a screen showing that record reads it again, what it shows staying meanwhile. */
+export function askMoved(ask: string): void {
+  for (const told of [...(moved.get(ask) ?? [])]) told();
+}
+
 /** The hub's record of an ask: `null` when there is none the member may see. */
 export function fetchAsk(id: string, how: Reading = "kept"): Promise<Row | null> {
   if (how === "kept") {
@@ -283,6 +292,11 @@ export function useAskRow(id: Accessor<string>): AskRow {
         load(k, "fresh", false);
       };
       const untold = onAnswerTaken(k, told);
+      const screens = moved.get(k) ?? new Set<() => void>();
+      const reread = () => {
+        if (current === k && !untrack(live) && !untrack(settling)) load(k, "fresh", true);
+      };
+      moved.set(k, screens.add(reread));
       const stop = the().watchRow("ask", k, (row, pending) => {
         if (current !== k) return;
         const opening = first;
@@ -341,6 +355,8 @@ export function useAskRow(id: Accessor<string>): AskRow {
         stop();
         stopReads();
         untold();
+        screens.delete(reread);
+        if (!screens.size && moved.get(k) === screens) moved.delete(k);
       };
     },
   );

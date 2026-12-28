@@ -1119,7 +1119,7 @@ fn part_said(part: &Part) -> String {
         PartSpec::Draft { recipient, text, .. } => format!("to {}: {}", recipient.trim(), text.trim()),
         PartSpec::SignOff { what, .. } => what.clone(),
         PartSpec::Spend { vendor, item, amount, currency, how_often, .. } => {
-            let cost = amount.map(|minor| format!("{}.{:02} {}", minor / 100, (minor % 100).abs(), currency.trim())).unwrap_or_default();
+            let cost = amount.map(|minor| format!("{} {}", pill_proto::currency::minor_decimal(minor, currency), currency.trim())).unwrap_or_default();
             joined(&[item.as_str(), vendor.as_str(), cost.as_str(), how_often.as_str()])
         }
         PartSpec::Choice { question, options, .. } => {

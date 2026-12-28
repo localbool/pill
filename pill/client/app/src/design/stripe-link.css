@@ -255,7 +255,7 @@
 .spa-amount {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 8px 12px;
 }
 .spa-amount > strong {
@@ -303,6 +303,9 @@
 }
 .spa-step-h > .ic {
   color: var(--u-text-2);
+}
+.spa-step-h > .slink-fault {
+  color: var(--u-fault);
 }
 .spa-step-m {
   margin: 0;

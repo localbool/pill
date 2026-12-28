@@ -84,6 +84,7 @@ pub mod client_hello;
 pub mod command;
 pub mod composer;
 pub mod cua;
+pub mod currency;
 pub mod deliverable;
 pub mod dictation;
 pub mod event;

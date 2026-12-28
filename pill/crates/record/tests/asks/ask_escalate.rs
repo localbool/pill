@@ -447,6 +447,42 @@ fn outside_projects_the_owners_assistant_hears_of_an_ask_passed_on_to_him() {
     assert!(waiting_told(&w, &assistant, &his.id).is_empty(), "{}", told_to(&w, &assistant));
 }
 
+/// The assistant is told a spend's amount with its currency's own decimals
+/// (ISO 4217), as the ask draws it: never a hundredth of a yen amount, nor
+/// ten times a dinar one.
+#[test]
+fn the_assistant_is_told_a_spend_in_its_currencys_own_decimals() {
+    let mut w = World::new();
+    imessage(&mut w);
+    let assistant = owners_assistant(&mut w, "hi");
+    let errands = helper(&mut w, &assistant, "Buy supplies");
+    for (amount, currency, said) in [(5_000, "JPY", " 5000 JPY"), (1_250, "KWD", " 1.250 KWD"), (1_000, "IQD", " 1.000 IQD"), (490_000, "HUF", " 4900.00 HUF"), (6_480, "eur", " 64.80 eur")] {
+        let part = serde_json::json!({ "id": "p1", "kind": "spend", "vendor": "Example Shop", "item": "Order 42", "amount": amount, "currency": currency, "how_often": "once" });
+        let asked = raised(&w.ok(World::agent(&errands), question_with(&errands, &format!("Buy it in {currency}?"), vec![part])));
+        if asked.for_hive.is_some() {
+            w.ok(World::agent(&assistant), escalate(&asked.id, None, "The owner pays."));
+        }
+        let told = told_to(&w, &assistant);
+        let line = told.lines().find(|line| line.contains("Example Shop") && line.contains(currency)).unwrap_or_else(|| panic!("{currency}: {told}"));
+        assert!(line.contains(said), "{currency}: {line}");
+    }
+    // A Stripe Link spend's, as the hub keeps them (`stripe_link.rs` reads
+    // the same rows): what its title and its card say.
+    let rows: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../proto/fixtures/link-spend-amounts.json")).unwrap();
+    for row in rows {
+        let (currency, said) = (row["currency"].as_str().unwrap(), row["said"].as_str().unwrap());
+        let vendor = format!("Link shop {currency}");
+        let part = serde_json::json!({ "id": "p1", "kind": "spend", "vendor": vendor, "item": "Order 43", "amount": row["minor"], "currency": currency, "how_often": "once" });
+        let asked = raised(&w.ok(World::agent(&errands), question_with(&errands, &format!("Pay {vendor}?"), vec![part])));
+        if asked.for_hive.is_some() {
+            w.ok(World::agent(&assistant), escalate(&asked.id, None, "The owner pays."));
+        }
+        let told = told_to(&w, &assistant);
+        let line = told.lines().find(|line| line.contains("Order 43") && line.contains(&vendor)).unwrap_or_else(|| panic!("{currency}: {told}"));
+        assert!(line.contains(&format!(" {said} {currency}")), "{currency}: {line}");
+    }
+}
+
 /// Outside any project, an archived thread at the top takes no new ask:
 /// its helper's asks go straight to the member (none stranded on it), and
 /// one naming the member passes through no archived thread either.

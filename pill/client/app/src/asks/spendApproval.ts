@@ -3,7 +3,7 @@
 // request and settles the part itself once Link says approved, denied, expired or cancelled (the asking thread wakes
 // then). Here, the pure reading of such a part: whether it is one, its facts, its status and its step-up. Pure.
 
-import { minorWords } from "./currency";
+import { currencyCode, minorWords } from "./currency";
 
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -95,7 +95,7 @@ export function readLinkSpend(spec: unknown): LinkSpend {
     vendor: clean(x.vendor),
     item: clean(x.item),
     amount,
-    currency: s(x.currency).trim().toUpperCase(),
+    currency: currencyCode(x.currency),
     howOften: clean(x.how_often, 40),
     approvalUrl: httpsOnly(x.approval_url),
     requestId: /^[A-Za-z0-9_][A-Za-z0-9_-]{0,127}$/.test(s(x.spend_request_id).trim()) ? s(x.spend_request_id).trim() : "",
@@ -133,6 +133,27 @@ export function statusWord(status: string): { word: string; fault: boolean } {
   return { word: w, fault: status === "denied" || status === "expired" || status === "failed" };
 }
 
+/** Why a yes from Link is none here, in the hub's own words (`stripe_link.rs`): its currency or its amount could not be read,
+ *  the member had said no and Link let it through all the same, or it was for another amount or currency than was asked. */
+export const HELD_KINDS: readonly string[] = ["currency_unreadable", "amount_unreadable", "not_cancelled", "terms_changed"];
+
+/** A yes from Link that is none here: nothing is left to approve or verify in Link, only to look at there. */
+export const heldYes = (x: Pick<LinkSpend, "status" | "next">): boolean => x.status === "requires_action" && HELD_KINDS.includes(x.next?.kind ?? "");
+
+/** The chip of a held yes: as an outside result Pill could not confirm reads anywhere (`outwardDraft.ts`). */
+export const HELD_WORD = "Not confirmed";
+
+/** The heading of a spend approved in Link, wherever it is drawn. */
+export const SPEND_PART_HEADING = "Approve this spend in Link";
+/** The same, once Link approved it and Pill could not take that as a yes. */
+export const HELD_PART_HEADING = "Check this spend in Link";
+/** A Link spend's heading, answered or not: a no to a held one never turns it back into something to approve. */
+export const spendHeading = (part: unknown): string => (heldYes(readLinkSpend(o(part).spec)) ? HELD_PART_HEADING : SPEND_PART_HEADING);
+
+/** What a check says it found, in passing. A step-up or a held yes is only "Checked": the hub's answer says the same status
+ *  for both, and the card says which. So is an ending the ask did not take (`settled` false): it still waits. */
+export const checkedWord = (status: string, done: boolean): string => (status && status !== "requires_action" && (done || !settled(status)) ? statusWord(status).word : "Checked");
+
 /** The step-ups Link names, in words a person reads. */
 const ACTIONS: Record<string, string> = {
   redirect_to_url: "Browser verification",
@@ -142,6 +163,7 @@ const ACTIONS: Record<string, string> = {
   use_stripe_sdk: "Card verification",
   three_d_secure: "Card verification",
   "3ds": "Card verification",
+  terms_changed: "Amount or currency changed",
 };
 
 /** Words that are acronyms, said as such in a step-up's name. */
@@ -175,11 +197,15 @@ export function countdown(expiresAt: number | null, now: number): string {
 /** How often, in words: `once`, `monthly`. */
 export const howOften = (v: string): string => (v ? v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, " ") : "");
 
-/** What a settled part's answer says: its final status, from the hub's note where it says one, else yes or no. */
+/** The endings that paid, or may yet: a yes. */
+const PAID = new Set(["approved", "completed", "settled"]);
+
+/** What an answered part says: how its request ended, where that is what was answered, else the answer itself. A no never reads
+ *  as approved, whatever Link said last. */
 export function answeredStatus(part: unknown, spec: LinkSpend): string {
-  if (spec.status && settled(spec.status)) return spec.status;
   const ans = o(o(part).answer);
   const v = s(o(ans.value).kind);
+  if (settled(spec.status) && (v === "no" ? !PAID.has(spec.status) : v !== "yes" || PAID.has(spec.status))) return spec.status;
   return v === "yes" ? "approved" : v === "no" ? "denied" : spec.status;
 }
 

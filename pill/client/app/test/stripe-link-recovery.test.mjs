@@ -1,0 +1,124 @@
+// A Link spend the member said no to, that Link let through all the same, in the real app on a real hub: its page still
+// opens it in Link and checks it again, and never takes a second answer. A check that fails says so on the page; one that
+// finds it not cancelled leaves it as it is; one that finds it cancelled is read from the hub's record at once, and the
+// two buttons go. Beside it, the thread's card of a held one: its chips and quiet buttons are told apart from the card.
+//
+// The hub's demo seat raises a Link ask and says no more of it, and no Link account is ever reached: the first check is
+// the hub's own (no machine keeps the account, so it is refused); what the later two say, and what the record then says of
+// the ask, is stood in on the sync worker's line.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { openApp } from "./browser.mjs";
+import { HUB, cmd, rows } from "./deliverables-seed.mjs";
+
+const J = JSON.stringify;
+const REQUEST = "lsrq_9RecoverExample";
+
+/** While `__link` is set, a check answers with it; once it says `over`, the record's ask holds no reason any more. */
+const LINK_STUB = `(() => {
+  const reads = new Set();
+  const Real = globalThis.Worker;
+  globalThis.__checks = [];
+  globalThis.__answers = 0;
+  globalThis.Worker = class extends Real {
+    constructor(...a) {
+      super(...a);
+      this.addEventListener("message", (ev) => {
+        const d = ev.data;
+        if (d?.op !== "reply" || !reads.delete(d.req) || !globalThis.__link?.over) return;
+        for (const row of d.value?.rows ?? []) for (const p of row.parts ?? []) {
+          if (p.spec?.spend_request_id !== ${J(REQUEST)}) continue;
+          p.spec.approval_status = "canceled";
+          delete p.spec.next_action;
+        }
+      });
+    }
+    postMessage(m, ...rest) {
+      if (m?.op === "get" && m.ask?.name === "record.rows") reads.add(m.req);
+      if (m?.op === "cmd" && m.name === "ask.answer") globalThis.__answers++;
+      if (m?.op === "cmd" && m.name === "integration.spend_check") {
+        globalThis.__checks.push(m.args);
+        const says = globalThis.__link;
+        if (says) {
+          const output = { kind: "integration_spend_checked", spend_request_id: ${J(REQUEST)}, approval_status: says.over ? "canceled" : "requires_action", settled: !!says.over };
+          setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data: { op: "answer", answer: { id: m.id, ok: true, rev: 0, output } } })), 50);
+          return;
+        }
+      }
+      return super.postMessage(m, ...rest);
+    }
+  };
+})();`;
+
+function raised(hub, thread, title, request, kind) {
+  const spec = { id: "spend", kind: "spend", vendor: "Corner Catering", item: "Lunch for ten", amount: 14000, currency: "usd", how_often: "once", integration_id: "stripe-link", approval_url: `https://app.link.com/spend-requests/${request}`, spend_request_id: request, approval_status: "requires_action", next_action: { kind, display_message: "Check the payment in Link." } };
+  execFileSync(HUB, ["cmd", "ask.raise", J({ thread, title, context: "This thread asked to pay with Stripe Link.", parts: [spec], blocking: false }), "--as-hub", "--data", hub], { stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+  const ask = rows(hub, "ask").find((a) => a.title === title);
+  assert.ok(ask, `${title} raised`);
+  return ask.id;
+}
+
+for (const [view, width, height] of [["desktop", 1440, 900], ["phone", 390, 844]]) {
+  test(`a denied spend Link did not cancel is looked at and checked again, never answered again (${view})`, { timeout: 240_000 }, async (t) => {
+    const app = await openApp({ width, height, plugins: true, signal: t.signal });
+    try {
+      const hub = app.hub;
+      const project = app.world.projects[0];
+      cmd(hub, "thread.create", { project, title: "Book the lunch" });
+      const thread = rows(hub, "thread").find((t) => t.title === "Book the lunch").id;
+      const denied = raised(hub, thread, "Pay 140.00 USD to Corner Catering", REQUEST, "not_cancelled");
+      raised(hub, thread, "Pay 140.00 USD to Corner Catering again", "lsrq_9HeldExample", "terms_changed");
+      cmd(hub, "ask.answer", { ask: denied, part: "spend", value: { kind: "no" }, through: "the app" });
+      assert.equal(rows(hub, "ask").find((a) => a.id === denied).state, "answered");
+
+      await app.send("Page.addScriptToEvaluateOnNewDocument", { source: LINK_STUB });
+      await app.send("Page.navigate", { url: "about:blank" });
+      await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/#/inbox/${denied}` });
+      const spa = `document.querySelector('.main.akv .spa[data-request-id="${REQUEST}"]')`;
+      const buttons = () => app.run(`[...(${spa}?.querySelectorAll('button') ?? [])].map((b) => [b.textContent.trim(), b.disabled])`);
+      const press = () => app.run(`(() => { const b = [...${spa}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Check status' && !b.disabled); b?.click(); return !!b; })()`);
+      const says = (words) => `[...document.querySelectorAll('.u-toast-card')].some((t) => t.textContent.includes(${J(words)}))`;
+      await app.until(`!!${spa}`, 30_000);
+      assert.deepEqual(await buttons(), [["Open in Link", false], ["Check status", false]], "to look and to check, and nothing to answer");
+      assert.match(await app.run(`${spa}.textContent`), /Denied.*Approved in Link.*Not cancelled.*Check the payment in Link\./s);
+      assert.ok(await app.run(`(() => { const [a, b] = [...${spa}.querySelectorAll('.spa-step-h .u-chip')].map((c) => getComputedStyle(c).color); return a !== b; })()`), "Not cancelled is the loud word");
+
+      // The hub's own answer: it cannot check it, and the page says so.
+      assert.ok(await press());
+      await app.until(`!!${spa}?.querySelector('.spa-why')?.textContent.trim()`, 30_000);
+      assert.deepEqual(await buttons(), [["Open in Link", false], ["Check status", false]]);
+
+      // Still not cancelled: told so, and left as it is.
+      await app.run(`(globalThis.__link = {}, true)`);
+      assert.ok(await press());
+      await app.until(says("Checked"), 15_000);
+      assert.deepEqual(await buttons(), [["Open in Link", false], ["Check status", false]]);
+      assert.equal(await app.run(`!!${spa}.querySelector('.spa-why')`), false, "the last failure goes with a check that ran");
+
+      // Cancelled now: read again at once, and nothing is left to do.
+      await app.run(`(globalThis.__link = { over: true }, true)`);
+      assert.ok(await press());
+      await app.until(`!!${spa} && !${spa}.querySelector('button') && !${spa}.querySelector('.spa-step')`, 15_000);
+      assert.match(await app.run(`${spa}.querySelector('.spa-done').textContent`), /Cancelled/);
+      assert.deepEqual(await app.run(`[globalThis.__checks.length, globalThis.__answers]`), [3, 0], "three checks, and no second answer");
+      assert.equal(rows(hub, "ask").find((a) => a.id === denied).parts[0].answer.value.kind, "no");
+
+      // In the thread, a held one's card: every pill has a fill of its own.
+      await app.run(`__pill.go({ project: ${J(project)}, screen: ${J({ kind: "thread", id: thread })} })`);
+      const card = `document.querySelector('.spa.spa-inl[data-request-id="lsrq_9HeldExample"]')`;
+      await app.until(`!!${card}`, 30_000);
+      assert.match(await app.run(`${card}.textContent`), /Not confirmed.*Approved in Link.*Amount or currency changed/s);
+      const flat = await app.run(`(() => {
+        const c = ${card};
+        const fill = (e) => { for (; e; e = e.parentElement) { const b = getComputedStyle(e).backgroundColor; if (b && b !== 'transparent' && !/, 0\\)$/.test(b)) return b; } return ''; };
+        const under = fill(c);
+        return [...c.querySelectorAll('.u-chip, .u-btn')].filter((e) => e.getClientRects().length && fill(e) === under).map((e) => e.textContent.trim());
+      })()`);
+      assert.deepEqual(flat, [], "none is the card's own tone");
+    } finally {
+      await app.close();
+    }
+  });
+}

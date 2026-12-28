@@ -37,7 +37,7 @@ pub mod provider;
 mod reads;
 
 use bind::{Fact, Stated};
-pub(super) use bind::minor_digits;
+pub(super) use pill_proto::currency::minor_digits;
 use provider::{Kind, Person, Read};
 
 /// How a server writes an amount.

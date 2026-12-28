@@ -3,7 +3,7 @@
 // Pure: a password is read here to be checked and never kept.
 
 import type { VaultUnlockAction } from "@pill/sync/frames";
-import { minorWords } from "../asks/currency";
+import { currencyCode, minorWords } from "../asks/currency";
 
 /** What a Vault password is, as the hub has it (`vault_lock.rs`): in bytes. */
 export const PASSWORD_LEAST = 8;
@@ -84,9 +84,8 @@ export const triesWords = (left: number): string => `${left} ${left === 1 ? "try
  * hub takes it (`SpendLink::currency_ok`): any other words are never drawn, the figure standing alone.
  */
 export function moneyWords(amount: unknown, currency: unknown): string {
-  const code = typeof currency === "string" ? currency.trim() : "";
-  if (typeof amount !== "number" || !code) return "";
-  return minorWords(amount, /^[A-Za-z]{3,5}$/.test(code) ? code : "");
+  if (typeof amount !== "number" || typeof currency !== "string" || !currency.trim()) return "";
+  return minorWords(amount, currencyCode(currency));
 }
 
 /** A recovery key's groups (`PRK1-XXXX-…`), for a line that breaks between them alone. */

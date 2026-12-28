@@ -1230,7 +1230,7 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
       fallback={
         <div class="pt">
           <Rewritten ask={props.ask} part={props.part} />
-          <SpendApprovalPart ask={props.askRow ?? { id: props.ask }} part={props.part} inline heading={false} live={props.live} ensureActive={props.ensureActive} trail={props.trail?.()} />
+          <SpendApprovalPart ask={props.askRow ?? { id: props.ask }} part={props.part} inline heading={false} live={props.live} checks={props.live || (!!props.part.answer && !!props.askRow && asksMember(props.askRow))} ensureActive={props.ensureActive} trail={props.trail?.()} />
         </div>
       }
     >

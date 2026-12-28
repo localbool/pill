@@ -2384,16 +2384,8 @@ fn cut(text: &str, most: usize) -> String {
 
 /// An amount in minor units said as a decimal (`USD 1250.00`, `JPY 4900`).
 pub fn money(currency: &str, minor: i64) -> String {
-    let sign = if minor < 0 { "-" } else { "" };
-    let abs = minor.unsigned_abs();
     let code = currency.trim().to_ascii_uppercase();
-    match hosted::minor_digits(&code) {
-        0 => format!("{code} {sign}{abs}"),
-        digits => {
-            let unit = 10u64.pow(digits);
-            format!("{code} {sign}{}.{:0width$}", abs / unit, abs % unit, width = digits as usize)
-        }
-    }
+    format!("{code} {}", pill_proto::currency::minor_decimal(minor, &code))
 }
 
 /// The provider as a person names it.
@@ -3248,6 +3240,10 @@ mod tests {
                 assert_eq!(ask("Invoice item for Acme", &words, currency, 4_900).is_ok(), fits, "{words}");
             }
         }
+        // MGA the other way round: whole ariary to Stripe, two digits on
+        // the card.
+        assert_eq!(ask("Pay out December", "payouts create --currency mga --amount 5000", "mga", 500_000), Ok(()));
+        assert!(ask("Pay out December", "payouts create --currency mga --amount 5000", "mga", 5_000).unwrap_err().contains("not the approved"));
         // Every other currency as before.
         for (currency, wire) in [("usd", 4_900), ("jpy", 4_900), ("kwd", 4_900)] {
             assert_eq!(ask("Pay out December", &format!("payouts create --currency {currency} --amount {wire}"), currency, 4_900), Ok(()), "{currency}");
