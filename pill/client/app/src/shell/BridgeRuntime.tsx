@@ -525,6 +525,8 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       backgrounded: () => p.backgrounded(),
       // This screen in use or not, as the hub is told: the In-app chat reads only while it is.
       onFocus: setFocused,
+      // As `visible` was just read again: put away or back since setup, the focus starts from the same truth.
+      isForeground,
       doc: document,
       win: window,
     });

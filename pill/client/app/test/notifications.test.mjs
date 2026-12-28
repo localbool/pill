@@ -495,27 +495,45 @@ function followFront(fg, setVisible) {
   return new Function("onForegroundEvent", "isForeground", "setVisible", `${lines}\nreturn offFront;`)(fg.onEvent, fg.isForeground, setVisible);
 }
 
-/** `standIn` with a page several can listen to, as the app has it: the runtime and the foreground signal over one page. */
-function shared(kind) {
+/**
+ * `standIn` with a page several can listen to, as the app has it: the runtime and the foreground signal over one page.
+ * `page`: what the page says as the shell is set up. `gap`: what happens from there until the shell listens (`onSettled`).
+ */
+function shared(kind, { page = "visible", gap, ...over } = {}) {
   const s = standIn(kind);
-  const doc = Object.assign(new EventTarget(), { visibilityState: "visible", hasFocus: () => true });
+  const doc = Object.assign(new EventTarget(), { visibilityState: page, hasFocus: () => true });
   const win = new EventTarget();
-  Object.assign(s.deps, { doc, win });
+  Object.assign(s.deps, { doc, win }, over);
   const phone = kind === "ios" || kind === "android";
   const fg = foreground.createForeground(() => ({ document: doc, window: win, platform: phone ? s.deps.platform : null }));
+  // Heard from before the first screen and for the app's life, as main.tsx has it.
+  fg.onEvent(() => {});
   // As `shell/BridgeRuntime.tsx` holds them.
   const now = { focused: false, visible: fg.isForeground() };
-  const off = followFront(fg, (v) => (now.visible = v));
-  const r = rt.startBridgeRuntime({ ...s.deps, onFocus: (f) => (now.focused = f) });
-  return {
-    ...s,
-    now,
-    inUse: (over = {}) => chat.chatInUse({ screen: "in-app", covered: false, locked: false, ...now, ...over }),
+  const says = {
     see: (v) => ((doc.visibilityState = v), doc.dispatchEvent(new Event("visibilitychange"))),
     win: (type, more = {}) => win.dispatchEvent(Object.assign(new Event(type), more)),
-    stop: () => (r.stop(), off()),
+  };
+  const setup = now.visible;
+  gap?.({ fire: s.fire, ...says });
+  const offFront = followFront(fg, (v) => (now.visible = v));
+  const r = rt.startBridgeRuntime({ ...s.deps, isForeground: fg.isForeground, onFocus: (f) => (now.focused = f) });
+  return {
+    ...s,
+    ...says,
+    doc,
+    r,
+    now,
+    /** `visible` as the shell's setup read it. */
+    setup,
+    inUse: (over = {}) => chat.chatInUse({ screen: "in-app", covered: false, locked: false, ...now, ...over }),
+    offFront,
+    stop: () => (r.stop(), offFront()),
   };
 }
+
+/** `visible`, `focused` and whether the open In-app chat is in use, at once. */
+const stands = (s) => [s.now.visible, s.now.focused, s.inUse()];
 
 test("IM-2 P2-1: the In-app chat is in use on a phone back in front over a page still hidden, as the hub is told; an Android app before 1.0.4 never is", async () => {
   for (const kind of ["ios", "android"]) {
@@ -542,30 +560,114 @@ test("IM-2 P2-1: the In-app chat is in use on a phone back in front over a page 
   old.stop();
 });
 
-test("IM-2: the app gone or come back between the shell's setup and its listening is not missed", () => {
-  const { deps, fire } = standIn("ios");
-  const doc = Object.assign(new EventTarget(), { visibilityState: "hidden" });
-  const fg = foreground.createForeground(() => ({ document: doc, window: new EventTarget(), platform: deps.platform }));
-  // Heard from before the first screen, as main.tsx has it.
-  const stop = fg.onEvent(() => {});
-  for (const [was, between, is] of [
-    [false, () => fire.resume({ fromBackground: true }), true],
-    [true, () => fire.background(), false],
-  ]) {
-    let visible = fg.isForeground();
-    assert.equal(visible, was, "as setup reads it");
-    between();
-    const off = followFront(fg, (v) => (visible = v));
-    assert.equal(visible, is, "read again as it is heard");
-    fire.resume({ fromBackground: true });
-    assert.equal(visible, true, "and heard from there on");
-    fire.background();
-    assert.equal(visible, false);
-    off();
-    fire.resume({ fromBackground: true });
-    assert.equal(visible, false, "let go with the app");
+// Between the shell's setup and its listening (`onSettled`) only the foreground signal hears the page and the app: the
+// runtime starts from what it says (`isForeground`), so the hub, `focused` and `visible` agree from the first word.
+
+test("IM-2 gap: the shell hands the runtime the foreground signal's word", () => {
+  const given = source("shell/BridgeRuntime.tsx").match(/startBridgeRuntime\(\{\n([^]*?)\n {4}\}\);/)?.[1];
+  assert.ok(given, "the shell's call is found");
+  assert.match(given, /^ {6}isForeground,$/m);
+});
+
+test("IM-2 gap: a page shown between the shell's setup and its listening is in use at once", () => {
+  for (const kind of ["ios", "android", "web"]) {
+    const s = shared(kind, { page: "hidden", gap: (g) => g.see("visible") });
+    assert.equal(s.setup, false, `${kind}: as setup reads it`);
+    assert.deepEqual(stands(s), [true, true, true], kind);
+    assert.deepEqual(s.said.focus, [[true, rt.surfaceOf(kind)]], kind);
+    s.see("hidden");
+    assert.deepEqual(stands(s), [false, false, false], `${kind}: heard from there on`);
+    s.stop();
   }
-  stop();
+});
+
+test("IM-2 gap: a phone's app put away meanwhile, its page still saying visible, is never told as in use until it is back", () => {
+  for (const kind of ["ios", "android"]) {
+    const s = shared(kind, { gap: (g) => g.fire.background() });
+    assert.equal(s.setup, true, `${kind}: as setup reads it`);
+    assert.deepEqual(stands(s), [false, false, false], kind);
+    s.r.refreshFocus();
+    assert.deepEqual(s.said.focus, [[false, "mobile"]], `${kind}: its pushes keep coming`);
+    s.fire.resume({ fromBackground: true });
+    assert.deepEqual(stands(s), [true, true, true], `${kind}: back`);
+    assert.deepEqual(s.said.focus, [[false, "mobile"], [true, "mobile"]], kind);
+    // Let go with the app: the signal is still heard by main.tsx, `visible` no more.
+    s.offFront();
+    s.fire.background();
+    assert.equal(s.now.visible, true, `${kind}: let go`);
+    s.stop();
+  }
+});
+
+test("IM-2 gap: an iOS app back meanwhile over a page still hidden is in use at once, until it is put away", () => {
+  const back = { page: "hidden", gap: (g) => g.fire.resume({ fromBackground: true }) };
+  const s = shared("ios", back);
+  assert.equal(s.setup, false, "as setup reads it");
+  assert.deepEqual(stands(s), [true, true, true]);
+  assert.deepEqual(s.said.focus, [[true, "mobile"]]);
+  // The shade down and up: away and back, as over any return.
+  s.doc.hasFocus = () => false;
+  s.win("blur");
+  assert.deepEqual(stands(s), [true, false, false], "under the shade");
+  s.win("focus");
+  assert.deepEqual(stands(s), [true, true, true], "the shade up");
+  s.fire.background();
+  assert.deepEqual(stands(s), [false, false, false], "put away, its page silent");
+  s.r.refreshFocus();
+  s.win("focus");
+  assert.deepEqual(stands(s), [false, false, false], "and stays away");
+  assert.deepEqual(s.said.focus, [[true, "mobile"], [false, "mobile"], [true, "mobile"], [false, "mobile"]]);
+  s.offFront();
+  s.fire.resume({ fromBackground: true });
+  assert.equal(s.now.visible, false, "let go with the app");
+  s.stop();
+  // Behind the App lock from the start: away until it opens, with no other word.
+  let locked = true;
+  const l = shared("ios", { ...back, isLocked: () => locked });
+  assert.deepEqual([l.now.visible, l.now.focused, l.inUse({ locked })], [true, false, false], "locked");
+  locked = false;
+  l.r.refreshFocus();
+  assert.deepEqual(stands(l), [true, true, true], "opened");
+  locked = true;
+  l.r.refreshFocus();
+  assert.equal(l.now.focused, false, "locked again");
+  assert.deepEqual(l.said.focus, [[false, "mobile"], [true, "mobile"], [false, "mobile"]]);
+  l.stop();
+});
+
+test("IM-2 gap: an Android app back meanwhile over a page still hidden waits for its page (before 1.0.4 it never says it is put away)", async () => {
+  const s = shared("android", { page: "hidden", gap: (g) => g.fire.resume({ fromBackground: true }) });
+  assert.deepEqual(stands(s), [true, false, false]);
+  assert.deepEqual(s.said.focus, [[false, "mobile"]]);
+  await settle();
+  // Not in use, so a word of coming back from under something is a return, never a glance: the registration is looked at.
+  const registered = s.said.register.length;
+  s.fire.resume({ fromBackground: false });
+  await settle();
+  assert.equal(s.said.register.length, registered + 1, "a return");
+  assert.deepEqual(stands(s), [true, false, false], "its page still hidden");
+  s.see("visible");
+  assert.deepEqual(stands(s), [true, true, true], "its page's own word");
+  assert.deepEqual(s.said.focus, [[false, "mobile"], [true, "mobile"]]);
+  s.stop();
+  // Left by its page's word alone (`pagehide`): that is not the app saying it is put away, so it is not believed after.
+  const p = shared("android", { gap: (g) => g.win("pagehide") });
+  assert.deepEqual(stands(p), [false, false, false]);
+  p.see("hidden");
+  p.fire.resume({ fromBackground: true });
+  assert.deepEqual(stands(p), [true, false, false]);
+  p.stop();
+});
+
+test("focus: the desktop's window alone says its own, whatever the foreground signal says as it starts", async () => {
+  for (const front of [true, false]) {
+    const s = standIn("desktop");
+    s.state.focused = !front;
+    const r = rt.startBridgeRuntime({ ...s.deps, isForeground: () => front });
+    await settle();
+    assert.deepEqual(s.said.focus, [[!front, "desktop"]]);
+    r.stop();
+  }
 });
 
 test("IM-2 P2-1: in a browser the In-app chat is in use by its page alone: hidden, left and restored", async () => {
