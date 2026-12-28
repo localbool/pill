@@ -2220,6 +2220,90 @@ mod tests {
         let _ = std::fs::remove_dir_all(&data);
     }
 
+    /// `v0.9.1`, a hub-only release, carries the node build `v0.9.0` re-signed,
+    /// `v0.9.0`'s own manifest having expired. That build's files are held to
+    /// `v0.9.0`'s provenance, never to that of the release carrying it: refused
+    /// before a byte is fetched while `v0.9.0` has none or another's, taken
+    /// with its own, which is kept and handed on under `v0.9.0`.
+    #[tokio::test]
+    async fn carried_node_build_verifies_against_its_own_provenance() {
+        let (node_file, hub_file) = ("pill-v0.9.0-linux-x86_64.tar.gz", "pill-v0.9.1-linux-x86_64.tar.gz");
+        let data = scratch("provenance-carried");
+        let mirror = data.join("mirror");
+        let (own, carrier) = (mirror.join("v0.9.0"), mirror.join("v0.9.1"));
+        for folder in [&own, &carrier, &mirror.join("channels")] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let publish = |path: PathBuf, manifest: &Manifest| {
+            let text = manifest.render();
+            let sig = pill_release::sshsig::sign_ed25519(&pill_release::keys::test::primary(), text.as_bytes(), pill_release::MANIFEST_NAMESPACE);
+            std::fs::write(sig_path(&path), sig).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let later = (crate::now_ms() / 1000) as u64 + 20 * 86_400;
+
+        // The node build: its own manifest expired, the copy carried did not.
+        let mut node = release_of_file("0.9.0", node_file, b"the node build", format!("file://{}", own.join(node_file).display()));
+        node.manifest.node_version = "0.9.0".into();
+        (node.manifest.manifest_seq, node.manifest.expires_at) = (15, 2);
+        std::fs::write(own.join(node_file), b"the node build").unwrap();
+        publish(own.join("manifest.json"), &node.manifest);
+        (node.manifest.manifest_seq, node.manifest.expires_at) = (16, later);
+        publish(carrier.join(NODE_MANIFEST), &node.manifest);
+        // The hub-only release: of another commit and another file, which are
+        // all that its provenance attests.
+        let mut hub = release_of_file("0.9.1", hub_file, b"the hub build", format!("file://{}", carrier.join(hub_file).display()));
+        hub.manifest.commit = "1".repeat(40);
+        hub.manifest.node_version = "0.9.0".into();
+        hub.manifest.interrupts_threads = Some(false);
+        (hub.manifest.manifest_seq, hub.manifest.expires_at) = (17, later);
+        std::fs::write(carrier.join(hub_file), b"the hub build").unwrap();
+        publish(carrier.join("manifest.json"), &hub.manifest);
+        publish(mirror.join("channels/stable.json"), &hub.manifest);
+        attested(&carrier, &hub, slsa::test::SIGSTORE);
+
+        let mut releases = Releases::new(&data, "0.9.1");
+        releases.on_mirror(format!("file://{}", mirror.display()));
+        releases.hold_to_provenance(slsa::Mode::Enforce);
+        let hub_release = releases.check_latest("stable").await.unwrap();
+        let carried = releases.resolve_node_release(&hub_release, "stable").await.expect("the carried build");
+        assert_eq!((carried.manifest.version.as_str(), carried.manifest.manifest_seq, carried.manifest.expires_at), ("0.9.0", 16, later));
+
+        let relayed = format!("v0.9.0/{}", slsa::BUNDLE);
+        let refused = |code: FailureCode, why: &'static str| {
+            let (releases, carried, relayed) = (&releases, &carried, &relayed);
+            async move {
+                let (got, err) = releases.artifact_coded(carried, node_file, &|_| {}).await.unwrap_err();
+                assert!(got == code && err.contains(why), "{got:?}: {err}");
+                assert!(releases.fetches().is_empty(), "nothing of it was fetched");
+                assert!(!releases.has_file("0.9.0", node_file));
+                assert_eq!(releases.held_provenance(relayed), None, "nothing to hand on");
+            }
+        };
+        // `v0.9.1`'s is there and good, and is not so much as looked at: had it
+        // been, this would be provenance that does not verify.
+        refused(FailureCode::FetchFailed, "nothing says where it was built").await;
+        // Nor is it good for being where `v0.9.0`'s belongs.
+        std::fs::copy(carrier.join(slsa::BUNDLE), own.join(slsa::BUNDLE)).unwrap();
+        refused(FailureCode::VerifyFailed, "its provenance does not verify").await;
+        // `v0.9.0`'s own, tampered with.
+        attested(&own, &node, slsa::test::SIGSTORE);
+        let good = std::fs::read(own.join(slsa::BUNDLE)).unwrap();
+        let mut spoiled: serde_json::Value = serde_json::from_slice(&good).unwrap();
+        spoiled["dsseEnvelope"]["payload"] = serde_json::from_slice::<serde_json::Value>(&std::fs::read(carrier.join(slsa::BUNDLE)).unwrap()).unwrap()["dsseEnvelope"]["payload"].clone();
+        std::fs::write(own.join(slsa::BUNDLE), spoiled.to_string()).unwrap();
+        refused(FailureCode::VerifyFailed, "its provenance does not verify").await;
+
+        std::fs::write(own.join(slsa::BUNDLE), &good).unwrap();
+        assert_eq!(std::fs::read(releases.artifact(&carried, node_file).await.unwrap()).unwrap(), b"the node build");
+        assert_eq!(std::fs::read(data.join("releases").join(&relayed)).unwrap(), good, "kept under the build's own version");
+        assert_eq!(releases.held_provenance(&relayed), Some(good), "what a node is handed");
+        // The release's own file goes by its own, each kept apart.
+        assert!(releases.artifact(&hub_release, hub_file).await.is_ok());
+        assert_eq!(releases.held_provenance(&format!("v0.9.1/{}", slsa::BUNDLE)), Some(std::fs::read(carrier.join(slsa::BUNDLE)).unwrap()));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// Sigstore changed its keys since this hub was built: the root signed by
     /// the release keys, beside the release, is taken, kept, and handed on.
     #[tokio::test]

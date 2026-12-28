@@ -392,13 +392,19 @@ async fn a_signed_release_is_staged_swapped_and_done_once_the_hub_welcomes_it() 
 /// An install that holds a stable release to its provenance, and a relay that
 /// serves `files` of `/fleet/artifact/v<NEW>/` beside the release.
 async fn held_setup(name: &str, rel: &Release, files: &[(&str, Vec<u8>)]) -> (Install, Relay) {
+    held_setup_at(name, rel, files.iter().map(|(file, bytes)| (format!("v{NEW}/{file}"), bytes.clone())).collect()).await
+}
+
+/// [`held_setup`], the relay serving `files` by their whole name under
+/// `/fleet/artifact/`: of any version.
+async fn held_setup_at(name: &str, rel: &Release, files: Vec<(String, Vec<u8>)>) -> (Install, Relay) {
     let install = Install::new(name, script(&format!("pill-node {}", old()), "exit 0"));
     install.put("pill-shim", b"the old shim");
     let mut trust = pill_release::keys::test::seeded_trust();
     pill_release::slsa::test::require_provenance(&mut trust);
     trust.save(&install.data.join(update::TRUST_FILE)).unwrap();
     let mut served = HashMap::from([(path(rel), rel.tarball.clone())]);
-    served.extend(files.iter().map(|(file, bytes)| (format!("/fleet/artifact/v{NEW}/{file}"), bytes.clone())));
+    served.extend(files.into_iter().map(|(file, bytes)| (format!("/fleet/artifact/{file}"), bytes)));
     let relay = start_relay(served, Some("Pill-Node nod_test the-node-key".into())).await;
     (install, relay)
 }
@@ -457,6 +463,51 @@ async fn provenance_an_older_hub_has_none_of_is_had_where_the_release_is_publish
     assert!(plan.is_some(), "{said:?}");
     let asked = published.asked.lock().unwrap();
     assert!(!asked.is_empty() && asked.iter().all(|(_, auth)| auth.is_none()), "{asked:?}");
+}
+
+/// A lagging node ordered to the node build (`NEW`) that a newer hub-only
+/// release carries: it asks the hub's relay for that build's provenance, never
+/// the hub's own release's, and with that alone refuses, nothing fetched and
+/// nothing changed.
+#[tokio::test]
+async fn a_carried_node_build_is_held_to_its_own_provenance_and_not_the_hubs() {
+    use pill_release::slsa::{BUNDLE, test::SIGSTORE};
+    const HUB: &str = "99.3.0";
+    // As the hub carries it: signed again, to expire with the hub's release.
+    let rel = release_with(NEW, 8, &good_files(), |m| m.node_version = NEW.into());
+    let hub = release_with(HUB, 9, &[("pill-hub", b"a newer hub".to_vec())], |m| {
+        m.commit = "1".repeat(40);
+        m.interrupts_threads = Some(false);
+        m.node_version = NEW.into();
+    });
+    assert!(Manifest::parse(hub.manifest.as_bytes()).unwrap().names_older_node_build());
+    let (own, hubs) = (format!("v{NEW}/{BUNDLE}"), format!("v{HUB}/{BUNDLE}"));
+    let asked = |relay: &Relay| -> Vec<String> { relay.asked.lock().unwrap().iter().map(|(asked, _)| asked.trim_start_matches("/fleet/artifact/").to_owned()).collect() };
+    let hub_bundle = bundle_of(&hub, SIGSTORE);
+    for (name, files, code, kind) in [
+        ("update-carried-unproven", vec![(hubs.clone(), hub_bundle.clone())], "no_provenance", FailureCode::FetchFailed),
+        // Served as the build's own, it attests another commit and file.
+        ("update-carried-misproven", vec![(hubs.clone(), hub_bundle.clone()), (own.clone(), hub_bundle.clone())], "bad_provenance", FailureCode::VerifyFailed),
+    ] {
+        let (install, relay) = held_setup_at(name, &rel, files).await;
+        let before = install.read("pill-node").unwrap();
+        let (said, plan) = run(&install.ctx(&relay), &order(name, NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+        assert!(plan.is_none() && failed_with(&said, code), "{name}: {said:?}");
+        assert_eq!(last_kind(&said), Some(kind));
+        let asked = asked(&relay);
+        assert!(asked.contains(&own) && !asked.contains(&hubs) && !asked.contains(&rel.name), "{name}: {asked:?}");
+        assert_eq!((install.read("pill-node").unwrap(), install.no_staging(), trusted(&install)), (before, true, (1, None)));
+    }
+
+    let (install, relay) = held_setup_at("update-carried", &rel, vec![(hubs.clone(), hub_bundle), (own.clone(), bundle_of(&rel, SIGSTORE))]).await;
+    let (said, plan) = run(&install.ctx(&relay), &order("carried", NEW, &rel, signed(&rel.manifest, "primary"), path(&rel))).await;
+    assert!(plan.is_some(), "{said:?}");
+    assert_eq!(states(&said), [NodeUpdateState::Staging, NodeUpdateState::Draining, NodeUpdateState::Swapping]);
+    let asked = asked(&relay);
+    assert!(asked.contains(&own) && asked.contains(&rel.name) && !asked.contains(&hubs), "{asked:?}");
+    assert_eq!((install.read("pill-node").unwrap(), install.no_staging(), trusted(&install)), (good_files()[0].1.clone(), true, (1, Some(8))));
+    let Boot::Trial(_) = update::on_start(&install.data, NEW) else { panic!("a trial") };
+    assert_eq!(update::welcomed(&install.data, NEW, None).expect("done").state, NodeUpdateState::Done);
 }
 
 /// Sigstore changed its keys since this node was built: the hub hands on the
