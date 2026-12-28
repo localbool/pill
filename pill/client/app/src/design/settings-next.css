@@ -403,3 +403,8 @@ html[data-u-at="phone"] .us-root .us-find > * + .us-find-ask {
 .u-set-col .u-list > li.hx-out > .u-btn {
   color: var(--u-text);
 }
+
+/* ── S12. Disconnect & sign out this device: top margin on mobile General ─────────────────────────────────────── */
+html[data-u-at="phone"] .us-page .us-col > [data-sign-out-here] {
+  margin-top: 32px;
+}
