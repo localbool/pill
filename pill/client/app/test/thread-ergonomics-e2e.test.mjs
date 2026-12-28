@@ -16,8 +16,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { HC, contrast, near, pixels, rgb, typed } from "./forced-colors-pixels.mjs";
-import { FACTS, MARK, PLACE, PROMPTS, PNG_BASE64, checkGrid, checkMark, checkPainted, checkPanel, checkRest, checkRtl, hop, paintedMark, paintedPanel, seedLongThread, seedPrompts } from "./thread-ergonomics-shots.mjs";
+import { AFTER_ASKED, ASKED_AT, FACTS, MARK, NEAR, PLACE, PROMPTS, PNG_BASE64, checkGrid, checkMark, checkNear, checkPainted, checkPanel, checkRest, checkRtl, hop, paintedMark, paintedPanel, readAt, seedAsked, seedLongThread, seedPrompts } from "./thread-ergonomics-shots.mjs";
 import { TALL_ASK, newThread, told } from "./deliverables-inline-seed.mjs";
+import { cmd } from "./deliverables-seed.mjs";
 
 // The stand-in node says it runs computer use, so a hold can put its preview in the thread (the Tile test): set before
 // any demo starts, which hands its environment on (as cua-big-bounds.test.mjs does).
@@ -174,6 +175,15 @@ test("the capsule's ruler fails a number, a menu's three lines, a mark off its m
   assert.equal(checkPainted({ before: 1, now: 1, after: 21 }, mid, 7).length, 2, "the pill and a line vanished, as High Contrast once drew it");
 });
 
+test("the ruler of a kind without the reader's row fails one marked, the nearest out of sight and one off the middle", () => {
+  const row = { no: 44, y: -12, h: 32, whole: true };
+  assert.deepEqual(checkNear({ marked: false, row }), []);
+  assert.equal(checkNear({ marked: true, row }).length, 1);
+  assert.equal(checkNear({ marked: false, row: { ...row, whole: false, y: -300 } }).length, 1);
+  assert.equal(checkNear({ marked: false, row: { ...row, y: 60 } }).length, 1);
+  assert.equal(checkNear({ marked: false, row: null }).length, 1);
+});
+
 // #44531 M3: the folded-rest picture is held to rest, not only to the head's checks.
 test("the folded-rest shot fails an open Outline or a mark left on", () => {
   const rest = { rail: { w: 44 }, trigger: { w: 44, h: 60 }, outline: null, triggerOn: false, triggerExpanded: "false" };
@@ -185,7 +195,7 @@ test("the folded-rest shot fails an open Outline or a mark left on", () => {
 
 // A High Contrast picture once kept with the Outline laid out and not drawn (waves/active #79040) read as this one below.
 test("the High Contrast picture's ruler fails a panel laid out and not painted", () => {
-  const drawn = { line: { top: 1, right: 1, bottom: 1, left: 1 }, ground: 1, title: 21, rows: [["Show earlier", 21], ["Which press quote leads?", 9.8]] };
+  const drawn = { line: { top: 1, right: 1, bottom: 1, left: 1 }, ground: 1, title: 21, kinds: [["All", 21], ["14", 21], ["Asks", 11.2], ["2", 11.2]], rows: [["Show earlier", 21], ["Which press quote leads?", 9.8]] };
   assert.deepEqual(checkPanel(drawn), []);
   assert.deepEqual(checkPanel({ ...drawn, line: { left: 0.99 } }), [], "over the pane, one side");
   assert.equal(checkPanel({ ...drawn, line: {} }).length, 1, "no line");
@@ -194,7 +204,11 @@ test("the High Contrast picture's ruler fails a panel laid out and not painted",
   assert.equal(checkPanel({ ...drawn, title: 1 }).length, 1);
   assert.equal(checkPanel({ ...drawn, rows: [drawn.rows[0], ["Which press quote leads?", 1]] }).length, 1);
   assert.equal(checkPanel({ ...drawn, rows: [] }).length, 1);
-  assert.equal(checkPanel({ line: { top: 0, right: 0, bottom: 0, left: 0 }, ground: 1, title: 1, rows: [["Show earlier", 1]] }).length, 6);
+  // Its filter alone not drawn, one kind of it, or none of it there.
+  assert.equal(checkPanel({ ...drawn, kinds: drawn.kinds.map(([k]) => [k, 1]) }).length, 4);
+  assert.equal(checkPanel({ ...drawn, kinds: [...drawn.kinds.slice(0, 2), ["Asks", 3.1], drawn.kinds[3]] }).length, 1);
+  assert.equal(checkPanel({ ...drawn, kinds: [] }).length, 1);
+  assert.equal(checkPanel({ line: { top: 0, right: 0, bottom: 0, left: 0 }, ground: 1, title: 1, kinds: [["All", 1]], rows: [["Show earlier", 1]] }).length, 7);
   assert.equal(checkPanel(null).length, 1);
 });
 
@@ -1612,6 +1626,19 @@ test("Windows High Contrast: the capsule and the Outline have an edge; one row a
       assert.equal(blank.filter((m) => / line painted for /.test(m)).length, 4, `the Outline not painted: ${J(blank)}`);
       await app.run(`(${q(OL)}.style.opacity = "", true)`);
       await sleep(100);
+      // Its filter alone, not drawn and then not there: the rest of the panel passes, and that fails it.
+      const FL = q(`${OL} .te-fl`);
+      const said = await app.run(`[...${FL}.querySelectorAll('.te-pill > span')].map((e) => e.textContent.trim())`);
+      assert.ok(said.length >= 6, `every kind and its count: ${J(said)}`);
+      await app.run(`(${FL}.style.opacity = "0", true)`);
+      await sleep(100);
+      assert.deepEqual(await taken(), said.map((k) => `the filter's ${J(k)} painted at 1:1, under 4.5`));
+      await app.run(`(${FL}.style.opacity = "", ${FL}.style.display = "none", true)`);
+      await sleep(100);
+      assert.deepEqual(await taken(), ["no kind of the panel's filter to read"]);
+      await app.run(`(${FL}.style.display = "", true)`);
+      await sleep(100);
+      assert.deepEqual(await taken(), [], "and as it was");
       const box = pop.outline;
       const r1 = await pixels(app, {
         at: { edge: `[${box.left} + 0.5, ${box.top + box.h / 2}]`, page: `[${box.left} - 3, ${box.top + box.h / 2}]`, fill: mid(HERE, "b.left + 7"), outer: mid(HERE, "b.left + 1"), inner: mid(HERE, "b.left + 3") },
@@ -1916,10 +1943,11 @@ test("Windows High Contrast: the capsule and the Outline have an edge; one row a
 
 /** Presses a kind of the filter and reads the Outline's list as each frame has it, from the one the press is drawn in on, for a second:
  * what it has to scroll to and how far down it is, the room its bar takes and the room it was told (`--_sb`), its ends, the
- * reader's row (`seen`: whole inside the list; null with none) and the mark off it. */
-const filtered = (app, kind) => app.run(`(async () => {
+ * reader's row (`seen`: whole inside the list; null with none) and the mark off it; with `no`, the row nearest the landmark
+ * of that number (`NEAR`). */
+const filtered = (app, kind, no = null) => app.run(`(async () => {
   const l = document.querySelector('.th > .te-ol .te-ol-list'), out = [];
-  const read = (ms) => { const h = l.querySelector('.te-here'), c = l.querySelector('.te-row[aria-current=location]'), b = l.getBoundingClientRect(), r = c?.getBoundingClientRect(), m = h?.getBoundingClientRect(); out.push({ ms: Math.round(ms), rows: l.querySelectorAll('.te-row').length, past: l.scrollHeight - l.clientHeight, top: Math.round(l.scrollTop), bar: l.offsetWidth - l.clientWidth, sb: l.style.getPropertyValue('--_sb'), above: l.hasAttribute('data-above'), below: l.hasAttribute('data-below'), seen: r ? r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5 : null, here: m && r ? Math.round((m.top + m.bottom - r.top - r.bottom) * 5) / 10 : null, mark: !!h }); };
+  const read = (ms) => { const h = l.querySelector('.te-here'), c = l.querySelector('.te-row[aria-current=location]'), b = l.getBoundingClientRect(), r = c?.getBoundingClientRect(), m = h?.getBoundingClientRect(); out.push({ ms: Math.round(ms), rows: l.querySelectorAll('.te-row').length, past: l.scrollHeight - l.clientHeight, top: Math.round(l.scrollTop), bar: l.offsetWidth - l.clientWidth, sb: l.style.getPropertyValue('--_sb'), above: l.hasAttribute('data-above'), below: l.hasAttribute('data-below'), seen: r ? r.top >= b.top - 0.5 && r.bottom <= b.bottom + 0.5 : null, here: m && r ? Math.round((m.top + m.bottom - r.top - r.bottom) * 5) / 10 : null, mark: !!h, near: ${no === null ? null : NEAR(no)} }); };
   [...document.querySelectorAll('.th > .te-ol .te-pill')].find((p) => p.textContent.startsWith(${J(kind)})).click();
   const t0 = performance.now();
   for (let ms = 0; ms < 1_000; ms = performance.now() - t0) { await new Promise(requestAnimationFrame); read(performance.now() - t0); }
@@ -1927,6 +1955,18 @@ const filtered = (app, kind) => app.run(`(async () => {
 })()`);
 /** A frame of it that says its own: the bar's room as it is, a fade at an end with more past it and at no other. */
 const ownEnds = (x) => x.sb === `${x.bar}px` && x.above === x.top > 1 && x.below === x.past - x.top > 1;
+
+/** The Outline opened, by its mark or from More, and at rest: its rows, the reader's, and how far down it opened. */
+const openedAt = async (app, mode) => {
+  if (await app.run(`!!document.querySelector('.th > .te-rail .te-trg')`)) await app.run(`(document.querySelector('.th > .te-rail .te-trg').click(), true)`);
+  else {
+    await more(app);
+    await app.run(`[...${menuOpen}.querySelectorAll('[role=menuitem]')].find((m) => m.textContent.includes('Turn outline')).click()`);
+  }
+  await app.until(`document.querySelector('.th > .te-ol')?.dataset.mode === ${J(mode)} && document.querySelector('.th > .te-ol').getAnimations().every((a) => a.playState === 'finished')`, 5_000);
+  await sleep(500);
+  return app.run(`(() => { const l = document.querySelector('.th > .te-ol .te-ol-list'); return { rows: l.querySelectorAll('.te-row').length, kind: l.querySelector('.te-row[aria-current=location]')?.dataset.kind ?? null, top: Math.round(l.scrollTop), past: l.scrollHeight - l.clientHeight }; })()`);
+};
 
 /** The mark put 3000px down the list and the list scrolled as far as it goes: how far that is, with it there and as it was. */
 const farMark = (app) => app.run(`(() => {
@@ -1947,7 +1987,7 @@ const farMark = (app) => app.run(`(() => {
 // itm_01MATJXN: and back to All, a list that scrolls stood at its top, the reader's row out of sight under its foot.
 test("a filter that keeps the reader's row in a short list: nothing to scroll to, no bar's room and no fade, from the first frame on; back to every kind, their row in sight", LONG, async (t) => {
   const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
-  const OL = ".th > .te-ol", RAIL = ".th > .te-rail";
+  const OL = ".th > .te-ol";
   try {
     await app.listen();
     const w = await seeded(app);
@@ -1962,17 +2002,7 @@ test("a filter that keeps the reader's row in a short list: nothing to scroll to
       { name: "a phone, from the foot", mode: "sheet", width: 390, height: 844, touch: true, mobile: true, scrolls: true, as: [null, "dark", "rtl", "calm"] },
     ];
     const SAID = { dark: "High Contrast dark", light: "High Contrast light", rtl: "Dark, right to left", calm: "Dark, less motion" };
-    /** The Outline opened, by its mark or from More, and at rest: its rows, the reader's, and how far down it opened. */
-    const opened = async (mode) => {
-      if (await app.run(`!!document.querySelector('${RAIL} .te-trg')`)) await app.run(`(document.querySelector('${RAIL} .te-trg').click(), true)`);
-      else {
-        await more(app);
-        await app.run(`[...${menuOpen}.querySelectorAll('[role=menuitem]')].find((m) => m.textContent.includes('Turn outline')).click()`);
-      }
-      await app.until(`document.querySelector('${OL}')?.dataset.mode === ${J(mode)} && document.querySelector('${OL}').getAnimations().every((a) => a.playState === 'finished')`, 5_000);
-      await sleep(500);
-      return app.run(`(() => { const l = document.querySelector('${OL} .te-ol-list'); return { rows: l.querySelectorAll('.te-row').length, kind: l.querySelector('.te-row[aria-current=location]')?.dataset.kind ?? null, top: Math.round(l.scrollTop), past: l.scrollHeight - l.clientHeight }; })()`);
-    };
+    const opened = (mode) => openedAt(app, mode);
     for (const v of views) {
       await forced(app, null);
       await app.send("Emulation.setDeviceMetricsOverride", { width: v.width, height: v.height, deviceScaleFactor: 0, mobile: !!v.mobile });
@@ -2084,6 +2114,94 @@ test("a filter that keeps the reader's row in a short list: nothing to scroll to
       assert.ok(glide.at(-1).off <= 1, `and on its row at the end: ${J(glide.at(-1))}`);
       assert.deepEqual([...new Set(glide.map((g) => g.past))], [glide.at(-1).past], "the same to scroll to throughout");
     }
+
+    // itm_01MAVMZ3: the kind chosen forgotten as its last row went, every kind again was no change, and stood at its top.
+    step("the kind chosen empties while it is listed: every kind again, their row in the middle of the list as it opens");
+    await app.send("Emulation.setEmulatedMedia", { features: [] });
+    await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 600, deviceScaleFactor: 0, mobile: false });
+    await reload(app);
+    await openThread(app, w.project, w.thread);
+    for (let i = 0; i < 6; i++) assert.ok(await hopped(app, -1), `up to landmark ${i + 1} from the end`);
+    await settled(app);
+    const full = await opened("pop");
+    assert.ok(full.kind === "prompt" && full.top > 1, `the reader amid the list, at a prompt: ${J(full)}`);
+    // Archived, a file leaves its thread at the next read of its files. (An ask dismissed or withdrawn stays, saying so.)
+    const files = [w.brief, w.budget, w.show];
+    assert.equal((await filtered(app, "Deliverables")).at(-1).rows, files.length);
+    for (const deliverable of files) cmd(app.hub, "deliverable.archive", { deliverable, archived: true });
+    await app.until(`!!document.querySelector('${OL}') && !document.querySelector('${OL} .te-row')`, 45_000);
+    await settled(app);
+    const refilled = await filtered(app, "All");
+    await app.run(`(document.querySelector('.th > .te-rail .te-trg').click(), true)`);
+    await app.until(`!document.querySelector('${OL}')`, 3_000);
+    const anew = await opened("pop");
+    console.log(`the files gone, every kind again: ${J({ full, first: refilled[0], last: refilled.at(-1), anew })}`);
+    assert.deepEqual([anew.rows, anew.top > 1], [full.rows - files.length, true], J(anew));
+    assert.deepEqual(refilled.filter((x) => x.rows !== anew.rows || !ownEnds(x) || !x.seen || x.top !== anew.top || x.here === null || Math.abs(x.here) > 1).slice(0, 3), []);
+  } finally {
+    await app.close();
+  }
+});
+
+// itm_01MAVMZ3: All scrolled down to the reader at an ask, then the prompts alone: the list stood wherever All had, rows away
+// from where they are.
+test("a filter that leaves the reader's row out of a long list: the row nearest it in the thread in the list's middle, none marked, from the first frame on; a thread covered lets the filter go", LONG, async (t) => {
+  const app = await openApp({ width: 1440, height: 900, hover: true, signal: t.signal });
+  try {
+    await app.listen();
+    const { project, thread } = await seedAsked(app, app.world.projects[0]);
+    const go = async (more = {}) => app.run(`(__pill.go({ project: ${J(project)}, screen: ${J({ kind: "thread", id: thread, ...more })} }), true)`);
+    const views = [
+      { name: "a computer, beside the capsule", mode: "pop", width: 1440, height: 900 },
+      { name: "a short window, beside the capsule", mode: "pop", width: 1440, height: 600, calm: true },
+      { name: "a tablet upright, over the pane", mode: "over", width: 834, height: 1194, touch: true },
+      { name: "a tablet on its side, beside the capsule", mode: "pop", width: 1194, height: 834, touch: true, folded: true },
+      { name: "a phone, from the foot", mode: "sheet", width: 390, height: 844, touch: true, mobile: true },
+    ];
+    for (const v of views) {
+      step(`a kind without the reader's row, ${v.name}`);
+      await app.send("Emulation.setDeviceMetricsOverride", { width: v.width, height: v.height, deviceScaleFactor: 0, mobile: !!v.mobile });
+      await app.send("Emulation.setTouchEmulationEnabled", v.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
+      await app.send("Emulation.setEmulatedMedia", { features: v.calm ? [{ name: "prefers-reduced-motion", value: "reduce" }] : [] });
+      await app.run(`(${v.folded ? `localStorage.setItem("pill.sidebar.collapsed.v1", "1")` : `localStorage.removeItem("pill.sidebar.collapsed.v1")`}, true)`);
+      await reload(app);
+      await go();
+      await app.until(`!!document.querySelector('.th .msgs > article.ag')`, 30_000);
+      await sleep(1_500);
+      let all;
+      const no = await readAt(app, ASKED_AT, async () => (all = await openedAt(app, v.mode)));
+      assert.ok(all.kind === "ask" && all.top > 1 && all.top < all.past - 1, `${v.name}: at an ask, more past both ends: ${J(all)}`);
+      /** Every frame: no row marked, the nearest prompt (the one the ask came of) in the middle, the ends their own. */
+      const sound = (x) => x.rows === 56 && ownEnds(x) && x.above && x.below && !x.mark && x.seen === null && x.near.row.no === no - 1 && !checkNear(x.near).length;
+      const prompts = await filtered(app, "Prompts", no);
+      console.log(`All to Prompts, ${v.name}: ${J({ no, all, frames: prompts.length, first: prompts[0], last: prompts.at(-1) })}`);
+      assert.ok(prompts.length >= 5 && prompts[0].ms < 200 && prompts.at(-1).ms >= 900, `${v.name}: read as it went`);
+      assert.deepEqual(prompts.filter((x) => !sound(x) || x.top !== prompts[0].top).slice(0, 3), [], v.name);
+      // Left where All stood, the list shows none of it: what this holds is not there anyway.
+      const left = await app.run(`(() => { const l = document.querySelector('.th > .te-ol .te-ol-list'), top = l.scrollTop; l.scrollTop = ${all.top}; const n = ${NEAR(no)}; l.scrollTop = top; return n; })()`);
+      assert.equal(left.row.whole, false, `${v.name}: ${J(left)}`);
+      // From the asks, a short list at its top, the same; and every kind again, their own row as it opened.
+      const asks = await filtered(app, "Asks", no);
+      assert.deepEqual(asks.filter((x) => x.rows !== 16 || !ownEnds(x) || !x.seen || x.near.row.no !== no).slice(0, 3), [], v.name);
+      const again = await filtered(app, "Prompts", no);
+      assert.deepEqual(again.filter((x) => !sound(x) || x.top !== prompts[0].top).slice(0, 3), [], `${v.name}: from the asks`);
+      const back = await filtered(app, "All", no);
+      assert.deepEqual(back.filter((x) => x.rows !== all.rows || !ownEnds(x) || !x.seen || x.top !== all.top || x.here === null || Math.abs(x.here) > 1).slice(0, 3), [], `${v.name}: every kind again: ${J(all)}`);
+    }
+
+    step("covered by the phone's Lineage with the asks alone listed: the Outline goes, its filter with it, and the keys hop every kind");
+    await filtered(app, "Asks");
+    await go({ lineage: true });
+    await app.until(`!!document.querySelector('.th[data-covered]') && !document.querySelector('.th > .te-ol')`, 10_000);
+    await go();
+    await app.until(`!!document.querySelector('.th:not([data-covered]) .msgs > article.ag')`, 10_000);
+    await settled(app);
+    await app.run(`(document.activeElement?.blur?.(), true)`);
+    const next = await hopped(app, 1);
+    console.log(`the hop after ${J(ASKED_AT)}: ${J(next)}`);
+    assert.ok(next && next.ask === null && next.text.includes(AFTER_ASKED), `the prompt after it, not the next ask: ${J(next)}`);
+    await openedAt(app, "sheet");
+    assert.equal(await app.run(`document.querySelector('.th > .te-ol .te-pill[aria-pressed=true]').textContent.startsWith('All')`), true, "opened on every kind");
   } finally {
     await app.close();
   }

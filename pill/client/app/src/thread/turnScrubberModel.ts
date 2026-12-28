@@ -382,6 +382,22 @@ export function scrubFrom(all: readonly Landmark[], list: readonly Landmark[], a
   return from;
 }
 
+/**
+ * The row of `list` nearest the reader's landmark by the thread's order: their own where the filter keeps it, and of two as
+ * near the one before. The first while where they are is not known, or not among them (-1 in an empty list).
+ */
+export function nearestRow(all: readonly Landmark[], list: readonly Landmark[], active: string | null): number {
+  const here = all.findIndex((l) => l.id === active);
+  if (here < 0 || !list.length) return list.length ? 0 : -1;
+  const order = new Map(all.map((l, i) => [l.id, i] as const));
+  const off = (l: Landmark) => Math.abs((order.get(l.id) ?? Infinity) - here);
+  let near = 0;
+  list.forEach((l, i) => {
+    if (off(l) < off(list[near]!)) near = i;
+  });
+  return near;
+}
+
 /** A landmark's kind as a word, for a row's token and what is said aloud on a jump. */
 export const KIND_WORD: Readonly<Record<LandmarkKind, string>> = { prompt: "Prompt", ask: "Ask", deliverable: "Deliverable" };
 

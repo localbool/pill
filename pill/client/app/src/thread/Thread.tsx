@@ -5420,7 +5420,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     (on) => {
       if (!on) return;
       setAssetsOpen(false);
-      setOutlineShown(false);
+      setOutlineOpen(false);
     },
   );
   createEffect(

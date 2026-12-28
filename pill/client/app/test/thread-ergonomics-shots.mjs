@@ -8,7 +8,7 @@
 // clear of the reading column and the pane's edge by 8px, one size however long the thread, its mark whole and on its middle
 // (`checkMark`) and seen as painted (`paintedMark`), named for where the reader is and of how many, no mid-dot and no raw
 // id in what is drawn. In High Contrast the Outline or the drawer is read off the picture itself too: its line, its ground,
-// its title and its rows painted (`paintedPanel`). Each miss is a FAIL line and in manifest.json `fails`, and
+// its title, its filter and its rows painted (`paintedPanel`). Each miss is a FAIL line and in manifest.json `fails`, and
 // the run exits 1.
 //
 //   CHROME=… [SHOT_DEVICES=desktop,phone] [SHOT_SCENES=outline] [SHOT_SCALE=2] [SHOT_CLOSE=1] node test/thread-ergonomics-shots.mjs <folder> [png|webp]
@@ -29,7 +29,9 @@
 // its search field). The mark focused: mark-forced, the Outline kept open mark-on-forced, and the step back focused,
 // arrow-forced; the same under a finger, folded- before each.
 // close-forced (the Outline over the pane or from the foot): its Close focused. In a narrow window
-// (window-560x900, a mouse) the Outline as a sheet; in a short one (short-1440x600) asks and back, its list longer than it shows. of-14 and of-40: the eleventh of so many, at rest. Also exports the seeds the browser test uses (`seedLongThread`, `seedPrompts`).
+// (window-560x900, a mouse) the Outline as a sheet; in a short one (short-1440x600) asks and back, its list longer than it shows.
+// near (folded-near on its side; every device but the narrow window and Full HD): a reader at an ask amid seventy landmarks, All
+// scrolled down to it, then Prompts, which leaves it out; near-forced (folded-near-forced) the same in High Contrast. of-14 and of-40: the eleventh of so many, at rest. Also exports the seeds the browser test uses (`seedLongThread`, `seedPrompts`, `seedAsked`).
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { crc32, deflateSync } from "node:zlib";
@@ -149,10 +151,79 @@ export async function seedLongThread(hub, project) {
 /** A thread of `count` short prompts and nothing else: a short thread's few landmarks, or a very long one's many. */
 export async function seedPrompts(hub, project, title, count) {
   const thread = await ownThread(hub, project, title);
-  for (let i = 0; i < count; i++) await told(hub, thread, i < PROMPTS.length ? PROMPTS[(i + 3) % PROMPTS.length] : `${MORE_PROMPTS[i % MORE_PROMPTS.length]}, round ${Math.floor(i / MORE_PROMPTS.length) + 1}`);
+  for (let i = 0; i < count; i++) await told(hub, thread, promptAt(i));
   return { project, thread };
 }
+const promptAt = (i) => (i < PROMPTS.length ? PROMPTS[(i + 3) % PROMPTS.length] : `${MORE_PROMPTS[i % MORE_PROMPTS.length]}, round ${Math.floor(i / MORE_PROMPTS.length) + 1}`);
 const MORE_PROMPTS = ["Move the keynote to 10:15", "Swap the second and third demos", "Ask the caterer for a vegan option", "Shorten the welcome note", "Check the projector booking", "Send the volunteers their shifts"];
+
+const ASKED = ["Which caterer?", "Hold the balcony too?", "Print the badges in color?", "Who opens the doors?", "Record the keynote?", "Two microphones or three?", "Invite the harbor office?", "Which intro music?", "Seat the press in front?", "Offer a remote stream?", "Which welcome drink?", "Extend the photo hour?", "Move the demo table?", "Who closes the hall?", "Send the reminder tonight?", "Book the same crew again?"];
+/** The ask the reader is taken to (`readAt`) in a thread of `seedAsked`, and the prompt after it. */
+export const ASKED_AT = ASKED[14];
+export const AFTER_ASKED = promptAt(30);
+/**
+ * A thread of 56 prompts, a question asked in the answers to every second of the first thirty and in the fortieth's: 72
+ * landmarks, 14 of the 16 asks before the one the reader is taken to. So Prompts leaves out fourteen rows above theirs, and
+ * the list left where All stood shows none of the prompts near it, however tall it is.
+ */
+export async function seedAsked(app, project) {
+  const thread = await ownThread(app.hub, project, "Harbor launch desk");
+  await app.until("typeof __pill !== 'undefined' && !!__pill.the().status.member", 30_000);
+  const member = await app.run("__pill.the().status.member");
+  const asks = ASKED.map((title) => {
+    cmd(app.hub, "ask.raise", { thread, title, context: "Launch week is planned from this thread, and this is still open.", blocking: false, parts: [{ id: "q", kind: "choice", question: title, options: [{ id: "a", label: "Decide now", consequence: "Goes in today's plan." }, { id: "b", label: "Later", consequence: "Waits for the next review." }], recommended: "a" }] });
+    return rows(app.hub, "ask").find((a) => a.title === title).id;
+  });
+  for (let i = 0; i < 56; i++) {
+    const asked = i < 30 ? (i % 2 ? asks[(i - 1) / 2] : null) : i === 39 ? asks[15] : null;
+    const entries = [{ kind: "message", from: { kind: "member", member }, text: promptAt(i) }, { kind: "text", text: "Done, and noted in the plan." }, ...(asked ? [{ kind: "ask", ask: asked }] : [])];
+    const said = await fetch(`http://127.0.0.1:${app.port}/__demo/say`, { method: "POST", body: J({ thread, entries, every_ms: 1, chunk: 400 }) }).then((x) => x.json());
+    if (!said.ok) throw new Error(`the turn after "${promptAt(i)}": ${J(said)}`);
+  }
+  return { project, thread };
+}
+
+/**
+ * The reader taken to the landmark called `label` by its own row of the Outline, the earlier turns read in first, and the
+ * Outline opened again there, as it opens for anyone at that landmark. `open`: how it is opened.
+ */
+export async function readAt(app, label, open) {
+  const OL = `document.querySelector('.th > .te-ol')`;
+  await open();
+  for (let i = 0; i < 80; i++) {
+    if (await app.run(`(() => { const b = ${OL}.querySelector('.te-earlier'); if (b && b.getAttribute('aria-disabled') !== 'true') b.click(); return !b; })()`)) break;
+    await sleep(250);
+  }
+  const went = await app.run(`(() => { const r = [...${OL}.querySelectorAll('.te-row')].find((x) => x.querySelector('.te-rn').textContent.trim() === ${J(label)}); r?.click(); return !!r; })()`);
+  if (!went) throw new Error(`no row called ${label}`);
+  await app.until(`!!document.querySelector('.th .msgs [data-te-landed]')`, 15_000);
+  await sleep(1_700);
+  // Over the pane or from the foot it went as the row was pressed; beside the capsule its mark closes it.
+  await app.run(`(${OL} && document.querySelector('.th > .te-rail .te-trg').click(), true)`);
+  await app.until(`!${OL}`, 3_000);
+  await open();
+  await sleep(500);
+  const at = await app.run(`(() => { const r = ${OL}.querySelector('.te-row[aria-current=location]'); return r && { no: Number(r.querySelector('.te-no').textContent), label: r.querySelector('.te-rn').textContent.trim() }; })()`);
+  if (at?.label !== label) throw new Error(`the reader at ${J(at)}, not at ${label}`);
+  return at.no;
+}
+
+/** The listed row nearest the landmark numbered `no` in the thread, of two as near the one before: its number, how far its
+ * middle is from the list's, its height, and whether it is whole inside the list; and whether any row is marked the reader's. */
+export const NEAR = (no) => `(() => {
+  const l = document.querySelector('.th > .te-ol .te-ol-list'), b = l.getBoundingClientRect(), num = (r) => Number(r.querySelector('.te-no').textContent);
+  const r = [...l.querySelectorAll('.te-row')].reduce((a, x) => a && Math.abs(num(a) - ${no}) <= Math.abs(num(x) - ${no}) ? a : x, null), c = r?.getBoundingClientRect();
+  return { marked: !!l.querySelector('.te-here, .te-row[aria-current]'), row: r && { no: num(r), y: Math.round((c.top + c.bottom - b.top - b.bottom) * 5) / 10, h: c.height, whole: c.top >= b.top - 0.5 && c.bottom <= b.bottom + 0.5 } };
+})()`;
+/** Its misses: a row marked where none is the reader's, the nearest out of sight, or more than a row off the list's middle. */
+export function checkNear(n) {
+  const out = [];
+  if (n.marked) out.push("a row marked the reader's, who is at none of them");
+  if (!n.row) return [...out, "no row listed"];
+  if (!n.row.whole) out.push(`the row nearest the reader (${n.row.no}) out of sight, ${n.row.y}px off the list's middle`);
+  else if (Math.abs(n.row.y) > n.row.h) out.push(`the row nearest the reader (${n.row.no}) ${n.row.y}px off the list's middle`);
+  return out;
+}
 
 // ------------------------------------------------------------------------------------------------- the capsule's mark
 
@@ -225,7 +296,7 @@ export function checkPainted(ink, place, least = 3) {
 /**
  * The Outline (or the drawer) as a picture of the page has it (`shot`, base64), in High Contrast: how much of each side's
  * line is in the system's ink and of the ground just inside its first in the system's own, and the contrast of its title's
- * words and of each whole row's on what they stand on. Read off the very picture kept, never another taken after it: one
+ * words, of each kind's in its filter (its name and its count) and of each whole row's on what they stand on. Read off the very picture kept, never another taken after it: one
  * was once kept with the panel all but gone from it, laid out as ever (waves/active #79040).
  */
 export async function paintedPanel(app, shot, type = "image/png") {
@@ -248,15 +319,22 @@ export async function paintedPanel(app, shot, type = "image/png") {
     const light = (c) => c.map((v) => (v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((t, v, i) => t + v * [0.2126, 0.7152, 0.0722][i], 0);
     const ratio = (x, y) => { const [hi, lo] = [light(x), light(y)].sort((m, o) => o - m); return (hi + 0.05) / (lo + 0.05); };
     const box = (e) => { const g = document.createRange(); g.selectNodeContents(e); const w = g.getBoundingClientRect(), o = e.getBoundingClientRect(); return { l: Math.max(w.left, o.left), t: w.top, r: Math.min(w.right, o.right), b: w.bottom }; };
-    const words = (e) => { const { l, t, r, b } = box(e), on = px(l + 0.5, t + 0.5); let best = 1; for (let y = t; y < b; y += 1 / k) for (let x = l; x < r; x += 1 / k) best = Math.max(best, ratio(px(x, y), on)); return Math.round(best * 100) / 100; };
+    // A kind's words are read over their middle half, on the fill level with it: the ring round a focused one curves in as
+    // far as their corners.
+    const words = (e, round) => { const { l, t, r, b } = box(e), cut = round ? (b - t) / 4 : 0, on = round ? px(l - 1, (t + b) / 2) : px(l + 0.5, t + 0.5); let best = 1; for (let y = t + cut; y < b - cut; y += 1 / k) for (let x = l; x < r; x += 1 / k) best = Math.max(best, ratio(px(x, y), on)); return Math.round(best * 100) / 100; };
     // A row cut or fading at an end of the list is no word to read.
     const list = p.querySelector('.te-ol-list, .te-bd').getBoundingClientRect();
     const rows = [...p.querySelectorAll('.te-earlier > .te-rn, .te-row > .te-rn, .te-rb .te-rn')].filter((e) => { const { t, b } = box(e); return b > t && t >= list.top + 12 && b <= list.bottom - 12 && b <= innerHeight; });
-    return { line: Object.fromEntries(sides.map((k) => [k.toLowerCase(), share(along[k](0.5), ink)])), ground: share(along.Left(4), ground), title: words(p.querySelector('.te-t')), rows: rows.map((e) => [e.textContent.trim().slice(0, 40), words(e)]) };
+    // A kind past the end of the filter's strip, or in the 20px it fades over there (thread-ergonomics.css), is no word to
+    // read either.
+    const fl = p.querySelector('.te-fl'), strip = fl?.getBoundingClientRect(), fade = fl && getComputedStyle(fl).maskImage !== 'none' ? 20 : 0, rtl = fl && getComputedStyle(fl).direction === 'rtl';
+    const kinds = [...p.querySelectorAll('.te-fl .te-pill > span')].filter((e) => { const b = e.getBoundingClientRect(); return b.width > 0 && b.left >= strip.left + (rtl ? fade : 0) && b.right <= strip.right - (rtl ? 0 : fade); });
+    return { line: Object.fromEntries(sides.map((k) => [k.toLowerCase(), share(along[k](0.5), ink)])), ground: share(along.Left(4), ground), title: words(p.querySelector('.te-t')), kinds: kinds.map((e) => [e.textContent.trim(), words(e, true)]), rows: rows.map((e) => [e.textContent.trim().slice(0, 40), words(e)]) };
   })()`);
 }
 
-/** The painted panel's misses: a line on it unbroken, its own ground inside, its title at 7 to 1 and its rows' words at 4.5. */
+/** The painted panel's misses: a line on it unbroken, its own ground inside, its title at 7 to 1, its filter's words and its
+ * rows' at 4.5. Each panel read is of a thread with two kinds or more, so one with no filter is a miss. */
 export function checkPanel(p) {
   if (!p) return ["no panel to read"];
   const out = [], lines = Object.entries(p.line);
@@ -264,6 +342,8 @@ export function checkPanel(p) {
   for (const [side, v] of lines) if (v < 0.95) out.push(`the panel's ${side} line painted for ${Math.round(v * 100)}% of it`);
   if (p.ground < 0.95) out.push(`the panel's ground painted for ${Math.round(p.ground * 100)}% of its edge`);
   if (p.title < 7) out.push(`the panel's title painted at ${p.title}:1, under 7`);
+  if (!p.kinds.length) out.push("no kind of the panel's filter to read");
+  for (const [name, v] of p.kinds) if (v < 4.5) out.push(`the filter's ${J(name)} painted at ${v}:1, under 4.5`);
   if (!p.rows.length) out.push("no row of the panel to read");
   for (const [name, v] of p.rows) if (v < 4.5) out.push(`the row ${J(name)} painted at ${v}:1, under 4.5`);
   return out;
@@ -402,7 +482,8 @@ export function checkShot(f, device, scene) {
       if (f.outline.rows.length < (f.asks ? 2 : 3)) out.push(`${f.outline.rows.length} rows in the Outline`);
       if (coarse && f.outline.rows.some((h) => h < 44)) out.push(`Outline rows under 44px: ${J(f.outline.rows)}`);
       if (coarse && f.outline.pills.some((h) => h < 38)) out.push(`Outline pills under 38px: ${J(f.outline.pills)}`);
-      if (!f.outline.current) out.push("no row marked where the reader is");
+      if (f.near) out.push(...checkNear(f.near));
+      else if (!f.outline.current) out.push("no row marked where the reader is");
       else if (f.outline.here === null || Math.abs(f.outline.here) > 1) out.push(`the mark ${f.outline.here}px off its row`);
       if (f.outline.mode === "pop" && f.outline.cut.length) out.push(`rows of the Outline cut at its list's ends: ${J(f.outline.cut)}px of each in sight`);
       if (f.outline.mode === "pop" && f.column && f.outline.left < f.column.left) out.push("the popover past the reading column's start");
@@ -456,6 +537,7 @@ export function checkEnds(f, device, scene) {
   // Every kind again (itm_01MATJXN): the reader's row is the thread's last, so a list that scrolls is at its foot.
   if (scene.endsWith("back") && l.past > 0 && !(l.above && !l.below)) out.push(`every kind again, the reader's row out of sight: ${J(l)}`);
   if (scene === "many" && !(l.above && l.below)) out.push(`forty turns opened in their middle: ${J(l)}`);
+  if (scene.endsWith("near") && !(l.above && l.below)) out.push(`the prompts brought to one in their middle: ${J(l)}`);
   return out;
 }
 
@@ -543,7 +625,7 @@ export const DEVICES = [
   // A narrow window on a computer: a phone's frame under a mouse (`window`: no phone's own viewport), the Outline alone.
   { name: "window-560x900", width: 560, height: 900, touch: false, mobile: true, window: true, rail: false, outline: "sheet", assets: "sheet", only: ["outline", "outline-forced", "asks", "asks-forced", "back", "back-forced", "close-forced"] },
   // A short window: the popover shows eight rows of the long thread's.
-  { name: "short-1440x600", width: 1440, height: 600, touch: false, mobile: false, rail: true, outline: "pop", assets: "beside", only: ["asks", "asks-forced", "back", "back-forced"] },
+  { name: "short-1440x600", width: 1440, height: 600, touch: false, mobile: false, rail: true, outline: "pop", assets: "beside", only: ["asks", "asks-forced", "back", "back-forced", "near", "near-forced"] },
 ];
 
 /** What each High Contrast scene opens: the plain scene of the same name (one with a `FOCUS`: that, then the focus moved). */
@@ -551,6 +633,7 @@ const MARKED = ["mark-forced", "mark-on-forced", "arrow-forced"];
 const DRAWER = ["assets-pill-forced", "assets-other-forced", "assets-field-forced"];
 const FORCED = {
   "asks-forced": "asks", "folded-asks-forced": "folded-asks", "back-forced": "back", "folded-back-forced": "folded-back",
+  "near-forced": "near", "folded-near-forced": "folded-near",
   "outline-forced": "outline", "folded-outline-forced": "folded", "row-forced": "outline", "here-forced": "outline", "pill-forced": "outline", "other-forced": "outline", "step-forced": "step", "scrub-forced": "scrub", "assets-forced": "assets",
   "close-forced": "outline", ...Object.fromEntries(DRAWER.map((s) => [s, "assets"])),
   ...Object.fromEntries(MARKED.flatMap((s) => [[s, s.includes("-on-") ? "outline" : "head"], [`folded-${s}`, s.includes("-on-") ? "folded" : "folded-rest"]])),
@@ -597,8 +680,9 @@ async function main() {
     const wants = (s) => !onlyScenes.length || onlyScenes.includes(s);
     const short = wants("short") || wants("short-peek") || wants("folded-short") ? await seedPrompts(app.hub, project, "Press outreach", 3) : null;
     const many = wants("many") || wants("folded-scrub-many") || wants("of-40") || wants("folded-of-40") ? await seedPrompts(app.hub, project, "Launch desk", 40) : null;
+    const asked = ["near", "near-forced", "folded-near", "folded-near-forced"].some(wants) ? await seedAsked(app, project) : null;
     const fourteen = wants("of-14") || wants("folded-of-14") ? await seedPrompts(app.hub, project, "Site visit", 14) : null;
-    console.log(`seeded ${J({ ...w, short: short?.thread, many: many?.thread, fourteen: fourteen?.thread })}`);
+    console.log(`seeded ${J({ ...w, short: short?.thread, many: many?.thread, asked: asked?.thread, fourteen: fourteen?.thread })}`);
     const menuOpen = `document.querySelector('[data-slot=menu-content]:popover-open')`;
     const cuaHold = async (body) => {
       const r = await fetch(`http://127.0.0.1:${app.port}/__demo/cua-hold`, { method: "POST", body: J(body) });
@@ -649,6 +733,14 @@ async function main() {
       await mouse("mousePressed", at.x, at.y, { button: "left", buttons: 1, clickCount: 1 });
       await mouse("mouseReleased", at.x, at.y, { button: "left", clickCount: 1 });
     };
+    /** The Outline opened by its mark, or from More where no capsule is drawn. */
+    const openOutline = async (touch) => {
+      if (await app.run(`!!document.querySelector('.th > .te-rail .te-trg')`)) return pressOn(`document.querySelector('.th > .te-rail .te-trg')`, touch);
+      await pressOn(`document.querySelector('.thh [aria-label=More]')`, touch);
+      await app.until(`!!${menuOpen}`, 5_000);
+      await sleep(400);
+      await pressOn(`[...${menuOpen}.querySelectorAll('[role=menuitem]')].find((m) => m.textContent.includes('Turn outline'))`, touch);
+    };
     for (const device of devices) {
       await app.send("Emulation.setDeviceMetricsOverride", { width: device.width, height: device.height, deviceScaleFactor: 0, mobile: device.mobile && !device.window });
       await app.send("Emulation.setTouchEmulationEnabled", device.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false });
@@ -658,8 +750,8 @@ async function main() {
         const own = [
           ...scenes,
           // Nothing opened (the capsule a finger is shown, at rest), a tap on its mark, and a finger's drag.
-          ...(device.name.startsWith("tablet-land") ? ["folded-rest", "folded-short", "folded-end", "folded", "folded-scrub", "folded-of-14", "folded-of-40", "folded-scrub-many", "folded-forced", "folded-outline-forced", "folded-asks", "folded-asks-forced", "folded-back", "folded-back-forced", ...MARKED.map((s) => `folded-${s}`)].filter(wants) : []),
-          ...(device.name.startsWith("tablet-land") || device.width >= 1920 ? [] : ["outline-forced", "asks-forced", "back-forced"].filter(wants)),
+          ...(device.name.startsWith("tablet-land") ? ["folded-rest", "folded-short", "folded-end", "folded", "folded-scrub", "folded-of-14", "folded-of-40", "folded-scrub-many", "folded-forced", "folded-outline-forced", "folded-asks", "folded-asks-forced", "folded-back", "folded-back-forced", "folded-near", "folded-near-forced", ...MARKED.map((s) => `folded-${s}`)].filter(wants) : []),
+          ...(device.name.startsWith("tablet-land") || device.width >= 1920 ? [] : ["outline-forced", "asks-forced", "back-forced", "near", "near-forced"].filter(wants)),
           ...(device.rail === false ? ["close-forced", ...DRAWER].filter(wants) : []),
           // The tile: a computer use preview in its Tile form beside the column (P1-1), the sidebar folded, the pane wide
           // enough (1264px beside the 768 column; shot at Full HD).
@@ -674,11 +766,12 @@ async function main() {
           await reload();
           let missing = null;
           let after = null;
+          let near = null;
           const does = FORCED[scene] ?? scene;
           try {
-            const on = scene.includes("short") ? short.thread : scene.endsWith("many") || scene.endsWith("of-40") ? many.thread : scene.endsWith("of-14") ? fourteen.thread : w.thread;
+            const on = scene.includes("short") ? short.thread : scene.endsWith("many") || scene.endsWith("of-40") ? many.thread : scene.endsWith("of-14") ? fourteen.thread : /near(-forced)?$/.test(scene) ? asked.thread : w.thread;
             // `earlier` at the end as it opens: up from it the turns before are read in ahead, and Show earlier is gone.
-            await openThread(on, scene.includes("short") ? 2 : scene.endsWith("many") ? 14 : /of-(14|40)$|end$|(asks|back)(-forced)?$|^earlier$/.test(scene) ? 0 : 3);
+            await openThread(on, scene.includes("short") ? 2 : scene.endsWith("many") ? 14 : /of-(14|40)$|end$|(asks|back|near)(-forced)?$|^earlier$/.test(scene) ? 0 : 3);
             // The same mark however long the thread: 11 of 14 and 11 of 40.
             if (/of-(14|40)$/.test(scene)) missing = await hopTo(11, scene.slice(-2));
             // Windows High Contrast, as the browser stands in for it, its own light and dark.
@@ -714,14 +807,19 @@ async function main() {
               }
               missing = await app.until(`!!document.querySelector('.th > .te-rail[data-scrub]') && !!document.querySelector('.th > .te-ol .te-row[data-lit]')`, 3_000).then(() => null, () => "no row under the drag");
               after = () => (device.touch ? touch("touchEnd") : mouse("mouseReleased", at.x, at.y - 58, { button: "left", clickCount: 1 }));
+            } else if (does.endsWith("near")) {
+              // The reader at an ask, every kind listed and scrolled down to it; then the prompts alone, which leave it out.
+              const no = await readAt(app, ASKED_AT, async () => {
+                await openOutline(device.touch);
+                await app.until(`!!document.querySelector('.th > .te-ol')`, 5_000);
+              });
+              await pressOn(`[...document.querySelectorAll('.th > .te-ol .te-pill')].find((p) => p.textContent.startsWith('Prompts'))`, device.touch);
+              if (!device.touch) await mouse("mouseMoved", 4, 4);
+              missing = await app.until(`[...document.querySelectorAll('.th > .te-ol .te-row')].every((r) => r.dataset.kind === 'prompt')`, 2_000).then(() => null, () => "the prompts alone never listed");
+              await sleep(300);
+              near = await app.run(NEAR(no));
             } else if (does === "outline" || does === "folded" || /(asks|back)$/.test(does)) {
-              if (await app.run(`!!document.querySelector('.th > .te-rail .te-trg')`)) await pressOn(`document.querySelector('.th > .te-rail .te-trg')`, device.touch);
-              else {
-                await pressOn(`document.querySelector('.thh [aria-label=More]')`, device.touch);
-                await app.until(`!!${menuOpen}`, 5_000);
-                await sleep(400);
-                await pressOn(`[...${menuOpen}.querySelectorAll('[role=menuitem]')].find((m) => m.textContent.includes('Turn outline'))`, device.touch);
-              }
+              await openOutline(device.touch);
               missing = await app.until(`!!document.querySelector('.th > .te-ol')`, 5_000).then(() => null, () => "the Outline never opened");
               // The reader at the thread's last ask, the asks alone chosen: their row kept, in a list of one or two.
               if (!missing && /(asks|back)$/.test(does)) {
@@ -758,7 +856,7 @@ async function main() {
           } catch (e) {
             missing = `failed: ${String(e?.message ?? e).slice(0, 300)}`;
           }
-          const f = await app.run(FACTS).then((x) => ({ ...x, bare: scene.includes("short") || scene.endsWith("many") || /of-(14|40)$/.test(scene), asks: does.endsWith("asks") })).catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) }));
+          const f = await app.run(FACTS).then((x) => ({ ...x, bare: scene.includes("short") || scene.endsWith("many") || /of-(14|40)$|near(-forced)?$/.test(scene), near, asks: does.endsWith("asks") })).catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) }));
           const ink = f.rail ? await paintedMark(app).catch((e) => ({ error: String(e?.message ?? e).slice(0, 200) })) : null;
           const file = `${device.name}-${mode}-${scene}.${format}`;
           const g = await app.send("Page.captureScreenshot", format === "png" ? { format: "png" } : { format: "webp", quality: 80 });
@@ -784,7 +882,7 @@ async function main() {
           if (FOCUS[scene]?.includes(".te-trg") && f.fills) f.fills = [];
           const failed = f.error
             ? [`no facts: ${f.error}`]
-            : [...(missing ? [missing] : []), ...(scene === "tile" ? checkTile(f) : scene === "rtl" ? checkRtl(f) : checkShot(f, scene.startsWith("folded") ? { ...device, rail: true } : device, ["folded", "folded-asks", "asks", "folded-back", "back", "folded-scrub", "folded-scrub-many", "peek", "short-peek", "many", "step", "earlier", "scrub"].includes(does) ? "outline" : does === "assets" || does === "outline" ? does : "head")), ...(ink ? (ink.error ? [`the mark's pixels: ${ink.error}`] : checkPainted(ink, f.place, scene.endsWith("forced") ? 7 : 3)) : []), ...(painted === undefined ? [] : painted?.error ? [`the panel's pixels: ${painted.error}`] : checkPanel(painted)), ...(scene === "folded-rest" ? checkRest(f) : []), ...checkEnds(f, device, does), ...checkGrid(f)];
+            : [...(missing ? [missing] : []), ...(scene === "tile" ? checkTile(f) : scene === "rtl" ? checkRtl(f) : checkShot(f, scene.startsWith("folded") ? { ...device, rail: true } : device, ["folded", "folded-asks", "asks", "folded-back", "back", "folded-near", "near", "folded-scrub", "folded-scrub-many", "peek", "short-peek", "many", "step", "earlier", "scrub"].includes(does) ? "outline" : does === "assets" || does === "outline" ? does : "head")), ...(ink ? (ink.error ? [`the mark's pixels: ${ink.error}`] : checkPainted(ink, f.place, scene.endsWith("forced") ? 7 : 3)) : []), ...(painted === undefined ? [] : painted?.error ? [`the panel's pixels: ${painted.error}`] : checkPanel(painted)), ...(scene === "folded-rest" ? checkRest(f) : []), ...checkEnds(f, device, does), ...checkGrid(f)];
           if (scene === "tile") await cuaHold({});
           for (const m of failed) {
             fails.push(`${file}: ${m}`);
