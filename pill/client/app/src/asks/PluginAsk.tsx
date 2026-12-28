@@ -134,7 +134,7 @@ export function pluginSaid(part: Row): PluginSaid {
 export type SaidLine = { by: "hub" | "head" | "manifest" | "call"; text: string };
 
 /** The facts whose lines may stand under what they belong to: in any other, a colon at the end is the text's own. */
-export const HEADED: ReadonlySet<string> = new Set(["Variables for each way in", "Installs", "Triggers", "Steps", "Addresses", "Parameters", "Scopes", "Client", "Redirect URI", "Read-only limits", "Accepts tokens for"]);
+export const HEADED: ReadonlySet<string> = new Set(["Address", "Variables for each way in", "Installs", "Triggers", "Steps", "Addresses", "Parameters", "Scopes", "Client", "Redirect URI", "Read-only limits", "Accepts tokens for"]);
 
 /** Reads one line of a fact's value. A tool is called only by a trigger or a step: anywhere else the words are the hub's. */
 export function saidLine(k: string, line: string): SaidLine {
@@ -159,7 +159,7 @@ function written(k: string, text: string): JSX.Element {
   if (k === "Command" || k === "Triggers" || k === "Steps") return worded(text.split(" "));
   if (k === "Checksum") return hashed(text);
   // Scopes, or what fills a setup field in: words, each whole.
-  if (k === "Scopes" || k === "Addresses" || k === "Client" || k === "Redirect URI") return text.includes(" ") ? spaced(text.split(" "), slashed) : slashed(text);
+  if (k === "Scopes" || k === "Address" || k === "Addresses" || k === "Client" || k === "Redirect URI") return text.includes(" ") ? spaced(text.split(" "), slashed) : slashed(text);
   return text.includes("/") ? slashed(text) : code(text);
 }
 

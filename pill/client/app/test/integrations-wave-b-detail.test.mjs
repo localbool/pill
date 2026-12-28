@@ -1277,6 +1277,26 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   assert.equal(src.match(/\\u00b7/g).length, 1);
 });
 
+test("itm_01MAS6EYAC467GECEYCXX9KKEQ: a hosted server's address says what a setup choice makes of it, and a company subdomain's sign-in where else it goes", async () => {
+  // Drawn as text, a line each: what a member reads, whichever pieces it is made of.
+  const h = `(tag, props, ...kids) => typeof tag === "function" && tag.name !== "__F" ? tag({ ...props, children: kids.length > 1 ? kids : kids[0] }) : kids.flat(9).filter((x) => x != null && x !== false).join("") + (props?.class === "um-int-runs-l" ? "\\n" : "")`;
+  const W = await loadTsx("settings/integrations/PluginRuns", { "./catalog": C, "solid-js": { For: (p) => p.each.map((x) => p.children(x)) } }, { h });
+  const hosted = { mode: "remote_mcp", args: [], env_overrides: {}, proxy_allowed: true, network_hosts: [], triggers: [], setup: [], seed_files: [], extra_envs: [], secret_envs: [] };
+  const said = (r, group, k) => W.detailGroups({ ...hosted, ...r }, { machine: "Mac mini", others: "test" }).find((g) => g.name === group)?.facts.find((f) => f.k === k)?.v.split("\n").map((l) => l.trim()).filter(Boolean);
+  const address = (remote_mcp_url, remote_mcp_values) => said({ remote_mcp_url, remote_mcp_values }, "What it runs", "Address");
+  const books = "https://books.example.{region.tld}/mcp";
+  assert.deepEqual(address(books, [{ name: "region.tld", chosen: true, values: ["com", "e\u202eu"] }]), [books, "{region.tld} is one of", "com e\\u{202e}u"], "every value, none of it hidden");
+  assert.deepEqual(address(books, [{ provider: "wo\u200brk", name: "region.tld", chosen: true, values: ["com"] }, { provider: "home", name: "region.tld", chosen: false, values: ["net"] }]), [books, "{region.tld} is one of \u00b7 wo\\u{200b}rk", "com", "{region.tld} starts as \u00b7 home", "net"]);
+  assert.deepEqual(address(books, undefined), [books], "a hub that does not say it");
+  const signIn = { hosted: true, setup_values: [], extra_params: {}, scopes: [], require_granted_scope: false, token_audiences: [] };
+  const addresses = (...sign_ins) => said({ remote_mcp_url: "https://{subdomain}.example.com/mcp", sign_ins }, "Sign-in", "Addresses");
+  assert.deepEqual(addresses({ ...signIn, tenant_sign_in_hosts: ["login.example.net", "id\u2060.example.org"] }), ["Besides the server's own", "login.example.net id\\u{2060}.example.org"]);
+  assert.deepEqual(addresses({ ...signIn, provider: "work", tenant_sign_in_hosts: ["login.example.net"] }, { ...signIn, provider: "home" }), ["Besides the server's own \u00b7 work", "login.example.net"]);
+  assert.equal(addresses(signIn), undefined, "none said, no fact");
+  // The fixed headers stay unsaid, whatever the hub's answer holds.
+  assert.ok(!JSON.stringify(W.detailGroups({ ...hosted, remote_mcp_url: books, remote_mcp_headers: { "x-region": "eu-only" } }, { machine: "Mac mini", others: "test" })).includes("eu-only"));
+});
+
 test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and other machines as the plugin's own machine stands", async () => {
   const W = await loadTsx("settings/integrations/PluginRuns", { "./catalog": C });
   const cli = { mode: "cli", args: [] };
@@ -1676,6 +1696,11 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
     ],
   });
   assert.equal(API.readRuns({}).sign_ins, undefined, "a hub from before it says none");
+  // What fills a hosted server's address in, and where else its sign-in may go: malformed ones dropped, none where none is said.
+  const books = API.readRuns({ mode: "remote_mcp", remote_mcp_values: [{ provider: "work", name: "region.tld", chosen: true, values: ["com", "", "eu"] }, { name: "", values: ["x"] }, { name: "z", values: [] }, "odd"], remote_mcp_headers: { "x-region": "eu" }, sign_ins: [{ hosted: true, tenant_sign_in_hosts: ["login.example.net", ""] }, { hosted: true, tenant_sign_in_hosts: [] }] });
+  assert.deepEqual(books.remote_mcp_values, [{ provider: "work", name: "region.tld", chosen: true, values: ["com", "eu"] }]);
+  assert.deepEqual(books.sign_ins.map((s) => s.tenant_sign_in_hosts), [["login.example.net"], undefined]);
+  assert.ok(!("remote_mcp_headers" in books) && !("remote_mcp_values" in API.readRuns({ mode: "remote_mcp", remote_mcp_values: [{ name: "z" }] })));
   // A way in's own variables, with their values; an empty one, or anything else said there, is none.
   assert.deepEqual(API.readRuns({ provider_env_overrides: { work: { ORG: "true", "": "x" }, home: {}, odd: "x" } }).provider_env_overrides, { work: { ORG: "true" } });
   assert.ok(!("provider_env_overrides" in API.readRuns({})));

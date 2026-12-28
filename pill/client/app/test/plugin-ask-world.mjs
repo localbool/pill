@@ -23,6 +23,11 @@ export const TIDES = 120;
 
 /** A hosted server of nobody's: a built-in's manifest with its address and its tool renamed. */
 const elsewhere = (m) => JSON.parse(JSON.stringify(m).replaceAll("mcp.notion.com", "mcp.example.com").replaceAll("notion-fetch", "read_note"));
+/** The same on another address, its sign-in asking for `fields`, on `network`'s hosts. */
+const at = (name, remote_mcp_url, fields, network) => {
+  const m = elsewhere(own("integrations/notion", { id: `com.example.${name.toLowerCase().replace(" ", "")}`, name }));
+  return { ...m, runtime: { ...m.runtime, remote_mcp_url }, auth: { ...m.auth, fields }, permissions: { ...m.permissions, network } };
+};
 /** The longest an agent may say of where a plugin came from and who wrote it, the hub's own mark on each counted (80). */
 const CLAIMS = { from: "harbor-log fork in the coastal-tools monorepo, packages/harbor-log", written_by: "Morgan Patel with the Coastal Tools integrations and tides teams" };
 
@@ -36,6 +41,9 @@ export const MANIFESTS = {
   harborlog: own("template-integration", { id: "com.example.harborlog", name: "Harbor Log" }),
   // Only for pictures too: a hosted one still to be added.
   lanternnotes: elsewhere(own("integrations/notion", { id: "com.example.lanternnotes", name: "Lantern Notes" })),
+  // Only where they are asked for (`more`): a hosted one whose region picks its host, and one at each company's own address.
+  regionbooks: at("Region Books", "https://books.example.{region.tld}/mcp", [{ name: "region", label: "Region", type: "select", options: [["us", "United States", "com"], ["eu", "Europe", "eu"], ["au", "Australia", "com.au"]].map(([value, label, tld]) => ({ value, label, vars: { tld } })) }], ["books.example.com", "books.example.eu", "books.example.com.au"]),
+  staffdesk: at("Staffdesk", "https://{subdomain}.example.com/mcp", [{ name: "subdomain", label: "Company subdomain", pattern: "^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$" }], ["*.example.com", "login.example.net", "id.example.org"]),
   // Only where it is asked for (`more`): a wall of names, one that starts as a line of the manifest's would, and one that
   // says its text was cut.
   tidewatch: own("template-integration", {

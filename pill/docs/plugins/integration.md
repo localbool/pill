@@ -3836,7 +3836,9 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   server** where a profile gives the server's host), and where it is
   listed. Everything its manifest says it runs and reaches is under
   **Technical details**, closed until it is opened. **What it runs**: its
-  program and fixed arguments, the variables set on
+  program and fixed arguments, or a hosted server's address with what the
+  manifest gives any setup field it names (every value of a `select`, so
+  every host it can lead to is read there), the variables set on
   every run, what installing it downloads or installs, each trigger's
   arguments, the files and variables each profile adds (**More variables**:
   `profiles.config_dir_env`, `.extra_dir_envs`, `.file_envs`, each
@@ -3851,7 +3853,9 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
   page `auth.oauth` opens and where it gets tokens from, with what the
   manifest gives any setup field an address names, or for a device
   sign-in its machine runs where it gets a code and tokens from and where
-  it signs out; **Parameters**: the `extra_params` of `auth.oauth` or
+  it signs out, or for a hosted server at a company's typed subdomain the
+  hosts besides the server's own its sign-in may use, those
+  `permissions.network` writes out whole; **Parameters**: the `extra_params` of `auth.oauth` or
   `auth.remote_mcp_oauth`; its scopes at each level offered, or that none
   are specified there, so the server grants its default or, for a hosted
   server, Pill asks for what the server lists; its client's id; and for a
@@ -3912,7 +3916,9 @@ custom plugin**: the full path of its `pill-plugin.json` (or one under
     `level_commands`, `blocked` (a line removed is allowed from now on),
     `triggers`, `install`, `variables`, `more_variables`,
     `secret_variables`, `setup` and `sign_ins`; anything else is named by
-    its place alone, under `other` (`agent_hints.safety_notes`).
+    its place alone, under `other` (`agent_hints.safety_notes`). What a
+    setup field gives a hosted server's address is said under `server`, as
+    the address is.
   - **Held to a new plugin's checks**, and refused where what is kept would
     no longer mean what it did: how it runs (`runtime.mode`); and for the
     profiles it has, the way in each uses (its flow, OAuth client,

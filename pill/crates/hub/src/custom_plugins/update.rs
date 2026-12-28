@@ -188,6 +188,7 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
         args,
         remote_mcp_url: _,
         remote_mcp_servers: _,
+        remote_mcp_values,
         // Told apart under `other`, by its place alone.
         remote_mcp_headers: _,
         env_overrides,
@@ -206,6 +207,13 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
         secret_envs,
         sign_ins,
     } = execution_of(manifest);
+    // Each address, then what the manifest fills it in with: a choice that
+    // leads to another host changes the server as another address does.
+    let mut server: Vec<String> = servers(manifest).into_iter().map(|(id, url)| if id.is_empty() { url.to_owned() } else { format!("{id} {url}") }).collect();
+    server.extend(remote_mcp_values.iter().map(|value| {
+        let way = value.provider.as_ref().map(|way| format!(" ({way})")).unwrap_or_default();
+        format!("{{{}}}{way} {}: {}", value.name, if value.chosen { "is one of" } else { "starts as" }, line_of(&value.values))
+    }));
     let set = |vars: &BTreeMap<String, String>| vars.iter().map(|(name, value)| line_of([&format!("{name}={value}")])).collect::<Vec<_>>();
     let program: Vec<&String> = command.iter().chain(&args).collect();
     let mut variables = set(&env_overrides);
@@ -246,7 +254,7 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
     vec![
         ("mode", vec![mode]),
         ("program", if program.is_empty() { Vec::new() } else { vec![line_of(program)] }),
-        ("server", servers(manifest).into_iter().map(|(id, url)| if id.is_empty() { url.to_owned() } else { format!("{id} {url}") }).collect()),
+        ("server", server),
         ("network", network),
         ("other_machines", other_machines),
         ("helpers", exec_helpers),
@@ -438,6 +446,22 @@ mod tests {
         // What it may keep of an answer is no word of it, and is named.
         let kept = with(&was, |m| m["triggers"][0]["field_allowlist"] = json!(["id", "state"]));
         assert_eq!(change(&changes(&entry(&was), &entry(&kept)), "other").added, ["triggers"]);
+    }
+
+    /// A choice that sends a hosted server's address to another host is said
+    /// under `server`, not only by its place in the manifest.
+    #[test]
+    fn a_choice_that_leads_to_another_host_is_said_as_the_servers() {
+        let mut was = entry(&manifest(ID));
+        was.manifest.runtime.remote_mcp_url = Some("https://books.example.{region.tld}/mcp".into());
+        let region = |tld: &str| serde_json::from_value(json!([{ "name": "region", "label": "Region", "type": "select", "options": [{ "value": "us", "label": "United States", "vars": { "tld": "com" } }, { "value": "eu", "label": "Europe", "vars": { "tld": tld } }] }])).unwrap();
+        was.manifest.auth.fields = region("eu");
+        let mut now = entry(&manifest(ID));
+        now.manifest.runtime.remote_mcp_url = was.manifest.runtime.remote_mcp_url.clone();
+        now.manifest.auth.fields = region("example.net");
+        let all = changes(&was, &now);
+        assert_eq!((&change(&all, "server").added[..], &change(&all, "server").removed[..]), (&["{region.tld} is one of: com example.net".to_owned()][..], &["{region.tld} is one of: com eu".to_owned()][..]));
+        assert!(changes(&was, &was).is_empty());
     }
 
     #[test]

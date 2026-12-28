@@ -2,7 +2,7 @@
 // the manifest the hub checked or keeps, folded under "Technical details" and shut each time it is drawn (the owner's
 // word, dec_01MARMZEKBJNMQAG8GJRKD6G7T). The same list, whole, wherever it stands: under Add custom plugin's check, at
 // the foot of the plugin's page and in Approve's confirm. In groups: What it runs (its command line or its server's
-// address, variables, what it installs, triggers, files, the variables its secrets reach it in, by name alone), Sign-in
+// address and what a setup choice makes of it, variables, what it installs, triggers, files, the variables its secrets reach it in, by name alone), Sign-in
 // (its steps, run outside the limits agents are held to, and what its browser sign-ins set), Other machines (whether they
 // may use it, the helper programs such a call may start, the hosts and extra ports it reaches) and Plugin file (where it
 // is, its checksum). A manifest's `remote_mcp_headers` are said nowhere (dec_01MARFXMZFNYRMS22KWHJK0SKA).
@@ -19,7 +19,7 @@ import { Facts, Fold } from "../../kit";
 import type { Fact } from "../../kit";
 import { LEVEL_WORD } from "./catalog";
 import type { ShutWhy } from "./Detail";
-import type { PluginEgressPort, PluginRuns, PluginSignIn } from "./types";
+import type { PluginEgressPort, PluginRuns, PluginSetupValue, PluginSignIn } from "./types";
 
 /**
  * Text with every C0 or C1 control, every format character (bidi marks, zero-width ones), the line and paragraph
@@ -334,9 +334,18 @@ export const named = (...of: (string | undefined)[]): Line[] => {
 /** Its way in, where there are several. */
 const way = (s: PluginSignIn): string | undefined => (s.provider ? visible(s.provider) : undefined);
 
+/** Scopes, hosts or what fills a setup field in: each whole, on one line where they fit. */
+const listed = (list: readonly string[]): Line => spaced(list, slashed);
+
+/**
+ * What the manifest gives each setup field an address or a client names in braces, which says none of its own there: a
+ * choice's every value, or what fills it in, under its way in where there are several.
+ */
+export const filled = (values: readonly PluginSetupValue[], way?: string): Line[] =>
+  values.flatMap((f) => [...named(`{${visible(f.name)}} ${f.chosen ? "is one of" : "starts as"}`, way ?? (f.provider ? visible(f.provider) : undefined)), listed(f.values)]);
+
 /** The facts of its browser sign-ins, those the manifest sets: each group of lines under its way in where there are several. */
 function signInFacts(signIns: readonly PluginSignIn[]): Fact[] {
-  const words = (list: readonly string[]) => spaced(list, slashed);
   const facts: Fact[] = [];
   const put = (k: string, lines: Line[], more: Partial<Fact> = {}) => {
     if (lines.length) facts.push({ k, v: <Lines lines={lines} />, long: true, ...more });
@@ -350,18 +359,22 @@ function signInFacts(signIns: readonly PluginSignIn[]): Fact[] {
       }),
       more,
     );
-  // What the manifest gives a setup field an address names in braces: the address says no host of its own there.
   const fills = (s: PluginSignIn, ...urls: (string | undefined)[]): Line[] =>
-    s.setup_values.filter((f) => urls.some((u) => u?.includes(`{${f.name}}`))).flatMap((f) => [...named(`{${visible(f.name)}} ${f.chosen ? "is one of" : "starts as"}`, way(s)), words(f.values)]);
+    filled(
+      s.setup_values.filter((f) => urls.some((u) => u?.includes(`{${f.name}}`))),
+      way(s),
+    );
+  // A company's own subdomain: where else its sign-in may go.
+  const elsewhere = (s: PluginSignIn): Line[] => (s.tenant_sign_in_hosts?.length ? [...named("Besides the server's own", way(s)), listed(s.tenant_sign_in_hosts)] : []);
   const at = (s: PluginSignIn, k: string, url: string | undefined): Line[] => (url ? [...named(k, way(s)), slashed(url)] : []);
   put(
     "Addresses",
-    signIns.flatMap((s) => [...at(s, "Opens", s.authorize_url), ...at(s, "Gets a code from", s.device_url), ...at(s, "Gets tokens from", s.token_url), ...at(s, "Signs out at", s.revoke_url), ...fills(s, s.authorize_url, s.token_url)]),
+    signIns.flatMap((s) => [...at(s, "Opens", s.authorize_url), ...at(s, "Gets a code from", s.device_url), ...at(s, "Gets tokens from", s.token_url), ...at(s, "Signs out at", s.revoke_url), ...fills(s, s.authorize_url, s.token_url), ...elsewhere(s)]),
   );
   add("Parameters", (s) => Object.entries(s.extra_params).map(([k, v]) => setting(`${k}=${v}`)), { help: PARAMS_HELP });
   put(
     "Scopes",
-    signIns.flatMap((s) => s.scopes.flatMap((x) => [...named(x.level ? wordOf(LEVEL_WORD, x.level) : undefined, way(s)), x.scopes.length ? words(x.scopes) : `None specified (${unnamed(s.hosted)})`])),
+    signIns.flatMap((s) => s.scopes.flatMap((x) => [...named(x.level ? wordOf(LEVEL_WORD, x.level) : undefined, way(s)), x.scopes.length ? listed(x.scopes) : `None specified (${unnamed(s.hosted)})`])),
   );
   add("Client", (s) => [
     ...(s.registration ? [wordOf(CLIENT_WORDS, s.registration)] : []),
@@ -432,7 +445,7 @@ export function detailGroups(runs: PluginRuns | undefined, opts: { machine: stri
     const i = runs.install;
     const downloads = [...(i?.downloads ?? []).flatMap((d) => [...named(PLATFORM_WORDS[d.platform] ?? visible(d.platform)), slashed(d.url)]), ...(i?.constraints?.length ? [...named("Held to"), ...i.constraints.map(code)] : [])];
     what.push(
-      ...(hosted ? lines("Address", servers(runs).map(slashed)) : [{ k: "Command", v: worded(runWords(runs)), long: true }]),
+      ...(hosted ? lines("Address", [...servers(runs).map(slashed), ...filled(runs.remote_mcp_values ?? [])]) : [{ k: "Command", v: worded(runWords(runs)), long: true }]),
       ...lines("Variables", setLines(runs.env_overrides).map(setting)),
       ...wayVariables(runs).flatMap((w) => lines(w.k, w.lines.map(setting), { help: WAY_HELP })),
       { k: "Installs", v: downloads.length ? <Lines lines={[installSays(i, runs.command), ...downloads]} /> : installSays(i, runs.command), long: true },

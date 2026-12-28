@@ -1774,6 +1774,19 @@ fn from_field(value: &str) -> bool {
     value.strip_prefix('{').and_then(|rest| rest.strip_suffix('}')).is_some_and(|name| !name.is_empty() && !name.contains(['{', '}']))
 }
 
+/// What the manifest gives one setup field an address or a client names in
+/// braces, which says none of its own there: a choice's every value, or what
+/// fills it in, under its way in where `way` names one.
+fn filled_lines(PluginSetupValue { provider: _, name, chosen, values }: &PluginSetupValue, way: Option<&str>) -> Vec<PluginLine> {
+    let head = format!("{{{}}} {}", visible(name), if *chosen { "is one of" } else { "starts as" });
+    under([Some(head.as_str()), way], vec![words_line(values)])
+}
+
+/// Words the manifest writes, on one line.
+fn words_line(words: &[String]) -> PluginLine {
+    PluginLine::Code(words.iter().map(|word| visible(word)).collect::<Vec<_>>().join(" "))
+}
+
 /// What one browser sign-in sets, by kind, in the order and the words of
 /// Settings (`signInFacts`): its label there, its label in an ask's words, a
 /// note, and its lines. Every field by name: one added later is said here or
@@ -1798,6 +1811,7 @@ fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, &'static str, &'stat
         read_only_enforcement,
         require_granted_scope,
         token_audiences,
+        tenant_sign_in_hosts,
     } = sign_in;
     let way = provider.as_deref().map(visible);
     let way = way.as_deref();
@@ -1805,13 +1819,7 @@ fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, &'static str, &'stat
     // it says no address, or no client, of its own there.
     let fills = |values: &[Option<&str>]| -> Vec<PluginLine> {
         let named = |field: &str| values.iter().flatten().any(|value| value.contains(&format!("{{{field}}}")));
-        let filled = setup_values.iter().filter(|value| named(&value.name));
-        filled
-            .flat_map(|PluginSetupValue { name, chosen, values }| {
-                let head = format!("{{{}}} {}", visible(name), if *chosen { "is one of" } else { "starts as" });
-                under([Some(head.as_str()), way], vec![Code(values.iter().map(|value| visible(value)).collect::<Vec<_>>().join(" "))])
-            })
-            .collect()
+        setup_values.iter().filter(|value| named(&value.name)).flat_map(|value| filled_lines(value, way)).collect()
     };
     let mut addresses: Vec<PluginLine> = [("Opens", authorize_url), ("Gets a code from", device_url), ("Gets tokens from", token_url), ("Signs out at", revoke_url)]
         .into_iter()
@@ -1819,6 +1827,10 @@ fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, &'static str, &'stat
         .flatten()
         .collect();
     addresses.extend(fills(&[authorize_url.as_deref(), token_url.as_deref()]));
+    // A company's own subdomain: where else its sign-in may go.
+    if !tenant_sign_in_hosts.is_empty() {
+        addresses.extend(under([Some("Besides the server's own"), way], vec![words_line(tenant_sign_in_hosts)]));
+    }
     let unnamed = if *hosted { "whatever the server lists" } else { "server default" };
     let asked = scopes.iter().flat_map(|PluginSignInScopes { level, scopes }| {
         let level = level.as_deref().map(|level| match level {
@@ -1827,7 +1839,7 @@ fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, &'static str, &'stat
             "admin" => "Admin".to_owned(),
             other => visible(other),
         });
-        let scopes = if scopes.is_empty() { Say(format!("None specified ({unnamed})")) } else { Code(scopes.iter().map(|scope| visible(scope)).collect::<Vec<_>>().join(" ")) };
+        let scopes = if scopes.is_empty() { Say(format!("None specified ({unnamed})")) } else { words_line(scopes) };
         under([level.as_deref(), way], vec![scopes])
     });
     let mut client: Vec<PluginLine> = Vec::new();
@@ -1965,6 +1977,7 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
         args,
         remote_mcp_url,
         remote_mcp_servers,
+        remote_mcp_values,
         remote_mcp_headers: _,
         env_overrides,
         provider_env_overrides,
@@ -1987,7 +2000,8 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
     if hosted {
         // A bundle's every server, each sent the sign-in; else the one.
         let servers = if remote_mcp_servers.is_empty() { remote_mcp_url.as_slice() } else { remote_mcp_servers.as_slice() };
-        facts.push(PluginFact::code(G::Runs, "Address", servers.iter().map(|url| visible(url))));
+        let filled = remote_mcp_values.iter().flat_map(|value| filled_lines(value, value.provider.as_deref().map(visible).as_deref()));
+        facts.push(PluginFact::new(G::Runs, "Address", servers.iter().map(|url| Code(visible(url))).chain(filled).collect()));
     } else {
         let program: Vec<&String> = command.iter().chain(args).collect();
         facts.push(PluginFact::code(G::Runs, "Command", (!program.is_empty()).then(|| command_line(program))));

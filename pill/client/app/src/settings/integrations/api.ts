@@ -37,7 +37,7 @@ import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oau
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
 import type { LocalSigninSaid } from "./localAdopt";
 import type { PaymentMethod, WalletProfile } from "./stripeLink";
-import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginEgressPort, PluginRow, PluginRuns, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
+import type { AccessDecision, AccessPolicyRow, ConnectionRow, Entry, Level, Machine, PairStatus, PairStep, Place, PluginEgressPort, PluginRow, PluginRuns, PluginSetupValue, PluginSignIn, ProfileRow, RawManifest, ThreadGrantRow, AccessRequestRow, GitProfileConfig } from "./types";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 const obj = (v: unknown): Record<string, unknown> => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
@@ -327,6 +327,7 @@ export function readRuns(raw: unknown): PluginRuns | undefined {
     args: words(o.args),
     ...(str(o.remote_mcp_url) ? { remote_mcp_url: str(o.remote_mcp_url) } : {}),
     ...(words(o.remote_mcp_servers).length ? { remote_mcp_servers: words(o.remote_mcp_servers) } : {}),
+    ...(setupValues(o.remote_mcp_values).length ? { remote_mcp_values: setupValues(o.remote_mcp_values) } : {}),
     env_overrides: env,
     ...(Object.keys(ways).length ? { provider_env_overrides: ways } : {}),
     // On unless the hub says no outright: every plugin is reachable from elsewhere by default (the owner's off is on
@@ -377,6 +378,13 @@ function readEgressPort(p: Record<string, unknown>): PluginEgressPort[] {
   return field ? [{ port_field: field, default_ports: arr(p.default_ports).filter(isPort), security }] : [];
 }
 
+/** What a manifest gives the setup fields an address names, as the hub says it (`PluginSetupValue`): one with no name or no value is none. */
+const setupValues = (raw: unknown): PluginSetupValue[] =>
+  arr(raw)
+    .map(obj)
+    .map((x) => ({ ...(str(x.provider) ? { provider: str(x.provider) } : {}), name: str(x.name), chosen: x.chosen === true, values: arr(x.values).map(str).filter(Boolean) }))
+    .filter((x) => x.name && x.values.length > 0);
+
 /** One browser sign-in's settings, as the hub says them (`PluginSignIn`). */
 function readSignIn(s: Record<string, unknown>): PluginSignIn {
   const words = (v: unknown) => arr(v).map(str).filter(Boolean);
@@ -388,10 +396,7 @@ function readSignIn(s: Record<string, unknown>): PluginSignIn {
     ...text("device_url"),
     ...text("token_url"),
     ...text("revoke_url"),
-    setup_values: arr(s.setup_values)
-      .map(obj)
-      .map((x) => ({ name: str(x.name), chosen: x.chosen === true, values: words(x.values) }))
-      .filter((x) => x.name && x.values.length > 0),
+    setup_values: setupValues(s.setup_values),
     extra_params: Object.fromEntries(Object.entries(obj(s.extra_params)).filter(([k]) => k).map(([k, v]) => [k, str(v)])),
     scopes: arr(s.scopes)
       .map(obj)
@@ -404,6 +409,7 @@ function readSignIn(s: Record<string, unknown>): PluginSignIn {
     ...text("read_only_enforcement"),
     require_granted_scope: s.require_granted_scope === true,
     token_audiences: words(s.token_audiences),
+    ...(words(s.tenant_sign_in_hosts).length ? { tenant_sign_in_hosts: words(s.tenant_sign_in_hosts) } : {}),
   };
 }
 

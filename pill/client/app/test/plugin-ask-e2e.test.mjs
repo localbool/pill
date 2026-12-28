@@ -39,7 +39,7 @@ for (const [frame, width, height, finger] of [["desktop", 1440, 900, false], ["p
     try {
       await app.listen();
       if (finger) await app.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
-      const { asks } = seedPluginAsks(app.hub, app.world.projects[0]);
+      const { asks } = seedPluginAsks(app.hub, app.world.projects[0], ["regionbooks", "staffdesk"]);
       const project = rows(app.hub, "ask").find((a) => a.id === asks.add.id)?.project ?? null;
 
       await app.run(`__pill.go(${J({ project: null, screen: { kind: "needs" } })})`);
@@ -94,6 +94,21 @@ for (const [frame, width, height, finger] of [["desktop", 1440, 900, false], ["p
       // A hosted server runs on no machine: its host, and that every machine may use it.
       await open(asks.relaynotes);
       assert.deepEqual((await app.run(read(page(asks.relaynotes.id)))).facts, [["Kind", "MCP server"], ["Runs on", "mcp.example.com"], ["Can do", "Reads and makes changes"], ["Other machines", "Can use it"]]);
+
+      // An address a region fills in says every host's part, and one at a company's own says where else its sign-in goes.
+      for (const [ask, k, lines] of [
+        [asks.regionbooks, "Address", ["https://books.example.{region.tld}/mcp", "{region.tld} is one of", "com eu com.au"]],
+        [asks.staffdesk, "Addresses", ["Besides the server's own", "login.example.net id.example.org"]],
+      ]) {
+        await open(ask);
+        const el = page(ask.id);
+        assert.deepEqual((await app.run(read(el))).facts[1], ["Runs on", "Hosted server"]);
+        await press(el, true);
+        const drawn = await app.run(`[...[...${el}.querySelectorAll('.um-int-tech dt')].find((d) => d.textContent === ${J(k)}).parentElement.querySelectorAll('.um-int-runs-l')].map((l) => l.innerText.replace(/\\s+/g, ' ').trim())`);
+        assert.deepEqual(drawn, lines);
+        assert.equal((await app.run(read(el))).past, 0);
+        assert.deepEqual(await app.run(factsMisread(el)), []);
+      }
 
       // Its card in the thread says the same.
       await app.run(`__pill.go(${J({ project, screen: { kind: "thread", id: asks.shipyard.thread } })})`);

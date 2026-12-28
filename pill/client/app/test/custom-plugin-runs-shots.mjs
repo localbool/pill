@@ -114,12 +114,17 @@ const RELAYNOTES = "com.example.relaynotes";
 const MAILROOM = "com.example.mailroom";
 const REGIONDESK = "com.example.regiondesk";
 const LONGFORM = "com.example.longform";
+/** Hosted, at an address a region fills in; and at each company's own, whose sign-in goes elsewhere too (itm_01MAS6EYAC467GECEYCXX9KKEQ). */
+const REGIONBOOKS = "com.example.regionbooks";
+const STAFFDESK = "com.example.staffdesk";
 /** Signed in with a device code by its machine: it opens no address of the manifest's, and calls three. */
 const DEVICEDECK = "com.example.devicedeck";
 const graph = (...names) => names.map((n) => (n === "offline_access" ? n : `https://graph.microsoft.com/${n}`));
 const cliWith = (command, sign_ins) => ({ ...EXECUTION, command, setup: [{ step: "test", args: ["auth", "status", "--json"] }], triggers: [], seed_files: [], extra_envs: ["EXAMPLE_CONFIG_DIR"], sign_ins });
 const IN_TEST = [
   [RELAYNOTES, "Relay Notes", "Team notes, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://mcp.relaynotes.example/mcp", sign_ins: [{ ...HOSTED_MCP.sign_ins[0], scopes: [...HOSTED_MCP.sign_ins[0].scopes, { level: "admin", scopes: [] }] }] }],
+  [REGIONBOOKS, "Region Books", "Books in your region, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://books.example.{region.tld}/mcp", remote_mcp_values: [{ name: "region.tld", chosen: true, values: ["com", "eu", "com.au", "co.in", "co.jp"] }] }],
+  [STAFFDESK, "Staffdesk", "Your company's people, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://{subdomain}.staffdesk.example/mcp", sign_ins: [{ ...HOSTED_MCP.sign_ins[0], tenant_sign_in_hosts: ["login.staffdesk.example", "accounts.identity.example"] }] }],
   [
     MAILROOM,
     "Mailroom",
@@ -682,6 +687,10 @@ async function signIns(app, tag) {
     await app.until(`!!document.querySelector('${PAGE} ${TRIGGER}') && document.querySelector('.us-page #us-t')?.textContent.includes(${J(name)})`, 12_000).catch(() => {});
     await folded(app, PAGE, `i-${slug}-page`, tag);
     await unfold(app, PAGE, `i-${slug}-open`, tag);
+    if (execution.remote_mcp_values) {
+      await scrollTo(app, `${PAGE} .um-int-tech`);
+      await shot(app, `i-${slug}-address`, `document.querySelector('${PAGE} .um-int-tech').textContent.includes('is one of')`, tag);
+    }
     if (!(await factAt(app, hosted ? "Parameters" : "Addresses"))) missed.push(`i-${slug}-${tag}: no sign-in facts`);
     await scrollTo(app, `${PAGE} .um-int-tech-g[aria-label="Sign-in"]`);
     await shot(app, `i-${slug}-sign-in`, null, tag);

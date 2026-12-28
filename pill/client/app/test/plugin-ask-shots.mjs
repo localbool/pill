@@ -46,7 +46,7 @@ for (const frame of FRAMES) {
   try {
     await app.listen();
     const project = app.world.projects[0];
-    const { asks } = seedPluginAsks(app.hub, project, [], !UNCONFINED);
+    const { asks } = seedPluginAsks(app.hub, project, UNCONFINED ? [] : ["regionbooks", "staffdesk"], !UNCONFINED);
     const where = rows(app.hub, "ask").find((a) => a.id === asks.add.id)?.project ?? null;
     for (const mode of MODES) {
       const tag = `${frame.name}-${mode === "ink" ? "dark" : "light"}`;
