@@ -9,10 +9,10 @@
 //! no environment at all, the VM has no network device and its vsock has no
 //! TSI, so the guest reaches nothing but its exec port and its shares.
 //!
-//! TODO(card 5, helper confinement): the VMM does the guest's I/O with the
-//! node user's rights; confine the helper (Landlock + seccomp on Linux, a
-//! Seatbelt profile on macOS) to the image, the instance folder and the
-//! shares.
+//! The VMM does the guest's I/O, so the helper confines itself before the VM
+//! starts (`vm/krun/src/confine.rs`: Landlock and seccomp on Linux, Seatbelt on
+//! macOS, an AppContainer on Windows) to the image, the VM's folder and the
+//! shares, and boots none where it cannot.
 
 use std::path::PathBuf;
 

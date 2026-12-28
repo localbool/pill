@@ -113,7 +113,7 @@ impl Helper {
     /// reaches the VMM, nor through it the guest.
     /// `cleans_up`: see the field.
     pub fn spawn(program: &Path, name: &'static str, log: &Path, clear_env: bool, cleans_up: bool) -> anyhow::Result<(Arc<Self>, Child)> {
-        let stderr = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+        let stderr = super::driver::open_log(log)?;
         let mut command = Command::new(program);
         command.arg("serve").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(stderr).kill_on_drop(true);
         #[cfg(windows)]

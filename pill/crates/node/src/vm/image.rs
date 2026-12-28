@@ -11,7 +11,7 @@
 //! `pool.rs`), its saved `state/` and its console log.
 //!
 //! What a VM is (whose, which folder it is given, its network) is not in there:
-//! its confined VMM may write that folder. It is in `<node data>/vm/meta/<id>.json`,
+//! its VMM, confined as it is by whichever driver runs it, may write that folder. It is in `<node data>/vm/meta/<id>.json`,
 //! which no VMM is let at ([`write_meta`], [`read_meta`]), and is read from nowhere
 //! else.
 

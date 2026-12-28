@@ -2652,7 +2652,10 @@ impl VmManager {
         vm.prewarmed.store(false, Ordering::SeqCst);
         self.told();
         let started = std::time::Instant::now();
-        let mut spec = match self.spec(vm) {
+        // Whichever driver boots it, and before anything in its folder is used:
+        // what the last VMM left there.
+        let looked_at = self.spec(vm).and_then(|spec| driver::nothing_swapped(&spec).map(|()| spec).map_err(anyhow::Error::from));
+        let mut spec = match looked_at {
             Ok(spec) => spec,
             Err(err) => {
                 vm.set(VmState::Sleeping);

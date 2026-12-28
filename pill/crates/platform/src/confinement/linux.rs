@@ -1600,7 +1600,7 @@ pub fn browser_works_at(abi: i64) -> bool {
     works.is_some()
 }
 
-/// What a child held by [`held_reader`] or [`held_probe`] may do with a
+/// What a child held by [`held_reader`], [`held_probe`] or [`held_vmm`] may do with a
 /// path and all below it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Access {
@@ -1625,8 +1625,8 @@ pub struct Grant {
     pub access: Access,
 }
 
-/// What a reader or a probe is held to (the node's `data_walls`), made
-/// ready before the fork: its files, and for a reader its system calls.
+/// What a reader or a probe is held to (the node's `data_walls`), or a VMM
+/// ([`held_vmm`]), made ready before the fork: its files, and for a reader its system calls.
 pub struct Held {
     landlock: Plan,
     filter: Option<Vec<Insn>>,
@@ -1768,9 +1768,29 @@ pub fn held_probe(grants: &[Grant]) -> Result<Held, String> {
     Ok(Held { landlock: files_plan(grants, 0, false, abi())?, filter: None })
 }
 
+/// A VMM the node starts itself, held to `grants` for its files, on a kernel
+/// that speaks `abi`: what it may write it never runs; no TCP at all (ABI 4),
+/// no abstract socket or signal outside it (ABI 6), its own process's `/proc`
+/// entry. Its system calls are its own filter's to hold, and with them
+/// `truncate(2)` by a path before ABI 3. A socket it connects to by its path is
+/// not held (no ruleset here holds one).
+pub fn held_vmm(grants: &[Grant], abi: i64) -> Result<Held, String> {
+    if abi < 1 {
+        return Err("this machine's kernel has no Landlock (Linux 5.13 or later, with landlock among its security modules): a VM is never run unconfined".into());
+    }
+    let mut landlock = grants_plan(grants, SCOPE_ABSTRACT_UNIX | SCOPE_SIGNAL, true, abi)?;
+    for rule in landlock.rules.iter_mut().filter(|rule| rule.access & WRITE_FILE != 0) {
+        rule.access &= !EXECUTE;
+    }
+    if abi >= 4 {
+        landlock.net = NET_BIND_TCP | NET_CONNECT_TCP;
+    }
+    Ok(Held { landlock, filter: None })
+}
+
 /// Applies `held` to this process between fork and exec, as [`enter`]
 /// does a proxied run's: system calls alone, and any failure and the
-/// program never runs. Neither keeps a descriptor of its parent's; a reader
+/// program never runs. None keeps a descriptor of its parent's; a reader
 /// keeps no capability either.
 pub fn enter_held(held: &Held) -> std::io::Result<()> {
     if held.filter.is_some() {
@@ -1854,6 +1874,46 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(root.join("out/kept")).unwrap(), "kept\n");
         assert_eq!(std::fs::read_dir(root.join("out")).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A VMM writes its folder and runs nothing it wrote there; what it is not
+    /// given it neither reads nor writes; and no kernel without Landlock runs one.
+    #[test]
+    fn a_vmm_is_held_to_what_it_is_given_or_not_run() {
+        assert!(held_vmm(&[], 0).is_err());
+        let root = std::env::temp_dir().join(format!("pill-vmm-plan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("own")).unwrap();
+        for name in ["image", "secret"] {
+            std::fs::write(root.join(name), "kept").unwrap();
+        }
+        let grant = |path: PathBuf, access: Access| Grant { dir: path.is_dir(), path, access };
+        let mut grants: Vec<Grant> = SYSTEM_RUN.iter().map(|path| grant(path.into(), Access::ReadRun)).collect();
+        grants.extend([grant(root.join("image"), Access::Read), grant(root.join("own"), Access::Write), grant("/dev/null".into(), Access::All)]);
+        // Whatever the kernel: written is never run, and TCP held where it can be.
+        for abi in 1..=6 {
+            let held = held_vmm(&grants, abi).unwrap();
+            assert!(rules_of(&held.landlock).iter().all(|(_, access)| access & WRITE_FILE == 0 || access & EXECUTE == 0), "ABI {abi}");
+            assert_eq!(ports_of(&held.landlock), (Vec::new(), abi >= 4), "ABI {abi}");
+        }
+        if abi() < 1 {
+            eprintln!("SKIPPED: no Landlock in this kernel");
+            return;
+        }
+        let run = |script: &str| {
+            let held = held_vmm(&grants, abi()).unwrap();
+            let mut command = std::process::Command::new("/bin/sh");
+            command.arg("-c").arg(script).current_dir(&root).stderr(std::process::Stdio::null());
+            // SAFETY: `enter_held` makes system calls alone, on data made before.
+            unsafe { command.pre_exec(move || enter_held(&held)) };
+            command.status().unwrap().success()
+        };
+        assert!(run("cat image > own/copy && mkdir own/sub && mv own/copy own/sub/copy"));
+        for out in ["cat secret", "echo x > secret", "echo x > image", "echo x > new", "ln secret own/linked", "printf '#!/bin/sh\n' > own/run && chmod 700 own/run && own/run"] {
+            assert!(!run(out), "{out}");
+        }
+        assert_eq!(std::fs::read_to_string(root.join("secret")).unwrap(), "kept");
         let _ = std::fs::remove_dir_all(root);
     }
 
