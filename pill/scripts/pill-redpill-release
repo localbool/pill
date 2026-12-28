@@ -378,7 +378,9 @@
 #      [--node-manifest <the older build's manifest, fetched> --node-seq <n>];
 #      verify; then the manifest held to the files it was signed for: the web
 #      UI in it, by its SHA-256, and every other release file too (sign leaves
-#      out, with success, a file its build does not know)
+#      out, with success, a file its build does not know). A sign, a verify
+#      or a manifest that fails keeps what this run built, in a folder it
+#      names, with the options that ship it
 #   7. pill-release publish v<v> --dist --whats-new <changelog>: the files,
 #      the What's New and its signature, then channels/redpill.json, to R2
 #      (a copy of the changelog is signed, so the checkout gains no .sig).
@@ -415,7 +417,9 @@ vm_tool="$here/vm-image-release.sh"
 web_ui_tool="$here/pack-web-ui.py"
 # In the repository a release is of: the oldest mobile app its web UI runs in.
 mobile_compat=pill/mobile/ota-compat.json
-vm_cache="${PILL_VM_IMAGE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/pill-vm-image}"
+# No HOME is no failure here: this file is sourced with none (a run needs one,
+# below).
+vm_cache="${PILL_VM_IMAGE_CACHE:-${XDG_CACHE_HOME:-${HOME:-}/.cache}/pill-vm-image}"
 vm_arches="${PILL_VM_IMAGE_ARCHES:-aarch64 x86_64}"
 
 die() { echo "pill-redpill-release: $*" >&2; exit 2; }   # how it was asked
@@ -1104,7 +1108,7 @@ smoke_repo=pill-tech/pill
 smoke_workflow=harness-smoke.yml
 smoke_artifact=harness-smoke-report
 smoke_git="${PILL_HARNESS_SMOKE_GIT:-$repo}"
-smoke_dir="${PILL_HARNESS_SMOKE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pill-harness-smoke}"
+smoke_dir="${PILL_HARNESS_SMOKE_DIR:-${XDG_CACHE_HOME:-${HOME:-}/.cache}/pill-harness-smoke}"
 
 # Why a report does not pass for <sha> and <pins>, or nothing when it does.
 # Fails closed: a report that is not the shape below (JSON, string commit,
@@ -1538,6 +1542,8 @@ RECIPE
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   return 0
 fi
+# With none, the caches above would be in /.cache.
+[ -n "${HOME:-}" ] || die "HOME is not set: a release keeps its caches there, and looks there for its key"
 
 # --- Arguments. ---
 
@@ -2543,30 +2549,36 @@ fi
 
 # --- 6. Sums, sign, verify. ---
 
-# The signed manifest is not this release's (said already): most often for a
-# pill-release of this version but an older commit, which only signing shows,
-# so what this run built is kept to be signed again, not built again. With it
-# what a --dist run of it asks for: the gate.json of a gate that ran here, and
-# Windows' sums. What was signed is not kept. --dist's own files, with nothing
-# built beside them, are where they were.
-manifest_stopped() {
-  local kept with
-  [ "$build" = 1 ] || [ "$include_macos" = 1 ] || exit 1
+# Signing or verifying failed (<why>), or the signed manifest is not this
+# release's (said already, no <why>): most often for a pill-release of this
+# version but an older commit, which only signing shows. What this run built
+# is kept to be signed again, not built again. With it what a --dist run of it
+# asks for: the gate.json of a gate that ran here, and Windows' sums. What was
+# signed is not kept. --dist's own files, with nothing built beside them, are
+# where they were.
+manifest_stopped() { # [why]
+  local kept with why="${1:+$1; }" fix="with pill-release built again" old="--build"
+  if [ "$build" = 0 ] && [ "$include_macos" = 0 ]; then
+    [ -z "${1:-}" ] || fail "$1"
+    exit 1
+  fi
+  [ -z "${1:-}" ] || fix="once that is fixed"
+  [ -z "$dist" ] || old="--dist $dist"
   { kept="$(mktemp -d "${TMPDIR:-/tmp}/pill-redpill-dist.XXXXXX")" && mv "$work/dist" "$kept/dist"; } \
-    || fail "the release's files could not be kept; build again"
+    || fail "${why}the release's files could not be kept; build again"
   rm -f "$kept/dist/SHA256SUMS" "$kept/dist"/manifest.json* "$kept/dist"/node-manifest.json*
   with="--dist $kept/dist${commit:+ --commit $commit}"
   if [ "$include_windows" = 1 ]; then
-    cp "$work/$sums" "$kept/dist/" || fail "the release's files are kept in $kept/dist, but not Windows' $sums: build again, or ship them without --include-windows"
+    cp "$work/$sums" "$kept/dist/" || fail "${why}the release's files are kept in $kept/dist, but not Windows' $sums: build again, or ship them without --include-windows"
   fi
   if [ -n "$connect_receipt" ]; then
     if [ "$connect_receipt" = "$work/gate.json" ]; then
-      cp "$connect_receipt" "$kept/gate.json" || fail "the release's files are kept in $kept/dist, but not the Connect-Matrix gate's gate.json: run the gate again, then ship them with $with --connect-gate <gate.json>"
+      cp "$connect_receipt" "$kept/gate.json" || fail "${why}the release's files are kept in $kept/dist, but not the Connect-Matrix gate's gate.json: run the gate again, then ship them with $with --connect-gate <gate.json>"
       connect_receipt="$kept/gate.json"
     fi
     with="$with --connect-gate $connect_receipt"
   fi
-  fail "the release's files are kept in $kept/dist: with pill-release built again, run this again with $with in place of --build and what shapes it (--include-macos, --rebuild-vm-image), its other options as they were"
+  fail "${why}the release's files are kept in $kept/dist: $fix, run this again with $with in place of $old and what shapes a build (--include-macos, --all-arches, --sign-macos, --rebuild-vm-image), its other options as they were"
 }
 
 # A copy of the changelog is signed (sign writes <changelog>.sig beside it)
@@ -2640,9 +2652,9 @@ if [ "$impact" = interrupts ]; then
 else
   echo "impact:    the hub alone; threads keep running${impact_node:+ (node version $impact_node)}"
 fi
-"$pill_release" "${sign[@]}" || fail "pill-release sign failed"
+"$pill_release" "${sign[@]}" || manifest_stopped "pill-release sign failed"
 "$pill_release" verify --manifest "$work/dist/manifest.json" --channel "$channel_name" \
-  || fail "the signed manifest does not verify"
+  || manifest_stopped "the signed manifest does not verify"
 (
   check_signed_manifest "$work/dist" "$version" "$min_native_version"
   check_windows_manifest "$work/dist/manifest.json" "$work/dist" "$version" "$include_windows"
