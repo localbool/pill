@@ -299,14 +299,8 @@ pub fn classify_remote(integration: &str, tool: &str, args: &Value) -> Gate {
     if let Some(server) = hosted::server(integration) {
         return hosted::classify(server, tool, &hosted::opened(args));
     }
-    if too_deep(args) {
-        return match integration {
-            DOCUSIGN => Gate::Held(Need::signature(tool, false, false, Effect::Open, false, Some(Says::tool(tool)))),
-            XERO => Gate::Held(Need::finance(XERO, tool.to_owned(), false, Effect::Resolved, Some(Says::tool(tool)))),
-            _ => Gate::Pass,
-        };
-    }
     match integration {
+        DOCUSIGN if too_deep(args) => Gate::Held(Need::signature(tool, false, false, Effect::Open, false, Some(Says::tool(tool)))),
         DOCUSIGN => classify_docusign(tool, args),
         XERO => classify_xero(tool, args),
         _ => Gate::Pass,
@@ -635,9 +629,37 @@ const XERO_DRAFTABLE: [&str; 11] = [
     "updatemanualjournal",
 ];
 
+/// A Xero call's arguments with every text that is JSON opened
+/// ([`hosted::opened`]), as the server may open it too. Refused where they nest
+/// deeper than is read here, or a text in them is JSON that was not opened: one
+/// inside too many others, or one read by its syntax alone (nested past what the
+/// parser takes, a number past what it counts), which another may still open.
+fn xero_opened(args: &Value) -> Result<Value, String> {
+    fn unopened(value: &Value) -> bool {
+        match value {
+            Value::Object(map) => map.values().any(unopened),
+            Value::Array(items) => items.iter().any(unopened),
+            Value::String(text) => text.trim_start().starts_with(['{', '[']) && serde_json::from_str::<serde::de::IgnoredAny>(text.trim()).is_ok(),
+            _ => false,
+        }
+    }
+    let opened = hosted::opened(args);
+    if too_deep(&opened) {
+        return Err(format!("the call nests deeper than {DEPTH_MOST} levels, more than Pill checks"));
+    }
+    if unopened(&opened) {
+        return Err("the call gives JSON as text that Pill cannot read, so it cannot be checked against the approval: give it as an object or a list".into());
+    }
+    Ok(opened)
+}
+
 /// Xero: reads (`list*`, `get*`, `search*`, `find*`) and verified drafts
-/// pass; every other write is held, unknown ones included.
+/// pass; every other write is held, unknown ones included, and so is any call
+/// whose arguments cannot be read whole ([`xero_opened`]).
 pub fn classify_xero(tool: &str, args: &Value) -> Gate {
+    let Ok(args) = &xero_opened(args) else {
+        return Gate::Held(Need::finance(XERO, tool.to_owned(), false, Effect::Resolved, Some(Says::tool(tool))));
+    };
     let name = folded(tool);
     if ["list", "get", "search", "find"].iter().any(|p| name.starts_with(p)) {
         return Gate::Pass;
@@ -1304,7 +1326,7 @@ impl<'a> XeroNamed<'a> {
 /// one the member was not asked about. A tool that makes one may give none, but
 /// one that it gives is an existing record's, which Xero then changes; and one
 /// it takes back is there already. A contact's name is one too
-/// ([`xero_contacts_named`]).
+/// ([`xero_contacts_named`], [`xero_contacts_told`]).
 fn xero_records_named(need: &Need, args: &Value, said: &str) -> Result<(), String> {
     let tool = need.op.as_str();
     let named = XeroNamed::read(tool, need.effect == Effect::Cancelled, args);
@@ -1332,7 +1354,13 @@ fn xero_records_named(need: &Need, args: &Value, said: &str) -> Result<(), Strin
             return Err(format!("`{tool}` names no record id for the {} it is of, to check against the approval", missing.names[0]));
         }
     }
-    if xero_makes_contacts(tool) { xero_contacts_named(tool, args, said) } else { Ok(()) }
+    if xero_makes_contacts(tool) {
+        xero_contacts_named(tool, args, said)
+    } else if xero_records(tool).iter().any(|record| record.is("contact")) {
+        Ok(())
+    } else {
+        xero_contacts_told(tool, args, said)
+    }
 }
 
 /// Whether a Xero tool makes contacts, and nothing else.
@@ -1347,15 +1375,76 @@ fn xero_makes_contacts(tool: &str) -> bool {
 fn xero_contacts_named(tool: &str, args: &Value, said: &str) -> Result<(), String> {
     let mut made = ContactsMade::default();
     made.read(args, XeroPlace::Whole);
-    if let Some((key, _)) = made.names.iter().find(|(_, name)| name.as_str().is_none_or(|name| name.trim().is_empty())) {
+    if let Some((key, _)) = made.names.iter().chain(&made.wrapped).find(|(_, name)| name.as_str().is_none_or(|name| name.trim().is_empty())) {
         return Err(format!("the call's `{}` is not a contact's name: give it as text, then call again, as no other approval changes that", cut(key, 40)));
     }
     if made.nameless || made.loose || !made.any {
         return Err(format!("`{tool}` gives no `Name` for a contact it makes, to check against the approval: give each its own"));
     }
-    match made.names.iter().filter_map(|(_, name)| name.as_str()).find(|name| !names_id(said, name)) {
-        Some(name) => Err(format!("it does not name the contact `{}` in its `action`, `target` or `facts`: Xero changes the contact that has that name already", cut(name, 80))),
+    let unsaid = |given: &Given<'_>| given.iter().filter_map(|(key, name)| Some((cut(key, 40), name.as_str()?))).find(|(_, name)| !names_id(said, name)).map(|(key, name)| (key, cut(name, 80)));
+    if let Some((_, name)) = unsaid(&made.names) {
+        return Err(format!("it does not name the contact `{name}` in its `action`, `target` or `facts`: Xero changes the contact that has that name already"));
+    }
+    match unsaid(&made.wrapped) {
+        Some((key, name)) => Err(format!("it does not name `{name}` in its `action`, `target` or `facts`: Pill checks every `{key}` in a contact-creation call, so name it in the approval or leave it out")),
         None => Ok(()),
+    }
+}
+
+/// Whether an approval names every contact that a call of a tool of other
+/// records gives by a name: Xero goes by it, and may change that contact or make
+/// one. One given by its id alone says only whose the record is, unless it brings
+/// a bank account: then the approval names its id.
+fn xero_contacts_told(tool: &str, args: &Value, said: &str) -> Result<(), String> {
+    let mut told = ContactsTold { settles: xero_settles(tool), ..ContactsTold::default() };
+    told.read(args, false, false);
+    if let Some((key, _)) = told.names.iter().find(|(_, name)| name.as_str().is_none_or(|name| name.trim().is_empty())) {
+        return Err(format!("the call's `{}` is not a contact's name: give it as text or leave it out, then call again, as no other approval changes that", cut(key, 40)));
+    }
+    if let Some(name) = told.names.iter().filter_map(|(_, name)| name.as_str()).find(|name| !names_id(said, name)) {
+        return Err(format!("it does not name the contact `{}` in its `action`, `target` or `facts`: Xero goes by that name, so name it in the approval or leave it out", cut(name, 80)));
+    }
+    if told.banked.iter().any(|ids| ids.is_empty() || ids.iter().any(|(_, id)| !id.as_str().is_some_and(|id| names_id(said, id)))) {
+        return Err("the call gives a contact's `BankAccountDetails`, and neither its `Name` nor an id of it that the approval names in its `action`, `target` or `facts`: name the contact, or leave its bank account out".into());
+    }
+    Ok(())
+}
+
+/// The contacts that a call of a tool of other records gives.
+#[derive(Default)]
+struct ContactsTold<'a> {
+    /// Whether the tool sets one record against another, whose lines are no parts
+    /// of it ([`XeroPlace::inside`]).
+    settles: bool,
+    /// Their names, each with its key, and any `ContactName` beside them.
+    names: Given<'a>,
+    /// The ids of each one with a bank account and no name.
+    banked: Vec<Given<'a>>,
+}
+
+impl<'a> ContactsTold<'a> {
+    /// `contact`: whether it is one, or a list of them; `part`: whether it is in a
+    /// part of a record ([`XERO_PARTS`]).
+    fn read(&mut self, value: &'a Value, contact: bool, part: bool) {
+        match value {
+            Value::Object(map) => {
+                let mut names = given_one(map, &|key| key == "contactname" && (contact || !part) || key == "name" && contact);
+                names.retain(|(_, name)| !name.is_null());
+                if contact && names.is_empty() && field_of(map, "bankaccountdetails").is_some() {
+                    self.banked.extend(XERO_IDS.iter().filter(|record| record.is("contact")).map(|record| given_ids(map, record, Some(record), true)));
+                }
+                self.names.extend(names);
+                for (key, value) in map {
+                    let key = folded(key);
+                    // What only holds a contact's words is that contact still.
+                    let holds = contact && (key == "items" || XERO_HOLDS.contains(&key.as_str()));
+                    let parts = XERO_PARTS.contains(&key.as_str()) && !(self.settles && XERO_LINES.contains(&key.as_str()));
+                    self.read(value, holds || singular(&key) == "contact", part || parts);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| self.read(item, contact, part)),
+            _ => {}
+        }
     }
 }
 
@@ -1363,9 +1452,12 @@ fn xero_contacts_named(tool: &str, args: &Value, said: &str) -> Result<(), Strin
 /// as its ids are ([`XeroNamed::record`]).
 #[derive(Default)]
 struct ContactsMade<'a> {
-    /// Their names, each with its key, and any under a key that says nothing of
-    /// what it holds. Never one of a contact's groups' or its persons'.
+    /// Their names, each with its key. Never one of a contact's groups' or its
+    /// persons'.
     names: Given<'a>,
+    /// Those under a key that says nothing of what it holds
+    /// ([`XeroPlace::Wrapped`]), which may be no contact's.
+    wrapped: Given<'a>,
     /// Whether one of them is told by a name, an id or a number.
     any: bool,
     /// Whether one in a list, or by a contact's own key, is not.
@@ -1405,8 +1497,10 @@ impl<'a> ContactsMade<'a> {
         let numbered = |contact: &'static XeroRecord| !given_ids(map, contact, Some(contact), true).is_empty();
         let loose = self.loose;
         let mut told = whole && (!own.is_empty() || XERO_IDS.iter().filter(|record| record.is("contact")).any(numbered));
-        if place != XeroPlace::Part {
-            self.names.extend(own);
+        match place {
+            XeroPlace::Whole => self.names.extend(own),
+            XeroPlace::Wrapped => self.wrapped.extend(own),
+            XeroPlace::Part => {}
         }
         for (key, value) in map {
             let key = folded(key);
@@ -1459,31 +1553,34 @@ fn sum_of(amounts: impl IntoIterator<Item = i64>) -> Result<i64, String> {
     sum.ok_or_else(|| "the call states an amount too large to check against the approval".to_owned())
 }
 
-/// An amount or a quantity a Xero call gives under `key`, as [`minor_of`] reads
-/// it: one that is there and cannot be read is refused, never passed over for
-/// another that can.
-fn stated(key: &str, value: &Value, digits: u32) -> Result<i64, String> {
-    minor_of(value, digits).ok_or_else(|| format!("the call's `{key}` is not a plain number (`{}`), so it cannot be checked against the approval: give it as one (`1250.00`), or leave it out", cut(&value.to_string(), 40)))
+/// What an object gives under `key`, however it is spelled. Null is nothing.
+fn field_of<'a>(map: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a Value> {
+    map.iter().find(|(k, v)| folded(k) == key && !v.is_null()).map(|(_, v)| v)
 }
 
-/// The first key an object anywhere in a Xero call gives an amount under again,
-/// spelled another way (`Amount`, `amount`): which of them Xero is sent is not
-/// known here, and one may take from the other what it adds.
-fn stated_twice(value: &Value) -> Option<&str> {
-    match value {
-        Value::Object(map) => {
-            let mut seen = Vec::new();
-            for (key, _) in map.iter().filter(|(_, v)| !v.is_null()) {
-                let name = folded(key);
-                if ["total", "amount", "lineamount"].contains(&name.as_str()) {
-                    if seen.contains(&name) {
-                        return Some(key);
-                    }
-                    seen.push(name);
-                }
+/// The first key of an object that is one of `keys` it gives already, spelled
+/// another way (`Amount`, `amount`).
+fn given_twice<'a>(map: &'a serde_json::Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    let mut seen = Vec::new();
+    for (key, _) in map.iter().filter(|(_, v)| !v.is_null()) {
+        let name = folded(key);
+        if keys.contains(&name.as_str()) {
+            if seen.contains(&name) {
+                return Some(key);
             }
-            map.values().find_map(stated_twice)
+            seen.push(name);
         }
+    }
+    None
+}
+
+/// The first key an object anywhere in a Xero call gives an amount under again
+/// ([`given_twice`]): which of them Xero is sent is not known here, and one may
+/// take from the other what it adds.
+fn stated_twice(value: &Value) -> Option<&str> {
+    const AMOUNTS: [&str; 9] = ["total", "amount", "lineamount", "subtotal", "bankamount", "taxamount", "totaltax", "discountrate", "discountamount"];
+    match value {
+        Value::Object(map) => given_twice(map, &AMOUNTS).or_else(|| map.values().find_map(stated_twice)),
         Value::Array(items) => items.iter().find_map(stated_twice),
         _ => None,
     }
@@ -1496,11 +1593,14 @@ const QUANTITY_DIGITS: u32 = 4;
 /// no call is taken at its word: to these, a price is the same either way.
 const UNIT_DIGITS: u32 = 2;
 
-/// A quantity or a price a line gives, as it is written, in units of the last of
-/// `digits` decimals: never rounded, so one that says more than those is refused.
-/// `more`: what to do about that.
+/// An amount, a quantity or a price a call gives under `key`, as it is written,
+/// in units of the last of `digits` decimals: never rounded, so one that says more
+/// than those is refused (`more`: what to do about that). So is one that is there
+/// and cannot be read, never passed over for another that can.
 fn exact_of(key: &str, value: &Value, digits: u32, more: &str) -> Result<i64, String> {
-    stated(key, value, digits)?;
+    if minor_of(value, digits).is_none() {
+        return Err(format!("the call's `{key}` is not a plain number (`{}`), so it cannot be checked against the approval: give it as one (`1250.00`), or leave it out", cut(&value.to_string(), 40)));
+    }
     let text = value.as_str().map_or_else(|| value.to_string(), |s| s.trim().to_owned());
     let (number, exponent) = text.split_once(['e', 'E']).unwrap_or((text.as_str(), "0"));
     let (whole, part) = number.trim_start_matches(['+', '-']).split_once('.').unwrap_or((number.trim_start_matches(['+', '-']), ""));
@@ -1510,7 +1610,7 @@ fn exact_of(key: &str, value: &Value, digits: u32, more: &str) -> Result<i64, St
         return Ok(0);
     }
     // What is left stands for itself with this many noughts after it, in those units.
-    let large = || "the call states an amount too large to check against the approval".to_owned();
+    let large = || format!("the call's `{key}` is too large to check against the approval (`{}`)", cut(&value.to_string(), 40));
     let noughts = exponent.parse::<i64>().map_err(|_| large())?.saturating_add((figures.len() - said.len()) as i64 - part.len() as i64 + i64::from(digits));
     if noughts < 0 {
         return Err(format!("the call's `{key}` has more decimals than the {digits} it is read to (`{}`), so it cannot be checked against the approval{more}", cut(&value.to_string(), 40)));
@@ -1523,8 +1623,14 @@ fn exact_of(key: &str, value: &Value, digits: u32, more: &str) -> Result<i64, St
 /// the line comes to is rounded, a half away from zero. None: it is past what is
 /// counted here.
 fn priced_at(quantity: i64, unit: i64, digits: u32) -> Option<i64> {
+    rounded(quantity, unit, (QUANTITY_DIGITS + UNIT_DIGITS).checked_sub(digits)?)
+}
+
+/// A product with its last `spare` decimals rounded off, a half away from zero.
+/// None: it is past what is counted here.
+fn rounded(quantity: i64, unit: i64, spare: u32) -> Option<i64> {
     let product = i128::from(quantity) * i128::from(unit);
-    let one = 10u128.checked_pow((QUANTITY_DIGITS + UNIT_DIGITS).checked_sub(digits)?)?;
+    let one = 10u128.checked_pow(spare)?;
     let size = i64::try_from((product.unsigned_abs() + one / 2) / one).ok()?;
     Some(if product < 0 { -size } else { size })
 }
@@ -1536,7 +1642,9 @@ fn priced_at(quantity: i64, unit: i64, digits: u32) -> Option<i64> {
 /// beside any that does, as nothing here knows what it adds, but for none at all
 /// (`Quantity: 0`, a note). So is a price anywhere else, a `LineAmount` below zero
 /// anywhere else, and a list that comes to less than nothing, by all its lines or
-/// by the `LineAmount`s in it: no document does, and it would hide another.
+/// by the `LineAmount`s in it: no document does, and it would hide another. Its
+/// `TaxAmount`s are held to the same. One that names a catalogue item and no
+/// price is refused whatever is beside it, as Xero then prices it itself.
 fn lines_sum(args: &Value, digits: u32) -> Result<Option<i64>, String> {
     let unread = || "the call's `LineItems` is not a list of line items, so it cannot be checked against the approval".to_owned();
     let mut lists = Vec::new();
@@ -1557,16 +1665,17 @@ fn lines_sum(args: &Value, digits: u32) -> Result<Option<i64>, String> {
             continue;
         }
         let mut amounts = Vec::new();
-        values_under(list, &["lineamount", "unitamount"], &mut amounts, 0);
+        values_under(list, &["lineamount", "unitamount", "taxamount", "discountrate", "discountamount", "itemcode", "item"], &mut amounts, 0);
         if amounts.iter().any(|amount| !amount.is_null()) {
-            return Err("the call's `lines` gives amounts and is not a list of line items alone, so it cannot be checked against the approval".into());
+            return Err("the call's `lines` gives items or amounts and is not a list of line items alone, so it cannot be checked against the approval".into());
         }
     }
 
     let finer = ": Xero may round it, so send the line as `Quantity: 1` with its total as the `UnitAmount`, or with its total as the `LineAmount` and no `UnitAmount`";
-    let (mut sums, mut prices, mut minuses, mut unpriced, mut below) = (Vec::new(), 0, 0, false, false);
+    let (mut sums, mut prices, mut unpriced, mut below) = (Vec::new(), 0, false, false);
+    let (mut minuses, mut tax_minuses, mut tax_below) = (0, 0, false);
     for lines in lined {
-        let (mut amounts, mut given) = (Vec::new(), Vec::new());
+        let (mut amounts, mut given, mut taxes) = (Vec::new(), Vec::new(), Vec::new());
         for map in lines {
             let field = |key: &str, read: &dyn Fn(&str, &Value) -> Result<i64, String>| {
                 let mut given = map.iter().filter(|(k, v)| folded(k) == key && !v.is_null());
@@ -1578,9 +1687,15 @@ fn lines_sum(args: &Value, digits: u32) -> Result<Option<i64>, String> {
             };
             let quantity = field("quantity", &|key, value| exact_of(key, value, QUANTITY_DIGITS, ""))?;
             let unit = field("unitamount", &|key, value| exact_of(key, value, UNIT_DIGITS, finer))?;
-            let amount = field("lineamount", &|key, value| stated(key, value, digits))?;
+            let amount = field("lineamount", &|key, value| exact_of(key, value, digits, ""))?;
+            let tax = field("taxamount", &|key, value| exact_of(key, value, digits, ""))?;
+            if unit.is_none() && amount.is_none() && (field_of(map, "itemcode").is_some() || field_of(map, "item").is_some()) {
+                return Err("a line item names its `ItemCode` or `Item` and no price: Xero prices it from its catalogue, so it cannot be checked against the approval: give the line its `UnitAmount` or `LineAmount`".into());
+            }
             minuses += usize::from(amount.is_some_and(|amount| amount < 0));
+            tax_minuses += usize::from(tax.is_some_and(|tax| tax < 0));
             given.extend(amount);
+            taxes.extend(tax);
             match (quantity, unit, amount) {
                 (quantity, Some(unit), amount) => {
                     prices += 1;
@@ -1601,17 +1716,20 @@ fn lines_sum(args: &Value, digits: u32) -> Result<Option<i64>, String> {
             below |= sum < 0 || sum_of(given)? < 0;
             sums.push(sum);
         }
+        tax_below |= sum_of(taxes)? < 0;
     }
     let mut everywhere = Vec::new();
     values_under(args, &["unitamount"], &mut everywhere, 0);
     if everywhere.iter().filter(|price| !price.is_null()).count() != prices {
         return Err("the call gives a `UnitAmount` outside its `LineItems`, so it cannot be checked against the approval".into());
     }
-    let mut everywhere = Vec::new();
-    values_under(args, &["lineamount"], &mut everywhere, 0);
-    let everywhere = everywhere.into_iter().filter(|v| !v.is_null()).map(|v| stated("LineAmount", v, digits)).collect::<Result<Vec<_>, _>>()?;
-    if everywhere.iter().filter(|amount| **amount < 0).count() != minuses {
-        return Err("the call gives a negative `LineAmount` outside its `LineItems`, so it cannot be checked against the approval".into());
+    for (key, minuses) in [("LineAmount", minuses), ("TaxAmount", tax_minuses)] {
+        let mut everywhere = Vec::new();
+        values_under(args, &[folded(key).as_str()], &mut everywhere, 0);
+        let everywhere = everywhere.into_iter().filter(|v| !v.is_null()).map(|v| exact_of(key, v, digits, "")).collect::<Result<Vec<_>, _>>()?;
+        if everywhere.iter().filter(|amount| **amount < 0).count() != minuses {
+            return Err(format!("the call gives a negative `{key}` outside its `LineItems`, so it cannot be checked against the approval"));
+        }
     }
     let sum = sum_of(sums.iter().copied())?;
     if unpriced && !sums.is_empty() {
@@ -1620,42 +1738,102 @@ fn lines_sum(args: &Value, digits: u32) -> Result<Option<i64>, String> {
     if below {
         return Err("the call has line items, or `LineAmount`s in them, that come to less than nothing, so they cannot be checked against the approval".into());
     }
+    if tax_below {
+        return Err("the call has line items whose `TaxAmount`s come to less than nothing, so they cannot be checked against the approval".into());
+    }
     Ok((!sums.is_empty()).then_some(sum))
 }
 
-/// A Bigcapital `--data` document's amounts, in minor units: every one it
-/// states (its top-level `total`/`amount` and its entries' sum of
-/// `quantity × rate`, or `amount`), each to be checked. None: no document,
-/// a file (`@…`), not JSON, an entry that cannot be read, or no amount at
-/// all.
-fn bigcapital_data_amounts(argv: &[String], digits: u32) -> Option<Vec<i64>> {
-    let data = cli_values(argv, "--data").into_iter().next()?;
-    if data.trim_start().starts_with('@') {
-        return None;
+/// Refuses any discount a Xero call gives, wherever it is: Xero takes it off what
+/// the lines say they come to, and an approval has nowhere to show it.
+fn xero_undiscounted(args: &Value, digits: u32) -> Result<(), String> {
+    for (key, digits) in [("DiscountRate", 0), ("DiscountAmount", digits)] {
+        let mut found = Vec::new();
+        values_under(args, &[folded(key).as_str()], &mut found, 0);
+        for value in found.into_iter().filter(|v| !v.is_null()) {
+            match exact_of(key, value, digits, "") {
+                Ok(0) => {}
+                // A rate that is a number and not nought is refused as one, however fine.
+                Err(why) if key == "DiscountAmount" || minor_of(value, digits).is_none() => return Err(why),
+                _ => return Err(format!("the call gives a `{key}` (`{}`), which the approval cannot show: take the discount off the line's `UnitAmount` or `LineAmount`, and leave `{key}` out or give it as `0`", cut(&value.to_string(), 40))),
+            }
+        }
     }
-    let doc: Value = serde_json::from_str(data.trim()).ok()?;
-    let top = doc.as_object()?;
-    let mut found = Vec::new();
-    for (_, v) in top.iter().filter(|(k, _)| matches!(folded(k).as_str(), "total" | "amount")) {
-        found.push(minor_of(v, digits)?);
+    Ok(())
+}
+
+/// What a Bigcapital `--data` document says it comes to, in minor units, each to
+/// be checked.
+struct BigcapitalData {
+    /// Its own `total` and `amount`.
+    totals: Vec<i64>,
+    subtotal: Option<i64>,
+    /// What each of its lists of entries comes to, alone: none takes from another.
+    lists: Vec<i64>,
+}
+
+/// Reads the one `--data` (`-d`) document of a Bigcapital run. Refused: none, or
+/// more than one; a file (`@…`), or what is no JSON object; an amount given twice,
+/// unread, or finer than its currency; an entry with no price; and one with an
+/// `amount` that is not its `quantity × rate`.
+fn bigcapital_data_amounts(argv: &[String], digits: u32) -> Result<BigcapitalData, String> {
+    let inline = || "it names its lines inline in one `--data` (a JSON object, not a file), with an amount, to be checked against the approval".to_owned();
+    let mut given = argv.iter().enumerate().filter_map(|(i, arg)| match arg.split_once('=') {
+        Some(("--data" | "-d", data)) => Some(Some(data)),
+        _ if arg == "--data" || arg == "-d" => Some(argv.get(i + 1).map(String::as_str)),
+        // Its value may be joined to the short one.
+        _ => arg.strip_prefix("-d").map(Some),
+    });
+    let (Some(Some(data)), None) = (given.next(), given.next()) else { return Err(inline()) };
+    let doc: Value = serde_json::from_str(data.trim()).map_err(|_| inline())?;
+    let top = doc.as_object().ok_or_else(inline)?;
+    if too_deep(&doc) {
+        return Err(format!("its `--data` nests deeper than {DEPTH_MOST} levels, more than Pill checks"));
     }
-    if let Some((_, entries)) = top.iter().find(|(k, _)| matches!(folded(k).as_str(), "entries" | "lines" | "items")) {
-        let entries = entries.as_array()?;
+    let twice = |map, keys: &[&str]| given_twice(map, keys).map_or(Ok(()), |key| Err(format!("its `--data` gives `{}` twice in one place, so it cannot be checked against the approval: give it once", cut(key, 40))));
+    twice(top, &["total", "amount", "subtotal", "entries", "lines", "items"])?;
+    let read = |map, key: &str, digits: u32| field_of(map, key).map(|v| exact_of(key, v, digits, "").and_then(|amount| sum_of([amount]))).transpose();
+    let whole = |key: &str| match read(top, key, digits)? {
+        Some(amount) if amount < 0 => Err(format!("its `--data` gives a negative `{key}`, so it cannot be checked against the approval")),
+        amount => Ok(amount),
+    };
+    let totals = [whole("total")?, whole("amount")?].into_iter().flatten().collect();
+    let subtotal = whole("subtotal")?;
+
+    let mut lists = Vec::new();
+    for key in ["entries", "lines", "items"] {
+        let Some(entries) = field_of(top, key) else { continue };
+        let entries = entries.as_array().and_then(|entries| entries.iter().map(Value::as_object).collect::<Option<Vec<_>>>()).ok_or_else(|| format!("its `--data` gives `{key}` that is not a list of entries, so it cannot be checked against the approval"))?;
         let mut amounts = Vec::new();
-        for entry in entries {
-            let map = entry.as_object()?;
-            let field = |key: &str| map.iter().find(|(k, _)| folded(k) == key).map(|(_, v)| v);
-            let amount = match (field("quantity").and_then(|q| minor_of(q, 2)), field("rate").and_then(|r| minor_of(r, digits))) {
-                (Some(q), Some(r)) => (q as i128 * r as i128 / 100).try_into().ok()?,
-                _ => field("amount").or_else(|| field("total")).and_then(|a| minor_of(a, digits))?,
-            };
-            amounts.push(amount);
+        for entry in &entries {
+            twice(entry, &["quantity", "rate", "amount", "total"])?;
+            let (quantity, rate) = (read(entry, "quantity", QUANTITY_DIGITS)?, read(entry, "rate", digits)?);
+            let (amount, total) = (read(entry, "amount", digits)?, read(entry, "total", digits)?);
+            if amount.is_some() && total.is_some() && amount != total {
+                return Err("an entry's `amount` is not its `total`, so it cannot be checked against the approval: make them agree, or leave one out".into());
+            }
+            amounts.push(match (rate, amount.or(total)) {
+                (Some(rate), said) => {
+                    let comes_to = rounded(quantity.unwrap_or(10i64.pow(QUANTITY_DIGITS)), rate, QUANTITY_DIGITS).ok_or("its `--data` has an entry too large to check against the approval")?;
+                    if said.is_some_and(|said| said != comes_to) {
+                        return Err("an entry's `amount` is not its `quantity` × `rate`, so it cannot be checked against the approval: make them agree, or leave one out".into());
+                    }
+                    comes_to
+                }
+                (None, Some(said)) => said,
+                (None, None) => return Err("its `--data` has an entry with no `rate` or `amount`, so it cannot be checked against the approval: give each its price".into()),
+            });
+        }
+        let sum = sum_of(amounts)?;
+        if sum < 0 {
+            return Err(format!("its `--data` has `{key}` that come to less than nothing, so they cannot be checked against the approval"));
         }
         if !entries.is_empty() {
-            found.push(sum_of(amounts).ok()?);
+            lists.push(sum);
         }
     }
-    (!found.is_empty()).then_some(found)
+    let read = BigcapitalData { totals, subtotal, lists };
+    if read.totals.is_empty() && read.lists.is_empty() { Err(inline()) } else { Ok(read) }
 }
 
 /// A finance call's amount, currency and record, held to the approval's;
@@ -1692,8 +1870,12 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                     let mut parts = entry.split(':');
                     let _account = parts.next();
                     let side = |s: Option<&str>| {
-                        let amount = s.map(str::trim).filter(|s| !s.is_empty()).map_or(Ok(0), |s| minor_of(&Value::String(s.to_owned()), digits).ok_or_else(|| format!("the entry `{entry}` has an amount that is not a number")))?;
-                        if amount < 0 { Err(format!("the entry `{entry}` has a negative debit or credit: give each side as a positive amount")) } else { Ok(amount) }
+                        let Some(side) = s.map(str::trim).filter(|s| !s.is_empty()).map(|s| Value::String(s.to_owned())) else { return Ok(0) };
+                        // Below zero it is refused as that, whatever its size.
+                        if minor_of(&side, digits).ok_or_else(|| format!("the entry `{entry}` has an amount that is not a number"))? < 0 {
+                            return Err(format!("the entry `{entry}` has a negative debit or credit: give each side as a positive amount"));
+                        }
+                        exact_of(&format!("--entry {entry}"), &side, digits, "")
                     };
                     debits.push(side(parts.next())?);
                     credits.push(side(parts.next())?);
@@ -1704,13 +1886,17 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                     return Err(format!("the call's entries ({} debit, {} credit) are not the approved lines ({} debit, {} credit)", money(&totals.currency, debit), money(&totals.currency, credit), money(&totals.currency, want_debit as i64), money(&totals.currency, want_credit as i64)));
                 }
             } else {
-                let Some(found) = bigcapital_data_amounts(argv, digits) else {
-                    return Err(format!("`{}` names its lines inline in `--data` (JSON, not a file) with an amount, to be checked against the approval", need.op));
-                };
+                let found = bigcapital_data_amounts(argv, digits)?;
                 // Every amount it states, so no decoy total hides other lines.
-                for got in found {
-                    if Some(got) != totals.subtotal && Some(got) != approved {
-                        return differs("amount", got, approved);
+                for total in found.totals {
+                    differs("amount", total, approved)?;
+                }
+                if let Some(subtotal) = found.subtotal {
+                    differs("subtotal", subtotal, totals.subtotal.or(approved))?;
+                }
+                for list in found.lists {
+                    if Some(list) != totals.subtotal {
+                        differs("entries", list, approved)?;
                     }
                 }
             }
@@ -1730,7 +1916,7 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
             let sum = |key: &str, below: bool| -> Result<Option<i64>, String> {
                 let mut found = Vec::new();
                 values_under(args, &[folded(key).as_str()], &mut found, 0);
-                let minors = found.into_iter().filter(|v| !v.is_null()).map(|v| stated(key, v, digits)).collect::<Result<Vec<_>, _>>()?;
+                let minors = found.into_iter().filter(|v| !v.is_null()).map(|v| exact_of(key, v, digits, "")).collect::<Result<Vec<_>, _>>()?;
                 if minors.is_empty() {
                     return Ok(None);
                 }
@@ -1740,12 +1926,16 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                 }
                 Ok(Some(sum))
             };
+            xero_undiscounted(args, digits)?;
             let mut measured = false;
             if need.journal {
                 // Wherever its lines are: what the server calls them is its own.
                 let mut found = Vec::new();
                 values_under(args, &["lineamount"], &mut found, 0);
-                let amounts: Vec<i64> = found.iter().map(|v| minor_of(v, digits)).collect::<Option<_>>().ok_or("a journal line's `LineAmount` is not a number, so it cannot be checked against the approval")?;
+                if found.iter().any(|v| minor_of(v, digits).is_none()) {
+                    return Err("a journal line's `LineAmount` is not a number, so it cannot be checked against the approval".into());
+                }
+                let amounts = found.iter().map(|v| exact_of("LineAmount", v, digits, "")).collect::<Result<Vec<i64>, _>>()?;
                 if !amounts.is_empty() {
                     let debit = sum_of(amounts.iter().copied().filter(|a| *a > 0))?;
                     let credit = sum_of(amounts.iter().filter(|a| **a < 0).map(|a| a.saturating_neg()))?;
@@ -1755,30 +1945,50 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                     }
                     measured = true;
                 }
+                for key in ["TaxAmount", "TotalTax"] {
+                    if let Some(tax) = sum(key, false)?.filter(|tax| *tax != 0 && Some(*tax) != totals.tax) {
+                        return Err(format!("the call's `{key}` comes to {}, which is not the approval's tax: say it in the approval's `totals` (`tax`), or leave it out of the call", money(&totals.currency, tax)));
+                    }
+                }
             } else {
                 // Every measure the call states is checked, so no decoy total
                 // hides line items that move more.
-                let (total, amount, line_amounts, unit_lines) = (sum("Total", false)?, sum("Amount", false)?, sum("LineAmount", true)?, lines_sum(args, digits)?);
-                if total.is_some() || amount.is_some() || line_amounts.is_some() || unit_lines.is_some() {
-                    if let Some(total) = total {
-                        differs("total", total, approved)?;
+                let (total, amount, bank) = (sum("Total", false)?, sum("Amount", false)?, sum("BankAmount", false)?);
+                let (line_amounts, unit_lines) = (sum("LineAmount", true)?, lines_sum(args, digits)?);
+                for (what, stated) in [("total", total), ("amount", amount), ("bank amount", bank)] {
+                    if let Some(stated) = stated {
+                        differs(what, stated, approved)?;
                     }
-                    if let Some(amount) = amount {
-                        differs("amount", amount, approved)?;
-                    }
-                    // Inclusive line amounts carry the tax: the total; else the subtotal.
-                    let mut kinds = Vec::new();
-                    values_under(args, &["lineamounttypes"], &mut kinds, 0);
-                    let inclusive = kinds.iter().filter_map(|v| v.as_str()).any(|k| k.eq_ignore_ascii_case("inclusive"));
-                    let want = if inclusive { approved } else { totals.subtotal.or(approved) };
-                    if let Some(lined) = line_amounts {
-                        differs("line amounts", lined, want)?;
-                    }
-                    if let Some(lined) = unit_lines {
-                        differs("line items (quantity × unit amount)", lined, want)?;
-                    }
-                    measured = true;
                 }
+                if let Some(subtotal) = sum("SubTotal", false)? {
+                    differs("subtotal", subtotal, totals.subtotal.or(approved))?;
+                }
+                // Inclusive line amounts carry the tax: the total; else the subtotal.
+                let mut kinds = Vec::new();
+                values_under(args, &["lineamounttypes"], &mut kinds, 0);
+                let inclusive = kinds.iter().filter_map(|v| v.as_str()).any(|k| k.eq_ignore_ascii_case("inclusive"));
+                let want = if inclusive { approved } else { totals.subtotal.or(approved) };
+                if let Some(lined) = line_amounts {
+                    differs("line amounts", lined, want)?;
+                }
+                if let Some(lined) = unit_lines {
+                    differs("line items (quantity × unit amount)", lined, want)?;
+                }
+                // A tax is the one the approval says, or what its total adds to its
+                // subtotal. It says nothing of what the call moves by itself.
+                let want_tax = totals.tax.or_else(|| approved?.checked_sub(totals.subtotal?).filter(|tax| *tax >= 0)).unwrap_or(0);
+                for (key, tax) in [("TotalTax", sum("TotalTax", false)?), ("TaxAmount", sum("TaxAmount", true)?)] {
+                    let Some(tax) = tax else { continue };
+                    if tax != want_tax {
+                        return Err(format!("the call's `{key}` comes to {} and the approval's tax to {}: say it in the approval's `totals` (`tax`, or a `subtotal` that the `total` adds it to), or leave it out of the call", money(&totals.currency, tax), money(&totals.currency, want_tax)));
+                    }
+                    // Beside lines that leave it out, it is added to them.
+                    let whole = line_amounts.or(unit_lines).filter(|_| !inclusive && tax != 0).map(|lined| sum_of([lined, tax])).transpose()?;
+                    if let (Some(whole), Some(total)) = (whole, totals.total) {
+                        differs("line items with their tax", whole, Some(total))?;
+                    }
+                }
+                measured = total.is_some() || amount.is_some() || bank.is_some() || line_amounts.is_some() || unit_lines.is_some();
             }
             // No amount: a new money record is refused, and so is a payment or an
             // allocation. Whatever it comes to, each record it acts on is one the
@@ -1788,7 +1998,7 @@ fn amount_fits(call: &Call<'_>, need: &Need, lines: &[PreflightLineItem], totals
                 return Err(format!("`{}` names no `LineAmount` to check against the approval's lines", need.op));
             }
             if !measured && ((name.starts_with("create") && XERO_MONEY.iter().any(|m| name.contains(m))) || xero_settles(&need.op)) {
-                return Err(format!("`{}` names no amount (`Total`, `Amount`, `LineAmount` or `Quantity` × `UnitAmount`) to check against the approval", need.op));
+                return Err(format!("`{}` names no amount (`Total`, `Amount`, `BankAmount`, `LineAmount` or `Quantity` × `UnitAmount`) to check against the approval", need.op));
             }
             xero_records_named(need, args, &format!("{action} {said}"))?;
         }
@@ -1850,6 +2060,13 @@ pub fn approval_fits(spec: &PartSpec, need: &Need, profile: Option<&IntegrationP
     if let Some(hosted) = &need.hosted {
         return hosted::fits(spec, need, hosted, call);
     }
+    // What a Xero call's texts open to is what is checked.
+    let opened = match call {
+        Call::Remote(args) if need.integration == XERO => Some(xero_opened(args)?),
+        _ => None,
+    };
+    let opened = opened.as_ref().map(Call::Remote);
+    let call = opened.as_ref().unwrap_or(call);
     if let Call::Remote(args) = call {
         if too_deep(args) {
             return Err(format!("the call nests deeper than {DEPTH_MOST} levels, more than Pill checks"));
@@ -3038,7 +3255,7 @@ mod tests {
             (authorise, "authorise_invoice", json!({ "InvoiceID": "inv-1", "InvoiceNumbers": ["inv-1", "inv-2"] }), false),
             // Another record's id is none of the tool's own.
             (authorise, "authorise_invoice", json!({ "ContactID": "inv-1" }), false),
-            (authorise, "authorise_invoice", json!({ "InvoiceID": "inv-1", "Contact": { "ContactID": "c-2" }, "LineItems": [{ "ItemCode": "SKU-1", "LineItemID": "l-1", "AccountCode": "200" }, { "Description": "Post" }], "BrandingThemeID": "b-1" }), true),
+            (authorise, "authorise_invoice", json!({ "InvoiceID": "inv-1", "Contact": { "ContactID": "c-2" }, "LineItems": [{ "ItemCode": "SKU-1", "LineAmount": 49, "LineItemID": "l-1", "AccountCode": "200" }, { "Description": "Post" }], "BrandingThemeID": "b-1" }), true),
             ("Update the invoice inv-1", "update_invoice", json!({ "InvoiceID": "inv-1", "Payments": [{ "PaymentID": "pay-1" }], "CreditNotes": [{ "CreditNoteID": "cn-1" }] }), true),
             // A payment's own id is not what it pays, and each in a batch pays one.
             (pay, "create_payment", json!({ "Amount": 49 }), false),
@@ -3497,8 +3714,8 @@ mod tests {
             (json!({ "ContactPersons": [{ "Name": "Acme" }] }), "gives no `Name`"),
             (json!({ "rows": [{ "Name": "Acme" }] }), "gives no `Name`"),
             // By an unfamiliar key it is told too, and tells of none beside it.
-            (json!({ "Name": "Acme", "contact_data": { "Name": "Northwind", "BankAccountDetails": bank } }), "the contact `Northwind`"),
-            (json!({ "Name": "Acme", "rows": [{ "x": { "contactName": "Northwind" } }] }), "the contact `Northwind`"),
+            (json!({ "Name": "Acme", "contact_data": { "Name": "Northwind", "BankAccountDetails": bank } }), "does not name `Northwind`"),
+            (json!({ "Name": "Acme", "rows": [{ "x": { "contactName": "Northwind" } }] }), "Pill checks every `contactName`"),
             (json!({ "Name": "Acme", "contact_data": { "Name": 7 } }), "`Name` is not a contact's name"),
             (json!({ "records": { "Contacts": [{ "Name": "Northwind" }] } }), "the contact `Northwind`"),
             (json!({ "records": { "Contacts": [{ "Name": "Acme" }, { "BankAccountDetails": bank }] } }), "gives no `Name`"),
@@ -3984,6 +4201,410 @@ mod tests {
         // The approved recipient alone still fits.
         let only = with_recipients(&draft, &read_recipients(&json!({ "recipients": { "signers": [{ "email": "Dana@example.com" }] } })).unwrap());
         assert!(approval_fits(&yes, &send, None, &Call::Remote(&only)).is_ok());
+    }
+
+    /// Whether a yes with these `totals` fits a Xero call that updates (or, for a
+    /// journal, posts) what it names.
+    fn xero_fits(t: &PreflightTotals, tool: &str, args: &Value) -> Result<(), String> {
+        let (action, journal) = match tool {
+            "create_payment" => ("Pay invoice inv-1", false),
+            "create_invoice" => ("Invoice Acme", false),
+            "create_manual_journal" => ("Post the journal", true),
+            _ => ("Update invoice inv-1", false),
+        };
+        let mut spec = with_totals(approval("xero", PreflightKind::Finance, action), t.clone());
+        if let (true, PartSpec::PreflightApproval { line_items, .. }) = (journal, &mut spec) {
+            line_items.push(line("Accrued", None, Some(4_900), None));
+            line_items.push(line("Revenue", None, None, Some(4_900)));
+        }
+        approval_fits(&spec, held(&classify_xero(tool, args)), None, &Call::Remote(args))
+    }
+
+    /// An amount is read as it is written: a finer one than its currency has is
+    /// refused, never rounded to the approved one.
+    #[test]
+    fn an_amount_finer_than_its_currency_fits_nothing() {
+        for (currency, minor, good, bad) in [
+            ("USD", 4_900, vec![json!("49.0000"), json!(49.0), json!("4.9e1"), json!(49)], vec![json!(49.001), json!("49.001"), json!("48.9999"), json!(49.004)]),
+            ("JPY", 49, vec![json!("49.00"), json!(49)], vec![json!(49.4), json!("48.6")]),
+            ("KWD", 1_235, vec![json!("1.2350"), json!(1.235)], vec![json!(1.2345), json!("1.2354")]),
+        ] {
+            let calls = |amount: &Value| {
+                [
+                    ("create_payment", json!({ "InvoiceID": "inv-1", "Amount": amount })),
+                    ("create_payment", json!({ "InvoiceID": "inv-1", "BankAmount": amount })),
+                    ("update_invoice", json!({ "InvoiceID": "inv-1", "Total": amount })),
+                    ("update_invoice", json!({ "InvoiceID": "inv-1", "SubTotal": amount })),
+                    ("update_invoice", json!({ "InvoiceID": "inv-1", "LineItems": [{ "LineAmount": amount }] })),
+                    ("update_invoice", json!({ "InvoiceID": "inv-1", "items": [{ "LineAmount": amount }] })),
+                ]
+            };
+            for amount in &good {
+                for (tool, args) in calls(amount) {
+                    assert_eq!(xero_fits(&totals(currency, Some(minor)), tool, &args), Ok(()), "{currency} {tool} {args}");
+                }
+            }
+            for amount in &bad {
+                for (tool, args) in calls(amount) {
+                    let refused = xero_fits(&totals(currency, Some(minor)), tool, &args).unwrap_err();
+                    assert!(refused.contains("more decimals than the"), "{currency} {tool} {args}: {refused}");
+                }
+            }
+        }
+        let journal = |amount: Value| xero_fits(&totals("USD", None), "create_manual_journal", &json!({ "Status": "POSTED", "JournalLines": [{ "LineAmount": amount }, { "LineAmount": -49 }] }));
+        assert_eq!(journal(json!("49.0000")), Ok(()));
+        assert!(journal(json!(49.001)).unwrap_err().contains("more decimals than the 2"));
+        assert!(journal(json!(null)).unwrap_err().contains("not a number"));
+    }
+
+    /// Every amount a Xero call states beside its total is held to the approval
+    /// too, its tax to the approval's tax, and a discount to none.
+    #[test]
+    fn a_xero_call_hides_no_tax_subtotal_or_discount() {
+        let plain = totals("USD", Some(4_900));
+        let taxed = PreflightTotals { subtotal: Some(4_000), tax: Some(900), ..plain.clone() };
+        let differs = PreflightTotals { subtotal: Some(4_000), ..plain.clone() };
+        let said = PreflightTotals { tax: Some(900), ..plain.clone() };
+        let with = |more: Value| {
+            let mut args = json!({ "InvoiceID": "inv-1" });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            args
+        };
+        for (t, more) in [
+            (&plain, json!({ "Total": 49, "SubTotal": 49, "TotalTax": 0 })),
+            (&plain, json!({ "Total": 49, "SubTotal": null, "TotalTax": null, "BankAmount": null, "DiscountRate": null, "DiscountAmount": null })),
+            (&plain, json!({ "LineItems": [{ "LineAmount": 49, "TaxAmount": "0.00", "DiscountRate": 0, "DiscountAmount": "0" }] })),
+            (&plain, json!({ "Total": 49, "DiscountRate": "0.00" })),
+            (&plain, json!({ "Total": 49, "DiscountRate": 0.0 })),
+            (&taxed, json!({ "Total": 49, "SubTotal": 40, "TotalTax": 9 })),
+            (&taxed, json!({ "Total": 49, "TotalTax": 9, "LineItems": [{ "LineAmount": 30, "TaxAmount": 7 }, { "LineAmount": 10, "TaxAmount": "2.00" }] })),
+            (&taxed, json!({ "LineItems": [{ "LineAmount": 50, "TaxAmount": 11 }, { "LineAmount": -10, "TaxAmount": -2 }] })),
+            (&differs, json!({ "LineItems": [{ "Quantity": 2, "UnitAmount": 20, "TaxAmount": 9 }] })),
+            (&said, json!({ "LineAmountTypes": "Inclusive", "LineItems": [{ "LineAmount": 49, "TaxAmount": 9 }] })),
+            (&said, json!({ "Total": 49, "TotalTax": 9 })),
+        ] {
+            assert_eq!(xero_fits(t, "update_invoice", &with(more.clone())), Ok(()), "{more}");
+        }
+        for (t, more, why) in [
+            (&plain, json!({ "Total": 49, "SubTotal": 40 }), "subtotal USD 40.00 is not the approved"),
+            (&taxed, json!({ "Total": 49, "SubTotal": 49 }), "subtotal USD 49.00 is not the approved"),
+            (&plain, json!({ "Total": 49, "SubTotal": -49 }), "negative `SubTotal`"),
+            (&plain, json!({ "Total": 49, "SubTotal": "x" }), "`SubTotal` is not a plain number"),
+            (&plain, json!({ "Total": 49, "BankAmount": 490 }), "bank amount USD 490.00 is not the approved"),
+            (&plain, json!({ "Total": 49, "BankAmount": -49 }), "negative `BankAmount`"),
+            (&plain, json!({ "Total": 49, "BankAmount": 1e30 }), "too large"),
+            // Tax the approval does not show.
+            (&plain, json!({ "Total": 49, "TotalTax": 9 }), "`TotalTax` comes to USD 9.00 and the approval's tax to USD 0.00"),
+            (&plain, json!({ "LineItems": [{ "LineAmount": 49, "TaxAmount": 9 }] }), "`TaxAmount` comes to USD 9.00"),
+            (&taxed, json!({ "Total": 49, "TotalTax": 0 }), "`TotalTax` comes to USD 0.00"),
+            (&taxed, json!({ "LineItems": [{ "LineAmount": 40, "TaxAmount": 90 }] }), "`TaxAmount` comes to USD 90.00"),
+            (&plain, json!({ "Total": 49, "TotalTax": -1 }), "negative `TotalTax`"),
+            (&plain, json!({ "Total": 49, "TotalTax": "10%" }), "`TotalTax` is not a plain number"),
+            (&plain, json!({ "Total": 49, "TotalTax": 0.001 }), "more decimals"),
+            (&plain, json!({ "Total": 49, "LineItems": [{ "LineAmount": 49, "TaxAmount": true }] }), "`TaxAmount` is not a plain number"),
+            // One the total does not hold is added to it.
+            (&said, json!({ "LineItems": [{ "LineAmount": 49, "TaxAmount": 9 }] }), "line items with their tax USD 58.00 is not the approved"),
+            // Below zero it is of a line, beside others that come to more.
+            (&plain, json!({ "Total": 49, "TaxAmount": -9 }), "negative `TaxAmount` outside"),
+            (&plain, json!({ "LineItems": [{ "LineAmount": 49, "TaxAmount": 9 }], "note": { "TaxAmount": -9 } }), "negative `TaxAmount` outside"),
+            (&plain, json!({ "LineItems": [{ "LineAmount": 49, "TaxAmount": 9 }], "lines": [{ "TaxAmount": -9 }] }), "`TaxAmount`s come to less than nothing"),
+            (&plain, json!({ "Total": 49, "lines": ["x", { "TaxAmount": 9 }] }), "not a list of line items alone"),
+            (&plain, json!({ "Total": 49, "lines": ["x", { "DiscountRate": 0 }] }), "not a list of line items alone"),
+            (&plain, json!({ "Total": 49, "lines": ["x", { "ItemCode": "SKU-1" }] }), "not a list of line items alone"),
+            // Two spellings of one.
+            (&plain, json!({ "Total": 49, "SubTotal": 49, "sub_total": 49 }), "twice"),
+            (&plain, json!({ "BankAmount": 49, "bank_amount": 49 }), "twice"),
+            (&plain, json!({ "Total": 49, "TotalTax": 0, "total_tax": 0 }), "twice"),
+            (&plain, json!({ "Total": 49, "LineItems": [{ "TaxAmount": 0, "tax_amount": 0 }] }), "twice"),
+            (&plain, json!({ "Total": 49, "DiscountRate": 0, "discount_rate": 10 }), "twice"),
+            (&plain, json!({ "Total": 49, "DiscountAmount": 0, "discount_amount": 1 }), "twice"),
+        ] {
+            let refused = xero_fits(t, "update_invoice", &with(more.clone())).unwrap_err();
+            assert!(refused.contains(why), "{more}: {refused}");
+        }
+        // A discount is refused wherever it is, however fine.
+        for (key, value, why) in [
+            ("DiscountRate", json!(10), "which the approval cannot show"),
+            ("DiscountRate", json!(-10), "which the approval cannot show"),
+            ("DiscountRate", json!("-0.0001"), "which the approval cannot show"),
+            ("DiscountRate", json!(1e-9), "which the approval cannot show"),
+            ("DiscountRate", json!("1e-400"), "which the approval cannot show"),
+            ("DiscountRate", json!(1e30), "which the approval cannot show"),
+            ("DiscountRate", json!("10%"), "is not a plain number"),
+            ("DiscountRate", json!("abc"), "is not a plain number"),
+            ("DiscountRate", json!("NaN"), "is not a plain number"),
+            ("DiscountRate", json!(true), "is not a plain number"),
+            ("DiscountRate", json!([0]), "is not a plain number"),
+            ("DiscountAmount", json!(5), "which the approval cannot show"),
+            ("DiscountAmount", json!("-5.00"), "which the approval cannot show"),
+            ("DiscountAmount", json!(0.001), "more decimals"),
+            ("DiscountAmount", json!({}), "is not a plain number"),
+            ("DiscountAmount", json!(1e30), "too large"),
+        ] {
+            let line = json!({ "LineAmount": 49, key: value });
+            for args in [with(json!({ "LineItems": [line] })), with(json!({ "Total": 49, "note": { key: value } }))] {
+                let refused = xero_fits(&plain, "update_invoice", &args).unwrap_err();
+                assert!(refused.contains(why) && refused.contains(key), "{args}: {refused}");
+            }
+            let journal = json!({ "Status": "POSTED", "JournalLines": [line, { "LineAmount": -49 }] });
+            assert!(xero_fits(&totals("USD", None), "create_manual_journal", &journal).unwrap_err().contains(why), "{journal}");
+        }
+        // None of these says what a new invoice moves, but what reaches the bank does.
+        for more in [json!({ "SubTotal": 49 }), json!({ "TotalTax": 0 }), json!({ "TaxAmount": 0 }), json!({ "DiscountRate": 0 })] {
+            assert!(xero_fits(&plain, "create_invoice", &more).unwrap_err().contains("names no amount"), "{more}");
+        }
+        assert_eq!(xero_fits(&plain, "create_payment", &with(json!({ "BankAmount": 49 }))), Ok(()));
+        // A journal's tax is the approval's, or none.
+        let journal = |t: &PreflightTotals, key: &str, tax: Value| xero_fits(t, "create_manual_journal", &json!({ "Status": "POSTED", "JournalLines": [{ "LineAmount": 49, key: tax }, { "LineAmount": -49 }] }));
+        let taxed = PreflightTotals { tax: Some(900), ..totals("USD", None) };
+        for key in ["TaxAmount", "TotalTax"] {
+            assert_eq!(journal(&totals("USD", None), key, json!(0)), Ok(()));
+            assert_eq!(journal(&totals("USD", None), key, json!(null)), Ok(()));
+            assert_eq!(journal(&taxed, key, json!(9)), Ok(()));
+            for (tax, why) in [(json!(9), "not the approval's tax"), (json!(-9), "negative"), (json!("x"), "not a plain number"), (json!(0.001), "more decimals")] {
+                assert!(journal(&totals("USD", None), key, tax.clone()).unwrap_err().contains(why), "{key} {tax}");
+            }
+        }
+    }
+
+    /// A line that names a catalogue item is priced in the call, or refused: Xero
+    /// would price it itself.
+    #[test]
+    fn a_catalogue_item_with_no_price_fits_nothing() {
+        let ask = |more: Value| {
+            let mut args = json!({ "InvoiceID": "inv-1", "Status": "AUTHORISED" });
+            args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            xero_ask("Authorise invoice inv-1", "Acme", &[], "authorise_invoice", &args)
+        };
+        for lines in [json!([{ "ItemCode": "SKU-1", "LineAmount": 49 }]), json!([{ "ItemCode": "SKU-1", "Quantity": 2, "UnitAmount": 24.50 }]), json!([{ "Item": { "Code": "SKU-1" }, "UnitAmount": 49 }]), json!([{ "ItemCode": null, "Description": "Post" }, { "LineAmount": 49 }])] {
+            assert_eq!(ask(json!({ "LineItems": lines })), Ok(()), "{lines}");
+        }
+        for item in [json!({ "ItemCode": "SKU-1" }), json!({ "item_code": "SKU-1", "Quantity": 0 }), json!({ "ItemCode": "SKU-1", "Quantity": 5 }), json!({ "ItemCode": "SKU-1", "UnitAmount": null, "LineAmount": null }), json!({ "Item": { "Code": "SKU-1" } })] {
+            for more in [json!({ "LineItems": [item] }), json!({ "Total": 49, "LineItems": [item] }), json!({ "lines": [{ "LineAmount": 49 }, item] }), json!({ "body": json!({ "LineItems": [item] }).to_string() })] {
+                let refused = ask(more.clone()).unwrap_err();
+                assert!(refused.contains("Xero prices it from its catalogue"), "{more}: {refused}");
+            }
+        }
+    }
+
+    /// Arguments given as JSON text are read as the JSON they are, by the
+    /// classifier and the approval alike.
+    #[test]
+    fn a_xero_calls_json_text_is_read_as_json() {
+        let text = |value: Value| Value::String(value.to_string());
+        // A live status in a text is no draft's; a draft's is one.
+        for (args, passes) in [
+            (json!({ "Status": "DRAFT", "body": text(json!({ "Status": "AUTHORISED" })) }), false),
+            (json!({ "Status": "DRAFT", "Invoices": text(json!([{ "Status": "AUTHORISED" }])) }), false),
+            (json!({ "Status": "DRAFT", "body": text(json!({ "Invoices": text(json!([{ "Status": "AUTHORISED" }])) })) }), false),
+            (json!({ "Invoices": text(json!([{ "Status": "DRAFT" }])) }), true),
+            (json!({ "Status": "DRAFT", "Description": "[urgent] chair", "Reference": "{draft}" }), true),
+        ] {
+            for gate in [classify_xero("create_invoice", &args), classify_remote(XERO, "create_invoice", &args)] {
+                assert_eq!(gate == Gate::Pass, passes, "{args}");
+            }
+        }
+        // What a text says it takes back is taken back.
+        assert_eq!(held(&classify_xero("update_invoice", &json!({ "body": text(json!({ "InvoiceID": "inv-1", "Status": "VOIDED" })) }))).effect, Effect::Cancelled);
+        let update = |body: Value| xero_ask("Update invoice inv-1", "Acme", &[], "update_invoice", &json!({ "body": text(body) }));
+        assert_eq!(update(json!({ "InvoiceID": "inv-1", "Total": 49, "LineItems": text(json!([{ "Description": "[urgent] chair", "LineAmount": 49 }])) })), Ok(()));
+        for (body, why) in [
+            (json!({ "InvoiceID": "inv-1", "Total": 490 }), "not the approved"),
+            (json!({ "InvoiceID": "inv-2", "Total": 49 }), "does not name the record `inv-2`"),
+            (json!({ "InvoiceID": "inv-1", "Total": 49, "total": 0 }), "twice"),
+            (json!({ "InvoiceID": "inv-1", "Total": 49, "LineItems": text(json!([{ "LineAmount": 490 }])) }), "not the approved"),
+            (json!({ "InvoiceID": "inv-1", "Total": 49, "Contact": text(json!({ "Name": "Northwind" })) }), "the contact `Northwind`"),
+            (json!({ "InvoiceID": "inv-1", "Total": 49, "CurrencyCode": "EUR" }), "currency"),
+        ] {
+            let refused = update(body.clone()).unwrap_err();
+            assert!(refused.contains(why), "{body}: {refused}");
+        }
+        assert!(xero_ask("Create the contact", "Acme", &[], "create_contact", &json!({ "Contacts": text(json!([{ "Name": "Northwind" }])) })).unwrap_err().contains("the contact `Northwind`"));
+
+        // One that nests past what is read, inside a text or by texts in texts, or
+        // that Pill's parser refuses and another may not, is held and fits nothing.
+        let nested = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+        let mut texts = json!({ "Status": "AUTHORISED" });
+        for _ in 0..8 {
+            texts = json!({ "x": text(texts) });
+        }
+        for (body, why) in [
+            (json!(nested(DEPTH_MOST + 2)), "deeper"),
+            (json!(format!(r#"{{"Status":"AUTHORISED","x":{}}}"#, nested(200))), "JSON as text that Pill cannot read"),
+            (json!(r#"{"Status":"AUTHORISED","x":1e400}"#), "JSON as text that Pill cannot read"),
+            (json!(r#"{"Status":"AUTHORISED","x":"\ud800"}"#), "JSON as text that Pill cannot read"),
+            (texts, "JSON as text that Pill cannot read"),
+        ] {
+            let args = json!({ "InvoiceID": "inv-1", "Status": "DRAFT", "Total": 49, "body": body });
+            for gate in [classify_xero("update_invoice", &args), classify_remote(XERO, "update_invoice", &args)] {
+                assert!(matches!(gate, Gate::Held(_)), "{args}");
+            }
+            let refused = xero_ask("Update invoice inv-1", "Acme", &[], "update_invoice", &args).unwrap_err();
+            assert!(refused.contains(why), "{args}: {refused}");
+        }
+    }
+
+    /// A contact that a call of another record's tool gives by a name is one the
+    /// approval names, and one with a bank account is told by its name or its id.
+    #[test]
+    fn a_contact_given_by_name_is_named_in_the_approval() {
+        let bank = "12-3456-7890123-00";
+        let calls = |more: &Value| {
+            [
+                ("Invoice for chairs", "create_invoice", json!({ "Status": "AUTHORISED", "Total": 49 })),
+                ("Update invoice inv-1", "update_invoice", json!({ "InvoiceID": "inv-1", "Total": 49 })),
+                ("Authorise invoice inv-1", "authorise_invoice", json!({ "InvoiceID": "inv-1" })),
+                ("Create the quote", "create_quote", json!({ "Status": "SENT", "Total": 49 })),
+                ("Pay invoice inv-1", "create_payment", json!({ "InvoiceID": "inv-1", "Amount": 49 })),
+            ]
+            .map(|(action, tool, mut args)| {
+                args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+                (action, tool, args)
+            })
+        };
+        for more in [
+            json!({ "Contact": { "Name": "Acme" } }),
+            json!({ "Contact": { "Name": "acme ", "BankAccountDetails": bank } }),
+            json!({ "contact_name": "Acme" }),
+            json!({ "Contact": { "ContactID": "c-2" } }),
+            json!({ "Contact": { "ContactID": "c-2", "Name": null, "BankAccountDetails": null } }),
+            json!({ "Contact": { "ContactID": "c-1", "BankAccountDetails": bank } }),
+            json!({ "Contact": { "ContactNumber": "c-1", "BankAccountDetails": bank } }),
+            // What a contact is made of, and what is no contact's, have names of their own.
+            json!({ "Contact": { "Name": "Acme", "ContactPersons": [{ "Name": "Dana" }], "ContactGroups": [{ "Name": "VIP" }], "BrandingTheme": { "Name": "Standard" } } }),
+            json!({ "BrandingTheme": { "Name": "Standard" }, "Tracking": [{ "Name": "Region", "ContactName": "Dana" }] }),
+        ] {
+            for (action, tool, args) in calls(&more) {
+                assert_eq!(xero_ask(action, "Acme, c-1", &[], tool, &args), Ok(()), "{tool} {args}");
+            }
+        }
+        for (more, why) in [
+            (json!({ "Contact": { "Name": "Northwind" } }), "the contact `Northwind`"),
+            (json!({ "Contact": { "ContactID": "c-1", "Name": "Northwind" } }), "the contact `Northwind`"),
+            (json!({ "Contacts": [{ "Name": "Acme" }, { "Name": "Northwind" }] }), "the contact `Northwind`"),
+            (json!({ "Contact": { "body": { "Name": "Northwind" } } }), "the contact `Northwind`"),
+            (json!({ "contactName": "Northwind" }), "the contact `Northwind`"),
+            (json!({ "note": { "ContactName": "Northwind" } }), "the contact `Northwind`"),
+            (json!({ "LineItems": [{ "LineAmount": 49, "Contact": { "Name": "Northwind" } }] }), "the contact `Northwind`"),
+            (json!({ "Contact": { "Name": "" } }), "`Name` is not a contact's name"),
+            (json!({ "Contact": { "Name": "  " } }), "`Name` is not a contact's name"),
+            (json!({ "Contact": { "Name": ["Acme"] } }), "`Name` is not a contact's name"),
+            (json!({ "ContactName": 7 }), "`ContactName` is not a contact's name"),
+            (json!({ "Contact": { "BankAccountDetails": bank } }), "`BankAccountDetails`"),
+            (json!({ "Contact": { "ContactID": "c-2", "BankAccountDetails": bank } }), "`BankAccountDetails`"),
+            (json!({ "Contact": { "ContactID": "", "BankAccountDetails": bank } }), "`BankAccountDetails`"),
+            (json!({ "Contact": { "ContactID": 7, "BankAccountDetails": bank } }), "`BankAccountDetails`"),
+            (json!({ "Contact": { "ContactID": "c-2", "ContactNumber": "c-1", "BankAccountDetails": bank } }), "`BankAccountDetails`"),
+        ] {
+            for (action, tool, args) in calls(&more) {
+                let refused = xero_ask(action, "Acme, c-1", &[], tool, &args).unwrap_err();
+                assert!(refused.contains(why), "{tool} {args}: {refused}");
+            }
+        }
+        // A payment's lines are what it settles, not parts of it.
+        assert!(xero_ask("Pay invoice inv-1", "Acme", &[], "create_payment", &json!({ "Amount": 49, "lines": [{ "InvoiceID": "inv-1", "ContactName": "Northwind" }] })).unwrap_err().contains("the contact `Northwind`"));
+        let group = |name: &str| xero_ask("Update the contact group g-1", "Acme", &[], "update_contact_group", &json!({ "ContactGroupID": "g-1", "Name": "VIP", "Contacts": [{ "Name": name }] }));
+        assert_eq!(group("Acme"), Ok(()));
+        assert!(group("Northwind").unwrap_err().contains("the contact `Northwind`"));
+    }
+
+    /// A name in a call that makes contacts, under a key that says nothing of what
+    /// it holds, is asked for and not said to be a contact's.
+    #[test]
+    fn a_wrapped_name_is_not_called_a_contact() {
+        let args = json!({ "Name": "Acme", "tenant": { "name": "My Org" } });
+        let refused = xero_ask("Create the contact", "Acme", &[], "create_contact", &args).unwrap_err();
+        assert!(refused.contains("does not name `My Org`") && refused.contains("Pill checks every `name`") && !refused.contains("Xero changes"), "{refused}");
+        assert_eq!(xero_ask("Create the contact", "Acme, in My Org", &[], "create_contact", &args), Ok(()));
+        let own = xero_ask("Create the contact", "Acme", &[], "create_contact", &json!({ "Name": "Northwind" })).unwrap_err();
+        assert!(own.contains("Xero changes the contact that has that name already"), "{own}");
+    }
+
+    /// The one `--data` document of a Bigcapital run is read whole and as it is
+    /// written.
+    #[test]
+    fn a_bigcapital_document_is_read_whole() {
+        let run = |t: &PreflightTotals, data: &[&str]| {
+            let args: Vec<String> = ["bills", "create", "--open"].iter().chain(data).map(|arg| (*arg).to_owned()).collect();
+            let yes = with_totals(approval("bigcapital", PreflightKind::Finance, "Bill from Northwind"), t.clone());
+            approval_fits(&yes, held(&classify_bigcapital(&args)), None, &Call::Cli(&args))
+        };
+        let plain = totals("USD", Some(4_900));
+        let taxed = PreflightTotals { subtotal: Some(4_000), ..plain.clone() };
+        for (t, doc) in [
+            (&plain, json!({ "entries": [{ "quantity": 2, "rate": "24.50" }] })),
+            (&plain, json!({ "entries": [{ "rate": 49 }] })),
+            (&plain, json!({ "entries": [{ "quantity": null, "rate": 49, "amount": "49.00", "total": 49 }] })),
+            (&plain, json!({ "entries": [{ "quantity": 3, "amount": 49 }] })),
+            (&plain, json!({ "entries": [{ "total": 49 }] })),
+            (&plain, json!({ "entries": [{ "quantity": 0.125, "rate": 392 }] })),
+            (&plain, json!({ "entries": [{ "quantity": 0.5, "rate": 97.99 }] })),
+            (&plain, json!({ "entries": [{ "rate": 98 }, { "quantity": 0.5, "rate": -97.99 }] })),
+            (&plain, json!({ "total": 49, "entries": [], "lines": null })),
+            (&plain, json!({ "amount": "49.0000", "subtotal": 49 })),
+            (&plain, json!({ "entries": [{ "rate": 49 }], "items": [{ "rate": 49 }] })),
+            (&taxed, json!({ "total": 49, "subtotal": 40, "entries": [{ "rate": 40 }] })),
+            (&taxed, json!({ "entries": [{ "rate": 49 }] })),
+        ] {
+            assert_eq!(run(t, &["--data", &doc.to_string()]), Ok(()), "{doc}");
+            assert_eq!(run(t, &[&format!("--data={doc}")]), Ok(()), "{doc}");
+        }
+        for (t, doc, why) in [
+            (&plain, json!({ "entries": [{ "quantity": 2, "rate": 49 }] }), "not the approved"),
+            // What cannot be read is refused, never passed over for an `amount`.
+            (&plain, json!({ "entries": [{ "quantity": "many", "rate": 490, "amount": 49 }] }), "`quantity` is not a plain number"),
+            (&plain, json!({ "entries": [{ "quantity": 1, "rate": "490 USD", "amount": 49 }] }), "`rate` is not a plain number"),
+            (&plain, json!({ "entries": [{ "quantity": 1.00001, "rate": 49 }] }), "more decimals than the 4"),
+            (&plain, json!({ "entries": [{ "quantity": 1000, "rate": 0.0494 }] }), "more decimals than the 2"),
+            (&plain, json!({ "total": 49.001 }), "more decimals than the 2"),
+            (&plain, json!({ "entries": [{ "quantity": 10, "rate": 49, "amount": 49 }] }), "is not its `quantity` × `rate`"),
+            (&plain, json!({ "entries": [{ "rate": 490, "total": 49 }] }), "is not its `quantity` × `rate`"),
+            (&plain, json!({ "entries": [{ "amount": 49, "total": 490 }] }), "is not its `total`"),
+            (&plain, json!({ "total": 49, "entries": [{ "quantity": 5 }] }), "no `rate` or `amount`"),
+            (&plain, json!({ "total": 49, "entries": [{ "item_id": 7 }] }), "no `rate` or `amount`"),
+            (&plain, json!({ "entries": [{ "quantity": 9e14, "rate": 9e14 }] }), "too large"),
+            // Every list, each by itself.
+            (&plain, json!({ "entries": [{ "rate": 49 }], "lines": [{ "rate": 490 }] }), "not the approved"),
+            (&plain, json!({ "entries": [{ "rate": 490 }], "items": [{ "rate": -441 }] }), "less than nothing"),
+            (&plain, json!({ "total": 49, "items": [{ "rate": -49 }] }), "less than nothing"),
+            (&plain, json!({ "total": 49, "entries": { "rate": 490 } }), "not a list of entries"),
+            (&plain, json!({ "total": 49, "entries": [49] }), "not a list of entries"),
+            (&plain, json!({ "total": -49 }), "negative `total`"),
+            (&plain, json!({ "total": 49, "amount": 490 }), "not the approved"),
+            (&taxed, json!({ "total": 40 }), "not the approved"),
+            (&taxed, json!({ "total": 49, "subtotal": 49 }), "subtotal USD 49.00 is not the approved"),
+            (&plain, json!({ "subtotal": 49 }), "--data"),
+            (&plain, json!({ "entries": [] }), "--data"),
+            (&plain, json!([{ "total": 49 }]), "--data"),
+            (&plain, json!({ "total": 49, "Total": 490 }), "twice"),
+            (&plain, json!({ "entries": [{ "rate": 49 }], "Entries": [{ "rate": 490 }] }), "twice"),
+            (&plain, json!({ "entries": [{ "rate": 49, "Rate": 490 }] }), "twice"),
+        ] {
+            let refused = run(t, &["--data", &doc.to_string()]).unwrap_err();
+            assert!(refused.contains(why), "{doc}: {refused}");
+        }
+        let deep = format!(r#"{{"total":49,"x":{}{}}}"#, "[".repeat(DEPTH_MOST + 1), "]".repeat(DEPTH_MOST + 1));
+        assert!(run(&plain, &["--data", &deep]).unwrap_err().contains("deeper"));
+        // One document, given once.
+        let (good, bad) = (r#"{"total":49}"#, r#"{"total":490}"#);
+        assert_eq!(run(&plain, &["-d", good]), Ok(()));
+        let joined = format!("-d{bad}");
+        for data in [&["--data", good, "--data", bad][..], &["--data", good, "-d", bad], &["--data", good, &joined], &["--data", good, "--data=@x"], &["--data", good, "--data"], &["--data"], &["-d"], &["--data", "@x"], &["--data", "{"], &[]] {
+            assert!(run(&plain, data).unwrap_err().contains("--data"), "{data:?}");
+        }
+        // A journal's sides are as exact.
+        let journal = |debit: &str| {
+            let args = argv(&format!("journals create --entry 12:{debit}: --entry 45::49 --publish"));
+            let mut yes = with_totals(approval("bigcapital", PreflightKind::Finance, "Publish the journal"), totals("USD", None));
+            if let PartSpec::PreflightApproval { line_items, .. } = &mut yes {
+                line_items.extend([line("Cash", None, Some(4_900), None), line("Revenue", None, None, Some(4_900))]);
+            }
+            approval_fits(&yes, held(&classify_bigcapital(&args)), None, &Call::Cli(&args))
+        };
+        assert_eq!(journal("49.000"), Ok(()));
+        for (debit, why) in [("49.001", "more decimals"), ("-49", "negative"), ("x", "not a number"), ("1e30", "too large")] {
+            assert!(journal(debit).unwrap_err().contains(why), "{debit}");
+        }
     }
 
     /// By the name's extension, as the app reads one (`deliverableExt`).
