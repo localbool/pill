@@ -1601,9 +1601,10 @@ impl WayIn {
     /// checked ([`WayIn::check_spend_cards`]) on the heap, built here
     /// rather than in the frame of `WayIn::apply`, which awaits it; and its
     /// `vault_unlock` parts, each stamped with its item's kind
-    /// ([`WayIn::check_vault_unlock_parts`]); and its `secret_lease` parts,
-    /// each one its target could take
-    /// ([`crate::integrations::vault_lease::check_targets`]).
+    /// ([`WayIn::check_vault_unlock_parts`]); and a raise's `secret_lease`
+    /// parts, each one its target could take
+    /// ([`crate::integrations::vault_lease::check_targets`]): a change is
+    /// given none, which the record says itself.
     pub(crate) fn spend_cards_checked<'a>(&'a self, envelope: &'a mut Envelope) -> crate::deliverables::OnHeap<'a, Result<(), Rejected>> {
         Box::pin(async move {
             match &mut envelope.command {
@@ -1616,7 +1617,6 @@ impl WayIn {
                     for parts in [&mut update.add_parts, &mut update.replace_parts] {
                         self.check_spend_cards(&envelope.actor, parts).await?;
                         self.check_vault_unlock_parts(&envelope.actor, parts).await?;
-                        crate::integrations::vault_lease::check_targets(self, parts)?;
                     }
                     Ok(())
                 }

@@ -427,6 +427,33 @@ async fn only_a_demo_hub_lets_the_local_key_do_it_all() {
     }
 }
 
+/// The hub's seat on a demo's hub raises a payment provider's ask, and none
+/// with a vault's part beside it: what the way in checks of an unlock and of a
+/// lease's target, the seat goes past.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_demo_hubs_seat_raises_no_vaults_part() {
+    let scratch = Scratch::new("demo-seat-vault-parts");
+    let mut env = HUB.to_vec();
+    env.push(("PILL_HUB_DEMO_SEATS", "1"));
+    let hub = HubProcess::start(&scratch.dir, &env);
+    let mut client = hub.client();
+    client.harness("a-harness");
+    let project = client.created("project.create", json!({ "name": "Lunch" }));
+    let thread = client.created("thread.create", json!({ "title": "Pay for lunch", "harness": "a-harness", "project": project }));
+    let key = std::fs::read_to_string(hub.data.join("local.key")).expect("the hub's local key");
+    let mut seat = Client::connect(&hub.socket(), json!({ "kind": "hub_seat", "key": key.trim() }));
+    let spend = json!({ "id": "spend", "kind": "spend", "vendor": "Corner Catering", "item": "Lunch for ten", "amount": 14000, "currency": "usd", "how_often": "once", "integration_id": "stripe-link", "approval_url": "https://app.link.com/spend-requests/lsrq_1", "spend_request_id": "lsrq_1", "approval_status": "requires_action" });
+    let ask = |parts: Value| json!({ "thread": thread, "title": "Pay for lunch?", "context": "This thread asked to pay with Stripe Link.", "blocking": false, "parts": parts });
+    for (kind, part) in [
+        ("vault_unlock", json!({ "id": "u", "kind": "vault_unlock", "secret": "OPS_TOTP", "action": "totp", "reason": "Finish the booking" })),
+        ("secret_lease", json!({ "id": "l", "kind": "secret_lease", "vault_integration": "keeper", "item_name": "The key", "target_host": "api.cloudflare.com", "ttl_secs": 600, "why": "Rotate the key", "env": "LEASED_VALUE" })),
+    ] {
+        let refused = seat.cmd("ask.raise", ask(json!([spend, part]))).expect_err(kind);
+        assert!(refused["error"].as_str().unwrap_or_default().contains(&format!("never raises a `{kind}` part")), "{refused}");
+    }
+    seat.done("ask.raise", ask(json!([spend])));
+}
+
 /// `pill-hub reset-devices` does nothing while the hub runs, whatever became
 /// of its socket's file, nor while a watchdog is there to start it; with the
 /// hub stopped it signs every device out, and the first is paired anew.
