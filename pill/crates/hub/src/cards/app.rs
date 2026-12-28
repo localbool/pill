@@ -628,7 +628,7 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
     cards
         .blocking(move |store| {
             // Later than any answer before it: none takes this link down.
-            store.put_ending(&card, Some(read), None, store::Word { yes_at: Some(at), ..store::Word::default() })
+            store.put_ending(&card, Some(read), None, store::Word { yes_at: Some(at), in_app: true, ..store::Word::default() })
         })
         .await?
         .map_err(|err| match err {

@@ -1929,7 +1929,7 @@ async fn gate(way: &WayIn, cards: &Cards, caller: &Caller, explicit: bool, blank
                 }
                 // It opened no link itself, or that was not kept yet.
                 if kept.opened_at.is_none() {
-                    return Err(format!("{ask} opens nothing any more: it was used for a card already, its answer was changed, or {card}'s link was put out, given a later end, or given a password by the member, since it was asked. Nothing was changed. Call without `approval` to ask again"));
+                    return Err(format!("{ask} opens nothing any more: it was used for a card already, its answer was changed, or {card}'s link was put out, given another end, or given a password by the member, since it was asked. Nothing was changed. Call without `approval` to ask again"));
                 }
                 return Err(format!("{ask} was used for a card already: an approval opens one card"));
             }
@@ -2169,16 +2169,17 @@ async fn withdraw_spent(way: &WayIn, cards: &Cards, card: &CardId, told: Option<
     .await;
 }
 
-/// What a write of `card` that put its link out, moved its end later, or gave
-/// it a password of the member's, `ended` ([`store::Store::put_ending`]):
-/// each ask that still waits is withdrawn, so nobody is left to answer one
-/// that opens nothing any more, and an *Always* among those answered stands
-/// for the project all the same: read last, once none can be answered, so one
-/// pressed meanwhile counts too. `told`: the thread whose change it was, told
-/// in its answer ([`ended_note`]).
+/// What a write of `card` that put its link out, moved its end later (or
+/// sooner, by the member in the app), or gave it a password of the member's,
+/// `ended` ([`store::Store::put_ending`]): each ask that still waits is
+/// withdrawn, so nobody is left to answer one that opens nothing any more,
+/// and an *Always* among those answered stands for the project all the same:
+/// read last, once none can be answered, so one pressed meanwhile counts too.
+/// `told`: the thread whose change it was, told in its answer
+/// ([`ended_note`]).
 async fn end_older(way: &WayIn, card: &CardId, ended: Vec<(AskId, ThreadId)>, told: Option<&ThreadId>) {
-    withdraw_ended(way, ended.clone(), told, "This card's link was put out, given a later end, or given a password of yours, since this was asked.", |ask| {
-        format!("Your ask {ask} about {card}'s public link was withdrawn: that link was put out, given a later end, or given a password by the member, since you asked. Nothing you asked for was done. Ask again if it is still needed.")
+    withdraw_ended(way, ended.clone(), told, "This card's link was put out, given another end, or given a password of yours, since this was asked.", |ask| {
+        format!("Your ask {ask} about {card}'s public link was withdrawn: that link was put out, given another end, or given a password by the member, since you asked. Nothing you asked for was done. Ask again if it is still needed.")
     })
     .await;
     keep_voided_always(way, ended).await;
@@ -2210,7 +2211,7 @@ async fn withdraw_ended(way: &WayIn, asks: Vec<(AskId, ThreadId)>, told: Option<
 
 /// Turns blanket approval on for each of `voided` the member answered
 /// *Always*: approvals about a card that opened nothing, as he kept that one
-/// card in Pill, or as its link went out, or was given a later end or a
+/// card in Pill, or as its link went out, or was given another end or a
 /// password of his, without them. What he allowed for the rest of the
 /// project stands, unless he set it otherwise since ([`keep_always`]): on
 /// already, each is one more it stands on. Only ones just spent: one used
@@ -2339,8 +2340,9 @@ async fn take_in(way: &WayIn, cards: &Cards, id: &CardId, ask: &AskId, keeps: bo
             store.put_over(&card, Some(read), None, word).map(|_| (true, voided)).map_err(|why| why.to_string())
         })
         .await??;
-    keep_voided_always(way, voided).await;
+    // Last, once none of them can be answered ([`end_older`]).
     withdraw_spent(way, cards, id, told, ask).await;
+    keep_voided_always(way, voided).await;
     Ok(off)
 }
 
@@ -3074,8 +3076,9 @@ async fn update(way: &WayIn, cards: &Cards, caller: &Caller, a: CardUpdate, now:
         Box::pin(keep_always(way, caller.project.as_ref(), ask)).await;
     }
     if let Some(ask) = approval.as_ref().filter(|_| stay_in_app) {
-        Box::pin(keep_voided_always(way, voided)).await;
+        // Last, once none of them can be answered ([`end_older`]).
         Box::pin(withdraw_spent(way, cards, &kept.id, Some(&caller.thread), ask)).await;
+        Box::pin(keep_voided_always(way, voided)).await;
     }
     let mut older = None;
     if !ended.is_empty() {

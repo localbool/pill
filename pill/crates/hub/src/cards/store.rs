@@ -33,7 +33,8 @@
 //!   nothing on, is not taken for one that did. One not used is held to the
 //!   link the member was asked about: a write that puts its card's link out,
 //!   moves its end later, or gives it a password of his, spends every other
-//!   about that card ([`Store::put_ending`]).
+//!   about that card ([`Store::put_ending`]); so does the member's own
+//!   change in the app that moves its end sooner ([`Word::in_app`]).
 //! - **The member's last word on a card** (`card_word`): *kept*, once an
 //!   answer kept it in Pill, till it is public again; or *shared*, as the
 //!   member put its link out in the app or said yes to it, at the time he
@@ -184,6 +185,10 @@ pub struct Word<'a> {
     /// spent with it. One spent already is no fault: another card of the
     /// same terms took it.
     pub over: &'a [AskId],
+    /// The member's own change, made in the app: an end it moves sooner is
+    /// the member's newest word on it, which no older yes undoes. Never so
+    /// of an agent's change, whatever yes it goes on.
+    pub in_app: bool,
 }
 
 /// A card sent as a native app card on a line (PC-4): where, to whom,
@@ -429,11 +434,18 @@ fn outlasts(before: &Card, after: &Card) -> bool {
     after.visibility == CardVisibility::PublicLink && after.revoked_at.is_none() && (before.visibility != CardVisibility::PublicLink || ends_later(before.expires_at, after.expires_at))
 }
 
+/// Whether a write of a card moves the end of its link, out before and after,
+/// sooner.
+fn cuts_short(before: &Card, after: &Card) -> bool {
+    let out = |card: &Card| card.visibility == CardVisibility::PublicLink && card.revoked_at.is_none();
+    out(before) && out(after) && ends_later(after.expires_at, before.expires_at)
+}
+
 /// Whether a write of a card gives it a password of the member's: its first,
 /// or another in place of the last (each hash has a salt of its own, so the
-/// same words set again count too).
+/// same words set again count too), or the agent's made the member's as it is.
 fn sets_his_password(before: &Card, after: &Card) -> bool {
-    after.password_by_member && after.password_hash.is_some() && after.password_hash != before.password_hash
+    after.password_by_member && after.password_hash.is_some() && (!before.password_by_member || after.password_hash != before.password_hash)
 }
 
 /// The approvals where `cond` holds, oldest first, and who asked each.
@@ -590,11 +602,13 @@ impl Store {
 
     /// [`Store::put_over`], and the approvals it ended, with who asked each.
     /// Where it puts the card's link out, moves its end later, or gives it a
-    /// password of the member's, those are all others about the card not used
-    /// yet, answered or not: each was asked while the link was to end sooner,
-    /// or had another password, which their terms do not always say, so none
-    /// is ever used on this one. Spent, never forgotten: *Keep in-app only*
-    /// said on one later still takes the link down.
+    /// password of the member's, or is the member's own change in the app that
+    /// moves its end sooner ([`Word::in_app`]), those are all others about the
+    /// card not used yet, answered or not: each was asked while the link had
+    /// another end, or another password, which their terms do not always say,
+    /// so none is ever used on this one. An agent's change that moves the end
+    /// sooner ends none. Spent, never forgotten: *Keep in-app only* said on
+    /// one later still takes the link down.
     pub fn put_ending(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<(Card, Vec<(AskId, ThreadId)>), PutError> {
         let mut conn = self.conn();
         let tx = writing(&mut conn)?;
@@ -641,7 +655,7 @@ impl Store {
             keep_in(&tx, &kept.id, at, asked_by)?;
         }
         let mut ended = Vec::new();
-        if before.as_ref().is_some_and(|before| outlasts(before, &kept) || sets_his_password(before, &kept)) {
+        if before.as_ref().is_some_and(|before| outlasts(before, &kept) || sets_his_password(before, &kept) || (word.in_app && cuts_short(before, &kept))) {
             ended = approvals_about(&tx, "card = ?1 AND used_by IS NULL", [kept.id.as_str()])?;
             tx.execute(&format!("{SPEND} card = ?1"), [kept.id.as_str()])?;
         }
@@ -1561,6 +1575,55 @@ mod tests {
         assert_eq!(store.spent_about(&out.id).unwrap(), [(ask(1), thread.clone()), (ask(2), thread.clone())]);
         assert_eq!(store.unspent_about(&out.id).unwrap(), [(ask(3), thread.clone())]);
         assert!(store.kept_since(&out.id, 19).unwrap() && !store.kept_since(&out.id, 20).unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a write of a card ends of the approvals about it not used yet: all
+    /// of them as its link goes out, ends later or gets a password of the
+    /// member's, and as the member ends it sooner in the app; none as an
+    /// agent does, nor where nothing of that changes.
+    #[test]
+    fn a_write_ends_older_approvals_by_what_it_changes_and_who_makes_it() {
+        let dir = dir("ends");
+        let store = Store::open(&dir).unwrap();
+        let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+        let asked = AskedTerms { title: "Weight".into(), kind: "stat".into(), expires_in_days: Some(7), password: None, replaces_yours: false, preview_hidden: false, already_public: true, keeps_expiry: false };
+        let ends = |at: Option<Millis>| Card { expires_at: at, ..card(1, None, 10) };
+        let guarded = |hash: &str, by_member: bool| Card { password_hash: Some(hash.into()), password_by_member: by_member, ..ends(Some(110)) };
+        let inside = Card { visibility: CardVisibility::InAppOnly, ..ends(Some(50)) };
+        let revoked = Card { revoked_at: Some(20), ..ends(Some(50)) };
+        let cases = [
+            ("a sooner end", ends(Some(110)), ends(Some(50)), false, true),
+            ("an end where it had none", ends(None), ends(Some(50)), false, true),
+            ("the end it had", ends(Some(110)), ends(Some(110)), false, false),
+            ("none, as it had", ends(None), ends(None), false, false),
+            ("taken in, with a sooner end", ends(Some(110)), inside, false, false),
+            ("turned off, with a sooner end", ends(Some(110)), revoked, false, false),
+            ("a later end", ends(Some(50)), ends(Some(110)), true, true),
+            ("no end any more", ends(Some(50)), ends(None), true, true),
+            ("put out, to end sooner", Card { visibility: CardVisibility::InAppOnly, ..ends(Some(110)) }, ends(Some(50)), true, true),
+            ("the member's first password", ends(Some(110)), guarded("a", true), true, true),
+            ("another of the member's", guarded("a", true), guarded("b", true), true, true),
+            ("the agent's, made the member's as it is", guarded("a", false), guarded("a", true), true, true),
+            ("the member's, as it was", guarded("a", true), guarded("a", true), false, false),
+            ("another of the agent's", guarded("a", false), guarded("b", false), false, false),
+        ];
+        let mut n = 0u8;
+        for (what, before, after, by_agent, by_member) in cases {
+            for (in_app, over) in [(false, by_agent), (true, by_member)] {
+                n += 1;
+                let id = CardId::parse(&format!("crd_01JD00000000000000000000{n:02}")).unwrap();
+                let ask = AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
+                let as_card = |card: &Card, version: u32| Card { id: id.clone(), token: format!("token-of-card-number-{n:02}"), version, ..card.clone() };
+                store.put(&as_card(&before, 1), Some(&[])).unwrap();
+                store.record_approval(&ask, &thread, "digest", &asked, Some(&id), None, 11).unwrap();
+                let (_, ended) = store.put_ending(&as_card(&after, 2), Some(1), None, Word { in_app, ..Word::default() }).unwrap();
+                let expected = if over { vec![(ask, thread.clone())] } else { Vec::new() };
+                assert_eq!(ended, expected, "{what}, in the app: {in_app}");
+                assert_eq!(store.spent_about(&id).unwrap(), expected, "{what}, in the app: {in_app}: spent, never forgotten");
+                assert_eq!(store.unspent_about(&id).unwrap().is_empty(), over, "{what}, in the app: {in_app}");
+            }
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
