@@ -822,6 +822,8 @@ impl Hub {
             record: record.clone(),
             transcripts: transcripts.clone(),
             keys: keys.clone(),
+            #[cfg(test)]
+            start_swept: tokio::sync::watch::Sender::new(false),
             tokens: tokens.clone(),
             outbox: outbox.clone(),
             runner: tx.clone(),
@@ -2210,6 +2212,8 @@ impl Hub {
                 // Then what a disconnected password manager left behind, from
                 // a hub that stopped before it was done with it.
                 syncing.vault_orphans_swept().await;
+                #[cfg(test)]
+                syncing.start_swept.send_replace(true);
                 let every = vault_sync::VAULT_SYNC_TICK_EVERY;
                 let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
                 interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

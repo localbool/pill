@@ -200,18 +200,17 @@ impl Running {
     }
 }
 
-/// Holds the names of `providers`' items, for as long as what is given is
-/// kept: which of them are taken, and the policies under them. Two sources of
-/// one provider share its names, and [`Running`] is one source's alone: a
-/// name one lets go is never taken by the other's pull before its policy is
-/// gone too. Taken after [`Running`] and before [`WayIn::vault_writing`], in
+/// Holds the names of `providers`' items in `keys`, for as long as what is
+/// given is kept: which of them are taken, and the policies under them. Two
+/// sources of one provider share its names, and [`Running`] is one source's
+/// alone: a name one lets go is never taken by the other's pull before its
+/// policy is gone too. Taken after [`Running`] and before [`WayIn::vault_writing`], in
 /// the providers' own order; never held while a manager or a machine is
 /// waited for.
-pub(crate) async fn names_held(providers: BTreeSet<v::VaultProvider>) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
-    static NAMES: OnceLock<Mutex<HashMap<v::VaultProvider, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+pub(crate) async fn names_held(keys: &Keys, providers: BTreeSet<v::VaultProvider>) -> Vec<tokio::sync::OwnedMutexGuard<()>> {
     let mut held = Vec::with_capacity(providers.len());
     for provider in providers {
-        let names = NAMES.get_or_init(Default::default).lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(provider).or_default().clone();
+        let names = keys.provider_names.lock().unwrap_or_else(std::sync::PoisonError::into_inner).entry(provider).or_default().clone();
         held.push(names.lock_owned().await);
     }
     held
@@ -1586,7 +1585,7 @@ impl WayIn {
         // stands, for those it left to the next start too.
         let source = self.vault_source(&source.id).await?;
         // Until the policies of the items that go are gone too.
-        let _names = names_held([source.provider].into()).await;
+        let _names = names_held(&self.keys, [source.provider].into()).await;
         // From before the record lets it go until all it kept here is gone
         // too: a move that begins in between waits, and copies both or, the
         // record refusing it, neither.
@@ -1758,7 +1757,7 @@ impl WayIn {
                     continue;
                 }
             };
-            let _names = names_held(providers).await;
+            let _names = names_held(&self.keys, providers).await;
             if !self.source_is_gone(&id).await {
                 continue;
             }
@@ -2179,7 +2178,7 @@ impl WayIn {
                         eprintln!("pill-hub: source `{}`'s pull was cut to its bound: nothing missing is taken as deleted", source.id);
                     }
                     // Until the policies of what it lets go are gone too.
-                    let names = names_held([source.provider].into()).await;
+                    let names = names_held(&self.keys, [source.provider].into()).await;
                     let kept = match self.left_policies_dropped(source.provider).await {
                         Ok(()) => match self.vault_writing().await {
                             Ok(_writing) => reconcile(&self.keys, source, &PulledItems { salt: &opened.salt, items: &pulled.items, complete: pulled.complete, writeback: pulled.writeback, vaults_listed: pulled.vaults_listed.as_ref() }, allow_mass, key, now),
@@ -2602,7 +2601,7 @@ impl WayIn {
             // first it is another login beside this one, in conflict.
             //
             // Its names held until the policies of what goes are gone too.
-            let names = names_held([source.provider].into()).await;
+            let names = names_held(&self.keys, [source.provider].into()).await;
             let writing = match self.vault_writing().await {
                 Ok(writing) => writing,
                 Err(refused) => {

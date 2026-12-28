@@ -402,6 +402,10 @@ impl Hub {
         let config = Hub::config(&dir, features);
         let owner = crate::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
         let hub = crate::Hub::start(config, clock.clone()).await.unwrap();
+        // The start's own sweep finds nothing here: done before the test
+        // leaves something behind, it never takes that for a stopped hub's.
+        let mut swept = hub.way.start_swept.subscribe();
+        tokio::time::timeout(std::time::Duration::from_secs(60), swept.wait_for(|done| *done)).await.expect("the start's sweep ends").unwrap();
         Hub { hub, clock, member: Actor::Member { member: owner }, _dir: dir }
     }
 
@@ -1315,8 +1319,13 @@ async fn sync(h: &Hub, id: &str, mode: &str) -> Value {
 }
 
 async fn edit(h: &Hub, name: &str, password: &str) -> Result<Applied, Rejected> {
+    h.owner("secret.save", edited(name, password)).await
+}
+
+/// What [`edit`] saves.
+fn edited(name: &str, password: &str) -> Value {
     let local = json!({ "username": "alice@example.com", "password": password, "urls": ["https://example.com/login"] }).to_string();
-    h.owner("secret.save", json!({ "name": name, "kind": "password", "value": local, "replace": true })).await
+    json!({ "name": name, "kind": "password", "value": local, "replace": true })
 }
 
 async fn set(h: &Hub, id: &str, settings: Value) {
@@ -1749,32 +1758,30 @@ async fn a_batch_cut_off_keeps_what_it_wrote() {
 /// save, a delete, a change of the source) goes by what it found.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_waits_on_a_run_goes_by_what_it_found() {
-    use pill_vault_sync::memory::{MEMORY_FILE, MEMORY_PUSH_MS};
-    let later = |ms: u64| tokio::time::sleep(std::time::Duration::from_millis(ms));
+    use pill_vault_sync::memory::MEMORY_FILE;
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(60);
     let _bound = BOUND.read().await;
+    let onepassword = &adapters().onepassword;
     let h = Hub::start("found-under-a-run").await;
     let keys = &h.hub.way.keys;
     let (id, names) = synced_vault(&h, "FoundUnderRun", &["Edited", "Saved", "Deleted"]).await;
     edit(&h, &names[0], "local-edit").await.unwrap();
-    set(&h, &id, json!({ MEMORY_FILE: "read_only", MEMORY_PUSH_MS: "800" })).await;
-    let (_, saved, deleted, updated) = tokio::join!(
-        sync(&h, &id, "push"),
-        async {
-            later(250).await;
-            assert!(status(&h, &id).await.supports_writeback, "the premise: not found yet");
-            edit(&h, &names[1], "too late").await
-        },
-        async {
-            later(250).await;
-            h.owner("secret.delete", json!({ "name": names[2] })).await
-        },
-        async {
-            later(250).await;
-            h.owner("vault.source_update", json!({ "id": id, "direction": "two_way" })).await
-        },
-    );
-    updated.unwrap();
-    for refused in [saved, deleted] {
+    set(&h, &id, json!({ MEMORY_FILE: "read_only" })).await;
+    // Its manager is held as the run asks it, until each waits for the run.
+    let manager = onepassword.hold(&id);
+    let running = sent(&h, None, "vault.source_sync", json!({ "id": id, "mode": "push" }));
+    tokio::time::timeout(WAIT, manager.asked()).await.expect("the premise: its manager is asked");
+    let saved = sent(&h, None, "secret.save", edited(&names[1], "too late"));
+    let deleted = sent(&h, None, "secret.delete", json!({ "name": names[2] }));
+    let updated = sent(&h, None, "vault.source_update", json!({ "id": id, "direction": "two_way" }));
+    later(250).await;
+    assert!(!saved.is_finished() && !deleted.is_finished() && !updated.is_finished(), "the premise: they wait for the run");
+    assert!(status(&h, &id).await.supports_writeback, "the premise: not found yet");
+    manager.answer();
+    running.await.unwrap().unwrap();
+    onepassword.let_go(&id);
+    updated.await.unwrap().unwrap();
+    for refused in [saved.await.unwrap(), deleted.await.unwrap()] {
         let refused = format!("{:?}", refused.expect_err("nothing is kept for it"));
         assert!(refused.contains("pull only") || refused.contains("read alone"), "{refused}");
     }
@@ -1786,20 +1793,24 @@ async fn what_waits_on_a_run_goes_by_what_it_found() {
     let h = Hub::start("set-under-a-run").await;
     let (id, names) = synced_vault(&h, "SetUnderRun", &["Edited", "Saved"]).await;
     edit(&h, &names[0], "local-edit").await.unwrap();
-    set(&h, &id, json!({ MEMORY_PUSH_MS: "800" })).await;
-    let (_, saved, updated) = tokio::join!(
-        sync(&h, &id, "push"),
-        async {
-            later(250).await;
-            edit(&h, &names[1], "too late").await
-        },
-        async {
-            later(450).await;
-            h.owner("vault.source_update", json!({ "id": id, "direction": "pull_only" })).await
-        },
-    );
-    updated.unwrap();
-    assert!(format!("{:?}", saved.expect_err("pull only by then")).contains("pull only"));
+    let manager = onepassword.hold(&id);
+    let running = sent(&h, None, "vault.source_sync", json!({ "id": id, "mode": "push" }));
+    tokio::time::timeout(WAIT, manager.asked()).await.expect("the premise: its manager is asked");
+    let saved = sent(&h, None, "secret.save", edited(&names[1], "too late"));
+    later(250).await;
+    assert!(!saved.is_finished(), "the premise: it waits for the run");
+    let updated = sent(&h, None, "vault.source_update", json!({ "id": id, "direction": "pull_only" }));
+    let set_so = async {
+        while h.hub.way.vault_source(&id).await.unwrap().direction != SyncDirection::PullOnly {
+            later(20).await;
+        }
+    };
+    tokio::time::timeout(WAIT, set_so).await.expect("the record has the change before the run ends");
+    manager.answer();
+    running.await.unwrap().unwrap();
+    onepassword.let_go(&id);
+    updated.await.unwrap().unwrap();
+    assert!(format!("{:?}", saved.await.unwrap().expect_err("pull only by then")).contains("pull only"));
     assert!(owed(&h, &id).is_empty());
 }
 
@@ -3161,8 +3172,8 @@ async fn a_move_waits_for_no_manager_and_keeps_nothing_it_answers() {
         manager.answer();
         assert!(frozen_out(asked.await.unwrap()), "{mode}");
         assert_eq!(vault_now(&h), was, "{mode} kept nothing");
-        h.hub.record.freeze(false).await;
         onepassword.let_go(&id);
+        h.hub.record.freeze(false).await;
     };
 
     let changed = login("MoveMidRun-Pulled", "Pulled", "upstream-two").with(|i| i.vault = Some("MoveMidRun".to_owned()));
@@ -3536,16 +3547,29 @@ async fn queued_up(queued: tokio::sync::oneshot::Receiver<()>) {
     tokio::time::timeout(std::time::Duration::from_secs(10), queued).await.expect("it waits for the record").expect("it is told");
 }
 
-/// Waits until a pull, a sweep or a delete holds the names of 1Password's
-/// items.
-async fn names_taken() {
-    for _ in 0..500 {
-        if tokio::time::timeout(std::time::Duration::from_millis(1), names_held([v::VaultProvider::OnePassword].into())).await.is_err() {
+/// Waits until `many` of `h`'s pulls, sweeps and deletes are at the names of
+/// 1Password's items: one holds them, and the rest wait their turn behind it.
+/// Told by the lock's own count: each keeps it from when it asks until it is
+/// done ([`names_held`]).
+async fn at_the_names(h: &Hub, many: usize) {
+    let mut at = 0;
+    for _ in 0..3_000 {
+        at = h.hub.way.keys.provider_names.lock().unwrap().get(&VaultProvider::OnePassword).map_or(0, |names| Arc::strong_count(names) - 1);
+        if at == many {
             return;
         }
         later(20).await;
     }
-    panic!("nobody holds the names");
+    panic!("{at} at the names, not {many}");
+}
+
+/// Two hubs in one process, as every test's here are, share no names.
+#[tokio::test]
+async fn a_hub_waits_for_no_other_hubs_names() {
+    let dir = scratch("names-apart");
+    let [one, other] = ["one", "other"].map(|hub| Keys::open(&dir.join(format!("{hub}.db")), &dir.join(format!("{hub}.key"))).unwrap());
+    let _held = names_held(&one, [VaultProvider::OnePassword].into()).await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), names_held(&other, [VaultProvider::OnePassword].into())).await.expect("its own names are free");
 }
 
 /// Source `id` let go as by a hub that stops once the record has said so and
@@ -3739,9 +3763,9 @@ async fn a_pull_waits_for_the_policies_of_the_names_another_source_lets_go() {
             let asked = sent(&h, None, "vault.source_delete", json!({ "id": gone }));
             tokio::spawn(async move { drop(asked.await.unwrap().unwrap()) })
         };
-        names_taken().await;
+        at_the_names(&h, 1).await;
         let pulling = sent(&h, None, "vault.source_sync", json!({ "id": new, "mode": "pull" }));
-        later(500).await;
+        at_the_names(&h, 2).await;
         assert!(!going.is_finished() && !pulling.is_finished(), "the premise");
         assert!(keys.synced_items(&new).is_empty(), "{vault}: it waits");
         all_granted(&h, &names).await;
@@ -3775,10 +3799,10 @@ async fn a_sweep_frees_no_name_under_a_pull_of_the_same_manager() {
 
     let go = writer_held(&h).await;
     let pulling = sent(&h, None, "vault.source_sync", json!({ "id": new, "mode": "pull" }));
-    names_taken().await;
+    at_the_names(&h, 1).await;
     let way = h.hub.way.clone();
     let sweeping = tokio::spawn(async move { way.vault_orphans_swept().await });
-    later(500).await;
+    at_the_names(&h, 2).await;
     assert!(!sweeping.is_finished() && !pulling.is_finished(), "the premise");
     all_granted(&h, &names).await;
     drop(go);
@@ -4053,10 +4077,12 @@ async fn a_pull_waits_for_the_policy_of_a_kept_item_the_owner_deletes() {
     let new = beside(&h, "OwnDeleted").await;
 
     let go = writer_held(&h).await;
-    let deleting = sent(&h, None, "secret.delete", json!({ "name": names[0] }));
-    names_taken().await;
+    // The item gone, and its policy's clearing in the record's queue.
+    let queued = h.hub.record.wait_queued_for_tests("own-deleted:policy");
+    let deleting = sent(&h, Some("own-deleted"), "secret.delete", json!({ "name": names[0] }));
+    queued_up(queued).await;
     let pulling = sent(&h, None, "vault.source_sync", json!({ "id": new, "mode": "pull" }));
-    later(500).await;
+    at_the_names(&h, 2).await;
     assert!(!deleting.is_finished() && !pulling.is_finished(), "the premise");
     assert!(!keys.secret_kept(&names[0]) && has_policy(&h, &names[0]).await, "the premise: between the two");
     assert!(keys.synced_items(&new).is_empty(), "it waits");
@@ -4084,9 +4110,9 @@ async fn a_name_a_pull_takes_as_its_delete_waits_is_deleted_as_a_synced_item() {
 
     let go = writer_held(&h).await;
     let pulling = sent(&h, None, "vault.source_sync", json!({ "id": new, "mode": "pull" }));
-    names_taken().await;
+    at_the_names(&h, 1).await;
     let deleting = sent(&h, None, "secret.delete", json!({ "name": names[0] }));
-    later(500).await;
+    at_the_names(&h, 2).await;
     assert!(!deleting.is_finished() && !pulling.is_finished() && !keys.secret_kept(&names[0]), "the premise");
     drop(go);
     pulling.await.unwrap().unwrap();
@@ -4112,14 +4138,14 @@ async fn a_name_taken_by_another_source_as_the_sweep_waits_is_not_swept() {
     cut_short(&h, &gone, false).await;
 
     // Each waits for the names in turn: the delete, the pull, the sweep.
-    let held = names_held([v::VaultProvider::OnePassword].into()).await;
+    let held = names_held(keys, [VaultProvider::OnePassword].into()).await;
     let deleting = sent(&h, None, "secret.delete", json!({ "name": names[0] }));
-    later(500).await;
+    at_the_names(&h, 2).await;
     let pulling = sent(&h, None, "vault.source_sync", json!({ "id": new, "mode": "pull" }));
-    later(500).await;
+    at_the_names(&h, 3).await;
     let way = h.hub.way.clone();
     let sweeping = tokio::spawn(async move { way.vault_orphans_swept().await });
-    later(500).await;
+    at_the_names(&h, 4).await;
     assert!(!deleting.is_finished() && !pulling.is_finished() && !sweeping.is_finished(), "the premise");
     assert!(Running::take(&gone).is_none(), "the premise: the sweep is at it");
     assert_eq!(keys.synced_names(&gone).unwrap(), names, "the premise: all there as it looked");

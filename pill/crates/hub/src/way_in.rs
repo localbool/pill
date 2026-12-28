@@ -79,6 +79,9 @@ pub struct WayIn {
     pub(crate) record: Record,
     pub(crate) transcripts: Transcripts,
     pub(crate) keys: Arc<Keys>,
+    /// Whether the start's own [`WayIn::vault_orphans_swept`] is done.
+    #[cfg(test)]
+    pub(crate) start_swept: tokio::sync::watch::Sender<bool>,
     pub(crate) tokens: Arc<Tokens>,
     pub(crate) outbox: Outbox,
     pub(crate) runner: mpsc::UnboundedSender<Msg>,

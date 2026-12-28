@@ -1784,7 +1784,7 @@ impl WayIn {
             // held until its policy is gone too, so a new item is never kept
             // with what was granted of this one.
             let Some(provider) = v::VaultProvider::of_name(&name) else { break Vec::new() };
-            let names = crate::vault_sync::names_held([provider].into()).await;
+            let names = crate::vault_sync::names_held(&self.keys, [provider].into()).await;
             if !self.is_a_sources_item(&name).await? {
                 break names;
             }
