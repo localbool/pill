@@ -65,21 +65,26 @@ pub const ROUTINE_FOLD_MAX: usize = 64;
 /// Gate skips in a day after which a routine is taken to be in a storm:
 /// it turns off and asks.
 pub const ROUTINE_SKIPS_MAX_PER_DAY: u32 = 2_000;
-/// Environment names a script is never given, whatever it asks: what a
-/// shell, a loader or an interpreter reads to change what runs. Not where a
-/// script's traffic goes or which certificates it trusts (`HTTPS_PROXY`,
-/// `SSL_CERT_FILE`), which one may need. The client's form refuses the same
-/// (`ENV_DENIED` in `runs/target.ts`, held to this by a test).
+/// Environment names a script is never given, whatever it asks and in any
+/// case (Windows reads `Path` as `PATH`): what a shell, a loader or an
+/// interpreter reads to change what runs. Not where a script's traffic goes
+/// or which certificates it trusts (`HTTPS_PROXY`, `SSL_CERT_FILE`), which
+/// one may need. The client's form refuses the same (`ENV_DENIED` in
+/// `runs/target.ts`, held to this by a test).
 pub const ROUTINE_ENV_DENIED: &[&str] = &[
     "PATH", "HOME", "SHELL", "USER", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV", "IFS",
     "NODE_OPTIONS", "NODE_PATH", "PERLLIB", "ZDOTDIR", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXEC_PATH",
     "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "JAVA_TOOL_OPTIONS", "GIT_ASKPASS",
     "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "EDITOR", "VISUAL", "PAGER",
     "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "CLASSPATH",
-    // Commands git and `less` run, as `PAGER` and `EDITOR` are.
-    "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "LESSOPEN", "LESSCLOSE",
+    // Commands git, `less` and `gh` run, as `PAGER` and `EDITOR` are.
+    "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "LESSOPEN", "LESSCLOSE", "BROWSER", "GH_BROWSER",
+    // Windows' own shell, and what it runs for a bare name.
+    "COMSPEC", "PATHEXT",
     // Code other runtimes load before the program's own.
-    "LUA_INIT", "LUA_PATH", "LUA_CPATH", "DOTNET_STARTUP_HOOKS", "BUN_OPTIONS",
+    "LUA_INIT", "LUA_PATH", "LUA_CPATH", "DOTNET_STARTUP_HOOKS", "BUN_OPTIONS", "GEM_HOME", "GEM_PATH",
+    // Turn a Bun-compiled program into `bun`, and an Electron app into `node`.
+    "BUN_BE_BUN", "ELECTRON_RUN_AS_NODE",
     // OpenSSL's configuration, which names modules to load, and where they are.
     "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES",
     // Where glibc loads the code from that converts text (`iconv`).
@@ -92,10 +97,11 @@ pub const ROUTINE_ENV_DENIED: &[&str] = &[
 /// reason: a loader's (`LD_`, `DYLD_`), an interpreter's own (`PYTHON`,
 /// `RUBY`, `PERL5`), git's configuration (`GIT_CONFIG_`), what Lua reads
 /// ahead of the plain names (`LUA_INIT_5_4`), Bun's debugger, which loads code
-/// too (`BUN_INSPECT`, `BUN_INSPECT_PRELOAD`), and pill.dev's own (`PILL_`,
-/// which the node sets for every script).
+/// too (`BUN_INSPECT`, `BUN_INSPECT_PRELOAD`), npm's configuration, which
+/// names the shell and the code it runs (`NPM_CONFIG_SCRIPT_SHELL`), and
+/// pill.dev's own (`PILL_`, which the node sets for every script).
 pub const ROUTINE_ENV_DENIED_PREFIXES: &[&str] = &[
-    "LD_", "DYLD_", "PYTHON", "RUBY", "PERL5", "GIT_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BUN_INSPECT", ROUTINE_ENV_OWN_PREFIX,
+    "LD_", "DYLD_", "PYTHON", "RUBY", "PERL5", "GIT_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BUN_INSPECT", "NPM_CONFIG_", ROUTINE_ENV_OWN_PREFIX,
 ];
 /// The prefix of the names pill.dev sets for a script itself
 /// (`PILL_ROUTINE_ID` and the rest).
@@ -411,10 +417,13 @@ pub fn validate_env_keys(keys: &[String]) -> Result<(), String> {
                 key.chars().take(40).collect::<String>()
             ));
         }
-        if key.starts_with(ROUTINE_ENV_OWN_PREFIX) {
+        // In any case: Windows reads `Path` as `PATH`, and npm reads
+        // `npm_config_*` everywhere.
+        let upper = key.to_ascii_uppercase();
+        if upper.starts_with(ROUTINE_ENV_OWN_PREFIX) {
             return Err(format!("`{key}`: an environment name may not start with {ROUTINE_ENV_OWN_PREFIX}, which pill.dev sets itself"));
         }
-        if ROUTINE_ENV_DENIED.contains(&key.as_str()) || ROUTINE_ENV_DENIED_PREFIXES.iter().any(|prefix| key.starts_with(prefix)) {
+        if ROUTINE_ENV_DENIED.contains(&upper.as_str()) || ROUTINE_ENV_DENIED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) {
             return Err(format!("`{key}` changes what a shell or loader runs: a script is never given it"));
         }
         if keys[..i].contains(key) {
@@ -2120,15 +2129,35 @@ mod tests {
             "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "EDITOR", "VISUAL", "PAGER", "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS",
             "GCONV_PATH", "PPID", "UID", "EUID", "BASH_VERSINFO",
             "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4", "DOTNET_STARTUP_HOOKS", "OPENSSL_CONF", "OPENSSL_MODULES", "OPENSSL_ENGINES",
-            "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "CLASSPATH", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "LESSOPEN", "LESSCLOSE", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR"] {
+            "BUN_OPTIONS", "BUN_INSPECT", "BUN_INSPECT_PRELOAD", "CLASSPATH", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "LESSOPEN", "LESSCLOSE", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
+            "BROWSER", "GH_BROWSER", "GEM_HOME", "GEM_PATH", "BUN_BE_BUN", "ELECTRON_RUN_AS_NODE", "COMSPEC", "PATHEXT", "NPM_CONFIG_SCRIPT_SHELL", "NPM_CONFIG_USERCONFIG"] {
             assert!(validate_env_keys(&[key.to_owned()]).is_err(), "{key}");
         }
+        // In any case: every name and prefix of the lists, and as Windows
+        // and npm write them.
+        let listed = ROUTINE_ENV_DENIED.iter().map(|name| (*name).to_owned()).chain(ROUTINE_ENV_DENIED_PREFIXES.iter().map(|prefix| format!("{prefix}X")));
+        for name in listed {
+            assert_eq!(name, name.to_ascii_uppercase(), "the lists are upper case, as they are compared");
+            assert!(validate_env_keys(std::slice::from_ref(&name)).is_err(), "{name}");
+            assert!(validate_env_keys(&[name.to_ascii_lowercase()]).is_err(), "{name} in lower case");
+        }
+        for key in ["Path", "ComSpec", "PathExt", "ld_preload", "Ld_Preload", "lua_path_5_4", "npm_config_script_shell"] {
+            let why = validate_env_keys(&[key.to_owned()]).unwrap_err();
+            assert!(why.contains(&format!("`{key}` changes what a shell or loader runs")), "{why}");
+            assert!(validate_env_secrets(&[], &BTreeMap::from([(key.to_owned(), "github-token".to_owned())])).is_err(), "{key}");
+        }
         // pill.dev's own names, said plainly.
-        let own = validate_env_keys(&["PILL_TOKEN".to_owned()]).unwrap_err();
-        assert!(own.contains("may not start with PILL_"), "{own}");
+        for key in ["PILL_TOKEN", "pill_job"] {
+            let own = validate_env_keys(&[key.to_owned()]).unwrap_err();
+            assert!(own.contains("may not start with PILL_"), "{own}");
+        }
+        // Names that only share a word with one refused.
+        for key in ["BROWSER_USE_API_KEY", "GEM_HOST_API_KEY", "NPM_TOKEN", "ELECTRON_MIRROR", "github_token", "User_Name"] {
+            assert_eq!(validate_env_keys(&[key.to_owned()]), Ok(()), "{key}");
+        }
         assert!(validate_env_keys(&["GITHUB_TOKEN".into(), "HOMEBREW_GITHUB_API_TOKEN".into()]).is_ok());
         // Where its traffic goes and what it trusts are a script's to be given.
-        for key in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO"] {
+        for key in ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "GIT_SSL_CAINFO", "https_proxy", "no_proxy"] {
             assert_eq!(validate_env_keys(&[key.to_owned()]), Ok(()), "{key}");
         }
     }

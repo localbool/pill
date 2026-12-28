@@ -762,7 +762,8 @@ which certificates it trusts, or where a profile lives:
   `JDK_JAVA_OPTIONS`, `CLASSPATH`, `IBM_JAVA_OPTIONS`,
   `OPENJ9_JAVA_OPTIONS`, `JAVA_HOME`, `JAVA_LIBRARY_PATH`,
   `DOTNET_STARTUP_HOOKS`, `LUA_INIT`, `LUA_INIT_*`,
-  `LUA_PATH`, `LUA_CPATH`, `ELECTRON_RUN_AS_NODE`, `BUN_BE_BUN`,
+  `LUA_PATH`, `LUA_PATH_*`, `LUA_CPATH`, `LUA_CPATH_*`,
+  `ELECTRON_RUN_AS_NODE`, `BUN_BE_BUN`,
   `BUN_OPTIONS`, `BUN_INSPECT`, `BUN_INSPECT_*`, `NPM_CONFIG_*`.
   (`BUN_BE_BUN=1` turns any Bun-compiled standalone CLI into a full `bun`,
   so not even an opt-out value may set it; `BUN_INSPECT` and

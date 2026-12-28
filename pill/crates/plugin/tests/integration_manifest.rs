@@ -7481,6 +7481,22 @@ fn buns_escape_hatches_are_never_set() {
     assert_eq!(parse(fine).check(None, false), Ok(()));
 }
 
+/// What Lua loads code from, under its plain names and those of one version
+/// (`LUA_PATH_5_4`, read ahead of `LUA_PATH`), is never a manifest's to set.
+#[test]
+fn where_lua_loads_code_from_is_never_set() {
+    for name in ["LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4"] {
+        assert!(integ::is_dangerous_env(name) && integ::is_dangerous_env(&name.to_ascii_lowercase()), "{name}");
+        let mut manifest = cli_manifest();
+        set(&mut manifest, &["runtime", "env_overrides"], json!({ name: "1" }));
+        says(&wrong(manifest), "may not be set");
+        let mut secret = cli_manifest();
+        secret["auth"]["secrets"][0]["env"] = json!(name);
+        says(&wrong(secret), "may not be set");
+    }
+    assert!(!integ::is_dangerous_env("LUA_VERSION"));
+}
+
 /// §2.3: `install.constraints` reads from a manifest, is checked with it,
 /// and belongs to uv alone.
 #[test]

@@ -2651,6 +2651,19 @@ fn buns_escape_hatches_cannot_be_set() {
     cases.refused("a variable that only starts like Bun's debugger", template(), |m| m["auth"]["secrets"][0]["env"] = json!("BUN_INSPECTOR_TOKEN"), "/auth/secrets/0/env", "not");
 }
 
+/// Where Lua loads code from, under its plain names and those of one version
+/// (`LUA_PATH_5_4`), is never set nor named by a secret.
+#[test]
+fn where_lua_loads_code_from_cannot_be_set() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    for name in ["LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4"] {
+        cases.refused(&format!("an override {name}"), template(), |m| m["runtime"]["env_overrides"][name] = json!("1"), &format!("/runtime/env_overrides/{name}"), "propertyNames");
+        cases.refused(&format!("a secret in {name}"), template(), |m| m["auth"]["secrets"][0]["env"] = json!(name), "/auth/secrets/0/env", "not");
+    }
+    cases.valid("a variable that only starts like Lua's", template(), |m| m["auth"]["secrets"][0]["env"] = json!("LUA_PATHS_TOKEN"));
+}
+
 /// Platform Enabler E2 Review 1 P2-1 / M4: a JVM's escape hatches (its
 /// class path, IBM's and OpenJ9's options, the `java` macOS's stub runs and
 /// its native library path) are never set, nor named by a secret or a

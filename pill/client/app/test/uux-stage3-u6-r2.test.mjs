@@ -402,7 +402,9 @@ test("Routines 7: every refusal of the chapter, at its field, in its words", () 
   assert.equal(said(draft({ check: true, gate: prog({ canRead: Array.from({ length: 33 }, (_, i) => `K${i}`).join(" ") }) }), "check.canRead"), "A program can read 32 secrets at most");
   assert.equal(said(draft({ check: true, gate: prog({ canRead: "9LIVES" }) }), "check.canRead"), "9LIVES is not a name: use letters, digits and _, not starting with a digit. Name a secret, never give its value");
   assert.equal(said(draft({ check: true, gate: prog({ canRead: "PILL_ROUTINE_ID" }) }), "check.canRead"), "PILL_ROUTINE_ID: names starting with PILL_ are set by pill.dev itself");
-  for (const k of ["PATH", "LD_PRELOAD", "BASH_ENV", "DYLD_X", "PYTHONPATH", "GCONV_PATH", "UID", "GIT_PAGER", "LUA_INIT_5_4", "BUN_INSPECT_PRELOAD"]) assert.equal(said(draft({ check: true, gate: prog({ canRead: k }) }), "check.canRead"), `${k} changes what a shell or loader runs, so a program is never given it`);
+  for (const k of ["PATH", "LD_PRELOAD", "BASH_ENV", "DYLD_X", "PYTHONPATH", "GCONV_PATH", "UID", "GIT_PAGER", "LUA_INIT_5_4", "BUN_INSPECT_PRELOAD", "BROWSER", "NPM_CONFIG_PREFIX", "Path", "ld_preload", "lua_path_5_4"]) assert.equal(said(draft({ check: true, gate: prog({ canRead: k }) }), "check.canRead"), `${k} changes what a shell or loader runs, so a program is never given it`);
+  assert.equal(said(draft({ check: true, gate: prog({ canRead: "pill_job" }) }), "check.canRead"), "pill_job: names starting with PILL_ are set by pill.dev itself");
+  for (const k of ["HTTPS_PROXY", "https_proxy", "SSL_CERT_FILE", "NPM_TOKEN", "BROWSER_USE_API_KEY"]) assert.equal(said(draft({ check: true, gate: prog({ canRead: k }) }), "check.canRead"), undefined, k);
   assert.equal(said(draft({ check: true, gate: prog({ canRead: "A_TOKEN, A_TOKEN" }) }), "check.canRead"), "A_TOKEN is named twice");
   assert.equal(said(draft({ check: true, gate: prog({ stopAfter: "301" }) }), "check.stopAfter"), "Stop the check after 1 to 300 seconds");
   assert.equal(said(draft({ script: true, prog: prog({ stopAfter: "571" }) }), "script.stopAfter"), "Stop the script after 1 to 570 seconds");

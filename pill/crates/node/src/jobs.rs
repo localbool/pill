@@ -1060,7 +1060,7 @@ mod given_env_tests {
         let env = |pairs: &[(&str, &str)]| pairs.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect::<std::collections::BTreeMap<String, String>>();
         assert_eq!(given_env(env(&[])), Ok(Vec::new()));
         assert_eq!(given_env(env(&[("GH_TOKEN", "ghp_x"), ("NPM_TOKEN", "npm\nmore\n")])), Ok(vec![("GH_TOKEN".into(), "ghp_x".into()), ("NPM_TOKEN".into(), "npm\nmore\n".into())]));
-        for bad in [env(&[("PILL_JOB", "x")]), env(&[(pill_proto::sandbox_jobs::THREAD_STATE_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKS_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR, "/tmp/x")]), env(&[("PATH", "/tmp")]), env(&[("LD_PRELOAD", "x")]), env(&[("GH_TOKEN", "a\0b")])] {
+        for bad in [env(&[("PILL_JOB", "x")]), env(&[(pill_proto::sandbox_jobs::THREAD_STATE_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKS_VAR, "/tmp")]), env(&[(pill_proto::sandbox_jobs::SANDBOX_PACKER_VAR, "/tmp/x")]), env(&[("PATH", "/tmp")]), env(&[("Path", "/tmp")]), env(&[("pill_job", "x")]), env(&[("LD_PRELOAD", "x")]), env(&[("GH_TOKEN", "a\0b")])] {
             assert_eq!(given_env(bad.clone()), Err(ENV_REFUSED), "{:?}", bad.keys().collect::<Vec<_>>());
         }
     }

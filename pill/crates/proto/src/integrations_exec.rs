@@ -5688,7 +5688,7 @@ pub const DANGEROUS_ENV: &[&str] = &[
 /// Prefixes of the same kind. `TELEGRAM_PROXY_*` is where telegram-mcp's
 /// traffic goes (one more set per account, by suffix): the node alone says
 /// it, on a call from elsewhere.
-pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "BASH_FUNC_", "BUN_INSPECT_", "TELEGRAM_PROXY_"];
+pub const DANGEROUS_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "XDG_", "GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "NPM_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BASH_FUNC_", "BUN_INSPECT_", "TELEGRAM_PROXY_"];
 
 /// Words that, anywhere in a variable's name, mark a switch that weakens
 /// TLS or another safety check (`TOOL_SKIP_VERIFY`, `X_NO_VERIFY`,
@@ -12744,7 +12744,7 @@ mod tests {
         }
         // The ones Review 1 (#13527) found the node's backstop missing.
         for name in [
-            "ELECTRON_RUN_AS_NODE", "DOTNET_STARTUP_HOOKS", "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_CPATH", "GCONV_PATH", "PYTHONUSERBASE",
+            "ELECTRON_RUN_AS_NODE", "DOTNET_STARTUP_HOOKS", "LUA_INIT", "LUA_INIT_5_4", "LUA_PATH", "LUA_PATH_5_4", "LUA_CPATH", "LUA_CPATH_5_4", "GCONV_PATH", "PYTHONUSERBASE",
             "PYTHONSAFEPATH", "GOSUMDB", "CLOUDSDK_AUTH_DISABLE_SSL_VALIDATION", "RCLONE_NO_CHECK_CERTIFICATE", "NPM_STRICT_SSL", "DOCKER_TLS_VERIFY", "PIP_VERIFY_SSL", "AZURE_CLI_DISABLE_CONNECTION_VERIFICATION",
             "PYTHONHTTPSVERIFY", "PATHEXT", "COMSPEC", "ZDOTDIR", "PERLLIB", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "GH_BROWSER", "LESS", "LESSOPEN", "LESSCLOSE", "LOCALDOMAIN",
             "HOSTALIASES", "RES_OPTIONS",

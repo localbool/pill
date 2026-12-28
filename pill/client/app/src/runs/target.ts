@@ -169,17 +169,21 @@ export const LIMITS = {
  * its model's long-context price starts lower (then 80% of that point; only the hub knows each model's). */
 export const CONTEXT_DEFAULT = 120_000;
 
-/** Names a program is never given (`ROUTINE_ENV_DENIED`) and prefixes of them (`ROUTINE_ENV_DENIED_PREFIXES`, but for
- * `PILL_`, refused in words of its own). `routine-env-denied.test.mjs` holds both to `routine_script.rs`. */
+/** Names a program is never given, in any case (`ROUTINE_ENV_DENIED`), and prefixes of them
+ * (`ROUTINE_ENV_DENIED_PREFIXES`, but for `PILL_`, refused in words of its own). Upper case, as they are compared.
+ * `routine-env-denied.test.mjs` holds both to `routine_script.rs`. */
 export const ENV_DENIED: ReadonlySet<string> = new Set([
   "PATH", "HOME", "SHELL", "USER", "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "BASH_ENV", "ENV", "IFS", "NODE_OPTIONS", "NODE_PATH",
   "PERLLIB", "ZDOTDIR", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_EXEC_PATH", "SHELLOPTS", "BASHOPTS", "PS4", "PROMPT_COMMAND", "JAVA_TOOL_OPTIONS",
   "GIT_ASKPASS", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "GIT_TEMPLATE_DIR", "SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "EDITOR", "VISUAL", "PAGER",
   "_JAVA_OPTIONS", "JDK_JAVA_OPTIONS", "IBM_JAVA_OPTIONS", "OPENJ9_JAVA_OPTIONS", "CLASSPATH", "GIT_PAGER", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
-  "LESSOPEN", "LESSCLOSE", "LUA_INIT", "LUA_PATH", "LUA_CPATH", "DOTNET_STARTUP_HOOKS", "BUN_OPTIONS", "OPENSSL_CONF", "OPENSSL_MODULES",
+  "LESSOPEN", "LESSCLOSE", "BROWSER", "GH_BROWSER", "COMSPEC", "PATHEXT", "GEM_HOME", "GEM_PATH", "BUN_BE_BUN", "ELECTRON_RUN_AS_NODE",
+  "LUA_INIT", "LUA_PATH", "LUA_CPATH", "DOTNET_STARTUP_HOOKS", "BUN_OPTIONS", "OPENSSL_CONF", "OPENSSL_MODULES",
   "OPENSSL_ENGINES", "GCONV_PATH", "PPID", "UID", "EUID", "BASH_VERSINFO",
 ]);
-export const ENV_DENIED_PREFIXES: readonly string[] = ["LD_", "DYLD_", "PYTHON", "RUBY", "PERL5", "GIT_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BUN_INSPECT"];
+export const ENV_DENIED_PREFIXES: readonly string[] = [
+  "LD_", "DYLD_", "PYTHON", "RUBY", "PERL5", "GIT_CONFIG_", "LUA_INIT_", "LUA_PATH_", "LUA_CPATH_", "BUN_INSPECT", "NPM_CONFIG_",
+];
 
 export type Starts = "schedule" | "event" | "watch";
 export type RunsKind = "at" | "every" | "manual";
@@ -521,8 +525,9 @@ function canReadRefusal(text: string): string | null {
   for (let i = 0; i < names.length; i++) {
     const k = names[i]!;
     if (k.length > LIMITS.envKeyLen || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) return `${k.slice(0, 40)} is not a name: use letters, digits and _, not starting with a digit. Name a secret, never give its value`;
-    if (k.startsWith("PILL_")) return `${k}: names starting with PILL_ are set by pill.dev itself`;
-    if (ENV_DENIED.has(k) || ENV_DENIED_PREFIXES.some((p) => k.startsWith(p))) return `${k} changes what a shell or loader runs, so a program is never given it`;
+    const upper = k.toUpperCase();
+    if (upper.startsWith("PILL_")) return `${k}: names starting with PILL_ are set by pill.dev itself`;
+    if (ENV_DENIED.has(upper) || ENV_DENIED_PREFIXES.some((p) => upper.startsWith(p))) return `${k} changes what a shell or loader runs, so a program is never given it`;
     if (names.slice(0, i).includes(k)) return `${k} is named twice`;
   }
   return null;
