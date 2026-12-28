@@ -477,6 +477,7 @@ export function Picker(props: { value: Choice; heading?: PickValue | null; rever
           opener={(open) => (openModel = open)}
           rows={rows}
           ready={d.ready}
+          settled={d.settled}
           index={d.index}
           favs={d.favs}
           iconOf={d.iconOf}

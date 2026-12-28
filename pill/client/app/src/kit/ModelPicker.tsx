@@ -31,7 +31,7 @@ import type { JSX } from "@solidjs/web";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { favoriteModelKey, resolveMemberUiPrefs, toggleFavoriteModel } from "@pill/sync";
 import type { FavoriteModel } from "@pill/sync";
-import { status, the, useRow } from "../sync";
+import { hubSaidFeatures, status, the, useRow } from "../sync";
 import { Ic, Pg, markOf as markIdOf } from "../ui";
 import { hapticTick } from "../platform/haptics";
 import { afterFonts } from "../md/codeStop";
@@ -175,10 +175,18 @@ export function Bolts(props: { n: 1 | 2; class?: string }): JSX.Element {
 const markOf = (r: PickRow, iconOf: IconOf | undefined, small?: boolean): JSX.Element => <HarnessMark harness={r.harnessName ?? r.harness} icon={iconOf?.(r.harness)} small={small} />;
 
 export interface ModelPickerProps {
-  /** The catalogue: one entry a row. A function is read as the picker opens, and watched while it is open with no rows. */
+  /**
+   * The catalogue: one entry a row. A function is read as the picker opens, watched while it is open with no rows, and
+   * read once more if it opened before `settled`.
+   */
   rows: readonly PickRow[] | (() => readonly PickRow[]);
   /** Whether `rows` is the whole catalogue: opened before it is, the picker has no rows until then. Left out, it is. */
   ready?: () => boolean;
+  /**
+   * Whether `rows` is what it will stay: opened before it is, the picker shows the rows there are, and takes them once
+   * more when it is. Left out, once the hub has said what it offers (its first welcome).
+   */
+  settled?: () => boolean;
   value: Partial<PickValue> | null | undefined;
   /** Counts the picks refused: each new count puts an open picker back on `value`, which a refusal leaves as it was. */
   revert?: number;
@@ -237,6 +245,9 @@ function ChipSource(props: { name: string }): JSX.Element {
   );
 }
 
+/** Whether a view chosen on the strip is still there: Favourites always is, a harness's while it has rows. */
+const hasView = (rows: readonly PickRow[], view: string): boolean => view === FAVS || rows.some((r) => r.harness === view);
+
 /** The chip that opens the picker, and the picker. */
 export function ModelPicker(props: ModelPickerProps): JSX.Element {
   const favs = props.favs ?? useMemberFavs();
@@ -247,8 +258,13 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     return sources() ? all : oneSource(all);
   };
   // The catalogue as it was when the picker opened (or as it first came, opened before it): the box is sized to it, and
-  // a row never moves under the pointer.
-  const { rows, take } = openRows(open, rowsNow, () => props.ready?.() ?? true);
+  // a row never moves under the pointer, but the once that the hub's first welcome changes what this device kept.
+  const { rows, take } = openRows(
+    open,
+    rowsNow,
+    () => props.ready?.() ?? true,
+    () => (props.settled ? props.settled() : hubSaidFeatures()),
+  );
   const speeds = () => props.allowSpeed !== false;
   const value = createMemo(() => {
     const v = readValue(props.value);
@@ -283,7 +299,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
     if (!box) return;
     const rs = rows();
     const stars = rs.filter((r) => favs.has(favKey(r.harness, r.model))).length;
-    const view = at ?? openingView(rs, untrack(value), (k) => favs.has(k));
+    const view = at !== null && hasView(rs, at) ? at : openingView(rs, untrack(value), (k) => favs.has(k));
     let n = viewRows(rs, view, stars, !!props.clear);
     if (found !== null) n = grown = Math.max(grown, n, Math.min(found, mostRows(rs, stars, !!props.clear)));
     box.style.setProperty("--u-mp-rows", String(n));
@@ -425,6 +441,10 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
               grown = 0;
               size();
             }}
+            onHeld={(id) => {
+              at = id;
+              size();
+            }}
             onFind={(n) => {
               if (n === found) return;
               if (n === null) grown = 0;
@@ -461,6 +481,8 @@ interface PanelProps {
   iconOf?: IconOf;
   /** The strip chose a view: the box takes that view's height. */
   onView?: (view: string) => void;
+  /** The view held as the rows were taken again: the box is its height, and keeps what a search has grown it to. */
+  onHeld?: (view: string) => void;
   /** What the dock holds changed (the chosen model's efforts, speeds or second harness): the box takes its room. */
   onDock?: (kind: DockKind) => void;
   /** A search's results across every harness, or `null` with no text: the box grows to show them, never shrinks. */
@@ -482,14 +504,25 @@ export function PickPanel(props: PanelProps): JSX.Element {
   const [starred, setStarred] = createSignal(0);
   const isFav = (key: string) => (starred(), props.favs.has(key));
   const [q, setQ] = createSignal("");
+  // Whether a person has done anything in it yet: from then on its view and its scroll are theirs.
+  let touched = false;
+  const touch = () => {
+    touched = true;
+  };
   // The view the strip chose; until it does, the one the rows open on, worked out again only as they come (opened
-  // before the catalogue, there are none yet).
+  // before the catalogue, there are none yet) and only while it is untouched: a star turned on, or a model chosen,
+  // moves no one to another view as the rows are taken again.
   const [picked, setView] = createSignal<string | null>(null);
-  const opening = createMemo(() => {
+  const opening = createMemo<string | null>((was) => {
     const rs = rows();
-    return untrack(() => openingView(rs, v(), isFav));
+    if (!rs.length) return null;
+    return was && touched && hasView(rs, was) ? was : untrack(() => openingView(rs, v(), isFav));
   });
-  const view = () => picked() ?? opening();
+  // A harness's view goes with its last row (rows taken again may have none of it): the opening one shows then.
+  const view = createMemo(() => {
+    const at = picked();
+    return at !== null && hasView(rows(), at) ? at : (opening() ?? FAVS);
+  });
   // The list is drawn again on a change of view, typing, a choice, a change of effort or of harness: a star turned off
   // in Favourites stays until then, so a slip can be put right.
   const [drawn, setDrawn] = createSignal(0);
@@ -527,10 +560,6 @@ export function PickPanel(props: PanelProps): JSX.Element {
   // It opens with the chosen row in sight. Until a person does anything in it, each size its placement gives the list
   // (the room above or below the chip, an iPad's keys coming up) places it again; from then on the scroll is theirs.
   // Only the list scrolls: never the panel, whose search stays in sight, nor the page (as `scrollIntoView` would).
-  let touched = false;
-  const touch = () => {
-    touched = true;
-  };
   const place = () => {
     const c = untrack(cur);
     if (!c || !wrap || !list) return;
@@ -540,12 +569,44 @@ export function PickPanel(props: PanelProps): JSX.Element {
   const reveal = () => {
     if (!touched) place();
   };
-  // Opened before the catalogue came: its rows bring the chosen one into sight as they do. Opened with rows, the
-  // observer below does it, once the box is placed.
+  /**
+   * Where the focus is, for a change of rows to put it back: a row and which of its controls, a harness on the strip or
+   * in the dock's switch, or another of the dock's controls. None in the search, which no change of rows takes away.
+   */
+  const focused = () => {
+    const el = document.activeElement as HTMLElement | null;
+    if (!el || el === field || !inn?.contains(el)) return null;
+    const row = el.closest<HTMLElement>(".u-mp-row");
+    return { row: !!row, k: row?.dataset.k, c: el.dataset.c, j: row ? [...row.querySelectorAll(".u-mp-bar")].indexOf(el) : -1, view: el.dataset.view, h: el.dataset.h };
+  };
+  /** The strip's button for the view `id`, or the dock's for the harness `h`. */
+  const stripBtn = (id: string) => inn?.querySelector<HTMLElement>(`.u-mp-view[data-view="${CSS.escape(id)}"]`);
+  const switchBtn = (h: string) => foot?.querySelector<HTMLElement>(`.u-mp-h[data-h="${CSS.escape(h)}"]`);
+  // Opened before the catalogue came, or before it settled: its rows bring the chosen one into sight as they come.
+  // Opened with rows, the observer below does it, once the box is placed. The focus is read before the old rows are
+  // taken off the page: were it in what goes, it would be lost with it, and the keys with it. From a row it goes to the
+  // same one drawn anew, else to its model's under the same harness (now on a source: the chosen one's own), else to the
+  // search. From the strip or the dock, to the same harness's button where it still has one, else to the strip's lit one.
   createEffect(
-    () => rows().length > 0,
-    (come, was) => {
-      if (come && was === false) reveal();
+    () => ({ rs: rows(), on: focused() }),
+    ({ rs, on }, was) => {
+      if (!was || was.rs === rs) return;
+      if (rs.length) reveal();
+      // The view held is the box's too, whatever the rows would open on now.
+      if (touched && rs.length) props.onHeld?.(untrack(view));
+      if (!on || inn?.contains(document.activeElement)) return;
+      const search = () => !isPhone() && field?.focus();
+      if (!on.row) {
+        const to = (on.view !== undefined && stripBtn(on.view)) || (on.h !== undefined && switchBtn(on.h)) || stripBtn(untrack(view));
+        return void (to ? to.focus() : search());
+      }
+      const old = was.rs.find((r) => keyOf(r) === on.k);
+      const like = old && [untrack(cur), ...rs].find((r) => r?.harness === old.harness && r.model === old.model);
+      const all = rowEls();
+      const to = all.find((el) => el.dataset.k === on.k) ?? (like && all.find((el) => el.dataset.k === keyOf(like)));
+      // After this effect: nothing is flushed within one, and the row's controls must be shown to take the focus.
+      if (to) queueMicrotask(() => to.isConnected && focusIn(to, on.c, on.j));
+      else search();
     },
   );
 
@@ -637,10 +698,16 @@ export function PickPanel(props: PanelProps): JSX.Element {
   });
   const rowEls = () => [...(list?.querySelectorAll<HTMLElement>(":scope > .u-mp-row") ?? [])];
   const ctrls = (row: HTMLElement) => [...row.querySelectorAll<HTMLButtonElement>("button")];
+  // On a desktop a row's bars and star are hidden, and take no focus, until the row is marked. On the page before the
+  // focus moves: the row is between two of its controls for a moment, and unmarked would hide the one it goes to.
+  const showCtrls = (row: HTMLElement) => {
+    setKb(row.dataset.k ?? null);
+    flush();
+  };
   const focusIn = (row: HTMLElement, c = "pick", j = 0) => {
     const bars = [...row.querySelectorAll<HTMLButtonElement>(".u-mp-bar")];
     const to = c === "bar" && bars.length ? bars[Math.max(0, Math.min(bars.length - 1, j))] : c === "star" ? row.querySelector<HTMLElement>(".u-mp-star") : null;
-    setKb(row.dataset.k ?? null);
+    showCtrls(row);
     (to ?? row.querySelector<HTMLElement>(".u-mp-pick"))?.focus();
   };
   const listKeys = (e: KeyboardEvent) => {
@@ -660,7 +727,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
       const to = cs[cs.indexOf(b) + (e.key === "ArrowRight" ? 1 : -1)];
       if (!to) return;
       e.preventDefault();
-      setKb(row.dataset.k ?? null);
+      showCtrls(row);
       to.focus();
     }
   };
@@ -766,6 +833,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
             onClick={(ev) => {
               ev.stopPropagation();
               hapticTick();
+              touch();
               props.favs.toggle(star);
               setStarred((n) => n + 1);
             }}
@@ -872,10 +940,11 @@ export function PickPanel(props: PanelProps): JSX.Element {
           <button type="button" class="u-mp-view" role="radio" data-view={FAVS} aria-label={W.favs} title={W.favs} aria-checked={view() === FAVS ? "true" : "false"} tabindex={view() === FAVS ? 0 : -1} onClick={() => pickView(FAVS)}>
             <Ic i="i-star" class="u-ic u-mp-st" />
           </button>
-          <For each={harnesses()}>
+          {/* By harness: rows taken again keep each one's button, and the focus on it. */}
+          <For each={harnesses()} keyed={(x) => x.id}>
             {(x) => (
-              <button type="button" class="u-mp-view" role="radio" data-view={x.id} aria-label={x.name} title={x.name} aria-checked={view() === x.id ? "true" : "false"} tabindex={view() === x.id ? 0 : -1} onClick={() => pickView(x.id)}>
-                {markOf(x.row, props.iconOf)}
+              <button type="button" class="u-mp-view" role="radio" data-view={x().id} aria-label={x().name} title={x().name} aria-checked={view() === x().id ? "true" : "false"} tabindex={view() === x().id ? 0 : -1} onClick={() => pickView(x().id)}>
+                {markOf(x().row, props.iconOf)}
               </button>
             )}
           </For>
@@ -981,19 +1050,20 @@ function HarnessSwitch(props: { rows: readonly PickRow[]; cur: PickRow; onPick: 
         requestAnimationFrame(() => group?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
       }}
     >
-      <For each={props.rows}>
+      <For each={props.rows} keyed={(r) => r.harness}>
         {(r) => (
           <button
             type="button"
             class="u-mp-h"
             role="radio"
-            aria-checked={r === props.cur ? "true" : "false"}
-            aria-label={harnessName(r)}
-            title={harnessName(r)}
-            tabindex={r === props.cur ? 0 : -1}
-            onClick={() => props.onPick(r)}
+            data-h={r().harness}
+            aria-checked={r() === props.cur ? "true" : "false"}
+            aria-label={harnessName(r())}
+            title={harnessName(r())}
+            tabindex={r() === props.cur ? 0 : -1}
+            onClick={() => props.onPick(r())}
           >
-            {markOf(r, props.iconOf, true)}
+            {markOf(r(), props.iconOf, true)}
           </button>
         )}
       </For>

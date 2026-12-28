@@ -44,6 +44,7 @@ const STUBS = {
     export const useRows = (kind) => rowsOf(kind)[0];
     export const useRow = () => () => null;
     export const status = () => null;
+    export const hubSaidFeatures = () => true;
     export const the = () => ({ row: () => undefined, setMemberUiPrefs: () => {} });`,
   model: `
     import { createSignal } from "solid-js";

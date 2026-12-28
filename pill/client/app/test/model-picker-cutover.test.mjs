@@ -154,7 +154,7 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
   const D = await load("thread/pickerData", {
     "solid-js": solidImports,
     // The page's reads, stood in: the rows a screen has, and each harness's sign-in.
-    "../sync": "const featuresReady = () => true, useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => (kind === 'account' ? globalThis.__pd.accounts : globalThis.__pd.harnesses), loaded: () => true });",
+    "../sync": "const hubSaidFeatures = () => true, useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => (kind === 'account' ? globalThis.__pd.accounts : globalThis.__pd.harnesses), loaded: () => true });",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: (h) => globalThis.__pd.authOf(h) });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
     "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
@@ -196,7 +196,7 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
 test("the shared catalogue is ready once the accounts, the harnesses, the models and the workspace are all in, whichever comes last", async () => {
   const D = await load("thread/pickerData", {
     "solid-js": `import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from ${JSON.stringify(solidUrl)};`,
-    "../sync": "const featuresReady = () => true, useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => [], loaded: () => globalThis.__pd.in[kind]() });",
+    "../sync": "const hubSaidFeatures = () => true, useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => [], loaded: () => globalThis.__pd.in[kind]() });",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: () => null });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
     "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
@@ -220,13 +220,13 @@ test("the shared catalogue is ready once the accounts, the harnesses, the models
   delete globalThis.__pd;
 });
 
-test("a picker opened before the hub's first welcome waits for what it offers only where a harness is on several sources, which are never left out for good", async () => {
-  // `featuresReady` as `sync.ts` has it, over a status the test sets; and the gate on several sources (`routingRead`) as it is.
-  const real = read("sync.ts").match(/export (function featuresReady\([\s\S]*?\n\})/)?.[1];
-  assert.ok(real, "featuresReady in sync.ts");
+test("a picker opened before the hub's first welcome shows the rows this device kept at once, and every source of a harness on several once the hub has said it offers them", async () => {
+  // `hubSaidFeatures` as `sync.ts` has it, over a status the test sets; and the gate on several sources (`routingRead`) as it is.
+  const real = read("sync.ts").match(/export (function hubSaidFeatures\([\s\S]*?\n\})/)?.[1]?.replace("(): boolean", "()");
+  assert.ok(real, "hubSaidFeatures in sync.ts");
   const D = await load("thread/pickerData", {
     "solid-js": `import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from ${JSON.stringify(solidUrl)};`,
-    "../sync": `const status = () => globalThis.__pd.status(); ${real}\nconst useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => globalThis.__pd[kind], loaded: () => true });`,
+    "../sync": `const status = () => globalThis.__pd.status(); ${real}\nconst useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => globalThis.__pd[kind](), loaded: () => true });`,
     "../features": "const hasFeature = (id) => globalThis.__pd.status()?.features?.includes('feat:' + id) === true;",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: globalThis.__pd.authOf });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
@@ -237,39 +237,71 @@ test("a picker opened before the hub's first welcome waits for what it offers on
   const harnesses = { opencode: { mode: "api", provider: "One" } };
   const onSeveral = { harnesses, harness_sources: { opencode: { account: false, pill_router: false, providers: ["One", "Two"] } } };
   const several = ["feat:multi_source_harnesses"];
-  /** A picker open from the start, the line as each of `steps` has it in turn: whether it is ready, and the sources it shows. */
+  const kimi = { name: "kimi", names: { harnesses: [], providers: [] }, accounts: [] };
+  /** Every row goes: no harness is there to run a model. */
+  const GONE = { gone: true };
+  /** And all are back. */
+  const BACK = { gone: false };
+  /**
+   * A picker opened as the line is first dialled, then the line (or the catalogue) as each of `steps` has it in turn: at
+   * each, whether the catalogue has settled, and the sources the picker shows.
+   */
   const run = async (steps, routing = onSeveral) => {
-    const m = { models: () => [{ name: "kimi", names: { harnesses: [], providers: [] }, accounts: [] }], workspace: () => ({ routing }) };
-    const [status, setStatus] = createSignal(null);
-    globalThis.__pd = { status, account, harness: [{ name: "opencode", state: "on" }], authOf: () => ({ mode: "api", provider: account[0], account: null }) };
-    const { d, shown, dispose } = createRoot((end) => {
+    const m = { models: () => [kimi], workspace: () => ({ routing }) };
+    const [status, setStatus] = createSignal({ line: "dialling" });
+    const [harness, setHarness] = createSignal([{ name: "opencode", state: "on" }]);
+    globalThis.__pd = { status, account: () => account, harness, authOf: () => ({ mode: "api", provider: account[0], account: null }) };
+    const [open, setOpen] = createSignal(false);
+    const { d, held, dispose } = createRoot((end) => {
       const d = D.usePickerData(m);
-      return { d, shown: O.openRows(() => true, d.baseRows, d.ready).rows, dispose: end };
+      return { d, held: O.openRows(open, d.baseRows, d.ready, d.settled), dispose: end };
     });
-    const out = [];
-    for (const s of [null, ...steps]) {
-      setStatus(s);
+    flush();
+    held.take();
+    setOpen(true);
+    flush();
+    const now = () => {
+      assert.equal(d.ready(), true, "the line has no part in whether the catalogue is whole");
+      return [d.settled(), held.rows().map((r) => r.source ?? null)];
+    };
+    const out = [now()];
+    for (const s of steps) {
+      if ("gone" in s) setHarness(s.gone ? [] : [{ name: "opencode", state: "on" }]);
+      else setStatus(s);
       flush();
-      out.push([d.ready(), shown().map((r) => r.source ?? null)]);
+      out.push(now());
     }
     dispose();
     await new Promise((r) => setTimeout(r, 5));
     return out;
   };
   const both = ["api:One", "api:Two"];
+  const dialling = { line: "dialling" }, up = { line: "open" }, offline = { line: "offline" };
+  const welcomed = { line: "open", features: several };
   assert.deepEqual(
-    await run([{ line: "dialling" }, { line: "open" }, { line: "open", features: several }, { line: "dialling", features: several }]),
-    [[false, []], [false, []], [false, []], [true, both], [true, both]],
-    "a reload: nothing until the welcome, then a row for each source",
+    await run([up, welcomed, { line: "dialling", features: several }, { line: "offline", features: several }, { line: "open", features: [] }, welcomed, GONE, BACK]),
+    [[false, [null]], [false, [null]], ...Array(7).fill([true, both])],
+    "a dial that hangs: the kept rows all through it, a row for each source on the welcome, and none moved by a later one",
   );
-  assert.deepEqual((await run([{ line: "dialling" }, { line: "open", features: [] }])).at(-1), [true, [null]], "a hub that offers none: the one way in");
-  assert.deepEqual((await run([{ line: "dialling" }, { line: "offline" }])).at(-1), [true, [null]], "no hub to be reached: the copy this device kept");
-  // None on several sources: nothing the welcome says changes the rows, so no dial, however long, keeps them back.
+  assert.deepEqual(
+    await run([offline, dialling, up, welcomed, GONE]),
+    [...Array(4).fill([false, [null]]), [true, both], [true, both]],
+    "offline between two dials: not taken for good there either",
+  );
+  assert.deepEqual(await run([GONE, BACK, GONE, welcomed]), [...Array(4).fill([false, [null]]), [true, [null]]], "no row moves before the welcome, nor goes with one that leaves none");
+  assert.deepEqual(await run([up, { line: "open", features: [] }, GONE]), [[false, [null]], [false, [null]], [true, [null]], [true, [null]]], "a hub that offers none: the one way in");
+  assert.deepEqual(await run([offline]), [[false, [null]], [false, [null]]], "no hub to be reached: the copy this device kept");
+  // None on several sources: nothing the welcome says changes the rows, so they are as they will stay from the start.
   for (const routing of [{ harnesses }, {}, null]) {
-    const got = await run([{ line: "dialling" }, { line: "open" }, { line: "open", features: several }], routing);
-    assert.deepEqual(got.slice(1), [[true, [null]], [true, [null]], [true, [null]]], `the kept rows at once: ${JSON.stringify(routing)}`);
+    assert.deepEqual(await run([up, GONE, BACK, GONE, welcomed], routing), Array(6).fill([true, [null]]), `settled from the start: ${JSON.stringify(routing)}`);
   }
   delete globalThis.__pd;
+});
+
+test("the open picker is told when its catalogue has settled: by its screen, else by the hub's first welcome", () => {
+  const kit = read("kit/ModelPicker.tsx");
+  assert.match(kit, /openRows\(\s*open,\s*rowsNow,\s*\(\) => props\.ready\?\.\(\) \?\? true,\s*\(\) => \(props\.settled \? props\.settled\(\) : hubSaidFeatures\(\)\),?\s*\)/);
+  assert.match(read("thread/Picker.tsx"), /ready=\{d\.ready\}\s*settled=\{d\.settled\}/);
 });
 
 // ---- the choice: model and place kept apart ----------------------------------------------------------------------
