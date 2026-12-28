@@ -12701,7 +12701,11 @@ esac
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
         assert!(ledger.all().is_empty(), "{:?}", ledger.all());
-        assert_eq!(lines(&plugin.join("destroyed")), lines(&plugin.join("made")));
+        // Once or twice: a look at what was left being made that listed it
+        // before it was gone finds it noted no more, and destroys it again.
+        let mut destroyed = lines(&plugin.join("destroyed"));
+        destroyed.dedup();
+        assert_eq!(destroyed, lines(&plugin.join("made")));
         assert!(began.elapsed() < Duration::from_secs(60), "{:?}", began.elapsed());
     }
 
@@ -15014,6 +15018,7 @@ esac
                 let row = w.ended(&keeper).await;
                 assert_eq!(row.state, JobState::Done, "{row:?}");
                 let kept = row.sandbox_id.clone().expect("kept");
+                assert!(emptied(|| ledger.all()).await.is_empty(), "let go of before it is noted again");
                 std::fs::write(plugin.join("fail-destroy"), "").unwrap();
                 ledger.add(crate::sandboxes::Leased { provider: row.placement.as_ref().unwrap().provider.to_string(), sandbox: kept.clone(), job: keeper.to_string(), doomed: false, kept: true });
                 jobs.sweep().await;
@@ -15084,6 +15089,9 @@ esac
         let row = w.ended(&keeper).await;
         let kept = row.sandbox_id.clone().expect("kept");
         let provider = row.placement.as_ref().unwrap().provider.to_string();
+        // Let go of just after its end is recorded: before it is noted again
+        // here, or that would be let go of too.
+        assert!(emptied(|| ledger.all()).await.is_empty());
         // Noted, not doomed: run in again.
         ledger.add(crate::sandboxes::Leased { provider: provider.clone(), sandbox: kept.clone(), job: keeper.to_string(), doomed: false, kept: true });
         let again = w.sandbox_job("echo in-it > again.txt", json!({ "upload": false, "sandbox": kept })).await;
@@ -16318,8 +16326,7 @@ esac
         assert_eq!(creates(&primary), 1);
         // Back, and paused again at once.
         let sandboxes = jobs.sandboxes.get().unwrap().sandboxes.clone();
-        sandboxes.clear_provider_paused(first.as_str());
-        sandboxes.note_provider_paused(&first, "provider_paused: create: primary is paused anew");
+        sandboxes.provider_paused_anew(&first, "provider_paused: create: primary is paused anew");
         until("it passes Primary over", || all_text(&jobs, &job).contains("sandbox: Primary is paused by its operator (provider_paused: create: primary is paused anew); waiting for another provider\n")).await;
         std::fs::remove_file(primary.join("create-fails")).unwrap();
         create_fails(&secondary, "unavailable", "secondary is down");

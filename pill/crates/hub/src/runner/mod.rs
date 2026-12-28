@@ -500,6 +500,11 @@ pub enum Msg {
     #[cfg(test)]
     #[doc(hidden)]
     PrepProbe(oneshot::Sender<(u64, Vec<ThreadId>)>),
+    /// For tests alone: how many times `thread`'s turn was held rather than
+    /// started ([`Runner::hold_start`]), 0 when it is not held.
+    #[cfg(test)]
+    #[doc(hidden)]
+    HeldProbe { thread: ThreadId, answer: oneshot::Sender<u32> },
     /// For tests alone: `threads` wait on a lease asked for `node`, as
     /// [`Runner::ask_lease`] keeps them, for a [`Msg::Leased`] to answer.
     #[cfg(test)]
@@ -596,6 +601,8 @@ impl Msg {
             Msg::PutBackBeforeDispatch { .. } => "msg:put_back_before_dispatch",
             #[cfg(test)]
             Msg::PrepProbe(_) => "msg:prep_probe",
+            #[cfg(test)]
+            Msg::HeldProbe { .. } => "msg:held_probe",
             #[cfg(test)]
             Msg::LeaseWaits { .. } => "msg:lease_waits",
         }
@@ -2396,6 +2403,10 @@ impl Runner {
                 #[cfg(test)]
                 Msg::PrepProbe(answer) => {
                     let _ = answer.send(self.chunked.preps.probe());
+                }
+                #[cfg(test)]
+                Msg::HeldProbe { thread, answer } => {
+                    let _ = answer.send(self.signin_held.get(&thread).map_or(0, |held| held.attempts));
                 }
                 #[cfg(test)]
                 Msg::LeaseWaits { node, threads } => {

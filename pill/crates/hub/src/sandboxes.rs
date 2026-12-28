@@ -1369,6 +1369,17 @@ impl Sandboxes {
         self.unpaused.send_modify(|said| *said.entry(provider_id.to_owned()).or_default() += 1);
     }
 
+    /// In tests alone: [`Sandboxes::clear_provider_paused`], and paused again
+    /// before anybody told of it can look: whoever wakes finds the new pause,
+    /// never a moment without one.
+    #[cfg(test)]
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(crate) fn provider_paused_anew(&self, provider_id: &SandboxProviderId, why: &str) {
+        let mut paused = self.paused.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.unpaused.send_modify(|said| *said.entry(provider_id.to_string()).or_default() += 1);
+        paused.insert(provider_id.clone(), ProviderPause { reason: redact_token(why), at: Instant::now() });
+    }
+
     /// How often a provider was said not to be paused so far.
     pub(crate) fn provider_unpaused(&self, provider_id: &SandboxProviderId) -> u64 {
         self.unpaused.borrow().get(provider_id.as_str()).copied().unwrap_or(0)

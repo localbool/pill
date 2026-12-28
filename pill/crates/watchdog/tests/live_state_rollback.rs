@@ -487,6 +487,11 @@ fn py_json(script: &Path, args: &[&dyn AsRef<std::ffi::OsStr>]) -> Value {
     serde_json::from_slice(&out.stdout).unwrap_or_else(|err| panic!("{err}: {}", String::from_utf8_lossy(&out.stdout)))
 }
 
+/// How long anything a test waits for may take: only a hub or a watchdog
+/// that never does it takes this long, however slow its disk (a snapshot
+/// alone took 10 s on one that takes half a second to sync).
+const WITHIN: Duration = Duration::from_secs(120);
+
 const DBS: [&str; 5] = ["record.db", "keys.db", "transcripts.db", "sessions.db", "usage.db"];
 
 /// Every database of a digest passes `PRAGMA integrity_check`.
@@ -578,7 +583,7 @@ impl Lane {
             .unwrap();
         let pid = child.id() as i64;
         self.child = Some(child);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + WITHIN;
         loop {
             let info: Option<serde_json::Value> = std::fs::read(self.data.join("watchdog.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
             if let Some(clients) = info.filter(|w| w["pid"].as_i64() == Some(pid)).and_then(|w| w["clients"].as_str().map(str::to_owned)) {
@@ -586,7 +591,7 @@ impl Lane {
                 return;
             }
             assert!(self.child.as_mut().unwrap().try_wait().unwrap().is_none(), "the watchdog exited before it was up\n{}", self.log());
-            assert!(Instant::now() < deadline, "no watchdog.json in 5s\n{}", self.log());
+            assert!(Instant::now() < deadline, "no watchdog.json in {WITHIN:?}\n{}", self.log());
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -595,7 +600,7 @@ impl Lane {
     fn start(name: &str, new_mode: &str, new_migrate_s: f64, stall_ms: u64) -> Lane {
         let mut lane = Lane::new(name, new_mode, new_migrate_s);
         lane.spawn(stall_ms);
-        lane.wait_for("the old hub", Duration::from_secs(30), |body| body == "hub 0.1.0");
+        lane.wait_for("the old hub", WITHIN, |body| body == "hub 0.1.0");
         // Live writes land in the -wal while it runs.
         std::thread::sleep(Duration::from_millis(800));
         lane
@@ -637,7 +642,7 @@ impl Lane {
 
     fn file(&self, name: &str) -> Value {
         let path = self.data.join(name);
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + WITHIN;
         while Instant::now() < deadline {
             if let Ok(bytes) = std::fs::read(&path) {
                 if let Ok(value) = serde_json::from_slice(&bytes) {
@@ -669,7 +674,7 @@ impl Lane {
     /// new release's. Not counted from the first start: on a loaded box the
     /// old hub may have been started more than once before the swap.
     fn old_boot_after_rollback(&self) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + WITHIN;
         loop {
             let boots = self.notes("boots.jsonl");
             if let Some(new) = boots.iter().rposition(|b| b["version"] == "0.2.0") {
@@ -703,7 +708,7 @@ fn rolled_back(lane: &Lane, reason: &str) -> PathBuf {
     assert!(last["reason"].as_str().unwrap_or_default().contains(reason), "{last}");
     assert_eq!(last["problems"], json!([]), "{last}");
     assert_eq!((last["from"].clone(), last["to"].clone()), (json!("0.1.0"), json!("0.2.0")), "{last}");
-    lane.wait_for("the old hub again", Duration::from_secs(30), |body| body == "hub 0.1.0");
+    lane.wait_for("the old hub again", WITHIN, |body| body == "hub 0.1.0");
     assert_eq!(std::fs::read_to_string(lane.install.join("pill-node")).unwrap(), "old node");
     assert!(!lane.install.join("pill-node.prev").exists() && !lane.install.join("pill-hub.prev").exists());
     assert!(!lane.data.join("upgrade/pending.json").exists());
@@ -748,12 +753,13 @@ fn rolled_back(lane: &Lane, reason: &str) -> PathBuf {
 /// every row of every table the old hub had is still there.
 #[test]
 fn a_release_that_migrates_live_databases_keeps_every_row() {
-    // The migration takes 3 s and the stall window is 2 s: its ticks are
+    // The migration takes 9 s and the stall window is 6 s: its ticks are
     // what keep the new hub alive. It ticks between its heavy steps too, so
-    // no silence comes near the window on a loaded box.
-    let lane = Lane::start("good", "good", 3.0, 2_000);
+    // no silence comes near the window on a loaded box, nor on a disk that
+    // takes half a second to sync.
+    let lane = Lane::start("good", "good", 9.0, 6_000);
     lane.ask_swap();
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + WITHIN;
     let mut migrating = false;
     while Instant::now() < deadline {
         match lane.get("/") {
@@ -767,7 +773,7 @@ fn a_release_that_migrates_live_databases_keeps_every_row() {
         std::thread::sleep(Duration::from_millis(40));
     }
     assert!(migrating, "/healthz said the migration's step\n{}", lane.log());
-    lane.wait_for("the new hub", Duration::from_secs(20), |body| body == "hub 0.2.0");
+    lane.wait_for("the new hub", WITHIN, |body| body == "hub 0.2.0");
     let last = lane.file("upgrade/last.json");
     assert_eq!(last["result"], "done", "{last}\n{}", lane.log());
     assert_eq!((last["from"].clone(), last["to"].clone()), (json!("0.1.0"), json!("0.2.0")), "{last}");
@@ -832,7 +838,9 @@ fn a_release_that_crashes_mid_migration_is_put_back_to_the_exact_databases() {
 /// stall window and put back to the old schema and rows.
 #[test]
 fn a_release_that_goes_silent_after_migrating_is_put_back() {
-    let lane = Lane::start("stall", "stall", 0.0, 3_000);
+    // Long enough that no step of either hub before that silence is taken for
+    // it on a slow disk.
+    let lane = Lane::start("stall", "stall", 0.0, 8_000);
     lane.ask_swap();
     let kept = rolled_back(&lane, "said nothing");
     let failed = lane.digest_copy(&kept);

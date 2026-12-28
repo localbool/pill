@@ -1424,7 +1424,26 @@ impl World {
         self.hub.settle().await;
     }
 
+    /// Waits until the turn of `thread` is held rather than started.
+    async fn held(&self, thread: &ThreadId) {
+        let until = tokio::time::Instant::now() + SOON;
+        loop {
+            let (answer, held) = tokio::sync::oneshot::channel();
+            self.tell(Msg::HeldProbe { thread: thread.clone(), answer }).await;
+            if held.await.expect("the runner answers") > 0 {
+                return;
+            }
+            assert!(tokio::time::Instant::now() < until, "never held: {:?}", self.row().await);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
     /// Codex Security on an API provider at `address`, and a thread of it.
+    /// What the provider is to have said ([`remember_probe`]) is kept before
+    /// a node dials: from then on any thread's turn asks one not asked yet,
+    /// and its answer, coming late, would take the place of the test's.
+    ///
+    /// [`remember_probe`]: crate::codex_security::remember_probe
     async fn on_provider(name: &str, address: &str, set: impl FnOnce(&mut crate::Config)) -> World {
         let mut world = World::start_as(name, "codex-security", None, set).await;
         let provider = json!({ "name": "Custom", "preset": "custom", "label": "Custom", "base_url": address, "wire": "openai_compatible", "models": { "gpt-6-sol": "" }, "harnesses": ["codex-security"], "credential": "api:Custom", "verify": false });
@@ -1489,8 +1508,8 @@ async fn a_turn_whose_provider_gives_no_answer_waits_and_runs_once_it_does() {
     use crate::codex_security::{remember_probe, RouterProbe};
     let address = "http://127.0.0.1:19/v1";
     let world = World::on_provider("provider-silent", address, |_| {}).await;
-    let mut line = world.dialled().await;
     remember_probe(address, None, RouterProbe::Unverified);
+    let mut line = world.dialled().await;
     let thread = world.thread.clone();
     world.ask(&thread, "Scan it").await;
     line.hears_no_more().await;
@@ -1519,8 +1538,8 @@ async fn a_turn_whose_provider_gave_no_answer_is_tried_again_by_its_own_timer() 
     use crate::codex_security::{remember_probe, RouterProbe};
     let address = "http://127.0.0.1:39/v1";
     let world = World::on_provider("provider-timer", address, |_| {}).await;
-    let mut line = world.dialled().await;
     remember_probe(address, None, RouterProbe::Unverified);
+    let mut line = world.dialled().await;
     let thread = world.thread.clone();
     let asked = tokio::time::Instant::now();
     world.ask(&thread, "Scan it").await;
@@ -1544,10 +1563,13 @@ async fn a_long_wait_for_a_provider_is_told_of_once() {
     use crate::codex_security::{remember_probe, RouterProbe};
     let address = "http://127.0.0.1:49/v1";
     let world = World::on_provider("provider-told", address, |config| config.provider_notice_after_ms = 120_000).await;
+    remember_probe(address, None, RouterProbe::Unverified);
     let mut line = world.dialled().await;
     let thread = world.thread.clone();
-    remember_probe(address, None, RouterProbe::Unverified);
     world.ask(&thread, "Scan it").await;
+    // Its wait is counted from when it is first held, which may be after the
+    // hub settled: the clock is moved only from there.
+    world.held(&thread).await;
     let message = world.head().await;
     let again = || async {
         remember_probe(address, None, RouterProbe::Unverified);
@@ -1703,8 +1725,8 @@ async fn a_turn_refused_as_it_runs_again_is_held_by_the_id_its_message_is_put_ba
     use crate::codex_security::{remember_probe, RouterProbe};
     let address = "http://127.0.0.1:29/v1";
     let world = World::on_provider("refused-again", address, |config| (config.retry_ms, config.retry_least_ms) = (1_500, 1_000)).await;
-    let mut line = world.dialled().await;
     remember_probe(address, None, RouterProbe::NotPillRouter);
+    let mut line = world.dialled().await;
     let thread = world.thread.clone();
     world.ask(&thread, "Scan it").await;
     let turn = line.made_and_handed().await;
