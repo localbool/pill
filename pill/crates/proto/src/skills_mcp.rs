@@ -920,9 +920,14 @@ pub fn mcp_transport_check(transport: &McpTransport) -> Result<McpTransport, Str
             if headers.len() > MCP_LIST_MOST {
                 return Err(format!("an MCP server has at most {MCP_LIST_MOST} headers"));
             }
+            let mut seen = BTreeSet::new();
             for (name, value) in headers {
                 if !header_name_ok(name) {
                     return Err(format!("`{}` is no header's name", clip(name)));
+                }
+                // In any case: HTTP reads both as one, and only the last is sent.
+                if !seen.insert(name.to_ascii_lowercase()) {
+                    return Err(format!("`{}` is named twice", clip(name)));
                 }
                 plain_text(value, "each header's value")?;
             }
@@ -1846,6 +1851,12 @@ mod tests {
             assert!(mcp_transport_check(&McpTransport::Http { url: bad.into(), headers: BTreeMap::new() }).is_err(), "{bad}");
         }
         assert!(mcp_transport_check(&McpTransport::Http { url: "https://x".into(), headers: BTreeMap::from([("Bad Header".into(), "v".into())]) }).is_err());
+        // Nor one header twice, in any case; names apart by more are kept.
+        let sent = |names: &[&str]| McpTransport::Http { url: "https://x".into(), headers: names.iter().map(|name| ((*name).to_owned(), "v".to_owned())).collect() };
+        for twice in [["X-Token", "x-token"], ["X-TOKEN", "X-Token"]] {
+            assert_eq!(mcp_transport_check(&sent(&twice)).unwrap_err(), format!("`{}` is named twice", twice[1]));
+        }
+        assert!(mcp_transport_check(&sent(&["X-Token", "x-token-2", "XToken"])).is_ok());
     }
 
     #[test]

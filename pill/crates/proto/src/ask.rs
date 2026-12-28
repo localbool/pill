@@ -2368,7 +2368,12 @@ impl PartSpec {
                 need(vault_profile.as_deref().is_some_and(|p| !plain_ok(p, PART_PROFILE_MOST, false, true)), &format!("a `vault_profile` of at most {PART_PROFILE_MOST} plain characters"));
                 need(item_ref.as_deref().is_some_and(|r| !plain_ok(r, LEASE_ITEM_REF_MOST, false, true)), &format!("an `item_ref` (the entry's id or path, never its value) of at most {LEASE_ITEM_REF_MOST} characters"));
                 need(target_integration.as_deref().is_some_and(|id| !integration_id_ok(id)), "a `target_integration` that is an integration's id");
-                need(env.as_deref().is_some_and(|e| !env_name_ok(e)), &format!("an `env` that is a variable's name, at most {SECRET_ENV_MOST} characters"));
+                // As the run it is lent to takes one (`integrations_exec::env_name_ok`):
+                // in capitals, so no lease is approved that could never be used.
+                need(
+                    env.as_deref().is_some_and(|e| e.len() > SECRET_ENV_MOST || !crate::integrations_exec::env_name_ok(e)),
+                    &format!("an `env` that is a variable's name in capitals (`API_TOKEN`), at most {SECRET_ENV_MOST} characters"),
+                );
                 need(lease_id.as_deref().is_some_and(|id| !lease_id_ok(id)), "a `lease_id` that is a lease's (`slse_…`)");
             }
             PartSpec::VaultUnlock { secret, reason, target, .. } => {
@@ -5618,6 +5623,27 @@ mod tests {
             assert_eq!(refused.len(), 1, "{bad}");
         }
         assert!(lease(Some(Value::Null)).is_err(), "null is no length");
+    }
+
+    /// A lease's `env` is one a run may be given it as, checked as it is
+    /// asked for: `integration_exec` and `job_start` take names in capitals
+    /// alone, so one in lower case would be approved and never used.
+    #[test]
+    fn a_lease_names_its_variable_in_capitals() {
+        let missing = |env: Value| -> Vec<String> {
+            let mut part = PartKind::SecretLease.example();
+            part["env"] = env;
+            let part: NewPart = serde_json::from_value(part).unwrap();
+            check_parts(&[part]).into_iter().flat_map(|refusal| refusal.missing).collect()
+        };
+        let longest = "A".repeat(SECRET_ENV_MOST);
+        for fine in [Value::Null, "API_TOKEN".into(), "_X1".into(), longest.clone().into()] {
+            assert_eq!(missing(fine.clone()), Vec::<String>::new(), "{fine}");
+        }
+        for bad in ["api_token", "Api_Token", "API_TOKEn", "1X", "A-B", " API_TOKEN", "", &format!("{longest}A")] {
+            let missing = missing(bad.into());
+            assert!(matches!(&missing[..], [one] if one.contains("in capitals")), "{bad:?}: {missing:?}");
+        }
     }
 
     /// A `vault_unlock` part's `secret_kind` is the hub's stamp: a part from

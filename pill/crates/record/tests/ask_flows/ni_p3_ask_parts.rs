@@ -845,6 +845,12 @@ fn hosts_spoofing_references_and_canonical_ids() {
         part[0]["subject"] = json!(text);
         assert!(matches!(w.refused(World::agent(&thread), Command::AskRaise(raise_of(&thread, part))), Rejected::AskRefused { .. }), "{spoof}");
     }
+    // A variable no run may be given it as is refused before it is approved.
+    for env in ["cloudflare_api_token", "Cloudflare_Api_Token"] {
+        let mut part = lease_parts();
+        part[0]["env"] = json!(env);
+        assert!(matches!(w.refused(World::agent(&thread), Command::AskRaise(raise_of(&thread, part))), Rejected::AskRefused { .. }), "{env}");
+    }
     let mut part = lease_parts();
     part[0]["target_host"] = json!("API.Cloudflare.com:443");
     part[0]["vault_integration"] = json!("BitWarden");

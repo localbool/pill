@@ -192,6 +192,17 @@ fn an_mcp_server_whose_host_was_revoked_is_still_turned_off() {
     assert!(!server(&w, &id).on);
 }
 
+/// One name in two cases, as a build from before kept it.
+#[derive(Clone, Copy)]
+enum Clash {
+    /// A plain variable `gh_token` beside a secret `GH_TOKEN`.
+    PlainAndSecret,
+    /// Plain variables `GH_TOKEN` and `gh_token`.
+    PlainTwice,
+    /// Plain headers `X-Token` and `x-token`.
+    HeaderTwice,
+}
+
 /// A record in a file, so a test may write a row as a build from before kept
 /// it; gone with it.
 struct Kept {
@@ -212,19 +223,23 @@ impl Kept {
         assert_eq!(raw.execute(sql, [id]).unwrap(), 1);
     }
 
-    /// A server on `host` whose variables clash, on, with this access: a
-    /// plain `gh_token` beside a secret `GH_TOKEN`, or both plain.
-    fn clashing(&mut self, name: &str, host: &NodeId, secret: bool, access: AccessPolicy) -> McpServerId {
+    /// A server on `host` whose names clash, on, with this access.
+    fn clashing(&mut self, name: &str, host: &NodeId, clash: Clash, access: AccessPolicy) -> McpServerId {
         let mut adding = add(name, host);
         adding.access = Some(access);
         let id: McpServerId = made(&self.w.ok(self.w.member(), Command::McpServerAdd(adding)));
-        if secret {
-            let update = McpServerUpdate { secrets: Some(vec![own_secret(&id, "GH_TOKEN")]), ..unchanged(&id) };
-            self.w.ok(self.w.member(), Command::McpServerUpdate(update));
-            self.write("UPDATE r_mcp_server SET body = json_set(body, '$.transport.env', json('{\"gh_token\":\"x\"}')) WHERE id = ?1", id.as_str());
-        } else {
-            self.write("UPDATE r_mcp_server SET body = json_set(body, '$.transport.env', json('{\"GH_TOKEN\":\"x\",\"gh_token\":\"y\"}')) WHERE id = ?1", id.as_str());
-        }
+        let sql = match clash {
+            Clash::PlainAndSecret => {
+                let update = McpServerUpdate { secrets: Some(vec![own_secret(&id, "GH_TOKEN")]), ..unchanged(&id) };
+                self.w.ok(self.w.member(), Command::McpServerUpdate(update));
+                "UPDATE r_mcp_server SET body = json_set(body, '$.transport.env', json('{\"gh_token\":\"x\"}')) WHERE id = ?1"
+            }
+            Clash::PlainTwice => "UPDATE r_mcp_server SET body = json_set(body, '$.transport.env', json('{\"GH_TOKEN\":\"x\",\"gh_token\":\"y\"}')) WHERE id = ?1",
+            Clash::HeaderTwice => {
+                "UPDATE r_mcp_server SET body = json_set(body, '$.transport', json('{\"kind\":\"http\",\"url\":\"https://tools.example/mcp\",\"headers\":{\"X-Token\":\"x\",\"x-token\":\"y\"}}')) WHERE id = ?1"
+            }
+        };
+        self.write(sql, id.as_str());
         id
     }
 }
@@ -247,17 +262,17 @@ fn set_access(id: &McpServerId, access: &AccessPolicy, on: Option<bool>) -> Comm
     Command::McpServerSetAccess(McpServerSetAccess { id: id.clone(), access: access.clone(), on })
 }
 
-/// A server kept from before one variable in two cases was refused: still
+/// A server kept from before one variable or header in two cases was refused: still
 /// turned off, renamed and narrowed; never edited, turned on, moved or
 /// opened further until one of the two goes.
 #[test]
-fn an_mcp_server_kept_with_a_variable_in_two_cases_is_turned_off_and_narrowed_alone() {
+fn an_mcp_server_kept_with_a_name_in_two_cases_is_turned_off_and_narrowed_alone() {
     let mut kept = Kept::new("mcp-two-cases");
     let mac = node(&mut kept.w, "Studio", 1);
     let other = node(&mut kept.w, "Workstation", 2);
     let (host, open) = (AccessPolicy::host_only(&mac), AccessPolicy::open());
-    for (name, secret, words) in [("both", true, "both a plain value and a secret"), ("plain", false, "is named twice")] {
-        let id = kept.clashing(name, &mac, secret, open.clone());
+    for (name, clash, words) in [("both", Clash::PlainAndSecret, "both a plain value and a secret"), ("plain", Clash::PlainTwice, "is named twice"), ("header", Clash::HeaderTwice, "`x-token` is named twice")] {
+        let id = kept.clashing(name, &mac, clash, open.clone());
         let w = &mut kept.w;
         let update = |set: fn(&mut McpServerUpdate)| {
             let mut update = unchanged(&id);
@@ -317,9 +332,11 @@ fn an_mcp_servers_access_is_narrower_only_within_what_it_was() {
         managed.as_str(),
     );
     assert!(kept.w.store.find::<Node>(managed.as_str()).unwrap().unwrap().agent_managed.is_some());
-    let (a, b, sealed) = (kept.w.project("Alpha"), kept.w.project("Beta"), kept.w.project("Client books"));
-    let compartment: CompartmentId = made(&kept.w.ok(kept.w.member(), Command::CompartmentCreate(serde_json::from_value(serde_json::json!({ "name": "Client", "sealed": true })).unwrap())));
-    kept.w.ok(kept.w.member(), Command::ProjectSetCompartment(serde_json::from_value(serde_json::json!({ "project": sealed, "compartment": compartment })).unwrap()));
+    let (a, b, sealed, walled) = (kept.w.project("Alpha"), kept.w.project("Beta"), kept.w.project("Client books"), kept.w.project("Studio site"));
+    for (project, name, seal) in [(&sealed, "Client", true), (&walled, "Studio", false)] {
+        let compartment: CompartmentId = made(&kept.w.ok(kept.w.member(), Command::CompartmentCreate(serde_json::from_value(serde_json::json!({ "name": name, "sealed": seal })).unwrap())));
+        kept.w.ok(kept.w.member(), Command::ProjectSetCompartment(serde_json::from_value(serde_json::json!({ "project": project, "compartment": compartment })).unwrap()));
+    }
 
     let whose = |projects: &[&ProjectId], assistant| AccessPolicy { audience: AudienceScope::Scoped { projects: projects.iter().map(|p| (*p).clone()).collect(), assistant }, runtime: RuntimeScope::All };
     let place = |nodes, sandboxes, vms| AccessPolicy { audience: AudienceScope::All, runtime: RuntimeScope::Scoped { nodes, sandboxes, vms } };
@@ -329,6 +346,7 @@ fn an_mcp_servers_access_is_narrower_only_within_what_it_was() {
         // Whose.
         (open.clone(), whose(&[&a, &b], true), true),
         (open.clone(), whose(&[&a, &sealed], false), false),
+        (open.clone(), whose(&[&walled], false), true),
         (whose(&[&a, &b], true), whose(&[&b], false), true),
         (whose(&[&a, &sealed], false), whose(&[&sealed], false), true),
         (whose(&[&a], false), whose(&[&a, &b], false), false),
@@ -353,7 +371,7 @@ fn an_mcp_servers_access_is_narrower_only_within_what_it_was() {
         (AccessPolicy::host_only(&mac), whose(&[&a], false), false),
     ];
     for (n, (from, to, within)) in cases.into_iter().enumerate() {
-        let id = kept.clashing(&format!("s{n}"), &mac, true, from.clone());
+        let id = kept.clashing(&format!("s{n}"), &mac, Clash::PlainAndSecret, from.clone());
         let w = &mut kept.w;
         if within {
             w.ok(w.member(), set_access(&id, &to, None));
@@ -363,6 +381,11 @@ fn an_mcp_servers_access_is_narrower_only_within_what_it_was() {
         let now = if within { to } else { from };
         assert_eq!(server(w, &id).access, now.normalized(), "case {n}");
     }
+
+    // A project the record does not have is refused before it is weighed.
+    let id = kept.clashing("unknown", &mac, Clash::PlainAndSecret, open);
+    let gone = ProjectId::parse("prj_01ARZ3NDEKTSV4RRFFQ69G5F01").unwrap();
+    invalid(kept.w.refused(kept.w.member(), set_access(&id, &whose(&[&gone], false), None)), "no project");
 }
 
 #[test]
