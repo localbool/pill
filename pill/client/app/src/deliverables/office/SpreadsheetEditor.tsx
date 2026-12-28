@@ -250,11 +250,13 @@ type Clip = { text: string; sheet: string; from: Sel; rows: number[]; inputs: Pr
  * What one drawn row's cells read of the grid's state, folded to that row (itm_01MABYYD, waves/active #48442): the
  * columns of the selection (`s0..s1`, empty when `s0 > s1`), the cell that takes Tab (`f`), the one typed in (`e`),
  * the one with a list (`l`), the fill handle's (`k`), the refused one (`b`), and the fill's preview (`p0..p1`); -1
- * where none is in this row. A cell reads only its row's marks, so a pick, a keystroke's commit or a save's busy
- * spell wakes the rows it changes and not every cell of the grid.
+ * where none is in this row. For the selection's ring: whether the row is its first (`t`), how many rows drawn are left to
+ * its last (`d`, 0 for more than a merge spans) and the sides it stands inside of (`i`, `ringAt`). A cell reads only its
+ * row's marks, so a pick, a keystroke's commit or a save's busy spell wakes the rows it changes and not every cell of the
+ * grid.
  */
-type RowMarks = { s0: number; s1: number; f: number; e: number; l: number; k: number; b: number; p0: number; p1: number };
-const sameMarks = (a: RowMarks, b: RowMarks) => a.s0 === b.s0 && a.s1 === b.s1 && a.f === b.f && a.e === b.e && a.l === b.l && a.k === b.k && a.b === b.b && a.p0 === b.p0 && a.p1 === b.p1;
+type RowMarks = { s0: number; s1: number; f: number; e: number; l: number; k: number; b: number; p0: number; p1: number; t: number; d: number; i: number };
+const sameMarks = (a: RowMarks, b: RowMarks) => a.s0 === b.s0 && a.s1 === b.s1 && a.f === b.f && a.e === b.e && a.l === b.l && a.k === b.k && a.b === b.b && a.p0 === b.p0 && a.p1 === b.p1 && a.t === b.t && a.d === b.d && a.i === b.i;
 /** One row's cells as the engine drew them, the same while every cell's value, style and kind are. */
 const sameRowCells = (a: ReadonlyMap<number, EngineCell> | undefined, b: ReadonlyMap<number, EngineCell> | undefined) => {
   if (a === b) return true;
@@ -2356,6 +2358,38 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     },
   );
   const mergeGrid = createMemo(() => mergeLayout(liveMerges(), extent(), (r) => !skipRow(r)));
+  /** The most rows a merge drawn spans: how far up from the selection's foot a cell can reach it. */
+  const tallest = createMemo(() => Math.max(1, ...[...mergeGrid().spans.values()].map((x) => x.rows)));
+  /**
+   * The ring round the selection: its first and last rows drawn (a filter may hide the ends of the range), and `inside`,
+   * the sides it stands in from, a bit each (top 1, right 2, bottom 4, left 8). It lies on the gridline round the range; on
+   * a side where the file has a border of its own, or that is the heads', it stands inside that line, all along it, so the
+   * border stays in sight and the ring is one line, never stepped from cell to cell.
+   */
+  const ringAt = createMemo(
+    () => {
+      const s = range();
+      if (!s) return null;
+      const at = drawnRows().filter((r) => r >= s.r0 && r <= s.r1);
+      const [r0, r1] = [at[0], at.at(-1)];
+      if (r0 === undefined || r1 === undefined) return null;
+      const lined = (r: number, c: number, side: "borderTop" | "borderRight" | "borderBottom" | "borderLeft") => {
+        const m = mergeGrid().covered.has(`${r}:${c}`) ? mergeAt(liveMerges(), r, c) : null;
+        return !!styles()[cellAt(m?.r0 ?? r, m?.c0 ?? c)?.[2] ?? -1]?.[side];
+      };
+      const cols = Array.from({ length: Math.min(s.c1, extent().cols - 1) - s.c0 + 1 }, (_, i) => s.c0 + i);
+      const inside = (r0 === drawnRows()[0] || cols.some((c) => lined(r0, c, "borderTop")) ? 1 : 0) | (at.some((r) => lined(r, s.c1, "borderRight")) ? 2 : 0) | (cols.some((c) => lined(r1, c, "borderBottom")) ? 4 : 0) | (s.c0 === 0 || at.some((r) => lined(r, s.c0, "borderLeft")) ? 8 : 0);
+      return { r0, r1, inside };
+    },
+    { equals: sameData },
+  );
+  /** The rows drawn from `r` to the ring's foot, both counted; 0 for more than any merge spans. */
+  const toFoot = (r: number, foot: number) => {
+    const [off, most] = [hidden(), tallest()];
+    let n = 1;
+    for (let k = r + 1; k <= foot && n <= most; k++) if (!off.has(k)) n++;
+    return n > most ? 0 : n;
+  };
   /** A selection taking in every merged range it meets (unchanged, its anchor kept, when it meets none). */
   const grown = (x: Sel): Sel => {
     const g = growToMerges(x, liveMerges());
@@ -3465,12 +3499,12 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
   });
   // Frozen panes (Iter 2C): the file's frozen rows stick under the column heads and its frozen columns right of the
   // row heads, each at the sizes drawn (measured, at the zoom in force), with a quiet rule where the panes meet.
-  const [freezeAt, setFreezeAt] = createSignal<{ tops: number[]; lefts: number[]; line: number; rule: number }>({ tops: [], lefts: [], line: 1, rule: 2 }, { ownedWrite: true });
+  const [freezeAt, setFreezeAt] = createSignal<{ tops: number[]; lefts: number[]; line: number; rule: number; medium: number }>({ tops: [], lefts: [], line: 1, rule: 2, medium: 2 }, { ownedWrite: true });
   const measureFreeze = () => {
     const f = untrack(frozen);
     const t = grid;
     if (!t || (f.rows === 0 && f.cols === 0)) {
-      setFreezeAt({ tops: [], lefts: [], line: 1, rule: 2 });
+      setFreezeAt({ tops: [], lefts: [], line: 1, rule: 2, medium: 2 });
       return;
     }
     const z = Math.max(0.25, untrack(zoom) / 100);
@@ -3487,10 +3521,14 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const line = v && cell ? ((cell.getBoundingClientRect().right - v.getBoundingClientRect().right) * k - pad(parseFloat(getComputedStyle(cell).paddingRight))) / z : 1;
     // The panes' rule, 2px at the zoom, in whole device pixels: a part of one is drawn on some cells and not on others.
     const dot = z * (window.devicePixelRatio || 1);
+    // A medium border's 2px as drawn: cut down to whole pixels as a line's 1px is, the device's, or the page's in Chromium
+    // at a density it emulates, whichever the line measured says.
+    const unit = Math.abs(line * dot - Math.max(1, Math.floor(dot + 1e-6))) < 0.25 ? dot : z;
     setFreezeAt({
       ...freezeOffsets(f, head, (r) => h(t.querySelector(`tbody tr[data-r="${r}"]`)), (c) => w(t.querySelector(`thead th[data-col="${c}"]`))),
       line: line > 0.2 && line < 2 ? Math.round(line * 1e4) / 1e4 : 1,
       rule: Math.max(1, Math.round(2 * dot)) / dot,
+      medium: Math.max(1, Math.floor(2 * unit + 1e-6)) / unit,
     });
   };
   createEffect(
@@ -3506,10 +3544,28 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       };
     },
   );
+  // Scrolled at all, across or down (`data-scrolled-x`, `-y` on the table): the lines the panes leave clear at rest for a
+  // border of the cells past them close then (`freezeCss`), or what goes by under the panes shows through that 1px. An
+  // attribute, written as it changes alone, never a signal: no cell's bindings run as the grid scrolls.
+  createEffect(
+    () => [gridEl(), frozen()] as const,
+    ([t, f]) => {
+      const wrap = t?.parentElement;
+      if (!t || !wrap) return;
+      const mark = () => {
+        const held = f.rows > 0 || f.cols > 0;
+        for (const [name, on] of [["data-scrolled-x", held && wrap.scrollLeft !== 0], ["data-scrolled-y", held && wrap.scrollTop !== 0]] as const) if (t.hasAttribute(name) !== on) t.toggleAttribute(name, on);
+      };
+      mark();
+      if (f.rows === 0 && f.cols === 0) return;
+      wrap.addEventListener("scroll", mark, { passive: true });
+      return () => wrap.removeEventListener("scroll", mark);
+    },
+  );
   const freezeCss = createMemo(() => {
     const f = frozen();
     if (f.rows === 0 && f.cols === 0) return "";
-    const { tops, lefts, line, rule: thick } = freezeAt();
+    const { tops, lefts, line, rule: thick, medium } = freezeAt();
     const at = `.dlv-grid[data-sizes="${sizeId}"]`;
     // Every line is a cell's own here: collapsed, the gridlines are the table's and stay behind as its cells stick (what
     // scrolls under showed through the 1px left there). Apart, each cell and head draws the line after it and the one
@@ -3517,11 +3573,71 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // is the collapsed grid's (one line a cell); the heads' outer lines, the table's own there, are drawn in the heads.
     let out = `${at}{isolation:isolate;border-collapse:separate;border-spacing:0}${at} :is(th,td){border-width:0 1px 1px 0}`;
     out += `${at} th::before{content:"";position:absolute;inset:0;border:0 solid var(--sheet-seam-head);pointer-events:none}${at} thead th::before{border-top-width:1px}${at} :is(tbody th,.dlv-corner)::before{border-left-width:1px}`;
+    // The panes' last row and column, and the first past them, of those a filter leaves drawn.
+    const off = hidden();
+    const drawnFrom = (r: number) => {
+      while (off.has(r)) r++;
+      return r;
+    };
+    const drawnTo = (r: number) => {
+      while (r >= 0 && off.has(r)) r--;
+      return r;
+    };
+    const [firstRow, lastRow, nextRow] = [drawnFrom(0), drawnTo(tops.length - 1), drawnFrom(tops.length)];
+    const [lastCol, nextCol] = [lefts.length - 1, lefts.length];
+    const { rows: ROWS, cols: COLS } = extent();
+    const merges = liveMerges().map((m) => ({ ...m, r1: Math.max(m.r0, drawnTo(m.r1)) }));
+    const looks = new Map<number, Record<string, string>>();
+    const styleAt = (r: number, c: number) => {
+      const i = cellAt(r, c)?.[2] ?? -1;
+      let own = looks.get(i);
+      if (!own) looks.set(i, (own = cellStyle(styles()[i])));
+      return own;
+    };
+    const parts = new Map<string, Sel>();
+    for (const m of merges) for (let r = m.r0; r <= Math.min(m.r1, ROWS - 1); r++) for (let c = m.c0; c <= Math.min(m.c1, COLS - 1); c++) parts.set(`${r}:${c}`, m);
+    const whole = (r: number, c: number): Sel => parts.get(`${r}:${c}`) ?? { r0: r, c0: c, r1: r, c1: c };
     // What lies over what, inside the table alone (`isolation`), over all a scrolled cell draws (its fill handle, 3): the
-    // frozen columns' cells, the frozen rows', a merge in the frozen columns that runs down out of the frozen rows (their
-    // cells scroll across under it), a title over it that runs across out of the frozen columns, the cells in both, the row heads, the column heads, the corner (Review 1 P2-6), then
-    // a function's hint (sheet.css, 20). Every cell in both is over every other cell, a merge of any height too.
-    const Z = { col: 4, row: 5, down: 6, title: 7, both: 8, rowHead: 9, frozenRowHead: 10, colHead: 11, frozenColHead: 12, corner: 13 };
+    // frozen columns' cells (4), the frozen rows' (5), then, from 6, what a merge in the frozen columns that runs down out
+    // of the frozen rows needs (`tall`); the cells in both, over every other cell, a merge of any height too; the row heads,
+    // the column heads, the corner (Review 1 P2-6), under a function's hint (sheet.css, 20).
+    //
+    // A `tall` merge scrolls up out of the frozen rows and leaves its columns' own cells in its place: those are over the
+    // frozen rows' cells too then, or these scroll across it; and so are the cells of the column before one with a left
+    // border, whose line shows where the frozen cells there leave theirs clear for that border. A title that runs across
+    // out of the frozen columns (`wide`) is over the columns under it, and its rows' cells with it, which take its place as
+    // it scrolls; and under the columns before it, which it scrolls across under. So the rows go by the column their title
+    // starts in, and the columns between two such starts together: one order serves them all.
+    const tall = merges.filter((m) => m.c1 <= lastCol && m.r0 <= lastRow && m.r1 > lastRow);
+    const wide = tall.length ? merges.filter((m) => m.c0 <= lastCol && m.c1 > lastCol && m.r1 <= lastRow) : [];
+    const starts = [...new Set(wide.map((w) => w.c0))].sort((a, b) => a - b);
+    const raised = (a: number, b = a) => tall.some((t) => t.c0 - (styleAt(t.r0, t.c0)["--cb-l"] ? 1 : 0) <= b && t.c1 >= a);
+    /** Which title start a row's cells go by, the first 0; -1 for a row with no title. */
+    const titled = (r: number) => starts.indexOf(wide.find((w) => w.r0 <= r && w.r1 >= r)?.c0 ?? -1);
+    const span = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
+    // A merge past the title in some of its rows alone (D1:G2 beside A1:C1) is over the columns' cells, which would show in
+    // the title's row, and under the tall merge beside it in the others.
+    const partly = merges.filter((m) => m.c0 > lastCol && m.r1 <= lastRow && new Set(span(m.r0, m.r1).map(titled)).size > 1).map((m) => ({ m, by: Math.min(...span(m.r0, m.r1).map(titled).filter((i) => i >= 0)) }));
+    const rowRank = (i: number) => (i < 0 ? -1 : 4 * (starts.length - 1 - i) + 3);
+    const colRank = (c: number, t = false) => {
+      const under = starts.filter((x) => x <= c).length;
+      return 4 * (starts.length - under) + (t && partly.some((p) => p.by === under - 1) ? 2 : 0);
+    };
+    const rankOf = (m: Sel) => {
+      if (m.c1 <= lastCol) return m.r1 > lastRow && raised(m.c0, m.c1) ? colRank(m.c1, m.r0 <= lastRow) : -1;
+      if (m.r1 > lastRow) return -1;
+      const by = partly.find((p) => p.m.r0 === m.r0 && p.m.c0 === m.c0)?.by;
+      return by === undefined ? rowRank(titled(m.r0)) : 4 * (starts.length - 1 - by) + 1;
+    };
+    const ranks = [...new Set([...span(0, lastRow).map((r) => rowRank(titled(r))), ...(tall.length ? span(0, lastCol).filter((c) => raised(c)).map((c) => colRank(c)) : []), ...merges.map(rankOf)])].filter((v) => v >= 0).sort((a, b) => a - b);
+    // Eight at most, the lowest sharing one: the heads stay under the hint.
+    const zOf = (rank: number, or: number) => (rank < 0 ? or : 6 + Math.max(0, ranks.indexOf(rank) - Math.max(0, ranks.length - 8)));
+    const both = 6 + Math.min(8, Math.max(2, ranks.length));
+    const Z = { col: 4, row: 5, both, rowHead: both + 1, frozenRowHead: both + 2, colHead: both + 3, frozenColHead: both + 4, corner: both + 5 };
+    // The level a cell or a merge lies on (0: it scrolls both ways), and which of two is drawn over the other: the higher,
+    // or on one level the later in the page.
+    const level = (m: Sel) => (m.c1 <= lastCol ? (m.r1 <= lastRow ? Z.both : zOf(rankOf(m), Z.col)) : m.r1 <= lastRow ? zOf(rankOf(m), Z.row) : 0);
+    const over = (a: Sel, b: Sel) => level(a) > level(b) || (level(a) === level(b) && (a.r0 > b.r0 || (a.r0 === b.r0 && a.c0 > b.c0)));
     out += `${at} thead th{z-index:${Z.colHead}}${at} tbody th{z-index:${Z.rowHead}}${at} thead th.dlv-corner{z-index:${Z.corner}}`;
     // Each offset a hair over its size (sizes are whole 1/64px, and a browser cuts a length down to one): it lands on the
     // very edge the row or column before it ends on, so both round to the same pixel and no gap opens between them.
@@ -3535,22 +3651,21 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       // scrolled cells, later in the page and level with it, were drawn over it.
       tops.forEach((_, r) => (out += `${at} tr[data-r="${r}"]>td[data-cell="${r}:${c}"]{z-index:${Z.both}}`));
     });
-    // The panes' last row and column, and the first past them, of those a filter leaves drawn.
-    const off = hidden();
-    const drawnFrom = (r: number) => {
-      while (off.has(r)) r++;
-      return r;
-    };
-    const drawnTo = (r: number) => {
-      while (r >= 0 && off.has(r)) r--;
-      return r;
-    };
-    const [firstRow, lastRow, nextRow] = [drawnFrom(0), drawnTo(tops.length - 1), drawnFrom(tops.length)];
-    const [lastCol, nextCol] = [lefts.length - 1, lefts.length];
     // The file's own borders lie on those lines (sheets-parity.css draws them 1px past the cell, which a zoom leaves part
     // of a pixel off the line: a gap, or two lines where neighbours both have one). On the first row's top or the first
     // column's left they would lie under the heads: drawn inside the cell.
     out += `${at} td[style*="--cb-"]::before{inset:${-px(line)}px}`;
+    // A medium one (2px) at the right or the bottom lies half in the next cell, as one at the top or the left does: two cells
+    // share one 2px line, never 3px (sheets-parity.css). But where the next cell is drawn over this one and has none of its
+    // own there, its ground would hide that half: the edge stays whole inside this cell (`inward`).
+    const MEDIUM = /^2px/;
+    const inward = (n: Sel, side: "right" | "bottom") => {
+      const [mine, its] = side === "right" ? (["--cb-r", "--cb-l"] as const) : (["--cb-b", "--cb-t"] as const);
+      if (!MEDIUM.test(styleAt(n.r0, n.c0)[mine] ?? "")) return true;
+      const next = side === "right" ? span(n.r0, n.r1).filter((r) => !off.has(r)).map((r) => whole(r, n.c1 + 1)) : span(n.c0, n.c1).map((c) => whole(drawnFrom(n.r1 + 1), c));
+      return next.some((x) => level(x) > 0 && over(x, n) && !MEDIUM.test(styleAt(x.r0, x.c0)[its] ?? ""));
+    };
+    for (const [k, side] of [["r", "right"], ["b", "bottom"]] as const) out += `${at} td:is([style*="--cb-${k}:2px"],[style*="--cb-${k}: 2px"])::before{${side}:${-px(medium)}px}`;
     out += `${at} td[data-cell^="${firstRow}:"]::before{top:0}${at} td[data-cell$=":0"]::before{left:0}`;
     // Where the panes meet the rest, the line after them is the next cell's to draw while it stands there (its own border
     // stays in sight at rest): a cell on that edge with no border of its own there leaves it clear (`bare`), and the next
@@ -3583,6 +3698,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const bare = (cell: string, side: { right?: boolean; bottom?: boolean }) =>
       `${cell}{background-clip:padding-box}${Object.entries(side).map(([k, on]) => (on ? `${cell}:not([style*="--cb-${k[0]}"]){border-${k}-color:transparent}` : `${cell}{border-${k}-color:${seam}}`)).join("")}`;
     out += `${at} td{border-color:${seam}}`;
+    // Scrolled, that border has gone with its cell: the line is this cell's own again (`data-scrolled-x`, `-y` above).
+    const shut = (cell: string, side: { right?: boolean; bottom?: boolean }) =>
+      `${side.right ? `${cell.replace(at, `${at}[data-scrolled-x]`)}:not([style*="--cb-r"]){border-right-color:${seam}}` : ""}${side.bottom ? `${cell.replace(at, `${at}[data-scrolled-y]`)}:not([style*="--cb-b"]){border-bottom-color:${seam}}` : ""}`;
     // A cell that leads with a line of its own, on its top, its left or both, in that line's colour: one with a clear side
     // (the two about the panes' corner; one before or above a merge's own border, below), as a shadow is drawn behind the
     // clear line too, where it stood still while the rest scrolled, or lay over that border; and one past a merge that
@@ -3592,20 +3710,43 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     const leads = (key: string, { t, l }: { t?: string; l?: string }) => {
       const [r, c] = key.split(":").map(Number) as [number, number];
       const cell = `${at} tr[data-r="${r}"]>td[data-cell="${key}"]`;
+      const n = whole(r, c);
+      const reach = { right: inward(n, "right") ? line : medium, bottom: inward(n, "bottom") ? line : medium };
+      // Its line stops short of the corner where a border of the cell beside it goes by under its own clear side, or it cut
+      // that border there; at rest on that axis alone, as the border scrolls away. Never one with a border of its own to end.
+      const own = styleAt(n.r0, n.c0);
+      const plain = !["--cb-t", "--cb-r", "--cb-b", "--cb-l"].some((k) => own[k]);
+      const short = (edge: "right" | "bottom", axis: string) => `${cell.replace(at, `${at}:not([data-scrolled-${axis}])`)}::before{${edge}:0}`;
+      const beside = (x: Sel, side: "--cb-l" | "--cb-t") => plain && !!styleAt(x.r0, x.c0)[side] && level(n) > 0 && over(n, x);
+      const ends = `${t && !l && beside(whole(r, n.c1 + 1), "--cb-l") ? short("right", "x") : ""}${l && !t && beside(whole(drawnFrom(n.r1 + 1), c), "--cb-t") ? short("bottom", "y") : ""}`;
       const inside = (side: "t" | "l", edge: string, underHead: boolean) => `${cell}${underHead ? "" : `:not([style*="--cb-${side}"])`}::before{${edge}:0}`;
-      return `${cell}{overflow:visible${t ? `;--_ly:${none}` : ""}${l ? `;--_lx:${none}` : ""}}${cell}::before{content:"";position:absolute;inset:${-px(line)}px;z-index:1;box-sizing:border-box;${t ? `border-top:var(--cb-t,1px solid ${t});` : ""}${l ? `border-left:var(--cb-l,1px solid ${l});` : ""}pointer-events:none}${t && r !== firstRow ? "" : inside("t", "top", r === firstRow)}${l && c !== 0 ? "" : inside("l", "left", c === 0)}`;
+      return `${cell}{overflow:visible${t ? `;--_ly:${none}` : ""}${l ? `;--_lx:${none}` : ""}}${cell}::before{content:"";position:absolute;inset:${-px(line)}px;right:${-px(reach.right)}px;bottom:${-px(reach.bottom)}px;z-index:1;box-sizing:border-box;${t ? `border-top:var(--cb-t,1px solid ${t});` : ""}${l ? `border-left:var(--cb-l,1px solid ${l});` : ""}pointer-events:none}${t && r !== firstRow ? "" : inside("t", "top", r === firstRow)}${l && c !== 0 ? "" : inside("l", "left", c === 0)}${l && c === nextCol ? `${cell.replace(at, `${at}[data-scrolled-x]`)}::before{border-left:var(--cb-l,0 none)}` : ""}${t && r === nextRow ? `${cell.replace(at, `${at}[data-scrolled-y]`)}::before{border-top:var(--cb-t,0 none)}` : ""}${ends}`;
     };
+    // Where a line drawn meets one left clear, a browser gives half of their corner to each: that half cut the border seen
+    // through the clear one, a dot at every row or column (Review 4). The one drawn is then an image of its side alone, which
+    // leaves the corner out. `goes`: a clear line that closes once scrolled (`shut`), the corner with it.
+    const joint = (cell: string, side: { right?: boolean; bottom?: boolean }, goes = side) =>
+      ([[false, false], [true, false], [false, true], [true, true]] as const)
+        .map(([x, y]) => {
+          const [right, bottom] = [!!side.right && !(x && goes.right), !!side.bottom && !(y && goes.bottom)];
+          return `${cell.replace(at, `${at}${x ? "[data-scrolled-x]" : ""}${y ? "[data-scrolled-y]" : ""}`)}{border-image:${right === bottom ? "none" : `linear-gradient(${seam},${seam}) ${right ? "0 0 1 0" : "0 1 0 0"}`}}`;
+        })
+        .join("");
     if (lastCol >= 0) {
-      out += `${at} :is(td[data-cell$=":${lastCol}"],thead th[data-col="${lastCol}"]){--_x:${rule};${ruled}}${bare(`${at} td[data-cell$=":${lastCol}"]`, { right: true })}`;
-      out += `${at} td[data-cell$=":${nextCol}"]{--_lx:${lead.x};${led}}`;
+      out += `${at} :is(td[data-cell$=":${lastCol}"],thead th[data-col="${lastCol}"]){--_x:${rule};${ruled}}${bare(`${at} td[data-cell$=":${lastCol}"]`, { right: true })}${shut(`${at} td[data-cell$=":${lastCol}"]`, { right: true })}`;
+      // Scrolled, the panes draw that line (`shut`), and what leads goes by under them, across their clear lines.
+      out += `${at} td[data-cell$=":${nextCol}"]{--_lx:${lead.x};${led}}${at}[data-scrolled-x] td[data-cell$=":${nextCol}"]{--_lx:${none}}`;
+      out += joint(`${at} td[data-cell$=":${lastCol}"]`, { right: true });
       out += onward(`${at} :is(td[data-cell$=":${lastCol}"],thead th[data-col="${lastCol}"])`, { right: true });
     }
     if (lastRow >= 0) {
-      out += `${at} tr[data-r="${lastRow}"]>*{--_y:${rule};${ruled}}${bare(`${at} tr[data-r="${lastRow}"]>td`, { bottom: true })}`;
-      out += `${at} tr[data-r="${nextRow}"]>td{--_ly:${lead.y};${led}}`;
+      out += `${at} tr[data-r="${lastRow}"]>*{--_y:${rule};${ruled}}${bare(`${at} tr[data-r="${lastRow}"]>td`, { bottom: true })}${shut(`${at} tr[data-r="${lastRow}"]>td`, { bottom: true })}`;
+      out += `${at} tr[data-r="${nextRow}"]>td{--_ly:${lead.y};${led}}${at}[data-scrolled-y] tr[data-r="${nextRow}"]>td{--_ly:${none}}`;
+      out += joint(`${at} tr[data-r="${lastRow}"]>td`, { bottom: true });
       out += onward(`${at} tr[data-r="${lastRow}"]>*`, { bottom: true });
     }
     if (lastCol >= 0 && lastRow >= 0) {
+      out += joint(`${at} tr[data-r="${lastRow}"]>td[data-cell="${lastRow}:${lastCol}"]`, { right: true, bottom: true });
       out += onward(`${at} tr[data-r="${lastRow}"]>td[data-cell="${lastRow}:${lastCol}"]`, { right: true, bottom: true });
       leadWith(`${nextRow}:${lastCol}`, "t");
       leadWith(`${lastRow}:${nextCol}`, "l");
@@ -3614,37 +3755,30 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
     // tall or wide block stuck over the grid) and carries no rule; one wholly inside them sticks, its rule drawn on the
     // edge it shares with the panes' last row or column. One rule a merge, however many share a boundary (Iter 2C R3).
     // Each lies where it still sticks: with the frozen rows, the frozen columns, both, or neither.
-    const merges = liveMerges().map((m) => ({ ...m, r1: Math.max(m.r0, drawnTo(m.r1)) }));
-    const styleAt = (r: number, c: number) => cellStyle(styles()[cellAt(r, c)?.[2] ?? -1]);
-    const whole = (r: number, c: number): Sel => mergeAt(merges, r, c) ?? { r0: r, c0: c, r1: r, c1: c };
-    // A merge in the frozen columns that scrolls up out of the frozen rows leaves its columns' own cells in its place: those
-    // are over the frozen rows' cells too then, or these scroll across it; and so are the cells of the column before one
-    // with a left border, whose line shows where the frozen cells there leave theirs clear for that border. A title in the
-    // rows above it, running out of the frozen columns, stays over both, and its rows' cells with it, which take its place
-    // as it scrolls. Where the title's own rows hold such a merge too, no order serves both: the title's columns are then
-    // left under the frozen rows.
-    const tall = merges.filter((m) => m.c1 <= lastCol && m.r0 <= lastRow && m.r1 > lastRow);
-    const wide = tall.length ? merges.filter((m) => m.c0 <= lastCol && m.c1 > lastCol && m.r1 <= lastRow) : [];
-    const clash = wide.filter((w) => tall.some((t) => t.r0 <= w.r1));
-    const raised = (a: number, b = a) => tall.some((t) => t.c0 - (styleAt(t.r0, t.c0)["--cb-l"] ? 1 : 0) <= b && t.c1 >= a) && !clash.some((w) => w.c0 <= b);
-    const titled = (a: number, b = a) => Array.from({ length: b - a + 1 }, (_, i) => a + i).every((r) => wide.some((w) => !clash.includes(w) && w.r0 <= r && w.r1 >= r));
     if (tall.length) {
-      for (let c = 0; c <= lastCol; c++) if (raised(c)) out += `${at} td[data-cell$=":${c}"]{z-index:${Z.down}}`;
-      for (let r = 0; r <= lastRow; r++) if (titled(r)) out += `${at} tr[data-r="${r}"]>td{z-index:${Z.title}}`;
+      for (let c = 0; c <= lastCol; c++) if (raised(c)) out += `${at} td[data-cell$=":${c}"]{z-index:${zOf(colRank(c), Z.col)}}`;
+      for (let r = 0; r <= lastRow; r++) if (titled(r) >= 0) out += `${at} tr[data-r="${r}"]>td{z-index:${zOf(rowRank(titled(r)), Z.row)}}`;
     }
-    // The level a cell or a merge lies on (0: it scrolls both ways), and which of two is drawn over the other: the higher,
-    // or on one level the later in the page.
-    const level = (m: Sel) => (m.c1 <= lastCol ? (m.r1 <= lastRow ? Z.both : raised(m.c0, m.c1) ? Z.down : Z.col) : m.r1 <= lastRow ? (titled(m.r0, m.r1) ? Z.title : Z.row) : 0);
-    const over = (a: Sel, b: Sel) => level(a) > level(b) || (level(a) === level(b) && (a.r0 > b.r0 || (a.r0 === b.r0 && a.c0 > b.c0)));
     // The cells (a merge by its first) that leave a line clear for a border of the cell after them. A merge does only where
     // it would cover that border: its line is one, along every row or column it spans, the others' too (Review 3 P2-1).
-    const left = new Map<string, { n: Sel; right: boolean; bottom: boolean }>();
+    // `goes`: each such border scrolls away from under its line, which closes then (`shut`).
+    type Left = { n: Sel; right: boolean; bottom: boolean; goes: { right: boolean; bottom: boolean } };
+    const left = new Map<string, Left>();
     const clear = (r: number, c: number, side: "right" | "bottom", by?: Sel) => {
       const n = whole(r, c);
       if (by && (n.r0 !== n.r1 || n.c0 !== n.c1) && !over(n, by)) return;
       const key = `${n.r0}:${n.c0}`;
-      left.set(key, { ...(left.get(key) ?? { n, right: false, bottom: false }), [side]: true });
+      const was = left.get(key) ?? { n, right: false, bottom: false, goes: { right: true, bottom: true } };
+      const goes = side === "right" ? n.c1 <= lastCol && (by?.c1 ?? nextCol) > lastCol : n.r1 <= lastRow && (by?.r1 ?? nextRow) > lastRow;
+      left.set(key, { ...was, [side]: true, goes: { ...was.goes, [side]: was.goes[side] && goes } });
     };
+    // A title with a left border in every row it scrolls across: the cells of the column before it, over it, all leave their
+    // line clear, not those of its own rows alone, as others come up into them (Review 4). So do a row's, over a tall merge
+    // with a top border, which pass over it as the row scrolls. The next cells draw that line meanwhile; it closes, scrolled, in the title's own
+    // rows (or the merge's own columns) alone (`clear`): the other cells past it stay where they are, borders and all.
+    const lineLead = { x: `${-px(line)}px 0 0 ${seam}`, y: `0 ${-px(line)}px 0 ${seam}` };
+    const besideTitle = new Set(wide.filter((w) => w.c0 > 0 && raised(w.c0 - 1) && styleAt(w.r0, w.c0)["--cb-l"]).map((w) => w.c0 - 1));
+    const overTall = new Set(tall.filter((t) => t.r0 > firstRow && styleAt(t.r0, t.c0)["--cb-t"] && starts[titled(drawnTo(t.r0 - 1))]! <= t.c1).map((t) => drawnTo(t.r0 - 1)));
     for (const [key, loose] of freezeMergeRules(merges, { rows: lastRow + 1, cols: lefts.length })) {
       const [r0, c0] = key.split(":").map(Number) as [number, number];
       const m = merges.find((x) => x.r0 === r0 && x.c0 === c0);
@@ -3653,8 +3787,10 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       const z = level(m);
       const edge = { right: m.c1 === lastCol, bottom: m.r1 === lastRow };
       const ends = loose.shadow !== "none";
-      out += `${cell}{${z ? "" : "position:relative;"}${loose.top ? "top:auto;" : ""}${loose.left ? "left:auto;" : ""}z-index:${z || "auto"};--_x:${ends && edge.right ? rule : "none"};--_y:${ends && edge.bottom ? rule : "none"};${ruled};--_lx:${lastCol >= 0 && c0 === nextCol && !edge.bottom ? lead.x : none};--_ly:${lastRow >= 0 && r0 === nextRow && !edge.right ? lead.y : none};${led}}`;
-      out += bare(cell, edge);
+      out += `${cell}{${z ? "" : "position:relative;"}${loose.top ? "top:auto;" : ""}${loose.left ? "left:auto;" : ""}z-index:${z || "auto"};--_x:${ends && edge.right ? rule : "none"};--_y:${ends && edge.bottom ? rule : "none"};${ruled};--_lx:${lastCol >= 0 && c0 === nextCol && !edge.bottom ? lead.x : besideTitle.has(c0 - 1) ? lineLead.x : none};--_ly:${lastRow >= 0 && r0 === nextRow && !edge.right ? lead.y : overTall.has(drawnTo(r0 - 1)) ? lineLead.y : none};${led}}`;
+      if (lastCol >= 0 && c0 === nextCol) out += `${cell.replace(at, `${at}[data-scrolled-x]`)}{--_lx:${none}}`;
+      if (lastRow >= 0 && r0 === nextRow) out += `${cell.replace(at, `${at}[data-scrolled-y]`)}{--_ly:${none}}`;
+      out += bare(cell, edge) + shut(cell, edge) + joint(cell, edge);
       if (ends) out += onward(cell, edge);
       if (lastRow >= 0 && r0 === nextRow && edge.right) leadWith(key, "t");
       if (lastCol >= 0 && c0 === nextCol && edge.bottom) leadWith(key, "l");
@@ -3668,28 +3804,70 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
       const above = drawnTo(r0 - 1);
       if (own["--cb-t"] && above >= 0) for (let c = c0; c <= Math.min(m.c1, extent().cols - 1); c++) clear(above, c, "bottom", m);
     }
-    // Cells raised over the ones after them, or below them, leave those cells' own borders in sight too.
-    const yields = (r: number, c: number, side: "right" | "bottom", x: Sel) => {
-      const n = whole(r, c);
-      const [mine, its] = side === "right" ? (["--cb-r", "--cb-l"] as const) : (["--cb-b", "--cb-t"] as const);
-      if (over(n, x) && styleAt(x.r0, x.c0)[its] && !styleAt(n.r0, n.c0)[mine]) clear(r, c, side, x);
-    };
-    if (tall.length) {
-      for (let c = 0; c < lastCol; c++) if (raised(c) && !raised(c + 1)) for (let r = 0; r < extent().rows; r++) if (!off.has(r)) yields(r, c, "right", whole(r, c + 1));
-      for (let r = 0; r < lastRow; r++) if (titled(r) && !off.has(r)) for (let c = 0; c < extent().cols; c++) yields(r, c, "bottom", whole(drawnFrom(r + 1), c));
-      for (const m of tall) for (let c = m.c0; c <= m.c1; c++) yields(m.r1, c, "bottom", whole(drawnFrom(m.r1 + 1), c));
+    for (const c of besideTitle) {
+      const cells = `${at} td[data-cell$=":${c}"]:not([colspan])`;
+      out += `${bare(cells, { right: true })}${joint(cells, { right: true }, {})}${at} td[data-cell$=":${c + 1}"]{--_lx:${lineLead.x};${led}}`;
+      for (const m of merges) {
+        if (m.c1 === c && m.r1 > lastRow) clear(m.r0, c, "right", wide.find((w) => w.c0 === c + 1));
+        // One after it that runs out of the panes scrolls away from under it too.
+        if (m.c0 === c + 1 && m.c1 > lastCol && m.r1 > lastRow) for (const r of span(m.r0, Math.min(m.r1, ROWS - 1))) if (!off.has(r)) clear(r, c, "right", m);
+      }
+      // A line drawn as a shadow lies under a cell's own clear sides too: a border in its place where the two meet.
+      if (lastRow >= 0) {
+        leadWith(`${nextRow}:${c}`, "t");
+        leadWith(`${lastRow}:${c + 1}`, "l");
+      }
+      for (const r of overTall) {
+        leadWith(`${drawnFrom(r + 1)}:${c}`, "t");
+        leadWith(`${r}:${c + 1}`, "l");
+      }
     }
-    for (const [key, { n, right, bottom }] of left) {
+    for (const r of overTall) {
+      const cells = `${at} tr[data-r="${r}"]>td:not([rowspan])`;
+      out += `${bare(cells, { bottom: true })}${joint(cells, { bottom: true }, {})}${at} tr[data-r="${drawnFrom(r + 1)}"]>td{--_ly:${lineLead.y};${led}}`;
+      for (const m of merges) if (m.r0 === drawnFrom(r + 1) && m.r1 > lastRow) for (const c of span(m.c0, Math.min(m.c1, COLS - 1))) clear(r, c, "bottom", m);
+      if (lastCol >= 0) {
+        leadWith(`${r}:${nextCol}`, "l");
+        leadWith(`${drawnFrom(r + 1)}:${lastCol}`, "t");
+      }
+    }
+    // Every other cell of the panes beside one with a border on the line between them: over it, it leaves that line clear;
+    // and one drawn over a border of the cell before it never leads with a gridline of its own there (`mute`).
+    const mute = new Map<string, Set<"l" | "t">>();
+    if (merges.some((m) => m.r0 <= lastRow || m.c0 <= lastCol)) {
+      const alone = (m: Sel) => m.r0 === m.r1 && m.c0 === m.c1;
+      const meet = (r: number, c: number, n: Sel, x: Sel, side: "right" | "bottom") => {
+        const [mine, its, lead] = side === "right" ? (["--cb-r", "--cb-l", "l"] as const) : (["--cb-b", "--cb-t", "t"] as const);
+        const [own, next] = [styleAt(n.r0, n.c0)[mine], styleAt(x.r0, x.c0)[its]];
+        if (!own && !next) return;
+        if (own && !next && level(x) > 0 && over(x, n)) mute.set(`${x.r0}:${x.c0}`, (mute.get(`${x.r0}:${x.c0}`) ?? new Set()).add(lead));
+        // The panes' edge is clear for all, as the lines above are.
+        if (own || (side === "right" ? c === lastCol || (besideTitle.has(c) && alone(n)) : r === lastRow || (overTall.has(r) && alone(n)))) return;
+        if (level(n) > 0 && over(n, x)) clear(r, c, side, x);
+      };
+      for (let r = firstRow; r < ROWS; r = drawnFrom(r + 1)) {
+        const [below, most] = [drawnFrom(r + 1), r <= lastRow ? COLS - 1 : lastCol];
+        for (let c = 0; c <= most; c++) {
+          const n = whole(r, c);
+          if (c === n.c1 && c + 1 < COLS) meet(r, c, n, whole(r, c + 1), "right");
+          if (r === n.r1 && below < ROWS) meet(r, c, n, whole(below, c), "bottom");
+        }
+      }
+    }
+    for (const [key, { n, right, bottom, goes }] of left) {
       const cell = `${at} tr[data-r="${n.r0}"]>td[data-cell="${key}"]`;
-      out += bare(cell, { ...(right && { right }), ...(bottom && { bottom }) });
-      if (right && lastRow >= 0 && n.r0 === nextRow) leadWith(key, "t");
-      if (bottom && lastCol >= 0 && n.c0 === nextCol) leadWith(key, "l");
+      out += bare(cell, { ...(right && { right }), ...(bottom && { bottom }) }) + shut(cell, { right: right && goes.right, bottom: bottom && goes.bottom });
+      // Its lines clear for the panes' edge, or with its whole column or row, count too.
+      const alone = n.r0 === n.r1 && n.c0 === n.c1;
+      const [edgeX, edgeY] = [n.c1 === lastCol || (alone && besideTitle.has(n.c0)), n.r1 === lastRow || (alone && overTall.has(n.r0))];
+      out += joint(cell, { right: right || edgeX, bottom: bottom || edgeY }, { right: n.c1 === lastCol || (right && goes.right), bottom: n.r1 === lastRow || (bottom && goes.bottom) });
+      if (right && ((lastRow >= 0 && n.r0 === nextRow) || overTall.has(drawnTo(n.r0 - 1)))) leadWith(key, "t");
+      if (bottom && ((lastCol >= 0 && n.c0 === nextCol) || besideTitle.has(n.c0 - 1))) leadWith(key, "l");
       // A merge's side is clear along all of it: the cells past the rest of it draw the line there (at the panes' edge they
       // do already), under its fill with Gridlines off. Never one that would draw over a border another cell has there.
       const own = styleAt(n.r0, n.c0);
       const ink = (!gridlines() && own["background-color"]) || seam;
       const free = (x: Sel, o: Sel, side: "--cb-r" | "--cb-b") => !styleAt(o.r0, o.c0)[side] || !over(x, o);
-      const span = (a: number, b: number) => Array.from({ length: b - a + 1 }, (_, i) => a + i);
       if (right && n.r1 > n.r0 && n.c1 !== lastCol && !own["--cb-r"])
         for (const r of span(n.r0, n.r1)) {
           const x = whole(r, n.c1 + 1);
@@ -3701,7 +3879,51 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
           if (!styleAt(x.r0, x.c0)["--cb-t"] && span(x.c0, x.c1).every((q) => free(x, whole(n.r1, q), "--cb-b"))) leadWith(`${x.r0}:${x.c0}`, "t", ink);
         }
     }
-    for (const [key, sides] of leading) out += leads(key, sides);
+    // A cell in both panes, with no border past it to leave its line clear for, draws that line itself: a frozen row's border
+    // showed through it as the row scrolled under, a black mark below a plain column A (Review 4); so did a column's.
+    if (lastRow >= 0 && lastCol >= 0) {
+      const shutIn = new Map<string, { n: Sel; right?: boolean; bottom?: boolean }>();
+      const seen = (n: Sel, side: "right" | "bottom", past: Sel[]) => {
+        if (level(n) === Z.both && !past.some((x) => styleAt(x.r0, x.c0)[side === "right" ? "--cb-l" : "--cb-t"])) shutIn.set(`${n.r0}:${n.c0}`, { ...(shutIn.get(`${n.r0}:${n.c0}`) ?? { n }), [side]: true });
+      };
+      for (const c of span(0, lastCol)) ((n) => n.r1 === lastRow && seen(n, "bottom", span(n.c0, n.c1).map((k) => whole(nextRow, k))))(whole(lastRow, c));
+      for (const r of span(firstRow, lastRow)) if (!off.has(r)) ((n) => n.c1 === lastCol && seen(n, "right", span(n.r0, n.r1).filter((k) => !off.has(k)).map((k) => whole(k, nextCol))))(whole(r, lastCol));
+      for (const [key, { n, right, bottom }] of shutIn) {
+        const cell = `${at} tr[data-r="${n.r0}"]>td[data-cell="${key}"]`;
+        const was = left.get(key);
+        out += `${right ? `${cell}:not([style*="--cb-r"]){border-right-color:${seam}}` : ""}${bottom ? `${cell}:not([style*="--cb-b"]){border-bottom-color:${seam}}` : ""}`;
+        out += joint(cell, { right: !right && (n.c1 === lastCol || !!was?.right), bottom: !bottom && (n.r1 === lastRow || !!was?.bottom) }, { right: n.c1 === lastCol || !!was?.goes.right, bottom: n.r1 === lastRow || !!was?.goes.bottom });
+      }
+    }
+    // A cell in both panes past a title, or a tall merge: what scrolls under the cell has its border on the line before it,
+    // which is the title's, not the cell's. The cell draws that line over it.
+    if (lastRow >= 0 && lastCol >= 0)
+      for (const r of span(firstRow, lastRow))
+        for (const c of span(0, lastCol)) {
+          const x = whole(r, c);
+          if (off.has(r) || x.r0 !== r || x.c0 !== c || level(x) !== Z.both) continue;
+          const own = styleAt(r, c);
+          const [up, back] = [r > firstRow ? span(x.c0, x.c1).map((k) => whole(drawnTo(r - 1), k)) : [], c > 0 ? span(x.r0, x.r1).filter((k) => !off.has(k)).map((k) => whole(k, c - 1)) : []];
+          const past = (cells: Sel[], side: "--cb-b" | "--cb-r") => cells.some((n) => level(n) !== Z.both) && !cells.some((n) => styleAt(n.r0, n.c0)[side]);
+          const ink = (n: Sel) => (!gridlines() && styleAt(n.r0, n.c0)["background-color"]) || seam;
+          if (!own["--cb-t"] && past(up, "--cb-b")) leadWith(`${r}:${c}`, "t", ink(up[0]!));
+          if (!own["--cb-l"] && past(back, "--cb-r")) leadWith(`${r}:${c}`, "l", ink(back[0]!));
+        }
+    for (const [key, { t, l }] of leading) {
+      const not = mute.get(key);
+      if ((t && !not?.has("t")) || (l && !not?.has("l"))) out += leads(key, { ...(!not?.has("t") && { t }), ...(!not?.has("l") && { l }) });
+    }
+    for (const [key, sides] of mute) out += `${at} tr[data-r="${key.split(":")[0]}"]>td[data-cell="${key}"]{${[...sides].map((k) => `--_l${k === "l" ? "x" : "y"}:${none}`).join(";")}}`;
+    // The medium edges that stay inside their cell (`inward`), in the panes: past them no cell's ground hides one.
+    for (let r = firstRow; r < ROWS; r = drawnFrom(r + 1))
+      for (let c = 0; c <= (r <= lastRow ? COLS - 1 : lastCol); c++) {
+        const own = styleAt(r, c);
+        if (!MEDIUM.test(own["--cb-r"] ?? "") && !MEDIUM.test(own["--cb-b"] ?? "")) continue;
+        const n = whole(r, c);
+        if (n.r0 !== r || n.c0 !== c) continue;
+        const stays = (["right", "bottom"] as const).filter((k) => MEDIUM.test(own[k === "right" ? "--cb-r" : "--cb-b"] ?? "") && inward(n, k));
+        if (stays.length) out += `${at} tr[data-r="${r}"]>td[data-cell="${r}:${c}"]::before{${stays.map((k) => `${k}:${-px(line)}px`).join(";")}}`;
+      }
     // One down the last frozen column scrolls up under the frozen cells above it, over the line the cells after those lead
     // with: they draw that line themselves, or its own border would show there.
     for (const m of tall)
@@ -3710,31 +3932,30 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
           const [n, x] = [whole(r, lastCol), whole(r, nextCol)];
           if (!off.has(r) && n.c1 === lastCol && !styleAt(x.r0, x.c0)["--cb-l"]) out += `${at} tr[data-r="${n.r0}"]>td[data-cell="${n.r0}:${n.c0}"]:not([style*="--cb-r"]){border-right-color:${seam}}`;
         }
-    out += `${at}.is-nogrid tr[data-r]>td[data-cell]:is([style*="background-color"],[aria-selected="true"]){border-color:transparent;background-clip:var(--_cut,border-box)}`;
+    out += `${at}.is-nogrid tr[data-r]>td[data-cell]:is([style*="background-color"],[aria-selected="true"]){border-color:transparent;border-image:none;background-clip:var(--_cut,border-box)}`;
     if (gridlines()) return out;
     // Gridlines off, that fill would run over a border the next cell alone has on a line left clear for it: past the panes'
     // edge, or a merge's own (above). There the fill ends at the cell's lines, and the sides not left clear take its colour.
-    const starts = (r: number, c: number) => {
-      const m = mergeAt(merges, r, c);
-      return m ? { r: m.r0, c: m.c0 } : { r, c };
-    };
+    const first = (r: number, c: number) => ((m) => ({ r: m.r0, c: m.c0 }))(whole(r, c));
     if (lastRow >= 0)
       for (let c = 0; c < extent().cols; c++) {
-        const n = starts(nextRow, c);
+        const n = first(nextRow, c);
         if (n.r === nextRow && styleAt(n.r, n.c)["--cb-t"]) clear(lastRow, c, "bottom");
       }
     if (lastCol >= 0)
       for (let r = 0; r < extent().rows; r++) {
-        const n = starts(r, nextCol);
+        const n = first(r, nextCol);
         if (!off.has(r) && n.c === nextCol && styleAt(n.r, n.c)["--cb-l"]) clear(r, lastCol, "right");
       }
-    for (const { n: { r0: r, c0: c }, right, bottom } of left.values()) {
+    for (const { n: { r0: r, c0: c }, right, bottom, goes } of left.values()) {
       const own = styleAt(r, c);
       const open = { right: right && !own["--cb-r"], bottom: bottom && !own["--cb-b"] };
       if (!open.right && !open.bottom) continue;
       const fill = own["background-color"];
       const side = (k: "right" | "bottom") => (fill && !open[k] ? `border-${k}-color:${fill};` : "");
-      out += `${at}.is-nogrid tr[data-r="${r}"]>td[data-cell="${r}:${c}"][data-cell]{background-clip:padding-box;${side("right")}${side("bottom")}}`;
+      out += `${at}.is-nogrid tr[data-r="${r}"]>td[data-cell="${r}:${c}"][data-cell]{border-image:none;background-clip:padding-box;${side("right")}${side("bottom")}}`;
+      // Scrolled, the fill runs over them again.
+      if ((!open.right || goes.right) && (!open.bottom || goes.bottom)) out += `${at}.is-nogrid${open.right ? "[data-scrolled-x]" : ""}${open.bottom ? "[data-scrolled-y]" : ""} tr[data-r="${r}"]>td[data-cell="${r}:${c}"][data-cell]{background-clip:border-box}`;
     }
     return out;
   });
@@ -5239,6 +5460,7 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                       const k = fillCorner();
                       const v = invalid();
                       const p = fillPreview();
+                      const g = ringAt();
                       const t = p && s ? ordered(p) : null;
                       const inS = !!s && r >= s.r0 && r <= s.r1;
                       const inT = !!t && r >= t.r0 && r <= t.r1;
@@ -5252,6 +5474,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                         b: v && v.r === r ? v.c : -1,
                         p0: inT ? t!.c0 : 1,
                         p1: inT ? t!.c1 : 0,
+                        t: inS && g?.r0 === r ? 1 : 0,
+                        d: inS && g ? toFoot(r, g.r1) : 0,
+                        i: inS && g ? g.inside : 0,
                       };
                     },
                     { equals: sameMarks },
@@ -5291,6 +5516,16 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                           };
                           const badHere = () => marks().b === c;
                           const span = () => mergeGrid().spans.get(`${r}:${c}`);
+                          // The sides of the selection's ring this cell carries (`t r b l`; `it` and so on: inside its
+                          // line), `at` for the active cell, `one` where it is all of the selection; none for the rest.
+                          const ring = () => {
+                            const m = marks();
+                            if (!inSel()) return undefined;
+                            const on = [m.t === 1, c + (span()?.cols ?? 1) > m.s1, m.d > 0 && (span()?.rows ?? 1) >= m.d, c === m.s0];
+                            const one = on.every(Boolean);
+                            if (m.f !== c && !on.some(Boolean)) return undefined;
+                            return [...on.flatMap((x, k) => (x ? ["trbl"[k], ...(m.i & (1 << k) ? [`i${"trbl"[k]}`] : [])] : [])), ...(m.f === c ? ["at"] : []), ...(one ? ["one"] : [])].join(" ");
+                          };
                           return (
                             <Show when={!mergeGrid().covered.has(`${r}:${c}`)}>
                               <td
@@ -5348,6 +5583,9 @@ export default function SpreadsheetEditor(props: OfficeEditorProps) {
                                 }}
                                 onDblClick={() => startInline(r, c)}
                               >
+                                <Show when={ring()}>
+                                  <span class="dlv-sel" data-ring={ring()} aria-hidden="true" />
+                                </Show>
                                 {/* The words stay in the cell while it is edited, unseen (sheet.css): they hold its column's
                                     width and its row's height, and say where the editor's line stands over them. */}
                                 <Show when={editingHere()}>

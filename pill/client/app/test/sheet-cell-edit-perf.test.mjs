@@ -38,7 +38,7 @@ test("each drawn row folds the grid's state to its own marks, kept while they ar
   assert.match(rows, /const marks = createMemo\(\s*\(\): RowMarks => \{/, "a row's marks are one memo");
   assert.match(rows, /\{ equals: sameMarks \}/, "kept while they are the same");
   assert.match(rows, /const rowCells = createMemo\(\(\) => cellsOf\(r\), \{ equals: sameRowCells \}\);/, "a row's cells kept while the engine draws them the same");
-  for (const read of ["range()", "focusCell()", "inline()", "rule()", "fillCorner()", "invalid()", "fillPreview()"]) assert.ok(rows.slice(0, rows.indexOf("return (")).includes(read), `the row's marks read ${read}`);
+  for (const read of ["range()", "focusCell()", "inline()", "rule()", "fillCorner()", "invalid()", "fillPreview()", "ringAt()"]) assert.ok(rows.slice(0, rows.indexOf("return (")).includes(read), `the row's marks read ${read}`);
 });
 
 test("a cell reads its row's marks and cells, never the grid's own state", () => {
@@ -48,7 +48,7 @@ test("a cell reads its row's marks and cells, never the grid's own state", () =>
   // The list's menu reads the rule itself, drawn in the one cell that has it.
   const list = whole.indexOf("<Show when={listHere()}>");
   assert.ok(list > 0 && whole.indexOf("rule()") > list, "rule() is read only inside the list cell's own menu");
-  for (const global of ["range()", "focusCell()", "inline()", "rule()", "fillCorner()", "invalid()", "fillPreview()", "typable()", "cellAt(", "cells()"]) {
+  for (const global of ["range()", "focusCell()", "inline()", "rule()", "fillCorner()", "invalid()", "fillPreview()", "ringAt()", "typable()", "cellAt(", "cells()"]) {
     assert.ok(!cell.includes(global), `a cell never reads ${global} itself: every cell would run again on its every change`);
   }
   assert.match(cell, /const cell = \(\) => rowCells\(\)\?\.get\(c\);/);
@@ -92,7 +92,8 @@ const lift = (name) => {
 const helpers = new Function(`${lift("sameMarks")}\n${lift("sameRowCells")}\n${lift("sameData")}\nreturn { sameMarks, sameRowCells, sameData };`)();
 
 test("sameMarks: every field counts", () => {
-  const m = { s0: 1, s1: 0, f: -1, e: -1, l: -1, k: -1, b: -1, p0: 1, p1: 0 };
+  const m = { s0: 1, s1: 0, f: -1, e: -1, l: -1, k: -1, b: -1, p0: 1, p1: 0, t: 0, d: 0, i: 0 };
+  assert.deepEqual(Object.keys(m).sort(), [...(/type RowMarks = \{([^}]*)\}/.exec(src)?.[1] ?? "").matchAll(/(\w+):/g)].map((x) => x[1]).sort(), "each of them is read here");
   assert.equal(helpers.sameMarks(m, { ...m }), true);
   for (const k of Object.keys(m)) assert.equal(helpers.sameMarks(m, { ...m, [k]: m[k] + 3 }), false, k);
 });

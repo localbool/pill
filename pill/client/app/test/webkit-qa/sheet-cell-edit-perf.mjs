@@ -234,6 +234,11 @@ const BESIDE = {
   "beside-tall": { rows: 3, cols: 2, plain: ["A5:A12", "C2:H2", "A15:A20", "B18:B19"], merges: ["B7:B8", "E3:F4", "B16:B17"] },
   "beside-wide": { rows: 3, cols: 2, plain: ["A5:A12", "C1:H1", "G2:J2"], merges: ["B7:D8", "E2:F2", "H3:I5"] },
   "beside-down": { rows: 3, cols: 2, plain: ["A2:A6", "F2:F6"], merges: ["B4:D5", "G3:G4"] },
+  // Review 4 (#73303): a raised cell or merge over a bordered one below it, or after it; a title beside a tall merge.
+  "beside-below": { rows: 3, cols: 2, plain: ["A2:A7", "A9:B9"], merges: ["B10"] },
+  "beside-over": { rows: 4, cols: 3, plain: ["A2:A7"], merges: ["B1:E4", "A9:B9"] },
+  "beside-shared": { rows: 3, cols: 2, plain: ["B1:F1", "A1:A8"], merges: ["B2:B6"] },
+  "beside-left": { rows: 4, cols: 2, plain: ["A4:A7"], merges: ["B1:E4"] },
   "beside-title": { rows: 3, cols: 2, plain: ["A1:F1", "A2:A9"], merges: ["B5:B6", "A10:A11", "D2:E2"] },
 };
 /** A header and a first column filled and frozen, no border of their own, over a table with lines on its own top and left. */
@@ -252,7 +257,7 @@ async function panesBook({ rows, cols }, style) {
   return Buffer.from(bytes);
 }
 /** Each merged, with all four borders (a merged cell is drawn in its first cell's style). */
-const outlined = (merges) => (sheet) => merges.flatMap((range) => [{ op: "xlsx_merge_cells", sheet, range }, { op: "xlsx_set_cell_style", sheet, range, style: { border: { style: "thin" } } }]);
+const outlined = (merges) => (sheet) => merges.flatMap((range) => [...(range.includes(":") ? [{ op: "xlsx_merge_cells", sheet, range }] : []), { op: "xlsx_set_cell_style", sheet, range, style: { border: { style: "thin" } } }]);
 const mergedPlain = (merges) => (sheet) => merges.map((range) => ({ op: "xlsx_merge_cells", sheet, range }));
 const filled = (sheet) => [
   { op: "xlsx_set_cell_style", sheet, range: "A1:P3", style: { fill_color: "E8EEF7" } },
@@ -1776,22 +1781,40 @@ async function zoomed(browser, view, demo, scheme, steps, prefix) {
 const APART = (browser) => (browser.browserType().name() === "webkit" ? [false, true] : [false]);
 /** In the page: until what `el` finds is the same element at the same place for half a second (a slow page's redraw, a sheet still rising). */
 const still = (el) => `for (let last = null, was = '', n = 0, i = 0; n < 5 && i < 200; i++) { const e = ${el}, b = e?.getBoundingClientRect(), now = b ? [b.left, b.top, b.width, b.height].map(Math.round).join() : ''; n = e && e === last && now === was ? n + 1 : 0; last = e; was = now; await sleep(100); await frame(); }`;
-/** `btn` pressed with a mouse; by script where the fill handle's touch area lies over it (a phone's), and by what then. */
+/**
+ * `btn` pressed, always for real: every point of its face in the window is its own to press (the fill handle's 13px box at
+ * the cell's corner aside), or this says what lies over it. Under a finger the fill handle beside a list button keeps a 44px
+ * area of its own, down from the cell's foot (itm_01MAVKEGWZ5709XBEAGM39DXNC: it lay over the button's middle).
+ */
 async function openFrom(p, page, btn) {
   await page(still(btn));
-  const [x, y, over] = await page(`const e = ${btn}, b = e.getBoundingClientRect(), mid = [b.left + b.width / 2, b.top + b.height / 2], h = document.elementFromPoint(...mid); if (e.contains(h)) return [...mid, null]; e.click(); return [...mid, String(h?.className)];`);
-  if (!over) await p.page.mouse.click(x, y);
-  return over;
+  const { x, y, over, handle } = await page(`
+    const e = ${btn}, b = e.getBoundingClientRect(), cell = e.closest('td'), f = cell?.querySelector('.dlv-fill-handle'), fb = f?.getBoundingClientRect(), v = port(), over = [], handle = [];
+    const own = (x, y) => fb && x >= fb.left - 0.5 && x <= fb.right + 0.5 && y >= fb.top - 0.5 && y <= fb.bottom + 0.5;
+    for (const [i, j] of [[0.5, 0.5], [0.5, 0.15], [0.5, 0.85], [0.15, 0.5], [0.85, 0.5]]) {
+      const [x, y] = [b.left + b.width * i, b.top + b.height * j], h = document.elementFromPoint(x, y);
+      if (x > 0 && y > 0 && x < innerWidth && y < Math.min(innerHeight, v.bottom) && !own(x, y) && !e.contains(h)) over.push([i, j, String(h?.className)].join(' '));
+    }
+    if (f && matchMedia('(pointer:coarse)').matches) {
+      const [cx, foot, z] = [(fb.left + fb.right) / 2, cell.getBoundingClientRect().bottom, fb.width / 13];
+      for (const [dx, dy] of [[0, 0], [0, 20], [0, 38], [-18, 10], [18, 10], [-18, 38], [18, 38]]) {
+        const [x, y] = [cx + dx * z, foot + dy * z];
+        if (x < Math.min(innerWidth, v.right) - 1 && y < Math.min(innerHeight, v.bottom) - 1 && document.elementFromPoint(x, y)?.closest('.dlv-fill-handle') !== f) handle.push([dx, dy, String(document.elementFromPoint(x, y)?.className)].join(' '));
+      }
+    }
+    return { x: b.left + b.width / 2, y: b.top + b.height / 2, over, handle };`);
+  if (over.length || handle.length) throw new Error(`${over.length ? `the button is covered at ${over.join(", ")}` : ""}${handle.length ? ` the fill handle's own area is not its own at ${handle.join(", ")}` : ""}`);
+  await p.page.mouse.click(x, y);
 }
 /**
  * At each of `ZOOMS`, the workbook Expanded: a column's filter list opened from its head, and a cell's own list from its
  * button, in the middle of the grid, at its right edge and at its foot. Each hangs by its button (`gap`, 4px at the zoom it
  * is drawn at) with its edge on the button's (`off`, px), or as far along as keeps it 8px in from the window's side, and
  * shows whole in the window. `drawn`: the page finds it where its box says, so the box read is where it is. On a phone the
- * filter list is a sheet from the foot; drawn in the page's body (`apart`) it is outside the `.bd` that style asks for, and
- * hangs from its button there too. Then another column's button pressed with the first's list open, and right after
- * it: the list takes that column's name and values, hangs from its button, and filters it alone. In WebKit all of it again
- * with no popovers (`apart`), as iOS 16 draws them.
+ * filter list is a sheet from the foot, the screen's width, drawn in the page's body (`apart`) too. Then another column's
+ * button pressed with the first's list open (a phone's sheet over it shut first), and right after it: the list takes that
+ * column's name and values, hangs from its button, and filters it alone. In WebKit all of it again with no popovers
+ * (`apart`), as iOS 16 draws them.
  */
 async function hangs(browser, view, demo, scheme, steps, prefix) {
   if (STEPS.length && !STEPS.includes("hung")) return;
@@ -1806,7 +1829,7 @@ async function hangs(browser, view, demo, scheme, steps, prefix) {
       const page = (code) => p.run(`(async () => { const { wrap, td, frame, sleep, rest, port, at, read, middle } = window.__sheet; ${code} })()`);
       const shut = (sel) => p.until(`![...document.querySelectorAll(${J(sel)})].some((e) => e.getClientRects().length)`, 5000);
       const look = async (name, btn, sel, end, more) => {
-        const over = await openFrom(p, page, btn);
+        await openFrom(p, page, btn);
         await p.until(`[...document.querySelectorAll(${J(sel)})].some((e) => e.getBoundingClientRect().height > 20)`, 8000);
         const words = (await more?.()) ?? [];
         await page(still(`document.querySelector(${J(sel)})`));
@@ -1815,11 +1838,11 @@ async function hangs(browser, view, demo, scheme, steps, prefix) {
           const [cx, cy] = [m.left + m.width / 2, m.top + m.height / 2], on = (x, y) => e.contains(document.elementFromPoint(x, y));
           const drawn = [[m.left + 3, cy], [m.right - 3, cy], [cx, m.top + 3], [cx, m.bottom - 3]].every(([x, y]) => on(x, y)) && ![[m.left - 3, cy], [m.right + 3, cy], [cx, m.top - 3], [cx, m.bottom + 3]].some(([x, y]) => on(x, y));
           const want = Math.max(8, Math.min(${end ? "b.right - m.width" : "b.left"}, W - m.width - 8)), R = (v) => Math.round(v * 10) / 10;
-          return { sheet: e.matches('.bd .pksh'), drawn, gap: R(m.top >= b.bottom - 1 ? m.top - b.bottom : b.top - m.bottom), off: R(m.left - want), moved: want !== (${end ? "b.right - m.width" : "b.left"}), whole: m.left >= 0 && m.top >= 0 && m.right <= W + 0.5 && m.bottom <= H + 0.5, foot: Math.abs(m.bottom - H) <= 1 && Math.abs(m.width - W) <= 1, button: [b.left, b.top, b.right, b.bottom].map(R).join(','), box: [m.left, m.top, m.right, m.bottom].map(R).join(','), window: W + 'x' + H };`);
+          return { sheet: e.matches('.pksh'), drawn, gap: R(m.top >= b.bottom - 1 ? m.top - b.bottom : b.top - m.bottom), off: R(m.left - want), moved: want !== (${end ? "b.right - m.width" : "b.left"}), whole: m.left >= 0 && m.top >= 0 && m.right <= W + 0.5 && m.bottom <= H + 0.5, foot: Math.abs(m.bottom - H) <= 1 && Math.abs(m.width - W) <= 1, button: [b.left, b.top, b.right, b.bottom].map(R).join(','), box: [m.left, m.top, m.right, m.bottom].map(R).join(','), window: W + 'x' + H };`);
         if (SHOTS) await p.page.screenshot({ path: join(resolve(SHOTS), `${browser.browserType().name()}-${view.id}-${scheme}-${name}-${pct}${apart ? "-apart" : ""}-${LABEL}.png`) });
         const z = pct / 100;
         const ok = !words.some((w) => /=false$/.test(w)) && x.drawn && x.whole && (x.sheet ? x.foot : x.gap >= 4 * Math.min(z, 1) - 1 && x.gap <= 4 * Math.max(z, 1) + 1 && Math.abs(x.off) <= (x.moved ? 6 : 2));
-        steps[`${at}-${name}`] = [`inView=${ok}`, `gap=${x.gap}`, `off=${x.off}`, `drawn=${x.drawn}`, `whole=${x.whole}`, `button=${x.button}`, `box=${x.box}`, `window=${x.window}`, ...(x.sheet ? ["sheet"] : []), ...(over ? [`over=${over}`] : []), ...words];
+        steps[`${at}-${name}`] = [`inView=${ok}`, `gap=${x.gap}`, `off=${x.off}`, `drawn=${x.drawn}`, `whole=${x.whole}`, `button=${x.button}`, `box=${x.box}`, `window=${x.window}`, ...(x.sheet ? ["sheet"] : []), ...words];
         if (apart && sel === ".dlv-list-menu" && (await page(`return !!wrap().querySelector(${J(sel)})`))) throw new Error("the list is drawn in the grid, not apart");
         if (more) return;
         await p.page.keyboard.press("Escape");
@@ -1849,13 +1872,20 @@ async function hangs(browser, view, demo, scheme, steps, prefix) {
           await title(first[1]);
           was = await values();
         }
+        // A phone's sheet lies over that button, whole or in part: a finger shuts it first, as here.
+        const under = ["phone", "split"].includes(view.id) && (await page(`const b = (${heads}[1]).getBoundingClientRect(); ${still(`document.querySelector('.dlv-filter-pop')`)} return [0.15, 0.5, 0.85].some((j) => !!document.elementFromPoint(b.left + b.width / 2, b.top + b.height * j)?.closest('.dlv-filter-pop.pksh'))`));
+        if (under) {
+          await p.page.keyboard.press("Escape");
+          await shut(".dlv-filter-pop");
+          await page(`await rest()`);
+        }
         await look(name, `${heads}[1]`, ".dlv-filter-pop", false, async () => {
           await title(second[1]);
           // An answer for the first column come late would show by now.
           await sleep(500);
           await title(second[1]);
           const now = await values();
-          return [`column=${second[1]}`, `reread=${!!now && now !== was}`];
+          return [`column=${second[1]}`, `reread=${!!now && now !== was}`, ...(under ? ["shut first"] : [])];
         });
         // Its first value left out: the second column is filtered, never the first.
         await p.run(`(document.querySelector('.dlv-filter-pop .dlv-filter-item input').click(), true)`);
@@ -2626,7 +2656,7 @@ const HEADS = `(() => {
   };
 })()`;
 /** The cells' looks that are not lines (the active cell's, its heads'), out of the way of a picture read for lines. */
-const PLAIN = `${EXPANDED} .dlv-grid td{outline:0!important}${EXPANDED} .dlv-grid td[aria-selected=true]{background-color:#fff!important}${EXPANDED} .dlv-grid th.is-on{background:#EFEFEA!important}${EXPANDED} .dlv-fill-handle{display:none!important}`;
+const PLAIN = `${EXPANDED} .dlv-grid td{outline:0!important}${EXPANDED} .dlv-sel{display:none!important}${EXPANDED} .dlv-grid td[aria-selected=true]{background-color:#fff!important}${EXPANDED} .dlv-grid th.is-on{background:#EFEFEA!important}${EXPANDED} .dlv-fill-handle{display:none!important}`;
 
 /** Colours in words, for a check that failed. */
 const inks = (px) => px.map((c) => c.map((v) => v.toString(16).padStart(2, "0")).join("")).join(" ");
@@ -3009,7 +3039,7 @@ async function edgesDrawn(p, z, want, ink = isBlack, [x, y] = [0, 0]) {
 }
 /** A merged range's first and last row and column. */
 const rangeOf = (name) => {
-  const [[c0, r0], [c1, r1]] = name.split(":").map((k) => [k.charCodeAt(0) - 65, Number(k.slice(1)) - 1]);
+  const [[c0, r0], [c1, r1] = [c0, r0]] = name.split(":").map((k) => [k.charCodeAt(0) - 65, Number(k.slice(1)) - 1]);
   return { r0, c0, r1, c1 };
 };
 /** Every side of each outlined merge, at each row and column it spans. */
@@ -3141,6 +3171,12 @@ async function lineSteps(browser, view, demo, engine, report) {
           if (beside) {
             const black = await edgesDrawn(p, z, outlineSides(beside.merges));
             note(name(`${pct}-${book}`), black.read, black.bad);
+            // A title's left border in the frozen rows as others come up beside it.
+            if (book === "beside-left")
+              for (const y of [60, 200]) {
+                const { bad, read } = await edgesDrawn(p, z, outlineSides(beside.merges).filter(([, axis, , side]) => axis === "x" && side === "before"), isBlack, [0, y]);
+                note(name(`${pct}-${book}-left-at-0,${y}`), read, bad);
+              }
             // At rest, and those inside the panes with the grid scrolled under them, the merges that go with it left out: and
             // the line between a title and one of those, which it draws and takes along where the title leaves its side clear.
             const goes = ([, axis, i, side, at]) => axis === "y" && side === "after" && beside.plain.map(rangeOf).some((m) => m.r0 === i + 1 && m.r0 < beside.rows && m.r1 >= beside.rows && at >= m.c0 && at <= m.c1);

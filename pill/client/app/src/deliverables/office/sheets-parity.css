@@ -11,7 +11,7 @@
 /* The paper grid's own colours (it is paper in both modes), named once (Review 1 M1): the rule where frozen panes meet
    the rest (Iter 2C, a step darker than the gridlines), the selection's accent, the heads of the selection, and the
    heads of a whole row or column selected. */
-.dlv-office-sheet{--sheet-freeze:#A9AFA6;--sheet-accent:#3A6DB8;--sheet-head-on:#E1E8F4;--sheet-head-on-ink:#1E3A68;--sheet-head-line:#C6D5EE;--sheet-head-line-ink:#132B52}
+.dlv-office-sheet{--sheet-freeze:#A9AFA6;--sheet-accent:#3A6DB8;--sheet-rim:#FFFFFF;--sheet-head-on:#E1E8F4;--sheet-head-on-ink:#1E3A68;--sheet-head-line:#C6D5EE;--sheet-head-line-ink:#132B52}
 .dlv-office-sheet .dlv-grid{background:var(--dlv-paper)}
 
 /* The menu bar: words, as every spreadsheet's are, and the suite's one bar: Docs and Slides write these rules to the
@@ -77,7 +77,7 @@ html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var
 .dlv-grid.is-nogrid td{border-color:transparent}
 
 /* A cut or copy: one dashed border round the range, until it is pasted or Escape is pressed. */
-.dlv-grid td[data-clip]::after{content:"";position:absolute;inset:0;z-index:1;border:0 dashed var(--sheet-accent);pointer-events:none}
+.dlv-grid td[data-clip]::after{content:"";position:absolute;inset:0;z-index:2;border:0 dashed var(--sheet-accent);pointer-events:none}
 .dlv-grid td[data-clip~=t]::after{border-top-width:2px}
 .dlv-grid td[data-clip~=r]::after{border-right-width:2px}
 .dlv-grid td[data-clip~=b]::after{border-bottom-width:2px}
@@ -167,11 +167,31 @@ html[data-mode="paper"] .dlv .dlv-sheet-menubar{--dlv-over:color-mix(in srgb,var
    panes draw it. The first row drawn: a filter may have hidden the sheet's own. */
 .dlv-office-sheet .dlv-grid tr:first-child>td[style*="--cb-"]::before{top:0}
 .dlv-office-sheet .dlv-grid td[data-cell$=":0"][style*="--cb-"]::before{left:0}
-/* Those edges lie over the cell's own outline: picked or noted, its ring stands 3px in, clear of a thin or medium edge. But
-   on row 1's top and column A's left, drawn wholly inside the cell, a medium edge reaches 1px further in: it covers 1px
-   of a noted ring's 2 there. Whole px: Chromium cuts -2.5px down to -2px, back under the edge. Open or refused, a cell
-   keeps its own. */
-.dlv-grid td[style*="--cb-"]:is([aria-selected=true],.is-noted):not(.is-editing,.is-invalid){outline-offset:-3px}
+/* Those edges lie over a noted cell's own outline: its ring stands 3px in, clear of a thin or medium edge. But on row 1's
+   top and column A's left, drawn wholly inside the cell, a medium edge reaches 1px further in: it covers 1px of the ring's
+   2 there. Whole px: Chromium cuts -2.5px down to -2px, back under the edge. Open or refused, a cell keeps its own. */
+.dlv-grid td[style*="--cb-"].is-noted:not(.is-editing,.is-invalid){outline-offset:-3px}
+/* The selection's ring: one accent line round all that is picked, 2px, with a 1px white line inside it, so it reads on any
+   fill (on Office's own blue the accent alone is 1.08:1); and a thinner one of the same round the active cell of a range.
+   Each cell on the range's edge carries its own sides of it (`data-ring`, SpreadsheetEditor.tsx), drawn on past its lines
+   into the next cell's, so the pieces join, stick and are cut off with their cells, frozen or scrolled. A side lies half
+   on the gridline and half in the cell, as a medium border does; `i…`: wholly in the cell, the file's border there in
+   sight. Over the file's borders (1), under the fill handle (3). The words are clipped by their own box, not the cell. */
+.dlv-grid td[aria-selected=true]{overflow:visible}
+.dlv-sel{position:absolute;inset:var(--_it,-1px) var(--_ir,-1px) var(--_ib,-1px) var(--_il,-1px);z-index:2;box-sizing:border-box;border:0 solid var(--sheet-accent);box-shadow:inset 0 var(--_t,0px) var(--sheet-rim),inset calc(-1*var(--_r,0px)) 0 var(--sheet-rim),inset 0 calc(-1*var(--_b,0px)) var(--sheet-rim),inset var(--_l,0px) 0 var(--sheet-rim);pointer-events:none}
+.dlv-sel[data-ring~=at]{--_t:1px;--_r:1px;--_b:1px;--_l:1px;border-width:1px}
+.dlv-sel[data-ring~=t]{--_t:1px;border-top-width:2px}
+.dlv-sel[data-ring~=r]{--_r:1px;border-right-width:2px}
+.dlv-sel[data-ring~=b]{--_b:1px;border-bottom-width:2px}
+.dlv-sel[data-ring~=l]{--_l:1px;border-left-width:2px}
+.dlv-sel[data-ring~=it],td[style*="--cb-t"]>.dlv-sel[data-ring~=at]:not([data-ring~=t]){--_it:0px}
+.dlv-sel[data-ring~=ir],td[style*="--cb-r"]>.dlv-sel[data-ring~=at]:not([data-ring~=r]){--_ir:0px}
+.dlv-sel[data-ring~=ib],td[style*="--cb-b"]>.dlv-sel[data-ring~=at]:not([data-ring~=b]){--_ib:0px}
+.dlv-sel[data-ring~=il],td[style*="--cb-l"]>.dlv-sel[data-ring~=at]:not([data-ring~=l]){--_il:0px}
+/* An open cell and a refused one keep their own frame, and a noted one picked alone its own ring. Round a Cut or Copy the
+   ring is the white under its dashes, which on the accent would not show. */
+.dlv-grid td:is(.is-editing,.is-invalid)>.dlv-sel,.dlv-grid td.is-noted>.dlv-sel[data-ring~=one]{display:none}
+.dlv-grid td[data-clip]:not([data-clip=in])>.dlv-sel{border-color:var(--sheet-rim)}
 /* So its marker keeps 1px or more inside that ring: a px further in at the left, and 16px, not 18, in a mouse's 24px row
    (a finger's 28px has the room in 36). Noted or not, so picking the note never changes it. */
 .dlv-grid td[style*="--cb-"]>.dlv-marker.dlv-marker{margin-left:1px}

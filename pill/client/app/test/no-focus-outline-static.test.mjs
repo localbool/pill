@@ -224,7 +224,7 @@ test("state outlines stay: none is named in no-focus-outline.css, and the ones o
   const off = noComments(source(OFF));
   const offRules = [...off.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sels: splitTop(m[1].trim()).map(norm), body: m[2] }));
   const taken = offRules.filter((r) => /outline:none/.test(r.body)).flatMap((r) => r.sels);
-  for (const state of [".dlv-grid td[aria-selected=true]", ".dlv-grid td.is-noted", ".dlv-marker.is-draft", ".dlv-marker.is-selected", ".dlv-note.is-selected", ".uzr .heat i[data-today]", ".uu-day[data-today]", ".uu-day[data-on]", ".s10m .ab-row.flash", ".shot .dup", ".lga.cur", ":is(.pdr,.pwz) .popt.on", ".pc.sel"]) {
+  for (const state of [".dlv-grid td.is-noted", ".dlv-marker.is-draft", ".dlv-marker.is-selected", ".dlv-note.is-selected", ".uzr .heat i[data-today]", ".uu-day[data-today]", ".uu-day[data-on]", ".s10m .ab-row.flash", ".shot .dup", ".lga.cur", ":is(.pdr,.pwz) .popt.on", ".pc.sel"]) {
     assert.ok(!taken.some((s) => s.startsWith(norm(state))), `${state}'s outline is left alone`);
   }
   // The page history's picked version, marked in forced colors by its outline alone (asks-pages.css), keeps it focused.
@@ -233,7 +233,9 @@ test("state outlines stay: none is named in no-focus-outline.css, and the ones o
   // The deliverables' cells and markers take the focus: their state outline is put back for that case, as drawn.
   const kept = Object.fromEntries(offRules.filter((r) => /outline:[^n]/.test(r.body)).flatMap((r) => r.sels.map((s) => [s, r.body.replace(/\s*!important/, "")])));
   const dlv = noComments(source("deliverables/deliverables.css"));
-  for (const sel of [".dlv-grid td[aria-selected=true]", ".dlv-grid td.is-noted", ".dlv-marker.is-draft", ".dlv-marker.is-selected"]) {
+  // A picked cell has no outline: the selection's ring is an element of its own in the cell (`.dlv-sel`, sheets-parity.css).
+  assert.doesNotMatch(/\.dlv-grid td\[aria-selected=true\]\{([^}]*)\}/.exec(dlv)?.[1] ?? "outline", /outline/);
+  for (const sel of [".dlv-grid td.is-noted", ".dlv-marker.is-draft", ".dlv-marker.is-selected"]) {
     const own = new RegExp(`${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\{[^}]*?(outline:[^;}]+)`).exec(dlv)?.[1];
     assert.ok(own, `deliverables.css draws ${sel}`);
     assert.equal(kept[`${sel}:is(:focus,:focus-visible)`], own, `${sel} keeps its outline focused`);

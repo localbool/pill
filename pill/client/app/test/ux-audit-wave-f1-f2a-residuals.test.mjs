@@ -202,12 +202,12 @@ test("no phone surface the wave pads puts a side back to 0: every stylesheet, ne
   assert.equal(sideZero("padding: 8px 0 calc(8px + var(--u-safe-b,0px)) calc(8px + var(--u-safe-l,0px))"), "padding: 8px 0 calc(8px + var(--u-safe-b,0px)) calc(8px + var(--u-safe-l,0px))");
   // `.pksh` is read too: the picker, Health and workbook filter sheets are among the surfaces scanned.
   const sheets = cssFiles(SRC).flatMap((f) => flatRules(readFileSync(f, "utf8"))).filter((r) => topSplit(r.sel).some((x) => SURFACE.test(lastPart(stripNot(x))) && /\.pksh/.test(stripNot(x))));
-  for (const want of [/\.bd \.pkp\.upop\.pksh/, /\.bd \.hp\.upop\.pksh/, /\.bd \.upop\.dlv-filter-pop\.pksh/]) assert.ok(sheets.some((r) => want.test(r.sel)), `the .pksh sheets are scanned: ${want}`);
+  for (const want of [/\.bd \.pkp\.upop\.pksh/, /\.bd \.hp\.upop\.pksh/, /\.pop\.upop\.dlv-filter-pop\.pksh/]) assert.ok(sheets.some((r) => want.test(r.sel)), `the .pksh sheets are scanned: ${want}`);
 });
 
 test("#37535 M2: a desktop popover's `:not(.pksh)` is no phone sheet; selector lists split at their top-level commas only", () => {
   assert.deepEqual(phoneSideZeros(".hp.upop:not(.pksh){padding:4px 0}"), [], "the desktop Health popover is never read as a phone sheet");
-  assert.deepEqual(phoneSideZeros(".bd .upop.dlv-filter-pop.pksh{padding:8px 0}"), [".bd .upop.dlv-filter-pop.pksh { padding:8px 0 }"], "a phone sheet's side put back to 0 is caught");
+  assert.deepEqual(phoneSideZeros(".pop.upop.dlv-filter-pop.pksh{padding:8px 0}"), [".pop.upop.dlv-filter-pop.pksh { padding:8px 0 }"], "a phone sheet's side put back to 0 is caught");
   assert.deepEqual(phoneSideZeros(".bd .pkp.upop:not(.pksh,.hdp),.x{padding:4px 0}"), [], "a comma inside :not(…) splits nothing");
   assert.deepEqual(phoneSideZeros(".a:not(.b,.c),.bd .hp.upop.pksh{padding-left:0}"), [".bd .hp.upop.pksh { padding-left:0 }"], "the list's own comma still splits it");
   assert.deepEqual(phoneSideZeros("@media (pointer:coarse){.x:not(.pksh){.y{padding:0}}}"), [], "a nested rule under a :not(.pksh) is no phone sheet");
@@ -249,7 +249,7 @@ test("picker and Health sheets (.pksh): physical side padding of the insets, the
 
 test("workbook filter sheet (.dlv-filter-pop.pksh): physical side padding 16px past the insets, its foot kept, 16px upright", () => {
   const css = flat(source("deliverables/office/css/sheet-po2b.css"));
-  const r = rules(css, ".bd .upop.dlv-filter-pop.pksh");
+  const r = rules(css, ".pop.upop.dlv-filter-pop.pksh");
   assert.match(r, /padding:8px calc\(16px \+ var\(--u-safe-r,0px\)\) max\(16px,var\(--u-safe-b,env\(safe-area-inset-bottom,0px\)\)\) calc\(16px \+ var\(--u-safe-l,0px\)\)/);
   assert.match(r, /box-sizing:border-box;/);
   assert.match(r, /inset:auto 0 var\(--kb,0px\) 0 !important;/, "edge to edge, on the keys");

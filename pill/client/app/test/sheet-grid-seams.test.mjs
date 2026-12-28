@@ -4,9 +4,11 @@
 //   heads    scrolled down, across and both ways, nothing under the sticky heads ever shows over them or beside them (no
 //            strip of cells above A, B, C, none at the far left of 1, 2, 3, no file border or fill handle over a head),
 //            and each keeps its own lines on every side; with panes frozen too.
-//   rings    a cell with the file's own borders, thin or medium, shows its ring inside them on all four sides: picked,
-//            noted, in a range; an open one keeps its frame; a note's marker stands 1px or more inside the ring, with
-//            borders or without; a range is tinted on a filled cell as on a plain one.
+//   rings    what is picked has one ring round all of it, 2px of accent with a 1px white line inside, whole from corner to
+//            corner over borders, fills (Office's own blue too), merges, rows a filter hides and frozen panes at rest and
+//            scrolled; nothing round a cell inside it but the active one's; the file's own borders round it in sight. A
+//            noted cell's ring stands inside its borders, thin or medium; an open one keeps its frame; a note's marker
+//            stands 1px or more inside the ring, with borders or without; a range is tinted on a filled cell as on a plain.
 //   edges    the first row's and first column's own borders are in sight beside the heads.
 //   notes    a noted cell's Notes are up and drawn, their rise over: a phone's in Dark and in Light.
 //   thumb    the paper's scrollbar is drawn in the paper's ink in Dark and in Light, white paper and Dim.
@@ -57,6 +59,8 @@ const INK = [0x12, 0x13, 0x11]; // a noted cell's ring
 const RULED = "44546A"; // the workbook's own borders: neither ring's colour
 const RULE = [0x44, 0x54, 0x6a];
 const FILL = "E3F1E4";
+const STRONG = "4472C4"; // Office's own blue: the accent on it is 1.08:1
+const WHITE = [0xff, 0xff, 0xff];
 
 // ------------------------------------------------------------------------------------------------------ the workbooks
 
@@ -85,6 +89,7 @@ const bordered = (sheet) => [
   look(sheet, "A1:P1", { bold: true, fill_color: "E8EEF7" }),
   look(sheet, "D6:F8", { border: { style: "medium", color: RULED } }),
   look(sheet, "F10:H13", { fill_color: FILL }),
+  look(sheet, "B16:D19", { fill_color: STRONG }),
   // A word among the medium-bordered figures: its marker rides the other corner.
   { op: "xlsx_set_cell_value", sheet, cell: "F8", value: { type: "text", value: "Review" } },
 ];
@@ -133,6 +138,10 @@ async function startDemo() {
   };
   // Notes on a figure and a word without borders; on a thin-bordered figure and word, and a medium-bordered figure and word.
   keep("plain", "Weekly figures.xlsx", await book("Regions", () => []), ["C4", "A5"]);
+  // B10:C11 and C14:C16 merged among plain cells, B20:D23 filled, two rows and two columns frozen.
+  const merges = (s) => [...["B10:C11", "C14:C16"].map((range) => ({ op: "xlsx_merge_cells", sheet: s, range })), look(s, "B20:D23", { fill_color: STRONG }), look(s, "B2:C2", { border: { style: "medium", color: RULED } })];
+  keep("merged", "Weekly groups.xlsx", await book("Regions", merges));
+  keep("held", "Weekly groups, frozen.xlsx", await book("Regions", (s) => [...merges(s), { op: "xlsx_set_freeze_panes", sheet: s, rows: 2, cols: 2 }]));
   keep("bordered", "Weekly regions.xlsx", filtered(await book("Regions", bordered)), ["C4", "A5", "E7", "F8"]);
   keep("frozen", "Weekly regions, frozen.xlsx", await book("Regions", (s) => [...bordered(s), { op: "xlsx_set_freeze_panes", sheet: s, rows: 1, cols: 1 }]));
 }
@@ -175,7 +184,7 @@ async function openPage(browser, view, scheme) {
     await run(`(__pill.go({ project: ${J(live.project)}, screen: { kind: "deliverable", id: ${J(live.files[id])} } }), true)`);
     await until(`!!document.querySelector(${J(`${SEC} .dlv-grid tr[data-r="3"]>td`)})`, 90_000);
     await until(`(() => { const b = document.querySelector(${J(`${SEC} .dlv-formula input.dlv-input`)}); return !!b && !b.readOnly; })()`, 45_000);
-    if (id === "frozen") await until(`[...${WRAP}.querySelectorAll('style')].some((s) => s.textContent.includes('position:sticky;top:'))`);
+    if (id === "frozen" || id === "held") await until(`[...${WRAP}.querySelectorAll('style')].some((s) => s.textContent.includes('position:sticky;top:'))`);
     await run(STILL);
     await sleep(500);
   };
@@ -286,6 +295,44 @@ async function ringSides(p, rc, ink) {
 const allSides = (s, px, at) => {
   for (const side of ["left", "right", "top", "bottom"]) assert.ok(s[side] >= s.k * px * 0.99, `${at}: the ring's ${side}, all ${px}px of it in sight: ${J(s)}`);
 };
+/**
+ * The ring round the cells from `a` to `b` (each its first cell, a merge's too), read along each side from corner to corner:
+ * its accent and the white line inside it, a pixel missing by name. A side lies on the gridline, or wholly inside it where
+ * the file has a border or the heads stand (`data-ring`): 2px either way. The fill handle's corner is left out, and where the
+ * active cell's own ring meets it.
+ */
+async function wholeRing(p, a, b, at, sides = ["top", "right", "bottom", "left"]) {
+  const { A, B, on, port, rings } = await p.run(`(() => { const box = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom }; }; const w = ${WRAP}, W = box(w); return { A: box(${TD(a)}), B: box(${TD(b)}), on: box(w.querySelector('.dlv-sel[data-ring~=at]').parentElement), port: { ...W, r: W.l + w.clientWidth, b: W.t + w.clientHeight }, rings: [${TD(a)}, ${TD(b)}].map((e) => e.querySelector('.dlv-sel')?.dataset.ring ?? '') }; })()`);
+  const f = await p.run(FRAME);
+  const img = await picture(p, f);
+  const inside = (side) => rings[side === "top" || side === "left" ? 0 : 1].split(" ").includes(`i${side[0]}`);
+  // A cell's box ends past the line it draws at its right and its foot: the line's inner side.
+  const edge = { top: A.t, left: A.l, right: B.r - 1, bottom: B.b - 1 };
+  const bad = [];
+  // The picture's pixel a page px falls in (`picture`'s own clip).
+  const [x0, y0] = [Math.floor(f.x + 0.01), Math.floor(f.y + 0.01)];
+  const at1 = (x, y) => img.rgb(Math.floor((x - x0) * img.k + 1e-6), Math.floor((y - y0) * img.k + 1e-6));
+  for (const side of sides) {
+    const down = side === "left" || side === "right", sign = side === "top" || side === "left" ? 1 : -1;
+    const seen = down ? edge[side] > port.l && edge[side] < port.r - 4 : edge[side] > port.t && edge[side] < port.b - 4;
+    if (!seen) continue;
+    const [from, to] = down ? [A.t + 4, Math.min(B.b - 12, port.b - 4)] : [A.l + 4, Math.min(B.r - 12, port.r - 4)];
+    const off = inside(side) ? 0 : -1;
+    for (const [what, ink, depths] of [["accent", ACCENT, [off + 0.5, off + 1.5]], ["white", WHITE, [off + 2.5]]])
+      for (const d of depths) {
+        const gone = [];
+        for (let v = from; v < to; v += 1 / img.k) {
+          if ((down ? [on.t, on.b] : [on.l, on.r]).some((e) => Math.abs(v - e) < 4)) continue;
+          const c = down ? at1(edge[side] + sign * d, v) : at1(v, edge[side] + sign * d);
+          if (apart(c, ink) > 16) gone.push(`${Math.round(v)}:${hex(c)}`);
+        }
+        if (gone.length) bad.push(`${side} ${what} ${d}px in: ${gone.length} missing, ${gone.slice(0, 4).join(" ")}`);
+      }
+  }
+  assert.deepEqual(bad, [], `${at}: one ring from ${a} to ${b} (${rings.join(" | ")})`);
+}
+/** The cells carrying a part of the ring, and which: `r:c` to its sides. */
+const ringMap = (p) => p.run(`Object.fromEntries([...${WRAP}.querySelectorAll('td>.dlv-sel')].map((e) => [e.parentElement.dataset.cell, e.dataset.ring]))`);
 /** How wide (page px) the file's border is drawn on each side of a cell, both cells' halves of it, half way along. */
 async function borderWidths(p, rc) {
   const b = await cellBox(p, rc);
@@ -348,6 +395,12 @@ const lum = (c) => c.map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055
 const ratio = (a, b) => (Math.max(lum(a), lum(b)) + 0.05) / (Math.min(lum(a), lum(b)) + 0.05);
 const shot = async (p, name) => {
   if (SHOTS) await p.page.screenshot({ path: join(SHOTS, `${name}.png`) });
+};
+/** The cells from `a` to `b` alone, close up. */
+const near = async (p, name, a, b) => {
+  const [A, B, f] = [await cellBox(p, a), await cellBox(p, b), await p.run(FRAME)];
+  const [x, y] = [Math.max(Math.floor(f.x), Math.floor(A.x)), Math.max(Math.floor(f.y), Math.floor(A.y))];
+  await p.page.screenshot({ path: join(SHOTS, `${name}-close.png`), clip: { x, y, width: Math.min(f.right, B.right) - x, height: Math.min(f.bottom, B.bottom) - y } });
 };
 /** The heads' corner alone, to be looked at pixel by pixel. */
 const closeUp = async (p, name) => {
@@ -435,9 +488,11 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     for (const [side, v] of Object.entries(shared)) assert.ok(Math.abs(v - 2) < 0.02, `${at}: E7's medium ${side} border is ${v}px: ${J(shared)}`);
     for (const rc of ["4:2", "6:4"]) {
       await press(p, rc);
-      const b = await cellBox(p, rc);
-      assert.deepEqual([b.borders, b.offset, b.width], [true, -3, 1], `${at} ${rc} picked: ${J(b)}`);
-      allSides(await ringSides(p, rc, ACCENT), 1, `${at} ${rc} picked`);
+      assert.deepEqual(await ringMap(p), { [rc]: "t it r ir b ib l il at one" }, `${at} ${rc} picked`);
+      allSides(await ringSides(p, rc, ACCENT), 2, `${at} ${rc} picked`);
+      await wholeRing(p, rc, rc, `${at} ${rc} picked`);
+      // The thin border round it still there, outside the ring.
+      if (rc === "4:2") for (const [side, v] of Object.entries(await borderWidths(p, rc))) assert.ok(v >= 1 - 0.02, `${at} ${rc}: its own ${side} border in sight, ${v}px`);
     }
     await p.page.keyboard.press("F2");
     await p.until(`!!${TD("6:4")}.querySelector('input.dlv-cell-input')`, 8000);
@@ -457,10 +512,73 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
     await press(p, range[0]);
     await press(p, range.at(-1), true);
     assert.equal(await p.run(`${J(range)}.every((rc) => ${WRAP}.querySelector('td[data-cell="' + rc + '"]').getAttribute('aria-selected') === 'true')`), true, `${at}: the range picked`);
+    await wholeRing(p, range[0], range.at(-1), `${at} the range`);
+    const [first, last] = [range[0], range.at(-1)].map((rc) => rc.split(":").map(Number));
+    const edges = range.filter((rc) => ((r, c) => r === first[0] || r === last[0] || c === first[1] || c === last[1])(...rc.split(":").map(Number)));
+    assert.deepEqual(Object.keys(await ringMap(p)).sort(), edges.sort(), `${at}: a ring round the range, none in it`);
     for (const rc of look) {
-      allSides(await ringSides(p, rc, ACCENT), 1, `${at} ${rc} in a range`);
       const now = await ground(p, rc);
       assert.ok(apart(now, rest[rc]) >= 16, `${at} ${rc}: tinted in a range: ${hex(rest[rc])} > ${hex(now)}`);
+    }
+  });
+
+  on("the ring reads on a strong fill: a white line inside it, round one cell and round a range, the active cell ringed too", async (p, at) => {
+    await p.open("bordered");
+    for (const rc of ["16:2", "15:1"]) {
+      await press(p, rc);
+      await wholeRing(p, rc, rc, `${at} ${rc} on ${STRONG}`);
+      const white = await ringSides(p, rc, WHITE);
+      allSides(white, 1, `${at} ${rc}: white inside the accent on ${STRONG}`);
+    }
+    await press(p, "18:3", true);
+    await wholeRing(p, "15:1", "18:3", `${at} B16:D19`);
+    // The active cell's own thinner ring, on the sides the range goes on past.
+    const map = await ringMap(p);
+    assert.equal(map["15:1"], "t it l il at", J(map));
+    assert.equal(map["16:2"], undefined, "a cell inside has none");
+    const at1 = await ringSides(p, "15:1", WHITE);
+    for (const side of ["right", "bottom"]) assert.ok(at1[side] >= at1.k * 0.99, `${at}: the active cell's ${side}, white on ${STRONG}: ${J(at1)}`);
+  });
+
+  on("the ring goes round merged cells and frozen panes whole, at rest and scrolled, and round a Cut or Copy its dashes show", async (p, at) => {
+    await p.open("merged");
+    await press(p, "9:1");
+    assert.deepEqual(await ringMap(p), { "9:1": "t r b l at one" }, "a merge picked is one cell");
+    await wholeRing(p, "9:1", "9:1", `${at} a merge`);
+    // B9:C16: C14:C16 reaches its foot from three rows up.
+    await press(p, "8:1");
+    await press(p, "15:1", true);
+    await p.until(`!!${TD("13:2")} && ${TD("13:2")}.getAttribute('aria-selected') === 'true'`, 8000);
+    await settle(p);
+    const map = await ringMap(p);
+    assert.equal(map["13:2"], "r b", `${at}: the merge carries the range's foot and side: ${J(map)}`);
+    assert.equal(map["15:1"], "b l", J(map));
+    await wholeRing(p, "8:1", "13:2", `${at} B9:C16`);
+
+    await p.open("held");
+    await press(p, "0:0");
+    await press(p, "4:3", true);
+    await wholeRing(p, "0:0", "4:3", `${at} across the panes`);
+    // Scrolled, the panes keep their part of it: A1's own corner, and rows 1 and 2 down column A.
+    await scrollTo(p, 37, 31);
+    await wholeRing(p, "0:0", "1:0", `${at} across the panes, scrolled`, ["top", "left"]);
+    // The medium border B2 shares with C2 across the panes' edge: one 2px line.
+    await scrollTo(p, 0, 0);
+    await press(p, "8:3");
+    await scrollTo(p, 0, 0);
+    const shared = await borderWidths(p, "1:1");
+    assert.ok(Math.abs(shared.right - 2) < 0.02, `${at}: B2's medium border, shared with C2: ${J(shared)}`);
+
+    // Copied: white under the dashes on every side, the accent in them.
+    await press(p, "20:2");
+    await p.page.keyboard.press("ControlOrMeta+c");
+    await p.until(`!!${TD("20:2")}.dataset.clip`, 8000);
+    await settle(p);
+    for (const ink of [WHITE, ACCENT]) {
+      const f = await p.run(FRAME), b = await cellBox(p, "20:2"), img = await picture(p, f);
+      let n = 0;
+      for (let x = b.x + 6; x < b.right - 12; x += 1 / img.k) if (apart(img.rgb(...img.px(x, b.y + 0.5)), ink) <= 40) n++;
+      assert.ok(n >= 6, `${at}: ${hex(ink)} along the top of a copied cell on ${STRONG}: ${n}px`);
     }
   });
 
@@ -549,6 +667,19 @@ describe("a spreadsheet's grid, drawn", { skip: !PW_DIR && "PLAYWRIGHT_DIR is no
       await press(p, "4:2");
       await press(p, view.width < 600 ? "11:4" : "11:6", true);
       await shot(p, name("bordered-range"));
+      await press(p, "15:1");
+      await shot(p, name("strong-one"));
+      await press(p, "18:3", true);
+      await shot(p, name("strong-range"));
+      await near(p, name("strong-range"), "14:0", "19:4");
+      await p.open("held");
+      await press(p, "0:0");
+      await press(p, "4:3", true);
+      await shot(p, name("panes-range"));
+      await near(p, name("panes-range"), "0:0", "5:3");
+      await scrollTo(p, 37, 31);
+      await shot(p, name("panes-range-scrolled"));
+      await p.open("bordered");
       // A figure's note and a word's, among medium borders; each cell and its neighbours close up.
       for (const [rc, what] of [["6:4", "noted"], ["7:5", "noted-word"]]) {
         await p.run(`(${TD(rc)}.querySelector('.dlv-marker').click(), true)`);
