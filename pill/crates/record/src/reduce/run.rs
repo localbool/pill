@@ -15,9 +15,14 @@ use crate::said;
 
 // ------------------------------------------------------------------ threads
 
+/// What [`takes_turns`] says of a thread that takes none, and
+/// `registry::peer_refusal` of one asked.
+pub(crate) const THREAD_ARCHIVED: &str = "the thread is archived";
+pub(crate) const ITS_PROJECT_ARCHIVED: &str = "its project is archived";
+
 fn live(thread: &Thread) -> R<()> {
     if thread.state == ThreadState::Archived {
-        return conflict("the thread is archived");
+        return conflict(THREAD_ARCHIVED);
     }
     Ok(())
 }
@@ -32,7 +37,7 @@ fn live(thread: &Thread) -> R<()> {
 fn takes_turns(ctx: &Ctx, thread: &Thread) -> R<()> {
     live(thread)?;
     if hub::project_archived(ctx, thread)? {
-        return conflict("its project is archived");
+        return conflict(ITS_PROJECT_ARCHIVED);
     }
     Ok(())
 }
@@ -40,7 +45,7 @@ fn takes_turns(ctx: &Ctx, thread: &Thread) -> R<()> {
 /// What a workspace routine's run (the owner's own included), or a thread
 /// under one, is told when it writes straight into the owner's assistant
 /// thread: what it found goes to him by agent-to-agent alone.
-const WORKSPACE_ROUTINE_A2A_ONLY: &str =
+pub(crate) const WORKSPACE_ROUTINE_A2A_ONLY: &str =
     "a workspace routine's run hands the owner's assistant what it found with assistant_a2a_send (leave `to` out), never a message written into its thread nor any act on it";
 
 /// A workspace routine's run, or a thread under one
@@ -11679,7 +11684,7 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
     let Some(mut row) = ctx.get::<Thread>(a.thread.as_str())? else { return not_there() };
     // A conversation of the assistant's hive mind sees its circle's
     // (Assistant Hive Mind S2), to ask it only where both share it
-    // (`assistant::hive_peers`, below).
+    // (`assistant::hive_peers`, in `peer_refusal` below).
     let sees = match asker.contact_conversation() {
         true => sees_thread(&super::reach::reaching(ctx, &asker)?, &super::reach::reaching(ctx, &row)?) && !super::assistant::holds_from_reading(ctx.conn, &asker.id, &row)?,
         false => peer_sees(ctx, &asker, &row)?,
@@ -11687,49 +11692,11 @@ pub(crate) fn thread_ask_peer(ctx: &mut Ctx, a: &ThreadAskPeer) -> R<Output> {
     if !sees {
         return not_there();
     }
-    // A workspace routine's run that sees the owner's assistant thread (a
-    // run of his own routine) asks it nothing: it hands over what it found.
-    routine_kept_from_assistant(ctx, &asker, &row)?;
-    takes_turns(ctx, &row)?;
-    // Any thread of the workspace, in any project. A project's threads that
-    // are not its Hive ask its Hive with an ask; a peer Hive thread of the
-    // same project, another project's thread that writes (its Hive or a
-    // worker), or the owner's thread outside projects, asks it directly
-    // (internal coordination, never through the owner's assistant or Inbox).
-    if let Some(project) = &row.project {
-        let project: Project = ctx.need(project.as_str())?;
-        if may::hive(ctx, &project, &row)? {
-            if asker.project.as_ref() == Some(&project.id) && !may::hive(ctx, &project, &asker)? {
-                return not_allowed("a question for Hive is an ask: use ask.raise");
-            }
-            if row.origin.is_hidden_hub() {
-                return not_allowed(
-                    "a check-in thread does not answer peer questions; ask a discussion thread or open one with discussion_create",
-                );
-            }
-            // Any thread of another project it sees (its Hive or a
-            // worker, HM-10), or the owner's thread outside projects; never
-            // a contact's conversation, nor a thread that only reads
-            // (wherever it is, as `discussion_create` has it), which flags
-            // what it found to its own Hive.
-            let may_ask = !asker.contact_conversation() && !super::ask::reads_only(ctx, &asker.id)?;
-            if !may_ask {
-                return not_allowed(
-                    "only another project's thread that writes, or the owner's thread outside projects, asks a project's Hive directly; ask your own Hive with ask.raise",
-                );
-            }
-        }
-    }
-    // A contact's conversation answers its contact: it asks and is asked
-    // only by a thread of the live hive mind it shares, each seeing the
-    // other (Assistant Hive Mind S2: the owner's own thread, or another
-    // contact's conversation in its circle), never by work.
-    if (row.contact_conversation() || asker.contact_conversation()) && !super::assistant::hive_peers(ctx.conn, &asker, &row)? {
-        return not_allowed(if row.contact_conversation() {
-            "a contact's conversation answers peer questions only from the threads of the hive mind it shares"
-        } else {
-            "a contact's conversation asks peer questions only of the threads of the hive mind it shares"
-        });
+    // Who asks whom, as the index's `can_ask_peer` offers it.
+    let mut cache = crate::registry::RowCache::default();
+    let by = crate::registry::PeerAsker::of(ctx.conn, &mut cache, &asker)?;
+    if let Some(refused) = crate::registry::peer_refusal(ctx.conn, &mut cache, Some(&by), &row, || super::assistant::hive_peers(ctx.conn, &asker, &row))? {
+        return no(refused);
     }
     // The blocking question this turn asked `row` in these words (spaces
     // around them aside), still open there.
