@@ -1607,7 +1607,7 @@ test("Settings ends a row one way: marks on the column's edge, a group's values 
   assert.match(s2, /\n\.us-row-go > \.ic > use \{\s*translate: calc\(var\(--u-tap\) \/ 2 - 2\.4px\);/);
   assert.match(s2, /\.us-row\.us-press > \.us-row-go:is\(:hover, :active\):not\(:disabled\) \{\s*background: none;/);
   // A plain value in a group that has a chevron ends on the same line.
-  assert.match(s2, /\.us-row:not\(\.us-press\) > \.us-row-e:has\(> \.us-row-v:last-child\) \{\s*margin-inline-end: var\(--u-row-mark\);/);
+  assert.match(s2, /\.us-row:not\(\.us-press\) > \.us-row-e:has\(> :is\(\.us-row-v, code, \.um-int-tool\):last-child\) \{\s*margin-inline-end: var\(--u-row-mark\);/);
   // No sheet stands a chevron in from the edge again, but in the one pill that has its own (a long choice's).
   const inset = (f) => [...source(f).replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]*)\{[^{}]*margin-inline(?:-end)?:[^;}]*\b11px/g)].map((m) => m[1].trim());
   for (const f of ["design/settings2.css", "design/settings-next.css", "design/settings-surfaces.css", "design/places2.css", "design/vault.css"]) assert.deepEqual(inset(f), [], f);
