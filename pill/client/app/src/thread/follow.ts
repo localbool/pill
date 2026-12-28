@@ -17,6 +17,8 @@ const COVER = 72;
 const CLEAR = 48;
 /** How long after its turns are first in a thread is still opening (held at its end whatever the layout does). */
 export const OPEN_MS = 1000;
+/** The least of that left once the whole of its window is in, where its newest turns came a moment before the rest (`Window.hydrating`). */
+export const OPEN_WHOLE_MS = 500;
 /** The longest a thread is opening, its turns in or not (a window that never comes). */
 export const OPEN_MAX_MS = 8000;
 /** How many frames a fling's scroll down stays the reader's after the last one, however long those frames take. */

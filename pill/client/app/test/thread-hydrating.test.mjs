@@ -14,6 +14,7 @@ import ts from "typescript";
 import { SYNC_FRAMES, load } from "./ts.mjs";
 
 const { autoMore, newPager } = await load("thread/autoMore");
+const { OPEN_MS, OPEN_WHOLE_MS } = await load("thread/follow");
 const B = await load("thread/blocks", SYNC_FRAMES);
 const THREAD = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/thread/Thread.tsx"), "utf8");
 
@@ -92,9 +93,42 @@ test("\"Loading earlier…\" is said of neither window, only of older pieces ask
   assert.deepEqual([says(first), says(whole), says({ ...whole, loading: true })], [false, false, true]);
 });
 
-test("a run looked for by its address, the hub's first page and the thread's opening wait for the whole window", () => {
+test("a run looked for by its address and the hub's first page wait for the whole window", () => {
   const look = (w) => taken("const runLook = createMemo(", "\n  }", { window: () => w, runParam: () => "r", addressed: () => true, runNow: () => null })();
   assert.deepEqual([look(first), look(whole), look({ ...whole, more: false })], ["", "more:20", "none"]);
   assert.match(THREAD, /const wanted = painted\(\) && !parked\(\) && messageable\(\) && startUnloaded\(w\) && !w!\.hydrating && status\(\)\?\.line !== "offline";/);
-  assert.match(THREAD, /\(\) => !!window\(\) && !window\(\)\?\.loading && !window\(\)\?\.hydrating,\n\s*\(ready\) => \{\n\s*if \(ready\) follow\.opened\(OPEN_MS\);/);
+});
+
+test("a thread opens OPEN_MS after its first turns, the whole window in by then, and no sooner than OPEN_WHOLE_MS after it", () => {
+  /** When (ms) the thread has opened, its window told as `[at, window]`. */
+  const opensAt = (told) => {
+    let at = 0;
+    const opened = [];
+    let read, then;
+    let w;
+    // One block, so what it keeps between two windows (`turnsIn`) is kept here too.
+    const code = THREAD.slice(THREAD.indexOf("  let turnsIn: number | undefined;"));
+    const js = ts.transpileModule(code.slice(0, code.indexOf("\n  );\n") + 6), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    new Function("window", "createEffect", "follow", "performance", "OPEN_MS", "OPEN_WHOLE_MS", js)(
+      () => w,
+      (a, b) => ((read = a), (then = b)),
+      { opened: (ms) => opened.push(at + ms) },
+      { now: () => at },
+      OPEN_MS,
+      OPEN_WHOLE_MS,
+    );
+    let was;
+    for (const [when, window] of told) {
+      (at = when), (w = window);
+      const has = read();
+      if (has !== was) then((was = has));
+    }
+    return opened;
+  };
+  const loading = { ...whole, loading: true };
+  assert.deepEqual(opensAt([[0, undefined], [100, whole]]), [1100], "come whole: from then");
+  assert.deepEqual(opensAt([[0, undefined], [100, first]]), [], "never before the whole of it is in");
+  assert.deepEqual(opensAt([[0, undefined], [100, first], [400, whole]]), [1100], "from its first turns, not from the whole");
+  assert.deepEqual(opensAt([[0, undefined], [100, first], [900, whole]]), [1400], "a moment is left once the whole is in, however late");
+  assert.deepEqual(opensAt([[0, whole], [5000, loading], [5200, whole]]), [1000, 6200], "loaded anew, it is counted anew");
 });

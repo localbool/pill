@@ -222,7 +222,7 @@ import "../design/thread-unified.css";
 import "./discussions.css";
 import { turnEstimator } from "./turnHeight";
 import { BETWEEN, useVirtual } from "./virtual";
-import { OPEN_MS, createThreadFollow } from "./follow";
+import { OPEN_MS, OPEN_WHOLE_MS, createThreadFollow } from "./follow";
 import { leaveOver, watchOver } from "./turnOver";
 import { BREATH, IDLE, approach as anchorApproach, awaits as anchorAwaits, holds, live as anchorLive, measure as anchorMeasure, pendingN, pickPrompt, release as anchorRelease, send as anchorSend, unanswered as anchorUnanswered, unheldAt } from "./promptAnchor";
 import type { PromptAnchor, SentUnheld } from "./promptAnchor";
@@ -4247,10 +4247,15 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     },
   });
   const { own, follows, tall, endNow, toEnd } = follow;
+  // It opens in OPEN_MS from its first turns, however long the rest of its window is behind them: counted from the whole of
+  // it, a scroll no hand made (find in the page, a screen reader) was put back at the end for that much longer.
+  let turnsIn: number | undefined;
   createEffect(
-    () => !!window() && !window()?.loading && !window()?.hydrating,
-    (ready) => {
-      if (ready) follow.opened(OPEN_MS);
+    () => (!window() || window()?.loading ? "none" : window()?.hydrating ? "newest" : "whole"),
+    (has) => {
+      if (has === "none") return void (turnsIn = undefined);
+      turnsIn ??= performance.now();
+      if (has === "whole") follow.opened(Math.max(OPEN_WHOLE_MS, OPEN_MS - (performance.now() - turnsIn)));
     },
   );
   // Only the turns near the screen are drawn (a thread can hold thousands).
