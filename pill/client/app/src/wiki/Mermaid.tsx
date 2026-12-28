@@ -242,6 +242,8 @@ function palette(at: HTMLElement, dark: boolean) {
   const surf = read("--wk-dia-surf, var(--u-panel, var(--panel))", dark ? "#1d1e1b" : "#e7e7e2");
   const fill = read("--wk-dia-fill, var(--u-control, var(--control))", dark ? "#2a2b27" : "#deded9");
   const line = read("--line", dark ? "#3a3b37" : "#d9d8d2");
+  // A chart's series, in the app's own order (`design/canvas.css`): Mermaid's are creams that hardly show on the panel.
+  const series = (dark ? ["#3987e5", "#ec4c22", "#1baf7a", "#bb7f00", "#7d6ae6", "#d2648f"] : ["#2a78d6", "#e0461a", "#14966a", "#a87200", "#6250d6", "#c05289"]).map((hex, i) => read(`--s${i}`, hex));
   probe.remove();
   return {
     background: surf,
@@ -267,6 +269,11 @@ function palette(at: HTMLElement, dark: boolean) {
     signalTextColor: text,
     labelBoxBkgColor: fill,
     labelTextColor: text,
+    // An entity's rows, by turns.
+    rowOdd: surf,
+    rowEven: fill,
+    plotColorArray: series,
+    seriesColorArray: series,
     darkMode: dark,
   };
 }
