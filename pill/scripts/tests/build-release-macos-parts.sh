@@ -14,6 +14,11 @@
 #     than its programs (a link, a device, a name that leads out), or that
 #     GNU tar and Python read differently, stops the join before it is
 #     unpacked, and so does a program missing from it;
+#   - with a Developer ID, every program and library outside PillNode.app is
+#     signed with it in all three tarballs, the Isolated VM's helpers and
+#     libkrun too, hardened, timestamped, with their own entitlements; and
+#     check-macos-signatures.sh stops a build whose packed tarball holds one
+#     that is not;
 #   - the values and knobs that are refused.
 #
 #   bash pill/scripts/tests/build-release-macos-parts.sh
@@ -62,14 +67,18 @@ chmod 755 "$1"
 FAKE
 cat >"$fake/codesign" <<'FAKE'
 #!/bin/bash
-mode="" id="" f=""
+mode="" id="" f="" identity="" runtime=0 stamp=0 ents=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --sign) mode=sign; shift ;;
+    --sign) mode=sign; identity="$2"; shift ;;
     --verify) mode=verify ;;
-    -dv) mode=show ;;
+    -dv | -dvv) mode=show ;;
+    -d) mode=ents ;;
     --identifier) id="$2"; shift ;;
-    --entitlements | --options) shift ;;
+    --entitlements) ents="$2"; shift ;;
+    --options) [ "$2" != runtime ] || runtime=1; shift ;;
+    --timestamp) stamp=1 ;;
+    -a | --keychain) shift ;;
     -*) ;;
     *) f="$1" ;;
   esac
@@ -80,19 +89,40 @@ p="$f"; [ ! -d "$f" ] || p="$f/Contents/MacOS/pill-node"
 body() { LC_ALL=C sed '/^@sig /d' "$p"; }
 case "$mode" in
   sign)
-    { body; echo "@sig id=${id:-$(basename "$f")} sum=$(body | cksum)"; } >"$p.signed"
+    keys=""
+    [ -z "$ents" ] || keys="$(grep -o '<key>[^<]*</key>' "$ents" | tr -d '\n')"
+    { body; echo "@sig id=${id:-$(basename "$f")} runtime=$runtime stamp=$stamp ents=$keys identity=$identity sum=$(body | cksum)"; } >"$p.signed"
     cat "$p.signed" >"$p"; rm -f "$p.signed"
     if [ -d "$f" ]; then
       mkdir -p "$f/Contents/_CodeSignature"
       (cd "$f/Contents" && find . -type f ! -path './_CodeSignature/*' -exec cksum {} + | LC_ALL=C sort -k3) >"$f/Contents/_CodeSignature/CodeResources"
     fi ;;
   verify) grep -qa "^@sig .*sum=$(body | cksum)\$" "$p" ;;
-  show) echo "Identifier=$(LC_ALL=C sed -n 's/^@sig id=\([^ ]*\) .*/\1/p' "$p")" >&2 ;;
+  show)
+    sig="$(LC_ALL=C sed -n 's/^@sig //p' "$p")"
+    [ -n "$sig" ] || { echo "$f: code object is not signed at all" >&2; exit 1; }
+    who="${sig#* identity=}"; who="${who% sum=*}"
+    flags="0x0(none)"
+    case "$sig" in *" runtime=1 "*) flags="0x10000(runtime)" ;; esac
+    {
+      echo "Identifier=$(sed 's/^id=\([^ ]*\) .*/\1/' <<<"$sig")"
+      echo "CodeDirectory v=20500 size=1234 flags=$flags hashes=30+7 location=embedded"
+      if [ "$who" = - ]; then printf 'Signature=adhoc\nTeamIdentifier=not set\n'; else
+        printf 'Authority=%s\nAuthority=Developer ID Certification Authority\n' "$who"
+        case "$sig" in *" stamp=1 "*) echo "Timestamp=Dec 23, 2026 at 10:00:00" ;; esac
+        echo "TeamIdentifier=$(sed -n 's/.*(\([A-Z0-9]*\))$/\1/p' <<<"$who")"
+      fi
+    } >&2 ;;
+  ents) LC_ALL=C sed -n 's/^@sig .* ents=\(.*\) identity=.*/\1/p' "$p" ;;
 esac
 FAKE
 # The two halves, in the order given, without their signatures (lipo drops them).
 cat >"$fake/lipo" <<'FAKE'
 #!/bin/bash
+if [ "$1 $#" = "-archs 2" ]; then
+  if [ "$(od -An -tx1 -N4 "$2" | tr -d ' \n')" = cafebabe ]; then echo "x86_64 arm64"; else echo arm64; fi
+  exit 0
+fi
 [ "$1 $2 $#" = "-create -output 5" ] && [ -x "$4" ] && [ -x "$5" ] || exit 1
 echo "lipo $(basename "$3")" >>"$CALLS"
 { printf '\312\376\272\276\000\000\000\002\n'; LC_ALL=C sed '/^@sig /d' "$4"; LC_ALL=C sed '/^@sig /d' "$5"; } >"$3"
@@ -124,7 +154,8 @@ checkout() { # <dir>: a stand-in checkout; its fixed link is this test's own
   local p="$1/pill"
   mkdir -p "$p/scripts" "$p/desktop" "$p/crates/node/vm/krun" "$p/crates/node/vm/darwin" "$p/crates/node/vm/net"
   (cd "$repo" && "$gtar" -cf - LICENSE NOTICE THIRD_PARTY_NOTICES.md pill/README.md pill/packaging pill/plugins pill/desktop/icons) | "$gtar" -xf - -C "$1"
-  for f in package.sh make-macos-node-app.sh macos-sign.sh check-macos-app.sh; do cp "$here/$f" "$p/scripts/"; done
+  for f in package.sh make-macos-node-app.sh macos-sign.sh check-macos-app.sh check-macos-signatures.sh; do cp "$here/$f" "$p/scripts/"; done
+  for f in pill-node.entitlements vm/krun/pill-vm-krun.entitlements vm/darwin/pill-vm-darwin.entitlements; do cp "$here/../crates/node/$f" "$p/crates/node/$f"; done
   sed "s#/tmp/pill-release-src#$tmp/link#" "$here/build-release.sh" >"$p/scripts/build-release.sh"
   cat >"$p/scripts/sync-cua-driver.sh" <<'FAKE'
 while [ "$#" -gt 0 ]; do case "$1" in --target) t="$2"; shift ;; --out-dir) o="$2"; shift ;; esac; shift; done
@@ -203,6 +234,63 @@ printf 'x\n' >>"$tmp/edit/bin/x86_64/pill-gateway"
 retar "$tmp/parts-changed" x86_64 bin/x86_64
 exits "a part with one byte more" 0 join -- --parts "$tmp/parts-changed" "$version" macos "$tmp/app" "$tmp/o-changed"
 if cmp -s "$tmp/o-whole/dist/pill-v$version-macos-universal.tar.gz" "$tmp/o-changed/dist/pill-v$version-macos-universal.tar.gz"; then bad "  ... is another tarball"; else ok "  ... is another tarball"; fi
+
+# ------------------------------------------------- with a Developer ID
+devid="Developer ID Application: Example Corp (EXAMPLETE1)"
+signed=(PILL_MACOS_SIGN_IDENTITY="$devid" PILL_MACOS_SIGN_TIMESTAMP=1)
+sig_of() { LC_ALL=C sed -n 's/^@sig \(.*\) sum=.*/\1/p' "$1"; }
+vm=(pill-vm-net pill-vm-darwin pill-vm-krun lib/libkrun.1.dylib)
+exits "ad hoc, --vm-helpers signs nothing again" 0 env -u PILL_MACOS_SIGN_IDENTITY -u PILL_VM_SIGN_IDENTITY PATH="$fake:$PATH" "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-whole/bin/aarch64"
+is "  ... each as its build left it" "$(for f in "${vm[@]}"; do sig_of "$tmp/o-whole/bin/aarch64/$f"; done | sed 's/^id=[^ ]* //' | sort -u)" "runtime=0 stamp=0 ents= identity=-"
+exits "with a Developer ID in PILL_MACOS_SIGN_IDENTITY alone" 0 br whole "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-devid"
+cp "$tmp/out" "$tmp/devid.out"
+for a in aarch64 x86_64 universal; do
+  t="pill-v$version-macos-$a"
+  has "  ... $a: read back from its tarball" "$tmp/devid.out" "check-macos-signatures.sh: $t: "
+  mkdir -p "$tmp/un-devid"
+  "$gtar" -xpzf "$tmp/o-devid/dist/$t.tar.gz" -C "$tmp/un-devid"
+  for f in "${vm[@]}"; do
+    case "$a $f" in "x86_64 pill-vm-krun" | "x86_64 lib/"*) continue ;; esac
+    case "$f" in
+      pill-vm-krun) want="id=dev.pill.vm-krun runtime=1 stamp=1 ents=<key>com.apple.security.hypervisor</key>" ;;
+      pill-vm-darwin) want="id=dev.pill.vm-darwin runtime=1 stamp=1 ents=<key>com.apple.security.virtualization</key>" ;;
+      pill-vm-net) want="id=dev.pill.vm-net runtime=1 stamp=1 ents=" ;;
+      *) want="id=libkrun.1.dylib runtime=1 stamp=1 ents=" ;;
+    esac
+    is "  ... $a: $f, loose" "$(sig_of "$tmp/un-devid/$t/$f")" "$want identity=$devid"
+  done
+done
+exits "  ... PILL_VM_SIGN_TIMESTAMP=none leaves the timestamp out" 0 env PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$devid" PILL_VM_SIGN_TIMESTAMP=none "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/x86_64"
+is "  ... and that alone" "$(sig_of "$tmp/o-devid/bin/x86_64/pill-vm-net")" "id=dev.pill.vm-net runtime=1 stamp=0 ents= identity=$devid"
+exits "  ... PILL_VM_SIGN_IDENTITY names another" 0 env PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$devid" PILL_VM_SIGN_IDENTITY="Developer ID Application: Other (OTHERTEAM9)" "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/x86_64"
+is "  ... taken" "$(sig_of "$tmp/o-devid/bin/x86_64/pill-vm-net")" "id=dev.pill.vm-net runtime=1 stamp=1 ents= identity=Developer ID Application: Other (OTHERTEAM9)"
+exits "  ... never PILL_MACOS_SIGN_ENTITLEMENTS' plist" 0 env PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$devid" PILL_MACOS_SIGN_ENTITLEMENTS=none "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/x86_64"
+is "  ... but its own" "$(sig_of "$tmp/o-devid/bin/x86_64/pill-vm-darwin")" "id=dev.pill.vm-darwin runtime=1 stamp=1 ents=<key>com.apple.security.virtualization</key> identity=$devid"
+exits "the VM's helpers left ad hoc beside a Developer ID stop the build" 1 br whole "${secrets[@]}" "${signed[@]}" PILL_VM_SIGN_IDENTITY=- -- "$version" macos "$tmp/app" "$tmp/o-loose"
+for f in "${vm[@]}"; do has "  ... naming $f" "$tmp/err" "pill-v$version-macos-aarch64: $f is ad hoc signed, and PillNode.app is not"; done
+
+# The check alone, on a tarball with one program changed.
+checked() { # <name> <arch> <text> <command given the tarball's folder>...
+  local name="$1" t="pill-v$version-macos-$2" text="$3"; shift 3
+  rm -rf "$tmp/one"; mkdir -p "$tmp/one"
+  "$gtar" -xpzf "$tmp/o-devid/dist/$t.tar.gz" -C "$tmp/one"
+  (cd "$tmp/one/$t" && PATH="$fake:$PATH" "$@")
+  "$gtar" -C "$tmp/one" -czf "$tmp/one/$t.tar.gz" "$t"
+  exits "check-macos-signatures.sh: $name" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" "$tmp/one/$t.tar.gz"
+  has "  ... saying why" "$tmp/err" "$t: $text"
+}
+ent="$here/../crates/node/vm/krun/pill-vm-krun.entitlements"
+checked "ad hoc" x86_64 "pill-vm-net is ad hoc signed" codesign --sign - pill-vm-net
+checked "ad hoc in a universal one, each arch" universal "pill-vm-darwin (arm64) is ad hoc signed" codesign --sign - pill-vm-darwin
+checked "another team's" aarch64 "lib/libkrun.1.dylib is not signed as PillNode.app is" codesign --options runtime --timestamp --sign "Developer ID Application: Other (OTHERTEAM9)" lib/libkrun.1.dylib
+checked "no hardened runtime" aarch64 "pill-vm-krun has no hardened runtime" codesign --timestamp --entitlements "$ent" --sign "$devid" pill-vm-krun
+checked "no secure timestamp" aarch64 "pill-vm-krun has no secure timestamp" codesign --options runtime --entitlements "$ent" --sign "$devid" pill-vm-krun
+checked "no entitlement" aarch64 "pill-vm-krun is missing the entitlement com.apple.security.hypervisor" codesign --options runtime --timestamp --sign "$devid" pill-vm-krun
+checked "changed since it was signed" aarch64 "pill-vm-net does not verify" sh -c 'printf "x\n" >>pill-vm-net'
+checked "a program of no name it knows" aarch64 "plugins/new-helper does not verify" macho plugins/new-helper "a new helper"
+checked "no PillNode.app" aarch64 "has no PillNode.app" rm -rf PillNode.app
+exits "check-macos-signatures.sh: an ad hoc build's tarball" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" "$tmp/o-whole/dist/pill-v$version-macos-aarch64.tar.gz"
+has "  ... saying why" "$tmp/err" "PillNode.app is not signed with a Developer ID"
 
 # ------------------------------------------------ what stops the join
 refused() { # <name> <parts> <text>

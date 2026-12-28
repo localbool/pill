@@ -131,7 +131,10 @@
 #                         with PILL_MACOS_SIGN_IDENTITY set is signed so even
 #                         without it. Either way build-release.sh is given
 #                         PILL_MACOS_SIGN_IDENTITY and PILL_MACOS_SIGN_TIMESTAMP=1
-#                         (a secure timestamp, as notarization needs), so the
+#                         (a secure timestamp, as notarization needs), and
+#                         signs the Isolated VM's helpers and libkrun with it
+#                         too, and checks that no program it packed is left
+#                         ad hoc (check-macos-signatures.sh), so the
 #                         node's app keeps its permissions from one Redpill
 #                         release to the next (a node signed by a team takes
 #                         only a release its signature requirement accepts).

@@ -64,9 +64,20 @@
 # own entitlements); ad hoc they keep what their builds gave them, and only
 # one that came unsigned is signed. Ends with codesign --verify --strict
 # --deep.
+#
+#   pill/scripts/macos-sign.sh --vm-helpers <folder>
+#
+# signs the Isolated VM's programs that are loose in a folder, outside any
+# app (<folder>/pill-vm-net, pill-vm-darwin, pill-vm-krun, and the libkrun it
+# loads, <folder>/lib/libkrun.1.dylib; one that is not there is passed over),
+# each program with its own entitlements. The identity is
+# PILL_VM_SIGN_IDENTITY, else PILL_MACOS_SIGN_IDENTITY, with the hardened
+# runtime and a secure timestamp (PILL_VM_SIGN_TIMESTAMP=none leaves it out,
+# offline). Ad hoc, each keeps what its build gave it, the same bytes on
+# every build.
 set -euo pipefail
 
-[ "$#" -ge 1 ] || { echo "usage: macos-sign.sh <program>... | --cua-in <app> | --node-app <PillNode.app>" >&2; exit 2; }
+[ "$#" -ge 1 ] || { echo "usage: macos-sign.sh <program>... | --cua-in <app> | --node-app <PillNode.app> | --vm-helpers <folder>" >&2; exit 2; }
 command -v codesign >/dev/null 2>&1 || { echo "macos-sign.sh: codesign is macOS's; nothing signed" >&2; exit 2; }
 if [ "$1" = --node-app ]; then
   [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --node-app <PillNode.app>" >&2; exit 2; }
@@ -129,6 +140,35 @@ if [ "$1" = --node-app ]; then
     done <<<"$({ grep -o '<key>[^<]*</key>' "$ents" || true; } | sed 's:</*key>::g')"
   fi
   echo "signed $app as $id ($([ "$identity" = - ] && echo 'ad hoc' || echo "$identity")$([ -z "$ents" ] || echo ", entitlements from $(basename "$ents")"))"
+  exit 0
+fi
+if [ "$1" = --vm-helpers ]; then
+  [ "$#" -eq 2 ] || { echo "usage: macos-sign.sh --vm-helpers <folder>" >&2; exit 2; }
+  dir="$2"
+  [ -d "$dir" ] || { echo "macos-sign.sh: no folder at $dir" >&2; exit 1; }
+  export PILL_MACOS_SIGN_IDENTITY="${PILL_VM_SIGN_IDENTITY:-${PILL_MACOS_SIGN_IDENTITY:--}}"
+  if [ "$PILL_MACOS_SIGN_IDENTITY" = - ]; then
+    echo "kept the signatures of $dir's VM helpers (ad hoc builds leave them as built)"
+    exit 0
+  fi
+  export PILL_MACOS_SIGN_TIMESTAMP=1
+  [ "${PILL_VM_SIGN_TIMESTAMP:-}" != none ] || PILL_MACOS_SIGN_TIMESTAMP=0
+  # Their own entitlements, never another plist: without them they start no VM.
+  unset PILL_MACOS_SIGN_ENTITLEMENTS
+  # libkrun first, by the same team: the hardened runtime loads no other's.
+  if [ -f "$dir/lib/libkrun.1.dylib" ]; then
+    lflags=(--force --sign "$PILL_MACOS_SIGN_IDENTITY" --options runtime)
+    if [ "$PILL_MACOS_SIGN_TIMESTAMP" = 1 ]; then lflags+=(--timestamp); else lflags+=(--timestamp=none); fi
+    [ -z "${PILL_MACOS_SIGN_KEYCHAIN:-}" ] || lflags+=(--keychain "$PILL_MACOS_SIGN_KEYCHAIN")
+    codesign "${lflags[@]}" "$dir/lib/libkrun.1.dylib"
+    codesign --verify --strict "$dir/lib/libkrun.1.dylib" || { echo "macos-sign.sh: $dir/lib/libkrun.1.dylib does not verify" >&2; exit 1; }
+    echo "signed $dir/lib/libkrun.1.dylib ($PILL_MACOS_SIGN_IDENTITY)"
+  fi
+  helpers=()
+  for helper in pill-vm-net pill-vm-darwin pill-vm-krun; do
+    [ ! -f "$dir/$helper" ] || helpers+=("$dir/$helper")
+  done
+  [ "${#helpers[@]}" -eq 0 ] || bash "$0" "${helpers[@]}"
   exit 0
 fi
 if [ "$1" = --cua-in ]; then
