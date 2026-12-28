@@ -518,10 +518,15 @@ export function PickPanel(props: PanelProps): JSX.Element {
     if (!rs.length) return null;
     return was && touched && hasView(rs, was) ? was : untrack(() => openingView(rs, v(), isFav));
   });
-  // A harness's view goes with its last row (rows taken again may have none of it): the opening one shows then.
+  // A harness's view goes with its last row (rows taken again may have none of it): the chosen model's harness shows
+  // then, else the opening one. Read as the rows come, never as a model is chosen: that moves no one to another view.
   const view = createMemo(() => {
     const at = picked();
-    return at !== null && hasView(rows(), at) ? at : (opening() ?? FAVS);
+    const rs = rows();
+    if (at !== null && hasView(rs, at)) return at;
+    const c = untrack(v);
+    const own = at !== null && c.model ? (rowOf(rs, c)?.harness ?? c.harness) : null;
+    return own && hasView(rs, own) ? own : (opening() ?? FAVS);
   });
   // The list is drawn again on a change of view, typing, a choice, a change of effort or of harness: a star turned off
   // in Favourites stays until then, so a slip can be put right.

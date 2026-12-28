@@ -6,7 +6,8 @@
 //  - on a harness that has no row left (on the strip, in the dock), or on a dock that goes: the strip's lit button, and
 //    on a phone's sheet never the search, which would bring its keys up.
 // And once a person has done anything in it, the view they are on holds, and the box is that view's height: a star
-// turned on with no model chosen does not send them to Favourites. A box grown by a search does not shrink.
+// turned on with no model chosen does not send them to Favourites. A harness picked on the strip that goes gives way to
+// the chosen model's. A box grown by a search does not shrink.
 // The rows' own focus, against a real hub: multi-source-live.test.mjs.
 // CHROME=… node --test test/model-picker-settle.test.mjs
 
@@ -283,6 +284,47 @@ test("the view a person is on holds once they have done anything in it, and the 
     await p.settle(FULL);
     assert.deepEqual([await p.view(), await p.size()], ["claude-code", 3], "touched");
   }, { rows: kept });
+});
+
+test("a harness picked on the strip that goes gives way to the chosen model's, not to the view it opened on", async () => {
+  const find = async (p, model) => {
+    await p.page.fill(".u-mp-q", model);
+    await p.rest();
+    await p.page.click(".u-mp-row .u-mp-pick");
+    await p.rest();
+    assert.equal(await p.page.evaluate(() => window.__chosen().model), model);
+  };
+  const clear = async (p) => {
+    await p.page.fill(".u-mp-q", "");
+    await p.rest();
+  };
+  await opened({ model: "Opus", harness: "claude-code", effort: null }, async (p) => {
+    await p.page.click('.u-mp-view[data-view="opencode"]');
+    await find(p, "Glm");
+    assert.equal(await p.view(), "opencode", "a model chosen moves no one");
+    await p.settle(without("opencode"));
+    assert.equal(await p.view(), "pi", "the chosen model's harness");
+    await clear(p);
+    assert.deepEqual([await p.keys(), await p.size()], [["pi Sonnet", "pi Glm"], 2], "its rows, and the box their height");
+    // The harness picked is still gone: a model chosen from here on moves no one either.
+    await find(p, "Haiku");
+    await clear(p);
+    assert.equal(await p.view(), "pi", "chosen once the rows have settled");
+  });
+  // The chosen model goes, its harness does not: its harness's view all the same.
+  await opened({ model: "Opus", harness: "claude-code", effort: null }, async (p) => {
+    await p.page.click('.u-mp-view[data-view="opencode"]');
+    await find(p, "Glm");
+    await p.settle(without("opencode").filter((r) => r.model !== "Glm"));
+    assert.equal(await p.view(), "pi", "the chosen model gone, its harness left");
+  });
+  // The chosen model's harness goes too: the view it opened on.
+  await opened({ model: "Opus", harness: "claude-code", effort: null }, async (p) => {
+    await p.page.click('.u-mp-view[data-view="opencode"]');
+    await find(p, "Kimi");
+    await p.settle(without("opencode"));
+    assert.equal(await p.view(), "claude-code", "neither is left");
+  });
 });
 
 test("a box grown by a search does not shrink as the rows settle, though the view alone and its matches are fewer", async () => {
