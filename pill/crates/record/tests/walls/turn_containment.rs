@@ -2830,12 +2830,13 @@ fn a_running_helper_marked_by_its_task_alone_keeps_its_vm_given_another() {
 /// One whose next turn the harness on another machine begins, whose VM its parent
 /// is in by then, is in that VM; what it asked for in the turn before is in the
 /// first. So is that as the hub says the next began in the other's VM itself.
-/// With its parent not there, which VM it is in is not known.
+/// With its parent in one on no machine known, neither is its own known. With its
+/// parent not there, no machine is known to reach its work: it is begun on none,
+/// and held where it was.
 #[test]
 fn a_helper_begun_on_the_machine_whose_vm_its_parent_is_in_is_held_there() {
-    for (own_vm, gone) in [(false, false), (true, false), (false, true)] {
-        let what = format!("in its own {own_vm}, its parent gone {gone}");
-        let (mut lab, path) = lab_on_disk(&format!("begun-beside-{own_vm}-{gone}"));
+    for case in ["beside it", "in its own", "its parent's not known", "its parent gone"] {
+        let (mut lab, path) = lab_on_disk(&format!("begun-beside-{}", case.replace([' ', '\''], "-")));
         let (mac, studio) = (lab.mac.clone(), lab.studio());
         let (top, line) = lab.bare_line(2);
         let (helps, under) = (&line[0], &line[1]);
@@ -2846,24 +2847,32 @@ fn a_helper_begun_on_the_machine_whose_vm_its_parent_is_in_is_held_there() {
         lab.ends(&top);
         lab.in_vm_of(&top, &studio);
         lab.asks_again(&top, helps);
-        lab.runs_in_vm_on(helps, &mac, &what);
+        lab.runs_in_vm_on(helps, &mac, case);
         lab.ends(helps);
         // Set to run there first: one whose line is not known is moved nowhere.
         lab.set(helps, Some(ExecTarget::Node { node: studio.clone() }));
-        if gone {
+        if case == "its parent gone" {
             patch(&path, helps, serde_json::json!({ "parent": { "thread": ThreadId::from_ulid(ulid::Ulid::new()), "as": "helper" } }));
+            let begun = TurnBegun { thread: helps.clone(), person_waiting: false, node: Some(studio.clone()), sandbox_provider: None, sandbox_workspace: None, in_vm: false };
+            lab.w.hub(Command::HubTurnBegun(begun)).unwrap();
+            assert_eq!((lab.row(helps).state, lab.kept(helps)), (ThreadState::Queued, Some(Kept::Vm)), "{case}");
+            lab.runs_in_vm_on(helps, &mac, case);
+            continue;
         }
-        begins_on(&mut lab, helps, &studio, own_vm);
-        lab.marked_itself(under, &format!("{what}: asked for in the turn before"));
-        lab.runs_in_vm_on(under, &mac, &format!("{what}: asked for in the turn before"));
-        if gone {
-            let row = lab.row(helps);
-            assert_eq!((&row.turn_placed_in_vm, &row.turn_vm_host), (&row.turn, &Some(PlacedVmHost::Unknown)), "{what}: {row:?}");
-            assert_eq!((lab.kept(helps), lab.runtime(helps)), (Some(Kept::Vm), None), "{what}");
-        } else if own_vm {
-            lab.runs_in_vm_on(helps, &studio, &what);
-        } else {
-            held_as_its_parent_leaves(&mut lab, &top, helps, &studio, &what);
+        if case == "its parent's not known" {
+            patch(&path, &top, serde_json::json!({ "node": null, "place": null, "target": null }));
+        }
+        begins_on(&mut lab, helps, &studio, case == "in its own");
+        lab.marked_itself(under, &format!("{case}: asked for in the turn before"));
+        lab.runs_in_vm_on(under, &mac, &format!("{case}: asked for in the turn before"));
+        match case {
+            "its parent's not known" => {
+                let row = lab.row(helps);
+                assert_eq!((&row.turn_placed_in_vm, &row.turn_vm_host), (&row.turn, &Some(PlacedVmHost::Unknown)), "{case}: {row:?}");
+                assert_eq!((lab.kept(helps), lab.runtime(helps)), (Some(Kept::Vm), None), "{case}");
+            }
+            "in its own" => lab.runs_in_vm_on(helps, &studio, case),
+            _ => held_as_its_parent_leaves(&mut lab, &top, helps, &studio, case),
         }
     }
 }
