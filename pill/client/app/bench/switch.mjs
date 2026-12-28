@@ -209,6 +209,6 @@ try {
   ws.close();
   browser.kill("SIGKILL");
   demo.kill("SIGTERM");
-  await rm(profile, { recursive: true, force: true });
-  await rm(dir, { recursive: true, force: true });
+  await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 }
