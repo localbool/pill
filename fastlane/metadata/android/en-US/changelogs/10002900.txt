@@ -1,0 +1,5 @@
+- Redesigned Routines, project Roles, Vault, and Isolated VMs settings
+- In-app Word (.docx) tracked changes review and visual Deliverables Library Grid
+- Redesigned Inbox with inline answer switching and Composer @ citations & paste chips
+- Optional Vault password, agent Vault credential saving, and Open Source Licenses viewer
+- Faster launch, unified Pill icons, High Contrast polish, and broad security hardening
