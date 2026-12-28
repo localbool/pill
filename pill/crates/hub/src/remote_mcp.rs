@@ -3460,9 +3460,10 @@ fn header_token(name: &str) -> bool {
 pub fn marks_hold(tool: &Value) -> bool {
     /// Where else a schema holds schemas: one, a list of them, or some by
     /// name.
-    const ELSEWHERE: [&str; 18] = [
+    const ELSEWHERE: [&str; 20] = [
         "items",
         "prefixItems",
+        "additionalItems",
         "contains",
         "additionalProperties",
         "unevaluatedProperties",
@@ -3470,6 +3471,7 @@ pub fn marks_hold(tool: &Value) -> bool {
         "propertyNames",
         "patternProperties",
         "dependentSchemas",
+        "dependencies",
         "oneOf",
         "anyOf",
         "allOf",
@@ -3480,7 +3482,7 @@ pub fn marks_hold(tool: &Value) -> bool {
         "$defs",
         "definitions",
     ];
-    const BY_NAME: [&str; 4] = ["patternProperties", "dependentSchemas", "$defs", "definitions"];
+    const BY_NAME: [&str; 5] = ["patternProperties", "dependentSchemas", "dependencies", "$defs", "definitions"];
     /// `reached`: through `properties` alone; `property`: it is one.
     fn holds(schema: &Value, reached: bool, property: bool, names: &mut HashSet<String>) -> bool {
         let Some(schema) = schema.as_object() else { return true };
@@ -3504,25 +3506,35 @@ pub fn marks_hold(tool: &Value) -> bool {
 }
 
 /// Whether two listings of a tool take the same arguments, however each
-/// marks what its headers repeat.
+/// marks what its headers repeat. A mark is one only where [`marks_hold`]
+/// lets it be, on a property reached through `properties` alone: a property
+/// of that name, or the key anywhere else (in a `default`, a `const`, an
+/// `enum`), is part of what the tool takes.
 pub fn same_but_marks(one: &Value, other: &Value) -> bool {
-    fn unmarked(schema: &Value) -> Value {
-        match schema {
-            // A property that is itself named so is a schema, no mark.
-            Value::Object(object) => Value::Object(object.iter().filter(|(key, value)| *key != X_MCP_HEADER || value.is_object()).map(|(key, value)| (key.clone(), unmarked(value))).collect()),
-            Value::Array(items) => Value::Array(items.iter().map(unmarked).collect()),
-            plain => plain.clone(),
+    /// `property`: the schema is a property's, which may be marked.
+    fn unmarked(schema: &Value, property: bool) -> Value {
+        let Some(object) = schema.as_object() else { return schema.clone() };
+        let mut kept = object.clone();
+        if property {
+            kept.remove(X_MCP_HEADER);
         }
+        if let Some(properties) = kept.get_mut("properties").and_then(Value::as_object_mut) {
+            for schema in properties.values_mut() {
+                *schema = unmarked(schema, true);
+            }
+        }
+        Value::Object(kept)
     }
-    let schema = |tool: &Value| tool.get("inputSchema").map(unmarked);
+    let schema = |tool: &Value| tool.get("inputSchema").map(|schema| unmarked(schema, false));
     schema(one) == schema(other)
 }
 
 /// The headers a `tools/call` repeats some of its arguments in, where the
 /// tool's own `inputSchema` (in `tools`, as listed) marks them
 /// `x-mcp-header` (SEP-2243): a server refuses a call without them
-/// ([`HEADER_MISMATCH`]). Only a string, a number or a boolean the call
-/// gives, under a header name that is one, and never the same one twice.
+/// ([`HEADER_MISMATCH`]). Only what is marked on a string, an integer or a
+/// boolean, as [`marks_hold`] has it, and given by the call, under a header
+/// name that is one, and never the same one twice.
 /// Past [`MIRRORED_MOST`] or [`MIRRORED_BYTES_MOST`] the call is not sent:
 /// without all of them its server would refuse it.
 pub fn mirrored_params(tools: &[Value], message: &Value) -> Result<Vec<(String, String)>, &'static str> {
@@ -3541,7 +3553,7 @@ pub fn mirrored_params(tools: &[Value], message: &Value) -> Result<Vec<(String, 
         for (name, property) in properties {
             let Some(value) = given.get(name) else { continue };
             let header = property.get(X_MCP_HEADER).and_then(Value::as_str).filter(|header| header_token(header));
-            let typed = matches!(property.get("type").and_then(Value::as_str), Some("string" | "integer" | "boolean" | "number"));
+            let typed = matches!(property.get("type").and_then(Value::as_str), Some("string" | "integer" | "boolean"));
             if let (Some(header), true, Some(text)) = (header, typed, text(value)) {
                 let header = format!("{MCP_PARAM_PREFIX}{}", header.to_ascii_lowercase());
                 if !out.iter().any(|(on, _)| *on == header) {
@@ -6186,6 +6198,8 @@ mod tests {
             "limit": { "type": "integer", "x-mcp-header": "Limit" },
             "dry": { "type": "boolean", "x-mcp-header": "Dry" },
             "big": { "type": "integer", "x-mcp-header": "Big" },
+            "rate": { "type": "number", "x-mcp-header": "Rate" },
+            "whole": { "type": "number", "x-mcp-header": "Whole" },
             "absent": { "type": "string", "x-mcp-header": "Absent" },
             "null": { "type": "string", "x-mcp-header": "Null" },
             "list": { "type": "array", "x-mcp-header": "List" },
@@ -6194,7 +6208,7 @@ mod tests {
             "plain": { "type": "string" },
             "within": { "type": "object", "properties": { "zone": { "type": "string", "x-mcp-header": "Zone" } } }
         } });
-        let args = json!({ "region": "eu\nx", "limit": 5, "dry": false, "big": 9_007_199_254_740_993_i64, "null": null, "list": [1], "split": "s", "again": "z", "plain": "p", "within": { "zone": "a" } });
+        let args = json!({ "region": "eu\nx", "limit": 5, "dry": false, "big": 9_007_199_254_740_993_i64, "rate": 1.5, "whole": 2, "null": null, "list": [1], "split": "s", "again": "z", "plain": "p", "within": { "zone": "a" } });
         let call = json!({ "method": "tools/call", "params": { "name": "t", "arguments": args } });
         let mut headers = mirrored_params(&[json!({ "name": "t", "inputSchema": schema })], &call).unwrap();
         headers.sort();
@@ -6247,6 +6261,7 @@ mod tests {
             props(json!({ "a": marked(json!("A")), "b": { "type": "integer", "x-mcp-header": "b" }, "c": { "type": "object", "properties": { "d": { "type": "boolean", "x-mcp-header": "D" } } } })),
             props(json!({ "x-mcp-header": { "type": "string" } })),
             of(json!({ "type": "object", "anyOf": [{ "required": ["a"] }], "additionalProperties": false, "$defs": { "e": { "type": "string" } } })),
+            of(json!({ "type": "object", "dependencies": { "a": ["b"], "b": { "required": ["c"] } }, "additionalItems": false })),
         ] {
             assert!(marks_hold(&right), "{right}");
         }
@@ -6267,6 +6282,9 @@ mod tests {
             of(json!({ "type": "object", "$defs": { "a": marked(json!("A")) } })),
             of(json!({ "type": "object", "patternProperties": { "^a": marked(json!("A")) } })),
             of(json!({ "type": "object", "additionalProperties": marked(json!("A")) })),
+            of(json!({ "type": "object", "dependencies": { "a": marked(json!("A")) } })),
+            of(json!({ "type": "object", "dependencies": { "a": { "properties": { "b": marked(json!("A")) } } } })),
+            props(json!({ "a": { "type": "array", "additionalItems": marked(json!("A")) } })),
         ];
         let (older, held) = (ToolPolicy::standard().speaking(McpEra::Legacy), ToolPolicy::standard().speaking(McpEra::Stateless2026));
         for wrong in wrong {
@@ -6290,6 +6308,26 @@ mod tests {
         assert!(!same_but_marks(&plain, &tool(json!({ "type": "integer", "x-mcp-header": "A" }))));
         let named = |schema: Value| json!({ "name": "t", "inputSchema": { "type": "object", "properties": { "x-mcp-header": schema } } });
         assert!(!same_but_marks(&named(json!({ "type": "string" })), &named(json!({ "type": "integer" }))), "a property of that name");
+        for (was, is) in [(json!(true), json!(false)), (json!(false), json!({ "type": "string" })), (json!("A"), json!("B"))] {
+            assert!(!same_but_marks(&named(was.clone()), &named(is.clone())), "a property of that name: {was} {is}");
+        }
+        let without = json!({ "name": "t", "inputSchema": { "type": "object", "properties": {} } });
+        assert!(!same_but_marks(&named(json!(false)), &without) && !same_but_marks(&named(json!(true)), &without));
+        let within = |property: Value| tool(json!({ "type": "object", "properties": { "b": property } }));
+        assert!(same_but_marks(&within(json!({ "type": "string", "x-mcp-header": "B" })), &within(json!({ "type": "string", "x-mcp-header": "C" }))), "at any depth of `properties`");
+        // The key where it marks nothing is a value like any other.
+        for key in ["default", "const", "examples", "enum", "items", "$defs"] {
+            let holding = |value: Value| {
+                let held = json!({ "x-mcp-header": value, "properties": { "c": { "x-mcp-header": value } } });
+                let mut property = json!({ "type": "object", "x-mcp-header": value });
+                property[key] = if matches!(key, "examples" | "enum") { json!([held]) } else { held };
+                property
+            };
+            assert!(same_but_marks(&tool(holding(json!("A"))), &tool(holding(json!("A")))), "{key}");
+            assert!(!same_but_marks(&tool(holding(json!("A"))), &tool(holding(json!("B")))), "{key}");
+        }
+        let root = |mark: &str| json!({ "name": "t", "inputSchema": { "type": "object", "x-mcp-header": mark } });
+        assert!(!same_but_marks(&root("A"), &root("B")), "no property's");
         assert!(!same_but_marks(&json!({ "name": "t" }), &plain));
     }
 
