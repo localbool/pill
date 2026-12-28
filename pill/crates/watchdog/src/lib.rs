@@ -97,7 +97,8 @@
 //!   new gateway already started is stopped then, so the old hub starts its
 //!   own old one, and one that takes no SIGTERM is killed. Every start on probation (after a reload, or a watchdog
 //!   started again) begins with the hub's stage again, `pending.json`
-//!   keeping that the gateway's was entered (`gateway_entered`): the hub
+//!   keeping that the gateway's was entered, or a new gateway started
+//!   before it was (`gateway_entered`): the hub
 //!   then watches a gateway it finds on the new program, or starts fresh,
 //!   until it says hello, and a rollback stops it.
 //!
@@ -756,7 +757,8 @@ pub struct Pending {
     /// does not know, is the hub's.
     #[serde(default, deserialize_with = "stage_or_hub")]
     pub stage: Stage,
-    /// The gateway's stage was entered, in this run of the hub or one
+    /// The gateway's stage was entered, or the hub said in its own that it
+    /// had started a new gateway already, in this run of the hub or one
     /// before a reload or a restart of the watchdog: a gateway from the
     /// new program may be running, and a rollback stops it. Kept when the
     /// stage goes back to the hub's.
@@ -3228,7 +3230,8 @@ pub struct Watchdog {
     reload_killed: AtomicBool,
     /// The hub running now said, on probation, that it started a new
     /// gateway in place of the one the update replaces: a rollback stops
-    /// it, so the old hub starts its own.
+    /// it, so the old hub starts its own, and the next hub on probation
+    /// watches it (kept as [`Pending::gateway_entered`]).
     gateway_replaced: AtomicBool,
     /// When the last run ended, and when it first said `updating` in it.
     last_exit: Mutex<Option<(Instant, Option<Instant>)>>,
@@ -3618,7 +3621,12 @@ impl Watchdog {
                         }
                         // A replacement started before the hub was through
                         // (the old gateway exited while it was held, or none
-                        // ran): however this stage ends, a rollback stops it.
+                        // ran): from this answer on, a rollback stops it, and
+                        // the hub a reload starts watches it. A hub that ends
+                        // before it is asked here leaves it unknown: a
+                        // reload's hub takes that gateway as it is, and after
+                        // a rollback the old hub finds it on another program
+                        // file, and replaces it itself.
                         if said.as_ref().is_some_and(|h| matches!(GatewayUpgrade::of(h), GatewayUpgrade::Starting | GatewayUpgrade::Degraded)) {
                             self.gateway_replaced.store(true, Ordering::SeqCst);
                         }
@@ -4358,14 +4366,23 @@ impl Watchdog {
                 }
                 *self.crashes.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Crashes { known_good: true, ..Crashes::default() };
             });
-            if entered.get() {
-                // Kept through a reload or a rollback from here on: the
+            let passed = matches!(ended, Ended::Exited { healthy: true, .. }) || (pending.is_some() && !self.pending_path().exists());
+            if let Some(p) = pending.as_mut() {
+                // A gateway the hub started from the new program before it
+                // was through (`starting` or `degraded` in the hub's own
+                // stage) counts as one the gateway's stage started. Kept
+                // through a reload, a stop or a rollback from here on: the
                 // stage goes back to the hub's, never this.
-                if let Some(p) = pending.as_mut() {
-                    p.gateway_entered = true;
+                let replaced = self.gateway_replaced.load(Ordering::SeqCst);
+                let on_disk = p.gateway_entered || entered.get();
+                p.gateway_entered = on_disk || replaced;
+                if replaced && !on_disk && !passed {
+                    // Written before anything else starts: the next hub
+                    // reads it there, and watches that gateway rather than
+                    // take it as it is.
+                    self.keep_pending(p);
                 }
             }
-            let passed = matches!(ended, Ended::Exited { healthy: true, .. }) || (pending.is_some() && !self.pending_path().exists());
             if passed {
                 healthy_file = Some(file.clone());
                 crashes = 0;
@@ -4373,7 +4390,7 @@ impl Watchdog {
             let reloaded = self.reloaded(&ended);
             // Passed a reload, however the run then ended.
             let forwarded = self.reloading.load(Ordering::SeqCst);
-            if let Some(mut p) = pending.take() {
+            if let Some(p) = pending.take() {
                 if !passed && !stopping() && reloaded {
                     // Reloaded before its probation was through: not a
                     // failure. It runs on probation again.
@@ -4390,12 +4407,9 @@ impl Watchdog {
                         // what the next start holds on.
                         self.keep_held(&p.to, file.as_ref());
                     }
-                    // A gateway the hub started from the new program before
-                    // it was through (`starting` or `degraded` on the hub's
-                    // own stage) counts as one the gateway's stage started:
-                    // the rollback's marker keeps it, so a rollback a stop
-                    // cuts short and the next start finishes stops it too.
-                    p.gateway_entered |= self.gateway_replaced.load(Ordering::SeqCst);
+                    // The rollback's marker keeps `gateway_entered`, so a
+                    // rollback a stop cuts short and the next start finishes
+                    // stops that gateway too.
                     self.roll_back(&p, &ended.why());
                     if p.gateway_entered {
                         // The gateway the failed hub started from the new
@@ -4403,8 +4417,10 @@ impl Watchdog {
                         // one started between two looks, or before a
                         // reload or a restart, too): stopped, so the hub
                         // that starts next starts its own, from the program
-                        // put back. Never on a failure in the hub's own
-                        // stage, which leaves the gateway as it was.
+                        // put back. On a failure in the hub's own stage,
+                        // only where `/healthz` said `starting` or `degraded`
+                        // there, or the gateway's stage was entered before a
+                        // reload or a restart; else it is left as it was.
                         eprintln!("pill-watchdog: stopping the gateway started on probation");
                         self.stop_gateway();
                     }
