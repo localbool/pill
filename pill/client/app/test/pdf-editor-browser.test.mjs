@@ -451,9 +451,9 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
     await page.run(`window.__m.dispose(); true`);
   });
 
-  for (const { engine, client, method } of [
-    { engine: "PDF", client: "PdfEngineClient", method: "inspect_pdf" },
-    { engine: "Office", client: "OfficeWasmClient", method: "inspect_document" },
+  for (const { engine, client, method, error } of [
+    { engine: "PDF", client: "PdfEngineClient", method: "inspect_pdf", error: /^PdfEngineCrashedError: The PDF editor stopped/ },
+    { engine: "Office", client: "OfficeWasmClient", method: "inspect_document", error: /^WasmWorkerCrashedError: The Office engine stopped/ },
   ]) {
     test(`a crash of the ${engine} engine leaves its numbered frames in the console, and the next call works`, async () => {
       const { page } = h;
@@ -462,7 +462,7 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
         const c = (window.__c = new window.__t.${client}());
         return c.call(${J(method)}, [{ length: 3e9 }]).then(() => "answered", (e) => e.name + ": " + e.message);
       })()`);
-      assert.match(said, /CrashedError: The \w+ engine stopped/);
+      assert.match(said, error);
       const words = `The ${engine} engine stopped`;
       for (const end = Date.now() + 5_000; !page.logged.some((t) => t.includes(words)) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
       const logs = page.logged.filter((t) => t.includes(words));
