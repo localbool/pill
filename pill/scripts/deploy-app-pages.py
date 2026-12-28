@@ -48,9 +48,9 @@ Functions, redirects or 404.html its source does not have, and in the secret
 form nothing of the app and nothing kept on the device.
 
 `--live` asks the site itself, once it is published, whether it serves this
-dist/: 200, every header _headers gives its page, the entry assets index.html
-names and their very bytes. It asks again for a while, as Pages takes some
-seconds to reach every edge.
+dist/: 200, every header _headers gives its page and none it takes off, the
+entry assets index.html names and their very bytes. It asks again for a while,
+as Pages takes some seconds to reach every edge.
 
 Auth: CLOUDFLARE_API_TOKEN when set (CI; a token with Pages Edit on the
 account), else the OAuth token of `cf --profile <profile>` (a maintainer's
@@ -307,7 +307,8 @@ SECRETS_HEADERS = {
 }
 # What Pages adds to every answer unless a rule takes it off: any site's script
 # could read the page. Asked of this checkout alone, not of a release
-# (FLOOR_SECRETS): v1.0.2 and older do not take it off, and may be gone back to.
+# (FLOOR_SECRETS): one still to come may be cut from a commit whose _headers does
+# not take it off yet, as v1.0.2's does not.
 PAGES_CORS = {"access-control-allow-origin": "*"}
 SECRETS_PERMISSIONS = {"camera": "()", "geolocation": "()", "microphone": "()", "payment": "()", "usb": "()"}
 # Its page: at /, as /index.html, and at a hub's id, which Pages answers with it.
@@ -354,9 +355,11 @@ FLOOR_SECRETS = {
 }
 # The app's two pages with a policy of their own, where a release has them. The
 # sandbox host page never keeps the app's origin, and loads nothing from the
-# network, whichever directive would let it; the sign-in return page runs
-# nothing but the script it holds (its hash is added). None among a directive's
-# sources: it may be left out, another here then standing in for it.
+# network, whichever directive would let it: its policy names no directive but
+# these (hold_csp's `only`), so one it gains is added here too. The sign-in
+# return page runs nothing but the script it holds (its hash is added). None
+# among a directive's sources: it may be left out, another here then standing in
+# for it.
 FLOOR_SANDBOX = {
     "sandbox": {"allow-scripts", "allow-forms"},
     "frame-ancestors": {"'self'", "'none'"},
@@ -522,16 +525,25 @@ def served_headers(rules, host, path, default=()):
     """The headers Pages sends for `path` at `host` from _headers: every rule
     that matches, in the order kept, takes off its `! ` names, then adds its
     own (a header said again is joined to what is there with a comma). With
-    `default`, over the headers Pages would send of itself."""
-    out = dict(default)
+    `default`, over the headers Pages would send of itself: the first rule to
+    say one replaces it (workers-sdk's attachHeaders), and only then is it joined."""
+    out, said = dict(default), set()
     for r in rules:
         if not path_matches(r, host, path):
             continue
         for name in r["unset"]:
             out.pop(name, None)
         for name, value in r["set"]:
-            out[name] = f"{out[name]}, {value}" if name in out else value
+            out[name] = f"{out[name]}, {value}" if name in out and name in said else value
+            said.add(name)
     return out
+
+
+def taken_off(rules, host, path):
+    """The headers Pages must not send for `path` at `host`: each a rule that
+    matches takes off (`! Name`) and none sets again."""
+    off = {name for r in rules if path_matches(r, host, path) for name in r["unset"]}
+    return sorted(off - served_headers(rules, host, path).keys())
 
 
 def parse_csp(csp, where, wrong):
@@ -835,9 +847,10 @@ def as_source(root, source, secrets, wrong):
             wrong.append(f"{rel} is not in the release's source, and nothing the build makes")
 
 
-def hold_csp(csp, floor, where, wrong):
+def hold_csp(csp, floor, where, wrong, only=False):
     """A policy against its floor: each directive there (or left out, where None
-    is among its sources), with no source but its own."""
+    is among its sources), with no source but its own; and, with `only`, no
+    directive the floor does not name."""
     policy = parse_csp(csp, where, wrong)
     for directive, may in floor.items():
         have = policy.get(directive)
@@ -848,6 +861,9 @@ def hold_csp(csp, floor, where, wrong):
     for directive, what in SCRIPT_OVERRIDES.items():
         if directive in policy:
             wrong.append(f"_headers {where}: the CSP names {directive}, which takes script-src's place for {what}")
+    for directive in policy if only else ():
+        if directive not in floor and directive not in SCRIPT_OVERRIDES:
+            wrong.append(f"_headers {where}: the CSP names {directive}, which no release's does")
 
 
 def check_release(root, project, source):
@@ -887,7 +903,7 @@ def check_release(root, project, source):
             for name, may in floor["headers"].items():
                 if got.get(name) not in may:
                     wrong.append(f"_headers {at(page)}: {name} is {got.get(name)!r}, not {' or '.join(may)}")
-            hold_csp(got.get("content-security-policy", ""), own.get(page, floor["csp"]), at(page), wrong)
+            hold_csp(got.get("content-security-policy", ""), own.get(page, floor["csp"]), at(page), wrong, only=page in SANDBOX_PATHS)
             if page in never_stored and "no-store" not in got.get("cache-control", ""):
                 wrong.append(f"_headers: {at(page)} may be stored (its Cache-Control lacks no-store)")
             if page in pages:
@@ -1208,6 +1224,10 @@ def not_live(root, project, origin):
         for name, value in served_headers(rules, host, path).items():
             if got.get(name) != value:
                 wrong.append(f"{path}: {name} is {got.get(name)!r}, not {value!r}")
+        # By the build's own _headers: one from before a header was taken off is not asked about it.
+        for name in taken_off(rules, host, path):
+            if name in got:
+                wrong.append(f"{path}: {name} is {got[name]!r}, and _headers takes it off")
         return got, body
 
     page = ask("/")

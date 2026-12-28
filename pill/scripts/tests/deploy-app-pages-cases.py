@@ -68,6 +68,45 @@ class Builds(unittest.TestCase):
         return root
 
 
+class Served(unittest.TestCase):
+    """What Pages sends from a _headers, over what it would send of itself."""
+
+    CORS = "access-control-allow-origin"
+
+    def rules(self, text):
+        rules, dropped = pages.parse_headers(text)
+        self.assertEqual(dropped, [])
+        return rules
+
+    def test_the_first_rule_to_say_a_header_replaces_pages_own_and_later_ones_join(self):
+        off, one, two = "  ! Access-Control-Allow-Origin\n", "  Access-Control-Allow-Origin: https://one.example\n", "  Access-Control-Allow-Origin: https://two.example\n"
+        both = "https://one.example, https://two.example"
+        cases = [
+            # (_headers, over Pages' own, over nothing)
+            ("/*\n  X-A: 1\n", "*", None),
+            ("/*\n" + off, None, None),
+            ("/*\n" + one, "https://one.example", "https://one.example"),
+            ("/*\n" + one + two, both, both),
+            ("/*\n" + one + "/a\n" + two, both, both),
+            ("/*\n" + off + one + "/a\n" + two, both, both),
+            ("/*\n" + one + "/a\n" + off + two, "https://two.example", "https://two.example"),
+            ("/*\n" + one + "/a\n" + off, None, None),
+            ("/b\n" + one, "*", None),
+        ]
+        for text, over_own, over_none in cases:
+            with self.subTest(text):
+                rules = self.rules(text)
+                self.assertEqual(pages.served_headers(rules, "h.example", "/a", pages.PAGES_CORS).get(self.CORS), over_own)
+                self.assertEqual(pages.served_headers(rules, "h.example", "/a").get(self.CORS), over_none)
+        self.assertEqual(pages.PAGES_CORS, {self.CORS: "*"}, "never written to")
+
+    def test_a_header_is_taken_off_where_a_rule_says_so_and_none_sets_it_again(self):
+        rules = self.rules("/*\n  ! X-Off\n  ! X-Again\n  X-Late: 1\n/a\n  X-Again: 1\n  ! X-Late\nhttps://other.example/*\n  ! X-Other\n")
+        self.assertEqual(pages.taken_off(rules, "h.example", "/a"), ["x-late", "x-off"])
+        self.assertEqual(pages.taken_off(rules, "h.example", "/b"), ["x-again", "x-off"])
+        self.assertEqual(pages.taken_off(rules, "other.example", "/b"), ["x-again", "x-off", "x-other"])
+
+
 class Check(Builds):
     def test_each_project_takes_its_own_build_and_never_the_others(self):
         for project, own, other in (("pill-app", self.app(), self.secrets()), ("pill-secrets", self.secrets("s2"), self.app("a2"))):
@@ -134,6 +173,7 @@ class Check(Builds):
             ("_headers", headers.replace("  ! Access-Control-Allow-Origin\n", ""), "_headers /: access-control-allow-origin is '*', not taken off"),
             ("_headers", headers.replace("  ! Access-Control-Allow-Origin\n", "  !Access-Control-Allow-Origin\n"), "access-control-allow-origin is '*', not taken off"),
             ("_headers", headers + "  Access-Control-Allow-Origin: https://evil.example\n", "_headers /assets/test.js: access-control-allow-origin is 'https://evil.example'"),
+            ("_headers", headers.replace("  ! Access-Control-Allow-Origin\n", "  Access-Control-Allow-Origin: https://evil.example\n"), "_headers /: access-control-allow-origin is 'https://evil.example'"),
             ("_headers", headers.replace("Cache-Control: no-store, no-cache, must-revalidate", "Cache-Control: public, max-age=60"), "may be stored"),
             ("_headers", headers.replace("  ! Cache-Control\n", ""), "not cached as immutable"),
             ("_headers", headers.replace("camera=()", "camera=(self)"), "Permissions-Policy is"),
@@ -219,7 +259,7 @@ class Release(Builds):
         self.assertIn("/pill-app/upload-token", run("--project", "pill-app", "--dist", root, "--source", public, "--account", "acc", **env).stderr)
 
     def test_a_release_that_keeps_pages_own_cors_header_still_goes_out(self):
-        # As v1.0.2 was: its secret form does not take Access-Control-Allow-Origin off.
+        # As one cut from a commit before the strip would be, and as v1.0.2 was: its secret form does not take it off.
         root, public = self.cut("pill-secrets", "cors", lambda text: text.replace("  ! Access-Control-Allow-Origin\n", ""))
         self.assertTrue(pages.check(root, "pill-secrets"), "today's rules refuse it")
         self.assertEqual(pages.check(root, "pill-secrets", public), [])
@@ -236,6 +276,17 @@ class Release(Builds):
                     root, public = self.cut("pill-app", f"{directive}-{i}", said(sources))
                     for page in pages.SANDBOX_PATHS:
                         self.refused("pill-app", root, public, f"{page}: the CSP's {directive} is")
+
+    def test_the_sandbox_page_names_no_directive_the_floor_does_not(self):
+        said = lambda more: lambda text: text.replace("sandbox allow-scripts allow-forms;", f"sandbox allow-scripts allow-forms; {more};")
+        for i, more in enumerate(("fenced-frame-src https:", "report-uri https://evil.example/r", "report-to away", "webrtc 'allow'", "Prefetch-Src https:", "a-new-src 'none'")):
+            with self.subTest(more):
+                root, public = self.cut("pill-app", f"unnamed-{i}", said(more))
+                for page in pages.SANDBOX_PATHS:
+                    self.refused("pill-app", root, public, f"{page}: the CSP names {more.split()[0].lower()}, which no release's does")
+        # The app's own page may gain one: its floor names only what it must hold.
+        root, public = self.cut("pill-app", "app-gains", lambda text: text.replace("default-src 'self';", "default-src 'self'; fenced-frame-src 'none';"))
+        self.assertEqual(pages.check(root, "pill-app", public), [])
 
     def test_the_exact_rules_growing_never_reach_a_release(self):
         # Every exact rule made stricter than today's sources, one at a time and then all at once.
@@ -348,8 +399,8 @@ class Release(Builds):
 
 
 class Pages:
-    """A site as Pages serves `root` for `project`: _headers' own, index.html for
-    a path it does not have, and what `change` does to an answer."""
+    """A site as Pages serves `root` for `project`: _headers' own over Pages',
+    index.html for a path it does not have, and what `change` does to an answer."""
 
     def __init__(self, project, root, change=None):
         self.root, self.asked = root, []
@@ -365,7 +416,7 @@ class Pages:
                 if not os.path.isfile(f"{site.root}/{file}"):
                     file = "index.html"
                 with open(f"{site.root}/{file}", "rb") as f:
-                    status, headers, body = 200, pages.served_headers(rules, host, path), f.read()
+                    status, headers, body = 200, pages.served_headers(rules, host, path, pages.PAGES_CORS), f.read()
                 if change:
                     status, headers, body = change(len(site.asked), path, status, headers, body)
                 self.send_response(status)
@@ -452,6 +503,26 @@ class Live(Builds):
                 self.assertNotEqual(got.returncode, 0)
                 self.assertIn(why, got.stderr)
                 self.assertNotIn("Traceback", got.stderr)
+
+    def test_a_header_the_build_takes_off_is_not_still_sent(self):
+        sent = lambda only: lambda n, path, s, h, b: (s, {**h, **pages.PAGES_CORS} if path.startswith(only) else h, b)
+        for project, root, asset in (("pill-app", self.app(), "/assets/index-a0.js"), ("pill-secrets", self.secrets(), "/assets/index-f0.js")):
+            # On the page, and on an asset alone.
+            for only, where in (("/", "/"), ("/assets/", asset)):
+                with self.subTest(project=project, where=where), Pages(project, root, sent(only)) as site:
+                    got = self.ask(project, root, site)
+                    self.assertNotEqual(got.returncode, 0)
+                    self.assertIn(f"\n  {where}: access-control-allow-origin is '*', and _headers takes it off", got.stderr)
+
+    def test_a_build_from_before_the_strip_is_not_asked_about_it(self):
+        # The new build's site before it is published: the older one's, whose _headers leaves Pages' own header on.
+        old, new = self.secrets("old"), self.secrets("new")
+        write(f"{old}/_headers", read(f"{old}/_headers").replace("  ! Access-Control-Allow-Origin\n", ""))
+        with Pages("pill-secrets", old) as site:
+            self.assertEqual(pages.fetch(f"{site.origin}/")[1].get("access-control-allow-origin"), "*")
+            got = self.ask("pill-secrets", old, site)
+            self.assertEqual((got.returncode, got.stderr), (0, ""))
+            self.assertIn("access-control-allow-origin is '*', and _headers takes it off", self.ask("pill-secrets", new, site).stderr)
 
     def test_a_site_out_of_reach_or_no_build_is_said_in_words(self):
         root = self.secrets()
