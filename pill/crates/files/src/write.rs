@@ -2948,7 +2948,9 @@ pub struct EntryDone {
 /// that is not changed itself (`false`), never through a link, each one
 /// made a plain folder of the node's user, held to `refused` as itself
 /// (`true`) before and again once made (one refused then is taken back).
-/// One there already is no error (`created: false`); a file there is.
+/// One there already is no error (`created: false`); a file there is, said
+/// only where `refused` lets it be: what is there in a place refused (a
+/// file, a folder, a link that leads nowhere, or nothing) is not told.
 pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Result<EntryDone, WriteError> {
     let named = path.trim();
     let bare = named.trim_end_matches(['/', '\\']);
@@ -2969,7 +2971,9 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
     loop {
         match std::fs::symlink_metadata(&base) {
             Ok(_) => break,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            // (Nor is anything there below a file: the file is what is told
+            // of, once it is known to be one that may be.)
+            Err(err) if matches!(err.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
                 let Some(Component::Normal(name)) = base.components().next_back() else {
                     return Err(WriteError::Refused(format!("{path}: no folder of it is there")));
                 };
@@ -2983,15 +2987,21 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
         }
     }
     missing.reverse();
-    let resolved = std::fs::canonicalize(&base).map_err(|err| io(path, err))?;
-    if !resolved.is_dir() {
-        return Err(WriteError::Refused(format!("{}: is not a folder", base.display())));
-    }
     // There already, so never made, moved or deleted here: a folder things
     // lie in, even when it is the one asked for. Each one made below is
-    // held to `refused` as itself.
-    if let Some(why) = refused(&resolved, false) {
+    // held to `refused` as itself. Asked before anything is said of what is
+    // there: of a link that leads nowhere, by the folder it is in.
+    let resolved = std::fs::canonicalize(&base);
+    let held_by = match &resolved {
+        Ok(resolved) => Some(resolved.clone()),
+        Err(_) => base.parent().and_then(|folder| std::fs::canonicalize(folder).ok()),
+    };
+    if let Some(why) = held_by.and_then(|at| refused(&at, false)) {
         return Err(WriteError::Refused(format!("{path} is never written: {why}")));
+    }
+    let resolved = resolved.map_err(|err| io(path, err))?;
+    if !resolved.is_dir() {
+        return Err(WriteError::Refused(format!("{}: is not a folder", base.display())));
     }
     if missing.is_empty() {
         return Ok(EntryDone { path: resolved, from: None, kind: EntryKind::Folder, created: false, snapshot_id: None });
@@ -4997,7 +5007,10 @@ mod tests {
         }
         assert!(!work.join("new").exists());
         std::fs::write(work.join("file"), b"x").unwrap();
-        assert!(make_folder(&text(&work.join("file")), true, &none).is_err());
+        for path in [work.join("file"), work.join("file").join("sub"), work.join("file").join("sub").join("deep")] {
+            let why = format!("{}", make_folder(&text(&path), true, &none).unwrap_err());
+            assert!(why.contains("file: is not a folder"), "{why}");
+        }
         let secret = |path: &Path, _: bool| path.file_name().is_some_and(|name| name == ".ssh").then(|| "it holds keys".to_owned());
         assert!(format!("{}", make_folder(&text(&work.join(".ssh").join("x")), true, &secret).unwrap_err()).contains("holds keys"));
         assert!(!work.join(".ssh").exists(), "nothing made where refused");
@@ -5008,6 +5021,14 @@ mod tests {
             let below_link = |path: &Path, _: bool| path.starts_with(root.join("elsewhere")).then(|| "outside".to_owned());
             assert!(make_folder(&text(&work.join("jump").join("x")), true, &below_link).is_err(), "a link is followed, then held to what it leads to");
             assert!(!root.join("elsewhere").join("x").exists());
+            // Nothing is said of what is there where it is refused: a file,
+            // what would lie below one, a link that leads nowhere, or nothing.
+            std::fs::write(root.join("elsewhere").join("file"), b"x").unwrap();
+            std::os::unix::fs::symlink(root.join("gone"), root.join("elsewhere").join("dangling")).unwrap();
+            for name in ["file", "file/sub", "dangling", "missing", "missing/sub"] {
+                let path = text(&work.join("jump").join(name));
+                assert_eq!(format!("{}", make_folder(&path, true, &below_link).unwrap_err()), format!("{path} is never written: outside"));
+            }
         }
         let _ = std::fs::remove_dir_all(&root);
     }
