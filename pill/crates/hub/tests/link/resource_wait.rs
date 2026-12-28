@@ -155,7 +155,7 @@ async fn what_is_queued_behind_a_turn_runs_though_its_wait_for_a_resource_was_ca
 async fn faults(node: &mut StandIn, thread: &ThreadId, seq: u64) {
     piece(node, mark_piece(thread, seq, started())).await;
     piece(node, text_piece(thread, seq + 1, 1, false, "Working on it")).await;
-    let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("Request contains an invalid argument.".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("Request contains an invalid argument.".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     piece(node, mark_piece(thread, seq + 2, failed)).await;
     node.until("the fault, acknowledged", |frame| acked(frame, thread, seq + 2)).await;
 }

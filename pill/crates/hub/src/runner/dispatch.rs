@@ -1627,18 +1627,15 @@ impl Runner {
         self.end_turn_of_upto(thread, None, id, how, reason, None).await
     }
 
-    /// [`Runner::end_turn`] with the end it tells, at piece `upto`: only
-    /// ends up to it are accounted for ([`Runner::account_ends_upto`]).
-    pub(super) async fn end_turn_upto(&mut self, thread: &ThreadId, id: String, how: HowEnded, reason: Option<String>, upto: u64) -> bool {
-        self.end_turn_of_upto(thread, None, id, how, reason, Some(upto)).await
-    }
-
     /// [`Runner::end_turn`] for `turn` alone: nothing is done when the
     /// thread runs another turn now, or none.
     pub(super) async fn end_turn_of(&mut self, thread: &ThreadId, turn: Option<pill_proto::TurnId>, id: String, how: HowEnded, reason: Option<String>) -> bool {
         self.end_turn_of_upto(thread, turn, id, how, reason, None).await
     }
 
+    /// [`Runner::end_turn_of`] with the end it tells, at piece `upto`: only
+    /// ends up to it are accounted for ([`Runner::account_ends_upto`]). With
+    /// no `turn`, whichever the thread runs.
     pub(super) async fn end_turn_of_upto(&mut self, thread: &ThreadId, turn: Option<pill_proto::TurnId>, id: String, how: HowEnded, reason: Option<String>, upto: Option<u64>) -> bool {
         Box::pin(self.end_turn_of_upto_inner(thread, turn, id, how, reason, upto)).await
     }

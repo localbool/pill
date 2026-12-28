@@ -349,7 +349,7 @@ fn fitted(order: &ThreadEntryOrder) -> (Option<HandoffMode>, Option<u64>, Option
 }
 
 fn ended_with(outcome: TurnOutcome, error: &str) -> TurnMark {
-    TurnMark::Ended { outcome, error: Some(error.into()), how: None, grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome, error: Some(error.into()), how: None, grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// A long reply, `n` its mark.
@@ -560,7 +560,7 @@ async fn an_overflowing_handoff_with_its_prompt_persisted_still_runs_once_more_w
     let try_one = first.handoff.clone().expect("handed over");
     let too_long = "invalid_request_error: prompt is too long: 230000 tokens > 200000 maximum";
     send(&mut node, &thread, mark_piece(&thread, seq, started())).await;
-    let persisted = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(too_long.into()), how: None, grant: None, prompt_persisted: true };
+    let persisted = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(too_long.into()), how: None, grant: None, prompt_persisted: true, turn_id: None };
     send(&mut node, &thread, mark_piece(&thread, seq + 1, persisted)).await;
     assert_eq!(handoff_state(&settled(&mut node, &thread, &entries[0].key).await), Progress::Failed);
     let (second, _) = next_turn(&mut node, &thread).await;
@@ -588,7 +588,7 @@ async fn progress_settles_a_handoff_done_without_its_acceptance() {
 /// The start a node says of a turn meant for `harness`, whether or not a
 /// session of it ever began.
 fn started_in(harness: &str) -> TurnMark {
-    TurnMark::Started { harness: Some(harness.into()), model: None, member: false, grant: None }
+    TurnMark::Started { harness: Some(harness.into()), model: None, member: false, grant: None, turn_id: None }
 }
 
 /// The member stops the turn that runs, and its node says it ended so.

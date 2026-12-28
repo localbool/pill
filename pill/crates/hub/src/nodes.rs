@@ -8185,8 +8185,8 @@ mod silent_cut_tests {
     fn a_node_is_learnt_to_say_its_grants_from_a_turns_end_alone() {
         use pill_proto::wire::{TurnGrant, TurnMark, TurnOutcome};
         let grant = TurnGrant { account: "pill-router:ag-a".into(), token_digest: TurnGrant::token_digest_of("tok-a"), auth_rejected: false };
-        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()) };
-        let ended = |grant| TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: None, grant, prompt_persisted: false };
+        let started = TurnMark::Started { harness: Some("antigravity".into()), model: None, member: false, grant: Some(grant.clone()), turn_id: None };
+        let ended = |grant| TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429".into()), how: None, grant, prompt_persisted: false, turn_id: None };
         assert_eq!(super::grant_said_at_end(Some(&started)), None, "a start");
         assert_eq!(super::grant_said_at_end(Some(&ended(None))), None, "an end with none");
         assert_eq!(super::grant_said_at_end(Some(&ended(Some(grant.clone())))), Some(&grant));

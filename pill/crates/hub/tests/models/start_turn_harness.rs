@@ -67,7 +67,7 @@ async fn run(node: &mut StandIn, client: &mut Client, thread: &str, turn: &Start
 /// in (`harness`), as a node does when its harness's session starts.
 async fn run_in(node: &mut StandIn, client: &mut Client, thread: &str, turn: &StartTurn, seq: u64, harness: &str) {
     node.applied(&turn.id).await;
-    let started = TurnMark::Started { harness: Some(harness.into()), model: None, member: false, grant: None };
+    let started = TurnMark::Started { harness: Some(harness.into()), model: None, member: false, grant: None, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&turn.thread, seq, started))).await;
     node.send(&NodeFrame::Entry(mark_piece(&turn.thread, seq + 1, ended(TurnOutcome::Completed)))).await;
     client.at_rest(thread, seq, QUICK);

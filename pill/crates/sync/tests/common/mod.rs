@@ -1014,8 +1014,8 @@ impl Store {
     pub fn mark(&self, thread: &ThreadId, block: u64, ended: bool) -> u64 {
         let seq = self.last(thread) + 1;
         let turn = match ended {
-            false => TurnMark::Started { harness: Some("a harness".into()), model: Some("a model".into()), member: false, grant: None },
-            true => TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false },
+            false => TurnMark::Started { harness: Some("a harness".into()), model: Some("a model".into()), member: false, grant: None, turn_id: None },
+            true => TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None },
         };
         self.arrive(EntryFrame {
             thread: thread.clone(),

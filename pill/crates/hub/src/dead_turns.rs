@@ -283,7 +283,7 @@ mod tests {
     }
 
     fn start(seq: u64) -> EntryFrame {
-        piece(seq, seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }))
+        piece(seq, seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }))
     }
 
     fn text(seq: u64, block: u64, said: &str) -> EntryFrame {
@@ -326,7 +326,7 @@ mod tests {
     fn only_the_ending_turns_pieces_count() {
         // An earlier turn's action, before this turn's start, says nothing
         // of this one.
-        let pieces = [start(1), action(2), piece(3, 3, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false })), start(4), text(5, 5, "Done.")];
+        let pieces = [start(1), action(2), piece(3, 3, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None })), start(4), text(5, 5, "Done.")];
         assert_eq!(dead_end(&pieces, 6, TurnOutcome::Completed, None), said("Done."));
         // Pieces after the end are another turn's.
         let pieces = [start(4), text(5, 5, "Done."), action(7)];

@@ -68,7 +68,7 @@ async fn run_again_after(scratch: &Scratch, error: &str) -> RunAgain {
     client.done("thread.send", json!({ "thread": thread, "text": "Build the release" }));
     let first = a_turn(&mut node).await;
     node.applied(&first.id).await;
-    let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let failed = TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&tid, 1, started()))).await;
     node.send(&NodeFrame::Entry(text_piece(&tid, 2, 1, false, "Working on it"))).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, 3, failed))).await;

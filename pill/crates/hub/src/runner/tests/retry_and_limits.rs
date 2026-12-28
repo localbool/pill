@@ -2479,8 +2479,8 @@ fn a_silent_turn_is_untouched_only_with_no_work_and_no_steer() {
         )
     };
     let words = |seq: u64| piece(seq, Some(EntryBody::Text { text: "Done.".into() }), None);
-    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: None, how: None, grant: None, prompt_persisted: true }));
+    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: None, how: None, grant: None, prompt_persisted: true, turn_id: None }));
     let untouched = |pieces: &[EntryFrame], started: u64, ended: u64| silent_untouched(pieces, started, ended, Some("Antigravity didn't respond for 10 min, so the turn was ended."));
 
     assert!(untouched(&[start(1), end(2)], 1, 2), "its opener not shown");
@@ -6654,8 +6654,8 @@ fn a_held_turns_runs_are_read_back_over_its_own_ends_alone() {
         ask: None,
         retract: false,
     };
-    let started = |seq: u64| piece(seq, Some(wire::TurnMark::Started { harness: None, model: None, member: false, grant: None }), None);
-    let ended = |seq: u64, outcome: TurnOutcome, prompt_persisted: bool| piece(seq, Some(wire::TurnMark::Ended { outcome, error: Some("429 Too Many Requests".into()), how: None, grant: None, prompt_persisted }), None);
+    let started = |seq: u64| piece(seq, Some(wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }), None);
+    let ended = |seq: u64, outcome: TurnOutcome, prompt_persisted: bool| piece(seq, Some(wire::TurnMark::Ended { outcome, error: Some("429 Too Many Requests".into()), how: None, grant: None, prompt_persisted, turn_id: None }), None);
     let failed = |seq: u64| ended(seq, TurnOutcome::Failed, false);
     // The first run wrote; the two after it wrote nothing.
     let wrote = [started(1), piece(2, None, Some("Looking.")), failed(3), started(4), failed(5), started(6), failed(7)];

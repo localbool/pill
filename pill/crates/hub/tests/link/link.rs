@@ -2372,7 +2372,7 @@ async fn a_turn_cut_under_its_harness_runs_again_from_its_transcript() {
     piece(&mut node, message).await;
     piece(&mut node, mark_piece(&tid, 2, started())).await;
     piece(&mut node, text_piece(&tid, 3, 2, false, "Counting")).await;
-    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     let cut_at = Instant::now();
     piece(&mut node, mark_piece(&tid, 4, cut)).await;
 

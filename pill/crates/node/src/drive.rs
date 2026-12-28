@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pill_proto::{ProjectId, ThreadId};
+use pill_proto::{ProjectId, ThreadId, TurnId};
 use pill_proto::wire::{
     AnswerOrder, Applied, ArchiveThread, AskAnswer, CreateThread, HubFrame, NodeFrame, Opening, HarnessOrder, Settings, StartTurn, Steer, ThreadOrder,
     ToolCatalog, ToolsOrder, ToolsRef, TOOL_CATALOG_MISSING,
@@ -2747,6 +2747,13 @@ tokio::task_local! {
 pub(crate) const RUN_WATCHED_EVERY: Duration = Duration::from_millis(250);
 pub(crate) const RUN_WATCHED_FOR: Duration = Duration::from_secs(10 * 60);
 
+/// The record's turn `message` starts, as last asked for: the hub may have
+/// asked for it in another since it was first given. None where it says none
+/// or cannot be read: its turn's marks then name none, as an older node's.
+fn turn_of(store: &Store, thread: &ThreadId, message: &str) -> Option<TurnId> {
+    store.message(thread, message).ok().flatten().and_then(|message| message.turn_id)
+}
+
 /// Watch a run whose turn was said to have begun before the engine took it
 /// up. When the engine refuses it, the turn is ended as failed, with the
 /// engine's reason, and the message is run again when the hub asks for it
@@ -2773,7 +2780,8 @@ fn watch_run(node: &Arc<Node>, row: &ThreadRow, message: &str, command: &str) {
                     if let Err(err) = node.store().run_refused(&thread, &message) {
                         tracing::warn!(%thread, %message, error = %err, "a refused run's message could not be marked to run again");
                     }
-                    threads::note(&node, &thread, threads::Note::NeverBegan { message, why: Some(why) });
+                    let turn_id = turn_of(node.store(), &thread, &message);
+                    threads::note(&node, &thread, threads::Note::NeverBegan { message, why: Some(why), turn_id });
                     return;
                 }
                 Ok(Some(_)) => return,
@@ -3054,6 +3062,7 @@ fn owe_skills_restart(thread: &ThreadId) {
 async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) -> anyhow::Result<bool> {
     // The stops of its thread that arrived after it did ([`crate::staging::Stops`]).
     let mut stopped = node.staging_stops.watch(&order.id, &order.thread);
+    let turn_id = order.turn_id();
     let held = row_of(node, &order.thread)?;
     // The harness the turn runs in: the hub's word for it, every turn (an
     // older hub says none: the one the thread was made in). A thread the
@@ -3512,10 +3521,13 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         silent: compacting.is_some(),
         // Whether `thread.send_attached` wrote it: kept on its transcript entry.
         attached: order.message.attached,
+        turn_id: turn_id.clone(),
     };
     // The message first, then the token: a thread with a turn to run keeps
     // its token, and one with none has it taken away.
-    let mut known = node.store().message(&row.thread, &message.id)?.is_some();
+    let noted = node.store().message(&row.thread, &message.id)?;
+    let mut known = noted.is_some();
+    let mut asked_again = false;
     // A frame the node has not had before, for a message whose turn has
     // ended: the hub asks for that turn again. That is how a turn a crash
     // cut is run again, and the only way. The engine keeps the message once
@@ -3528,12 +3540,20 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
         if !node.store().may_run_again(&row.thread, &message.id)? {
             tracing::info!(thread = %row.thread, message = %message.id, "the hub asks again for a turn whose message was answered: not run again");
             threads::ensure(node, &row.thread);
-            threads::note(node, &row.thread, threads::Note::AnsweredAlready { message: message.id.clone() });
+            threads::note(node, &row.thread, threads::Note::AnsweredAlready { message: message.id.clone(), turn_id });
             return Ok(false);
         }
         tracing::info!(thread = %row.thread, message = %message.id, "the hub asks again for a turn that had ended");
-        node.store().turn_asked_again(&row.thread, &message.id)?;
+        node.store().turn_asked_again(&row.thread, &message.id, turn_id.as_ref())?;
         known = false;
+        asked_again = true;
+    } else if let Some(noted) = noted.filter(|noted| turn_id.is_some() && noted.turn_id != turn_id) {
+        // Its turn has not ended here, and the hub asks for it in another
+        // turn of the record's: it ended the first, or lost it (put back to
+        // an older copy). Nothing is run twice: what runs is that turn now,
+        // and its end says so, or the hub would wait for one that never comes.
+        node.store().set_message_turn(&row.thread, &message.id, turn_id.as_ref())?;
+        threads::note(node, &row.thread, threads::Note::TurnNow { was: noted.turn_id, now: turn_id.clone() });
     }
     // A turn that begins a new version of the thread, from an edited
     // message: the harness starts a fresh session, told what came before.
@@ -4032,7 +4052,22 @@ async fn start(node: &Arc<Node>, mut order: StartTurn, enqueued: Option<u64>) ->
     }
     let looked = !given_before && !running_again && !is_compaction;
     let checkpointed = looked && crate::checkpoints::pre_turn(node, &row).await;
+    // In the list already, the message is not shown again as it runs again:
+    // the turn it starts is told which it is here, once nothing but the
+    // engine can refuse it.
+    if asked_again {
+        threads::note(node, &row.thread, threads::Note::TurnAskedAgain { turn_id: turn_id.clone() });
+    }
+    let message_id = message.id.clone();
     let given = send_message(node, &row, message, known, &mut stopped).await;
+    // Refused, the hub ends the turn on this answer: the next one to begin
+    // here (a harness that wakes itself, say) is never taken for it.
+    if given.is_err() && turn_id.is_some() {
+        if let Err(err) = node.store().set_message_turn(&row.thread, &message_id, None) {
+            tracing::warn!(thread = %row.thread, message = %message_id, error = %err, "a refused turn's message still names it");
+        }
+        threads::note(node, &row.thread, threads::Note::TurnNow { was: turn_id, now: None });
+    }
     if !matches!(given, Ok(GiveOutcome::Given)) {
         // Never given: its checkout is not active for it (marked so by
         // `pre_turn` whether or not a checkpoint was taken), and its
@@ -4775,6 +4810,8 @@ async fn steer(node: &Arc<Node>, mut order: Steer, frame: &str) -> anyhow::Resul
         silent: false,
         // Whether `thread.send_attached` wrote it: kept on its transcript entry.
         attached: order.message.attached,
+        // It starts no turn of the record's.
+        turn_id: None,
     };
     let known = node.store().message(&row.thread, &message.id)?.is_some();
     let id = message.id.clone();
@@ -6634,7 +6671,8 @@ pub async fn put_back(node: &Arc<Node>, left: Vec<StartupThread>, live: HashSet<
                     if let Err(err) = node.store().turn_cut(&thread, &message) {
                         tracing::warn!(thread = %thread, error = %err, "a turn that never began could not be marked to run again");
                     }
-                    threads::note(&node, &thread, threads::Note::NeverBegan { message, why: None });
+                    let turn_id = turn_of(node.store(), &thread, &message);
+                    threads::note(&node, &thread, threads::Note::NeverBegan { message, why: None, turn_id });
                 }
                 Ok(_) => {}
                 Err(err) => tracing::warn!(thread = %thread, error = %err, "could not see whether a turn that was asked for has ended"),
@@ -8621,6 +8659,7 @@ mod tests {
             sender_name: None,
             silent: false,
             attached: None,
+            turn_id: None,
         };
         let answered = message(&MessageFrom::System { summary: Some("Ask was answered".into()) }, Some(false));
         let cases: [(&str, MessageRow, bool, bool); 9] = [
@@ -8687,6 +8726,7 @@ mod tests {
             sender_name: None,
             silent: false,
             attached: None,
+            turn_id: None,
         };
         let contact = MessageFrom::Contact { contact: "ctc_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap() };
         let unreadable = MessageRow { sender: "not a sender".into(), ..message(&member, Some(false)) };
@@ -9002,7 +9042,7 @@ mod tests {
     }
 
     fn steer_from(sender: &pill_proto::transcript::MessageFrom, ephemeral: Option<bool>) -> MessageRow {
-        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap_or_default(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap_or_default(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
     }
 
     /// B112: at start, a steer the cut turn never took is dropped when only
@@ -9819,6 +9859,7 @@ mod tests {
             sender_name: None,
             silent: false,
             attached: None,
+            turn_id: None,
         };
         store.add_message(&row.thread, &kept).unwrap();
         let unsettled = LazyNoteUnsettled { store, thread: row.thread.clone(), plan, message: message.into() };
@@ -9872,6 +9913,7 @@ mod tests {
             sender_name: None,
             silent: false,
             attached: None,
+            turn_id: None,
         }
     }
 
@@ -10702,7 +10744,7 @@ mod tests {
         // A fork: told, on a measured context.
         let plan = lazy_note_due(store, &row.harness, &row.thread, "m3", true);
         assert!(plan.tells());
-        let kept = MessageRow { id: "m3".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let kept = MessageRow { id: "m3".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&row.thread, &kept).unwrap();
         // Its run: the reset counted, the prompt told, the turn over...
         merged(store, row, 0, 1, None);
@@ -10815,7 +10857,7 @@ mod tests {
     #[test]
     fn a_lazy_thread_never_noted_is_told_its_tools_after_a_compaction() {
         let (store, row, dir) = lazy_store("antigravity");
-        let kept = MessageRow { id: "m0".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let kept = MessageRow { id: "m0".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&row.thread, &kept).unwrap();
         assert!(!lazy_turn(&store, &row, "m1", false), "no compaction: nothing taken away");
         compacted_to(&store, &row, 1);
@@ -10842,7 +10884,7 @@ mod tests {
         // the turn asked for again is still owed it, then the next is not.
         compacted_to(&store, &row, 2);
         assert!(lazy_note_due(&store, &row.harness, &row.thread, "m5", false).tells());
-        let cut = MessageRow { id: "m5".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let cut = MessageRow { id: "m5".into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&row.thread, &cut).unwrap();
         assert!(lazy_turn(&store, &row, "m5", false), "asked for again");
         assert!(!lazy_turn(&store, &row, "m6", false));
@@ -10987,7 +11029,7 @@ mod tests {
     /// session), and given to the engine: whether it is told the note.
     fn lazy_rotation_turn(store: &Store, row: &ThreadRow, message: &str, rotated: bool) -> bool {
         let plan = lazy_note_due(store, &row.harness, &row.thread, message, false);
-        let kept = MessageRow { id: message.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let kept = MessageRow { id: message.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: false, model: None, mentions: "[]".into(), ephemeral: None, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         store.add_message(&row.thread, &kept).unwrap();
         let mut unsettled = LazyNoteUnsettled { store, thread: row.thread.clone(), plan, message: message.into() };
         let plan = if rotated {

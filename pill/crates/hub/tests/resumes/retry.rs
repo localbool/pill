@@ -17,7 +17,7 @@ use pill_proto::{Actor, Command, Envelope, Millis, ThreadId};
 use serde_json::json;
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn, within: Duration) -> StartTurn {
@@ -298,7 +298,7 @@ async fn a_turn_run_again_after_a_limit_is_stopped_on_its_node() {
     node.send(&NodeFrame::Entry(mark_piece(
         &tid,
         4,
-        TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false },
+        TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None },
     )))
     .await;
     let row = wait("the stopped turn's end", QUICK, || {

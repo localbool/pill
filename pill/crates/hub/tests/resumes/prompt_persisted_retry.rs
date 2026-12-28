@@ -1,5 +1,5 @@
 //! A turn whose harness wrote its prompt into its own session before it
-//! failed, with nothing else to show (`TurnMark::Ended { prompt_persisted }`):
+//! failed, with nothing else to show (`TurnMark::Ended { prompt_persisted, turn_id: None }`):
 //! Antigravity appends a `USER_INPUT` step to its transcript as it takes
 //! `session/prompt`, then the model fails. That session HAS the message, so
 //! every run again in that same session carries on, and the message is
@@ -40,7 +40,7 @@ const PICKUP: &str = pill_hub::config::RECOVERY_PICKUP_PROMPT;
 const LEAST: &[(&str, &str)] = &[("PILL_HUB_RETRY_LEAST_MS", "100")];
 
 fn failed(error: &str, prompt_persisted: bool) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn) -> StartTurn {
@@ -545,7 +545,7 @@ async fn a_stop_of_the_turn_its_node_began_first_reaches_the_node() {
     overtaken_with_a_steer(&mut client, &mut node, &thread, &tid).await;
     client.done("thread.interrupt", json!({ "thread": thread }));
     node.until("the stop", |frame| matches!(frame, HubFrame::Interrupt(order) if order.thread == tid).then_some(())).await;
-    let stopped = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false };
+    let stopped = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&tid, 5, stopped))).await;
     let row = at_rest(&mut client, &thread);
     assert_eq!(queued_texts(&row), [STEER], "{row}");
@@ -604,7 +604,7 @@ async fn an_overtaking_turn_that_outlives_the_hub_lets_the_pickup_go_at_its_end(
 }
 
 fn stopped_by_the_hub() -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 /// The next turn handed is the pickup from piece 3, with the steer folded
@@ -891,8 +891,8 @@ async fn a_revived_turn_the_hub_stops_never_costs_a_staggered_pickup() {
     assert_eq!(first.message.text, PICKUP);
     node.applied(&first.id).await;
     let (thread, tid) = threads.into_iter().find(|(_, tid)| *tid != first.thread).unwrap();
-    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
-    let stopped = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false };
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
+    let stopped = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&tid, 3, cut))).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, 4, started()))).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, 5, stopped))).await;

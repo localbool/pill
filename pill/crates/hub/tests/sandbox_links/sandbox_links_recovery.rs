@@ -36,7 +36,7 @@ use pill_hub::sandbox_links::{BindingState, EnsureOpts};
 use pill_hub::{Clock, Config, Hub, ManualClock};
 use pill_proto::terminal::{HubTerminalFrame, NodeTerminalFrame, TerminalReply, TerminalSessionInfo, TERMINAL_PTY_FEATURE};
 use pill_proto::wire::{Ack, Applied, Carries, EntryFrame, Hello, HubFrame, NodeFrame, StartTurn, TurnEnd, TurnMark, TurnOutcome, HUB_RESTORE_RECENT_MS, THREAD_BASES_FEATURE, WIRE_VERSION};
-use pill_proto::{IdGen, NodeId, SandboxProvider, ThreadId, Workspace, WORKSPACE_KEY};
+use pill_proto::{IdGen, NodeId, SandboxProvider, ThreadId, TurnId, Workspace, WORKSPACE_KEY};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -2142,7 +2142,7 @@ async fn carry_on_handed_then_gone(name: &str) -> (Setup, tokio::task::JoinHandl
     let thread = s.thread("Cut, then gone");
     let (mut conn, seq) = s.turn_open(&thread, "Start").await;
     conn.send(&NodeFrame::Entry(text_piece(&thread, seq + 1, 1, false, "Working on it."))).await;
-    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     conn.send(&NodeFrame::Entry(mark_piece(&thread, seq + 2, cut))).await;
     let carry = conn.handed(&thread).await;
     assert_eq!(carry.message.text, s.config.carry_on, "told to carry on");
@@ -3328,10 +3328,19 @@ impl Spool {
         waits.len()
     }
 
-    /// A whole turn written and sent, and held by the hub. Its last piece.
+    /// A whole turn written and sent, and held by the hub, its marks naming
+    /// none of the record's, as an older node's. Its last piece.
     async fn turn(&mut self, s: &Setup, conn: &mut Conn) -> u64 {
+        self.turn_of(s, conn, None, None).await
+    }
+
+    /// [`Spool::turn`], its marks naming `turn_id`, failed as `failed` says.
+    async fn turn_of(&mut self, s: &Setup, conn: &mut Conn, turn_id: Option<TurnId>, failed: Option<&str>) -> u64 {
         let seq = self.pieces.len() as u64 + 1;
-        let turn = [mark_piece(&self.thread, seq, started()), text_piece(&self.thread, seq + 1, seq, false, "Done."), mark_piece(&self.thread, seq + 2, ended(TurnOutcome::Completed))];
+        let begun = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: turn_id.clone() };
+        let outcome = if failed.is_some() { TurnOutcome::Failed } else { TurnOutcome::Completed };
+        let over = TurnMark::Ended { outcome, error: failed.map(str::to_owned), how: None, grant: None, prompt_persisted: false, turn_id };
+        let turn = [mark_piece(&self.thread, seq, begun), text_piece(&self.thread, seq + 1, seq, false, "Done."), mark_piece(&self.thread, seq + 2, over)];
         for piece in turn {
             conn.send(&NodeFrame::Entry(piece.clone())).await;
             self.pieces.push(piece);
@@ -3435,9 +3444,8 @@ async fn a_turn_lost_to_a_rollback_no_longer_recent_comes_back() {
 /// knows nothing of it. The next message is handed as the sandbox is
 /// reached for it, ahead of what it sends again: every piece is taken in
 /// order all the same, the message is handed once, and the thread rests.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_message_handed_ahead_of_a_turn_the_rollback_lost_whole_runs_once() {
-    let mut s = setup("sbx-rollback-unknown", |_| {}).await;
+async fn a_message_handed_ahead_of_a_turn_the_rollback_lost_whole(name: &str, names: bool, failed: Option<&str>) {
+    let mut s = setup(name, |_| {}).await;
     let thread = s.thread("Rolled back whole");
     let (links, id, provider) = (s.hub.sandbox_links.clone(), thread.clone(), s.provider.clone());
     let made = tokio::spawn(async move { links.ensure_ready(&id, std::slice::from_ref(&provider), EnsureOpts::default()).await });
@@ -3451,8 +3459,14 @@ async fn a_message_handed_ahead_of_a_turn_the_rollback_lost_whole_runs_once() {
     spool.welcomed(&mut conn).await;
     let lost = conn.handed(&thread).await;
     applied(&mut conn, &lost).await;
-    let last = spool.turn(&s, &mut conn).await;
+    let of = |turn: &StartTurn| turn.turn_id().filter(|_| names);
+    let last = spool.turn_of(&s, &mut conn, of(&lost), None).await;
     s.member.at_rest(thread.as_str(), last - 1, WITHIN);
+    // Ended otherwise, as the sandbox tells it again: failed at a limit, it
+    // would have been held there and run again.
+    if let (Some(why), Some(TurnMark::Ended { outcome, error, .. })) = (failed, &mut spool.pieces[2].turn) {
+        (*outcome, *error) = (TurnOutcome::Failed, Some(why.to_owned()));
+    }
 
     let mut s = s.rolled_back(conn).await;
     s.member.done("thread.send", json!({ "thread": thread, "text": "Second" }));
@@ -3462,11 +3476,39 @@ async fn a_message_handed_ahead_of_a_turn_the_rollback_lost_whole_runs_once() {
     applied(&mut conn, &second).await;
     assert_eq!(spool.welcomed(&mut conn).await, 3, "sent again from the first piece: {:?}", conn.have);
     s.holds(&thread, last).await;
-    let last = spool.turn(&s, &mut conn).await;
+    if names {
+        // Told apart by the turn its marks name, it ends nothing: the turn
+        // handed is the one that runs until its own end, never at rest
+        // between.
+        s.hub.settle().await;
+        let row = s.member.thread(thread.as_str()).0;
+        assert_eq!((row["state"].as_str(), row["turn"].as_str(), row.get("last_turn").is_none_or(|last| last.is_null())), (Some("running"), second.turn_id().as_ref().map(TurnId::as_str), true), "{row}");
+    }
+    let last = spool.turn_of(&s, &mut conn, of(&second), None).await;
     s.member.at_rest(thread.as_str(), last - 1, WITHIN);
     assert_eq!(s.how_ended(&thread), "completed");
+    if names {
+        assert_eq!(s.member.thread(thread.as_str()).0["last_turn"]["turn"].as_str(), second.turn_id().as_ref().map(TurnId::as_str));
+    }
     conn.hands_no_turn_of(&thread, Duration::from_millis(1_500)).await;
     assert!(!s.notices().contains("never ran"), "{}", s.notices());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_handed_ahead_of_a_turn_the_rollback_lost_whole_runs_once() {
+    a_message_handed_ahead_of_a_turn_the_rollback_lost_whole("sbx-rollback-unknown", true, None).await;
+}
+
+/// The lost turn had failed at a limit: the one that runs is not held for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_handed_ahead_of_a_limited_turn_the_rollback_lost_whole_runs_once() {
+    a_message_handed_ahead_of_a_turn_the_rollback_lost_whole("sbx-rollback-limited", true, Some("429 rate limit")).await;
+}
+
+/// An older node's marks name no turn: the thread rests all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_handed_ahead_of_an_older_nodes_lost_turn_runs_once() {
+    a_message_handed_ahead_of_a_turn_the_rollback_lost_whole("sbx-rollback-older-node", false, None).await;
 }
 
 /// A helper over the link the copy knows, whose every piece came after it,

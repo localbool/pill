@@ -47,7 +47,7 @@ const REFUSED: &str = "Authentication failed — sign in to Claude again.";
 const LEAST: &[(&str, &str)] = &[("PILL_HUB_RETRY_LEAST_MS", "100")];
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn) -> StartTurn {
@@ -242,7 +242,7 @@ const SILENT: &str = "Antigravity didn't respond for 10 min, so the turn was end
 
 /// A [`SILENT`] end, its prompt written into its harness's session or not.
 fn silent(prompt_persisted: bool) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(SILENT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(SILENT.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted, turn_id: None }
 }
 
 /// A message in the thread's list, as the node puts a turn's opener or a
@@ -2865,7 +2865,7 @@ async fn a_cut_turns_carry_on_names_the_jobs_its_thread_still_has_going() {
     let running = job_of(&mut client, &mut node, &thread, "cd app &&\n  cargo test --locked", true).await;
     let queued = job_of(&mut client, &mut node, &thread, "make docs", false).await;
 
-    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("Run interrupted by engine restart".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(text_piece(&tid, 2, 1, false, "Working on it"))).await;
     node.send(&NodeFrame::Entry(mark_piece(&tid, 3, cut))).await;
     node.until("the cut, acknowledged", |frame| acked(frame, &tid, 3)).await;

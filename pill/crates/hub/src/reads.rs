@@ -9939,9 +9939,9 @@ mod thread_member_messages_callers {
         let thread: ThreadId = row.id.parse().unwrap();
         let node: NodeId = IdGen::new().id(1);
         let bare = |seq: u64| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry: None, detail: None, turn: None, ask: None, retract: false };
-        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let done = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         for piece in [
-            EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }), ..bare(1) },
+            EntryFrame { turn: Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }), ..bare(1) },
             EntryFrame { entry: Some(EntryBody::Text { text: "All tests green".into() }), ..bare(2) },
             EntryFrame { turn: Some(done), ..bare(3) },
         ] {
@@ -16427,7 +16427,7 @@ mod rows_by_key {
         assert_eq!(row["last_at"], json!(old), "{row}");
         // Its turn ends past the cutoff, with no line said: still untold,
         // though its last piece is new. The member is told it all along.
-        hand(piece(2, from + 10, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }))).await;
+        hand(piece(2, from + 10, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }))).await;
         let view = transcripts.view(&peer).unwrap();
         assert_eq!((view.last_at, view.last_line_at), (Some(from + 10), Some(old)), "the premise: {view:?}");
         let row = told(&agent, &peer).await;
@@ -17012,8 +17012,8 @@ mod rewind_targets {
         let (node, member, thread): (NodeId, MemberId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1));
         let piece = |seq: u64, entry: Option<EntryBody>, turn: Option<TurnMark>| EntryFrame { thread: thread.clone(), seq, at: 1_000 + seq as i64, block: seq, open: false, entry, detail: None, turn, ask: None, retract: false };
         let said = |seq: u64, words: &str| piece(seq, Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: words.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }), None);
-        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-        let ended = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }));
+        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+        let ended = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
         let mut pieces = vec![said(1, "First"), started(2), piece(3, Some(EntryBody::Text { text: "one".into() }), None), ended(4), said(5, "Second"), started(6)];
         for seq in 7..2_199 {
             pieces.push(piece(seq, Some(EntryBody::Text { text: "working".into() }), None));
@@ -17068,8 +17068,8 @@ mod rewind_targets {
         let said = |seq: u64, words: &str| piece(seq, Some(EntryBody::Message { from: MessageFrom::Member { member: member.clone() }, text: words.into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: true, via_from: None, sender_name: None, attached: None }), None);
         let text = |seq: u64| piece(seq, Some(EntryBody::Text { text: "done".into() }), None);
         let compacted = |seq: u64| piece(seq, Some(EntryBody::Compaction { before: 900_000, after: 40_000, state: pill_proto::transcript::Progress::Done, summary: String::new(), trigger: Some("manual".into()) }), None);
-        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-        let ended = |seq: u64, outcome: TurnOutcome| piece(seq, None, Some(TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false }));
+        let started = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+        let ended = |seq: u64, outcome: TurnOutcome| piece(seq, None, Some(TurnMark::Ended { outcome, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }));
         let done = |seq: u64| ended(seq, TurnOutcome::Completed);
         let counts = |at: u64| {
             let target = rewind_target(&transcripts, &thread, at, &[], None).unwrap();

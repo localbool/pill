@@ -641,8 +641,8 @@ fn a_turn_wrote_something_only_when_its_harness_did() {
     use pill_proto::transcript::EntryBody;
     let thread: ThreadId = "thr_01JD0000000000000000000001".parse().unwrap();
     let piece = |seq: u64, entry: Option<EntryBody>, turn: Option<TurnMark>| wire::EntryFrame { thread: thread.clone(), seq, at: 0, block: seq, open: false, entry, detail: None, turn, ask: None, retract: false };
-    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None }));
-    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false }));
+    let start = |seq: u64| piece(seq, None, Some(TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }));
+    let end = |seq: u64| piece(seq, None, Some(TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("no".into()), how: None, grant: None, prompt_persisted: false, turn_id: None }));
     let member = pill_proto::MemberId::parse("mem_01M90DMF1XHGBMYFXVJ7MR53FB").unwrap();
     let message = piece(2, Some(EntryBody::Message { from: MessageFrom::Member { member }, text: "Count the files".into(), mentions: Vec::new(), files: Vec::new(), via: None, in_app: false, via_from: None, sender_name: None, attached: None }), None);
     let text = piece(3, Some(EntryBody::Text { text: "Counting".into() }), None);

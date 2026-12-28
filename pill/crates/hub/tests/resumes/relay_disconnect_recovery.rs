@@ -43,7 +43,7 @@ const LIMIT_429: &str = "429 Too Many Requests: rate limit reached";
 const HELD_LONG: &[(&str, &str)] = &[("PILL_HUB_RETRY_MS", "60000"), ("PILL_HUB_RETRY_LEAST_MS", "60000"), ("PILL_HUB_LIMIT_WATCH_MS", "60000")];
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn) -> StartTurn {

@@ -7881,11 +7881,11 @@ mod tests {
     }
 
     fn turn_started() -> pill_proto::wire::TurnMark {
-        pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None }
+        pill_proto::wire::TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None }
     }
 
     fn turn_ended() -> pill_proto::wire::TurnMark {
-        pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }
+        pill_proto::wire::TurnMark::Ended { outcome: pill_proto::wire::TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }
     }
 
     /// `turns` written to `thread`'s transcript by `node`, from piece `seq`.

@@ -2938,7 +2938,7 @@ mod tests {
         use crate::wire::TurnOutcome;
         let ended = |sent_seq: Option<u64>| Piece {
             entry: None,
-            turn: Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }),
+            turn: Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }),
             sent_seq,
             ..text(7, 7, false, "")
         };
@@ -2960,7 +2960,7 @@ mod tests {
             open: false,
             entry: None,
             detail: None,
-            turn: Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }),
+            turn: Some(TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }),
             ask: None,
             retract: false,
         };

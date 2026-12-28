@@ -96,7 +96,7 @@ async fn begun(node: &mut StandIn, thread: &ThreadId, turn: &StartTurn, seq: u64
 }
 
 async fn ended_at(node: &mut StandIn, thread: &ThreadId, seq: u64, outcome: TurnOutcome) {
-    let mark = TurnMark::Ended { outcome, error: (outcome == TurnOutcome::Failed).then(|| "the harness could not compact".into()), how: None, grant: None, prompt_persisted: false };
+    let mark = TurnMark::Ended { outcome, error: (outcome == TurnOutcome::Failed).then(|| "the harness could not compact".into()), how: None, grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(thread, seq, mark))).await;
     node.until("the end, acknowledged", |frame| acked(frame, thread, seq)).await;
 }

@@ -390,7 +390,7 @@ impl Runner {
         }
         let after = self.compacting.get(thread).map_or(0, |compacting| compacting.after_seq);
         if !view.turn_open && view.ended_seq > view.told_seq && view.ended_seq > after {
-            let mark = TurnMark::Ended { outcome: view.outcome.unwrap_or(TurnOutcome::Completed), error: view.error.clone(), how: None, grant: None, prompt_persisted: false };
+            let mark = TurnMark::Ended { outcome: view.outcome.unwrap_or(TurnOutcome::Completed), error: view.error.clone(), how: None, grant: None, prompt_persisted: false, turn_id: None };
             Box::pin(self.compaction_mark(thread, view.ended_seq, &mark)).await;
         } else if !view.turn_open && own_look {
             eprintln!("pill-hub: thread {thread}'s compaction is not on its node any more; its turn runs as it is");

@@ -1119,7 +1119,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn m3_an_approval_answered_as_the_hub_stopped_is_said_gone_only_where_its_harness_never_had_it() {
         let mut scene = scene("m3-lost-at-start").await;
-        let start = TurnMark::Started { harness: Some("claude".into()), model: None, member: false, grant: None };
+        let start = TurnMark::Started { harness: Some("claude".into()), model: None, member: false, grant: None, turn_id: None };
         piece(&mut scene, Some(start.clone()), None).await;
         // A No given to the harness: its close says option #2.
         let heard = harness_asks(&mut scene, "make deploy-heard").await;
@@ -1139,7 +1139,7 @@ mod tests {
         let ended = harness_asks(&mut scene, "make deploy-ended").await;
         piece(&mut scene, None, Some((&ended, approval(wire::AskState::Open, &[])))).await;
         answers(&scene, &ended, "no").await;
-        piece(&mut scene, Some(TurnMark::Ended { outcome: wire::TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false }), None).await;
+        piece(&mut scene, Some(TurnMark::Ended { outcome: wire::TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None }), None).await;
         // Never in this transcript: nothing says where it went.
         let unseen = harness_asks(&mut scene, "make deploy-unseen").await;
         answers(&scene, &unseen, "no").await;
@@ -1184,7 +1184,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn m1_only_the_nodes_own_word_says_an_answer_never_reached_its_harness() {
         let mut scene = scene("m1-lost-at-start").await;
-        let start = TurnMark::Started { harness: Some("claude".into()), model: None, member: false, grant: None };
+        let start = TurnMark::Started { harness: Some("claude".into()), model: None, member: false, grant: None, turn_id: None };
         piece(&mut scene, Some(start), None).await;
         // (b) An older engine's close of a delivered No: answered, no answers.
         let older = harness_asks(&mut scene, "make deploy-older").await;

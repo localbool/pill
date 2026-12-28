@@ -47,7 +47,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use pill_proto::ThreadId;
+use pill_proto::{ThreadId, TurnId};
 use pill_proto::transcript::{ActionState, MessageFrom, Progress};
 use zeron_proto::QuestionOrigin;
 use pill_proto::wire::{AskAnswer, AskQuestion, ContextFrame, HeldFrame, LiveState, NodeFrame, QuietFrame, StateFrame, TurnEnd, TurnOutcome};
@@ -190,10 +190,18 @@ pub enum Note {
     /// A turn the hub asked for with this message never began: the node
     /// stopped first (`why` is `None`), and it is ended as cut; or the
     /// engine refused its run, and it is ended as failed, with why.
-    NeverBegan { message: String, why: Option<String> },
+    /// `turn_id`: the record's turn it was asked for in, if one.
+    NeverBegan { message: String, why: Option<String>, turn_id: Option<TurnId> },
     /// The hub asked again for a turn whose message a turn had answered:
-    /// nothing is run again, and that turn ends at once.
-    AnsweredAlready { message: String },
+    /// nothing is run again, and that turn (`turn_id`, the one asked for
+    /// now, never the one that answered it) ends at once.
+    AnsweredAlready { message: String, turn_id: Option<TurnId> },
+    /// A message in the list already is about to run again, in the record's
+    /// turn `turn_id` ([`Merge::note_waiting_turn`]).
+    TurnAskedAgain { turn_id: Option<TurnId> },
+    /// What was asked for in the record's turn `was` is `now`'s
+    /// ([`Merge::turn_now`]); none: the hub has ended it, never begun.
+    TurnNow { was: Option<TurnId>, now: Option<TurnId> },
     /// Something may have changed: look again.
     Look,
     /// An entry the hub says into the transcript (`HubFrame::ThreadEntry`):
@@ -2775,7 +2783,7 @@ fn hub_message_of(row: MessageRow) -> Option<HubMessage> {
     let mentions = serde_json::from_str(&row.mentions).unwrap_or_default();
     let files = serde_json::from_str(&row.files).unwrap_or_default();
     let via_from = row.via_from.as_deref().and_then(|from| serde_json::from_str(from).ok());
-    Some(HubMessage { from, text: row.text, steer: row.steer, mentions, files, via: row.via, in_app: row.in_app, via_from, sender_name: row.sender_name, silent: row.silent, attached: row.attached })
+    Some(HubMessage { from, text: row.text, steer: row.steer, mentions, files, via: row.via, in_app: row.in_app, via_from, sender_name: row.sender_name, silent: row.silent, attached: row.attached, turn_id: row.turn_id })
 }
 
 struct Who<'a> {
@@ -3289,7 +3297,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                         holding = true;
                         channel_bypass = true;
                     }
-                    Some(Note::NeverBegan { message, why }) => {
+                    Some(Note::NeverBegan { message, why, turn_id }) => {
                         // Not while the engine runs a turn, or events of one
                         // are still waiting to be read: that turn ends itself.
                         if hold_until.is_none() && unmerged.events.is_empty() && !node.engine.turn_running(&chat) {
@@ -3297,16 +3305,22 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
                                 Some(why) => (why, TurnEnd::Failed),
                                 None => (NEVER_BEGAN.to_owned(), TurnEnd::Cut),
                             };
-                            if merge.never_began(&message, &why, how, now_ms(), &who) {
+                            if merge.never_began(&message, &why, how, now_ms(), &who, turn_id) {
                                 tracing::warn!(%thread, %message, ?how, "a turn that was asked for never began: ended");
                             }
+                        } else if why.is_some() {
+                            merge.ends_for(turn_id);
                         }
                     }
-                    Some(Note::AnsweredAlready { message }) => {
-                        if hold_until.is_none() && unmerged.events.is_empty() && !node.engine.turn_running(&chat) && merge.answered_already(now_ms()) {
+                    Some(Note::AnsweredAlready { message, turn_id }) => {
+                        if hold_until.is_some() || !unmerged.events.is_empty() || node.engine.turn_running(&chat) {
+                            merge.ends_for(turn_id);
+                        } else if merge.answered_already(now_ms(), turn_id) {
                             tracing::info!(%thread, %message, "a turn asked again for a message already answered: ended, nothing run again");
                         }
                     }
+                    Some(Note::TurnAskedAgain { turn_id }) => merge.note_waiting_turn(turn_id),
+                    Some(Note::TurnNow { was, now }) => merge.turn_now(was.as_ref(), now),
                     Some(Note::Look) => {
                         if !merge.turn_open() {
                             token_check = Some(Instant::now() + TOKEN_KEPT);
@@ -3711,7 +3725,7 @@ mod unconfirmed {
     }
 
     fn message(id: &str) -> MessageRow {
-        MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: Some(false), files: "[]".into(), via: Some("imessage".into()), in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: id.into(), sender: "{}".into(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral: Some(false), files: "[]".into(), via: Some("imessage".into()), in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
     }
 
     /// The agent's word retires the oldest steer given its turn, in the
@@ -3820,7 +3834,7 @@ mod ephemeral {
     use super::*;
 
     fn message(sender: &MessageFrom, ephemeral: Option<bool>) -> MessageRow {
-        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
     }
 
     /// Who of a group wrote a channel message, and the name its line
@@ -4172,7 +4186,7 @@ mod tokenless {
     fn a_members_message_that_misses_its_turn_is_durable() {
         let thread = thread();
         let member = MessageFrom::Member { member: "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse().unwrap() };
-        let message = |sender: &MessageFrom, ephemeral: Option<bool>| MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None };
+        let message = |sender: &MessageFrom, ephemeral: Option<bool>| MessageRow { id: "m".into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None };
         assert!(!is_ephemeral(&thread, &message(&member, Some(false))));
         assert!(!turn_only(&thread, &message(&member, Some(false))), "kept for the next turn unless the frame says only_running");
         assert!(!from_the_hub(&thread, &message(&member, Some(false))));
@@ -4866,7 +4880,7 @@ mod release_held_queue {
     }
 
     fn message(id: &str, sender: &MessageFrom, ephemeral: Option<bool>) -> MessageRow {
-        MessageRow { id: id.into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None }
+        MessageRow { id: id.into(), sender: serde_json::to_string(sender).unwrap(), text: "hi".into(), prompt: "hi".into(), words: None, steer: true, model: None, mentions: "[]".into(), ephemeral, files: "[]".into(), via: None, in_app: false, attachments: Vec::new(), via_from: None, sender_name: None, silent: false, attached: None, turn_id: None }
     }
 
     fn hubs(fake: &Fake) -> MessageFrom {

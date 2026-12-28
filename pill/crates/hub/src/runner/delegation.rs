@@ -48,6 +48,7 @@ use pill_proto::{
 use pill_record::SqliteStore;
 use serde_json::Value;
 
+use super::lifecycle::{mark_matches_turn, mark_turn};
 use super::{Msg, Runner};
 
 /// How often claimed items are looked over for orphans, unless
@@ -1760,7 +1761,9 @@ impl Runner {
         if !matches!(mark, TurnMark::Ended { .. }) {
             return Box::pin(self.on_mark(thread, seq, mark)).await;
         }
-        let Some((turn, folder, git_folder)) = Box::pin(self.probe_of(&thread)).await else {
+        // An end of another turn than the one that runs left nothing of this
+        // one's behind: never probed as its.
+        let Some((turn, folder, git_folder)) = Box::pin(self.probe_of(&thread)).await.filter(|(turn, ..)| mark_matches_turn(mark_turn(&mark), Some(turn))) else {
             return Box::pin(self.on_mark(thread, seq, mark)).await;
         };
         self.with_watch(|watch| watch.held.insert(thread.clone(), Vec::new()));

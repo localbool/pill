@@ -298,7 +298,7 @@ impl Node {
         let open = self.threads.lock().unwrap().open.remove(&told).unwrap_or_default();
         if mine {
             self.close_open(&mut sink, thread, open, ActionState::Done).await;
-            let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+            let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
             let _ = self.entry_on(&mut sink, thread, |seq| EntryFrame { turn: Some(ended), ..piece(thread, seq, 0, false) }).await;
         }
         drop(sink);
@@ -332,7 +332,7 @@ impl Node {
             for blocks in open {
                 self.close_open(&mut sink, thread, blocks, ActionState::Failed).await;
             }
-            let ended = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("it was stopped".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false };
+            let ended = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("it was stopped".into()), how: Some(TurnEnd::Stopped), grant: None, prompt_persisted: false, turn_id: None };
             let _ = self.entry_on(&mut sink, thread, |seq| EntryFrame { turn: Some(ended), ..piece(thread, seq, 0, false) }).await;
         }
         drop(sink);
@@ -421,7 +421,7 @@ fn closed(entry: EntryBody, tool: Option<String>, state: ActionState) -> (EntryB
 /// A turn's pieces: `block` is the text's block, or with none the number of
 /// its first piece of text.
 async fn stream(node: Arc<Node>, thread: ThreadId, told: u64, count: u64, every: Duration, block: Option<u64>) {
-    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
     let first = node.entry(&thread, |seq| EntryFrame { turn: Some(started), ..piece(&thread, seq, 0, false) }).await.unwrap_or(0);
     let block = block.unwrap_or(first + 1);
     // An interval of nothing is no interval: one a millisecond at most.
@@ -441,7 +441,7 @@ async fn stream(node: Arc<Node>, thread: ThreadId, told: u64, count: u64, every:
 /// (the words of a text or a thought streamed a few characters at a time in
 /// one block), its end. For a client to draw something that reads like work.
 async fn say(node: Arc<Node>, thread: ThreadId, told: u64, entries: Vec<EntryBody>, every: Duration, chunk: usize) {
-    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
     let _ = node.entry(&thread, |seq| EntryFrame { turn: Some(started), ..piece(&thread, seq, 0, false) }).await;
     if say_entries(&node, &thread, entries, every, chunk).await {
         node.told_end(&thread, told).await;
@@ -522,7 +522,7 @@ struct Step {
 
 /// A turn played piece by piece (`play`): what a node sends while a harness works.
 async fn play(node: Arc<Node>, thread: ThreadId, told: u64, steps: Vec<Step>, hold: Duration) {
-    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+    let started = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
     let _ = node.entry(&thread, |seq| EntryFrame { turn: Some(started), ..piece(&thread, seq, 0, false) }).await;
     let mut blocks: HashMap<String, u64> = HashMap::new();
     let mut tools: HashMap<u64, String> = HashMap::new();
@@ -564,7 +564,7 @@ async fn play(node: Arc<Node>, thread: ThreadId, told: u64, steps: Vec<Step>, ho
 /// thread of thousands of entries.
 async fn history(node: Arc<Node>, thread: ThreadId, entries: Vec<EntryBody>, turns: u64) {
     for _ in 0..turns {
-        let started = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+        let started = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
         if node.entry(&thread, |seq| EntryFrame { turn: Some(started), ..piece(&thread, seq, 0, false) }).await.is_err() {
             return;
         }
@@ -573,7 +573,7 @@ async fn history(node: Arc<Node>, thread: ThreadId, entries: Vec<EntryBody>, tur
                 return;
             }
         }
-        let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false };
+        let ended = TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None };
         let _ = node.entry(&thread, |seq| EntryFrame { turn: Some(ended), ..piece(&thread, seq, 0, false) }).await;
     }
     node.threads.lock().unwrap().streaming.insert(thread, false);

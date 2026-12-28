@@ -32,7 +32,7 @@ const LEAST: &[(&str, &str)] = &[("PILL_HUB_RETRY_LEAST_MS", "5000")];
 const AT_ONCE: Duration = Duration::from_millis(4_000);
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn) -> StartTurn {

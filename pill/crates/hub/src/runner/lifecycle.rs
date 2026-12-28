@@ -1,6 +1,7 @@
 //! A turn's marks and life: ends, requeues, resumes, stale and quiet turns, reconcile.
 
 use super::*;
+use pill_proto::TurnId;
 use crate::transcripts::{HandoffLook, HandoffLooked, PendingRecovery};
 
 /// How a turn ended, as the record says it.
@@ -201,6 +202,25 @@ pub(super) fn words_all_its_senders(folded: &Folded, message: &QueuedMessage) ->
 /// its own end, never told, still ends it.
 pub(super) fn ends_untold(view: &ThreadView, resumed_from: bool, unhanded: bool) -> bool {
     !resumed_from && !unhanded && !view.turn_open && view.ended_seq > view.told_seq
+}
+
+/// Whether a mark of `mark_turn` is of `current_turn`, the turn the record
+/// runs: one that names none (an older node's, or of a turn the node began
+/// by itself) may be of any; one that names its own is of that turn alone.
+/// A node whose hub was put back to an older copy sends the marks of turns
+/// long over again, while another runs.
+pub(super) fn mark_matches_turn(mark_turn: Option<&TurnId>, current_turn: Option<&TurnId>) -> bool {
+    match mark_turn {
+        None => true,
+        Some(mark_turn) => current_turn == Some(mark_turn),
+    }
+}
+
+/// The record's turn a mark names, if it names one.
+pub(super) fn mark_turn(mark: &TurnMark) -> Option<&TurnId> {
+    match mark {
+        TurnMark::Started { turn_id, .. } | TurnMark::Ended { turn_id, .. } => turn_id.as_ref(),
+    }
 }
 
 /// Whether a turn's end at `seq` told to `on_mark` is accounted for
@@ -922,8 +942,11 @@ impl Runner {
     }
 
     async fn take_mark(&mut self, thread: ThreadId, seq: u64, mark: TurnMark) {
+        // Of a turn the hub started that is not the one the record runs: sent
+        // again after a rollback, say. It says nothing of the running one.
+        let astray = Box::pin(self.mark_astray(&thread, &mark)).await;
         // Its node took the turn it was handed, whatever comes of its answer.
-        if matches!(mark, TurnMark::Started { .. }) {
+        if !astray && matches!(mark, TurnMark::Started { .. }) {
             if let Some(held) = self.inline_spent.get_mut(&thread) {
                 held.begun();
             }
@@ -944,6 +967,10 @@ impl Runner {
             return;
         }
         match mark {
+            // Nor is it a turn the node began by itself, for the record to
+            // let in: let in under a turn of its own, its end, which names
+            // the one it is of, would never end it.
+            TurnMark::Started { .. } if astray => {}
             TurnMark::Started { harness: started_on, .. } => {
                 // The record has been told this turn's end already, or the
                 // start is below an end accounted for already
@@ -1104,7 +1131,7 @@ impl Runner {
                 }
                 self.stop_unadmitted(&thread, seq);
             }
-            TurnMark::Ended { outcome, error, how, grant, prompt_persisted } => {
+            TurnMark::Ended { outcome, error, how, grant, prompt_persisted, turn_id } => {
                 #[cfg(debug_assertions)]
                 if end_mark_dropped_for_test(&self.outbox, &thread) {
                     return;
@@ -1134,6 +1161,9 @@ impl Runner {
                         self.settled.remove(&thread);
                     }
                     return;
+                }
+                if astray {
+                    return Box::pin(self.astray_end(&thread, seq)).await;
                 }
                 self.busy.remove(&thread);
                 self.handed_over.remove(&thread);
@@ -1555,7 +1585,7 @@ impl Runner {
                 }
                 #[cfg(debug_assertions)]
                 paused_for_test("PILL_HUB_TEST_PAUSE_TURN_END").await;
-                self.end_turn_upto(&thread, format!("turn-ended:{thread}:{seq}"), how_of(outcome), error, seq).await;
+                self.end_turn_of_upto(&thread, turn_id, format!("turn-ended:{thread}:{seq}"), how_of(outcome), error, Some(seq)).await;
                 // The thread at rest, before its next turn is asked for.
                 #[cfg(debug_assertions)]
                 paused_for_test("PILL_HUB_TEST_PAUSE_TURN_ENDED").await;
@@ -1567,6 +1597,45 @@ impl Runner {
                 }
             }
         }
+    }
+
+    /// Whether `mark` names a turn of the record's that `thread` does not run
+    /// now ([`mark_matches_turn`]). A thread that cannot be read is said to
+    /// run none.
+    async fn mark_astray(&self, thread: &ThreadId, mark: &TurnMark) -> bool {
+        let Some(of) = mark_turn(mark) else { return false };
+        !self.thread(thread).await.is_some_and(|row| row.state == ThreadState::Running && mark_matches_turn(Some(of), row.turn.as_ref()))
+    }
+
+    /// The end at `seq` of a turn of `thread` the record does not run
+    /// ([`Runner::mark_astray`]): accounted for, so nothing looks at it again,
+    /// and it ends, holds and reports nothing. A turn of the record's held
+    /// back while that one showed open there waits for no other word: looked
+    /// at again now. With none running, nothing of the thread's is on a node.
+    async fn astray_end(&mut self, thread: &ThreadId, seq: u64) {
+        // Unread, it may be the running turn's: left untold for the sweep.
+        let Some(row) = self.thread(thread).await else { return };
+        self.transcripts.set(thread, Meta::Told(seq));
+        if row.state != ThreadState::Running {
+            if !self.compacting.contains_key(thread) {
+                self.busy.remove(thread);
+            }
+            return;
+        }
+        if self.transcripts.view(thread).is_some_and(|view| !view.turn_open && !sent_for_turn(&view.sent, row.turn.as_ref())) {
+            Box::pin(self.dispatch(thread, None, false)).await;
+        }
+    }
+
+    /// The record's turn the start its node wrote at `seq` names, read from
+    /// the stored piece: a view keeps no such word. None when unread.
+    async fn started_turn_id(&self, thread: &ThreadId, seq: u64) -> Option<TurnId> {
+        let (transcripts, id) = (self.transcripts.clone(), thread.clone());
+        let pieces = tokio::task::spawn_blocking(move || transcripts.read(&id, seq.checked_sub(1)?, 1, false).ok()).await.ok().flatten()?;
+        pieces.into_iter().find(|piece| piece.seq == seq).and_then(|piece| match piece.turn? {
+            TurnMark::Started { turn_id, .. } => turn_id,
+            TurnMark::Ended { .. } => None,
+        })
     }
 
     /// A handoff's first turn its target refused as too long, its harness
@@ -3869,11 +3938,12 @@ impl Runner {
     /// Whether the running thread's node shows an end the record was never
     /// told of that is the running turn's to settle: not open, past what
     /// was accounted for (`told_seq`), under none of [`Runner::untold_flags`],
-    /// and not the end a turn held at a limit runs again from.
+    /// not the end a turn held at a limit runs again from, and not named as
+    /// another turn's ([`mark_matches_turn`]).
     pub(super) fn untold_end(&self, row: &Thread, view: &ThreadView) -> bool {
         let (resumed_from, cut_from, unhanded) = self.untold_flags(row, view);
         let held_from = self.retrying.get(&row.id).is_some_and(|retried| !view.turn_open && view.ended_seq <= retried.seq);
-        !cut_from && !held_from && ends_untold(view, resumed_from, unhanded)
+        !cut_from && !held_from && ends_untold(view, resumed_from, unhanded) && mark_matches_turn(view.ended_turn_id.as_ref(), row.turn.as_ref())
     }
 
     /// An untold end ([`Runner::untold_end`]) the record could not be told
@@ -3914,6 +3984,10 @@ impl Runner {
     /// welcomed (`reconcile` for that node), so a cut's carry-on is handed
     /// at once. `true` once the thread is handled.
     pub(super) async fn settle_untold_end(&mut self, row: &Thread, view: &ThreadView, node_back: bool) -> bool {
+        // The end of an earlier turn, sent again: nothing of this one's.
+        if !mark_matches_turn(view.ended_turn_id.as_ref(), row.turn.as_ref()) {
+            return false;
+        }
         let (resumed_from, cut_from, unhanded) = self.untold_flags(row, view);
         let retried = self.retrying.get(&row.id).cloned();
         // The end a turn held at a limit is run again from: its run again
@@ -4097,7 +4171,7 @@ impl Runner {
             if !sent_for_turn(&view.sent, row.turn.as_ref()) {
                 Box::pin(self.overtaking_turn_ended(&row.id, row.turn.as_ref(), view.started_seq, view.ended_seq, how == HowEnded::Completed)).await;
             }
-            if self.end_turn_upto(&row.id, id, how, view.error.clone(), view.ended_seq).await {
+            if self.end_turn_of_upto(&row.id, view.ended_turn_id.clone(), id, how, view.error.clone(), Some(view.ended_seq)).await {
                 self.settled.insert(row.id.clone(), view.ended_seq);
                 // Failed for good at a limit or by an outage (its
                 // hold over while the hub was away, say): its
@@ -4292,7 +4366,10 @@ impl Runner {
             if standalone_compaction_sent(&view.sent, &row).is_some() && !self.adopt_compaction(&row.id, &row) {
                 return None;
             }
-            self.on_mark(row.id.clone(), view.started_seq, TurnMark::Started { harness: None, model: None, member: false, grant: None }).await;
+            // As its node wrote it: one that names a turn the record no
+            // longer has is let in here no more than as it is told.
+            let turn_id = self.started_turn_id(&row.id, view.started_seq).await;
+            self.on_mark(row.id.clone(), view.started_seq, TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id }).await;
             return None;
         }
         match row.state {

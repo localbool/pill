@@ -28,7 +28,7 @@ const REFUSED: &str = "Authentication failed — sign in to Claude again.";
 const FAULT: &str = "502 Bad Gateway";
 
 fn failed(error: &str) -> TurnMark {
-    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false }
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None }
 }
 
 async fn a_turn(node: &mut StandIn) -> StartTurn {
@@ -203,7 +203,7 @@ async fn a_run_once_more_cut_by_its_node_and_refused_again_fails() {
     let again = a_turn(&mut node).await;
     assert_eq!(again.message.text, "Count the files", "its own message, run again");
     node.applied(&again.id).await;
-    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     shown(&mut node, &tid, 3, cut).await;
     let carry_on = a_turn(&mut node).await;
     assert!(carry_on.message.text.contains("Continue where you left off"), "{:?}", carry_on.message.text);
@@ -719,7 +719,7 @@ async fn a_turn_stopped_while_its_node_was_away_and_cut_under_it_is_not_run_agai
     wait("the node, away", QUICK, || (client.get("nodes", json!({}))["nodes"][0]["connected"] == false).then_some(()));
     client.done("thread.interrupt", json!({ "thread": thread }));
     let (mut node, _) = StandIn::welcomed_live(&hub.address(), &node_id, &key, std::slice::from_ref(&tid)).await;
-    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false };
+    let cut = TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: Some("the engine exited".into()), how: Some(TurnEnd::Cut), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&tid, 2, cut))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &tid, 2)).await;
     let row = at_rest(&mut client, &thread);

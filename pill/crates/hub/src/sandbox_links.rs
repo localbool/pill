@@ -10371,8 +10371,8 @@ esac
                 until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
                 // Its sandbox lost once it ran: the next goes on with it.
                 let turns = [
-                    TurnMark::Started { harness: None, model: None, member: false, grant: None },
-                    TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false },
+                    TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None },
+                    TurnMark::Ended { outcome: TurnOutcome::Completed, error: None, how: None, grant: None, prompt_persisted: false, turn_id: None },
                 ];
                 for (seq, turn) in (1..).zip(turns) {
                     let piece = EntryFrame { thread: thread.clone(), seq, at: w.clock.now(), block: 0, open: false, entry: None, detail: None, turn: Some(turn), ask: None, retract: false };
@@ -10960,7 +10960,7 @@ esac
             let mut w = World::start("recovering-away-woken").await;
             let (thread, link) = w.made("Build").await;
             assert_eq!(w.reaped().await, 1);
-            let begun = TurnMark::Started { harness: None, model: None, member: false, grant: None };
+            let begun = TurnMark::Started { harness: None, model: None, member: false, grant: None, turn_id: None };
             let piece = EntryFrame { thread: thread.clone(), seq: 1, at: w.clock.now(), block: 0, open: false, entry: None, detail: None, turn: Some(begun), ask: None, retract: false };
             assert!(matches!(w.hub.transcripts.take_from(&link, &piece, true), crate::transcripts::Taken::Next));
             w.hub.transcripts.write(&link, piece).await;

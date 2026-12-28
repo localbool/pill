@@ -652,7 +652,7 @@ async fn a_turn_held_at_a_limit_is_told_its_delta_again_on_each_run_again() {
     world.clock.advance(1_000);
     let outcome = world.client.created("outcome.create", json!({ "project": project, "title": "Daily-Driver UX" }));
     world.client.done("thread.send", json!({ "thread": plan, "text": "Go on" }));
-    let limited = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limited = || TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     let told = format!("Outcomes new or changed:\n- {outcome} Daily-Driver UX (created, open)");
     let mut ids = Vec::new();
     for n in 0..3 {

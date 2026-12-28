@@ -208,7 +208,7 @@ async fn an_answer_during_a_limit_hold_goes_with_the_turn_run_again() {
     client.done("thread.send", json!({ "thread": thread, "text": "Plan the week" }));
     let first = turn_of(&mut node, &id).await;
     begun(&mut node, &id, &first, 1).await;
-    let limited = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limited = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&id, 2, limited))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &id, 2)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -376,7 +376,7 @@ async fn an_answer_kept_through_a_stopped_hold_is_queued_and_later_orders_go_out
     client.done("thread.send", json!({ "thread": thread, "text": "Plan the week" }));
     let first = turn_of(&mut node, &id).await;
     begun(&mut node, &id, &first, 1).await;
-    let limited = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limited = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&id, 2, limited))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &id, 2)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -421,7 +421,7 @@ async fn an_answer_kept_through_a_stopped_hold_goes_ahead_of_a_message_sent_duri
     client.done("thread.send", json!({ "thread": thread, "text": "Plan the week" }));
     let first = turn_of(&mut node, &id).await;
     begun(&mut node, &id, &first, 1).await;
-    let limited = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false };
+    let limited = pill_proto::wire::TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some("429 Too Many Requests".into()), how: Some(pill_proto::wire::TurnEnd::Failed), grant: None, prompt_persisted: false, turn_id: None };
     node.send(&NodeFrame::Entry(mark_piece(&id, 2, limited))).await;
     node.until("the end, acknowledged", |frame| acked(frame, &id, 2)).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
