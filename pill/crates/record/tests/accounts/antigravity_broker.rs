@@ -564,3 +564,146 @@ fn a_leased_model_with_a_window_or_ceiling_is_never_handed_to_pill_router() {
     assert_eq!(model(&w, "muse-spark-1.3").unwrap().context_window, Some(200_000));
     assert_eq!(model(&w, "muse-wonder-1.0").unwrap().max_output_tokens, Some(32_000));
 }
+
+/// Antigravity's own sign-in, as the hub adds it: its models by base name,
+/// each under its own name there.
+fn direct(models: &[&str]) -> Command {
+    let Command::AccountAdd(mut add) = sign_in("Antigravity") else { unreachable!() };
+    add.models = models.iter().map(|m| ((*m).to_owned(), String::new())).collect();
+    Command::AccountAdd(add)
+}
+
+fn listed(w: &mut World, account: &str, models: &[(&str, &[&str])]) -> Applied {
+    let models = models
+        .iter()
+        .map(|(name, efforts)| pill_proto::catalog::FoundModel { name: (*name).into(), efforts: efforts.iter().map(|e| (*e).to_owned()).collect(), ..Default::default() })
+        .collect();
+    w.hub(Command::HubModelsDiscovered(ModelsDiscovered { account: account.into(), models, error: None, hidden: Vec::new() })).unwrap()
+}
+
+fn account(w: &World, name: &str) -> Account {
+    w.store.find::<Account>(name).unwrap().unwrap()
+}
+
+fn runs(w: &World, thread: &ThreadId) -> (Option<String>, Option<String>, Option<String>) {
+    let t = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap();
+    (t.harness, t.model, t.effort)
+}
+
+fn on(harness: &str, model: &str, effort: Option<&str>) -> (Option<String>, Option<String>, Option<String>) {
+    (Some(harness.into()), Some(model.into()), effort.map(str::to_owned))
+}
+
+/// A direct sign-in has its models' efforts in its catalog and on their rows
+/// from its first moment, and what Cloud Code lists takes their place.
+#[test]
+fn a_direct_sign_ins_models_have_their_efforts_at_once() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.ok(w.member(), direct(&["gemini-4-neon", "gemini-3.1-pro", "gemini-2.5-flash"]));
+    let row = account(&w, "Antigravity");
+    for (name, efforts) in [("gemini-4-neon", vec!["low", "medium", "high", "xhigh"]), ("gemini-3.1-pro", vec!["low", "high"]), ("gemini-2.5-flash", vec![])] {
+        assert_eq!(row.models[name], name, "its own name there: no wire id");
+        assert_eq!(row.catalog.models[name].efforts, efforts, "{name}'s in the catalog");
+        assert!(row.catalog.models[name].enabled);
+        assert_eq!(model(&w, name).unwrap().efforts, efforts, "{name}'s on its row");
+    }
+    // Cloud Code serves this account Neon at two efforts alone.
+    listed(&mut w, "Antigravity", &[("gemini-4-neon", &["low", "high"]), ("gemini-3.1-pro", &["low", "high"])]);
+    assert_eq!(account(&w, "Antigravity").catalog.models["gemini-4-neon"].efforts, ["low", "high"]);
+    assert_eq!(model(&w, "gemini-4-neon").unwrap().efforts, ["low", "high"]);
+}
+
+/// A sign-in from before its models went by base name: Cloud Code's next
+/// list leaves none of the old slugs, aliases or other makers' models, a
+/// model whose every slug was off stays off, and work naming a slug goes on
+/// the base name at that effort. Listed again, nothing moves.
+#[test]
+fn a_listing_clears_a_direct_sign_ins_slugs_and_other_makers_models() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.ok(
+        w.member(),
+        direct(&["gemini-4-neon-high", "gemini-4-neon-low", "gemini-3.6-flash-high", "gemini-3.6-flash-low", "gemini-3.1-pro-high", "gemini-pro-agent", "gemini-3.1-flash-image", "claude-opus-5-5-high", "gpt-oss-120b-medium"]),
+    );
+    let off = |model: &str| Command::AccountSetModel(serde_json::from_value(serde_json::json!({ "account": "Antigravity", "model": model, "enabled": false })).unwrap());
+    for model in ["gemini-3.6-flash-high", "gemini-3.6-flash-low", "gemini-4-neon-low"] {
+        w.ok(w.member(), off(model));
+    }
+    // Named by hand before anything was listed.
+    w.ok(w.member(), Command::AccountSetModel(serde_json::from_value(serde_json::json!({ "account": "Antigravity", "model": "claude-by-hand", "enabled": true })).unwrap()));
+    let neon: ThreadId = made(&thread_with(&mut w, "gemini-4-neon-high", Some("antigravity")).unwrap());
+    let agent: ThreadId = made(&thread_with(&mut w, "gemini-pro-agent", Some("antigravity")).unwrap());
+
+    let now: &[(&str, &[&str])] = &[("gemini-4-neon", &["low", "high"]), ("gemini-3.6-flash", &["low", "medium", "high"]), ("gemini-3.1-pro", &["low", "high"])];
+    listed(&mut w, "Antigravity", now);
+    let row = account(&w, "Antigravity");
+    assert_eq!(row.catalog.models.keys().map(String::as_str).collect::<Vec<_>>(), ["gemini-3.1-pro", "gemini-3.6-flash", "gemini-4-neon"]);
+    assert_eq!(row.models.keys().map(String::as_str).collect::<Vec<_>>(), ["gemini-3.1-pro", "gemini-4-neon"], "every slug of 3.6 Flash was off");
+    assert_eq!(row.models["gemini-4-neon"], "gemini-4-neon", "no wire id");
+    assert_eq!(runs(&w, &neon), on("antigravity", "gemini-4-neon", Some("high")));
+    assert_eq!(runs(&w, &agent), on("antigravity", "gemini-3.1-pro", Some("high")));
+
+    let again = listed(&mut w, "Antigravity", now);
+    assert!(events_of(&again.events, EventKind::ThreadHandedOff).is_empty(), "nothing left to move");
+}
+
+/// Review 1 P2-1 (#84620): a sign-in listed both by base name and by slug
+/// (Carbon was), its base off and a slug of it on, keeps the model on, with
+/// what a member said that slug can do, and the thread that runs it goes on.
+/// Off in every form it stays off. What a member named by hand that draws or
+/// is internal goes too.
+#[test]
+fn a_slug_that_was_on_turns_on_the_base_name_listed_beside_it() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.ok(w.member(), direct(&["gemini-4-carbon", "gemini-4-carbon-high", "gemini-4-carbon-low", "gemini-3.8-flash", "gemini-3.8-flash-high"]));
+    let set = |model: &str, more: serde_json::Value| {
+        let mut args = serde_json::json!({ "account": "Antigravity", "model": model });
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        Command::AccountSetModel(serde_json::from_value(args).unwrap())
+    };
+    for model in ["gemini-4-carbon", "gemini-4-carbon-low", "gemini-3.8-flash", "gemini-3.8-flash-high"] {
+        w.ok(w.member(), set(model, serde_json::json!({ "enabled": false })));
+    }
+    for model in ["gemini-3.1-flash-image", "imagen-4", "gemini-nano-banana-3", "tab_flash_lite_preview"] {
+        w.ok(w.member(), set(model, serde_json::json!({ "enabled": true })));
+    }
+    w.ok(w.member(), set("gemini-4-carbon-high", serde_json::json!({ "caps": { "supports_vision": false } })));
+    let carbon: ThreadId = made(&thread_with(&mut w, "gemini-4-carbon-high", Some("antigravity")).unwrap());
+
+    listed(&mut w, "Antigravity", &[("gemini-4-carbon", &["low", "medium", "high"]), ("gemini-3.8-flash", &["low", "medium", "high"])]);
+    let row = account(&w, "Antigravity");
+    assert_eq!(row.catalog.models.keys().map(String::as_str).collect::<Vec<_>>(), ["gemini-3.8-flash", "gemini-4-carbon"]);
+    assert_eq!(row.models.keys().map(String::as_str).collect::<Vec<_>>(), ["gemini-4-carbon"], "on, as its slug was; 3.8 Flash off in both");
+    let kept = &row.catalog.models["gemini-4-carbon"];
+    assert!(kept.caps_set && !kept.caps.supports_vision, "as the member said of its slug: {kept:?}");
+    assert_eq!(runs(&w, &carbon), on("antigravity", "gemini-4-carbon", Some("high")));
+    assert_eq!(model(&w, "gemini-4-carbon").unwrap().accounts, ["Antigravity"], "served");
+}
+
+/// A slug another source serves as a model of its own keeps the work that
+/// runs it there: only Antigravity's own goes on the base name.
+#[test]
+fn a_slug_another_source_serves_is_moved_for_antigravity_alone() {
+    let mut w = World::new();
+    harnesses(&mut w);
+    w.harness("pi");
+    w.ok(w.member(), direct(&["gemini-4-neon-high"]));
+    w.ok(
+        w.member(),
+        Command::ApiProviderAdd(
+            serde_json::from_value(serde_json::json!({
+                "name": "Router", "preset": "custom", "base_url": "https://router.example", "wire": "openai_compatible",
+                "models": { "gemini-4-neon-high": "" }, "harnesses": ["pi"], "verify": false, "credential": "keys/Router",
+            }))
+            .unwrap(),
+        ),
+    );
+    w.ok(w.member(), Command::HarnessSetAuth(HarnessSetAuth { harness: "pi".into(), mode: pill_proto::AuthMode::Api, provider: Some("Router".into()) }));
+    let pi: ThreadId = made(&thread_with(&mut w, "gemini-4-neon-high", Some("pi")).unwrap());
+    let own: ThreadId = made(&thread_with(&mut w, "gemini-4-neon-high", Some("antigravity")).unwrap());
+    listed(&mut w, "Antigravity", &[("gemini-4-neon", &["low", "high"])]);
+    assert_eq!(runs(&w, &pi), on("pi", "gemini-4-neon-high", None), "Router's own model, still served");
+    assert_eq!(runs(&w, &own), on("antigravity", "gemini-4-neon", Some("high")));
+}
