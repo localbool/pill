@@ -920,14 +920,18 @@ fn is_oauth_bounce_path(path: &str) -> bool {
 /// Whether a path is one a sign-in comes back to, the hub's own
 /// ([`crate::remote_mcp_oauth::CALLBACK_PATH`]) included, however it is
 /// written: as [`is_oauth_bounce_path`] reads it, and with slashes to spare
-/// anywhere (`/oauth/callback/`). Says only which 404 it gets: a flow takes
-/// its return at the exact path alone.
+/// anywhere (`/oauth/callback/`) or its ASCII letters in any case
+/// (`/OAuth/callback`). Says only which 404 it gets: a flow takes its return
+/// at the exact path alone.
 fn is_oauth_return_path(path: &str) -> bool {
     let path = path.split(['?', '#']).next().unwrap_or("/");
     percent_decode(path).is_some_and(|decoded| {
         let parts = || decoded.split('/').filter(|part| !part.is_empty());
-        let is = |known: &str| parts().eq(known.split('/').filter(|part| !part.is_empty()));
-        is(crate::remote_mcp_oauth::CALLBACK_PATH) || is(crate::remote_mcp_oauth::BOUNCE_CALLBACK_PATH) || parts().eq(OAUTH_BOUNCE)
+        let is = |known: &str| {
+            let mut known = known.split('/').filter(|part| !part.is_empty());
+            parts().all(|part| known.next().is_some_and(|known| part.eq_ignore_ascii_case(known))) && known.next().is_none()
+        };
+        is(crate::remote_mcp_oauth::CALLBACK_PATH) || is(crate::remote_mcp_oauth::BOUNCE_CALLBACK_PATH) || is(&OAUTH_BOUNCE.join("/"))
     })
 }
 
@@ -1485,7 +1489,7 @@ mod tests {
         let (head, body) = asked(&front, &get("HEAD", back)).await;
         assert!(head.starts_with("http/1.1 200 ") && has(&head, "content-type: text/html; charset=utf-8") && has(&head, &policy(200)) && body.is_empty(), "{head}");
         // Nor does the return at its path written another way.
-        for odd in [format!("/{back}"), back.replacen("/oauth", "/%6fauth", 1), back.replacen('?', "/?", 1)] {
+        for odd in [format!("/{back}"), back.replacen("/oauth", "/%6fauth", 1), back.replacen("/oauth", "/OAuth", 1), back.replacen('?', "/?", 1)] {
             let (head, body) = asked(&front, &get("GET", &odd)).await;
             assert!(head.starts_with("http/1.1 404 ") && has(&head, &policy(404)), "{odd}: {head}");
             assert!(body.contains("<title>Sign-in failed</title>") && body.contains(SCRUBS) && !body.contains("BroadcastChannel") && !body.contains("code-front"), "{odd}: {body}");
@@ -2151,13 +2155,30 @@ mod tests {
             assert_eq!(policies(&asked(&front, &get("GET", path)).await.0), [APP_CSP.to_ascii_lowercase()], "{path}");
         }
         // The hub's own return written any way but its own, and the page's
-        // with slashes to spare, are never the app's page nor this one.
-        let odd = ["//oauth/remote-mcp/callback", "/%6fauth/remote-mcp/callback", "/oauth%2fremote-mcp/callback", "/oauth/remote-mcp/callback/", "/oauth//remote-mcp/callback", "/oauth/callback/", "//oauth/callback//", "/oauth//callback", "/oauth/callback.html/"];
+        // with slashes to spare or in another case (which a disk that ignores
+        // case would find), are never the app's page nor this one.
+        let odd = [
+            "//oauth/remote-mcp/callback",
+            "/%6fauth/remote-mcp/callback",
+            "/oauth%2fremote-mcp/callback",
+            "/oauth/remote-mcp/callback/",
+            "/oauth//remote-mcp/callback",
+            "/oauth/callback/",
+            "//oauth/callback//",
+            "/oauth//callback",
+            "/oauth/callback.html/",
+            "/oauth//callback.html",
+            "/OAuth/callback",
+            "/OAuth/callback.html",
+            "/OAuth/remote-mcp/callback",
+            "/%4fauth/remote-mcp/callback",
+        ];
         for path in odd {
             assert!(is_oauth_return_path(path) && !is_oauth_bounce_path(path) && app_file(&dir, path).is_none(), "{path}");
         }
         // Its neighbours are the app's routes, as before.
-        for path in ["/oauth/remote-mcp", "/oauth/remote-mcp/callback/more", "/oauth/remote-mcp/callbacks", "/x/oauth/callback/"] {
+        for path in ["/oauth/remote-mcp", "/oauth/remote-mcp/callback/more", "/oauth/remote-mcp/callbacks", "/x/oauth/callback/", "/OAuth", "/OAuth/other", "/OAuth/remote-mcp", "/OAuth/callback/more"] {
+            assert!(!is_oauth_return_path(path), "{path}");
             let (head, _) = asked(&front, &get("GET", path)).await;
             assert!(head.starts_with("http/1.1 200 ") && policies(&head) == [APP_CSP.to_ascii_lowercase()], "{path}: {head}");
         }
@@ -2190,7 +2211,7 @@ mod tests {
             }
         }
         // Any other address with nothing behind it is answered as it was.
-        for path in ["/", "/other", "/oauth", "/oauth/callback/more", "/oauth/callback%zz", "/oauth/remote-mcp", "/oauth/remote-mcp/callback/more"] {
+        for path in ["/", "/other", "/oauth", "/oauth/callback/more", "/oauth/callback%zz", "/oauth/remote-mcp", "/oauth/remote-mcp/callback/more", "/OAuth/other", "/OAuth/remote-mcp", "/OAuth/callback/more"] {
             let (head, body) = asked(&bare, &get("GET", path)).await;
             assert!(head.starts_with("http/1.1 404 ") && has(&head, "content-type: text/plain"), "{path}: {head}");
             assert_eq!(body, "This hub serves no app (PILL_HUB_APP)", "{path}");
