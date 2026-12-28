@@ -945,7 +945,7 @@ mod tests {
             let pending: pill_watchdog::Pending = serde_json::from_value(json!({ "from": "0.1.0", "to": "0.2.0", "swapped": [], "snapshot": copy, "at": copy_at })).unwrap();
             let marked = pill_watchdog::rollback_marker(&pending, "it did not come up", &aside, || id.to_owned());
             pill_watchdog::restore_into(&self.dir, copy, &aside).unwrap();
-            std::fs::write(pill_watchdog::restored_path(&self.dir), pill_watchdog::restored_marker(&marked, at).to_string()).unwrap();
+            std::fs::write(pill_watchdog::restored_path(&self.dir), pill_watchdog::restored_marker(&marked, at, None).to_string()).unwrap();
             std::fs::write(self.last(), pill_watchdog::rollback_last(&marked, "it did not come up", &[], at).to_string()).unwrap();
             self.restart();
             aside
@@ -961,7 +961,7 @@ mod tests {
         }
 
         async fn reconcile_as(&self, shadow: bool) {
-            reconcile(&self.record, crate::transcripts::read_restored(&self.dir), &self.dir, &self.dir.join("record.db"), shadow).await;
+            reconcile(&self.record, crate::transcripts::read_restores(&self.dir).pop(), &self.dir, &self.dir.join("record.db"), shadow).await;
         }
 
         async fn reconcile(&self) {
@@ -1473,7 +1473,7 @@ mod tests {
         let copy = w.copied();
         let lost = w.post(&a, "lost").await;
         w.rolled_back("r1", &copy);
-        let restore = crate::transcripts::read_restored(&w.dir).unwrap();
+        let restore = crate::transcripts::read_restores(&w.dir).pop().unwrap();
         for wanted in [true, false] {
             let undone = inspect_failed_records(&w.dir, &w.dir.join("record.db"), &restore, wanted);
             assert_eq!((undone.floors.values().copied().collect::<Vec<_>>(), undone.writes.len(), undone.posted.len()), (vec![lost], wanted as usize, wanted as usize), "its writes are looked for only where they are told");
@@ -1834,7 +1834,7 @@ mod tests {
         assert!(w.told(&b).await.is_empty());
 
         // The sweep goes by the journal only where the copy's time is known.
-        let mut restore = crate::transcripts::read_restored(&w.dir).unwrap();
+        let mut restore = crate::transcripts::read_restores(&w.dir).pop().unwrap();
         assert_eq!(swept_jobs(&w.dir, &restore), HashSet::from([(job(1), a.clone()), (job(4), b.clone()), (job(5), a.clone())]));
         restore.copy_at = 0;
         assert_eq!(swept_jobs(&w.dir, &restore), HashSet::from([(job(5), a.clone())]));

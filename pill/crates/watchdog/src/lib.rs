@@ -911,8 +911,9 @@ pub fn rollback_detail(last: &Value) -> Option<String> {
 /// as it starts and names it in node welcomes while it is recent (within
 /// `HUB_RESTORE_RECENT_MS`, a day), so a node that finds
 /// the hub holds less of a thread than it acknowledged knows whether a
-/// restore is why. Only a restore writes it, and the next overwrites it:
-/// never a database file, so no restore puts an older one back.
+/// restore is why. Only a restore writes it, and the next writes it again,
+/// naming those before it too ([`restored_marker`]): never a database file,
+/// so no restore puts an older one back.
 pub fn restored_path(data: &Path) -> PathBuf {
     upgrade_dir(data).join("restored.json")
 }
@@ -920,10 +921,31 @@ pub fn restored_path(data: &Path) -> PathBuf {
 /// What [`restored_path`] says of `marked`'s restore (its
 /// [`rollback_marker`]), done at `at`: its name (`rollback_id`), the two
 /// versions, when (`at`), and when the copy put back was made (`copy_at`,
-/// the swap's `pending.at`: the snapshot is made just before it).
-pub fn restored_marker(marked: &Pending, at: i64) -> Value {
-    json!({ "rollback_id": marked.rollback_id, "from": marked.from, "to": marked.to, "at": at, "copy_at": marked.at })
+/// the swap's `pending.at`: the snapshot is made just before it). `before`
+/// is what the file said until now: its restore, and those it named, are
+/// kept as `earlier`, the oldest first and at most
+/// [`EARLIER_RESTORES_MOST`], so one the hub never started whole after is
+/// not lost to the next. A rollback resumed is never named as its own
+/// earlier one.
+pub fn restored_marker(marked: &Pending, at: i64, before: Option<&Value>) -> Value {
+    let mut said = json!({ "rollback_id": marked.rollback_id, "from": marked.from, "to": marked.to, "at": at, "copy_at": marked.at });
+    let mut earlier: Vec<Value> = before.and_then(|before| before["earlier"].as_array().cloned()).unwrap_or_default();
+    earlier.extend(before.cloned().map(|mut last| {
+        if let Some(last) = last.as_object_mut() {
+            last.remove("earlier");
+        }
+        last
+    }));
+    earlier.retain(|one| parse_restored(one).is_some_and(|one| Some(&one.rollback_id) != marked.rollback_id.as_ref()));
+    earlier.drain(..earlier.len().saturating_sub(EARLIER_RESTORES_MOST));
+    if !earlier.is_empty() {
+        said["earlier"] = Value::Array(earlier);
+    }
+    said
 }
+
+/// How many restores before the last [`restored_marker`] names.
+pub const EARLIER_RESTORES_MOST: usize = 8;
 
 /// A restore as [`restored_marker`] says it, read back (the hub's, as it
 /// starts): one reader beside the one writer, so the two never drift.
@@ -942,6 +964,14 @@ pub struct Restored {
 pub fn parse_restored(said: &Value) -> Option<Restored> {
     let rollback_id = said["rollback_id"].as_str().map(str::trim).filter(|id| !id.is_empty())?.to_owned();
     Some(Restored { rollback_id, at: said["at"].as_i64().unwrap_or(0), copy_at: said["copy_at"].as_i64().unwrap_or(0) })
+}
+
+/// Every restore [`restored_marker`] named, the oldest first and the one it
+/// was written for last: none where that names no rollback.
+pub fn parse_restores(said: &Value) -> Vec<Restored> {
+    let Some(last) = parse_restored(said) else { return Vec::new() };
+    let earlier = said["earlier"].as_array().into_iter().flatten().filter_map(parse_restored).filter(|one| one.rollback_id != last.rollback_id);
+    earlier.chain([last.clone()]).collect()
 }
 
 /// Whether `last` (`last.json`) already says `pending`'s rollback is done,
@@ -4102,7 +4132,9 @@ impl Watchdog {
             // Said to the hub before it starts again, so its first welcome
             // names the restore.
             Ok(()) => {
-                if let Err(err) = write_json(&restored_path(&self.options.data), &restored_marker(&marked, now_ms())) {
+                let said = restored_path(&self.options.data);
+                let before = fs::read(&said).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+                if let Err(err) = write_json(&said, &restored_marker(&marked, now_ms(), before.as_ref())) {
                     eprintln!("pill-watchdog: restored.json: {err}");
                 }
             }
@@ -6680,10 +6712,37 @@ mod tests {
     fn a_restore_marker_reads_back_as_it_was_written() {
         let dir = scratch("restored-marker");
         let marked = Pending { rollback_id: Some("r7".into()), at: 1_000, ..pending_for(&dir) };
-        assert_eq!(parse_restored(&restored_marker(&marked, 2_000)), Some(Restored { rollback_id: "r7".into(), at: 2_000, copy_at: 1_000 }));
-        assert_eq!(parse_restored(&restored_marker(&Pending { rollback_id: None, ..marked.clone() }, 2_000)), None, "no rollback named");
+        assert_eq!(parse_restored(&restored_marker(&marked, 2_000, None)), Some(Restored { rollback_id: "r7".into(), at: 2_000, copy_at: 1_000 }));
+        assert_eq!(parse_restored(&restored_marker(&Pending { rollback_id: None, ..marked.clone() }, 2_000, None)), None, "no rollback named");
         assert_eq!(parse_restored(&json!({ "rollback_id": " ", "at": 2_000 })), None, "an empty name");
         assert_eq!(restored_path(&dir), dir.join("upgrade/restored.json"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A restore after another names both, in order, however many came
+    /// before, to a bound; one resumed is never its own earlier one, and
+    /// what cannot be read of the last file is passed over.
+    #[test]
+    fn a_restore_marker_names_the_restores_before_it() {
+        let dir = scratch("restored-earlier");
+        let marked = |id: &str, at: i64| Pending { rollback_id: Some(id.into()), at, ..pending_for(&dir) };
+        let ids = |said: &Value| parse_restores(said).into_iter().map(|one| one.rollback_id).collect::<Vec<_>>();
+        let first = restored_marker(&marked("r1", 1_000), 2_000, None);
+        assert_eq!((ids(&first), first.get("earlier")), (vec!["r1".to_owned()], None));
+        let second = restored_marker(&marked("r2", 3_000), 4_000, Some(&first));
+        assert_eq!(parse_restores(&second), [Restored { rollback_id: "r1".into(), at: 2_000, copy_at: 1_000 }, Restored { rollback_id: "r2".into(), at: 4_000, copy_at: 3_000 }]);
+        assert_eq!(parse_restored(&second).map(|last| last.rollback_id).as_deref(), Some("r2"), "read as the last by one that knows no other");
+        assert_eq!(ids(&restored_marker(&marked("r2", 3_000), 5_000, Some(&second))), ["r1", "r2"], "resumed");
+        let mut said = second;
+        for n in 3..=20 {
+            said = restored_marker(&marked(&format!("r{n}"), n * 1_000), n * 1_000 + 1, Some(&said));
+        }
+        assert_eq!(ids(&said), (12..=20).map(|n| format!("r{n}")).collect::<Vec<_>>());
+        assert!(said["earlier"].as_array().unwrap().iter().all(|one| one.get("earlier").is_none()), "{said}");
+        for before in [json!(null), json!([1]), json!({ "at": 1 }), json!({ "rollback_id": " ", "earlier": "r0" })] {
+            assert_eq!(ids(&restored_marker(&marked("r1", 1_000), 2_000, Some(&before))), ["r1"], "{before}");
+        }
+        assert!(parse_restores(&json!({ "earlier": [{ "rollback_id": "r1" }] })).is_empty(), "its own names none");
         let _ = fs::remove_dir_all(&dir);
     }
 

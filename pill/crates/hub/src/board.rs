@@ -2542,7 +2542,7 @@ async fn answer_sandbox_destroy(record: &Record, with: &crate::registry::ReadWit
     };
     forget_destroyed_uploads(&places.config.data, &provider.id, &asked.sandbox);
     if let Some(jobs) = places.jobs.get() {
-        jobs.kept_destroyed(&job.id).await;
+        jobs.kept_destroyed(&job).await;
     }
     if !job.sandbox_destroyed {
         let command = pill_proto::command::Command::HubJobState(pill_proto::command::JobStateSet {

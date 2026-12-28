@@ -1554,9 +1554,9 @@ struct Inner {
     /// hub was not put back to an earlier copy, and such a piece is a gap
     /// of no node's.
     reclaim_until: AtomicI64,
-    /// The watchdog's last restore of the hub's databases, said in every
-    /// node's welcome ([`Transcripts::restored`]).
-    restore: Mutex<Option<pill_proto::wire::HubRestored>>,
+    /// The watchdog's restores of the hub's databases, the oldest first: the
+    /// last is said in every node's welcome ([`Transcripts::restored`]).
+    restores: Mutex<Vec<pill_proto::wire::HubRestored>>,
 }
 
 #[derive(Clone)]
@@ -3005,30 +3005,30 @@ fn gap_open(view: &ThreadView) -> bool {
     view.gap_at != 0 && view.gap_at == view.last_seq.saturating_add(1)
 }
 
-/// The watchdog's last restore of the hub's databases, as it said it in
+/// The watchdog's restores of the hub's databases, the last one last and as
+/// many of those before it as it kept, as it said them in
 /// [`pill_watchdog::restored_path`] ([`pill_watchdog::restored_marker`],
-/// read back by [`pill_watchdog::parse_restored`]): its `rollback_id`, `at`
-/// and `copy_at`. None with no such file, or one that cannot be read or
-/// names no rollback (said, never fatal).
-pub fn read_restored(data: &Path) -> Option<pill_proto::wire::HubRestored> {
+/// read back by [`pill_watchdog::parse_restores`]): each one's
+/// `rollback_id`, `at` and `copy_at`. None with no such file, or one that
+/// cannot be read or names no rollback (said, never fatal).
+pub fn read_restores(data: &Path) -> Vec<pill_proto::wire::HubRestored> {
     let path = pill_watchdog::restored_path(data);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
         Err(err) => {
             eprintln!("pill-hub: {}: {err}", path.display());
-            return None;
+            return Vec::new();
         }
     };
     let said: serde_json::Value = match serde_json::from_slice(&bytes) {
         Ok(said) => said,
         Err(err) => {
             eprintln!("pill-hub: {}: {err}", path.display());
-            return None;
+            return Vec::new();
         }
     };
-    let restore = pill_watchdog::parse_restored(&said)?;
-    Some(pill_proto::wire::HubRestored { id: restore.rollback_id, at: restore.at, copy_at: restore.copy_at })
+    pill_watchdog::parse_restores(&said).into_iter().map(|restore| pill_proto::wire::HubRestored { id: restore.rollback_id, at: restore.at, copy_at: restore.copy_at }).collect()
 }
 
 /// Where the threads whose transcripts were dropped are kept, one id a
@@ -3255,7 +3255,7 @@ impl Transcripts {
                 let _ = tx.send(Write::Forget(thread));
             }
         }
-        Ok(Transcripts { inner: Arc::new(Inner { path: path.to_path_buf(), shared, tx, room, readers: Readers::default(), reclaim_until: AtomicI64::new(0), restore: Mutex::new(None) }) })
+        Ok(Transcripts { inner: Arc::new(Inner { path: path.to_path_buf(), shared, tx, room, readers: Readers::default(), reclaim_until: AtomicI64::new(0), restores: Mutex::default() }) })
     }
 
     /// The hub's watchdog put its databases back to the copy made before an
@@ -3266,14 +3266,33 @@ impl Transcripts {
     /// so that node is named it at 0 ([`Transcripts::have`]) and sends
     /// again what it keeps of the threads begun after the copy.
     pub fn restored(&self, restore: pill_proto::wire::HubRestored) {
-        self.inner.reclaim_until.store(restore.at.saturating_add(RESTORE_RECLAIM_MS), Ordering::Relaxed);
-        *self.inner.restore.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(restore);
+        self.restored_in_turn(vec![restore]);
+    }
+
+    /// As [`Transcripts::restored`], by the last of `restores`; those before
+    /// it are kept for the jobs a hub that never started whole after one
+    /// did not put right ([`Transcripts::earlier_restores`]). None: nothing.
+    pub fn restored_in_turn(&self, restores: Vec<pill_proto::wire::HubRestored>) {
+        let Some(last) = restores.last() else { return };
+        self.inner.reclaim_until.store(last.at.saturating_add(RESTORE_RECLAIM_MS), Ordering::Relaxed);
+        *self.restores() = restores;
+    }
+
+    fn restores(&self) -> std::sync::MutexGuard<'_, Vec<pill_proto::wire::HubRestored>> {
+        self.inner.restores.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The watchdog's last restore of the hub's databases
     /// ([`Transcripts::restored`]), however long ago.
     pub fn last_restore(&self) -> Option<pill_proto::wire::HubRestored> {
-        self.inner.restore.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.restores().last().cloned()
+    }
+
+    /// The restores before [`Transcripts::last_restore`] that the watchdog
+    /// still names, the oldest first, however long ago.
+    pub fn earlier_restores(&self) -> Vec<pill_proto::wire::HubRestored> {
+        let restores = self.restores();
+        restores.split_last().map(|(_, earlier)| earlier.to_vec()).unwrap_or_default()
     }
 
     /// [`Transcripts::last_restore`] while it is recent
@@ -15088,15 +15107,19 @@ mod tests {
     #[test]
     fn a_restore_is_read_as_the_watchdog_says_it() {
         let dir = scratch("restored-json");
-        assert_eq!(read_restored(&dir), None);
+        assert_eq!(read_restores(&dir), []);
         std::fs::create_dir_all(dir.join("upgrade")).unwrap();
         let said = serde_json::json!({ "rollback_id": "abc", "from": "0.1.0", "to": "0.2.0", "at": 2_000, "copy_at": 1_000 });
         std::fs::write(dir.join("upgrade/restored.json"), said.to_string()).unwrap();
-        assert_eq!(read_restored(&dir), Some(pill_proto::wire::HubRestored { id: "abc".into(), at: 2_000, copy_at: 1_000 }));
+        assert_eq!(read_restores(&dir), [pill_proto::wire::HubRestored { id: "abc".into(), at: 2_000, copy_at: 1_000 }]);
+        // One before it named too: last still the last.
+        let said = serde_json::json!({ "rollback_id": "def", "at": 4_000, "copy_at": 3_000, "earlier": [said] });
+        std::fs::write(dir.join("upgrade/restored.json"), said.to_string()).unwrap();
+        assert_eq!(read_restores(&dir).into_iter().map(|one| (one.id, one.copy_at)).collect::<Vec<_>>(), [("abc".to_owned(), 1_000), ("def".to_owned(), 3_000)]);
         std::fs::write(dir.join("upgrade/restored.json"), serde_json::json!({ "rollback_id": " ", "at": 2_000 }).to_string()).unwrap();
-        assert_eq!(read_restored(&dir), None, "no rollback named");
+        assert_eq!(read_restores(&dir), [], "no rollback named");
         std::fs::write(dir.join("upgrade/restored.json"), "{cut").unwrap();
-        assert_eq!(read_restored(&dir), None, "unreadable");
+        assert_eq!(read_restores(&dir), [], "unreadable");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

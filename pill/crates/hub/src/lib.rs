@@ -555,12 +555,11 @@ impl Hub {
         // less than it acknowledged knows whether that is why. Its marker
         // stays on disk until the next restore: said here only within the
         // window, not on every start after it.
-        if let Some(restore) = transcripts::read_restored(&config.data) {
-            if restore.recent_at(now_ms()).is_some() {
-                eprintln!("pill-hub: the watchdog put the databases back to an earlier copy (rollback {}, at {})", restore.id, restore.at);
-            }
-            transcripts.restored(restore);
+        let restores = transcripts::read_restores(&config.data);
+        for restore in restores.iter().filter(|restore| restore.recent_at(now_ms()).is_some()) {
+            eprintln!("pill-hub: the watchdog put the databases back to an earlier copy (rollback {}, at {})", restore.id, restore.at);
         }
+        transcripts.restored_in_turn(restores);
         // A newer schema's steps run here, each said on the status pipe.
         stages.enter(phase::Phase::Booting { part: "record" });
         let record = Record::open(&config.record_path(), transcripts.said()?, clock.clone(), tx.clone(), config.forced, config.registry_nudge_ms, config.lease_sweep_ms)

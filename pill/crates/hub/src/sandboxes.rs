@@ -5589,6 +5589,14 @@ pub struct JournaledKept {
     pub sandbox: String,
 }
 
+/// The sandbox a job kept that is gone, and since when
+/// ([`JournaledJob::destroyed`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JournaledDestroyed {
+    pub sandbox: String,
+    pub at_ms: i64,
+}
+
 /// A sandbox job this hub took on, and how it ended once it has
 /// ([`JobRollbackJournal`]).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -5604,6 +5612,10 @@ pub struct JournaledJob {
     /// nothing else outside the databases names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kept: Option<JournaledKept>,
+    /// The one it kept that was destroyed since: its row, put back to
+    /// before, would say it keeps it still.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destroyed: Option<JournaledDestroyed>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<JournaledJobEnd>,
     /// It ended in a way this hub cannot read ([`jobs_that_read`]).
@@ -5614,12 +5626,18 @@ pub struct JournaledJob {
 impl JournaledJob {
     /// `row`, as the hub takes it on.
     fn of(row: &pill_proto::Job) -> JournaledJob {
-        JournaledJob { job: row.id.to_string(), thread: row.thread.to_string(), notify_thread: woken_by(row), created_at_ms: row.at, kept: None, ended: None, ended_unread: false }
+        JournaledJob { job: row.id.to_string(), thread: row.thread.to_string(), notify_thread: woken_by(row), created_at_ms: row.at, kept: None, destroyed: None, ended: None, ended_unread: false }
     }
 
     /// When it was last heard of: what it is kept by.
     fn last_ms(&self) -> i64 {
-        self.ended.as_ref().map_or(self.created_at_ms, |end| end.ended_at_ms.max(self.created_at_ms))
+        let (ended, destroyed) = (self.ended.as_ref().map(|end| end.ended_at_ms), self.destroyed.as_ref().map(|gone| gone.at_ms));
+        self.created_at_ms.max(ended.unwrap_or(i64::MIN)).max(destroyed.unwrap_or(i64::MIN))
+    }
+
+    /// Whether the sandbox `row` names as kept is one known destroyed.
+    pub fn destroyed_kept_of(&self, row: &pill_proto::Job) -> bool {
+        self.destroyed.as_ref().is_some_and(|gone| row.sandbox_id.as_ref() == Some(&gone.sandbox))
     }
 }
 
@@ -5635,6 +5653,13 @@ struct JournaledRollback {
     #[serde(skip_serializing_if = "Option::is_none")]
     reconciled_at: Option<i64>,
     woken_threads: Vec<String>,
+}
+
+impl JournaledRollback {
+    /// `restore`, its jobs not put right yet.
+    fn of(restore: &pill_proto::wire::HubRestored) -> JournaledRollback {
+        JournaledRollback { id: restore.id.clone(), copy_at: restore.copy_at, at: restore.at, reconciled_at: None, woken_threads: Vec::new() }
+    }
 }
 
 /// What [`JobRollbackJournal`] holds on disk.
@@ -5653,13 +5678,48 @@ struct RollbackNotes {
 /// all is left out: neither costs it the rest.
 fn jobs_that_read<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<JournaledJob>, D::Error> {
     let all: Vec<Value> = serde::Deserialize::deserialize(from)?;
-    let read = |mut job: Value| {
-        serde_json::from_value(job.clone()).ok().or_else(|| {
-            job.as_object_mut()?.remove("ended")?;
-            serde_json::from_value(job).ok().map(|job| JournaledJob { ended_unread: true, ..job })
-        })
-    };
-    Ok(all.into_iter().filter_map(read).collect())
+    Ok(all.into_iter().filter_map(job_that_reads).collect())
+}
+
+/// One of [`jobs_that_read`].
+fn job_that_reads(mut job: Value) -> Option<JournaledJob> {
+    serde_json::from_value(job.clone()).ok().or_else(|| {
+        job.as_object_mut()?.remove("ended")?;
+        serde_json::from_value(job).ok().map(|job| JournaledJob { ended_unread: true, ..job })
+    })
+}
+
+impl RollbackNotes {
+    /// What reads of a journal that is not whole (`bytes`, cut short by a
+    /// disk that lost its end, say): each rollback and each job up to the
+    /// first that does not.
+    fn salvaged(bytes: &[u8]) -> RollbackNotes {
+        RollbackNotes {
+            rollbacks: whole_elements(bytes, "rollbacks").into_iter().filter_map(|one| serde_json::from_value(one).ok()).collect(),
+            jobs: whole_elements(bytes, "jobs").into_iter().filter_map(job_that_reads).collect(),
+        }
+    }
+}
+
+/// The elements of the list named `name` in the JSON object `bytes` begins,
+/// as this hub writes one (no space in it), up to the first not whole. A
+/// string that holds the same words has its quotes escaped, so is never
+/// taken for the list.
+fn whole_elements(bytes: &[u8], name: &str) -> Vec<Value> {
+    let begins = format!("\"{name}\":[");
+    let mut all = Vec::new();
+    let Some(at) = bytes.windows(begins.len()).position(|part| part == begins.as_bytes()) else { return all };
+    let mut rest = &bytes[at + begins.len()..];
+    loop {
+        let mut read = serde_json::Deserializer::from_slice(rest).into_iter::<Value>();
+        let Some(Ok(one)) = read.next() else { return all };
+        rest = &rest[read.byte_offset()..];
+        all.push(one);
+        match rest.split_first() {
+            Some((b',', after)) => rest = after,
+            _ => return all,
+        }
+    }
 }
 
 /// What a hub that starts after a rollback needs of the journal to put its
@@ -5675,6 +5735,12 @@ pub struct RollbackPlan {
     pub undone: Vec<(i64, i64)>,
     /// The threads told of this rollback already.
     pub woken: std::collections::HashSet<String>,
+}
+
+/// Why a job ended, as the journal keeps it: cut before it is capped, so the
+/// cap never leaves part of a key.
+fn journaled_reason(said: &str) -> String {
+    link_tokens::redact(said).chars().take(JobRollbackJournal::REASON_MOST).collect()
 }
 
 /// Why the journal could not be read.
@@ -5700,7 +5766,8 @@ impl From<Unread> for String {
 /// open again. A hub that starts after one ([`crate::jobs::Jobs::sweep`])
 /// reads here how those ended and whom to tell of the others; and which
 /// rollbacks it did so for, so a later restart is never taken for one.
-/// Bounded: jobs last heard of over [`JobRollbackJournal::KEPT_MS`] ago go,
+/// One that is not whole is put aside, and what reads of it goes on: waiting
+/// would not mend it. Bounded: jobs last heard of over [`JobRollbackJournal::KEPT_MS`] ago go,
 /// and the oldest past [`JobRollbackJournal::JOBS_MOST`]. Written whole
 /// through a file of its own renamed over the last. Every call reads or
 /// writes that file: made off the hub's async threads.
@@ -5766,20 +5833,31 @@ impl JobRollbackJournal {
         Ok(got)
     }
 
-    /// Notes something of a job. A journal that cannot be read is left as it
-    /// is, never written over; one that is not whole is put aside, and begun
-    /// again.
+    /// The notes, to change them. A journal that cannot be read is left as
+    /// it is, never written over; one that is not whole is put aside, and
+    /// begun again with what reads of it ([`RollbackNotes::salvaged`]). Its
+    /// caller holds [`JobRollbackJournal::guard`].
+    fn read_or_salvage(&self) -> Result<RollbackNotes, String> {
+        let why = match self.read() {
+            Ok(notes) => return Ok(notes),
+            Err(Unread::Failed(why)) => return Err(why),
+            Err(Unread::Broken(why)) => why,
+        };
+        // Copied aside first: a stop before it is begun again leaves it as
+        // it was, to be salvaged then.
+        let aside = self.path.with_extension("json.broken");
+        let bytes = std::fs::read(&self.path).map_err(|e| e.to_string())?;
+        std::fs::write(&aside, &bytes).map_err(|e| format!("it is not whole ({why}), and could not be put aside: {e}"))?;
+        let notes = RollbackNotes::salvaged(&bytes);
+        self.write(&notes)?;
+        eprintln!("pill-hub: {} is not whole, so it is put aside as {} and begun again with the {} jobs and {} rollbacks that read: {why}", self.path.display(), aside.display(), notes.jobs.len(), notes.rollbacks.len());
+        Ok(notes)
+    }
+
+    /// Notes something of a job ([`JobRollbackJournal::read_or_salvage`]).
     fn note(&self, now_ms: i64, f: impl FnOnce(&mut RollbackNotes)) {
         let _held = self.guard();
-        let before = match self.read() {
-            Err(Unread::Broken(why)) => {
-                let aside = self.path.with_extension("json.broken");
-                eprintln!("pill-hub: {} is not whole, so it is put aside as {} and begun again: {why}", self.path.display(), aside.display());
-                std::fs::rename(&self.path, &aside).map(|()| RollbackNotes::default()).map_err(|e| e.to_string())
-            }
-            read => read.map_err(String::from),
-        };
-        if let Err(err) = before.and_then(|before| self.write_changed(&before, now_ms, f)) {
+        if let Err(err) = self.read_or_salvage().and_then(|before| self.write_changed(&before, now_ms, f)) {
             eprintln!("pill-hub: a sandbox job could not be noted at {}: {err}", self.path.display());
         }
     }
@@ -5795,12 +5873,34 @@ impl JobRollbackJournal {
     }
 
     /// `job` made a sandbox it keeps: noted before its command's start is
-    /// asked. None: that sandbox was destroyed, and is nobody's to give back.
-    pub fn note_kept(&self, job: &str, kept: Option<JournaledKept>, now_ms: i64) {
+    /// asked.
+    pub fn note_kept(&self, job: &str, kept: JournaledKept, now_ms: i64) {
         self.note(now_ms, |notes| {
             if let Some(job) = notes.jobs.iter_mut().find(|noted| noted.job == job) {
-                job.kept = kept;
+                job.kept = Some(kept);
             }
+        });
+    }
+
+    /// The sandbox `row` keeps was destroyed: nobody's to give back, and no
+    /// row put back to before is to say it is kept. Noted however long ago
+    /// its job was: one not noted any more is noted again, as it ended.
+    pub fn note_kept_destroyed(&self, row: &pill_proto::Job, now_ms: i64) {
+        self.note(now_ms, |notes| {
+            let at = notes.jobs.iter().position(|job| job.job == row.id.as_str()).unwrap_or_else(|| {
+                let ended = row.state.ended().then(|| JournaledJobEnd {
+                    state: row.state,
+                    exit_code: row.exit_code,
+                    reason: row.log.as_deref().map(journaled_reason),
+                    sandbox_destroyed: true,
+                    ended_at_ms: row.ended.unwrap_or(row.at),
+                });
+                notes.jobs.push(JournaledJob { ended, ..JournaledJob::of(row) });
+                notes.jobs.len() - 1
+            });
+            let job = &mut notes.jobs[at];
+            job.kept = None;
+            job.destroyed = row.sandbox_id.clone().map(|sandbox| JournaledDestroyed { sandbox, at_ms: now_ms });
         });
     }
 
@@ -5810,9 +5910,7 @@ impl JobRollbackJournal {
     /// keeps, where its caller knows of one; else as noted before.
     #[allow(clippy::too_many_arguments)]
     pub fn note_ended(&self, row: &pill_proto::Job, state: pill_proto::JobState, exit_code: Option<i32>, reason: Option<&str>, sandbox_destroyed: bool, kept: Option<JournaledKept>, now_ms: i64) {
-        // Cut before it is capped, so the cap never leaves part of a key.
-        let reason = reason.map(|said| link_tokens::redact(said).chars().take(JobRollbackJournal::REASON_MOST).collect());
-        let ended = JournaledJobEnd { state, exit_code, reason, sandbox_destroyed, ended_at_ms: now_ms };
+        let ended = JournaledJobEnd { state, exit_code, reason: reason.map(journaled_reason), sandbox_destroyed, ended_at_ms: now_ms };
         self.note(now_ms, |notes| {
             let at = notes.jobs.iter().position(|job| job.job == row.id.as_str()).unwrap_or_else(|| {
                 notes.jobs.push(JournaledJob::of(row));
@@ -5835,42 +5933,52 @@ impl JobRollbackJournal {
     /// it, and what to do it by. None: its jobs were put right already. Err
     /// where the journal could not be read or written: nothing is known of
     /// what the rollback undid, nor could what is done for it be noted.
-    pub fn begin(&self, restore: &pill_proto::wire::HubRestored, now_ms: i64) -> Result<Option<RollbackPlan>, String> {
+    /// `earlier`: the restores before it the watchdog still names, the
+    /// oldest first. One not noted here is one no hub started whole after
+    /// (the next build stopped before it could look): noted in its turn, as
+    /// never put right, so its jobs are with this one's.
+    pub fn begin(&self, restore: &pill_proto::wire::HubRestored, earlier: &[pill_proto::wire::HubRestored], now_ms: i64) -> Result<Option<RollbackPlan>, String> {
         let _held = self.guard();
-        let before = self.read()?;
-        let noted = before.rollbacks.iter().position(|rollback| rollback.id == restore.id);
-        if noted.is_some_and(|at| before.rollbacks[at].reconciled_at.is_some()) {
+        let before = self.read_or_salvage()?;
+        if before.rollbacks.iter().any(|rollback| rollback.id == restore.id && rollback.reconciled_at.is_some()) {
             return Ok(None);
         }
-        let earlier = &before.rollbacks[..noted.unwrap_or(before.rollbacks.len())];
+        let mut rollbacks = before.rollbacks.clone();
+        for one in earlier.iter().filter(|one| one.id != restore.id) {
+            if !rollbacks.iter().any(|rollback| rollback.id == one.id) {
+                let at = rollbacks.iter().position(|rollback| rollback.id == restore.id || rollback.at > one.at).unwrap_or(rollbacks.len());
+                rollbacks.insert(at, JournaledRollback::of(one));
+            }
+        }
+        let this = rollbacks.iter().position(|rollback| rollback.id == restore.id).unwrap_or_else(|| {
+            rollbacks.push(JournaledRollback::of(restore));
+            rollbacks.len() - 1
+        });
         let mut undone = vec![(restore.copy_at, restore.at)];
         // The oldest copy counted so far: what was done for an earlier
         // rollback since it was made went with it. Not known, only one
         // whose jobs were never put right counts.
         let mut oldest = if restore.copy_at > 0 { restore.copy_at } else { i64::MAX };
-        for rollback in earlier.iter().rev().filter(|rollback| rollback.copy_at > 0) {
+        for rollback in rollbacks[..this].iter().rev().filter(|rollback| rollback.copy_at > 0) {
             if rollback.reconciled_at.is_none_or(|at| at >= oldest) {
                 undone.push((rollback.copy_at, rollback.at));
                 oldest = oldest.min(rollback.copy_at);
             }
         }
-        let woken = noted.map(|at| before.rollbacks[at].woken_threads.iter().cloned().collect()).unwrap_or_default();
-        if noted.is_none() {
-            self.write_changed(&before, now_ms, |notes| {
-                notes.rollbacks.push(JournaledRollback { id: restore.id.clone(), copy_at: restore.copy_at, at: restore.at, reconciled_at: None, woken_threads: Vec::new() });
-            })?;
-        }
+        let woken = rollbacks[this].woken_threads.iter().cloned().collect();
+        self.write_changed(&before, now_ms, |notes| notes.rollbacks = rollbacks)?;
         let jobs = before.jobs.into_iter().map(|job| (job.job.clone(), job)).collect();
         Ok(Some(RollbackPlan { jobs, undone, woken }))
     }
 
-    /// Changes what is noted of the rollback `id` ([`JobRollbackJournal::begin`]).
-    fn note_rollback(&self, id: &str, now_ms: i64, f: impl FnOnce(&mut JournaledRollback)) {
+    /// Changes what is noted of the rollback `id` ([`JobRollbackJournal::begin`]),
+    /// the last of those `f` is given, and of those before it.
+    fn note_rollback(&self, id: &str, now_ms: i64, f: impl FnOnce(&mut [JournaledRollback])) {
         let _held = self.guard();
-        let noted = self.read().map_err(String::from).and_then(|before| {
+        let noted = self.read_or_salvage().and_then(|before| {
             self.write_changed(&before, now_ms, |notes| {
-                if let Some(rollback) = notes.rollbacks.iter_mut().find(|rollback| rollback.id == id) {
-                    f(rollback);
+                if let Some(at) = notes.rollbacks.iter().position(|rollback| rollback.id == id) {
+                    f(&mut notes.rollbacks[..=at]);
                 }
             })
         });
@@ -5882,7 +5990,8 @@ impl JobRollbackJournal {
     /// `thread` was told of the jobs the rollback `id` undid, or never can
     /// be: not told of it again.
     pub fn note_woken(&self, id: &str, thread: &str, now_ms: i64) {
-        self.note_rollback(id, now_ms, |rollback| {
+        self.note_rollback(id, now_ms, |rollbacks| {
+            let Some(rollback) = rollbacks.last_mut() else { return };
             if !rollback.woken_threads.iter().any(|woken| woken == thread) {
                 rollback.woken_threads.push(thread.to_owned());
             }
@@ -5891,10 +6000,18 @@ impl JobRollbackJournal {
 
     /// The hub's jobs were put right after the rollback `id`. Those it undid
     /// stay noted for as long as any: a later rollback to a copy made before
-    /// this undoes what was done for them too.
+    /// this undoes what was done for them too. So were those of each earlier
+    /// one never put right, which it counted with its own: but where its
+    /// copy's time is not known, when none but its own could be told.
     pub fn reconcile(&self, id: &str, now_ms: i64) {
-        self.note_rollback(id, now_ms, |rollback| {
-            rollback.reconciled_at.get_or_insert(now_ms);
+        self.note_rollback(id, now_ms, |rollbacks| {
+            let Some((this, earlier)) = rollbacks.split_last_mut() else { return };
+            this.reconciled_at.get_or_insert(now_ms);
+            if this.copy_at > 0 {
+                for rollback in earlier {
+                    rollback.reconciled_at.get_or_insert(now_ms);
+                }
+            }
         });
     }
 
@@ -16704,21 +16821,25 @@ esac
         // The sandbox it keeps, noted as it runs, stays with its end, until
         // someone destroys it.
         let kept = JournaledKept { provider: "sbx_a".into(), sandbox: "sb-1".into() };
-        journal.note_kept(ids[1], Some(kept.clone()), 23);
+        journal.note_kept(ids[1], kept.clone(), 23);
         journal.note_ended(&row_at(ids[1], 11), pill_proto::JobState::Done, Some(0), None, false, None, 24);
         assert_eq!(journal.jobs().unwrap()[ids[1]].kept, Some(kept));
-        journal.note_kept(ids[1], None, 25);
-        assert_eq!(journal.jobs().unwrap()[ids[1]].kept, None);
+        let destroyed = |job: &JournaledJob| job.destroyed.clone().map(|gone| (gone.sandbox, gone.at_ms));
+        let keeps = |id: &str, at: i64| pill_proto::Job { sandbox_id: Some("sb-1".into()), ..row_at(id, at) };
+        journal.note_kept_destroyed(&keeps(ids[1], 11), 25);
+        let noted = &journal.jobs().unwrap()[ids[1]];
+        assert_eq!((&noted.kept, destroyed(noted), noted.last_ms()), (&None, Some(("sb-1".to_owned(), 25)), 25));
+        assert!(noted.destroyed_kept_of(&keeps(ids[1], 11)) && !noted.destroyed_kept_of(&row_at(ids[1], 11)));
 
         let restore = pill_proto::wire::HubRestored { id: "r1".into(), at: 30, copy_at: 5 };
-        assert!(journal.begin(&restore, 30).unwrap().is_some_and(|plan| plan.jobs.len() == 3 && plan.undone == [(5, 30)] && plan.woken.is_empty()));
+        assert!(journal.begin(&restore, &[], 30).unwrap().is_some_and(|plan| plan.jobs.len() == 3 && plan.undone == [(5, 30)] && plan.woken.is_empty()));
         journal.note_woken("r1", "thr_a", 31);
         assert!(!journal.reconciled("r1").unwrap());
         let again = JobRollbackJournal::new(at.clone());
-        assert_eq!(again.begin(&restore, 32).unwrap().unwrap().woken, ["thr_a".to_owned()].into(), "told already");
+        assert_eq!(again.begin(&restore, &[], 32).unwrap().unwrap().woken, ["thr_a".to_owned()].into(), "told already");
         again.reconcile("r1", 33);
         assert!(again.reconciled("r1").unwrap() && !again.reconciled("r2").unwrap());
-        assert_eq!(again.begin(&restore, 34), Ok(None), "put right once");
+        assert_eq!(again.begin(&restore, &[], 34), Ok(None), "put right once");
         assert_eq!(again.jobs().unwrap().len(), 3, "what it undid is kept for a later one");
         let files: Vec<_> = std::fs::read_dir(at.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(files, ["sandbox-job-journal.json"], "no file of its own left");
@@ -16739,13 +16860,20 @@ esac
         assert!(jobs.len() == most && !jobs.contains_key("job_0") && jobs.contains_key("job_1") && jobs.contains_key("job_01JD0000000000000000000001"));
         for n in 0..=JobRollbackJournal::ROLLBACKS_MOST {
             let id = format!("r{n}");
-            journal.begin(&pill_proto::wire::HubRestored { id: id.clone(), at: 5_000, copy_at: 4_000 }, 5_000).unwrap().unwrap();
+            journal.begin(&pill_proto::wire::HubRestored { id: id.clone(), at: 5_000, copy_at: 4_000 }, &[], 5_000).unwrap().unwrap();
             journal.reconcile(&id, 5_000);
         }
         assert!(!journal.reconciled("r0").unwrap() && journal.reconciled("r1").unwrap() && journal.reconciled("r16").unwrap());
+        // One long gone whose kept sandbox is destroyed is noted again, and
+        // for as long as any from then.
+        let old = pill_proto::Job { sandbox_id: Some("sb-1".into()), state: pill_proto::JobState::Done, ended: Some(20), ..row_at("job_01JD0000000000000000000002", 10) };
+        journal.note_kept_destroyed(&old, 5_001);
+        let noted = &journal.jobs().unwrap()["job_01JD0000000000000000000002"];
+        assert_eq!((noted.ended.as_ref().map(|end| (end.state, end.ended_at_ms)), noted.last_ms()), (Some((pill_proto::JobState::Done, 20)), 5_001));
         // An end is heard of when it comes, however long the job ran.
         journal.note_ended(&row_at("job_01JD0000000000000000000001", 5_000), pill_proto::JobState::Done, Some(0), None, false, None, 5_000 + JobRollbackJournal::KEPT_MS);
-        assert_eq!(journal.jobs().unwrap().into_keys().collect::<Vec<_>>(), ["job_01JD0000000000000000000001"]);
+        let left: std::collections::BTreeSet<_> = journal.jobs().unwrap().into_keys().collect();
+        assert_eq!(left, ["job_01JD0000000000000000000001", "job_01JD0000000000000000000002"].map(str::to_owned).into());
     }
 
     /// A rollback undoes its own jobs, and those of each earlier one whose
@@ -16755,7 +16883,7 @@ esac
     fn a_rollback_counts_the_earlier_ones_it_undoes() {
         let dir = tempdir::Dir::new("rollback-journal-chain");
         let journal = JobRollbackJournal::new(dir.0.join("journal.json"));
-        let undone = |id: &str, copy_at: i64, at: i64| journal.begin(&pill_proto::wire::HubRestored { id: id.into(), at, copy_at }, at).unwrap().unwrap().undone;
+        let undone = |id: &str, copy_at: i64, at: i64| journal.begin(&pill_proto::wire::HubRestored { id: id.into(), at, copy_at }, &[], at).unwrap().unwrap().undone;
         assert_eq!(undone("r1", 100, 200), [(100, 200)]);
         journal.reconcile("r1", 210);
         assert_eq!(undone("r2", 205, 300), [(205, 300), (100, 200)], "its copy is from before the first was put right");
@@ -16765,11 +16893,44 @@ esac
         assert_eq!(undone("r4", 500, 600), [(500, 600)], "all of it is in this copy");
         assert_eq!(undone("r5", 700, 800), [(700, 800), (500, 600)], "never put right");
         assert_eq!(undone("r6", 0, 900), [(0, 900), (700, 800), (500, 600)], "a copy of no known time");
+        journal.reconcile("r6", 910);
+        assert!(!journal.reconciled("r5").unwrap(), "of which only its own could be told");
+        assert_eq!(undone("r7", 1_000, 1_100), [(1_000, 1_100), (700, 800), (500, 600)]);
+        journal.reconcile("r7", 1_110);
+        assert!(journal.reconciled("r4").unwrap() && journal.reconciled("r5").unwrap(), "put right with it");
+        assert_eq!(undone("r8", 1_200, 1_300), [(1_200, 1_300)], "and never again");
+        assert_eq!(undone("r9", 1_105, 1_400), [(1_105, 1_400), (1_200, 1_300), (1_000, 1_100), (700, 800), (500, 600)], "but where its copy is from before");
+    }
+
+    /// Restores the watchdog names that no hub started whole after are noted
+    /// in their turn, before the last, and once.
+    #[test]
+    fn a_rollback_no_hub_started_after_is_put_right_with_the_next() {
+        let dir = tempdir::Dir::new("rollback-journal-earlier");
+        let journal = JobRollbackJournal::new(dir.0.join("journal.json"));
+        let restore = |id: &str, copy_at: i64, at: i64| pill_proto::wire::HubRestored { id: id.into(), at, copy_at };
+        let all = [restore("r1", 100, 200), restore("r2", 300, 400), restore("r3", 500, 600), restore("r4", 700, 800)];
+        journal.begin(&all[0], &[], 210).unwrap().unwrap();
+        journal.reconcile("r1", 220);
+        for _ in 0..2 {
+            assert_eq!(journal.begin(&all[2], &all[..2], 610).unwrap().unwrap().undone, [(500, 600), (300, 400)]);
+        }
+        let ids = || journal.read().map_err(String::from).unwrap().rollbacks.into_iter().map(|rollback| rollback.id).collect::<Vec<_>>();
+        assert_eq!(ids(), ["r1", "r2", "r3"]);
+        journal.reconcile("r3", 620);
+        assert!(journal.reconciled("r2").unwrap());
+        assert_eq!(journal.begin(&all[3], &all[..3], 810).unwrap().unwrap().undone, [(700, 800)]);
+
+        // The last noted already, by a hub that passed over one before it.
+        let journal = JobRollbackJournal::new(dir.0.join("other.json"));
+        journal.begin(&all[1], &[], 410).unwrap().unwrap();
+        assert_eq!(journal.begin(&all[1], &all[..1], 420).unwrap().unwrap().undone, [(300, 400), (100, 200)]);
     }
 
     /// Notes of another hub's read: from one before these fields, whom a job
     /// ends for is not known; and one job a newer hub noted in a way this
-    /// one does not know costs none of the rest. One that cannot be read is
+    /// one does not know costs none of the rest. One that is not whole is put
+    /// aside and goes on with what reads of it; one that cannot be read is
     /// never taken for none, nor written over.
     #[test]
     fn notes_of_jobs_from_another_version_are_read() {
@@ -16790,20 +16951,34 @@ esac
         let jobs = journal.jobs().unwrap();
         assert_eq!((jobs.len(), jobs["job_a"].ended.as_ref().map(|end| end.state), jobs["job_a"].ended_unread), (2, Some(pill_proto::JobState::Done), false));
         assert_eq!((&jobs["job_b"].ended, jobs["job_b"].ended_unread), (&None, true), "ended, in a way not known here");
-        // Not whole: read as nothing by nobody, and put aside, not lost, by
-        // the next job noted.
+        // Not whole: put aside, and all of it before the cut kept.
         let restore = pill_proto::wire::HubRestored { id: "r1".into(), at: 5, copy_at: 1 };
-        std::fs::write(&at, "{\"jobs\":[{").unwrap();
-        journal.reconcile("r1", 5);
-        assert!(journal.begin(&restore, 5).is_err() && journal.jobs().is_err());
-        assert_eq!(std::fs::read_to_string(&at).unwrap(), "{\"jobs\":[{");
-        journal.note_started(&row_at("job_01JD0000000000000000000001", 5), 5);
-        assert_eq!(journal.jobs().unwrap().len(), 1);
-        assert_eq!(std::fs::read_to_string(dir.0.join("journal.json.broken")).unwrap(), "{\"jobs\":[{");
+        std::fs::remove_file(&at).unwrap();
+        let ids = ["job_01JD0000000000000000000001", "job_01JD0000000000000000000002", "job_01JD0000000000000000000003"];
+        journal.begin(&restore, &[], 5).unwrap().unwrap();
+        journal.note_woken("r1", "thr_a", 5);
+        for id in ids {
+            journal.note_ended(&row_at(id, 5), pill_proto::JobState::Failed, Some(3), Some("said \"jobs\":[{ é"), false, None, 5);
+        }
+        let whole = std::fs::read(&at).unwrap();
+        let aside = dir.0.join("journal.json.broken");
+        let last = whole.windows(ids[2].len()).position(|part| part == ids[2].as_bytes()).unwrap();
+        for (cut, jobs, woken) in [(whole.len() - 1, 3, 1), (last + 4, 2, 1), (30, 0, 0), (0, 0, 0)] {
+            std::fs::write(&at, &whole[..cut]).unwrap();
+            assert!(journal.jobs().is_err(), "{cut}: never taken for none");
+            let plan = journal.begin(&restore, &[], 5).unwrap().unwrap();
+            assert_eq!((plan.jobs.len(), plan.woken.len()), (jobs, woken), "{cut}");
+            assert!(plan.jobs.values().all(|job| job.ended.as_ref().is_some_and(|end| end.exit_code == Some(3))));
+            assert_eq!(std::fs::read(&aside).unwrap(), whole[..cut], "{cut}: not lost");
+            assert_eq!(journal.jobs().unwrap(), plan.jobs, "{cut}: whole again");
+        }
+        std::fs::write(&at, &whole[..last + 4]).unwrap();
+        journal.note_started(&row_at("job_01JD0000000000000000000004", 5), 5);
+        assert_eq!(journal.jobs().unwrap().len(), 3, "by the next job noted too");
         std::fs::remove_file(&at).unwrap();
         std::fs::create_dir(&at).unwrap();
         journal.note_started(&row_at("job_01JD0000000000000000000001", 5), 5);
-        assert!(journal.jobs().is_err() && journal.reconciled("r1").is_err() && journal.begin(&restore, 5).is_err());
+        assert!(journal.jobs().is_err() && journal.reconciled("r1").is_err() && journal.begin(&restore, &[], 5).is_err());
     }
 
     /// A job's run, noted in a journal in `dir`, its output seen: on a task
