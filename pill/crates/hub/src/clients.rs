@@ -2776,7 +2776,7 @@ mod hello_and_revoke_tests {
         let hub = crate::Hub::start(config, clock).await.unwrap();
         let mut paired = Vec::new();
         for (name, token) in [("Phone", PHONE), ("Desk", "the-desks-token")] {
-            let pair = DevicePair { id: None, name: name.into(), public_key: crate::keys::digest(token) };
+            let pair = DevicePair { id: None, name: name.into(), public_key: crate::keys::digest(token), node: None };
             let pair = Envelope::new(format!("pair-{name}"), Actor::Member { member: owner.clone() }, Command::DevicePair(pair));
             match hub.record.apply(pair).await.unwrap().output {
                 Output::Created { row } => paired.push(DeviceId::parse(&row.id).unwrap()),
@@ -3523,7 +3523,7 @@ mod device_seen_tests {
         use pill_proto::{Actor, Command, Device, Envelope, Output};
         let dir = super::who_tests::scratch("leave-again");
         let (record, owner, _transcripts) = super::who_tests::workspace(&dir);
-        let pair = DevicePair { id: None, name: "A phone".into(), public_key: crate::keys::digest("the-phones-token") };
+        let pair = DevicePair { id: None, name: "A phone".into(), public_key: crate::keys::digest("the-phones-token"), node: None };
         let phone = match record.apply(Envelope::new("pair".to_owned(), Actor::Member { member: owner }, Command::DevicePair(pair))).await.unwrap().output {
             Output::Created { row } => DeviceId::parse(&row.id).unwrap(),
             other => panic!("{other:?}"),

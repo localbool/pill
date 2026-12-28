@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use pill_proto::command::NodeSeen;
-use pill_proto::{Applied, Device, Millis, Node, NodeId, Rejected};
+use pill_proto::{Device, Millis, Node, NodeId};
+use tokio::task::AbortHandle;
 
 use super::{Inner, Nodes};
 use crate::record::Record;
@@ -24,6 +25,16 @@ use crate::record::Record;
 /// to the record: the time a hub that stops without a word forgets of it.
 pub(super) const NODE_SEEN_PERSIST_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
+/// How many more times a machine's coming or leaving is written where the
+/// record could not keep it (its disk full a moment), as a device's leave is
+/// ([`crate::clients::Lines`]): one that left says no more, and other
+/// screens would show its devices as connected till it is back.
+const NODE_SEEN_RETRIES: u32 = 5;
+
+/// How long before the first of them. Each later one waits twice as long as
+/// the one before: half a minute in all.
+const NODE_SEEN_RETRY_AFTER: Duration = Duration::from_secs(1);
+
 /// When a machine was last seen, and the newest such time handed to the
 /// record: `None` before the first, and again once a write of it failed.
 /// Neither ever moves back, whatever the clock does.
@@ -31,6 +42,9 @@ pub(super) const NODE_SEEN_PERSIST_INTERVAL: Duration = Duration::from_secs(5 * 
 struct SeenNode {
     at: Millis,
     persisted_at: Option<Millis>,
+    /// The record failed to keep that it connected or left: its next write
+    /// says so, whatever it is of.
+    owed: bool,
 }
 
 /// The machines known here: those the record had a time of as the hub
@@ -39,6 +53,9 @@ struct SeenNode {
 #[derive(Default)]
 struct Known {
     nodes: HashMap<NodeId, SeenNode>,
+    /// The waits to write one again, each called off by a newer write of
+    /// its machine, its access gone or the hub stopping.
+    waits: HashMap<NodeId, AbortHandle>,
     /// The hub has stopped: what a connection still ending says is written
     /// no more ([`Nodes::stopping_seen`]).
     stopped: bool,
@@ -55,7 +72,7 @@ pub(super) struct SeenWrite {
 impl Known {
     /// `node` was welcomed at `now`: always written.
     fn came(&mut self, node: &NodeId, now: Millis) -> Option<SeenWrite> {
-        self.nodes.entry(node.clone()).or_insert(SeenNode { at: now, persisted_at: None });
+        self.nodes.entry(node.clone()).or_insert(SeenNode { at: now, persisted_at: None, owed: false });
         self.saw(node, now, true)
     }
 
@@ -70,8 +87,16 @@ impl Known {
         if self.stopped || !force && !due {
             return None;
         }
-        seen.persisted_at = Some(at);
+        let force = force || seen.owed;
+        (seen.persisted_at, seen.owed) = (Some(at), false);
+        self.call_off(node);
         Some(SeenWrite { id: format!("node-seen:{}", self.ids.ulid(now)), seen: NodeSeen { node: node.clone(), at, force } })
+    }
+
+    fn call_off(&mut self, node: &NodeId) {
+        if let Some(wait) = self.waits.remove(node) {
+            wait.abort();
+        }
     }
 }
 
@@ -92,15 +117,78 @@ impl Seen {
         self.held().saw(node, now, force)
     }
 
-    /// How the write of `node`'s time `at` ended. One that failed was never
-    /// written, so the next is due at once; unless a newer one was handed on
-    /// since, which says it all.
-    fn wrote(&self, node: &NodeId, at: Millis, done: Result<Applied, Rejected>) {
-        let Err(err) = done else { return };
-        eprintln!("pill-hub: when a machine was last seen could not be kept: {err:?}");
-        if let Some(seen) = self.held().nodes.get_mut(node).filter(|seen| seen.persisted_at == Some(at)) {
-            seen.persisted_at = None;
+    /// The write `failed` was never made, so the next is due at once; unless
+    /// a newer one was handed on since, which says it all. True where it
+    /// told of the machine's coming or leaving, still to be said.
+    fn failed(&self, failed: &NodeSeen) -> bool {
+        let mut known = self.held();
+        let Some(seen) = known.nodes.get_mut(&failed.node).filter(|seen| seen.persisted_at == Some(failed.at)) else { return false };
+        (seen.persisted_at, seen.owed) = (None, failed.force);
+        failed.force && !known.stopped
+    }
+
+    /// The wait to write `node` again is over: what to write of it, unless a
+    /// newer write said it.
+    fn again(&self, node: &NodeId) -> Option<SeenWrite> {
+        let mut known = self.held();
+        known.waits.remove(node);
+        let at = known.nodes.get(node).filter(|seen| seen.owed)?.at;
+        known.saw(node, at, true)
+    }
+
+    /// Hands `write`, that failed `tries` times before, to the record's
+    /// writer ([`Inner::write_seen`]).
+    fn write(&self, record: &Record, write: SeenWrite, tries: u32) {
+        if record.is_demoted() {
+            return;
         }
+        let SeenWrite { id, seen: said } = write;
+        let (to, command) = (record.clone(), pill_proto::Command::HubNodeSeen(said.clone()));
+        let mut writing = Box::pin(async move { to.hub(id, command).await });
+        // Its first poll puts it in the writer's queue, so whatever is waited
+        // on after ([`Record::barrier`], a freeze) comes after it.
+        match (&mut writing).now_or_never() {
+            Some(done) => self.wrote(record, &said, tries, done.err()),
+            None => {
+                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                    let (seen, record) = (self.clone(), record.clone());
+                    runtime.spawn(async move {
+                        let done = writing.await;
+                        seen.wrote(&record, &said, tries, done.err());
+                    });
+                }
+            }
+        }
+    }
+
+    /// How the write of `said` ended. A coming or leaving that failed is
+    /// written again a little later, up to [`NODE_SEEN_RETRIES`] times: not
+    /// one refused by a freeze, said as the record thaws
+    /// ([`Nodes::say_again`]).
+    fn wrote(&self, record: &Record, said: &NodeSeen, tries: u32, err: Option<pill_proto::Rejected>) {
+        let Some(err) = err else { return };
+        eprintln!("pill-hub: when a machine was last seen could not be kept: {err:?}");
+        if !self.failed(said) || crate::record::is_frozen_out(&err) {
+            return;
+        }
+        if tries >= NODE_SEEN_RETRIES {
+            return eprintln!("pill-hub: that {} came or left was not kept after {tries} more tries: other screens may show its devices as they were until its next word or the hub starts again", said.node);
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else { return };
+        let mut known = self.held();
+        // A newer write, a revoke or a stop since: nothing is owed.
+        if known.stopped || known.nodes.get(&said.node).is_none_or(|seen| !seen.owed) {
+            return;
+        }
+        let (seen, record, node) = (self.clone(), record.clone(), said.node.clone());
+        let wait = runtime.spawn(async move {
+            tokio::time::sleep(NODE_SEEN_RETRY_AFTER * 2u32.pow(tries)).await;
+            if let Some(write) = seen.again(&node) {
+                seen.write(&record, write, tries + 1);
+            }
+        });
+        known.call_off(&said.node);
+        known.waits.insert(said.node.clone(), wait.abort_handle());
     }
 }
 
@@ -109,28 +197,11 @@ impl Inner {
     /// as [`crate::clients::Lines`] does a device's: always after how the
     /// machine stands changed here, so whoever reads the rows it moves is
     /// told how it stands by then. Never on a hub a move left behind. One
-    /// the record refuses or fails to keep is said, and made again with the
-    /// next word of the machine.
+    /// the record refuses or fails to keep is said, and made again
+    /// ([`Seen::wrote`]).
     pub(super) fn write_seen(&self, write: Option<SeenWrite>) {
-        let (Some(SeenWrite { id, seen }), Some(record)) = (write, self.record.get()) else { return };
-        if record.is_demoted() {
-            return;
-        }
-        let (node, at, record) = (seen.node.clone(), seen.at, record.clone());
-        let mut writing = Box::pin(async move { record.hub(id, pill_proto::Command::HubNodeSeen(seen)).await });
-        // Its first poll puts it in the writer's queue, so whatever is waited
-        // on after ([`Record::barrier`], a freeze) comes after it.
-        match (&mut writing).now_or_never() {
-            Some(done) => self.seen.wrote(&node, at, done),
-            None => {
-                if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                    let seen = self.seen.clone();
-                    runtime.spawn(async move {
-                        let done = writing.await;
-                        seen.wrote(&node, at, done);
-                    });
-                }
-            }
+        if let (Some(write), Some(record)) = (write, self.record.get()) {
+            self.seen.write(record, write, 0);
         }
     }
 }
@@ -162,7 +233,7 @@ impl Nodes {
         let mut known = self.inner.seen.held();
         for node in nodes.into_iter().filter(|node| !node.revoked && node.sandbox.is_none()) {
             if let Some(at) = node.last_seen {
-                let seen = known.nodes.entry(node.id).or_insert(SeenNode { at, persisted_at: Some(at) });
+                let seen = known.nodes.entry(node.id).or_insert(SeenNode { at, persisted_at: Some(at), owed: false });
                 seen.at = seen.at.max(at);
             }
         }
@@ -171,7 +242,9 @@ impl Nodes {
     /// Lets go of when `node` was last seen: it lost its access, and says
     /// nothing more of any device.
     pub(crate) fn forget_seen(&self, node: &NodeId) {
-        self.inner.seen.held().nodes.remove(node);
+        let mut known = self.inner.seen.held();
+        known.nodes.remove(node);
+        known.call_off(node);
     }
 
     /// Whether `node` is connected now, and when it was last seen: since the
@@ -204,7 +277,11 @@ impl Nodes {
         for node in connected {
             self.inner.write_seen(self.inner.seen.saw(&node, at, true));
         }
-        self.inner.seen.held().stopped = true;
+        let mut known = self.inner.seen.held();
+        known.stopped = true;
+        for (_, wait) in known.waits.drain() {
+            wait.abort();
+        }
     }
 
     /// Says again how each machine a device is linked to stands, and any
@@ -231,7 +308,8 @@ impl Nodes {
 #[cfg(test)]
 mod tests {
     use super::{Known, Seen, NODE_SEEN_PERSIST_INTERVAL};
-    use pill_proto::{IdGen, Millis, NodeId, Rejected};
+    use pill_proto::command::NodeSeen;
+    use pill_proto::{IdGen, Millis, NodeId};
 
     const EVERY: Millis = NODE_SEEN_PERSIST_INTERVAL.as_millis() as Millis;
 
@@ -256,15 +334,30 @@ mod tests {
     }
 
     /// A write the record refused was never made: the next word of the
-    /// machine is written, unless a newer one was handed on since.
+    /// machine is written, and says it came or left where that was what
+    /// failed, unless a newer one was handed on since.
     #[test]
     fn a_time_the_record_did_not_take_is_due_again() {
         let (seen, mac) = (Seen::default(), IdGen::new().id::<NodeId>(1));
-        let full = || Err(Rejected::Failed { error: "the disk is full".into() });
+        let said = |at: Millis, force: bool| NodeSeen { node: mac.clone(), at, force };
         seen.came(&mac, 1_000).unwrap();
-        seen.wrote(&mac, 999, full());
-        assert!(seen.saw(&mac, 1_001, false).is_none(), "an older one's failure says nothing");
-        seen.wrote(&mac, 1_000, full());
-        assert!(seen.saw(&mac, 1_002, false).is_some());
+        assert!(!seen.failed(&said(999, true)), "an older one's failure says nothing");
+        assert!(seen.saw(&mac, 1_001, false).is_none() && seen.again(&mac).is_none());
+        assert!(seen.failed(&said(1_000, true)), "that it came is still to be said");
+        let beat = seen.saw(&mac, 1_002, false).expect("due at once");
+        assert_eq!((beat.seen.at, beat.seen.force), (1_002, true), "and it says so");
+        assert!(seen.again(&mac).is_none(), "said by then");
+
+        let left = seen.saw(&mac, 1_003, true).unwrap().seen;
+        assert!(seen.failed(&left));
+        let again = seen.again(&mac).expect("it says no more, so its leave is written again");
+        assert_eq!((again.seen.at, again.seen.force), (1_003, true));
+
+        // A time alone waits for the next, and nothing waits past a stop.
+        let beat = seen.saw(&mac, 1_003 + EVERY, false).unwrap().seen;
+        assert!(!seen.failed(&beat) && seen.again(&mac).is_none());
+        let left = seen.saw(&mac, 1_004 + EVERY, true).unwrap().seen;
+        seen.held().stopped = true;
+        assert!(!seen.failed(&left) && seen.again(&mac).is_none());
     }
 }

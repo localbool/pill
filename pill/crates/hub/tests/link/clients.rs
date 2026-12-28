@@ -1863,3 +1863,58 @@ async fn a_machines_time_is_kept_while_it_is_connected() {
     assert_eq!(kept().await.1.rev, rev, "its device's row moves only as it comes and goes");
     hub.stop().await;
 }
+
+/// The record's disk full as a machine leaves, and room on it again a moment
+/// later: its leave is kept, and moves its device's row, though the machine
+/// never says another word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_leave_is_kept_once_the_record_can() {
+    demo_seats(); // It pairs more than one device over the socket.
+    const KEY: &str = "a stand-in's key, of thirty-two characters or more";
+    let scratch = Scratch::new("machine-leave-again");
+    let data = scratch.dir.join("hub");
+    std::fs::create_dir_all(&data).unwrap();
+    let clock = Arc::new(ManualClock::at(now_ms()));
+    let config = Config::at(&data);
+    let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+    let disk = rusqlite::Connection::open(config.record_path()).unwrap();
+    disk.busy_timeout(QUICK).unwrap();
+    let hub = Hub::start(config, clock.clone()).await.unwrap();
+    let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner.to_string(), "key": hub.keys.local_key() }));
+    let mac: NodeId = IdGen::new().id(1);
+    client.done("node.pair", json!({ "id": mac, "name": "Mac", "public_key": pill_hub::keys::digest(KEY) }));
+    let desk = client.created("device.pair", json!({ "name": "Desk", "public_key": pill_hub::keys::digest("the-desks-token"), "node": mac }));
+    let kept = || {
+        let (record, node, device) = (hub.record.clone(), mac.clone(), desk.clone());
+        async move { record.read(move |store| Ok((store.find::<pill_proto::Node>(node.as_str())?.unwrap(), store.find::<pill_proto::Device>(&device)?.unwrap()))).await.unwrap() }
+    };
+    let came = clock.advance(1_000);
+    let (node, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), mac.as_str(), KEY).await;
+    let end = Instant::now() + QUICK;
+    while kept().await.0.last_seen != Some(came) {
+        assert!(Instant::now() < end, "its coming was never written");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let rev = kept().await.1.rev;
+    disk.execute_batch(
+        "CREATE TRIGGER full_on_insert BEFORE INSERT ON r_node BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;\
+         CREATE TRIGGER full_on_update BEFORE UPDATE ON r_node BEGIN SELECT RAISE(ABORT, 'the disk is full'); END;",
+    )
+    .unwrap();
+    let left = clock.advance(10_000);
+    node.close().await;
+    while hub.nodes.standing(&mac) != (false, Some(left)) {
+        assert!(Instant::now() < end, "it never left");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await; // Its write is handed on just after.
+    assert_eq!((kept().await.0.last_seen, kept().await.1.rev), (Some(came), rev), "nothing of it was kept");
+    disk.execute_batch("DROP TRIGGER full_on_insert; DROP TRIGGER full_on_update;").unwrap();
+    let end = Instant::now() + Duration::from_secs(40);
+    while kept().await.0.last_seen != Some(left) {
+        assert!(Instant::now() < end, "its leave was never kept");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(kept().await.1.rev > rev, "and its device's row moved with it");
+    hub.stop().await;
+}
