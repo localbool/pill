@@ -6915,6 +6915,32 @@ fn a_handle_given_is_undone_though_a_sender_it_cleared_wrote_since() {
     assert!(contacts(&s.w).iter().all(|c| c.name != "Sara"));
 }
 
+/// A handle given lifts Not them from one let in as someone else since, too,
+/// not from those waiting alone; and it stands of them again once undone.
+#[test]
+fn a_handle_given_lifts_not_them_from_one_let_in_since() {
+    let mut s = setup();
+    let place = s.place.clone();
+    s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
+    let pre = preapproval_named(&s.w, "Sara").id;
+    s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
+    dismissed(&mut s, "+15550120");
+    let said = waiting_from(&s.w, "+15550120");
+    s.w.ok(s.w.member(), adds(&said, None, Tier::ReadOnly, &place, &[]));
+    let let_in = request(&s.w, &said.id);
+    assert_eq!((let_in.state, &let_in.not_them, &let_in.not_them_proven), (RequestState::Approved, &vec![pre.clone()], &vec![pre.clone()]), "the premise");
+
+    s.w.ok(s.w.member(), update_preapproval(&pre, Some("+15550199"), None, None));
+    let lifted = request(&s.w, &said.id);
+    assert_eq!((lifted.state, lifted.not_them, lifted.not_them_proven), (RequestState::Approved, vec![], vec![]));
+    assert!(latest_audit(&s.w, |e| e.command == "assistant.contact.update_preapproval").unwrap().summary.ends_with("lifts Not them"));
+
+    let undo = undo_of(&s.w, "assistant.contact.update_preapproval");
+    s.w.ok(s.w.member(), undo);
+    let back = request(&s.w, &said.id);
+    assert_eq!((back.state, back.not_them, back.not_them_proven), (RequestState::Approved, vec![pre.clone()], vec![pre]));
+}
+
 /// Offered as her by the handle while it was hers, they are not once it is
 /// taken back.
 #[test]
@@ -7371,8 +7397,14 @@ fn a_match_only_kept_is_listed_as_none() {
     assert_eq!(listed(&s, &offered.id), (None, false), "expired");
     s.w.now = now;
     s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &[]));
-    assert_eq!(request(&s.w, &offered.id).maybe, Some(pre), "the premise, still named");
+    assert_eq!(request(&s.w, &offered.id).maybe.as_ref(), Some(&pre), "the premise, still named");
     assert_eq!(listed(&s, &offered.id), (None, false), "let in");
+    // Nor once their handle is taken off them: nothing of theirs waits.
+    let someone = request(&s.w, &offered.id).contact.expect("let in");
+    s.w.ok(s.w.member(), handle_taken_off(&someone, "+15550120"));
+    let answered = request(&s.w, &offered.id);
+    assert_eq!((answered.state, answered.maybe), (RequestState::Approved, Some(pre)), "the premise, still named");
+    assert_eq!(listed(&s, &offered.id), (None, false), "no one's again, and not waiting");
 }
 
 /// A request kept from before a change took the match from it still names
