@@ -963,7 +963,7 @@ async fn check_job_lease(way: &WayIn, thread: &ThreadId, asked: &LeaseAsk) -> Re
         return Err(refused(LeaseRefusal::WrongHost));
     }
     let env = leased_as(binding.env.as_deref(), asked.env.as_deref(), "a secret lease names no variable: give its `env`")?;
-    if !pill_proto::integrations_exec::env_name_ok(&env) || pill_proto::integrations_exec::env_reserved(&env) {
+    if !pill_proto::integrations_exec::env_name_ok(&env) || pill_proto::integrations_exec::job_lease_env_reserved(&env) {
         return Err(format!("{env} is not a variable a leased value may be given as"));
     }
     could_take(way, thread, asked, host).await?;
@@ -2165,6 +2165,12 @@ mod tests {
         let small = LeaseAsk { env: Some("gh_token".into()), ..w.leases[3].clone() };
         let why = stage_job_leases(&w.way, &thread, "call-1", &[small], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
         assert!(why.contains("not a variable a leased value may be given as"), "{why}");
+        // Nor one the record refuses any job (`job_lease_env_reserved`).
+        for reserved in ["PATH", "PILL_FOO", "PYTHON_TOKEN", "GIT_PAGER"] {
+            let named = LeaseAsk { env: Some(reserved.into()), ..w.leases[3].clone() };
+            let why = stage_job_leases(&w.way, &thread, "call-1", &[named], &mut json!({ "command": "env", "sandbox": {} })).await.unwrap_err();
+            assert!(why.contains("not a variable a leased value may be given as"), "{reserved}: {why}");
+        }
         // None was held by those: another command takes them, under names
         // that differ by more than their case.
         let mut args = json!({ "command": "env", "sandbox": {}, "secrets": { "gh_token_2": "github-token" } });
