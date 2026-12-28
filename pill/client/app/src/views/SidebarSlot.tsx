@@ -24,7 +24,7 @@ import { Ic } from "../ui";
 import { iconOf, pinnedIn, reorderOf, slotOf, stepOf, titleOf, viewCap, type ViewRow } from "./model";
 import { openView, openViews, useOpenView, useWikiSlugs } from "./data";
 import { reorderView } from "./commands";
-import { nameDir } from "../hive/provenance";
+import { nameDir } from "../hive/nameDir";
 import { ViewBadge, ViewIcon, viewBadges } from "./ViewIcon";
 import { carriesOurs, pointerRefDrag, readRef } from "../attach/drag";
 import type { PointerReorder } from "../attach/drag";

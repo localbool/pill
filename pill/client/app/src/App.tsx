@@ -81,7 +81,7 @@ import { asked as addingToVault } from "./settings/vaultAddState";
 import { isOpen as addingProject } from "./project/newProjectState";
 import { isPopoutWindow, takePopoutClick, threadPopoutTarget, usePopoutNavigation } from "./shell/popout";
 import { PopoutBar } from "./shell/PopoutBar";
-import { nameDir } from "./hive/provenance";
+import { nameDir } from "./hive/nameDir";
 import { host, later, nothing } from "./kit/later";
 import { ahead, wakeOn } from "./shell/ahead";
 import type { Part } from "./shell/ahead";

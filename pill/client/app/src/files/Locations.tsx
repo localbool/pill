@@ -21,7 +21,7 @@ import { StateWord } from "../kit/Health";
 import { toast } from "../kit/Toast";
 import { placeIcon } from "../kit/permission";
 import type { Machine } from "../kit/permission";
-import { filesOnNode } from "../sync";
+import { filesOnNode } from "./filesReads";
 import { DriveTrouble } from "./Trouble";
 import { diffVolumes, guardedHome, locationLine, stateWord, volumeNews, volumesMoved, volumesPoller } from "./explorer";
 import type { FilesTrouble, Volume, VolumesAnswer } from "./explorer";

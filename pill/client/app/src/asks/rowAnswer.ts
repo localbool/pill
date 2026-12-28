@@ -10,11 +10,9 @@ import type { QuickStep } from "./quick";
 import { matchesInboxScope } from "./inboxScope";
 import { activePartIds } from "./when";
 import { heldYes, isLinkSpendPart, readLinkSpend } from "./spendApproval";
-import { OUTWARD_ROW } from "./outwardDraft";
-import { preflightRowWords } from "./preflightApproval";
-import { LEASE_ROW } from "./secretLease";
+import { preflightRowWords } from "./preflightRow";
 import { UNLOCK_ROW, takesVaultPassword } from "./vaultLocked";
-import { isCardApprovalPart } from "./cardApproval";
+import { isCardApprovalPart } from "./cardApprovalKind";
 import type { Value } from "./when";
 import type { Held } from "./held";
 import { pluginAsked, primaryLabel } from "./native";
@@ -42,6 +40,12 @@ export { optionLabel };
  * `changed`): no tick, so nothing made before the rewrite goes unseen; it is looked at on the ask.
  */
 export const REWRITTEN_ROW = (): string => t("inbox.row.rewritten");
+
+/** What a row prints for an outward draft: no tick, it is read and sent from its ask. */
+export const OUTWARD_ROW = (): string => t("inbox.out.review");
+
+/** What a row prints for a secret lease: no tick, it is unlocked and approved on its ask. */
+export const LEASE_ROW = (): string => t("inbox.lease.row");
 
 /** What a row with a secret part to answer prints where its answer would be, after a key icon: it has no tick. */
 export const SECRET_ROW = (): string => t("inbox.secret.kind");

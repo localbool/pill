@@ -1,51 +1,22 @@
 // What the Assistant reads and how it changes things. Normally every row
 // comes from the device's copy (`@pill/sync`) and every change is a hub
 // command. A test harness can put in a stand-in (`__pill.assistant.fixture`,
-// never in a shipped build): the same rows, kept here, with the commands
+// never in a shipped build): the same rows, kept in `act.ts`, with the commands
 // applied to them and kept in `sent`.
 
-import { createMemo, createSignal } from "solid-js";
+import { createMemo } from "solid-js";
 import type { Accessor } from "solid-js";
 import { LISTS } from "@pill/sync";
 import type { Row } from "@pill/sync";
-import { read as hubRead, send, the, usePage, useRow, useRows, useRowsLoaded } from "../sync";
+import { read as hubRead, the, usePage, useRow, useRows, useRowsLoaded } from "../sync";
 
-import { THREAD_LIMIT, humanError, threadFromAnswer, tierOf } from "./logic";
+import { fixture, tick } from "./act";
+import type { Acted, HeldBytes } from "./act";
+import { THREAD_LIMIT, threadFromAnswer, tierOf } from "./logic";
 import type { ContactThread, ThreadMessage, ThreadPage } from "./logic";
+export { act, sent, setFixture, useWaiting, usingFixture } from "./act";
+export type { Acted, Fixture, HeldBytes } from "./act";
 export type { ContactThread, ThreadMessage, ThreadPage };
-
-/** What a command came back with: done (with what it made, an `audit_id` among it, and the hub's revision it was done at), or refused in plain words. */
-export type Acted = { ok: true; output: Record<string, unknown>; rev?: number } | { ok: false; reason: string };
-
-/** A revealed attachment's bytes, as `assistant.request.attachment` gives them. */
-export interface HeldBytes {
-  media_type: string;
-  bytes_b64: string;
-}
-
-/** A stand-in the tests put in: rows by kind, the threads, and how a command changes them. */
-export interface Fixture {
-  rows: Record<string, Row[]>;
-  /** The machines and places not read yet, though the workspace is. */
-  placesUnread?: boolean;
-  /** How long the hub takes to answer a command, in ms. */
-  slow?: number;
-  threads: Record<string, ThreadPage>;
-  apply(name: string, args: Record<string, unknown>): { ok: true; output?: Record<string, unknown> } | { ok: false; reason: string };
-  /** A held attachment, once revealed; throws for one that is not. */
-  attachment(args: { request: string; message: string; part: number }): HeldBytes;
-}
-
-const [fixture, setFixtureSignal] = createSignal<Fixture | null>(null, { ownedWrite: true });
-/** Bumped each time the stand-in's rows change, so what reads them reads again. */
-const [tick, setTick] = createSignal(0, { ownedWrite: true });
-export const sent: Array<{ name: string; args: Record<string, unknown> }> = [];
-export function setFixture(f: Fixture | null): void {
-  sent.length = 0;
-  setFixtureSignal(() => f);
-  setTick((n) => n + 1);
-}
-export const usingFixture = (): boolean => !!fixture();
 
 export interface AssistantData {
   requests: Accessor<Row[]>;
@@ -183,38 +154,6 @@ export function useWikiDocs(contact: () => string | null): Accessor<WikiDocs> {
     const rows = f ? (f.rows.wiki_page ?? []).filter((r) => str(r.contact) === id) : real.rows();
     return { live: rows.filter((r) => r.archived !== true).length, all: rows.length, loaded: f ? true : real.loaded() };
   });
-}
-
-/** How many senders wait for the owner's OK: the sidebar's count. */
-export function useWaiting(): Accessor<number> {
-  const real = useRows("assistant_request", () => ({ kind: "assistant_request", where: { state: "waiting" } }));
-  return createMemo(() => {
-    tick();
-    const f = fixture();
-    return f ? (f.rows.assistant_request ?? []).filter((r) => str(r.state) === "waiting").length : real().length;
-  });
-}
-
-/** A command: to the hub, or applied to the stand-in. A refusal comes back in words a person reads, never the hub's own. */
-export async function act(name: string, args: Record<string, unknown>): Promise<Acted> {
-  const f = fixture();
-  if (f) {
-    sent.push({ name, args: JSON.parse(JSON.stringify(args)) });
-    if (f.slow) await new Promise((done) => setTimeout(done, f.slow));
-    const out = f.apply(name, args);
-    setTick((x) => x + 1);
-    return out.ok ? { ok: true, output: out.output ?? {} } : { ok: false, reason: humanError(out.reason) };
-  }
-  try {
-    const a = await send(name, args).answer;
-    if (a.ok) {
-      const output = (a as { output?: unknown }).output;
-      return { ok: true, output: output && typeof output === "object" ? (output as Record<string, unknown>) : {}, rev: a.rev };
-    }
-    return { ok: false, reason: humanError((a as { reason?: unknown }).reason) };
-  } catch (e) {
-    return { ok: false, reason: humanError(e instanceof Error ? e.message : String(e)) };
-  }
 }
 
 /** The audit entry a change made, when its answer names one: what its toast's Undo undoes. */

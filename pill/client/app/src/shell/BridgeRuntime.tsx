@@ -37,7 +37,7 @@ import { answering } from "../asks/askRow";
 import { blocks } from "../asks/focusQueue";
 import { sourceThread } from "../asks/lead";
 import { pageAttribution, viaWords, viewsOf } from "../views/model";
-import { humanError } from "../assistant/logic";
+import { humanError } from "../assistant/humanError";
 import { installSwipeBack, installSystemBack, swipeBackWanted, systemBack } from "./swipeBack";
 import { useWidgetSync } from "./widgetSync";
 import { linkRoute } from "./widgetLaunch";

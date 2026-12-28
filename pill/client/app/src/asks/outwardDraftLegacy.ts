@@ -7,6 +7,7 @@ import type { DraftEdit } from "./outwardDraft";
 import { clean } from "./preflightApproval";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
+import "../i18n/catalogs/en/asks";
 
 type Obj = Record<string, unknown>;
 const s = (v: unknown): string => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
@@ -38,15 +39,15 @@ export const withTyped = (e: DraftEdit, typed: { to: string; cc: string }): Draf
 
 /** Why an edit cannot go yet, in a few words; "" when it can (the record's own bounds). */
 export function editFault(e: DraftEdit): string {
-  if (!e.to.length) return t("inbox.out.addTo");
-  if (e.to.length > MOST_RECIPIENTS || e.cc.length > MOST_RECIPIENTS) return t("inbox.out.most", { n: MOST_RECIPIENTS });
-  if ([...e.to, ...e.cc].some((r) => chars(r) > MOST_RECIPIENT)) return t("inbox.out.toLong");
+  if (!e.to.length) return t("asks.out.addOne");
+  if (e.to.length > MOST_RECIPIENTS || e.cc.length > MOST_RECIPIENTS) return t("asks.out.most", { n: MOST_RECIPIENTS });
+  if ([...e.to, ...e.cc].some((r) => chars(r) > MOST_RECIPIENT)) return t("asks.out.toLong");
   const subject = e.subject.trim();
-  if (!subject) return t("inbox.out.addSubject");
-  if (chars(subject) > MOST_SUBJECT) return t("inbox.out.subjectLong", { n: MOST_SUBJECT });
-  if (/[\u0000-\u001f\u007f]/.test(subject)) return t("inbox.out.subjectLine");
-  if (!e.body.trim()) return t("inbox.out.addMessage");
-  if (chars(e.body.trim()) > MOST_BODY) return t("inbox.out.messageLong");
+  if (!subject) return t("asks.out.addSubject");
+  if (chars(subject) > MOST_SUBJECT) return t("asks.out.subjectLong", { n: MOST_SUBJECT });
+  if (/[\u0000-\u001f\u007f]/.test(subject)) return t("asks.out.subjectLine");
+  if (!e.body.trim()) return t("asks.out.addMessage");
+  if (chars(e.body.trim()) > MOST_BODY) return t("asks.out.messageLong");
   return "";
 }
 
@@ -57,6 +58,6 @@ export function editFault(e: DraftEdit): string {
 export function draftDone(part: unknown): { word: string; no: boolean } {
   const v = s(o(o(o(part).answer).value).kind);
   if (v === "yes" || v === "always") return { word: t("inbox.approved"), no: false };
-  if (v === "text") return { word: t("inbox.inWords"), no: true };
+  if (v === "text") return { word: t("asks.inWordsDone"), no: true };
   return { word: t("inbox.notSent"), no: true };
 }

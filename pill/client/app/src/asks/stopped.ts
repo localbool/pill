@@ -5,7 +5,7 @@
 
 import { createSignal } from "solid-js";
 import { hold } from "./held";
-import { THIS_STOPPED } from "./refusal";
+import { THIS_STOPPED } from "./refusalWords";
 
 const [stopped, setStopped] = createSignal<{ ask: string; part: string } | null>(null, { ownedWrite: true });
 

@@ -78,7 +78,8 @@ test("the action asks the hub for the path on its machine (with the thread, for 
     toast: (t) => toasts.push(t),
   };
   const R = await load("files/reveal", {
-    "../sync": "const filesOnNode = { kept: () => undefined, volumes: async () => ({ ok: false }) }, link = () => 0, read = (n, a) => globalThis.__reveal.read(n, a), useRow = () => () => null;",
+    "./filesReads": "const filesOnNode = { kept: () => undefined, volumes: async () => ({ ok: false }) };",
+    "../sync": "const link = () => 0, read = (n, a) => globalThis.__reveal.read(n, a), useRow = () => () => null;",
     "../kit/Toast": "const toast = (t) => globalThis.__reveal.toast(t);",
   });
   const answer = { node: "nod_mac", os: "macos", home: "/Users/me", volumes: [], volumes_rev: 1, can_reveal: true };
@@ -190,7 +191,8 @@ test("a screen that does not poll volumes (a thread's Side Panel) reads them onc
   };
   const R = await load("files/reveal", {
     "solid-js": `import { createEffect, createSignal, untrack } from ${JSON.stringify(SOLID)};`,
-    "../sync": "const filesOnNode = { kept: () => undefined, volumes: (n) => globalThis.__side.volumes(n) }, link = () => globalThis.__side.link(), read = async () => ({}), useRow = () => () => null;",
+    "./filesReads": "const filesOnNode = { kept: () => undefined, volumes: (n) => globalThis.__side.volumes(n) };",
+    "../sync": "const link = () => globalThis.__side.link(), read = async () => ({}), useRow = () => () => null;",
     "../kit/Toast": "const toast = () => {};",
   });
   const settle = async () => {

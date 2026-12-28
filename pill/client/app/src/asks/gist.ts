@@ -4,7 +4,7 @@
 // question or the first sentence of its context. One line, plain words, never a repeat of the title. Pure.
 
 import type { Row } from "@pill/sync";
-import { isCardApprovalPart } from "./cardApproval";
+import { isCardApprovalPart } from "./cardApprovalKind";
 import { contextOf } from "./lead";
 import { openAsked } from "./quick";
 import { plainMarkdownTitle } from "../kit/plainMarkdown";

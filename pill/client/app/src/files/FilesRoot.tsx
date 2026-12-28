@@ -15,7 +15,7 @@ import type { JSX } from "@solidjs/web";
 import { List, Row, Sec } from "../kit/Row";
 import { Empty, Fail, Note, Skeleton } from "../kit/States";
 import { Select } from "../Select";
-import { filesOnNode } from "../sync";
+import { filesOnNode } from "./filesReads";
 import { Ic } from "../ui";
 import { Locations } from "./Locations";
 import type { useVolumes } from "./Locations";

@@ -142,7 +142,7 @@ import { showUpdating } from "./shell/Updating";
 import { assumeRunning } from "./shell/whatsNewState";
 import { holdReload, unsaved } from "./shell/unsaved";
 import { reads as fleetReads, sent as fleetSent } from "./fleet/data";
-import { sent } from "./assistant/data";
+import { sent } from "./assistant/act";
 import { appOnly, ask, refusesPlain } from "./home/pair";
 import { isSecretPage, takeOpenedLink, takeSecretLink } from "./home/relayLink";
 import type { Config, Fault, Link } from "./home/SignIn";

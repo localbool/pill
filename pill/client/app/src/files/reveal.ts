@@ -6,7 +6,8 @@
 // learns it with one read per machine, kept for the line to the hub.
 
 import { createEffect, createSignal, untrack } from "solid-js";
-import { filesOnNode, link, read, useRow } from "../sync";
+import { link, read, useRow } from "../sync";
+import { filesOnNode } from "./filesReads";
 import { toast } from "../kit/Toast";
 import { canReveal, nodeOnline, revealLabel, revealSaid } from "./explorer";
 import type { VolumesAnswer } from "./explorer";

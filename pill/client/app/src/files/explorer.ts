@@ -2,6 +2,9 @@
 // node to browse, and whether a node is online. `Files.tsx` draws them; the unit tests read them here.
 
 import { placeSays } from "../kit/permission";
+import { HOME, parentOf, plainPath } from "./paths";
+
+export { HOME, isKnownFile, markFile, parentOf, plainPath } from "./paths";
 
 export { nodeOnline } from "./online";
 
@@ -20,19 +23,8 @@ export interface Sort {
   dir: "asc" | "desc";
 }
 
-/** Home, before the node has said where it is. */
-export const HOME = "~";
-
 const SEP = /[\\/]/;
 const isWindows = (path: string) => /^[A-Za-z]:([\\/]|$)/.test(path);
-
-/**
- * A path as the app writes it: a Windows node's canonical `\\?\C:\…` (and `\\?\UNC\server\…`) without its verbatim
- * prefix, so its crumbs, its folder and the names in it read as `C:\…`.
- */
-export function plainPath(path: string): string {
-  return path.replace(/^\\\\\?\\UNC\\/i, "\\\\").replace(/^\\\\\?\\/, "");
-}
 
 /** A path's last name; the root is itself. */
 export function baseName(path: string): string {
@@ -48,19 +40,6 @@ export function joinPath(folder: string, name: string): string {
   if (folder === "/" || /^[A-Za-z]:[\\/]?$/.test(folder)) return `${folder.replace(/[\\/]?$/, isWindows(folder) ? "\\" : "/")}${name}`;
   const sep = isWindows(folder) ? "\\" : "/";
   return `${folder.replace(/[\\/]+$/, "")}${sep}${name}`;
-}
-
-/** The folder a path is in; none at a root or at home before it is resolved. */
-export function parentOf(path: string): string | null {
-  path = plainPath(path);
-  const p = path.length > 1 ? path.replace(/[\\/]+$/, "") : path;
-  if (!p || p === "/" || p === HOME || /^[A-Za-z]:[\\/]?$/.test(p)) return null;
-  const cut = Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\"));
-  if (cut < 0) return null;
-  if (cut === 0) return "/";
-  const up = p.slice(0, cut);
-  if (/^[A-Za-z]:$/.test(up)) return `${up}\\`;
-  return up;
 }
 
 /** The crumbs of a path, root first: each a name and the path it opens. */
@@ -951,20 +930,6 @@ export function keepValue(k: string, v: string | null): void {
     /* a private window keeps nothing */
   }
 }
-
-/**
- * Paths known to be files, by machine: the address names a folder or a file alike (`#/files/<node>/<path>`), and a
- * path opened from a row or a Go to file hit is remembered as a file, so it opens in the reader with no folder read
- * first. A path not known is read as a folder, and one that answers that it is no folder is remembered then.
- */
-const files = new Set<string>();
-const fileKey = (node: string, path: string) => `${node}\n${plainPath(path)}`;
-export function markFile(node: string, path: string): void {
-  files.add(fileKey(node, path));
-  // A long session keeps the newest few hundred.
-  if (files.size > 400) files.delete(files.values().next().value as string);
-}
-export const isKnownFile = (node: string, path: string) => files.has(fileKey(node, path));
 
 /** "Show in folder": the row to bring into view and focus once its folder is drawn, taken once. */
 let reveal: { node: string; path: string } | null = null;

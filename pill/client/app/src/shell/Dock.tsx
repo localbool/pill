@@ -18,7 +18,7 @@ import { setSearching } from "../search/state";
 import { Ic } from "../ui";
 import { hapticTick } from "../platform/haptics";
 import { BEAT, arrive, beat } from "../kit/motion";
-import { useWaiting } from "../assistant/data";
+import { useWaiting } from "../assistant/act";
 import { DOCK_TABS, dockCount, dockState, homeName, homeOf, isRoot, moreCount, moreName, needsName, newName } from "./dock";
 import { useInAppOn, useInAppUnread } from "../chat/inAppData";
 import type { DockTab, MoreSignals } from "./dock";

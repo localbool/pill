@@ -47,7 +47,7 @@ export type { Kind, Directive, FileTarget, MediaAs } from "./fileLinks";
 import { absoluteIn, extOf, kindOf, nameOf, pathOfHref, PICTURE, MEDIA, HEIF, previewsBeside, mayDrawHeic, safeMediaType } from "./fileLinks";
 import type { Kind, MediaAs } from "./fileLinks";
 import { decodeHeic } from "./heicDecode";
-import { markFile } from "./explorer";
+import { markFile } from "./paths";
 import { openKey } from "./openKey";
 export { openKey } from "./openKey";
 

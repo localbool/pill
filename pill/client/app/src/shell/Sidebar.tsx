@@ -10,7 +10,7 @@ import type { Json, ListSpec, MemberUiPrefsPatch, Row } from "@pill/sync";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { useModel } from "../model";
-import { useWaiting } from "../assistant/data";
+import { useWaiting } from "../assistant/act";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
 import { type GoOpts, type Place, OTHER_OUTCOME, discussBrief, drawer, go as goTo, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, settingsAt } from "../route";
 import { armedDragProps, clearOwnDrag, dropProps, onAction, pointerDragEndedAt, pointerDragging, pointerRefDrag, putRef, readRef, refDropTarget } from "../attach/drag";
@@ -102,7 +102,7 @@ import { hubListsDiscussion } from "../thread/messageable";
 import { SidebarSlot } from "../views/SidebarSlot";
 import { useViews } from "../views/data";
 import { hasPinned, openWikiPin } from "../views/model";
-import { nameDir } from "../hive/provenance";
+import { nameDir } from "../hive/nameDir";
 import { lessMotion } from "../appearance/motion";
 import { later, nothing } from "../kit/later";
 

@@ -9,7 +9,7 @@ import type { OnboardingStep } from "./onboarding/address";
 import { docked, isRoot } from "./shell/dock";
 import { isPopoutWindow } from "./shell/popoutDesktop";
 import { isMobileViewport } from "./thread/deskState";
-import { parentOf as folderOf } from "./files/explorer";
+import { parentOf as folderOf } from "./files/paths";
 import { entryShown } from "./shell/historyEntry";
 import { classifyNav, clearSwipeBackCommit, consumeSwipeBackCommit, reducedMotion, type NavDir } from "./shell/spatialTransition";
 

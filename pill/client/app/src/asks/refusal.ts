@@ -1,76 +1,26 @@
-// When the hub would not take an answer: why, in plain words, and what can be done. Never the record's own words,
-// which name commands, fields and ids. And when Always can be offered at all: a standing approval needs a gate the
-// ask names to cover.
+// When the hub would not take what an ask's card sent: a dismissal, a secret, and the words of any answer
+// (`refusalWords.ts`). And when Always can be offered at all: a standing approval needs a gate the ask names to cover.
 
 import type { Row } from "@pill/sync";
 import { REMOTE_GATE, parseRemoteGate, SEALED } from "../settings/remoteCommands";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/inbox";
+import "../i18n/catalogs/en/asks";
+import { ALREADY_ANSWERED, ALREADY_WITHDRAWN, REWRITTEN, isRemoteJobChange, isRewrittenRefusal, refusalWords } from "./refusalWords";
+
+export * from "./refusalWords";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
-// What the record says when a change itself cannot be made, whoever says yes and however often.
-const PERMANENT = ["not allowed:", "name the thread", "name the paths", "a task's path", "a task names", "a task never"];
-// A cap on how many paths a task or a thread is let read: "at most 32 paths", "at most 128 paths node by node".
-const PATHS_CAP = /\bat most \d+ paths\b/;
-
-/** Said when the hub refused an answer because its part was rewritten since it was read (`expect_rev`). */
-export const REWRITTEN = (): string => t("inbox.no.rewritten");
-
-/**
- * Said when the hub made none of an ask's changes because one of them could not be made: of the ask, where which one is
- * not said here, and on the very change that stopped it (`stoppedPart`).
- */
-export const ONE_STOPPED = (): string => t("inbox.no.oneStopped");
-export const THIS_STOPPED = (): string => t("inbox.no.thisStopped");
-
-/** The change that stopped its ask's others, by its part's id, as the hub types it (`Rejected::AskPart`); else null. */
-export function stoppedPart(rejected: { why?: unknown; part?: unknown } | null | undefined): string | null {
-  return rejected?.why === "ask_part" && typeof rejected.part === "string" ? rejected.part || null : null;
-}
-
-/** Whether the hub refused an answer because its part was rewritten since it was read: the refusal is the look. */
-export function isRewrittenRefusal(reason: string): boolean {
-  const r = reason.toLowerCase();
-  return r.includes("updated while you were answering") || r.includes("changed while it was being answered");
-}
-
-/**
- * Said when the hub refused a yes to a script approval because its programs are no longer what was shown (gap G14): the
- * card draws the proposal as it is now (nothing has to be read before answering again). Classified from the hub's own
- * reason, before it is mapped to the general words below. The words are kept as tests and the hub's reasons pin them.
- */
-export const ROUTINE_CHANGED = (): string => t("inbox.no.routine");
-
-/** Whether the hub refused an answer because the routine's programs changed since they were shown (G14). */
-export function isRoutineChangedRefusal(reason: string): boolean {
-  const r = reason.toLowerCase();
-  // Only a refusal about a routine or its programs: "read it again" or a hash on any other ask is not G14.
-  if (!/\b(?:routine|programs?)\b/.test(r)) return false;
-  return /\bsha-?256\b/.test(r) || r.includes("changed since it was asked") || r.includes("read it again") || /\bprograms? (?:have |has )?changed\b/.test(r) || /\bprograms? (?:are|is) no longer\b/.test(r);
-}
-
-/** Said when a part was answered before the one it follows (its `when`): the hub does not ask it yet. */
-export const ANSWER_EARLIER = (): string => t("inbox.no.earlier");
-
-/** Whether the hub refused an answer or an edit because the part is not asked under the answers it has. */
-export function isInactiveRefusal(reason: string): boolean {
-  return reason.toLowerCase().includes("not active under the current answers");
-}
-
-/** Said when an answer or a dismissal came after someone else had answered the ask. */
-export const ALREADY_ANSWERED = (): string => t("inbox.no.answered");
-/** Said when a dismissal came after the ask was withdrawn or dismissed by someone else. */
-export const ALREADY_WITHDRAWN = (): string => t("inbox.no.withdrawn");
 /** Said under the note when a dismissal did not reach the hub: the window stays, the note kept. */
-export const NOT_DISMISSED = (): string => t("inbox.no.notDismissed");
+export const NOT_DISMISSED = (): string => t("asks.no.notDismissed");
 
 /** Said when the hub no longer keeps a file on a dismissal's note: the note is kept, the file still on it. */
-export const DISMISS_FILE_GONE = (): string => t("inbox.no.dismissFile");
+export const DISMISS_FILE_GONE = (): string => t("asks.no.dismissFile");
 /** Said when the thread that asked may not open a reference on a dismissal's note, or it is gone. */
-export const DISMISS_REF_REFUSED = (): string => t("inbox.no.dismissRef");
+export const DISMISS_REF_REFUSED = (): string => t("asks.no.dismissRef");
 /** Said when a dismissal's note carries files and the hub keeps none. */
-export const DISMISS_NO_FILES = (): string => t("inbox.no.dismissFiles");
+export const DISMISS_NO_FILES = (): string => t("asks.no.dismissFiles");
 
 /** A row the record refused as not there, by its id: `thread thr_… does not exist`. */
 const NOT_THERE = /\b([a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{26}) does not exist/;
@@ -93,83 +43,6 @@ export function dismissRefusal(reason: string, sent: { ask?: string; refs?: bool
   const gone = NOT_THERE.exec(reason)?.[1];
   if (sent.refs && ((gone && gone !== sent.ask) || r.includes("not a reference of its own"))) return { closed: false, words: DISMISS_REF_REFUSED() };
   return { closed: false, words: NOT_DISMISSED() };
-}
-
-/** Why an answer was not taken, said to the person who gave it. */
-export function refusalWords(reason: string): string {
-  // First of all: the hub's words name the role and the project that stopped it, and a project may be called anything
-  // ("Networking" is no connection lost). An older hub says it in words alone.
-  if (reason.toLowerCase().includes("nothing in this ask was changed")) return ONE_STOPPED();
-  if (isRewrittenRefusal(reason)) return REWRITTEN();
-  if (isRoutineChangedRefusal(reason)) return ROUTINE_CHANGED();
-  if (isInactiveRefusal(reason)) return ANSWER_EARLIER();
-  const r = reason.toLowerCase();
-  // The hub says it both ways: "already answered", and a part's "that part is answered already" (take it back first).
-  if (r.includes("already answered") || r.includes("answered already") || r.includes("answered or withdrawn")) return ALREADY_ANSWERED();
-  if (r.includes("withdrawn")) return t("inbox.no.withdrawnSent");
-  if (r.includes("another member")) return t("inbox.no.someoneElse");
-  if (r.includes("for hive")) return t("inbox.no.hive");
-  if (r.includes("names none") || r.includes("`always`")) return t("inbox.no.always");
-  if (r.includes("member's to answer")) return t("inbox.no.onlyYou");
-  // Only the refusal of blank words: every other refusal of a part's answer also names `text` "with words in it".
-  if (r.includes("needs words in it")) return t("inbox.no.writeFirst");
-  // A `file` part's answer (the record's `takes`, the hub's `fill_answer_files`).
-  if (r.includes("keeps no files")) return t("inbox.no.noFiles");
-  if (r.includes("upload at least one file")) return t("inbox.no.upload");
-  if (r.includes("this upload takes one file")) return t("inbox.no.oneFile");
-  const files = /(?:upload|uploads) at most (\d+)(?: different)? files/.exec(r);
-  if (files) return t("inbox.no.tooMany", { n: files[1]! });
-  if (r.includes("duplicate file")) return t("inbox.no.twice");
-  if (r.includes("no file") && (r.includes("is kept") || r.includes("attachment.upload"))) return t("inbox.no.fileGone");
-  if (r.includes("a `file` part takes")) return t("inbox.no.fileOrWords");
-  const most = /pick at most (\d+)/.exec(r);
-  if (most) return t("inbox.no.pickMost", { n: most[1]! });
-  if (r.includes("takes one answer")) return t("inbox.no.pickOne");
-  // A yes the record cannot apply as asked: the same yes again is refused the same way, so never "Try again". Before
-  // the connection words: a missing connection row is named "connection … does not exist".
-  if (r.includes("does not exist")) return t("inbox.no.gone");
-  if (PERMANENT.some((words) => r.includes(words)) || PATHS_CAP.test(r)) return t("inbox.no.cant");
-  if (r.includes("connection") || r.includes("offline") || r.includes("timed out") || r.includes("network")) return NO_CONNECTION();
-  return ANSWER_NOT_SENT();
-}
-
-/** Said when an answer did not reach the hub: no connection, or it timed out. */
-export const NO_CONNECTION = (): string => t("inbox.noConnection");
-/** Said when an answer was not taken for a reason the hub did not name. */
-export const ANSWER_NOT_SENT = (): string => t("inbox.no.notSent");
-
-/**
- * What kind of failure a toast says (#19748, item 13), from the words it says: the ask closed elsewhere (`conflict`:
- * View and Open thread), the ask or its routine rewritten since it was read (`rewritten`: Review changes), the hub not
- * reached (`offline`: Retry, with Details), or a refusal that the same press would meet again (`refused`).
- */
-export type FaultKind = "conflict" | "rewritten" | "offline" | "refused";
-export function faultKindOf(words: string): FaultKind {
-  if (words === REWRITTEN() || words === ROUTINE_CHANGED()) return "rewritten";
-  if (words === ALREADY_ANSWERED() || words === ALREADY_WITHDRAWN() || words === t("inbox.no.withdrawnSent")) return "conflict";
-  // Offline only when the hub was not reached: a refusal it gave (however it reads) is never Retry's to try again.
-  if (words === NO_CONNECTION()) return "offline";
-  return "refused";
-}
-
-/** Said when Undo came after the answer was already acted on (the hub: "the answer has been used"). */
-export const ALREADY_USED = (): string => t("inbox.no.used");
-/** Said when Undo found nothing to take back (the part has no answer any more). */
-export const NOTHING_TO_TAKE_BACK = (): string => t("inbox.no.takenBack");
-/** Said when Undo's ask lost the thread that asked it. */
-export const ASKER_GONE = (): string => t("inbox.no.askerGone");
-
-/** Said when Undo was refused for a reason the hub did not name: never an answer's "not sent". */
-export const UNDO_FAILED = (): string => t("inbox.no.undo");
-
-/** Why an Undo (`ask.take_back`) was not taken, in plain words: the record's own refusals first, then an answer's. */
-export function takeBackWords(reason: string): string {
-  const r = reason.toLowerCase();
-  if (r.includes("answer has been used")) return ALREADY_USED();
-  if (r.includes("has no answer")) return NOTHING_TO_TAKE_BACK();
-  if (r.includes("thread that asked was removed")) return ASKER_GONE();
-  const words = refusalWords(reason);
-  return words === ANSWER_NOT_SENT() ? UNDO_FAILED() : words;
 }
 
 /** What a refused secret answer does to the field: keeps its value to try again, or empties it. */
@@ -209,22 +82,22 @@ export function secretRefusal(
   const name = str(rejected?.name) || ctx.name;
   if (str(rejected?.why) === "secret_exists") return { ...base, words: "", refresh: true, replace: true };
   if (isRewrittenRefusal(reason)) return { ...base, words: REWRITTEN(), rewritten: true };
-  if (r.includes("could not be kept")) return { ...base, words: ctx.exists ? t("inbox.no.secretKept") : t("inbox.no.secretNone") };
-  if (r.includes("no secret is kept under")) return { ...base, words: t("inbox.no.nameGone", { name }), refresh: true, unpick: true, missing: true };
+  if (r.includes("could not be kept")) return { ...base, words: ctx.exists ? t("asks.no.secretKept") : t("asks.no.secretNone") };
+  if (r.includes("no secret is kept under")) return { ...base, words: t("asks.no.nameGone", { name }), refresh: true, unpick: true, missing: true };
   if (r.includes("keeps for itself") || r.includes("holds a sign-in") || r.includes("never handed to an ask"))
-    return { ...base, words: t("inbox.no.nameHub", { name, who: ctx.who }), keep: false, refresh: true, unpick: true, block: true };
+    return { ...base, words: t("asks.no.nameHub", { name, who: ctx.who }), keep: false, refresh: true, unpick: true, block: true };
   // Kept for work this ask does not share: a pick drops that name from this part's choices; a value pasted under the
   // asked name would be refused the same again (the hub: "keep this one under a new name"), so the field empties.
   if (r.includes("does not share") || r.includes("across a compartment")) {
-    if (ctx.picked) return { ...base, words: t("inbox.no.nameOther", { name }), unpick: true, block: true };
-    return { ...base, words: t("inbox.no.nameWork", { name, who: ctx.who }), keep: false, block: true };
+    if (ctx.picked) return { ...base, words: t("asks.no.nameOther", { name }), unpick: true, block: true };
+    return { ...base, words: t("asks.no.nameWork", { name, who: ctx.who }), keep: false, block: true };
   }
-  if (r.includes("could not be read")) return { ...base, words: t("inbox.no.nameUnread", { name, who: ctx.who }), keep: false };
-  if (/at most \d+ kib/.test(r)) return { ...base, words: t("inbox.secret.tooBig") };
-  if (r.includes("messaging channel")) return { ...base, words: t("inbox.no.chatApp", { who: ctx.who }), keep: false };
+  if (r.includes("could not be read")) return { ...base, words: t("asks.no.nameUnread", { name, who: ctx.who }), keep: false };
+  if (/at most \d+ kib/.test(r)) return { ...base, words: t("asks.secret.tooBig") };
+  if (r.includes("messaging channel")) return { ...base, words: t("asks.no.chatApp", { who: ctx.who }), keep: false };
   if (r.includes("pasted by the member alone")) return { ...base, words: t("inbox.no.onlyYou"), keep: false };
   const words = refusalWords(reason);
-  if (words === ALREADY_ANSWERED()) return { ...base, words: t("inbox.no.answeredValue"), keep: false };
+  if (words === ALREADY_ANSWERED()) return { ...base, words: t("asks.no.answeredValue"), keep: false };
   const ended = words === t("inbox.no.withdrawnSent") || words === t("inbox.no.someoneElse") || words === t("inbox.no.onlyYou");
   return { ...base, words, keep: !ended };
 }
@@ -246,14 +119,6 @@ export function remoteJobGate(ask: Row | null | undefined): { node: string; plac
 
 /** Whether an ask's gate is in remote commands' reserved space at all, well-formed or not: never offered or said as a gate. */
 const remoteKeyed = (ask: Row | null | undefined): boolean => str(ask?.gate).trim().startsWith(`${REMOTE_GATE}:`);
-
-/** Whether a part is a command to run that the member is asked to start (`change` of the setting `job.start`). */
-export function isRemoteJobChange(part: Row): boolean {
-  const spec = (part.spec ?? {}) as Row;
-  if (str(spec.kind) !== "change") return false;
-  const of = (spec.of ?? {}) as Row;
-  return str(of.kind) === "setting" && str(((of.command ?? {}) as Row).name) === "job.start";
-}
 
 /**
  * A remote command's key on an ask the record raised, for a command that may be always approved: never a sealed one,
@@ -328,11 +193,11 @@ export function alwaysLineNode(ask: Row | null | undefined, part: Row): string |
   return remoteAlways(ask, part)?.node ?? null;
 }
 
-const CHANNELS: Record<string, string> = { imessage: "iMessage", sendblue: "iMessage", whatsapp: "WhatsApp", telegram: "Telegram", slack: "Slack", discord: "Discord", get email() { return t("inbox.always.email"); }, sms: "SMS" };
+const CHANNELS: Record<string, string> = { imessage: "iMessage", sendblue: "iMessage", whatsapp: "WhatsApp", telegram: "Telegram", slack: "Slack", discord: "Discord", get email() { return t("asks.always.email"); }, sms: "SMS" };
 /** Where an Always holds, for a sentence: the project by its name, or as "this project" before it is known. */
-const inHere = (project: string | null): string => (project ? t("inbox.always.inProject", { project }) : t("inbox.always.inThis"));
+const inHere = (project: string | null): string => (project ? t("asks.always.inProject", { project }) : t("asks.always.inThis"));
 
-const GATE_WORDS: Record<string, string> = { get outside() { return t("inbox.always.outside"); }, get spends() { return t("inbox.always.spend"); }, get irreversible() { return t("inbox.always.irreversible"); }, get rules() { return t("inbox.always.rules"); } };
+const GATE_WORDS: Record<string, string> = { get outside() { return t("asks.always.outside"); }, get spends() { return t("asks.always.spend"); }, get irreversible() { return t("asks.always.irreversible"); }, get rules() { return t("asks.always.rules"); } };
 
 /**
  * What Always grants, said under it before it is tapped: the standing approval the record makes covers every action
@@ -346,22 +211,22 @@ const GATE_WORDS: Record<string, string> = { get outside() { return t("inbox.alw
 export function alwaysScope(ask: Row | null | undefined, part: Row, project: string | null, contact: string | null, machine: string | null = null): string {
   const remote = remoteAlways(ask, part);
   if (remote) {
-    const on = machine ? t("inbox.always.onMachine", { machine }) : t("inbox.always.onThat");
-    if (remote.place === "-") return t("inbox.always.remoteOn", { on, where: t("inbox.always.outsideProject") });
-    return t("inbox.always.remoteOn", { on, where: inHere(project) });
+    const on = machine ? t("asks.always.onMachine", { machine }) : t("asks.always.onThat");
+    if (remote.place === "-") return t("asks.always.remoteOn", { on, where: t("asks.always.outsideProject") });
+    return t("asks.always.remoteOn", { on, where: inHere(project) });
   }
   const action = str(((part.spec ?? {}) as Row).action);
   const kept = keptScope(ask);
   const inProject = kept ? str(kept.kind) === "project" : !!str(ask?.project);
-  const where = !inProject ? t("inbox.always.anywhere") : inHere(project);
+  const where = !inProject ? t("asks.always.anywhere") : inHere(project);
   const send = sendTo(action);
   if (send) {
     const channel = CHANNELS[send.channel.toLowerCase()] ?? send.channel;
-    const from = send.place === "sealed" ? where : send.place === "-" ? t("inbox.always.outsideProject") : inHere(project);
-    return t("inbox.always.messages", { contact: contact || t("inbox.always.thisContact"), channel, where: from });
+    const from = send.place === "sealed" ? where : send.place === "-" ? t("asks.always.outsideProject") : inHere(project);
+    return t("asks.always.messages", { contact: contact || t("asks.always.thisContact"), channel, where: from });
   }
   // A remote command's key is never said as it is: Always is not offered on it but as the command it asks to run.
-  if (remoteKeyed(ask)) return t("inbox.always.everyRemote", { where });
+  if (remoteKeyed(ask)) return t("asks.always.everyRemote", { where });
   const gate = str(ask?.gate);
-  return t("inbox.always.every", { kind: GATE_WORDS[gate] ?? t("inbox.always.named", { gate }), where });
+  return t("asks.always.every", { kind: GATE_WORDS[gate] ?? t("asks.always.named", { gate }), where });
 }

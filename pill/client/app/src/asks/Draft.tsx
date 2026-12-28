@@ -15,7 +15,7 @@ import { Ic, str } from "../ui";
 import { heldNow, heldOf, hold, refusedAsRewritten } from "./held";
 import { NOTE_UPLOADING, noteCarried, noteGoing, noteSaid } from "./noteWords";
 import { clearNoteCarried } from "./noteAttach";
-import { REWRITTEN, isRewrittenRefusal } from "./refusal";
+import { REWRITTEN, isRewrittenRefusal } from "./refusalWords";
 import { noteWith } from "./lead";
 import { signAnswer } from "./dictatedAnswer";
 import { expectRev } from "./expect";

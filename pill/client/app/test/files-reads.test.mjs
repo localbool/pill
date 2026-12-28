@@ -1,13 +1,13 @@
 // Slice F1 of the unified Files: the three typed reads of the Files contract (`files.volumes`, `files.find`,
 // `files.recent`) with the soft fallback, the path helpers, and every error text of the contract mapped to the app's
-// own sentence. Read with no page: `files/explorer.ts` and the reads in `sync.ts` over a stand-in wire.
+// own sentence. Read with no page: `files/explorer.ts` and `files/filesReads.ts` over a stand-in wire.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./ts.mjs";
 
 const X = await load("files/explorer");
-const Y = await load("sync", { "@pill/sync": "const Pill = null;" });
+const Y = await load("files/filesReads", { "../sync": "const link = () => 0, read = null, the = null;" });
 const { hygiene } = await load("assistant/logic");
 
 const MAC = { node: "nod_1", os: "macos", home: "/Users/ana", volumes_rev: 3, refreshed_at: 1 };
