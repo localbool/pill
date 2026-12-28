@@ -328,8 +328,7 @@ fn sweep_staging_at(data: &Path, now: std::time::SystemTime, alive: impl Fn(u32)
     }
 }
 
-/// Whether process `pid` is running (on a system where that cannot be
-/// asked, it is taken to be).
+/// Whether process `pid` is running.
 fn process_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -342,8 +341,7 @@ fn process_alive(pid: u32) -> bool {
     }
     #[cfg(not(unix))]
     {
-        let _ = pid;
-        true
+        pill_platform::process::os::exists(pid)
     }
 }
 
@@ -1163,8 +1161,8 @@ mod tests {
             let pid = child.id();
             child.wait().unwrap();
             assert!(!process_alive(pid));
-            assert!(!process_alive(0));
-            assert!(!process_alive(u32::MAX));
         }
+        assert!(!process_alive(0));
+        assert!(!process_alive(u32::MAX));
     }
 }

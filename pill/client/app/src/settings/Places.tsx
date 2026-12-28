@@ -51,7 +51,7 @@ import { HUB_LABEL, hubLabel, seenLabel, slotsLabel, threadsLabel } from "./plac
 import { HostedSettings, leaveSettings, shared, titleOf } from "./areaPage";
 import type { AreaDef, AreaProps, GoTo } from "./areaPage";
 import { browserOnline, integrationRows, useCatalog, useMachines, usePlugins } from "./integrations/api";
-import { eachMachine, entryOf, health as integrationHealth, pluginHealth, profileMachine, profilesSay, statusShort, withReason, backendsProfilesSay, foldBackends, unifiedChildrenOf } from "./integrations/catalog";
+import { eachMachine, entryOf, health as integrationHealth, pluginHealth, profileMachine, profilesSay, statusShort, withReason, backendsProfilesSay, foldBackends, unifiedChildrenOf, profilesNow } from "./integrations/catalog";
 import { PermissionList } from "./PermissionRow";
 import type { PermissionItem } from "./PermissionRow";
 import { CUA_WORDS, PLACE_WORDS, leadLine, placeSays } from "../kit/permission";
@@ -2992,7 +2992,7 @@ function KeptHere(props: { node: string; go: GoTo }): JSX.Element {
     const built = r.connections().flatMap((k) => {
       const e = entryOf(catalog(), k.integration_id);
       if (!e || e.tier === "remote") return [];
-      const all = r.profiles().filter((p) => p.integration_id === k.integration_id);
+      const all = [...profilesNow(e, k, r.profiles().filter((p) => p.integration_id === k.integration_id), m)];
       const own = eachMachine(e) && all.length;
       const here = own ? all.filter((p) => profileMachine(k, p) === props.node) : all;
       if (own ? !here.length : k.default_node_id !== props.node) return [];

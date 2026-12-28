@@ -8455,6 +8455,11 @@ async fn items_closed(record: &Record, sight: &Sight, asked: ItemsClosedArgs) ->
     let wanted = asked.id.as_deref().map(str::trim).map(str::to_owned);
     let (rev, items) = record
         .read(move |store| {
+            // From a revision a rollback of the record left dead, or one the
+            // record is not at: every one, as the feed answers it
+            // (`Wanted::ClosedItems`).
+            let gone = since > store.revision() || store.rollback_rev_gaps()?.iter().any(|(restored, floor)| since > *restored && since < *floor);
+            let since = if gone { Revision::ZERO } else { since };
             // One by its id is read alone, never the whole closed set: held
             // to the same project, states and `since` as `closed_items`.
             let mut items = match &wanted {
@@ -13746,6 +13751,56 @@ mod closed_items_paging {
 
     fn ids(answer: &Value) -> Vec<String> {
         answer["items"].as_array().unwrap().iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect()
+    }
+
+    /// Asked for from a revision a rollback of the record left dead, or one
+    /// it is not at, every closed item is given: what changed since says
+    /// nothing of a record that is gone. From either side of the dead ones,
+    /// what changed since.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn from_a_lost_revision_every_closed_item_is_read() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-closed-since-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = std::sync::Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = crate::record::init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let grouping = crate::transcripts::Grouping { every: std::time::Duration::from_millis(5), most: 1_000, backlog: 10_000 };
+        let transcripts = crate::transcripts::Transcripts::open(&dir.join("transcripts.db"), grouping, crate::outbox::Outbox::with_bound(64), tx.clone()).unwrap();
+        let record = Record::open(&path, transcripts.said().unwrap(), clock, tx, false, pill_proto::DEFAULT_REGISTRY_NUDGE_MS, pill_record::DEFAULT_BOARD_SWEEP_MS).unwrap();
+        let apply = |id: &str, name: &str, args: Value| {
+            let command: pill_proto::Command = serde_json::from_value(json!({ "name": name, "args": args })).unwrap();
+            let asked = pill_proto::Envelope::new(id, Actor::Member { member: owner.clone() }, command);
+            let record = &record;
+            async move { record.apply(asked).await.unwrap().output }
+        };
+        let pill_proto::Output::Created { row } = apply("p", "project.create", json!({ "name": "Ops" })).await else { panic!("a project") };
+        let project = row.id;
+        let mut closed = Vec::new();
+        for title in ["Venue", "Poster"] {
+            let filed = apply(title, "item.file", json!({ "project": project, "title": title, "holder": { "kind": "member", "member": owner }, "auto_dispatch": false })).await;
+            let pill_proto::Output::Filed { item, .. } = filed else { panic!("{filed:?}") };
+            apply(&format!("close-{title}"), "item.close", json!({ "item": item, "proof": { "kind": "manual", "note": "done" } })).await;
+            closed.push((item.to_string(), record.revision().0));
+        }
+        let ((venue, restored), (poster, last)) = (closed[0].clone(), closed[1].clone());
+        let floor = last + 10;
+        record.record_rollback_rev_gap("r1".into(), Revision(restored), Revision(floor), 5).await.unwrap();
+
+        let sight = Sight::of_member(owner.clone());
+        let both = [venue.clone(), poster.clone()];
+        for (since, want) in [(0, &both[..]), (restored, &both[1..]), (restored + 1, &both[..]), (floor - 1, &both[..]), (floor, &both[..0]), (floor + 1_000, &both[..])] {
+            let mut got = ids(&items_closed(&record, &sight, args(json!({ "project": project, "since": since }))).await.unwrap());
+            let mut want = want.to_vec();
+            got.sort();
+            want.sort();
+            assert_eq!(got, want, "since {since}");
+            let one = items_closed(&record, &sight, args(json!({ "project": project, "since": since, "id": venue }))).await.unwrap();
+            assert_eq!(ids(&one).len(), usize::from(want.contains(&venue)), "since {since}: {one}");
+        }
+        drop(record);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A thread's list is brief, newest closed first, held under the cap,

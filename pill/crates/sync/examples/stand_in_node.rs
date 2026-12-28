@@ -35,7 +35,9 @@
 //!   start, then each of `steps` (`{"block": <name>, "open": …, "entry": …,
 //!   "detail": …, "wait_ms": …}`; the pieces of one named block share its
 //!   number, so an action is said running and then returned in one place),
-//!   its end `hold_ms` after the last. Answers at once.
+//!   its end `hold_ms` after the last. Answers at once. `turn` (`say` takes
+//!   it too): the hub's turn it tells, as `turn` answered it; one ended
+//!   since (stopped before it was told) is not told, `{"started": false}`.
 //! - `streamed`: waits until the stream into `thread` has ended and the hub
 //!   has acknowledged its last piece; that piece's number.
 //! - `last`: the last piece sent into `thread`, and the last acknowledged.
@@ -236,19 +238,34 @@ impl Node {
     /// Starts telling a turn in a thread (`run` is given the turn's number),
     /// kept so an interrupt can stop it. Turns told at once in one thread all
     /// run, as before; the thread streams until the last of them ends.
-    fn tell<F>(self: &Arc<Self>, thread: &ThreadId, run: impl FnOnce(u64) -> F) -> u64
+    ///
+    /// `of`: the hub's turn it tells, by its id. Nothing is told (`None`) once
+    /// that turn has ended: a stop can land between the hub starting it and
+    /// its telling, and its start, sent after its end, would open a turn of
+    /// its own in a thread the member had just stopped.
+    fn tell<F>(self: &Arc<Self>, thread: &ThreadId, of: Option<&str>, run: impl FnOnce(u64) -> F) -> Option<u64>
     where
         F: Future<Output = ()> + Send + 'static,
     {
         // Held while it is spawned and kept: the turn's own end takes this
-        // lock to find itself, so it never looks before it is kept.
+        // lock to find itself, so it never looks before it is kept. An
+        // interrupt takes it too: it ends the turn before this looks, or
+        // finds it kept here and stops it.
         let mut threads = self.threads.lock().unwrap();
+        if of.is_some_and(|of| !Node::taken_open(&threads, thread, of)) {
+            return None;
+        }
         threads.told += 1;
         let told = threads.told;
         threads.streaming.insert(thread.clone(), true);
         let task = tokio::spawn(run(told)).abort_handle();
         threads.telling.entry(thread.clone()).or_default().push((told, task));
-        told
+        Some(told)
+    }
+
+    /// Whether `turn` is the last the hub started in a thread, and no end has closed it yet.
+    fn taken_open(threads: &Threads, thread: &ThreadId, turn: &str) -> bool {
+        threads.taken.contains(thread) && threads.turns.get(thread).and_then(|turns| turns.last()).is_some_and(|(id, _)| id == turn)
     }
 
     /// Whether a turn is open in a thread here: one the hub started that no
@@ -588,7 +605,7 @@ fn take_turn(node: &Arc<Node>, turn: &pill_proto::wire::StartTurn) {
     };
     if let Some((count, every)) = auto {
         let thread = turn.thread.clone();
-        node.tell(&turn.thread, |told| stream(node.clone(), thread, told, count, every, None));
+        node.tell(&turn.thread, None, |told| stream(node.clone(), thread, told, count, every, None));
     }
 }
 
@@ -1026,7 +1043,7 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
             let thread = thread_arg(request)?;
             let every = Duration::from_millis(num("every_ms", 20));
             let (count, block) = (num("count", 100), num("block", 1));
-            node.tell(&thread, |told| stream(node.clone(), thread.clone(), told, count, every, Some(block)));
+            node.tell(&thread, None, |told| stream(node.clone(), thread.clone(), told, count, every, Some(block)));
             Ok(json!({ "started": true }))
         }
         "say" => {
@@ -1053,7 +1070,9 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
                 }
                 return Ok(json!({ "started": true, "joined": true }));
             }
-            let told = node.tell(&thread, |told| say(node.clone(), thread.clone(), told, entries, every, chunk));
+            let Some(told) = node.tell(&thread, request["turn"].as_str(), |told| say(node.clone(), thread.clone(), told, entries, every, chunk)) else {
+                return Ok(json!({ "started": false, "joined": false }));
+            };
             if wait {
                 node.wait_for(Duration::from_millis(num("within_ms", 60_000)), |t| (!t.telling.get(&thread).is_some_and(|left| left.iter().any(|(n, _)| *n == told))).then_some(())).await?;
             }
@@ -1063,8 +1082,8 @@ async fn handle(node: &Arc<Node>, request: &Value) -> Result<Value, String> {
             let thread = thread_arg(request)?;
             let steps: Vec<Step> = serde_json::from_value(request["steps"].clone()).map_err(|e| format!("`steps`: {e}"))?;
             let hold = Duration::from_millis(num("hold_ms", 0));
-            node.tell(&thread, |told| play(node.clone(), thread.clone(), told, steps, hold));
-            Ok(json!({ "started": true }))
+            let told = node.tell(&thread, request["turn"].as_str(), |told| play(node.clone(), thread.clone(), told, steps, hold));
+            Ok(json!({ "started": told.is_some() }))
         }
         "history" => {
             let thread = thread_arg(request)?;

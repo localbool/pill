@@ -19,7 +19,6 @@ import { Ic } from "../../ui";
 import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailParts";
 import { LSwitch } from "../Form";
 import type { GoTo } from "../areaPage";
-import { plainWords } from "../../shell/refusals";
 import { PLUGINS_NOT_HERE, connectionOf, hostBlocked, hostConnected, integrationRows, nodeCapabilities, pluginApprove, pluginRemove, profilesOf, reloadCatalog, sandboxesIntegrations, updateConnection, useListsPlugins, useMachines, usePlugins } from "./api";
 import { CAN, accessKey, accessSays, categoryOf, levelWord, machineIn, machineName, pluginHealth, policyFor, statusHint } from "./catalog";
 import type { ConnectionRow, Health, Level, PluginRow, PluginRuns } from "./types";
@@ -28,6 +27,7 @@ import { AccessSheet, placesUsing, toolAccessSays, usePlaces, wroteOf } from "./
 import type { PlaceRef } from "./AccessSheet";
 import { StopsRows, UNHEARD_HOST, othersCannot, othersGate, othersSays, sentence, stopsWith, useWakes, wokenNames } from "./Detail";
 import type { ShutWhy } from "./Detail";
+import { whySays } from "./lateAnswer";
 import { HOSTED_OTHERS, TechnicalDetails, otherMachinesSays, runsOn } from "./PluginRuns";
 import type { OthersAt } from "./PluginRuns";
 import { pluginLetsIn, pluginShut } from "./pluginMachine";
@@ -67,9 +67,9 @@ export const pluginMissingSays = (lists: boolean): string => (lists ? "This plug
 /** Who may use it, said as an integration's page says it of a tool with no browser pairing. */
 const PLUGIN_AUTH = { auth: "none" } as const;
 
-/** A refusal of Approve or Remove, in words. */
-const refusedSays = (reason: string, fallback: string): string =>
-  reason === PLUGINS_NOT_HERE ? "This hub cannot change your own plugins yet. Update Pill on it, then try again." : plainWords(reason, fallback) || fallback;
+/** A refusal of Approve or Remove, as every confirm here says one. */
+export const refusedSays = (reason: string, fallback: string): string =>
+  reason === PLUGINS_NOT_HERE ? "This hub cannot change your own plugins yet. Update Pill on it, then try again." : whySays(reason, fallback);
 
 /** The two confirms: approving it, and removing it. */
 export const approveSays = (name: string) => ({ title: `Approve ${name}?`, lead: "Agents can use it wherever you give it access.", ok: "Approve" });
@@ -240,7 +240,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
     setAskBusy(true);
     const a = await updateConnection({ connection: k.id, proxy_allowed: true });
     setAskBusy(false);
-    if (!a.ok) return void setAskWhy(plainWords(a.reason, "Not allowed") || "Not allowed");
+    if (!a.ok) return void setAskWhy(whySays(a.reason, "Not allowed"));
     setAsking(false);
     toast("Other machines can use it");
   };

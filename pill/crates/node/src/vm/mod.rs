@@ -72,7 +72,7 @@ pub mod reaper;
 pub mod sessions;
 mod translate;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -1060,6 +1060,23 @@ fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
+/// What is kept in `<data>/vm/` of the threads that run in an Isolated VM: a
+/// file for each, named by its id ([`VmManager::keep_in`]).
+const KEPT_IN: &str = "isolated";
+
+/// The threads kept in an Isolated VM on the node whose folder is `data`, read
+/// at once and with no node running: as [`VmManager::is_kept_in`] says of each.
+/// None where none ever was. An error where that cannot be told, of any of
+/// them: whoever asks takes every thread to be.
+pub(crate) fn isolated_keys_at(data: &Path) -> std::io::Result<HashSet<String>> {
+    let entries = match std::fs::read_dir(data.join("vm").join(KEPT_IN)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        entries => entries?,
+    };
+    // (A name that is no text is no thread's id.)
+    entries.filter_map(|entry| entry.map(|entry| entry.file_name().to_str().map(str::to_owned)).transpose()).collect()
+}
+
 impl VmManager {
     pub fn new(data: &Path, driver: Arc<dyn MicroVmDriver>, clock: Arc<dyn Clock>, program: PathBuf) -> Arc<Self> {
         Self::new_with_capacity(data, driver, clock, program, None)
@@ -1129,6 +1146,15 @@ impl VmManager {
     /// has them looked at. No thread is given a VM meanwhile all the same.
     fn unseen_while_off(&self, why: &str) -> bool {
         !self.settings().enabled && why != HARNESS_NOT_SET_UP && image::find(&self.data).is_ok_and(|image| !beside(&image).is_empty())
+    }
+
+    /// Whether a guest image that is not there is only not fetched yet, as
+    /// Isolated VMs are off ([`VmManager::fetch_image`]). As with
+    /// [`VmManager::unseen_while_off`], the machine is not unable to run one for
+    /// that: turning them on is what has the image fetched. No thread is given a
+    /// VM meanwhile ([`VmManager::usable`]).
+    fn unfetched_while_off(&self) -> bool {
+        !self.settings().enabled && self.fetcher.source.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
     }
 
     /// The builds a VM here is to be given beside `image`: those it does not
@@ -1488,11 +1514,10 @@ impl VmManager {
         }
         let held_off = self.threads_held_off();
         let unseen = held_off.as_deref().is_some_and(|why| self.unseen_while_off(why));
-        // An image that is not there is fetched below, but on Windows.
-        let no_image = !cfg!(windows) && image::find(&self.data).is_err();
+        // An image that is not there is fetched below, on every system.
+        let no_image = image::find(&self.data).is_err();
         if let Some(why) = held_off.filter(|_| found.available && !unseen && !no_image) {
-            // Said as it is for a thread, to the hub too: none here (and on
-            // Windows no image fetched for one).
+            // Said as it is for a thread, to the hub too: none here.
             found = Probe::no(found.driver, why);
         }
         // Nor is it said to be there before what its runs go to is.
@@ -1506,7 +1531,9 @@ impl VmManager {
                 // the machine is said to run never hangs on a newer image.
                 self.refresh_image(image);
             }
-            if let Err(why) = installed {
+            if let Err(why) = installed
+                && !self.unfetched_while_off()
+            {
                 // The hypervisor is there and the image is not (or not one
                 // this machine boots): the node fetches it, where it may.
                 let why = match self.fetch_image() {
@@ -1812,7 +1839,7 @@ impl VmManager {
     /// Where it is kept that thread `key` runs in an Isolated VM: a file of
     /// its own, there while it does.
     fn isolated_at(&self, key: &str) -> std::io::Result<PathBuf> {
-        self.of_thread("isolated", key)
+        self.of_thread(KEPT_IN, key)
     }
 
     /// The shell of isolated thread `key`: runs what it is given in the
@@ -2014,6 +2041,11 @@ impl VmManager {
             None if self.is_kept_in(key) => Err(VM_GONE.to_owned()),
             None => Ok(None),
         }
+    }
+
+    /// The threads that have a VM here now, asleep or awake.
+    pub(crate) fn live_keys(&self) -> HashSet<String> {
+        self.vms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().map(|vm| vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).key.clone()).collect()
     }
 
     fn by_key(&self, key: &str) -> Option<Arc<Vm>> {
@@ -3224,6 +3256,69 @@ mod capability_tests {
         (data, vm)
     }
 
+    /// A new node's manager with no guest image, which may fetch one (from
+    /// where nothing answers), and its data folder.
+    fn a_node_with_no_image() -> (PathBuf, Arc<VmManager>) {
+        #[cfg(unix)]
+        let driver = mock::MockDriver::new();
+        #[cfg(windows)]
+        let driver = Ready;
+        let data = std::env::temp_dir().join(format!("pvh-{}", &uuid::Uuid::new_v4().simple().to_string()[..10]));
+        std::fs::create_dir_all(&data).unwrap();
+        let vm = VmManager::new(&data, Arc::new(driver), Arc::new(config::SystemClock), PathBuf::from("pill-node"));
+        vm.set_overlay_formatter(None);
+        vm.set_auto_fetch(Some(AutoFetch { base: "http://127.0.0.1:9".into(), channel: "stable".into(), pinned: None, node: None }));
+        (data, vm)
+    }
+
+    /// A node just installed, Isolated VMs on as they are by default: its first
+    /// look has the guest image fetched, on Windows as elsewhere, and says so.
+    #[tokio::test]
+    async fn a_missing_guest_image_is_fetched_on_every_system() {
+        let (data, vm) = a_node_with_no_image();
+        assert!(vm.settings().enabled);
+        let probe = vm.probe().await;
+        assert_eq!((probe.available, probe.reason.as_deref()), (false, Some(DOWNLOADING_IMAGE)));
+        assert_eq!(vm.report().reason.as_deref(), Some(DOWNLOADING_IMAGE), "the hub is told");
+        assert!(vm.usable().is_err());
+        // Nothing answers: it failed, which only a fetch that ran does.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while vm.report().reason.as_deref() != Some(IMAGE_NOT_DOWNLOADED) {
+            assert!(std::time::Instant::now() < deadline, "{:?}", vm.report());
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(vm.fetcher.failures.load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
+    /// Turned off before the guest image was there: the machine is still one
+    /// that can run a VM, or its member could never turn them on again. Nothing
+    /// is fetched, nothing listens and no thread is given one; turned on, the
+    /// image is fetched. A node that fetches none says that there is none.
+    #[tokio::test]
+    async fn vms_turned_off_with_no_guest_image_can_be_turned_on_again() {
+        let (data, vm) = a_node_with_no_image();
+        let on = vm.settings();
+        let off = VmSettings { enabled: false, ..on };
+        vm.configure(off).await.unwrap();
+        assert_eq!(vm.probe().await.reason, None);
+        vm.run().unwrap();
+        assert!(vm.probe().await.available && vm.report().available);
+        assert!(!vm.fetching_image() && vm.fetcher.failures.load(Ordering::SeqCst) == 0, "off: nothing is fetched");
+        assert!(!vm.serving.load(Ordering::SeqCst), "nothing listens");
+        assert!(vm.usable().unwrap_err().contains("is off"));
+        assert!(vm.refuses_harness("claude-code").is_some());
+        // On, whatever the look before said: none is given one with no image.
+        vm.configure(on).await.unwrap();
+        assert!([DOWNLOADING_IMAGE, IMAGE_NOT_DOWNLOADED].contains(&vm.report().reason.as_deref().unwrap_or_default()), "{:?}", vm.report());
+        assert!(!vm.report().available && vm.usable().is_err());
+        // One that never fetches: turned on, it would have none either.
+        vm.set_auto_fetch(None);
+        vm.configure(off).await.unwrap();
+        assert_eq!(vm.probe().await.reason.as_deref(), Some(image::NOT_INSTALLED));
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     /// Whether a fetch of the harnesses runs, or ran and failed.
     fn fetched(vm: &VmManager) -> bool {
         vm.layers_say().is_some()
@@ -3696,6 +3791,34 @@ mod share_tests {
         }
     }
 
+    /// The threads kept in a VM are told at once from the node's folder as each
+    /// is: none where none ever was, and an error, never none, where that does
+    /// not read.
+    #[test]
+    fn the_threads_kept_in_vms_are_told_at_once_or_not_at_all() {
+        let w = World::new();
+        assert_eq!(isolated_keys_at(&w.data).unwrap(), HashSet::new(), "none was ever kept");
+        assert_eq!(isolated_keys_at(&w.data.join("not-there")).unwrap(), HashSet::new());
+        let node = manager(&w);
+        let keys = ["thr_01JD0000000000000000000001", "thr_01JD0000000000000000000002"];
+        for key in keys {
+            node.keep_in(key).unwrap();
+        }
+        assert_eq!(isolated_keys_at(&w.data).unwrap(), HashSet::from(keys.map(str::to_owned)));
+        node.let_out(keys[0]).unwrap();
+        assert_eq!(isolated_keys_at(&w.data).unwrap(), HashSet::from([keys[1].to_owned()]));
+        let kept = w.data.join("vm").join(KEPT_IN);
+        // A link that leads nowhere keeps its thread in all the same.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("nowhere", kept.join(keys[0])).unwrap();
+            assert!(node.is_kept_in(keys[0]) && isolated_keys_at(&w.data).unwrap().contains(keys[0]));
+        }
+        std::fs::remove_dir_all(&kept).unwrap();
+        std::fs::write(&kept, "").unwrap();
+        assert!(isolated_keys_at(&w.data).is_err(), "what does not read was taken for none");
+    }
+
     /// A stopped VM's folder that will not go whole is no VM's all the same,
     /// and goes later.
     #[test]
@@ -3950,11 +4073,12 @@ mod tests {
         let w = world(MockDriver::new(), None);
         publish(&server, &w.at.join("release"), "redpill", "0.3.0-redpill.2", "redpill-primary");
         assert_eq!(w.vm.probe().await.reason.as_deref(), Some(image::NOT_INSTALLED));
-        // Off.
+        // Off: said to be one that can run a VM, so that it can be turned on.
         let w = world(MockDriver::new(), Some(&server));
         let off = VmSettings { enabled: false, ..w.vm.settings() };
         w.vm.configure(off).await.unwrap();
-        assert_eq!(w.vm.probe().await.reason.as_deref(), Some(image::NOT_INSTALLED));
+        assert_eq!(w.vm.probe().await.reason, None);
+        assert!(w.vm.usable().is_err() && image::find(w.vm.data()).is_err());
         // No hypervisor.
         let w = world(MockDriver { unavailable: Some(linux::NO_RUNTIME.into()), ..MockDriver::new() }, Some(&server));
         assert_eq!(w.vm.probe().await.reason.as_deref(), Some(linux::NO_RUNTIME));

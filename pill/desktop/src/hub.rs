@@ -264,7 +264,7 @@ pub fn say(data: &Path, line: &str) {
 /// rest by whole paths, in the mount as they are.
 fn own_program(program: &Path, env: &[(String, String)]) -> Command {
     let mut command = Command::new(program);
-    crate::update::drop_mount(&mut command, std::env::vars_os(), std::env::current_exe().ok().as_deref());
+    crate::update::drop_mount(&mut command, &crate::update::ThisProcess::now());
     command.envs(env.iter().map(|(k, v)| (k, v))).env_remove(DEMO_SEATS);
     command
 }
@@ -1136,8 +1136,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn the_hub_is_started_with_nothing_of_the_appimage() {
-        const MOUNT: &str = "PILL_TEST_HUB_MOUNT";
-        if let Some(mount) = std::env::var_os(MOUNT).map(PathBuf::from) {
+        if let Some(mount) = crate::test_programs::in_mount() {
             let programs = Programs::in_dir(&mount.join("usr/bin")).with_resources(Some(&mount.join("usr/lib/Pill")));
             let why = boot(&mount.with_file_name("data"), &programs).err().unwrap();
             assert!(why.contains("the hub stopped"), "{why}");
@@ -1153,27 +1152,12 @@ mod tests {
         crate::test_programs::write_program(&mount.join("usr/bin/pill-hub"), &format!("#!/bin/sh\nenv >'{}/'\"$1\"\n", dir.display()));
         crate::test_programs::write_program(&mount.join("usr/bin/pill-node"), "#!/bin/sh\n");
         let m = mount.display().to_string();
-        // This test again, in a process of its own with what `AppRun` leaves, and
-        // as that one starts it: from in the mount. (Put there by a program of
-        // its own: `test_programs` says why.)
-        let (_, module) = module_path!().split_once("::").unwrap();
-        let exe = mount.join("usr/bin/pill-desktop");
-        assert!(Command::new("/bin/sh").args(["-c", "ln \"$1\" \"$2\" 2>/dev/null || cp \"$1\" \"$2\"", "sh"]).args([&std::env::current_exe().unwrap(), &exe]).status().unwrap().success());
-        let out = Command::new(&exe)
-            .args(["--exact", &format!("{module}::the_hub_is_started_with_nothing_of_the_appimage"), "--nocapture"])
-            .env(MOUNT, &mount)
-            .env("APPDIR", &m)
-            .env("APPIMAGE", "/home/a/Pill.AppImage")
-            .env("ARGV0", "Pill.AppImage")
-            .env("OWD", "/home/a")
-            .env("PATH", format!("{m}/usr/bin/:{m}/usr/sbin/:/usr/local/bin:/usr/bin:/bin"))
-            .env("LD_LIBRARY_PATH", format!("{m}/usr/lib/:{m}/usr/lib/x86_64-linux-gnu/:"))
-            .env("XDG_DATA_DIRS", format!("{m}/usr/share/:/usr/local/share:/usr/share"))
-            .env("GIO_EXTRA_MODULES", format!("{m}/usr/lib/gio/modules"))
-            .env("GTK_THEME", "Adwaita")
-            .output()
-            .unwrap();
-        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
+        crate::test_programs::again_in_mount(
+            &mount,
+            module_path!(),
+            "the_hub_is_started_with_nothing_of_the_appimage",
+            &[("XDG_DATA_DIRS", format!("{m}/usr/share/:/usr/local/share:/usr/share")), ("GIO_EXTRA_MODULES", format!("{m}/usr/lib/gio/modules")), ("GTK_THEME", "Adwaita".to_owned())],
+        );
         for how in ["init", "run"] {
             let had = std::fs::read_to_string(dir.join(how)).unwrap();
             let of = |name: &str| had.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));

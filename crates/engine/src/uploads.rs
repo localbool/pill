@@ -1102,6 +1102,7 @@ mod tests {
             .join("..")
             .join(elsewhere.path().file_name().unwrap())
             .join("shot.png");
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut paths = vec![
             r"\\host\share\x.png".to_string(),
             "//host/share/x.png".into(),
@@ -1181,6 +1182,7 @@ mod tests {
             .join("..")
             .join(elsewhere.path().file_name().unwrap())
             .join("x.png");
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut refused = vec![
             (elsewhere.path().join("x.png"), "outside the chat's folder"),
             (escape, "outside the chat's folder"),
@@ -2126,6 +2128,7 @@ mod generated_image_tests {
         let big = root.path().join("big.png");
         let file = std::fs::File::create(&big).unwrap();
         file.set_len(MAX_GENERATED_IMAGE_BYTES + 1).unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut paths = vec![
             PathBuf::from("relative.png"),
             outside.path().into(),

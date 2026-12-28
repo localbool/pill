@@ -925,6 +925,11 @@ impl Prepared {
 }
 
 impl Prepared {
+    /// What scrubs what it prints, as it is now ([`TriggerScrub`]).
+    fn scrubber(&self) -> TriggerScrub {
+        TriggerScrub { secrets: self.secrets.clone(), forms: self.secret_forms.clone(), link: self.link.clone(), redact: self.redact.clone() }
+    }
+
     /// Starts it: `command`, made of it. One that drives a browser only while
     /// that browser's room is not ending ([`remote_browser::Entered::start`]).
     fn start(&self, command: &mut tokio::process::Command) -> Result<tokio::process::Child, String> {
@@ -956,7 +961,7 @@ impl TriggerStream {
     /// What scrubs what it prints, its own: every secret its profile keeps,
     /// in every form, and the manifest's pairing link.
     pub(crate) fn scrubber(&self) -> TriggerScrub {
-        TriggerScrub { secrets: self.prepared.secrets.clone(), forms: self.prepared.secret_forms.clone(), link: self.prepared.link.clone(), redact: self.prepared.redact.clone() }
+        self.prepared.scrubber()
     }
 }
 
@@ -1019,7 +1024,7 @@ impl McpRun {
     /// every value its profile keeps, the manifest's pairing link, and its
     /// output redaction ([`TriggerScrub`]).
     pub(crate) fn scrubber(&self) -> TriggerScrub {
-        TriggerScrub { secrets: self.prepared.secrets.clone(), forms: self.prepared.secret_forms.clone(), link: self.prepared.link.clone(), redact: self.prepared.redact.clone() }
+        self.prepared.scrubber()
     }
 }
 
@@ -1107,6 +1112,10 @@ struct Ended {
     /// byte for byte ([`finished_raw`]), `stdout` then empty.
     stdout_raw: Option<Vec<u8>>,
     stderr: String,
+    /// Why it failed, in its own first words, scrubbed of its secrets as they
+    /// show ([`crate::connections::said_scrubbed`]): only of a run by
+    /// [`bounded_said`] that failed, else empty.
+    said: String,
     truncated: bool,
     duration_ms: u64,
     timed_out: bool,
@@ -3816,8 +3825,8 @@ impl Runner {
                 Ok(None) => continue,
                 Ok(Some(())) => None,
                 Err(why) => {
-                    let scrubbed = scrub_links(&scrub_with_forms(&why, &prepared.secret_forms), prepared.link.as_ref());
-                    Some(crate::connections::clean(&prepared.redact.as_ref().map_or_else(|| scrubbed.clone(), |redact| redact.apply(&scrubbed, false, false))))
+                    let scrubber = prepared.scrubber();
+                    Some(scrubber.scrub(&crate::connections::clean(&scrubber.scrub(&why))))
                 }
             };
             return IntegrationResult::Probed { found: true, ok: why.is_none(), reason: why };
@@ -3903,7 +3912,7 @@ impl Runner {
             return IntegrationResult::Probed { found: true, ok: true, reason: None };
         }
         let tested = match self.prepare_async(run, &run.argv, true, true).await {
-            Ok(prepared) => bounded(&prepared, wait, if expect_json.is_empty() { PROBE_OUTPUT_MOST } else { PROBE_JSON_MOST }, false).await,
+            Ok(prepared) => bounded_said(&prepared, wait, if expect_json.is_empty() { PROBE_OUTPUT_MOST } else { PROBE_JSON_MOST }, false).await,
             Err(why) => Err(why),
         };
         // The cleanup runs whatever the test did (Baku's `session.shutdown`).
@@ -3911,7 +3920,7 @@ impl Runner {
             None
         } else {
             Some(match self.prepare_async(run, cleanup, true, false).await {
-                Ok(prepared) => bounded(&prepared, wait, 8 * 1024, false).await,
+                Ok(prepared) => bounded_said(&prepared, wait, 8 * 1024, false).await,
                 Err(why) => Err(why),
             })
         };
@@ -3932,7 +3941,7 @@ impl Runner {
             }
             Ok(ended) if ended.exit_code == Some(0) => (true, None),
             Ok(ended) => {
-                let line = crate::connections::clean(&crate::connections::said_first(&ended.stderr, &ended.stdout));
+                let line = ended.said;
                 // macOS keeping a built-in's local permission from Pill
                 // Node: Pill's words and the exact pane, never the CLI's
                 // own advice (`allow Terminal`, `run remindctl authorize`).
@@ -4026,18 +4035,18 @@ impl Runner {
     /// subcommands, never contained as a call from elsewhere.
     async fn step(&self, pair: &ExtensionPairSpec, args: &[String], keep_group: bool) -> Result<Ended, String> {
         let prepared = self.prepare_async(&pair.run, args, true, false).await?;
-        bounded(&prepared, Duration::from_millis(PAIR_STEP_MS), PAIR_OUTPUT_MOST, keep_group).await
+        bounded_said(&prepared, Duration::from_millis(PAIR_STEP_MS), PAIR_OUTPUT_MOST, keep_group).await
     }
 
     /// [`Self::step`], its output's pairing links left in: only for the
-    /// step that makes one. The pattern they were left in for comes back
-    /// too: nothing it printed is said before that is scrubbed
-    /// ([`no_link_reason`]).
-    async fn step_reading_link(&self, pair: &ExtensionPairSpec, args: &[String]) -> Result<(Ended, Option<regex::Regex>), String> {
+    /// step that makes one. What scrubs them, and its secrets, comes back
+    /// too: nothing it printed is said before that has ([`no_link_reason`]).
+    async fn step_reading_link(&self, pair: &ExtensionPairSpec, args: &[String]) -> Result<(Ended, TriggerScrub), String> {
         let mut prepared = self.prepare_async(&pair.run, args, true, false).await?;
-        let left_in = prepared.link.take();
+        let scrubber = prepared.scrubber();
+        prepared.link = None;
         let ended = bounded(&prepared, Duration::from_millis(PAIR_STEP_MS), PAIR_OUTPUT_MOST, true).await?;
-        Ok((ended, left_in))
+        Ok((ended, scrubber))
     }
 
     async fn pair_start(&self, pair: &ExtensionPairSpec, replace: Option<&str>) -> IntegrationResult {
@@ -4079,7 +4088,7 @@ impl Runner {
         {
             return refused(&why);
         }
-        let (ended, left_in) = match self.step_reading_link(pair, &pair_args).await {
+        let (ended, scrubber) = match self.step_reading_link(pair, &pair_args).await {
             Ok(ran) => ran,
             Err(why) => return refused(&why),
         };
@@ -4089,7 +4098,7 @@ impl Runner {
         // The link is read from what it printed and goes back alone. With
         // none found, why is said from its standard error, links scrubbed.
         let Some(link) = find_link(&pattern, &ended.stdout).or_else(|| find_link(&pattern, &ended.stderr)) else {
-            return refused(&no_link_reason(&ended, &pattern, left_in.as_ref()));
+            return refused(&no_link_reason(&ended, &pattern, &scrubber));
         };
         let expires_at = now_ms().saturating_add(pair.ttl_secs().saturating_mul(1_000));
         // Ruling 44: on this machine's own clipboard; the link travels only
@@ -4187,7 +4196,7 @@ impl Runner {
         let (ok, reason) = match smoke {
             Err(why) => (false, Some(why)),
             Ok(e) if e.timed_out => (false, Some("the browser did not answer in time".to_owned())),
-            Ok(e) if e.exit_code != Some(0) => (false, Some(match crate::connections::clean(&crate::connections::said_first(&e.stderr, &e.stdout)) {
+            Ok(e) if e.exit_code != Some(0) => (false, Some(match e.said {
                 line if line.is_empty() => "the browser did not answer".to_owned(),
                 line => format!("the browser did not answer: {line}"),
             })),
@@ -4460,7 +4469,7 @@ fn step_said(ended: Result<Ended, String>, failed: &str) -> (bool, Option<String
     match ended {
         Err(why) => (false, Some(why)),
         Ok(e) if e.timed_out => (false, Some(format!("{failed} in time"))),
-        Ok(e) if e.exit_code != Some(0) => (false, Some(match crate::connections::clean(&crate::connections::said_first(&e.stderr, &e.stdout)) {
+        Ok(e) if e.exit_code != Some(0) => (false, Some(match e.said {
             line if line.is_empty() => failed.to_owned(),
             line => format!("{failed}: {line}"),
         })),
@@ -6785,25 +6794,26 @@ fn find_link(pattern: &regex::Regex, text: &str) -> Option<String> {
 
 /// Why a pairing step that printed no link made none. One that failed says
 /// so in its standard error's own words; its standard output, where a link
-/// goes, is never said. The run's secrets were scrubbed as it was read
-/// ([`finished`]), its links were not (`left_in`, the run's own pattern,
-/// beside the pairing's `pattern`): they are scrubbed here once terminal
-/// escapes are out, which could split a link the pattern then misses. Where
-/// the output was cut, its last line goes: it may end in part of a link.
-fn no_link_reason(ended: &Ended, pattern: &regex::Regex, left_in: Option<&regex::Regex>) -> String {
+/// goes, is never said. Its links were left in as it was read (the
+/// pairing's `pattern`, and the run's own, in `scrubber`): they are scrubbed
+/// here, and its secrets again, once terminal escapes are out, which could
+/// split one so that it was missed. Where the output was cut, its last line
+/// goes: it may end in part of a link.
+fn no_link_reason(ended: &Ended, pattern: &regex::Regex, scrubber: &TriggerScrub) -> String {
     if ended.exit_code == Some(0) {
         return "the helper printed no pairing link".into();
     }
     // A bare `\r` ends a line here, so what it parts is never joined.
     let shown = pill_proto::integrations_exec::strip_ansi(&ended.stderr.replace('\r', "\n"));
     let whole = if ended.truncated { shown.rfind('\n').map_or("", |end| &shown[..end]) } else { &shown };
-    let said = scrub_links(&scrub_links(whole, Some(pattern)), left_in);
+    let scrub = |text: &str| scrubber.scrub(&scrub_links(text, Some(pattern)));
+    let said = scrub(whole);
     // `bsk` on Windows, started inside a Job Object its service cannot leave.
     let lower = said.to_lowercase();
     if lower.contains("job object") && lower.contains("breakaway") {
         return "Pill was started in a way that stops the browser helper from starting (Windows job object forbids breakaway); start Pill normally and try again".into();
     }
-    match crate::connections::clean(&crate::connections::said_first(&said, "")) {
+    match crate::connections::said_scrubbed(&said, "", &scrub) {
         line if line.is_empty() => "the helper could not make a pairing link".into(),
         line => format!("the helper could not make a pairing link: {line}"),
     }
@@ -7046,6 +7056,16 @@ async fn bounded(prepared: &Prepared, wait: Duration, cap: usize, keep_group: bo
     bounded_fed(prepared, wait, cap, keep_group, None, Raw::Text).await
 }
 
+/// [`bounded`], and why it failed where it did ([`Ended::said`]).
+async fn bounded_said(prepared: &Prepared, wait: Duration, cap: usize, keep_group: bool) -> Result<Ended, String> {
+    let mut ended = bounded(prepared, wait, cap, keep_group).await?;
+    if !ended.timed_out && ended.exit_code != Some(0) {
+        let scrubber = prepared.scrubber();
+        ended.said = crate::connections::said_scrubbed(&ended.stderr, &ended.stdout, &|text| scrubber.scrub(text));
+    }
+    Ok(ended)
+}
+
 /// [`bounded`], its standard input `stdin` where given (piped, then
 /// closed), else empty (`/dev/null`).
 async fn bounded_fed(prepared: &Prepared, wait: Duration, cap: usize, keep_group: bool, stdin: Option<&[u8]>, raw: Raw) -> Result<Ended, String> {
@@ -7234,7 +7254,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
             // returns.
             group.fire();
             kill_within(&mut child, REAP).await;
-            return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), truncated: false, duration_ms: elapsed(started), timed_out: true });
+            return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), said: String::new(), truncated: false, duration_ms: elapsed(started), timed_out: true });
         }
     };
     // The program has ended, so its end of the pipe is closed: the writer
@@ -7283,7 +7303,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
         }
     };
     let (stderr, err_cut) = finished(&err, err_total, err_eof, cap, &prepared.secret_forms, link, redact);
-    Ok(Ended { exit_code: status.code(), stdout, stdout_raw, stderr, truncated: out_cut || err_cut, duration_ms: elapsed(started), timed_out: false })
+    Ok(Ended { exit_code: status.code(), stdout, stdout_raw, stderr, said: String::new(), truncated: out_cut || err_cut, duration_ms: elapsed(started), timed_out: false })
 }
 
 /// [`bounded_in`] for a call from elsewhere on Windows: its program in
@@ -7341,7 +7361,7 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
             out_abort.abort();
             err_abort.abort();
             run.end().await;
-            return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), truncated: false, duration_ms: elapsed(started), timed_out: true });
+            return Ok(Ended { exit_code: None, stdout: String::new(), stdout_raw: None, stderr: String::new(), said: String::new(), truncated: false, duration_ms: elapsed(started), timed_out: true });
         }
         waited => {
             let why = match waited {
@@ -7393,7 +7413,7 @@ async fn bounded_confined(prepared: &Prepared, wait: Duration, cap: usize, stdin
     };
     let (stderr, err_cut) = finished(&err, err_total, err_eof, cap, &prepared.secret_forms, link, redact);
     // An exit code is a `u32` on Windows; read as its bits.
-    Ok(Ended { exit_code: Some(code as i32), stdout, stdout_raw, stderr, truncated: out_cut || err_cut, duration_ms: elapsed(started), timed_out: false })
+    Ok(Ended { exit_code: Some(code as i32), stdout, stdout_raw, stderr, said: String::new(), truncated: out_cut || err_cut, duration_ms: elapsed(started), timed_out: false })
 }
 
 /// Writes `bytes` to a started program's standard input, then closes it so
@@ -11364,8 +11384,11 @@ esac
         pair.pair_link_regex = Some("https://pair\\.example/p/[a-z]+".into());
         keep(&runner(&dir, "bsk", "#!/bin/sh\n"), "your-browser", "studio", r#"{"EX_TOKEN":"kept-value-one"}"#);
         let script = "echo 'refused ws://127.0.0.1:52800/#bsk-local.v1.SECRETLINK for kept-value-one' >&2; exit 1";
-        let said = pair_refusal(&dir, script, pair).await;
+        let said = pair_refusal(&dir, script, pair.clone()).await;
         assert_eq!(said, format!("the helper could not make a pairing link: refused {REDACTED} for {REDACTED}"));
+        // Nor a secret an escape split.
+        let script = "printf 'refused kept-\\033[1mvalue-one\\033[0m\\n' >&2; exit 1";
+        assert_eq!(pair_refusal(&dir, script, pair).await, format!("the helper could not make a pairing link: refused {REDACTED}"));
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -11373,8 +11396,9 @@ esac
     fn a_link_split_by_escapes_or_cut_short_is_never_said() {
         let link = link_pattern(Some(LINK)).unwrap();
         let other = link_pattern(Some(r"https://pair\.example/p/[a-z]{8}")).unwrap();
-        let ended = |stderr: &str, truncated: bool| Ended { exit_code: Some(1), stdout: "said on stdout".into(), stdout_raw: None, stderr: stderr.into(), truncated, duration_ms: 1, timed_out: false };
-        let said = |stderr: &str, truncated: bool| no_link_reason(&ended(stderr, truncated), &link, Some(&other));
+        let scrubber = TriggerScrub { secrets: Vec::new(), forms: Vec::new(), link: Some(other), redact: None };
+        let ended = |stderr: &str, truncated: bool| Ended { exit_code: Some(1), stdout: "said on stdout".into(), stdout_raw: None, stderr: stderr.into(), said: String::new(), truncated, duration_ms: 1, timed_out: false };
+        let said = |stderr: &str, truncated: bool| no_link_reason(&ended(stderr, truncated), &link, &scrubber);
         assert_eq!(said("bad ws://127.0.0.1:\u{1b}[1m52800\u{1b}[0m/#bsk-local.v1.SECRET end", false), format!("the helper could not make a pairing link: bad {REDACTED} end"));
         assert_eq!(said("bad https://pair.example/p/abcdefgh end", false), format!("the helper could not make a pairing link: bad {REDACTED} end"));
         // Cut mid-link, so neither pattern matches what is left of it.
@@ -13477,6 +13501,25 @@ esac
             let out = ran(&runner, unpinned).await;
             assert!(out.stdout.contains("creds_file=yes") && out.stdout.contains("AKIAHOMECANARY000001"), "{}", out.stdout);
             assert!(out.stdout.contains("boto_file=yes") && out.stdout.contains("AKIABOTOCANARY000001"), "{}", out.stdout);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_probe_never_says_a_secret_an_escape_split() {
+        let dir = scratch("probe-split-secret");
+        // Its test and its cleanup each say the key, split by a colour: the
+        // cleanup on its standard output.
+        let runner = runner(&dir, "ex", "#!/bin/sh\ncase \"$1\" in\n  test) printf 'bad key kept-\\033[1mvalue-one\\033[0m given\\n' >&2; exit 1;;\n  *) printf 'still kept-value\\033[0m-one\\n'; exit 1;;\nesac\n");
+        keep(&runner, "ex", "work", r#"{"EX_TOKEN":"kept-value-one"}"#);
+        let mut run = spec("ex", &["test"]);
+        run.integration_id = "ex".into();
+        run.secret_envs = vec!["EX_TOKEN".into()];
+        match runner.answer(IntegrationOp::Probe { run, timeout_ms: 5_000, cleanup_args: vec!["end".into()], http: None, mcp: None, expect_json: Default::default() }).await {
+            IntegrationResult::Probed { found: true, ok: false, reason: Some(reason) } => {
+                assert_eq!(reason, format!("its test failed: bad key {REDACTED} given; its test's cleanup did not finish: still {REDACTED}"));
+            }
+            other => panic!("{other:?}"),
         }
         let _ = std::fs::remove_dir_all(dir);
     }

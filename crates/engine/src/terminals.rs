@@ -65,6 +65,7 @@ struct LiveTerminal {
     process_id: u32,
     /// The shell's process id: something else in the PTY's foreground is a
     /// program running ([`Terminals::status`]).
+    #[cfg(unix)]
     shell_pid: Option<u32>,
     master: Option<Box<dyn portable_pty::MasterPty + Send>>,
     /// The PTY's input, written by a thread of its own ([`PtyInput`]):
@@ -854,6 +855,7 @@ impl Terminals {
             zsh_startup,
             #[cfg(all(test, windows))]
             process_id: child.process_id().expect("ConPTY child has a process id"),
+            #[cfg(unix)]
             shell_pid: child.process_id(),
             master: Some(master),
             writer: Some(writer),
@@ -1841,16 +1843,14 @@ mod windows_tests {
             );
             let descendants = tokio::time::timeout(EVENT_TIMEOUT, async {
                 loop {
-                    if let Ok(text) = std::fs::read_to_string(&path) {
-                        if let Ok(pids) = text
+                    if let Ok(text) = std::fs::read_to_string(&path)
+                        && let Ok(pids) = text
                             .split(',')
                             .map(str::parse::<u32>)
                             .collect::<Result<Vec<_>, _>>()
-                        {
-                            if pids.len() == 2 {
-                                break pids;
-                            }
-                        }
+                        && pids.len() == 2
+                    {
+                        break pids;
                     }
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }

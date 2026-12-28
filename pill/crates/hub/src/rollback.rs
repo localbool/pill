@@ -2,12 +2,17 @@
 //! starts again. When an update fails, the watchdog puts the databases back
 //! to the copy made before it and keeps the failed run's aside
 //! (`<data>/backups/failed-*`): what was written in between, and answered as
-//! done, is in those alone. Two things follow for `record.db`:
+//! done, is in those alone. Three things follow for `record.db`:
 //!
 //! - a board seq given out in between would be given again, to a message of
 //!   another thread, and a reply to the lost one would land there. Each
 //!   board goes on past the last seq the failed run gave
 //!   (`SqliteStore::advance_board_seq_floors`);
+//! - a revision given out in between would be given again, and a client that
+//!   has it would be told only what changed after it, keeping rows that are
+//!   gone for good. The record goes on past them all, and they are noted as
+//!   dead: a client at one takes everything afresh
+//!   (`SqliteStore::record_rollback_rev_gap`);
 //! - a thread that wrote in between goes on as if it had. Each is told once
 //!   what is gone.
 //!
@@ -22,7 +27,7 @@ use std::path::{Path, PathBuf};
 
 use pill_proto::command::ThreadText;
 use pill_proto::wire::HubRestored;
-use pill_proto::{Actor, Command, Millis, Project, ProjectId, ProjectState, Thread, ThreadId, ThreadState};
+use pill_proto::{Actor, Command, Millis, Project, ProjectId, ProjectState, Revision, Thread, ThreadId, ThreadState};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
 
@@ -39,6 +44,10 @@ const REISSUED_MOST: usize = 10;
 /// The longest one name in a notice (a wiki page's, a channel's) runs, in
 /// chars.
 const NAME_CHARS: usize = 80;
+
+/// How far past the record's revision it goes on where what the failed run
+/// gave out is not known, for good: past any revision it can have reached.
+const UNREAD_REV_FLOOR_JUMP: u64 = 1_000_000;
 
 /// Why a kept database could not be read. `passing`: it may be at the next
 /// start (a lock, a failed read), so what depends on it is not given up.
@@ -67,9 +76,10 @@ impl Unread {
 /// The folders the rollback `rollback_id` moved the failed run's databases
 /// to, oldest first, as `<data>/upgrade/last.json` names them
 /// ([`pill_watchdog::rollback_last`]): several where it was cut short and
-/// resumed. Only those still there. An error where that file is missing or
-/// is of another update.
-pub(crate) fn failed_folders_for(data: &Path, rollback_id: &str) -> Result<Vec<PathBuf>, Unread> {
+/// resumed. Beside them, why any it names cannot be looked in: it names only
+/// those it made, so one that is not there was taken away since. An error
+/// where that file is missing or is of another update.
+pub(crate) fn failed_folders_for(data: &Path, rollback_id: &str) -> Result<(Vec<PathBuf>, Vec<Unread>), Unread> {
     let path = data.join("upgrade").join("last.json");
     let bytes = std::fs::read(&path).map_err(|err| Unread::io(&path, &err))?;
     let last: Value = serde_json::from_slice(&bytes).map_err(|err| Unread::lasting(format!("{}: {err}", path.display())))?;
@@ -81,7 +91,15 @@ pub(crate) fn failed_folders_for(data: &Path, rollback_id: &str) -> Result<Vec<P
         // As a watchdog before `kept_folders` said it.
         None => vec![&last["kept"]],
     };
-    Ok(kept.into_iter().filter_map(Value::as_str).map(PathBuf::from).filter(|dir| dir.is_dir()).collect())
+    let (mut folders, mut gone) = (Vec::new(), Vec::new());
+    for dir in kept.into_iter().filter_map(Value::as_str).map(PathBuf::from) {
+        match std::fs::metadata(&dir) {
+            Ok(found) if found.is_dir() => folders.push(dir),
+            Ok(_) => gone.push(Unread::lasting(format!("{} is no folder", dir.display()))),
+            Err(err) => gone.push(Unread::io(&dir, &err)),
+        }
+    }
+    Ok((folders, gone))
 }
 
 /// Opens a kept database to read it as the failed run left it, its log
@@ -141,10 +159,93 @@ struct Undone {
     /// The board messages posted, whoever by: their seqs may have been given
     /// again before the boards were moved past them.
     posted: HashSet<(ProjectId, u64)>,
+    /// The revisions undone; none where no kept record wrote any.
+    revs: Option<LostRevs>,
+    /// A kept record's revisions are not known, and never will be.
+    revs_unread: bool,
+    /// The dead revisions kept records had noted, of rollbacks before this
+    /// one, that the record has not: they went with the failed run.
+    forgotten: Vec<Noted>,
     /// More was undone than was looked at ([`EVENTS_MOST`]).
     cut: bool,
     /// What could not be read.
     unread: Vec<Unread>,
+}
+
+impl Undone {
+    /// Something could not be read. Said once, however many reads it is in
+    /// the way of. Answers whether it never will be.
+    fn unread(&mut self, unread: Unread) -> bool {
+        let lasting = !unread.passing;
+        if !self.unread.iter().any(|said| said.why == unread.why && said.passing == unread.passing) {
+            self.unread.push(unread);
+        }
+        lasting
+    }
+}
+
+/// A row of `rollback_rev_gaps`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Noted {
+    rollback_id: String,
+    restored: Revision,
+    floor: Revision,
+    at: Millis,
+}
+
+/// What went wrong reading a kept record beside the record: which of the two
+/// it was.
+enum Broke {
+    Kept(rusqlite::Error),
+    Live(rusqlite::Error),
+}
+
+impl From<rusqlite::Error> for Broke {
+    fn from(err: rusqlite::Error) -> Broke {
+        Broke::Kept(err)
+    }
+}
+
+impl Broke {
+    fn unread(&self, kept: &Path, live: &Path) -> Unread {
+        match self {
+            Broke::Kept(err) => Unread::sql(kept, err),
+            Broke::Live(err) => Unread::sql(live, err),
+        }
+    }
+}
+
+/// The revisions of kept records that the record does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LostRevs {
+    /// The last revision they and the record share.
+    common: Revision,
+    /// The last one they reached.
+    highest: Revision,
+}
+
+/// The revisions to note as dead ([`Record::record_rollback_rev_gap`]) of a
+/// rollback that lost `revs` (`unread`: and more, not known), the record
+/// being at `now`: those after the first answered and before the second.
+/// Past `now` too: where a build before this one wrote the record since, it
+/// gave the lost ones again, and whose a client has cannot be told. None
+/// where none was lost, or what is `noted` for the rollback says it all: a
+/// start cut short after that has written past it since.
+fn dead_revs(revs: Option<LostRevs>, unread: bool, now: Revision, noted: Option<(Revision, Revision)>) -> Option<(Revision, Revision)> {
+    if revs.is_none() && !unread {
+        return None;
+    }
+    let said = noted.is_some_and(|(restored, floor)| {
+        // Not known: as far past the last known to be lost as it goes below.
+        let known = revs.map_or(restored, |lost| lost.highest);
+        revs.is_none_or(|lost| restored <= lost.common && floor > lost.highest) && (!unread || floor.0 >= known.0.saturating_add(UNREAD_REV_FLOOR_JUMP))
+    });
+    if said {
+        return None;
+    }
+    let LostRevs { common, highest } = revs.unwrap_or(LostRevs { common: now, highest: now });
+    let past = if unread { UNREAD_REV_FLOOR_JUMP } else { 1 };
+    Some((common.min(now), Revision(highest.max(now).0.saturating_add(past))))
 }
 
 /// The sandbox jobs `Jobs::sweep` tells a thread of after `restore`, each
@@ -170,43 +271,117 @@ fn swept_jobs(data: &Path, restore: &HubRestored) -> HashSet<(String, String)> {
 }
 
 /// Reads what `restore` undid of the record at `live`, as it was put back:
-/// from every kept copy of it, whatever can be. The boards' seqs alone
-/// unless `want_writes`.
+/// from every kept copy of it, whatever can be. The boards' seqs and the
+/// revisions alone unless `want_writes`.
 fn inspect_failed_records(data: &Path, live: &Path, restore: &HubRestored, want_writes: bool) -> Undone {
     let rollback_id = &restore.id;
     let mut undone = Undone::default();
     let folders = match failed_folders_for(data, rollback_id) {
-        Ok(folders) => folders,
+        Ok((folders, gone)) => {
+            for unread in gone {
+                undone.revs_unread |= undone.unread(unread);
+            }
+            folders
+        }
         Err(err) => {
-            undone.unread.push(err);
+            undone.revs_unread = undone.unread(err);
             return undone;
         }
     };
+    let all_there = undone.unread.is_empty();
     let name = live.file_name().unwrap_or_else(|| "record.db".as_ref());
     let swept = want_writes.then(|| swept_jobs(data, restore));
     let mut found = false;
+    let record = open_failed_sqlite(live);
     for path in folders.iter().map(|dir| dir.join(name)).filter(|path| path.is_file()) {
         found = true;
-        if let Err(err) = inspect_one(&path, live, swept.as_ref(), &mut undone) {
-            undone.unread.push(Unread::sql(&path, &err));
+        let kept = match open_failed_sqlite(&path) {
+            Ok(kept) => kept,
+            Err(err) => {
+                undone.revs_unread |= undone.unread(Unread::sql(&path, &err));
+                continue;
+            }
+        };
+        let record = match &record {
+            Ok(record) => Some(record),
+            Err(err) => {
+                undone.revs_unread |= undone.unread(Unread::sql(live, err));
+                None
+            }
+        };
+        match record.map_or(Ok(None), |record| inspect_revs(&kept, record, &mut undone.forgotten)) {
+            // Of several, all that any of them gave out.
+            Ok(Some(lost)) => {
+                let all = undone.revs.get_or_insert(lost);
+                *all = LostRevs { common: all.common.min(lost.common), highest: all.highest.max(lost.highest) };
+            }
+            Ok(None) => {}
+            Err(broke) => undone.revs_unread |= undone.unread(broke.unread(&path, live)),
+        }
+        if let Err(broke) = inspect_one(&kept, record, swept.as_ref(), &mut undone) {
+            undone.unread(broke.unread(&path, live));
         }
     }
     // A rollback cut short between the two left them apart, and the log is
     // read only beside its database.
     let log = format!("{}-wal", name.to_string_lossy());
     if folders.iter().any(|dir| dir.join(&log).is_file() && !dir.join(name).is_file()) {
-        undone.unread.push(Unread::lasting(format!("the log of {} was kept apart from it, so a board seq given in that log alone may be given again", name.to_string_lossy())));
+        undone.unread(Unread::lasting(format!("the log of {} was kept apart from it, so a board seq given in that log alone may be given again", name.to_string_lossy())));
+        undone.revs_unread = true;
     }
-    if !found {
-        undone.unread.push(Unread::lasting(format!("no {} was kept of rollback {rollback_id}", name.to_string_lossy())));
+    // One not found in a folder that is gone is said with the folder.
+    if !found && all_there {
+        undone.revs_unread = true;
+        undone.unread(Unread::lasting(format!("no {} was kept of rollback {rollback_id}", name.to_string_lossy())));
     }
     undone
 }
 
+/// The revisions the kept record `failed` gave that `record` does not have;
+/// none where it wrote nothing after what they share. Into `forgotten`: the
+/// dead ones it had noted that `record` has not, whether or not any is lost.
+fn inspect_revs(failed: &Connection, record: &Connection, forgotten: &mut Vec<Noted>) -> Result<Option<LostRevs>, Broke> {
+    // The floors rollbacks before left: a record may be at one with no event
+    // there. None in a record of a build before them.
+    let floors = |conn: &Connection| -> rusqlite::Result<BTreeMap<(String, i64, i64), Millis>> {
+        if !conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'rollback_rev_gaps'")?.exists([])? {
+            return Ok(BTreeMap::new());
+        }
+        let mut stmt = conn.prepare("SELECT rollback_id, restored_rev, floor_rev, at FROM rollback_rev_gaps")?;
+        let rows = stmt.query_map([], |row| Ok(((row.get(0)?, row.get(1)?, row.get(2)?), row.get(3)?)))?;
+        rows.collect()
+    };
+    let rev = |rev: i64| Revision(rev.max(0) as u64);
+    let (theirs, ours) = (floors(failed)?, floors(record).map_err(Broke::Live)?);
+    forgotten.extend(theirs.iter().filter(|(gap, _)| !ours.contains_key(gap)).map(|((id, restored, floor), at)| Noted { rollback_id: id.clone(), restored: rev(*restored), floor: rev(*floor), at: *at }));
+    // Two lookups, each from the end of an index.
+    let last: i64 = failed.query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| row.get(0))?;
+    let written: i64 = failed.query_row("SELECT COALESCE(MAX(rev), 0) FROM events", [], |row| row.get(0))?;
+    let highest = theirs.keys().map(|(.., floor)| *floor).fold(written, i64::max);
+    // The newest event they share: the record's newest, at the first look,
+    // but where a build before this one has written the record since.
+    let mut shared = failed.prepare("SELECT 1 FROM events WHERE seq = ?1 AND rev = ?2 AND at = ?3 AND kind = ?4 AND row_id = ?5")?;
+    let mut stmt = record.prepare("SELECT seq, rev, at, kind, row_id FROM events WHERE seq <= ?1 ORDER BY seq DESC").map_err(Broke::Live)?;
+    let ours_newest_first = stmt.query_map([last], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, row.get::<_, String>(3)?, row.get::<_, String>(4)?))).map_err(Broke::Live)?;
+    let mut common = 0;
+    for event in ours_newest_first {
+        let event = event.map_err(Broke::Live)?;
+        let rev = event.1;
+        if shared.exists(event)? {
+            common = rev;
+            break;
+        }
+    }
+    // A floor both have was there before the copy was made, or was carried
+    // over ([`carry_over`]) once this rollback's own were noted.
+    let common = theirs.keys().filter(|gap| ours.contains_key(gap)).map(|(.., floor)| *floor).fold(common, i64::max);
+    Ok((highest > common).then(|| LostRevs { common: rev(common), highest: rev(highest) }))
+}
+
 /// Reads one kept copy. `swept`: the sandbox jobs left to the sweep; none
-/// where only the boards' seqs are asked for.
-fn inspect_one(path: &Path, live: &Path, swept: Option<&HashSet<(String, String)>>, undone: &mut Undone) -> rusqlite::Result<()> {
-    let conn = open_failed_sqlite(path)?;
+/// where only the boards' seqs are asked for. No more than those either
+/// without `record`, the record as it is, to tell what it has.
+fn inspect_one(conn: &Connection, record: Option<&Connection>, swept: Option<&HashSet<(String, String)>>, undone: &mut Undone) -> Result<(), Broke> {
     // The floors first: they matter whatever becomes of the rest. A record
     // rolled back once before holds one past its newest message.
     let floored = conn.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'board_seq_floor'")?.exists([])?;
@@ -220,14 +395,13 @@ fn inspect_one(path: &Path, live: &Path, swept: Option<&HashSet<(String, String)
             *floor = (*floor).max(seq.max(0) as u64);
         }
     }
-    let Some(swept) = swept else { return Ok(()) };
+    let (Some(swept), Some(record)) = (swept, record) else { return Ok(()) };
     // What was written after the copy, newest first, down to the last event
     // the record has too. Found so, never by the revision the record opened
     // at: revisions are given again after a rollback, and the record may
     // have been written since (a start cut short, or a run of a build
     // before this one).
-    let record = open_failed_sqlite(live)?;
-    let mut shared = record.prepare("SELECT 1 FROM events WHERE seq = ?1 AND rev = ?2 AND at = ?3 AND kind = ?4 AND row_id = ?5")?;
+    let mut shared = record.prepare("SELECT 1 FROM events WHERE seq = ?1 AND rev = ?2 AND at = ?3 AND kind = ?4 AND row_id = ?5").map_err(Broke::Live)?;
     let mut stmt = conn.prepare("SELECT seq, rev, at, kind, row_id, actor, cause, detail FROM events ORDER BY seq DESC")?;
     let mut rows = stmt.query([])?;
     let mut newest_first: BTreeMap<ThreadId, Vec<Lost>> = BTreeMap::new();
@@ -237,7 +411,7 @@ fn inspect_one(path: &Path, live: &Path, swept: Option<&HashSet<(String, String)
     let mut let_in: HashSet<(Option<String>, String, String)> = HashSet::new();
     while let Some(row) = rows.next()? {
         let (kind, row_id): (String, String) = (row.get(3)?, row.get(4)?);
-        if shared.query_row(rusqlite::params![row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, kind, row_id], |_| Ok(())).optional()?.is_some() {
+        if shared.query_row(rusqlite::params![row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?, kind, row_id], |_| Ok(())).optional().map_err(Broke::Live)?.is_some() {
             break;
         }
         if looked == EVENTS_MOST {
@@ -285,10 +459,18 @@ fn told(kind: &str, detail: &Value) -> bool {
     }
     match kind {
         "thread.message_queued" | "thread.steered" => return !hub_made(detail),
+        // A turn moves its thread to where the message it takes says as it
+        // starts, under the name of whoever made room for it, and names that
+        // `message`: a handoff somebody asked for names none. Told by that,
+        // never by a `queue.admitted` beside it: a turn that starts as its
+        // thread is let in to a resource has one of the resource's alone,
+        // written before this.
+        "thread.handed_off" => return detail["message"].is_null(),
         // The queue's own, but for what somebody asked of it: only a
-        // resource with no room is waited for by asking for it (any other
-        // wait is a turn's), a move says where `to`, and only a cancel
-        // nobody asked for says `why`.
+        // resource is waited for by asking for it (any other wait is a
+        // turn's), where it has no room, or by a thread of a paused or
+        // stopped project whether it has or not; a move says where `to`,
+        // and only a cancel nobody asked for says `why`.
         "queue.entered" => return detail["waits_for"]["kind"] == "resource",
         "queue.run_next" => return true,
         "queue.moved" => return !detail["to"].is_null(),
@@ -527,6 +709,7 @@ pub(crate) async fn reconcile(record: &Record, restore: Option<HubRestored>, dat
             return;
         }
     };
+    let of_gap = id.clone();
     let mut again = false;
     for unread in &undone.unread {
         again |= unread.passing;
@@ -544,6 +727,29 @@ pub(crate) async fn reconcile(record: &Record, restore: Option<HubRestored>, dat
             eprintln!("pill-hub: the boards could not be moved past what rollback {id} undid: {err}");
         }
     }
+    // Before anybody is told: what tells them is given revisions too, and
+    // none of those lost. What could be read is noted though the rest may
+    // yet be, as with the boards: the hub writes from here on.
+    let gap = match record.read(move |store| store.rollback_rev_gap(&of_gap)).await {
+        Ok(noted) => match dead_revs(undone.revs, undone.revs_unread, record.revision(), noted) {
+            Some((restored, floor)) => match record.record_rollback_rev_gap(id.clone(), restored, floor, record.now()).await {
+                Ok(at) => {
+                    eprintln!("pill-hub: rollback {id}: the revisions between {} and {} are not given again, and the record goes on from {}", restored.0, floor.0, at.0);
+                    true
+                }
+                Err(err) => {
+                    eprintln!("pill-hub: the record could not be moved past the revisions rollback {id} undid: {err}");
+                    false
+                }
+            },
+            None => true,
+        },
+        Err(err) => {
+            eprintln!("pill-hub: the revisions noted of rollback {id} could not be read, so they are looked at again at the next start: {err}");
+            false
+        }
+    };
+    again |= !(gap && carry_over(record, &id, undone.forgotten).await);
     // Told once, so told whole: not before all of it is read, nor while a
     // lost seq may still be given again.
     if again || (tells && !tell(record, &restore, undone.writes, undone.posted).await) {
@@ -552,6 +758,26 @@ pub(crate) async fn reconcile(record: &Record, restore: Option<HubRestored>, dat
     if let Err(err) = record.mark_rollback_reconciled(id.clone(), record.now()).await {
         eprintln!("pill-hub: rollback {id} was put right, but that could not be noted: {err}");
     }
+}
+
+/// Notes in the record the dead revisions of rollbacks before `id` that only
+/// the run it undid had noted, each under its own rollback. Nothing else
+/// would: `restored.json` names the last one alone. Never before those of
+/// `id` are noted: a floor both records have counts as one they share
+/// ([`inspect_revs`]), and a start cut short in between would find fewer
+/// lost. False where one could not be noted.
+async fn carry_over(record: &Record, id: &str, forgotten: Vec<Noted>) -> bool {
+    let mut whole = true;
+    for Noted { rollback_id, restored, floor, at } in forgotten {
+        match record.record_rollback_rev_gap(rollback_id.clone(), restored, floor, at).await {
+            Ok(_) => eprintln!("pill-hub: rollback {id} undid the note of rollback {rollback_id}'s lost revisions, those between {} and {}: noted again", restored.0, floor.0),
+            Err(err) => {
+                whole = false;
+                eprintln!("pill-hub: the lost revisions of rollback {rollback_id}, whose note rollback {id} undid, could not be noted again: {err}");
+            }
+        }
+    }
+    whole
 }
 
 /// Tells each thread what it lost. False where one could not be told now
@@ -759,6 +985,374 @@ mod tests {
         async fn put_right(&self, id: &str) -> bool {
             self.record.rollback_reconciled(id.to_owned()).await.unwrap()
         }
+
+        fn rev(&self) -> u64 {
+            self.record.revision().0
+        }
+
+        /// The dead revisions noted, as the ones on either side of them.
+        async fn gaps(&self) -> Vec<(u64, u64)> {
+            self.record.rollback_rev_gaps().await.unwrap().into_iter().map(|(restored, floor)| (restored.0, floor.0)).collect()
+        }
+
+        /// The revision and the cause of each event after `rev`, oldest
+        /// first.
+        fn since(&self, rev: u64) -> Vec<(u64, String)> {
+            let live = Connection::open(self.dir.join("record.db")).unwrap();
+            let mut stmt = live.prepare("SELECT rev, COALESCE(cause, '') FROM events WHERE rev > ?1 ORDER BY seq").unwrap();
+            let rows = stmt.query_map([rev as i64], |row| Ok((row.get::<_, i64>(0)? as u64, row.get(1)?))).unwrap();
+            rows.map(Result::unwrap).collect()
+        }
+
+        /// The note that a rollback was put right, lost: as a start cut
+        /// short just before it.
+        fn unmark(&self) {
+            Connection::open(self.dir.join("record.db")).unwrap().execute("DELETE FROM rollback_reconciled", []).unwrap();
+        }
+    }
+
+    /// itm_01MAWPZNZX29RED78E7YS85MGV: no revision an update that failed
+    /// gave out is given again, to the notices of the rollback least of all,
+    /// and the lost ones are noted.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_revision_lost_to_a_rollback_is_never_given_again() {
+        let mut w = World::new("revs").await;
+        let a = w.thread("A").await;
+        let copy = w.copied();
+        let restored = w.rev();
+        for n in 0..3 {
+            w.post(&a, &format!("lost {n}")).await;
+        }
+        let lost = w.rev();
+        w.rolled_back("r1", &copy);
+        assert_eq!(w.rev(), restored, "the premise: the record forgot them");
+        w.reconcile_as(true).await;
+        assert_eq!((w.rev(), w.gaps().await), (restored, Vec::new()), "a shadow hub changes nothing");
+
+        let follow = w.record.follow();
+        w.reconcile().await;
+        let floor = lost + 1;
+        assert_eq!(w.gaps().await, [(restored, floor)]);
+        assert_eq!(*follow.borrow(), w.record.revision(), "whoever follows the record is told");
+        assert_eq!(w.told(&a).await.len(), 1);
+        let since = w.since(restored);
+        assert_eq!(since[0], (floor + 1, format!("rollback:r1:wake:{a}")), "the notice is written past them");
+        w.post(&a, "since").await;
+        assert!(w.since(restored).iter().all(|(rev, _)| *rev > floor));
+
+        // Cut short before it was noted as done, and begun again past what
+        // was written since: nothing more is dead, and it moves nowhere.
+        let at = w.rev();
+        w.unmark();
+        w.restart();
+        w.reconcile().await;
+        assert!(w.put_right("r1").await);
+        assert_eq!((w.rev(), w.gaps().await), (at, vec![(restored, floor)]));
+    }
+
+    /// One rollback after another, to the same copy and to a later one: what
+    /// each lost stays dead, though the copy put back forgot the one before.
+    /// A failed run that wrote nothing lost none.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rollbacks_one_after_another_leave_every_lost_revision_dead() {
+        let mut w = World::new("chained").await;
+        let first = w.copied();
+        let restored = w.rev();
+        w.rolled_back("r0", &first);
+        w.reconcile().await;
+        assert!(w.put_right("r0").await);
+        assert_eq!((w.rev(), w.gaps().await), (restored, Vec::new()), "nothing was written, so nothing is lost");
+
+        w.thread("Lost to the first").await;
+        let lost = w.rev();
+        w.rolled_back("r1", &first);
+        w.reconcile().await;
+        assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![(restored, lost + 1)]));
+
+        // The same copy again, before anything is written: a client may be
+        // at the floor of the first, which only the failed run's record says.
+        w.rolled_back("r2", &first);
+        assert_eq!((w.rev(), w.gaps().await), (restored, Vec::new()), "the premise");
+        w.reconcile().await;
+        // The first's is noted again beside it, within what the second lost.
+        let both = vec![(restored, lost + 1), (restored, lost + 2)];
+        assert_eq!((w.rev(), w.gaps().await), (lost + 2, both.clone()));
+
+        // A copy made at that floor, with no event there, and a run on it
+        // that wrote nothing: the floor is both records'.
+        let second = w.copied();
+        w.rolled_back("r3", &second);
+        w.reconcile().await;
+        assert!(w.put_right("r3").await);
+        assert_eq!((w.rev(), w.gaps().await), (lost + 2, both.clone()));
+        w.thread("Lost to the last").await;
+        let last = w.rev();
+        assert_eq!(last, lost + 3);
+        w.rolled_back("r4", &second);
+        w.reconcile().await;
+        assert_eq!((w.rev(), w.gaps().await), (last + 1, [both, vec![(lost + 2, last + 1)]].concat()));
+        w.thread("Kept").await;
+        assert_eq!(w.rev(), last + 2);
+    }
+
+    /// A rollback put right by a run that was itself rolled back, to a copy
+    /// from before it was: what the first lost is noted again, under its own
+    /// name, and stays dead.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dead_revisions_only_the_failed_run_noted_are_noted_again() {
+        let mut w = World::new("forgotten").await;
+        let first = w.copied();
+        let restored = w.rev();
+        for n in 0..4 {
+            w.thread(&format!("Lost {n}")).await;
+        }
+        let ghost = w.rev();
+        // Put back to a build that notes nothing, and written on past them.
+        w.rolled_back("r1", &first);
+        for n in 0..9 {
+            w.thread(&format!("Since {n}")).await;
+        }
+        let second = w.copied();
+        let at_copy = w.rev();
+        // The run of the next update puts r1 right, and fails.
+        w.restart();
+        w.reconcile().await;
+        let noted = (restored, at_copy + 1);
+        assert_eq!(w.gaps().await, [noted]);
+        w.thread("In the second failed run").await;
+        let lost = w.rev();
+        w.rolled_back("r2", &second);
+        assert!(w.gaps().await.is_empty(), "the premise: the copy forgot it");
+        w.reconcile().await;
+        assert!(w.put_right("r2").await);
+        let both = vec![noted, (at_copy, lost + 1)];
+        assert_eq!((w.rev(), w.gaps().await), (lost + 1, both.clone()));
+        assert!(ghost > noted.0 && ghost < noted.1, "a client of the first failed run is still told so");
+        let named = w.record.read(|store| store.rollback_rev_gap("r1")).await.unwrap();
+        assert_eq!(named, Some((Revision(noted.0), Revision(noted.1))));
+
+        // Begun again, nothing more is dead: the floor both have by now is
+        // not taken for one from before the copy.
+        w.unmark();
+        w.restart();
+        w.reconcile().await;
+        assert_eq!((w.rev(), w.gaps().await), (lost + 1, both));
+    }
+
+    /// One the failed run noted is noted again though that run gave out no
+    /// revision the record has not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dead_revisions_are_noted_again_though_none_was_lost_since() {
+        let mut w = World::new("forgotten-alone").await;
+        w.thread("Kept").await;
+        let copy = w.copied();
+        let at = w.rev();
+        let aside = w.rolled_back("r2", &copy);
+        w.raw(&aside.join("record.db"), "INSERT INTO rollback_rev_gaps (rollback_id, restored_rev, floor_rev, at) VALUES ('r1', 1, ?1, 7)", [at as i64]);
+        w.reconcile().await;
+        assert!(w.put_right("r2").await);
+        assert_eq!((w.rev(), w.gaps().await), (at, vec![(1, at)]));
+    }
+
+    /// Rolled back to a build that puts nothing right, the lost revisions
+    /// were given again before this one opens the record: which a client has
+    /// cannot be told, so all up to there are dead, and none before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn revisions_given_again_before_the_record_was_put_right_are_dead_too() {
+        for (name, since) in [("again-few", 2), ("again-many", 9)] {
+            let mut w = World::new(name).await;
+            let copy = w.copied();
+            let restored = w.rev();
+            for n in 0..5 {
+                w.thread(&format!("Lost {n}")).await;
+            }
+            let lost = w.rev();
+            w.rolled_back("r1", &copy);
+            for n in 0..since {
+                w.thread(&format!("Since {n}")).await;
+            }
+            let floor = lost.max(w.rev()) + 1;
+            w.restart();
+            // However long ago it was.
+            w.clock.advance(pill_proto::wire::HUB_RESTORE_RECENT_MS);
+            w.reconcile().await;
+            assert_eq!((w.rev(), w.gaps().await), (floor, vec![(restored, floor)]), "{name}");
+        }
+    }
+
+    /// Where the failed run's revisions cannot be read, ever, the record goes
+    /// on far past any of them, once, and the hub goes on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_record_goes_on_far_past_revisions_that_cannot_be_read() {
+        type Harm = fn(&World, &Path);
+        // Whether the failed run's own record is read all the same.
+        let cases: [(&str, bool, Harm); 5] = [
+            ("no last.json", false, |w, _| std::fs::remove_file(w.last()).unwrap()),
+            ("no folder", false, |_, aside| std::fs::remove_dir_all(aside).unwrap()),
+            ("a damaged record", false, |_, aside| {
+                let _ = std::fs::remove_file(aside.join("record.db-wal"));
+                std::fs::write(aside.join("record.db"), [7u8; 8_192]).unwrap();
+            }),
+            ("a log kept apart from its record", true, |w, aside| {
+                let apart = w.dir.join("backups/apart");
+                std::fs::create_dir_all(&apart).unwrap();
+                std::fs::write(apart.join("record.db-wal"), [7u8; 64]).unwrap();
+                std::fs::write(w.last(), json!({ "result": "rolled_back", "rollback_id": "r1", "kept_folders": [aside, apart] }).to_string()).unwrap();
+            }),
+            ("one folder of two gone", true, |w, aside| {
+                let gone = w.dir.join("backups/gone");
+                std::fs::write(w.last(), json!({ "result": "rolled_back", "rollback_id": "r1", "kept_folders": [gone, aside] }).to_string()).unwrap();
+            }),
+        ];
+        for (n, (what, read, harm)) in cases.into_iter().enumerate() {
+            let mut w = World::new(&format!("unread-{n}")).await;
+            let copy = w.copied();
+            let restored = w.rev();
+            w.thread("Lost").await;
+            let lost = w.rev();
+            let aside = w.rolled_back("r1", &copy);
+            harm(&w, &aside);
+            w.reconcile().await;
+            let floor = if read { lost } else { restored } + UNREAD_REV_FLOOR_JUMP;
+            assert_eq!((w.rev(), w.gaps().await), (floor, vec![(restored, floor)]), "{what}");
+            assert!(w.put_right("r1").await, "{what}");
+            w.thread("Kept").await;
+            // Begun again, it moves no further.
+            w.unmark();
+            w.restart();
+            w.reconcile().await;
+            assert_eq!((w.rev(), w.gaps().await), (floor + 1, vec![(restored, floor)]), "{what}");
+        }
+    }
+
+    /// While a kept record may yet be read, the revisions of the others are
+    /// dead at once, and its own once it is read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn revisions_read_later_are_dead_once_they_are_read() {
+        let mut w = World::new("later-revs").await;
+        let copy = w.copied();
+        let restored = w.rev();
+        w.thread("Lost").await;
+        let lost = w.rev();
+        let aside = w.rolled_back("r1", &copy);
+        let second = w.dir.join("backups/second");
+        std::fs::create_dir_all(&second).unwrap();
+        Connection::open(aside.join("record.db")).unwrap().execute("VACUUM INTO ?1", [second.join("record.db").to_str().unwrap()]).unwrap();
+        w.raw(&second.join("record.db"), "INSERT INTO events SELECT seq + 1, rev + 9, at, actor, cause, kind, row_kind, row_id, detail FROM events ORDER BY seq DESC LIMIT 1", []);
+        std::fs::write(w.last(), json!({ "result": "rolled_back", "rollback_id": "r1", "kept_folders": [aside, second] }).to_string()).unwrap();
+        let held = Connection::open(second.join("record.db")).unwrap();
+        held.execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;").unwrap();
+        w.reconcile().await;
+        assert!(!w.put_right("r1").await);
+        assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![(restored, lost + 1)]));
+
+        drop(held);
+        w.restart();
+        w.reconcile().await;
+        assert!(w.put_right("r1").await);
+        assert_eq!((w.rev(), w.gaps().await), (lost + 10, vec![(restored, lost + 10)]));
+    }
+
+    /// A folder that is there and holds no record is one of a rollback cut
+    /// short before it moved any: nothing is missing.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_kept_folder_with_no_record_in_it_is_not_missing_one() {
+        let mut w = World::new("empty-folder").await;
+        let copy = w.copied();
+        let restored = w.rev();
+        w.thread("Lost").await;
+        let lost = w.rev();
+        let aside = w.rolled_back("r1", &copy);
+        let empty = w.dir.join("backups/empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(w.last(), json!({ "result": "rolled_back", "rollback_id": "r1", "kept_folders": [empty, aside] }).to_string()).unwrap();
+        w.reconcile().await;
+        assert!(w.put_right("r1").await);
+        assert_eq!((w.rev(), w.gaps().await), (lost + 1, vec![(restored, lost + 1)]));
+    }
+
+    /// Two kept records, one with more than [`UNREAD_REV_FLOOR_JUMP`]
+    /// revisions lost, and one that could be read later and then never: the
+    /// record goes on as far past the first as past any it cannot read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_record_found_unreadable_later_still_moves_it_far_past_the_others() {
+        let mut w = World::new("unread-later").await;
+        let copy = w.copied();
+        let restored = w.rev();
+        w.thread("Lost").await;
+        let aside = w.rolled_back("r1", &copy);
+        w.raw(&aside.join("record.db"), "INSERT INTO events SELECT seq + 1, rev + ?1, at, actor, cause, kind, row_kind, row_id, detail FROM events ORDER BY seq DESC LIMIT 1", [UNREAD_REV_FLOOR_JUMP as i64 + 50]);
+        let highest = Connection::open(aside.join("record.db")).unwrap().query_row("SELECT MAX(rev) FROM events", [], |row| row.get::<_, i64>(0)).unwrap() as u64;
+        let second = w.dir.join("backups/second");
+        std::fs::create_dir_all(&second).unwrap();
+        Connection::open(aside.join("record.db")).unwrap().execute("VACUUM INTO ?1", [second.join("record.db").to_str().unwrap()]).unwrap();
+        std::fs::write(w.last(), json!({ "result": "rolled_back", "rollback_id": "r1", "kept_folders": [aside, second] }).to_string()).unwrap();
+        let held = Connection::open(second.join("record.db")).unwrap();
+        held.execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;").unwrap();
+        w.reconcile().await;
+        assert!(!w.put_right("r1").await);
+        assert_eq!(w.gaps().await, [(restored, highest + 1)]);
+
+        drop(held);
+        std::fs::write(second.join("record.db"), [7u8; 8_192]).unwrap();
+        w.restart();
+        w.reconcile().await;
+        assert!(w.put_right("r1").await);
+        let floor = highest + 1 + UNREAD_REV_FLOOR_JUMP;
+        assert_eq!((w.rev(), w.gaps().await), (floor, vec![(restored, floor)]));
+    }
+
+    /// What cannot be read is said once, and of the database it is wrong
+    /// with: a kept one, or the record itself.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_cannot_be_read_is_said_once_and_by_its_own_name() {
+        let mut w = World::new("said-once").await;
+        let copy = w.copied();
+        w.thread("Lost").await;
+        let aside = w.rolled_back("r1", &copy);
+        let restore = crate::transcripts::read_restored(&w.dir).unwrap();
+        let said = |live: &Path| {
+            let undone = inspect_failed_records(&w.dir, live, &restore, true);
+            (undone.unread.into_iter().map(|unread| unread.why).collect::<Vec<_>>(), undone.revs_unread)
+        };
+        let (live, kept) = (w.dir.join("record.db"), aside.join("record.db"));
+        assert_eq!(said(&live).0, Vec::<String>::new());
+
+        // The record itself: the kept one of the same name is as good as ever.
+        let harmed = w.dir.join("harmed/record.db");
+        std::fs::create_dir_all(harmed.parent().unwrap()).unwrap();
+        std::fs::write(&harmed, [7u8; 8_192]).unwrap();
+        let (why, unread) = said(&harmed);
+        assert!(why.len() == 1 && why[0].starts_with(&harmed.display().to_string()) && unread, "{why:?}");
+
+        let _ = std::fs::remove_file(aside.join("record.db-wal"));
+        std::fs::write(&kept, [7u8; 8_192]).unwrap();
+        let (why, unread) = said(&live);
+        assert!(why.len() == 1 && why[0].starts_with(&kept.display().to_string()) && unread, "{why:?}");
+    }
+
+    #[test]
+    fn what_is_dead_is_worked_out_from_what_was_lost_and_noted() {
+        let of = |common, highest| Some(LostRevs { common: Revision(common), highest: Revision(highest) });
+        let gap = |restored, floor| Some((Revision(restored), Revision(floor)));
+        let now = Revision(100);
+        assert_eq!(dead_revs(None, false, now, None), None);
+        assert_eq!(dead_revs(of(100, 150), false, now, None), gap(100, 151));
+        assert_eq!(dead_revs(of(100, 150), false, Revision(170), None), gap(100, 171), "given again since");
+        assert_eq!(dead_revs(None, true, now, None), gap(100, 100 + UNREAD_REV_FLOOR_JUMP));
+        assert_eq!(dead_revs(of(90, 150), true, now, None), gap(90, 150 + UNREAD_REV_FLOOR_JUMP));
+        // What is noted says it all, or not.
+        assert_eq!(dead_revs(of(100, 150), false, Revision(170), gap(100, 151)), None);
+        for short in [gap(100, 150), gap(101, 151)] {
+            assert_eq!(dead_revs(of(100, 150), false, Revision(170), short), gap(100, 171));
+        }
+        assert_eq!(dead_revs(None, true, now, gap(100, 100 + UNREAD_REV_FLOOR_JUMP)), None);
+        assert_eq!(dead_revs(None, true, now, gap(90, 151)), gap(100, 100 + UNREAD_REV_FLOOR_JUMP));
+        // As far past the last known to be lost, however many those are.
+        let many = 100 + 2 * UNREAD_REV_FLOOR_JUMP;
+        assert_eq!(dead_revs(of(100, many), true, Revision(many + 1), gap(100, many + 1)), gap(100, many + 1 + UNREAD_REV_FLOOR_JUMP));
+        assert_eq!(dead_revs(of(100, many), true, Revision(many + 1), gap(100, many + UNREAD_REV_FLOOR_JUMP)), None);
+        assert_eq!(dead_revs(None, true, Revision(u64::MAX), None), gap(u64::MAX, u64::MAX), "never past the last there is");
     }
 
     /// itm_01MAW8W65RAMQF66MD3GM8PD99: the board seqs an update that failed
@@ -1099,6 +1693,67 @@ mod tests {
         }
     }
 
+    /// A thread its queued message moves to a new target, as room somebody
+    /// made starts its turn, was handed off by nobody: what made
+    /// the room alone is told, whether the turn waited in the queue itself
+    /// or behind the resource its thread waited for. A handoff asked for is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_thread_its_message_moves_as_room_is_made_is_not_told_and_a_handoff_is() {
+        let mut w = World::new("handed").await;
+        w.ok(w.me.clone(), "harness.add", json!({ "name": "a-harness", "version": "1" })).await;
+        // A model is off until an account serves it.
+        w.ok(w.me.clone(), "account.add", json!({ "name": "An account", "kind": "key", "format": "messages", "address": "https://models.example", "credential": "a-key" })).await;
+        w.ok(w.me.clone(), "model.add", json!({ "name": "a-model", "names": { "harnesses": [{ "harness": "a-harness", "name": "a-model" }] }, "efforts": ["low", "high"], "accounts": ["An account"] })).await;
+        let mut places = Vec::new();
+        for (name, at_once) in [("Full", 1), ("Free", 4)] {
+            places.push(made(w.ok(w.me.clone(), "place.add", json!({ "name": name, "where": "here", "at_once": at_once, "when_full": { "then": "queue" } })).await));
+        }
+        let [full, free] = places.as_slice() else { panic!("{places:?}") };
+        let mut threads = Vec::new();
+        for (title, place) in [("Runs", full), ("Queued", full), ("Waits", free), ("Moves", free), ("Gives", free), ("Hands", free)] {
+            let args = json!({ "project": w.project, "title": title, "model": "a-model", "harness": "a-harness", "effort": "high", "place": place });
+            threads.push(made(w.ok(w.me.clone(), "thread.create", args).await));
+        }
+        let [runs, queued, waits, moves, gives, hands] = threads.as_slice() else { panic!("{threads:?}") };
+        let printer = made(w.ok(w.me.clone(), "resource.add", json!({ "name": "Printer", "at_once": 1 })).await);
+        for (thread, started) in [(gives, true), (waits, false)] {
+            let took = w.ok(agent(thread), "resource.take", json!({ "resource": printer })).await.output;
+            assert_eq!(matches!(took, Output::Started), started, "the premise: {took:?}");
+        }
+        for (thread, target) in [(runs, Value::Null), (queued, json!({ "effort": "low" })), (waits, json!({ "effort": "low" }))] {
+            w.ok(w.me.clone(), "thread.send", json!({ "thread": thread, "text": "Go on.", "execution_target": target })).await;
+        }
+        for (thread, started) in [(runs, true), (queued, false)] {
+            let wanted = w.ok(Actor::Hub, "hub.turn_wanted", json!({ "thread": thread })).await.output;
+            assert_eq!(matches!(wanted, Output::Started), started, "the premise: {wanted:?}");
+        }
+        let copy = w.copied();
+        let before = [w.told(queued).await, w.told(waits).await];
+
+        for (by, name, args, moved) in [
+            (moves, "queue.move", json!({ "who": { "kind": "thread", "thread": queued }, "to": { "kind": "place", "place": free } }), queued),
+            (gives, "resource.give_back", json!({ "resource": printer }), waits),
+            (hands, "thread.handoff", json!({ "thread": hands, "effort": "low" }), hands),
+        ] {
+            let applied = w.ok(agent(by), name, args).await;
+            assert!(applied.events.iter().any(|event| event.kind == pill_proto::EventKind::ThreadHandedOff && event.actor == agent(by) && event.row.id == *moved), "the premise: {applied:?}");
+        }
+        w.rolled_back("r1", &copy);
+        w.reconcile().await;
+
+        assert!(w.put_right("r1").await);
+        assert_eq!([w.told(queued).await, w.told(waits).await], before);
+        for (thread, line) in [
+            (moves, format!("- queued threads or jobs moved to wait for something else: `{queued}`")),
+            (gives, format!("- resource.given_back: `{printer}`")),
+            (hands, format!("- thread.handed_off: `{hands}`")),
+        ] {
+            let told = w.told(thread).await;
+            let text = told.last().unwrap_or_else(|| panic!("{line}: told nothing"));
+            assert_eq!(text.lines().filter(|line| line.starts_with("- ")).collect::<Vec<_>>(), [line.as_str()]);
+        }
+    }
+
     /// A helper that settles as the last work it had out goes is no write of
     /// the thread that let it go: a wake cancelled or a board watch removed
     /// is told as itself, and a job stopped not at all.
@@ -1283,7 +1938,7 @@ mod tests {
         for _ in 0..2 {
             assert!(w.record.is_demoted());
             w.reconcile().await;
-            assert!(!w.put_right("r1").await && w.head().await == 0 && w.told(&a).await.is_empty());
+            assert!(!w.put_right("r1").await && w.head().await == 0 && w.told(&a).await.is_empty() && w.gaps().await.is_empty());
             w.restart();
         }
     }
@@ -1311,6 +1966,7 @@ mod tests {
             let hub = crate::Hub::start(config, w.clock.clone()).await.unwrap();
             let (project, wake) = (w.project.parse::<ProjectId>().unwrap(), format!("rollback:r1:wake:{a}"));
             let found = hub.record.read(move |store| Ok((store.board_head(&project)?, store.rollback_reconciled("r1")?))).await.unwrap();
+            assert_eq!(hub.record.rollback_rev_gaps().await.unwrap().len(), usize::from(!shadow), "shadow: {shadow}");
             hub.stop().await;
             assert_eq!(found, if shadow { (0, false) } else { (lost, true) }, "shadow: {shadow}");
             let told = Connection::open(w.dir.join("record.db")).unwrap().query_row("SELECT COUNT(*) FROM events WHERE kind = 'thread.message_queued' AND cause = ?1", [wake], |row| row.get::<_, i64>(0)).unwrap();
@@ -1436,6 +2092,10 @@ mod tests {
         for (kind, said) in [("job.ended", None), ("wake.cancelled", Some("wake.cancelled: `x`")), ("board.watch_removed", Some("board.watch_removed: `x`"))] {
             assert_eq!(lines(&[(kind, "x", none()), ("thread.helper_ended", "thr_1", none()), ("thread.resume_queued", "thr_2", none())]), Vec::from_iter(said), "{kind}");
         }
+        // A thread its queued message moved as room was made for its turn,
+        // beside what made the room, however near its point that is.
+        let moved = || json!({ "by": { "kind": "hub" }, "message": "01JD0000000000000000000009" });
+        assert_eq!(lines(&[("wake.cancelled", "wak_1", none()), ("thread.handed_off", "thr_2", moved())]), ["wake.cancelled: `wak_1`"]);
         // A place in line, by who waits and what for.
         let printer = || json!({ "waits_for": { "kind": "resource", "resource": "res_1" } });
         assert_eq!(lines(&[("queue.entered", "job:job_1", printer())]), ["threads or jobs put in line for a resource: `job_1` for `res_1`"]);
@@ -1451,6 +2111,7 @@ mod tests {
         }
         assert!(told("queue.moved", &json!({ "to": { "kind": "resource", "resource": "res_1" } })) && !told("queue.moved", &json!({ "person_waiting": true })));
         assert!(!told("queue.cancelled", &json!({ "why": "the thread no longer waits" })));
+        assert!(told("thread.handed_off", &json!({ "by": { "kind": "hub" } })) && !told("thread.handed_off", &json!({ "by": { "kind": "hub" }, "message": "01JD0000000000000000000009" })));
         assert!(told("queue.entered", &json!({ "waits_for": { "kind": "resource", "resource": "res_1" } })) && !told("queue.entered", &json!({ "waits_for": { "kind": "role", "role": "rol_1" } })));
     }
 }

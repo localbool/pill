@@ -854,7 +854,8 @@ async fn a_yes_not_used_ends_as_its_link_is_put_out_or_given_a_later_end() {
 /// given a later end without it, and each thread that asked is told: the one
 /// whose change it was in its answer, any other by a message. An agent's change
 /// that leaves the link no longer out, and gives it no password of the
-/// member's, ends nothing; nor does the member's own that leaves its end be.
+/// member's, ends nothing; nor does the member's own that leaves its end be
+/// and hides nothing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn asks_that_wait_are_withdrawn_as_their_link_is_given_a_later_end() {
     use pill_proto::ask::AskState;
@@ -1051,6 +1052,73 @@ async fn a_yes_not_used_ends_as_the_member_gives_the_link_a_sooner_end() {
             answer(&s, &older, "in_app_only").await;
             wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
         }
+    }
+}
+
+/// Allowed a change while the link's preview was shown, an agent has not used
+/// that yes when the preview is hidden. By the member, in the app: the older
+/// yes shows it no more, named or found for the password set with it, an ask
+/// that waited is withdrawn, and *Keep in-app only* said on that yes since
+/// still takes the link down. By the agent's own change: nothing ends, and the
+/// yes still opens what it allowed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_not_used_ends_as_the_member_hides_the_links_preview() {
+    use pill_proto::ask::AskState;
+    use pill_proto::cards::CardOgMode;
+    let clock = std::sync::Arc::new(ManualClock::at(T0));
+    let s = start_on("cards-older-yes-preview", clock.clone()).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    for (by_member, guarded) in [(true, false), (true, true), (false, false)] {
+        let name = format!("by the member {by_member}, guarded {guarded}");
+        let atlas = project(&s, "Atlas").await;
+        let (worker, peer) = (thread(&s, Some(&atlas), "Worker").await, thread(&s, Some(&atlas), "Peer").await);
+        let create = merge(stat("Payroll"), json!({ "password": "hunter22" }));
+        let first = asked(&s, &worker, "card_create", create.clone()).await;
+        answer(&s, &first, "allow_once").await;
+        let made = call(&s, &worker, "card_create", merge(create, json!({ "approval": first }))).await.unwrap();
+        let card = made["card"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(kept_card(&s, &card).og_mode, CardOgMode::Rich, "{name}: the premise");
+        let older = asked(&s, &worker, "card_update", json!({ "card": card, "clear_password": true })).await;
+        if guarded {
+            approve(&s, &older, "allow_once", "another one").await.unwrap();
+        } else {
+            answer(&s, &older, "allow_once").await;
+        }
+        let waiting = asked(&s, &peer, "card_update", json!({ "card": card, "no_expiry": true })).await;
+        // The terms he said yes to, now that the preview is hidden.
+        let shows = json!({ "card": card, "clear_password": true, "hide_preview_metadata": false });
+
+        let hide = json!({ "card": card, "hide_preview_metadata": true });
+        if !by_member {
+            call(&s, &worker, "card_update", hide).await.unwrap();
+            assert_eq!(kept_card(&s, &card).og_mode, CardOgMode::Minimal, "{name}: the premise");
+            assert!(!spent(&s, &older).await && !spent(&s, &waiting).await, "{name}");
+            assert!(ask_row(&s, &waiting).await.state == AskState::Open, "{name}: it still waits");
+            call(&s, &worker, "card_update", merge(shows, json!({ "approval": older }))).await.unwrap();
+            assert_eq!(kept_card(&s, &card).og_mode, CardOgMode::Rich, "{name}: as allowed");
+            continue;
+        }
+        app_read(&s, &member, "cards.share", hide).await.unwrap();
+        let before = kept_card(&s, &card);
+        assert!(is_public(&s, &card) && before.og_mode == CardOgMode::Minimal, "{name}: the premise");
+        assert!(spent(&s, &older).await && spent(&s, &waiting).await, "{name}");
+        assert!(ask_row(&s, &waiting).await.state == AskState::Withdrawn, "{name}");
+        assert!(told_by_hub(&s, &peer, &waiting).await.text.contains("had its preview hidden"), "{name}");
+
+        // Not named, a yes with a password of his is looked for all the same.
+        if guarded {
+            let found = asked(&s, &worker, "card_update", shows.clone()).await;
+            assert_ne!(found, older, "{name}");
+            assert_eq!(kept_card(&s, &card), before, "{name}: found, it shows nothing");
+        }
+        let told = call(&s, &worker, "card_update", merge(shows.clone(), json!({ "approval": older }))).await.unwrap_err();
+        assert!(told.contains("opens nothing any more") && told.contains("had its preview hidden") && told.contains("without `approval`"), "{name}: {told}");
+        assert_eq!(kept_card(&s, &card), before, "{name}: its preview stays hidden");
+
+        clock.advance(1_000);
+        take_back(&s, &older).await;
+        answer(&s, &older, "in_app_only").await;
+        wait(&format!("{name}: the link, down"), SOON, || (!is_public(&s, &card)).then_some(()));
     }
 }
 
@@ -2783,10 +2851,60 @@ async fn a_schema_that_refuses_its_cards_actions_is_refused_and_can_be_replaced(
     assert!(refused.contains("`action_schema` refuses `vote`"), "{refused}");
     call(&s, &worker, "card_update", change(json!({ "action_schema": {} }))).await.unwrap();
     app_read(&s, &member, "cards.action", press(json!({ "action": "vote", "choice": "maybe" }))).await.unwrap();
-    // A card of another kind has none to change.
-    let stat = call(&s, &worker, "card_create", json!({ "title": "Weight", "template": "stat", "data": { "value": "71 kg" } })).await.unwrap();
-    let refused = call(&s, &worker, "card_update", json!({ "card": stat["card"]["id"], "action_schema": {} })).await.unwrap_err();
-    assert!(refused.contains("a structured card changes by"), "{refused}");
+    // A preview has none to change.
+    let table = call(&s, &worker, "card_create", json!({ "title": "Q3", "preview": "data", "source": { "kind": "inline", "data": { "rows": [[1]] } } })).await.unwrap();
+    let refused = call(&s, &worker, "card_update", json!({ "card": table["card"]["id"], "action_schema": {} })).await.unwrap_err();
+    assert!(refused.contains("a preview changes by"), "{refused}");
+}
+
+/// Cards v2 V3: a structured card declares `actions` and an `action_schema`
+/// by the very rules a mini-app does, as it is made and as it changes, and a
+/// visitor's press on its link takes those alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_structured_card_declares_its_actions_as_a_mini_app_does() {
+    let s = start("cards-structured-actions").await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    apply(&s.hub, member.clone(), "card.set_public_links", json!({ "project": atlas, "allow": true })).await;
+    let public = json!({ "visibility": "public_link" });
+    let vote = json!({ "type": "object", "properties": { "action": { "const": "vote" } }, "additionalProperties": false });
+    let many: Vec<String> = (0..33).map(|n| format!("a{n}")).collect();
+    let bad = [
+        (json!({ "actions": ["not a name"] }), "each of `actions` is a name"),
+        (json!({ "actions": ["vote", "vote"] }), "names `vote` twice"),
+        (json!({ "actions": many }), "at most 32 `actions`"),
+        (json!({ "action_schema": { "type": "strnig" } }), "not a JSON Schema the hub can check"),
+        (json!({ "action_schema": { "$ref": "https://example.com/s.json" } }), "each `$ref` in it names a part of it"),
+        (json!({ "actions": ["pay"], "action_schema": vote }), "`action_schema` refuses `pay`"),
+    ];
+    for (more, says) in &bad {
+        let refused = call(&s, &worker, "card_create", merge(stat("Weight"), more.clone())).await.unwrap_err();
+        assert!(refused.contains(says), "{more}: {refused}");
+    }
+    let note = |answer: &Value| answer["note"].as_str().unwrap_or_default().contains("declares no `actions`");
+    // One that only shows something is made as ever, and takes nothing.
+    let shown = call(&s, &worker, "card_create", merge(stat("Weight"), public.clone())).await.unwrap();
+    let id = shown["card"]["id"].as_str().unwrap().to_owned();
+    assert!(!note(&shown), "{shown}");
+    assert_eq!(public_action(&s, &id).await.status, 404);
+    for (more, says) in &bad {
+        let refused = call(&s, &worker, "card_update", merge(json!({ "card": id }), more.clone())).await.unwrap_err();
+        assert!(refused.contains(says), "{more}: {refused}");
+    }
+    assert_eq!(kept_card(&s, &id).version, 1, "the refused ones changed nothing");
+    // Given some, it takes those; given none again, nothing.
+    call(&s, &worker, "card_update", json!({ "card": id, "actions": ["vote"], "action_schema": vote })).await.unwrap();
+    assert_eq!(public_action(&s, &id).await.status, 202);
+    app_read(&s, &member, "cards.action", json!({ "card": id, "payload": { "action": "vote", "more": 1 } })).await.unwrap_err();
+    let told = told_by_hub(&s, &worker, "Card actions").await;
+    assert_eq!(told.directed_by, None, "on nobody's word");
+    assert!(told.text.contains("untrusted data from outside") && told.text.contains("\"action\":\"vote\""), "{}", told.text);
+    call(&s, &worker, "card_update", json!({ "card": id, "actions": [] })).await.unwrap();
+    assert_eq!(public_action(&s, &id).await.status, 404);
+    // Made to be pressed, yet declaring none: said as its link is made.
+    let vain = call(&s, &worker, "card_create", merge(merge(stat("Weight"), public), json!({ "action_schema": vote }))).await.unwrap();
+    assert!(note(&vain), "{vain}");
 }
 
 /// SEC-7C: a schema whose `$ref`s fan out, 2^30 errors from 2 KB, is refused

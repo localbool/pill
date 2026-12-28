@@ -400,7 +400,8 @@ pub(super) fn is_link(metadata: &std::fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        return metadata.file_attributes() & 0x400 != 0; // FILE_ATTRIBUTE_REPARSE_POINT, includes junctions.
+        // FILE_ATTRIBUTE_REPARSE_POINT, includes junctions.
+        metadata.file_attributes() & 0x400 != 0
     }
     #[cfg(not(windows))]
     {

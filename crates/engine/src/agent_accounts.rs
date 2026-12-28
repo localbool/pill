@@ -6754,6 +6754,7 @@ mod login_tests {
     }
 
     /// [`poll_until_settled`] with room for a spawned CLI's own timing.
+    #[cfg(unix)]
     async fn poll_until_settled_slowly(accounts: &AgentAccounts, login_id: &str) -> AgentLoginPoll {
         for _ in 0..200 {
             let poll = accounts.poll_login(login_id).await.unwrap();
@@ -6765,6 +6766,7 @@ mod login_tests {
         panic!("login never settled");
     }
 
+    #[cfg(unix)]
     fn no_sign_in_homes_left(root: &Path) -> bool {
         std::fs::read_dir(config(root).root_dir())
             .map(|entries| {

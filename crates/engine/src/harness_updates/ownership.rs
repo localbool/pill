@@ -405,6 +405,7 @@ fn find_program_in(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     const CLAUDE: &str = "@anthropic-ai/claude-code";
 
     /// The package manager an update runs is never one that only a relative

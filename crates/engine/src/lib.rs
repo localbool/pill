@@ -2279,7 +2279,7 @@ impl DeviceIdentityLock {
                     Err(err) => return Err(err.into()),
                 }
             };
-            return Ok(Self { _file: file });
+            Ok(Self { _file: file })
         }
 
         #[cfg(not(windows))]

@@ -532,14 +532,16 @@ async fn plugins_list_is_sorted_and_reports_broken() {
     let list = call(&f.plugins, methods::LIST_PLUGINS, serde_json::json!({}))
         .await
         .unwrap();
-    let names: Vec<&str> = list["plugins"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p["name"].as_str().unwrap())
-        .collect();
     #[cfg(unix)]
-    assert_eq!(names, vec!["Alpha", "app", "beta", "Delta", "Gamma"]);
+    {
+        let names: Vec<&str> = list["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| p["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["Alpha", "app", "beta", "Delta", "Gamma"]);
+    }
     let by_id = |id: &str| {
         list["plugins"]
             .as_array()

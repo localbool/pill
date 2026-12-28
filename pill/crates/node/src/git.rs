@@ -439,7 +439,7 @@ async fn registered(common: &Path, at: &Path) -> Result<Option<Vec<PathBuf>>, St
 }
 
 /// [`remove_path`], off the async workers.
-async fn remove_path_off(path: &Path) -> Result<(), String> {
+pub(crate) async fn remove_path_off(path: &Path) -> Result<(), String> {
     let path = path.to_path_buf();
     blocking(move || remove_path(&path)).await?
 }
@@ -589,7 +589,7 @@ async fn remove_registered(git: &Path, top: &Path, at: &Path, recorded: Option<V
 /// Whatever is at `path` removed: a link or file itself, a folder with
 /// all in it, however deep what ran there made it. Nothing there, nothing to
 /// do; one that cannot be looked at is an error, never taken as gone.
-fn remove_path(path: &Path) -> Result<(), String> {
+pub(crate) fn remove_path(path: &Path) -> Result<(), String> {
     pill_platform::sealed_root::at::remove_tree(path).map_err(|err| format!("{}: {err}", path.display()))
 }
 
@@ -605,11 +605,11 @@ pub fn worktree_common_pin(worktree: &Path) -> PathBuf {
 /// The git folder noted beside the worktree at `worktree` as it was made
 /// ([`worktree_common_pin`]), if one is: `Err` when what is there says none
 /// that is there (a link, say).
-fn pinned_common(worktree: &Path) -> Result<Option<PathBuf>, String> {
+pub(crate) fn pinned_common(worktree: &Path) -> Result<Option<PathBuf>, String> {
     use std::io::Read;
     let pin = worktree_common_pin(worktree);
-    if pin.symlink_metadata().is_err() {
-        return Ok(None);
+    if let Err(err) = pin.symlink_metadata() {
+        return if err.kind() == std::io::ErrorKind::NotFound { Ok(None) } else { Err(format!("{}: {err}", pin.display())) };
     }
     let said = (|| {
         let file = pill_platform::sealed_root::open_no_follow(std::fs::OpenOptions::new().read(true), &pin, true)?;
@@ -1873,6 +1873,8 @@ mod tests {
         std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
         assert!(root.join("loop/tree").symlink_metadata().is_err());
         assert!(remove_path(&root.join("loop/tree")).is_err());
+        assert_eq!(pinned_common(&root.join("tree")), Ok(None));
+        assert!(pinned_common(&root.join("loop/tree")).is_err(), "what cannot be looked at was taken for none noted");
         assert_eq!(remove_path(&root.join("loop")), Ok(()), "the link itself goes");
         std::fs::remove_dir(&root).unwrap();
     }

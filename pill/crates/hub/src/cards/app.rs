@@ -18,7 +18,8 @@
 //!   is asked: a public link from now, seven days unless told.
 //! - `cards.revoke {card}`: *Revoke*: the link and every unlock stop.
 //! - `cards.action {card, payload, thread?}`: an interactive card's action
-//!   from the app's frame (`postMessage`), held to the card's schema and
+//!   from the app's frame (`postMessage`), or a press on a structured card
+//!   the app draws, held to the card's schema and
 //!   rate as a `POST /action` is, and handed to the thread or discussion it
 //!   is drawn in (`thread`, behind the same wall as `cards.get`), else to
 //!   the card's own thread.
@@ -631,7 +632,7 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
     cards
         .blocking(move |store| {
             // Later than any answer before it: none takes this link down.
-            store.put_ending(&card, Some(read), None, store::Word { yes_at: Some(at), in_app: true, ..store::Word::default() })
+            store.put_ending(&card, Some(read), None, store::Word { yes_at: Some(at), by_member: true, ..store::Word::default() })
         })
         .await?
         .map_err(|err| match err {
@@ -640,7 +641,8 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
         })
 }
 
-/// An interactive card's action from the app's frame: held exactly as
+/// A card's action from the app, an interactive card's from its frame or a
+/// press on a structured one: held exactly as
 /// `POST /action` is (a JSON object within [`http::ACTION_BODY_MOST`], its
 /// strings, keys and depth within theirs, the actions the card declares (a
 /// card kept in Pill need declare none) and its schema, the same
@@ -651,7 +653,7 @@ async fn share_inner<F: std::future::Future<Output = ()>>(cards: &Cards, a: Shar
 /// fit counts too, and the schema check (one compile, one validation) runs
 /// off the runtime.
 pub(crate) async fn action(cards: &Cards, card: &Card, payload: Value, now: Millis, to: Option<ThreadId>) -> Result<(), String> {
-    let CardPayload::InteractiveHtml { action_schema, actions, .. } = &card.payload else {
+    let Some((actions, action_schema)) = card.payload.actions() else {
         return Err(super::schema::NO_ACTIONS.into());
     };
     if card.status(now) == CardStatus::Revoked {
@@ -673,7 +675,7 @@ pub(crate) async fn action(cards: &Cards, card: &Card, payload: Value, now: Mill
     }
     http::action_shape_ok(&payload, 0)?;
     super::schema::declared(&payload, actions, card.visibility)?;
-    let schema = action_schema.clone();
+    let schema = action_schema.cloned();
     let payload = cards.blocking(move |_| http::action_fits(&payload, schema.as_ref()).map(|()| payload)).await??;
     match to {
         Some(thread) => cards.deliver_action_to(card, thread, payload),
@@ -684,7 +686,7 @@ pub(crate) async fn action(cards: &Cards, card: &Card, payload: Value, now: Mill
 /// What the app draws for a card, by its kind.
 pub fn content(cards: &Cards, card: &Card) -> Result<Value, String> {
     Ok(match &card.payload {
-        CardPayload::Structured { template, title, subtitle, summary, data, accent } => json!({
+        CardPayload::Structured { template, title, subtitle, summary, data, accent, .. } => json!({
             "kind": "structured",
             "template": template.as_str(),
             "title": title,

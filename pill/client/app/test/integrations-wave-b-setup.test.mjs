@@ -233,12 +233,14 @@ test("#25712: what LocalKind draws while the tool is missing, and that only its 
   // Truthful structured values while it is missing, never "Not allowed yet" or the System Settings words.
   for (const w of ['value={notFound() ? "Not found" : "Not installed"}', '"Install first"', "name={`Tool for ${name}`} line={`On ${x.hostName()}`}", '<Wait label="Installing">', "`Installing the tool for ${name} on ${x.hostName()}.`", '"its check did not pass"'])
     assert.ok(body.includes(w), w);
-  // "Not found" is the check after an install's alone: let go as the next install starts, the tool is found or another
-  // machine is chosen, so an install that failed reads "Not installed" (both seen: your-browser-unified-e2e).
+  // "Not found" is the check after an install's alone: let go as the next install ends (never as it starts, under the line
+  // that still says so), the tool is found or another machine is chosen, so an install that failed reads "Not installed"
+  // (both seen: your-browser-unified-e2e).
   assert.equal((body.match(/setNotFound\(true\)/g) ?? []).length, 1);
   assert.match(body, /if \(o\.afterInstall\) \{\s*setNotFound\(true\);\s*x\.to\("failed", /);
   assert.match(body, /if \(found\) setNotFound\(false\);/);
-  assert.match(body, /setInstalling\(true\);\s*setNotFound\(false\);/);
+  assert.match(body, /setInstalling\(true\);\s*setProbeError\(""\);/, "not as it starts");
+  assert.match(body, /setNotFound\(false\);\s*if \(err\) \{\s*setNotInstalled\(true\);/, "as it ends, either way");
   assert.match(body, /setNotInstalled\(false\);\s*setNotFound\(false\);\s*setProbeError\(""\);\s*setAnswered\(false\);/, "another machine");
   assert.ok(body.includes('if (ready() || unknown() || notInstalled()) return "";'), "the rows and the button say it: no sentence under them, nor System Settings words, while it is missing");
 });
@@ -451,6 +453,38 @@ test("#25712 P1-1 E: another machine mid-install starts over, drops the last one
     await r.settle();
     assert.ok(!r.act().disabled);
   });
+});
+
+test("installed and still not found: its permissions read Unchecked, through the next install, and Install first once that one fails", async () => {
+  let row;
+  globalThis.__wbsSeen = (t, p, kids) => void (t === SOLID.For && p?.each?.[0] === "automation" && (row = kids[0]));
+  try {
+    await onRig(async (r) => {
+      const said = () => {
+        let value;
+        const was = globalThis.__wbsSeen;
+        globalThis.__wbsSeen = (_, p) => void (p && "value" in p && (value = p.value));
+        row("automation");
+        globalThis.__wbsSeen = was;
+        return value;
+      };
+      await missing(r);
+      assert.equal(said(), "Install first", "never installed");
+      await r.press(r.act());
+      r.installs[0].done("");
+      await r.settle();
+      r.probes.at(-1).done(NOT_THERE);
+      await r.settle();
+      assert.equal(said(), "Unchecked", "installed, and not found: nothing to install first");
+      await r.press(r.act());
+      assert.equal(said(), "Unchecked", "while it installs again, under the line that says it was not found");
+      r.installs[1].done("Dia Browser could not be added to MacBook.");
+      await r.settle();
+      assert.equal(said(), "Install first", "that install failed");
+    });
+  } finally {
+    delete globalThis.__wbsSeen;
+  }
 });
 
 test("Review 2 m1: a check that failed for a reason of its own leaves a permission Unchecked; only macOS's refusal says Not allowed yet", async () => {

@@ -1115,6 +1115,10 @@ pub struct TriggerSpec {
     /// it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_field: Option<String>,
+    /// An `mcp_poll`'s: what the tool's text answers are written in, where
+    /// that is not JSON (Linear's indented text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_format: Option<pill_proto::integrations_exec::ToolTextFormat>,
     /// A poll's: the codes other than 0 its program may end with and still
     /// have printed its answer, one whole JSON object or array (`bao status`:
     /// 2 for a sealed vault). Every other is a failure.
@@ -5718,6 +5722,7 @@ impl IntegrationManifest {
             empty_text_match: trigger.empty_text_match.clone(),
             error_text_match: trigger.error_text_match.clone(),
             error_field: trigger.error_field.clone(),
+            text_format: trigger.text_format.unwrap_or_default(),
             named_read_only,
             tier,
             profile: None,
@@ -9549,6 +9554,7 @@ fn check_trigger_runtime(at: &str, mode: RuntimeMode, trigger: &TriggerSpec, wro
         ("empty_text_match", !trigger.empty_text_match.is_empty()),
         ("error_text_match", !trigger.error_text_match.is_empty()),
         ("error_field", trigger.error_field.is_some()),
+        ("text_format", trigger.text_format.is_some()),
     ] {
         if present {
             wrong.push(format!("{at}: {field} is an mcp_poll trigger's alone"));
@@ -9604,6 +9610,11 @@ impl IntegrationManifest {
         }
         if trigger.error_field.as_deref().is_some_and(|field| !exec::trigger_items_path_ok(field)) {
             wrong.push(format!("{at}: error_field is not a dotted path of letters, digits, `_` and `-`"));
+        }
+        // A machine on an older Pill would read its answers as JSON alone, and
+        // no wire feature tells the two apart: only what the hub itself calls.
+        if self.runtime.mode == RuntimeMode::StdioMcp && trigger.text_format.is_some_and(|format| !format.is_json()) {
+            wrong.push(format!("{at}: text_format is json on a stdio_mcp: a machine on an older Pill reads no other"));
         }
     }
 }

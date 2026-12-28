@@ -12628,7 +12628,7 @@ mod tests {
         assert!(run.needs_mcp_triggers_feature());
         let said = serde_json::to_value(&run).unwrap();
         assert_eq!((&said["kind"], &said["mcp"]["tool_name"]), (&serde_json::json!("mcp_poll"), &serde_json::json!("list_messages")));
-        for quiet in ["server_id", "error_text_match", "error_field", "named_read_only"] {
+        for quiet in ["server_id", "error_text_match", "error_field", "text_format", "named_read_only"] {
             assert!(said["mcp"].get(quiet).is_none(), "{quiet}: {said}");
         }
         assert_eq!(serde_json::from_value::<IntegrationTriggerRun>(said).unwrap(), run);

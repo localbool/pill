@@ -2005,26 +2005,64 @@ impl Store {
         })
     }
 
-    /// Reads, changes and writes them back in one step. What does not read is
-    /// taken as none, warned of, and written over.
     fn change_deferred_sweeps(&self, change: impl FnOnce(&Connection, &mut Vec<DeferredSweep>) -> anyhow::Result<()>) -> anyhow::Result<()> {
+        self.change_kept(DEFERRED_SWEEPS_KEY, "the folders waiting to be swept of removed threads' checkpoints do not read: they are forgotten, and what was left there may stay", change)
+    }
+
+    /// The threads kept by [`Store::defer_worktree_removal`], oldest first.
+    pub fn deferred_worktree_removals(&self) -> anyhow::Result<Vec<ThreadId>> {
+        Ok(self.meta(DEFERRED_WORKTREE_REMOVALS_KEY)?.map(|kept| serde_json::from_str(&kept)).transpose()?.unwrap_or_default())
+    }
+
+    /// Keeps `thread`, being removed, whose worktree could not go with it, for a
+    /// later sweep to take ([`crate::retention`]): once, as the newest,
+    /// [`DEFERRED_WORKTREE_REMOVALS_MOST`] in all. That its member removed it is
+    /// said here alone, never in its folder, which a VM may write.
+    pub fn defer_worktree_removal(&self, thread: &ThreadId) -> anyhow::Result<()> {
+        self.change_deferred_worktree_removals(|kept| {
+            kept.retain(|other| other != thread);
+            kept.push(thread.clone());
+            let over = kept.len().saturating_sub(DEFERRED_WORKTREE_REMOVALS_MOST);
+            if over > 0 {
+                tracing::warn!(threads = ?&kept[..over], "too many removed threads' worktrees wait to go: the oldest go only where nothing in them is lost");
+                kept.drain(..over);
+            }
+        })
+    }
+
+    /// The worktree of `thread`, removed, is gone: it waits for no sweep.
+    pub fn settle_deferred_worktree_removal(&self, thread: &ThreadId) -> anyhow::Result<()> {
+        self.change_deferred_worktree_removals(|kept| kept.retain(|other| other != thread))
+    }
+
+    fn change_deferred_worktree_removals(&self, change: impl FnOnce(&mut Vec<ThreadId>)) -> anyhow::Result<()> {
+        self.change_kept(DEFERRED_WORKTREE_REMOVALS_KEY, "the removed threads whose worktrees wait to go do not read: they are forgotten, and their worktrees go only where nothing in them is lost", |_, kept| {
+            change(kept);
+            Ok(())
+        })
+    }
+
+    /// Reads the list kept in `meta` under `key`, changes it and writes it back
+    /// in one step. One that does not read is taken as empty, warned of with
+    /// what is `lost` by that, and written over.
+    fn change_kept<T: serde::Serialize + serde::de::DeserializeOwned>(&self, key: &str, lost: &str, change: impl FnOnce(&Connection, &mut Vec<T>) -> anyhow::Result<()>) -> anyhow::Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        let said: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [DEFERRED_SWEEPS_KEY], |row| row.get(0)).optional()?;
-        let mut kept: Vec<DeferredSweep> = match said.as_deref().map(serde_json::from_str).transpose() {
+        let said: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| row.get(0)).optional()?;
+        let mut kept: Vec<T> = match said.as_deref().map(serde_json::from_str).transpose() {
             Ok(kept) => kept.unwrap_or_default(),
             Err(err) => {
-                tracing::warn!(error = %err, "the folders waiting to be swept of removed threads' checkpoints do not read: they are forgotten, and what was left there may stay");
+                tracing::warn!(error = %err, "{lost}");
                 Vec::new()
             }
         };
         change(&tx, &mut kept)?;
         if kept.is_empty() {
-            tx.execute("DELETE FROM meta WHERE key = ?1", [DEFERRED_SWEEPS_KEY])?;
+            tx.execute("DELETE FROM meta WHERE key = ?1", [key])?;
         } else {
             tx.execute(
                 "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
-                [DEFERRED_SWEEPS_KEY, &serde_json::to_string(&kept)?],
+                [key, &serde_json::to_string(&kept)?],
             )?;
         }
         tx.commit()?;
@@ -2700,6 +2738,25 @@ impl Store {
             "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2 AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1)",
             [thread.as_str(), chat],
         )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The pictures of `chat` are another thread's to take
+    /// ([`Store::other_thread_uses_chat`]), not `thread`'s: it owes them no
+    /// longer. Unless it runs there still, nothing more is kept of the chat
+    /// for it: its row, owed nothing, would be a claim of its own again, and
+    /// keep the pictures from the other.
+    pub fn leave_images_to_others(&self, thread: &ThreadId, chat: &str) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM thread_chats WHERE thread_id = ?1 AND chat_id = ?2
+                AND NOT EXISTS (SELECT 1 FROM threads WHERE thread = ?1 AND chat = ?2)
+                AND NOT EXISTS (SELECT 1 FROM thread_harness_sessions WHERE thread_id = ?1 AND chat_id = ?2)",
+            [thread.as_str(), chat],
+        )?;
+        tx.execute("UPDATE thread_chats SET images_owed = 0 WHERE thread_id = ?1 AND chat_id = ?2 AND images_owed != 0", [thread.as_str(), chat])?;
         tx.commit()?;
         Ok(())
     }
@@ -4825,6 +4882,14 @@ const DEFERRED_SWEEPS_KEY: &str = "deferred_checkpoint_sweeps";
 /// The most folders [`Store::defer_sweeps`] keeps: past it the oldest go.
 pub const DEFERRED_SWEEPS_MOST: usize = 128;
 
+/// The `meta` key the removed threads whose worktrees are still to go are kept
+/// under ([`Store::defer_worktree_removal`]).
+const DEFERRED_WORKTREE_REMOVALS_KEY: &str = "deferred_worktree_removals";
+
+/// The most threads [`Store::defer_worktree_removal`] keeps: past it the oldest
+/// go.
+pub const DEFERRED_WORKTREE_REMOVALS_MOST: usize = 128;
+
 /// Where the store keeps, by thread, what its next turn is owed of ended
 /// background work ([`Store::note_ended_work`]).
 const ENDED_WORK_META: &str = "ended_work:";
@@ -5403,6 +5468,36 @@ mod tests {
         store.images_purged(thread, "c-3").unwrap();
         assert!(store.chats_of_thread(thread).unwrap().is_empty() && !store.names_chat("c-3").unwrap());
         assert_eq!(store.chats_of_thread(&other.thread).unwrap(), ["o-1"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Leaving a chat's pictures to another thread forgets the chat for one
+    /// that has left it, owing or not, and only its debt for one that runs
+    /// there still, in its own chat or a slot's.
+    #[test]
+    fn pictures_left_to_others_leave_no_claim_of_a_thread_gone_from_the_chat() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let made = ThreadRow { chat: "c-1".into(), ..row(&mut ids) };
+        let other = ThreadRow { chat: "o-1".into(), ..row(&mut ids) };
+        store.add_thread(&made).unwrap();
+        store.add_thread(&other).unwrap();
+        let thread = &made.thread;
+        assert!(store.set_thread_chat_at(thread, "c-2", 0).unwrap());
+        store.note_slot_turn(thread, "fg:codex", "codex", "c-3", "/w", "f", "i", 1).unwrap();
+        for chat in ["c-1", "c-2", "c-3", "o-1"] {
+            store.owe_images(thread, chat).unwrap();
+        }
+        store.owe_images(&other.thread, "o-1").unwrap();
+        for chat in ["c-1", "c-2", "c-3", "o-1"] {
+            store.leave_images_to_others(thread, chat).unwrap();
+        }
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-2", "c-3"]);
+        assert_eq!(store.images_owed(None).unwrap(), [(other.thread.clone(), "o-1".to_owned())], "another's debt is its own");
+        assert!(!store.other_thread_uses_chat(&other.thread, "o-1").unwrap());
+        assert!(store.set_thread_chat_at(thread, "c-4", 0).unwrap());
+        store.leave_images_to_others(thread, "c-2").unwrap();
+        assert_eq!(store.chats_of_thread(thread).unwrap(), ["c-3", "c-4"], "owing nothing, it goes too");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -7222,6 +7317,46 @@ mod tests {
         assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/5")]);
         store.settle_deferred_sweep("/work/5", &[first]).unwrap();
         assert_eq!(store.meta(DEFERRED_SWEEPS_KEY).unwrap(), None, "nothing is left of none");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The removed threads whose worktrees are still to go: each once, as the
+    /// newest, the oldest let go past the most kept, and there after the node
+    /// starts again and once their rows are gone.
+    #[test]
+    fn the_worktrees_owed_a_removal_are_kept_once_and_bounded() {
+        let (store, dir) = store();
+        let path = store.path.clone();
+        let mut ids = IdGen::new();
+        let row = row(&mut ids);
+        store.add_thread(&row).unwrap();
+        let others: Vec<ThreadId> = (0..DEFERRED_WORKTREE_REMOVALS_MOST).map(|n| ids.id(10 + n as i64)).collect();
+        assert!(store.deferred_worktree_removals().unwrap().is_empty());
+        for thread in [&row.thread, &others[0], &row.thread] {
+            store.defer_worktree_removal(thread).unwrap();
+        }
+        store.forget_thread(&row.thread).unwrap();
+        assert_eq!(store.deferred_worktree_removals().unwrap(), [others[0].clone(), row.thread.clone()]);
+        store.settle_deferred_worktree_removal(&others[0]).unwrap();
+        store.settle_deferred_worktree_removal(&others[1]).unwrap();
+        assert_eq!(store.deferred_worktree_removals().unwrap(), std::slice::from_ref(&row.thread));
+
+        for thread in &others {
+            store.defer_worktree_removal(thread).unwrap();
+        }
+        assert_eq!(store.deferred_worktree_removals().unwrap(), others, "the oldest went, and no more");
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.deferred_worktree_removals().unwrap(), others);
+
+        // What does not read is said, and written over by the next.
+        store.set_meta(DEFERRED_WORKTREE_REMOVALS_KEY, r#"["no thread"]"#).unwrap();
+        assert!(store.deferred_worktree_removals().is_err());
+        store.defer_worktree_removal(&row.thread).unwrap();
+        assert_eq!(store.deferred_worktree_removals().unwrap(), std::slice::from_ref(&row.thread));
+        store.settle_deferred_worktree_removal(&row.thread).unwrap();
+        assert_eq!(store.meta(DEFERRED_WORKTREE_REMOVALS_KEY).unwrap(), None, "nothing is left of none");
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }

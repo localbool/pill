@@ -71,10 +71,18 @@ async function key(app, key, code = key) {
   await app.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode });
 }
 
+/**
+ * A new discussion of `project`, or with none a new thread, its own composer up: never the one of the screen it leaves,
+ * which has a field of the same name and stays a moment, going away under what is typed next.
+ */
+async function startNew(app, project) {
+  await app.run(`__pill.go(${J({ project, screen: { kind: "new" } })})`);
+  await app.until(`!!document.querySelector('.th.fresh > .cmp #msg') && document.querySelector('.th.fresh #nt-t')?.textContent === ${J(project ? "New discussion" : "New thread")}`);
+}
+
 async function discussionOf(app) {
   const project = app.world.projects[0];
-  await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "new" } })`);
-  await app.until(`!!document.querySelector('.comp #msg')`);
+  await startNew(app, project);
   return project;
 }
 
@@ -148,8 +156,7 @@ test("@ tags a project's roles in its discussion, and a model in a thread outsid
     assert.ok(bubble.includes("check the press kit") && !/rol_|"kind"|·/.test(bubble), bubble);
 
     step("outside any project the list is the models, each with its harness");
-    await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
-    await app.until(`!!document.querySelector('.comp #msg')`);
+    await startNew(app, null);
     await typed(app, "@");
     await app.until(listOpen).catch(async (e) => { throw new Error(`${e.message}: ${await app.run(state)}`); });
     assert.equal(await app.run(`document.querySelector('#msg').value`), "@");
@@ -308,8 +315,7 @@ test("@ lists the projects under their own group, in a discussion and outside an
     });
 
     step("outside any project: Models, then Projects");
-    await app.run(`__pill.go({ project: null, screen: { kind: "new" } })`);
-    await app.until(`!!document.querySelector('.comp #msg')`);
+    await startNew(app, null);
     await typed(app, "@");
     await app.until(listOpen).catch(async (e) => { throw new Error(`${e.message}: ${await app.run(state)}`); });
     await app.until(`(${groups}).join() === 'Models,Projects'`).catch(async (e) => { throw new Error(`${e.message}: ${J(await app.run(groups))}`); });
@@ -467,10 +473,11 @@ test("the @ list lines up with the composer's box on every screen it is on, a ta
         }
         const project = app.world.projects[0];
         // The project page and Home's threads are not drawn on a phone: a thread and a new discussion are its composers.
+        // Each screen's composer by that screen alone: the one it leaves stays a moment, its field of the same name.
         const screens = [
-          ["thread", { project, screen: { kind: "thread", id: app.world.threads[0] } }, ".th>.cmp"],
-          ["new discussion", { project, screen: { kind: "new" } }, ".cmp"],
-          ...(width <= 600 ? [] : [["project overview", { project, screen: { kind: "none" } }, ".main.dk>.cmp"], ["home threads", { project: null, screen: { kind: "none" } }, ".cmp"]]),
+          ["thread", { project, screen: { kind: "thread", id: app.world.threads[0] } }, ".th:not(.fresh,.home-th)>.cmp"],
+          ["new discussion", { project, screen: { kind: "new" } }, ".th.fresh>.cmp"],
+          ...(width <= 600 ? [] : [["project overview", { project, screen: { kind: "none" } }, ".main.dk>.cmp"], ["home threads", { project: null, screen: { kind: "none" } }, ".th.home-th>.cmp"]]),
         ];
         for (const mode of ["ink", "paper"]) {
           await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${mode === "paper" ? "?mode=paper" : ""}#/` });

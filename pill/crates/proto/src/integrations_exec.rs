@@ -10022,6 +10022,25 @@ pub const TOOL_ARGS_FILLED_MOST: usize = 16 * 1024;
 pub const TRIGGER_TEXT_MATCHES_MAX: usize = 8;
 pub const TRIGGER_TEXT_MATCH_LEN_MAX: usize = 128;
 
+/// What an `mcp_poll`'s tool writes its data in where it answers in a text
+/// alone (no `structuredContent`). JSON is read whichever it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolTextFormat {
+    #[default]
+    Json,
+    /// Objects and lists by indentation, as YAML lays them out, but with each
+    /// text left as it is, unquoted (`title: Fix: the login`), which no YAML
+    /// reader takes: Linear's.
+    Indented,
+}
+
+impl ToolTextFormat {
+    pub fn is_json(&self) -> bool {
+        *self == ToolTextFormat::Json
+    }
+}
+
 /// What an `mcp_poll` trigger calls and how its answer reads, as its
 /// manifest says it: one tool of the integration's own MCP server that only
 /// reads. Nothing in it is secret.
@@ -10048,6 +10067,10 @@ pub struct McpPollRun {
     /// The dotted path in its JSON answer that is there only when it failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_field: Option<String>,
+    /// What its text answers are written in. A machine on an older Pill reads
+    /// JSON alone, and says the answer is none.
+    #[serde(default, skip_serializing_if = "ToolTextFormat::is_json")]
+    pub text_format: ToolTextFormat,
     /// The manifest's own list of reads (`read_only_tools`) names the tool:
     /// what stands in for a server that annotates none of its tools.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -10169,7 +10192,9 @@ fn exact_param(text: &str) -> Option<&str> {
 /// cursor is always text.
 ///
 /// Left out whole, with the name it is given under: a value whose parameter
-/// is not set, and one that reads `{cursor}` while there is none yet. A
+/// is not set, one that reads `{cursor}` while there is none yet, and an
+/// object left with nothing in it for that (`{"$is": "{param:assignee}"}`),
+/// which a tool may refuse; one written empty stays, as a list does. A
 /// required parameter not set, or one no one declared, is an error, as is
 /// more than [`TOOL_ARGS_FILLED_MOST`] bytes. The values are the caller's to
 /// have checked ([`check_tool_params`]).
@@ -10228,7 +10253,13 @@ pub fn fill_tool_args(
             Ok(Some(match value {
                 Value::String(text) => return self.text(text),
                 Value::Array(items) => Value::Array(items.iter().filter_map(|item| self.fill(item, depth + 1).transpose()).collect::<Result<_, _>>()?),
-                Value::Object(map) => Value::Object(self.map(map, depth)?),
+                Value::Object(map) => {
+                    let filled = self.map(map, depth)?;
+                    if filled.is_empty() && !map.is_empty() {
+                        return Ok(None);
+                    }
+                    Value::Object(filled)
+                }
                 other => other.clone(),
             }))
         }
@@ -12093,6 +12124,11 @@ mod tests {
             json!({ "query": "ada", "limit": -5, "live": true, "since": "c9", "search": "after:c9", "deep": { "all": ["from:ada", -5, 7, null] }, "fixed": true, "braces": "{x} {" })
         );
         assert_eq!(fill("", &[("q", "ada")]).unwrap(), json!({ "query": "ada", "deep": { "all": ["from:ada", 7, null] }, "fixed": true, "braces": "{x} {" }), "not set, and no cursor yet: left out by name");
+        // An object left with nothing goes too; one written empty, and a list, stay.
+        let narrow = tool_args(json!({ "filter": { "since": "-P1D", "who": { "$is": "{param:n}" }, "deep": { "er": { "on": "{param:on}" } } }, "all": {}, "of": ["{param:n}"], "each": [{ "n": "{param:n}" }] }));
+        let narrowed = |given: &[(&str, &str)]| fill_tool_args(&narrow, "", &given.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), &specs).map(serde_json::Value::Object).unwrap();
+        assert_eq!(narrowed(&[]), json!({ "filter": { "since": "-P1D" }, "all": {}, "of": [], "each": [] }));
+        assert_eq!(narrowed(&[("n", "3")]), json!({ "filter": { "since": "-P1D", "who": { "$is": 3 } }, "all": {}, "of": [3], "each": [{ "n": 3 }] }));
         for hostile in ["\", \"admin\": true, \"x\": \"", "\"}", "{cursor}", "{param:n}", "\\\"", "null", "7", "[1]"] {
             let got = fill("SECRET", &[("q", hostile), ("n", "3")]).unwrap();
             assert_eq!((&got["query"], &got["deep"]["all"][0]), (&json!(hostile), &json!(format!("from:{hostile}"))), "read once, as text");

@@ -176,10 +176,10 @@ impl Child for Process {
         // Terminals starts the output reader before scheduling this wait. Even
         // shell startup output is therefore drained, and earlier setup failures
         // can drop a never-started process without blocking ClosePseudoConsole.
-        if let Some(thread) = self.thread.take() {
-            if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-                return Err(io::Error::last_os_error());
-            }
+        if let Some(thread) = self.thread.take()
+            && unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX
+        {
+            return Err(io::Error::last_os_error());
         }
         self.wait_for(INFINITE)?
             .ok_or_else(|| io::Error::other("PTY wait returned without exit"))
@@ -307,6 +307,7 @@ fn plain_current_dir(cwd: &str) -> io::Result<String> {
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod resolution_tests {
     use super::*;
 

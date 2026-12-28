@@ -875,14 +875,18 @@ pub(crate) fn mark_folder_access(_conn: &Connection) -> rusqlite::Result<()> {
 /// What a hub puts right after its watchdog put the record back to an
 /// earlier copy: the seq each project's board had reached before it
 /// (`board_seq_floor`, read by `board::head`, so no seq lost is given to
-/// another message), and the rollbacks put right already
-/// (`rollback_reconciled`). Made on every open and no step of its own: a
-/// build before reads neither and may open the record all the same, as the
-/// one a rollback puts back must.
+/// another message), the rollbacks put right already
+/// (`rollback_reconciled`), and the revisions each rollback left dead, which
+/// no change is given again (`rollback_rev_gaps`, those between
+/// `restored_rev` and `floor_rev`, neither among them; read by the store's
+/// `last`). Made on every open and no step of its own: a build before reads
+/// none of them and may open the record all the same, as the one a rollback
+/// puts back must.
 pub(crate) fn ensure_rollback_tables(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS board_seq_floor (project TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;\n\
-         CREATE TABLE IF NOT EXISTS rollback_reconciled (rollback_id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;",
+         CREATE TABLE IF NOT EXISTS rollback_reconciled (rollback_id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;\n\
+         CREATE TABLE IF NOT EXISTS rollback_rev_gaps (rollback_id TEXT PRIMARY KEY, restored_rev INTEGER NOT NULL, floor_rev INTEGER NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID;",
     )
 }
 
@@ -1479,6 +1483,7 @@ const CORE_TABLES: &[(&str, &[(&str, &str)])] = &[
     ),
     ("board_seq_floor", &[("project", "TEXT"), ("seq", "INTEGER")]),
     ("rollback_reconciled", &[("rollback_id", "TEXT"), ("at", "INTEGER")]),
+    ("rollback_rev_gaps", &[("rollback_id", "TEXT"), ("restored_rev", "INTEGER"), ("floor_rev", "INTEGER"), ("at", "INTEGER")]),
 ];
 
 /// The indexes beside the rows, with their columns.

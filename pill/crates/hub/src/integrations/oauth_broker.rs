@@ -32,15 +32,18 @@
 //! For a hub of a developer's own, the environment gives another broker or a
 //! client held here ([`Overrides`]).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Weak;
-use std::time::Duration;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::Future;
+use std::sync::{Mutex, MutexGuard, PoisonError, Weak};
+use std::time::{Duration, Instant};
 
 use pill_plugin::integration::{check_runtime_public_https, whole_placeholder, AuthWay, IntegrationManifest, IntegrationOauth, OauthRedirect};
 use serde_json::{json, Value};
+use sha2::Digest as _;
+use tokio::sync::watch;
 
 use super::oauth_pkce::{paste_redirect, read_granted, redirect_for, Granted};
-use crate::remote_mcp::{base64_standard, percent_decode, revoke_sign_in, same_issuer, HttpRequest, HttpResponse, LoopbackTransport, RemoteMcpTokenStore, RemoteMcpTokens, Revoked, Transport, SHARED_GRANT};
+use crate::remote_mcp::{base64_standard, percent_decode, revoke_sign_in, same_issuer, HttpRequest, HttpResponse, LoopbackTransport, RemoteMcpTokenStore, RemoteMcpTokens, Revoked, SharedTransport, Transport, SHARED_GRANT};
 use crate::remote_mcp_oauth::{callback_redirect, CallbackMode};
 use crate::way_in::WayIn;
 
@@ -61,6 +64,12 @@ const ANSWER_MOST: usize = 64 * 1024;
 pub const BROKER_WITHIN: Duration = Duration::from_secs(60);
 /// How long each try to revoke waits first.
 const REVOKE_TRIES: [Duration; 4] = [Duration::ZERO, Duration::from_secs(5), Duration::from_secs(30), Duration::from_secs(120)];
+/// How long a revocation its server took is remembered ([`Revocations`]):
+/// longer than a renewal asked for before it ([`BROKER_WITHIN`]) and a finish
+/// that is left what that one gave may take together.
+const REVOKED_FOR: Duration = Duration::from_secs(10 * 60);
+/// The most of those remembered at once, the oldest let go first.
+const REVOKED_MOST: usize = 1024;
 
 /// What a confidential sign-in keeps beside its tokens, to renew, hand over
 /// and revoke it.
@@ -430,22 +439,178 @@ fn same_grantor(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
     a.confidential.is_none() && b.confidential.is_none() && same_issuer(&a.issuer, &b.issuer)
 }
 
-/// Sign-ins kept, by key and version: one signed in anew under the same key
-/// is another.
-pub(crate) type KeptTo = BTreeSet<(String, u64)>;
+/// Sign-ins kept, by key and a hash of their tokens: one signed in anew under
+/// the same key is another, and one a refused lowering let go and kept again,
+/// as another version, is the same.
+pub(crate) type KeptTo = BTreeSet<(String, [u8; 32])>;
 
 /// The sign-ins kept, by the client `gone` was made by, to the company it was
 /// to ([`same_company`]), or for a hosted MCP server's at its authorization
 /// server ([`same_grantor`]). None where that cannot be told: never taken as
 /// there being none.
 ///
-/// Read from the key store alone, at once: whoever lets a sign-in go knows
-/// what else is kept before anything else is done, with no wait in which a
-/// new one could be kept unseen.
+/// One that a lowering of any profile has out for now, and may keep again, is
+/// kept ([`crate::remote_mcp_oauth::RemoteMcpOauthRegistry::aside`]): told with
+/// the key store in one look, so it is never missed between the two, and in no
+/// turn of that profile's. Once the lowering is made, it is not.
+///
+/// Read at once: whoever lets a sign-in go knows what else is kept before
+/// anything else is done, with no wait in which a new one could be kept
+/// unseen.
 pub(crate) fn kept_to(way: &WayIn, gone: &RemoteMcpTokens) -> Option<KeptTo> {
+    // Held while the key store is read: nothing is set aside or kept again
+    // in between.
+    let aside = way.remote_mcp_oauth.aside();
     let every = RemoteMcpTokenStore::new(way.keys.clone()).every().map_err(|why| eprintln!("pill-hub: the sign-ins kept could not be read: {why}")).ok()?;
+    // One set aside that did not read could be anyone's.
+    let aside: Vec<(&String, &RemoteMcpTokens)> = aside.iter().map(|(key, kept)| Some((key, kept.as_ref()?))).collect::<Option<_>>()?;
     let shares = |kept: &RemoteMcpTokens| kept.client_id == gone.client_id && (same_company(kept, gone) || same_grantor(kept, gone));
-    Some(every.into_iter().filter(|(_, _, kept)| shares(kept)).map(|(key, version, _)| (key, version)).collect())
+    let kept = every.iter().map(|(key, _, kept)| (key, kept)).chain(aside);
+    Some(kept.filter(|(_, kept)| shares(kept)).map(|(key, kept)| (key.clone(), told_by(kept))).collect())
+}
+
+/// A sign-in as [`KeptTo`] tells it: a hash of both its tokens.
+fn told_by(tokens: &RemoteMcpTokens) -> [u8; 32] {
+    hash_of([tokens.access_token.as_bytes(), tokens.refresh_token.as_deref().unwrap_or_default().as_bytes()])
+}
+
+/// One hash of `parts`, each told apart from the next.
+fn hash_of<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> [u8; 32] {
+    let mut hash = sha2::Sha256::new();
+    for part in parts {
+        hash.update((part.len() as u64).to_be_bytes());
+        hash.update(part);
+    }
+    hash.finalize().into()
+}
+
+/// The revocations asked for now, and those taken in the last
+/// [`REVOKED_FOR`], each by a hash of its whole request (where it is sent, by
+/// which client, and the one token it names), never by a token. So one token
+/// two sign-ins let go share is revoked once, whoever let them go: a renewal
+/// that kept its refresh token gives another sign-in with the same one, let
+/// go beside the one a lowering took ([`super::oauth_pkce`]'s `see_to_gone`
+/// tells those left to one finish apart the same way).
+///
+/// Only one its server took is remembered. One refused, not answered or
+/// stopped is asked for again by whoever still wants it.
+#[derive(Default)]
+pub(crate) struct Revocations(Mutex<HashMap<[u8; 32], Asked>>);
+
+enum Asked {
+    /// Sent, and not answered yet: what it will be answered.
+    Now(watch::Receiver<Option<Answered>>),
+    /// Taken by its server, and when.
+    Taken(Instant),
+}
+
+/// The status a revocation was answered with, or why it was not.
+type Answered = Result<u16, String>;
+
+/// How a revocation stands for one who wants it.
+enum Turn<'a> {
+    /// Theirs to send.
+    Mine(Asking<'a>),
+    /// Another's, sent and not answered yet.
+    Theirs(watch::Receiver<Option<Answered>>),
+    /// Taken already.
+    Taken,
+}
+
+impl Revocations {
+    fn lock(&self) -> MutexGuard<'_, HashMap<[u8; 32], Asked>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn turn(&self, request: [u8; 32], now: Instant) -> Turn<'_> {
+        let mut all = self.lock();
+        all.retain(|_, asked| !matches!(asked, Asked::Taken(at) if now.saturating_duration_since(*at) >= REVOKED_FOR));
+        match all.get(&request) {
+            Some(Asked::Taken(_)) => return Turn::Taken,
+            Some(Asked::Now(answer)) => return Turn::Theirs(answer.clone()),
+            None => {}
+        }
+        let (tell, answer) = watch::channel(None);
+        all.insert(request, Asked::Now(answer));
+        Turn::Mine(Asking { all: self, request, tell, open: true })
+    }
+
+    /// `request` sent with `send`, unless its server took it lately, or it is
+    /// being sent now: that one's answer is this one's too, and none is ever
+    /// sent after that wait. Nothing is held while it is sent or waited for.
+    async fn once<S: Future<Output = Result<HttpResponse, String>>>(&self, request: HttpRequest, send: impl FnOnce(HttpRequest) -> S) -> Result<HttpResponse, String> {
+        let answered = |status: u16| HttpResponse { status, ..HttpResponse::default() };
+        match self.turn(asked_as(&request), Instant::now()) {
+            Turn::Taken => Ok(answered(200)),
+            Turn::Theirs(mut answer) => {
+                let said = answer.wait_for(Option::is_some).await.ok().and_then(|said| said.clone());
+                said.unwrap_or_else(|| Err("the one sending it stopped".into())).map(answered)
+            }
+            Turn::Mine(asking) => {
+                let said = send(request).await;
+                asking.answered(said.as_ref().map(|response| response.status).map_err(Clone::clone), Instant::now());
+                said
+            }
+        }
+    }
+}
+
+/// A revocation's request, as [`Revocations`] knows it.
+fn asked_as(request: &HttpRequest) -> [u8; 32] {
+    let headers = request.headers.iter().flat_map(|(name, value)| [name.as_bytes(), value.as_bytes()]);
+    hash_of([request.url.as_bytes(), request.body.as_slice()].into_iter().chain(headers))
+}
+
+/// One revocation being sent, until it is [answered](Asking::answered), or
+/// dropped with its task: whoever waited for it then asks again.
+struct Asking<'a> {
+    all: &'a Revocations,
+    request: [u8; 32],
+    tell: watch::Sender<Option<Answered>>,
+    /// Its entry is this one's still.
+    open: bool,
+}
+
+impl Asking<'_> {
+    fn answered(mut self, said: Answered, now: Instant) {
+        {
+            let mut all = self.all.lock();
+            all.remove(&self.request);
+            self.open = false;
+            if matches!(said, Ok(200..=299)) {
+                let taken = |asked: &Asked| if let Asked::Taken(at) = asked { Some(*at) } else { None };
+                if all.values().filter_map(taken).count() >= REVOKED_MOST {
+                    let oldest = all.iter().filter_map(|(request, asked)| Some((taken(asked)?, *request))).min();
+                    if let Some((_, oldest)) = oldest {
+                        all.remove(&oldest);
+                    }
+                }
+                all.insert(self.request, Asked::Taken(now));
+            }
+        }
+        self.tell.send_replace(Some(said));
+    }
+}
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            self.all.lock().remove(&self.request);
+        }
+    }
+}
+
+/// How a hosted MCP server's sign-in is revoked: each of its tokens once
+/// ([`Revocations`]).
+struct Once<'a> {
+    way: &'a WayIn,
+    transport: SharedTransport,
+}
+
+impl Transport for Once<'_> {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, String> {
+        self.way.remote_mcp_oauth.revocations.once(request, |request| self.transport.send(request)).await
+    }
 }
 
 async fn revoke_once(way: &WayIn, tokens: &RemoteMcpTokens, kept: &Confidential) -> Revoked {
@@ -460,7 +625,7 @@ async fn revoke_once(way: &WayIn, tokens: &RemoteMcpTokens, kept: &Confidential)
         }
         (None, None) => return Revoked::Refused("the sign-in server names nowhere to revoke it".into()),
     };
-    match send(way, request).await {
+    match way.remote_mcp_oauth.revocations.once(request, |request| send(way, request)).await {
         Err(_) => Revoked::Again("not reached".into()),
         Ok(response) => {
             let said = traced("revocation", &response);
@@ -502,13 +667,17 @@ pub(crate) fn spawn_revokes(way: &WayIn, gone: Vec<RemoteMcpTokens>) {
 /// client at the same authorization server: that one could end with it. A
 /// brokered one is revoked whatever else is kept, but a later try is called
 /// off once its company is signed in to anew, or that cannot be told.
+///
+/// A token another sign-in let go shares is sent once for both
+/// ([`Revocations`]).
 pub(crate) async fn revoke(way: &WayIn, tokens: &RemoteMcpTokens, there: Option<&KeptTo>, tries: &[Duration]) -> Result<(), String> {
     let Some(kept) = &tokens.confidential else {
         if !there.is_some_and(BTreeSet::is_empty) {
             return Err(SHARED_GRANT.into());
         }
         let alone = || kept_to(way, tokens).is_some_and(|now| now.is_empty());
-        return revoke_sign_in(&way.remote_mcp_oauth.transport(&way.trusted)?, tokens, tries, alone).await;
+        let once = Once { way, transport: way.remote_mcp_oauth.transport(&way.trusted)? };
+        return revoke_sign_in(&once, tokens, tries, alone).await;
     };
     let as_it_was = || matches!((there, kept_to(way, tokens)), (Some(there), Some(now)) if now.is_subset(there));
     let mut last = Err("not tried".to_owned());
@@ -697,5 +866,84 @@ mod tests {
         for elsewhere in ["http://example.com:80/", "http://127.0.0.2:80/", "https://127.0.0.1:443/", "http://127.0.0.1.example.com:80/"] {
             assert!(LoopbackTransport.send(get(elsewhere.into())).await.unwrap_err().contains("not on this machine"), "{elsewhere}");
         }
+    }
+
+    /// One token's revocation, as a broker is asked for it.
+    fn asking_for(token: &str) -> HttpRequest {
+        post_json("https://oauth.pill.dev/intuit/revoke".into(), &json!({ "token": token, "env": "production" }))
+    }
+
+    /// The very same revocation is sent once while it is under way, and not
+    /// again once its server took it; one refused, lost or stopped is sent
+    /// again by whoever still wants it.
+    #[tokio::test]
+    async fn a_revocation_is_sent_once_and_again_only_where_it_was_not_taken() {
+        let status = |said: Result<HttpResponse, String>| said.map(|response| response.status);
+        for (answer, again) in [(Ok(200), false), (Ok(503), true), (Ok(400), true), (Err("lost".to_owned()), true)] {
+            let (all, sent) = (Revocations::default(), std::sync::atomic::AtomicUsize::new(0));
+            let (go_on, held) = tokio::sync::oneshot::channel::<()>();
+            let count = || sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let first = all.once(asking_for("rt-1"), |_| async {
+                count();
+                held.await.unwrap();
+                answer.clone().map(|status| HttpResponse { status, ..HttpResponse::default() })
+            });
+            // Asked for while the first is out: polled after it, in order.
+            let second = all.once(asking_for("rt-1"), |_| async { panic!("sent twice at once") });
+            let (first, second, ()) = tokio::join!(first, second, async { go_on.send(()).unwrap() });
+            assert_eq!((status(first), status(second)), (answer.clone(), answer.clone()), "one answer for both");
+            let third = all.once(asking_for("rt-1"), |_| async {
+                count();
+                Ok(HttpResponse { status: 200, ..HttpResponse::default() })
+            });
+            assert_eq!(status(third.await), Ok(200));
+            assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), if again { 2 } else { 1 }, "{answer:?}");
+        }
+    }
+
+    /// One whose task is gone before it was answered leaves nothing behind:
+    /// whoever waited is told so, and the next to ask sends it.
+    #[tokio::test]
+    async fn a_revocation_cut_short_is_anyones_to_send_again() {
+        let all = Revocations::default();
+        let request = asked_as(&asking_for("rt-1"));
+        let Turn::Mine(first) = all.turn(request, Instant::now()) else { panic!("asked for already") };
+        let waiting = all.once(asking_for("rt-1"), |_| async { panic!("one is under way") });
+        let (said, ()) = tokio::join!(waiting, async { drop(first) });
+        assert!(said.unwrap_err().contains("stopped"));
+        assert!(matches!(all.turn(request, Instant::now()), Turn::Mine(_)));
+        assert!(all.lock().is_empty(), "nor does that one, dropped as well");
+    }
+
+    /// What was taken is remembered a while and no longer, so many at most,
+    /// and only for the very same request: another token, environment,
+    /// address or client is another's.
+    #[test]
+    fn a_revocation_taken_is_remembered_a_while_and_for_itself_alone() {
+        let all = Revocations::default();
+        let start = Instant::now();
+        let take = |request: [u8; 32], at: Instant| {
+            let Turn::Mine(asking) = all.turn(request, at) else { panic!("asked for already") };
+            asking.answered(Ok(200), at);
+        };
+        let one = asking_for("rt-1");
+        take(asked_as(&one), start);
+        assert!(matches!(all.turn(asked_as(&one), start + REVOKED_FOR - Duration::from_secs(1)), Turn::Taken));
+        let env = post_json(one.url.clone(), &json!({ "token": "rt-1", "env": "sandbox" }));
+        let elsewhere = HttpRequest { url: "https://other.example.com/revoke".into(), ..one.clone() };
+        let mut client = one.clone();
+        client.headers.push(("authorization".into(), "Basic b25lOnR3bw==".into()));
+        for other in [asking_for("rt-2"), env, elsewhere, client] {
+            assert!(matches!(all.turn(asked_as(&other), start), Turn::Mine(_)));
+        }
+        assert!(matches!(all.turn(asked_as(&one), start + REVOKED_FOR), Turn::Mine(_)), "no longer");
+
+        for n in 0..REVOKED_MOST + 5 {
+            take(asked_as(&asking_for(&format!("rt-of-{n}"))), start + Duration::from_millis(n as u64));
+        }
+        assert_eq!(all.lock().len(), REVOKED_MOST);
+        let now = start + Duration::from_secs(5);
+        assert!(matches!(all.turn(asked_as(&asking_for("rt-of-4")), now), Turn::Mine(_)), "the oldest let go first");
+        assert!(matches!(all.turn(asked_as(&asking_for("rt-of-5")), now), Turn::Taken));
     }
 }

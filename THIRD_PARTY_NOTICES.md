@@ -1216,15 +1216,109 @@ authorization of the copyright holder.
 SPDX-License-Identifier: Unicode-3.0
 ~~~~
 
-## AndroidX Browser in the pill.dev Android app
+## AndroidX in the pill.dev Android app
 
 The Android app (`pill/mobile/android`, both its `play` and `foss` builds)
-bundles, unmodified, `androidx.browser:browser` 1.10.0, pinned in
-`pill/mobile/android/variables.gradle`, to open a sign-in page in a Custom Tab.
-It is Copyright The Android Open Source Project
+bundles these [AndroidX](https://developer.android.com/jetpack/androidx)
+libraries, unmodified, each pinned in `pill/mobile/android/variables.gradle` or
+`pill/mobile/android/app/build.gradle.kts`:
+
+- `androidx.activity:activity` 1.13.0, `androidx.appcompat:appcompat` 1.8.0,
+  `androidx.coordinatorlayout:coordinatorlayout` 1.3.0,
+  `androidx.core:core` 1.19.1, `androidx.core:core-splashscreen` 1.2.0 and
+  `androidx.fragment:fragment` 1.9.1, for the app's own window and screens;
+- `androidx.webkit:webkit` 1.17.1, `androidx.window:window` 1.5.1 and
+  `androidx.window:window-java` 1.5.1, which Capacitor uses;
+- `androidx.biometric:biometric` 1.4.0, to ask for a fingerprint or face;
+- `androidx.browser:browser` 1.10.0, to open a sign-in page in a Custom Tab;
+- CameraX (`androidx.camera:camera-camera2` 1.7.0,
+  `androidx.camera:camera-lifecycle` 1.7.0 and `androidx.camera:camera-view`
+  1.7.0), to scan a QR code;
+- `androidx.work:work-runtime-ktx` 2.10.1, to catch up in the background;
+- Glance (`androidx.glance:glance-appwidget` 1.2.0), for the home screen
+  widgets.
+
+They, and the other AndroidX libraries they bring in, are Copyright The Android
+Open Source Project
 ([source](https://android.googlesource.com/platform/frameworks/support)) and
 licensed under the Apache License, Version 2.0
-(`licenses/LICENSE-Apache-2.0.txt` in the app). It carries no `NOTICE` file.
+(`licenses/LICENSE-Apache-2.0.txt` in the app), but for the two parts below.
+None carries a `NOTICE` file.
+
+CameraX's `androidx.camera:camera-core` has
+[libyuv](https://chromium.googlesource.com/libyuv/libyuv/) compiled in, under the
+BSD 3-Clause License:
+
+~~~~text
+Copyright 2011 The LibYuv Project Authors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of Google nor the names of its contributors may
+    be used to endorse or promote products derived from this software
+    without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+~~~~
+
+Glance, and the DataStore library it brings in, each hold a copy of
+[Protocol Buffers](https://github.com/protocolbuffers/protobuf)' Java runtime
+under a package name of their own, under the BSD 3-Clause License:
+
+~~~~text
+Copyright 2008 Google Inc.  All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+    * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+    * Neither the name of Google Inc. nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+Code generated by the Protocol Buffer compiler is owned by the owner
+of the input file used when generating it.  This code is not
+standalone and requires a support library to be linked with it.  This
+support library is itself covered by the above license.
+~~~~
 
 ## ZXing in the pill.dev Android app
 

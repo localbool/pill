@@ -97,13 +97,26 @@ impl Record {
 
     pub fn new(mut store: SqliteStore) -> Record {
         let owner = store.init("A workspace", "The owner", START).expect("an empty store takes a workspace");
+        Record::on(store, owner, START, 0)
+    }
+
+    /// The record put back to `copy`, an earlier copy of it, by a rollback,
+    /// and put right as the hub's start does it: every revision it reached
+    /// since the copy is dead, and it goes on past them.
+    pub fn put_back(&self, mut copy: SqliteStore) -> Record {
+        let floor = Revision(self.rev().0 + 1);
+        copy.record_rollback_rev_gap("r1", copy.revision(), floor, START).expect("the gap is noted");
+        Record::on(copy, self.owner.clone(), self.inner.now.load(Ordering::Relaxed), self.inner.sent.load(Ordering::Relaxed))
+    }
+
+    fn on(store: SqliteStore, owner: MemberId, now: Millis, sent: u64) -> Record {
         let rev = store.revision();
         Record {
             inner: Arc::new(RecordInner {
                 store: Mutex::new(store),
                 rev: watch::channel(rev).0,
-                now: AtomicI64::new(START),
-                sent: AtomicU64::new(0),
+                now: AtomicI64::new(now),
+                sent: AtomicU64::new(sent),
                 keeps: Mutex::new(None),
                 wholes: AtomicU64::new(0),
                 sinces: AtomicU64::new(0),
@@ -357,6 +370,11 @@ impl Rows for Record {
 
     fn follow(&self) -> watch::Receiver<Revision> {
         self.inner.rev.subscribe()
+    }
+
+    fn rev_gaps(&self) -> Fut<'_, Result<Vec<pill_sync::needs::RevGap>, String>> {
+        let gaps = self.inner.store.lock().unwrap().rollback_rev_gaps().map_err(|e| e.to_string());
+        Box::pin(async move { Ok(gaps?.into_iter().map(|(restored, floor)| pill_sync::needs::RevGap { restored, floor }).collect()) })
     }
 
     fn closed_items(&self, project: ProjectId, since: Revision) -> Fut<'_, Result<Whole, String>> {

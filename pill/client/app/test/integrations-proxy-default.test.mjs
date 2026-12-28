@@ -429,9 +429,9 @@ test("#54904: a sheet that went back a stage after it finished is not finished: 
 /**
  * SetupSheet.tsx's own `finish` and `live`, cut from its source and run with stand-ins for what they reach: `to` moves
  * the stage as the sheet's does, `update`, `label` and `access` are the hub's answers to the Off, to the account's name and to the access of
- * the thread's `project`, where it has one.
+ * the thread's `project`, where it has one. `again`: the profile signed in again, of the entry `e`.
  */
-async function realFinish({ update, label = async () => ({ ok: true }), access = async () => ({ ok: true }), project }) {
+async function realFinish({ update, label = async () => ({ ok: true }), access = async () => ({ ok: true }), project, again, e = { id: "gitlab", name: "GitLab" } }) {
   const E = await load("settings/integrations/setupEnd");
   const sheet = source("settings/integrations/SetupSheet.tsx");
   const from = sheet.indexOf("const finish = async (m: Made)");
@@ -452,7 +452,9 @@ async function realFinish({ update, label = async () => ({ ok: true }), access =
     offerProxy: () => true,
     proxyPick: () => false,
     words: (r, w) => r || w,
-    again: undefined,
+    again,
+    raiseTarget: undefined,
+    labelStands: C.labelStands,
     req: { project },
     rows: { policies: () => [] },
     policyFor: () => undefined,
@@ -464,7 +466,7 @@ async function realFinish({ update, label = async () => ({ ok: true }), access =
     clampOffered: (_, l) => l,
     wholeStart: () => "standard",
     setAccess: async (a) => (log.push(`access ${a.place.project} ${a.profiles.map((p) => p.profile)}`), access()),
-    e: { id: "gitlab", name: "GitLab" },
+    e,
     hostName: () => "Studio",
     toast: () => log.push("toast"),
     done: () => log.push("done"),
@@ -510,6 +512,29 @@ for (const [answer, said] of [["refused", { ok: false, reason: "busy" }], ["save
     assert.deepEqual(s.log, ["update icn_new false"], "nothing more written or said");
   });
 }
+
+test("Dia allowed again after its Mac was renamed: still titled Dia, never by the Mac's old name", async () => {
+  // As Your Browser's sheet draws it: Dia by its browser's name.
+  const e = { ...byId("dia"), name: "Dia" };
+  const k = { default_node_id: "nod_mac" };
+  const now = [{ id: "nod_mac", name: "Editing Mac" }];
+  const again = async (row, account) => {
+    const [as] = C.profilesNow(e, k, [row], now);
+    const s = await realFinish({ update: async () => ({ ok: true }), again: as, e });
+    await s.finish({ connection: "icn_dia", profile: row.id, account });
+    const label = s.log.find((l) => l.startsWith("label "))?.slice(6);
+    const kept = { ...row, ...(label ? { account_label: label } : {}) };
+    return [label, C.shownProfileName("dia", C.profilesNow(byId("dia"), k, [kept], now)[0])];
+  };
+  const old = { id: "ipr_dia", name: "Studio server", node_id: "nod_mac" };
+  assert.deepEqual(await again({ ...old, account_label: "Dia Browser on Studio server" }, "Dia on Editing Mac"), [undefined, "Dia"], "its older sheet's");
+  assert.deepEqual(await again({ ...old, account_label: "Dia on Studio server" }, "Dia on Editing Mac"), [undefined, "Dia"]);
+  assert.deepEqual(await again({ ...old, name: "Work", account_label: "Dia Browser on Studio server" }, "Dia on Editing Mac"), [undefined, "Work"], "a name the member gave");
+  assert.deepEqual(await again({ ...old, name: "Work", account_label: "" }, "Dia on Editing Mac"), ["Dia on Editing Mac", "Work"], "one with no label is given it");
+  // An account's own words are written whenever they differ.
+  const gh = byId("github");
+  assert.deepEqual([C.labelStands(gh, { name: "Work", account_label: "sam" }, "sam"), C.labelStands(gh, { name: "Work", account_label: "sam" }, "alex"), C.labelStands(gh, { name: "Work", account_label: "GitHub on Northfield" }, "GitHub on Southfield")], [true, false, false]);
+});
 
 test("#54904: Stop waiting while the account's name is written, after the Off held: no Connected as, and not finished", async () => {
   let named;

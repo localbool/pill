@@ -1,5 +1,5 @@
 use super::*;
-use crate::test_programs::write_program;
+use crate::test_programs::{again_in_mount, in_mount, plant_program, write_program};
 use std::os::unix::fs::symlink;
 
 /// A person's home in a folder of the test's own, gone with it: Pill's
@@ -1123,7 +1123,7 @@ fn the_menu_is_read_again_by_the_desktops_own_program_alone() {
     let (h, m) = (host.display(), mount.display());
     let refresh = |path: String| {
         let vars = [("APPDIR", m.to_string()), ("PATH", path), ("LD_LIBRARY_PATH", format!("{m}/usr/lib/:"))];
-        service.refresh_menu_as(vars.map(|(name, value)| (name.into(), value.into())), Some(&mount.join("usr/bin/pill-desktop")));
+        service.refresh_menu_as(&ThisProcess::of(vars.map(|(name, value)| (name.into(), value.into())), Some(&mount.join("usr/bin/pill-desktop"))));
     };
     for path in [format!("{m}/usr/bin:{h}:/usr/bin:/bin"), format!(":{h}:/usr/bin:/bin"), format!(".:{m}/usr/bin/::{h}:/usr/bin:/bin:")] {
         refresh(path.clone());
@@ -1134,6 +1134,51 @@ fn the_menu_is_read_again_by_the_desktops_own_program_alone() {
     // The desktop has none: nothing is run.
     refresh(format!("{m}/usr/bin:.:{}", home.at("none").display()));
     assert!(!wrong.exists() && !said.exists());
+}
+
+/// The helper that opens the copy, and what it opens, have nothing of the
+/// mount, and run none of the programs that lie beside the copy, where a person
+/// has the folder they are in on their `PATH`.
+#[test]
+fn the_helper_runs_nothing_from_beside_the_copy() {
+    const PLANTED: &str = "PILL_TEST_PLANTED";
+    if let Some(planted) = std::env::var_os(PLANTED).map(PathBuf::from).filter(|_| in_mount().is_some()) {
+        let home = Home::new("beside");
+        let original = home.image("home/Downloads/Pill.AppImage", "original");
+        let ran = home.at("ran").display().to_string();
+        write_program(&original, &format!("#!/bin/sh\n{{ pwd; echo \"$PATH\"; echo \"${{APPDIR-none}} ${{APPIMAGE-none}} ${{LD_LIBRARY_PATH-none}}\"; }} >'{ran}.part' && mv '{ran}.part' '{ran}'\n"));
+        let service = home.up(&original, "1.0.1");
+        assert_eq!(added(&service).state, Standing::RestartPending);
+        let canonical = home.places().canonical;
+        let beside = canonical.parent().unwrap();
+        // Every program the script starts by its bare name.
+        for name in ["basename", "chmod", "cp", "dirname", "mv", "rm", "sed", "sleep"] {
+            plant_program(&beside.join(name), &planted);
+        }
+        assert!(Command::new("/bin/sh").args(["-c", "dirname /a/b"]).current_dir(beside).status().unwrap().success());
+        std::fs::remove_file(planted.join("dirname")).expect("what this is for");
+        let opened = |how: &str| {
+            until(how, || home.at("ran").is_file());
+            assert_eq!(home.ran(), format!("{}\n/usr/bin:/bin\nnone none none\n", beside.display()), "{how}");
+            std::fs::remove_file(home.at("ran")).unwrap();
+        };
+        assert!(service.reopen_command(gone_pid(), None, SWAP_TRIES).status().unwrap().success());
+        opened("the copy opens");
+        // It does not: all the script does to give the original back.
+        std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!service.reopen_command(gone_pid(), None, SWAP_TRIES).status().unwrap().success());
+        opened("the original opens");
+        assert!(!canonical.exists());
+        return;
+    }
+    let home = Home::new("beside-mount");
+    let (mount, planted) = (home.at("mount"), home.at("planted"));
+    std::fs::create_dir_all(&planted).unwrap();
+    let m = mount.display();
+    for path in [format!("{m}/usr/bin/:.:/usr/bin:/bin"), format!("../bin:{m}/usr/bin/:/usr/bin:/bin:./"), ":/usr/bin:/bin".to_owned()] {
+        again_in_mount(&mount, module_path!(), "the_helper_runs_nothing_from_beside_the_copy", &[("PATH", path.clone()), (PLANTED, planted.display().to_string())]);
+        assert_eq!(std::fs::read_dir(&planted).unwrap().flatten().map(|entry| entry.file_name()).collect::<Vec<_>>(), [""; 0], "{path}");
+    }
 }
 
 /// `$APPDIR` by a link: the mount's own folders are left out by either name.

@@ -179,6 +179,13 @@ impl Rows for RecordRows {
         self.record.follow()
     }
 
+    fn rev_gaps(&self) -> Fut<'_, Result<Vec<pill_sync::needs::RevGap>, String>> {
+        Box::pin(async move {
+            let gaps = self.record.rollback_rev_gaps().await.map_err(|err| err.to_string())?;
+            Ok(gaps.into_iter().map(|(restored, floor)| pill_sync::needs::RevGap { restored, floor }).collect())
+        })
+    }
+
     fn closed_items(&self, project: ProjectId, since: Revision) -> Fut<'_, Result<Whole, String>> {
         Box::pin(async move {
             let read = self.record.read(move |store| Ok((store.revision(), store.closed_items(&project, since)?)));

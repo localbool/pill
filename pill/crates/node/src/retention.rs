@@ -45,7 +45,15 @@
 //! git removes it, with nothing in it lost: never one holding work not
 //! committed, or a file git ignores that neither a build nor the node makes
 //! again, a `.env` or a local database); and anything reached through a
-//! link (links are removed as links, never followed).
+//! link (links are removed as links, never followed). The worktree of a thread
+//! its member removed is another matter: where it could not go with the thread
+//! (an Isolated VM wrote there, it could not be looked into, git failed), a
+//! sweep has git take it as any other, and one that git does not take goes
+//! whole, with no git run, once no VM writes in it ([`take_removed_worktree`]).
+//!
+//! No git is run where an Isolated VM writes ([`outside_vms`]). A thread's VM is
+//! ended as it is archived: one archived with nothing left to do writes no more
+//! ([`vm_is_over`]), though it is kept that its next turn runs in one.
 //!
 //! The sweep's checks and what it changes for a thread are made under one
 //! gate ([`gate`]) that a thread's follower takes as it starts
@@ -87,6 +95,7 @@ use std::time::{Duration, SystemTime};
 use pill_proto::ThreadId;
 use zeron_engine::uploads::PurgedImages;
 
+use crate::checkpoints::{Reach, VmLooks};
 use crate::node::{Node, now_ms};
 use crate::store::{DocChatState, Store, ThreadLifecycle, ThreadRow, ThreadWorktree};
 
@@ -536,6 +545,12 @@ pub trait Host {
     fn is_warm_chat(&self, chat: &str) -> bool;
     /// Whether no turn runs in the engine now.
     fn engine_idle(&self) -> bool;
+    /// The threads that have an Isolated VM now. With no node running none has:
+    /// those kept in one are told from the node's folder either way
+    /// ([`VmLooks::look_sync`]).
+    fn live_vm_keys(&self) -> HashSet<String> {
+        HashSet::new()
+    }
     /// No node runs on the folder (`pill-node gc` with the node stopped,
     /// or a look beside one that answers no requests): there is no engine
     /// to ask what a chat would resume or to take a journal or doc through,
@@ -606,6 +621,9 @@ impl Host for NodeHost {
     }
     fn is_warm_chat(&self, chat: &str) -> bool {
         self.0.asks.warm.has_chat(chat)
+    }
+    fn live_vm_keys(&self) -> HashSet<String> {
+        self.0.shared.vm.live_keys()
     }
     fn engine_idle(&self) -> bool {
         !self.0.engine.any_active()
@@ -1967,7 +1985,7 @@ fn session_id(name: &str) -> bool {
 /// The folder `rel` under `base` (each part `/`-separated), only when every
 /// part of the way below `base` is a folder and none is a link: nothing is
 /// reached out of the node's folder through one.
-fn real_dir(base: &Path, rel: &str) -> Option<PathBuf> {
+pub(crate) fn real_dir(base: &Path, rel: &str) -> Option<PathBuf> {
     let mut at = base.to_path_buf();
     // The node's folder itself may be a link to where it is kept.
     if !at.metadata().ok()?.is_dir() {
@@ -2064,8 +2082,8 @@ struct Measured {
     linked: bool,
     /// A git repository is in it, at any depth: an entry named `.git` (a
     /// folder, a worktree's file or a link) or a folder named `*.git` (a
-    /// bare clone). With [`measure_dir`] stopping at one, the rest is not
-    /// measured.
+    /// bare clone); or a folder that cannot be read, which may hold one. With
+    /// [`measure_dir`] stopping at one, the rest is not measured.
     git: bool,
 }
 
@@ -2108,9 +2126,18 @@ fn measure_walk(path: &Path, stop_at_git: bool, links: bool) -> Measured {
             continue;
         }
         if meta.is_dir() {
-            let Ok(entries) = std::fs::read_dir(&at) else { continue };
-            for entry in entries.flatten() {
-                stack.push((entry.path(), depth + 1, in_overlay));
+            // One that cannot be read may hold a repository: never taken for
+            // empty.
+            let listed = std::fs::read_dir(&at).and_then(|entries| entries.collect::<std::io::Result<Vec<_>>>());
+            match listed {
+                Ok(entries) => stack.extend(entries.iter().map(|entry| (entry.path(), depth + 1, in_overlay))),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => {
+                    measured.git = true;
+                    if stop_at_git {
+                        return measured;
+                    }
+                }
             }
         } else {
             measured.bytes += meta.len();
@@ -2926,6 +2953,13 @@ fn worked_in_by_other(users: &HashMap<String, Vec<ThreadId>>, name: &str, thread
     users.get(name).is_some_and(|threads| threads.iter().any(|other| other != thread))
 }
 
+/// [`worked_in_by_other`] of `thread`'s own folder (`<data>/threads/<thread>`),
+/// as the store has the threads now.
+pub(crate) fn others_work_in(store: &Store, data: &Path, thread: &ThreadId) -> anyhow::Result<bool> {
+    let threads = data.join(THREADS_DIR);
+    Ok(store.thread_folders()?.iter().any(|(other, folder)| other != thread && threads_dir_of(&threads, folder).as_deref() == Some(thread.as_str())))
+}
+
 /// Take a thread's own folder away: renamed aside under the [`gate`] (so
 /// a turn that opens the thread again finds none and makes it anew), then
 /// removed. `still` is asked under the gate first. In a dry run, what
@@ -3084,6 +3118,12 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
     let users = folder_users(&host.data().join(THREADS_DIR), &rows);
     let Ok(entries) = std::fs::read_dir(&threads) else { return };
     let mut tally = TreeTally::default();
+    let mut looks = VmLooks::default();
+    // Those removed whose worktrees could not go with them.
+    let removed = host.store().deferred_worktree_removals().unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "which removed threads' worktrees wait to go could not be read: they go only where nothing in them is lost");
+        Vec::new()
+    });
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let Ok(thread) = ThreadId::parse(&name) else { continue };
@@ -3101,7 +3141,7 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
             Some((None, _)) => {
                 if !worked_in_by_other(&users, &name, &thread) {
                     let idle_at = idle_at.get(&thread).copied().unwrap_or(0);
-                    sweep_open_thread_dir(host, config, now, mode, &threads, &thread, &dir, idle_at, folders.get(&thread).copied(), &mut tally, swept);
+                    sweep_open_thread_dir(host, config, now, mode, &threads, &thread, &dir, idle_at, folders.get(&thread).copied(), &mut tally, &mut looks, swept);
                 }
                 continue;
             }
@@ -3117,7 +3157,19 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
             Some((Some(at), _)) => TreeOwner::Archived(at),
             _ => TreeOwner::Gone,
         };
-        reap_worktree(host, config, now, mode, &thread, &dir, owner, folders.get(&thread).copied(), &mut tally, swept);
+        let before = (swept.worktrees, tally.passed_over);
+        reap_worktree(host, config, now, mode, &thread, &dir, owner, folders.get(&thread).copied(), &mut tally, &mut looks, swept);
+        if owner == TreeOwner::Gone && removed.contains(&thread) {
+            // (Not one a dry run just counted, nor one git was not asked of for
+            // want of room in this round: it may take that with its branch.)
+            if (swept.worktrees, tally.passed_over) == before {
+                take_removed_worktree(host, mode, &thread, &dir, &mut looks, swept);
+            }
+            // While it is there, its folder does not go from around it.
+            if !dir.join("tree").symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound) {
+                continue;
+            }
+        }
         // Archived for less than its keep for a folder with files: only one
         // holding nothing but what the node makes again can go yet, and one
         // look at the folder says, without walking it.
@@ -3157,6 +3209,72 @@ fn sweep_thread_dirs(host: &impl Host, config: &Config, now: SystemTime, mode: S
         };
         take_dir(&threads, &dir, measured.bytes, mode, still, swept);
     }
+    if mode.apply() {
+        settle_removed_worktrees(host, &threads, &removed);
+    }
+}
+
+/// Of the `removed` threads whose worktrees waited to go, those whose worktree
+/// is gone by now, however it went, wait no more. One here again is not removed.
+fn settle_removed_worktrees(host: &impl Host, threads: &Path, removed: &[ThreadId]) {
+    let store = host.store();
+    for thread in removed {
+        let gone = threads.join(thread.as_str()).join("tree").symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound);
+        if gone
+            && matches!(store.thread(thread), Ok(None))
+            && let Err(err) = store.settle_deferred_worktree_removal(thread)
+        {
+            tracing::warn!(%thread, error = %err, "that a removed thread's worktree is gone could not be noted: it is looked for again");
+        }
+    }
+}
+
+/// The worktree (`<dir>/tree`) of a thread its member removed, which could not
+/// go with it ([`Store::defer_worktree_removal`]) and which git does not take
+/// either ([`reap_worktree`]): taken away whatever is in it, as the member asked,
+/// and with no git, once no Isolated VM writes in it and no other thread works
+/// there. Its repository, and the thread's branch in it, stay as they are.
+fn take_removed_worktree(host: &impl Host, mode: SweepMode, thread: &ThreadId, dir: &Path, looks: &mut VmLooks, swept: &mut Swept) {
+    let tree = dir.join("tree");
+    if tree.symlink_metadata().is_err() {
+        return;
+    }
+    let mut walled = || !look_at_vms(host, looks, &tree) || looks.thread_in_a_vm(thread) || looks.overlaps_sync(host.data(), &tree) != Reach::Safe;
+    let stays = || tracing::debug!(%thread, tree = %tree.display(), "a removed thread's worktree stays for now: an Isolated VM writes in it, or may");
+    if walled() {
+        return stays();
+    }
+    let bytes = measure(&tree).bytes;
+    if !mode.apply() {
+        swept.worktrees += 1;
+        swept.bytes += bytes;
+        return;
+    }
+    let lock = worktree_lock(thread);
+    let _worktree = lock.blocking_lock();
+    // As it is now, under the lock.
+    let here = {
+        let _gate = gate();
+        !matches!(host.store().thread(thread), Ok(None))
+    };
+    if here || others_work_in(host.store(), host.data(), thread).unwrap_or(true) || real_dir(host.data(), &format!("{THREADS_DIR}/{thread}")).is_none() {
+        return;
+    }
+    if walled() {
+        return stays();
+    }
+    match crate::git::remove_path(&tree) {
+        Ok(()) => {
+            tracing::info!(%thread, tree = %tree.display(), bytes, "a removed thread's worktree was taken, with no git run: its branch stays");
+            kept_worktrees().remove(&tree);
+            swept.worktrees += 1;
+            swept.bytes += bytes;
+        }
+        Err(why) => {
+            tracing::warn!(%thread, %why, "a removed thread's worktree could not be taken: the next sweep tries again");
+            swept.errors += 1;
+        }
+    }
 }
 
 /// Whether the open thread is still idle for `keep`, looked at again under
@@ -3186,7 +3304,7 @@ fn open_still_idle(host: &impl Host, thread: &ThreadId, keep: Duration, now: Sys
 /// Each is looked at again under the [`gate`] ([`open_still_idle`]); the
 /// thread's next turn makes again what went (`crate::drive::reopen_in`).
 #[allow(clippy::too_many_arguments)]
-fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, threads: &Path, thread: &ThreadId, dir: &Path, idle_at: i64, folder: Option<&str>, tally: &mut TreeTally, swept: &mut Swept) {
+fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, threads: &Path, thread: &ThreadId, dir: &Path, idle_at: i64, folder: Option<&str>, tally: &mut TreeTally, looks: &mut VmLooks, swept: &mut Swept) {
     let idle = millis_age(now, idle_at);
     // A thread followed now (its follower's word, not yet the store's).
     if host.followed(thread) {
@@ -3194,7 +3312,7 @@ fn sweep_open_thread_dir(host: &impl Host, config: &Config, now: SystemTime, mod
     }
     let tree_keep = config.open_worktree_keep;
     if !tree_keep.is_zero() && idle >= tree_keep {
-        reap_worktree(host, config, now, mode, thread, dir, TreeOwner::OpenIdle(tree_keep), folder, tally, swept);
+        reap_worktree(host, config, now, mode, thread, dir, TreeOwner::OpenIdle(tree_keep), folder, tally, looks, swept);
     }
     let dir_keep = config.open_empty_dir_keep;
     if dir_keep.is_zero() || idle < dir_keep || !recreatable_only(dir) {
@@ -3223,6 +3341,9 @@ const DRY_RUN_ASKS: usize = 64;
 struct TreeTally {
     taken: usize,
     asked: usize,
+    /// Those git was not asked of because the round took, or asked of, as many
+    /// as it may.
+    passed_over: usize,
 }
 
 impl TreeTally {
@@ -3306,6 +3427,62 @@ enum TreeOwner {
     OpenIdle(Duration),
 }
 
+/// Whether the thread kept in an Isolated VM as `key` has none that writes, now
+/// or before its next turn: archived, which ended its VM, with nothing under way
+/// or waiting ([`settled`]) nor draining, and not among those with one now
+/// (`live`, asked before). A turn that opens it again says so under the [`gate`]
+/// before it is given a VM. Never said with no node running, nor of a thread
+/// gone, nor where any of it cannot be read.
+fn vm_is_over(host: &impl Host, live: &HashSet<String>, key: &str) -> bool {
+    if host.offline() || live.contains(key) {
+        return false;
+    }
+    let Ok(thread) = ThreadId::parse(key) else { return false };
+    let store = host.store();
+    let _gate = gate();
+    matches!(store.archived_at(&thread), Ok(Some(_)))
+        && store.thread(&thread).is_ok_and(|row| row.is_some_and(|row| settled(host, &row)))
+        && store.draining_slots(&thread).is_ok_and(|slots| slots.is_empty())
+}
+
+/// Looks at where Isolated VMs write, as the threads stand now, for `place`:
+/// whether that could be told. Not under the [`gate`], which it takes.
+fn look_at_vms(host: &impl Host, looks: &mut VmLooks, place: &Path) -> bool {
+    let live = host.live_vm_keys();
+    looks.look_sync(host.data(), host.store(), &live, |key| vm_is_over(host, &live, key), place)
+}
+
+/// An Isolated VM writes where git would run, or may ([`outside_vms`]).
+struct Walled;
+
+/// Whether git may run for `thread`'s worktree at `tree`. Not where the thread,
+/// here or gone, is in an Isolated VM or under one, nor where one writes the
+/// worktree, its repository, the one it was made from as `stored`, the folder
+/// there it was made from, or the one noted beside it
+/// ([`crate::git::pinned_common`]); nor where any of that cannot be told, or a
+/// repository is not there to be, while a VM is. If so, the folder it was made
+/// from, for git to look at too ([`crate::git::ReapClaim::reopen_source`]): none
+/// where that is not there, which holds nothing back, so that git is not run in
+/// what is made there since.
+fn outside_vms(host: &impl Host, looks: &mut VmLooks, thread: &ThreadId, tree: &Path, stored: Option<&ThreadWorktree>) -> Result<Option<PathBuf>, Walled> {
+    let data = host.data();
+    if !look_at_vms(host, looks, tree) || looks.thread_in_a_vm(thread) {
+        return Err(Walled);
+    }
+    let mut places = vec![tree.to_path_buf()];
+    places.extend(stored.map(|stored| crate::sessions::expand(&stored.repo_root)));
+    places.extend(crate::git::pinned_common(tree).map_err(|_| Walled)?);
+    if places.iter().any(|place| looks.reach_sync(data, place) != Reach::Safe) {
+        return Err(Walled);
+    }
+    let Some(source) = stored.map(|stored| crate::sessions::expand(&stored.source)) else { return Ok(None) };
+    match looks.reach_sync(data, &source) {
+        Reach::Safe => Ok(Some(source)),
+        Reach::Missing => Ok(None),
+        Reach::Protected => Err(Walled),
+    }
+}
+
 /// A thread's worktree (`<dir>/tree`) taken, when it is the thread's own
 /// and its thread was archived for [`Config::worktree_keep`] (no thread
 /// here: untouched as long; an open one: idle, and nothing in the worktree
@@ -3317,16 +3494,20 @@ enum TreeOwner {
 /// Where to make it again from is noted for a thread here first. Its files
 /// are looked at before it is walked or git is run, and one kept for what
 /// is in it is not looked at again for a while ([`KEPT_WORKTREE_BACKOFF`])
-/// unless it changes. One taken (in a dry run: that would be, by the same
-/// looks, git's too) is counted in the round's `tally`, which says how many
-/// more may be.
+/// unless it changes. No git runs where an Isolated VM writes
+/// ([`outside_vms`]): such a one stays, uncounted, and is looked at again
+/// by the next sweep, for the VM may be gone by then. One taken (in a dry run:
+/// that would be, by the same looks, git's too) is counted in the round's
+/// `tally`, which says how many more may be, and counts those passed over for
+/// that.
 #[allow(clippy::too_many_arguments)]
-fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, thread: &ThreadId, dir: &Path, owner: TreeOwner, folder: Option<&str>, tally: &mut TreeTally, swept: &mut Swept) {
-    if !tally.may_take(config) {
-        return;
-    }
+fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: SweepMode, thread: &ThreadId, dir: &Path, owner: TreeOwner, folder: Option<&str>, tally: &mut TreeTally, looks: &mut VmLooks, swept: &mut Swept) {
     let tree = dir.join("tree");
     if !tree.symlink_metadata().is_ok_and(|meta| meta.is_dir()) || !tree.join(".git").symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return;
+    }
+    if !tally.may_take(config) {
+        tally.passed_over += 1;
         return;
     }
     if let TreeOwner::Archived(at) = owner
@@ -3347,16 +3528,25 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
             return;
         }
     };
-    let claim_of = |stored: &Option<ThreadWorktree>| crate::git::ReapClaim {
+    let claim_of = |stored: &Option<ThreadWorktree>, reopen_source: Option<PathBuf>| crate::git::ReapClaim {
         known_thread: known,
         folder_under_tree: subpath.is_some(),
         has_stored_worktree: stored.is_some(),
-        reopen_source: stored.as_ref().map(|stored| PathBuf::from(&stored.source)),
+        reopen_source,
     };
     // Its files first: no walk and no git for one that cannot be taken.
-    let Some(admin) = crate::git::reap_precheck(&tree, &branch, &claim_of(&stored)) else { return };
-    if kept_lately(&tree, &admin, now, mode) || !tally.may_ask(host, config, mode) {
+    let Some(admin) = crate::git::reap_precheck(&tree, &branch, &claim_of(&stored, None)) else { return };
+    if kept_lately(&tree, &admin, now, mode) {
         return;
+    }
+    if !tally.may_ask(host, config, mode) {
+        tally.passed_over += 1;
+        return;
+    }
+    let walled = || tracing::debug!(%thread, tree = %tree.display(), "a thread's worktree stays for now: an Isolated VM writes it or its repository, or may");
+    // Not walked for nothing (looked at in full before git is run).
+    if !look_at_vms(host, looks, &tree) || looks.thread_in_a_vm(thread) {
+        return walled();
     }
     let measured = measure_worktree(&tree);
     if measured.nested_git || measured.unremovable {
@@ -3389,9 +3579,10 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
         if !still() {
             return;
         }
+        let Ok(source) = outside_vms(host, looks, thread, &tree, stored.as_ref()) else { return walled() };
         tally.asked += 1;
         let mark = kept_mark(&tree, &admin, now, mode);
-        match crate::git::would_reap_managed_worktree(&tree, &branch, &claim_of(&stored)) {
+        match crate::git::would_reap_managed_worktree(&tree, &branch, &claim_of(&stored, source)) {
             Ok(true) => {
                 tally.taken += 1;
                 swept.worktrees += 1;
@@ -3420,7 +3611,8 @@ fn reap_worktree(host: &impl Host, config: &Config, now: SystemTime, mode: Sweep
             return;
         }
     };
-    let claim = claim_of(&stored);
+    let Ok(source) = outside_vms(host, looks, thread, &tree, stored.as_ref()) else { return walled() };
+    let claim = claim_of(&stored, source);
     let mark = kept_mark(&tree, &admin, now, mode);
     let before_remove = |repo_root: &Path, branch: Option<String>| -> Result<(), String> {
         if !known {
@@ -4053,32 +4245,41 @@ enum BusyChat {
 /// Remove the pictures of each chat of `wanted`, for the thread beside it,
 /// with one look through the engine's folder. Never those of a chat another
 /// thread here runs or ran in: at work or not, `thread` owes nothing of it
-/// any more, and they go with the other's. One that cannot be told apart from
-/// that, whose pictures could not all be removed, or that is still at work
-/// (`busy`) is noted as owed, for [`retry_owed_images`]. Under [`gate`].
+/// any more, and they go with the other's, which `thread` no longer holds
+/// back once it has left the chat ([`Store::leave_images_to_others`]). One
+/// that cannot be told apart from that, whose pictures could not all be
+/// removed, or that is still at work (`busy`) is noted as owed, for
+/// [`retry_owed_images`]. Under [`gate`].
 fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String)>, busy: BusyChat, swept: &mut Swept) {
     let store = host.store();
     let mut free: BTreeMap<String, Vec<ThreadId>> = BTreeMap::new();
     let mut at_work: BTreeSet<String> = BTreeSet::new();
-    let mut shared: Vec<(ThreadId, String)> = Vec::new();
     let mut owed: Vec<(ThreadId, String)> = Vec::new();
     for (thread, chat) in wanted {
         match store.other_thread_uses_chat(&thread, &chat) {
             Ok(false) => {
                 // Asked before they are taken: one done by then stores no more.
                 if host.busy(&chat) {
-                    tracing::info!(%thread, %chat, "a thread's chat is at work: its pictures go once it is not");
-                    if busy == BusyChat::Leave {
-                        owed.push((thread, chat));
-                        continue;
+                    match busy {
+                        BusyChat::Leave => {
+                            tracing::info!(%thread, %chat, "a thread's chat is at work: its pictures go once it is not");
+                            owed.push((thread, chat));
+                            continue;
+                        }
+                        BusyChat::Take => {
+                            tracing::info!(%thread, %chat, "a removed thread's chat is at work: its pictures go now, and any it stores yet once it is not");
+                            at_work.insert(chat.clone());
+                        }
                     }
-                    at_work.insert(chat.clone());
                 }
                 free.entry(chat).or_default().push(thread);
             }
             Ok(true) => {
                 tracing::info!(%thread, %chat, "another thread runs in a thread's chat: its pictures are left");
-                shared.push((thread, chat));
+                if let Err(err) = store.leave_images_to_others(&thread, &chat) {
+                    tracing::warn!(%thread, %chat, error = %err, "that a shared chat's pictures are not a thread's to take could not be noted");
+                    swept.errors += 1;
+                }
             }
             Err(err) => {
                 tracing::warn!(%thread, %chat, error = %err, "whether another thread runs in a chat could not be read: its pictures are left for now");
@@ -4100,15 +4301,6 @@ fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String)>, busy: BusyChat
                 tracing::warn!(%thread, %chat, error = %err, "a chat's pictures are gone, which could not be noted");
                 swept.errors += 1;
             }
-        }
-    }
-    // Only once all were looked at: a thread that owes a chat's pictures has
-    // no claim to them, but has one again as soon as it owes them no longer,
-    // which would keep them from another thread that owes them too.
-    for (thread, chat) in &shared {
-        if let Err(err) = store.images_purged(thread, chat) {
-            tracing::warn!(%thread, %chat, error = %err, "that a shared chat's pictures are not a thread's to take could not be noted");
-            swept.errors += 1;
         }
     }
     for (thread, chat) in &owed {
@@ -4269,21 +4461,15 @@ fn finish_removal(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow>, 
         // threads cannot be read it is kept too: no row names it once this
         // removal ends, so the sweep takes it later if no thread does.
         let worked_in = is_dir
-            && match store.thread_folders() {
-                Ok(rows) => {
-                    let root = host.data().join(THREADS_DIR);
-                    rows.iter().any(|(other, folder)| other != thread && threads_dir_of(&root, folder).as_deref() == Some(thread.as_str()))
-                }
-                Err(err) => {
-                    tracing::warn!(%thread, error = %err, "the other threads could not be read: a removed thread's folder is left for the sweep");
-                    swept.errors += 1;
-                    true
-                }
-            };
+            && others_work_in(store, host.data(), thread).unwrap_or_else(|err| {
+                tracing::warn!(%thread, error = %err, "the other threads could not be read: a removed thread's folder is left for the sweep");
+                swept.errors += 1;
+                true
+            });
         if is_dir && !worked_in {
             let measured = measure_dir(&dir);
             if measured.git {
-                tracing::info!(%thread, folder = %dir.display(), "a removed thread's folder holds a repository: kept");
+                tracing::info!(%thread, folder = %dir.display(), "a removed thread's folder holds a repository, or a folder that cannot be read: kept");
             } else {
                 take_dir(&threads, &dir, measured.bytes, SweepMode::Apply, || true, &mut swept);
             }

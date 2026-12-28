@@ -731,7 +731,7 @@ impl Cards {
         let cap = card.locked().then(|| self.cookie_key().map(|key| key.sign_cap(card.id.as_str(), &card.token, card.password_epoch, now))).flatten();
         let image = format!("{base}/og.png?v={}", card.version);
         let answer = match &card.payload {
-            CardPayload::Structured { template, title, subtitle, summary, data, accent } => {
+            CardPayload::Structured { template, title, subtitle, summary, data, accent, .. } => {
                 let structured = templates::Structured { template: *template, title, subtitle: subtitle.as_deref(), summary: summary.as_deref(), data, accent: accent.as_deref(), built_at_ms: card.updated_at };
                 match templates::render(&structured) {
                     Ok(rendered) => {
@@ -812,15 +812,15 @@ impl Cards {
         }
     }
 
-    /// An interactive card's action: only one the card declares, past the
-    /// cross-site check. What that refuses is refused before the rate is
+    /// A card's action, interactive or structured: only one the card
+    /// declares, past the cross-site check. What that refuses is refused before the rate is
     /// taken, so it never uses the card's up; every attempt after it
     /// counts, one that does not fit too. The schema check (one compile,
     /// one validation) runs off the runtime. One whose thread is archived is
     /// answered `409`, not taken and lost: the thread may be restored, so not
     /// `410`, which is for a link that is over.
     async fn action(&self, card: &Card, req: &CardRequest, now: Millis) -> CardResponse {
-        let CardPayload::InteractiveHtml { action_schema, actions, .. } = &card.payload else {
+        let Some((actions, action_schema)) = card.payload.actions() else {
             return json_answer(404, serde_json::json!({ "error": NO_ACTIONS }));
         };
         if card.locked() && !self.authorized(card, req, now) {
@@ -846,7 +846,7 @@ impl Cards {
         if let Err(why) = action_shape_ok(&payload, 0).and_then(|()| declared(&payload, actions, card.visibility)) {
             return json_answer(400, serde_json::json!({ "error": why }));
         }
-        let schema = action_schema.clone();
+        let schema = action_schema.cloned();
         let (fits, payload) = match self.blocking(move |_| (action_fits(&payload, schema.as_ref()), payload)).await {
             Ok(checked) => checked,
             Err(why) => {

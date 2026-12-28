@@ -11,6 +11,8 @@
 //   - iOS share extension and store declarations (A3, A4, A5): no responder-chain `openURL:`, a saved-or-not card, Safari
 //     pages through the preprocessing script, Pill offering the waiting share when it comes to the front; the
 //     relay's anonymous analytics in the privacy manifest; standard encryption only.
+//   - Android's half of GHSA-7h4g-wwcm-g79w, which Pill has no guard of its own for: the installed `@capacitor/android`
+//     sets no cookie for a frame while its cookie plugin is off, and gives camera and microphone to the app's origin only.
 //   - Android (A1, A12, B4): the advertising id stripped, the optional hardware features declared, R8 keep rules for
 //     the classes the manifest and Capacitor reach by name, and the build script's App Bundle and 16 KB checks.
 //   - Android's play and foss flavors: Firebase in play alone, no dependency list or Git commit in a build, the version a
@@ -24,7 +26,7 @@
 //     and that a build without the App Group on all four bundles is never uploaded or kept. Android's version
 //     overrides are read from the Gradle file.
 //
-// Swift is read with comments and string text blanked out (`swiftCode`), so a commented-out line never passes.
+// Swift is read with comments and string text blanked out (`swiftCode`), Kotlin and Java too (`kotlinCode`), so a commented-out line never passes.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -33,6 +35,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { kotlinCode } from "./kotlin-source.mjs";
 import { swiftCode } from "./swift-source.mjs";
 import { OTA_ROOTS } from "./sync-web.mjs";
 import { atsProblems } from "./transport-rules.mjs";
@@ -253,6 +256,37 @@ test("@capacitor/ios holds the fix for GHSA-7h4g-wwcm-g79w behind Pill's own gua
   assert.equal(problems.length, 7, problems.join("\n"));
 });
 
+/** What is wrong with the Android half of the same fix: empty when `setCookie`, which every frame can call, does nothing
+ *  while the cookie plugin is off, and an origin that is not the app's is denied before camera or microphone is asked for. */
+export function capacitorAndroidFixProblems({ cookies, chrome }) {
+  const problems = [];
+  const setCookie = bodyAfter(kotlinCode(cookies), /@JavascriptInterface\s+public\s+void\s+setCookie\s*\([^)]*\)/) ?? "";
+  if (!/^\s*if\s*\(\s*!\s*isEnabled\s*\(\s*\)\s*\)\s*\{\s*return\s*;\s*\}/.test(setCookie)) problems.push("setCookie does not ask isEnabled() first");
+  const asked = bodyAfter(kotlinCode(chrome), /\bvoid\s+onPermissionRequest\s*\([^)]*\)/) ?? "";
+  const check = asked.search(/\bif\s*\(\s*!\s*bridge\s*\.\s*isTrustedOrigin\s*\(\s*request\s*\.\s*getOrigin\s*\(\s*\)\s*\)\s*\)\s*\{\s*request\s*\.\s*deny\s*\(\s*\)\s*;\s*return\s*;\s*\}/);
+  const grant = asked.search(/\brequest\s*\.\s*grant\s*\(|\bpermissionLauncher\s*\.\s*launch\s*\(/);
+  if (check === -1) problems.push("onPermissionRequest does not deny an untrusted origin");
+  else if (grant === -1 || grant < check) problems.push("onPermissionRequest grants before it checks the origin");
+  return problems;
+}
+
+test("@capacitor/android holds its half of the fix for GHSA-7h4g-wwcm-g79w", () => {
+  const java = (path) => readFileSync(join(CAPACITOR_ANDROID, path), "utf8");
+  const now = { cookies: java("plugin/CapacitorCookies.java"), chrome: java("BridgeWebChromeClient.java") };
+  assert.deepEqual(capacitorAndroidFixProblems(now), []);
+  // The cookie plugin is off unless a config turns it on, and Pill's does not.
+  assert.match(now.cookies, /getPluginConfiguration\("CapacitorCookies"\);\s*return pluginConfig\.getBoolean\("enabled", false\);/);
+  assert.doesNotMatch(read("capacitor.config.ts"), /CapacitorCookies/);
+  // As 9.1.1 had them, and with the check left in a comment.
+  const old = {
+    cookies: "@JavascriptInterface\npublic void setCookie(String domain, String action) {\n    // if (!isEnabled()) { return; }\n    cookieManager.setCookie(domain, action);\n}",
+    chrome: "public void onPermissionRequest(final PermissionRequest request) {\n    if (!permissionList.isEmpty()) {\n        permissionLauncher.launch(permissions);\n    } else {\n        request.grant(request.getResources());\n    }\n}",
+  };
+  assert.deepEqual(capacitorAndroidFixProblems(old), ["setCookie does not ask isEnabled() first", "onPermissionRequest does not deny an untrusted origin"]);
+  const late = old.chrome.replace("public void onPermissionRequest(final PermissionRequest request) {", "$&\n    request.grant(all);\n    if (!bridge.isTrustedOrigin(request.getOrigin())) { request.deny(); return; }");
+  assert.deepEqual(capacitorAndroidFixProblems({ ...now, chrome: late }), ["onPermissionRequest grants before it checks the origin"]);
+});
+
 test("Capacitor's fold polyfill stays off in both apps", () => {
   // On (its default), it adds a JavaScript interface to every frame on Android and a script to every frame on iOS.
   const off = (config) => JSON.parse(config).displayFeatures?.polyfill === false;
@@ -268,13 +302,39 @@ test("Capacitor's fold polyfill stays off in both apps", () => {
   assert.match(readFileSync(join(CAPACITOR_ANDROID, "Bridge.java"), "utf8"), /if \(config\.isDisplayFeaturesPolyfillEnabled\(\)\) \{\s*installDisplayFeatures\(/);
 });
 
-test("Android puts the page's theme back on the bars after Capacitor's SystemBars dresses them on a configuration change", () => {
-  const changed = bodyAfter(swiftCode(read("android/app/src/main/java/dev/pill/app/MainActivity.kt")), /\boverride\s+fun\s+onConfigurationChanged\s*\([^)]*\)/);
-  const sup = changed.search(/\bsuper\s*\.\s*onConfigurationChanged\s*\(/);
-  const paint = changed.search(/\bwindow\s*\.\s*decorView\s*\.\s*post\s*\{\s*paintChrome\s*\(\s*this\s*,[^\n]*\bsavedAppearanceIsLight\s*\(\s*\)\s*\)\s*\}/);
-  assert.ok(sup !== -1 && paint > sup, "posted on the decor view, after super");
-  // SystemBars posts on that same view, inside super: tasks on one view run in the order they were posted.
+/** What is wrong with how MainActivity puts Pill's theme back on the bars after Capacitor's SystemBars: empty when both
+ *  repaints are posted after `super`, where SystemBars posts its own, and do nothing once the activity is going away. */
+export function chromeRepaintProblems(src) {
+  const code = kotlinCode(src);
+  const problems = [];
+  const after = (fn, sup, post, where) => {
+    const body = bodyAfter(code, fn) ?? "";
+    const from = body.search(sup);
+    if (from === -1 || body.search(post) < from) problems.push(`${where} does not post the repaint after super`);
+  };
+  after(/\boverride\s+fun\s+onCreate\s*\([^)]*\)/, /\bsuper\s*\.\s*onCreate\s*\(/, /\bHandler\s*\(\s*Looper\s*\.\s*getMainLooper\s*\(\s*\)\s*\)\s*\.\s*post\s*\{\s*repaintChrome\s*\(\s*\)\s*\}/, "onCreate");
+  after(/\boverride\s+fun\s+onConfigurationChanged\s*\([^)]*\)/, /\bsuper\s*\.\s*onConfigurationChanged\s*\(/, /\bwindow\s*\.\s*decorView\s*\.\s*post\s*\{\s*repaintChrome\s*\(\s*\)\s*\}/, "onConfigurationChanged");
+  const repaint = bodyAfter(code, /\bfun\s+repaintChrome\s*\(\s*\)/) ?? "";
+  if (!/^\s*if\s*\(\s*isDestroyed\s*\|\|\s*isFinishing\s*\)\s*return\b/.test(repaint)) problems.push("repaintChrome paints an activity that is going away");
+  if (!/\bpaintChrome\s*\(\s*this\s*,[^\n]*\bsavedAppearanceIsLight\s*\(\s*\)\s*\)/.test(repaint)) problems.push("repaintChrome does not paint the theme kept");
+  return problems;
+}
+
+test("Android puts Pill's theme back on the bars after Capacitor's SystemBars dresses them, at launch and on a configuration change", () => {
+  const src = read("android/app/src/main/java/dev/pill/app/MainActivity.kt");
+  assert.deepEqual(chromeRepaintProblems(src), []);
+  const without = (line) => {
+    assert.ok(src.includes(line), line);
+    return chromeRepaintProblems(src.replace(line, `// ${line}`));
+  };
+  assert.deepEqual(without("Handler(Looper.getMainLooper()).post { repaintChrome() }"), ["onCreate does not post the repaint after super"]);
+  assert.deepEqual(without("window.decorView.post { repaintChrome() }"), ["onConfigurationChanged does not post the repaint after super"]);
+  assert.deepEqual(without("if (isDestroyed || isFinishing) return"), ["repaintChrome paints an activity that is going away"]);
+  // SystemBars posts inside super each time, on the main looper as it loads and on the decor view after a change: tasks
+  // posted in one place run in the order they were posted.
   const bars = readFileSync(join(CAPACITOR_ANDROID, "plugin/SystemBars.java"), "utf8");
+  assert.match(bodyAfter(bars, /\bvoid initSystemBars\(\)/), /getBridge\(\)\.executeOnMainThread\(\(\) -> \{\s*setStyle\(/);
+  assert.match(readFileSync(join(CAPACITOR_ANDROID, "Bridge.java"), "utf8"), /void executeOnMainThread\(Runnable runnable\) \{\s*Handler mainHandler = new Handler\(context\.getMainLooper\(\)\);\s*mainHandler\.post\(runnable\);/);
   assert.match(bars, /void handleOnConfigurationChanged\(Configuration newConfig\) \{\s*super\.handleOnConfigurationChanged\(newConfig\);\s*getActivity\(\)\s*\.getWindow\(\)\s*\.getDecorView\(\)\s*\.post\(\(\) -> \{\s*setStyle\(/);
 });
 

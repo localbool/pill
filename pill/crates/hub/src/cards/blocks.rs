@@ -45,6 +45,11 @@ pub const CHOICES_MOST: usize = 12;
 /// rounding the parts leaves (33 three times, of 100). The app draws each
 /// share of the sum, so past this it would draw a wrong one.
 const TOTAL_OFF_MOST: f64 = 0.01;
+/// What adding the parts up as floats leaves on top, of the total: 0.33 three
+/// times is a hair more than 0.01 off 1, where 33 three times is 1 off 100.
+const TOTAL_FLOAT_OFF: f64 = 1e-9;
+/// What a press on a `choice` with no `action` of its own is sent as.
+const CHOOSE: &str = "choose";
 /// The fewest points that make a line.
 const LINE_LEAST: usize = 2;
 /// The most characters [`words`] says of a card.
@@ -87,6 +92,28 @@ pub fn check(data: &Value) -> Result<(), String> {
     }
     over("blocks", blocks.len(), BLOCKS_MOST)?;
     blocks.iter().enumerate().try_for_each(|(at, block)| check_one(block).map_err(|(kind, why)| format!("`blocks[{at}]`{}: {why}", kind.map(|kind| format!(" ({kind})")).unwrap_or_default())))
+}
+
+/// Whether each `choice` of a card's `data` is pressed by a name among the
+/// `actions` it declares: another's every press would be refused, long after
+/// the card was made. With none declared there is nothing to hold it to. Of
+/// `data` that [`check`] took.
+pub fn presses_declared(data: &Value, actions: &[String]) -> Result<(), String> {
+    if actions.is_empty() {
+        return Ok(());
+    }
+    for (at, block) in data.get("blocks").and_then(Value::as_array).into_iter().flatten().enumerate() {
+        if block.get("type").and_then(Value::as_str) != Some("choice") {
+            continue;
+        }
+        match block.get("action").and_then(Value::as_str) {
+            Some(name) if actions.iter().any(|one| one == name) => {}
+            Some(name) => return Err(format!("`blocks[{at}]` (choice): its `action` is `{name}`, which `actions` does not declare: add it there")),
+            None if actions.iter().any(|one| one == CHOOSE) => {}
+            None => return Err(format!("`blocks[{at}]` (choice): give it an `action`, one of `actions`: with none it sends `{CHOOSE}`, which `actions` does not declare")),
+        }
+    }
+    Ok(())
 }
 
 /// One block; its error says its kind too, where it has one.
@@ -300,11 +327,16 @@ fn parts(b: &Part) -> Result<(), String> {
         sum += value;
         Ok(())
     })?;
+    // Each is a number, but their sum may be past the largest there is, and a
+    // share of it is none.
+    if !sum.is_finite() {
+        return Err("`items` add up to more than a number holds: give them in a larger unit".into());
+    }
     if sum <= 0.0 {
         return Err("`items` needs a value above 0: there is nothing to split".into());
     }
     match total {
-        Some(total) if (total - sum).abs() > total * TOTAL_OFF_MOST => {
+        Some(total) if (total - sum).abs() > total * (TOTAL_OFF_MOST + TOTAL_FLOAT_OFF) => {
             let mend = if total > sum { "add a part for the rest" } else { "correct it" };
             let told = |v: f64| money(v, None, (v.fract() == 0.0).then_some(0));
             Err(format!("`total` is {}, but the parts come to {}: {mend}, or leave `total` out", told(total), told(sum)))
@@ -378,7 +410,8 @@ fn route(b: &Part) -> Result<(), String> {
 fn choice(b: &Part) -> Result<(), String> {
     b.only(&["type", "options", "action", "picked"])?;
     if let Some(action) = b.get("action") {
-        // A press goes by this name (wave V3): held as a mini-app's are.
+        // A press goes by this name: held as a mini-app's are, and to the
+        // card's own `actions` by [`presses_declared`].
         let Value::String(action) = action else { return Err("`action` must be a name".into()) };
         super::schema::names_ok(std::slice::from_ref(action)).map_err(|_| format!("`action` must be a name of 1 to {} of `[A-Za-z0-9._-]`", super::schema::ACTION_NAME_MOST))?;
     }
@@ -653,7 +686,7 @@ const KINDS_SAY: [(&str, &str); 10] = [
     ("steps", "Timeline: steps {when,text,note,state done|now}"),
     ("items", "List; checklist with done: items {text,done,value,note}"),
     ("route", "Trip: from, to {code,name,time,note}, done 0-1, via"),
-    ("choice", "Poll: options {id,label,votes,note}, picked"),
+    ("choice", "Poll: options {id,label,votes,note}, picked, action"),
     ("text", "One short line: text"),
 ];
 
@@ -808,17 +841,41 @@ mod tests {
     #[test]
     fn a_total_is_what_its_parts_come_to() {
         let of = |total: Value, values: &[f64]| check(&json!({ "blocks": [{ "type": "parts", "total": total, "items": values.iter().map(|value| json!({ "label": "a", "value": value })).collect::<Vec<_>>() }] }));
-        for (total, values) in [(json!(null), &[1.0][..]), (json!(0.3), &[0.1, 0.2][..]), (json!(100), &[33.3; 3][..]), (json!(100), &[33.0; 3][..]), (json!(100), &[33.0, 34.0, 34.0][..])] {
+        for (total, values) in [(json!(null), &[1.0][..]), (json!(0.3), &[0.1, 0.2][..]), (json!(100), &[33.3; 3][..]), (json!(100), &[33.0; 3][..]), (json!(1), &[0.33; 3][..]), (json!(0.01), &[0.0033; 3][..]), (json!(1e300), &[3.3e299; 3][..]), (json!(100), &[33.0, 34.0, 34.0][..])] {
             of(total.clone(), values).unwrap_or_else(|why| panic!("{total} of {values:?}: {why}"));
         }
         assert_eq!(of(json!(512), &[120.5]).unwrap_err(), "`blocks[0]` (parts): `total` is 512, but the parts come to 120.50: add a part for the rest, or leave `total` out");
         assert_eq!(of(json!(100), &[80.0, 40.0]).unwrap_err(), "`blocks[0]` (parts): `total` is 100, but the parts come to 120: correct it, or leave `total` out");
-        for (total, values) in [(100, &[33.0, 65.0][..]), (100, &[34.0; 3][..]), (2, &[1.0][..])] {
+        for (total, values) in [(100, &[33.0, 65.0][..]), (100, &[34.0; 3][..]), (2, &[1.0][..]), (1, &[0.3299; 3][..])] {
             assert!(of(json!(total), values).is_err(), "{total} of {values:?}");
         }
+        // Past the largest number there is, whatever total is given.
+        for total in [json!(null), json!(1), json!(1e308)] {
+            assert_eq!(of(total, &[1e308; 2]).unwrap_err(), "`blocks[0]` (parts): `items` add up to more than a number holds: give them in a larger unit");
+        }
+        of(json!(null), &[1e308, 1.0]).unwrap();
         for total in [json!(0), json!(-5), json!(-0.0)] {
             assert!(of(total, &[1.0]).unwrap_err().contains("`total` must be above 0"));
         }
+    }
+
+    /// A choice is held to the actions its card declares, by the name its
+    /// press goes by; nothing else on the card is.
+    #[test]
+    fn a_choice_is_pressed_by_an_action_its_card_declares() {
+        let options = json!([{ "label": "Yes" }, { "label": "No" }]);
+        let named = json!({ "blocks": [{ "type": "items", "items": [{ "text": "Milk", "done": false }] }, { "type": "choice", "action": "vote", "options": options }] });
+        let bare = json!({ "blocks": [{ "type": "choice", "action": null, "options": options }] });
+        let of = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<Vec<_>>();
+        for data in [&named, &bare] {
+            check(data).unwrap();
+            presses_declared(data, &[]).unwrap();
+        }
+        presses_declared(&named, &of(&["check", "vote"])).unwrap();
+        presses_declared(&bare, &of(&["choose"])).unwrap();
+        assert_eq!(presses_declared(&named, &of(&["check"])).unwrap_err(), "`blocks[1]` (choice): its `action` is `vote`, which `actions` does not declare: add it there");
+        assert_eq!(presses_declared(&bare, &of(&["vote"])).unwrap_err(), "`blocks[0]` (choice): give it an `action`, one of `actions`: with none it sends `choose`, which `actions` does not declare");
+        presses_declared(&json!({ "blocks": [{ "type": "text", "text": "A" }] }), &of(&["vote"])).unwrap();
     }
 
     #[test]

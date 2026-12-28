@@ -36,6 +36,24 @@ pub enum Since {
     TooFar,
 }
 
+/// The revisions a rollback of the record left dead: those after `restored`
+/// and before `floor`. Each was given to a change the record no longer has,
+/// or may have been, and is given to none again: a client that has one holds
+/// rows of a record that is gone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RevGap {
+    /// The last revision the record kept: as good as ever.
+    pub restored: Revision,
+    /// Where the record went on from: a client may well be at it.
+    pub floor: Revision,
+}
+
+impl RevGap {
+    pub fn contains(self, rev: Revision) -> bool {
+        rev > self.restored && rev < self.floor
+    }
+}
+
 /// The rows of the record that clients hold.
 ///
 /// Each call is one read of one state of the record: every row it returns
@@ -62,6 +80,13 @@ pub trait Rows: Send + Sync + 'static {
     /// The workspace revision. The receiver changes each time a commit
     /// moves it.
     fn follow(&self) -> watch::Receiver<Revision>;
+
+    /// The revisions rollbacks of the record left dead, as they are when the
+    /// feed starts: none is added while it runs. A record never rolled back
+    /// has none.
+    fn rev_gaps(&self) -> Fut<'_, Result<Vec<RevGap>, String>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 
     /// The items of a project that are no longer owed and changed after
     /// `since`. Asked for on demand; no client always holds them.

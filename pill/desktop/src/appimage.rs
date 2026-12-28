@@ -51,7 +51,7 @@ use tauri::{AppHandle, Manager, Runtime, Url, WebviewWindow};
 
 use crate::i18n::{self, DesktopLocale, T};
 use crate::notify::MAIN;
-use crate::update::{self, Held, UpdaterService, BUSY};
+use crate::update::{self, Held, ThisProcess, UpdaterService, BUSY};
 
 /// The menu entry's name: the bundle's identifier (`tauri.conf.json`).
 const ENTRY: &str = "dev.pill.app.desktop";
@@ -1355,13 +1355,12 @@ impl AppImageService {
     /// Has the desktop read its menu again, where it has the program for it:
     /// most see the new entry by themselves.
     fn refresh_menu(&self) {
-        self.refresh_menu_as(std::env::vars_os(), std::env::current_exe().ok().as_deref());
+        self.refresh_menu_as(&ThisProcess::now());
     }
 
-    /// [`Self::refresh_menu`], by the program the `PATH` of `vars` has
-    /// for this one (`exe`).
-    fn refresh_menu_as(&self, vars: impl IntoIterator<Item = (OsString, OsString)>, exe: Option<&Path>) {
-        let Some(mut command) = crate::files_native::desktop_program("update-desktop-database", vars, exe) else { return };
+    /// [`Self::refresh_menu`], by the program the `PATH` of `this` has.
+    fn refresh_menu_as(&self, this: &ThisProcess) {
+        let Some(mut command) = crate::files_native::desktop_program("update-desktop-database", this) else { return };
         let _ = command.arg(self.places.applications()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     }
 
@@ -1424,7 +1423,7 @@ impl AppImageService {
         });
         command.arg(swap_tries.to_string());
         command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        update::leave_mount(&mut command, &self.places.canonical, std::env::vars_os(), std::env::current_exe().ok().as_deref());
+        update::leave_mount(&mut command, &self.places.canonical, &ThisProcess::now());
         // Not ended with this one, by a Ctrl-C where Pill was started from a terminal.
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         command

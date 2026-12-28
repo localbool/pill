@@ -3024,6 +3024,7 @@ An MCP server's trigger calls one of its tools every `poll_interval_secs`:
 | `empty_text_match` | | Up to 8 texts (128 bytes each). An answer that is no JSON and holds one means nothing was found. |
 | `error_text_match` | | Up to 8 texts. An answer that is no JSON and holds one means the tool failed. Looked for first. |
 | `error_field` | | A dotted path in the tool's JSON that is there only when it failed. A flag works too (`truncated`): `true` is a failure, said by the field's name. |
+| `text_format` | `json` | What the tool's text answers are written in. `indented`: laid out as YAML is, with texts unquoted; for a `remote_mcp` only, since a machine on an older Pill reads JSON alone. JSON is read whichever it is. |
 
 It takes no `command_args` or `empty_exit`, and none of these fields is taken
 by the other kinds. `items_path`, `order`, `cursor_field`, `dedupe_key`,
@@ -3052,7 +3053,9 @@ in an argument's name:
 - Within a longer text (`"after:{cursor}"`) it is put in as text. A `string`
   parameter used so needs a `pattern`: the tool may read that text as a query.
 - A value whose parameter is not set, or that reads `{cursor}` on a first poll,
-  is left out with its name. One text never fills both.
+  is left out with its name. One text never fills both. An object left with
+  nothing in it for that goes too (`"assignee": { "$is": "{param:assignee}" }`);
+  one you write empty, and a list, stay.
 - Values are put into the JSON itself, never pasted into its text, so none can
   add an argument, close a string or change a type. They are held to `type`,
   `pattern` and `max_len` as any parameter; there are no flags, so an `integer`
@@ -3065,13 +3068,24 @@ interval that a busy hour does not outrun, since what falls between is missed.
 
 **Reading the answer.** JSON is read from `structuredContent`, else from the
 first text in `content` that is JSON, or is JSON after a first blank line (a
-server that heads its answer with the request it made). Then:
+server that heads its answer with the request it made). With
+`text_format: "indented"`, only the first text in `content` is read, as JSON
+whole or as objects and lists laid out as in YAML: one field a line, a list's
+items each under a `-`, a text of several lines under a `|` (or `|2`, which says
+how much further in it is). A text is taken as it stands, quotes, colons and all
+(`title: Fix: the login`), so a real YAML document may not read. `null`, `true`,
+`false`, whole numbers, `[]` and `{}` are what they say, even where someone wrote
+one as a title. A line that fits nowhere makes the whole answer a failure. Then:
 
 - `isError: true` is always a failure. So are an empty answer, and words that
   neither list names. A failure moves no cursor and changes no baseline.
 - The two text lists read only an answer with no JSON in it (and what stands
   before the blank line), never the JSON: a message someone wrote may say
-  "An error occurred".
+  "An error occurred". For the same reason, an `indented` answer of several
+  lines that does not read is a failure whatever it says.
+- An `indented` answer of plain fields alone that names an error
+  (`Error: Unauthorized`) or a `Retry-After` is a failure or a wait, with no
+  `error_field` needed.
 - An answer that says it is rate limited, and a `429`, make the trigger wait,
   as long as `Retry-After` says where it does.
 - What the server says is scrubbed of the profile's secrets before it is read,

@@ -264,8 +264,9 @@ impl Runner {
         if !status.success() {
             let code = status.code().map(|code| format!("exited with {code}")).unwrap_or_else(|| "was stopped by a signal".to_owned());
             let said = redactor.redact(&String::from_utf8_lossy(&err));
-            let line = said.lines().map(str::trim).find(|line| line.chars().any(char::is_alphanumeric));
-            let reason = match line {
+            // Past a telemetry notice, its escapes out: what an escape split
+            // in it is redacted once more as it is said ([`Runner::run`]).
+            let reason = match crate::connections::first_line(&said, "") {
                 Some(line) => format!("the reader's {} {code}: {line}", order.call.as_str()),
                 None => format!("the reader's {} {code}", order.call.as_str()),
             };
@@ -556,6 +557,23 @@ mod tests {
         let frame = runner(tmp.path()).run(&order(ReaderCall::Health, "#!/bin/sh\necho 'disk full' >&2\nexit 2\n")).await;
         assert_eq!(frame.outcome, ConnectionCheckOutcome::Failing);
         assert!(frame.reason.unwrap().contains("disk full"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_says_why_past_a_telemetry_notice_and_no_secret_an_escape_split() {
+        if !holds() {
+            return;
+        }
+        let tmp = scratch();
+        let script = "#!/bin/sh\nprintf 'Acme collects anonymous telemetry.\\nLearn more: https://acme.example.com/telemetry\\n\\033[31mError:\\033[0m bad key tok-\\033[1m12345\\n' >&2\nexit 1\n";
+        let mut health = order(ReaderCall::Health, script);
+        health.secret = Some("tok-12345".into());
+        let frame = runner(tmp.path()).run(&health).await;
+        assert_eq!(frame.outcome, ConnectionCheckOutcome::Failing);
+        assert_eq!(frame.reason.as_deref(), Some("the reader's health exited with 1: Error: bad key [REDACTED]"));
+        // A notice alone is still said.
+        let frame = runner(tmp.path()).run(&order(ReaderCall::Health, "#!/bin/sh\necho 'Acme collects anonymous telemetry.' >&2\nexit 1\n")).await;
+        assert!(frame.reason.unwrap().ends_with(": Acme collects anonymous telemetry."));
     }
 
     #[tokio::test]

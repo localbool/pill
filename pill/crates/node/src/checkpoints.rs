@@ -41,6 +41,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -50,11 +51,11 @@ use tokio::io::AsyncWriteExt as _;
 
 use crate::connections::Ends;
 use crate::entries::MergeState;
-use crate::fs_probe::{normalize, Probes, MAX_HELD};
+use crate::fs_probe::{normalize, ProbeTimedOut, Probes, MAX_HELD};
 use crate::git::{find, in_checkout, last_words, split_patch, C_LOCALE};
 use crate::node::Node;
 use crate::sessions::expand;
-use crate::store::{DeferredSweep, ThreadLine, ThreadRow};
+use crate::store::{DeferredSweep, Store, ThreadLine, ThreadRow};
 
 /// How long a checkpoint may take, all its git commands together (and a
 /// turn's `pre`, waiting for the last turn's `post` included).
@@ -2223,9 +2224,20 @@ pub(crate) async fn a_vm_writes_in(node: &Node, place: &Path) -> bool {
     !looks.look(node, place).await || looks.told(node, place, overlaps).await == Reach::Protected
 }
 
+/// [`a_vm_writes_in`], of the Isolated VMs of other threads than `excluding`:
+/// for one whose own is known to be ended. One above it counts as any other.
+pub(crate) async fn a_vm_writes_in_other(node: &Node, place: &Path, excluding: &ThreadId) -> bool {
+    let mut looks = VmLooks::default();
+    if !looks.look(node, place).await {
+        return true;
+    }
+    looks.kept.remove(excluding);
+    looks.told(node, place, overlaps).await == Reach::Protected
+}
+
 /// How a place stands to the folders Isolated VMs write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reach {
+pub(crate) enum Reach {
     /// None writes it, or the repository it is in.
     Safe,
     /// One does, or that cannot be told: no git runs there.
@@ -2237,9 +2249,11 @@ enum Reach {
 
 /// Where the Isolated VMs write, looked at anew for each place git is to run
 /// in: a thread may come to run in one between two. What has not changed since
-/// the last look is not read again, so one of these serves a whole sweep.
+/// the last look is not read again, so one of these serves a whole sweep: a
+/// task's ([`VmLooks::reach`]), or, off Tokio, the retention sweep's
+/// ([`VmLooks::look_sync`]).
 #[derive(Default)]
-struct VmLooks {
+pub(crate) struct VmLooks {
     /// The threads as last read, and the store's version then
     /// ([`crate::store::Store::walks_version`]).
     threads: Arc<Vec<ThreadLine>>,
@@ -2248,6 +2262,9 @@ struct VmLooks {
     here: Arc<HashSet<String>>,
     /// Those [`in_a_vm`] at the last look.
     kept: HashSet<ThreadId>,
+    /// The ids of all that run in an Isolated VM themselves, here or not, at the
+    /// last look: none where that was not [`VmLooks::look_sync`]'s, or failed.
+    direct: Option<HashSet<String>>,
     /// The folders of those, as named, and where they really are, where all of
     /// them were there: one that was not may be made since, elsewhere by a link.
     really: Option<(BTreeSet<PathBuf>, Arc<Vec<PathBuf>>)>,
@@ -2260,6 +2277,8 @@ struct VmLooks {
 enum Untold {
     /// The threads could not be read.
     Threads,
+    /// Which of them are kept in one.
+    Kept,
     /// Where the folder of a thread in one really is.
     Folder,
     /// A look at the disk was held, refused or lost.
@@ -2280,32 +2299,55 @@ impl VmLooks {
     }
 
     /// Looks at the threads, and at which of them are [`in_a_vm`], as they stand
-    /// now, for `place`. False where the store does not say.
+    /// now, for `place`. False where the store does not say, or which are kept in
+    /// one does not read.
     async fn look(&mut self, node: &Node, place: &Path) -> bool {
-        let (shared, threads, version) = (node.shared.clone(), self.threads.clone(), self.version);
-        let looked = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
-            // Before the threads are: one written between is read again next time.
-            let now = shared.store.walks_version()?;
-            let threads = if now.is_some() && now == version { threads } else { Arc::new(shared.store.thread_folders_and_parents()?) };
-            let kept = shared.isolated_among(&threads);
-            Ok((now, threads, kept))
+        let (shared, before) = (node.shared.clone(), (self.version, self.threads.clone()));
+        let looked = tokio::task::spawn_blocking(move || {
+            let (version, threads) = threads_now(&shared.store, before)?;
+            let kept = shared.isolated_among(&threads).map_err(kept_untold)?;
+            Ok((version, threads, kept))
         });
-        let (version, threads, kept) = match looked.await {
-            Ok(Ok(looked)) => looked,
-            Ok(Err(err)) => {
-                self.untold(Untold::Threads, place, &format!("the threads could not be read: {err:#}"));
-                return false;
-            }
-            Err(err) => {
-                self.untold(Untold::Threads, place, &format!("the threads could not be read: {err}"));
+        let looked = looked.await.unwrap_or_else(|err| Err((Untold::Threads, format!("the threads could not be read: {err}"))));
+        self.looked(place, looked.map(|(version, threads, kept)| (version, threads, kept, None)))
+    }
+
+    /// [`VmLooks::look`] off Tokio, and with no node running: of the threads in
+    /// `store`, those kept in an Isolated VM on the node whose folder is `data`,
+    /// but for those whose VM `is_over` says will write no more, and those of
+    /// `live_vms`, which have one now.
+    pub(crate) fn look_sync(&mut self, data: &Path, store: &Store, live_vms: &HashSet<String>, is_over: impl Fn(&str) -> bool, place: &Path) -> bool {
+        let looked = threads_now(store, (self.version, self.threads.clone())).and_then(|(version, threads)| {
+            let mut direct = crate::vm::isolated_keys_at(data).map_err(kept_untold)?;
+            direct.retain(|key| !is_over(key));
+            direct.extend(live_vms.iter().cloned());
+            let kept = crate::node::isolated_among_with(&threads, &direct);
+            Ok((version, threads, kept, Some(direct)))
+        });
+        self.looked(place, looked)
+    }
+
+    /// Keeps what a look at the threads found; whether it told.
+    fn looked(&mut self, place: &Path, looked: Result<Looked, (Untold, String)>) -> bool {
+        self.direct = None;
+        let (version, threads, kept, direct) = match looked {
+            Ok(looked) => looked,
+            Err((what, why)) => {
+                self.untold(what, place, &why);
                 return false;
             }
         };
         if !Arc::ptr_eq(&threads, &self.threads) {
             self.here = Arc::new(threads.iter().map(|line| line.thread.as_str().to_owned()).collect());
         }
-        (self.version, self.threads, self.kept) = (version, threads, kept);
+        (self.version, self.threads, self.kept, self.direct) = (version, threads, kept, direct);
         true
+    }
+
+    /// Whether `thread`, here or gone from here, was [`in_a_vm`] at the last
+    /// [`VmLooks::look_sync`]; it was where that did not tell.
+    pub(crate) fn thread_in_a_vm(&self, thread: &ThreadId) -> bool {
+        self.direct.as_ref().is_none_or(|direct| direct.contains(thread.as_str())) || self.kept.contains(thread)
     }
 
     /// Whether `thread` is here and not [`in_a_vm`], at the last look.
@@ -2316,40 +2358,96 @@ impl VmLooks {
     /// What `tell` ([`leads_into`], [`overlaps`]) says of `place` and where the
     /// threads [`in_a_vm`] at the last look write.
     async fn told(&mut self, node: &Node, place: &Path, tell: fn(&Path, &[PathBuf]) -> Reach) -> Reach {
-        let named: BTreeSet<PathBuf> = self.threads.iter().filter(|line| !line.folder.trim().is_empty() && self.kept.contains(&line.thread)).map(|line| expand(&line.folder)).collect();
+        let named = self.named();
         if named.is_empty() {
             return Reach::Safe;
         }
-        let folders = match &self.really {
-            Some((of, really)) if *of == named => really.clone(),
-            _ => {
-                // One look for all of them, under the node's own folder: where
-                // one is held, the next place finds it given up on and waits no
-                // more.
+        let folders = match self.really_known(&named) {
+            Some(folders) => folders,
+            None => {
                 let at: Vec<PathBuf> = named.iter().cloned().collect();
-                let (really, all_there) = match vm_looks().probe_async(&node.shared.config.data, VM_LOOK_WAIT, move || really_at(&at)).await {
-                    Ok(Ok((really, all_there))) => (Arc::new(really), all_there),
-                    Ok(Err((folder, err))) => {
-                        self.untold(Untold::Folder, place, &format!("where the folder {} that one writes really is: {err}", folder.display()));
-                        return Reach::Protected;
-                    }
-                    Err(held) => {
-                        self.untold(Untold::Held, place, &held.to_string());
-                        return Reach::Protected;
-                    }
-                };
-                self.really = all_there.then(|| (named, really.clone()));
-                really
+                let found = vm_looks().probe_async(&node.shared.config.data, VM_LOOK_WAIT, move || really_at(&at)).await;
+                let Some(folders) = self.really_found(place, named, found) else { return Reach::Protected };
+                folders
             }
         };
         let at = place.to_path_buf();
-        match vm_looks().probe_async(place, VM_LOOK_WAIT, move || tell(&at, &folders)).await {
-            Ok(reach) => reach,
+        let found = vm_looks().probe_async(place, VM_LOOK_WAIT, move || tell(&at, &folders)).await;
+        self.reached(place, found)
+    }
+
+    /// [`VmLooks::told`] off Tokio, for the node whose folder is `data`: every
+    /// place is a VM's where the last [`VmLooks::look_sync`] did not tell.
+    fn told_sync(&mut self, data: &Path, place: &Path, tell: fn(&Path, &[PathBuf]) -> Reach) -> Reach {
+        if self.direct.is_none() {
+            return Reach::Protected;
+        }
+        let named = self.named();
+        if named.is_empty() {
+            return Reach::Safe;
+        }
+        let folders = match self.really_known(&named) {
+            Some(folders) => folders,
+            None => {
+                let at: Vec<PathBuf> = named.iter().cloned().collect();
+                let found = vm_looks().probe(data, VM_LOOK_WAIT, move || really_at(&at));
+                let Some(folders) = self.really_found(place, named, found) else { return Reach::Protected };
+                folders
+            }
+        };
+        let at = place.to_path_buf();
+        let found = vm_looks().probe(place, VM_LOOK_WAIT, move || tell(&at, &folders));
+        self.reached(place, found)
+    }
+
+    /// How `place`, or the repository it is in, stands to the Isolated VMs
+    /// ([`leads_into`]), as the threads stood at the last [`VmLooks::look_sync`].
+    pub(crate) fn reach_sync(&mut self, data: &Path, place: &Path) -> Reach {
+        self.told_sync(data, place, leads_into)
+    }
+
+    /// How the folder `place` itself stands to them ([`overlaps`]), likewise.
+    pub(crate) fn overlaps_sync(&mut self, data: &Path, place: &Path) -> Reach {
+        self.told_sync(data, place, overlaps)
+    }
+
+    /// The folders of the threads [`in_a_vm`] at the last look, as named.
+    fn named(&self) -> BTreeSet<PathBuf> {
+        self.threads.iter().filter(|line| !line.folder.trim().is_empty() && self.kept.contains(&line.thread)).map(|line| expand(&line.folder)).collect()
+    }
+
+    /// Where `named` really are, where a look before found all of them there.
+    fn really_known(&self, named: &BTreeSet<PathBuf>) -> Option<Arc<Vec<PathBuf>>> {
+        self.really.as_ref().filter(|(of, _)| of == named).map(|(_, really)| really.clone())
+    }
+
+    /// Where `named` really are, as one look for all of them `found`; none where
+    /// it cannot be told. (Looked at under the node's own folder: where one is
+    /// held, the next place finds it given up on and waits no more.)
+    fn really_found(&mut self, place: &Path, named: BTreeSet<PathBuf>, found: Result<ReallyAt, ProbeTimedOut>) -> Option<Arc<Vec<PathBuf>>> {
+        match found {
+            Ok(Ok((really, all_there))) => {
+                let really = Arc::new(really);
+                self.really = all_there.then(|| (named, really.clone()));
+                Some(really)
+            }
+            Ok(Err((folder, err))) => {
+                self.untold(Untold::Folder, place, &format!("where the folder {} that one writes really is: {err}", folder.display()));
+                None
+            }
             Err(held) => {
                 self.untold(Untold::Held, place, &held.to_string());
-                Reach::Protected
+                None
             }
         }
+    }
+
+    /// How `place` stands to them, as a look at it `found`.
+    fn reached(&mut self, place: &Path, found: Result<Reach, ProbeTimedOut>) -> Reach {
+        found.unwrap_or_else(|held| {
+            self.untold(Untold::Held, place, &held.to_string());
+            Reach::Protected
+        })
     }
 
     /// Says why it cannot be told whether one writes `place`: warned of once for
@@ -2363,10 +2461,39 @@ impl VmLooks {
     }
 }
 
+/// What a look at the threads found: the store's version, the threads, those of
+/// them [`in_a_vm`], and [`VmLooks::direct`].
+type Looked = (Option<i64>, Arc<Vec<ThreadLine>>, HashSet<ThreadId>, Option<HashSet<String>>);
+
+/// The store's version ([`crate::store::Store::walks_version`]), and the threads
+/// as read then.
+type ThreadsRead = (Option<i64>, Arc<Vec<ThreadLine>>);
+
+/// The threads in `store` now, and its version: those of `before` where nothing
+/// was written since.
+fn threads_now(store: &Store, before: ThreadsRead) -> Result<ThreadsRead, (Untold, String)> {
+    let (version, threads) = before;
+    let read = || -> anyhow::Result<_> {
+        // Before the threads are: one written between is read again next time.
+        let now = store.walks_version()?;
+        let threads = if now.is_some() && now == version { threads } else { Arc::new(store.thread_folders_and_parents()?) };
+        Ok((now, threads))
+    };
+    read().map_err(|err| (Untold::Threads, format!("the threads could not be read: {err:#}")))
+}
+
+/// Why which threads are kept in an Isolated VM cannot be told.
+fn kept_untold(err: std::io::Error) -> (Untold, String) {
+    (Untold::Kept, format!("which threads are kept in one could not be read: {err}"))
+}
+
+/// What [`really_at`] says.
+type ReallyAt = Result<(Vec<PathBuf>, bool), (PathBuf, std::io::Error)>;
+
 /// Where each of `folders` really is, links followed; one that is not there,
 /// as it is named; and whether all of them were there. Where one cannot be
 /// told, that one and why.
-fn really_at(folders: &[PathBuf]) -> Result<(Vec<PathBuf>, bool), (PathBuf, std::io::Error)> {
+fn really_at(folders: &[PathBuf]) -> ReallyAt {
     let mut all_there = true;
     let really = |folder: &PathBuf| match pill_files::canonical(folder) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -2442,14 +2569,14 @@ fn overlaps(place: &Path, folders: &[PathBuf]) -> Reach {
 /// removal could not reach (its worktree gone first, the node down). Only
 /// refs this node made ([`NODE_TAG`]) go, never another node's or hub's in
 /// a shared checkout. Each repository a thread here works in is read, and
-/// then each a removal left some in ([`defer_sweeps`]), all of it bounded, but
-/// for one only threads in an Isolated VM (or under one) work in, or that a VM
+/// each a removal left some in ([`defer_sweeps`]), one of each by turns, all of
+/// it bounded, but for one only threads in an Isolated VM (or under one) work in, or that a VM
 /// writes ([`VmLooks::reach`]): looked at just before git is run in each. One
 /// that is gone is owed none.
 pub async fn sweep_orphans(node: &Arc<Node>) -> usize {
     /// Of those threads work in, and as many again of those left by removals,
-    /// which come after them in the same time: what that leaves out waits for
-    /// the next sweep.
+    /// in the one time for both: what that leaves out waits for a sweep after,
+    /// each of which begins one further on in both ([`by_turns`]).
     const REPOS_MOST: usize = 64;
     const SWEEP_MOST: Duration = Duration::from_secs(30);
     tag_node(node);
@@ -2478,6 +2605,8 @@ pub async fn sweep_orphans(node: &Arc<Node>) -> usize {
         Vec::new()
     });
     let deferred: Vec<(PathBuf, DeferredSweep)> = deferred.into_iter().map(|left| (PathBuf::from(&left.folder), left)).collect();
+    let turn = SWEEP_TURN.fetch_add(1, Ordering::Relaxed);
+    let in_turn = by_turns(places.keys().collect(), deferred.iter().map(|(place, _)| place).collect(), turn);
     let mut dropped = 0;
     let work = async {
         let mut looks = VmLooks::default();
@@ -2486,7 +2615,7 @@ pub async fn sweep_orphans(node: &Arc<Node>) -> usize {
         let mut tops: HashMap<PathBuf, Option<Arc<HashSet<String>>>> = HashMap::new();
         let mut tried = HashSet::new();
         let mut looked = [0; 2];
-        for (place, left) in places.keys().map(|place| (place, false)).chain(deferred.iter().map(|(place, _)| (place, true))) {
+        for (place, left) in in_turn {
             let looked = &mut looked[usize::from(left)];
             if *looked == REPOS_MOST || !tried.insert(place) {
                 continue;
@@ -2540,6 +2669,35 @@ pub async fn sweep_orphans(node: &Arc<Node>) -> usize {
     };
     let _ = tokio::time::timeout(SWEEP_MOST, work).await;
     dropped
+}
+
+/// How many times [`sweep_orphans`] ran.
+static SWEEP_TURN: AtomicUsize = AtomicUsize::new(0);
+
+/// The places of a sweep in the order it looks at them, each with whether it is
+/// one a removal `left`: one that threads work in (`active`), then one left,
+/// and so on, then the rest of the longer; each beginning `turn` places on, and
+/// one left first at every other turn. So no slow or failing few, nor one alone,
+/// come first in every sweep and keep it from the rest.
+fn by_turns<'a>(mut active: Vec<&'a PathBuf>, mut left: Vec<&'a PathBuf>, turn: usize) -> Vec<(&'a PathBuf, bool)> {
+    for places in [&mut active, &mut left] {
+        if !places.is_empty() {
+            let by = turn % places.len();
+            places.rotate_left(by);
+        }
+    }
+    let mut order = Vec::with_capacity(active.len() + left.len());
+    let (mut active, mut left) = (active.into_iter(), left.into_iter());
+    loop {
+        let mut next = [active.next().map(|place| (place, false)), left.next().map(|place| (place, true))];
+        if turn % 2 == 1 {
+            next.reverse();
+        }
+        if next == [None, None] {
+            return order;
+        }
+        order.extend(next.into_iter().flatten());
+    }
 }
 
 /// The checkpoints in `repo` that this node (`tag`) made of threads not
@@ -3774,15 +3932,18 @@ mod tests {
     }
 
     /// The warnings logged on this thread.
+    #[cfg(unix)]
     #[derive(Clone, Default)]
     struct Heard(Arc<Mutex<Vec<String>>>);
 
+    #[cfg(unix)]
     impl Heard {
         fn take(&self) -> Vec<String> {
             std::mem::take(&mut *self.0.lock().unwrap())
         }
     }
 
+    #[cfg(unix)]
     impl tracing::Subscriber for Heard {
         fn enabled(&self, of: &tracing::Metadata<'_>) -> bool {
             *of.level() <= tracing::Level::WARN
@@ -3926,6 +4087,158 @@ mod tests {
         assert!(looks.look(&node, &at("two")).await);
         assert!(!looks.outside(&helper.thread), "a thread gone");
         node.engine.shutdown().await;
+    }
+
+    /// Off Tokio, with no node asked: the threads in a VM are told by what the
+    /// node's folder keeps and the VMs named, one gone from here too, and so is
+    /// where they write. Before a look, or after one that did not tell, every
+    /// thread is taken to be in one.
+    #[test]
+    fn a_look_off_tokio_tells_the_threads_in_vms_and_where_they_write() {
+        let place = crate::node::test_node::Place::new("looks-sync");
+        let store = Store::open(&place.data().join("node.sqlite3")).unwrap();
+        let at = |name: &str| place.work().join(name);
+        for name in ["one/sub", "two", "three"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        let thread = |name: &str, parent: Option<&ThreadRow>| {
+            let row = ThreadRow { thread: pill_proto::IdGen::new().id(1), chat: format!("chat-{name}"), folder: at(name).to_string_lossy().into_owned(), parent: parent.map(|row| row.thread.clone()), ..place.thread(&store, "template", None) };
+            store.add_thread(&row).unwrap();
+            row
+        };
+        let one = thread("one", None);
+        let two = thread("two", Some(&one));
+        let three = thread("three", None);
+        let gone: ThreadId = pill_proto::IdGen::new().id(2);
+        let kept = place.data().join("vm").join("isolated");
+        std::fs::create_dir_all(&kept).unwrap();
+        let (data, none) = (place.data(), HashSet::new());
+
+        let never = |_: &str| false;
+
+        let mut looks = VmLooks::default();
+        assert!(looks.thread_in_a_vm(&three.thread), "nothing was looked at yet");
+        assert_eq!([looks.reach_sync(&data, &at("three")), looks.overlaps_sync(&data, &at("three"))], [Reach::Protected; 2], "nothing was looked at yet");
+        assert!(looks.look_sync(&data, &store, &none, never, &at("one")));
+        assert!([&one.thread, &two.thread, &three.thread, &gone].iter().all(|thread| !looks.thread_in_a_vm(thread)));
+        assert_eq!([looks.reach_sync(&data, &at("one")), looks.overlaps_sync(&data, &at("gone"))], [Reach::Safe; 2], "no VM: any place is safe");
+
+        let read = looks.threads.clone();
+        for thread in [&one.thread, &gone] {
+            std::fs::write(kept.join(thread.as_str()), "").unwrap();
+        }
+        assert!(looks.look_sync(&data, &store, &none, never, &at("one")));
+        assert!(Arc::ptr_eq(&read, &looks.threads), "the threads were read again with nothing written");
+        assert!([&one.thread, &two.thread, &gone].iter().all(|thread| looks.thread_in_a_vm(thread)) && !looks.thread_in_a_vm(&three.thread));
+        for (name, reach, overlap) in [("one/sub", Reach::Protected, Reach::Protected), ("two", Reach::Protected, Reach::Protected), ("three", Reach::Safe, Reach::Safe), ("gone", Reach::Missing, Reach::Missing), ("", Reach::Safe, Reach::Protected)] {
+            assert_eq!((looks.reach_sync(&data, &at(name)), looks.overlaps_sync(&data, &at(name))), (reach, overlap), "{name:?}");
+        }
+
+        // One whose VM is over is in none, nor is one under it; but for a VM it
+        // has now.
+        let one_over = |key: &str| key == one.thread.as_str();
+        assert!(looks.look_sync(&data, &store, &none, one_over, &at("one")));
+        assert!(looks.thread_in_a_vm(&gone) && ![&one.thread, &two.thread].iter().any(|thread| looks.thread_in_a_vm(thread)));
+        assert_eq!(looks.reach_sync(&data, &at("one")), Reach::Safe);
+        assert!(looks.look_sync(&data, &store, &HashSet::from([one.thread.as_str().to_owned()]), one_over, &at("one")));
+        assert!(looks.thread_in_a_vm(&one.thread) && looks.thread_in_a_vm(&two.thread));
+
+        // By the VM it has alone.
+        assert!(looks.look_sync(&data, &store, &HashSet::from([three.thread.as_str().to_owned()]), never, &at("three")));
+        assert!(looks.thread_in_a_vm(&three.thread));
+        assert_eq!(looks.reach_sync(&data, &at("three")), Reach::Protected);
+
+        std::fs::remove_dir_all(&kept).unwrap();
+        std::fs::write(&kept, "").unwrap();
+        #[cfg(unix)]
+        let heard = Heard::default();
+        #[cfg(unix)]
+        let _here = tracing::subscriber::set_default(heard.clone());
+        for name in ["one", "two", "three"] {
+            assert!(!looks.look_sync(&data, &store, &none, never, &at(name)), "which are kept in one does not read");
+            assert!(looks.thread_in_a_vm(&gone) && looks.thread_in_a_vm(&three.thread));
+            assert_eq!([looks.reach_sync(&data, &at(name)), looks.overlaps_sync(&data, &at(name))], [Reach::Protected; 2]);
+        }
+        #[cfg(unix)]
+        {
+            let said: Vec<_> = heard.take().into_iter().filter(|line| line.contains("whether an Isolated VM writes there")).collect();
+            assert!(said.len() == 1 && said[0].contains("which threads are kept in one"), "{said:?}");
+        }
+    }
+
+    /// Where which threads are kept in a VM does not read, a place is taken for
+    /// one a VM writes, and the log says why, once.
+    #[tokio::test]
+    async fn a_place_is_a_vms_where_which_threads_are_in_one_does_not_read() {
+        let place = crate::node::test_node::Place::new("looks-unread");
+        let node = place.node().await;
+        let kept = place.data().join("vm").join("isolated");
+        assert!(!a_vm_writes(&node, &place.work()).await);
+        let _ = std::fs::remove_dir_all(&kept);
+        std::fs::create_dir_all(place.data().join("vm")).unwrap();
+        std::fs::write(&kept, "").unwrap();
+        #[cfg(unix)]
+        let heard = Heard::default();
+        #[cfg(unix)]
+        let _here = tracing::subscriber::set_default(heard.clone());
+        let mut looks = VmLooks::default();
+        for _ in 0..3 {
+            assert_eq!(looks.reach(&node, &place.work()).await, Reach::Protected);
+        }
+        #[cfg(unix)]
+        {
+            let said: Vec<_> = heard.take().into_iter().filter(|line| line.contains("whether an Isolated VM writes there")).collect();
+            assert!(said.len() == 1 && said[0].contains("which threads are kept in one"), "{said:?}");
+        }
+        assert!(a_vm_writes_in_other(&node, &place.work(), &node.new_id()).await);
+        node.engine.shutdown().await;
+    }
+
+    /// Whether another thread's VM writes in a folder leaves out one thread's own
+    /// and no other's: not one above it, nor one under it.
+    #[tokio::test]
+    async fn a_threads_own_vm_is_left_out_and_no_other() {
+        let place = crate::node::test_node::Place::new("other-vms");
+        let node = place.node().await;
+        let at = |name: &str| place.work().join(name);
+        for name in ["own/sub", "apart"] {
+            std::fs::create_dir_all(at(name)).unwrap();
+        }
+        let thread = |name: &str, folder: &str, parent: Option<&ThreadRow>| {
+            let row = ThreadRow { thread: node.new_id(), chat: format!("chat-{name}"), folder: at(folder).to_string_lossy().into_owned(), parent: parent.map(|row| row.thread.clone()), ..place.thread(node.store(), "template", None) };
+            node.store().add_thread(&row).unwrap();
+            row
+        };
+        let above = thread("above", "own", None);
+        let own = thread("own", "own", Some(&above));
+        node.shared.vm.keep_in(own.thread.as_str()).unwrap();
+        assert!(a_vm_writes_in(&node, &at("own")).await);
+        assert!(!a_vm_writes_in_other(&node, &at("own"), &own.thread).await, "its own counts");
+        node.shared.vm.keep_in(above.thread.as_str()).unwrap();
+        assert!(a_vm_writes_in_other(&node, &at("own"), &own.thread).await, "one above it was left out");
+        node.shared.vm.let_out(above.thread.as_str()).unwrap();
+        thread("under", "apart", Some(&own));
+        assert!(!a_vm_writes_in_other(&node, &at("own"), &own.thread).await);
+        thread("under-in", "own/sub", Some(&own));
+        assert!(a_vm_writes_in_other(&node, &at("own"), &own.thread).await, "one under it was left out");
+        node.engine.shutdown().await;
+    }
+
+    /// A sweep's places: one threads work in and one left by a removal by turns,
+    /// each sweep beginning one further on in both, so each comes first in time.
+    #[test]
+    fn places_worked_in_and_left_are_swept_by_turns() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let (active, left) = (paths(&["a", "b", "c", "d"]), paths(&["x", "y"]));
+        let order = |active: &[PathBuf], left: &[PathBuf], turn: usize| by_turns(active.iter().collect(), left.iter().collect(), turn).into_iter().map(|(place, left)| format!("{}{}", place.display(), if left { "!" } else { "" })).collect::<Vec<_>>().join(" ");
+        assert_eq!(order(&active, &left, 0), "a x! b y! c d");
+        assert_eq!(order(&active, &left, 1), "y! b x! c d a");
+        assert_eq!(order(&active, &left, 2), "c x! d y! a b");
+        assert_eq!(order(&active, &left, usize::MAX), "y! d x! a b c");
+        assert_eq!(order(&left, &active, 0), "x a! y b! c! d!");
+        // One alone that takes all of a sweep's time does not in the next.
+        assert_eq!([0, 1, 2].map(|turn| order(&active[..1], &left, turn)), ["a x! y!", "y! a x!", "a x! y!"]);
+        assert_eq!((order(&active, &[], 5), order(&[], &left, 5), order(&[], &[], 5)), ("b c d a".into(), "y! x!".into(), String::new()));
     }
 
     /// Where it cannot be told where a VM writes, no place is swept and the log
@@ -4083,9 +4396,11 @@ mod tests {
         let mut places: Vec<PathBuf> = (0..64).map(|n| dir.0.join(format!("gone-{n}"))).collect();
         places.push(last.clone());
         defer_sweeps(&node, &gone, &places);
-        assert_eq!(sweep_orphans(&node).await, 0);
-        assert_eq!(waiting(), [last.to_string_lossy().into_owned()], "it was not looked at");
-        assert_eq!(sweep_orphans(&node).await, 1);
+        // (Which one is left out is by the sweep's turn: `by_turns`.)
+        let first = sweep_orphans(&node).await;
+        assert_eq!(waiting().len(), 1, "one was not looked at");
+        assert_eq!(first == 0, waiting() == [last.to_string_lossy().into_owned()]);
+        assert_eq!(first + sweep_orphans(&node).await, 1);
         assert!(!kept_for_test(&last, &gone));
         assert!(node.store().deferred_sweeps().unwrap().is_empty());
         node.engine.shutdown().await;
@@ -4182,7 +4497,6 @@ mod tests {
         let node = place.node().await;
         let dir = Dir::new("sweep-held");
         let at = |name: &str| dir.0.join(name);
-        // The held one comes first.
         for name in ["a-held", "b-read", "walled"] {
             checkout_at(&at(name));
         }

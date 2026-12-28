@@ -19,7 +19,7 @@ use pill_hub::ManualClock;
 use pill_proto::*;
 use serde_json::{json, Value};
 
-use crate::cards_tools::{answer, app_read, asked, blanket, call, kept_card, members_turn, merge, project, rand_id, spent, start_with, stat, thread, Started, T0};
+use crate::cards_tools::{answer, app_read, asked, blanket, call, kept_card, members_turn, merge, project, rand_id, spent, start_with, stat, thread, told_by_hub, Started, T0};
 
 async fn start(name: &str, features: &str) -> Started {
     start_with(name, Arc::new(ManualClock::at(T0)), |config| {
@@ -200,4 +200,53 @@ async fn no_way_to_a_public_link_takes_a_card_of_blocks() {
         assert_eq!((kept.visibility, kept.version), (pill_proto::cards::CardVisibility::InAppOnly, 1), "nothing of it changed");
     }
     assert_eq!(open_asks(&s).await, 0, "nobody is asked still");
+}
+
+/// Cards v2 V3: a card of blocks takes presses in the app, held to what it
+/// declares and handed to the thread it is drawn in, behind that thread's
+/// wall; and each `choice` on it is one it declares, as made and as changed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_press_on_a_card_of_blocks_reaches_the_thread_it_is_drawn_in() {
+    let s = start("blocks-pressed", ON).await;
+    let member = Actor::Member { member: s.owner.clone() };
+    let atlas = project(&s, "Atlas").await;
+    let worker = thread(&s, Some(&atlas), "Worker").await;
+    let sibling = thread(&s, Some(&atlas), "Sibling").await;
+    let elsewhere = thread(&s, Some(&project(&s, "Other").await), "Elsewhere").await;
+    let poll = |action: Value| json!({ "blocks": [{ "type": "text", "text": "Friday?" }, { "type": "choice", "action": action, "options": [{ "id": "a", "label": "Zuma" }, { "id": "b", "label": "Bait Maryam" }] }] });
+    let schema = json!({ "type": "object", "required": ["choice"], "properties": { "action": { "const": "vote" }, "choice": { "enum": ["a", "b"] } }, "additionalProperties": false });
+    let card = |data: Value| json!({ "title": "Lunch", "template": "blocks", "data": data, "actions": ["vote"], "action_schema": schema });
+
+    let other = "`blocks[1]` (choice): its `action` is `pick`, which `actions` does not declare: add it there";
+    let unnamed = "`blocks[1]` (choice): give it an `action`, one of `actions`: with none it sends `choose`, which `actions` does not declare";
+    assert_eq!(call(&s, &worker, "card_create", card(poll(json!("pick")))).await.unwrap_err(), other);
+    assert_eq!(call(&s, &worker, "card_create", card(poll(json!(null)))).await.unwrap_err(), unnamed);
+    let made = call(&s, &worker, "card_create", card(poll(json!("vote")))).await.unwrap();
+    let id = made["card"]["id"].as_str().unwrap().to_owned();
+    // Its blocks and its actions are held to each other whichever changes.
+    assert_eq!(call(&s, &worker, "card_update", json!({ "card": id, "data": poll(json!("pick")) })).await.unwrap_err(), other);
+    let renamed = call(&s, &worker, "card_update", json!({ "card": id, "actions": ["pick"], "action_schema": {} })).await.unwrap_err();
+    assert!(renamed.contains("its `action` is `vote`, which `actions` does not declare"), "{renamed}");
+    assert_eq!(kept_card(&s, &id).version, 1);
+
+    let press = async |payload: Value, drawn: &ThreadId| app_read(&s, &member, "cards.action", json!({ "card": id, "payload": payload, "thread": drawn })).await;
+    let yes = json!({ "action": "vote", "choice": "b" });
+    assert!(press(yes.clone(), &elsewhere).await.unwrap_err().contains("no card of this thread"));
+    assert!(press(json!({ "action": "check", "item": "Friday?", "done": true }), &worker).await.unwrap_err().contains("not one this card declares"));
+    assert!(press(json!({ "action": "vote", "choice": "c" }), &worker).await.unwrap_err().contains("/choice"));
+    press(yes, &sibling).await.unwrap();
+    let told = told_by_hub(&s, &sibling, "Card actions").await;
+    assert!(told.text.contains("\"choice\":\"b\"") && told.text.lines().count() == 4, "the one press: {}", told.text);
+    let theirs = worker.clone();
+    let row = s.hub.record.read(move |store| store.find::<Thread>(theirs.as_str())).await.unwrap().unwrap();
+    assert!(row.queued.iter().all(|m| !m.text.contains("Card actions")), "its own thread hears of none");
+    // Still kept in Pill, whatever it declares.
+    assert_eq!(call(&s, &worker, "card_update", json!({ "card": id, "visibility": "public_link" })).await.unwrap_err(), STAYS);
+    call(&s, &worker, "card_revoke", json!({ "card": id })).await.unwrap();
+    assert!(press(json!({ "action": "vote", "choice": "a" }), &worker).await.is_err());
+
+    // With none declared, a poll takes presses in Pill as it is.
+    let bare = call(&s, &worker, "card_create", lunch()).await.unwrap();
+    app_read(&s, &member, "cards.action", json!({ "card": bare["card"]["id"], "payload": { "action": "choose", "choice": "a" } })).await.unwrap();
+    told_by_hub(&s, &worker, "Card actions").await;
 }

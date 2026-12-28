@@ -198,6 +198,7 @@ has "no rustup: the rustc it reports is rustup's" "$tmp/$c/out" "== rustc 1.2.3 
 has "no rustup: cargo-xwin is installed by rustup's cargo" "$log" "managed cargo 1.2.3: install cargo-xwin --version =$(pin CARGO_XWIN_VERSION) --locked --force"
 has "no rustup: it checks" "$log" "managed cargo 1.2.3: xwin check --locked --target $target"
 has "no rustup: --clippy lints" "$log" "managed cargo 1.2.3: xwin clippy --locked --target $target"
+has "no rustup: --clippy lints the engine, its tests too" "$log" "xwin clippy --locked --target $target --no-deps -p zeron-engine --lib --bins --tests"
 has "no rustup: apt-install.sh is asked for Clang 19" "$log" "clang-19"
 quiet "no rustup"
 has "no rustup: rustup-init is heard on stderr" "$tmp/$c/err" "rustup-init talks on stdout"

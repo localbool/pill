@@ -34,7 +34,8 @@
 //!   link the member was asked about: a write that puts its card's link out,
 //!   moves its end later, or gives it a password of his, spends every other
 //!   about that card ([`Store::put_ending`]); so does the member's own
-//!   change in the app that moves its end sooner ([`Word::in_app`]).
+//!   change in the app that moves its end sooner, or hides its preview
+//!   ([`Word::by_member`]).
 //! - **The member's last word on a card** (`card_word`): *kept*, once an
 //!   answer kept it in Pill, till it is public again; or *shared*, as the
 //!   member put its link out in the app or said yes to it, at the time he
@@ -59,7 +60,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pill_proto::cards::{Card, CardStatus, CardVisibility};
+use pill_proto::cards::{Card, CardOgMode, CardStatus, CardVisibility};
 use pill_proto::{AskId, CardId, Millis, ProjectId, ThreadId};
 use rusqlite::{params, Connection, ErrorCode, OptionalExtension, Transaction, TransactionBehavior};
 use sha2::{Digest, Sha256};
@@ -185,10 +186,10 @@ pub struct Word<'a> {
     /// spent with it. One spent already is no fault: another card of the
     /// same terms took it.
     pub over: &'a [AskId],
-    /// The member's own change, made in the app: an end it moves sooner is
-    /// the member's newest word on it, which no older yes undoes. Never so
-    /// of an agent's change, whatever yes it goes on.
-    pub in_app: bool,
+    /// The member's own change, made in the app: an end it moves sooner, or
+    /// a preview it hides, is the member's newest word on it, which no older
+    /// yes undoes. Never so of an agent's change, whatever yes it goes on.
+    pub by_member: bool,
 }
 
 /// A card sent as a native app card on a line (PC-4): where, to whom,
@@ -437,11 +438,21 @@ fn outlasts(before: &Card, after: &Card) -> bool {
     after.visibility == CardVisibility::PublicLink && after.revoked_at.is_none() && (before.visibility != CardVisibility::PublicLink || ends_later(before.expires_at, after.expires_at))
 }
 
+/// Whether a card's link is out both before and after a write of it.
+fn stays_out(before: &Card, after: &Card) -> bool {
+    [before, after].iter().all(|card| card.visibility == CardVisibility::PublicLink && card.revoked_at.is_none())
+}
+
 /// Whether a write of a card moves the end of its link, out before and after,
 /// sooner.
 fn cuts_short(before: &Card, after: &Card) -> bool {
-    let out = |card: &Card| card.visibility == CardVisibility::PublicLink && card.revoked_at.is_none();
-    out(before) && out(after) && ends_later(after.expires_at, before.expires_at)
+    stays_out(before, after) && ends_later(after.expires_at, before.expires_at)
+}
+
+/// Whether a write of a card hides the preview of its link, out before and
+/// after, that was shown.
+fn hides_preview(before: &Card, after: &Card) -> bool {
+    stays_out(before, after) && before.og_mode == CardOgMode::Rich && after.og_mode == CardOgMode::Minimal
 }
 
 /// Whether a write of a card gives it a password of the member's: its first,
@@ -606,12 +617,14 @@ impl Store {
     /// [`Store::put_over`], and the approvals it ended, with who asked each.
     /// Where it puts the card's link out, moves its end later, or gives it a
     /// password of the member's, or is the member's own change in the app that
-    /// moves its end sooner ([`Word::in_app`]), those are all others about the
-    /// card not used yet, answered or not: each was asked while the link had
-    /// another end, or another password, which their terms do not always say,
-    /// so none is ever used on this one. An agent's change that moves the end
-    /// sooner ends none. Spent, never forgotten: *Keep in-app only* said on
-    /// one later still takes the link down.
+    /// moves its end sooner or hides its preview ([`Word::by_member`]), those
+    /// are all others about the card not used yet, answered or not: each was
+    /// asked while the link had another end, or another password, which their
+    /// terms do not always say, or while it showed the preview he has hidden
+    /// since, so none is ever used on this one. An agent's change that moves
+    /// the end sooner, or hides the preview, ends none. Spent, never
+    /// forgotten: *Keep in-app only* said on one later still takes the link
+    /// down.
     pub fn put_ending(&self, card: &Card, expected: Option<u32>, files: Option<&[CardFile]>, word: Word<'_>) -> Result<(Card, Vec<(AskId, ThreadId)>), PutError> {
         // Every way to a public link ends here: the last word on a card that
         // has none, whoever asked and whatever was answered.
@@ -663,7 +676,7 @@ impl Store {
             keep_in(&tx, &kept.id, at, asked_by)?;
         }
         let mut ended = Vec::new();
-        if before.as_ref().is_some_and(|before| outlasts(before, &kept) || sets_his_password(before, &kept) || (word.in_app && cuts_short(before, &kept))) {
+        if before.as_ref().is_some_and(|before| outlasts(before, &kept) || sets_his_password(before, &kept) || (word.by_member && (cuts_short(before, &kept) || hides_preview(before, &kept)))) {
             ended = approvals_about(&tx, "card = ?1 AND used_by IS NULL", [kept.id.as_str()])?;
             tx.execute(&format!("{SPEND} card = ?1"), [kept.id.as_str()])?;
         }
@@ -1109,7 +1122,7 @@ pub fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pill_proto::cards::{CardOgMode, CardPayload, CardTemplate};
+    use pill_proto::cards::{CardPayload, CardTemplate};
     use pill_proto::Actor;
 
     fn dir(name: &str) -> PathBuf {
@@ -1128,7 +1141,7 @@ mod tests {
             created_by: Actor::Hub,
             created_at: at,
             updated_at: at,
-            payload: CardPayload::Structured { template: CardTemplate::List, title: format!("Card {n}"), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None },
+            payload: CardPayload::Structured { template: CardTemplate::List, title: format!("Card {n}"), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None, action_schema: None, actions: Vec::new() },
             visibility: CardVisibility::PublicLink,
             og_mode: CardOgMode::Rich,
             password_hash: None,
@@ -1182,7 +1195,7 @@ mod tests {
         store.put(&c, Some(&[])).unwrap();
         let mut a = c.clone();
         a.version = 2;
-        a.payload = CardPayload::Structured { template: CardTemplate::List, title: "A".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None };
+        a.payload = CardPayload::Structured { template: CardTemplate::List, title: "A".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None, action_schema: None, actions: Vec::new() };
         assert_eq!(store.put_checked(&a, Some(1), None, None).unwrap().version, 2);
         let mut b = c.clone();
         b.version = 2;
@@ -1244,7 +1257,7 @@ mod tests {
         // A write that does not grow what is kept goes ahead over the room.
         store.set_blobs_most(10);
         let mut renamed = store.get(&one.id).unwrap().unwrap();
-        renamed.payload = CardPayload::Structured { template: CardTemplate::List, title: "Renamed".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None };
+        renamed.payload = CardPayload::Structured { template: CardTemplate::List, title: "Renamed".into(), subtitle: None, summary: None, data: serde_json::json!({ "items": ["a"] }), accent: None, action_schema: None, actions: Vec::new() };
         store.put_checked(&renamed, Some(1), None, None).unwrap();
         with_files(&store, renamed, &[("index", bytes(b'a', 60))]).unwrap();
         let _ = std::fs::remove_dir_all(dir);
@@ -1588,8 +1601,8 @@ mod tests {
 
     /// What a write of a card ends of the approvals about it not used yet: all
     /// of them as its link goes out, ends later or gets a password of the
-    /// member's, and as the member ends it sooner in the app; none as an
-    /// agent does, nor where nothing of that changes.
+    /// member's, and as the member ends it sooner, or hides its preview, in
+    /// the app; none as an agent does, nor where nothing of that changes.
     #[test]
     fn a_write_ends_older_approvals_by_what_it_changes_and_who_makes_it() {
         let dir = dir("ends");
@@ -1600,6 +1613,8 @@ mod tests {
         let guarded = |hash: &str, by_member: bool| Card { password_hash: Some(hash.into()), password_by_member: by_member, ..ends(Some(110)) };
         let inside = Card { visibility: CardVisibility::InAppOnly, ..ends(Some(50)) };
         let revoked = Card { revoked_at: Some(20), ..ends(Some(50)) };
+        let shown = ends(Some(110));
+        let hidden = Card { og_mode: CardOgMode::Minimal, ..ends(Some(110)) };
         let cases = [
             ("a sooner end", ends(Some(110)), ends(Some(50)), false, true),
             ("an end where it had none", ends(None), ends(Some(50)), false, true),
@@ -1615,21 +1630,26 @@ mod tests {
             ("the agent's, made the member's as it is", guarded("a", false), guarded("a", true), true, true),
             ("the member's, as it was", guarded("a", true), guarded("a", true), false, false),
             ("another of the agent's", guarded("a", false), guarded("b", false), false, false),
+            ("its preview hidden", shown.clone(), hidden.clone(), false, true),
+            ("its preview shown again", hidden.clone(), shown.clone(), false, false),
+            ("its preview hidden, as it was", hidden.clone(), hidden.clone(), false, false),
+            ("taken in, its preview hidden", shown.clone(), Card { visibility: CardVisibility::InAppOnly, ..hidden.clone() }, false, false),
+            ("turned off, its preview hidden", shown, Card { revoked_at: Some(20), ..hidden }, false, false),
         ];
         let mut n = 0u8;
         for (what, before, after, by_agent, by_member) in cases {
-            for (in_app, over) in [(false, by_agent), (true, by_member)] {
+            for (by_member, over) in [(false, by_agent), (true, by_member)] {
                 n += 1;
                 let id = CardId::parse(&format!("crd_01JD00000000000000000000{n:02}")).unwrap();
                 let ask = AskId::parse(&format!("ask_01JD00000000000000000000{n:02}")).unwrap();
                 let as_card = |card: &Card, version: u32| Card { id: id.clone(), token: format!("token-of-card-number-{n:02}"), version, ..card.clone() };
                 store.put(&as_card(&before, 1), Some(&[])).unwrap();
                 store.record_approval(&ask, &thread, "digest", &asked, Some(&id), None, 11).unwrap();
-                let (_, ended) = store.put_ending(&as_card(&after, 2), Some(1), None, Word { in_app, ..Word::default() }).unwrap();
+                let (_, ended) = store.put_ending(&as_card(&after, 2), Some(1), None, Word { by_member, ..Word::default() }).unwrap();
                 let expected = if over { vec![(ask, thread.clone())] } else { Vec::new() };
-                assert_eq!(ended, expected, "{what}, in the app: {in_app}");
-                assert_eq!(store.spent_about(&id).unwrap(), expected, "{what}, in the app: {in_app}: spent, never forgotten");
-                assert_eq!(store.unspent_about(&id).unwrap().is_empty(), over, "{what}, in the app: {in_app}");
+                assert_eq!(ended, expected, "{what}, by the member: {by_member}");
+                assert_eq!(store.spent_about(&id).unwrap(), expected, "{what}, by the member: {by_member}: spent, never forgotten");
+                assert_eq!(store.unspent_about(&id).unwrap().is_empty(), over, "{what}, by the member: {by_member}");
             }
         }
         let _ = std::fs::remove_dir_all(dir);

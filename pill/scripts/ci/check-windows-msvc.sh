@@ -27,9 +27,9 @@
 #
 # --clippy, optional, runs `cargo xwin clippy --no-deps -- -D warnings` too,
 # over the crates with no Windows warning left (PILL_CLIPPY_CRATES,
-# NODE_CLIPPY_CRATES, and pill-desktop), tests included: a ratchet of its
-# own. zeron-harness and zeron-engine are green to compile but still warn
-# there; each joins once clean.
+# ROOT_CLIPPY_CRATES, NODE_CLIPPY_CRATES, and pill-desktop), tests included: a
+# ratchet of its own. zeron-harness is green to compile but still warns there;
+# it joins once clean.
 #
 # Pinned, so unchanged code stays green: cargo-xwin CARGO_XWIN_VERSION
 # (checked exactly; reinstalled when another is there), and the MSVC CRT and
@@ -77,6 +77,7 @@ PILL_TEST_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pil
 ROOT_CRATES=(zeron-harness zeron-engine)
 NODE_CRATES=(pill-vm-wire pill-vm-guest pill-node)
 PILL_CLIPPY_CRATES=(pill-proto pill-platform pill-release pill-files pill-shim pill-plugin pill-gateway pill-vault-sync pill-watchdog pill-record pill-sync pill-git-confine pill-git-handoff pill-trigger-engine pill-office pill-link-protocol pill-link-crypto pill-link-client pill-link-server pill-hub)
+ROOT_CLIPPY_CRATES=(zeron-engine)
 NODE_CLIPPY_CRATES=(pill-vm-wire pill-vm-guest pill-node)
 APT_PACKAGES=(clang-19 lld-19 llvm-19 cmake nasm ninja-build)
 
@@ -295,8 +296,10 @@ check "desktop workspace (pill-desktop)" "$pill/desktop" --all-targets
 
 if [ "$clippy" = 1 ]; then
   mapfile -t pill_clippy_args < <(pkgs "${PILL_CLIPPY_CRATES[@]}")
+  mapfile -t root_clippy_args < <(pkgs "${ROOT_CLIPPY_CRATES[@]}")
   mapfile -t node_clippy_args < <(pkgs "${NODE_CLIPPY_CRATES[@]}")
   lint "pill workspace clippy (${PILL_CLIPPY_CRATES[*]})" "$pill" "${pill_clippy_args[@]}" --lib --bins --tests
+  lint "root workspace clippy (${ROOT_CLIPPY_CRATES[*]})" "$root" "${root_clippy_args[@]}" --lib --bins --tests
   lint "node workspace clippy (${NODE_CLIPPY_CRATES[*]})" "$pill/crates/node" "${node_clippy_args[@]}" --lib --bins --tests
   lint "desktop workspace clippy (pill-desktop)" "$pill/desktop" --all-targets
 fi

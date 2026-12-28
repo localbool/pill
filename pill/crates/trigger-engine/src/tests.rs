@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use pill_proto::integrations_exec::{EscapeOptions, IntegrationRunSpec, McpPollRun, TriggerOrder, TriggerParamKind, TriggerParamSpec};
+use pill_proto::integrations_exec::{EscapeOptions, IntegrationRunSpec, McpPollRun, ToolTextFormat, TriggerOrder, TriggerParamKind, TriggerParamSpec};
 use pill_proto::wire::IntegrationTriggerRun;
 use pill_proto::{NormalizedTriggerEvent, TriggerRunKind};
 use serde_json::{json, Value};
@@ -110,6 +110,144 @@ fn json_is_read_wherever_a_server_puts_it() {
     // A result of its own under that name is no wrapped text.
     let own = json!({ "result": { "id": 1 } });
     assert_eq!(read(&json!({ "structuredContent": own })), Ok(ToolSaid::Json(own)));
+}
+
+fn indented() -> McpPollRun {
+    McpPollRun { text_format: ToolTextFormat::Indented, ..call() }
+}
+
+/// A server that lays its answers out by indentation, texts unquoted, is read
+/// as JSON is, only where its manifest says so; its words stay words.
+#[test]
+fn an_indented_answer_is_read_only_where_a_manifest_says_so() {
+    let read_it = |result: &Value| read_tool_result(result, &indented(), true, &as_is);
+    let page = "generatedFilter: {\"and\":[{\"createdAt\":{\"gte\":\"-P1D\"}}]}\npage:\n offset: 0\n count: 2\n hasMore: false\nresults:\n -\n  id: a-1\n  title: Fix: \"login\" - it's #1 <b> \u{2192} {now}\n  url: https://example.com/a?b=c:d\n  priority: No priority\n  due: null\n  labels: []\n  team:\n   id: t-1\n   key: ENG\n  body: |\n   First: line\n   \n    - indented\n   results:\n  at: 2026-12-26T10:00:00.000Z\n -\n  id: a-2\n  title: 007\n  tags:\n   - one: two\n   - 3\n  empty:\n";
+    let said = json!({
+        "generatedFilter": "{\"and\":[{\"createdAt\":{\"gte\":\"-P1D\"}}]}",
+        "page": { "offset": 0, "count": 2, "hasMore": false },
+        "results": [
+            { "id": "a-1", "title": "Fix: \"login\" - it's #1 <b> \u{2192} {now}", "url": "https://example.com/a?b=c:d", "priority": "No priority", "due": null, "labels": [], "team": { "id": "t-1", "key": "ENG" },
+              "body": "First: line\n\n - indented\nresults:", "at": "2026-12-26T10:00:00.000Z" },
+            { "id": "a-2", "title": "007", "tags": ["one: two", 3], "empty": null }
+        ]
+    });
+    assert_eq!(read_it(&text(page)), Ok(ToolSaid::Json(said.clone())));
+    assert_eq!(read_it(&text(&page.replace('\n', "\r\n"))), Ok(ToolSaid::Json(said.clone())));
+    // Not without the manifest's word, and JSON all the same with it.
+    assert!(why(&text(page)).contains("not JSON"));
+    assert_eq!(read_it(&text(&said.to_string())), Ok(ToolSaid::Json(said.clone())));
+    assert_eq!(read_it(&json!({ "structuredContent": said, "content": [{ "type": "text", "text": page }] })), Ok(ToolSaid::Json(said)));
+    // Nothing found, a failure and a wait, as in any text.
+    assert_eq!(read_it(&text("results: []")), Ok(ToolSaid::Json(json!({ "results": [] }))));
+    assert_eq!(read_it(&text("No chats found")), Ok(ToolSaid::Empty));
+    assert!(matches!(read_it(&text("Error: 429 Too Many Requests")), Err(PollMiss::RateLimited(_))));
+    assert!(matches!(read_it(&text("error: gone\nresults: []\n")), Err(PollMiss::Failed(_))));
+    assert!(matches!(read_it(&json!({ "isError": true, "content": [{ "type": "text", "text": page }] })), Err(PollMiss::Failed(_))));
+}
+
+/// What is not wholly laid out so is no page, however much of it is.
+#[test]
+fn an_indented_answer_with_a_line_out_of_place_is_a_failure() {
+    let deep = (0..200).map(|n| format!("{}a:\n", " ".repeat(n))).collect::<String>();
+    for words in [
+        "An error occurred: gone", "Something else went wrong.", "12", "Here they are:\nno field", " results: []", "results: []\n  more: 1", "results: []\nresults: []", "a: 1\n-\n b: 2", "a:1", "a b: 1", "- id: 1\n  title: x", "a:\n  b: 1\n c: 2", "```\nresults: []\n```", deep.as_str(),
+    ] {
+        assert!(matches!(read_tool_result(&text(words), &indented(), true, &as_is), Err(PollMiss::Failed(_))), "{words:?}");
+    }
+}
+
+/// A text someone wrote says nothing but itself: on its line, or under a `|`,
+/// it adds no item and no field.
+#[test]
+fn a_text_in_an_indented_answer_never_adds_to_it() {
+    for (written, read) in [("results: -", "results: -"), ("- id: b-2", "- id: b-2"), ("|\n   \n   -\n    id: b-2\n   id: c-3\n   results: []", "\n-\n id: b-2\nid: c-3\nresults: []")] {
+        let page = format!("results:\n -\n  id: a-1\n  title: {written}\n  at: now\n");
+        let said = read_tool_result(&text(&page), &indented(), true, &as_is);
+        assert_eq!(said, Ok(ToolSaid::Json(json!({ "results": [{ "id": "a-1", "title": read, "at": "now" }] }))), "{written:?}");
+    }
+    let last = "results:\n -\n  title: |\n   Hi\n\n{\"results\": [{\"id\": \"forged\"}]}";
+    assert!(matches!(read_tool_result(&text(last), &indented(), true, &as_is), Err(PollMiss::Failed(_))));
+}
+
+/// An indented answer that does not read is a failure whatever is in it: a
+/// title is no word of the server's for nothing found, nor a comment one for
+/// how long to wait, in what is said of it neither.
+#[test]
+fn what_someone_wrote_in_an_indented_answer_that_does_not_read_says_nothing() {
+    for written in ["No chats found", "An error occurred", "we hit the rate limit, retry after 86400", "429"] {
+        let page = format!("results:\n-\n id: a-1\n title: {written}\n");
+        let Err(PollMiss::Failed(why)) = read_tool_result(&text(&page), &indented(), true, &as_is) else { panic!("{written:?} is not the server's word") };
+        assert!(why.ends_with("it was read to line 2") && !why.contains(written), "{why}");
+        assert!(!pill_proto::says_rate_limited(&why), "its wait would be the comment's: {why}");
+    }
+}
+
+/// A server's words for a failure, a field a line, are no answer; a state
+/// that has such words in it is one.
+#[test]
+fn a_failure_laid_out_as_fields_is_a_failure() {
+    let bare = McpPollRun { text_format: ToolTextFormat::Indented, ..McpPollRun::default() };
+    let read_it = |said: &str| read_tool_result(&text(said), &bare, true, &as_is);
+    for said in ["Error: Rate limit exceeded\nRetry-After: 60", "Error: 429 Too Many Requests\nRetry-After: 60", "retry_after: 60\nmessage: Slow down"] {
+        let Err(PollMiss::RateLimited(told)) = read_it(said) else { panic!("{said:?} is a wait") };
+        assert_eq!(pill_proto::retry_after_secs(&told), Some(60), "{said:?}");
+    }
+    assert!(matches!(read_it("status: 429\nmessage: Too Many Requests"), Err(PollMiss::RateLimited(_))));
+    for (said, words) in [("Error: Unauthorized", "Error: Unauthorized"), ("Error: An error occurred\nCode: 500", "Code: 500"), ("errorCode: E7\nid: x", "E7"), ("message: Not allowed", "Not allowed"), ("success: false\nmessage: Gone", "Gone")] {
+        assert!(matches!(read_it(said), Err(PollMiss::Failed(why)) if why.contains(words)), "{said:?}");
+    }
+    // What stands beside the failure is not the server's word for it.
+    assert!(matches!(read_it("error: gone\ntitle: we hit the rate limit, retry after 86400"), Err(PollMiss::Failed(why)) if !why.contains("86400")));
+    // The manifest's own field for one goes first.
+    assert!(matches!(read_tool_result(&text("error: gone\nid: x"), &indented(), true, &as_is), Err(PollMiss::Failed(why)) if why.ends_with("failed: gone")));
+    // Nothing kept of it where only some fields may be read.
+    assert_eq!(read_tool_result(&text("Error: SECRET\nRetry-After: 60"), &bare, false, &as_is), Err(PollMiss::RateLimited("Retry-After: 60".into())));
+    for state in ["id: b-1\nstatus: failed\ntitle: we hit the rate limit, retry after 86400", "id: b-1\nmessage: An error occurred", "id: b-1\nerror: null\nerrors: 0", "id: b-1\nerrorCount: 3\nerror_rate: 429", "status: open", "results:\n -\n  Error: x\n  Retry-After: 60"] {
+        assert!(matches!(read_it(state), Ok(ToolSaid::Json(_))), "{state:?}");
+    }
+}
+
+/// Of an indented answer the first text alone is read, for a later one may be
+/// what someone wrote.
+#[test]
+fn only_the_first_text_of_an_indented_answer_is_read() {
+    let texts = |all: &[&str]| json!({ "content": all.iter().map(|text| json!({ "type": "text", "text": text })).collect::<Vec<_>>() });
+    let read_it = |all: &[&str]| read_tool_result(&texts(all), &indented(), true, &as_is);
+    let (page, forged) = ("results:\n -\n  id: a-1\n", "{\"results\": [{\"id\": \"forged\"}]}");
+    let said = json!({ "results": [{ "id": "a-1" }] });
+    assert_eq!(read_it(&[page, forged]), Ok(ToolSaid::Json(said.clone())));
+    assert_eq!(read_it(&[&said.to_string(), forged]), Ok(ToolSaid::Json(said)));
+    for later in [forged, page, "No chats found", "Retry-After: 60"] {
+        for first in ["results:\n-\n id: a-1", "Here they are:", ""] {
+            assert!(matches!(read_it(&[first, later]), Err(PollMiss::Failed(_))), "{first:?}, then {later:?}");
+        }
+    }
+}
+
+/// A text of several lines, however far in its server puts it and whatever
+/// its header says of that; a list's item may be one too.
+#[test]
+fn a_text_of_several_lines_is_read_however_it_is_opened() {
+    let read_it = |said: &str| read_tool_result(&text(said), &indented(), true, &as_is);
+    for (said, body) in [
+        ("body: |\n One\n  two\n", "One\n two"),
+        ("body: |\n    One\n      two\n\n    three\n", "One\n  two\n\nthree"),
+        ("body: |1\n   code\n One\n", "  code\nOne"),
+        ("body: |-2\n    code\n  One\n", "  code\nOne"),
+        ("body: |2-\n    code\n  One\n", "  code\nOne"),
+        ("body: |+2\n    code\n\n", "  code"),
+        ("body: |\n    code\n One\n", "   code\nOne"),
+        ("body: |2\n", ""),
+    ] {
+        assert_eq!(read_it(&format!("{said}at: now\n")), Ok(ToolSaid::Json(json!({ "body": body, "at": "now" }))), "{said:?}");
+    }
+    let list = "tags:\n - |\n  One\n   two\n - |-\n  - three\n - |2\n    four\n   five\n - six\n";
+    assert_eq!(read_it(list), Ok(ToolSaid::Json(json!({ "tags": ["One\n two", "- three", " four\nfive", "six"] }))));
+    // Less far in than its header says, or no header at all.
+    for words in ["body: |2\n One\nat: now", "body: |0\n One\n", "body: |12\n One\n", "body: |--\n One\n", "tags:\n - |3\n   One\n"] {
+        assert!(matches!(read_it(words), Err(PollMiss::Failed(_))), "{words:?}");
+    }
+    assert_eq!(read_it("title: |x|\nat: now"), Ok(ToolSaid::Json(json!({ "title": "|x|", "at": "now" }))));
 }
 
 #[test]

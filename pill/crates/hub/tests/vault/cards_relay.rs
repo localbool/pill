@@ -173,7 +173,7 @@ async fn cards_answer_through_the_relay_locked_unlocked_and_revoked() {
     let addr = relay.addr();
 
     // A public structured card: its page, and its preview picture.
-    let public = card(1, CardPayload::Structured { template: CardTemplate::Stat, title: "Body weight".into(), subtitle: None, summary: Some("Down a little".into()), data: json!({ "value": 81.4, "unit": "kg", "change": -1.2 }), accent: None });
+    let public = card(1, CardPayload::Structured { template: CardTemplate::Stat, title: "Body weight".into(), subtitle: None, summary: Some("Down a little".into()), data: json!({ "value": 81.4, "unit": "kg", "change": -1.2 }), accent: None, action_schema: None, actions: Vec::new() });
     cards.store().put(&public, Some(&[])).unwrap();
     let base = format!("/c/{hub_id}/{}", public.token);
     let page = get_when_up(addr, &format!("{base}/")).await;
