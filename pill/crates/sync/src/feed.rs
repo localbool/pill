@@ -818,14 +818,21 @@ async fn pump(inner: Arc<Inner>) {
     let mut stopping = inner.stopping.subscribe();
     let every = inner.config.batch;
     let mut last = Instant::now().checked_sub(every).unwrap_or_else(Instant::now);
+    let mut unread = DeliverablesUnread::default();
     loop {
         let at = locked(&inner.mirror).rev;
         if *follow.borrow_and_update() <= at {
+            let due = unread.due();
             tokio::select! {
                 changed = follow.changed() => {
                     if changed.is_err() {
                         return;
                     }
+                }
+                // Nothing moved since: what was not told while the read
+                // failed is told now.
+                _ = tokio::time::sleep_until(due.unwrap_or_else(Instant::now).into()), if due.is_some() => {
+                    tell_deliverables(&inner, at, &mut unread).await;
                 }
                 _ = stopping.changed() => return,
             }
@@ -872,6 +879,7 @@ async fn pump(inner: Arc<Inner>) {
                     inner.mirror_rev.send_replace(whole.rev);
                     // What changed is not known one by one any more.
                     tell_deliverables_any(&inner);
+                    unread.told();
                 }
                 Err(why) => {
                     eprintln!("pill-sync: the record could not be read whole: {why}");
@@ -885,7 +893,7 @@ async fn pump(inner: Arc<Inner>) {
         }
         if moved {
             tell_boards(&inner, at).await;
-            tell_deliverables(&inner, at).await;
+            tell_deliverables(&inner, at, &mut unread).await;
         }
         last = Instant::now();
     }
@@ -949,26 +957,85 @@ async fn tell_boards(inner: &Inner, at: Revision) {
 /// that anything may have changed.
 pub const DELIVERABLES_PLACES_MOST: usize = 8;
 
+/// How long after clients are told that anything may have changed, as what
+/// did could not be read, they are told so again while it still cannot: each
+/// reads its whole list then. Twice as long each time, up to the most.
+const DELIVERABLES_UNREAD_FIRST: Duration = Duration::from_secs(2);
+const DELIVERABLES_UNREAD_MOST: Duration = Duration::from_secs(30);
+
+/// What the pump keeps while what changed among the deliverables cannot be
+/// read. The default: it can.
+#[derive(Debug, Default)]
+struct DeliverablesUnread {
+    /// How long the wait since clients were last told is, and when it ends.
+    /// None: no read failed since the last that did not.
+    wait: Option<(Duration, Instant)>,
+    /// The revision before the first change nobody was told of yet.
+    since: Option<Revision>,
+}
+
+impl DeliverablesUnread {
+    /// Where a read for what changed after `at` begins: at the first change
+    /// not told yet.
+    fn from(&self, at: Revision) -> Revision {
+        self.since.map_or(at, |since| since.min(at))
+    }
+
+    /// The read from `from` failed. Whether clients are told now that
+    /// anything may have changed: at the first failure, then as each wait
+    /// ends. Until then the changes are kept as not told.
+    fn failed(&mut self, from: Revision, now: Instant) -> bool {
+        let wait = match self.wait {
+            None => DELIVERABLES_UNREAD_FIRST,
+            Some((wait, until)) if now >= until => (wait * 2).min(DELIVERABLES_UNREAD_MOST),
+            Some(_) => {
+                self.since = Some(from);
+                return false;
+            }
+        };
+        self.wait = Some((wait, now + wait));
+        self.since = None;
+        true
+    }
+
+    /// Clients were told that anything may have changed.
+    fn told(&mut self) {
+        self.since = None;
+    }
+
+    /// When changes not told yet are to be, if there are any.
+    fn due(&self) -> Option<Instant> {
+        self.since.and(self.wait).map(|(_, until)| until)
+    }
+}
+
 /// Tells each client that has a list of deliverables on screen what changed
 /// in it after `at`: they are in no collection, so no batch carries them.
 /// Nothing is read when nobody watches one, and what one place changed is
 /// told to no client watching another.
 ///
-/// The read is not made again for this batch (`at` has moved on): when it
-/// fails, each is told that anything may have changed.
-async fn tell_deliverables(inner: &Inner, at: Revision) {
+/// When the read fails, each is told that anything may have changed, at once
+/// and then ever more rarely while it keeps failing ([`DeliverablesUnread`]).
+/// The next read that does not fail begins where the last telling left off.
+async fn tell_deliverables(inner: &Inner, at: Revision, unread: &mut DeliverablesUnread) {
     let watching = watching_deliverables(inner);
     if watching.is_empty() {
+        // Nobody is owed anything: a list opened later is read as it opens.
+        *unread = DeliverablesUnread::default();
         return;
     }
-    let touched = match inner.needs.rows.deliverables_touched(at).await {
+    let from = unread.from(at);
+    let touched = match inner.needs.rows.deliverables_touched(from).await {
         Ok(touched) => touched,
         Err(why) => {
-            eprintln!("pill-sync: what changed among the deliverables could not be read: {why}");
-            tell_deliverables_any(inner);
+            if unread.failed(from, Instant::now()) {
+                eprintln!("pill-sync: what changed among the deliverables could not be read: {why}");
+                tell_deliverables_any(inner);
+            }
             return;
         }
     };
+    *unread = DeliverablesUnread::default();
     if touched.is_empty() {
         return;
     }
@@ -4584,5 +4651,57 @@ mod store_split_tests {
         let split = split_since(changes, &[SyncCollection::Open], &have);
         assert!(split[index(SyncCollection::Core)].is_empty() && split[index(SyncCollection::Threads)].is_empty());
         assert_eq!(split[index(SyncCollection::Open)].len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod deliverables_unread_tests {
+    use super::*;
+
+    const FIRST: Duration = DELIVERABLES_UNREAD_FIRST;
+
+    #[test]
+    fn told_at_the_first_failure_then_ever_more_rarely_up_to_the_most() {
+        let mut unread = DeliverablesUnread::default();
+        let mut now = Instant::now();
+        assert!(unread.failed(Revision(1), now), "the first at once");
+        let mut waits = Vec::new();
+        for n in 2..8 {
+            let (wait, until) = unread.wait.unwrap();
+            waits.push(wait.as_secs());
+            assert!(!unread.failed(Revision(n), until - Duration::from_millis(1)), "not before the wait ends");
+            now = until;
+            assert!(unread.failed(Revision(n), now), "as it ends");
+        }
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn what_was_not_told_is_kept_from_its_first_change_and_due_as_the_wait_ends() {
+        let mut unread = DeliverablesUnread::default();
+        let now = Instant::now();
+        assert!(unread.failed(Revision(4), now));
+        assert_eq!((unread.from(Revision(5)), unread.due()), (Revision(5), None), "told: nothing waits");
+        assert!(!unread.failed(unread.from(Revision(5)), now));
+        assert!(!unread.failed(unread.from(Revision(9)), now));
+        assert_eq!((unread.from(Revision(12)), unread.due()), (Revision(5), Some(now + FIRST)));
+        assert!(unread.failed(unread.from(Revision(12)), now + FIRST));
+        assert_eq!((unread.from(Revision(13)), unread.due()), (Revision(13), None));
+        // Told another way (the record read whole): nothing waits, the wait goes on.
+        assert!(!unread.failed(Revision(13), now + FIRST));
+        unread.told();
+        assert_eq!(unread.due(), None);
+        assert!(!unread.failed(Revision(14), now + FIRST));
+    }
+
+    #[test]
+    fn a_read_that_does_not_fail_starts_it_over() {
+        let mut unread = DeliverablesUnread::default();
+        let now = Instant::now();
+        assert!(unread.failed(Revision(1), now));
+        assert!(!unread.failed(Revision(2), now));
+        unread = DeliverablesUnread::default();
+        assert!(unread.failed(Revision(3), now), "at once again");
+        assert_eq!(unread.wait, Some((FIRST, now + FIRST)));
     }
 }

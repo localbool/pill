@@ -230,3 +230,51 @@ async fn what_cannot_be_read_is_told_as_anything_may_have_changed() {
     settle(&hub, &mut none).await;
     assert!(none.deliverables.is_empty());
 }
+
+/// While what changed cannot be read, a busy record does not have every open
+/// list read again and again: they are told at once, then as the wait ends
+/// (2 s at first), though nothing changed since, and at once by name when it
+/// can be read again, what was not told included.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn while_it_cannot_be_read_lists_are_told_ever_more_rarely_and_at_once_when_it_can() {
+    let hub = Hub::start(quick()).await;
+    let launch = hub.record.project("A launch");
+    let mut one = ready(&hub).await;
+    say(&mut one, watch(Some(&launch))).await;
+    let any = |c: &DeliverablesChanged| c.deliverables.is_empty() && !c.pages;
+
+    hub.record.deliverables_fail(true);
+    let began = std::time::Instant::now();
+    hub.record.project("The first change");
+    assert!(one.until(Duration::from_secs(1), |c| c.deliverables.len() == 1).await, "the first failure is told at once");
+    // Changes that have nothing to do with the list, each its own batch.
+    let reads = hub.record.deliverables_reads();
+    for n in 0..8 {
+        hub.record.project(&format!("Unrelated {n}"));
+        settle(&hub, &mut one).await;
+        if began.elapsed() > Duration::from_millis(1200) {
+            break;
+        }
+    }
+    assert!(hub.record.deliverables_reads() >= reads + 3, "each is still asked for, so it is known when it can be read");
+    assert_eq!(one.deliverables.len(), 1, "not told again for each: {:?}", one.deliverables);
+    // The record is still from here on: those are told as the wait ends, once.
+    let rev = hub.record.rev();
+    assert!(one.until(SOON, |c| c.deliverables.len() == 2).await, "what was not told is told as the wait ends");
+    assert!(began.elapsed() >= Duration::from_secs(2), "{:?}", began.elapsed());
+    assert!(one.deliverables.iter().all(any) && one.deliverables[1].rev >= rev, "{:?}", one.deliverables);
+
+    // Not told of this one, in the longer wait; then the read is well again.
+    let unread = register(&hub, Some(&launch), "Unread.png");
+    settle(&hub, &mut one).await;
+    assert_eq!(one.deliverables.len(), 2, "{:?}", one.deliverables);
+    hub.record.deliverables_fail(false);
+    let poster = register(&hub, Some(&launch), "Poster.png");
+    assert!(one.until(Duration::from_secs(1), |c| told(c, Some(&launch), &poster) && told(c, Some(&launch), &unread)).await, "at once, with what was not told: {:?}", one.deliverables);
+
+    // Well again, the next failure is a first one: told at once.
+    let heard = one.deliverables.len();
+    hub.record.deliverables_fail(true);
+    hub.record.project("Another change");
+    assert!(one.until(Duration::from_secs(1), |c| c.deliverables[heard..].iter().any(any)).await, "{:?}", one.deliverables);
+}
