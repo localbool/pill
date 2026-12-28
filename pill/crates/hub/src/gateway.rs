@@ -1214,7 +1214,8 @@ pub enum Upgrade {
     Starting,
     /// It has.
     Ready,
-    /// It is in trouble: it never said hello, or keeps exiting.
+    /// It is in trouble: it never said hello, keeps exiting or cannot be
+    /// started.
     Degraded,
 }
 
@@ -1282,8 +1283,13 @@ struct Process {
     /// this hub's first while an update is on probation, and has not yet run
     /// well: watched for trouble.
     replacing: bool,
-    /// Times in a row that gateway exited before it ran well.
+    /// Times in a row that gateway exited before it ran well, or could not
+    /// be started.
     quick_exits: u32,
+    /// One of them did start, and exited before it ran well or said no hello
+    /// in time: a hello alone does not end that trouble, as it does that of
+    /// starts that failed ([`Process::heard_hello`]).
+    ran_badly: bool,
     /// What went wrong with it, while it is so.
     recycle_degraded: Option<String>,
     /// Where replacing a gateway on another program file is; trouble
@@ -1297,6 +1303,28 @@ impl Process {
             Some(_) => Upgrade::Degraded,
             None => self.upgrade,
         }
+    }
+
+    /// Its trouble is over, or a gateway is watched anew: nothing is held
+    /// against it.
+    fn trouble_over(&mut self) {
+        self.quick_exits = 0;
+        self.ran_badly = false;
+        self.recycle_degraded = None;
+    }
+
+    /// The gateway watched said hello. Where all that went wrong before was
+    /// that it could not be started, it could now, and that is over: true
+    /// when it had been said to be in trouble for it. Any other trouble
+    /// stays until one runs well.
+    fn heard_hello(&mut self) -> bool {
+        self.upgrade = Upgrade::Ready;
+        if self.ran_badly {
+            return false;
+        }
+        let was = self.recycle_degraded.is_some();
+        self.trouble_over();
+        was
     }
 }
 
@@ -1320,7 +1348,8 @@ pub struct KeptView {
     /// and is to be replaced: why, while it is so.
     pub stale: Option<String>,
     /// The gateway started in its place is in trouble (it never said hello,
-    /// or keeps exiting): what, until it runs well.
+    /// or keeps exiting): what, until it runs well. Or it could not be
+    /// started: until one says hello.
     pub recycle_degraded: Option<String>,
     /// Where replacing a gateway on another program file is: what
     /// `/healthz` says as `gateway_upgrade`.
@@ -1664,7 +1693,7 @@ fn stop_pid(data: &Path, pid: u32) -> Result<bool, String> {
     if !crate::win_os::send_ctrl_break(pid) && !crate::win_os::terminate_if_ours(pid, GATEWAY_IMAGE, &setup.to_string_lossy()) {
         return Err(format!("the gateway (process {pid}) could not be told to stop"));
     }
-    let until = Instant::now() + Duration::from_secs(10);
+    let until = Instant::now() + STOP_WAIT;
     while is_ours(pid, &setup) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -2232,8 +2261,9 @@ struct Stale {
 /// it is replaced. The one started in its place, and the first one started
 /// on an update's probation whatever ran before it, is watched until it runs
 /// well, and said to be in trouble (`recycle_degraded`) when it never says
-/// hello on the link or keeps exiting. Where all this is ([`Upgrade`]) is
-/// what `/healthz` says, for the watchdog to roll the update back by.
+/// hello on the link, keeps exiting or cannot be started. Where all this is
+/// ([`Upgrade`]) is what `/healthz` says, for the watchdog to roll the
+/// update back by.
 async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>, abandoned: Arc<AtomicBool>) {
     let pid_file = keeping.data.join(PID_FILE);
     let pending = keeping.data.join(PENDING_FILE);
@@ -2294,8 +2324,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                     eprintln!("pill-hub: the gateway of an earlier start (process {pid}) runs the program file on disk, started on the update's probation: it is watched until it runs well");
                     set(&|now| {
                         now.replacing = true;
-                        now.quick_exits = 0;
-                        now.recycle_degraded = None;
+                        now.trouble_over();
                         now.upgrade = Upgrade::Starting;
                     });
                 }
@@ -2335,8 +2364,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                                 // Watched as one started in its place by
                                 // a recycle is.
                                 now.replacing = true;
-                                now.quick_exits = 0;
-                                now.recycle_degraded = None;
+                                now.trouble_over();
                                 now.upgrade = Upgrade::Starting;
                             });
                             first = false;
@@ -2358,8 +2386,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                         now.last_recycle = Some(format!("{why}; it {how}"));
                         now.stale = None;
                         now.replacing = true;
-                        now.quick_exits = 0;
-                        now.recycle_degraded = None;
+                        now.trouble_over();
                         now.upgrade = Upgrade::Starting;
                     });
                     // Started from the file on disk at once: no wait, and
@@ -2393,8 +2420,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                         // not be started: its tries go on being counted.
                         if !now.replacing {
                             now.replacing = true;
-                            now.quick_exits = 0;
-                            now.recycle_degraded = None;
+                            now.trouble_over();
                         }
                         now.upgrade = Upgrade::Starting;
                     });
@@ -2519,6 +2545,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
             match (now.replacing, ran_well) {
                 (true, false) => {
                     now.quick_exits += 1;
+                    now.ran_badly = true;
                     if now.quick_exits >= REPLACEMENT_EXITS {
                         let why = format!("the gateway started from the new program file exited {} times in a row before it ran well (last: {exit})", now.quick_exits);
                         now.recycle_degraded = Some(why.clone());
@@ -2529,8 +2556,7 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
                 }
                 (true, true) => {
                     now.replacing = false;
-                    now.quick_exits = 0;
-                    now.recycle_degraded = None;
+                    now.trouble_over();
                     None
                 }
                 _ => None,
@@ -2552,7 +2578,9 @@ async fn keep(keeping: Keeping, setup: PathBuf, stale: Option<Stale>, link: Arc<
 /// until it runs well: it says hello on the link within
 /// [`REPLACEMENT_HELLO`] and keeps running for [`RAN_WELL`]. One that does
 /// not say hello is said to be in trouble; one that then runs well is
-/// trouble no more. Its exits are counted where they are seen, in [`keep`].
+/// trouble no more, and where only starts that failed were the trouble, one
+/// that says hello is none already ([`Process::heard_hello`]). Its exits are
+/// counted where they are seen, in [`keep`].
 /// Its hello is written down ([`said_hello`]), for a hub that starts next.
 async fn watch_replacement(data: PathBuf, pid: u32, link: Arc<HubLink>, process: Arc<Mutex<Process>>, stopping: Arc<AtomicBool>) {
     let started = Instant::now();
@@ -2566,7 +2594,9 @@ async fn watch_replacement(data: PathBuf, pid: u32, link: Arc<HubLink>, process:
         if view.connected && view.instance.as_deref().is_some_and(|instance| instance.starts_with(&format!("{pid}-"))) {
             let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if now.pid == Some(pid) {
-                now.upgrade = Upgrade::Ready;
+                if now.heard_hello() {
+                    eprintln!("pill-hub: the gateway from the new program file could be started after all (process {pid}), and said hello");
+                }
                 // Under the lock: the keeper notes that this one exited
                 // before it writes another's record.
                 said_hello(&data, pid);
@@ -2577,7 +2607,9 @@ async fn watch_replacement(data: PathBuf, pid: u32, link: Arc<HubLink>, process:
             said = true;
             let why = format!("the gateway started from the new program file (process {pid}) has not said hello on the link in {} s", REPLACEMENT_HELLO.as_secs());
             eprintln!("pill-hub: ERROR: {why}; model requests may be failing");
-            process.lock().unwrap_or_else(std::sync::PoisonError::into_inner).recycle_degraded = Some(why);
+            let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            now.recycle_degraded = Some(why);
+            now.ran_badly = true;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
@@ -2589,11 +2621,11 @@ async fn watch_replacement(data: PathBuf, pid: u32, link: Arc<HubLink>, process:
     }
     let mut now = process.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if now.pid == Some(pid) {
-        if now.recycle_degraded.take().is_some() {
+        if now.recycle_degraded.is_some() {
             eprintln!("pill-hub: the gateway started from the new program file (process {pid}) runs well now");
         }
         now.replacing = false;
-        now.quick_exits = 0;
+        now.trouble_over();
     }
 }
 
@@ -5440,6 +5472,131 @@ mod tests {
             kept.stop().await;
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    #[cfg(unix)]
+    /// Starts that failed are trouble only until a gateway started after
+    /// them says hello, however the first start came about: with none
+    /// running before it, one stopped for listening elsewhere, or one on
+    /// another program recycled. What went wrong before is then not counted
+    /// with what does later: one quick exit is not trouble yet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_that_could_not_be_started_is_in_trouble_only_until_one_says_hello() {
+        async fn started(case: &str) {
+            let root = scratch(&format!("started-after-all-{case}"));
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            // Not a program: no interpreter line, and not executable.
+            let unstartable = |program: &Path| std::fs::write(program, [0u8, 1, 2, 3]).unwrap();
+            let p = free_port();
+            let (old, keeping) = match case {
+                "recycled" => {
+                    stand_in(&program, "v1");
+                    let (running, _) = updated(&root, &program, unstartable).await;
+                    (Some(running), keeping_at(&program, &root))
+                }
+                "listens-elsewhere" => {
+                    stand_in(&program, "v1");
+                    let (running, old) = running_with(&program, &root, &[format!("100.64.0.10:{p}")]);
+                    until("the earlier gateway did not come up", || is_ours(old, &root.join(SETUP_FILE))).await;
+                    ran_in_turn(&program, &["v1"]).await;
+                    std::fs::rename(&program, program.with_extension("prev")).unwrap();
+                    unstartable(&program);
+                    (Some(running), keeping_on(&program, &root, &format!("127.0.0.1:{p}")))
+                }
+                _ => {
+                    unstartable(&program);
+                    (None, keeping_at(&program, &root))
+                }
+            };
+            // A recycle waits for the gateway's stage; the others start one
+            // in the hub's own.
+            let stage = if case == "recycled" { PENDING_STAGE_GATEWAY } else { "hub" };
+            std::fs::write(root.join(PENDING_FILE), json!({ "at": 7, "stage": stage }).to_string()).unwrap();
+
+            let kept = Kept::start(keeping, empty_feed(&root)).unwrap();
+            until("a gateway that cannot start was not said to be in trouble", || kept.view().upgrade == Upgrade::Degraded).await;
+            if let Some(mut old) = old {
+                let _ = old.wait();
+            }
+            stand_in(&program, "v2");
+            until("the gateway was not started once it could be", || kept.view().pid.is_some()).await;
+            let view = kept.view();
+            // Started, but not yet seen to come up.
+            assert_eq!((view.starts, view.recycled, view.upgrade), (1, u64::from(case == "recycled"), Upgrade::Degraded), "{case}: {view:?}");
+            let pid = view.pid.unwrap();
+            let hello = Hello::say(&root, pid);
+            until("a gateway that said hello was still said to be in trouble", || kept.view().upgrade == Upgrade::Ready).await;
+            assert_eq!(kept.view().recycle_degraded, None, "{case}");
+
+            drop(hello);
+            kill(pid);
+            until("the gateway was not started again", || kept.view().starts == 2 && kept.view().pid.is_some()).await;
+            let view = kept.view();
+            assert_eq!((view.upgrade, view.recycle_degraded.as_deref()), (Upgrade::Starting, None), "{case}: {view:?}");
+            kept.stop().await;
+            kill(view.pid.unwrap());
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        tokio::join!(started("fresh"), started("listens-elsewhere"), started("recycled"));
+    }
+
+    #[cfg(unix)]
+    /// A gateway that started and exited before it ran well is trouble a
+    /// hello does not end, as the next one may exit as soon: whether every
+    /// try was such an exit, or one was and starts that failed followed it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_gateway_that_kept_exiting_is_in_trouble_after_one_says_hello() {
+        async fn exited(starts_fail: bool) {
+            let root = scratch(&format!("hello-after-exits-{starts_fail}"));
+            std::fs::create_dir_all(root.join("upgrade")).unwrap();
+            let program = root.join("pill-gateway");
+            let ran_file = program.with_file_name("ran");
+            // With `starts_fail`, it puts a file that is not executable in
+            // its own place before it exits.
+            let spoil = if starts_fail { format!("echo bad > '{0}.bad'\nmv '{0}.bad' '{0}'\n", program.display()) } else { String::new() };
+            put_in_place(&program, &format!("#!/bin/sh\necho bad >> '{}'\n{spoil}exit 3\n", ran_file.display()));
+            std::fs::write(root.join(PENDING_FILE), r#"{"at":7,"stage":"hub"}"#).unwrap();
+
+            let kept = Kept::start(keeping_at(&program, &root), empty_feed(&root)).unwrap();
+            until("a gateway that keeps exiting was not said to be in trouble", || kept.view().upgrade == Upgrade::Degraded).await;
+            let why = kept.view().recycle_degraded.unwrap_or_default();
+            assert!(why.contains(if starts_fail { "could not be started" } else { "exited 3 times" }), "{why}");
+            if starts_fail {
+                assert_eq!(kept.view().starts, 1, "{:?}", kept.view());
+            }
+            stand_in(&program, "good");
+            until("the good build did not run", || ran(&program).last().is_some_and(|build| build == "good") && kept.view().pid.is_some()).await;
+            let pid = kept.view().pid.unwrap();
+            let _hello = Hello::say(&root, pid);
+            // Its hello was heard: it is written down under the same lock.
+            until("its hello was not heard", || read_program_record(&root.join(PROGRAM_FILE)).is_some_and(|record| record.pid == pid && record.awaiting_hello.is_none())).await;
+            let view = kept.view();
+            assert_eq!((view.pid, view.upgrade), (Some(pid), Upgrade::Degraded), "{view:?}");
+            assert!(view.recycle_degraded.is_some(), "{view:?}");
+            kept.stop().await;
+            kill(pid);
+            let _ = std::fs::remove_dir_all(&root);
+        }
+        tokio::join!(exited(false), exited(true));
+    }
+
+    /// A hello ends the trouble of starts that failed, and of nothing else:
+    /// a gateway that exited too soon, or said hello too late, is in trouble
+    /// until one runs well.
+    #[test]
+    fn a_hello_ends_only_the_trouble_of_failed_starts() {
+        let trouble = |ran_badly| Process { replacing: true, quick_exits: 3, ran_badly, recycle_degraded: Some("trouble".into()), upgrade: Upgrade::Starting, ..Process::default() };
+        let mut failed = trouble(false);
+        assert!(failed.heard_hello());
+        assert_eq!((failed.upgrade(), failed.quick_exits, failed.replacing), (Upgrade::Ready, 0, true));
+        assert!(!failed.heard_hello(), "trouble that is over was ended again");
+        let mut badly = trouble(true);
+        assert!(!badly.heard_hello());
+        assert_eq!((badly.upgrade(), badly.quick_exits, badly.ran_badly), (Upgrade::Degraded, 3, true));
+        // Until one runs well.
+        badly.trouble_over();
+        assert_eq!((badly.upgrade(), badly.quick_exits, badly.ran_badly), (Upgrade::Ready, 0, false));
     }
 
     #[cfg(unix)]
