@@ -1480,7 +1480,8 @@ impl WayIn {
         self.plain_yes_checked(&envelope.command).await?;
         // A spend paid with a vaulted card names a kept card its asker
         // reaches (VC-1 M6), before the record raises it; so does a vault
-        // item's unlock (VP-1).
+        // item's unlock (VP-1), and a secret's lease an integration that
+        // could take it.
         if matches!(envelope.command, Command::AskRaise(_) | Command::AskUpdate(_)) {
             self.spend_cards_checked(&mut envelope).await?;
         }

@@ -2368,11 +2368,15 @@ impl PartSpec {
                 need(vault_profile.as_deref().is_some_and(|p| !plain_ok(p, PART_PROFILE_MOST, false, true)), &format!("a `vault_profile` of at most {PART_PROFILE_MOST} plain characters"));
                 need(item_ref.as_deref().is_some_and(|r| !plain_ok(r, LEASE_ITEM_REF_MOST, false, true)), &format!("an `item_ref` (the entry's id or path, never its value) of at most {LEASE_ITEM_REF_MOST} characters"));
                 need(target_integration.as_deref().is_some_and(|id| !integration_id_ok(id)), "a `target_integration` that is an integration's id");
-                // As the run it is lent to takes one, so no lease is approved that
-                // could never be used: in capitals (`integrations_exec::env_name_ok`),
-                // and none that every run it may go to refuses
-                // (`integrations_exec::lease_env_never_taken`). What one run alone
-                // sets is checked as it is made.
+                // As the run it is lent to takes one: in capitals
+                // (`integrations_exec::env_name_ok`), and none refused whatever
+                // the integration's manifest says
+                // (`integrations_exec::lease_env_never_taken`). Not all that a
+                // run refuses: no manifest is read here, so the hub refuses a
+                // target that takes no lease, and a variable the target's own
+                // manifest keeps for its sign-in, before the record is asked
+                // (`vault_lease::check_targets`). What one profile alone sets is
+                // checked as its run is made.
                 let named = |e: &str| e.len() <= SECRET_ENV_MOST && crate::integrations_exec::env_name_ok(e);
                 need(
                     env.as_deref().is_some_and(|e| !named(e)),
@@ -2382,8 +2386,8 @@ impl PartSpec {
                 need(
                     env.as_deref().is_some_and(|e| named(e) && crate::integrations_exec::lease_env_never_taken(target, e)),
                     match target {
-                        Some(_) => "an `env` its `target_integration` may be given: one ending in KEY, TOKEN, SECRET, PASSWORD, PASSPHRASE or PAT, or `LEASED_VALUE`, never a setting or one pill.dev sets (`PATH`, `PILL_…`)",
-                        None => "an `env` a run may be given (`API_TOKEN`), never one a shell or loader reads or pill.dev sets (`PATH`, `LD_PRELOAD`, `PILL_…`)",
+                        Some(_) => "an `env` its `target_integration` may be given: one ending in KEY, TOKEN, SECRET, PASSWORD, PASSPHRASE or PAT, or `LEASED_VALUE`, never a setting, one it signs in with itself or one pill.dev sets (`PATH`, `PILL_…`)",
+                        None => "an `env` a run may be given (`API_TOKEN`), never one a shell or loader reads, pill.dev sets, or that changes where traffic goes or what it trusts (`PATH`, `LD_PRELOAD`, `PILL_…`, `HTTPS_PROXY`, `SSL_CERT_FILE`)",
                     },
                 );
                 need(lease_id.as_deref().is_some_and(|id| !lease_id_ok(id)), "a `lease_id` that is a lease's (`slse_…`)");
@@ -5676,6 +5680,12 @@ mod tests {
             assert!(matches!(&missing(None, env)[..], [one] if one.contains("a run may be given")), "{env}");
             assert!(matches!(&missing(Some("cloudflare"), env)[..], [one] if one.contains("`target_integration` may be given")), "{env}");
         }
+        // One that changes where traffic goes or what it trusts: the refusal
+        // says so.
+        for env in ["HTTPS_PROXY", "SSL_CERT_FILE", "GIT_SSL_NO_VERIFY"] {
+            assert!(matches!(&missing(None, env)[..], [one] if one.contains("changes where traffic goes or what it trusts")), "{env}");
+            assert_eq!(missing(Some("cloudflare"), env).len(), 1, "{env}");
+        }
         // A setting's name: no program's, but fine in a job.
         for env in ["CLOUDFLARE_ZONE", "DATABASE_URL", "CLOUDFLARE_EMAIL"] {
             assert_eq!(missing(None, env), Vec::<String>::new(), "{env}");
@@ -5683,11 +5693,16 @@ mod tests {
                 assert!(matches!(&missing(Some(target), env)[..], [one] if one.contains("`target_integration` may be given")), "{target}: {env}");
             }
         }
-        for env in ["CLOUDFLARE_API_TOKEN", "CF_API_KEY", "NEW_PASSWORD", "GITHUB_PAT", "LEASED_VALUE", "DB_USER", "PYTHON_TOKEN"] {
+        for env in ["CF_API_KEY", "NEW_PASSWORD", "GITHUB_PAT", "LEASED_VALUE", "DB_USER", "PYTHON_TOKEN"] {
             for target in [None, Some("cloudflare")] {
                 assert_eq!(missing(target, env), Vec::<String>::new(), "{target:?}: {env}");
             }
         }
+        // Cloudflare's own sign-in: a job may be given it. Lent to Cloudflare
+        // it never could be, which only its manifest says: the hub refuses
+        // that ask (`vault_lease::check_targets`), not this check.
+        assert_eq!(missing(None, "CLOUDFLARE_API_TOKEN"), Vec::<String>::new());
+        assert_eq!(missing(Some("cloudflare"), "CLOUDFLARE_API_TOKEN"), Vec::<String>::new(), "no manifest is read here");
         // One that is no name at all is told that alone.
         assert!(matches!(&missing(Some("cloudflare"), "path")[..], [one] if one.contains("in capitals")));
     }

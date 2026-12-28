@@ -3984,7 +3984,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // Never a vault's own run: a vault is read for a lease by the hub alone.
     if secret_lease.is_some() {
         if pill_proto::integrations_exec::VaultKind::of_integration(&integration).is_some() {
-            return Err(format!("{} is read for a lease by the hub alone: a lease is given to the run that uses it", entry.name()));
+            return Err(vault_lease::vault_takes_none(entry.name()));
         }
         files.integration_gates(&host, &op)?;
     }

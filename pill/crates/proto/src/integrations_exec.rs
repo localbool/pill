@@ -5832,7 +5832,8 @@ pub fn job_lease_env_reserved(name: &str) -> bool {
 /// - lent to one integration (`target`), it goes to that one's
 ///   `integration_exec` alone, never a job: [`ephemeral_env_reserved`] of a
 ///   run that sets nothing. All a real run sets only adds to what that
-///   refuses, and is checked as it is made.
+///   refuses: what the integration's manifest sets on every run the hub
+///   checks as the ask is raised, the rest as the run is made.
 /// - lent to none, either may take it: only what both an
 ///   `integration_exec` and a `job_start` ([`job_lease_env_reserved`])
 ///   refuse. `CLOUDFLARE_ZONE` is fine in a job, `PYTHON_TOKEN` in a
@@ -18328,14 +18329,17 @@ mod tests {
             ("CLOUDFLARE_EMAIL", true, false, false),
             // No job's, but a program may be given it.
             ("PYTHON_TOKEN", false, false, true),
+            // Not refused here, where no manifest is read: a real run of
+            // Cloudflare's signs in with it, and refuses it (below).
             ("CLOUDFLARE_API_TOKEN", false, false, false),
+            ("CF_API_KEY", false, false, false),
             ("LEASED_VALUE", false, false, false),
             ("DB_USER", false, false, false),
         ] {
             assert_eq!((lease_env_never_taken(Some("cloudflare"), name), lease_env_never_taken(None, name), job_lease_env_reserved(name)), (targeted, untargeted, job), "{name}");
             // A real run refuses all that the bare one does.
-            let run = IntegrationRunSpec { integration_id: "cloudflare".into(), program: "cf".into(), secret_envs: vec!["CLOUDFLARE_API_KEY".into()], ..IntegrationRunSpec::default() };
-            assert!(!targeted || ephemeral_env_reserved(&run, name), "{name}");
+            let run = IntegrationRunSpec { integration_id: "cloudflare".into(), program: "cf".into(), secret_envs: vec!["CLOUDFLARE_API_TOKEN".into()], ..IntegrationRunSpec::default() };
+            assert_eq!(ephemeral_env_reserved(&run, name), targeted || name == "CLOUDFLARE_API_TOKEN", "{name}");
         }
     }
 
