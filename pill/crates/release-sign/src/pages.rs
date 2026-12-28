@@ -1,7 +1,7 @@
 //! The pages. Each is whole without its script but for the buttons, which
 //! need a security key and so the script anyway.
 
-use pill_release::root::ReleaseKey;
+use pill_release::root::{ReleaseKey, Root};
 
 use crate::App;
 
@@ -134,7 +134,19 @@ pub fn home(app: &App) -> String {
     page("Pill releases", "home", "", &body)
 }
 
-pub fn enroll(_app: &App) -> String {
+/// A key's name no key of `root` has: one that has is refused, and only after
+/// the YubiKey is touched.
+fn free_id(root: &Root) -> String {
+    let mut id = "yubikey-web-primary".to_owned();
+    let mut n = 1;
+    while root.keys.iter().any(|key| key.id == id) {
+        n += 1;
+        id = format!("yubikey-web-primary-{n}");
+    }
+    id
+}
+
+pub fn enroll(app: &App) -> String {
     let steps = [
         step(
             "new",
@@ -142,11 +154,14 @@ pub fn enroll(_app: &App) -> String {
             "Register",
             r#"<span class="chip" hidden></span>"#,
             "",
-            r#"<div class="body ask"><label for="device">YubiKey name</label>
+            &format!(
+                r#"<div class="body ask"><label for="device">YubiKey name</label>
 <div class="field"><input id="device" placeholder="stick-2" pattern="\s*[A-Za-z0-9._\-]+\s*" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" aria-describedby="device-hint" required></div>
 <p id="device-hint">Same name for every key on this YubiKey</p>
 <label for="id">Key name</label>
-<div class="field"><input id="id" value="yubikey-web-primary" pattern="\s*[A-Za-z0-9._\-]+\s*" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" required><button class="pri" id="register" disabled>Register</button></div></div>"#,
+<div class="field"><input id="id" value="{}" pattern="\s*[A-Za-z0-9._\-]+\s*" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" required><button class="pri" id="register" disabled>Register</button></div></div>"#,
+                free_id(&app.config.root)
+            ),
         ),
         step("try", 2, "Test", "", r#"<button class="pri" id="test" disabled>Test YubiKey</button>"#, ""),
         step(
@@ -229,6 +244,19 @@ mod tests {
     fn a_hash_is_whole_in_the_page() {
         assert_eq!(super::hash("", "SHA256:abcdefgh12345678"), r#"<code class="hash"><span>SHA256:abcdefgh</span>12345678</code>"#);
         assert_eq!(super::hash("a", "<b>"), r#"<code class="hash" id="a"><span></span>&lt;b&gt;</code>"#);
+    }
+
+    #[test]
+    fn a_new_key_is_offered_a_name_that_is_free() {
+        let mut root = pill_release::keys::pinned_root();
+        for _ in 0..3 {
+            let id = super::free_id(&root);
+            assert!(crate::enroll::valid_id(&id) && root.keys.iter().all(|key| key.id != id), "{id}");
+            let taken = pill_release::root::RootKey { id, ..root.keys[0].clone() };
+            root.keys.push(taken);
+        }
+        root.keys.clear();
+        assert_eq!(super::free_id(&root), "yubikey-web-primary");
     }
 
     #[test]
