@@ -2944,11 +2944,11 @@ pub struct EntryDone {
 }
 
 /// Makes the folder `path` (with the folders above it when `parents`):
-/// each folder there already resolved and held to `refused`, never
-/// through a link, each one made a plain folder of the node's user, and
-/// each held to `refused` again once made (one refused then is taken
-/// back). One there already is no error (`created: false`); a file there
-/// is.
+/// the nearest folder there already resolved and held to `refused` as one
+/// that is not changed itself (`false`), never through a link, each one
+/// made a plain folder of the node's user, held to `refused` as itself
+/// (`true`) before and again once made (one refused then is taken back).
+/// One there already is no error (`created: false`); a file there is.
 pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> Option<String>) -> Result<EntryDone, WriteError> {
     let named = path.trim();
     let bare = named.trim_end_matches(['/', '\\']);
@@ -2987,7 +2987,10 @@ pub fn make_folder(path: &str, parents: bool, refused: &dyn Fn(&Path, bool) -> O
     if !resolved.is_dir() {
         return Err(WriteError::Refused(format!("{}: is not a folder", base.display())));
     }
-    if let Some(why) = refused(&resolved, missing.is_empty()) {
+    // There already, so never made, moved or deleted here: a folder things
+    // lie in, even when it is the one asked for. Each one made below is
+    // held to `refused` as itself.
+    if let Some(why) = refused(&resolved, false) {
         return Err(WriteError::Refused(format!("{path} is never written: {why}")));
     }
     if missing.is_empty() {
@@ -4976,6 +4979,23 @@ mod tests {
         assert!(made.created && deep.is_dir() && made.path == deep);
         let again = make_folder(&text(&deep), true, &none).unwrap();
         assert!(!again.created);
+        // One there already is asked of as a folder things lie in, each one
+        // made as itself, before and after it is made.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let asks = |path: &Path, itself: bool| {
+            asked.borrow_mut().push((path.to_owned(), itself));
+            None
+        };
+        assert!(!make_folder(&text(&work), true, &asks).unwrap().created);
+        assert_eq!(asked.take(), [(work.clone(), false)]);
+        let (one, two) = (work.join("one"), work.join("one").join("two"));
+        assert!(make_folder(&text(&two), true, &asks).unwrap().created);
+        assert_eq!(asked.take(), [(work.clone(), false), (one.clone(), true), (one, true), (two.clone(), true), (two, true)]);
+        let never = |path: &Path, _: bool| (path == work).then(|| "it is Pill's own".to_owned());
+        for path in [work.clone(), work.join("new")] {
+            assert!(make_folder(&text(&path), true, &never).is_err(), "one there that is refused as such, itself or below it");
+        }
+        assert!(!work.join("new").exists());
         std::fs::write(work.join("file"), b"x").unwrap();
         assert!(make_folder(&text(&work.join("file")), true, &none).is_err());
         let secret = |path: &Path, _: bool| path.file_name().is_some_and(|name| name == ".ssh").then(|| "it holds keys".to_owned());
