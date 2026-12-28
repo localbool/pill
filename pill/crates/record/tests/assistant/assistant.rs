@@ -7412,9 +7412,127 @@ fn an_approval_in_part_is_not_undone_over_a_later_not_them() {
     assert_eq!((back.maybe, back.not_them, back.contact, back.held), (offered.maybe, vec![], None, offered.held));
 }
 
+/// Nor is it once the request names another match again, though none was named
+/// as the approval was made or the one Not them was said of is gone: a
+/// pre-approval renamed before the approval has its name back since. Not them
+/// is not left past undoing by that: with the match offered since withdrawn, it
+/// is undone, and the approval after it.
+#[test]
+fn an_approval_in_part_is_not_undone_over_a_not_them_of_another_match() {
+    for another in [true, false] {
+        let which = format!("another pre-approval offered: {another}");
+        let mut s = setup();
+        let place = s.place.clone();
+        s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
+        let renamed = preapproval_named(&s.w, "Sara").id;
+        s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
+        s.w.ok(s.w.member(), preapproval_renamed(&renamed, "Sara B"));
+        let name_back = undo_of(&s.w, "assistant.contact.update_preapproval");
+        assert_eq!(waiting_from(&s.w, "+15550120").maybe, None, "{which}: the premise, withdrawn");
+        if another {
+            s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
+        }
+        let other = another.then(|| preapproval_named(&s.w, "Sara").id);
+        s.w.ok(Actor::Hub, by_sara(Transport::Rich, "+15550120", "hi it's Sara"));
+        let offered = waiting_from(&s.w, "+15550120");
+        assert_eq!(offered.maybe, other, "{which}: the premise");
+        let someone = made(&s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &["hi it's Sara"])));
+        let approved = undo_of(&s.w, "assistant.contact.approve");
+        assert_eq!((waiting_from(&s.w, "+15550120").maybe, waiting_from(&s.w, "+15550120").held.len()), (other.clone(), 1), "{which}: the premise, left with it");
+        s.w.ok(s.w.member(), handle_taken_off(&someone, "+15550120"));
+        let taken_off = undo_of(&s.w, "assistant.contact.update");
+
+        // Not them, of the other one; or of this one, its name given back.
+        if another {
+            dismissed(&mut s, "+15550120");
+            s.w.ok(s.w.member(), name_back);
+        } else {
+            s.w.ok(s.w.member(), name_back);
+            assert_eq!(waiting_from(&s.w, "+15550120").maybe.as_ref(), Some(&renamed), "{which}: the premise, offered again");
+            dismissed(&mut s, "+15550120");
+        }
+        let not_them = undo_of(&s.w, "assistant.request.dismiss_match");
+        s.w.ok(s.w.member(), taken_off);
+        let said = waiting_from(&s.w, "+15550120");
+        let of = other.clone().unwrap_or_else(|| renamed.clone());
+        assert_eq!((&said.maybe, &said.not_them, &said.contact), (&another.then(|| renamed.clone()), &vec![of], &Some(someone.clone())), "{which}: the premise");
+
+        let refused = s.w.refused(s.w.member(), approved.clone());
+        assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("undo the later change first"), "{which}: {refused:?}");
+        assert_eq!(waiting_from(&s.w, "+15550120"), said, "{which}: nothing changed");
+
+        if another {
+            // The one offered since goes first; it is only kept while they are
+            // reached.
+            s.w.refused(s.w.member(), not_them.clone());
+            s.w.ok(s.w.member(), handle_taken_off(&someone, "+15550120"));
+            let taken_off = undo_of(&s.w, "assistant.contact.update");
+            s.w.ok(s.w.member(), preapproval_renamed(&renamed, "Sara B"));
+            assert_eq!(waiting_from(&s.w, "+15550120").maybe, None, "{which}: withdrawn again");
+            s.w.ok(s.w.member(), not_them);
+            assert_eq!(waiting_from(&s.w, "+15550120").maybe, other, "{which}: Not them undone");
+            s.w.ok(s.w.member(), taken_off);
+        } else {
+            s.w.ok(s.w.member(), not_them);
+        }
+        s.w.ok(s.w.member(), approved);
+        let back = waiting_from(&s.w, "+15550120");
+        assert_eq!((back.maybe, back.not_them, back.contact, back.held), (Some(other.unwrap_or(renamed)), vec![], None, offered.held), "{which}");
+        assert!(contacts(&s.w).iter().all(|c| c.id != someone), "{which}");
+    }
+}
+
+/// Not them is no word on an address any contact is reached at, whoever the
+/// request was let in as: none is suggested there. Refused, it changes nothing;
+/// once they are not reached there, it is his to say again.
+#[test]
+fn not_them_is_refused_at_an_address_someone_has() {
+    let refuses = |s: &mut Setup, which: &str| {
+        let (was, audited) = (waiting_from(&s.w, "+15550120"), s.w.store.all::<AuditEntry>().unwrap().len());
+        assert!(was.maybe.is_some(), "{which}: the premise, still named");
+        for shown in [None, was.maybe.clone()] {
+            let refused = s.w.refused(s.w.member(), Command::AssistantRequestDismissMatch(RequestDismissMatch { request: was.id.clone(), preapproval: shown }));
+            assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("+15550120 is Maya's on iMessage"), "{which}: {refused:?}");
+        }
+        assert_eq!(waiting_from(&s.w, "+15550120"), was, "{which}: left alone");
+        assert_eq!(s.w.store.all::<AuditEntry>().unwrap().len(), audited, "{which}: nothing to undo");
+    };
+    let says = |s: &mut Setup, maya: &ContactId, pre: &PreapprovalId, which: &str| {
+        s.w.ok(s.w.member(), handle_taken_off(maya, "+15550120"));
+        dismissed(s, "+15550120");
+        let said = waiting_from(&s.w, "+15550120");
+        assert_eq!((said.maybe, said.not_them), (None, vec![pre.clone()]), "{which}: no one's again");
+    };
+    // Let in as no one: an SMS from a handle someone has.
+    for tier in [Tier::Trusted, Tier::Blocked] {
+        let which = format!("{tier:?}");
+        let mut s = setup();
+        let place = s.place.clone();
+        let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+        s.w.ok(s.w.member(), add_address(&maya, "imessage", "+15550120"));
+        s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
+        let pre = preapproval_named(&s.w, "Sara").id;
+        s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
+        if tier == Tier::Blocked {
+            s.w.ok(s.w.member(), Command::AssistantContactBlock(ContactBlock { contact: Some(maya.clone()), request: None }));
+        }
+        assert_eq!(waiting_from(&s.w, "+15550120").contact, None, "{which}: the premise, let in as no one");
+        refuses(&mut s, &which);
+        says(&mut s, &maya, &pre, &which);
+    }
+    // Let in as someone whose handle is another's since.
+    let (mut s, pre, _, _, someone) = sara_let_in_but_for_her_sms(false);
+    let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+    s.w.ok(s.w.member(), handle_taken_off(&someone, "+15550120"));
+    s.w.ok(s.w.member(), add_address(&maya, "imessage", "+15550120"));
+    assert_eq!(waiting_from(&s.w, "+15550120").contact.as_ref(), Some(&someone), "moved: the premise");
+    refuses(&mut s, "moved");
+    says(&mut s, &maya, &pre, "moved");
+}
+
 /// One such Not them kept in Changes from before it was refused is undone as
 /// itself, never as a match a pre-approval's change took: what it took is put
-/// back, and the approval before it can be undone after.
+/// back, and the approval before it can be undone after, never over it.
 #[test]
 fn a_not_them_kept_from_before_is_undone_with_the_approval_before_it() {
     let dir = std::env::temp_dir().join(format!("pill-assistant-old-not-them-{}", std::process::id()));
@@ -7436,22 +7554,26 @@ fn a_not_them_kept_from_before_is_undone_with_the_approval_before_it() {
     s.w.ok(s.w.member(), adds(&offered, None, Tier::ReadOnly, &place, &["hi it's Sara"]));
     let left = waiting_from(&s.w, "+15550120");
     assert_eq!((left.maybe.as_ref(), &left.not_them, left.contact.is_some()), (Some(&pre), &vec![pre.clone()], true), "the premise");
+    let approved = latest_audit(&s.w, |e| e.command == "assistant.contact.approve").unwrap();
 
-    // As it was written then: the match gone, and nothing else changed.
+    // As it was written then, after the approval: the match gone, and nothing
+    // else changed.
     let after = AssistantRequest { maybe: None, ..left.clone() };
     let json = |row: &AssistantRequest| serde_json::to_string(row).unwrap();
     let raw = rusqlite::Connection::open(&path).unwrap();
     let changed = raw.execute("UPDATE r_assistant_request SET body = ? WHERE id = ?", rusqlite::params![json(&after), left.id.as_str()]).unwrap()
         + raw
-            .execute("UPDATE r_audit_entry SET body = json_set(body, '$.undo.rows[0].before', json(?), '$.undo.rows[0].after', json(?)) WHERE id = ?", rusqlite::params![json(&left), json(&after), kept.id.as_str()])
+            .execute("UPDATE r_audit_entry SET body = json_set(body, '$.undo.rows[0].before', json(?), '$.undo.rows[0].after', json(?), '$.created_rev', json(?)) WHERE id = ?", rusqlite::params![json(&left), json(&after), serde_json::to_string(&Revision(approved.created_rev.0 + 1)).unwrap(), kept.id.as_str()])
             .unwrap();
     assert_eq!(changed, 2);
     drop(raw);
     assert_eq!(waiting_from(&s.w, "+15550120"), after, "the premise, taken");
 
+    let undo = Command::AssistantAuditUndo(AuditUndo { entry: approved.id });
+    let refused = s.w.refused(s.w.member(), undo.clone());
+    assert!(matches!(refused, Rejected::Conflict { .. }) && refused.to_string().contains("undo the later change first"), "{refused:?}");
     s.w.ok(s.w.member(), Command::AssistantAuditUndo(AuditUndo { entry: kept.id }));
     assert_eq!(waiting_from(&s.w, "+15550120").maybe.as_ref(), Some(&pre), "put back");
-    let undo = undo_of(&s.w, "assistant.contact.approve");
     s.w.ok(s.w.member(), undo);
     let back = waiting_from(&s.w, "+15550120");
     assert_eq!((&back.maybe, &back.not_them, &back.contact, back.held.len()), (&offered.maybe, &offered.not_them, &None, 2));
