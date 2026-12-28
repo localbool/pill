@@ -173,6 +173,7 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   .sel.pd-sel>select:focus-visible,
   .us-step:has(>.us-step-n:focus-visible),
   .lnnum:has(>.u-input:focus-visible),
+  .vt-cap-in:has(>.vt-amt:focus-visible),
   .um-secret-box:has(.um-secret-in:focus-visible),
   .nst.nst:has(input:focus-visible),
   .rp-when:has(:is(textarea,input):focus-visible), /* a role's words, written on its page (roles-ux.css) */

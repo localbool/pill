@@ -160,6 +160,8 @@ function Cap(props: { id: string; name: string; grant: PolicyGrant; onChange: (c
       // The grant as kept: its cap, and its currency when it has one (a pick with no cap yet stays the row's).
       if (c) setPicked(c);
       setMajor(shown(m, c || "USD"));
+      // Said of what was typed, which is gone.
+      setWhy("");
     },
   );
   const commit = (currency = picked()) => {
@@ -169,32 +171,38 @@ function Cap(props: { id: string; name: string; grant: PolicyGrant; onChange: (c
     if (next) props.onChange({ max_amount_minor: next.max_amount_minor, currency: next.currency });
   };
   return (
-    <span class="vt-cap-in" data-state={why() ? "error" : undefined}>
-      <input
-        id={`${props.id}-cap`}
-        ref={(el) => (field = el)}
-        class="u-input num vt-amt"
-        inputmode="decimal"
-        placeholder="No limit"
-        aria-label={`${props.name}, limit per use`}
-        value={major()}
-        aria-invalid={why() ? "true" : undefined}
-        aria-describedby={why() ? `${props.id}-cap-h` : undefined}
-        onInput={(e) => (setMajor(e.currentTarget.value), setWhy(""))}
-        onBlur={() => commit()}
-        onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && (e.preventDefault(), commit())}
-      />
-      {/* A new currency keeps the amount as it reads (5,000 stays 5,000), scaled by the new one's exponent. */}
-      <Select
-        class="vt-cur"
-        aria-label={`${props.name}, currency`}
-        value={picked()}
-        options={CURRENCIES}
-        onChange={(c) => {
-          setPicked(c);
-          commit(c);
-        }}
-      />
+    <span class="vt-cap">
+      <span class="vt-cap-in">
+        <label class="vt-cap-n" for={`${props.id}-cap`}>
+          Limit <span>per use</span>
+        </label>
+        <input
+          id={`${props.id}-cap`}
+          ref={(el) => (field = el)}
+          class="num vt-amt"
+          style={{ "--n": String(major().length || 6) }}
+          inputmode="decimal"
+          placeholder="No limit"
+          aria-label={`${props.name}, limit per use`}
+          value={major()}
+          aria-invalid={why() ? "true" : undefined}
+          aria-describedby={why() ? `${props.id}-cap-h` : undefined}
+          onInput={(e) => (setMajor(e.currentTarget.value), setWhy(""))}
+          onBlur={() => commit()}
+          onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && (e.preventDefault(), commit())}
+        />
+        {/* A new currency keeps the amount as it reads (5,000 stays 5,000), scaled by the new one's exponent. */}
+        <Select
+          class="vt-cur"
+          aria-label={`${props.name}, currency`}
+          value={picked()}
+          options={CURRENCIES}
+          onChange={(c) => {
+            setPicked(c);
+            commit(c);
+          }}
+        />
+      </span>
       <Show when={why()}>
         <span class="vt-cap-h" id={`${props.id}-cap-h`} role="alert">
           {why()}
@@ -217,9 +225,9 @@ function Grant(props: { id: string; name: string; use: string; line?: JSX.Elemen
         <Seg label={`${props.name}, ${props.use}${paused() ? ", paused" : ""}`} class="vt-seg" value={props.grant.mode} options={paused() ? ACCESS_WAITS : ACCESS} onChange={(mode) => props.onChange({ mode })} />
       </SetRow>
       <Show when={props.card && free()}>
-        <SetRow name="Limit per use" sub data={{ "data-limit": props.id }}>
+        <li data-limit={props.id}>
           <Cap id={props.id} name={props.name} grant={props.grant} onChange={props.onChange} />
-        </SetRow>
+        </li>
       </Show>
     </>
   );
@@ -343,39 +351,41 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
 // ---- A project's own page: the vault's cards, and how this project may use each ----
 
 /**
- * The project's settings page, Cards (VC-3): each vault card listed to projects, told by its brand and last four, with
- * whether this project's agents ask each time or are always allowed (`secret.set_policy`, the owner's), and its limit: the
- * very rows its own page has. Drawn only when the vault holds a card.
+ * The project's settings page, Cards (VC-3): each vault card listed to projects, or always allowed here though it is not,
+ * told by its brand and last four, with whether this project's agents ask each time or are always allowed
+ * (`secret.set_policy`, the owner's), and its limit: the very rows its own page has. Drawn only while it has one to show.
  */
 export function ProjectCards(props: { project: Row }): JSX.Element {
   const m = useModel();
   if (vaultEntries() === null) void refreshVault();
   const id = () => str(props.project.id);
   const list = () => (vaultEntries() ?? []).filter((e) => e.kind === "card");
+  const policyOf = (e: VaultEntry) => policyAhead(e.name, policyStanding(m.workspace(), e.name, null)).policy;
+  const free = (e: VaultEntry) => policyOf(e).projects[id()]?.mode === "blanket";
+  // Those always allowed here, and any that was while this project's page is open: one asked again keeps its row, and its
+  // way back. Another project's page starts from its own.
+  const seen = createMemo<{ project: string; names: ReadonlySet<string> }>((was) => {
+    const project = id();
+    return { project, names: new Set([...(was?.project === project ? was.names : []), ...list().filter(free).map((e) => e.name)]) };
+  });
+  // A card always allowed here still is with "Available to projects" off: its row stands, with its way back.
+  const cards = createMemo(() => list().filter((e) => policyOf(e).allow_projects_list || seen().names.has(e.name)));
   /** One of them is always allowed here: with a Vault password on, it waits. */
-  const waits = () =>
-    list().some((e) => {
-      const { policy } = policyAhead(e.name, policyStanding(m.workspace(), e.name, null));
-      return policy.allow_projects_list && policy.projects[id()]?.mode === "blanket";
-    });
+  const waits = () => list().some(free);
   return (
-    <Show when={list().length}>
+    <Show when={cards().length}>
       <section class="pjs2 vt-pj" aria-labelledby="pj-vc" data-vault="project">
         <h2 id="pj-vc">Cards</h2>
         <ul class="us-rows vt-set vt-grants">
           <PausedRow when={waits()} />
-          <For each={list()} keyed={(e) => e.name}>
+          <For each={cards()} keyed={(e) => e.name}>
             {(e) => {
               const { now, write, why } = usePolicy(() => e().name);
               const set = (part: Partial<PolicyGrant>) => {
                 const project = id();
                 void write((p) => withProject(p, project, (g) => ({ ...g, ...part })));
               };
-              return (
-                <Show when={now().allow_projects_list}>
-                  <Grant id={`vt-pj-${e().name}`} name={entryTitle(e())} use="card use" line={<ItemFacts e={e()} />} card grant={now().projects[id()] ?? ASKS} data={{ "data-secret": e().name }} fault={why()} onChange={set} />
-                </Show>
-              );
+              return <Grant id={`vt-pj-${e().name}`} name={entryTitle(e())} use="card use" line={<ItemFacts e={e()} />} card grant={now().projects[id()] ?? ASKS} data={{ "data-secret": e().name }} fault={why()} onChange={set} />;
             }}
           </For>
         </ul>

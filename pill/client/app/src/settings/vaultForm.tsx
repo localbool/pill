@@ -14,11 +14,11 @@ import { toast } from "../kit/Toast";
 import { SwitchIn } from "./Form";
 import type { Wrote } from "./Form";
 
-/** One setting: its name, a quiet line, and the control it ends with. `sub`: it belongs to the row over it, and is said more quietly on the same edges. */
-export function SetRow(props: { name: JSX.Element | string; id?: string; line?: JSX.Element | string; sub?: boolean; fault?: string; data?: Record<`data-${string}`, string>; children?: JSX.Element }): JSX.Element {
+/** One setting: its name, a quiet line, and the control it ends with. */
+export function SetRow(props: { name: JSX.Element | string; id?: string; line?: JSX.Element | string; fault?: string; data?: Record<`data-${string}`, string>; children?: JSX.Element }): JSX.Element {
   return (
     <li {...(props.data ?? {})}>
-      <div class="us-row vt-set-r" data-sub={props.sub ? "" : undefined}>
+      <div class="us-row vt-set-r">
         <span class="vt-set-t">
           <span class="vt-set-n" id={props.id}>
             {props.name}

@@ -57,7 +57,9 @@ const SHEETS = [
   ["design/assistant.css", /\.ait\[aria-current\]/, 1],
   ["design/forms.css", /\.fld/, 1],
   ["runs/runs2.css", /\.rt-days/, 1],
-  ["design/forms.css", /\.sel\.pd-sel|\.btn\.pri/, 2],
+  // A card's limit is the third: the currency in its pill is a `.pd-sel` that leaves the edge to the pill.
+  ["design/forms.css", /\.sel\.pd-sel|\.btn\.pri/, 3],
+  ["design/forms.css", /\.vt-cap-in/, 1],
   ["design/stepper.css", /\.nst/, 1],
   ["design/assistant.css", /\.atabs|\.aseg|\.aopt/, 1],
   ["wiki/wiki.css", /\.wk-row\[aria-current=page\]/, 1],

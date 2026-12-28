@@ -23,7 +23,9 @@
 //                    is. `wait=1` the workspace's row not in yet. `__vaultIndex()` is what a search of Settings finds of the vault.
 //                    `__vaultGo(path)` leaves the page drawn for another of the vault's, as an address moved does.
 //                    `delay=` ms before each answer, `echo=` ms from an answer to its row, `line=offline` the line down.
-//   ?surface=project a project's settings, Cards
+//   ?surface=project a project's settings, Cards: `unlisted=1` both cards' "Available to projects" off (Travel card always
+//                    allowed there), `asks=1` Travel card then set back to Ask each time. `__vaultProject(name)` turns the
+//                    page to another project's, as an address moved does; `__vaultProject(null)` leaves it.
 // On any: `__vaultSet({ lock: true })` a Vault password on, `__vaultUnlock()` this screen's unlock, `__vaultAgain()` the vault read
 // again by the app's own doing, `__vaultAskAgain()` the ask's own list (`__vault.askSaid`) read again. `lock=1` a Vault
 // password on from the start; `asked=wait` the ask's own list not answered until `__vaultAskIn()`.
@@ -88,6 +90,7 @@ const keptToo = q.get("kept") === "1";
 const gate = q.get("gate") ?? "on";
 const dashlane = q.get("dashlane") === "1" || provider === "dashlane";
 const ownPolicy = q.get("own") === "1";
+const unlisted = q.get("unlisted") === "1";
 const mode = q.get("mode") === "paper" ? "paper" : "ink";
 const phone = innerWidth <= 600;
 const j = (...b: string[]) => b.join("");
@@ -302,8 +305,8 @@ const left = <E extends { name?: unknown }>(all: E[]): E[] => {
     id: "workspace",
     vault_sources: empty || noSources ? [] : need === "none" ? SOURCES.filter((s) => s.id === "vs_apw01" || s.id === "vs_pp01") : need === "one" ? SOURCES.filter((s) => s.id !== "vs_1p01" && s.id !== "vs_kpx01") : SOURCES,
     vault_policies: [
-      { secret: "TRAVEL_CARD", assistant: { mode: "blanket", max_amount_minor: 50000, currency: "EUR", note: "" }, channels_may_approve: true, projects: { [PRJ_A]: { mode: "blanket", max_amount_minor: 20000, currency: "EUR" } }, allow_projects_list: true },
-      { secret: "OPS_AMEX", assistant: { mode: "ask_each_time" }, channels_may_approve: false, projects: {}, allow_projects_list: true },
+      { secret: "TRAVEL_CARD", assistant: { mode: "blanket", max_amount_minor: 50000, currency: "EUR", note: "" }, channels_may_approve: true, projects: { [PRJ_A]: { mode: "blanket", max_amount_minor: 20000, currency: "EUR" } }, allow_projects_list: !unlisted },
+      { secret: "OPS_AMEX", assistant: { mode: "ask_each_time" }, channels_may_approve: false, projects: {}, allow_projects_list: !unlisted },
       ...(ownPolicy ? [{ secret: "apw/stripe-0", assistant: { mode: "ask_each_time" }, channels_may_approve: false, projects: {}, allow_projects_list: true, allow_domains: ["dashboard.stripe.com"] }] : []),
     ],
   },
@@ -514,11 +517,16 @@ function VaultSurface() {
 }
 
 function ProjectSurface() {
+  const [project, setProject] = createSignal<string | null>("pill");
+  (globalThis as { __vaultProject?: (name: string | null) => void }).__vaultProject = (name) => void setProject(name);
   return (
     <div class={{ main: true, "us-main": true, mm: phone }} style={{ "grid-area": "auto", height: "auto", overflow: "visible" }}>
-      <Page title="pill" layout="reading" class="pjp">
+      <Page title={project() ?? "Projects"} layout="reading" class="pjp">
         <div class="pjc">
-          <ProjectCards project={{ id: PRJ_A, name: "pill" }} />
+          {/* One page, whichever project it is turned to, as the app's own is. */}
+          <Show when={project() !== null}>
+            <ProjectCards project={{ id: project() === "pill" ? PRJ_A : PRJ_B, name: project() ?? "" }} />
+          </Show>
         </div>
       </Page>
     </div>
@@ -699,6 +707,15 @@ async function settle() {
     }
   }
   if (surface === "vault") await vaultSettle();
+  // Locked from the start: this screen's unlock, or the project's page has no card to draw.
+  if (surface === "project" && q.get("lock") === "1") {
+    await unlockVault({ password: "lab" });
+    await refreshVault(true).catch(() => {});
+  }
+  if (surface === "project" && q.get("asks") === "1") {
+    [...document.querySelectorAll<HTMLButtonElement>('.vt-pj [data-secret="TRAVEL_CARD"] button')].find((b) => b.textContent?.trim() === "Ask each time")?.click();
+    await wait(200);
+  }
   // `save=1`: Save pressed with a name kept already (TRAVEL_CARD), so Replace is asked before anything is sent.
   if (surface === "vault" && add && q.get("save") === "1") {
     await new Promise((r) => setTimeout(r, 100));
