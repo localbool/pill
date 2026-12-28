@@ -92,13 +92,15 @@ function guardPage({ store = {}, search = "", light = false } = {}) {
   const attrs = {};
   const style = {};
   const head = [];
-  const meta = { content: "#121311", setAttribute: (k, v) => (meta[k] = v) };
   const el = (tag) => ({ tag });
-  const doc = { documentElement: { setAttribute: (k, v) => (attrs[k] = v), style: { setProperty: (k, v) => (style[k] = v) } }, head: { append: (x) => head.push(x) }, createElement: el, querySelector: () => meta, getElementById: () => null };
+  // The bar's color is a new element each time it changes: the page holds the one that took the last one's place.
+  let meta = { ...el("meta"), name: "theme-color", content: "#121311", getAttribute: (k) => meta[k] ?? null, replaceWith: (x) => (meta = x) };
+  const root = { setAttribute: (k, v) => (attrs[k] = v), style: { setProperty: (k, v) => (style[k] = v) } };
+  const doc = { documentElement: root, head: { append: (x) => head.push(x) }, createElement: el, querySelector: (q) => (q === 'meta[name="theme-color"]' ? meta : null), getElementById: () => null };
   const window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: light }) };
   const ctx = { document: doc, window, localStorage: { getItem: (k) => store[k] ?? null }, location: { search, protocol: "https:", host: "x", href: "https://x/" }, URLSearchParams, URL, console };
   vm.runInNewContext(GUARD, ctx);
-  return { attrs, style, head, meta, armed: typeof window.__pillBootGuard?.off === "function" };
+  return { attrs, style, head, meta, ground: root.style.backgroundColor, armed: typeof window.__pillBootGuard?.off === "function" };
 }
 
 test("boot: the first paint is the mode kept and the same attributes, sizes and sheet the app then draws", () => {
@@ -110,7 +112,7 @@ test("boot: the first paint is the mode kept and the same attributes, sizes and 
   const sheet = page.head.find((x) => x.tag === "style");
   assert.equal(sheet.id, S.SHEET_ID);
   assert.equal(sheet.textContent, S.sheetCss(S.lookOf(drawn.palette, "amber")), "byte for byte, so the app finds nothing to change");
-  assert.equal(page.meta.content, "#E1E2E7", "the title bar in the palette's own ground");
+  assert.deepEqual([page.meta.name, page.meta.content, page.ground], ["theme-color", "#E1E2E7", "#E1E2E7"], "the title bar and the root in the palette's own ground");
   const font = page.head.find((x) => x.tag === "link");
   assert.deepEqual([font.rel, font.as, font.href, font.crossOrigin], ["preload", "font", "/fonts/Inter-latin.woff2", "anonymous"]);
   assert.ok(existsSync(join(APP, "public", font.href)));
@@ -119,12 +121,13 @@ test("boot: the first paint is the mode kept and the same attributes, sizes and 
 
 test("boot: with nothing kept only the mode is said; the address, the choice and the device as theme.ts reads them", () => {
   const none = guardPage();
-  assert.deepEqual([{ ...none.attrs }, { ...none.style }, none.head.length, none.meta.content], [{ "data-mode": "ink" }, {}, 0, "#121311"]);
+  assert.deepEqual([{ ...none.attrs }, { ...none.style }, none.head.length, none.meta.content, none.ground], [{ "data-mode": "ink" }, {}, 0, "#121311", "#121311"]);
   assert.equal(guardPage({ store: { "pill.theme": "system" }, light: true }).attrs["data-mode"], "paper");
   assert.equal(guardPage({ store: { "pill.theme": "system" } }).attrs["data-mode"], "ink");
   assert.equal(guardPage({ store: { "pill.theme": "dark" }, light: true }).attrs["data-mode"], "ink");
   assert.equal(guardPage({ search: "?mode=paper", store: { "pill.theme": "dark" } }).attrs["data-mode"], "paper");
-  assert.equal(guardPage({ store: { "pill.theme": "light" } }).meta.content, "#f4f4f1");
+  const light = guardPage({ store: { "pill.theme": "light" } });
+  assert.deepEqual([light.meta.content, light.ground], ["#f4f4f1", "#f4f4f1"]);
 });
 
 test("boot: a typeface no file is named for asks for none, a name every object has with it", () => {
