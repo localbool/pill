@@ -257,7 +257,8 @@ function palette(at: HTMLElement, dark: boolean) {
     mainBkg: fill,
     nodeBorder: text2,
     clusterBkg: surf,
-    clusterBorder: line,
+    // A group is filled as its ground is, so its outline alone says where it ends: a node's own.
+    clusterBorder: text2,
     edgeLabelBackground: surf,
     noteBkgColor: fill,
     noteTextColor: text,
@@ -269,6 +270,8 @@ function palette(at: HTMLElement, dark: boolean) {
     signalTextColor: text,
     labelBoxBkgColor: fill,
     labelTextColor: text,
+    // The ring of a "zero or" end, hollow: white unless said, in dark too.
+    erMarkerFill: surf,
     // An entity's rows, by turns.
     rowOdd: surf,
     rowEven: fill,
