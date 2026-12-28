@@ -1497,6 +1497,12 @@ fn lock_of(thread: &str) -> Arc<tokio::sync::Mutex<()>> {
     locks.entry(thread.to_owned()).or_default().clone()
 }
 
+/// The thread's lock, held by a test: its last turn's end being kept.
+#[cfg(test)]
+pub(crate) async fn hold_for_test(thread: &ThreadId) -> tokio::sync::OwnedMutexGuard<()> {
+    lock_of(thread.as_str()).lock_owned().await
+}
+
 /// A thread's turn runs in the checkout at `top` from now: every other
 /// thread's turn running there, and this one's, ran beside another.
 fn activate(thread: &str, top: &Path) {
@@ -1706,13 +1712,23 @@ fn checkpoint_folder(shared: &crate::node::Shared, row: &ThreadRow) -> Option<Pa
     folder_of(row).filter(|_| !shared.isolated_or_under_isolated(&row.thread).unwrap_or(true))
 }
 
-/// A thread's folder is a VM's to write from now: the end of its last turn on
-/// the machine, should it be being kept, is waited for (at most
-/// [`CHECKPOINT_WAIT`]), and none is kept later. False where it was still
-/// being kept after that.
+/// How long [`left_to_vm`] waits: as a rewind does, for a turn's end is an
+/// opened repository, its `post` and its end marks, which together may take
+/// longer than the one [`CHECKPOINT_WAIT`] each is bounded by.
+pub const LEFT_TO_VM_WAIT: Duration = CHECKPOINT_WAIT.saturating_mul(2);
+
+/// A thread's folder is a VM's to write from now: what this machine's git
+/// still does there for a turn of it (its end being kept, its checkout looked
+/// for) is waited for, at most [`LEFT_TO_VM_WAIT`], and no end is kept later.
+/// False where git was still at it after that.
 pub async fn left_to_vm(thread: &ThreadId) -> bool {
+    left_to_vm_within(thread, LEFT_TO_VM_WAIT).await
+}
+
+/// [`left_to_vm`], waiting at most `wait`.
+pub(crate) async fn left_to_vm_within(thread: &ThreadId, wait: Duration) -> bool {
     let lock = lock_of(thread.as_str());
-    let one = tokio::time::timeout(CHECKPOINT_WAIT, lock.lock()).await;
+    let one = tokio::time::timeout(wait, lock.lock()).await;
     open_turns().remove(thread.as_str());
     one.is_ok()
 }
@@ -1734,7 +1750,7 @@ pub async fn pre_turn(node: &Arc<Node>, row: &ThreadRow) -> bool {
     let lock = lock_of(&thread);
     let Some(folder) = checkpoint_folder(&node.shared, row) else {
         // Its last turn may have run on the machine.
-        let _ = left_to_vm(&row.thread).await;
+        let _ = left_to_vm_within(&row.thread, CHECKPOINT_WAIT).await;
         return false;
     };
     let key = last_seq(node, &row.thread);
@@ -1777,16 +1793,25 @@ pub async fn pre_turn(node: &Arc<Node>, row: &ThreadRow) -> bool {
 
 /// A turn began that `pre_turn` never saw (the node gave what it held, or
 /// the harness woke by itself): its checkout is marked active, so a turn of
-/// another thread there is told it ran beside it.
-pub fn turn_began(row: &ThreadRow) {
+/// another thread there is told it ran beside it. Nothing (and no word of
+/// git) where [`checkpoint_folder`] gives no folder, looked at again under the
+/// thread's lock: [`left_to_vm`] waits for a look under way.
+pub fn turn_began(node: &Arc<Node>, row: &ThreadRow) {
     let thread = row.thread.as_str().to_owned();
     if guard(&ACTIVE).at.contains_key(&thread) {
         return;
     }
-    let Some(folder) = folder_of(row) else { return };
+    if checkpoint_folder(&node.shared, row).is_none() {
+        return;
+    }
     // A turn that ends before its checkout is found is never marked active.
     let ends = ends_of(&thread);
+    let lock = lock_of(&thread);
+    let (shared, row) = (node.shared.clone(), row.clone());
     tokio::spawn(async move {
+        let _one = lock.lock_owned().await;
+        // Come under an Isolated VM since ([`left_to_vm`]).
+        let Some(folder) = checkpoint_folder(&shared, &row) else { return };
         let Ok(Some(repo)) = tokio::time::timeout(CHECKPOINT_WAIT, Repo::open(&folder)).await else { return };
         activate_unless_ended(&thread, &repo.top, Some(ends));
     });
@@ -1794,19 +1819,24 @@ pub fn turn_began(row: &ThreadRow) {
 
 /// The turn whose `pre` was just taken never began (stopped, or the engine
 /// had it already): its checkpoint is let go, unless a turn taken again
-/// meanwhile has the same key.
+/// meanwhile has the same key. Kept, with no word of git, where
+/// [`checkpoint_folder`] gives no folder, then or once it is its turn.
 pub fn turn_not_given(node: &Arc<Node>, row: &ThreadRow) {
-    let _ = node;
     let thread = row.thread.as_str().to_owned();
     deactivate(&thread);
     let Some(open) = open_turns().remove(&thread) else { return };
-    let Some(folder) = folder_of(row) else { return };
+    if checkpoint_folder(&node.shared, row).is_none() {
+        return;
+    }
     let lock = lock_of(&thread);
+    let (shared, row) = (node.shared.clone(), row.clone());
     tokio::spawn(async move {
         let _one = lock.lock_owned().await;
         if open_key(&thread) == Some(open.key) {
             return;
         }
+        // Come under an Isolated VM since ([`left_to_vm`]).
+        let Some(folder) = checkpoint_folder(&shared, &row) else { return };
         let Some(repo) = Repo::open(&folder).await else { return };
         let deadline = Instant::now() + CHECKPOINT_WAIT;
         let prefix = format!("{REF_ROOT}/{thread}/{}/", open.key);
@@ -2024,7 +2054,9 @@ pub const UNDONE_LINEAGE: &str = "the conversation at this message rests on turn
 /// snapshot (where it put any back), its undone marks cleared, and what is
 /// held for the thread let go. An undo that names nothing (the hub lost the
 /// rewind's answer) undoes what the rewind pending here put back, once it
-/// is done.
+/// is done. Where [`checkpoint_folder`] gives no folder, before the thread's
+/// lock is waited for or once it is had, what is held is let go and no file
+/// is put back.
 async fn undo_rewind(node: &Arc<Node>, row: &ThreadRow, undo: &RewindUndo, base: RewindFrame, deadline: Instant) -> RewindFrame {
     let released = |frame: RewindFrame| {
         guard(&PENDING).remove(row.thread.as_str());
@@ -2042,16 +2074,20 @@ async fn undo_rewind(node: &Arc<Node>, row: &ThreadRow, undo: &RewindUndo, base:
         undo.clone()
     };
     let Some(safety_ref) = undo.safety_ref.as_deref().filter(|_| !undo.paths.is_empty() || !undo.turns.is_empty()) else { return released(RewindFrame { rolled_back: true, ..base }) };
+    if checkpoint_folder(&node.shared, row).is_none() {
+        return released(base);
+    }
+    let lock = lock_of(row.thread.as_str());
+    let wait = deadline.checked_duration_since(Instant::now()).unwrap_or_default();
+    let Ok(_one) = tokio::time::timeout(wait, lock.lock_owned()).await else {
+        return released(RewindFrame { error: Some("the thread's checkpoints stayed busy: its files were not put back".into()), safety_ref: Some(safety_ref.to_owned()), ..base });
+    };
+    // Come under an Isolated VM since ([`left_to_vm`]).
     let Some(folder) = checkpoint_folder(&node.shared, row) else { return released(base) };
     let repo = match Repo::probe(&folder).await {
         Opened::Repo(repo) => repo,
         Opened::NotGit => return released(RewindFrame { error: Some("the thread's folder is in no checkout now".into()), ..base }),
         Opened::Failed(why) => return released(RewindFrame { error: Some(why), ..base }),
-    };
-    let lock = lock_of(row.thread.as_str());
-    let wait = deadline.checked_duration_since(Instant::now()).unwrap_or_default();
-    let Ok(_one) = tokio::time::timeout(wait, lock.lock_owned()).await else {
-        return released(RewindFrame { error: Some("the thread's checkpoints stayed busy: its files were not put back".into()), safety_ref: Some(safety_ref.to_owned()), ..base });
     };
     match undo_in(&repo, row.thread.as_str(), safety_ref, &undo.paths, &undo.turns, deadline).await {
         Ok(()) => released(RewindFrame { restored: undo.paths.clone(), safety_ref: Some(safety_ref.to_owned()), rolled_back: true, ..base }),
@@ -2978,6 +3014,197 @@ mod tests {
         assert_eq!(git_in(&dir.0, &["rev-parse", &ref_name(t, 10, Phase::Post)]), post, "its post is the rewind's, not written over");
         let ends: Vec<String> = repo.refs_of(t, Instant::now() + READ_WAIT).await.unwrap().into_iter().filter(|reference| reference.contains("/end/")).collect();
         assert_eq!(ends, vec![end_ref(t, 10, 12)], "one end mark");
+    }
+
+    /// A node whose threads work in a checkout of one committed file.
+    async fn node_in_a_checkout(name: &str) -> (crate::node::test_node::Place, Arc<Node>) {
+        let place = crate::node::test_node::Place::new(name);
+        git_in(&place.work(), &["init", "-q", "-b", "work"]);
+        write(&place.work(), "a.txt", "one\n");
+        git_in(&place.work(), &["add", "."]);
+        git_in(&place.work(), &["commit", "-q", "-m", "first"]);
+        let node = place.node().await;
+        (place, node)
+    }
+
+    /// Waits until `count` hold a thread's lock or are about to wait for it:
+    /// the table and the test's own `lock` are two of them.
+    async fn held_by(lock: &Arc<tokio::sync::Mutex<()>>, count: usize) {
+        let until = Instant::now() + Duration::from_secs(20);
+        while Arc::strong_count(lock) != count {
+            assert!(Instant::now() < until, "{} hold the lock, not {count}", Arc::strong_count(lock));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    fn refs_of_thread(folder: &Path, row: &ThreadRow) -> Vec<String> {
+        git_in(folder, &["for-each-ref", "--format=%(refname) %(objectname)"]).lines().filter(|line| line.contains(row.thread.as_str())).map(str::to_owned).collect()
+    }
+
+    /// A turn's end that takes longer than one checkpoint may is still waited
+    /// for as the folder is left to a VM; one that takes longer than two is
+    /// not, and is said to be still kept.
+    #[tokio::test(start_paused = true)]
+    async fn a_folder_left_to_a_vm_waits_for_a_slow_end_and_no_longer() {
+        let thread: ThreadId = "thr_01ARZ3NDEKTSV4RRFFQ69G5FC1".parse().unwrap();
+        let held = hold_for_test(&thread).await;
+        tokio::spawn(async move {
+            tokio::time::sleep(CHECKPOINT_WAIT + CHECKPOINT_WAIT / 2).await;
+            drop(held);
+        });
+        assert!(left_to_vm(&thread).await, "a slow end was not waited for");
+        let _held = hold_for_test(&thread).await;
+        open_turns().insert(thread.as_str().to_owned(), OpenTurn { key: 1, overlap: false });
+        let began = tokio::time::Instant::now();
+        assert!(!left_to_vm(&thread).await, "it is still being kept");
+        assert_eq!(began.elapsed().as_secs(), (CHECKPOINT_WAIT * 2).as_secs());
+        assert_eq!(open_key(thread.as_str()), None, "its end is kept later");
+    }
+
+    /// A turn the node or the harness began is looked for in no checkout, and
+    /// marked active in none, where its thread runs in an Isolated VM or under
+    /// one, or comes to while the look waits for the thread's lock.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_that_began_is_not_looked_for_where_a_vm_writes() {
+        if !has_git() {
+            return;
+        }
+        let (place, node) = node_in_a_checkout("began-vm").await;
+        let alone = place.thread(node.store(), "alone", None);
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let beside = place.thread(node.store(), "beside", None);
+        let active = |row: &ThreadRow| guard(&ACTIVE).at.contains_key(row.thread.as_str());
+
+        let lock = lock_of(beside.thread.as_str());
+        turn_began(&node, &beside);
+        held_by(&lock, 2).await;
+        assert!(active(&beside), "outside any VM it is marked");
+
+        for (row, isolated) in [(&alone, &alone), (&helper, &parent)] {
+            let lock = lock_of(row.thread.as_str());
+            let held = lock.clone().lock_owned().await;
+            turn_began(&node, row);
+            assert_eq!(Arc::strong_count(&lock), 4, "{}: its look waits for the lock", row.title);
+            node.shared.vm.keep_in(isolated.thread.as_str()).unwrap();
+            drop(held);
+            held_by(&lock, 2).await;
+            assert!(!active(row), "{}: looked for once a VM writes there", row.title);
+            // Isolated already: nothing is even begun.
+            turn_began(&node, row);
+            assert_eq!(Arc::strong_count(&lock), 2, "{}: a look was begun", row.title);
+            assert!(!active(row), "{}", row.title);
+        }
+        deactivate(beside.thread.as_str());
+        node.engine.shutdown().await;
+    }
+
+    /// The checkpoint of a turn never given is let go, but where its thread
+    /// runs in an Isolated VM or under one, or comes to while that waits for
+    /// the thread's lock: no git runs there, so its refs stay.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_turn_not_given_runs_no_git_where_a_vm_writes() {
+        if !has_git() {
+            return;
+        }
+        let (place, node) = node_in_a_checkout("not-given-vm").await;
+        let alone = place.thread(node.store(), "alone", None);
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let beside = place.thread(node.store(), "beside", None);
+        let open = |row: &ThreadRow| open_turns().insert(row.thread.as_str().to_owned(), OpenTurn { key: 10, overlap: false });
+        for row in [&alone, &helper, &beside] {
+            done(take(&place.work(), row.thread.as_str(), 10, Phase::Pre, None).await);
+            assert_eq!(refs_of_thread(&place.work(), row).len(), 1, "{}", row.title);
+            open(row);
+        }
+
+        let lock = lock_of(beside.thread.as_str());
+        turn_not_given(&node, &beside);
+        held_by(&lock, 2).await;
+        assert!(refs_of_thread(&place.work(), &beside).is_empty(), "outside any VM it is let go");
+
+        for (row, isolated) in [(&alone, &alone), (&helper, &parent)] {
+            let kept = refs_of_thread(&place.work(), row);
+            let lock = lock_of(row.thread.as_str());
+            let held = lock.clone().lock_owned().await;
+            turn_not_given(&node, row);
+            assert_eq!(Arc::strong_count(&lock), 4, "{}: it waits for the lock", row.title);
+            node.shared.vm.keep_in(isolated.thread.as_str()).unwrap();
+            drop(held);
+            held_by(&lock, 2).await;
+            assert_eq!(refs_of_thread(&place.work(), row), kept, "{}: git ran once a VM writes there", row.title);
+            // Isolated already: nothing is even begun, and it is open no more.
+            open(row);
+            turn_not_given(&node, row);
+            assert_eq!(Arc::strong_count(&lock), 2, "{}: git was to run", row.title);
+            assert_eq!(open_key(row.thread.as_str()), None, "{}", row.title);
+            assert_eq!(refs_of_thread(&place.work(), row), kept, "{}", row.title);
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// An undo of a refused rewind puts the files back, but where its thread
+    /// comes to run in an Isolated VM, or under one, while the undo waits for
+    /// the thread's lock: it lets go of what is held and touches no file.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_undo_puts_no_file_back_where_a_vm_came_to_write() {
+        if !has_git() {
+            return;
+        }
+        let (place, node) = node_in_a_checkout("undo-vm").await;
+        let work = place.work();
+        let alone = place.thread(node.store(), "alone", None);
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let beside = place.thread(node.store(), "beside", None);
+        for (row, isolated) in [(&beside, None), (&alone, Some(&alone)), (&helper, Some(&parent))] {
+            // A turn changed the file, and a rewind put it back.
+            let t = row.thread.as_str();
+            write(&work, "a.txt", "one\n");
+            done(take(&work, t, 1, Phase::Pre, None).await);
+            write(&work, "a.txt", "the turn's\n");
+            done(take(&work, t, 1, Phase::Post, Some(5)).await);
+            let put_back = restore(&work, t, 1, true).await.unwrap();
+            assert_eq!(read(&work, "a.txt").as_deref(), Some("one\n"));
+            let undo = RewindUndo { safety_ref: put_back.safety_ref, paths: put_back.restored, turns: put_back.undone };
+            let pending = || Pending { until: Instant::now() + Duration::from_secs(60), generation: 0, undo: None, held_before: HashSet::new() };
+            guard(&PENDING).insert(t.to_owned(), pending());
+            let refs = refs_of_thread(&work, row);
+
+            let lock = lock_of(t);
+            let held = lock.clone().lock_owned().await;
+            let undoing = {
+                let (node, row, undo) = (node.clone(), row.clone(), undo.clone());
+                tokio::spawn(async move { undo_rewind(&node, &row, &undo, rewind_frame("undo", &row.thread), Instant::now() + Duration::from_secs(30)).await })
+            };
+            // Past its first look at where the thread runs.
+            held_by(&lock, 4).await;
+            if let Some(isolated) = isolated {
+                node.shared.vm.keep_in(isolated.thread.as_str()).unwrap();
+            }
+            drop(held);
+            let said = undoing.await.unwrap();
+            assert!(!rewind_pending(&row.thread), "{}: what is held for it still waits", row.title);
+            assert_eq!(said.error, None, "{}", row.title);
+            if isolated.is_none() {
+                assert_eq!((said.restored, said.rolled_back), (vec!["a.txt".to_owned()], true));
+                assert_eq!(read(&work, "a.txt").as_deref(), Some("the turn's\n"), "outside any VM it is undone");
+                continue;
+            }
+            assert_eq!(said, rewind_frame("undo", &row.thread), "{}", row.title);
+            assert_eq!(read(&work, "a.txt").as_deref(), Some("one\n"), "{}: a file was put back where a VM writes", row.title);
+            assert_eq!(refs_of_thread(&work, row), refs, "{}: git ran where a VM writes", row.title);
+
+            // Isolated already: the lock is not even waited for.
+            let _held = lock.clone().lock_owned().await;
+            guard(&PENDING).insert(t.to_owned(), pending());
+            let at_once = undo_rewind(&node, row, &undo, rewind_frame("undo", &row.thread), Instant::now() + Duration::from_secs(30));
+            let said = tokio::time::timeout(Duration::from_secs(5), at_once).await.expect("it waited for the lock");
+            assert_eq!(said, rewind_frame("undo", &row.thread), "{}", row.title);
+            assert!(!rewind_pending(&row.thread), "{}", row.title);
+        }
+        node.engine.shutdown().await;
     }
 
     /// Review 3 R3-P2-1 / R3-P2-2: a rewind the hub has yet to settle holds

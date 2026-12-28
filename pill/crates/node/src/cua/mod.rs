@@ -381,6 +381,14 @@ pub trait CuaHost: Send + Sync + 'static {
     /// Why `thread` may not use this machine's desktop at all, if it may
     /// not: it runs in an Isolated VM, in a cloud sandbox, or only reads.
     fn desktop_refused(&self, thread: &ThreadId) -> Option<String>;
+    /// Why `thread` may drive no desktop at all, another machine's through
+    /// the hub neither, if it may not: it runs in an Isolated VM or under a
+    /// thread that does, or only reads. Never that it runs in a cloud
+    /// sandbox: such a thread drives another machine's
+    /// ([`CuaHost::desktop_refused`] refuses it the sandbox's own alone).
+    fn remote_desktop_refused(&self, _thread: &ThreadId) -> Option<String> {
+        None
+    }
     /// Sends a frame to the hub: remote computer use's ([`remote`]).
     /// Whether it went.
     fn send_frame(&self, _frame: pill_proto::wire::NodeFrame) -> bool {
@@ -973,10 +981,14 @@ impl CuaRuntime {
         let tools = if self.local_for(thread) {
             self.list_tools().await?
         } else if self.remote_offered() {
+            let Some(host) = self.host().cloned() else { return Ok(Vec::new()) };
+            // None of them its to use: the hub is not asked either.
+            if host.remote_desktop_refused(thread).is_some() {
+                return Ok(Vec::new());
+            }
             match self.remote.cached_tools() {
                 Some(tools) => tools,
                 None => {
-                    let Some(host) = self.host().cloned() else { return Ok(Vec::new()) };
                     // Any machine the hub finds this thread may reach lists
                     // them: they all run the same driver.
                     let listed = self.remote.rpc(host.as_ref(), thread, None, pill_proto::remote_cua::CuaRpcOp::ListTools, LIST_WAIT + Duration::from_secs(10)).await?;
@@ -1016,6 +1028,10 @@ impl CuaRuntime {
             return tool_error("No other machine can be reached from here: this place's hub takes no computer use from one place to another.");
         }
         let Some(host) = self.host().cloned() else { return tool_error("the node is not ready") };
+        // Refused here, whatever the hub would say of it.
+        if let Some(why) = host.remote_desktop_refused(thread) {
+            return tool_error(why);
+        }
         if host.stopping(thread) {
             return tool_error(crate::tools::CANCELLED_BY_STOP);
         }

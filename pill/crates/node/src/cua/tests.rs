@@ -326,6 +326,10 @@ struct Recorded {
     running: Mutex<HashSet<ThreadId>>,
     turns: Mutex<std::collections::HashMap<ThreadId, i64>>,
     refused: Mutex<std::collections::HashMap<ThreadId, String>>,
+    /// Refused every desktop, another machine's too.
+    refused_everywhere: Mutex<std::collections::HashMap<ThreadId, String>>,
+    /// What was sent the hub, whose link is down.
+    frames: Mutex<Vec<pill_proto::wire::NodeFrame>>,
 }
 
 struct Host(Arc<Recorded>);
@@ -351,6 +355,13 @@ impl CuaHost for Host {
     }
     fn desktop_refused(&self, thread: &ThreadId) -> Option<String> {
         self.0.refused.lock().unwrap().get(thread).cloned()
+    }
+    fn remote_desktop_refused(&self, thread: &ThreadId) -> Option<String> {
+        self.0.refused_everywhere.lock().unwrap().get(thread).cloned()
+    }
+    fn send_frame(&self, frame: pill_proto::wire::NodeFrame) -> bool {
+        self.0.frames.lock().unwrap().push(frame);
+        false
     }
 }
 
@@ -491,6 +502,67 @@ async fn a_thread_kept_off_the_desktop_is_refused_before_the_driver() {
     assert!(mock.serves().is_empty() && mock.calls().is_empty(), "the driver was never started nor called");
     assert_eq!(runtime.lease.holder(), None, "no desktop was taken");
     assert!(recorded.entries.lock().unwrap().is_empty());
+}
+
+/// A thread that may drive no desktop (in an Isolated VM or under one, or
+/// only reading) is refused here, and nothing is asked of the hub for it, no
+/// list either; one in a cloud sandbox, refused that sandbox's own desktop
+/// alone, is sent on to the machine it names, or the one there is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_thread_kept_off_every_desktop_asks_nothing_of_the_hub_and_a_cloud_one_does() {
+    use pill_proto::remote_cua::{CuaRpcOp, CuaRpcReq, CuaTargets};
+    let config = DriverConfig { binary: None, socket: "/nowhere/d.sock".into(), run_dir: "/nowhere".into(), host_bundle_id: None, home: "/nowhere/home".into() };
+    let runtime = CuaRuntime::with_waits(config, Arc::new(super::os_permissions::NoProbe), CallWaits::default());
+    let recorded = Arc::new(Recorded::default());
+    runtime.set_host(Arc::new(Host(recorded.clone())));
+    runtime.set_hub_speaks(true).await;
+    let mut other = this_machine();
+    other.name = "other-mac".into();
+    runtime.set_remote_targets(CuaTargets { targets: vec![other], this: None });
+    let asked = || -> Vec<CuaRpcReq> {
+        std::mem::take(&mut *recorded.frames.lock().unwrap())
+            .into_iter()
+            .filter_map(|frame| match frame {
+                pill_proto::wire::NodeFrame::CuaRpcReq(req) => Some(req),
+                _ => None,
+            })
+            .collect()
+    };
+    let to = |machine: Option<&str>| match machine {
+        Some(machine) => json!({ "name": "click", "arguments": { "x": 1, "machine": machine } }),
+        None => json!({ "name": "click", "arguments": { "x": 1 } }),
+    };
+
+    let (confined, cloud) = (thread(1), thread(2));
+    for why in ["This thread runs in an Isolated VM", "This thread only reads"] {
+        for refused in [&recorded.refused, &recorded.refused_everywhere] {
+            refused.lock().unwrap().insert(confined.clone(), why.to_owned());
+        }
+        for machine in [None, Some("other-mac")] {
+            let refused = runtime.route_call(&confined, to(machine)).await;
+            assert_eq!((refused["isError"].as_bool(), text(&refused).as_str()), (Some(true), why), "{machine:?}");
+        }
+        assert_eq!(runtime.listed_tools(&confined).await, Ok(Vec::new()));
+        assert_eq!(asked(), Vec::new(), "{why}: the hub was asked");
+    }
+
+    recorded.refused.lock().unwrap().insert(cloud.clone(), crate::node::IN_SANDBOX.to_owned());
+    for machine in [None, Some("other-mac")] {
+        let sent = runtime.route_call(&cloud, to(machine)).await;
+        assert!(text(&sent).contains("the link to the hub is down"), "{sent}");
+        let [req] = asked().try_into().expect("one call sent on");
+        assert_eq!((req.thread, req.target.as_deref()), (cloud.clone(), machine));
+        assert_eq!(req.op, CuaRpcOp::Call { name: "click".into(), arguments: json!({ "x": 1 }) });
+    }
+    runtime.listed_tools(&cloud).await.expect_err("the link is down");
+    let [req] = asked().try_into().expect("the list asked for");
+    assert_eq!(req.op, CuaRpcOp::ListTools);
+
+    // Listed for a cloud thread, the tools kept are still none of a confined
+    // one's.
+    runtime.remote.keep_tools(&[json!({ "name": "click", "inputSchema": { "type": "object" } })]);
+    assert_eq!(runtime.listed_tools(&cloud).await.unwrap().len(), 1);
+    assert_eq!(runtime.listed_tools(&confined).await, Ok(Vec::new()));
 }
 
 /// Each thread's calls run in its own driver session (one the agent names

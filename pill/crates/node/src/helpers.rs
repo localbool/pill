@@ -66,10 +66,13 @@ struct Waiting {
 impl Waiting {
     /// Whether the chat the run was for is taken away as it is refused: only
     /// where it was made for the run, no thread's when it was asked for, nor
-    /// now, but for the row its own leave added (`made`). One that cannot be
-    /// told is left.
+    /// now, but for the row its own leave added (`made`), nor about to be one
+    /// by the leave of another run asked for in it ([`Admitting`]). One that
+    /// cannot be told is left.
     fn leaves_nothing(&self, node: &Arc<Node>, made: Option<&ThreadId>) -> bool {
+        // The leave first: its row is there before it is no longer being taken.
         !self.known
+            && !node.helpers.is_admitting(&self.ask.chat)
             && match node.store().thread_id_of_chat(&self.ask.chat) {
                 Ok(None) => true,
                 Ok(Some(thread)) => made == Some(&thread),
@@ -87,21 +90,52 @@ impl Waiting {
     }
 }
 
-pub struct Helpers {
+/// The questions the node holds, and the leaves it is taking: under one lock,
+/// so a question granted goes from one to the other with nothing between.
+#[derive(Default)]
+struct Open {
     /// By the id the hub was asked under.
-    waiting: Mutex<HashMap<ThreadId, Waiting>>,
+    waiting: HashMap<ThreadId, Waiting>,
+    /// How many of the hub's leaves are being taken for each chat ([`admit`]).
+    admitting: HashMap<String, usize>,
+}
+
+/// A leave being taken for a run in `chat`, until dropped: the chat may be no
+/// thread's yet, and is about to be one's.
+struct Admitting<'a> {
+    helpers: &'a Helpers,
+    chat: String,
+}
+
+impl Drop for Admitting<'_> {
+    fn drop(&mut self) {
+        let mut open = self.helpers.open();
+        if let Some(count) = open.admitting.get_mut(&self.chat) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                open.admitting.remove(&self.chat);
+            }
+        }
+    }
+}
+
+pub struct Helpers {
+    open: Mutex<Open>,
     asked: AtomicU64,
 }
 
 impl Helpers {
     pub fn new() -> Self {
-        Self { waiting: Mutex::new(HashMap::new()), asked: AtomicU64::new(0) }
+        Self { open: Mutex::default(), asked: AtomicU64::new(0) }
+    }
+
+    fn open(&self) -> std::sync::MutexGuard<'_, Open> {
+        self.open.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// The questions still open, to be asked again after a reconnect.
     pub fn waiting(&self) -> Vec<HelperFrame> {
-        let waiting = self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut frames: Vec<HelperFrame> = waiting.values().map(|waiting| waiting.frame.clone()).collect();
+        let mut frames: Vec<HelperFrame> = self.open().waiting.values().map(|waiting| waiting.frame.clone()).collect();
         frames.sort_by_key(|frame| frame.at);
         frames
     }
@@ -109,11 +143,26 @@ impl Helpers {
     /// Take a question out. With `n`, only that very question: the time
     /// limit's own take.
     fn take(&self, helper: &ThreadId, n: Option<u64>) -> Option<Waiting> {
-        let mut waiting = self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let waiting = &mut self.open().waiting;
         if n.is_some_and(|n| waiting.get(helper).is_none_or(|open| open.n != n)) {
             return None;
         }
         waiting.remove(helper)
+    }
+
+    /// Take a question out as the hub grants it, its chat counted as one a
+    /// leave is being taken for from that same moment.
+    fn take_for_grant(&self, helper: &ThreadId) -> Option<(Waiting, Admitting<'_>)> {
+        let mut open = self.open();
+        let waiting = open.waiting.remove(helper)?;
+        let chat = waiting.ask.chat.clone();
+        *open.admitting.entry(chat.clone()).or_default() += 1;
+        Some((waiting, Admitting { helpers: self, chat }))
+    }
+
+    /// Whether a leave is being taken for a run in `chat` now.
+    fn is_admitting(&self, chat: &str) -> bool {
+        self.open().admitting.contains_key(chat)
     }
 }
 
@@ -176,7 +225,7 @@ fn asked(node: &Arc<Node>, question: Question) {
     };
     let n = node.helpers.asked.fetch_add(1, Ordering::AcqRel) + 1;
     {
-        let mut waiting = node.helpers.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let waiting = &mut node.helpers.open().waiting;
         if waiting.contains_key(&proposed) {
             let _ = reply.send(Err(refuse("another run of this thread is already waiting for the hub's leave")));
             return;
@@ -199,10 +248,14 @@ fn asked(node: &Arc<Node>, question: Question) {
 /// The hub allows the run: make the thread's row, or give the one it has
 /// its token, and let the run go on.
 pub async fn granted(node: &Arc<Node>, grant: HelperGrant) -> anyhow::Result<()> {
-    let Some(waiting) = node.helpers.take(&grant.helper, None) else {
+    let Some((waiting, admitting)) = node.helpers.take_for_grant(&grant.helper) else {
         anyhow::bail!("nothing waits for leave under {}: it was answered before, or not in time", grant.helper);
     };
-    match admit(node, &waiting, &grant).await {
+    let admitted = admit(node, &waiting, &grant).await;
+    // Taken, its row is kept by now. Not taken, its own chat goes below,
+    // unless another leave is being taken for it.
+    drop(admitting);
+    match admitted {
         Ok(()) => {
             let _ = waiting.reply.send(Ok(()));
             Ok(())
@@ -484,7 +537,7 @@ const QUEUED_WITHDRAWN: &str = "the turn that asked holds room of its own and do
 /// told, so it does not keep a place for a thread that will not come.
 pub fn turn_ended(node: &Arc<Node>, parent: &ThreadId) {
     let gone: Vec<Waiting> = {
-        let mut waiting = node.helpers.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let waiting = &mut node.helpers.open().waiting;
         let asked: Vec<ThreadId> = waiting.iter().filter(|(_, open)| &open.frame.parent == parent).map(|(helper, _)| helper.clone()).collect();
         asked.iter().filter_map(|helper| waiting.remove(helper)).collect()
     };
@@ -737,6 +790,82 @@ mod tests {
         let answer = put(&node, &asker.chat, "chat-no-threads");
         turn_ended(&node, &asker.thread);
         assert!(answer.await.unwrap().expect_err("the turn ended").leave_nothing);
+        node.engine.shutdown().await;
+    }
+
+    /// Two runs asked for in one new chat, and the turn that asked ends while
+    /// the hub's leave of the first is being taken, its row not yet added: the
+    /// chat is not taken away for the second, and the first starts in it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_chat_whose_leave_is_being_taken_is_not_taken_away_for_another_run() {
+        let place = crate::node::test_node::Place::new("two-asks");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let first = put(&node, &asker.chat, "chat-new");
+        let [frame] = node.helpers.waiting().try_into().expect("one question");
+        let mut second = put(&node, &asker.chat, "chat-new");
+        assert_eq!(node.helpers.waiting().len(), 2, "each under an id of its own");
+        let leave = HelperGrant { reads_only: Some(false), ..grant(&frame.thread) };
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        // The store held, the leave is taken no further than its first look.
+        let (granting, told) = {
+            let _db = node.store().hold_db_for_test();
+            let granting = tokio::spawn({
+                let node = node.clone();
+                async move { granted(&node, leave).await }
+            });
+            while node.helpers.waiting().len() == 2 {
+                assert!(std::time::Instant::now() < until, "the leave was never taken up");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let (ending, parent) = (node.clone(), asker.thread.clone());
+            tokio::task::spawn_blocking(move || turn_ended(&ending, &parent));
+            let told = loop {
+                match second.try_recv() {
+                    Ok(told) => break told,
+                    Err(_) => assert!(std::time::Instant::now() < until, "the second run was never told"),
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            (granting, told)
+        };
+        assert!(!told.expect_err("the turn that asked ended").leave_nothing, "the chat is taken away under the first run");
+        granting.await.unwrap().unwrap();
+        first.await.unwrap().expect("the first run starts");
+        assert_eq!(node.store().thread_id_of_chat("chat-new").unwrap(), Some(frame.thread));
+        assert!(!node.helpers.is_admitting("chat-new"), "a leave taken is counted still");
+        node.engine.shutdown().await;
+    }
+
+    /// A leave that could not be taken takes its new chat away, as before,
+    /// unless another leave is being taken for the same chat.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_leave_not_taken_takes_its_chat_away_unless_another_is_being_taken() {
+        let place = crate::node::test_node::Place::new("two-leaves");
+        let node = place.node().await;
+        let asker = place.thread(node.store(), "asker", None);
+        let bad = |thread: &ThreadId| HelperGrant { token: " ".into(), ..grant(thread) };
+
+        let first = put(&node, &asker.chat, "chat-new");
+        let [one] = node.helpers.waiting().try_into().expect("one question");
+        let second = put(&node, &asker.chat, "chat-new");
+        let two = node.helpers.waiting().into_iter().find(|frame| frame.thread != one.thread).expect("another question");
+        // The second's leave is being taken as the first's fails.
+        let (waiting, admitting) = node.helpers.take_for_grant(&two.thread).unwrap();
+        granted(&node, bad(&one.thread)).await.expect_err("it holds no token");
+        assert!(!first.await.unwrap().expect_err("not taken").leave_nothing, "the chat is taken away under the second run");
+        assert!(node.helpers.is_admitting("chat-new"), "the second's is still being taken");
+        // It fails too, the last of them: nothing is left.
+        drop(admitting);
+        waiting.not_started(&node, "no".into(), Some(&two.thread));
+        assert!(second.await.unwrap().expect_err("not taken").leave_nothing);
+
+        // And alone.
+        let alone = put(&node, &asker.chat, "chat-alone");
+        let [frame] = node.helpers.waiting().try_into().expect("one question");
+        granted(&node, bad(&frame.thread)).await.expect_err("it holds no token");
+        assert!(alone.await.unwrap().expect_err("not taken").leave_nothing, "its own leave kept its chat");
+        assert!(!node.helpers.is_admitting("chat-alone"));
         node.engine.shutdown().await;
     }
 

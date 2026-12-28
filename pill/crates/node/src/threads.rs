@@ -3499,7 +3499,7 @@ async fn follow(node: &Arc<Node>, row: ThreadRow, notes: &mut mpsc::UnboundedRec
             // A turn begun by the node or the harness itself is in its
             // checkout from now, for what other threads do there.
             if batch.turn_started {
-                crate::checkpoints::turn_began(&row);
+                crate::checkpoints::turn_began(node, &row);
             }
             if batch.turn_started || batch.turn_ended.is_some() {
                 message_since_turn = false;
