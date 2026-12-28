@@ -155,6 +155,11 @@ impl CuaHost for Host {
     fn desktop_refused(&self, _: &ThreadId) -> Option<String> {
         self.said.refused.lock().unwrap().clone()
     }
+    /// None is: a cloud sandbox's thread, refused its own desktop
+    /// (`refused`), still drives another machine's.
+    fn remote_desktop_refused(&self, _: &ThreadId) -> Option<String> {
+        None
+    }
     fn send_frame(&self, frame: NodeFrame) -> bool {
         self.hub.send((self.from, frame)).is_ok()
     }

@@ -386,9 +386,7 @@ pub trait CuaHost: Send + Sync + 'static {
     /// thread that does, or only reads. Never that it runs in a cloud
     /// sandbox: such a thread drives another machine's
     /// ([`CuaHost::desktop_refused`] refuses it the sandbox's own alone).
-    fn remote_desktop_refused(&self, _thread: &ThreadId) -> Option<String> {
-        None
-    }
+    fn remote_desktop_refused(&self, thread: &ThreadId) -> Option<String>;
     /// Sends a frame to the hub: remote computer use's ([`remote`]).
     /// Whether it went.
     fn send_frame(&self, _frame: pill_proto::wire::NodeFrame) -> bool {

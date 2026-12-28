@@ -2100,11 +2100,14 @@ async fn undo_rewind(node: &Arc<Node>, row: &ThreadRow, undo: &RewindUndo, base:
 /// repository that worktree is of (refs are the repository's, all its
 /// worktrees'), before the worktree goes. Taken under the thread's lock
 /// (no end marks of its last turn come after), bounded; quietly nothing
-/// where neither is a checkout.
+/// where neither is a checkout. No git runs for a thread that is in an
+/// Isolated VM or under one, or comes to be while this waits for its lock:
+/// its refs are left to [`sweep_orphans`], where another thread works in
+/// their repository.
 pub async fn forget_for_removal(node: &Arc<Node>, thread: &ThreadId, row: Option<&ThreadRow>) {
     deactivate(thread.as_str());
     guard(&PENDING).remove(thread.as_str());
-    if !fit_id(thread.as_str()) {
+    if !fit_id(thread.as_str()) || in_a_vm(node, thread) {
         open_turns().remove(thread.as_str());
         return;
     }
@@ -2116,6 +2119,10 @@ pub async fn forget_for_removal(node: &Arc<Node>, thread: &ThreadId, row: Option
     let work = async {
         let _one = lock.lock().await;
         open_turns().remove(thread.as_str());
+        // Come under an Isolated VM since ([`left_to_vm`]).
+        if in_a_vm(node, thread) {
+            return;
+        }
         for place in places {
             if let Some(repo) = Repo::open(&place).await {
                 let deadline = Instant::now() + CHECKPOINT_WAIT;
@@ -2130,11 +2137,34 @@ pub async fn forget_for_removal(node: &Arc<Node>, thread: &ThreadId, row: Option
     }
 }
 
+/// Whether `thread` runs in an Isolated VM or under one that does, or that
+/// cannot be told: no git of this machine's runs for it.
+fn in_a_vm(node: &Node, thread: &ThreadId) -> bool {
+    node.shared.isolated_or_under_isolated(thread).unwrap_or(true)
+}
+
+/// Whether an Isolated VM writes `place`, or the repository it is a linked
+/// worktree of: either is, or is in, the folder of a thread [`in_a_vm`], as
+/// the threads stand now. Links are followed (`real`: where each thread's
+/// folder led). True where the threads cannot be read. No git is run.
+fn a_vm_writes(node: &Node, place: &Path, real: &mut HashMap<String, PathBuf>) -> bool {
+    let resolved = |path: PathBuf| pill_files::canonical(&path).unwrap_or(path);
+    let Ok(rows) = node.store().thread_folders() else { return true };
+    let place = resolved(place.to_path_buf());
+    let root = crate::git::repo_root_of_worktree(&place).map(resolved);
+    rows.into_iter().filter(|(_, folder)| !folder.trim().is_empty()).any(|(thread, folder)| {
+        let folder = real.entry(folder).or_insert_with_key(|folder| resolved(expand(folder)));
+        (place.starts_with(&*folder) || root.as_ref().is_some_and(|root| root.starts_with(&*folder))) && in_a_vm(node, &thread)
+    })
+}
+
 /// The checkpoints of threads no longer on this node, let go: those a
 /// removal could not reach (its worktree gone first, the node down). Only
 /// refs this node made ([`NODE_TAG`]) go, never another node's or hub's in
 /// a shared checkout. Each repository a thread here works in is read, all
-/// of it bounded.
+/// of it bounded, but for one only threads in an Isolated VM (or under one)
+/// work in, or that a VM writes ([`a_vm_writes`]): looked at just before git
+/// is run in each.
 pub async fn sweep_orphans(node: &Arc<Node>) -> usize {
     const REPOS_MOST: usize = 64;
     const SWEEP_MOST: Duration = Duration::from_secs(30);
@@ -2143,17 +2173,31 @@ pub async fn sweep_orphans(node: &Arc<Node>) -> usize {
     // (tests) set first.
     let tag = format!("node={}", node.shared.node);
     let Ok(rows) = node.store().thread_folders() else { return 0 };
+    // Those in an Isolated VM too: what was kept of one before it came to be
+    // is its own still, in a repository another thread works in.
     let here: HashSet<String> = rows.iter().map(|(thread, _)| thread.as_str().to_owned()).collect();
-    let mut places: BTreeSet<PathBuf> = rows.iter().filter(|(_, folder)| !folder.trim().is_empty()).map(|(_, folder)| expand(folder)).collect();
-    for (thread, _) in &rows {
+    // Each place, with the threads it is looked in for.
+    let mut places: BTreeMap<PathBuf, Vec<&ThreadId>> = BTreeMap::new();
+    for (thread, folder) in &rows {
+        if !folder.trim().is_empty() {
+            places.entry(expand(folder)).or_default().push(thread);
+        }
         if let Ok(Some(worktree)) = node.store().worktree(thread) {
-            places.insert(expand(&worktree.repo_root));
+            places.entry(expand(&worktree.repo_root)).or_default().push(thread);
         }
     }
     let mut dropped = 0;
     let work = async {
-        let mut tops = HashSet::new();
-        for place in places.into_iter().take(REPOS_MOST) {
+        let (mut tops, mut real) = (HashSet::new(), HashMap::new());
+        let mut looked = 0;
+        for (place, threads) in places {
+            if looked == REPOS_MOST {
+                break;
+            }
+            if threads.iter().all(|thread| in_a_vm(node, thread)) || a_vm_writes(node, &place, &mut real) {
+                continue;
+            }
+            looked += 1;
             let Some(repo) = Repo::open(&place).await else { continue };
             if !tops.insert(repo.top.clone()) {
                 continue;
@@ -3019,12 +3063,18 @@ mod tests {
     /// A node whose threads work in a checkout of one committed file.
     async fn node_in_a_checkout(name: &str) -> (crate::node::test_node::Place, Arc<Node>) {
         let place = crate::node::test_node::Place::new(name);
-        git_in(&place.work(), &["init", "-q", "-b", "work"]);
-        write(&place.work(), "a.txt", "one\n");
-        git_in(&place.work(), &["add", "."]);
-        git_in(&place.work(), &["commit", "-q", "-m", "first"]);
+        checkout_at(&place.work());
         let node = place.node().await;
         (place, node)
+    }
+
+    /// A checkout of one committed file, made at `dir`.
+    fn checkout_at(dir: &Path) {
+        std::fs::create_dir_all(dir).unwrap();
+        git_in(dir, &["init", "-q", "-b", "work"]);
+        write(dir, "a.txt", "one\n");
+        git_in(dir, &["add", "."]);
+        git_in(dir, &["commit", "-q", "-m", "first"]);
     }
 
     /// Waits until `count` hold a thread's lock or are about to wait for it:
@@ -3203,6 +3253,158 @@ mod tests {
             let said = tokio::time::timeout(Duration::from_secs(5), at_once).await.expect("it waited for the lock");
             assert_eq!(said, rewind_frame("undo", &row.thread), "{}", row.title);
             assert!(!rewind_pending(&row.thread), "{}", row.title);
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// A removed thread's checkpoints are let go, from its folder's repository
+    /// and its worktree's, but where it runs in an Isolated VM or under one, or
+    /// comes to while that waits for the thread's lock: no git runs in either.
+    /// What the node holds in memory of it goes whichever it is.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_removed_threads_checkpoints_are_left_where_a_vm_writes() {
+        if !has_git() {
+            return;
+        }
+        let (place, node) = node_in_a_checkout("removed-vm").await;
+        let root = Dir::new("removed-root");
+        checkout_at(&root.0);
+        let alone = place.thread(node.store(), "alone", None);
+        let parent = place.thread(node.store(), "parent", None);
+        let helper = place.thread(node.store(), "helper", Some(&parent));
+        let beside = place.thread(node.store(), "beside", None);
+        let refs = |row: &ThreadRow| [refs_of_thread(&place.work(), row), refs_of_thread(&root.0, row)];
+        let hold = |row: &ThreadRow| {
+            let t = row.thread.as_str().to_owned();
+            open_turns().insert(t.clone(), OpenTurn { key: 10, overlap: false });
+            guard(&ACTIVE).at.insert(t.clone(), place.work());
+            guard(&PENDING).insert(t, Pending { until: Instant::now() + Duration::from_secs(60), generation: 0, undo: None, held_before: HashSet::new() });
+        };
+        let held_in_memory = |row: &ThreadRow| {
+            let t = row.thread.as_str();
+            open_turns().contains_key(t) || guard(&ACTIVE).at.contains_key(t) || guard(&PENDING).contains_key(t)
+        };
+        for (row, isolated) in [(&beside, None), (&alone, Some(&alone)), (&helper, Some(&parent))] {
+            let worktree = crate::store::ThreadWorktree { source: String::new(), repo_root: root.0.to_string_lossy().into_owned(), branch: None };
+            node.store().set_worktree(&row.thread, &worktree).unwrap();
+            for repo in [&place.work(), &root.0] {
+                done(take(repo, row.thread.as_str(), 10, Phase::Pre, None).await);
+            }
+            let kept = refs(row);
+            assert_eq!(kept.each_ref().map(Vec::len), [1, 1], "{}", row.title);
+            hold(row);
+
+            let lock = lock_of(row.thread.as_str());
+            let held = lock.clone().lock_owned().await;
+            let removing = {
+                let (node, row) = (node.clone(), row.clone());
+                tokio::spawn(async move { forget_for_removal(&node, &row.thread, Some(&row)).await })
+            };
+            // Past its first look at where the thread runs.
+            held_by(&lock, 4).await;
+            if let Some(isolated) = isolated {
+                node.shared.vm.keep_in(isolated.thread.as_str()).unwrap();
+            }
+            drop(held);
+            removing.await.unwrap();
+            assert!(!held_in_memory(row), "{}: it is held in memory still", row.title);
+            if isolated.is_none() {
+                assert_eq!(refs(row), [Vec::<String>::new(), Vec::new()], "outside any VM they are let go");
+                continue;
+            }
+            assert_eq!(refs(row), kept, "{}: git ran once a VM writes there", row.title);
+
+            // Isolated already: the lock is not even waited for.
+            hold(row);
+            let _held = lock.clone().lock_owned().await;
+            tokio::time::timeout(Duration::from_secs(5), forget_for_removal(&node, &row.thread, Some(row))).await.expect("it waited for the lock");
+            assert!(!held_in_memory(row), "{}: it is held in memory still", row.title);
+            assert_eq!(refs(row), kept, "{}: git ran where a VM writes", row.title);
+        }
+        node.engine.shutdown().await;
+    }
+
+    /// A sweep runs no git where an Isolated VM writes, whichever thread names
+    /// the place and however (a folder in it, a link to it, a worktree of it),
+    /// nor for a thread in one, under one, or whose line does not read. In a
+    /// repository another thread works in, it takes what threads gone left and
+    /// keeps what an isolated thread here has. Let out, all is swept.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sweep_runs_no_git_where_a_vm_writes() {
+        if !has_git() {
+            return;
+        }
+        let place = crate::node::test_node::Place::new("sweep-vm");
+        let node = place.node().await;
+        let dir = Dir::new("sweep");
+        let at = |name: &str| dir.0.join(name);
+        for name in ["shared", "walled", "helpers", "rooted", "unread"] {
+            checkout_at(&at(name));
+        }
+        std::fs::create_dir_all(at("walled/sub")).unwrap();
+        git_in(&at("walled"), &["worktree", "add", "-q", "-b", "linked", &at("linked").to_string_lossy()]);
+        let template = place.thread(node.store(), "elsewhere", None);
+        let thread = |name: &str, parent: Option<&ThreadRow>| {
+            let row = ThreadRow { thread: node.new_id(), chat: format!("chat-{name}"), title: name.into(), folder: at(name).to_string_lossy().into_owned(), parent: parent.map(|row| row.thread.clone()), ..template.clone() };
+            node.store().add_thread(&row).unwrap();
+            row
+        };
+        let noted = |row: &ThreadRow, root: &str| {
+            let worktree = crate::store::ThreadWorktree { source: String::new(), repo_root: at(root).to_string_lossy().into_owned(), branch: None };
+            node.store().set_worktree(&row.thread, &worktree).unwrap();
+        };
+        // In a VM, a worktree of a repository no other thread works in noted;
+        // under it, in a folder of its own; and in a VM, a worktree of the
+        // shared repository noted.
+        let inside = thread("walled", None);
+        noted(&inside, "rooted");
+        thread("helpers", Some(&inside));
+        let sharing = thread("not-there", None);
+        noted(&sharing, "shared");
+        let unread = thread("unread", None);
+        node.store().hold_db_for_test().execute("UPDATE threads SET parent = 'no thread' WHERE thread = ?1", [unread.thread.as_str()]).unwrap();
+        // Outside any, two of them where the first one's VM writes.
+        let beside = thread("shared", None);
+        thread("walled/sub", None);
+        thread("linked", None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(at("walled"), at("link")).unwrap();
+            thread("link", None);
+        }
+        for row in [&inside, &sharing] {
+            node.shared.vm.keep_in(row.thread.as_str()).unwrap();
+        }
+
+        // As this node keeps one, its word said here: another test's node may
+        // have said its own first.
+        let gone = node.new_id();
+        let keep = |repo: &str, thread: &ThreadId| {
+            let subject = format!("pill checkpoint {thread} turn 10 pre node={}", node.shared.node);
+            let commit = git_in(&at(repo), &["commit-tree", "HEAD^{tree}", "-m", &subject]);
+            git_in(&at(repo), &["update-ref", &ref_name(thread.as_str(), 10, Phase::Pre), commit.trim()]);
+        };
+        let kept = |repo: &str, thread: &ThreadId| !git_in(&at(repo), &["for-each-ref", &format!("{REF_ROOT}/{thread}/")]).is_empty();
+        for repo in ["shared", "walled", "helpers", "rooted", "unread"] {
+            keep(repo, &gone);
+        }
+        for row in [&beside, &sharing, &inside] {
+            keep("shared", &row.thread);
+        }
+
+        assert_eq!(sweep_orphans(&node).await, 1);
+        assert!(!kept("shared", &gone), "a thread gone left its checkpoint where another works");
+        for repo in ["walled", "helpers", "rooted", "unread"] {
+            assert!(kept(repo, &gone), "{repo}: git ran where a VM writes");
+        }
+        for row in [&beside, &sharing, &inside] {
+            assert!(kept("shared", &row.thread), "{}: a thread here lost its checkpoint", row.title);
+        }
+
+        node.shared.vm.let_out(inside.thread.as_str()).unwrap();
+        assert_eq!(sweep_orphans(&node).await, 3, "let out, its places are swept");
+        for (repo, left) in [("walled", false), ("helpers", false), ("rooted", false), ("unread", true)] {
+            assert_eq!(kept(repo, &gone), left, "{repo}");
         }
         node.engine.shutdown().await;
     }
