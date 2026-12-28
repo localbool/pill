@@ -4316,7 +4316,9 @@ pub fn described(store: &SqliteStore, entry: &Entry, thread: &ThreadId, runtime:
 /// A sandbox its row still names for the work its last turn left running
 /// there (`Thread::holds_work`) says where that work runs, never where the
 /// next turn will: until that one is placed (`Thread::turn_unsaid`) its
-/// target decides, as `runs_in_sandbox` has it.
+/// target decides, as `runs_in_sandbox` has it. Nor does the Isolated VM its
+/// last turn was in ([`pill_record::left_in_vm`]), or that of a thread it
+/// helps: the hub places the next itself, as `file_write::opens_in_vm` reads it.
 ///
 /// A target is read as `targets::place_classified` places it: a sandbox
 /// only of a provider whose reach covers the work, and one that runs jobs
@@ -4336,14 +4338,25 @@ pub fn effective_runtime_for_opening(store: &SqliteStore, row: &Thread) -> Resul
     }
     let known = |runtime: EffectiveRuntime| crate::access_policy::known_runtime(store, &runtime);
     let left_there = row.turn_in_sandbox && (row.turn_unsaid || (row.holds_work && row.state != pill_proto::ThreadState::Running));
-    let next = left_there.then(|| Thread { turn_in_sandbox: false, turn_sandbox_provider: None, ..row.clone() });
+    let placed_yet = crate::file_write::placed_yet(row);
+    let left_in_vm = !placed_yet && (row.turn_in_vm || pill_record::left_in_vm(row));
+    let next = (left_there || left_in_vm).then(|| {
+        let mut next = row.clone();
+        if left_there {
+            (next.turn_in_sandbox, next.turn_sandbox_provider) = (false, None);
+        }
+        if left_in_vm {
+            (next.turn_in_vm, next.turn_placed_in_vm) = (false, None);
+        }
+        next
+    });
     let row = next.as_ref().unwrap_or(row);
     let moving = match (&row.target, &row.node) {
         (Some(target), Some(on)) => leaves_node(target, on, store.find::<pill_proto::Node>(on.as_str())?.and_then(|node| node.sandbox).as_ref()),
         _ => false,
     };
     if !moving {
-        let now = crate::access_policy::runtime_of(store, row)?;
+        let now = if placed_yet { crate::access_policy::runtime_of(store, row)? } else { crate::access_policy::runtime_of_its_own(store, row)? };
         let placed = row.node.is_some() || (row.turn_in_sandbox && row.turn_sandbox_provider.is_some());
         if now.is_some() || placed {
             return Ok(now);

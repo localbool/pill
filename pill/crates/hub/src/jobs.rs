@@ -5583,18 +5583,13 @@ impl Jobs {
                     (None, None, Some(place)) if own != Some(place) => NamedPlace { named: true, node: store.find::<Place>(place.as_str())?.map(|p| p.node), thread_sandboxed: thread.sandbox_provider.is_some() },
                     _ => NamedPlace::default(),
                 };
-                // Where the thread runs now (its own target, else its
-                // role's, else its project's, else the workspace's, as the
-                // record admitted the job by): in an Isolated VM, the node
-                // is told so, and refuses it.
-                let project = match &thread.project {
-                    Some(p) => store.find::<Project>(p.as_str())?.and_then(|p| p.target),
-                    None => None,
-                };
+                // Where the thread runs now, as the record admitted the job
+                // by: held to an Isolated VM (its target, its turn, or its
+                // last one, in it, or the thread it helps), the node is told
+                // so, and refuses it.
+                let isolated = crate::file_write::runs_in_vm(store, &thread)?;
                 let workspace = store.find::<Workspace>(WORKSPACE_KEY)?;
                 let providers = workspace.as_ref().map(|w| w.sandbox_providers.clone()).unwrap_or_default();
-                let default = workspace.as_ref().and_then(|w| w.default_target.as_ref());
-                let isolated = crate::targets::effective_of(store, &thread, project.as_ref(), default)?.is_some_and(|t| t.isolated());
                 // A remote command, weighed again as the record stands now:
                 // its machine may have been turned off for them, revoked,
                 // or put out of the thread's reach since it was asked.
@@ -9071,6 +9066,17 @@ mod tests {
             mac
         }
 
+        /// A turn of `thread` the hub places on `node`, in its Isolated VM or
+        /// not.
+        async fn turn_at(&mut self, thread: &ThreadId, node: &str, in_vm: bool) {
+            let wanted = Command::HubTurnWanted(pill_proto::command::TurnWanted { thread: thread.clone(), person_waiting: true, move_up_only_if_queued: false });
+            self.record.hub(format!("wanted-{in_vm}"), wanted).await.unwrap();
+            let of = thread.clone();
+            let turn = self.record.read(move |store| store.find::<Thread>(of.as_str())).await.unwrap().unwrap().turn.expect("a turn");
+            let started: Command = serde_json::from_value(json!({ "name": "hub.turn_started", "args": { "thread": thread, "turn": turn, "node": node, "in_vm": in_vm } })).unwrap();
+            self.record.hub(format!("started-{in_vm}"), started).await.unwrap();
+        }
+
         /// A row made by the member, by its command's name and arguments.
         async fn made(&mut self, name: &str, args: Value) -> String {
             match self.member(serde_json::from_value(json!({ "name": name, "args": args })).unwrap()).await {
@@ -10682,6 +10688,36 @@ mod tests {
             _ => None,
         });
         assert!(order.as_ref().is_some_and(|r| r.isolated), "the order goes out marked isolated: {sent:?}");
+    }
+
+    /// So is one for a thread whose turn runs in the VM, or whose last one
+    /// did, though it is set to run on the machine since: its target alone
+    /// says nothing of the VM. Once a turn of it is placed on the machine, a
+    /// job is sent as any.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_job_for_a_thread_whose_turn_was_in_a_vm_is_sent_isolated() {
+        for (how, isolated) in [("its turn there", true), ("its last turn there", true), ("its next on the machine", false)] {
+            let mut w = World::new(&format!("was-isolated-{}", how.replace(' ', "-"))).await;
+            let mac = w.vm_node().await;
+            let (thread, job) = w.thread_job(None).await;
+            w.set("thread.set_target", json!({ "thread": thread, "target": format!("vm:{mac}") })).await;
+            w.turn_at(&thread, &mac, true).await;
+            if how != "its turn there" {
+                w.record.hub("ended", Command::HubTurnEnded(pill_proto::command::OnThread { thread: thread.clone() })).await.unwrap();
+            }
+            w.set("thread.set_target", json!({ "thread": thread, "target": format!("node:{mac}") })).await;
+            if !isolated {
+                w.turn_at(&thread, &mac, false).await;
+            }
+            let jobs = w.jobs(START_WITHIN);
+            jobs.start(job.clone()).await;
+            let sent = w.sent();
+            let order = sent.iter().find_map(|f| match f {
+                HubFrame::RunJob(r) if r.job == job => Some(r.clone()),
+                _ => None,
+            });
+            assert_eq!(order.map(|r| r.isolated), Some(isolated), "{how}: {sent:?}");
+        }
     }
 
     /// A job taken for a thread whose role was then pinned to an Isolated

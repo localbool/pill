@@ -124,11 +124,23 @@ pub const LEFT_IN_VM: &str = "This thread's last turn ran in its Isolated VM: un
 /// [`LEFT_IN_VM`], for a thread asking for another's command (its worker's).
 pub const ITS_THREAD_LEFT_IN_VM: &str = "The last turn of the thread this command is for ran in its Isolated VM: until that thread's next turn starts outside that VM, commands for it run on no machine outside it";
 
+/// [`ISOLATED`], for a helper its own row says is on a machine, or a thread
+/// asking that is one: the thread it helps is in an Isolated VM, and its
+/// harness runs it there (`containment::helps_in_vm`).
+pub const HELPS_IN_VM: &str = "A helper runs where the thread it helps does, and that one is in an Isolated VM: commands for the helper, or that it starts, run on no machine outside that VM";
+
 /// Whether the thread asking, if one is, is in an Isolated VM now
 /// (`targets::in_isolated_vm`): one only left in one is told so instead.
 fn asker_in_vm(ctx: &Ctx) -> R<bool> {
     let Actor::Thread { thread } = &ctx.actor else { return Ok(false) };
     super::targets::in_isolated_vm(ctx, &ctx.need::<Thread>(thread.as_str())?)
+}
+
+/// Whether the thread asking, if one is, is a helper in the Isolated VM of a
+/// thread it helps (`targets::helps_in_vm`).
+fn asker_helps_in_vm(ctx: &Ctx) -> R<bool> {
+    let Actor::Thread { thread } = &ctx.actor else { return Ok(false) };
+    super::targets::helps_in_vm(ctx, &ctx.need::<Thread>(thread.as_str())?)
 }
 
 /// Whether `thread` is idle, set to run in no Isolated VM any more, and held
@@ -212,17 +224,28 @@ fn check_as(ctx: &Ctx, a: &JobStart, approved: Option<&AskId>) -> R<(Thread, Opt
     // it started before it was moved in), on the thread's own machine or
     // another's alike. And either's last turn left in a VM holds it as
     // strictly until its next is placed outside, whatever it is set to since:
-    // the node refuses a job on that VM's own host alone.
+    // the node refuses a job on that VM's own host alone. So does a VM either
+    // is in only by the thread it helps. An Agent-Managed server is none: a
+    // thread there runs its commands on it.
     let on_machine = a.sandbox.as_ref().is_none_or(JobSandbox::on_machine);
     let target = super::targets::effective_target(ctx, &thread)?;
     if on_machine && (super::targets::in_isolated_vm(ctx, &thread)? || asker_in_vm(ctx)?) {
         return not_allowed(if only_works_in_vm(ctx, &thread)? { STILL_WORKS_IN_VM } else { ISOLATED });
     }
+    // A helper marked as left there by its parent's task is told of the parent
+    // while that one is in the VM.
     if on_machine && super::containment::actor_left_in_vm(ctx)? {
-        return not_allowed(LEFT_IN_VM);
+        return not_allowed(if asker_helps_in_vm(ctx)? { HELPS_IN_VM } else { LEFT_IN_VM });
     }
     if on_machine && super::containment::left_in_vm(&thread) {
-        return not_allowed(if matches!(&ctx.actor, Actor::Thread { .. }) { ITS_THREAD_LEFT_IN_VM } else { LEFT_IN_VM });
+        return not_allowed(match &ctx.actor {
+            _ if super::targets::helps_in_vm(ctx, &thread)? => HELPS_IN_VM,
+            Actor::Thread { .. } => ITS_THREAD_LEFT_IN_VM,
+            _ => LEFT_IN_VM,
+        });
+    }
+    if on_machine && (super::targets::helps_in_vm(ctx, &thread)? || asker_helps_in_vm(ctx)?) {
+        return not_allowed(HELPS_IN_VM);
     }
     if let Some(place) = &a.place {
         check_place(ctx, a, &thread, target.as_ref(), place)?;

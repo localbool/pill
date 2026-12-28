@@ -112,6 +112,12 @@ pub fn runtime_of(store: &SqliteStore, thread: &Thread) -> Result<Option<Effecti
     pill_record::runtime_of(store, thread)
 }
 
+/// [`runtime_of`] by the thread's own row alone
+/// ([`pill_record::runtime_of_its_own`]).
+pub fn runtime_of_its_own(store: &SqliteStore, thread: &Thread) -> Result<Option<EffectiveRuntime>, StoreError> {
+    pill_record::runtime_of_its_own(store, thread)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

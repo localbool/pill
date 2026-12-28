@@ -7537,3 +7537,91 @@ fn a_threads_handoff_is_told_once_in_its_opening_and_never_twice_nor_to_a_contac
     let hives: ThreadId = w.made(agent(&w.talk), claim(&by_hive)).parse().unwrap();
     assert_eq!(told(&w, &w.row(&hives)).len(), 1);
 }
+
+/// A thread moved from its machine's Isolated VM onto the machine is opened,
+/// for its first turn there, as any on that machine: told of the tools, the
+/// other machines' files and the integrations it has there, though the record
+/// lets go of the VM only as it is told that turn is placed, after the opening
+/// is made. Work its last turn left in the VM changes nothing of that. What it
+/// calls until then is held to the VM all the same.
+#[test]
+fn a_thread_moved_out_of_its_vm_is_opened_as_on_the_machine_and_held_until_it_is_placed() {
+    use pill_proto::command::*;
+    use pill_proto::EffectiveRuntime;
+    let (mut w, studio, laptop) = sandbox_world();
+    let report = pill_proto::vm::VmReport { available: true, ..Default::default() };
+    w.send(Actor::Hub, Command::HubNodeVmReported(NodeVmReported { node: studio.clone(), report })).unwrap();
+    let (project, task) = (w.project.clone(), w.task.clone());
+    connect_cli(&mut w, "github", Some(&studio));
+    cli_profile(&mut w, "github", "Work", &studio, "admin");
+    give_cli(&mut w, Some(&project), "github", Some("standard"), &[], Some(serde_json::json!({ "kind": "scoped", "nodes": { "kind": "specific", "nodes": [studio] }, "sandboxes": false, "vms": false })));
+    let set = |w: &mut HiveWorld, kind: &str| {
+        w.send(w.me.clone(), sandbox_cmd("thread.set_target", serde_json::json!({ "thread": task, "target": format!("{kind}:{studio}") }))).unwrap();
+    };
+    let wanted = |w: &mut HiveWorld| {
+        w.send(Actor::Hub, Command::HubTurnWanted(TurnWanted { thread: task.clone(), person_waiting: false, move_up_only_if_queued: false })).unwrap();
+        let row = w.row(&task);
+        assert!(row.state == ThreadState::Running && row.turn_unsaid, "the premise: let in, not placed yet: {row:?}");
+    };
+    let started = |w: &mut HiveWorld, in_vm: bool| {
+        let turn = w.row(&task).turn.unwrap();
+        w.send(Actor::Hub, Command::HubTurnStarted(TurnStart { thread: task.clone(), turn, node: Some(studio.clone()), harness: None, model: None, after: None, place: None, message: None, sandbox_provider: None, sandbox_workspace: None, in_vm, node_begun: false })).unwrap();
+    };
+    let ends = |w: &mut HiveWorld| {
+        w.send(Actor::Hub, Command::HubTurnEnded(OnThread { thread: task.clone() })).unwrap();
+    };
+    let works = |w: &mut HiveWorld, holds_work: bool| {
+        w.send(Actor::Hub, Command::HubThreadHoldsWork(ThreadHoldsWork { thread: task.clone(), holds_work, drains: false, sandbox_provider: None, sandbox_workspace: None })).unwrap();
+    };
+    // The opening its turn is given, and which of what is held from a VM it is
+    // offered.
+    let opened = |w: &HiveWorld| {
+        let Ready { opening, tools, .. } = ready(&w.store, &task, None, w.now, catalog(), Some("a-harness"), crate::integrations::catalog()).unwrap().unwrap();
+        let held: Vec<&str> = crate::tools::VM_HELD.iter().copied().filter(|tool| tools.reaches(tool)).collect();
+        (opening.role, opening.rules, held)
+    };
+
+    set(&mut w, "node");
+    wanted(&mut w);
+    let on_the_machine = opened(&w);
+    let said = on_the_machine.1.join("\n");
+    assert!(on_the_machine.2.contains(&"files_grep") && said.contains(prompt::NODE_FILES_RULE) && said.contains("Connected CLI integrations"), "the premise: {on_the_machine:?}");
+    started(&mut w, false);
+    ends(&mut w);
+
+    for work_left in [false, true] {
+        set(&mut w, "vm");
+        wanted(&mut w);
+        let in_the_vm = opened(&w);
+        assert!(in_the_vm.2.is_empty() && !in_the_vm.1.join("\n").contains(prompt::NODE_FILES_RULE), "the premise, work left {work_left}: {in_the_vm:?}");
+        started(&mut w, true);
+        assert_eq!(opened(&w), in_the_vm, "placed there, work left {work_left}");
+        if work_left {
+            works(&mut w, true);
+        }
+        ends(&mut w);
+        set(&mut w, "node");
+        for next in [false, true] {
+            if next {
+                wanted(&mut w);
+            }
+            let what = format!("work left {work_left}, its next turn wanted {next}");
+            let row = w.row(&task);
+            assert!(row.turn_placed_in_vm.is_some() && row.turn_in_vm == work_left, "{what}, the premise: {row:?}");
+            assert_eq!(opened(&w), on_the_machine, "{what}");
+            assert!(crate::file_write::runs_in_vm(&w.store, &row).unwrap(), "{what}: what it calls is held");
+            assert!(crate::targets::machines_reached(&w.store, &row).unwrap().is_empty(), "{what}");
+            let in_vm = Some(EffectiveRuntime::Vm { host_node: studio.clone() });
+            assert_eq!(crate::access_policy::runtime_of(&w.store, &row).unwrap(), in_vm, "{what}");
+            assert_eq!(crate::mcp_proxy::caller_runtime(&w.store, &row, &studio, None).unwrap(), in_vm, "{what}");
+            assert_eq!(crate::integrations::effective_runtime_for_opening(&w.store, &row).unwrap(), Some(EffectiveRuntime::Node { node: studio.clone() }), "{what}");
+        }
+        started(&mut w, false);
+        let row = w.row(&task);
+        assert!(!crate::file_write::runs_in_vm(&w.store, &row).unwrap(), "placed on the machine, work left {work_left}");
+        assert!(crate::targets::machines_reached(&w.store, &row).unwrap().contains(&laptop));
+        assert_eq!(opened(&w), on_the_machine, "placed there, work left {work_left}");
+        works(&mut w, false);
+        ends(&mut w);
+    }
+}

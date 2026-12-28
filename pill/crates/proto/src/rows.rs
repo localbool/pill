@@ -6716,7 +6716,10 @@ pub struct Thread {
     /// `turn_in_vm` goes with it, until the next is placed, for what may be
     /// left of it in the VM, or until its parent on a machine gives it, idle,
     /// a task there. A row written before it was kept says none, but for a
-    /// turn still in the VM then: named as it ends.
+    /// turn still in the VM then: named as it ends. On a helper started, or
+    /// given a task, by a parent held to an Isolated VM, that parent's turn
+    /// (or none known, all zeros), not one of its own: its parent's harness
+    /// runs it there, and the hub places it nowhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_placed_in_vm: Option<TurnId>,
     /// The node the hub said it placed the turn running now, or the last

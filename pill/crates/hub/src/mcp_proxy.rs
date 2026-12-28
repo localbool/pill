@@ -6708,11 +6708,15 @@ fn admit(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, t
 /// is that node's Isolated VM when the target is a VM (its kind applies on
 /// the machine the thread lives on), else the node itself. The turn running
 /// now comes before a target changed since: one placed in a VM
-/// (`Thread::turn_in_vm`) is in the VM of the node calling. Fails closed: a
+/// (`Thread::turn_in_vm`) is in the VM of the node calling, and so is what is
+/// left there of the last one until the next is placed
+/// ([`pill_record::left_in_vm`]), or a helper run in the VM of the thread it
+/// helps ([`pill_record::helps_in_vm`]). Fails closed: a
 /// sandbox's link with no provider known, or a node's link for a thread
 /// whose target is a sandbox or whose turn is in one, on no machine
-/// (`Thread::turn_in_sandbox`, [`pill_record::runs_off_machines`]), has no
-/// runtime, and so is given nothing.
+/// (`Thread::turn_in_sandbox`, [`pill_record::runs_off_machines`]), or for a
+/// helper whose line is not known ([`pill_record::HelpsInVm::Unknown`]), has
+/// no runtime, and so is given nothing.
 ///
 /// `sandbox_link`: none for a node's link; for a sandbox's, the provider
 /// the hub's bindings name for it, if they do.
@@ -6736,15 +6740,18 @@ pub fn caller_runtime(store: &SqliteStore, row: &Thread, caller: &NodeId, sandbo
             _ => return Ok(None),
         };
         EffectiveRuntime::Sandbox { provider }
-    } else if row.turn_in_vm {
+    } else if row.turn_in_vm || pill_record::left_in_vm(row) {
         EffectiveRuntime::Vm { host_node: caller.clone() }
-    } else if row.turn_in_sandbox || pill_record::runs_off_machines(row) {
-        return Ok(None);
     } else {
-        match target.as_ref().map(ExecTarget::kind) {
-            Some(TargetKind::Vm) => EffectiveRuntime::Vm { host_node: caller.clone() },
-            Some(TargetKind::Sandbox) => return Ok(None),
-            _ => EffectiveRuntime::Node { node: caller.clone() },
+        match pill_record::helps_in_vm(store, row)? {
+            pill_record::HelpsInVm::On(_) => EffectiveRuntime::Vm { host_node: caller.clone() },
+            pill_record::HelpsInVm::Unknown => return Ok(None),
+            pill_record::HelpsInVm::No if row.turn_in_sandbox || pill_record::runs_off_machines(row) => return Ok(None),
+            pill_record::HelpsInVm::No => match target.as_ref().map(ExecTarget::kind) {
+                Some(TargetKind::Vm) => EffectiveRuntime::Vm { host_node: caller.clone() },
+                Some(TargetKind::Sandbox) => return Ok(None),
+                _ => EffectiveRuntime::Node { node: caller.clone() },
+            },
         }
     };
     access_policy::known_runtime(store, &said)
@@ -8541,6 +8548,11 @@ mod tests {
             for target in &targets {
                 let in_vm = Thread { turn_in_vm: true, target: target.clone(), ..running.clone() };
                 assert_eq!(caller_runtime(&w.store, &in_vm, &studio, None).unwrap(), Some(EffectiveRuntime::Vm { host_node: studio.clone() }), "in a VM, set to {target:?}");
+                // Its last one was, and the next is not placed yet.
+                for state in [ThreadState::Warm, ThreadState::Running] {
+                    let left = Thread { turn_placed_in_vm: Some(turn.clone()), state, turn_unsaid: true, target: target.clone(), ..running.clone() };
+                    assert_eq!(caller_runtime(&w.store, &left, &studio, None).unwrap(), Some(EffectiveRuntime::Vm { host_node: studio.clone() }), "left in a VM, {state:?}, set to {target:?}");
+                }
                 let off = Thread { turn_off_machines: Some(turn.clone()), target: target.clone(), ..running.clone() };
                 assert_eq!(caller_runtime(&w.store, &off, &studio, None).unwrap(), None, "in a sandbox, set to {target:?}");
                 // Said only as in one, by a row from before the turn on no
@@ -8555,6 +8567,48 @@ mod tests {
             assert_eq!(caller_runtime(&w.store, &next, &studio, None).unwrap(), Some(EffectiveRuntime::Node { node: studio.clone() }));
             let at = calling(&studio, false, None);
             assert_eq!(regiven_runtime(admit(&w.store, None, None, &thread.id, &nodes_only, &at, None).unwrap().0), Some(EffectiveRuntime::Node { node: studio }), "the premise: given to it on the machine");
+        }
+
+        /// A helper's turn is in the VM of the thread it helps, whatever
+        /// its own row says: after a restart, it is worked out to run in its
+        /// caller's VM. Where its line is not known it has no runtime, as the
+        /// record's own reading has it, not even a VM's, which would be given
+        /// a server that allows VMs. One the hub placed itself is there; and
+        /// one over a sandbox's link is in that sandbox.
+        #[test]
+        fn after_a_restart_a_helper_is_in_the_vm_it_helps_in_or_nowhere_where_that_is_not_known() {
+            use pill_proto::targets::ExecTarget;
+            let mut w = World::new();
+            let studio = w.node("Studio", "1a");
+            let provider = provider_added(&mut w);
+            let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::vm::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
+            w.store.apply(&Envelope::new("vm-said".to_owned(), Actor::Hub, Command::HubNodeVmReported(NodeVmReported { node: studio.clone(), report })), NOW).unwrap();
+            let isolated = w.project("Isolated");
+            targeted(&mut w, &isolated, ExecTarget::Vm { node: studio.clone() });
+            let (in_vm, bare) = (w.thread(Some(&isolated)), w.thread(None));
+            let gone: pill_proto::ThreadId = pill_proto::IdGen::new().id(11);
+            let own = w.thread(None);
+            let helps = |parent: &pill_proto::ThreadId, target: Option<ExecTarget>| Thread {
+                parent: Some(pill_proto::ThreadParent { thread: parent.clone(), parent_as: pill_proto::ParentAs::Helper }),
+                state: ThreadState::Running,
+                node: Some(studio.clone()),
+                target,
+                ..own.clone()
+            };
+            let vm = Some(EffectiveRuntime::Vm { host_node: studio.clone() });
+            let node = Some(EffectiveRuntime::Node { node: studio.clone() });
+            let link: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F77".parse().unwrap();
+            for target in [None, Some(ExecTarget::Node { node: studio.clone() })] {
+                for (what, parent, says, runtime) in [("in a VM", &in_vm.id, pill_record::HelpsInVm::On(studio.clone()), &vm), ("on the machine", &bare.id, pill_record::HelpsInVm::No, &node), ("not there", &gone, pill_record::HelpsInVm::Unknown, &None)] {
+                    let row = helps(parent, target.clone());
+                    assert_eq!(pill_record::helps_in_vm(&w.store, &row).unwrap(), says, "the premise: it helps one {what}");
+                    assert_eq!(&caller_runtime(&w.store, &row, &studio, None).unwrap(), runtime, "it helps one {what}, set to {target:?}");
+                    assert_eq!(&access_policy::runtime_of(&w.store, &row).unwrap(), runtime, "the record's own reading: it helps one {what}, set to {target:?}");
+                    assert_eq!(caller_runtime(&w.store, &row, &link, Some(Some(&provider))).unwrap(), Some(EffectiveRuntime::Sandbox { provider: provider.clone() }), "over a sandbox's link, it helps one {what}");
+                    let placed = Thread { turn_node: Some(studio.clone()), ..row };
+                    assert_eq!(caller_runtime(&w.store, &placed, &studio, None).unwrap(), node, "placed there itself, it helps one {what}");
+                }
+            }
         }
 
         /// P2-C, a sandbox by an inherited target: after a restart, a thread

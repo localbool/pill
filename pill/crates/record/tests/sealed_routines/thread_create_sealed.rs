@@ -1052,8 +1052,20 @@ fn a_thread_whose_parent_is_missing_starts_no_unparented_thread() {
         assert!(refused.to_string().contains("pass `parent` pointing to itself"), "{refused}");
         assert_eq!(every_thread(&w), before, "a thread was made");
         assert_eq!(home_threads(&w), home_before, "an open Home thread was made");
-        // Under itself it starts one, which is behind the same wall.
-        let sub: ThreadId = made(&w.ok(World::agent(&lost), starting(None, |c| c.parent = Some(under(&lost)))));
+        // Nor under itself, while who runs it is not known: its parent's
+        // harness might, in an Isolated VM (`containment::helps_in_vm`).
+        let under_itself = || starting(None, |c| c.parent = Some(under(&lost)));
+        let refused = w.refused(World::agent(&lost), under_itself());
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason == pill_proto::targets::VM_CONFINED), "{refused:?}");
+        assert_eq!(every_thread(&w), before, "a thread was made");
+        // Placed on a machine by the hub, under itself it starts one, which is
+        // behind the same wall.
+        let mac: NodeId = made(&w.ok(w.member(), Command::NodePair(NodePair { id: None, name: "MacBook Pro".into(), public_key: format!("sha256:{}", "01".repeat(32)) })));
+        let raw = rusqlite::Connection::open(&path).unwrap();
+        let placed = serde_json::json!({ "node": mac, "turn_node": mac }).to_string();
+        assert_eq!(raw.execute("UPDATE r_thread SET body = json_patch(body, ?1) WHERE id = ?2", [placed.as_str(), lost.as_str()]).unwrap(), 1);
+        drop(raw);
+        let sub: ThreadId = made(&w.ok(World::agent(&lost), under_itself()));
         assert_eq!(wall(&w, &sub), Wall::Straddle);
     }
     let _ = std::fs::remove_dir_all(&dir);

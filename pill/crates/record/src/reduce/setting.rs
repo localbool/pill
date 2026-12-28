@@ -224,10 +224,11 @@ pub(crate) fn hive_may_start(ctx: &Ctx, ask: &Ask, hive: &ThreadId, job: &JobSta
         return Ok(false);
     };
     // A Hive moved into an Isolated VM (its own target, or its role's)
-    // since it was asked, or whose last turn was left in one, starts nothing
+    // since it was asked, or whose last turn was left in one, or that helps a
+    // thread in one, starts nothing
     // that touches a machine: its start would be refused (`job::check`). A
     // cloud sandbox job touching no machine it still starts.
-    if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine) && (super::targets::in_isolated_vm(ctx, &hive_row)? || super::containment::left_in_vm(&hive_row)) {
+    if job.sandbox.as_ref().is_none_or(JobSandbox::on_machine) && super::targets::caller_in_vm(ctx, &hive_row)? {
         return Ok(false);
     }
     // Nor does one kept in a cloud sandbox say yes for a machine it may not
@@ -4566,13 +4567,13 @@ fn directed_allows(ctx: &Ctx, row: &Thread, command: &Command) -> R<bool> {
         | Command::ProjectSetVmNetwork(_)
         | Command::ThreadSetVmNetwork(_)
         | Command::NodeVmConfigure(_)
-        | Command::NodeVmStop(_) => Ok(super::containment::kept(ctx, row)?.is_none()),
+        | Command::NodeVmStop(_) => Ok(super::containment::kept_for_caller(ctx, row)?.is_none()),
         // Any role's target is where threads run too
         // (`targets::effective_target` falls back to it), its own or ones
         // that carry its word: never set nor emptied on the word from a
         // thread that runs isolated.
         Command::RoleUpdate(a) if a.target.is_some() || a.clear.contains(&RoleField::Target) => {
-            Ok(super::containment::kept(ctx, row)?.is_none())
+            Ok(super::containment::kept_for_caller(ctx, row)?.is_none())
         }
         // Turning "Other machines and sandboxes" back on (setting
         // `proxy_allowed: true`, or clearing it back to default-on) over an

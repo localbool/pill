@@ -189,7 +189,8 @@ struct ThreadFacts {
 
 /// Why a thread may drive no machine's desktop, if it may not: archived; a
 /// contact's conversation; one that only reads (or whose role cannot be
-/// read: `reads_only` is `None`); one that runs in an Isolated VM.
+/// read: `reads_only` is `None`); one held to an Isolated VM
+/// ([`crate::file_write::runs_in_vm`]).
 fn refusal_of(state: ThreadState, contact: bool, reads_only: Option<bool>, isolated: bool) -> Option<String> {
     if state == ThreadState::Archived {
         return Some("this thread is archived: it drives no desktop".into());
@@ -210,7 +211,7 @@ fn refusal_of(state: ThreadState, contact: bool, reads_only: Option<bool>, isola
 fn thread_refusal(store: &pill_record::SqliteStore, row: &Thread) -> Result<Option<String>, pill_record::StoreError> {
     let contact = row.assistant.as_ref().is_some_and(|tag| tag.contact_tier != Tier::Owner);
     let reads_only = crate::runner::reads_only_of(store, row).ok();
-    let isolated = crate::targets::placing(store, row)?.is_some_and(|p| p.target.isolated());
+    let isolated = crate::file_write::runs_in_vm(store, row)?;
     Ok(refusal_of(row.state, contact, reads_only, isolated))
 }
 
@@ -917,6 +918,58 @@ mod tests {
         assert!(refusal_of(ThreadState::Running, false, Some(true), false).unwrap().contains("only reads"));
         assert!(refusal_of(ThreadState::Running, false, None, false).unwrap().contains("only reads"), "a role that cannot be read only reads");
         assert!(refusal_of(ThreadState::Asleep, false, Some(false), true).unwrap().contains("Isolated VM"));
+    }
+
+    /// A thread held to an Isolated VM drives no desktop, however it is held:
+    /// set to run in one, its turn in one, left in one by its last, or a
+    /// helper of a thread in one, or of one not known. One on the machine may.
+    #[test]
+    fn a_thread_held_to_a_vm_drives_no_desktop_however_it_is_held() {
+        use pill_proto::command::Command;
+        use pill_proto::targets::ExecTarget;
+        use pill_record::RecordStore;
+        let mut store = pill_record::SqliteStore::in_memory().unwrap();
+        let now = 1_800_000_000_000;
+        let member = store.init("A workspace", "The owner", now).unwrap();
+        let mac: NodeId = {
+            let pair: Command = serde_json::from_value(serde_json::json!({ "name": "node.pair", "args": { "name": "Mac", "public_key": format!("sha256:{}", "01".repeat(32)) } })).unwrap();
+            let made = store.apply(&pill_proto::Envelope::new("pairs".to_owned(), pill_proto::Actor::Member { member: member.clone() }, pair), now).unwrap();
+            let pill_proto::Output::Created { row } = made.output else { panic!("{made:?}") };
+            row.id.parse().unwrap()
+        };
+        let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::vm::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
+        let said = Command::HubNodeVmReported(pill_proto::command::NodeVmReported { node: mac.clone(), report });
+        store.apply(&pill_proto::Envelope::new("vm-said".to_owned(), pill_proto::Actor::Hub, said), now).unwrap();
+        let mut n = 0;
+        let mut thread = |title: &str| -> Thread {
+            n += 1;
+            let create: Command = serde_json::from_value(serde_json::json!({ "name": "thread.create", "args": { "title": title } })).unwrap();
+            let made = store.apply(&pill_proto::Envelope::new(format!("c{n}"), pill_proto::Actor::Member { member: member.clone() }, create), now).unwrap();
+            let pill_proto::Output::Created { row } = made.output else { panic!("{made:?}") };
+            store.find::<Thread>(&row.id).unwrap().unwrap()
+        };
+        let (own, up, in_vm) = (thread("Drives"), thread("Leads"), thread("Leads from a VM"));
+        let set: Command = serde_json::from_value(serde_json::json!({ "name": "thread.set_target", "args": { "thread": in_vm.id, "target": ExecTarget::Vm { node: mac.clone() } } })).unwrap();
+        store.apply(&pill_proto::Envelope::new("in-a-vm".to_owned(), pill_proto::Actor::Member { member: member.clone() }, set), now).unwrap();
+        let turn: pill_proto::TurnId = pill_proto::IdGen::new().id(7);
+        let bare = Thread { node: Some(mac.clone()), target: Some(ExecTarget::Node { node: mac.clone() }), ..own };
+        let helps = |parent: &ThreadId| Some(pill_proto::ThreadParent { thread: parent.clone(), parent_as: pill_proto::ParentAs::Helper });
+        let gone: ThreadId = "thr_01JD0000000000000000000009".parse().unwrap();
+        for (what, row, held) in [
+            ("on the machine", bare.clone(), false),
+            ("beside one on the machine", Thread { parent: helps(&up.id), ..bare.clone() }, false),
+            ("set to a VM", Thread { target: Some(ExecTarget::Vm { node: mac.clone() }), ..bare.clone() }, true),
+            ("its turn in a VM", Thread { turn_in_vm: true, ..bare.clone() }, true),
+            ("left in a VM", Thread { turn_placed_in_vm: Some(turn), ..bare.clone() }, true),
+            ("beside one in a VM", Thread { parent: helps(&in_vm.id), ..bare.clone() }, true),
+            ("whom it helps is not there", Thread { parent: helps(&gone), ..bare.clone() }, true),
+        ] {
+            let refused = thread_refusal(&store, &row).unwrap();
+            match held {
+                true => assert!(refused.as_deref().is_some_and(|why| why.contains("Isolated VM")), "{what}: {refused:?}"),
+                false => assert_eq!(refused, None, "{what}"),
+            }
+        }
     }
 
     #[test]

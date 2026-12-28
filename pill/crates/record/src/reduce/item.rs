@@ -109,12 +109,12 @@ pub(crate) fn item_placed_by_caller(ctx: &Ctx, item: &mut Item) {
     }
 }
 
-/// A wait on a place a task needs, held to what a thread may name for one
-/// (`remote::check_task_place`), as its worker is started there. Whether it
-/// is such a wait.
-pub(crate) fn needed_place_ok(ctx: &Ctx, on: &WaitOn, target: Option<&pill_proto::targets::ExecTarget>) -> R<bool> {
+/// A wait on a place `item`, filed already, needs, held to what a thread may
+/// name for one (`remote::check_task_place`), as its worker is started there.
+/// Whether it is such a wait.
+pub(crate) fn needed_place_ok(ctx: &Ctx, item: &Item, on: &WaitOn) -> R<bool> {
     let WaitOn::Needs { of: Needs::Place { place } } = on else { return Ok(false) };
-    super::remote::check_task_place(ctx, place, target)?;
+    super::remote::check_task_place(ctx, item, super::targets::role_of_holder(&item.holder), place, item.target.as_ref())?;
     Ok(true)
 }
 
@@ -576,11 +576,13 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
     // Where the task must run and the files it needs, as Hive says.
     if let Some(place) = &a.place {
         ctx.need::<Place>(place.as_str())?;
-        super::remote::check_task_place(ctx, place, a.target.as_ref())?;
+        super::remote::check_filed_place(ctx, place, a.target.as_ref())?;
     }
     // A place it needs is one its worker is started at (`hub::item_place`).
     for wait in &a.waits_on {
-        needed_place_ok(ctx, &wait.on, a.target.as_ref())?;
+        if let WaitOn::Needs { of: Needs::Place { place } } = &wait.on {
+            super::remote::check_filed_place(ctx, place, a.target.as_ref())?;
+        }
     }
     // Where the thread that takes it runs, for this task alone: one that
     // reaches the project's work, and only an Isolated VM from a thread
@@ -2311,7 +2313,7 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
         // to it as one it names.
         // One only handed back is not held up; the start is weighed again.
         if a.auto_dispatch == Some(true) {
-            super::targets::task_places_ok(ctx, &item, then)?;
+            super::targets::task_places_ok(ctx, &item, role, then)?;
         }
     } else if a.clear_target && item.target.is_some() && super::targets::actor_in_isolated_vm(ctx)? {
         return not_allowed(super::targets::VM_CONFINED);
@@ -2525,7 +2527,7 @@ pub(crate) fn wait(ctx: &mut Ctx, a: &ItemWait) -> R<Output> {
         {
             continue;
         }
-        if needed_place_ok(ctx, &wait.on, item.target.as_ref())? {
+        if needed_place_ok(ctx, &item, &wait.on)? {
             item_placed_by_caller(ctx, &mut item);
         }
         let checked = new_wait(ctx, Some(&item.id), item.project.as_ref(), wait)?;

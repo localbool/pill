@@ -400,7 +400,7 @@ pub(super) fn opening_of(store: &SqliteStore, row: &Thread, role: Option<&Role>,
 pub(super) fn held_as_row(store: &SqliteStore, offered: &impl prompt::Offers, row: &Thread) -> Result<Exposed, StoreError> {
     let tools = Exposed::held(offered, &caller_of_row(store, row)?);
     let tools = if crate::tools::thread_flags(store, &row.id)?.wiki_review { tools.held_to_wiki_review() } else { tools };
-    let tools = if crate::file_write::runs_in_vm(store, row)? { tools.held_to_vm() } else { tools };
+    let tools = if crate::file_write::opens_in_vm(store, row)? { tools.held_to_vm() } else { tools };
     let tools = if row.project.is_some() && on_its_only_machine(store, row)? { tools.on_its_only_machine() } else { tools };
     Ok(if reads_only_of(store, row)? { tools.held_to_reads_only() } else { tools })
 }
@@ -974,8 +974,10 @@ pub(super) fn sandbox_git_said(store: &SqliteStore, row: &Thread, project: Optio
 /// (or one under it) to no channel tool, with `assistant_a2a_send` listed
 /// (`Exposed::held_to_workspace_routine`); for a Hive Review of the wiki
 /// to nothing it would hand its work on with
-/// (`Exposed::held_to_wiki_review`); for a thread in an Isolated VM to
-/// nothing that reaches a machine outside it (`Exposed::held_to_vm`); and
+/// (`Exposed::held_to_wiki_review`); for a thread whose turn runs in an
+/// Isolated VM to nothing that reaches a machine outside it
+/// (`Exposed::held_to_vm`), judged for the turn it is opened with, before the
+/// record says where that one is placed (`file_write::opens_in_vm`); and
 /// for a thread that only reads (`reads_only_of`) to no tool that writes a deliverable
 /// (`Exposed::held_to_reads_only`), as the hub holds its list.
 pub(super) fn exposed_for(store: &SqliteStore, offered: &impl prompt::Offers, thread: &ThreadId, caller: &crate::tools::AssistantCaller) -> Result<Exposed, StoreError> {
@@ -985,7 +987,7 @@ pub(super) fn exposed_for(store: &SqliteStore, offered: &impl prompt::Offers, th
     let tools = if flags.wiki_review { tools.held_to_wiki_review() } else { tools };
     let (reads_only, in_vm, only_machine) = match store.find::<Thread>(thread.as_str())? {
         // Only a project's brief says a word of other machines' files.
-        Some(row) => (reads_only_of(store, &row)?, crate::file_write::runs_in_vm(store, &row)?, row.project.is_some() && on_its_only_machine(store, &row)?),
+        Some(row) => (reads_only_of(store, &row)?, crate::file_write::opens_in_vm(store, &row)?, row.project.is_some() && on_its_only_machine(store, &row)?),
         // No longer there: the narrowest list, as the hub holds it.
         None => (true, true, false),
     };
@@ -1007,7 +1009,11 @@ pub(super) fn on_its_only_machine(store: &SqliteStore, row: &Thread) -> Result<b
     if lives_in_sandbox || runs_in_sandbox(store, row, workspace.as_ref())? {
         return Ok(false);
     }
-    let covered = crate::targets::machines_reached(store, row)?;
+    // As `targets::machines_reached`, but for the turn opened, not placed yet.
+    let covered = match row.contact_conversation() || crate::file_write::opens_in_vm(store, row)? {
+        true => Default::default(),
+        false => crate::targets::machines_covered(store, row)?,
+    };
     let mut reached: Vec<String> = nodes.iter().filter(|node| node.agent_managed.is_some() && covered.contains(&node.id)).map(|node| node.id.to_string()).collect();
     reached.extend(machines_reached(store, row, workspace.as_ref().and_then(|w| w.local_node.as_ref()))?.into_iter().map(|(_, id)| id));
     Ok(match &row.node {
