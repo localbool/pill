@@ -673,7 +673,7 @@ impl Placed {
 
     /// A maximized or full window's own size is the screen's: made so again, at the size it opens at otherwise.
     fn put(self, window: &tauri::WebviewWindow) {
-        window_bounds::settle(window, self.on, self.at, self.size.filter(|_| !(self.maximized || self.fullscreen)));
+        window_bounds::settle(window, window_bounds::MAIN, self.on, self.at, self.size.filter(|_| !(self.maximized || self.fullscreen)));
         if self.fullscreen {
             let _ = window.set_fullscreen(true);
         } else if self.maximized {
@@ -769,7 +769,7 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
             false
         }
     });
-    let (size, smallest) = window_bounds::opening(app);
+    let (size, smallest) = window_bounds::opening(window_bounds::Screen::first(app), window_bounds::MAIN);
     let builder = WebviewWindowBuilder::new(app, notify::MAIN, WebviewUrl::External(url))
         .title("Pill")
         .inner_size(size.0, size.1)
@@ -796,9 +796,10 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
                 let _ = window.show();
                 let _ = window.set_focus();
             } else {
-                window_bounds::settle(&window, None, None, None);
+                window_bounds::settle(&window, window_bounds::MAIN, None, None, None);
                 let _ = window.show();
             }
+            window_bounds::follow(&window, window_bounds::MAIN);
             notify::watch_focus(&window);
             tray::watch_main_close(&window);
             oauth_capture::watch_main_gone(&window);

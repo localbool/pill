@@ -1094,6 +1094,18 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).lines().filter(|line| line.contains(":(")).map(|line| line.trim().to_owned()).collect()
     }
 
+    /// [`dir`], and what is made in it inherits an entry, whatever the
+    /// temporary folder's own list hands down (on some machines nothing):
+    /// everyone signed in may do anything with it.
+    #[cfg(windows)]
+    fn shared_dir(name: &str) -> PathBuf {
+        let d = dir(name);
+        // By its number: the group's name is in Windows' own language.
+        let shared = std::process::Command::new("icacls").arg(&d).args(["/grant", "*S-1-5-11:(OI)(CI)F"]).output().unwrap();
+        assert!(shared.status.success(), "{shared:?}");
+        d
+    }
+
     /// Private, with one entry (this user's) and nothing inherited.
     #[cfg(windows)]
     fn assert_owner_only(path: &Path) {
@@ -1123,11 +1135,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn on_windows_an_older_builds_lock_is_made_owner_only_as_it_is_taken() {
-        let d = dir("windows-lock-old");
+        let d = shared_dir("windows-lock-old");
         let path = d.join(LOCK_FILE);
         // As an older build left it: its folder's list, inherited.
         std::fs::write(&path, b"").unwrap();
-        assert!(access_entries(&path).iter().any(|entry| entry.contains("(I)")), "inherited before");
+        let entries = access_entries(&path);
+        assert!(entries.iter().any(|entry| entry.contains("(I)")), "inherited before: {entries:?}");
         let lock = lock_soon(&path).expect("the lock is free");
         assert_owner_only(&path);
         assert!(matches!(try_lock(&path), TryLock::Held), "still held once its list is changed");
@@ -1147,7 +1160,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn on_windows_a_lock_deleted_before_it_is_opened_is_still_owner_only() {
-        let d = dir("windows-lock-deleted");
+        let d = shared_dir("windows-lock-deleted");
         let path = d.join(LOCK_FILE);
         let done = AtomicBool::new(false);
         std::thread::scope(|scope| {

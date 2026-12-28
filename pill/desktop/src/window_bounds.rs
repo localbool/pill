@@ -1,17 +1,31 @@
-//! Where the main window opens and how large: all of it, its title bar and
-//! its bottom edge too, inside the work area of the monitor it is on (what
-//! the taskbar, the Dock or a panel leaves free), whatever the monitor's size
-//! and scale. A window that already fits stays as it is.
+//! Where the main window and the pop-outs (`windows`) open and how large: all
+//! of it, its title bar and its bottom edge too, inside the work area of the
+//! monitor it is on (what the taskbar, the Dock or a panel leaves free),
+//! whatever the monitor's size and scale. A window that already fits stays as
+//! it is, and one moved to another monitor may be made as small as that one
+//! needs ([`follow`]).
 //!
 //! The sums ([`fit`]) are done in the desktop's own units ([`Screen`]), and
 //! know nothing of windows or systems, so every system's are tested on each.
 
-use tauri::{AppHandle, LogicalPosition, LogicalSize, Monitor, PhysicalPosition, PhysicalSize, Position, Runtime, Size, WebviewWindow};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-/// The size of the page it opens at, in logical pixels, where there is room.
-const OPENS_AT: (f64, f64) = (1280.0, 840.0);
-/// The smallest a person may make it, where there is room for that.
-const SMALLEST: (f64, f64) = (390.0, 600.0);
+use tauri::{AppHandle, LogicalPosition, LogicalSize, Manager, Monitor, PhysicalPosition, PhysicalSize, Position, Runtime, Size, WebviewWindow, WindowEvent};
+
+/// A window's page, in logical pixels, where there is room.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sizes {
+    pub opens_at: (f64, f64),
+    /// The smallest a person may make it.
+    pub smallest: (f64, f64),
+}
+
+/// The main window's.
+pub const MAIN: Sizes = Sizes { opens_at: (1280.0, 840.0), smallest: (390.0, 600.0) };
+/// How long after a window moves or changes size [`follow`] looks at it: once for all that happens meanwhile.
+const PAUSE: Duration = Duration::from_millis(200);
 /// Whether a window tells its frame and its place once it is made, shown or
 /// not. On Linux neither is known before the window manager has shown it.
 pub const MEASURED: bool = cfg!(any(windows, target_os = "macos"));
@@ -68,6 +82,25 @@ impl Screen {
         Screen::of_monitor(&monitor)
     }
 
+    /// The one a new window opens on, with no other to go by.
+    pub fn first<R: Runtime>(app: &AppHandle<R>) -> Option<Screen> {
+        // Wayland names no primary monitor.
+        let monitor = app.primary_monitor().ok().flatten().or_else(|| app.available_monitors().ok()?.into_iter().next())?;
+        Screen::of_monitor(&monitor)
+    }
+
+    /// Its work area, in logical pixels.
+    pub fn work(&self) -> crate::windows::Area {
+        let Area { x, y, w, h } = self.work;
+        crate::windows::Area { x: x / self.scale, y: y / self.scale, w: w / self.scale, h: h / self.scale }
+    }
+
+    /// A place in logical pixels ([`Screen::work`]), in physical ones.
+    pub fn physical(&self, (x, y): (f64, f64)) -> PhysicalPosition<i32> {
+        let px = self.scale * self.px;
+        PhysicalPosition::new((x * px).round() as i32, (y * px).round() as i32)
+    }
+
     /// [`FRAME`] on this one.
     fn frame(&self) -> (f64, f64) {
         (FRAME.0 * self.scale, FRAME.1 * self.scale)
@@ -88,12 +121,12 @@ struct Bounds {
     smallest: (f64, f64),
 }
 
-/// The window with its page `size` large ([`OPENS_AT`] when none, or nothing,
-/// is said) and its corner `at`, made no larger than the work area with its
+/// The window with its page `size` large (what it opens at when none, or
+/// nothing, is said) and its corner `at`, made no larger than the work area with its
 /// `frame`, and moved no further than it takes to be all inside. The smallest
 /// it may be made gives way too: the system would hold it to that otherwise,
 /// past the edge.
-fn fit(screen: Screen, at: (f64, f64), size: Option<(f64, f64)>, frame: (f64, f64)) -> Bounds {
+fn fit(screen: Screen, sizes: Sizes, at: (f64, f64), size: Option<(f64, f64)>, frame: (f64, f64)) -> Bounds {
     let Screen { work, scale, .. } = screen;
     let along = |start: f64, len: f64, at: f64, size: Option<f64>, frame: f64, opens_at: f64, smallest: f64| {
         let room = (len - frame).max(1.0);
@@ -103,25 +136,28 @@ fn fit(screen: Screen, at: (f64, f64), size: Option<(f64, f64)>, frame: (f64, f6
         (at.min(start + len - frame - size).max(start), size, smallest)
     };
     let size = size.filter(|(w, h)| *w >= 1.0 && *h >= 1.0);
-    let (x, w, min_w) = along(work.x, work.w, at.0, size.map(|s| s.0), frame.0, OPENS_AT.0, SMALLEST.0);
-    let (y, h, min_h) = along(work.y, work.h, at.1, size.map(|s| s.1), frame.1, OPENS_AT.1, SMALLEST.1);
+    let (x, w, min_w) = along(work.x, work.w, at.0, size.map(|s| s.0), frame.0, sizes.opens_at.0, sizes.smallest.0);
+    let (y, h, min_h) = along(work.y, work.h, at.1, size.map(|s| s.1), frame.1, sizes.opens_at.1, sizes.smallest.1);
     Bounds { at: (x, y), size: (w, h), smallest: (min_w, min_h) }
 }
 
-/// A new main window's size and the smallest it may be made, in logical
-/// pixels, before there is a window to measure: on the first monitor.
-pub fn opening<R: Runtime>(app: &AppHandle<R>) -> ((f64, f64), (f64, f64)) {
-    // Wayland names no primary monitor.
-    let monitor = app.primary_monitor().ok().flatten().or_else(|| app.available_monitors().ok()?.into_iter().next());
-    let Some(screen) = monitor.as_ref().and_then(Screen::of_monitor) else { return (OPENS_AT, SMALLEST) };
-    let bounds = fit(screen, (screen.work.x, screen.work.y), None, screen.frame());
+/// A new window's size and the smallest it may be made, in logical pixels,
+/// before there is a window to measure: on `screen`, when there is one.
+pub fn opening(screen: Option<Screen>, sizes: Sizes) -> ((f64, f64), (f64, f64)) {
+    let Some(screen) = screen else { return (sizes.opens_at, sizes.smallest) };
+    let bounds = fit(screen, sizes, (screen.work.x, screen.work.y), None, screen.frame());
     (screen.logical(bounds.size).into(), screen.logical(bounds.smallest).into())
+}
+
+/// A page's size with its window's frame, in logical pixels, before there is a window to measure.
+pub fn framed((w, h): (f64, f64)) -> (f64, f64) {
+    (w + FRAME.0, h + FRAME.1)
 }
 
 /// Fits `window`, made and not shown yet, into its monitor's work area: where
 /// the system put it, or `at` on the monitor `on` when it takes the place of
 /// one that stood there, `size` large.
-pub fn settle<R: Runtime>(window: &WebviewWindow<R>, on: Option<Screen>, at: Option<PhysicalPosition<i32>>, size: Option<PhysicalSize<u32>>) {
+pub fn settle<R: Runtime>(window: &WebviewWindow<R>, sizes: Sizes, on: Option<Screen>, at: Option<PhysicalPosition<i32>>, size: Option<PhysicalSize<u32>>) {
     // Not known yet where it is: the window manager finds it a place, at the size it was made ([`opening`]).
     if at.is_none() && !MEASURED {
         return;
@@ -131,12 +167,94 @@ pub fn settle<R: Runtime>(window: &WebviewWindow<R>, on: Option<Screen>, at: Opt
     let size = size.map(|size| (f64::from(size.width) / screen.px, f64::from(size.height) / screen.px));
     // Onto its monitor first: the frame is as large as that one's scale makes it, and Windows sizes a window anew as it
     // comes to another scale.
-    let _ = window.set_position(position(fit(screen, at, size, screen.frame()).at));
-    let bounds = fit(screen, at, size, frame(window, &screen));
-    // In logical pixels: the system holds the window to it on every monitor it is moved to, at that one's scale.
-    let _ = window.set_min_size(Some(screen.logical(bounds.smallest)));
-    let _ = window.set_size(extent(bounds.size));
-    let _ = window.set_position(position(bounds.at));
+    let _ = window.set_position(position(fit(screen, sizes, at, size, screen.frame()).at));
+    apply(window, &screen, fit(screen, sizes, at, size, frame(window, &screen)));
+}
+
+/// What a window is told: a test listens in its place.
+trait Told {
+    fn smallest(&self, size: Size);
+    fn size(&self, size: Size);
+    fn place(&self, at: Position);
+}
+
+impl<R: Runtime> Told for WebviewWindow<R> {
+    fn smallest(&self, size: Size) {
+        let _ = self.set_min_size(Some(size));
+    }
+
+    fn size(&self, size: Size) {
+        let _ = self.set_size(size);
+    }
+
+    fn place(&self, at: Position) {
+        let _ = self.set_position(at);
+    }
+}
+
+fn apply(window: &impl Told, screen: &Screen, bounds: Bounds) {
+    // Before the size: the system would hold the window to the one before.
+    hold(window, screen.logical(bounds.smallest));
+    window.size(extent(bounds.size));
+    window.place(position(bounds.at));
+}
+
+/// In logical pixels: the system holds the window to it on every monitor it is moved to, at that one's scale.
+fn hold(window: &impl Told, smallest: LogicalSize<f64>) {
+    window.smallest(smallest.into());
+}
+
+/// Keeps the smallest `window` may be made to what the monitor it is on has
+/// room for, as it is moved to another or that one's scale changes: Windows
+/// would hold it to the one it opened with, past the edge of a lower monitor.
+/// Its size and its place stay the person's.
+///
+/// Looked at a moment after, never from the event itself. On Windows the event
+/// comes amid the change (a window being maximized does not say so yet), and a
+/// window dragged sends one for every step.
+pub fn follow<R: Runtime>(window: &WebviewWindow<R>, sizes: Sizes) {
+    let (app, label) = (window.app_handle().clone(), window.label().to_owned());
+    let (due, held) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(None)));
+    window.on_window_event(move |event| {
+        if !matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) || due.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (app, label, held, looked) = (app.clone(), label.clone(), held.clone(), due.clone());
+        let later = std::thread::Builder::new().name("pill-window-bounds".into()).spawn(move || {
+            std::thread::sleep(PAUSE);
+            // What happens from here on is looked at again.
+            looked.store(false, Ordering::SeqCst);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = handle.get_webview_window(&label) {
+                    refit(&window, sizes, &mut held.lock().unwrap_or_else(|e| e.into_inner()));
+                }
+            });
+        });
+        if later.is_err() {
+            due.store(false, Ordering::SeqCst);
+        }
+    });
+}
+
+fn refit<R: Runtime>(window: &WebviewWindow<R>, sizes: Sizes, held: &mut Option<LogicalSize<f64>>) {
+    let Some(screen) = Screen::of(window) else { return };
+    let smallest = screen.logical(fit(screen, sizes, (screen.work.x, screen.work.y), None, frame(window, &screen)).smallest);
+    // On Windows a new smallest size also puts a maximized or full window back to its own size.
+    let resting = || !(window.is_minimized().unwrap_or(false) || window.is_maximized().unwrap_or(false) || window.is_fullscreen().unwrap_or(false));
+    if changed(held, smallest, resting) {
+        hold(window, smallest);
+    }
+}
+
+/// Whether a window `held` to one smallest size is to be held to this one
+/// now, noted if so. One that is not `resting` keeps its own until it is.
+fn changed(held: &mut Option<LogicalSize<f64>>, smallest: LogicalSize<f64>, resting: impl FnOnce() -> bool) -> bool {
+    if *held == Some(smallest) || !resting() {
+        return false;
+    }
+    *held = Some(smallest);
+    true
 }
 
 /// What `window`'s frame adds to its page's size, in `screen`'s units.
@@ -169,6 +287,15 @@ fn extent((w, h): (f64, f64)) -> Size {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows::{cascade_position, PopoutKind, MAX_POPOUTS, SMALLEST as POPOUT_SMALLEST};
+
+    const OPENS_AT: (f64, f64) = MAIN.opens_at;
+    const SMALLEST: (f64, f64) = MAIN.smallest;
+
+    /// The main window's.
+    fn fit(screen: Screen, at: (f64, f64), size: Option<(f64, f64)>, frame: (f64, f64)) -> Bounds {
+        super::fit(screen, MAIN, at, size, frame)
+    }
 
     /// A Windows monitor's work area, in physical pixels.
     fn windows(x: f64, y: f64, w: f64, h: f64, scale: f64) -> Screen {
@@ -229,6 +356,102 @@ mod tests {
         // 1280x800 at 150%: 728 pixels above the taskbar, 669 without the frame.
         assert_eq!(smallest(1280.0, 800.0, 1.5), LogicalSize::new(390.0, 446.0));
         assert_eq!(smallest(1280.0, 800.0, 2.0), LogicalSize::new(390.0, 313.0));
+    }
+
+    /// What a window is told, in order.
+    #[derive(Debug, PartialEq)]
+    enum Said {
+        Smallest(Size),
+        Size(Size),
+        Place(Position),
+    }
+
+    impl Told for std::cell::RefCell<Vec<Said>> {
+        fn smallest(&self, size: Size) {
+            self.borrow_mut().push(Said::Smallest(size));
+        }
+
+        fn size(&self, size: Size) {
+            self.borrow_mut().push(Said::Size(size));
+        }
+
+        fn place(&self, at: Position) {
+            self.borrow_mut().push(Said::Place(at));
+        }
+    }
+
+    /// What reaches the window itself, not only the sums: physical pixels there would hold it to 1.5 times as much.
+    #[test]
+    fn a_window_is_told_its_smallest_size_in_logical_pixels() {
+        for (h, scale, smallest) in [(800.0, 1.5, (390.0, 446.0)), (800.0, 2.0, (390.0, 313.0)), (2160.0, 1.25, SMALLEST), (2160.0, 1.0, SMALLEST)] {
+            let screen = windows(0.0, 0.0, 1280.0, h - 48.0 * scale, scale);
+            let b = fit(screen, (26.0, 26.0), None, chrome(scale));
+            let window = std::cell::RefCell::default();
+            apply(&window, &screen, b);
+            // The smallest first, or the one before it would bound the size.
+            let said = [Said::Smallest(Size::Logical(smallest.into())), Said::Size(extent(b.size)), Said::Place(position(b.at))];
+            assert_eq!(window.into_inner(), said, "{h} at {scale}");
+        }
+    }
+
+    #[test]
+    fn a_window_moved_to_a_lower_monitor_may_be_made_smaller() {
+        let smallest = |screen: Screen, scale: f64| screen.logical(fit(screen, (0.0, 0.0), None, chrome(scale)).smallest);
+        let large = smallest(windows(0.0, 0.0, 2560.0, 1392.0, 1.0), 1.0);
+        let compact = smallest(windows(2560.0, 0.0, 1280.0, 728.0, 1.5), 1.5);
+        assert_eq!((large, compact), (LogicalSize::new(390.0, 600.0), LogicalSize::new(390.0, 446.0)));
+        let mut held = None;
+        assert!(changed(&mut held, large, || true));
+        // Moved about on one monitor, or its own change come back as an event: told nothing, nor asked how it stands.
+        assert!(!changed(&mut held, large, || unreachable!()));
+        // Maximized as it comes to the other: only once it is put back.
+        assert!(!changed(&mut held, compact, || false));
+        assert_eq!(held, Some(large));
+        assert!(changed(&mut held, compact, || true));
+        assert!(!changed(&mut held, compact, || unreachable!()));
+        assert!(changed(&mut held, large, || true), "and back");
+    }
+
+    /// As `pill_window_open` makes them: 780 to 820 high, and a title bar, where 752 are free.
+    #[test]
+    fn a_popout_opens_wholly_inside_the_work_area() {
+        let monitors = [(0.0, 0.0, 1280.0, 752.0, 1.0), (0.0, 0.0, 1280.0, 728.0, 1.5), (0.0, 0.0, 1366.0, 720.0, 1.0), (-1920.0, 40.0, 1920.0, 1040.0, 1.25), (0.0, 0.0, 3840.0, 2064.0, 2.0)];
+        for (x, y, w, h, scale) in monitors {
+            let screen = windows(x, y, w, h, scale);
+            for opens_at in [PopoutKind::Deliverable.default_size(), PopoutKind::Ask.default_size(), PopoutKind::Thread.default_size(), (2400.0, 1800.0), POPOUT_SMALLEST] {
+                let sizes = Sizes { opens_at, smallest: POPOUT_SMALLEST };
+                let (size, smallest) = opening(Some(screen), sizes);
+                assert!(size.0 <= opens_at.0 && size.1 <= opens_at.1 && smallest.0 <= size.0 && smallest.1 <= size.1, "{size:?} {smallest:?}");
+                for n in 0..MAX_POPOUTS {
+                    let at = screen.physical(cascade_position(n, framed(size), screen.work()));
+                    let b = super::fit(screen, sizes, (at.x.into(), at.y.into()), None, chrome(scale));
+                    inside(screen, chrome(scale), b);
+                }
+            }
+        }
+        // Where there is room, as large as it was asked to be, and where it was stepped to.
+        let screen = windows(0.0, 0.0, 1920.0, 1032.0, 1.0);
+        let sizes = Sizes { opens_at: PopoutKind::Thread.default_size(), smallest: POPOUT_SMALLEST };
+        assert_eq!(opening(Some(screen), sizes), (sizes.opens_at, sizes.smallest));
+        assert_eq!(opening(None, sizes), (sizes.opens_at, sizes.smallest));
+        let at = cascade_position(2, framed(sizes.opens_at), screen.work());
+        assert_eq!(super::fit(screen, sizes, at, None, chrome(1.0)), Bounds { at: (104.0, 104.0), size: sizes.opens_at, smallest: sizes.smallest });
+        // An Ask on 1280x800 with a taskbar 48 high: all 752, less the title bar.
+        let compact = windows(0.0, 0.0, 1280.0, 752.0, 1.0);
+        let ask = Sizes { opens_at: PopoutKind::Ask.default_size(), smallest: POPOUT_SMALLEST };
+        assert_eq!(super::fit(compact, ask, (48.0, 0.0), None, chrome(1.0)), Bounds { at: (48.0, 0.0), size: (760.0, 713.0), smallest: POPOUT_SMALLEST });
+    }
+
+    #[test]
+    fn a_work_area_in_logical_pixels_and_back() {
+        let screen = windows(-1920.0, 60.0, 1920.0, 1020.0, 1.5);
+        let work = screen.work();
+        assert_eq!((work.x, work.y, work.w, work.h), (-1280.0, 40.0, 1280.0, 680.0));
+        assert_eq!(screen.physical((work.x, work.y)), PhysicalPosition::new(-1920, 60));
+        // A Mac at 2x: its units are logical already, and its physical pixels its own.
+        let mac = Screen::new(Area { x: 3840.0, y: 50.0, w: 2880.0, h: 1610.0 }, 2.0, false).unwrap();
+        assert_eq!((mac.work().x, mac.work().h), (1920.0, 805.0));
+        assert_eq!(mac.physical((1920.0, 25.0)), PhysicalPosition::new(3840, 50));
     }
 
     #[test]
