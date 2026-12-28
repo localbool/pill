@@ -6,8 +6,12 @@
 // country, the words people type for a place) is kept here. A zone's offset and long name each cost a formatter, so both
 // are read only when drawn or searched, once each: a picker of 420 zones costs nothing until it opens.
 
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+
 export const AUTO_ZONE = "auto";
-export const AUTO_ZONE_NAME = "Auto-detect (System)";
+export const AUTO_ZONE_NAME = () => t("settings.zoneList.autoDetectSystem");
 
 export const ZONES: string[] = (() => {
   try {
@@ -325,7 +329,7 @@ function zonesFrom(keep: readonly string[]): { device: ZoneOption; rest: ZoneOpt
   const mine = by.get(current(systemZone()))!;
   const rest = [...by.values()].filter((z) => z !== mine).map((z) => [cityOf(z), z] as const);
   rest.sort((a, b) => collator.compare(a[0], b[0]) || (a[1] < b[1] ? -1 : 1));
-  return { device: zoneEntry(mine, "This device"), rest: rest.map(([, z]) => zoneEntry(z)) };
+  return { device: zoneEntry(mine, t("settings.settings.device")), rest: rest.map(([, z]) => zoneEntry(z)) };
 }
 
 /** A sheet's list: its fixed rows, then the saved zone where it is none of them, so the check is in sight as it opens. */
@@ -339,8 +343,8 @@ function led(fixed: ZoneOption[], saved: string, rest: ZoneOption[]): ZoneOption
 /** Auto-detect, which follows the zone of `whose` machine: on `zone` now, once that is known. */
 const auto = (whose: string, zone?: string): ZoneOption => ({
   value: AUTO_ZONE,
-  name: AUTO_ZONE_NAME,
-  hint: `Follows ${whose}`,
+  name: AUTO_ZONE_NAME(),
+  hint: t("settings.zoneList.follows", { whose }),
   follows: true,
   get end() {
     return (zone && zoneEnd(zone)) || undefined;
@@ -353,7 +357,7 @@ const auto = (whose: string, zone?: string): ZoneOption => ({
  */
 export function workspaceZoneOptions(saved: string, hub?: string): ZoneOption[] {
   const { device, rest } = zonesFrom([saved]);
-  return led([device, auto("this hub", hub)], saved, rest);
+  return led([device, auto(t("settingsInline.catalog.hub2"), hub)], saved, rest);
 }
 
 /**
@@ -363,12 +367,12 @@ export function workspaceZoneOptions(saved: string, hub?: string): ZoneOption[] 
 export const hubZoneOf = (tz?: { is_auto?: boolean; system?: string | null; in_use?: string }): string => tz?.system || (tz?.is_auto ? tz.in_use : "") || "";
 
 /** The hub's own zone in one line of text: "This hub (Dubai)"; "This hub" until it has said which it is on. */
-export const hubZoneName = (zone?: string): string => (zone ? `This hub (${zoneName(zone)})` : "This hub");
+export const hubZoneName = (zone?: string): string => (zone ? t("settings.zoneList.hub", { zoneName: zoneName(zone) }) : t("settingsInline.catalog.hub"));
 
 /** The hub's own zone as an option, unset: its place under it, its offset at the row's end, once it has said which. */
 const hubEntry = (zone: string): ZoneOption => ({
   value: "",
-  name: "This hub",
+  name: t("settingsInline.catalog.hub"),
   get hint() {
     return zoneName(zone) !== zoneEnd(zone) ? zoneName(zone) : undefined;
   },
@@ -384,7 +388,7 @@ const hubEntry = (zone: string): ZoneOption => ({
  */
 export function zoneOptions(saved: string, hub?: string, inUse?: string): ZoneOption[] {
   const { device, rest } = zonesFrom([saved, inUse ?? ""]);
-  return led([device, auto("this device", device.value), ...(hub === undefined ? [] : [hubEntry(hub)])], saved, rest);
+  return led([device, auto(t("settings.devices.device3"), device.value), ...(hub === undefined ? [] : [hubEntry(hub)])], saved, rest);
 }
 
 /** The zones alone, for a native select, whose options are text: this device's in a group of its own at the top. */
@@ -392,8 +396,8 @@ export function zoneGroups(saved: string, inUse?: string): Array<{ label: string
   const { device, rest } = zonesFrom([saved, inUse ?? ""]);
   const said = (options: ZoneOption[]) => options.map((o) => ({ value: o.value, name: formatZone(o.value) }));
   return [
-    { label: "This device", options: said([device]) },
-    { label: "Time zones", options: said(rest) },
+    { label: t("settings.settings.device"), options: said([device]) },
+    { label: t("settings.zoneList.timeZones"), options: said(rest) },
   ];
 }
 

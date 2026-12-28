@@ -4,6 +4,9 @@
 // and the bounds of `crates/proto/src/session_format.rs`. A file the hub
 // would refuse is shown as refused here first, line by line.
 
+import "../i18n/catalogs/en/memory";
+import { t } from "../i18n/t";
+
 export const SESSION_VERSION = 1;
 export const SESSION_SUFFIX = ".session.jsonl";
 export const FILES_MOST = 100;
@@ -38,14 +41,14 @@ class Problems {
   told: string[] = [];
   more = 0;
   add(line: number, what: string): void {
-    if (this.told.length < PROBLEMS_MOST) this.told.push(line === 0 ? what : `line ${line}: ${what}`);
+    if (this.told.length < PROBLEMS_MOST) this.told.push(line === 0 ? what : t("memory.sessionFormat.line", { line: `${line}`, what }));
     else this.more += 1;
   }
   get none(): boolean {
     return this.told.length === 0 && this.more === 0;
   }
   done(): string[] {
-    return this.more > 0 ? [...this.told, `and ${this.more} more`] : this.told;
+    return this.more > 0 ? [...this.told, t("memory.sessionFormat.more", { more: this.more })] : this.told;
   }
 }
 
@@ -71,8 +74,8 @@ const got = (o: Obj, k: string): unknown => (has(o, k) ? o[k] : undefined);
 const none = (v: unknown) => v === undefined || v === null;
 
 function timeProblem(value: unknown): string | null {
-  if (typeof value !== "string") return "a time is a string, RFC 3339 with a zone";
-  return isRfc3339(value) ? null : `\`${value}\` is not a time in RFC 3339 with a zone`;
+  if (typeof value !== "string") return t("memory.sessionFormat.timeStringRfc3339Zone");
+  return isRfc3339(value) ? null : t("memory.sessionFormat.notTimeRfc3339Zone", { value });
 }
 
 /** An optional string field: none, or a string. */
@@ -80,7 +83,7 @@ function textOf(o: Obj, field: string, wrong: string[]): string | undefined {
   const v = got(o, field);
   if (none(v)) return undefined;
   if (typeof v === "string") return v;
-  wrong.push(`\`${field}\` is a string`);
+  wrong.push(t("memory.sessionFormat.string", { field }));
   return undefined;
 }
 
@@ -94,11 +97,11 @@ function sessionHead(o: Obj, raw: string): string[] {
   // serde reads `1.0` as a float, not the version: the line itself says which it was.
   else if (version !== SESSION_VERSION || !/"pill_session"\s*:\s*1(?![.eE\d])/.test(raw)) wrong.push(`\`pill_session\` is ${SESSION_VERSION}, the format's version, not ${shown(version)}`);
   const id = got(o, "id");
-  if (id === undefined) wrong.push("the session needs an `id`");
-  else if (typeof id !== "string") wrong.push("`id` is a string");
-  else if (!id.trim()) wrong.push("`id` cannot be empty");
-  else if ([...id].length > ID_MOST) wrong.push(`\`id\` is at most ${ID_MOST} characters`);
-  else if (CONTROL.test(id)) wrong.push("`id` has no control characters");
+  if (id === undefined) wrong.push(t("memory.sessionFormat.sessionNeedsId"));
+  else if (typeof id !== "string") wrong.push(t("memory.sessionFormat.idString"));
+  else if (!id.trim()) wrong.push(t("memory.sessionFormat.idCannotEmpty"));
+  else if ([...id].length > ID_MOST) wrong.push(t("memory.sessionFormat.idMostCharacters", { idMost: ID_MOST }));
+  else if (CONTROL.test(id)) wrong.push(t("memory.sessionFormat.idHasNoControlCharacters"));
   for (const field of ["title", "tool", "model", "folder", "group", "parent"]) textOf(o, field, wrong);
   for (const field of ["started_at", "ended_at"]) {
     const at = got(o, field);
@@ -120,17 +123,17 @@ function entryProblems(o: Obj): string[] {
   const rawFrom = got(o, "from");
   let from: string | undefined;
   if (!none(rawFrom)) {
-    if (typeof rawFrom !== "string") wrong.push("`from` is a string: `person`, `agent` or `other`");
+    if (typeof rawFrom !== "string") wrong.push(t("memory.sessionFormat.stringPersonAgentOther"));
     else if (rawFrom === "person" || rawFrom === "agent" || rawFrom === "other") from = rawFrom;
-    else wrong.push(`\`from\` is \`person\`, \`agent\` or \`other\`, not \`${rawFrom}\``);
+    else wrong.push(t("memory.sessionFormat.personAgentOtherNot", { rawFrom }));
   }
   if (note === undefined) {
-    if (from === undefined && !has(o, "from")) wrong.push("an entry needs `from` (`person`, `agent` or `other`), or is a `note`");
-    if (words === undefined && thinking === undefined && action === undefined) wrong.push("an entry says something: `text`, `thinking` or `action`");
-    if (from === "other" && !name?.trim()) wrong.push("an entry from `other` says who: `name`");
+    if (from === undefined && !has(o, "from")) wrong.push(t("memory.sessionFormat.entryNeedsPersonAgentOther"));
+    if (words === undefined && thinking === undefined && action === undefined) wrong.push(t("memory.sessionFormat.entrySaysSomethingTextThinking"));
+    if (from === "other" && !name?.trim()) wrong.push(t("memory.sessionFormat.entryOtherSaysWhoName"));
   }
   const failed = got(o, "failed");
-  if (!none(failed) && typeof failed !== "boolean") wrong.push("`failed` is true or false");
+  if (!none(failed) && typeof failed !== "boolean") wrong.push(t("memory.sessionFormat.failedTrueFalse"));
   const at = got(o, "at");
   if (!none(at)) {
     const p = timeProblem(at);
@@ -138,23 +141,23 @@ function entryProblems(o: Obj): string[] {
   }
   const files = got(o, "files");
   if (!none(files)) {
-    if (!Array.isArray(files)) wrong.push("`files` is a list of paths");
+    if (!Array.isArray(files)) wrong.push(t("memory.sessionFormat.filesListPaths"));
     else
       for (const f of files) {
-        if (typeof f !== "string") wrong.push("`files` is a list of paths");
-        else if (f.startsWith("/") || f.split("/").includes("..")) wrong.push(`\`files\` are paths under the session's file, never \`${f}\``);
+        if (typeof f !== "string") wrong.push(t("memory.sessionFormat.filesListPaths"));
+        else if (f.startsWith("/") || f.split("/").includes("..")) wrong.push(t("memory.sessionFormat.filesPathsUnderSessionsFile", { f }));
       }
   }
   return wrong;
 }
 
 /** A file's size bound as the hub words it. */
-const sizeWords = (most: number) => `a file is at most ${most >= 1 << 20 ? `${Math.floor(most / (1 << 20))} MiB` : `${most} bytes`}`;
+const sizeWords = (most: number) => t("memory.sessionFormat.fileMost", { v: most >= 1 << 20 ? `${Math.floor(most / (1 << 20))} MiB` : t("memory.sessionFormat.bytes", { most }) });
 
 /** The name's own problems, the same for any file. */
 function nameProblems(name: string, problems: Problems): void {
-  if (!name.endsWith(SESSION_SUFFIX) || name.length <= SESSION_SUFFIX.length) problems.add(0, `a session file's name ends in \`${SESSION_SUFFIX}\``);
-  if ([...name].length > 255 || CONTROL.test(name)) problems.add(0, "a file's name is at most 255 characters, with no control characters");
+  if (!name.endsWith(SESSION_SUFFIX) || name.length <= SESSION_SUFFIX.length) problems.add(0, t("memory.sessionFormat.sessionFilesNameEnds", { sessionSuffix: SESSION_SUFFIX }));
+  if ([...name].length > 255 || CONTROL.test(name)) problems.add(0, t("memory.sessionFormat.filesNameMost255Characters"));
 }
 
 /** A file over the hub's size bound, refused from its size alone, without reading it in. */
@@ -176,7 +179,7 @@ export function checkSession(name: string, text: string, most = FILE_BYTES_MOST)
   let body = text.endsWith("\n") ? text.slice(0, -1) : text;
   if (body.endsWith("\r")) body = body.slice(0, -1);
   if (!body.trim()) {
-    problems.add(0, "the file is empty: its first line is the session");
+    problems.add(0, t("memory.sessionFormat.fileEmptyFirstLineSession"));
     return { name, ok: false, entries: 0, problems: problems.done() };
   }
   let head: Obj | null = null;
@@ -188,22 +191,22 @@ export function checkSession(name: string, text: string, most = FILE_BYTES_MOST)
     if (line.endsWith("\r")) line = line.slice(0, -1);
     // A UTF-16 unit is at most 3 bytes: only a long line needs counting.
     if (line.length * 3 > LINE_BYTES_MOST && bytesOf(line) > LINE_BYTES_MOST) {
-      problems.add(number, `a line is at most ${LINE_BYTES_MOST >> 20} MiB`);
+      problems.add(number, t("memory.sessionFormat.lineMostMib", { lineBytesMost: LINE_BYTES_MOST >> 20 }));
       continue;
     }
     if (!line.trim()) {
-      problems.add(number, "a blank line: every line is one JSON object");
+      problems.add(number, t("memory.sessionFormat.blankLineEveryLineOne"));
       continue;
     }
     let value: unknown;
     try {
       value = JSON.parse(line);
     } catch {
-      problems.add(number, "not JSON");
+      problems.add(number, t("memory.sessionFormat.notJson"));
       continue;
     }
     if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      problems.add(number, "not a JSON object");
+      problems.add(number, t("memory.sessionFormat.notJsonObject"));
       continue;
     }
     const o = value as Obj;
@@ -217,7 +220,7 @@ export function checkSession(name: string, text: string, most = FILE_BYTES_MOST)
     if (wrong.length) wrong.forEach((w) => problems.add(number, w));
     else entries += 1;
   }
-  if (head && entries === 0 && problems.none) problems.add(0, "the session has no entries: every line after the first is one");
+  if (head && entries === 0 && problems.none) problems.add(0, t("memory.sessionFormat.sessionHasNoEntriesEvery"));
   const ok = !!head && problems.none;
   return { name, ok, ...(head ? { id: String(head.id) } : {}), entries: ok ? entries : 0, problems: problems.done() };
 }
@@ -238,7 +241,7 @@ export function sessionChecker(most = FILE_BYTES_MOST): (name: string, text: str
     const c = checkSession(name, text, most);
     if (!c.ok || c.id === undefined) return c;
     const before = ids.get(c.id);
-    if (before !== undefined) return { name, ok: false, id: c.id, entries: 0, problems: [`the session \`${c.id}\` is in \`${before}\` too: an id is one session`] };
+    if (before !== undefined) return { name, ok: false, id: c.id, entries: 0, problems: [t("memory.sessionFormat.sessionTooIdOneSession", { id: c.id, before })] };
     ids.set(c.id, name);
     return c;
   };

@@ -8,10 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
-import { asEnglish } from "./i18n-english.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 const g = await load("shell/grouping");
 const sb = source("shell/Sidebar.tsx");
 const settle = source("shell/settle.tsx");

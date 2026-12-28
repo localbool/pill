@@ -13,10 +13,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const DIR = "settings/integrations";
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 const HOUR = 3_600_000;
 
 // ------------------------------------------------------------------ a page that is only its tree
@@ -538,7 +539,7 @@ test("Machine: the hub for a hosted server, the machine for any other, and never
   assert.deepEqual(facts4(byId("docker"), conn("docker", { default_node_id: "other" }), prof("docker", { node_id: "n1" })), [["Machine", "Studio"]], "its own machine over the connection's");
   assert.deepEqual(facts4(byId("github"), conn("github", { default_node_id: undefined }), prof("github")), [["Machine", "No machine yet"]]);
   assert.deepEqual(facts4(byId("github"), conn("github"), prof("github"), [], false), [], "the machines have not come: nothing is said of it");
-  assert.deepEqual(facts4(byId("github"), conn("github"), prof("github"), [], true), [["Machine", C.GONE]]);
+  assert.deepEqual(facts4(byId("github"), conn("github"), prof("github"), [], true), [["Machine", C.GONE()]]);
   // Away: when it was last seen too, from a week on by its date; no row where that is no moment.
   const now = new Date(2026, 11, 27, 12).getTime();
   const gone = (seen) => P.machineFacts(byId("github"), conn("github"), prof("github"), [mac({ connected: false, seen })], true, now).map((f) => [f.name, f.value]);

@@ -247,8 +247,8 @@ test("Assistant 2: Attach a plugin and Create a plugin with an agent keep their 
   assert.doesNotMatch(lines, /"thread\.create"|"thread\.send"/, "the page makes no thread and sends nothing");
   assert.match(lines, /say\(`\$\{attached \|\| "The plugin"\} attached`\)/, "attached: a toast, then the new plugin's page");
   const attach = code("settings/AttachPlugin.tsx");
-  assert.match(attach, /export const NOT_ATTACHED = "The hub did not attach it\. Try again\.";/);
-  assert.match(attach, /setWhy\(hubWords\(\(a as \{ reason\?: unknown \}\)\.reason, NOT_ATTACHED\)\)/, "the hub's own reason when it sends one");
+  assert.match(attach, /export const NOT_ATTACHED = \(\) => "The hub did not attach it\. Try again\.";/);
+  assert.match(attach, /setWhy\(hubWords\(\(a as \{ reason\?: unknown \}\)\.reason, NOT_ATTACHED\(\)\)\)/, "the hub's own reason when it sends one");
   assert.doesNotMatch(attach, /"Not attached"/);
   assert.match(attach, /"Couldn't check it\. Try again\."/, "no answer, as shipped");
   assert.match(attach, /disabled=\{!current\(\)\?\.ok \|\| attaching\(\)\}/, "Attach is off until every check passed");

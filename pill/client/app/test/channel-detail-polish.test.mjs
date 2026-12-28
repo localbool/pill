@@ -152,7 +152,7 @@ test("5. no Plan & capabilities section only to say the plugin reports no plan",
   assert.match(plan, /"Plan pending detection"/, "a tier still being read says so, inside a real section");
   const channels = code("settings/Channels.tsx");
   const card = channels.slice(channels.indexOf("function PlanCard("), channels.indexOf("function Configuration("));
-  assert.match(card, /<Show when=\{tier\(\)\}>\s*\{\(t\) => \(\s*<Section title="Plan & capabilities" class="dst">/);
+  assert.match(card, /<Show when=\{tier\(\)\}>\s*\{\(one\) => \(\s*<Section title="Plan & capabilities" class="dst">/);
   assert.equal((card.match(/<Show when=\{tier\(\)\}>/g) ?? []).length, 1, "one Show for the tier (Minor 10)");
   assert.doesNotMatch(card, /doesn't report a plan|Detecting plan/);
   assert.doesNotMatch(channels, /doesn't report a plan|Detecting plan/);

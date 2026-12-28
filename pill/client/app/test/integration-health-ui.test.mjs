@@ -183,7 +183,7 @@ test("Last error: short, one line, named by its profile where there are several"
   const hinted = D.lastErrorOf([prof({ auth_state: "expired", last_health_error: "You are not logged into any GitHub hosts. To log in, run: gh auth login" })]);
   assert.equal(hinted.text, "You are not logged into any GitHub hosts");
   assert.match(hinted.details, /gh auth login/);
-  assert.equal(C.healthError({ last_health_error: "To get started with GitHub CLI, please run:  gh auth login" }), C.HEALTH_ERROR_FALLBACK, "nothing plain left: said as a failed check");
+  assert.equal(C.healthError({ last_health_error: "To get started with GitHub CLI, please run:  gh auth login" }), C.HEALTH_ERROR_FALLBACK(), "nothing plain left: said as a failed check");
 });
 
 test("Last error never shows the node's raw HTTP body, docs link, ids or code (itm_01MAD0VGE81JJTW3RSH5FKSFTF)", () => {
@@ -196,12 +196,12 @@ test("Last error never shows the node's raw HTTP body, docs link, ids or code (i
   assert.match(details, /documentation_url/);
   // A docs link outside the JSON is taken off too; a lead-in with only JSON after it is never left dangling.
   assert.equal(C.healthError({ last_health_error: "its test failed: gh: Bad credentials (HTTP 401) https://docs.github.com/rest" }), "gh: Bad credentials (HTTP 401)");
-  assert.equal(C.healthError({ last_health_error: 'its test failed: gh: {"message":"Bad credentials"}' }), C.HEALTH_ERROR_FALLBACK);
+  assert.equal(C.healthError({ last_health_error: 'its test failed: gh: {"message":"Bad credentials"}' }), C.HEALTH_ERROR_FALLBACK());
   // A tool's own test timeout is said as the tool's, never as the hub out of reach.
   assert.equal(C.healthError({ last_health_error: "its test timed out after 30s" }), "Check timed out after 30s");
   // Nothing plain left: the row still says the check failed, and the profile is still the failing one.
   for (const raw of ['{"message":"Bad credentials"}', "pill_node::integrations::probe failed", "failed for ipr_01JQ4ZK3G5M8N2P6R9S7T1V3W5"]) {
-    assert.equal(C.healthError({ last_health_error: raw }), C.HEALTH_ERROR_FALLBACK, raw);
+    assert.equal(C.healthError({ last_health_error: raw }), C.HEALTH_ERROR_FALLBACK(), raw);
     assert.equal(D.lastErrorOf([prof({ auth_state: "expired", last_health_error: raw })])?.text, "Check did not pass", raw);
   }
   // Every Last error row reads it through healthError: Health, Sign-in and Inbox's sign-in part.

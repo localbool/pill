@@ -972,7 +972,7 @@ test("every surface of #23664 pages its list while the copy is a working set, wi
   assert.match(runs, /hubMore: \(\) => \(filtered\(\) \? routinePage\.hasMore\(\) : spentAt\(\) !== target\(\) && page\.hasMore\(\)\)/, "spent for this routine and line");
   assert.match(source("assistant/data.ts"), /usePage\("threads", \(\) => \(\{ homeOnly: true, bucket: "settled" as const \}\), \{ pages: 2 \}\)/);
   // Reach's pickers read Home's listed threads only while "Which threads" is open (S3c: reach.test.mjs's refusal flow reads no page).
-  assert.match(source("settings/Reach.tsx"), /usePage\("threads", \(\) => \(t\(\)\.kind === "only" \? HOME_LISTED : null\), \{ held: \(\) => roots\(\)\.filter\(listedByHub\)\.length \}\)/);
+  assert.match(source("settings/Reach.tsx"), /usePage\("threads", \(\) => \(atHome\(\)\.kind === "only" \? HOME_LISTED : null\), \{ held: \(\) => roots\(\)\.filter\(listedByHub\)\.length \}\)/);
   assert.match(source("settings/Reach.tsx"), /usePage\("threads", \(\) => \(threadsOpen\(\) \? HOME_LISTED : null\), \{ held: \(\) => roots\(\)\.filter\(listedByHub\)\.length \}\)/);
   assert.equal((source("settings/Reach.tsx").match(/usePage\(/g) ?? []).length, 2);
 

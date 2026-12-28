@@ -17,10 +17,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { FEATURES_STUB, load } from "./ts.mjs";
-import { asEnglish } from "./i18n-english.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 /** Code alone: no comment says what the screen says. */
 const code = (rel) => source(rel).replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:"'`])\/\/.*$/gm, "$1").replace(/\{\/\*[\s\S]*?\*\/\}/g, "");
 
@@ -150,9 +150,9 @@ test("m4: a plugin whose machine is gone is shut, whatever its mode; an MCP serv
 
 test("r1: a hosted plugin's Other machines fact is the hub's call for every machine, never 'through' a machine", () => {
   const hosted = runs("remote_mcp", { remote_mcp_url: "https://mcp.example.com", network_hosts: ["api.example.com"] });
-  for (const [at, v] of [["on", W.HOSTED_EVERYWHERE], ["off", W.HOSTED_EVERYWHERE], ["test", "Cannot use it until approved"]]) assert.deepEqual(others(hosted, at), [{ k: "Access", v }], "no hosts a call from another machine reaches");
-  assert.equal(W.HOSTED_EVERYWHERE, "Hosted server, all machines");
-  assert.doesNotMatch(W.HOSTED_EVERYWHERE, /through|\u00b7/);
+  for (const [at, v] of [["on", W.HOSTED_EVERYWHERE()], ["off", W.HOSTED_EVERYWHERE()], ["test", "Cannot use it until approved"]]) assert.deepEqual(others(hosted, at), [{ k: "Access", v }], "no hosts a call from another machine reaches");
+  assert.equal(W.HOSTED_EVERYWHERE(), "Hosted server, all machines");
+  assert.doesNotMatch(W.HOSTED_EVERYWHERE(), /through|\u00b7/);
 });
 
 test("m1: a plugin kept to its machine says so; a tool's and an MCP server's facts as the hub runs them", () => {
@@ -232,8 +232,8 @@ test("P2-4: a request from elsewhere, independent of the owner's switch; the swi
   assert.equal(R.enableHint("GitLab"), "Turns GitLab on for every thread with access, not only this one");
   assert.doesNotMatch(R.enableHint("GitLab"), /\u00b7/);
   // m4: a refusal in the hub's words, made plain; the fixed words only where it gave none.
-  assert.ok(card.includes("if (!a.ok) return void setWhy(plainWords(a.reason, SEND_FAILED) || SEND_FAILED);"));
-  assert.ok(card.includes('const SEND_FAILED = "Pill couldn\'t send your answer. Try again.";'));
+  assert.ok(card.includes("if (!a.ok) return void setWhy(plainWords(a.reason, SEND_FAILED()) || SEND_FAILED());"));
+  assert.ok(card.includes('const SEND_FAILED = () => "Pill couldn\'t send your answer. Try again.";'));
   assert.match(source("settings/integrations/AccessRequestCard.tsx"), /import \{ plainWords \} from "\.\.\/\.\.\/shell\/refusals";/);
 });
 

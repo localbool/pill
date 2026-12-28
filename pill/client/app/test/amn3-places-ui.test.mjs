@@ -23,7 +23,7 @@ const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 // The real `@pill/sync` targets (isMachine, allTargets, vmOf), in place of the package import the bundler resolves.
 const targetsJs = ts
-  .transpileModule(readFileSync(resolve(here, "../../sync/src/targets.ts"), "utf8"), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
+  .transpileModule(asEnglish(readFileSync(resolve(here, "../../sync/src/targets.ts"), "utf8")), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } })
   .outputText.replace(/^export /gm, "")
   .replace(/^import .*$/gm, "");
 const X = await load("thread/execLocation", { "@pill/sync": targetsJs });

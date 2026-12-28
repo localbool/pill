@@ -8,6 +8,8 @@ import type { Reaching, Row } from "@pill/sync";
 import { hydrator, link, useReachParents, useRows, useRowsOf, workingSetActive } from "../sync";
 import { str } from "../ui";
 import { parentStateFrom, resolveThreadReaching, sameReaching } from "./threadReach";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 /** The rows a reach reads, kept current: projects, compartments, threads and lines. */
 export function useReachRows() {
@@ -19,8 +21,8 @@ export function useReachRows() {
     compartment: (id: string) => byId().get(id),
   };
   const name = {
-    project: (id: string) => str(byId().get(id)?.name) || "A project",
-    compartment: (id: string) => str(byId().get(id)?.name) || "A compartment",
+    project: (id: string) => str(byId().get(id)?.name) || t("fleet.reachRows.project"),
+    compartment: (id: string) => str(byId().get(id)?.name) || t("fleet.reachRows.compartment"),
   };
   return { projects, compartments, look, name };
 }

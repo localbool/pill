@@ -16,9 +16,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { FEATURES_STUB, load } from "./ts.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 
 /** Anything: callable, any property, iterable. */
 const stub = new Proxy(function () {}, {
@@ -159,8 +160,8 @@ test("#19691 M4: a machine that is gone is counted, never named, and never said 
   assert.match(detail, /const listed = \(\) => hosts\(\)\.flatMap\(\(id\) => machines\(\)\.find\(\(m\) => m\.id === id\)\?\.name \?\? \[\]\);/);
   // m2a: before then, an unlisted machine is "its machine", never "a machine that is gone".
   assert.match(detail, /const gone = !m && machines\.loaded\(\);/);
-  assert.match(detail, /name: m\?\.name \?\? \(gone \? machineIn\(machines\(\), id\) : UNHEARD_HOST\)/);
-  assert.equal(D.UNHEARD_HOST, "its machine");
+  assert.match(detail, /name: m\?\.name \?\? \(gone \? machineIn\(machines\(\), id\) : UNHEARD_HOST\(\)\)/);
+  assert.equal(D.UNHEARD_HOST(), "its machine");
   assert.equal(D.othersCannot(docker, as("unknown", "its machine"), []), "Pill has not heard yet whether its machine can hold calls from other machines.");
 });
 
@@ -359,7 +360,7 @@ test("a profile kept under the one level offered says it cannot be used, and its
   assert.equal(at.level.value, undefined, "never a level as if it were in use");
   assert.equal(at.level.line, "Agents cannot use this profile until you raise it.");
   assert.equal(at.level.end.tag, "button");
-  assert.deepEqual(at.level.end.kids, ["Raise to Standard"]);
+  assert.equal(at.level.end.kids.join(""), "Raise to Standard");
   assert.equal(at.confirm.open, false);
   at.level.end.props.onClick();
   at = draw();
@@ -576,7 +577,7 @@ test("#24889: a move off a machine that is gone never says it is removed from it
 });
 
 test("#25097 m3: the kit's Confirm draws no lead, and is described by none, where the lead is empty", () => {
-  const kit = readFileSync(resolve(SRC, "kit/Sheet.tsx"), "utf8");
+  const kit = asEnglish(readFileSync(resolve(SRC, "kit/Sheet.tsx"), "utf8"), {}, AS_MARKUP);
   const cf = kit.slice(kit.indexOf("export function Confirm("), kit.indexOf("\n}\n", kit.indexOf("export function Confirm(")));
   assert.match(cf, /aria-describedby=\{props\.lead \? `\$\{tid\}-d` : props\.describedBy\}/);
   assert.match(cf, /<Show when=\{props\.lead\}>\s*<AlertDialogDescription class="u-sheet-d" id=\{`\$\{tid\}-d`\}>\s*\{props\.lead\}/);
@@ -643,7 +644,7 @@ test("what runs, the tier, and the other browser named under the line", () => {
   assert.match(detail, /name="Extension"/);
   assert.equal(D.storesSay(byId("your-browser")), "the Chrome Web Store or Edge Add-ons");
   assert.match(detail, /\{e\(\)\.auth === "none" \? `Add \$\{e\(\)\.name\}` : "Connect"\}/);
-  assert.match(detail, /`\$\{e\(\)\.name\} needs \$\{needs\(e\(\)\)\} that is connected\. None is\.`/);
+  assert.match(detail, /\{e\(\)\.name\} needs \{needs\(e\(\)\)\} that is connected\. None is\./);
   assert.match(detail, /<LEmpty text="Nothing at this address" \/>/);
   // Slack signs in to its own hosted server now (OAuth, no browser session): only Uber leans on the browser.
   assert.deepEqual(D.leaning(CAT, byId("agent-browser"), [{ id: "1", integration_id: "slack" }, { id: "2", integration_id: "uber" }]).map((e) => e.id), ["uber"]);
@@ -703,7 +704,7 @@ test("What they wake is read off the routines a trigger sets off", () => {
   ], gh, LIVE_IN);
   assert.deepEqual(more.map((x) => [x.routine.name, x.trigger, x.place]), [["Triage", undefined, "home"]]);
   // The page never says Pill cannot start routines from its triggers above a list of those they wake.
-  assert.match(detail, /<Show when=\{!triggerRuntime\(\) && !wakes\(\)\.length\}>\s*<p class="um-int-say um-int-after">\{`Pill cannot start routines/);
+  assert.match(detail, /<Show when=\{!triggerRuntime\(\) && !wakes\(\)\.length\}>\s*<p class="um-int-say um-int-after">Pill cannot start routines/);
   // The built-in's own confirm lists them by name.
   assert.match(detail, /<Leave [^\n]*wakes=\{wokenNames\(wakes\(\)\)\}/);
   // Off, in test, only proposed, or in a project archived or gone: it wakes nothing, so it stops with nothing and never
@@ -1033,9 +1034,9 @@ test("a plugin's page: Custom, Approve while in test, Remove", () => {
 });
 
 test("a plugin's Access: one line until it is approved, then each place's sheet with the levels its manifest offers", () => {
-  assert.equal(G.APPROVE_FIRST_SAYS, "Approve this plugin to give projects access.");
+  assert.equal(G.APPROVE_FIRST_SAYS(), "Approve this plugin to give projects access.");
   // In test: no place is offered, and no sheet opens against a plugin connected nowhere.
-  assert.match(plugin, /<Show when=\{usable\(\)\} fallback=\{<Show when=\{rows\.loaded\(\)\}><LEmpty text=\{APPROVE_FIRST_SAYS\} \/><\/Show>\}>\s*<AccessRows\s+of=\{p\(\)\.name\}\s+places=\{places\(\)\}/);
+  assert.match(plugin, /<Show when=\{usable\(\)\} fallback=\{<Show when=\{rows\.loaded\(\)\}><LEmpty text=\{APPROVE_FIRST_SAYS\(\)\} \/><\/Show>\}>\s*<AccessRows\s+of=\{p\(\)\.name\}\s+places=\{places\(\)\}/);
   assert.match(plugin, /<Show when=\{usable\(\) && place\(\)\}>/);
   // A plugin in error has no Access section at all: it is only removed.
   assert.match(plugin, /<Show when=\{p\(\)\.state !== "error"\}>\s*<LSection name="Access" id="plg-access">/);
@@ -1193,12 +1194,12 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   const full = details(runs, { hash, file: "/Users/sam/example/pill-plugin.json" });
   const has = (k, facts = full) => facts.find((f) => f.k === k);
   assert.deepEqual(full.map((f) => f.k), ["What it runs: Command", "What it runs: Variables", "What it runs: Installs", "What it runs: Triggers", "What it runs: Profile files", "What it runs: More variables", "What it runs: Secret variables", "Sign-in: Steps", "Other machines: Access", "Other machines: Network", "Plugin file: File", "Plugin file: Checksum"]);
-  assert.equal(has("Sign-in: Steps").help, W.SETUP_HELP);
+  assert.equal(has("Sign-in: Steps").help, W.SETUP_HELP());
   // A way in's own variables: with their values, under its id, beside the ones every run is given; not again by name
   // among the rest. The code is drawn by a stub here, so what is pushed is read from the lines each fact is given.
   const ways = { ...runs, provider_env_overrides: { work: { EXAMPLE_ORG: "true" } }, extra_envs: ["EXAMPLE_CACHE_DIR", "EXAMPLE_ORG"] };
   assert.deepEqual(details(ways).map((f) => f.k).filter((k) => /ariables$/.test(k)), ["What it runs: Variables", "What it runs: More variables", "What it runs: Secret variables"]);
-  assert.equal(has("What it runs: Variables \u00b7 work", details(ways)).help, W.WAY_HELP);
+  assert.equal(has("What it runs: Variables \u00b7 work", details(ways)).help, W.WAY_HELP());
   assert.deepEqual(W.wayVariables(ways), [{ k: "Variables \u00b7 work", lines: ["EXAMPLE_ORG=true"] }]);
   assert.equal(W.wayVariables({ provider_env_overrides: { "w\u202eork": { A: "1" } } })[0].k, "Variables \u00b7 w\\u{202e}ork");
   assert.deepEqual(W.moreVariables(ways), ["EXAMPLE_CACHE_DIR"]);
@@ -1206,10 +1207,10 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   const only = details({ ...ways, env_overrides: {}, extra_envs: ["EXAMPLE_ORG"] }).map((f) => f.k);
   assert.ok(only.includes("What it runs: Variables \u00b7 work") && !only.includes("What it runs: Variables") && !only.includes("What it runs: More variables"), "said though no run sets any, and once");
   // n2: the secrets' variables apart, by name, and said to be names alone.
-  assert.equal(has("What it runs: Secret variables").help, W.SECRETS_HELP);
+  assert.equal(has("What it runs: Secret variables").help, W.SECRETS_HELP());
   // n5: the hosts' help says a profile's own site is reached too; no hosts named, that alone.
-  assert.match(W.NETWORK_HELP, /site or server a profile names/);
-  assert.equal(has("Other machines: Network").help, W.NETWORK_HELP);
+  assert.match(W.NETWORK_HELP(), /site or server a profile names/);
+  assert.equal(has("Other machines: Network").help, W.NETWORK_HELP());
   const noHosts = has("Other machines: Network", details({ ...runs, network_hosts: [] }));
   assert.deepEqual([noHosts.v, noHosts.help], ["Only the site or server a profile names", undefined]);
   // R1-M1: one the hub says reaches no network has no profile's site either.
@@ -1243,8 +1244,8 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   assert.deepEqual(keys(signs([drop])), SIGN_KEYS.slice(1), "a hosted server's addresses are its own to say");
   const cli = { ...signIn, authorize_url: "https://{region.site}/authorize", token_url: "https://{region.site}/token", setup_values: [{ name: "region.site", chosen: true, values: ["eu.example.com", "us.example.com"] }], extra_params: { prompt: "consent" }, scopes: [{ scopes: ["deploys.read"] }], client_id: "{client_id}" };
   assert.deepEqual(keys(signs([cli])), ["Addresses", "Parameters", "Scopes", "Client"], "the addresses first");
-  assert.equal(signs([drop]).find((f) => f.k === "Accepts tokens for").help, W.TOKENS_HELP);
-  assert.equal(signs([drop]).find((f) => f.k === "Parameters").help, W.PARAMS_HELP);
+  assert.equal(signs([drop]).find((f) => f.k === "Accepts tokens for").help, W.TOKENS_HELP());
+  assert.equal(signs([drop]).find((f) => f.k === "Parameters").help, W.PARAMS_HELP());
   assert.deepEqual(keys(signs([{ ...signIn, client_id: "{client_id}" }])), ["Client"]);
   assert.deepEqual(keys(signs([signIn])), [], "nothing set, nothing said");
   // A device sign-in opens no address of the manifest's, and every one its machine calls is said.
@@ -1255,7 +1256,7 @@ test("N1: a plugin's technical details, the same on its page, in Approve's confi
   assert.deepEqual(keys(signs([{ ...signIn, scopes: [{ scopes: [] }] }])), ["Scopes"], "none specified is said, never passed over");
   const src = W2src();
   assert.ok(src.includes("visible(s).split(/(?<=\\/)(?!\\/)/)"), "an address is escaped before it is broken");
-  assert.deepEqual(W.HOLDS_WORDS.both, [...W.HOLDS_WORDS.oauth_scopes, ...W.HOLDS_WORDS.tool_annotations]);
+  assert.deepEqual(W.HOLDS_WORDS().both, [...W.HOLDS_WORDS().oauth_scopes, ...W.HOLDS_WORDS().tool_annotations]);
   assert.ok(src.includes("Object.entries(s.extra_params).map(([k, v]) => setting(`${k}=${v}`))"), "drawn through visible()");
   assert.ok(src.includes("(url ? [...named(k, way(s)), slashed(url)] : [])") && src.includes('["Client ID from setup", ...fills(s, s.client_id)]'), "addresses through visible(), a setup field never called the member's own");
   // Folded, and shut as it is drawn, on all three; the rest of each surface says none of it (its own rows are below).
@@ -1316,7 +1317,7 @@ test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and 
   }
   // The owner's own off needs no reason; a hosted server is the hub's call for every machine, whatever else is so.
   assert.deepEqual(says("off", "Mac mini", cli, "cannot"), { v: "Cannot use it" });
-  for (const at of ["on", "off"]) assert.deepEqual(says(at, "Mac mini", hosted, "cannot"), { v: W.HOSTED_EVERYWHERE });
+  for (const at of ["on", "off"]) assert.deepEqual(says(at, "Mac mini", hosted, "cannot"), { v: W.HOSTED_EVERYWHERE() });
   assert.deepEqual(says("test", "Mac mini", hosted, "cannot"), { v: "Cannot use it until approved" }, "in test no agent may use it, whatever runs it");
   // Where it runs: its machine, or a hosted server's host; one with none is said as it is written, unseen characters shown.
   assert.deepEqual([W.runsOn(cli, "Mac mini"), W.runsOn(undefined, "Mac mini"), W.runsOn(hosted, "Mac mini")], ["Mac mini", "Mac mini", "mcp.example.com:8443"]);
@@ -1335,7 +1336,7 @@ test("itm_01MARMZEM03SZF823NJTR9SYJH: what Approve's confirm says unfolded, and 
   const facts = (o, shut) => G.approveFacts(p(o), "Mac mini", shut).map((f) => [f.k, f.v, ...(f.help ? [f.help] : [])]);
   assert.deepEqual(facts({}), [["Kind", "Command-line tool"], ["Runs on", "Mac mini"], ["Can do", "Reads and makes changes"], ["Other machines", "Can use it through Mac mini"]]);
   assert.deepEqual(facts({}, "cannot").at(-1), ["Other machines", "Cannot use it yet", "Not supported on Mac mini."]);
-  assert.deepEqual(facts({ type: "mcp", level: "admin", runs: hosted }), [["Kind", "MCP server"], ["Runs on", "mcp.example.com:8443"], ["Can do", "Full access"], ["Other machines", W.HOSTED_OTHERS]]);
+  assert.deepEqual(facts({ type: "mcp", level: "admin", runs: hosted }), [["Kind", "MCP server"], ["Runs on", "mcp.example.com:8443"], ["Can do", "Full access"], ["Other machines", W.HOSTED_OTHERS()]]);
   assert.deepEqual(facts({ runs: hosted }, "cannot").at(-1), ["Other machines", "Can use it"], "it asks nothing of a machine");
   assert.deepEqual(facts({ level: undefined, runs: undefined }), [["Kind", "Command-line tool"], ["Runs on", "Mac mini"]]);
 });
@@ -1482,10 +1483,10 @@ test("itm_01MAQ6RNZBWMRJPTDRY3C134K0: a plugin's helper programs and extra ports
   const shut = { others: "test", shut: "cannot" };
   for (const o of [{}, inTest, off, shut]) assert.deepEqual([keys(mail, o), says(fact(mail, "Network", o).v)], [FULL, "imap.example.com"]);
   assert.deepEqual([inTest, off, shut].map((o) => fact(mail, "Access", o).v), ["Cannot use it until approved", "Cannot use it", "Cannot use it yet"]);
-  assert.equal(fact({ ...mail, network_hosts: [] }, "Network", inTest).v, W.NETWORK_NONE);
+  assert.equal(fact({ ...mail, network_hosts: [] }, "Network", inTest).v, W.NETWORK_NONE());
   // A hosted server is the hub's own call: none of the three is its to have.
   const hosted = { ...mail, mode: "remote_mcp", remote_mcp_url: "https://mcp.example.com" };
-  assert.deepEqual([keys(hosted, inTest).filter((k) => FULL.slice(5, 9).includes(k)), fact(hosted, "Access", inTest).v, fact(hosted, "Access").v], [["Access"], "Cannot use it until approved", W.HOSTED_EVERYWHERE]);
+  assert.deepEqual([keys(hosted, inTest).filter((k) => FULL.slice(5, 9).includes(k)), fact(hosted, "Access", inTest).v, fact(hosted, "Access").v], [["Access"], "Cannot use it until approved", W.HOSTED_EVERYWHERE()]);
   // What each says, the same everywhere it is said.
   for (const o of [{}, inTest, off, shut]) {
     const helpers = fact(mail, "Helper programs", o).v;

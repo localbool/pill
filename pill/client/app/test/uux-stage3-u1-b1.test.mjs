@@ -10,9 +10,10 @@ import { readFileSync, readdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const settings = source("settings/Settings.tsx");
 const app = source("App.tsx");
 const form = source("settings/Form.tsx");
@@ -270,7 +271,7 @@ test("P1-1: every lazy root in Settings is owned by no one, never by the computa
   const files = readdirSync(dir).filter((f) => /\.tsx?$/.test(f));
   const bare = [];
   for (const f of files) {
-    const src = readFileSync(resolve(dir, f), "utf8").replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+    const src = asEnglish(readFileSync(resolve(dir, f), "utf8")).replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
     for (const m of src.matchAll(/createRoot\(/g)) {
       const before = src.slice(Math.max(0, m.index - 40), m.index);
       if (!/runWithOwner\(null, \(\) =>\s*$/.test(before)) bare.push(`${f}:${src.slice(0, m.index).split("\n").length}`);

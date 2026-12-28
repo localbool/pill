@@ -26,7 +26,7 @@ const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src/terminal");
 // The modules name each other with no extension, as the app's bundler reads them.
 // `sessions.ts` asks the running client: `globalThis.__client` here.
 const CLIENT = `data:text/javascript,${encodeURIComponent("export const the = () => globalThis.__client;")}`;
-registerHooks({ resolve: (name, at, next) => name === "../sync" && at.parentURL?.includes("/src/terminal/sessions.ts") ? { url: CLIENT, shortCircuit: true } : next(/^\.\.?\/[\w/-]+$/.test(name) && /\/src\/(?:terminal|appearance)\//.test(at.parentURL ?? "") ? `${name}.ts` : name, at) });
+registerHooks({ resolve: (name, at, next) => name.startsWith("@pill/sync/") ? next(pathToFileURL(resolve(SRC, `../../../sync/src/${name.slice(11)}.ts`)).href, at) : name === "../sync" && at.parentURL?.includes("/src/terminal/sessions.ts") ? { url: CLIENT, shortCircuit: true } : next(/^(?:\.\.?\/)+[\w/-]+$/.test(name) && /\/src\/(?:terminal|appearance|settings|i18n)\//.test(at.parentURL ?? "") ? `${name}.ts` : name, at) });
 const load = (name) => import(pathToFileURL(resolve(SRC, name)).href);
 const { cleanPaste, stripHostReplies, typedOnly } = await load("hostReplies.ts");
 const { copiedBy, takeCopies } = await load("clipboard.ts");

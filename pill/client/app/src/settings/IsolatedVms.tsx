@@ -33,11 +33,17 @@ import { wholeWriter } from "./writeLane";
 import { shared, titleOf } from "./areaPage";
 import type { AreaDef, AreaProps, GoTo } from "./areaPage";
 import "../design/isolated-vms.css";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { said } from "./findWords";
+import { factComma } from "./commas";
 
 const AREA = "isolated-vms";
-const LEAD = "A small computer inside yours for each thread. It sees the project's folder, not your other files.";
+const LEAD = () => t("settings.isolatedVms.smallComputerInsideYoursEach");
 const DEFAULT_NAME = "Use Isolated VMs by default";
-const DEFAULT_HELP = "New threads start here unless their project, role or own setting says otherwise.";
+const DEFAULT_HELP = () => t("settings.isolatedVms.newThreadsStartHereUnless");
 
 // ------------------------------------------------------------ what every surface reads
 
@@ -79,7 +85,7 @@ const vms = shared(() => {
   const capacityOf = (id: string) => capacity()?.get(id) ?? null;
   /** `v`: its settings as a page last sent them, where its row is still behind. */
   const standOf = (n: Row, v: VmView = vmOf(n)): VmStand => vmStand(v, limitsOf(capacityOf(str(n.id))), { isDefault: defaultTarget() === `vm:${str(n.id)}`, online: online(n) });
-  const nameOf = (n: Row | null | undefined) => (n && str(n.id) === str(ws()?.local_node) ? hubLabel(str(n.name)) : str(n?.name)) || "Machine";
+  const nameOf = (n: Row | null | undefined) => (n && str(n.id) === str(ws()?.local_node) ? hubLabel(str(n.name)) : str(n?.name)) || t("settingsInline.projectPage.machine");
   return { loaded: rows.loaded, machines, ws, online, defaultTarget, settled, capacityOf, standOf, nameOf };
 });
 
@@ -100,9 +106,9 @@ export function IsolatedVmsRow(props: { node: Row; go: GoTo }): JSX.Element {
   const facts = () => factsOf(props.node);
   return (
     <LRow
-      name="Isolated VMs"
+      find="Isolated VMs" name={t("settings.isolatedVms.isolatedVms")}
       value={facts().length ? <VmFacts said tokens={facts()} /> : undefined}
-      label={["Isolated VMs", ...facts().map((t) => t.text)].join(", ")}
+      label={[t("settings.isolatedVms.isolatedVms"), ...facts().map((t) => t.text)].join(factComma())}
       onOpen={() => props.go(AREA, vms().machines().length > 1 ? [str(props.node.id)] : [])}
     />
   );
@@ -122,38 +128,38 @@ async function asWrote(own: ReturnType<typeof useAct>, name: string, args: Recor
 async function putBack(target: string): Promise<void> {
   try {
     const a = await send("workspace.set_target", { target }).answer;
-    if (!a.ok) toast({ text: plainWords((a as { reason?: unknown }).reason, "Not changed"), tone: "fault" });
+    if (!a.ok) toast({ text: plainWords((a as { reason?: unknown }).reason, t("settingsInline.form.notChanged")), tone: "fault" });
   } catch {
-    toast({ text: "Couldn't reach your hub. Try again.", tone: "fault" });
+    toast({ text: t("settingsInline.settings.couldntReachHubTryAgain"), tone: "fault" });
   }
 }
 
 function useDefault() {
   const targets = useTargets();
-  const own = useAct("Not changed");
+  const own = useAct(() => t("settingsInline.form.notChanged"));
   const target = () => vms().defaultTarget();
   /** The default's name, as Places names it (a machine itself, apart from its Isolated VMs); empty with none, or while
    *  the targets are read. */
   const label = () => {
     const at = target();
-    const t = targets();
-    if (!at || !t) return "";
-    const every = allTargets(t);
+    const one = targets();
+    if (!at || !one) return "";
+    const every = allTargets(one);
     const chain = offeredChain(every, at);
     if (chain) return failoverSaid(chain, true);
     const named = every.find((x) => x.target === at)?.label;
-    if (named) return at.startsWith("node:") ? `${named}, no VM` : named;
-    return unlistedTarget(t, at, vms().ws()) ?? "";
+    if (named) return at.startsWith("node:") ? t("settings.isolatedVms.noVm", { named }) : named;
+    return unlistedTarget(one, at, vms().ws()) ?? "";
   };
   const set = async (next: string | null): Promise<Wrote> => {
     const was = target();
     const said = label();
     const wrote = await asWrote(own, "workspace.set_target", { target: next });
-    if (wrote === true && next && was && was !== next) toast({ text: "Default changed", subtitle: said ? `Was ${said}` : undefined, icon: "i-check", actions: [{ label: "Undo", undo: true, run: () => void putBack(was) }] });
+    if (wrote === true && next && was && was !== next) toast({ text: t("settings.isolatedVms.defaultChanged"), subtitle: said ? t("settings.isolatedVms.was", { said }) : undefined, icon: "i-check", actions: [{ label: t("settingsInline.desktopIntegrationSection.undo"), undo: true, run: () => void putBack(was) }] });
     return wrote;
   };
   /** Said only when new threads start somewhere else. */
-  const elsewhere = () => (label() ? `Current default: ${label()}` : undefined);
+  const elsewhere = () => (label() ? t("settings.isolatedVms.currentDefault", { label: label() }) : undefined);
   return { target, label, set, elsewhere };
 }
 
@@ -165,13 +171,13 @@ const canRun = (n: Row): boolean => {
 
 // ------------------------------------------------------------ the VMs up now
 
-const vmName = (x: { label: string }) => x.label || "Untitled";
-const vmWord = (x: ActiveVm) => (x.state === "booting" ? "Starting" : x.state === "sleeping" ? "Asleep" : x.state === "stopping" ? "Stopping" : x.idle_since ? "Idle" : "Working");
+const vmName = (x: { label: string }) => x.label || t("settingsInline.updates.untitled");
+const vmWord = (x: ActiveVm) => (x.state === "booting" ? t("settings.sandboxes.starting") : x.state === "sleeping" ? t("settings.isolatedVms.asleep") : x.state === "stopping" ? t("settings.places.stopping") : x.idle_since ? t("settings.nodeStorageModel.idle") : t("settings.isolatedVms.working"));
 
 /** The VMs up on `machines` (none of one that is offline: what it last said is old), each stopped after a question. */
 function ActiveVms(props: { machines: Row[]; id: string; named?: boolean }): JSX.Element {
   const [asked, setAsked] = createSignal<{ node: string; vm: string } | null>(null);
-  const cf = useAct("Not stopped");
+  const cf = useAct(() => t("settings.places.notStopped"));
   const list = createMemo(() => props.machines.filter((n) => vms().online(n) && (vms().standOf(n).state === "on" || vms().standOf(n).state === "over")).flatMap((n) => vmOf(n).active.map((vm) => ({ node: str(n.id), on: vms().nameOf(n), vm }))));
   const one = () => list().find((x) => x.node === asked()?.node && x.vm.id === asked()?.vm)?.vm ?? null;
   // One that ended by itself while it was asked about, or whose machine went offline, has nothing left to stop: the
@@ -187,7 +193,7 @@ function ActiveVms(props: { machines: Row[]; id: string; named?: boolean }): JSX
   return (
     <>
       <Show when={list().length}>
-        <LSection name="Active VMs" data={{ "data-vm-list": props.id }}>
+        <LSection find="Active VMs" name={t("settings.isolatedVms.activeVms")} data={{ "data-vm-list": props.id }}>
           <LRows>
             <For each={list()} keyed={(x) => `${x.node} ${x.vm.id}`}>
               {(x) => {
@@ -200,12 +206,12 @@ function ActiveVms(props: { machines: Row[]; id: string; named?: boolean }): JSX
                     value={vmWord(x().vm)}
                     data={{ "data-vm-id": x().vm.id }}
                     // On the phone its Stop is behind a quiet More (#19458); the desktop keeps the button.
-                    more={phone() ? { label: `More for ${vmName(x().vm)}`, items: [{ value: "stop", label: "Stop", danger: true, disabled: going() }], onSelect: ask } : undefined}
+                    more={phone() ? { label: t("settings.isolatedVms.more", { vmName: vmName(x().vm) }), items: [{ value: "stop", label: t("settingsInline.projectPage.stop2"), danger: true, disabled: going() }], onSelect: ask } : undefined}
                     end={
                       phone() ? undefined : (
-                        <button type="button" class="u-btn" aria-label={`Stop ${vmName(x().vm)}`} disabled={going()} onClick={ask}>
+                        <button type="button" class="u-btn" aria-label={t("settings.isolatedVms.stop", { vmName: vmName(x().vm) })} disabled={going()} onClick={ask}>
                           <Ic i="i-stop" class="ic s" />
-                          Stop
+                          {t("settingsInline.projectPage.stop2")}
                         </button>
                       )
                     }
@@ -218,9 +224,9 @@ function ActiveVms(props: { machines: Row[]; id: string; named?: boolean }): JSX
       </Show>
       <Confirm
         open={!!asked() && !!one()}
-        title={`Stop the VM for ${one() ? vmName(one()!) : ""}?`}
-        lead={`${one() && vmWord(one()!) === "Working" ? "What it's running now is cut off. " : ""}The thread and its project files stay. Tools and files only in the VM are removed. The next message starts a new VM.`}
-        ok="Stop"
+        title={t("settings.isolatedVms.stopVm", { vmName: one() ? vmName(one()!) : "" })}
+        lead={t(one() && vmWord(one()!) === t("settings.isolatedVms.working") ? "settings.isolatedVms.whatRunningNowCutOff.yes" : "settings.isolatedVms.whatRunningNowCutOff.no")}
+        ok={t("settingsInline.projectPage.stop2")}
         strong
         busy={cf.busy()}
         why={cf.why()}
@@ -235,7 +241,6 @@ function ActiveVms(props: { machines: Row[]; id: string; named?: boolean }): JSX
 
 /** Memory to one decimal ("4", "1.5"); `down`: never more than there is. */
 const gbOf = (mb: number, down = false) => String((down ? Math.floor : Math.round)((mb / 1024) * 10) / 10);
-const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /** What the caps may take of the whole machine, a pill for each VM; past eight, one for them all. */
 function Meter(props: { name: string; vms: number; each: number; total: number; value: string; over: boolean }): JSX.Element {
@@ -272,13 +277,13 @@ const argsOf = (c: Partial<VmSet>): Record<string, unknown> => ({
   ...(c.network === undefined ? {} : { network: c.network }),
 });
 
-const NET_NAME: Readonly<Record<string, string>> = { off: "Off", internet: "Internet only", lan: "Internet & local network" };
+const NET_NAME = (): Readonly<Record<string, string>> => ({ off: t("settingsInline.advancedWords.off"), internet: t("settings.isolatedVms.internetOnly"), lan: t("settings.isolatedVms.internetLocalNetwork") });
 
 /** `alone`: the only machine there is, so its page is the area's own: the lead, its name under the switch, the default. */
 function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
   const m = useModel();
   const n = (): Row => vms().machines().find((x) => str(x.id) === props.id) ?? {};
-  const own = useAct("Not changed");
+  const own = useAct(() => t("settingsInline.form.notChanged"));
   // Every write of its settings goes in one lane (`wholeWriter`): one at a time, in the order made, each built on the
   // last that held, never on a row still behind it. So a preset pressed while another is out is sent after it, and
   // Tailscale turned on and then the local network left out keeps Tailscale. The page reads the same, so nothing shows
@@ -311,7 +316,7 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
   // The switch: on is sent at once, with limits this machine can give where the ones it was left on ask for more (the
   // hub refuses those); off while VMs are up asks first and changes nothing.
   const [asking, setAsking] = createSignal(false);
-  const off = useAct("Not changed");
+  const off = useAct(() => t("settingsInline.form.notChanged"));
   const turn = (want: boolean): Promise<Wrote> | Wrote => {
     if (want) return put((from) => (fits(from, limits()) ? { enabled: true } : { enabled: true, ...fitCaps(capsOf(from), limits()) }));
     if (!stand().active) return put({ enabled: false });
@@ -322,14 +327,14 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
   const turnOff = async () => {
     const wrote = await put({ enabled: false }, off);
     if (wrote === true) setAsking(false);
-    else off.setWhy(wrote || "Not changed");
+    else off.setWhy(wrote || t("settingsInline.form.notChanged"));
   };
   const stops = () => v().active.filter((x) => x.state !== "stopping");
   const why = () => {
-    if (!v().available) return v().reason || "This machine can't run Isolated VMs";
+    if (!v().available) return v().reason || t("settings.isolatedVms.machineCantRunIsolatedVms");
     if (stand().state !== "no_room") return undefined;
     const total = Number((cap()?.host as Row | null | undefined)?.total_ram_mb ?? 0);
-    return `This machine has ${gbOf(total, true)} GB of memory. Isolated VMs need at least 4.5 GB.`;
+    return t("settings.isolatedVms.machineHasGbMemoryIsolated", { gbOf: gbOf(total, true) });
   };
 
   const def = useDefault();
@@ -342,7 +347,7 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
     setPicked(next);
     const wrote = await put(next);
     setPicked((now) => (now === next ? null : now));
-    if (wrote !== true) toast({ text: wrote || "Not changed", tone: "fault" });
+    if (wrote !== true) toast({ text: wrote || t("settingsInline.form.notChanged"), tone: "fault" });
   };
   onCleanup(onHubSwitch(() => (setPicked(null), setAnswered((x) => x + 1))));
   const presets = () => presetsOf(limits());
@@ -363,8 +368,8 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
   /** What VMs may use where they ask for more; how much they ask is in the bars. A number and its unit stay on one line. */
   const overWords = () => {
     const gb = `${gbOf(limits()!.safeRamMb, true)}\u00a0GB`;
-    const some = `${limits()!.safeCpus}\u00a0${limits()!.safeCpus === 1 ? "CPU" : "CPUs"}`;
-    return `VMs can use up to ${ramOver() && cpusOver() ? `${gb} and ${some}` : cpusOver() ? some : `${gb} of memory`}. This machine keeps the rest.`;
+    const some = t(limits()!.safeCpus === 1 ? "settings.isolatedVms.cpus.one" : "settings.isolatedVms.cpus.many", { safeCpus: limits()!.safeCpus });
+    return t("settings.isolatedVms.vmsCanUseUpMachine", { v: ramOver() && cpusOver() ? t("settings.isolatedVms.and", { gb, some }) : cpusOver() ? some : t("settings.isolatedVms.memory", { gb }) });
   };
 
   // The exact limits: folded away behind a preset, open where they are what is set. An edit in them keeps them open, so
@@ -377,7 +382,7 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
   const setNet = (next: Partial<VmNetwork>) => put((from) => ({ network: { ...from.network, ...next } }));
   const netNow = () => (!net().on ? "off" : net().lan ? "lan" : "internet");
   // Off is no choice (nothing runs without a way to its model): shown only where it was set some other way, to be left.
-  const netChoices = () => [...(net().on ? [] : ["off"]), "internet", "lan"].map((value) => ({ value, name: NET_NAME[value]! }));
+  const netChoices = () => [...(net().on ? [] : ["off"]), "internet", "lan"].map((value) => ({ value, name: NET_NAME()[value]! }));
 
   const names = useReachRows().name;
   const machineReach = () => reachOf(m.places().find((p) => str(p.node) === props.id));
@@ -386,32 +391,32 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
   const note = () => tier() === null || !vms().online(n());
 
   return (
-    <LPage lead={props.alone ? LEAD : undefined}>
+    <LPage lead={props.alone ? LEAD() : undefined}>
       <div class="us-sec" data-vm={props.id} data-vm-state={stand().state}>
-        <LRows label="Isolated VMs">
-          <LSwitch name="Isolated VMs" checked={!cannot() && v().enabled} disabled={cannot()} line={why() ?? (props.alone ? name() : undefined)} refused="Not changed" onChange={turn} />
+        <LRows label={t("settings.isolatedVms.isolatedVms")}>
+          <LSwitch find="Isolated VMs" name={t("settings.isolatedVms.isolatedVms")} checked={!cannot() && v().enabled} disabled={cannot()} line={why() ?? (props.alone ? name() : undefined)} refused={t("settingsInline.form.notChanged")} onChange={turn} />
           <Show when={props.alone && ((runs() && net().on) || isDefault())}>
-            <LSwitch name={DEFAULT_NAME} help={DEFAULT_HELP} line={isDefault() ? undefined : def.elsewhere()} checked={isDefault()} refused="Not changed" onChange={(want) => def.set(want ? `vm:${props.id}` : null)} />
+            <LSwitch find={DEFAULT_NAME} name={said(DEFAULT_NAME)} help={DEFAULT_HELP()} line={isDefault() ? undefined : def.elsewhere()} checked={isDefault()} refused={t("settingsInline.form.notChanged")} onChange={(want) => def.set(want ? `vm:${props.id}` : null)} />
           </Show>
         </LRows>
         {/* With no network, the Network section says it. */}
         <Show when={stand().runsFail && !runs()}>
           <p class="us-none fault" role="status">
-            {iso(cannot() ? RUNS_FAIL : "New runs fail while Isolated VMs are off.")}
+            {iso(cannot() ? RUNS_FAIL() : t("settings.isolatedVms.newRunsFailWhileIsolated"))}
           </p>
         </Show>
       </div>
       <Show when={runs()}>
         <LSection
-          name="Workload"
+          find="Workload" name={t("settings.isolatedVms.workload")}
           note={
             vms().settled() && note() ? (
               <span class="ivm-note">
                 <Show when={tier() === null}>
-                  <span class="u-chip">Custom</span>
+                  <span class="u-chip">{t("settingsInline.settings.custom2")}</span>
                 </Show>
                 <Show when={!vms().online(n())}>
-                  <span>Applies when online</span>
+                  <span>{t("settings.nodeStorage.appliesWhenOnline")}</span>
                 </Show>
               </span>
             ) : undefined
@@ -422,13 +427,13 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
               <Show when={tiers().length > 1 || host() || over()}>
                 <li class="ivm-w">
                   <Show when={tiers().length > 1}>
-                    <Seg label="Workload" class="ivm-seg" value={(tier() ?? "") as Tier} options={tiers()} onChange={(t) => void sendCaps(presets()[t]!)} />
+                    <Seg label={t("settings.isolatedVms.workload")} class="ivm-seg" value={(tier() ?? "") as Tier} options={tiers()} onChange={(t) => void sendCaps(presets()[t]!)} />
                   </Show>
                   <Show when={host()}>
                     {(h) => (
                       <dl class="ivm-use" data-vm-use="">
-                        <Meter name="Memory" vms={caps().maxVms} each={caps().memoryMb} total={h().ram} over={ramOver()} value={`Up to ${gbOf(ram())} of ${Math.round(h().ram / 1024)} GB`} />
-                        <Meter name="CPUs" vms={caps().maxVms} each={caps().cpus} total={h().cpus} over={cpusOver()} value={`Up to ${cpus()} of ${h().cpus}`} />
+                        <Meter name={t("settings.isolatedVms.memory2")} vms={caps().maxVms} each={caps().memoryMb} total={h().ram} over={ramOver()} value={t("settings.isolatedVms.upGb", { gbOf: gbOf(ram()), ram: Math.round(h().ram / 1024) })} />
+                        <Meter name={t("settings.isolatedVms.cpus2")} vms={caps().maxVms} each={caps().cpus} total={h().cpus} over={cpusOver()} value={t("settings.isolatedVms.up", { cpus: cpus(), cpus2: h().cpus })} />
                       </dl>
                     )}
                   </Show>
@@ -436,27 +441,27 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
                     <div class="ivm-over">
                       <p role="alert">{iso(overWords())}</p>
                       <button type="button" class="u-btn" onClick={() => void sendCaps(fitCaps(caps(), limits()))}>
-                        Fit to this machine
+                        {t("settings.isolatedVms.fitMachine")}
                       </button>
                     </div>
                   </Show>
                 </li>
               </Show>
               <LChoice
-                name="Sleep when idle"
-                help="An idle VM is saved and uses no memory or CPU. The next message wakes it."
+                find="Sleep when idle" name={t("settings.isolatedVms.sleepWhenIdle")}
+                help={t("settings.isolatedVms.idleVmSavedUsesNo")}
                 value={String(sleep())}
-                options={withCurrent(VM_SLEEP_MINUTES, sleep()).map((x) => ({ value: String(x), name: `After ${x} min` }))}
-                refused="Not changed"
+                options={withCurrent(VM_SLEEP_MINUTES, sleep()).map((x) => ({ value: String(x), name: t("settings.isolatedVms.afterMin", { x }) }))}
+                refused={t("settingsInline.form.notChanged")}
                 onChange={(x) => put({ idleSleepMs: Math.round(Number(x) * 60_000) })}
               />
               <li class="ivm-fold-i">
                 <button type="button" class="us-row ivm-fold" aria-expanded={open() ? "true" : "false"} onClick={() => setOpened(!open())}>
-                  <LWords name="Custom limits" />
+                  <LWords name={t("settings.sandboxCapacity.customLimits")} />
                   <span class="us-row-e">
                     <Show when={!open()}>
                       <span class="us-row-v">
-                        <VmFacts tokens={[{ text: count(caps().maxVms, "VM") }, { text: `${memoryGb(caps().memoryMb)} GB, ${count(caps().cpus, "CPU")} each` }]} />
+                        <VmFacts tokens={[{ text: t(caps().maxVms === 1 ? "settings.isolatedVms.vms.one" : "settings.isolatedVms.vms.many", { n: caps().maxVms }) }, { text: t(caps().cpus === 1 ? "settings.isolatedVms.gbCpusEach.one" : "settings.isolatedVms.gbCpusEach.many", { memoryGb: memoryGb(caps().memoryMb), n: caps().cpus }) }]} />
                       </span>
                     </Show>
                     <Ic i="i-down" class="ic s" />
@@ -465,47 +470,47 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
               </li>
               <Show when={open()}>
                 <LChoice
-                  name="VMs at once"
+                  find="VMs at once" name={t("settings.isolatedVms.vmsOnce")}
                   value={String(caps().maxVms)}
                   options={vmCountOptions(caps(), limits()).map((o) => ({ value: String(o.value), name: String(o.value), disabled: o.disabled && o.value !== caps().maxVms }))}
-                  refused="Not changed"
+                  refused={t("settingsInline.form.notChanged")}
                   onChange={(x) => edit({ maxVms: Number(x) })}
                 />
                 <LChoice
-                  name="Memory per VM"
+                  find="Memory per VM" name={t("settings.isolatedVms.memoryPerVm")}
                   value={String(caps().memoryMb)}
                   options={memoryOptions(caps(), limits()).map((o) => ({ value: String(o.value), name: `${memoryGb(o.value)} GB`, disabled: o.disabled && o.value !== caps().memoryMb }))}
-                  refused="Not changed"
+                  refused={t("settingsInline.form.notChanged")}
                   onChange={(x) => edit({ memoryMb: Number(x) })}
                 />
                 <LChoice
-                  name="CPUs per VM"
+                  find="CPUs per VM" name={t("settings.isolatedVms.cpusPerVm")}
                   value={String(caps().cpus)}
                   options={cpuOptions(caps(), limits()).map((o) => ({ value: String(o.value), name: String(o.value), disabled: o.disabled && o.value !== caps().cpus }))}
-                  refused="Not changed"
+                  refused={t("settingsInline.form.notChanged")}
                   onChange={(x) => edit({ cpus: Number(x) })}
                 />
               </Show>
             </LRows>
           </Show>
         </LSection>
-        <LSection name="Network">
+        <LSection find="Network" name={t("settingsInline.isolatedVms.network")}>
           <LRows>
             <LChoice
-              name="Network access"
-              help="Local network means your other devices at home or work, and what this machine shares with them. Anything private to this machine is always blocked."
+              find="Network access" name={t("settings.isolatedVms.networkAccess")}
+              help={t("settings.isolatedVms.localNetworkMeansOtherDevices")}
               value={netNow()}
               options={netChoices()}
-              refused="Not changed"
+              refused={t("settingsInline.form.notChanged")}
               onChange={(x) => setNet({ on: true, lan: x === "lan" })}
             />
             <Show when={net().on && (!!connectionOf(vms().ws()).tsFound || net().tailnet)}>
-              <LSwitch name="Tailscale network" checked={net().tailnet} refused="Not changed" onChange={(want) => setNet({ tailnet: want })} />
+              <LSwitch find="Tailscale network" name={t("settings.isolatedVms.tailscaleNetwork")} checked={net().tailnet} refused={t("settingsInline.form.notChanged")} onChange={(want) => setNet({ tailnet: want })} />
             </Show>
           </LRows>
           <Show when={!net().on}>
             <p class="us-none fault" role="alert">
-              {iso("Runs in these VMs fail without internet access.")}
+              {iso(t("settings.isolatedVms.runsTheseVmsFailWithout"))}
             </p>
           </Show>
         </LSection>
@@ -513,20 +518,20 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
       {/* Who may use them apart from the machine (`reach.set` on `node_vm`): as the machine, until set apart. */}
       <Show when={!cannot() || !!n().vm_reach}>
         <LReachSection
-          section="Who can use these VMs"
+          section={t("settings.isolatedVms.whoCanUseTheseVms")}
           target={{ kind: "node_vm", node: props.id }}
           row={{ reach: (ownReach() ?? machineReach()) as unknown as Row, rev: Number(n().rev ?? 0) } as Row}
-          name={`Isolated VM on ${name()}`}
-          inherit={{ inheriting: !n().vm_reach, from: machineReach(), same: "Same as this machine", said: usedByWords(machineReach(), names), label: "Access" }}
+          name={t("settings.isolatedVms.isolatedVm", { name: name() })}
+          inherit={{ inheriting: !n().vm_reach, from: machineReach(), same: t("settings.isolatedVms.sameMachine"), said: usedByWords(machineReach(), names), label: t("settingsInline.detailParts.access") }}
           data={{ "data-vm-reach": props.id }}
         />
       </Show>
       <ActiveVms machines={[n()]} id={props.id} />
       <Confirm
         open={asking()}
-        title={`Turn off Isolated VMs on ${name()}?`}
-        lead={`These VMs stop now. Threads and project files stay. Tools and files only in the VMs are removed.${isDefault() ? ` ${RUNS_FAIL}` : ""}`}
-        ok="Turn off"
+        title={t("settings.isolatedVms.turnOffIsolatedVms", { name: name() })}
+        lead={t("settings.isolatedVms.theseVmsStopNowThreads", { v: isDefault() ? ` ${RUNS_FAIL()}` : "" })}
+        ok={t("settings.places.turnOff2")}
         strong
         busy={off.busy()}
         why={off.why()}
@@ -543,7 +548,7 @@ function MachineVms(props: { id: string; alone: boolean }): JSX.Element {
             )}
           </For>
           <Show when={stops().length > 4}>
-            <li class="q">{stops().length - 4} more</li>
+            <li class="q">{t("settings.settings.more", { n: stops().length - 4 })}</li>
           </Show>
         </ul>
       </Confirm>
@@ -560,28 +565,28 @@ function Overview(props: { go: GoTo }): JSX.Element {
   const choices = () => {
     const offered = vms().machines().filter((n) => canRun(n) || vmDefault() === `vm:${str(n.id)}`).map((n) => ({ value: `vm:${str(n.id)}`, name: vms().nameOf(n) }));
     // Set to a machine since removed: kept, so it can be moved.
-    if (vmDefault() && !offered.some((o) => o.value === vmDefault())) offered.push({ value: vmDefault(), name: def.label() || "Removed machine" });
+    if (vmDefault() && !offered.some((o) => o.value === vmDefault())) offered.push({ value: vmDefault(), name: def.label() || t("settings.isolatedVms.removedMachine") });
     return offered;
   };
   return (
-    <LPage lead={LEAD}>
+    <LPage lead={LEAD()}>
       <Show when={choices().length}>
         <div class="us-sec">
-          <LRows label="Isolated VMs">
-            <LChoice name={DEFAULT_NAME} help={DEFAULT_HELP} line={vmDefault() ? undefined : def.elsewhere()} value={vmDefault()} options={[{ value: "", name: "Off" }, ...choices()]} refused="Not changed" onChange={(x) => def.set(x || null)} />
+          <LRows label={t("settings.isolatedVms.isolatedVms")}>
+            <LChoice find={DEFAULT_NAME} name={said(DEFAULT_NAME)} help={DEFAULT_HELP()} line={vmDefault() ? undefined : def.elsewhere()} value={vmDefault()} options={[{ value: "", name: t("settingsInline.advancedWords.off") }, ...choices()]} refused={t("settingsInline.form.notChanged")} onChange={(x) => def.set(x || null)} />
           </LRows>
         </div>
       </Show>
-      <LSection name="Machines">
+      <LSection find="Machines" name={t("settingsInline.updates.machines3")}>
         <LRows>
           <For each={vms().machines()} keyed={(n) => str(n.id)}>
             {(n) => {
-              const facts = (): StandToken[] => (vms().online(n()) ? factsOf(n()) : [{ text: "Offline" }, ...factsOf(n()).filter((t) => t.text === RUNS_FAIL_SAID)]);
+              const facts = (): StandToken[] => (vms().online(n()) ? factsOf(n()) : [{ text: t("settings.deviceConnections.offline") }, ...factsOf(n()).filter((t) => t.text === RUNS_FAIL_SAID())]);
               return (
                 <LRow
                   name={vms().nameOf(n())}
                   value={facts().length ? <VmFacts said tokens={facts()} /> : undefined}
-                  label={[vms().nameOf(n()), ...facts().map((t) => t.text)].join(", ")}
+                  label={[vms().nameOf(n()), ...facts().map((t) => t.text)].join(factComma())}
                   data={{ "data-machine": str(n().id) }}
                   detailKey={`vm:${str(n().id)}`}
                   onOpen={() => props.go(AREA, [str(n().id)])}
@@ -612,8 +617,8 @@ export function IsolatedVmsArea(props: AreaProps): JSX.Element {
             <Show
               when={vms().machines().length}
               fallback={
-                <LPage lead={LEAD}>
-                  <LEmpty text="No machines yet" action={{ label: "Add machine", onPress: () => props.go("places", ["add"]) }} />
+                <LPage lead={LEAD()}>
+                  <LEmpty text={t("settings.places.noMachinesYet")} action={{ label: t("settings.places.addMachine"), onPress: () => props.go("places", ["add"]) }} />
                 </LPage>
               }
             >
@@ -637,7 +642,7 @@ const waiting = (): string[] => {
   if (!d.loaded() || !d.settled()) return [];
   return d.machines().flatMap((n) => {
     const s = d.standOf(n);
-    return s.state === "over" && d.online(n) ? [OVER_SAID] : s.runsFail ? [RUNS_FAIL_SAID] : [];
+    return s.state === "over" && d.online(n) ? [OVER_SAID()] : s.runsFail ? [RUNS_FAIL_SAID()] : [];
   });
 };
 
@@ -645,13 +650,13 @@ function says(): string {
   const d = vms();
   if (!d.loaded()) return "";
   const all = d.machines();
-  if (!all.length) return "No machines yet";
+  if (!all.length) return t("settings.places.noMachinesYet");
   if (!d.settled()) return "";
   const w = waiting();
-  if (w.length > 1) return `${w.length} need attention`;
+  if (w.length > 1) return t("settings.isolatedVms.needAttention", { n: w.length });
   if (w.length) return w[0]!;
-  if (all.length > 1) return `${all.filter((n) => d.online(n) && d.standOf(n).state === "on").length} of ${all.length} on`;
-  return d.online(all[0]!) ? d.standOf(all[0]!).tokens.map((t) => t.text).join(", ") : "Offline";
+  if (all.length > 1) return t("settings.isolatedVms.ofOn", { n: all.filter((n) => d.online(n) && d.standOf(n).state === "on").length, n2: all.length });
+  return d.online(all[0]!) ? d.standOf(all[0]!).tokens.map((t) => t.text).join(factComma()) : t("settings.deviceConnections.offline");
 }
 
 /** A machine's rows, as search finds them. */
@@ -677,9 +682,9 @@ function machineFinds(): Array<{ name: string; words: string; path: string[] }> 
 export const isolatedVmsArea: AreaDef = {
   Area: (p) => <IsolatedVmsArea path={p.path} go={p.go} />,
   title: (path) => {
-    if (!path.length) return "Isolated VMs";
-    if (path.length > 1) return "Not found";
-    return titleOf(vms().machines(), vms().loaded(), path[0]!, "Isolated VMs", (n) => vms().nameOf(n as Row));
+    if (!path.length) return t("settings.isolatedVms.isolatedVms");
+    if (path.length > 1) return notFound();
+    return titleOf(vms().machines(), vms().loaded(), path[0]!, t("settings.isolatedVms.isolatedVms"), (n) => vms().nameOf(n as Row));
   },
   index: () => [
     { name: "Isolated VMs", words: "isolated vm virtual machine sandbox safe turn on off", path: [] },

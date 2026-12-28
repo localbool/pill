@@ -13,11 +13,12 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 import { pairPrecondition } from "./integrations-stand-in.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const DIR = "settings/integrations";
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 const stub = new Proxy(function () {}, {
   get: (_, k) => (k === Symbol.iterator ? function* () { yield stub; yield stub; } : k === Symbol.toPrimitive ? () => "" : stub),
@@ -58,7 +59,7 @@ const L = await load(`${DIR}/lateAnswer`, {
   "solid-js": "const createRoot = (f) => f(() => {}), onCleanup = (f) => void globalThis.__ybuKit.cleanups.push(f);",
   "../../kit": "const toast = (t) => void globalThis.__ybuKit.up.push(t), dismissToast = (id) => void globalThis.__ybuKit.down.push(id), onAddressChange = (f) => void globalThis.__ybuKit.moves.push(f);",
 });
-const BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./Detail": D, "./lateAnswer": L, "../../shell/refusals": await load("shell/refusals") });
+const BD = await loadTsx(`${DIR}/BrowserDetail`, { "./catalog": C, "./Detail": D, "./lateAnswer": L, "../listWords": await load("settings/listWords"), "./sentence": await load(`${DIR}/sentence`), "../../shell/refusals": await load("shell/refusals") });
 
 const P = await loadTsx(`${DIR}/Profile`, { "./catalog": C });
 
@@ -667,9 +668,9 @@ test("Disconnect before the press says what it will do, and always names somethi
 });
 
 test("Your Browser with none paired yet is \"Other browsers\" on its Runs on, small inside a sentence", () => {
-  assert.match(source(`${DIR}/BrowserDetail.tsx`), /as=\{browsersSay\(\[s\(\)\]\) \|\| OTHER_BROWSERS\}/);
+  assert.match(source(`${DIR}/BrowserDetail.tsx`), /as=\{browsersSay\(\[s\(\)\]\) \|\| OTHER_BROWSERS\(\)\}/);
   assert.match(source(`${DIR}/Detail.tsx`), /title=\{`Let other machines use \$\{browsersIn\(props\.as\)\}\?`\}/);
-  assert.deepEqual([C.OTHER_BROWSERS, C.browsersIn(C.OTHER_BROWSERS), C.browsersIn("Chrome and Brave")], ["Other browsers", "other browsers", "Chrome and Brave"]);
+  assert.deepEqual([C.OTHER_BROWSERS(), C.browsersIn(C.OTHER_BROWSERS()), C.browsersIn("Chrome and Brave")], ["Other browsers", "other browsers", "Chrome and Brave"]);
 });
 
 test("Dia's consent says what its manifest does: change one, and the other is read again", async () => {

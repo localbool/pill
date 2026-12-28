@@ -11,6 +11,9 @@ import { dismissToast, toast } from "../kit/Toast";
 import { str } from "../ui";
 import { limitWords, presses } from "./steady";
 import type { Move } from "./steady";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 import "../design/add-models.css";
 
 /** How long a write may be out before its row says so. */
@@ -91,7 +94,7 @@ export function createModelSwitches(of: SwitchesOf) {
         const a = await send(c.name, c.args).answer;
         if (a.ok) return { ok: true, rev: (a as { output?: { kind?: unknown } }).output?.kind === "skipped" ? 0 : Number((a as { rev?: unknown }).rev ?? 0) || 0 };
         const reason = str((a as { reason?: unknown }).reason);
-        return { ok: false, why: limitWords(reason) || plainWords(reason, "Not changed") };
+        return { ok: false, why: limitWords(reason) || plainWords(reason, t("settingsInline.form.notChanged")) };
       },
       change: (key, move) => {
         if (scope !== here) return;
@@ -109,7 +112,7 @@ export function createModelSwitches(of: SwitchesOf) {
       fault: (key, why, on) => {
         if (scope.over()) return;
         if (scope === here) put(setFaults, key, why || null);
-        if (why && (scope !== here || !inSight(key))) said.push(toast({ text: `${scope.pressed.get(key)!.named} not turned ${on ? "on" : "off"}`, tone: "fault" }));
+        if (why && (scope !== here || !inSight(key))) said.push(toast({ text: t(on ? "settings.modelSwitches.notTurnedOn" : "settings.modelSwitches.notTurnedOff", { named: scope.pressed.get(key)!.named }), tone: "fault" }));
       },
     });
     const scope: Scope = { of: name, lane, pressed: new Map(), over: () => from !== hub };
@@ -156,7 +159,7 @@ export function SwitchSays(props: { of: ModelSwitches; model: string; id: string
     <>
       <Show when={props.of.saving(props.model)}>
         <span class="ms-saving" role="status">
-          Saving
+          {t("settingsInline.sandboxes.saving")}
         </span>
       </Show>
       <Show when={props.of.why(props.model)}>

@@ -24,9 +24,13 @@ import { Sheet } from "../kit/Sheet";
 import { Btn } from "../kit/Button";
 import { plainWords } from "../shell/refusals";
 import { useModel } from "../model";
-import { NO_LINE, lineUp, refreshVault, useNow, vaultSourcesOf } from "./vaultParts";
+import { noLine, lineUp, refreshVault, useNow, vaultSourcesOf } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
 import { EntryMark, ManagerMark } from "./vaultMarks";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { nameComma } from "./commas";
 
 /** One version's metadata as the sheet compares it; `known`: the hub told what it says, not its time alone. */
 interface Side {
@@ -72,7 +76,7 @@ function SideCard(props: { title: string; lead: JSX.Element; side: Side; other: 
   const sameUser = () => props.side.username === props.other.username;
   const sameSites = () => same(props.side.addresses, props.other.addresses);
   // Two that differ only past the host (a path, a port) are told apart by the whole address.
-  const sites = () => (both() && !sameSites() && same([...props.side.sites].sort(), [...props.other.sites].sort()) ? props.side.addresses : props.side.sites).join(", ");
+  const sites = () => (both() && !sameSites() && same([...props.side.sites].sort(), [...props.other.sites].sort()) ? props.side.addresses : props.side.sites).join(nameComma());
   return (
     <section class="vt-cf-side" aria-label={props.title}>
       <h3 class="vt-cf-h">
@@ -84,7 +88,7 @@ function SideCard(props: { title: string; lead: JSX.Element; side: Side; other: 
         fallback={
           <div class="vt-cf-none">
             <Show when={props.side.gone}>
-              <p class="fault">No longer in source</p>
+              <p class="fault">{t("settings.vaultConflictSheet.noLongerSource")}</p>
             </Show>
             <p>{props.empty}</p>
           </div>
@@ -93,17 +97,17 @@ function SideCard(props: { title: string; lead: JSX.Element; side: Side; other: 
         <dl class="vt-cf-kv">
           <Show when={both() && props.side.label !== props.other.label}>
             <div data-diff="">
-              <dt>Name</dt>
-              <dd>{props.side.label || "None"}</dd>
+              <dt>{t("settingsInline.devices.name")}</dt>
+              <dd>{props.side.label || t("settingsInline.projectPage.none")}</dd>
             </div>
           </Show>
           <div data-diff={both() && !sameUser() ? "" : undefined} data-same={both() && sameUser() ? "" : undefined}>
-            <dt>Username</dt>
-            <dd>{props.side.username || "None"}</dd>
+            <dt>{t("settings.vaultEntry.username")}</dt>
+            <dd>{props.side.username || t("settingsInline.projectPage.none")}</dd>
           </div>
           <div data-diff={both() && !sameSites() ? "" : undefined} data-same={both() && sameSites() ? "" : undefined}>
-            <dt>Websites</dt>
-            <dd>{sites() || "None"}</dd>
+            <dt>{t("settings.vaultEntry.websites")}</dt>
+            <dd>{sites() || t("settingsInline.projectPage.none")}</dd>
           </div>
         </dl>
       </Show>
@@ -120,7 +124,7 @@ export function VaultConflictSheet(props: { entry: VaultEntry | null; onClose: (
   const now = useNow();
   const source = () => (props.entry?.source_id ? (vaultSourcesOf(m.workspace()).find((x) => x.id === props.entry!.source_id) ?? null) : null);
   const canPush = () => !!props.entry && conflictPushes(source(), props.entry);
-  const manager = () => (props.entry?.provider ? PROVIDER_INFO[props.entry.provider].name : "Password manager");
+  const manager = () => (props.entry?.provider ? PROVIDER_INFO[props.entry.provider].name : t("settings.vaultList.passwordManager"));
   const local = createMemo((): Side | null => {
     const e = props.entry;
     if (!e) return null;
@@ -139,11 +143,11 @@ export function VaultConflictSheet(props: { entry: VaultEntry | null; onClose: (
   const resolve = async (resolution: "keep_upstream" | "push_local") => {
     const e = props.entry;
     if (!e || busy()) return;
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const mine = session;
     setBusy(resolution);
     setWhy("");
-    let no = "Not resolved";
+    let no = t("settings.vaultConflictSheet.notResolved");
     try {
       const a = await vaultSend("vault.conflict_resolve", { name: e.name, resolution }).answer;
       if (a.ok) {
@@ -160,7 +164,7 @@ export function VaultConflictSheet(props: { entry: VaultEntry | null; onClose: (
     setWhy(no);
   };
   return (
-    <Sheet open={!!props.entry} title="Resolve conflict" onClose={close} wide class="vt-cf">
+    <Sheet open={!!props.entry} title={t("settings.vaultConflictSheet.resolveConflict")} onClose={close} wide class="vt-cf">
       <Show when={props.entry}>
         {(e) => (
           <div class="vt-cf-b" data-conflict={e().name}>
@@ -168,15 +172,15 @@ export function VaultConflictSheet(props: { entry: VaultEntry | null; onClose: (
               <EntryMark entry={e()} size={36} />
               <span class="vt-whose-n">{entryTitle(e())}</span>
               <Show when={e().synced_at}>
-                <span class="vt-whose-s num">{`Last in sync ${lastSyncWords(e().synced_at, now()).toLowerCase()}`}</span>
+                <span class="vt-whose-s num">{t("settings.vaultConflictSheet.lastSync", { lastSyncWords: lastSyncWords(e().synced_at, now()).toLowerCase() })}</span>
               </Show>
             </p>
             <Show when={readAlike(local()!, upstream()!)}>
-              <p class="vt-cf-alike">Password, code or notes differ</p>
+              <p class="vt-cf-alike">{t("settings.vaultConflictSheet.passwordCodeNotesDiffer")}</p>
             </Show>
             <div class="vt-cf-grid">
               <SideCard
-                title="Pill Vault"
+                title={t("settings.vaultConflictSheet.pillVault")}
                 lead={
                   <span class="um-int-ic vt-mk" data-size="28" aria-hidden="true">
                     <Ic i="i-lock" class="u-ic" />
@@ -185,9 +189,9 @@ export function VaultConflictSheet(props: { entry: VaultEntry | null; onClose: (
                 side={local()!}
                 other={upstream()!}
               >
-                <Show when={canPush()} fallback={<span class="vt-cf-no">{!sourceWritesBack(source()) ? "Pull only" : upstream()!.gone && source() && !remakes(source()!, e()) ? `${manager()} can't take its code key` : `Edits stay in ${manager()}`}</span>}>
+                <Show when={canPush()} fallback={<span class="vt-cf-no">{!sourceWritesBack(source()) ? t("settings.vaultSources.pullOnly") : upstream()!.gone && source() && !remakes(source()!, e()) ? t("settings.vaultConflictSheet.cantTakeCodeKey", { manager: manager() }) : t("settings.vaultConflictSheet.editsStay", { manager: manager() })}</span>}>
                   <Btn wide aria-busy={busy() === "push_local" ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void resolve("push_local")}>
-                    {busy() === "push_local" ? "Pushing" : "Push Pill version"}
+                    {busy() === "push_local" ? t("settings.vaultConflictSheet.pushing") : t("settings.vaultConflictSheet.pushPillVersion")}
                   </Btn>
                 </Show>
               </SideCard>
@@ -196,10 +200,10 @@ export function VaultConflictSheet(props: { entry: VaultEntry | null; onClose: (
                 lead={<Show when={e().provider}>{(p) => <ManagerMark provider={p()} size={28} />}</Show>}
                 side={upstream()!}
                 other={local()!}
-                empty={upstream()!.gone ? "Deleted there, or outside what this source syncs." : `Open ${manager()} to see its version.`}
+                empty={upstream()!.gone ? t("settings.vaultConflictSheet.deletedThereOutsideWhatSource") : t("settings.vaultConflictSheet.openSeeVersion", { manager: manager() })}
               >
                 <Btn wide kind={upstream()!.gone ? "danger" : canPush() ? "" : "pri"} aria-busy={busy() === "keep_upstream" ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void resolve("keep_upstream")}>
-                  {busy() === "keep_upstream" ? "Keeping" : upstream()!.gone ? "Remove from Pill" : `Keep ${manager()} version`}
+                  {busy() === "keep_upstream" ? t("settings.vaultConflictSheet.keeping") : upstream()!.gone ? t("settings.vaultConflictSheet.removePill") : t("settings.vaultConflictSheet.keepVersion", { manager: manager() })}
                 </Btn>
               </SideCard>
             </div>

@@ -15,11 +15,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
-import { asEnglish } from "./i18n-english.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
 const DIR = "settings/integrations";
-const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 
 /** Anything: callable, any property, iterable. */
 const stub = new Proxy(function () {}, {
@@ -112,7 +112,7 @@ test("Last error says a server not reached or a certificate not verified, never 
     assert.ok(got.details.length > line.length, `the whole under Details: ${said}`);
   }
   // Any other failure with nothing plain in it: the fallback, as before.
-  for (const said of ['its test failed: {"message":"Bad credentials"}', "pill_node::integrations::probe failed", 'its test failed: {"code":401,"message":"connection refused"}']) assert.equal(row(said).line, C.HEALTH_ERROR_FALLBACK, said);
+  for (const said of ['its test failed: {"message":"Bad credentials"}', "pill_node::integrations::probe failed", 'its test failed: {"code":401,"message":"connection refused"}']) assert.equal(row(said).line, C.HEALTH_ERROR_FALLBACK(), said);
   assert.equal(F.saysNoMore(`Error executing tool get_current_user: ${dojo}`, dojo), true);
   assert.equal(F.saysNoMore(`Error executing tool get_current_user: ${dojo}`, "Could not reach DefectDojo"), false);
 });
@@ -312,7 +312,7 @@ test("a check that failed on its JSON is never said in the check's own terms: th
     const sheet = F.failureCopy(said, "Cloudflare did not accept the token.").summary;
     if (!plain) assert.equal(sheet, "Cloudflare did not accept the token.", said);
     const row = C.healthError({ last_health_error: said });
-    if (!plain) assert.equal(row, C.HEALTH_ERROR_FALLBACK, said);
+    if (!plain) assert.equal(row, C.HEALTH_ERROR_FALLBACK(), said);
     for (const line of [sheet, row]) assert.doesNotMatch(line, /JSON|tokenValid|authenticated|`/, said);
   }
 });
@@ -548,7 +548,7 @@ test("GitLab's browser way signs in with a device code, and the code's wait is s
   assert.equal(browser.oauth?.device_url, "https://{host}/oauth/authorize_device");
   const KINDS = source(`${DIR}/SetupKinds.tsx`);
   const device = KINDS.slice(KINDS.indexOf("function DeviceKind"), KINDS.indexOf("// ---", KINDS.indexOf("function DeviceKind")));
-  assert.match(device, /<div class="um-int-code-wait">\s*<Show when=\{working\(x\) && !paste\.sent\(\)\}>\s*<Wait>\{`Waiting for \$\{who\}\.`\}<\/Wait>\s*<\/Show>\s*\{lasts\(\)\}\s*<\/div>/, "whom it waits on, then how long it lasts, right under the address");
+  assert.match(device, /<div class="um-int-code-wait">\s*<Show when=\{working\(x\) && !paste\.sent\(\)\}>\s*<Wait>Waiting for \{who\}\.<\/Wait>\s*<\/Show>\s*\{lasts\(\)\}\s*<\/div>/, "whom it waits on, then how long it lasts, right under the address");
   // Never at the foot, nor under the code on a phone, as well: a link with no code keeps those.
   assert.match(device, /status: \(\) => \(working\(x\) && ready\(\) && !found\(\)\.code && !paste\.sent\(\) && !phone\(\) \? <span class="um-int-foot-status">\{waiting\("Waiting…"\)\}<\/span> : null\)/);
   assert.match(device, /<Show when=\{phone\(\) && !found\(\)\.code && !paste\.sent\(\)\}>\s*<p class="um-int-qr-wait">\{waiting\(\)\}<\/p>/);

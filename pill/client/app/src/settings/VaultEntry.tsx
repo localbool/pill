@@ -32,7 +32,7 @@ import { toast } from "../kit/Toast";
 import { LEmpty, LPage } from "./DetailParts";
 import type { GoTo } from "./Settings";
 import { plainWords } from "../shell/refusals";
-import { CardChip, Fact, HubAway, NO_LINE, agentWritesOn, lineUp, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
+import { CardChip, Fact, HubAway, noLine, agentWritesOn, lineUp, refreshVault, syncStateBad, syncStateWords, useLineAway, useNow, useSourcesIn, vaultEntries, vaultSourcesOf, vaultSyncEnabled } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
 import { EntryMark, ManagerGlyph } from "./vaultMarks";
 import { FieldWhy } from "./vaultForm";
@@ -42,6 +42,11 @@ import { CopyBtn, VaultItem } from "./vaultItem";
 import { AccessSection, hasGrants } from "./VaultAccess";
 import { AuthorFacts, HistorySection, ScopeSection } from "./VaultAuthor";
 import { VaultConflictSheet } from "./VaultConflictSheet";
+import { notFound } from "./shared";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { nameComma } from "./commas";
 
 /**
  * Edit password: a login's username, password and websites, and a new one-time code key where it has one (left blank,
@@ -86,21 +91,21 @@ function EditLoginSheet(props: { entry: VaultEntry | null; /** Its manager takes
     }
     setProblems({});
     // Never held to be sent later: what was typed stays, and nothing goes out.
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const mine = session;
     setBusy(true);
-    let no = "Not saved";
+    let no = t("settingsInline.settings.notSaved");
     try {
       const a = await vaultSend("secret.save", { name: e.name, kind: "password", ...(e.label ? { label: e.label } : {}), value: built.value, replace: true }).answer;
       if (a.ok) {
         void refreshVault(true);
-        toast({ text: e.source_id ? `Sending to ${e.provider ? PROVIDER_INFO[e.provider].name : "your password manager"}` : `${entryTitle(e)} saved` });
+        toast({ text: e.source_id ? t("settings.vaultEntry.sending", { name: e.provider ? PROVIDER_INFO[e.provider].name : t("settings.vaultEntry.passwordManager") }) : t("settings.vaultEntry.saved", { entryTitle: entryTitle(e) }) });
         if (mine === session) close();
         return;
       }
       no = plainWords(str((a as { reason?: unknown }).reason), no) || no;
     } catch {
-      no = "Not sent. Enter it again.";
+      no = t("settings.vaultEntry.notSentEnterAgain");
     }
     if (mine !== session) return;
     wipe();
@@ -112,15 +117,15 @@ function EditLoginSheet(props: { entry: VaultEntry | null; /** Its manager takes
   return (
     <Sheet
       open={!!props.entry}
-      title="Edit login"
+      title={t("settings.vaultEntry.editLogin")}
       onClose={close}
       class="vt-add vt-edit"
       initialFocus={props.passwordOnly ? ".vt-edit textarea" : ".vt-edit #vt-ed-user"}
       foot={
         <>
-          <Btn onClick={close}>Cancel</Btn>
+          <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
           <Btn kind="pri" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void save()}>
-            {busy() ? "Saving" : "Save"}
+            {busy() ? t("settingsInline.sandboxes.saving") : t("settingsInline.settings.save")}
           </Btn>
         </>
       }
@@ -131,26 +136,26 @@ function EditLoginSheet(props: { entry: VaultEntry | null; /** Its manager takes
             <p class="vt-whose">
               <EntryMark entry={props.entry!} size={28} />
               <span class="vt-whose-n">{entryTitle(props.entry!)}</span>
-              <span class="vt-whose-s">{`Saved to ${PROVIDER_INFO[p()].name} too`}</span>
+              <span class="vt-whose-s">{t("settings.vaultEntry.savedToo", { name: PROVIDER_INFO[p()].name })}</span>
             </p>
           )}
         </Show>
         <Show when={!props.passwordOnly}>
           <div class="u-field vf-f" data-state={problems().username ? "error" : undefined}>
-            <label for="vt-ed-user">Username</label>
+            <label for="vt-ed-user">{t("settings.vaultEntry.username")}</label>
             <div class="vf-box">
               <input id="vt-ed-user" ref={(el) => (user = el)} class="u-input vf-in" value={str(meta().username)} maxlength={512} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" readonly={busy()} data-1p-ignore="true" data-lpignore="true" data-bwignore="true" />
             </div>
           </div>
         </Show>
         <div class="u-field vf-f vt-wz-sealed" data-key="password" data-state={problems().password ? "error" : undefined}>
-          <span class="vt-wz-l">New password</span>
-          <SealedSecretField name="New password" id="vt-ed-pw" placeholder="Paste or type it" busy={busy()} handleRef={(h) => (pw = h)} onMetaChange={() => setProblems((x) => ({ ...x, password: "" }))} />
+          <span class="vt-wz-l">{t("settings.vaultEntry.newPassword")}</span>
+          <SealedSecretField name={t("settings.vaultEntry.newPassword")} id="vt-ed-pw" placeholder={t("settings.vaultEntry.pasteType")} busy={busy()} handleRef={(h) => (pw = h)} onMetaChange={() => setProblems((x) => ({ ...x, password: "" }))} />
           <FieldWhy id="vt-ed-pw-h" why={problems().password} />
         </div>
         <Show when={!props.passwordOnly}>
           <div class="u-field vf-f" data-state={problems().urls ? "error" : undefined}>
-            <label for="vt-ed-urls">Websites</label>
+            <label for="vt-ed-urls">{t("settings.vaultEntry.websites")}</label>
             <textarea id="vt-ed-urls" ref={(el) => (urls = el)} class="u-input vf-in vt-urls" data-u-plain="" rows={3} value={kept().join("\n")} autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" readonly={busy()} placeholder="github.com" aria-describedby="vt-ed-urls-h" />
             <FieldWhy id="vt-ed-urls-h" why={problems().urls} />
           </div>
@@ -158,10 +163,10 @@ function EditLoginSheet(props: { entry: VaultEntry | null; /** Its manager takes
         <Show when={hasCode() && !props.passwordOnly}>
           <div class="u-field vf-f vt-wz-sealed" data-key="totp" data-state={problems().totp ? "error" : undefined}>
             <span class="vt-wz-l">
-              Replace code key
-              <span class="vf-opt">Optional</span>
+              {t("settings.vaultEntry.replaceCodeKey")}
+              <span class="vf-opt">{t("settings.places.optional")}</span>
             </span>
-            <SealedSecretField name="Replace code key" id="vt-ed-totp" placeholder="Leave blank to keep current" busy={busy()} handleRef={(h) => (code = h)} onMetaChange={() => setProblems((x) => ({ ...x, totp: "" }))} />
+            <SealedSecretField name={t("settings.vaultEntry.replaceCodeKey")} id="vt-ed-totp" placeholder={t("settings.vaultEntry.leaveBlankKeepCurrent")} busy={busy()} handleRef={(h) => (code = h)} onMetaChange={() => setProblems((x) => ({ ...x, totp: "" }))} />
             <FieldWhy id="vt-ed-totp-h" why={problems().totp} />
           </div>
         </Show>
@@ -206,24 +211,24 @@ function ReplaceSheet(props: { entry: VaultEntry | null; onClose: () => void }):
     if (!e || busy()) return;
     const built = buildPayload(e.kind, fields?.read() ?? {}, customFields(e));
     if (!built.ok) return void fields?.show(built.problems);
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const mine = session;
     setBusy(true);
     setWhy("");
-    let no = "Not saved";
+    let no = t("settingsInline.settings.notSaved");
     try {
       const a = await vaultSend("secret.save", { name: e.name, kind: e.kind, ...(e.label ? { label: e.label } : {}), value: payloadText(built.payload), replace: true }).answer;
       if (a.ok) {
         void refreshVault(true);
-        toast({ text: `${entryTitle(e)} replaced` });
+        toast({ text: t("settings.vaultEntry.replaced", { entryTitle: entryTitle(e) }) });
         if (mine === session) close();
         return;
       }
       no = plainWords(str((a as { reason?: unknown }).reason), no) || no;
     } catch {
-      no = "Not sent. Enter it again.";
+      no = t("settings.vaultEntry.notSentEnterAgain");
     }
-    if (mine !== session) return void toast({ text: `${entryTitle(e)} not replaced`, tone: "fault" });
+    if (mine !== session) return void toast({ text: t("settings.vaultEntry.notReplaced", { entryTitle: entryTitle(e) }), tone: "fault" });
     fields?.wipe();
     setBusy(false);
     setWhy(no);
@@ -231,15 +236,15 @@ function ReplaceSheet(props: { entry: VaultEntry | null; onClose: () => void }):
   return (
     <Sheet
       open={!!props.entry}
-      title="Replace value"
+      title={t("settings.vaultEntry.replaceValue")}
       onClose={close}
       class="vt-add vt-replace"
       initialFocus=".vt-replace .vf-in"
       foot={
         <>
-          <Btn onClick={close}>Cancel</Btn>
+          <Btn onClick={close}>{t("settingsInline.form.cancel")}</Btn>
           <Btn kind="pri" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void save()}>
-            {busy() ? "Replacing" : "Replace"}
+            {busy() ? t("settings.skills.replacing") : t("settings.desktopIntegrationSection.replace")}
           </Btn>
         </>
       }
@@ -269,7 +274,7 @@ function Sealed(): JSX.Element {
   return (
     <span class="vt-sealed">
       <Ic i="i-lock" class="u-ic" />
-      Sealed
+      {t("settings.skills.sealed")}
     </span>
   );
 }
@@ -328,12 +333,12 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
   };
   const del = async () => {
     const e = entry();
-    if (!lineUp()) return void setDelWhy(NO_LINE);
+    if (!lineUp()) return void setDelWhy(noLine());
     const called = entryTitle(e);
     let mine = session;
     setDelBusy(true);
     setDelWhy("");
-    let no = "Not deleted";
+    let no = t("settings.skills.notDeleted");
     try {
       const a = await vaultSend("secret.delete", { name: e.name }).answer;
       if (a.ok) {
@@ -344,14 +349,14 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
           // Gone from the list only once that is read again; the address goes first, so it is never one that is not found.
           props.go("vault", [], { replace: !phone() });
           await read;
-        } else toast({ text: `${called} deleted` });
+        } else toast({ text: t("settings.vaultEntry.deleted", { called }) });
         return;
       }
       no = plainWords(str((a as { reason?: unknown }).reason), no) || no;
     } catch {
       /* said below */
     }
-    if (mine !== session) return void toast({ text: `${called} not deleted`, tone: "fault" });
+    if (mine !== session) return void toast({ text: t("settings.vaultEntry.notDeleted", { called }), tone: "fault" });
     setDelBusy(false);
     setDelWhy(no);
   };
@@ -363,16 +368,16 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
   const main = () => (phone() ? kind() : entryTitle(entry()));
   const noun = () => (isCard() ? "card" : isLogin() ? "login" : "secret");
   const more = (): MenuLine[] => [
-    ...(source() ? [{ value: "source", label: `Open ${source()!.label}`, icon: "i-loop" }] : []),
+    ...(source() ? [{ value: "source", label: t("settingsInline.vaultEntry.open", { label: source()!.label }), icon: "i-loop" }] : []),
     ...(source() && deletable() ? (["-"] as const) : []),
-    ...(deletable() ? [{ value: "delete", label: `Delete ${noun()}`, icon: "i-trash", danger: true }] : []),
+    ...(deletable() ? [{ value: "delete", label: t("settings.vaultEntry.delete", { noun: noun() }), icon: "i-trash", danger: true }] : []),
   ];
   const act = (v: string) => (v === "delete" ? setSheet("delete") : props.go("vault", ["sources", source()!.id]));
   /** The press beside what is sealed: a new one in its place. */
   const change = () => (
     <Show when={editable()}>
       <Btn class="vt-edit-b" onClick={() => setChanging(entry())}>
-        {isLogin() ? "Edit" : "Replace"}
+        {isLogin() ? t("settings.auth.edit") : t("settings.desktopIntegrationSection.replace")}
       </Btn>
     </Show>
   );
@@ -388,91 +393,91 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
         </div>
         <div class="vt-head-a">
           <Show when={more().length}>
-            <Menu label={`More for ${entryTitle(entry())}`} triggerClass="u-ib vt-more-b" trigger={<Ic i="i-more" class="u-ic" />} items={more()} onSelect={act} align="end" />
+            <Menu label={t("settings.vaultEntry.more", { entryTitle: entryTitle(entry()) })} triggerClass="u-ib vt-more-b" trigger={<Ic i="i-more" class="u-ic" />} items={more()} onSelect={act} align="end" />
           </Show>
           {props.tools}
         </div>
       </header>
 
       <Show when={conflict()}>
-        <section class="vt-strip" data-vault="conflict" aria-label="Conflict">
+        <section class="vt-strip" data-vault="conflict" aria-label={t("settings.vaultEntry.conflict")}>
           <span class="vt-strip-t">
-            <span class="vt-strip-n fault">Conflict</span>
-            <span class="vt-strip-s">{`Pill and ${source()?.label ?? "its source"} differ`}</span>
+            <span class="vt-strip-n fault">{t("settings.vaultEntry.conflict")}</span>
+            <span class="vt-strip-s">{t("settings.vaultEntry.pillDiffer", { label: source()?.label ?? t("settings.vaultEntry.source") })}</span>
           </span>
           <Btn kind="pri" class="vt-strip-b vt-resolve" onClick={() => setSheet("resolve")}>
-            Resolve
+            {t("settings.vaultSources.resolve2")}
           </Btn>
         </section>
       </Show>
 
       <dl class="vt-facts" data-vault="facts">
-        <Fact name="Agents ask for" end={<CopyBtn text={entry().name} label={`Copy ${entry().name}`} />}>
+        <Fact name={t("settings.vaultList.agentsAsk")} end={<CopyBtn text={entry().name} label={t("settings.licenses.copy", { name: entry().name })} />}>
           <code class="vt-nm">{entry().name}</code>
         </Fact>
         <Show when={isLogin()}>
           <Show when={str(meta().username)}>
             {(user) => (
-              <Fact name="Username" end={<CopyBtn text={user()} label="Copy username" />}>
+              <Fact name={t("settings.vaultEntry.username")} end={<CopyBtn text={user()} label={t("settings.vaultEntry.copyUsername")} />}>
                 <Address text={user()} />
               </Fact>
             )}
           </Show>
-          <Fact name="Password" end={change()}>
+          <Fact name={t("settings.vaultList.password")} end={change()}>
             <Sealed />
           </Fact>
           <Show when={meta().has_totp === true}>
-            <Fact name="One-time code">
+            <Fact name={t("settings.vaultList.oneTimeCode")}>
               <Sealed />
             </Fact>
           </Show>
           <Show when={hosts().length}>
-            <Fact name={hosts().length > 1 ? "Websites" : "Website"}>{hosts().join(", ")}</Fact>
+            <Fact name={hosts().length > 1 ? t("settings.vaultEntry.websites") : t("settings.vaultEntry.website")}>{hosts().join(nameComma())}</Fact>
           </Show>
         </Show>
         <Show when={isCard()}>
           <Show when={cardMetaOf(entry().meta)}>
             {(c) => (
               <>
-                <Fact name="Card">
+                <Fact name={t("settingsInline.vaultList.card")}>
                   <span class="num">{facts().account}</span>
                 </Fact>
-                <Fact name="Expires">
+                <Fact name={t("settings.vaultEntry.expires")}>
                   <span class="num">{facts().detail}</span>
                 </Fact>
                 <Show when={c().cardholder}>
-                  <Fact name="Cardholder">{c().cardholder}</Fact>
+                  <Fact name={t("settings.vaultEntry.cardholder")}>{c().cardholder}</Fact>
                 </Show>
               </>
             )}
           </Show>
-          <Fact name="Number, CVV" end={change()}>
+          <Fact name={t("settings.vaultEntry.numberCvv")} end={change()}>
             <Sealed />
           </Fact>
         </Show>
         <Show when={entry().kind === "totp"}>
           <Show when={str(meta().issuer)}>
-            <Fact name="Issuer">{str(meta().issuer)}</Fact>
+            <Fact name={t("settings.vaultEntry.issuer")}>{str(meta().issuer)}</Fact>
           </Show>
           <Show when={str(meta().account)}>
-            <Fact name="Account">{str(meta().account)}</Fact>
+            <Fact name={t("settingsInline.harnesses.account")}>{str(meta().account)}</Fact>
           </Show>
-          <Fact name="Code">
-            <span class="num">{`${Number(meta().digits) || 6} digits, every ${Number(meta().period) || 30}s`}</span>
+          <Fact name={t("settings.vaultEntry.code")}>
+            <span class="num">{t("settings.vaultEntry.digitsEveryS", { digits: Number(meta().digits) || 6, period: Number(meta().period) || 30 })}</span>
           </Fact>
-          <Fact name="Key" end={change()}>
+          <Fact name={t("settings.attachPlugin.key")} end={change()}>
             <Sealed />
           </Fact>
         </Show>
         <Show when={!isLogin() && !isCard() && entry().kind !== "totp"}>
           <Show when={customFields(entry()).length}>
-            <Fact name="Fields">
+            <Fact name={t("settings.vaultEntry.fields")}>
               {customFields(entry())
                 .map((f) => f.key)
-                .join(", ")}
+                .join(nameComma())}
             </Fact>
           </Show>
-          <Fact name="Value" end={change()}>
+          <Fact name={t("settings.vaultEntry.value")} end={change()}>
             <Sealed />
           </Fact>
         </Show>
@@ -480,9 +485,9 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
       </dl>
 
       <Show when={vaultSyncEnabled() && synced()}>
-        <dl class="vt-facts" data-vault="provenance" aria-label="Sync">
-          <Fact name="Source">
-            <Show when={source()} fallback={entry().provider ? PROVIDER_INFO[entry().provider!].name : "Gone"}>
+        <dl class="vt-facts" data-vault="provenance" aria-label={t("settings.vaultSources.sync")}>
+          <Fact name={t("settingsInline.harnesses.source")}>
+            <Show when={source()} fallback={entry().provider ? PROVIDER_INFO[entry().provider!].name : t("settings.vaultEntry.gone")}>
               {(s) => (
                 <button type="button" class="vt-stat-b" data-detail-key={`vault:src:${s().id}`} onClick={() => props.go("vault", ["sources", s().id])}>
                   <ManagerGlyph provider={s().provider} />
@@ -492,8 +497,8 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
               )}
             </Show>
           </Fact>
-          <Fact name="Sync">
-            <span class={syncStateBad(entry().sync_state) ? "fault" : undefined}>{syncStateWords(entry().sync_state) || "Synced"}</span>
+          <Fact name={t("settings.vaultSources.sync")}>
+            <span class={syncStateBad(entry().sync_state) ? "fault" : undefined}>{syncStateWords(entry().sync_state) || t("settings.pillRouter.synced2")}</span>
             <span class="num">{lastSyncWords(entry().synced_at, clock())}</span>
             <span>{loginDirection(source(), entry())}</span>
           </Fact>
@@ -512,9 +517,9 @@ export function EntryDetail(props: { entry: VaultEntry; go: GoTo; tools?: JSX.El
       {/* A pull-only synced login is deleted in its manager, never here (the hub refuses it). */}
       <Confirm
         open={sheet() === "delete"}
-        title={`Delete ${entryTitle(entry())}?`}
-        lead={synced() && source() ? `It leaves the vault and ${PROVIDER_INFO[source()!.provider].name}.` : "It leaves the vault with its permissions. Nothing can bring it back."}
-        ok={`Delete ${noun()}`}
+        title={t("settings.vaultEntry.delete2", { entryTitle: entryTitle(entry()) })}
+        lead={synced() && source() ? t("settings.vaultEntry.leavesVault", { name: PROVIDER_INFO[source()!.provider].name }) : t("settings.vaultEntry.leavesVaultPermissionsNothingCan")}
+        ok={t("settings.vaultEntry.delete", { noun: noun() })}
         danger
         busy={delBusy()}
         why={delWhy()}
@@ -547,7 +552,7 @@ export function VaultEntryPage(props: { name: string; go: GoTo }): JSX.Element {
   return (
     <LPage label={props.name} wide>
       <div class="vt-col">
-        <Show when={entry()} fallback={<Show when={vaultEntries() !== null} fallback={<Show when={away()}>{<HubAway />}</Show>}>{<LEmpty text="Not found" />}</Show>}>
+        <Show when={entry()} fallback={<Show when={vaultEntries() !== null} fallback={<Show when={away()}>{<HubAway />}</Show>}>{<LEmpty text={notFound()} />}</Show>}>
           {(e) => <EntryDetail entry={e()} go={props.go} />}
         </Show>
       </div>

@@ -8,6 +8,8 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { Chip } from "../kit/Button";
 import "../design/r5b-ops.css";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
 
 /** A chip's words: its label, then its value's parts. */
 export type BadgeWords = { k: string; parts: string[] };
@@ -35,7 +37,7 @@ export function capabilityChips(raw: unknown): BadgeWords[] {
   if (mac && typeof mac === "object" && !Array.isArray(mac)) {
     const m = mac as Record<string, unknown>;
     const lease = above0(m.min_lease_hours);
-    out.push({ k: "macOS", parts: [m.xcode_preinstalled === true ? "Xcode" : "", lease ? `${lease}h min` : ""].filter(Boolean) });
+    out.push({ k: "macOS", parts: [m.xcode_preinstalled === true ? "Xcode" : "", lease ? t("settings.sandboxBadges.hMin", { lease }) : ""].filter(Boolean) });
   }
   return out;
 }

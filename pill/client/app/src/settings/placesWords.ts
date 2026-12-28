@@ -2,6 +2,8 @@
 // the list's row, a machine's page and a place's page say each fact the same way, and a test reads them with no page.
 
 import type { PlaceTarget, PlaceTargets } from "@pill/sync";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 /** The name a container gives itself (`box-node-…`, a Docker id): a machine's address, never a name a person chose. */
 const CONTAINER_HOST = /^(?:box-node-[0-9a-z-]+|[0-9a-f]{12}|[0-9a-f]{32,64})$/i;
@@ -10,10 +12,10 @@ const CONTAINER_HOST = /^(?:box-node-[0-9a-z-]+|[0-9a-f]{12}|[0-9a-f]{32,64})$/i
  * What becomes of new runs once the place they start at is off or gone: nothing takes them instead. The place stays
  * chosen, and its runs fail, until a person puts it right or chooses another.
  */
-export const RUNS_FAIL = "New runs fail until you choose another place.";
+export const RUNS_FAIL = () => t("fleet.placesWords.newRunsFailUntilChoose");
 
 /** The hub's machine when it has no name a person would know it by. */
-export const HUB_LABEL = "Pill hub";
+export const HUB_LABEL = () => t("fleet.placesWords.pillHub");
 
 /** A container's own hostname, as opposed to a name a person gave a machine. */
 export function isContainerHost(name: string): boolean {
@@ -23,13 +25,13 @@ export function isContainerHost(name: string): boolean {
 /** The hub's machine by its name, or "Pill hub" while it has none a person chose (blank, or a container's hostname). */
 export function hubLabel(name: string): string {
   const n = name.trim();
-  return !n || isContainerHost(n) ? HUB_LABEL : n;
+  return !n || isContainerHost(n) ? HUB_LABEL() : n;
 }
 
 /** A machine's name as a screen says it: the hub's own (`isLocal`) named by its container reads "Pill hub"; any other
  * name, and every other machine's, as it is. Blank stays blank, for the caller's own words. */
 export function machineLabel(name: string, isLocal: boolean): string {
-  return isLocal && isContainerHost(name) ? HUB_LABEL : name;
+  return isLocal && isContainerHost(name) ? HUB_LABEL() : name;
 }
 
 /** A synced row, as far as these words read one. */
@@ -56,7 +58,7 @@ export function placeLabel(p: Bag | undefined, nodes: readonly Bag[], localNode:
  * (`hub/src/channels.rs`, `RecordBook::channels`), so no other is offered; none chosen, there is nothing to pick.
  */
 export function runsOnPlaces(places: readonly Bag[], nodes: readonly Bag[], localNode: string | null | undefined, chosen: string): Array<{ id: string; name: string }> {
-  return chosen ? [{ id: chosen, name: placeLabel(places.find((p) => s(p.id) === chosen), nodes, localNode) || "Another machine" }] : [];
+  return chosen ? [{ id: chosen, name: placeLabel(places.find((p) => s(p.id) === chosen), nodes, localNode) || t("fleet.placesWords.anotherMachine") }] : [];
 }
 
 /**
@@ -65,8 +67,8 @@ export function runsOnPlaces(places: readonly Bag[], nodes: readonly Bag[], loca
  */
 export function stoppedWords(places: readonly Bag[], nodes: readonly Bag[], localNode: string | null | undefined, chosen: string): string {
   const p = places.find((x) => s(x.id) === chosen);
-  if (p && (s(p.kind) === "hub" || (!!localNode && s(p.node) === localNode))) return "Stopped by its Runs on setting.";
-  return `Stopped: set to ${placeLabel(p, nodes, localNode) || "another machine"}. Channels run only on the hub.`;
+  if (p && (s(p.kind) === "hub" || (!!localNode && s(p.node) === localNode))) return t("fleet.placesWords.stoppedRunsSetting");
+  return t("fleet.placesWords.stoppedSetChannelsRunOnly", { placeLabel: placeLabel(p, nodes, localNode) || t("fleet.placesWords.anotherMachine2") });
 }
 
 /** Where a kept change says someone runs: "Approved Sam as Trusted on iMessage, runs on X", "Sam: now runs on X, …". */
@@ -104,7 +106,7 @@ export function displayPlaceTargets(targets: PlaceTargets, localNode: string | n
     const vm = t.target.startsWith("vm:") && t.label.endsWith(VM_SUFFIX);
     const label = vm ? `${machineLabel(t.label.slice(0, -VM_SUFFIX.length), true)}${VM_SUFFIX}` : machineLabel(t.label, true);
     const why = t.reason ? REASON.exec(t.reason) : null;
-    const reason = why && isContainerHost(why[1]!) ? `${HUB_LABEL} ${why[2]}` : t.reason;
+    const reason = why && isContainerHost(why[1]!) ? `${HUB_LABEL()} ${why[2]}` : t.reason;
     return label === t.label && reason === t.reason ? t : { ...t, label, ...(reason != null ? { reason } : {}) };
   };
   let changed = false;
@@ -137,8 +139,8 @@ export function displayedTargets(): (targets: PlaceTargets, localNode: string | 
 
 /** Threads running against the slots a place has: "3 of 48 active"; with no cap, the count alone ("1 thread"). */
 export function slotsLabel(busy: number, cap: number): string {
-  if (cap > 0) return `${busy} of ${cap} active`;
-  return busy === 1 ? "1 thread" : `${busy} threads`;
+  if (cap > 0) return t("fleet.placesWords.active", { busy, cap });
+  return busy === 1 ? t("fleet.placesWords.n1Thread") : t("fleet.placesWords.threads", { busy });
 }
 
 /**
@@ -146,12 +148,22 @@ export function slotsLabel(busy: number, cap: number): string {
  * still says how the machine itself runs); offline or turned off, nothing is said; else its slots.
  */
 export function threadsLabel(p: { placeOff: boolean; up: boolean; busy: number; cap: number }): string {
-  if (p.placeOff) return "Off";
+  if (p.placeOff) return t("fleet.placesWords.off");
   if (!p.up) return "";
   return slotsLabel(p.busy, p.cap);
 }
 
+/** Why a machine is away, as the hub's Health knows it. A key, never drawn: `awaySaid` says it. */
+export type Away = "Offline" | "Updating" | "Reconnecting";
+const AWAY: readonly Away[] = ["Offline", "Updating", "Reconnecting"];
+
+/** Why a machine is away, in the reader's language: "Offline" where nothing says more. */
+export function awaySaid(away?: string): string {
+  return away === "Updating" ? t("fleet.progress.updating") : away === "Reconnecting" ? t("fleet.placesWords.reconnecting") : t("fleet.remoteCommands.offline");
+}
+
 /** A heartbeat said beside a machine's State: the State already says why it is away, so only when it was last seen. */
 export function seenLabel(beat: string): string {
-  return beat.replace(/^(?:Offline|Updating|Reconnecting)(?:, )?/, "").replace(/^seen/, "Seen");
+  const away = AWAY.map(awaySaid).find((w) => beat.startsWith(w));
+  return (away ? beat.slice(away.length).replace(/^(?:, |，)/, "") : beat).replace(/^seen/, "Seen");
 }

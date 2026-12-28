@@ -7,13 +7,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { asEnglish } from "./i18n-english.mjs";
+import { AS_MARKUP, asEnglish } from "./i18n-english.mjs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"), {}, AS_MARKUP);
 
 /** A file's source without its comments, so a comment's history ("// ---- Add node") is never taken for a word on screen. */
 const code = (rel) =>
@@ -111,7 +111,7 @@ test("the new words are where the old ones were", () => {
     'skip ? "Local threads" :',
     'away: "Another machine" }',
     "Turn it on again from Places.",
-    '"threads on this machine and "',
+    "Turning it off pauses threads on this machine and every other machine",
     "Turn off machine\n",
     '"Hub + machine"',
     '"Hub and machine"',

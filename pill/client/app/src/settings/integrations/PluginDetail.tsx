@@ -32,23 +32,27 @@ import { HOSTED_OTHERS, TechnicalDetails, otherMachinesSays, runsOn } from "./Pl
 import type { OthersAt } from "./PluginRuns";
 import { pluginLetsIn, pluginShut } from "./pluginMachine";
 import { IntegrationIcon } from "./parts";
+import "../../i18n/catalogs/en/settings";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+import { factComma } from "../commas";
 
 /** Its kind, as a member reads it. */
-export const pluginKind = (p: Pick<PluginRow, "type">): string => (p.type === "mcp" ? "MCP server" : "Command-line tool");
+export const pluginKind = (p: Pick<PluginRow, "type">): string => (p.type === "mcp" ? t("settings.addPlugin.mcpServer") : t("settings.addPlugin.commandLineTool"));
 
 /** The shelf it is listed under: "Software & Cloud, Code", or the category alone. */
 export function listedUnder(p: Pick<PluginRow, "cat" | "group">): string {
   const c = categoryOf(p.cat);
   if (!c) return "";
   const g = c.groups.find((x) => x.id === p.group);
-  return g ? `${c.name}, ${g.name}` : c.name;
+  return g ? `${c.name}${factComma()}${g.name}` : c.name;
 }
 
 /** Who made it (7.3): "Written by Scout" where the hub names the agent, "Added from a file" for a file's, else "". */
 export function pluginFrom(p: PluginRow & { from?: string; written_by?: string }): string {
   const by = (p.written_by ?? (p.from && p.from !== "file" ? p.from : "")).trim();
-  if (by) return `Written by ${by}`;
-  return p.from === "file" || p.file ? "Added from a file" : "";
+  if (by) return t("settings.pluginDetail.written", { by });
+  return p.from === "file" || p.file ? t("settings.pluginDetail.addedFile") : "";
 }
 
 /** Its level (7.3, Can do), where the hub says one, and what that level can do, in Approve's words. */
@@ -56,24 +60,24 @@ export const pluginLevel = (p: PluginRow & { level?: string; capability_tier?: s
 export const pluginCan = (p: PluginRow & { level?: string; capability_tier?: string }): string | undefined => CAN[(p.level ?? p.capability_tier ?? "") as Level];
 
 /** What Access says while the plugin is in test: no place can be given it until it is approved. */
-export const APPROVE_FIRST_SAYS = "Approve this plugin to give projects access.";
+export const APPROVE_FIRST_SAYS = () => t("settings.pluginDetail.approvePluginGiveProjectsAccess");
 
 /** The line under Health's Status: the reason, and what to do about it. */
 export const pluginDetailLine = (h: Pick<Health, "word" | "status" | "why">): string | undefined => statusHint(h) || undefined;
 
 /** What the page says where the plugin is not found: the hub lists none yet, or it is gone. */
-export const pluginMissingSays = (lists: boolean): string => (lists ? "This plugin is no longer here." : "This hub does not list your own plugins yet.");
+export const pluginMissingSays = (lists: boolean): string => (lists ? t("settings.pluginDetail.pluginNoLongerHere") : t("settings.pluginDetail.hubDoesNotListOwn"));
 
 /** Who may use it, said as an integration's page says it of a tool with no browser pairing. */
 const PLUGIN_AUTH = { auth: "none" } as const;
 
 /** A refusal of Approve or Remove, as every confirm here says one. */
 export const refusedSays = (reason: string, fallback: string): string =>
-  reason === PLUGINS_NOT_HERE ? "This hub cannot change your own plugins yet. Update Pill on it, then try again." : whySays(reason, fallback);
+  reason === PLUGINS_NOT_HERE ? t("settings.pluginDetail.hubCannotChangeOwnPlugins") : whySays(reason, fallback);
 
 /** The two confirms: approving it, and removing it. */
-export const approveSays = (name: string) => ({ title: `Approve ${name}?`, lead: "Agents can use it wherever you give it access.", ok: "Approve" });
-export const removePluginSays = (name: string, machine: string) => ({ title: `Remove ${name}?`, lead: `Agents can no longer use it. Its files stay on ${machine}.`, ok: "Remove" });
+export const approveSays = (name: string) => ({ title: t("settings.pluginDetail.approve", { name }), lead: t("settings.pluginDetail.agentsCanUseWhereverGive"), ok: t("settingsInline.devices.approve") });
+export const removePluginSays = (name: string, machine: string) => ({ title: t("settingsInline.detailParts.remove", { name }), lead: t("settings.pluginDetail.agentsCanNoLongerUse", { machine }), ok: t("settingsInline.settings.remove3") });
 
 /**
  * Whether other machines and sandboxes may use it, as the hub reads it: on by default, whatever its mode or manifest;
@@ -103,10 +107,10 @@ export const pluginOthersAt = (p: Pick<PluginRow, "state" | "runs">, loaded: boo
 export function approveFacts(p: PluginRow, machine: string, shut?: ShutWhy): Fact[] {
   const can = pluginCan(p);
   return [
-    { k: "Kind", v: pluginKind(p) },
-    { k: "Runs on", v: runsOn(p.runs, machine) },
-    ...(can ? [{ k: "Can do", v: can }] : []),
-    ...(p.runs ? [{ k: "Other machines", ...(pluginHosted(p) ? otherMachinesSays("on", machine, p.runs, shut) : { v: HOSTED_OTHERS }) }] : []),
+    { k: t("settings.places.kind"), v: pluginKind(p) },
+    { k: t("settingsInline.channels.runs"), v: runsOn(p.runs, machine) },
+    ...(can ? [{ k: t("settingsInline.setupSheet.canDo"), v: can }] : []),
+    ...(p.runs ? [{ k: t("settingsInline.places.otherMachines"), ...(pluginHosted(p) ? otherMachinesSays("on", machine, p.runs, shut) : { v: HOSTED_OTHERS() }) }] : []),
   ];
 }
 
@@ -115,11 +119,11 @@ export function approveFacts(p: PluginRow, machine: string, shut?: ShutWhy): Fac
  * with that machine's own access there, as an integration's own confirm says it (`othersAsk`).
  */
 export const pluginOthersAsk = (name: string, machine: string, runs?: Pick<PluginRuns, "mode" | "local_host_only">) => ({
-  title: "Let other machines use it?",
+  title: t("settingsInline.setupSheet.letOtherMachinesUse"),
   lead: runs?.local_host_only
-    ? `${name} acts with the access ${machine} has. Agents on another machine or in a cloud sandbox can then use it ${runs.mode === "stdio_mcp" ? `on ${machine} through Pill` : `through Pill, held in its sandbox on ${machine}`}. They still need access to it.`
-    : `Agents on another machine or in a cloud sandbox can then use ${name} through Pill, on ${machine}. They still need access to it.`,
-  ok: "Allow",
+    ? t("settings.pluginDetail.actsAccessHasAgentsAnother", { name, machine, v: runs.mode === "stdio_mcp" ? t("settings.pluginDetail.throughPill", { machine }) : t("settings.pluginDetail.throughPillHeldSandbox", { machine }) })
+    : t("settings.pluginDetail.agentsAnotherMachineCloudSandbox", { name, machine }),
+  ok: t("settingsInline.places.allow3"),
 });
 
 /**
@@ -195,20 +199,20 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
     setBusy(true);
     const a = await pluginApprove(p().id);
     setBusy(false);
-    if (!a.ok) return void setWhy(refusedSays(a.reason, "Not approved"));
+    if (!a.ok) return void setWhy(refusedSays(a.reason, t("settings.integrations.notApproved")));
     setApproving(false);
     reloadCatalog();
-    toast(`${p().name} approved`);
+    toast(t("settings.pluginDetail.approved", { name: p().name }));
   };
   const remove = async () => {
     const name = p().name;
     setBusy(true);
     const a = await pluginRemove(p().id);
     setBusy(false);
-    if (!a.ok) return void setWhy(refusedSays(a.reason, "Not removed"));
+    if (!a.ok) return void setWhy(refusedSays(a.reason, t("settingsInline.places.notRemoved")));
     setRemoving(false);
     reloadCatalog();
-    toast(`${name} removed`);
+    toast(t("settings.sandboxes.removed", { name }));
     props.go("integrations");
   };
 
@@ -222,7 +226,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
     gate().cannot.map((id) => {
       const m = machines().find((x) => x.id === id);
       const gone = !m && machines.loaded();
-      return { name: m?.name ?? (gone ? machineIn(machines(), id) : UNHEARD_HOST), why: gone ? ("gone" as const) : hostBlocked(nodeCapabilities(id), hostConnected(m)) };
+      return { name: m?.name ?? (gone ? machineIn(machines(), id) : UNHEARD_HOST()), why: gone ? ("gone" as const) : hostBlocked(nodeCapabilities(id), hostConnected(m)) };
     });
   // What its Technical details and Approve's confirm say of other machines: the owner's switch once it is approved, else
   // that approving lets them; and why its machine lets none in, whatever either says.
@@ -240,9 +244,9 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
     setAskBusy(true);
     const a = await updateConnection({ connection: k.id, proxy_allowed: true });
     setAskBusy(false);
-    if (!a.ok) return void setAskWhy(whySays(a.reason, "Not allowed"));
+    if (!a.ok) return void setAskWhy(whySays(a.reason, t("settingsInline.detail.notAllowed")));
     setAsking(false);
-    toast("Other machines can use it");
+    toast(t("settingsInline.detail.otherMachinesCanUse"));
   };
   const flip = async (on: boolean) => {
     // Turning it on asks first, and the switch stays off until it is agreed; turning it off holds at once.
@@ -252,7 +256,7 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
       return true;
     }
     const k = conn();
-    return k ? wroteOf(await updateConnection({ connection: k.id, proxy_allowed: false })) : "Not saved";
+    return k ? wroteOf(await updateConnection({ connection: k.id, proxy_allowed: false })) : t("settingsInline.settings.notSaved");
   };
 
   const [place, setPlace] = createSignal<PlaceRef | null>(null);
@@ -279,44 +283,44 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
               setApproving(true);
             }}
           >
-            Approve
+            {t("settingsInline.devices.approve")}
           </Btn>
         </LActs>
       </Show>
-      <LSection name="Health" id="plg-health">
-        <LRows label="Health">
-          <LRow name="Status" line={pluginDetailLine(h())} value={h().word} fault={h().fault} />
+      <LSection find="Health" name={t("settingsInline.detail.health")} id="plg-health">
+        <LRows label={t("settingsInline.detail.health")}>
+          <LRow find="Status" name={t("settingsInline.updates.status")} line={pluginDetailLine(h())} value={h().word} fault={h().fault} />
         </LRows>
       </LSection>
-      <LSection name="Plugin" id="plg-facts">
-        <LRows label="Plugin">
-          <LRow name="Kind" value={pluginKind(p())} />
-          <Show when={pluginFrom(p())}>{(x) => <LRow name="From" value={x()} />}</Show>
-          <LRow name={p().runs?.mode === "remote_mcp" ? "Runs on" : "Machine"} value={runsOn(p().runs, here())} />
-          <Show when={listedUnder(p())}>{(x) => <LRow name="Listed under" value={x()} />}</Show>
+      <LSection find="Plugin" name={t("settings.attachPlugin.plugin")} id="plg-facts">
+        <LRows label={t("settings.attachPlugin.plugin")}>
+          <LRow find="Kind" name={t("settings.places.kind")} value={pluginKind(p())} />
+          <Show when={pluginFrom(p())}>{(x) => <LRow find="From" name={t("settings.pluginDetail.from")} value={x()} />}</Show>
+          <LRow find={p().runs?.mode === "remote_mcp" ? "Runs on" : "Machine"} name={p().runs?.mode === "remote_mcp" ? t("settingsInline.channels.runs") : t("settingsInline.projectPage.machine")} value={runsOn(p().runs, here())} />
+          <Show when={listedUnder(p())}>{(x) => <LRow find="Listed under" name={t("settings.addPlugin.listedUnder")} value={x()} />}</Show>
         </LRows>
       </LSection>
       <Show when={usable() && pluginHosted(p())}>
-        <LSection name="Runs on" id="plg-host">
-          <LRows label="Runs on">
-            <LSwitch name="Other machines and sandboxes" checked={proxyOn()} disabled={!gate().open && !proxyOn()} onChange={flip} />
+        <LSection find="Runs on" name={t("settingsInline.channels.runs")} id="plg-host">
+          <LRows label={t("settingsInline.channels.runs")}>
+            <LSwitch find="Other machines and sandboxes" name={t("settingsInline.setupSheet.otherMachinesSandboxes")} checked={proxyOn()} disabled={!gate().open && !proxyOn()} onChange={flip} />
           </LRows>
           <p class={gate().open ? "um-int-say" : "um-int-say um-int-cannot"}>{othersLine()}</p>
         </LSection>
       </Show>
       <Show when={pluginLevel(p())}>
         {(x) => (
-          <LSection name="Can do" id="plg-level">
-            <LRows label="Can do">
-              <LRow name="Level" line={pluginCan(p())} value={x()} />
+          <LSection find="Can do" name={t("settingsInline.setupSheet.canDo")} id="plg-level">
+            <LRows label={t("settingsInline.setupSheet.canDo")}>
+              <LRow find="Level" name={t("settingsInline.profile.level")} line={pluginCan(p())} value={x()} />
             </LRows>
           </LSection>
         )}
       </Show>
       <Show when={p().state !== "error"}>
-        <LSection name="Access" id="plg-access">
+        <LSection find="Access" name={t("settingsInline.detailParts.access")} id="plg-access">
           {/* In test (or with its connection gone) it is connected nowhere: no place is given it until it is approved. */}
-          <Show when={usable()} fallback={<Show when={rows.loaded()}><LEmpty text={APPROVE_FIRST_SAYS} /></Show>}>
+          <Show when={usable()} fallback={<Show when={rows.loaded()}><LEmpty text={APPROVE_FIRST_SAYS()} /></Show>}>
             <AccessRows
               of={p().name}
               places={places()}
@@ -337,13 +341,13 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
         <TechnicalDetails runs={p().runs} machine={here()} others={othersAt()} shut={shut()} program={p().program} file={p().file} hash={p().manifest_sha256} />
       </Show>
       <LDanger
-        label={`Remove ${p().name}`}
+        label={t("settingsInline.form.remove", { name: p().name })}
         onPress={() => {
           setWhy("");
           setRemoving(true);
         }}
       />
-      <Confirm open={approving()} title={approveSays(p().name).title} lead={approveSays(p().name).lead} ok="Approve" busy={busy()} onOk={() => void approve()} onCancel={() => setApproving(false)}>
+      <Confirm open={approving()} title={approveSays(p().name).title} lead={approveSays(p().name).lead} ok={t("settingsInline.devices.approve")} busy={busy()} onOk={() => void approve()} onCancel={() => setApproving(false)}>
         {/* What decides it in plain words, then all of what the hub keeps and the member approves, folded. */}
         <div class="um-int-approve-cf">
           <Facts label={p().name} facts={approveFacts(p(), here(), shut())} />
@@ -351,8 +355,8 @@ function Page(props: { p: PluginRow; go: GoTo }): JSX.Element {
           <TechnicalDetails runs={p().runs} machine={here()} others="on" shut={shut()} program={p().program} file={p().file} hash={p().manifest_sha256} />
         </div>
       </Confirm>
-      <Confirm open={asking()} title={pluginOthersAsk(p().name, hereIn(), p().runs).title} lead={pluginOthersAsk(p().name, hereIn(), p().runs).lead} ok="Allow" busy={askBusy()} why={askWhy()} onOk={() => void allow()} onCancel={() => setAsking(false)} />
-      <Confirm open={removing()} title={removePluginSays(p().name, hereIn()).title} lead={removePluginSays(p().name, hereIn()).lead} ok="Remove" danger busy={busy()} why={why()} onOk={() => void remove()} onCancel={() => setRemoving(false)}>
+      <Confirm open={asking()} title={pluginOthersAsk(p().name, hereIn(), p().runs).title} lead={pluginOthersAsk(p().name, hereIn(), p().runs).lead} ok={t("settingsInline.places.allow3")} busy={askBusy()} why={askWhy()} onOk={() => void allow()} onCancel={() => setAsking(false)} />
+      <Confirm open={removing()} title={removePluginSays(p().name, hereIn()).title} lead={removePluginSays(p().name, hereIn()).lead} ok={t("settingsInline.settings.remove3")} danger busy={busy()} why={why()} onOk={() => void remove()} onCancel={() => setRemoving(false)}>
         <StopsRows groups={stopsWith(placesUsing(places(), rows.policies(), p().id, profiles()).map((pl) => pl.name), wokenNames(wakes()))} />
       </Confirm>
       <Show when={usable() && place()}>

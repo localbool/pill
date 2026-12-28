@@ -35,6 +35,10 @@ import { SetupWait } from "../kit/States";
 import { toast } from "../kit/Toast";
 import { saveFileData } from "../files/download";
 import type { VocabEntry } from "../dictation/vocab";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma, nameComma } from "./commas";
 
 interface Preset {
   id: string;
@@ -65,7 +69,7 @@ let openProviders: () => void = () => {};
 export const onOpenProviders = (open: () => void) => (openProviders = open);
 
 /** A refusal as this screen says it: never a field's, a model's or a command's name. */
-const useSaid = (fallback: string) => useAct(fallback, plainError);
+const useSaid = (fallback: () => string) => useAct(fallback, plainError);
 
 /**
  * Drops `said`'s refusal once what it answers is `gone` from the page, one that lands after that too: hidden alone, it
@@ -79,8 +83,8 @@ const dropWhen = (said: ReturnType<typeof useSaid>, gone: () => boolean) =>
 
 const size = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.round(n / 1e6)} MB`);
 const FORMATS = [
-  { value: "audio_transcriptions", name: "Transcriptions endpoint" },
-  { value: "chat_input_audio", name: "Chat with audio" },
+  { value: "audio_transcriptions", get name() { return t("settings.dictation.transcriptionsEndpoint"); } },
+  { value: "chat_input_audio", get name() { return t("settings.dictation.chatAudio"); } },
 ];
 
 /**
@@ -125,7 +129,7 @@ function CloudForm(props: { t: Row; status: Status | null; onSend: () => void; o
   const [format, setFormat] = createSignal(str(props.t.wire_format) || "chat_input_audio");
   const [key, setKey] = createSignal("");
   const [language, setLanguage] = createSignal(str(props.t.language));
-  const act = useSaid("Not saved");
+  const act = useSaid(() => t("settingsInline.settings.notSaved"));
   createEffect(
     () => props.offs,
     () => void act.setWhy(""),
@@ -161,38 +165,38 @@ function CloudForm(props: { t: Row; status: Status | null; onSend: () => void; o
   return (
     <form
       class="u-set-form"
-      aria-label="Cloud transcription"
+      aria-label={t("settings.dictation.cloudTranscription")}
       onSubmit={(e) => {
         e.preventDefault();
         if (can() && !act.busy()) submit();
       }}
     >
       <ul class="u-list">
-        <FieldRow name="Provider" id={ids.p}>
+        <FieldRow name={t("settingsInline.places.provider")} id={ids.p}>
           <SelectIn id={ids.p} value={provider()} options={presets().map((p) => ({ value: p.id, name: p.label }))} onChange={pick} />
         </FieldRow>
-        <FieldRow name="Model" id={ids.m} second="As the provider names it">
+        <FieldRow name={t("settings.harnesses.model")} id={ids.m} second={t("settings.dictation.providerNames")}>
           <LedgerIn id={ids.m} value={model()} onInput={setModel} placeholder={preset()?.example} mono hinted />
         </FieldRow>
         <Show when={provider() === "custom" || base() !== (preset()?.base_url ?? "")}>
-          <FieldRow name="Address" id={ids.b}>
+          <FieldRow name={t("settingsInline.devices.address")} id={ids.b}>
             <LedgerIn id={ids.b} value={base()} onInput={setBase} inputMode="url" placeholder="https://" mono />
           </FieldRow>
         </Show>
-        <FieldRow name="Format" id={ids.f}>
+        <FieldRow name={t("settings.auth.format")} id={ids.f}>
           <SelectIn id={ids.f} value={format()} options={FORMATS} onChange={setFormat} />
         </FieldRow>
-        <FieldRow name="API key" id={ids.k}>
-          <LedgerIn id={ids.k} type="password" value={key()} onInput={setKey} placeholder={keyKept() ? "Kept on the hub" : ""} />
+        <FieldRow name={t("settings.sandboxes.apiKey")} id={ids.k}>
+          <LedgerIn id={ids.k} type="password" value={key()} onInput={setKey} placeholder={keyKept() ? t("settings.dictation.keptHub") : ""} />
         </FieldRow>
-        <FieldRow name="Language" id={ids.l} second="Leave empty to detect it">
+        <FieldRow name={t("settings.dictation.language")} id={ids.l} second={t("settings.dictation.leaveEmptyDetect")}>
           <LedgerIn id={ids.l} value={language()} onInput={setLanguage} placeholder="en" hinted />
         </FieldRow>
       </ul>
       <Why why={act.why()} />
       <div class="u-set-foot">
         <Btn type="submit" kind="pri" disabled={act.busy() || !can()}>
-          {props.t.mode === "api" ? "Save" : "Use this provider"}
+          {props.t.mode === "api" ? t("settingsInline.settings.save") : t("settings.dictation.useProvider")}
         </Btn>
       </div>
     </form>
@@ -293,7 +297,7 @@ function Cleanup(props: { c: Row; rev: number; status: Status | null; reread: ()
       setEffort(keptEffort(effort() || null, effortsOf(next)) ?? "");
     },
   );
-  const act = useSaid("Not saved");
+  const act = useSaid(() => t("settingsInline.settings.notSaved"));
   // The card follows the hub's choice as it changes (the row read late, or changed elsewhere), never over a change of its
   // own still on its way, nor over a pick not yet sent (Cleanup off) for a row that names the same choice again or only
   // echoes a save of the card's (`cleanupFollow`).
@@ -368,7 +372,7 @@ function Cleanup(props: { c: Row; rev: number; status: Status | null; reread: ()
   // Short dictations: kept as spoken, never asked of the model. On (and 40 words) unless the member says otherwise; a
   // row from before the setting has neither field. Its writes are its own, so a pick or a prompt never waits on them.
   // Drawn only where the hub keeps it: an older hub would answer each write as done and keep nothing.
-  const shortAct = useSaid("Not saved");
+  const shortAct = useSaid(() => t("settingsInline.settings.notSaved"));
   const shortShown = () => shortSupported(props.c, props.status?.cleanup);
   const savedSkip = () => skipsShort(props.c);
   /** The switch as pressed while its write is out; a refusal puts back what is saved, and the row's echo takes over. */
@@ -388,31 +392,31 @@ function Cleanup(props: { c: Row; rev: number; status: Status | null; reread: ()
         return;
       }
       setSkipChosen(null);
-      toast({ text: shortAct.why() || "Not saved", tone: "fault" });
+      toast({ text: shortAct.why() || t("settingsInline.settings.notSaved"), tone: "fault" });
     });
   };
   const savedShort = () => shortWords(props.c);
-  const writeShort = (n: number) => shortAct.act("dictation.set_cleanup", { short_max_words: n }).then((ok) => ok || shortAct.why() || "Not saved");
+  const writeShort = (n: number) => shortAct.act("dictation.set_cleanup", { short_max_words: n }).then((ok) => ok || shortAct.why() || t("settingsInline.settings.notSaved"));
   const ids = { p: uid("cpr") };
   // Turning it off says nothing else: the hub refuses an effort the model no longer offers, and off would be refused too.
   const save = (enabled: boolean) => setCleanup(enabled, enabled ? cleanupPick(harness(), model(), effort() || null) : undefined);
   return (
-    <Sec title="Cleanup" id={props.id} class="u-set-sec">
+    <Sec title={t("settings.dictation.cleanup")} id={props.id} class="u-set-sec">
       <Show when={served().length || on()} fallback={
         <>
-          <p class="u-set-none">Cleanup needs an API provider</p>
+          <p class="u-set-none">{t("settings.dictation.cleanupNeedsApiProvider")}</p>
           <div class="u-set-foot">
-            <Btn onClick={() => (voiceGo() ? voiceGo()!("models") : openProviders())}>Open API providers</Btn>
+            <Btn onClick={() => (voiceGo() ? voiceGo()!("models") : openProviders())}>{t("settings.dictation.openApiProviders")}</Btn>
           </div>
         </>
       }>
         <ul class="u-list">
           <li>
             <LRow
-              name="Clean up dictated text"
-              second={"Tidies fillers, false starts and self-corrections. Keeps your words if it fails or takes over 30\u00a0s."}
+              name={t("settings.dictation.cleanUpDictatedText")}
+              second={t("settings.dictation.tidiesFillersFalseStartsSelf")}
               trail={
-                <Toggle class="u-switch" checked={on()} aria-label="Clean up dictated text" disabled={act.busy() || (!on() && (!harness() || !model()))} onCheckedChange={(v: boolean) => void save(v)}>
+                <Toggle class="u-switch" checked={on()} aria-label={t("settings.dictation.cleanUpDictatedText")} disabled={act.busy() || (!on() && (!harness() || !model()))} onCheckedChange={(v: boolean) => void save(v)}>
                   <i />
                 </Toggle>
               }
@@ -421,9 +425,9 @@ function Cleanup(props: { c: Row; rev: number; status: Status | null; reread: ()
           <Show when={shortShown()}>
             <li>
               <LRow
-                name="Skip short dictations"
+                name={t("settings.dictation.skipShortDictations")}
                 trail={
-                  <Toggle class="u-switch" checked={skipShort()} aria-label="Skip short dictations" disabled={shortAct.busy() || act.busy()} onCheckedChange={(v: boolean) => flipSkip(v)}>
+                  <Toggle class="u-switch" checked={skipShort()} aria-label={t("settings.dictation.skipShortDictations")} disabled={shortAct.busy() || act.busy()} onCheckedChange={(v: boolean) => flipSkip(v)}>
                     <i />
                   </Toggle>
                 }
@@ -432,10 +436,10 @@ function Cleanup(props: { c: Row; rev: number; status: Status | null; reread: ()
             <Show when={skipShort()}>
               <li>
                 <LRow
-                  name="Short under"
+                  name={t("settings.dictation.shortUnder")}
                   trail={
                     <span class="u-set-short-ctrl">
-                      <HeldCount bare name="Short under, words" saved={savedShort()} min={SHORT_WORDS_LEAST} max={SHORT_WORDS_MOST} refused="Not saved" unit={wordsUnit} write={writeShort} />
+                      <HeldCount bare name={t("settings.dictation.shortUnderWords")} saved={savedShort()} min={SHORT_WORDS_LEAST} max={SHORT_WORDS_MOST} refused={t("settingsInline.settings.notSaved")} unit={wordsUnit} write={writeShort} />
                     </span>
                   }
                 />
@@ -444,7 +448,7 @@ function Cleanup(props: { c: Row; rev: number; status: Status | null; reread: ()
           </Show>
           <li>
             <LRow
-              name="Model"
+              name={t("settings.harnesses.model")}
               trail={
                 <span class="cr mc">
                   {/* Standard only: the cleanup takes no speed (`dictation.set_cleanup`). */}
@@ -452,8 +456,8 @@ function Cleanup(props: { c: Row; rev: number; status: Status | null; reread: ()
                     placeless
                     allowSpeed={false}
                     side="bottom"
-                    none="Choose a model"
-                    label={`Cleanup model: ${model() || "none"}${effort() ? `, ${effort()} effort` : ""}`}
+                    none={t("settings.settings.chooseModel")}
+                    label={t("settings.dictation.cleanupModel", { model: model() || t("settings.dictation.noneMid"), v: effort() ? t("settings.dictation.effort", { effort: effort() }) : "" })}
                     only={(m) => served().some((x) => x.name === m.name)}
                     harnesses={runsBare}
                     value={{ model: model() || null, harness: harness() || null, effort: effort() || null, place: null }}
@@ -465,16 +469,16 @@ function Cleanup(props: { c: Row; rev: number; status: Status | null; reread: ()
           </li>
         </ul>
         <div class="u-set-field">
-          <label for={ids.p}>Prompt</label>
+          <label for={ids.p}>{t("settings.dictation.prompt")}</label>
           <textarea id={ids.p} class="u-input mono u-set-area" rows="6" value={prompt()} spellcheck="false" onInput={(e) => setPrompt(e.currentTarget.value)} />
         </div>
         <Why why={act.why()} />
         <div class="u-set-foot">
           <Show when={str(props.c.prompt) !== ""}>
-            <Btn onClick={() => keep({ reset_prompt: true })}>Reset default</Btn>
+            <Btn onClick={() => keep({ reset_prompt: true })}>{t("settings.dictation.resetDefault")}</Btn>
           </Show>
           <Btn disabled={act.busy() || !props.status || prompt() === props.status.effective_prompt} onClick={() => keep({ prompt: prompt() })}>
-            Save prompt
+            {t("settings.dictation.savePrompt")}
           </Btn>
         </div>
       </Show>
@@ -491,11 +495,11 @@ function Vocabulary(props: { entries: VocabEntry[]; id: string }): JSX.Element {
   const [importing, setImporting] = createSignal(false);
   /** The term whose removal is being asked about: removing asks first (section 7.12, Voice). */
   const [removing, setRemoving] = createSignal<string | null>(null);
-  const act = useSaid("Not saved");
+  const act = useSaid(() => t("settingsInline.settings.notSaved"));
   const remove = (term: string) =>
     void act.act("dictation.vocab_remove", { term }).then((ok) => {
       setRemoving(null);
-      if (ok) toast(`${term} removed`);
+      if (ok) toast(t("settings.dictation.removed", { term }));
     });
   const shown = createMemo(() => searchVocab(props.entries, query()));
   const split = (s: string) => s.split(/[;,|]/).map((a) => a.trim()).filter(Boolean);
@@ -507,24 +511,24 @@ function Vocabulary(props: { entries: VocabEntry[]; id: string }): JSX.Element {
   const exportCsv = () => void saveFileData({ data: new Blob([vocabCsv(props.entries)], { type: "text/csv" }), name: "vocabulary.csv", mime: "text/csv" });
   const clear = () => (setEditing(null), setTerm(""), setAliases(""), setNote(""));
   return (
-    <Sec title="Terms" id={props.id} class="u-set-sec">
+    <Sec title={t("settings.dictation.terms")} id={props.id} class="u-set-sec">
       <form
         class="u-set-vadd"
-        aria-label={editing() ? `Change ${editing()}` : "Add a term"}
+        aria-label={editing() ? t("settings.dictation.change", { editing: editing()! }) : t("settings.dictation.addTerm")}
         onSubmit={(e) => {
           e.preventDefault();
           if (term().trim()) add();
         }}
       >
-        <input class="u-input" aria-label="Term" value={term()} placeholder="Term" autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => setTerm(e.currentTarget.value)} />
-        <input class="u-input" aria-label="Heard as" value={aliases()} placeholder="Heard as" autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => setAliases(e.currentTarget.value)} />
-        <input class="u-input" aria-label="Note" value={note()} placeholder="Note" autocomplete="off" onInput={(e) => setNote(e.currentTarget.value)} />
+        <input class="u-input" aria-label={t("settings.dictation.term")} value={term()} placeholder={t("settings.dictation.term")} autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => setTerm(e.currentTarget.value)} />
+        <input class="u-input" aria-label={t("settings.dictation.heard")} value={aliases()} placeholder={t("settings.dictation.heard")} autocorrect="off" spellcheck="false" autocomplete="off" onInput={(e) => setAliases(e.currentTarget.value)} />
+        <input class="u-input" aria-label={t("settings.dictation.note")} value={note()} placeholder={t("settings.dictation.note")} autocomplete="off" onInput={(e) => setNote(e.currentTarget.value)} />
         <span class="u-set-acts">
           <Show when={editing()}>
-            <Btn onClick={clear}>Cancel</Btn>
+            <Btn onClick={clear}>{t("settingsInline.form.cancel")}</Btn>
           </Show>
           <Btn type="submit" disabled={!term().trim() || act.busy()}>
-            {editing() ? "Save" : "Add"}
+            {editing() ? t("settingsInline.settings.save") : t("settingsInline.form.add")}
           </Btn>
         </span>
       </form>
@@ -532,25 +536,25 @@ function Vocabulary(props: { entries: VocabEntry[]; id: string }): JSX.Element {
       <Show when={props.entries.length > 8}>
         <div class="u-set-bar">
           <span class="u-set-find">
-            <input class="u-input" type="search" autocorrect="off" spellcheck="false" aria-label="Search the vocabulary" value={query()} placeholder="Search" autocomplete="off" onInput={(e) => setQuery(e.currentTarget.value)} />
+            <input class="u-input" type="search" autocorrect="off" spellcheck="false" aria-label={t("settings.dictation.searchVocabulary")} value={query()} placeholder={t("settingsInline.form.search")} autocomplete="off" onInput={(e) => setQuery(e.currentTarget.value)} />
           </span>
         </div>
       </Show>
-      <Show when={props.entries.length} fallback={<p class="u-set-none">No terms yet</p>}>
-        <ul class="u-list" aria-label="Terms">
+      <Show when={props.entries.length} fallback={<p class="u-set-none">{t("settings.dictation.noTermsYet")}</p>}>
+        <ul class="u-list" aria-label={t("settings.dictation.terms")}>
           <For each={shown()} keyed={(e) => e.term}>
             {(e) => (
               <li>
                 <LRow
                   name={e().term}
-                  second={e().aliases.length || e().note ? [e().aliases.length ? `heard as ${e().aliases.join(", ")}` : "", e().note].filter(Boolean).join("; ") : undefined}
+                  second={e().aliases.length || e().note ? [e().aliases.length ? t("settings.dictation.heard2", { aliases: e().aliases.join(nameComma()) }) : "", e().note].filter(Boolean).join("; ") : undefined}
                   trail={
                     <span class="u-set-acts">
-                      <Btn kind="quiet" aria-label={`Edit ${e().term}`} onClick={() => edit(e())}>
-                        Edit
+                      <Btn kind="quiet" aria-label={t("settings.dictation.edit", { term: e().term })} onClick={() => edit(e())}>
+                        {t("settings.auth.edit")}
                       </Btn>
-                      <Btn kind="quiet" aria-label={`Remove ${e().term}`} onClick={() => (act.setWhy(""), setRemoving(e().term))}>
-                        Remove
+                      <Btn kind="quiet" aria-label={t("settings.dictation.remove", { term: e().term })} onClick={() => (act.setWhy(""), setRemoving(e().term))}>
+                        {t("settingsInline.settings.remove3")}
                       </Btn>
                     </span>
                   }
@@ -560,15 +564,15 @@ function Vocabulary(props: { entries: VocabEntry[]; id: string }): JSX.Element {
           </For>
         </ul>
         <Show when={query() && !shown().length}>
-          <p class="u-set-none">No match</p>
+          <p class="u-set-none">{t("settingsInline.form.noMatch")}</p>
         </Show>
       </Show>
       <div class="u-set-foot">
         <Btn onClick={() => setImporting(!importing())} aria-expanded={importing() ? "true" : "false"}>
-          Import CSV
+          {t("settings.dictation.importCsv")}
         </Btn>
         <Btn disabled={!props.entries.length} onClick={exportCsv}>
-          Export CSV
+          {t("settings.dictation.exportCsv")}
         </Btn>
       </div>
       <Show when={importing()}>
@@ -576,9 +580,9 @@ function Vocabulary(props: { entries: VocabEntry[]; id: string }): JSX.Element {
       </Show>
       <Confirm
         open={!!removing()}
-        title={`Remove ${removing() ?? ""}?`}
-        lead="Dictation may mishear it again."
-        ok="Remove"
+        title={t("settings.dictation.remove2", { removing: removing() ?? "" })}
+        lead={t("settings.dictation.dictationMayMishearAgain")}
+        ok={t("settingsInline.settings.remove3")}
         danger
         busy={act.busy()}
         why={removing() ? act.why() : ""}
@@ -618,10 +622,10 @@ function ImportCsv(props: { kept: number; onDone: () => void }): JSX.Element {
     setWhy("");
     try {
       const a = await send("dictation.vocab_import_csv", { csv: csv(), mode: mode() }).answer;
-      if (!a.ok) setWhy(plainError(a.reason) || "Not imported");
+      if (!a.ok) setWhy(plainError(a.reason) || t("settings.dictation.notImported"));
       else setDone(a.output as unknown as { added: number; updated: number; skipped: number; total: number });
     } catch {
-      setWhy("Not imported");
+      setWhy(t("settings.dictation.notImported"));
     } finally {
       setBusy(false);
     }
@@ -632,24 +636,24 @@ function ImportCsv(props: { kept: number; onDone: () => void }): JSX.Element {
       fallback={
         <div class="u-set-vdone" role="status">
           <p class="u-set-lead">
-            {done()!.added} added, {done()!.updated} changed, {done()!.skipped} skipped. {done()!.total} terms now.
+            {t("settings.dictation.addedChangedSkippedTermsNow", { added: String(done()!.added), updated: String(done()!.updated), skipped: String(done()!.skipped), n: String(done()!.total) })}
           </p>
           <div class="u-set-foot">
-            <Btn onClick={() => props.onDone()}>Done</Btn>
+            <Btn onClick={() => props.onDone()}>{t("settingsInline.form.done")}</Btn>
           </div>
         </div>
       }
     >
       <form
         class="u-set-form u-set-vimp"
-        aria-label="Import CSV"
+        aria-label={t("settings.dictation.importCsv")}
         onSubmit={(e) => {
           e.preventDefault();
           if (read()?.entries.length && !busy()) submit();
         }}
       >
         <div class="u-set-field">
-          <label for={ids.f}>File</label>
+          <label for={ids.f}>{t("settingsInline.skills.file")}</label>
           <input
             id={ids.f}
             type="file"
@@ -661,30 +665,30 @@ function ImportCsv(props: { kept: number; onDone: () => void }): JSX.Element {
             }}
           />
           <p class="u-set-hint" id={`${ids.f}-h`}>
-            A term per line, then what it's heard as (split by ;) and a note. A header line is optional.
+            {t("settings.dictation.termPerLineThenWhat")}
           </p>
         </div>
         <div class="u-set-field">
-          <label for={ids.p}>Or paste</label>
+          <label for={ids.p}>{t("settings.dictation.paste")}</label>
           <textarea id={ids.p} class="u-input mono u-set-area" rows="4" value={csv()} autocorrect="off" spellcheck="false" placeholder="term,aliases,note" onInput={(e) => (calm(), setCsv(e.currentTarget.value))} />
         </div>
         <div class="u-set-mode">
-          <SegmentedControl class="u-seg" aria-label="Import as" value={mode()} onValueChange={(v: string | null) => v && (calm(), setMode(v as "merge" | "replace"))}>
-            <SegmentedControlItem value="merge">Merge</SegmentedControlItem>
-            <SegmentedControlItem value="replace">Replace all</SegmentedControlItem>
+          <SegmentedControl class="u-seg" aria-label={t("settings.dictation.import")} value={mode()} onValueChange={(v: string | null) => v && (calm(), setMode(v as "merge" | "replace"))}>
+            <SegmentedControlItem value="merge">{t("settings.dictation.merge")}</SegmentedControlItem>
+            <SegmentedControlItem value="replace">{t("settings.dictation.replaceAll")}</SegmentedControlItem>
           </SegmentedControl>
         </div>
         <Show when={read()}>
           <p class="u-set-lead" role="status">
-            {read()!.entries.length} {read()!.entries.length === 1 ? "term" : "terms"}
-            {read()!.skipped ? `, ${read()!.skipped} lines skipped` : ""}
+            {t(read()!.entries.length === 1 ? "settings.dictation.terms2.one" : "settings.dictation.terms2.many", { n: read()!.entries.length })}
+            {read()!.skipped ? t("settings.dictation.linesSkipped", { skipped: read()!.skipped }) : ""}
           </p>
         </Show>
         <Why why={why()} />
         <div class="u-set-foot">
-          <Btn onClick={() => props.onDone()}>Cancel</Btn>
+          <Btn onClick={() => props.onDone()}>{t("settingsInline.form.cancel")}</Btn>
           <Btn type="submit" kind="pri" disabled={busy() || !read()?.entries.length}>
-            {wipes() ? (arming() ? `Replace ${props.kept} ${props.kept === 1 ? "term" : "terms"}?` : "Replace all") : "Import"}
+            {wipes() ? (arming() ? t(props.kept === 1 ? "settings.dictation.replaceTerms.one" : "settings.dictation.replaceTerms.many", { kept: props.kept }) : t("settings.dictation.replaceAll")) : t("settings.dictation.import2")}
           </Btn>
         </div>
       </form>
@@ -706,10 +710,10 @@ const [modelNames, setModelNames] = createSignal<Array<{ id: string; label: stri
 
 /** The bar's name for a page of the area. */
 export function voiceTitle(path: string[]): string {
-  if (!path.length) return "Voice";
-  if (path[0] === "vocabulary") return "Vocabulary";
-  if (path[0] === "transcription") return path[1] ? modelNames().find((m) => m.id === path[1])?.label || "Model" : "Transcription";
-  return "Voice";
+  if (!path.length) return t("settings.readAloud.voice");
+  if (path[0] === "vocabulary") return t("settings.dictation.vocabulary");
+  if (path[0] === "transcription") return path[1] ? modelNames().find((m) => m.id === path[1])?.label || t("settings.harnesses.model") : t("settings.dictation.transcription");
+  return t("settings.readAloud.voice");
 }
 
 /** What the search of Settings finds in the area, area-relative. */
@@ -726,7 +730,7 @@ export function voiceIndex(): Array<{ words: string; name: string; path: string[
 /** The hub's own name, as Places names it (the place whose kind is the hub's); "the hub" until it is read. */
 export function hubNameOf(places: readonly Row[]): string {
   const hub = places.find((p) => str(p.kind) === "hub" || (!str(p.kind) && p.where === "here"));
-  return str(hub?.name) || "the hub";
+  return str(hub?.name) || t("settings.dictation.hub");
 }
 function useHubName(): () => string {
   const places = useRows("place", () => ({ kind: "place" }));
@@ -734,12 +738,12 @@ function useHubName(): () => string {
 }
 
 /** What Voice says of itself on the list of areas: "Off", the hub's model by its name, or "Cloud". It counts nothing. */
-export function voiceSaysOf(t: Row | null | undefined, labels: ReadonlyArray<{ id: string; label: string }>): string {
-  const mode = str(t?.mode) || "off";
-  if (mode === "off") return "Off";
-  if (mode === "api") return "Cloud";
-  const id = str(t?.local_model);
-  return labels.find((m) => m.id === id)?.label || id || "Off";
+export function voiceSaysOf(one: Row | null | undefined, labels: ReadonlyArray<{ id: string; label: string }>): string {
+  const mode = str(one?.mode) || "off";
+  if (mode === "off") return t("settingsInline.advancedWords.off");
+  if (mode === "api") return t("settings.dictation.cloud");
+  const id = str(one?.local_model);
+  return labels.find((m) => m.id === id)?.label || id || t("settingsInline.advancedWords.off");
 }
 /** The hub's models it holds, by id and short name, from its catalog: what the bar, the search and the list read. */
 const heldNames = (catalog: readonly CatalogItem[]) => catalog.filter((m) => m.state === "installed").map((m) => ({ id: m.id, label: m.label }));
@@ -774,18 +778,18 @@ export const voiceSays = (): string => {
 };
 
 /** What "Transcription" ends in on the page Voice: the model or the provider in use, or what stops its runner. */
-function transcriptionSays(t: Row, status: Status | null): { value: string; second: string; fault: boolean } {
-  const mode = str(t.mode) || "off";
-  if (mode === "off") return { value: "Off", second: "", fault: false };
+function transcriptionSays(one: Row, status: Status | null): { value: string; second: string; fault: boolean } {
+  const mode = str(one.mode) || "off";
+  if (mode === "off") return { value: t("settingsInline.advancedWords.off"), second: "", fault: false };
   if (mode === "api") {
-    const p = (status?.presets ?? []).find((x) => x.id === str(t.provider));
-    return { value: str(t.provider) === "custom" || !p ? "Custom provider" : p.label, second: "", fault: false };
+    const p = (status?.presets ?? []).find((x) => x.id === str(one.provider));
+    return { value: str(one.provider) === "custom" || !p ? t("settings.dictation.customProvider") : p.label, second: "", fault: false };
   }
-  const m = (status?.catalog ?? []).find((x) => x.id === str(t.local_model));
-  if (!m) return { value: str(t.local_model) || "Off", second: "", fault: false };
+  const m = (status?.catalog ?? []).find((x) => x.id === str(one.local_model));
+  if (!m) return { value: str(one.local_model) || t("settingsInline.advancedWords.off"), second: "", fault: false };
   const v = modelView(m, true, status?.runners);
-  if (v.runner === "failed") return { value: "Runner failed", second: m.label, fault: true };
-  if (v.runner === "missing" || v.runner === "auto_installable") return { value: "Runner not installed", second: m.label, fault: true };
+  if (v.runner === "failed") return { value: t("settings.dictation.runnerFailed"), second: m.label, fault: true };
+  if (v.runner === "missing" || v.runner === "auto_installable") return { value: t("settings.dictation.runnerNotInstalled"), second: m.label, fault: true };
   return { value: m.label, second: "", fault: false };
 }
 
@@ -795,11 +799,11 @@ function VoicePage(props: { go: Go; d: ReturnType<typeof useDictation> }): JSX.E
   const ids = { d: uid("vd"), cl: uid("vc"), v: uid("vv") };
   return (
     <div class="u-set-col u-set-voice">
-      <Sec title="Dictation" id={ids.d} class="u-set-sec">
+      <Sec title={t("settings.auth.dictation")} id={ids.d} class="u-set-sec">
         <ul class="u-list">
           <li>
             <LRow
-              name="Transcription"
+              name={t("settings.dictation.transcription")}
               second={said().second || undefined}
               trail={<span class={said().fault ? "u-set-v fault" : "u-set-v"}>{said().value}</span>}
               chevron
@@ -809,12 +813,12 @@ function VoicePage(props: { go: Go; d: ReturnType<typeof useDictation> }): JSX.E
         </ul>
       </Sec>
       <Cleanup c={props.d.c()} rev={Number(props.d.row()?.rev ?? 0)} status={props.d.status()} reread={props.d.refresh} id={ids.cl} />
-      <Sec title="Vocabulary" id={ids.v} class="u-set-sec">
+      <Sec title={t("settings.dictation.vocabulary")} id={ids.v} class="u-set-sec">
         <ul class="u-list">
           <li>
             <LRow
-              name="Names and terms"
-              trail={<span class="u-set-v num">{props.d.vocab().length ? String(props.d.vocab().length) : "None"}</span>}
+              name={t("settings.dictation.namesTerms")}
+              trail={<span class="u-set-v num">{props.d.vocab().length ? String(props.d.vocab().length) : t("settingsInline.projectPage.none")}</span>}
               chevron
               onClick={() => props.go("voice", ["vocabulary"])}
             />
@@ -843,15 +847,15 @@ function ModelRow(props: { m: CatalogItem; t: Row; status: Status | null; go: Go
   // line how long to expect, in place of what it is. A held model's progress and Cancel are on its own page.
   const setup = () => setupSays(props.m, view());
   const second = () =>
-    setup() ? "May take a few minutes" : [props.m.language, size(props.m.bytes), props.m.note ? props.m.note.toLowerCase() : ""].filter(Boolean).join(", ");
+    setup() ? t("settings.harnesses.mayTakeFewMinutes") : [props.m.language, size(props.m.bytes), props.m.note ? props.m.note.toLowerCase() : ""].filter(Boolean).join(factComma());
   const word = () => {
     const v = view();
     if (setup()) return "";
     if (v.fetching) return `${v.pct}%`;
-    if (v.line?.error) return v.runner === "failed" ? "Runner failed" : "Download failed";
-    if (inUse() && (v.runner === "missing" || v.runner === "auto_installable")) return "Runner not installed";
-    if (inUse()) return "In use";
-    return held() ? "Downloaded" : "";
+    if (v.line?.error) return v.runner === "failed" ? t("settings.dictation.runnerFailed") : t("settings.dictation.downloadFailed");
+    if (inUse() && (v.runner === "missing" || v.runner === "auto_installable")) return t("settings.dictation.runnerNotInstalled");
+    if (inUse()) return t("settingsInline.deviceConnections.use");
+    return held() ? t("settings.dictation.downloaded") : "";
   };
   const run = (what: ModelAct) => {
     const model_id = props.m.id;
@@ -868,12 +872,12 @@ function ModelRow(props: { m: CatalogItem; t: Row; status: Status | null; go: Go
     <span class="u-set-acts">
       <Show when={setup()}>{(says) => <SetupWait inline title={says()} />}</Show>
       <Show when={word()}>
-        <span class={view().line?.error || word() === "Runner not installed" ? "u-set-v fault" : "u-set-v num"}>{word()}</span>
+        <span class={view().line?.error || word() === t("settings.dictation.runnerNotInstalled") ? "u-set-v fault" : "u-set-v num"}>{word()}</span>
       </Show>
       <For each={here()} keyed={(a) => a.act}>
         {(a) => (
           <Btn kind={a().look === "pri" ? "pri" : a().look === "lk" ? "quiet" : ""} onClick={() => void run(a().act)}>
-            {a().act === "install" && props.m.state === "failed" ? "Try again" : a().label}
+            {a().act === "install" && props.m.state === "failed" ? t("settingsInline.settings.tryAgain") : a().label}
           </Btn>
         )}
       </For>
@@ -892,8 +896,8 @@ function ModelRow(props: { m: CatalogItem; t: Row; status: Status | null; go: Go
 
 /** The page "Transcription": the hub's models or a cloud provider; Turn off last, unless it is off, its refusal under it. */
 function TranscriptionPage(props: { go: Go; d: ReturnType<typeof useDictation>; hub: string }): JSX.Element {
-  const act = useSaid("Not changed");
-  const off = useSaid("Not changed");
+  const act = useSaid(() => t("settingsInline.form.notChanged"));
+  const off = useSaid(() => t("settingsInline.form.notChanged"));
   // One refusal at a time: what is pressed next clears Turn off's, as Turn off clears a model's and the Cloud form's
   // own (kept in the form, so it goes with its tab).
   const [offs, setOffs] = createSignal(0);
@@ -906,18 +910,18 @@ function TranscriptionPage(props: { go: Go; d: ReturnType<typeof useDictation>; 
     <div class="u-set-col u-set-voice">
       <Show when={setupHint() && !props.d.status()?.configured}>
         <p class="u-set-lead" role="status">
-          Choose a transcription model to start dictating.
+          {t("settings.dictation.chooseTranscriptionModelStartDictating")}
         </p>
       </Show>
       <div class="u-set-mode">
-        <SegmentedControl class="u-seg" aria-label="Transcribe with" value={tab()} onValueChange={(v: string | null) => v && setShown(v)}>
-          <SegmentedControlItem value="local">On this hub</SegmentedControlItem>
-          <SegmentedControlItem value="api">Cloud</SegmentedControlItem>
+        <SegmentedControl class="u-seg" aria-label={t("settings.dictation.transcribe")} value={tab()} onValueChange={(v: string | null) => v && setShown(v)}>
+          <SegmentedControlItem value="local">{t("settings.places.hub3")}</SegmentedControlItem>
+          <SegmentedControlItem value="api">{t("settings.dictation.cloud")}</SegmentedControlItem>
         </SegmentedControl>
       </div>
-      <Show when={tab() === "local"} fallback={<Sec title="Cloud" id={uid("vk")} class="u-set-sec"><CloudForm t={props.d.t()} status={props.d.status()} onSend={() => off.setWhy("")} offs={offs()} /></Sec>}>
-        <Sec title={`Models on ${props.hub}`} id={uid("vm")} class="u-set-sec">
-          <ul class="u-list" aria-label="Models">
+      <Show when={tab() === "local"} fallback={<Sec title={t("settings.dictation.cloud")} id={uid("vk")} class="u-set-sec"><CloudForm t={props.d.t()} status={props.d.status()} onSend={() => off.setWhy("")} offs={offs()} /></Sec>}>
+        <Sec title={t("settings.dictation.models", { hub: props.hub })} id={uid("vm")} class="u-set-sec">
+          <ul class="u-list" aria-label={t("settings.harnesses.models2")}>
             <For each={props.d.status()?.catalog ?? []} keyed={(m) => m.id}>
               {(m) => <ModelRow m={m()} t={props.d.t()} status={props.d.status()} go={props.go} act={rows} />}
             </For>
@@ -927,12 +931,12 @@ function TranscriptionPage(props: { go: Go; d: ReturnType<typeof useDictation>; 
       </Show>
       <Show when={ffmpegNote(props.d.row(), props.d.status()?.ffmpeg, props.d.channels().length)}>
         <p class="u-set-lead" role="note">
-          Voice notes from channels need ffmpeg on the hub.
+          {t("settings.dictation.voiceNotesChannelsNeedFfmpeg")}
         </p>
       </Show>
       <Show when={mode() !== "off"}>
         <div class="u-set-foot">
-          <Btn onClick={() => (act.setWhy(""), setOffs((n) => n + 1), void off.act("dictation.set_transcription", { mode: "off" }))}>Turn off</Btn>
+          <Btn onClick={() => (act.setWhy(""), setOffs((n) => n + 1), void off.act("dictation.set_transcription", { mode: "off" }))}>{t("settings.places.turnOff2")}</Btn>
           <Why why={off.why()} />
         </div>
       </Show>
@@ -946,9 +950,9 @@ function TranscriptionPage(props: { go: Go; d: ReturnType<typeof useDictation>; 
  * Remove refused as the model is put in use elsewhere is said by that sentence alone.
  */
 function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictation>; hub: string }): JSX.Element {
-  const runner = useSaid("Not changed");
-  const use = useSaid("Not changed");
-  const removal = useSaid("Not removed");
+  const runner = useSaid(() => t("settingsInline.form.notChanged"));
+  const use = useSaid(() => t("settingsInline.form.notChanged"));
+  const removal = useSaid(() => t("settingsInline.places.notRemoved"));
   const only = (a: ReturnType<typeof useSaid>) => ([runner, use, removal].forEach((x) => x !== a && x.setWhy("")), a);
   const m = createMemo(() => (props.d.status()?.catalog ?? []).find((x) => x.id === props.id) ?? null);
   const inUse = () => props.d.t().mode === "local" && props.d.t().local_model === props.id;
@@ -958,9 +962,9 @@ function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictatio
   const runnerSays = () => {
     const v = view();
     if (!v) return "";
-    if (v.runner === "downloading") return "Setting up";
-    if (v.runner === "failed") return "Failed";
-    if (v.runner === "missing" || v.runner === "auto_installable") return "Not installed";
+    if (v.runner === "downloading") return t("settingsInline.harnesses.settingUp");
+    if (v.runner === "failed") return t("settingsInline.updates.failed");
+    if (v.runner === "missing" || v.runner === "auto_installable") return t("settingsInline.harnesses.notInstalled");
     return "";
   };
   dropWhen(runner, () => !runnerSays());
@@ -971,40 +975,40 @@ function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictatio
       setAsking(false);
       if (!ok) return;
       props.go("voice", ["transcription"]);
-      toast(`${m()?.label ?? "Model"} removed`);
+      toast(t("settings.settings.removed", { label: m()?.label ?? t("settings.harnesses.model") }));
     });
   return (
-    <Show when={m()} fallback={<p class="u-set-none">{props.d.status() ? `${cap(props.hub)} doesn't hold this model any more.` : ""}</p>}>
+    <Show when={m()} fallback={<p class="u-set-none">{props.d.status() ? t("settings.dictation.doesntHoldModelAnyMore", { hub: cap(props.hub) }) : ""}</p>}>
       <div class="u-set-col u-set-voice">
-        <Sec title="Details" id={uid("vmd")} class="u-set-sec">
+        <Sec title={t("settingsInline.dictation.details")} id={uid("vmd")} class="u-set-sec">
           <ul class="u-list">
             <li>
-              <LRow name="Language" trail={<span class="u-set-v">{m()!.language}</span>} />
+              <LRow name={t("settings.dictation.language")} trail={<span class="u-set-v">{m()!.language}</span>} />
             </li>
             <li>
-              <LRow name="Size" trail={<span class="u-set-v num">{size(m()!.bytes)}</span>} />
+              <LRow name={t("settings.updates.size")} trail={<span class="u-set-v num">{size(m()!.bytes)}</span>} />
             </li>
             <Show when={runnerSays()}>
               <li>
                 <LRow
-                  name="Runner"
-                  second={view()?.line?.error ? view()!.line!.text : view()?.runner === "downloading" ? (view()!.pct ? `${view()!.pct}%` : "May take a few minutes") : undefined}
+                  name={t("settings.dictation.runner")}
+                  second={view()?.line?.error ? view()!.line!.text : view()?.runner === "downloading" ? (view()!.pct ? `${view()!.pct}%` : t("settings.harnesses.mayTakeFewMinutes")) : undefined}
                   trail={
                     <span class="u-set-acts">
                       <Show
                         when={view()?.runner === "downloading"}
-                        fallback={<span class={runnerSays() === "Failed" || (inUse() && runnerSays() === "Not installed") ? "u-set-v fault" : "u-set-v num"}>{runnerSays()}</span>}
+                        fallback={<span class={runnerSays() === t("settingsInline.updates.failed") || (inUse() && runnerSays() === t("settingsInline.harnesses.notInstalled")) ? "u-set-v fault" : "u-set-v num"}>{runnerSays()}</span>}
                       >
                         {/* Its second line says how long to expect, then how far it is: beside Cancel, a phone has no room for either. */}
                         <SetupWait inline title={runnerSays()} />
                       </Show>
                       <Show when={has("cancel_runner")}>
                         <Btn kind="quiet" onClick={() => void only(runner).act("dictation.local_model_remove", { model_id: props.id, runner_only: true })}>
-                          Cancel
+                          {t("settingsInline.form.cancel")}
                         </Btn>
                       </Show>
                       <Show when={has("install")}>
-                        <Btn onClick={() => void only(runner).act("dictation.local_model_download", { model_id: props.id, activate: true })}>{runnerSays() === "Failed" ? "Try again" : "Install runner"}</Btn>
+                        <Btn onClick={() => void only(runner).act("dictation.local_model_download", { model_id: props.id, activate: true })}>{runnerSays() === t("settingsInline.updates.failed") ? t("settingsInline.settings.tryAgain") : t("settings.dictation.installRunner")}</Btn>
                       </Show>
                     </span>
                   }
@@ -1017,26 +1021,26 @@ function ModelPage(props: { id: string; go: Go; d: ReturnType<typeof useDictatio
         <Show when={has("use")}>
           <div class="u-set-foot">
             <Btn kind="pri" onClick={() => void only(use).act("dictation.set_transcription", { mode: "local", local_model: props.id })}>
-              Use
+              {t("settingsInline.dictation.use")}
             </Btn>
             <Why why={use.why()} />
           </div>
         </Show>
         {/* Always here, so a screen reader hears it as the model is put in use; until then an empty line, not drawn. */}
         <p class={inUse() ? "u-set-lead" : "u-sr"} role="status">
-          {inUse() ? "In use. To remove it, choose another model first." : ""}
+          {inUse() ? t("settings.dictation.useRemoveChooseAnotherModel") : ""}
         </p>
         <Show when={!inUse() && has("remove")}>
           <div class="u-set-danger">
-            <Btn kind="danger" onClick={() => (only(removal).setWhy(""), setAsking(true))}>{`Remove ${m()!.label}`}</Btn>
+            <Btn kind="danger" onClick={() => (only(removal).setWhy(""), setAsking(true))}>{t("settings.settings.remove", { label: m()!.label })}</Btn>
           </div>
         </Show>
         <Why why={asking() || inUse() ? "" : removal.why()} />
         <Confirm
           open={asking()}
-          title={`Remove ${m()!.label}?`}
-          lead={`Frees ${size(m()!.bytes)} on ${props.hub}.`}
-          ok="Remove"
+          title={t("settings.settings.remove2", { label: m()!.label })}
+          lead={t("settings.dictation.frees", { n: size(m()!.bytes), hub: props.hub })}
+          ok={t("settingsInline.settings.remove3")}
           danger
           busy={removal.busy()}
           why={asking() ? removal.why() : ""}

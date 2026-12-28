@@ -12,6 +12,8 @@ import { hasFeature } from "../features";
 import { Ic } from "../ui";
 import { itemTitle } from "../secret-form/vaultWords";
 import { lapseVault, onVaultShut, vaultRead, vaultShut } from "./vaultLock";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** A `secrets.list` entry as the hub wrote it, read: a name it may take, a known kind, safe metadata. */
 export function entryOf(raw: unknown): VaultEntry | null {
@@ -89,6 +91,8 @@ export const useSourcesIn = (): (() => boolean) => useRowsLoaded("workspace", ()
  */
 export const lineUp = (): boolean => untrack(() => status()?.line === "open");
 /** Said in place of sending with the line down: what was typed is still there. */
+export const noLine = (): string => t("settingsInline.vaultParts.noLine");
+/** The same in English, for an ask's card (`asks/VaultUnlockPart.tsx`) until its own words are the app's language. */
 export const NO_LINE = "Can't reach your hub. Nothing was sent.";
 
 /** The line has been down a moment (never said in the blink of a first load, or of one that comes straight back). */
@@ -110,8 +114,8 @@ export function useLineAway(): () => boolean {
 export function HubAway(): JSX.Element {
   return (
     <div class="vt-none" data-vault="away" role="status">
-      <p class="vt-none-n">Can't reach your hub</p>
-      <p>Your vault shows here once it's back.</p>
+      <p class="vt-none-n">{t("settingsInline.vaultSources.cantReachHub")}</p>
+      <p>{t("settingsInline.vaultParts.vaultShowsHereOnceBack")}</p>
     </div>
   );
 }
@@ -233,7 +237,7 @@ export function CardChip(props: { meta: CardMeta | null; name?: string }): JSX.E
   return (
     <span class="u-chip vt-card" data-brand={props.meta?.brand ?? "card"}>
       <Ic i="i-card" class="u-ic" />
-      <Show when={props.meta} fallback={<code>{props.name ?? "Card"}</code>}>
+      <Show when={props.meta} fallback={<code>{props.name ?? t("settingsInline.vaultList.card")}</code>}>
         {(m) => (
           <>
             <span class="vt-brand">{BRAND_NAMES[m().brand]}</span>
@@ -260,7 +264,7 @@ export function Fact(props: { name: string; end?: JSX.Element; /** Its value may
 export function AuthorChip(props: { by: SecretAuthor; of?: string }): JSX.Element {
   return (
     <span class="u-chip vt-author" data-by={props.by}>
-      {props.by === "agent" ? "Agent" : "Owner"}
+      {props.by === "agent" ? t("settingsInline.vaultParts.agent") : t("settingsInline.vaultParts.owner")}
       <Show when={props.of}>
         {" "}
         <span class="vt-author-m">{props.of}</span>
@@ -270,9 +274,9 @@ export function AuthorChip(props: { by: SecretAuthor; of?: string }): JSX.Elemen
 }
 /** Whose agents made an entry: its project by name, or Home. */
 export function makerOf(e: Pick<VaultEntry, "created_by_project">, projects: readonly Row[]): string {
-  if (!e.created_by_project) return "Home";
+  if (!e.created_by_project) return t("settingsInline.vaultAccess.home");
   const name = projects.find((p) => p.id === e.created_by_project)?.name;
-  return typeof name === "string" && name ? name : "Removed project";
+  return typeof name === "string" && name ? name : t("settingsInline.places.removedProject");
 }
 
 /** What an entry is called, where this screen has the vault open and read; "" where it has not. */

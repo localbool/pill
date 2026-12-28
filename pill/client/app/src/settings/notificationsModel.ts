@@ -2,6 +2,9 @@
 // (`notification_prefs`, `pill_proto::notifications::MemberNotificationPrefs`), what each says in words, and the patches
 // each control sends (`member.set_notification_prefs`, `project.set_notifications`). Pure, tested with no page.
 
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
+
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" && !Array.isArray(v) ? (v as Obj) : {});
 
@@ -15,16 +18,16 @@ export const PILL_UPDATES = "Pill updates";
  * never a project's (the hub never weighs a project's choice for it), so a project's page offers no override of it.
  */
 export const CATEGORIES: ReadonlyArray<{ key: string; name: string; line: string; on: boolean; home?: boolean }> = [
-  { key: "in_app_assistant", name: "In-app assistant", line: "Your assistant texts you in Pill.", on: true, home: true },
-  { key: "inbox_asks_blocking", name: "Asks that hold up work", line: "An agent waits on your answer.", on: true },
-  { key: "inbox_asks_nonblocking", name: "Other asks", line: "Answer when you have a moment.", on: false },
-  { key: "inbox_notices", name: "Notices", line: "Deliverables and updates in your Inbox.", on: true },
-  { key: "thread_done", name: "Threads done", line: "An agent finished its turn.", on: true },
-  { key: "discussion_done", name: "Discussions done", line: "Your discussion got a reply.", on: true },
-  { key: "agent_activity", name: "Agent activity", line: "Hive or an agent finished a background discussion.", on: false },
-  { key: "task_done", name: "Tasks done", line: "A task was closed.", on: false },
-  { key: "agent_pings", name: "Agent pings", line: "An agent asks for your attention.", on: true },
-  { key: "updates", name: PILL_UPDATES, line: "A new Pill release is out.", on: false, home: true },
+  { key: "in_app_assistant", get name() { return t("fleet.notificationsModel.appAssistant"); }, get line() { return t("fleet.notificationsModel.assistantTextsPill"); }, on: true, home: true },
+  { key: "inbox_asks_blocking", get name() { return t("fleet.notificationsModel.asksHoldUpWork"); }, get line() { return t("fleet.notificationsModel.agentWaitsAnswer"); }, on: true },
+  { key: "inbox_asks_nonblocking", get name() { return t("fleet.notificationsModel.otherAsks"); }, get line() { return t("fleet.notificationsModel.answerWhenHaveMoment"); }, on: false },
+  { key: "inbox_notices", get name() { return t("fleet.notificationsModel.notices"); }, get line() { return t("fleet.notificationsModel.deliverablesUpdatesInbox"); }, on: true },
+  { key: "thread_done", get name() { return t("fleet.notificationsModel.threadsDone"); }, get line() { return t("fleet.notificationsModel.agentFinishedTurn"); }, on: true },
+  { key: "discussion_done", get name() { return t("fleet.notificationsModel.discussionsDone"); }, get line() { return t("fleet.notificationsModel.discussionGotReply"); }, on: true },
+  { key: "agent_activity", get name() { return t("fleet.notificationsModel.agentActivity"); }, get line() { return t("fleet.notificationsModel.hiveAgentFinishedBackgroundDiscussion"); }, on: false },
+  { key: "task_done", get name() { return t("fleet.notificationsModel.tasksDone"); }, get line() { return t("fleet.notificationsModel.taskWasClosed"); }, on: false },
+  { key: "agent_pings", get name() { return t("fleet.notificationsModel.agentPings"); }, get line() { return t("fleet.notificationsModel.agentAsksAttention"); }, on: true },
+  { key: "updates", get name() { return t("fleet.notificationsModel.pillUpdates"); }, get line() { return t("fleet.notificationsModel.newPillReleaseOut"); }, on: false, home: true },
 ];
 export const CATEGORY_KEYS: readonly string[] = CATEGORIES.map((c) => c.key);
 /**
@@ -44,39 +47,39 @@ export const ASSISTANT = "in_app_assistant";
  * name). A project's never hold it.
  */
 export function categoriesFor(assistant: string): ReadonlyArray<{ key: string; name: string; line: string; on: boolean; home?: boolean }> {
-  return CATEGORIES.map((c) => (c.key === ASSISTANT ? { ...c, name: assistant, line: `${assistant} texts you in Pill.` } : c));
+  return CATEGORIES.map((c) => (c.key === ASSISTANT ? { ...c, name: assistant, line: t("fleet.notificationsModel.textsPill", { assistant }) } : c));
 }
 
 /** The assistant's own sound's row, by its name: "Pill-E sound". */
-export const assistantSoundName = (assistant: string): string => `${assistant} sound`;
+export const assistantSoundName = (assistant: string): string => t("fleet.notificationsModel.sound", { assistant });
 
 /** Quiet hours letting the assistant's messages through, by its name: "Let Pill-E messages through". */
-export const assistantThroughName = (assistant: string): string => `Let ${assistant} messages through`;
+export const assistantThroughName = (assistant: string): string => t("fleet.notificationsModel.letMessagesThrough", { assistant });
 
 /** What the app's badge counts (`BadgeSource`). */
 export type BadgeSource = "inbox_and_assistant" | "assistant_only" | "inbox_only";
 /** What the badge may count, the assistant by its name: "Inbox + Pill-E", "Pill-E only", "Inbox only". */
 export function badgeSources(assistant: string): ReadonlyArray<{ value: BadgeSource; name: string }> {
   return [
-    { value: "inbox_and_assistant", name: `Inbox + ${assistant}` },
-    { value: "assistant_only", name: `${assistant} only` },
-    { value: "inbox_only", name: "Inbox only" },
+    { value: "inbox_and_assistant", name: t("fleet.notificationsModel.inbox", { assistant }) },
+    { value: "assistant_only", name: t("fleet.notificationsModel.only", { assistant }) },
+    { value: "inbox_only", name: t("fleet.notificationsModel.inboxOnly") },
   ];
 }
 /** The badge's choices by value alone (a value read from the record is checked against them). */
-export const BADGE_SOURCES = badgeSources("Assistant");
+export const BADGE_SOURCES: ReadonlyArray<{ value: BadgeSource }> = [{ value: "inbox_and_assistant" }, { value: "assistant_only" }, { value: "inbox_only" }];
 /** What a lock screen shows (`PreviewPrivacy`). */
 export type Preview = "full" | "private";
 export const PREVIEWS: ReadonlyArray<{ value: Preview; name: string }> = [
-  { value: "full", name: "Full" },
-  { value: "private", name: "Private" },
+  { value: "full", get name() { return t("fleet.notificationsModel.full"); } },
+  { value: "private", get name() { return t("fleet.notificationsModel.private"); } },
 ];
 /** A notification's sound (`NotificationSound`): the device's own is Standard on screen, never a bare "Default". */
 export type Sound = "default" | "subtle" | "silent";
 export const SOUNDS: ReadonlyArray<{ value: Sound; name: string }> = [
-  { value: "default", name: "Standard" },
-  { value: "subtle", name: "Subtle" },
-  { value: "silent", name: "Silent" },
+  { value: "default", get name() { return t("fleet.notificationsModel.standard"); } },
+  { value: "subtle", get name() { return t("fleet.notificationsModel.subtle"); } },
+  { value: "silent", get name() { return t("fleet.notificationsModel.silent"); } },
 ];
 const oneOf = <T extends string>(list: ReadonlyArray<{ value: T }>, v: unknown): T | undefined => list.find((o) => o.value === v)?.value;
 
@@ -316,9 +319,9 @@ export const soundOf = (p: Prefs, key: string): Sound => p.sounds[key] ?? p.soun
  */
 export type Preset = "default" | "messaging" | "quiet";
 export const PRESETS: ReadonlyArray<{ value: Preset; name: string }> = [
-  { value: "default", name: "Standard" },
-  { value: "messaging", name: "Messaging mode" },
-  { value: "quiet", name: "Quiet" },
+  { value: "default", get name() { return t("fleet.notificationsModel.standard"); } },
+  { value: "messaging", get name() { return t("fleet.notificationsModel.messagingMode"); } },
+  { value: "quiet", get name() { return t("fleet.notificationsModel.quiet"); } },
 ];
 
 /**
@@ -378,34 +381,34 @@ export function badgeOf(source: BadgeSource, openAsks: number, unread: number): 
 
 /** What Notifications says of itself on the list of areas: Off, Paused (every category off), Quiet hours, or On. */
 export function notificationsSays(p: Prefs): string {
-  if (!p.enabled) return "Off";
-  if (!CATEGORY_KEYS.some((k) => p.categories[k])) return "Paused";
-  if (p.quiet.enabled) return "Quiet hours";
-  return "On";
+  if (!p.enabled) return t("fleet.placesWords.off");
+  if (!CATEGORY_KEYS.some((k) => p.categories[k])) return t("fleet.progress.paused");
+  if (p.quiet.enabled) return t("fleet.notificationsModel.quietHours");
+  return t("fleet.notificationsModel.on");
 }
 
 /** What a device's row says: Off, a preset's name, Custom, or On (and nothing while it follows the member's choices). */
 export function overrideSays(o: Override | undefined, memberUpdates = false): string {
   if (!o) return "";
-  if (o.enabled === false) return "Off";
+  if (o.enabled === false) return t("fleet.placesWords.off");
   const preset = presetOf(o, memberUpdates);
-  if (preset === "messaging") return "Messaging mode";
-  if (preset === "quiet") return "Quiet";
-  if (overrideKept({ ...o, enabled: undefined })) return "Custom";
-  return o.enabled === true ? "On" : "";
+  if (preset === "messaging") return t("fleet.notificationsModel.messagingMode");
+  if (preset === "quiet") return t("fleet.notificationsModel.quiet");
+  if (overrideKept({ ...o, enabled: undefined })) return t("fleet.notificationsModel.custom");
+  return o.enabled === true ? t("fleet.notificationsModel.on") : "";
 }
 
 /** What the OS says of notifications here, in words. */
 export function permissionWords(state: string): string {
-  return state === "granted" ? "Allowed" : state === "denied" ? "Blocked" : "Not set";
+  return state === "granted" ? t("fleet.notificationsModel.allowed") : state === "denied" ? t("fleet.notificationsModel.blocked") : t("fleet.vaultLock.notSet");
 }
 
 /** A device's push, in words: how it is reached when Pill is closed. Never a token nor a key. */
 export function pushWords(push: Obj | null | undefined): string {
   const p = obj(push);
-  if (!p.provider) return "Not registered";
-  if (p.enabled === false) return "Off";
-  return "Registered";
+  if (!p.provider) return t("fleet.notificationsModel.notRegistered");
+  if (p.enabled === false) return t("fleet.placesWords.off");
+  return t("fleet.notificationsModel.registered");
 }
 
 /** This screen's own time zone, as the record takes one (an IANA name); empty when the browser names none. */

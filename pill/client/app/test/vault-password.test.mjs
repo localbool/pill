@@ -10,9 +10,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const src = (p) => readFileSync(resolve(HERE, "../src", p), "utf8");
+const src = (p) => asEnglish(readFileSync(resolve(HERE, "../src", p), "utf8"));
 const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
 
 const W = await load("secret-form/vaultWords");

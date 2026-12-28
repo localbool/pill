@@ -12,6 +12,9 @@
 // ("Stop waiting", "Back") is the same: its late answer never finishes the sheet (#54904).
 
 /** A write's answer, as the hub's: done, or refused with its reason. */
+
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 export type Wrote = { ok: true } | { ok: false; reason: string };
 
 /** Where a sheet stands at its end: closed (by any way), and finished (its sign-in answered and every write held). */
@@ -93,7 +96,7 @@ export function testFailWords(o: { step?: "login" | "probe"; name: string; fail:
 }
 
 /** A sign-in that finished, then its first check failed: said as such, by any way it signed in (a device code, the hub's). */
-export const checkFailedAfterSignIn = (name: string): string => `Signed in, but ${name}'s check did not pass. Try again.`;
+export const checkFailedAfterSignIn = (name: string): string => t("settingsInline.setupEnd.signedButSCheckDid", { name });
 
 // ------------------------------------------------------------------ a check that never reached its server
 
@@ -171,13 +174,13 @@ function unreached(reason: unknown): { why: "tls" | "connect" | ""; said: string
 export function testReachFailure(o: { reason: unknown; name: string; step?: string; hasServer?: boolean }): string {
   const { why, said } = unreached(o.reason);
   if (why === "tls") {
-    if (o.step === "login") return `Signed in, but Pill could not verify ${o.name}'s TLS certificate.`;
-    return `Could not verify ${o.name}'s TLS certificate.${o.hasServer ? "" : " Check your network's TLS settings."}`;
+    if (o.step === "login") return t("settingsInline.setupEnd.signedButPillCouldNot", { name: o.name });
+    return t(o.hasServer ? "settingsInline.setupEnd.couldNotVerifySTls.yes" : "settingsInline.setupEnd.couldNotVerifySTls.no", { name: o.name });
   }
   if (why === "connect") {
-    if (o.step === "login") return `Signed in, but Pill could not reach ${o.name}. Try again.`;
-    if (!o.hasServer) return `Could not reach ${o.name}. Check your network connection.`;
-    return SECURE.test(said) ? `Could not reach ${o.name}. Check the address, network, and TLS certificate.` : `Could not reach ${o.name}. Check the address and network.`;
+    if (o.step === "login") return t("settingsInline.setupEnd.signedButPillCouldNot2", { name: o.name });
+    if (!o.hasServer) return t("settingsInline.setupEnd.couldNotReachCheckNetwork", { name: o.name });
+    return SECURE.test(said) ? t("settingsInline.setupEnd.couldNotReachCheckAddress", { name: o.name }) : t("settingsInline.setupEnd.couldNotReachCheckAddress2", { name: o.name });
   }
   return "";
 }
@@ -185,7 +188,7 @@ export function testReachFailure(o: { reason: unknown; name: string; step?: stri
 /** "Last error" for a check that never reached its server and said so only in a traceback or code; else "". */
 export function healthReachFallback(reason: unknown): string {
   const { why } = unreached(reason);
-  return why === "tls" ? "Could not verify the server's TLS certificate." : why === "connect" ? "Could not reach the server." : "";
+  return why === "tls" ? t("settingsInline.setupEnd.couldNotVerifyServersTls") : why === "connect" ? t("settingsInline.setupEnd.couldNotReachServer") : "";
 }
 
 /** An exception's class in brackets (`(ConnectError)`): the tool's word, never the member's. */

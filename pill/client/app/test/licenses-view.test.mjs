@@ -9,11 +9,12 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { licenseIndex } from "../tools/license-index.mjs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const LICENSES = join(APP, "public/licenses");
-const source = (path) => readFileSync(join(APP, "src", path), "utf8");
-const text = (file) => readFileSync(join(LICENSES, file), "utf8");
+const source = (path) => asEnglish(readFileSync(join(APP, "src", path), "utf8"));
+const text = (file) => asEnglish(readFileSync(join(LICENSES, file), "utf8"));
 
 // As the build says it (vite.config.ts).
 globalThis.__PILL_LICENSES__ = licenseIndex(LICENSES);
@@ -23,7 +24,7 @@ const T = await load("settings/licenses/texts");
 const F = { ...(await load("settings/find")), ...(await load("settings/findSettings")) };
 
 test("the list is the folder: every file in public/licenses has one entry", () => {
-  assert.match(readFileSync(join(APP, "vite.config.ts"), "utf8"), /__PILL_LICENSES__: JSON\.stringify\(licenseIndex\(fileURLToPath\(new URL\("public\/licenses", import\.meta\.url\)\)\)\)/);
+  assert.match(asEnglish(readFileSync(join(APP, "vite.config.ts"), "utf8")), /__PILL_LICENSES__: JSON\.stringify\(licenseIndex\(fileURLToPath\(new URL\("public\/licenses", import\.meta\.url\)\)\)\)/);
   // NOTICE is NOTICE.txt under a name Capacitor does not serve (client-licenses.mjs): the same bytes.
   assert.equal(text("NOTICE"), text("NOTICE.txt"));
   assert.deepEqual(C.LICENSE_TEXTS.map((t) => t.file).sort(), readdirSync(LICENSES).filter((f) => f !== "NOTICE").sort());

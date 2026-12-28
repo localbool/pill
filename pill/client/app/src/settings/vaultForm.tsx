@@ -14,6 +14,9 @@ import { toast } from "../kit/Toast";
 import { SwitchIn } from "./Form";
 import { Help } from "./Tip";
 import type { Wrote } from "./Form";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** One setting: its name, a quiet line, and the control it ends with. */
 export function SetRow(props: { name: JSX.Element | string; id?: string; line?: JSX.Element | string; fault?: string; data?: Record<`data-${string}`, string>; children?: JSX.Element }): JSX.Element {
@@ -43,11 +46,11 @@ export function SetRow(props: { name: JSX.Element | string; id?: string; line?: 
 export function SegRow<T extends string>(props: { name: string; value: T; options: ReadonlyArray<{ value: T; name: string }>; onChange: (v: T) => Promise<Wrote>; locked?: boolean; data?: string; line?: JSX.Element | string; /** The one taken does nothing while a Vault password is on. */ paused?: boolean }): JSX.Element {
   const pick = async (v: T) => {
     const w = await props.onChange(v);
-    if (w !== true) toast({ text: typeof w === "string" ? w : "Not saved", tone: "fault" });
+    if (w !== true) toast({ text: typeof w === "string" ? w : t("settingsInline.settings.notSaved"), tone: "fault" });
   };
   return (
     <SetRow name={props.name} line={props.line} data={props.data ? { "data-seg": props.data, ...(props.paused ? { "data-paused": "" } : {}) } : undefined}>
-      <Show when={props.locked} fallback={<Seg label={props.paused ? `${props.name}, paused` : props.name} class="vt-seg" value={props.value} options={props.paused ? props.options.map((o) => (o.value === props.value ? { ...o, icon: "i-pause" } : o)) : props.options} onChange={(v) => void pick(v)} />}>
+      <Show when={props.locked} fallback={<Seg label={props.paused ? t("settings.vaultForm.paused", { name: props.name }) : props.name} class="vt-seg" value={props.value} options={props.paused ? props.options.map((o) => (o.value === props.value ? { ...o, icon: "i-pause" } : o)) : props.options} onChange={(v) => void pick(v)} />}>
         <span class="vt-val">{props.options.find((o) => o.value === props.value)?.name}</span>
       </Show>
     </SetRow>
@@ -70,7 +73,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
   const why = () => own() || props.why || "";
   const write = async (edit: ListEdit) => {
     const w = await props.onChange(edit);
-    setOwn(w === true ? "" : typeof w === "string" ? w : "Not saved");
+    setOwn(w === true ? "" : typeof w === "string" ? w : t("settingsInline.settings.notSaved"));
     return w === true;
   };
   const drop = (v: string) => void write((now) => now.filter((x) => x !== v));
@@ -86,7 +89,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
     for (const part of props.domains ? raw.split(/[\s,]+/) : [raw]) {
       if (!part) continue;
       const v = props.domains ? domainFromInput(part) : part.slice(0, 80);
-      if (!v) return void setOwn("Not a website");
+      if (!v) return void setOwn(t("settings.vaultForm.notWebsite"));
       const bad = props.check?.(v) ?? "";
       if (bad) return void setOwn(bad);
       if (!props.value.includes(v) && !more.includes(v)) more.push(v);
@@ -102,7 +105,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
         <label class="vt-tf-n" for={`${props.id}-in`}>
           {props.name}
           <Show when={props.optional}>
-            <span class="vf-opt">Optional</span>
+            <span class="vf-opt">{t("settings.places.optional")}</span>
           </Show>
         </label>
         <Show when={props.help}>
@@ -117,7 +120,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
           {(v) => (
             <span class="vt-tk">
               <span class="vt-tk-t">{v}</span>
-              <button type="button" class="vt-tk-x" data-tip="Remove" aria-label={`Remove ${v}`} onClick={() => drop(v)}>
+              <button type="button" class="vt-tk-x" data-tip={t("settingsInline.settings.remove3")} aria-label={t("settings.vaultForm.remove", { v })} onClick={() => drop(v)}>
                 <Ic i="i-x" class="u-ic" />
               </button>
             </span>
@@ -128,7 +131,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
           ref={(el) => (field = el)}
           class="vt-tf-in"
           value={typed()}
-          placeholder={props.value.length ? "Add another" : props.placeholder}
+          placeholder={props.value.length ? t("settings.vaultForm.addAnother") : props.placeholder}
           autocomplete="off"
           autocapitalize="off"
           autocorrect="off"
@@ -148,7 +151,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
         />
         <Show when={typed().trim()}>
           <Btn class="vt-tf-go" onClick={() => void add()}>
-            Add
+            {t("settingsInline.form.add")}
           </Btn>
         </Show>
       </div>
@@ -211,7 +214,7 @@ export function PlainField(props: { id: string; label: string; value: string; on
       <label for={props.id}>
         {props.label}
         <Show when={props.optional}>
-          <span class="vf-opt">Optional</span>
+          <span class="vf-opt">{t("settings.places.optional")}</span>
         </Show>
       </label>
       <div class="vf-box">

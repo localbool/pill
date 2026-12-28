@@ -32,3 +32,6 @@ export function lastSince(at: number, now: number, locale: SupportedLocale = loc
   if (!saysDate(at, now)) return said;
   return timeWords(locale)?.("lastOn", { date: said }) ?? `last ${said}`;
 }
+
+/** A time as `ago` said it, inside a line: "just now", all else as it is. */
+export const agoWithin = (said: string): string => (said === "Just now" ? "just now" : said);

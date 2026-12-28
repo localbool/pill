@@ -19,19 +19,19 @@ import { CopyButton } from "../../kit/Code";
 import { PLACE_WORDS } from "../../kit/permission";
 import { qrSvg } from "../../qr";
 import { Ic } from "../../ui";
-import { asSentence } from "../../shell/refusals";
+import { asSentence } from "./sentence";
 import { hubConnectsRedirects, hubHeard, hubSaidFeatures, hubTakesSignInCodes } from "../../sync";
 import { LRow, LRows } from "../DetailParts";
 import { Apart, FaultNote, IntegrationIcon, ToolSays } from "./parts";
 import { checkFailedAfterSignIn } from "./setupEnd";
 import { REMOTE_MCP_CALLBACK_PATH, REMOTE_MCP_PASTE_REDIRECT, connect, connectionOf, disconnect, hubCallbackOrigin, install, integrationRows, onRemoteMcpCallback, openPrivacyPane, ownerStep, profileTest, readStepOutput, remoteMcpOauthCancel, remoteMcpOauthStart, telegramLack, updateConnection, waitRemoteMcpOauth } from "./api";
 import type { PrivacyPane, RemoteMcpOauthStarted, RemoteMcpOauthWait, StepFound, StepPrompt, TelegramMode } from "./api";
-import { AUTH_STATE_WORD, VAULT_UNLOCKS, brokered, cap, cliRoute, connectedRoute, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
+import { AUTH_STATE_WORD, savedLabel, VAULT_UNLOCKS, brokered, cap, cliRoute, connectedRoute, eachMachine, entryOf, fillUrl, hubSignIn, licenseSays, linkLabel, mayPasteCode, osWord, pastesCode, pinnedSubdomain, selectVars, serverHost, serverRow, versionSays } from "./catalog";
 import { valuesSent } from "./profileWrites";
 import { LINK_ID } from "./stripeLink";
 import { APP_ORIGIN, OAUTH_BOUNCE_PATH, connectedBounceOrigin } from "./oauthBounce";
 import { NOT_APPROVED, couldNotFinish, membersApp, pasteMissWords, remoteFinishWords, remoteStartWords } from "./remoteWords";
-import { Inputs, SettingUp, SlowSetup, Wait, WayLine, an, asksAnything, clock, noun, openOut, permissionsOf, secsLeft, useWay, waitsOn } from "./SetupFields";
+import { Inputs, SettingUp, SlowSetup, Wait, WayLine, an, asksAnything, clock, noun, openOut, permissionsOf, secsLeft, useWay, waitsOn, withAn } from "./SetupFields";
 import type { InputsHandle } from "./SetupFields";
 import { ExtensionPairSetup } from "./ExtensionPairSetup";
 import { IMPORT_SOURCES, appOf, importsLocally, wayFits, waySystems } from "./localImport";
@@ -48,6 +48,11 @@ import { NotWorking, PasteHelp, helpTitle } from "../CaptureStatus";
 import { browsesElsewhere, captureOffered, onFlowCapture } from "../accountCapture";
 import { FOLLOW_MOST_MS, STARTING_MOST_MS, captureStands, caughtSteps, catchReturn, chipOf, finishedElsewhere, helpClock, linkMiss, linkRefused, loopbackOf, offersHelp, pageIsUp, portFor, returnedTo } from "../oauthCapture";
 import type { CaptureView, Catcher, Loopback, OwnWord } from "../oauthCapture";
+import "../../i18n/catalogs/en/fleet";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+import { Within, asPart } from "../Within";
+import { sentences } from "../commas";
 
 /** What a step's output showed. */
 type Found = StepFound;
@@ -109,13 +114,13 @@ function useStoppable(x: Setup, has: () => boolean, onStop?: () => void) {
     },
   );
   const stop: Act = {
-    label: "Stop waiting",
+    label: t("settingsInline.setupKinds.stopWaiting"),
     on: () => {
       x.to("idle");
       x.fall();
       // What the wait showed goes with it (a QR no phone can use now): never left drawn over the idle sheet.
       onStop?.();
-      x.say("Stopped waiting. Try again when you are ready.");
+      x.say(t("settingsInline.setupKinds.stoppedWaitingTryAgainWhen"));
     },
   };
   return { begin, long: () => long() && working(x) && !has(), stop };
@@ -195,7 +200,7 @@ function CopyRow(props: { value: string; label: string; say: (words: string) => 
 
 /** A row for each address an older hub may send, which does not say which (`redirectsUnsaid`). */
 const unsaidRows = (uris: () => readonly string[], say: (words: string) => void): JSX.Element => (
-  <For each={uris()}>{(uri) => <CopyRow value={uri} label={uris().length === 1 ? "Copy redirect URI" : `Copy redirect URI ${uri}`} say={say} />}</For>
+  <For each={uris()}>{(uri) => <CopyRow value={uri} label={uris().length === 1 ? t("settingsInline.setupKinds.copyRedirectUri") : t("settingsInline.setupKinds.copyRedirectUri2", { uri })} say={say} />}</For>
 );
 
 /** A step's `copy` where the value is the redirect address the hub sends for this sign-in: filled in as it is drawn. */
@@ -246,7 +251,7 @@ function SetupGuide(props: { x: Setup; redirect?: string; held?: boolean; unsaid
             <div>
               <span>{words(s)}</span>
               <Show when={value(s)} fallback={<Show when={s.copy === REDIRECT}>{unsaidRows(() => props.unsaid ?? [], x.say)}</Show>}>
-                {(v) => <CopyRow value={v()} label={s.copy === REDIRECT ? "Copy redirect URI" : `Copy ${v()}`} say={x.say} held={props.held && s.copy === REDIRECT} />}
+                {(v) => <CopyRow value={v()} label={s.copy === REDIRECT ? t("settingsInline.setupKinds.copyRedirectUri") : t("settingsInline.setupKinds.copy", { v: v() })} say={x.say} held={props.held && s.copy === REDIRECT} />}
               </Show>
               <Show
                 when={fillUrl(carrying(s.url, props.redirect), x.values(), selectVars(x.way, x.values()))}
@@ -262,7 +267,7 @@ function SetupGuide(props: { x: Setup; redirect?: string; held?: boolean; unsaid
                         <Ic i="i-open" class="u-ic" />
                       </span>
                     </span>
-                    <span class="u-sr">, opens in a new tab</span>
+                    <span class="u-sr">{t("settingsInline.setupKinds.opensNewTab")}</span>
                   </a>
                 )}
               </Show>
@@ -319,7 +324,7 @@ const madeAlready = (w: RawWay, who: string): RawWay => {
   const found = <T extends { create_url?: string; create_label?: string }>(d: T): T => {
     if (!d.create_url) return d;
     const url = makes(d.create_url) ? page : d.create_url;
-    return { ...d, create_url: url, create_label: url && `Your app in ${who}` };
+    return { ...d, create_url: url, create_label: url && t("settingsInline.setupKinds.app", { who }) };
   };
   return { ...w, fields: w.fields?.map(found), secrets: w.secrets?.map(found) };
 };
@@ -382,8 +387,8 @@ function useInputs(x: Setup, opts: { secrets?: boolean; guided?: boolean; guide?
     clear: () => form?.clear(),
     account: () => form?.account() ?? "",
     host: () => form?.host() ?? "",
-    testSays: () => form?.testSays() ?? `Testing the sign-in with ${x.who}.`,
-    failSays: () => form?.failSays() ?? `${x.who} did not accept that sign-in.`,
+    testSays: () => form?.testSays() ?? t("settingsInline.setupKinds.testingSign", { who: x.who }),
+    failSays: () => form?.failSays() ?? t("settingsInline.setupKinds.didNotAcceptSign", { who: x.who }),
   };
 }
 
@@ -399,8 +404,8 @@ function ImportFrom(p: { x: Setup; onUse: (s: ImportSource) => void }): JSX.Elem
   return (
     <Show when={!working(p.x) && list().length}>
       <div class="um-int-f um-int-from" data-k="import">
-        <span class="um-int-k">Use a connected account</span>
-        <LRows label="Connected accounts">
+        <span class="um-int-k">{t("settingsInline.setupKinds.useConnectedAccount")}</span>
+        <LRows label={t("settingsInline.setupKinds.connectedAccounts")}>
           <For each={list()}>
             {(s) => (
               <LRow
@@ -409,8 +414,8 @@ function ImportFrom(p: { x: Setup; onUse: (s: ImportSource) => void }): JSX.Elem
                 line={s.from.name}
                 value={s.machine ? <Chip>{s.machine}</Chip> : undefined}
                 end={
-                  <Btn aria-label={`Use ${s.account} from ${s.from.name}`} onClick={() => p.onUse(s)}>
-                    Use
+                  <Btn aria-label={t("settingsInline.setupKinds.use", { account: s.account, name: s.from.name })} onClick={() => p.onUse(s)}>
+                    {t("settingsInline.dictation.use")}
                   </Btn>
                 }
               />
@@ -440,8 +445,8 @@ function NoneKind(p: { x: Setup }): JSX.Element {
       void x.run({
         secrets: f.secrets,
         clear: f.clear,
-        fail: () => `${name} did not answer. Check it is up, then try again.`,
-        made: () => ({ closes: true, toast: `${name} added` }),
+        fail: () => t("settingsInline.setupKinds.didNotAnswerCheckUp", { name }),
+        made: () => ({ closes: true, toast: t("settingsInline.deviceConnections.added", { name }) }),
       });
       return;
     }
@@ -450,17 +455,17 @@ function NoneKind(p: { x: Setup }): JSX.Element {
       noTest: !f.has,
       secrets: f.secrets,
       clear: f.clear,
-      fail: () => `${name} could not be added to ${x.hostName()}.`,
+      fail: () => t("settingsInline.setupKinds.couldNotAdded", { name, hostName: x.hostName() }),
       ...(perOne && !f.has ? { name: () => x.hostName() } : {}),
-      made: () => (perOne && !f.has ? { lead: "Added to ", given: x.hostName() } : { closes: true, toast: `${name} added to ${x.hostName()}` }),
+      made: () => (perOne && !f.has ? { lead: "Added to ", given: x.hostName() } : { closes: true, toast: t("settingsInline.setupKinds.added", { name, hostName: x.hostName() }) }),
     });
   };
   const f = useInputs(x, { onEnter: go });
   /** A profile is made, and it is held to a level: the level is asked. A tool only added has neither. */
   const makes = hosted || perOne || f.has;
   x.use({
-    fail: () => (hosted ? `${name} did not answer. Check it is up, then try again.` : `${name} could not be added to ${x.hostName()}.`),
-    act: () => (working(x) ? null : { label: "Add", on: go }),
+    fail: () => (hosted ? t("settingsInline.setupKinds.didNotAnswerCheckUp", { name }) : t("settingsInline.setupKinds.couldNotAdded", { name, hostName: x.hostName() })),
+    act: () => (working(x) ? null : { label: t("settingsInline.form.add"), on: go }),
   });
   const by = () => x.entry.runs.by;
   const ver = versionSays(x.entry);
@@ -473,21 +478,21 @@ function NoneKind(p: { x: Setup }): JSX.Element {
           hosted
             ? [
                 // Where it runs, never who runs it, as its page says it.
-                { k: "Server", v: server.address ? <code>{server.says}</code> : server.says },
-                { k: "Source", v: "Pill cannot inspect it" },
+                { k: t("settingsInline.git.server"), v: server.address ? <code>{server.says}</code> : server.says },
+                { k: t("settingsInline.harnesses.source"), v: t("settingsInline.setupKinds.pillCannotInspect") },
               ]
             : [
                 {
-                  k: "Tool",
+                  k: t("settingsInline.setupKinds.tool"),
                   v: (
                     <>
                       <ToolSays entry={x.entry} />
-                      {by() ? `, by ${by()}` : ""}
+                      {by() ? t("settingsInline.setupKinds.by", { by: by()! }) : ""}
                     </>
                   ),
                 },
-                { k: "Source", v: licenseSays(x.entry) || "Open source" },
-                { k: "Version", v: ver.value, ...(ver.line ? { help: ver.line } : {}) },
+                { k: t("settingsInline.harnesses.source"), v: licenseSays(x.entry) || t("settingsInline.setupKinds.openSource") },
+                { k: t("settingsInline.updates.version"), v: ver.value, ...(ver.line ? { help: ver.line } : {}) },
               ]
         }
       />
@@ -495,7 +500,7 @@ function NoneKind(p: { x: Setup }): JSX.Element {
       <Show when={makes}>{f.can()}</Show>
       <Show when={working(x)}>
         <SettingUp x={x} own>
-          <Wait>{hosted ? `Reaching ${name}.` : `Adding ${name} to ${x.hostName()}.`}</Wait>
+          <Wait>{hosted ? t("settingsInline.setupKinds.reaching", { name }) : t("settingsInline.setupKinds.adding", { name, hostName: x.hostName() })}</Wait>
         </SettingUp>
       </Show>
     </>
@@ -518,7 +523,7 @@ function OauthKind(p: { x: Setup }): JSX.Element {
   // The program says only that it ended, or nothing plain: a page closed, turned down or never reached, or a machine or a
   // network gone, all read alike here, so none of them is named. A way with steps of its own first (Google's two APIs)
   // fails for want of one as often.
-  const failSays = () => (guided && x.way.setup_steps?.length ? `${x.who} did not finish the sign-in. Check each step below, then try again.` : killed());
+  const failSays = () => (guided && x.way.setup_steps?.length ? t("settingsInline.setupKinds.didNotFinishSignCheck", { who: x.who }) : killed());
   /** What this try is set up from: the form has nothing to ask then, and would show its secret as missing. */
   const [copied, setCopied] = createSignal<ImportSource | null>(null, { ownedWrite: true });
   /** Where such a sign-in has got to: its client copied, then the page. */
@@ -545,16 +550,16 @@ function OauthKind(p: { x: Setup }): JSX.Element {
     </Show>
   );
   const f = useInputs(x, { guided: hasGuide, guide: guided ? guide : undefined, onEnter: go });
-  const at = () => f.host() || siteOf(found().url) || `${x.who}'s sign-in page`;
+  const at = () => f.host() || siteOf(found().url) || t("settingsInline.setupKinds.sSignPage", { who: x.who });
   // A page that ends on the machine it runs on is opened again only there: approved on this device it could not finish.
   const reopens = () => !!found().url && (x.here() || !endsOnItsMachine(found().url));
   x.use({
     fail: failSays,
-    act: () => (working(x) ? null : { label: "Continue in browser", icon: "i-open", on: go }),
-    alt: () => (working(x) && reopens() ? { label: "Open the page again", on: () => void openOut(found().url) } : null),
+    act: () => (working(x) ? null : { label: t("settingsInline.setupKinds.continueBrowser"), icon: "i-open", on: go }),
+    alt: () => (working(x) && reopens() ? { label: t("settingsInline.captureStatus.openPageAgain"), on: () => void openOut(found().url) } : null),
   });
   // Its page comes back to the machine it runs on: away from it, which one is said.
-  const where = () => (!x.here() && endsOnItsMachine(found().url) ? ` on ${x.hostName()}` : "");
+  const where = () => (!x.here() && endsOnItsMachine(found().url) ? t("settingsInline.setupKinds.onHost", { host: x.hostName() }) : "");
   return (
     <>
       <ImportFrom x={x} onUse={use} />
@@ -567,14 +572,14 @@ function OauthKind(p: { x: Setup }): JSX.Element {
             when={copying()}
             fallback={
               <>
-                <Wait>{`Waiting for you to approve at ${at()}${where()}.`}</Wait>
+                <Wait>{t("settingsInline.setupKinds.waitingApprove", { at: at(), where: where() })}</Wait>
                 {/* A client that takes one account alone (Google's personal one) refuses any other on its own page: nothing of
                     that comes back here, so it is said while the page waits. */}
                 <Show when={copied()?.hint}>{(hint) => <Note>{hint()}</Note>}</Show>
               </>
             }
           >
-            {(s) => <Wait label="Copying">{`Copying the client from ${s().from.name}.`}</Wait>}
+            {(s) => <Wait label={t("settingsInline.setupKinds.copying")}>{t("settingsInline.setupKinds.copyingClient", { name: s().from.name })}</Wait>}
           </Show>
         </SettingUp>
       </Show>
@@ -586,7 +591,7 @@ function OauthKind(p: { x: Setup }): JSX.Element {
 
 /** Why a pasted code cannot be the page's, in words; "" where it may be. The machine checks it again. */
 export const codeMiss = (code: string): string =>
-  !code ? "Paste the code first." : /\s/.test(code) ? "Copy the code alone, with no spaces." : code.startsWith("-") || code.length > 4096 ? "That is not the code from the page." : "";
+  !code ? t("settingsInline.setupKinds.pasteCodeFirst") : /\s/.test(code) ? t("settingsInline.setupKinds.copyCodeAloneNoSpaces") : code.startsWith("-") || code.length > 4096 ? t("settingsInline.setupKinds.notCodePage") : "";
 
 /**
  * A program's own sign-in from any browser, with nothing listening on its machine (gcloud, Firebase): its page opens
@@ -617,7 +622,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
   };
   /** The page is open and its code can be handed over. */
   const asks = () => working(x) && !!found().url && !!taker() && !sent();
-  const failSays = () => (sent() ? "That code did not work. Try again for a new one." : `${x.entry.name}'s sign-in did not start.`);
+  const failSays = () => (sent() ? t("settingsInline.setupKinds.codeDidNotWorkTry") : t("settingsInline.setupKinds.sSignDidNotStart", { name: x.entry.name }));
   const waits = useStoppable(x, () => true, clear);
   const take = (f: Found) => {
     const first = !found().url && !!f.url;
@@ -625,7 +630,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
     if (!first) return;
     // Opened once, by itself; a browser that holds it back leaves "Open the page again" beside the field.
     openOut(f.url);
-    x.say("Sign-in page open");
+    x.say(t("settingsInline.setupKinds.signPageOpen"));
     // Held as long as a live session runs. A second step (`firebase login <code>`) waits on no session of the
     // machine's, so its end is kept here too.
     x.after(DEVICE_CODE_SECS * 1000, () => {
@@ -642,8 +647,8 @@ function PasteKind(p: { x: Setup }): JSX.Element {
   const f = useInputs(x, { onEnter: () => !working(x) && go() });
   const behind = () => !working(x) && hubSaidFeatures() && !hubTakesSignInCodes();
   const finish = async () => {
-    const t = taker();
-    if (!asks() || !t) return;
+    const to = taker();
+    if (!asks() || !to) return;
     const given = code().trim();
     const wrong = codeMiss(given);
     if (wrong) return void setMiss(wrong);
@@ -652,8 +657,8 @@ function PasteKind(p: { x: Setup }): JSX.Element {
     setMiss("");
     setSent(true);
     const gen = x.gen();
-    x.say("Checking code");
-    const said = await t.send(given);
+    x.say(t("settingsInline.setupKinds.checkingCode"));
+    const said = await to.send(given);
     if (!said || !x.live(gen)) return;
     setSent(false);
     setMiss(asSentence(said));
@@ -679,24 +684,24 @@ function PasteKind(p: { x: Setup }): JSX.Element {
   const copy = async (session: string) => {
     try {
       await navigator.clipboard.writeText(session);
-      toast("Session ID copied");
+      toast(t("settingsInline.setupKinds.sessionIdCopied"));
     } catch {
-      x.say("The session ID could not be copied. Select it, then copy it.");
+      x.say(t("settingsInline.setupKinds.sessionIdCouldNotCopied"));
     }
   };
   x.use({
     fail: failSays,
-    expired: () => "This sign-in ran out.",
+    expired: () => t("settingsInline.setupKinds.signRanOut"),
     act: () =>
       working(x)
         ? asks()
-          ? { label: "Finish", on: () => void finish(), disabled: !code().trim() }
+          ? { label: t("settingsInline.auth.finish"), on: () => void finish(), disabled: !code().trim() }
           : null
         : behind()
           ? null
           : x.stage() === "failed" || x.stage() === "expired"
-            ? { label: "Try again", on: go, disabled: !hubTakesSignInCodes() }
-            : { label: "Continue in browser", icon: "i-open", on: go, disabled: !hubTakesSignInCodes() },
+            ? { label: t("settingsInline.settings.tryAgain"), on: go, disabled: !hubTakesSignInCodes() }
+            : { label: t("settingsInline.setupKinds.continueBrowser"), icon: "i-open", on: go, disabled: !hubTakesSignInCodes() },
     // While it waits, it can always be stopped: the sign-in ends on the machine too. It stands in for Cancel then.
     alt: () => (working(x) ? waits.stop : null),
     replacesCancel: () => working(x),
@@ -705,7 +710,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
     <Show
       when={working(x)}
       fallback={
-        <Show when={!behind()} fallback={<Note>This hub cannot finish this sign-in yet. Update Pill on it, then try again.</Note>}>
+        <Show when={!behind()} fallback={<Note>{t("settingsInline.setupKinds.hubCannotFinishSignYet")}</Note>}>
           {f.el()}
           {f.can()}
         </Show>
@@ -714,7 +719,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
       {/* What it waits on, and on the end edge the site the code comes from: a row of the sheet's ledger, as Runs on is. */}
       <SettingUp x={x}>
         <div class="um-int-paste-now">
-          <Wait label={sent() ? "Checking" : "Waiting"}>{sent() ? "Checking code" : asks() ? "Waiting for code" : "Waiting for sign-in page"}</Wait>
+          <Wait label={sent() ? t("settingsInline.updates.checking") : t("settingsInline.places.waiting")}>{sent() ? t("settingsInline.setupKinds.checkingCode") : asks() ? t("settingsInline.setupKinds.waitingCode") : t("settingsInline.setupKinds.waitingSignPage")}</Wait>
           <Show when={asks() && siteOf(found().url)}>{(site) => <span class="um-int-paste-at">{site()}</span>}</Show>
         </div>
       </SettingUp>
@@ -729,27 +734,27 @@ function PasteKind(p: { x: Setup }): JSX.Element {
             }}
           >
             <Field
-              label="Verification code"
+              label={t("settingsInline.setupKinds.verificationCode")}
               value={code()}
               onInput={(v) => {
                 setCode(v);
                 setMiss("");
               }}
               mono
-              placeholder="Paste the code from the page"
+              placeholder={t("settingsInline.setupKinds.pasteCodePage")}
               error={miss() || undefined}
             />
           </div>
           <div class="um-int-paste-row">
             <Btn icon="i-open" onClick={() => void openOut(found().url)}>
-              Open the page again
+              {t("settingsInline.captureStatus.openPageAgain")}
             </Btn>
             <Show when={found().session}>
               {(id) => (
-                <span class="um-int-session" role="group" aria-label="Session ID">
-                  <span class="um-int-session-k">Session ID</span>
+                <span class="um-int-session" role="group" aria-label={t("settingsInline.setupKinds.sessionId")}>
+                  <span class="um-int-session-k">{t("settingsInline.setupKinds.sessionId")}</span>
                   <code>{id()}</code>
-                  <IconBtn icon="i-copy" label="Copy session ID" onClick={() => void copy(id())} />
+                  <IconBtn icon="i-copy" label={t("settingsInline.setupKinds.copySessionId")} onClick={() => void copy(id())} />
                 </span>
               )}
             </Show>
@@ -785,8 +790,8 @@ function usePastedCode(x: Setup, url: () => string | undefined) {
   };
   const asks = () => working(x) && !!url() && !!taker() && !sent();
   const finish = async () => {
-    const t = taker();
-    if (!asks() || !t) return;
+    const one = taker();
+    if (!asks() || !one) return;
     const given = code().trim();
     const wrong = codeMiss(given);
     if (wrong) return void setMiss(wrong);
@@ -794,8 +799,8 @@ function usePastedCode(x: Setup, url: () => string | undefined) {
     setMiss("");
     setSent(true);
     const gen = x.gen();
-    x.say("Checking code");
-    const said = await t.send(given);
+    x.say(t("settingsInline.setupKinds.checkingCode"));
+    const said = await one.send(given);
     if (!said || !x.live(gen)) return;
     setSent(false);
     setMiss(said);
@@ -814,7 +819,7 @@ function usePastedCode(x: Setup, url: () => string | undefined) {
     /** What the run is given, where this way may take a code. */
     flow: (): { code?: (send: (code: string) => Promise<string>) => void } => (mayPasteCode(x.way) && hubTakesSignInCodes() ? { code: (send) => setTaker({ send }) } : {}),
     /** The primary while a code is typed: null leaves the kind's own. */
-    act: (): Act | null => (asks() && code().trim() ? { label: "Finish sign-in", on: () => void finish() } : null),
+    act: (): Act | null => (asks() && code().trim() ? { label: t("settingsInline.setupKinds.finishSign"), on: () => void finish() } : null),
     el: () => (
       <>
         <Show when={asks()}>
@@ -828,7 +833,7 @@ function usePastedCode(x: Setup, url: () => string | undefined) {
               }}
             >
               <Field
-                label={`If ${x.vendor} shows a code, paste it here`}
+                label={t("settingsInline.setupKinds.ifShowsCodePasteHere", { vendor: x.vendor })}
                 value={code()}
                 onInput={(v) => {
                   setCode(v);
@@ -841,7 +846,7 @@ function usePastedCode(x: Setup, url: () => string | undefined) {
           </div>
         </Show>
         <Show when={working(x) && sent()}>
-          <Wait label="Checking">Checking code</Wait>
+          <Wait label={t("settingsInline.updates.checking")}>{t("settingsInline.setupKinds.checkingCode")}</Wait>
         </Show>
       </>
     ),
@@ -874,20 +879,20 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
   const page = x.way.login_url_only === true;
   // Heroku takes the approval only from the network its machine is on: said to a member who may not be on it.
   const away = () => x.way.login_same_network === true && !x.here();
-  const opens = (again: boolean) => (link ? (again ? "Open in Link again" : "Open in Link") : again ? `Open ${who} again` : `Open ${who}`);
-  const word = link ? "phrase" : page ? "sign-in link" : "code";
+  const opens = (again: boolean) => (link ? (again ? t("settingsInline.setupKinds.openLinkAgain") : t("settingsInline.setupKinds.openLink")) : again ? t("settingsInline.setupKinds.openAgain", { who }) : t("settingsInline.setupKinds.open", { who }));
+  const word = () => t(link ? "settingsInline.setupKinds.wordPhrase" : page ? "settingsInline.setupKinds.wordLink" : "settingsInline.setupKinds.wordCode");
   const [found, setFound] = createSignal<Found>({}, { ownedWrite: true });
   /** The page's address has the code in it already (Railway's `?user_code=`): the member only checks it there. */
   const filled = () => !!found().code && (found().url ?? "").toUpperCase().includes(found().code!.toUpperCase());
   /** What the member does with it: a Link phrase is approved, a link opened, a code entered, or confirmed where filled in. */
-  const does = () => (link ? "approve" : page ? "open" : filled() ? "confirm" : "enter");
+  const does = () => t(link ? "settingsInline.setupKinds.doApprove" : page ? "settingsInline.setupKinds.doOpen" : filled() ? "settingsInline.setupKinds.doConfirm" : "settingsInline.setupKinds.doEnter");
   /** The code its page may show instead (Fly.io's), pasted here. */
   const paste = usePastedCode(x, () => found().url);
   /** What the member needs has come: a code, or a page alone. */
   const ready = () => !!(found().code || found().url);
   /** A page came with no code beside it, whatever the way said it would give. */
   const linkOnly = () => page || (!!found().url && !found().code);
-  const out = () => (link ? "This verification phrase expired." : linkOnly() ? "This sign-in link expired." : "This code ran out.");
+  const out = () => (link ? t("settingsInline.setupKinds.verificationPhraseExpired") : linkOnly() ? t("settingsInline.setupKinds.signLinkExpired") : t("settingsInline.setupKinds.codeRanOut"));
   const [seen, setSeen] = createSignal(0, { ownedWrite: true });
   /** The page was opened for this code: only then is it opened "again". */
   const [went, setWent] = createSignal(false, { ownedWrite: true });
@@ -904,15 +909,15 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
     if (now.code && now.code !== was.code) {
       setSeen(Date.now());
       setWent(false);
-      x.say(link ? "Phrase ready" : "Code ready");
+      x.say(link ? t("settingsInline.setupKinds.phraseReady") : t("settingsInline.setupKinds.codeReady"));
     } else if (now.url && !now.code && now.url !== was.url) {
       setSeen(Date.now());
       setWent(false);
-      x.say("Sign-in link ready");
+      x.say(t("settingsInline.setupKinds.signLinkReady"));
     }
   };
   const waits = useStoppable(x, ready);
-  const failSays = () => (link ? `${who} turned the request down.` : "The sign-in was not approved.");
+  const failSays = () => (link ? t("settingsInline.setupKinds.turnedRequestDown", { who }) : t("settingsInline.setupKinds.signWasNotApproved"));
   const open = () => {
     // A way that asks for something first (AWS IAM Identity Center's portal, region, account and role): checked, and
     // saved on the profile before the sign-in starts.
@@ -959,9 +964,9 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
     if (!c) return;
     try {
       await navigator.clipboard.writeText(c);
-      toast(link ? "Phrase copied" : "Code copied");
+      toast(link ? t("settingsInline.setupKinds.phraseCopied") : t("settingsInline.auth.codeCopied"));
     } catch {
-      x.say(link ? "Could not copy. Select the phrase, then copy it." : "The code could not be copied. Select it, then copy it.");
+      x.say(link ? t("settingsInline.setupKinds.couldNotCopySelectPhrase") : t("settingsInline.setupKinds.codeCouldNotCopiedSelect"));
     }
   };
   const copyLink = async () => {
@@ -969,9 +974,9 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
     if (!u) return;
     try {
       await navigator.clipboard.writeText(u);
-      toast("Link copied");
+      toast(t("settingsInline.setupKinds.linkCopied"));
     } catch {
-      x.say("Could not copy. Select the link, then copy it.");
+      x.say(t("settingsInline.setupKinds.couldNotCopySelectLink"));
     }
   };
   x.use({
@@ -980,7 +985,7 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
     act: () =>
       x.stage() === "expired"
         ? {
-            label: link ? "Get a new phrase" : linkOnly() ? "Get a new link" : "Get a new code",
+            label: link ? t("settingsInline.setupKinds.getNewPhrase") : linkOnly() ? t("settingsInline.setupKinds.getNewLink") : t("settingsInline.setupKinds.getNewCode"),
             on: open,
           }
         : working(x)
@@ -988,20 +993,20 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
             ? null
             : (paste.act() ?? { label: opens(went()), icon: "i-open", on: visit })
           : x.stage() === "failed"
-            ? { label: "Try again", on: open }
-            : { label: link ? "Get a phrase" : page ? "Get sign-in link" : "Get a code", on: open },
+            ? { label: t("settingsInline.settings.tryAgain"), on: open }
+            : { label: link ? t("settingsInline.setupKinds.getPhrase") : page ? t("settingsInline.setupKinds.getSignLink") : t("settingsInline.auth.getCode"), on: open },
     // While it waits, it can always be stopped: the sign-in ends on the machine too. It stands in for Cancel then.
     alt: () => (working(x) ? waits.stop : null),
     replacesCancel: () => working(x),
     // A code says what it waits on itself, beside its clock. A link alone does as a QR's sheet does: at the foot's start
     // (desktop and iPad), across from Stop waiting; a phone says it under the link.
     // Short there: it shares the line with Stop waiting and Open again, and never wraps or is cut.
-    status: () => (working(x) && ready() && !found().code && !paste.sent() && !phone() ? <span class="um-int-foot-status">{waiting("Waiting…")}</span> : null),
+    status: () => (working(x) && ready() && !found().code && !paste.sent() && !phone() ? <span class="um-int-foot-status">{waiting(t("settingsInline.setupKinds.waiting"))}</span> : null),
   });
   /** What the sheet waits on once a link is shown: the member, at the vendor's page. */
-  const waiting = (words = "Waiting for approval…") => (
+  const waiting = (words = t("settingsInline.setupKinds.waitingApproval")) => (
     <>
-      <Spin label="Waiting for approval" />
+      <Spin label={t("settingsInline.nodeSignIn.waitingApproval")} />
       <span>{words}</span>
     </>
   );
@@ -1014,7 +1019,7 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
   const lasts = () => (
     <Show when={found().expiresIn !== undefined}>
       <p class="um-int-say">
-        Expires in <span class="um-int-clock">{clock(left())}</span>
+        <Within words={t("settingsInline.setupKinds.expiresIn", { clock: asPart(clock(left())) })} draw={(v) => <span class="um-int-clock">{v}</span>} />
       </p>
     </Show>
   );
@@ -1023,38 +1028,42 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
       {/* What the way asks for, until its code or link is shown: then that is the one thing to look at. */}
       <Show when={!ready()}>{f.el()}</Show>
       <Show when={waits.long()}>
-        <Note>{`${cap(x.hostName())} has not handed the ${word} over yet. If ${who} shows it on ${x.hostName()}'s own screen, ${does()} it there, or stop waiting and try again.`}</Note>
+        <Note>{t("settingsInline.setupKinds.hasNotHandedOverYet", { hostName: cap(x.hostName()), word: word(), who, hostName2: x.hostName(), does: does() })}</Note>
       </Show>
       <Show when={found().code}>
         {(c) => (
           <>
-            <div class="um-int-code" role="group" aria-label={link ? `Phrase for ${x.entry.name}` : `Code for ${x.entry.name}`}>
+            <div class="um-int-code" role="group" aria-label={link ? t("settingsInline.setupKinds.phrase", { name: x.entry.name }) : t("settingsInline.setupKinds.code", { name: x.entry.name })}>
               <code class="um-int-code-v">{c()}</code>
               <Btn icon="i-copy" onClick={() => void copy()}>
-                {link ? "Copy phrase" : "Copy code"}
+                {link ? t("settingsInline.setupKinds.copyPhrase") : t("settingsInline.nodeSignIn.copyCode")}
               </Btn>
             </div>
             <p class="um-int-say">
-              <Show when={site()} fallback={`${cap(does())} it on ${x.entry.name}'s sign-in page`}>
-                {cap(does())} it at{" "}
-                <a
-                  class="um-int-link"
-                  href={found().url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={(ev) => {
-                    ev.preventDefault();
-                    visit();
-                  }}
-                >
-                  {site()}
-                </a>
+              <Show when={site()} fallback={t("settingsInline.setupKinds.sSignPage2", { does: cap(does()), name: x.entry.name })}>
+                <Within
+                  words={t("settingsInline.setupKinds.doItAt", { does: cap(does()), site: asPart(site()) })}
+                  draw={(v) => (
+                    <a
+                      class="um-int-link"
+                      href={found().url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(ev) => {
+                        ev.preventDefault();
+                        visit();
+                      }}
+                    >
+                      {v}
+                    </a>
+                  )}
+                />
               </Show>
             </p>
             {/* Whom it waits on, on the start edge, and how long it lasts, on the end edge: one line, on every screen. */}
             <div class="um-int-code-wait">
               <Show when={working(x) && !paste.sent()}>
-                <Wait>{`Waiting for ${who}.`}</Wait>
+                <Wait>{t("settingsInline.setupKinds.waiting2", { who })}</Wait>
               </Show>
               {lasts()}
             </div>
@@ -1065,7 +1074,7 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
       <Show when={linkOnly() && found().url}>
         {(u) => (
           <>
-            <div class="um-int-code" role="group" aria-label={`Sign-in link for ${x.entry.name}`}>
+            <div class="um-int-code" role="group" aria-label={t("settingsInline.setupKinds.signLink", { name: x.entry.name })}>
               <a
                 class="um-int-link um-int-approve"
                 href={u()}
@@ -1082,11 +1091,11 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
                 </span>
               </a>
               <Btn icon="i-copy" onClick={() => void copyLink()}>
-                Copy link
+                {t("settingsInline.places.copyLink")}
               </Btn>
             </div>
             <div class="um-int-code-m">
-              <p class="um-int-say">{away() ? `Approve access on ${x.hostName()}'s network` : "Approve access in your browser"}</p>
+              <p class="um-int-say">{away() ? t("settingsInline.setupKinds.approveAccessSNetwork", { hostName: x.hostName() }) : t("settingsInline.setupKinds.approveAccessBrowser")}</p>
               {lasts()}
             </div>
           </>
@@ -1098,14 +1107,14 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
         fallback={
           <>
             <Show when={!ready() && (away() || (link && x.stage() !== "failed"))}>
-              <p class="um-int-say">{link ? `Pill asks ${who} for a verification phrase, which you approve on its sign-in page.` : `${who} only accepts approval from the same network as ${x.hostName()}.`}</p>
+              <p class="um-int-say">{link ? t("settingsInline.setupKinds.pillAsksVerificationPhraseWhich", { who }) : t("settingsInline.setupKinds.onlyAcceptsApprovalSameNetwork", { who, hostName: x.hostName() })}</p>
             </Show>
             {f.can()}
           </>
         }
       >
         {/* Until it comes, the wait is the stage's one object; once it is shown, the code's own line says it, and a link's foot (a phone: here). */}
-        <Show when={ready()} fallback={<SettingUp x={x}><Wait>{link ? `Getting a verification phrase from ${who}.` : page ? `Getting a sign-in link from ${who}.` : `Getting a code from ${who}.`}</Wait></SettingUp>}>
+        <Show when={ready()} fallback={<SettingUp x={x}><Wait>{link ? t("settingsInline.setupKinds.gettingVerificationPhrase", { who }) : page ? t("settingsInline.setupKinds.gettingSignLink", { who }) : t("settingsInline.setupKinds.gettingCode", { who })}</Wait></SettingUp>}>
           <Show when={phone() && !found().code && !paste.sent()}>
             <p class="um-int-qr-wait">{waiting()}</p>
           </Show>
@@ -1139,7 +1148,7 @@ function KeyKind(p: { x: Setup }): JSX.Element {
   const f = useInputs(x, { onEnter: test });
   x.use({
     fail: f.failSays,
-    act: () => (working(x) ? null : { label: f.has ? "Test and connect" : "Connect", on: test }),
+    act: () => (working(x) ? null : { label: f.has ? t("settingsInline.setupKinds.testConnect") : t("settingsInline.pillRouter.connect"), on: test }),
   });
   return (
     <>
@@ -1149,8 +1158,8 @@ function KeyKind(p: { x: Setup }): JSX.Element {
       </Show>
       <Show when={working(x)} fallback={f.can()}>
         <SettingUp x={x}>
-          <Show when={copying()} fallback={<Wait label="Testing">{f.testSays()}</Wait>}>
-            {(s) => <Wait label="Copying">{`Copying the password from ${s().from.name}.`}</Wait>}
+          <Show when={copying()} fallback={<Wait label={t("settingsInline.deviceConnections.testing")}>{f.testSays()}</Wait>}>
+            {(s) => <Wait label={t("settingsInline.setupKinds.copying")}>{t("settingsInline.setupKinds.copyingPassword", { name: s().from.name })}</Wait>}
           </Show>
         </SettingUp>
       </Show>
@@ -1166,7 +1175,7 @@ function ApiKeyKind(p: { x: Setup }): JSX.Element {
 }
 
 /** "Mac" for a way that reads on macOS alone: what a machine it does not work on is told it needs. */
-const machineWord = (os: string): string => (os === "macOS" ? "Mac" : `${os} machine`);
+const machineWord = (os: string): string => (os === "macOS" ? "Mac" : t("settingsInline.setupKinds.machine", { os }));
 
 /**
  * A built-in's one-click way in (`auth.local_secret_import`, #26461): the machine chosen reads the account's token from
@@ -1186,42 +1195,42 @@ function ImportKind(p: { x: Setup }): JSX.Element {
   /** What the way needs, where the machine chosen is not it: "Mac". */
   const needs = () => machineWord(waySystems(x.way)[0] ?? "macOS");
   /** Where it reads and keeps: the machine chosen, by its name. */
-  const where = () => (fits() ? x.hostName() || `this ${needs()}` : `a ${needs()}`);
+  const where = () => (fits() ? x.hostName() || t("settingsInline.setupKinds.this", { needs: needs() }) : t("settingsInline.setupKinds.a", { needs: needs() }));
   /** The pasted way, where the member may change to it and it works on the machine chosen. */
   const other = () => x.open().find((w) => w.id !== x.provider && !importsLocally(w) && wayFits(w, os()));
   const connect = () => {
     if (!fits() || working(x)) return;
     setPhase("import");
-    void x.run({ imports: true, phase: setPhase, fail: () => `${app} did not connect.` });
+    void x.run({ imports: true, phase: setPhase, fail: () => t("settingsInline.setupKinds.didNotConnect", { app }) });
   };
   x.use({
-    fail: () => `${app} did not connect.`,
-    act: () => (working(x) ? null : { label: x.again ? `Refresh from ${app} app` : `Connect from ${app} app`, on: connect, disabled: !fits() }),
+    fail: () => t("settingsInline.setupKinds.didNotConnect", { app }),
+    act: () => (working(x) ? null : { label: x.again ? t("settingsInline.setupKinds.refreshApp", { app }) : t("settingsInline.setupKinds.connectApp", { app }), on: connect, disabled: !fits() }),
     // The pasted way, one press away where this one cannot run or did not: never while it reads.
     alt: () => {
       const o = other();
-      return o && !working(x) && (!fits() || x.stage() === "failed") ? { label: `Use ${o.name ?? "another way"}`, on: () => x.pick(o.id ?? "") } : null;
+      return o && !working(x) && (!fits() || x.stage() === "failed") ? { label: t("settingsInline.setupKinds.use2", { name: o.name ?? t("settingsInline.setupKinds.anotherWay") }), on: () => x.pick(o.id ?? "") } : null;
     },
   });
   return (
     <>
       <div class="um-int-group um-int-import" inert={working(x) || undefined}>
         <Facts
-          label={`What ${x.entry.name} reads`}
+          label={t("settingsInline.setupKinds.whatReads", { name: x.entry.name })}
           facts={[
-            { k: "Source", v: `${app} app on ${where()}` },
-            { k: "Stored", v: `Sealed on ${where()}` },
-            { k: "Access", v: "Read-only", ...(reads ? { help: reads } : {}) },
-            ...(x.again?.account_label ? [{ k: "Account", v: x.again.account_label }] : []),
+            { k: t("settingsInline.harnesses.source"), v: t("settingsInline.setupKinds.app2", { app, where: where() }) },
+            { k: t("settingsInline.setupKinds.stored"), v: t("settingsInline.setupKinds.sealed", { where: where() }) },
+            { k: t("settingsInline.detailParts.access"), v: t("settingsInline.setupKinds.readOnly"), ...(reads ? { help: reads } : {}) },
+            ...(x.again?.account_label ? [{ k: t("settingsInline.harnesses.account"), v: x.again.account_label }] : []),
             ...(fits()
               ? []
-              : [{ k: "Status", v: <Chip class="um-int-needs">{`Needs a ${needs()}`}</Chip>, help: other() ? `Pick a ${needs()} in ${x.remote ? "Sign-in kept on" : "Runs on"}, or use ${other()!.name}` : `Pick a ${needs()} in Runs on` }]),
+              : [{ k: t("settingsInline.updates.status"), v: <Chip class="um-int-needs">{t("settingsInline.setupKinds.needs", { needs: needs() })}</Chip>, help: other() ? t(x.remote ? "settingsInline.setupKinds.pickSignKeptUse.yes" : "settingsInline.setupKinds.pickSignKeptUse.no", { needs: needs(), name: other()!.name! }) : t("settingsInline.setupKinds.pickRuns", { needs: needs() }) }]),
           ]}
         />
       </div>
       <Show when={working(x)}>
         <SettingUp x={x}>
-          <Wait label={phase() === "test" ? "Testing" : "Reading"}>{phase() === "test" ? `Syncing your ${app} account, read-only` : `Reading your sign-in from ${app} on ${where()}`}</Wait>
+          <Wait label={phase() === "test" ? t("settingsInline.deviceConnections.testing") : t("settingsInline.setupKinds.reading")}>{phase() === "test" ? t("settingsInline.setupKinds.syncingAccountReadOnly", { app }) : t("settingsInline.setupKinds.readingSign", { app, where: where() })}</Wait>
         </SettingUp>
       </Show>
     </>
@@ -1231,10 +1240,10 @@ function ImportKind(p: { x: Setup }): JSX.Element {
 // ------------------------------------------------------------------ session_vault: signed in, unlocked per lease in Inbox
 
 /** What unlocks a vault, in words: an unlock token where it hands back a token (`BAO_TOKEN`), else its master password. */
-export const vaultWord = (sessionEnv: string | undefined): string => (/TOKEN/i.test(sessionEnv ?? "") ? "Unlock token" : "Master password");
+export const vaultWord = (sessionEnv: string | undefined): string => (/TOKEN/i.test(sessionEnv ?? "") ? t("settingsInline.setupKinds.unlockToken") : t("settingsInline.setupKinds.masterPassword"));
 
 /** What the sheet says where the hub does not offer the unlock per lease (`vault_lease`): as it did before there was one. */
-export const vaultCannot = (name: string, word: string): string => `Pill never keeps your ${word.toLowerCase()}, and cannot unlock ${name} from here yet. Until it can, agents cannot read from it.`;
+export const vaultCannot = (name: string, word: string): string => t("settingsInline.setupKinds.pillNeverKeepsCannotUnlock", { word: word.toLowerCase(), name });
 
 /**
  * A vault's sign-in (6.2): only what the manifest declares (Bitwarden's server, its API key's client_id and its
@@ -1251,7 +1260,7 @@ function VaultKind(p: { x: Setup }): JSX.Element {
   // Where it is not offered the verify token is never asked for, nor read: a hub from before would drop it and say the
   // check passed.
   const offered = () => hasFeature("vault_lease");
-  const tokenVault = word === "Unlock token";
+  const tokenVault = word === t("settingsInline.setupKinds.unlockToken");
   const declares = !!x.way.secrets?.length;
   // The one-time verify token (OpenBao): in its sealed field alone, never in a signal; emptied at the press.
   let verify: SealedSecretFieldHandle | undefined;
@@ -1280,7 +1289,7 @@ function VaultKind(p: { x: Setup }): JSX.Element {
   x.use({
     fail: f.failSays,
     // Signing in again is the sign-in; a vault is never unlocked here: it unlocks per lease in Inbox.
-    act: () => (working(x) || (x.again && x.again.auth_state === "locked") ? null : { label: x.again ? "Sign in again" : "Sign in", on: signIn }),
+    act: () => (working(x) || (x.again && x.again.auth_state === "locked") ? null : { label: x.again ? t("settingsInline.deviceConnections.signAgain") : t("settingsInline.harnesses.sign2"), on: signIn }),
   });
   const server = () => x.values().server ?? x.values().address ?? "";
   const verifyId = `um-int-vt-${x.entry.id}`;
@@ -1288,15 +1297,15 @@ function VaultKind(p: { x: Setup }): JSX.Element {
     <>
       <div class="um-int-group" inert={working(x) || undefined}>
         <Show when={x.again} fallback={f.el()}>
-          <Facts facts={[...(server() ? [{ k: "Server", v: <code>{server()}</code> }] : []), ...(x.again?.account_label ? [{ k: "Account", v: x.again.account_label }] : [])]} />
+          <Facts facts={[...(server() ? [{ k: t("settingsInline.git.server"), v: <code>{server()}</code> }] : []), ...(x.again?.account_label ? [{ k: t("settingsInline.harnesses.account"), v: x.again.account_label }] : [])]} />
           <Show when={x.again?.auth_state !== "locked"}>{f.el()}</Show>
         </Show>
         <Show when={tokenVault && offered() && x.again?.auth_state !== "locked"}>
           <div class="um-int-f um-secret um-int-vt">
             <span class="um-int-k" id={verifyId}>
-              Verify token (optional) <span class="u-chip">Not saved</span>
+              {t("settingsInline.setupKinds.verifyTokenOptional")}{" "}<span class="u-chip">{t("settingsInline.settings.notSaved")}</span>
             </span>
-            <SealedSecretField name={`Verify token for ${x.entry.name}`} id={`${verifyId}-f`} busy={working(x)} handleRef={(h) => (verify = h)} />
+            <SealedSecretField name={t("settingsInline.setupKinds.verifyToken", { name: x.entry.name })} id={`${verifyId}-f`} busy={working(x)} handleRef={(h) => (verify = h)} />
           </div>
         </Show>
         <Show when={offered()} fallback={<Note>{vaultCannot(x.entry.name, word)}</Note>}>
@@ -1306,7 +1315,7 @@ function VaultKind(p: { x: Setup }): JSX.Element {
       </div>
       <Show when={working(x)}>
         <SettingUp x={x}>
-          <Wait label="Testing">{f.testSays()}</Wait>
+          <Wait label={t("settingsInline.deviceConnections.testing")}>{f.testSays()}</Wait>
         </SettingUp>
       </Show>
     </>
@@ -1452,8 +1461,8 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const cli = !!p.cli;
   // A program's own sign-in names the way chosen (Google, Outlook); a hosted server, its vendor.
   const who = cli ? x.who : x.vendor;
-  const out = "The sign-in ran out.";
-  const lost = "Pill could not reach the hub. Try again.";
+  const out = () => t("settingsInline.setupKinds.signRanOut2");
+  const lost = () => t("settingsInline.setupKinds.pillCouldNotReachHub");
   const [started, setStarted] = createSignal<RemoteMcpOauthStarted | null>(null, { ownedWrite: true });
   const [pasting, setPasting] = createSignal(false, { ownedWrite: true });
   const [pasted, setPasted] = createSignal("", { ownedWrite: true });
@@ -1570,7 +1579,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   onCleanup(drop);
   /** The sign-in waited on failed after its return: said on the failed screen, as one its poll says failed is. */
   const failed = (reason: string, words = remoteFinishWords(reason, who, membersApp(x.way))) => {
-    x.to("failed", words === lost || words === NOT_APPROVED ? words : x.saidAs(reason, words));
+    x.to("failed", words === lost() || words === NOT_APPROVED() ? words : x.saidAs(reason, words));
     takeBack();
   };
   /**
@@ -1590,7 +1599,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       return;
     }
     drop();
-    failed(said, said === lost ? lost : undefined);
+    failed(said, said === lost() ? lost() : undefined);
   };
   /** A catcher that is only starting is waited on for so long, each time one starts. */
   const boundStarting = () => {
@@ -1636,7 +1645,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       setLinked(false);
       setMoved(true);
       drop();
-      x.to("failed", `${who}'s page could not be opened here. Add the redirect URI below to your app, then try again.`);
+      x.to("failed", t("settingsInline.setupKinds.sPageCouldNotOpened", { who }));
       takeBack();
     });
     return true;
@@ -1705,9 +1714,9 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     if (!pasting() || !opened()) reopen();
     else if (!twice()) void paste();
   };
-  const openSays = () => (opened() ? "Open the page again" : `Open ${who}`);
-  const asksToOpen = `Open ${who} to approve.`;
-  const checks = () => `Checking ${x.entry.name} on ${x.hostName()}.`;
+  const openSays = () => (opened() ? t("settingsInline.captureStatus.openPageAgain") : t("settingsInline.setupKinds.open", { who }));
+  const asksToOpen = () => t("settingsInline.setupKinds.openApprove", { who });
+  const checks = () => t("settingsInline.setupKinds.checking", { name: x.entry.name, hostName: x.hostName() });
   /** Approved, and its program being tested: said as that, with nothing left to open or paste. */
   const saysCheck = () => {
     setTesting(true);
@@ -1757,7 +1766,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       if (cli && !x.conn()?.default_node_id && x.host()) {
         const placed = await updateConnection({ connection: k.id, default_node: x.host() });
         if (!x.live(gen)) return;
-        if (!placed.ok) return void x.to("failed", x.words(placed.reason, `${x.entry.name} could not be kept on ${x.hostName()}.`));
+        if (!placed.ok) return void x.to("failed", x.words(placed.reason, t("settingsInline.setupKinds.couldNotKept", { name: x.entry.name, hostName: x.hostName() })));
       }
       const made = await x.profile();
       if (!x.live(gen)) return;
@@ -1791,7 +1800,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       const a = await sent;
       if (!x.live(gen)) return void (a.ok && remoteMcpOauthCancel(a.output.flow_id));
       if (!a.ok) {
-        x.to("failed", remoteStartWords(a.reason, { who, ownClient: !!x.way.remote_mcp_oauth?.client_id, subdomain: subdomain() }, `${who}'s sign-in could not start.`));
+        x.to("failed", remoteStartWords(a.reason, { who, ownClient: !!x.way.remote_mcp_oauth?.client_id, subdomain: subdomain() }, t("settingsInline.setupKinds.sSignCouldNotStart", { who })));
         return takeBack();
       }
       const s = a.output;
@@ -1817,7 +1826,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         clock.again();
       } else if (unwatch) {
         // Still watched for: it did not open at once. (`opened` reads as it was until the next flush.)
-        x.say(asksToOpen);
+        x.say(asksToOpen());
         requestAnimationFrame(toOpen);
       }
       const end = await w.done;
@@ -1826,7 +1835,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       if (end.state === "expired" || end.state === "failed") {
         if (end.state === "expired") x.to("expired");
         // Their own no needs no Details: the hub's words only say it again.
-        else return failed(end.reason, end.away ? lost : undefined);
+        else return failed(end.reason, end.away ? lost() : undefined);
         return takeBack();
       }
       // Signed in, by the address pasted or the vendor's own way back: nothing is left to paste while it is finished,
@@ -1866,7 +1875,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   };
   const paste = async () => {
     const url = pasted().trim();
-    const wrong = auto() ? linkMiss(url, started()?.redirect_uri) : url ? "" : "Paste the whole address from the address bar.";
+    const wrong = auto() ? linkMiss(url, started()?.redirect_uri) : url ? "" : t("settingsInline.setupKinds.pasteWholeAddressAddressBar");
     if (wrong) {
       setMiss(wrong);
       return void toField();
@@ -1953,13 +1962,13 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   const Unsaid = () => (
     <Show when={unsaid().length}>
       <div class="um-int-f" data-k="redirect">
-        <span class="um-int-k">{unsaid().length === 1 ? "Redirect URI" : "Redirect URIs"}</span>
+        <span class="um-int-k">{unsaid().length === 1 ? t("settingsInline.setupKinds.redirectUri") : t("settingsInline.setupKinds.redirectUris")}</span>
         {unsaidRows(unsaid, x.say)}
         <Show when={unsaid().length > 1}>
-          <p class="u-field-h">Allow each in your app's settings.</p>
+          <p class="u-field-h">{t("settingsInline.setupKinds.allowEachAppsSettings")}</p>
         </Show>
         <Show when={made && hasGuide}>
-          <p class="u-field-h">Add it to your app if it is not listed there.</p>
+          <p class="u-field-h">{t("settingsInline.setupKinds.addAppIfNotListed")}</p>
         </Show>
       </div>
     </Show>
@@ -1968,10 +1977,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
     <Show when={redirect()} fallback={<Unsaid />}>
       {(uri) => (
         <div class="um-int-f" data-k="redirect">
-          <span class="um-int-k">Redirect URI</span>
-          <CopyRow value={uri()} label="Copy redirect URI" say={x.say} held={held()} />
+          <span class="um-int-k">{t("settingsInline.setupKinds.redirectUri")}</span>
+          <CopyRow value={uri()} label={t("settingsInline.setupKinds.copyRedirectUri")} say={x.say} held={held()} />
           <Show when={made && hasGuide}>
-            <p class="u-field-h">Add it to your app if it is not listed there.</p>
+            <p class="u-field-h">{t("settingsInline.setupKinds.addAppIfNotListed")}</p>
           </Show>
         </div>
       )}
@@ -1979,7 +1988,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
   );
   x.use({
     fail: () => couldNotFinish(who),
-    expired: () => out,
+    expired: out,
     cancel: drop,
     act: () => {
       if (working(x)) {
@@ -1992,7 +2001,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           const asked = pasting();
           return {
             get label() {
-              return asked && opened() ? "Finish" : openSays();
+              return asked && opened() ? t("settingsInline.auth.finish") : openSays();
             },
             get icon() {
               return asked && opened() ? undefined : "i-open";
@@ -2004,11 +2013,11 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           };
         }
         // A bounce has nothing to paste: its page once more is the one next step.
-        if (helping() && bounces()) return { label: "Open the page again", icon: "i-open", on: () => void openAgain() };
+        if (helping() && bounces()) return { label: t("settingsInline.captureStatus.openPageAgain"), icon: "i-open", on: () => void openAgain() };
         // While the address is asked for, handing it over is the one next step; the page is one press away under the field.
         if (asks() || helping())
           return {
-            label: "Finish",
+            label: t("settingsInline.auth.finish"),
             on: () => void paste(),
             get busy() {
               return sending();
@@ -2017,19 +2026,19 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         // Its return is here: there is nothing left to do at the vendor.
         const { phase } = view();
         if (phase === "finishing") return null;
-        if (phase === "ended") return { label: "Try again", on: () => void go() };
+        if (phase === "ended") return { label: t("settingsInline.settings.tryAgain"), on: () => void go() };
         // While one listens, the page is open and nothing has to be pressed here.
-        return { label: "Open the page again", icon: "i-open", quiet: phase === "starting" || phase === "listening", on: () => void openAgain() };
+        return { label: t("settingsInline.captureStatus.openPageAgain"), icon: "i-open", quiet: phase === "starting" || phase === "listening", on: () => void openAgain() };
       }
-      if (x.stage() === "failed" || x.stage() === "expired") return { label: "Try again", on: () => void go() };
-      return { label: auto() ? `Connect ${who}` : `Continue to ${who}`, icon: "i-open", on: () => void go() };
+      if (x.stage() === "failed" || x.stage() === "expired") return { label: t("settingsInline.settings.tryAgain"), on: () => void go() };
+      return { label: auto() ? t("settingsInline.setupKinds.connect", { who }) : t("settingsInline.setupKinds.continue", { who }), icon: "i-open", on: () => void go() };
     },
     // While it waits, it can always be stopped: the sign-in ends on the hub too. It stands in for Cancel then.
     alt: () => {
       if (!working(x)) return null;
-      if (helping()) return { label: "Keep waiting", on: turnBack };
+      if (helping()) return { label: t("settingsInline.auth.keepWaiting"), on: turnBack };
       return {
-        label: "Stop waiting",
+        label: t("settingsInline.setupKinds.stopWaiting"),
         on: () => {
           if (twice()) return;
           drop();
@@ -2038,7 +2047,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           x.to("idle");
           // A create still on its way lands first and goes with the rest (`Setup.takeBack`).
           takeBack();
-          x.say("Stopped waiting");
+          x.say(t("settingsInline.setupKinds.stoppedWaiting"));
         },
       };
     },
@@ -2061,7 +2070,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
         }}
       >
         <Field
-          label={auto() ? "Link you landed on" : "Address you were sent to"}
+          label={auto() ? t("settingsInline.captureStatus.linkLanded") : t("settingsInline.setupKinds.addressWereSent")}
           value={pasted()}
           onInput={(v) => {
             setPasted(v);
@@ -2071,10 +2080,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           }}
           type="url"
           mono
-          placeholder={siteOf(started()?.redirect_uri) ? `Starts with ${siteOf(started()?.redirect_uri)}` : undefined}
+          placeholder={siteOf(started()?.redirect_uri) ? t("settingsInline.setupKinds.starts", { siteOf: siteOf(started()?.redirect_uri) }) : undefined}
           // Asked for by the hub, the browser is sent where nothing may answer: its error page is no failure.
           // While a return may still be caught, nothing has to be copied.
-          hint={waits() ? undefined : started()?.callback_mode === "paste" ? `After you approve, the page may not load. Copy its ${auto() ? "link" : "address"} from the address bar.` : "Copy it from the address bar after you approve."}
+          hint={waits() ? undefined : started()?.callback_mode === "paste" ? t(auto() ? "settingsInline.setupKinds.afterApprovePageMayNot.yes" : "settingsInline.setupKinds.afterApprovePageMayNot.no") : t("settingsInline.setupKinds.copyAddressBarAfterApprove")}
           error={miss() || undefined}
           disabled={sending()}
         />
@@ -2082,7 +2091,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       <Show when={auto() || opened()}>
         <div class="um-int-f">
           <Btn icon="i-open" onClick={() => (auto() ? void openAgain() : reopen())}>
-            Open the page again
+            {t("settingsInline.captureStatus.openPageAgain")}
           </Btn>
         </div>
       </Show>
@@ -2097,12 +2106,10 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
             <div class="um-int-f" data-k="whose">
               {/* Where it runs, never who runs it: an integration's name is not always its operator's (Frame.io is Adobe's). */}
               <p class="um-int-say">
-                This server runs outside Pill
-                <Show when={host()} fallback={subdomain() ? " at your company's own address" : ""}>
-                  {" at "}
-                  <code>{host()}</code>
-                </Show>
-                , so Pill cannot inspect its code.
+                <Within
+                  words={host() ? t("settingsInline.setupKinds.runsOutsideAt", { host: asPart(host()) }) : subdomain() ? t("settingsInline.setupKinds.runsOutsideCompany") : t("settingsInline.setupKinds.runsOutside")}
+                  draw={(v) => <code>{v}</code>}
+                />
               </p>
             </div>
           </Show>
@@ -2116,7 +2123,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
             {f.can()}
             {/* A profile signed in again draws no Can do row, so nothing here for the line to qualify. */}
             <Show when={!cli && !x.again && toolAnnotationsReadOnly(x.way) && x.level() === "read_only"}>
-              <p class="u-field-h um-int-ro-note">Sign-in may ask for write access. Pill blocks writes.</p>
+              <p class="u-field-h um-int-ro-note">{t("settingsInline.setupKinds.signMayAskWriteAccess")}</p>
             </Show>
           </div>
         </>
@@ -2125,9 +2132,9 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       {/* Until the vendor's page is open (a take-back still going, the start on its way) there is nothing to approve. */}
       <Show when={!auto()}>
         <SettingUp x={x}>
-          <Show when={!started() || testing() || opened()} fallback={<p class="um-int-say um-int-now">{asksToOpen}</p>}>
-            <Show when={testing()} fallback={<Wait>{started() ? `Waiting for you to approve in ${who}.` : `Waiting for ${who}.`}</Wait>}>
-              <Wait label="Checking">{checks()}</Wait>
+          <Show when={!started() || testing() || opened()} fallback={<p class="um-int-say um-int-now">{asksToOpen()}</p>}>
+            <Show when={testing()} fallback={<Wait>{started() ? t("settingsInline.setupKinds.waitingApprove2", { who }) : t("settingsInline.setupKinds.waiting2", { who })}</Wait>}>
+              <Wait label={t("settingsInline.updates.checking")}>{checks()}</Wait>
             </Show>
           </Show>
         </SettingUp>
@@ -2155,7 +2162,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
               {/* One place is read out as it changes: the wait's line and what stands in its way, together. */}
               <div class="oac-says" role="status">
                 <Show when={view().phase !== "idle" && view().phase !== "ended"}>
-                  <Wait quiet>{view().phase === "finishing" ? `Connecting to ${who}` : opened() ? "Waiting for sign-in" : `Waiting for ${who}`}</Wait>
+                  <Wait quiet>{view().phase === "finishing" ? t("settingsInline.setupKinds.connecting", { who }) : opened() ? t("settingsInline.oauthCapture.waitingSign") : t("settingsInline.setupKinds.waiting3", { who })}</Wait>
                 </Show>
                 <Show when={chipOf(view())}>{(word) => <Chip>{word()}</Chip>}</Show>
               </div>
@@ -2173,7 +2180,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
           fallback={
             <div class="um-int-f" data-k="paste">
               <WayLine
-                words="Paste address instead"
+                words={t("settingsInline.setupKinds.pasteAddressInstead")}
                 onPick={() => {
                   setPasting(true);
                   // Asked for by the member, whose field it is even before the page is open.
@@ -2230,7 +2237,7 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
     const gen = x.gen();
     setAdding(true);
     setWhy("");
-    x.say(`Adding ${tool.name}`);
+    x.say(t("settingsInline.setupKinds.adding2", { name: tool.name }));
     const a = await x.whileInstalling(tool.name, () => install(tool.id, x.host()));
     const made = a.ok ? await connect({ integration_id: tool.id, default_node: x.host() }) : undefined;
     const k = made ?? a;
@@ -2239,8 +2246,8 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
     if (!x.live(gen)) return;
     setAdding(false);
     // The install's failure is the tool's own (npm's reason); a refused connect is the hub's.
-    if (!k.ok) return void setWhy((a.ok ? x.words : x.toolWords)(k.reason, `${tool.name} could not be added to ${x.hostName()}.`));
-    x.say(`${tool.name} added to ${x.hostName()}`);
+    if (!k.ok) return void setWhy((a.ok ? x.words : x.toolWords)(k.reason, t("settingsInline.setupKinds.couldNotAdded", { name: tool.name, hostName: x.hostName() })));
+    x.say(t("settingsInline.setupKinds.added", { name: tool.name, hostName: x.hostName() }));
   };
   const open = () => {
     if (away() || !f.check()) return;
@@ -2251,21 +2258,21 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
   x.use({
     fail: failSays,
     // Only Pill's own time limit ends here, never the vendor.
-    expired: () => "This sign-in ran out.",
-    kept: () => "Your session is kept there, encrypted. The key never leaves that machine.",
-    last: () => (away() && x.host() ? <Note>{`Open Pill on ${x.hostName()} to sign in to ${x.who}.`}</Note> : null),
+    expired: () => t("settingsInline.setupKinds.signRanOut"),
+    kept: () => t("settingsInline.setupKinds.sessionKeptThereEncryptedKey"),
+    last: () => (away() && x.host() ? <Note>{t("settingsInline.setupKinds.openPillSign", { hostName: x.hostName(), who: x.who })}</Note> : null),
     // Not over a sign-in or an add begun before the window was narrowed to a phone's width: closing calls that off.
     onlyCloses: () => away() && !working(x) && !adding(),
     // Called off before it was done: the companion added for it goes first, then what the sheet made for itself.
     cancel: () => takeBackAdded(addedHere, disconnect),
-    act: () => (working(x) || adding() || away() ? null : !has() && tool ? { label: `Add ${tool.name}`, on: () => void add() } : { label: "Open sign-in window", icon: "i-open", on: open }),
+    act: () => (working(x) || adding() || away() ? null : !has() && tool ? { label: t("settingsInline.deviceConnections.add", { name: tool.name }), on: () => void add() } : { label: t("settingsInline.setupKinds.openSignWindow"), icon: "i-open", on: open }),
   });
   return (
-    <Show when={!working(x)} fallback={<SettingUp x={x}><Wait>{x.here() ? "Waiting for you to finish in the browser window." : `Waiting for you to sign in on ${x.hostName()}.`}</Wait></SettingUp>}>
+    <Show when={!working(x)} fallback={<SettingUp x={x}><Wait>{x.here() ? t("settingsInline.setupKinds.waitingFinishBrowserWindow") : t("settingsInline.setupKinds.waitingSign", { hostName: x.hostName() })}</Wait></SettingUp>}>
       <Show when={!away() && asked && tool}>
-        {(t) => (
-          <LRows label="What it needs first">
-            <LRow name={t().name} line="Opens the window and keeps the session" value={has() ? "Added" : adding() && !x.installSlow() ? <Spin label="Adding" /> : undefined} fault={!!why()} />
+        {(one) => (
+          <LRows label={t("settingsInline.setupKinds.whatNeedsFirst")}>
+            <LRow name={one().name} line={t("settingsInline.setupKinds.opensWindowKeepsSession")} value={has() ? t("settingsInline.nodeSpotlightModel.added") : adding() && !x.installSlow() ? <Spin label={t("settingsInline.desktopIntegrationSection.adding")} /> : undefined} fault={!!why()} />
           </LRows>
         )}
       </Show>
@@ -2277,7 +2284,7 @@ function BrowserKind(p: { x: Setup }): JSX.Element {
       <Show when={!away()}>
         {/* The companion on its way: what the window will do waits until there is one to open. */}
         <SettingUp x={x} name={tool?.name} own>
-          <p class="um-int-say">{x.here() ? "A browser window opens here. Sign in as you would in any browser." : `A browser window opens on ${x.hostName()}'s screen. Sign in there as you would in any browser.`}</p>
+          <p class="um-int-say">{x.here() ? t("settingsInline.setupKinds.browserWindowOpensHereSign") : t("settingsInline.setupKinds.browserWindowOpensSScreen", { hostName: x.hostName() })}</p>
         </SettingUp>
         {f.can()}
       </Show>
@@ -2350,8 +2357,8 @@ function QrStage(p: { x: Setup; plate: JSX.Element; words: () => JSX.Element }):
         quiet={
           <>
             <div class="um-int-qr-loading">
-              <Spin label="Setting up" />
-              <span>Setting up…</span>
+              <Spin label={t("settingsInline.harnesses.settingUp")} />
+              <span>{t("settingsInline.setupKinds.settingUp")}</span>
             </div>
             {unseen()}
           </>
@@ -2373,7 +2380,7 @@ function QrKind(p: { x: Setup }): JSX.Element {
   if (p.x.way.telegram_auth) return <TelegramKind x={p.x} />;
   const x = p.x;
   const app = x.entry.name;
-  const dead = "The code stopped refreshing.";
+  const dead = () => t("settingsInline.setupKinds.codeStoppedRefreshing");
   const [found, setFound] = createSignal<Found>({}, { ownedWrite: true });
   /** "Stop waiting" pressed, and no new try since: said plainly over the primary. */
   const [stopped, setStopped] = createSignal(false, { ownedWrite: true });
@@ -2394,25 +2401,25 @@ function QrKind(p: { x: Setup }): JSX.Element {
       found: (f) => {
         const was = found();
         setFound(f);
-        if (f.qr && (f.qr !== was.qr || f.qrSeq !== was.qrSeq)) x.say("New code");
+        if (f.qr && (f.qr !== was.qr || f.qrSeq !== was.qrSeq)) x.say(t("settingsInline.setupKinds.newCode"));
       },
-      fail: () => `${app} did not finish linking.`,
+      fail: () => t("settingsInline.setupKinds.didNotFinishLinking", { app }),
     });
   };
   /** What to do with it, said once under the plate: a phone cannot scan its own screen (Ruling 6). */
-  const scan = () => (phone() ? `Open this on another screen to scan with ${app}` : `Scan with ${app} on your phone`);
+  const scan = () => (phone() ? t("settingsInline.setupKinds.openAnotherScreenScan", { app }) : t("settingsInline.setupKinds.scanPhone", { app }));
   /** Where the code goes on the phone, where the manifest names a fixed place for it (`auth.scan_hint`). No line else. */
   const where = (x.way.scan_hint ?? "").trim();
   const waiting = () => (
     <>
-      <Spin label="Waiting" />
-      <span>Waiting for scan…</span>
+      <Spin label={t("settingsInline.places.waiting")} />
+      <span>{t("settingsInline.setupKinds.waitingScan")}</span>
     </>
   );
   x.use({
-    fail: () => `${app} did not finish linking.`,
-    expired: () => dead,
-    act: () => (working(x) ? null : x.stage() === "expired" ? { label: "Show a new code", on: show } : { label: "Show a QR code", on: show }),
+    fail: () => t("settingsInline.setupKinds.didNotFinishLinking", { app }),
+    expired: dead,
+    act: () => (working(x) ? null : x.stage() === "expired" ? { label: t("settingsInline.setupKinds.showNewCode"), on: show } : { label: t("settingsInline.setupKinds.showQrCode"), on: show }),
     // While it waits, it can always be stopped: the sign-in ends on the machine too. It stands in for Cancel then.
     alt: () => (working(x) ? waits.stop : null),
     replacesCancel: () => working(x),
@@ -2431,10 +2438,10 @@ function QrKind(p: { x: Setup }): JSX.Element {
                 <svg aria-hidden="true" class="u-ic">
                   <use href="#i-pause" />
                 </svg>
-                <span>Stopped waiting.</span>
+                <span>{t("settingsInline.setupKinds.stoppedWaiting2")}</span>
               </div>
             </Show>
-            <p class="um-int-say">{phone() ? `Open this on another screen to scan the QR code with ${app}.` : `Scan a QR code with ${app} on your phone to link your account.`}</p>
+            <p class="um-int-say">{phone() ? t("settingsInline.setupKinds.openAnotherScreenScanQr", { app }) : t("settingsInline.setupKinds.scanQrCodePhoneLink", { app })}</p>
             {x.Can()}
           </>
         }
@@ -2447,12 +2454,12 @@ function QrKind(p: { x: Setup }): JSX.Element {
               when={live()}
               fallback={
                 <div class="um-int-qr-loading">
-                  <Spin label="Waiting" />
-                  <span>Generating QR code…</span>
+                  <Spin label={t("settingsInline.places.waiting")} />
+                  <span>{t("settingsInline.setupKinds.generatingQrCode")}</span>
                 </div>
               }
             >
-              {(q) => <QrPlate qr={q()} label={`QR code to link ${app}`} />}
+              {(q) => <QrPlate qr={q()} label={t("settingsInline.setupKinds.qrCodeLink", { app })} />}
             </Show>
           }
           words={() => (
@@ -2472,7 +2479,7 @@ function QrKind(p: { x: Setup }): JSX.Element {
         />
       </Show>
       <Show when={waits.long()}>
-        <Note>{`${cap(x.hostName())} has not handed the code over yet. If it shows on ${x.hostName()}'s own screen, scan it there, or stop waiting and try again.`}</Note>
+        <Note>{t("settingsInline.setupKinds.hasNotHandedCodeOver", { hostName: cap(x.hostName()), hostName2: x.hostName() })}</Note>
       </Show>
     </>
   );
@@ -2483,19 +2490,19 @@ function QrKind(p: { x: Setup }): JSX.Element {
 /** What stops a phone number before it is sent, as the hub checks it (`owner_step_input_check`); "" when it is fine. */
 export function phoneMiss(v: string): string {
   const said = v.trim();
-  if (!said) return "Type your phone number.";
+  if (!said) return t("settingsInline.setupKinds.typePhoneNumber");
   const digits = said.replace(/\D/g, "").length;
-  return /^\+?[\d ().-]+$/.test(said) && digits >= 5 && digits <= 20 ? "" : "Type your number with its country code.";
+  return /^\+?[\d ().-]+$/.test(said) && digits >= 5 && digits <= 20 ? "" : t("settingsInline.setupKinds.typeNumberCountryCode");
 }
 
 /** What stops an answer to a prompt before it is sent; "" when it is fine. */
-export const promptMiss = (kind: StepPrompt["kind"], v: string): string => (kind === "phone" ? phoneMiss(v) : /[\r\n]/.test(v.trim()) ? "That is more than one line." : v.trim() ? "" : kind === "code" ? "Type the code." : "Type your password.");
+export const promptMiss = (kind: StepPrompt["kind"], v: string): string => (kind === "phone" ? phoneMiss(v) : /[\r\n]/.test(v.trim()) ? t("settingsInline.setupKinds.moreThanOneLine") : v.trim() ? "" : kind === "code" ? t("settingsInline.setupKinds.typeCode") : t("settingsInline.setupKinds.typePassword"));
 
 /** What is said over a password: why it is asked for, and the account's own hint, which stays there when one is wrong. */
-export const passwordSays = (hint: string | undefined): string => (hint ? `Two-step verification. Your hint: ${hint}` : "Two-step verification is on for this account.");
+export const passwordSays = (hint: string | undefined): string => (hint ? t("settingsInline.setupKinds.twoStepVerificationHint", { hint }) : t("settingsInline.setupKinds.twoStepVerificationAccount"));
 
 /** Where Telegram's own scanner is, on the phone: one step after another. */
-const SCANNER = ["Settings", "Devices", "Link Desktop Device"];
+const SCANNER = () => [t("settingsInline.settings.settings"), t("settingsInline.devices.devices2"), t("settingsInline.setupKinds.linkDesktopDevice")];
 
 /** What to do on the phone, then where: the same two lines before the QR is drawn and under it. */
 function ScanWith(p: { lead: string }): JSX.Element {
@@ -2503,7 +2510,7 @@ function ScanWith(p: { lead: string }): JSX.Element {
     <div class="um-int-tg-how">
       <p class="um-int-qr-lead">{p.lead}</p>
       <p class="um-int-tg-path">
-        <For each={SCANNER}>
+        <For each={SCANNER()}>
           {(step, i) => (
             <span>
               <Show when={i() > 0}>
@@ -2554,8 +2561,8 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
     const w = other();
     const pasted = w ? noun(w.name ?? "") : "";
     return without() === "update"
-      ? { lead: `Update Pill on ${x.hostName()}`, sub: `QR code and phone sign-in need a newer version there.${pasted ? ` ${cap(an(pasted))} ${pasted} works now.` : ""}` }
-      : { lead: `Not available on ${x.hostName()}`, sub: `Pill there was built without ${app} sign-in. Install an official build${pasted ? `, or use ${an(pasted)} ${pasted}` : ""}.` };
+      ? { lead: t("settingsInline.setupKinds.updatePill", { hostName: x.hostName() }), sub: t("settingsInline.setupKinds.qrCodePhoneSignNeed", { v: pasted ? t("settingsInline.setupKinds.worksNow", { pasted: cap(withAn(pasted)) }) : "" }) }
+      : { lead: t("settingsInline.setupKinds.notAvailable", { hostName: x.hostName() }), sub: t("settingsInline.setupKinds.pillThereWasBuiltWithout", { app, v: pasted ? t("settingsInline.setupKinds.use3", { pasted: withAn(pasted) }) : "" }) };
   };
   /** A way in that needs none, where the member may change to it. */
   const other = () => x.open().find((w) => w.id !== x.provider && !w.telegram_auth);
@@ -2603,7 +2610,7 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
     }
     void send(q, value);
   };
-  const says: Readonly<Record<StepPrompt["kind"], string>> = { phone: "Enter your phone number", code: "Enter the code", password: "Enter your cloud password" };
+  const says: Readonly<Record<StepPrompt["kind"], string>> = { get phone() { return t("settingsInline.setupKinds.enterPhoneNumber"); }, get code() { return t("settingsInline.setupKinds.enterCode"); }, get password() { return t("settingsInline.setupKinds.enterCloudPassword"); } };
 
   const start = (how: TelegramMode = mode()) => {
     if (without()) return;
@@ -2627,13 +2634,13 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
       fields: () => ({}),
       phase: (at) => at === "test" && setChecking(true),
       // A new profile goes back when its check fails, and its session is left in Telegram; one signed in again keeps it.
-      untested: x.again ? undefined : () => `${app} still lists this sign-in: to end it, open Settings, Devices in ${app}.`,
+      untested: x.again ? undefined : () => t("settingsInline.setupKinds.stillListsSignEndOpen", { app }),
       found: (next) => {
         const was = found();
         setFound(next);
         const fresh = !!next.qr && (next.qr !== was.qr || next.qrSeq !== was.qrSeq);
         if (fresh || next.expiresIn !== was.expiresIn) setBorn(Date.now());
-        if (fresh) x.say("New code");
+        if (fresh) x.say(t("settingsInline.setupKinds.newCode"));
         const q = next.prompt;
         if (!q || q.seq === was.prompt?.seq) return;
         if (q.kind === "phone" && first) {
@@ -2672,17 +2679,17 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
     },
   );
 
-  const fail = () => `${app} did not finish signing in.`;
+  const fail = () => t("settingsInline.setupKinds.didNotFinishSigning", { app });
   x.use({
     fail,
-    expired: () => (mode() === "qr" ? "The code stopped refreshing." : "The sign-in ran out of time."),
+    expired: () => (mode() === "qr" ? t("settingsInline.setupKinds.codeStoppedRefreshing") : t("settingsInline.setupKinds.signRanOutTime")),
     act: () => {
       // Nothing to sign in with there: the other way in is the one thing to do.
       if (without()) return other() ? { label: useWay(other()!), on: () => x.pick(other()!.id!) } : null;
       const q = prompt();
-      if (q) return { label: q.kind === "phone" ? "Send code" : "Continue", on: submit, disabled: busy() };
+      if (q) return { label: q.kind === "phone" ? t("settingsInline.setupKinds.sendCode") : t("settingsInline.places.continue"), on: submit, disabled: busy() };
       if (working(x)) return null;
-      return mode() === "phone" ? { label: "Send code", on: () => start() } : { label: x.stage() === "expired" ? "Show a new code" : "Show a QR code", on: () => start() };
+      return mode() === "phone" ? { label: t("settingsInline.setupKinds.sendCode"), on: () => start() } : { label: x.stage() === "expired" ? t("settingsInline.setupKinds.showNewCode") : t("settingsInline.setupKinds.showQrCode"), on: () => start() };
     },
     // While it waits, it can always be stopped: the sign-in ends on the machine too. It stands in for Cancel then.
     alt: () => (working(x) ? waits.stop : null),
@@ -2693,14 +2700,14 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
   /** The other way in, before it waits; never where it is the primary already. */
   const otherLine = () => {
     const w = working(x) || without() ? undefined : other();
-    return w ? <WayLine words={`${useWay(w)} instead`} onPick={() => x.pick(w.id!)} /> : null;
+    return w ? <WayLine words={t("settingsInline.setupKinds.instead", { useWay: useWay(w) })} onPick={() => x.pick(w.id!)} /> : null;
   };
 
   /** What it waits on now, in a word or two; "" while it waits on the member's typing. */
-  const waitsOn = () => (!working(x) || checking() ? "" : x.installing() ? (mode() === "phone" && !x.installSlow() ? "Setting up" : "") : live() ? "Waiting for scan" : busy() && asked() !== "phone" ? "Checking" : numberShown() && (!prompt() || busy()) ? "Asking for a code" : "");
+  const waitsOn = () => (!working(x) || checking() ? "" : x.installing() ? (mode() === "phone" && !x.installSlow() ? t("settingsInline.harnesses.settingUp") : "") : live() ? t("settingsInline.setupKinds.waitingScan2") : busy() && asked() !== "phone" ? t("settingsInline.updates.checking") : numberShown() && (!prompt() || busy()) ? t("settingsInline.setupKinds.askingCode") : "");
   const waiting = () => (
     <>
-      <Spin label="Waiting" />
+      <Spin label={t("settingsInline.places.waiting")} />
       <span>{`${waitsOn()}…`}</span>
     </>
   );
@@ -2759,25 +2766,25 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
           <svg aria-hidden="true" class="u-ic">
             <use href="#i-pause" />
           </svg>
-          <span>Stopped waiting.</span>
+          <span>{t("settingsInline.setupKinds.stoppedWaiting2")}</span>
         </div>
       </Show>
       <Show when={modes.length > 1 && !without() && !checking() && asked() !== "password"}>
         <Seg
-          label="Sign in with"
+          label={t("settingsInline.setupKinds.sign")}
           value={mode()}
-          options={modes.map((m) => ({ value: m, name: m === "qr" ? "QR code" : "Phone & code" }))}
+          options={modes.map((m) => ({ value: m, name: m === "qr" ? t("settingsInline.setupKinds.qrCode") : t("settingsInline.setupKinds.phoneCode") }))}
           onChange={swap}
         />
       </Show>
       <Show when={checking()}>
-        <Wait>Signed in. Checking your account.</Wait>
+        <Wait>{t("settingsInline.setupKinds.signedCheckingAccount")}</Wait>
       </Show>
       <Show when={mode() === "qr" && !working(x) && !without()}>
-        <Show when={phone()} fallback={<ScanWith lead={`Open ${app} on your phone`} />}>
+        <Show when={phone()} fallback={<ScanWith lead={t("settingsInline.setupKinds.openPhone", { app })} />}>
           <div class="um-int-tg-how">
-            <p class="um-int-qr-lead">{`Scan with ${app} on another device`}</p>
-            <p class="um-int-tg-sub">{"To sign in on this one, use Phone & code."}</p>
+            <p class="um-int-qr-lead">{t("settingsInline.setupKinds.scanAnotherDevice", { app })}</p>
+            <p class="um-int-tg-sub">{t("settingsInline.setupKinds.signOneUsePhoneCode")}</p>
           </div>
         </Show>
       </Show>
@@ -2789,31 +2796,31 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
               when={live()}
               fallback={
                 <div class="um-int-qr-loading">
-                  <Spin label="Waiting" />
-                  <span>Getting a code…</span>
+                  <Spin label={t("settingsInline.places.waiting")} />
+                  <span>{t("settingsInline.setupKinds.gettingCode2")}</span>
                 </div>
               }
             >
-              {(q) => <QrPlate qr={q()} label={`QR code to link ${app}`} />}
+              {(q) => <QrPlate qr={q()} label={t("settingsInline.setupKinds.qrCodeLink", { app })} />}
             </Show>
           }
           words={() => (
             <>
-              <ScanWith lead={phone() ? `Scan with ${app} on another device` : `Scan with ${app} on your phone`} />
+              <ScanWith lead={phone() ? t("settingsInline.setupKinds.scanAnotherDevice", { app }) : t("settingsInline.setupKinds.scanPhone", { app })} />
               {/* Its place is kept from the start, so the sheet never grows as the first QR lands. */}
-              <p class="um-int-tg-next">{!live() || !found().expiresIn ? "" : left() ? `New code in ${left()}s` : "Getting a new code…"}</p>
+              <p class="um-int-tg-next">{!live() || !found().expiresIn ? "" : left() ? t("settingsInline.setupKinds.newCodeS", { left: left() }) : t("settingsInline.setupKinds.gettingNewCode")}</p>
             </>
           )}
         />
       </Show>
       <Show when={numberShown()}>
-        <Ask label="Phone number" value={number()} onInput={setNumber} error={wrong()} placeholder="+1 555 555 0100" hint="Include your country code." type="tel" inputmode="tel" autocomplete="tel" />
+        <Ask label={t("settingsInline.setupKinds.phoneNumber")} value={number()} onInput={setNumber} error={wrong()} placeholder="+1 555 555 0100" hint={t("settingsInline.setupKinds.includeCountryCode")} type="tel" inputmode="tel" autocomplete="tel" />
       </Show>
       <Show when={mode() === "phone" && x.installSlow()}>
         <SlowSetup x={x} />
       </Show>
       <Show when={asked() === "code"}>
-        <Ask label="Code" value={typed()} onInput={setTyped} error={wrong()} hint={prompt()?.delivery} inputmode={/word|phrase/.test(prompt()?.delivery ?? "") ? "text" : "numeric"} autocomplete="one-time-code" />
+        <Ask label={t("settingsInline.setupKinds.codeField")} value={typed()} onInput={setTyped} error={wrong()} hint={prompt()?.delivery} inputmode={/word|phrase/.test(prompt()?.delivery ?? "") ? "text" : "numeric"} autocomplete="one-time-code" />
       </Show>
       <Show when={asked() === "password"}>
         <div
@@ -2830,12 +2837,12 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
           }
         >
           <div class="um-int-tg-how">
-            <span class="um-int-k">Cloud password</span>
+            <span class="um-int-k">{t("settingsInline.setupKinds.cloudPassword")}</span>
             <p class="um-int-tg-sub">{passwordSays(prompt()?.hint)}</p>
           </div>
           <SealedSecretField
-            name={`Cloud password for ${app}`}
-            placeholder="Type your password"
+            name={t("settingsInline.setupKinds.cloudPassword2", { app })}
+            placeholder={t("settingsInline.setupKinds.typePassword2")}
             preserveWhitespace
             busy={busy()}
             handleRef={(h) => (sealed = h)}
@@ -2850,7 +2857,7 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
             <Show when={wrong()}>
               <Ic i="i-fault" class="u-ic" />
             </Show>
-            {wrong() || (phone() && busy() ? "Checking…" : "")}
+            {wrong() || (phone() && busy() ? t("settingsInline.nodeSpotlight.checking") : "")}
           </p>
         </div>
       </Show>
@@ -2866,16 +2873,16 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
 
 /** The machine's settings a manifest names, in words: its name, and the pane it is under. */
 const PERMS: Readonly<Record<string, { name: string; pane: string }>> = {
-  full_disk_access: { name: "Full Disk Access", pane: "Privacy & Security, Full Disk Access" },
-  automation: { name: "Automation", pane: "Privacy & Security, Automation" },
-  accessibility: { name: "Accessibility", pane: "Privacy & Security, Accessibility" },
-  screen_recording: { name: "Screen Recording", pane: "Privacy & Security, Screen & System Audio Recording" },
-  contacts: { name: "Contacts", pane: "Privacy & Security, Contacts" },
-  calendars: { name: "Calendars", pane: "Privacy & Security, Calendars" },
-  reminders: { name: "Reminders", pane: "Privacy & Security, Reminders" },
-  photos: { name: "Photos", pane: "Privacy & Security, Photos" },
-  camera: { name: "Camera", pane: "Privacy & Security, Camera" },
-  microphone: { name: "Microphone", pane: "Privacy & Security, Microphone" },
+  full_disk_access: { get name() { return t("settingsInline.setupKinds.fullDiskAccess"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityFullDiskAccess"); } },
+  automation: { get name() { return t("settingsInline.setupKinds.automation"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityAutomation"); } },
+  accessibility: { get name() { return t("settingsInline.setupKinds.accessibility"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityAccessibility"); } },
+  screen_recording: { get name() { return t("settingsInline.setupKinds.screenRecording"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityScreenSystemAudio"); } },
+  contacts: { get name() { return t("settingsInline.setupKinds.contacts"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityContacts"); } },
+  calendars: { get name() { return t("settingsInline.setupKinds.calendars"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityCalendars"); } },
+  reminders: { get name() { return t("settingsInline.setupKinds.reminders"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityReminders"); } },
+  photos: { get name() { return t("settingsInline.setupKinds.photos"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityPhotos"); } },
+  camera: { get name() { return t("settingsInline.setupKinds.camera"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityCamera"); } },
+  microphone: { get name() { return t("settingsInline.setupKinds.microphone"); }, get pane() { return t("settingsInline.setupKinds.privacySecurityMicrophone"); } },
 };
 /** A permission the list above does not know, by its id: `files_and_folders` is "Files and folders". */
 export const permWords = (id: string): { name: string; pane: string } => PERMS[id] ?? { name: id.charAt(0).toUpperCase() + id.slice(1).replace(/_/g, " "), pane: "" };
@@ -2985,7 +2992,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
   /** The hub opens a Mac's Privacy & Security: said by the hub, never guessed. */
   const native = () => hasFeature("macos_native_permissions");
   /** A check that failed with nothing plain to say: said as such, never left blank. */
-  const probeFailed = () => `Couldn't check permissions for ${name} on ${x.hostName()}. Check again, or open ${name} there first.`;
+  const probeFailed = () => t("settingsInline.setupKinds.couldntCheckPermissionsCheckAgain", { name, hostName: x.hostName() });
   const ready = () => ids.every((id) => allowed()[id]);
   const bare = () => x.machine()?.screen === false;
   const none = () => Object.fromEntries(ids.map((id) => [id, false]));
@@ -3038,7 +3045,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
         // Installed a moment ago and still not found: said once, never checked again in a loop.
         if (o.afterInstall) {
           setNotFound(true);
-          x.to("failed", `The tool for ${name} was installed, but still could not be found on ${x.hostName()}.`);
+          x.to("failed", t("settingsInline.setupKinds.toolWasInstalledButStill", { name, hostName: x.hostName() }));
         }
         return;
       }
@@ -3065,7 +3072,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
     const next = Object.fromEntries(ids.map((id) => [id, read ? !!read[id] : true]));
     setAllowed(next);
     const turned = ids.filter((id) => next[id] && !was[id]);
-    if (turned.length) x.say(turned.map((id) => `${permWords(id).name}, allowed`).join(". "));
+    if (turned.length) x.say(turned.map((id) => t("settingsInline.setupKinds.allowed", { name: permWords(id).name })).reduce(sentences));
   };
   const installAndCheck = async () => {
     const targetHost = x.host();
@@ -3097,7 +3104,7 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
     }
     if (x.stage() === "failed") x.to("idle");
     setNotInstalled(false);
-    x.say(`Tool for ${name} installed on ${x.hostName()}. Checking permissions.`);
+    x.say(t("settingsInline.setupKinds.toolInstalledCheckingPermissions", { name, hostName: x.hostName() }));
     void probe({ afterInstall: true });
   };
   // The sheet checks again by itself while the member changes the settings: it stops with the stage and the sheet,
@@ -3177,32 +3184,32 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
     setOpening(false);
     if (!x.live(gen)) return;
     if (!a.ok) {
-      const plain = `System Settings did not open on ${x.hostName()}.`;
+      const plain = t("settingsInline.setupKinds.systemSettingsDidNotOpen", { hostName: x.hostName() });
       return void setPaneError(/^Update Pill\b/.test(a.reason) ? x.words(a.reason, plain) : plain);
     }
-    if (x.here()) x.say("System Settings is open.");
-    else toast(`System Settings is open on ${x.hostName()}`);
+    if (x.here()) x.say(t("settingsInline.setupKinds.systemSettingsOpen"));
+    else toast(t("settingsInline.setupKinds.systemSettingsOpen2", { hostName: x.hostName() }));
   };
   const connectIt = () =>
     void x.run({
       step: "probe",
-      account: () => (x.entry.local ? `${name} on ${x.hostName()}` : ""),
-      fail: () => `${name} did not answer on ${x.hostName()}.`,
+      account: () => (x.entry.local ? savedLabel(name, x.hostName()) : ""),
+      fail: () => t("settingsInline.setupKinds.didNotAnswer", { name, hostName: x.hostName() }),
       // What is the machine's own has no account to name a profile after: it goes by the machine, and is not asked.
-      made: () => ({ ...(x.entry.local ? { lead: "Connected to ", given: x.hostName() } : {}), ...(x.again ? { toast: `${name} is allowed again` } : {}) }),
+      made: () => ({ ...(x.entry.local ? { lead: "Connected to ", given: x.hostName() } : {}), ...(x.again ? { toast: t("settingsInline.setupKinds.allowedAgain", { name }) } : {}) }),
     });
   // A press is never dropped for a check of the sheet's own on its way: only the press has macOS ask.
   const press = () => void probe({ ask: true, force: !asking() });
-  const checkAgain: Act = { label: "Check again", on: press };
-  const openIt = (): Act => ({ label: "Open Privacy & Security", on: () => void openPane(), disabled: opening() });
+  const checkAgain: Act = { get label() { return t("settingsInline.places.checkAgain"); }, on: press };
+  const openIt = (): Act => ({ label: t("settingsInline.setupKinds.openPrivacySecurity"), on: () => void openPane(), disabled: opening() });
   /** Its check failed, and nothing is allowed or missing that the member could act on instead. */
   const stuck = () => !!probeError() && !ready() && !notInstalled();
   x.use({
-    fail: () => `${name} did not answer on ${x.hostName()}.`,
+    fail: () => t("settingsInline.setupKinds.didNotAnswer", { name, hostName: x.hostName() }),
     // A check that failed puts Check again first (the one thing that can move it on), never under a Connect held off.
     // Where macOS refused, its settings come before that, the one place the answer can be changed, until they did not
     // open from here (an older Mac's never do).
-    act: () => (working(x) || installing() ? null : notInstalled() ? { label: "Install & check", on: () => void installAndCheck() } : notAsked() ? { label: "Allow access", on: press, disabled: asking() } : pane() ? (paneError() ? checkAgain : openIt()) : stuck() ? checkAgain : { label: "Connect", on: connectIt, disabled: !ready() }),
+    act: () => (working(x) || installing() ? null : notInstalled() ? { label: t("settingsInline.setupKinds.installCheck"), on: () => void installAndCheck() } : notAsked() ? { label: t("settingsInline.setupKinds.allowAccess"), on: press, disabled: asking() } : pane() ? (paneError() ? checkAgain : openIt()) : stuck() ? checkAgain : { label: t("settingsInline.pillRouter.connect"), on: connectIt, disabled: !ready() }),
     alt: () => (working(x) || installing() || notAsked() || (stuck() && !pane()) ? null : notInstalled() ? checkAgain : ready() ? null : pane() && paneError() ? openIt() : checkAgain),
     // A phone's foot stacks: two buttons there. ×, a swipe and Escape still close.
     replacesCancel: () => phone() && !!pane(),
@@ -3213,23 +3220,23 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
   const where = () => {
     // Its tool missing: the rows and Install & check say all of it.
     if (ready() || unknown() || notInstalled()) return "";
-    if (notAsked()) return asking() || x.here() ? "" : `macOS will ask on ${x.hostName()}.`;
-    if (bare()) return `Change this on ${x.hostName()} itself, then check again.`;
+    if (notAsked()) return asking() || x.here() ? "" : t("settingsInline.setupKinds.macosWillAsk", { hostName: x.hostName() });
+    if (bare()) return t("settingsInline.setupKinds.changeItselfThenCheckAgain", { hostName: x.hostName() });
     // A phone has a pane of the same name: from elsewhere, whose screen it opens on; and where it is, once it did not.
-    if (pane()) return paneError() ? `On ${x.hostName()}: System Settings › Privacy & Security › ${permWords(pane()!).name}` : x.here() ? "" : `Opens System Settings on ${x.hostName()}.`;
-    if (!x.here()) return `These are ${x.hostName()}'s own settings. Allow each one on its screen, in System Settings.`;
-    return "Allow each one in System Settings. The sheet checks again by itself.";
+    if (pane()) return paneError() ? t("settingsInline.setupKinds.systemSettingsPrivacySecurity", { hostName: x.hostName(), name: permWords(pane()!).name }) : x.here() ? "" : t("settingsInline.setupKinds.opensSystemSettings", { hostName: x.hostName() });
+    if (!x.here()) return t("settingsInline.setupKinds.theseSOwnSettingsAllow", { hostName: x.hostName() });
+    return t("settingsInline.setupKinds.allowEachOneSystemSettings");
   };
   /**
    * A permission's state, said on its row in a word. Only the one macOS refused needs access; another beside it was
    * never looked at. Never red: needing a permission is no fault (kit/permission.ts).
    */
   const permSays = (id: string) =>
-    pane() && !allowed()[id] ? (PANES[id] === pane() || !refusal() ? <StateWord word={PLACE_WORDS.needs_permission} stands /> : AUTH_STATE_WORD.unchecked) : notAsked() ? PLACE_WORDS.unasked : notInstalled() ? (notFound() ? AUTH_STATE_WORD.unchecked : "Install first") : allowed()[id] ? "Allowed" : unknown() ? AUTH_STATE_WORD.unchecked : answered() ? "Not allowed yet" : undefined;
+    pane() && !allowed()[id] ? (PANES[id] === pane() || !refusal() ? <StateWord word={PLACE_WORDS.needs_permission} stands /> : AUTH_STATE_WORD.unchecked) : notAsked() ? PLACE_WORDS.unasked : notInstalled() ? (notFound() ? AUTH_STATE_WORD.unchecked : t("settingsInline.setupKinds.installFirst")) : allowed()[id] ? t("settingsInline.setupKinds.allowed2") : unknown() ? AUTH_STATE_WORD.unchecked : answered() ? t("settingsInline.setupKinds.notAllowedYet") : undefined;
   /** Its second line: what to do about the one refused; none where the pane does not list Pill Node yet. */
   const permLine = (id: string, at: string) => (notAsked() || pane() ? (PANES[id] === pane() ? step() || at : "") : at) || undefined;
   return (
-    <Show when={!working(x)} fallback={<Wait>{`Checking ${name} on ${x.hostName()}.`}</Wait>}>
+    <Show when={!working(x)} fallback={<Wait>{t("settingsInline.setupKinds.checking", { name, hostName: x.hostName() })}</Wait>}>
       {/* What went wrong comes first, over what it is about: as every sheet's fault does. */}
       <Show
         when={paneError() && pane()}
@@ -3241,9 +3248,9 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
       >
         <FaultNote text={paneError()} />
       </Show>
-      <LRows label={`What ${name} needs on ${x.hostName()}`}>
+      <LRows label={t("settingsInline.setupKinds.whatNeeds", { name, hostName: x.hostName() })}>
         <Show when={notInstalled()}>
-          <LRow name={`Tool for ${name}`} line={`On ${x.hostName()}`} value={notFound() ? "Not found" : "Not installed"} />
+          <LRow find={`Tool for ${name}`} name={t("settingsInline.setupKinds.tool2", { name })} line={t("settingsInline.setupKinds.on2", { hostName: x.hostName() })} value={notFound() ? t("fleet.shared.notFound") : t("settingsInline.harnesses.notInstalled")} />
         </Show>
         <For each={ids}>
           {(id) => {
@@ -3254,13 +3261,13 @@ export function LocalKind(p: { x: Setup }): JSX.Element {
       </LRows>
       <Show when={installing()} fallback={<Show when={where()}><p class="um-int-say">{where()}</p></Show>}>
         <SettingUp x={x} own>
-          <Wait label="Installing">{`Installing the tool for ${name} on ${x.hostName()}.`}</Wait>
+          <Wait label={t("settingsInline.setupKinds.installing")}>{t("settingsInline.setupKinds.installingTool", { name, hostName: x.hostName() })}</Wait>
         </SettingUp>
       </Show>
       {/* Said for a press, or before the first answer: a line that came and went at each 5s look moved the sheet. */}
       <Show when={checking() && !installing() && (asking() || !(answered() || notAsked() || probeError()))}>
-        <Show when={asking() && notAsked()} fallback={<Wait label="Checking">{`Checking ${x.hostName()}.`}</Wait>}>
-          <Wait label="Waiting">{`Waiting for your answer on ${x.hostName()}.`}</Wait>
+        <Show when={asking() && notAsked()} fallback={<Wait label={t("settingsInline.updates.checking")}>{t("settingsInline.setupKinds.checking2", { hostName: x.hostName() })}</Wait>}>
+          <Wait label={t("settingsInline.places.waiting")}>{t("settingsInline.setupKinds.waitingAnswer", { hostName: x.hostName() })}</Wait>
         </Show>
       </Show>
       {x.Can()}

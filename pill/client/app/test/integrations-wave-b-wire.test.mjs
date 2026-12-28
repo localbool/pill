@@ -27,10 +27,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load, loadMany } from "./ts.mjs";
 import { pairPrecondition } from "./integrations-stand-in.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const SRC = resolve(here, "../src");
-const source = (rel) => readFileSync(resolve(SRC, rel), "utf8");
+const source = (rel) => asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
 
 /** Anything: callable, any property, iterable. */
 const stub = new Proxy(function () {}, {

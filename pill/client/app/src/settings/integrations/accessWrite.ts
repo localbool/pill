@@ -4,6 +4,9 @@
 // new level while Dia keeps the old one (Review 1 P2-4). Apart from the sheet so its order is tested without a page.
 
 /** One integration's write: what it is to hold, and what it held before (written back if a later one is refused). */
+
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 export interface AccessWrite<P> {
   integration: string;
   next: P;
@@ -54,7 +57,7 @@ export async function writeAcross<P>(writes: readonly AccessWrite<P>[], set: (pa
  */
 export function acrossSays(r: Across, plain: (reason: string) => string): true | string {
   if (r.ok) return true;
-  const why = plain(r.reason).trim() || "Not saved";
+  const why = plain(r.reason).trim() || t("settingsInline.settings.notSaved");
   const end = /[.!?]$/.test(why) ? why : `${why}.`;
-  return r.kept.length ? `${end} Some browsers kept the change. Set it again.` : `${end} Nothing changed.`;
+  return r.kept.length ? t("settingsInline.accessWrite.someBrowsersKeptChangeSet", { end }) : t("settingsInline.accessWrite.nothingChanged", { end });
 }

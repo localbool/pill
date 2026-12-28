@@ -146,7 +146,7 @@ test("the words the owner named stay: Devices' ways, its buttons, the relay's ow
 test("Access, the first kind: each row holds at once, some asks which first, a loss asks first and then forces", () => {
   const R = tsx.Reach;
   assert.match(R, /export function ReachSection\(props: \{ target: ReachTarget; row: Row; name: string \}\)/);
-  for (const words of ['name="Projects"', 'name="Except"', 'name="Which projects"', 'name="Which compartments"', "name={PERSONAL}", 'name="Which threads"', 'name="Channels"', '"All projects"', '"Some projects"', '"Compartments"', '"All threads"', '"Some threads"', "Done", "No match"]) {
+  for (const words of ['name="Projects"', 'name="Except"', 'name="Which projects"', 'name="Which compartments"', "name={PERSONAL()}", 'name="Which threads"', 'name="Channels"', '"All projects"', '"Some projects"', '"Compartments"', '"All threads"', '"Some threads"', "Done", "No match"]) {
     assert.ok(R.includes(words), `Access: ${words}`);
   }
   // Each change is sent as it is made; refused for what stands on the thing, it asks, and its yes forces.
@@ -323,7 +323,7 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
 });
 
 /** `since` and the `ago` it hands over to from a minute on, as the app has them. */
-const [{ since, saysDate, lastSince }, { ago }, { ruleUse }, { localeReadBy }] = await loadMany(["settings/since", "kit/say", "settings/remoteCommands", "i18n/current"]);
+const [{ since, saysDate, lastSince, agoWithin }, { ago }, { ruleUse }, { localeReadBy }] = await loadMany(["settings/since", "kit/say", "settings/remoteCommands", "i18n/current"]);
 
 /** What is read while the app speaks `locale`. */
 const speaking = (locale, read) => {
@@ -416,7 +416,7 @@ test("Settings' times in Chinese: the first minute's seconds, and a date beside 
 const moreLabel = () => {
   const { runsOf, deviceActivityOf } = deviceSays();
   const js = ts.transpileModule(tsx.Devices.match(/export function deviceMoreLabel[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  return new Function("runsOf", "deviceActivityOf", `${STR}\n${js}\nreturn deviceMoreLabel;`)(runsOf, deviceActivityOf);
+  return new Function("runsOf", "deviceActivityOf", "agoWithin", `${STR}\n${js}\nreturn deviceMoreLabel;`)(runsOf, deviceActivityOf, agoWithin);
 };
 
 test("a device's More is called by its name and what it runs, so two of one name are told apart", () => {
@@ -771,7 +771,7 @@ test("the list of areas: what Models, Voice and Devices say of themselves, and w
 
 /** The named top-level functions and consts of Devices.tsx, compiled alone with `str` from ui.ts. */
 function devicesLogic() {
-  const src = `${readFileSync(resolve(SRC, "settings/deviceState.ts"), "utf8")}\n${tsx.Devices}`;
+  const src = `${asEnglish(readFileSync(resolve(SRC, "settings/deviceState.ts"), "utf8"))}\n${tsx.Devices}`;
   const cut = (head) => {
     const at = src.indexOf(head);
     assert.ok(at >= 0, head);

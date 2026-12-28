@@ -90,7 +90,7 @@ test("the words: the Wiki keeps its prompt pin apart from the sidebar's, in the 
   assert.match(src("views/commands.ts"), /act\("sidebar_page\.upsert", \{ wiki_page: wikiPage, project \}/);
   assert.doesNotMatch(pins, /act\("wiki\.pin"|send\("wiki\.pin"/);
   // The ledger counts each kind its own.
-  assert.match(src("views/ViewsIndex.tsx"), /docs && docs === 1 \? `\$\{docs\} wiki doc` : `\$\{docs\} wiki docs`/);
+  assert.match(src("views/ViewsIndex.tsx"), /docs && \(docs === 1 \? `\$\{docs\} wiki doc` : `\$\{docs\} wiki docs`\)/);
 });
 
 test("the open pinned Wiki doc: on its project's sidebar, its doc's live slug the Wiki's; the Wiki row steps aside for it", () => {

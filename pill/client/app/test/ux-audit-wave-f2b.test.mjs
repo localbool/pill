@@ -182,7 +182,7 @@ test("UX-20(2): Dismiss is always in the .ask-trail each part's row places, afte
 // ── UX-20(3): a profile keeps its own case ──────────────────────────────────────────────────────────────────────────
 
 test("UX-20(3): the phone's second line keeps a login's case and capitalizes On only where no profile comes first", async () => {
-  const A = await loadTsx("settings/integrations/Area", { "./catalog": { cap, HOSTED_SERVER: "Hosted server", YOUR_SERVER: "Your server" }, "../../ui": { str } });
+  const A = await loadTsx("settings/integrations/Area", { "./catalog": { cap, HOSTED_SERVER: () => "Hosted server", YOUR_SERVER: () => "Your server" }, "../../ui": { str } });
   const s = (profiles, on, tier) => A.connectedSecond({ profiles, on, tier });
   assert.equal(s("dev-sam", ""), "dev-sam");
   assert.equal(s("ops-bot", "Mac Studio"), "ops-bot, on Mac Studio");

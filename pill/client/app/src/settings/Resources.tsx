@@ -9,12 +9,14 @@ import { str } from "../ui";
 import { LRow, LRows, LSection } from "./DetailParts";
 import { ReachSheet, UsedByValue } from "./Reach";
 import { resourceLow, resourceTarget, resourceUse } from "./resourceReach";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
 
 /** The row's key, as its button carries it (`data-detail-key`): focus goes back to it when its sheet closes. */
 const rowKey = (id: string) => `resource:${id}`;
 
 /** A resource's name as the section says it. */
-const nameOf = (r: { name?: unknown }) => str(r.name) || "Resource";
+const nameOf = (r: { name?: unknown }) => str(r.name) || t("settings.resources.resource");
 
 /** After the next frame (the swap drawn): the first of what `pick` finds, focused. */
 function focusSoon(pick: () => HTMLElement | null | undefined): void {
@@ -35,11 +37,11 @@ export function ResourcesSection(): JSX.Element {
   };
   return (
     <Show when={resources().length}>
-      <LSection name="Resources">
+      <LSection find="Resources" name={t("settings.resources.resources")}>
         <Show
           when={open()}
           fallback={
-            <LRows label="Resources">
+            <LRows label={t("settings.resources.resources")}>
               {/* By id: a holder taken or given back changes the row, never the line it is drawn on (or its focus). */}
               <For each={resources()} keyed={(r) => str(r.id)}>
                 {(r) => (
@@ -61,7 +63,7 @@ export function ResourcesSection(): JSX.Element {
               row's button had. */}
           {(r) => (
             <>
-              <LRows label="Resources">
+              <LRows label={t("settings.resources.resources")}>
                 <LRow
                   name={nameOf(r())}
                   line={resourceUse(r())}

@@ -14,6 +14,8 @@ import { dismissToast, isToastOpen, toast, updateToast } from "../../kit/Toast";
 import { keepFontPct, keptFontPct } from "../../terminal/theme";
 import { setTheme, theme } from "../../theme";
 import type { Theme } from "../../theme";
+import "../../i18n/catalogs/en/appearance";
+import { t } from "../../i18n/t";
 
 const [terminal, setTerminal] = createSignal<number | null>(keptFontPct(), { ownedWrite: true });
 /** The Terminal's own zoom, percent, while it has one: it is kept outside the choices (`terminal/theme.ts`). */
@@ -26,8 +28,8 @@ function keepTerminal(pct: number | null, code = 100): void {
 }
 export const matchCode = (): void => keepTerminal(null);
 
-const refused = (): void => void toast({ text: "Not saved", tone: "fault" });
-const full = (): void => void toast({ text: `${THEMES_MOST} of ${THEMES_MOST} themes`, tone: "fault" });
+const refused = (): void => void toast({ text: t("appearance.acts.notSaved"), tone: "fault" });
+const full = (): void => void toast({ text: t("appearance.themeFiles.themes", { themesMost: THEMES_MOST }), tone: "fault" });
 
 /** Whether a synced choice can be made now: the hub has said it keeps them. Until then their controls are off. */
 export const syncedLive = (): boolean => appearanceOffered() === true;
@@ -46,7 +48,7 @@ export const themesFull = (): boolean => (synced().custom_themes?.length ?? 0) >
 const refOf = (id: string): string => `custom:${id}`;
 const plain = ({ id: _, ...t }: CustomTheme): ThemeDraft => t;
 
-const undo = (run: () => void) => ({ label: "Undo", undo: true, run });
+const undo = (run: () => void) => ({ label: t("appearance.acts.undo"), undo: true, run });
 
 /** A name none of the member's themes has: as it is, else as a copy's. */
 const freeName = (name: string, taken: readonly string[]): string => (taken.includes(name) ? copyName(name, taken) : name);
@@ -95,7 +97,7 @@ export function discardDraft(key: string, back: () => void): void {
   const was = draftNow(key);
   if (!was) return;
   putDraft(key, null);
-  toast({ text: "Draft discarded", actions: [undo(() => (putDraft(key, was), back()))] });
+  toast({ text: t("appearance.acts.draftDiscarded"), actions: [undo(() => (putDraft(key, was), back()))] });
 }
 
 /** Adds a copy of a theme as it is saved; of `open`, as the builder has it, once it was deleted elsewhere. */
@@ -122,7 +124,7 @@ export function deleteTheme(id: string): void {
     if (!ok && draft && wiped === draftsWiped()) putDraft(id, draft);
   });
   const said = toast({
-    text: `${gone.name} deleted`,
+    text: t("appearance.acts.deleted", { name: gone.name }),
     actions: [
       undo(() => {
         // Into the list as it is by now, where it stood.
@@ -172,20 +174,20 @@ function clearSynced(): { back: () => void; done: Promise<boolean> } {
 
 export function resetDevice(): void {
   const back = clearDevice();
-  toast({ text: "Reset on this device", actions: [undo(back)] });
+  toast({ text: t("appearance.acts.resetDevice"), actions: [undo(back)] });
 }
 export function resetSynced(): void {
   const { back, done } = clearSynced();
-  unless(done, toast({ text: "Reset on all your devices", actions: [undo(back)] }));
+  unless(done, toast({ text: t("appearance.acts.resetAllDevices"), actions: [undo(back)] }));
 }
 /** Settings search's `Reset appearance`: both halves, one Undo; this device's alone while the hub is out of reach. */
 export function resetAll(): void {
   if (!untrack(syncedLive)) return resetDevice();
   const device = clearDevice();
   const { back, done } = clearSynced();
-  const said = toast({ text: "Appearance reset", actions: [undo(() => (device(), back()))] });
+  const said = toast({ text: t("appearance.acts.appearanceReset"), actions: [undo(() => (device(), back()))] });
   void done.then((ok) => {
     // This device's half was reset all the same: that is what stays said, with its Undo. Undone already, there is nothing to say.
-    if (!ok && isToastOpen(said)) updateToast(said, { text: "Reset on this device", actions: [undo(device)] });
+    if (!ok && isToastOpen(said)) updateToast(said, { text: t("appearance.acts.resetDevice"), actions: [undo(device)] });
   });
 }

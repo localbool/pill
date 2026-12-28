@@ -12,6 +12,9 @@
 // catalog read (`integration.catalog` answers `{ entries, node_capabilities }`, read in `api.ts`, which also holds
 // `CatalogEntryWire` and `NodeCapabilities`); and the owner-only calls that answer in `done.output`.
 
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
+
 /** A level, as the record names it (`CapabilityTier`). */
 export type Level = "read_only" | "standard" | "admin";
 export const LEVELS: readonly Level[] = ["read_only", "standard", "admin"];
@@ -245,8 +248,11 @@ export interface RawManifest {
 
 export interface Category {
   id: CategoryId;
+  /** As the app says it. */
   name: string;
-  groups: Array<{ id: string; name: string }>;
+  /** In English, whatever the app speaks: a search finds it by either. */
+  en: string;
+  groups: Array<{ id: string; name: string; en: string }>;
 }
 
 export interface Trigger {
@@ -646,10 +652,10 @@ export type PairStep = "open_store" | "start" | "test" | "revoke" | "cancel";
  * approval") is said in the row's second line or on its page (`Health.status`, `Health.why`), never as the state itself.
  */
 export const STATUS_WORD = {
-  connected: "Connected",
-  attention: "Needs attention",
-  disconnected: "Disconnected",
-} as const;
+  get connected(): string { return t("settingsInline.types.connected"); },
+  get attention(): string { return t("settingsInline.types.attention"); },
+  get disconnected(): string { return t("settingsInline.types.disconnected"); },
+};
 export type StatusWord = (typeof STATUS_WORD)[keyof typeof STATUS_WORD];
 
 /**
@@ -657,8 +663,8 @@ export type StatusWord = (typeof STATUS_WORD)[keyof typeof STATUS_WORD];
  * has left the catalog (`REMOVED`), and one made before its integration was held back from it (`UNLISTED`). No integration
  * the catalog offers ever says either.
  */
-export const RETIRED_WORD = "Retired";
-export const UNLISTED_WORD = "Unlisted";
+export const RETIRED_WORD = (): string => t("settingsInline.types.retired");
+export const UNLISTED_WORD = (): string => t("settingsInline.types.unlisted");
 
 /** A labelled fact a page draws as a row of its own: "Last seen", "12 min ago". */
 export interface Fact {
@@ -670,7 +676,7 @@ export interface Fact {
 /** A connection's or a plugin's state (section 4): one of the three words, whether it is a fault, why, and its fix. */
 export interface Health {
   /** One of the three (or `RETIRED_WORD`, `UNLISTED_WORD`); "" only where there is no connection to speak of. */
-  word: StatusWord | typeof RETIRED_WORD | typeof UNLISTED_WORD | "";
+  word: StatusWord;
   fault: boolean;
   why: string;
   /** One short line a page keeps under Status, where the word and the rows leave the member asking why. */

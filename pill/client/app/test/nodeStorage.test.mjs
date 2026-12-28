@@ -8,9 +8,10 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(HERE, "../src", path), "utf8"));
 const RS = readFileSync(resolve(HERE, "../../../crates/proto/src/storage.rs"), "utf8");
 const NODE = readFileSync(resolve(HERE, "../../../crates/node/src/retention.rs"), "utf8");
 const M = await load("settings/nodeStorageModel");
@@ -109,9 +110,6 @@ test("a harness past its cap says why: what its threads go on from, and what a c
 test("sizes in steps of 1024, so a cap reads as it was set; each rounded to one unit", () => {
   const said = [[0, "0 B"], [812, "812 B"], [1023, "1023 B"], [1024, "1 KB"], [340 * MB, "340 MB"], [1023.7 * MB, "1 GB"], [1.44 * GB, "1.4 GB"], [4096 * MB, "4 GB"], [9.96 * GB, "10 GB"], [226 * GB, "226 GB"], [1863 * GB, "1.8 TB"], [5000 * 1024 * GB, "5000 TB"], [NaN, "0 B"], [-1, "0 B"]];
   for (const [bytes, want] of said) assert.equal(M.sizeSaid(bytes), want, String(bytes));
-  assert.equal(M.counted(1, "worktree"), "1 worktree");
-  assert.equal(M.counted(0, "folder"), "0 folders");
-  assert.equal(M.counted(1204, "session"), "1,204 sessions");
 });
 
 test("a sweep: cleaned, only tried, or nothing to free", () => {
@@ -164,7 +162,7 @@ test("a machine's own words for what went wrong say machine, never node, and cle
 test("Run cleanup and Refresh go out on an open line alone: refused in place before anything is sent or waited on", () => {
   const page = source("settings/NodeStorage.tsx");
   const ask = /const ask = \(asked: Asked\)[^\n]*=> \{\n([\s\S]*?)\n  \};/.exec(page)?.[1] ?? "";
-  assert.match(ask, /^\s*if \(!lineUp\(\)\) return void live\.setWhy\(NO_LINE\);\n/, "the first thing asked, and no promise to wait on");
+  assert.match(ask, /^\s*if \(!lineUp\(\)\) return void live\.setWhy\(noLine\(\)\);\n/, "the first thing asked, and no promise to wait on");
   assert.equal((page.match(/ASKS\[/g) ?? []).length, 1, "sent from there alone");
   assert.equal((ask.match(/ASKS\[/g) ?? []).length, 1);
   assert.doesNotMatch(page, /"node\.(?:gc_run|storage_refresh)"/);
@@ -258,8 +256,8 @@ test("does it delete my work: by default a plain No, with nothing of a person's 
 
 test("does it delete my work: with a time set for archived folders, what never goes, what does, and the one exception named", () => {
   const w = work({ thread_dir_keep_hours: 168 });
-  assert.equal(M.WORK_ASK, "Does this delete my work?");
-  assert.equal(M.WORK_TITLE, "Does Disk cleanup delete my work?");
+  assert.equal(M.WORK_ASK(), "Does this delete my work?");
+  assert.equal(M.WORK_TITLE(), "Does Disk cleanup delete my work?");
   assert.deepEqual(w.said.sections.map((s) => [s.name, s.icon]), [["Never deleted", "i-shield"], ["What gets cleaned up", "i-trash"], ["Good to know", "i-tip"]]);
   assert.deepEqual(w.said.lead.filter((b) => b.strong), [{ strong: "never deleted" }], "the answer stands out in it");
   assert.equal(w.lead, "Your threads, transcripts, Memory, project folders, and uncommitted work are never deleted. Cleanup clears local caches and temporary copies on this machine, and non-Git files left inside archived thread folders after 7 days.");
@@ -381,11 +379,11 @@ test("does it delete my work: a limit set while a machine is away is said to hol
 test("does it delete my work: the question in Disk cleanup's head opens the kit's sheet, and Got it, Close, Escape or a press outside closes it", () => {
   const page = source("settings/NodeStorage.tsx");
   // A button in the head's note, behind a help's mark: none among the settings, and none as wide as the phone.
-  assert.match(page, /name="Disk cleanup"[\s\S]*?note=\{\s*<span class="nsto-note">[\s\S]*?Applies when online[\s\S]*?<Btn icon="i-tip" class="nsto-ask" aria-haspopup="dialog" onClick=\{\(\) => setAsking\(true\)\}>\s*\{iso\(WORK_ASK\)\}\s*<\/Btn>\s*<\/span>\s*\}\s*>\s*<LRows>/);
+  assert.match(page, /name="Disk cleanup"[\s\S]*?note=\{\s*<span class="nsto-note">[\s\S]*?Applies when online[\s\S]*?<Btn icon="i-tip" class="nsto-ask" aria-haspopup="dialog" onClick=\{\(\) => setAsking\(true\)\}>\s*\{iso\(WORK_ASK\(\)\)\}\s*<\/Btn>\s*<\/span>\s*\}\s*>\s*<LRows>/);
   assert.match(page, /<WorkSheet open=\{asking\(\)\} said=\{said\(\)\} onClose=\{\(\) => setAsking\(false\)\} \/>/);
   // The sheet hands every way out to `onClose`, and the focus back to the button (kit/Sheet.tsx).
   assert.match(page, /import \{ Sheet \} from "\.\.\/kit\/Sheet"/);
-  assert.match(page, /title=\{iso\(WORK_TITLE\)\}[\s\S]*?onClose=\{props\.onClose\}[\s\S]*?<Btn kind="pri" onClick=\{props\.onClose\}>\s*Got it/);
+  assert.match(page, /title=\{iso\(WORK_TITLE\(\)\)\}[\s\S]*?onClose=\{props\.onClose\}[\s\S]*?<Btn kind="pri" onClick=\{props\.onClose\}>\s*Got it/);
   assert.match(page, /"limit" in bit \? <bdi class="num">/, "a limit keeps its own order right to left");
   assert.doesNotMatch(page + source("settings/node-storage.css"), /nsto-scope|Kept on the Hub/, "the three lists are gone");
 });

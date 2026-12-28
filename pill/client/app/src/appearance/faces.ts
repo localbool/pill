@@ -4,6 +4,8 @@
 
 import type { SupportedLocale } from "../i18n/types";
 import type { CodeFont, ReadingFont, UiFont } from "./types";
+import "../i18n/catalogs/en/appearance";
+import { t } from "../i18n/t";
 
 export interface Face<V extends string> {
   value: V;
@@ -19,12 +21,12 @@ const ATKINSON = '"Pill Atkinson Hyperlegible Next", var(--u-tail)';
 
 export const UI_FACES: ReadonlyArray<Face<UiFont>> = [
   { value: "instrument_sans", name: "Instrument Sans", stack: INSTRUMENT },
-  { value: "system", name: "System", stack: SYSTEM },
+  { value: "system", get name() { return t("appearance.faces.system"); }, stack: SYSTEM },
   { value: "inter", name: "Inter", stack: INTER },
   { value: "atkinson", name: "Atkinson Hyperlegible Next", stack: ATKINSON },
 ];
 export const READING_FACES: ReadonlyArray<Face<ReadingFont>> = [
-  { value: "same", name: "Same as interface", stack: "var(--u-sans)" },
+  { value: "same", get name() { return t("appearance.faces.sameInterface"); }, stack: "var(--u-sans)" },
   ...UI_FACES,
   { value: "newsreader", name: "Newsreader", stack: '"Pill Newsreader", var(--u-tail-serif)' },
 ];

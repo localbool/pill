@@ -30,6 +30,8 @@ import type { AccessWrite } from "./accessWrite";
 import type { Answer } from "./api";
 import { LEVEL_WORD, OTHER_BROWSERS, accessOf, accessSays, isUnifiedChild, least, machineName, policyFor, profileMachine, rankOf, shownProfileName } from "./catalog";
 import type { AccessPolicyRow, Level, Place, ProfileRow } from "./types";
+import "../../i18n/catalogs/en/settingsInline";
+import { t } from "../../i18n/t";
 
 /** "No access", as a choice's value. */
 export const NONE = "none";
@@ -43,7 +45,7 @@ export interface PlaceRef {
   name: string;
 }
 
-export const HOME_NAME = "Personal & Home";
+export const HOME_NAME = () => t("settingsInline.projectPage.personalHome");
 
 /** Every place an integration may be given to: each live project, then Personal & Home. */
 export function usePlaces(): () => PlaceRef[] {
@@ -52,8 +54,8 @@ export function usePlaces(): () => PlaceRef[] {
     ...m
       .projects()
       .filter((p) => !p.archived && str(p.state) !== "archived" && str(p.id))
-      .map((p) => ({ place: { kind: "project", project: str(p.id) } as Place, key: str(p.id), name: str(p.name) || "A project" })),
-    { place: { kind: "home" } as Place, key: "home", name: HOME_NAME },
+      .map((p) => ({ place: { kind: "project", project: str(p.id) } as Place, key: str(p.id), name: str(p.name) || t("settingsInline.sandboxes.project") })),
+    { place: { kind: "home" } as Place, key: "home", name: HOME_NAME() },
   ]);
 }
 
@@ -135,7 +137,7 @@ export const grantsOf = (
   });
 
 /** A write's answer as a row says it: `true`, or the refusal in plain words. */
-export const wroteOf = (a: Answer, fallback = "Not saved"): Wrote => (a.ok ? true : plainWords(a.reason, fallback) || fallback);
+export const wroteOf = (a: Answer, fallback = t("settingsInline.settings.notSaved")): Wrote => (a.ok ? true : plainWords(a.reason, fallback) || fallback);
 
 /**
  * One profile's access in a place, changed, keeping everything else the place was given (each other grant held to its
@@ -254,7 +256,7 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
    * changed (or which could not be put back).
    */
   const writeAll = async (all: boolean, max: Level): Promise<Wrote> =>
-    acrossSays(await writeAcross(wholeWrites(props.place.place, backs(), policyOf, all, max), setAccess), (r) => plainWords(r, "Not saved"));
+    acrossSays(await writeAcross(wholeWrites(props.place.place, backs(), policyOf, all, max), setAccess), (r) => plainWords(r, t("settingsInline.settings.notSaved")));
   const named = () => backs().flatMap((b) => b.profiles.map((p) => ({ b, p })));
   /**
    * One with no profile (a Dia connected before they were kept, Your Browser with none paired yet): the whole of it, at
@@ -262,27 +264,27 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
    */
   const bare = () => backs().filter((b) => !b.profiles.length);
   /** That row's words: Dia by its name; Your Browser as the browsers paired later, never as itself inside its own sheet. */
-  const bareSays = (b: Backing) => (isUnifiedChild(b.integration) ? { name: b.name } : { name: OTHER_BROWSERS, line: "None paired yet" });
+  const bareSays = (b: Backing) => (isUnifiedChild(b.integration) ? { name: b.name } : { name: OTHER_BROWSERS(), line: t("settingsInline.accessSheet.nonePairedYet") });
   const setBare = async (b: Backing, v: string) => wroteOf(await setAccess(bareWrite(props.place.place, b, v)));
   const machines = useMachines();
   /** Under a browser's name, its machine: its account label only says both again ("Chrome on Mac Studio"). */
   const on = (b: Backing, p: ProfileRow) => machineName(machines(), profileMachine(connectionOf(rows.connections(), b.integration), p));
   const toolValue = () => (whole() ? (offered().length ? top() : "on") : NONE);
-  const toolOptions = () => [{ value: NONE, name: "No access" }, ...(offered().length ? offered().map(levelOption) : [{ value: "on", name: "Allowed" }])];
+  const toolOptions = () => [{ value: NONE, name: t("settingsInline.catalog.noAccess") }, ...(offered().length ? offered().map(levelOption) : [{ value: "on", name: t("settingsInline.setupKinds.allowed2") }])];
   const setTool = (v: string) => (v === NONE ? write(false, top(), []) : write(true, (offered().length ? v : top()) as Level, []));
 
   return (
-    <Sheet open={props.open} title={`${props.name} in ${props.place.name}`} onClose={props.onClose} returnTo={props.returnTo} class="um-int-sheet" foot={<Btn kind="pri" onClick={() => props.onClose()}>Done</Btn>}>
+    <Sheet open={props.open} title={t("settingsInline.accessSheet.in", { name: props.name, name2: props.place.name })} onClose={props.onClose} returnTo={props.returnTo} class="um-int-sheet" foot={<Btn kind="pri" onClick={() => props.onClose()}>{t("settingsInline.form.done")}</Btn>}>
       <div class="um-int-setup um-int-acc-sh">
         <Show when={many()}>
-          <LRows label="The form of access">
-            <LSwitch name="Every profile" line="And the ones you add later" checked={wholeAll()} onChange={(on) => writeAll(on, on ? wholeStart(offered()) : top())} />
+          <LRows label={t("settingsInline.accessSheet.formAccess")}>
+            <LSwitch find="Every profile" name={t("settingsInline.accessRequestCard.everyProfile")} line={t("settingsInline.accessSheet.onesAddLater")} checked={wholeAll()} onChange={(on) => writeAll(on, on ? wholeStart(offered()) : top())} />
           </LRows>
           <div class="um-int-group">
             <Show
               when={wholeAll()}
               fallback={
-                <LRows label="Profiles">
+                <LRows label={t("settingsInline.detail.profiles")}>
                   <For each={named()} keyed={(x) => x.p.id}>
                     {(x) => {
                       const off = () => [...x().b.levels] as Level[];
@@ -291,20 +293,20 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
                           name={shownProfileName(x().b.integration, x().p)}
                           line={on(x().b, x().p)}
                           value={namedLevel(asNamed(policyOf(x().b), x().b), x().p, off())}
-                          options={[{ value: NONE, name: "No access" }, ...levelsUpTo(off(), x().p.capability_tier).map(levelOption)]}
+                          options={[{ value: NONE, name: t("settingsInline.catalog.noAccess") }, ...levelsUpTo(off(), x().p.capability_tier).map(levelOption)]}
                           onChange={(v) => setProfileAccess(x().b.integration, props.place.place, asNamed(policyOf(x().b), x().b), x().p, v as Level | typeof NONE, off(), x().b.profiles).then((a) => wroteOf(a))}
                         />
                       );
                     }}
                   </For>
                   <For each={bare()} keyed={(b) => b.integration}>
-                    {(b) => <LChoice name={bareSays(b()).name} line={bareSays(b()).line} value={bareLevel(policyOf(b()), b())} options={[{ value: NONE, name: "No access" }, ...([...b().levels] as Level[]).map(levelOption)]} onChange={(v) => setBare(b(), v)} />}
+                    {(b) => <LChoice name={bareSays(b()).name} line={bareSays(b()).line} value={bareLevel(policyOf(b()), b())} options={[{ value: NONE, name: t("settingsInline.catalog.noAccess") }, ...([...b().levels] as Level[]).map(levelOption)]} onChange={(v) => setBare(b(), v)} />}
                   </For>
                 </LRows>
               }
             >
-              <LRows label="Level">
-                <LChoice name="Level" line="No profile goes past its own" value={top()} options={offered().map(levelOption)} onChange={(v) => writeAll(true, v as Level)} />
+              <LRows label={t("settingsInline.profile.level")}>
+                <LChoice find="Level" name={t("settingsInline.profile.level")} line={t("settingsInline.accessSheet.noProfileGoesPastOwn")} value={top()} options={offered().map(levelOption)} onChange={(v) => writeAll(true, v as Level)} />
               </LRows>
             </Show>
           </div>
@@ -313,27 +315,27 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
           when={!many() && props.profiles.length}
           fallback={
             <Show when={!many()}>
-              <LRows label={`${props.name} in ${props.place.name}`}>
-                <LChoice name="Access" value={toolValue()} options={toolOptions()} onChange={setTool} />
+              <LRows label={t("settingsInline.accessSheet.in", { name: props.name, name2: props.place.name })}>
+                <LChoice find="Access" name={t("settingsInline.detailParts.access")} value={toolValue()} options={toolOptions()} onChange={setTool} />
               </LRows>
             </Show>
           }
         >
-          <LRows label="The form of access">
-            <LSwitch name="Every profile" line="And the ones you add later" checked={whole()} onChange={(on) => write(on, on ? wholeStart(offered()) : top())} />
+          <LRows label={t("settingsInline.accessSheet.formAccess")}>
+            <LSwitch find="Every profile" name={t("settingsInline.accessRequestCard.everyProfile")} line={t("settingsInline.accessSheet.onesAddLater")} checked={whole()} onChange={(on) => write(on, on ? wholeStart(offered()) : top())} />
           </LRows>
           <div class="um-int-group">
             <Show
               when={whole()}
               fallback={
-                <LRows label="Profiles">
+                <LRows label={t("settingsInline.detail.profiles")}>
                   <For each={[...props.profiles]} keyed={(p) => p.id}>
                     {(p) => (
                       <LChoice
                         name={p().name}
                         line={who(p())}
                         value={namedLevel(policy(), p(), offered())}
-                        options={[{ value: NONE, name: "No access" }, ...levelsUpTo(offered(), p().capability_tier).map(levelOption)]}
+                        options={[{ value: NONE, name: t("settingsInline.catalog.noAccess") }, ...levelsUpTo(offered(), p().capability_tier).map(levelOption)]}
                         onChange={(v) => setProfileAccess(props.integration, props.place.place, policy(), p(), v as Level | typeof NONE, offered(), props.profiles).then((a) => wroteOf(a))}
                       />
                     )}
@@ -341,8 +343,8 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
                 </LRows>
               }
             >
-              <LRows label="Level">
-                <LChoice name="Level" line="No profile goes past its own" value={top()} options={offered().map(levelOption)} onChange={(v) => write(true, v as Level)} />
+              <LRows label={t("settingsInline.profile.level")}>
+                <LChoice find="Level" name={t("settingsInline.profile.level")} line={t("settingsInline.accessSheet.noProfileGoesPastOwn")} value={top()} options={offered().map(levelOption)} onChange={(v) => write(true, v as Level)} />
               </LRows>
             </Show>
           </div>
@@ -354,7 +356,7 @@ export function AccessSheet(props: AccessSheetProps): JSX.Element {
 
 /** A place's access to something with no profiles: "Allowed" where it offers no levels, else as `accessSays` has it. */
 export const toolAccessSays = (policy: AccessPolicyRow | undefined, levels: readonly Level[]): string =>
-  !policy?.all_profiles ? "No access" : levels.length ? accessSays(policy, []) : "Allowed";
+  !policy?.all_profiles ? t("settingsInline.catalog.noAccess") : levels.length ? accessSays(policy, []) : t("settingsInline.setupKinds.allowed2");
 
 /** A profile's account, for the line under its name: said only where it says more than the name does. */
 export const who = (p: Pick<ProfileRow, "name" | "account_label">): string => (p.account_label && p.account_label.toLowerCase() !== p.name.toLowerCase() ? p.account_label : "");
@@ -370,4 +372,4 @@ export function placesUsing(places: readonly PlaceRef[], policies: readonly Acce
 }
 
 /** A place's key and name, from its key alone (a routine's scope). */
-export const placeName = (places: readonly PlaceRef[], key: string): string => places.find((p) => p.key === key)?.name ?? (key === "home" ? HOME_NAME : "");
+export const placeName = (places: readonly PlaceRef[], key: string): string => places.find((p) => p.key === key)?.name ?? (key === "home" ? HOME_NAME() : "");

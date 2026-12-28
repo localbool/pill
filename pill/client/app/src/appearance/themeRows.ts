@@ -6,6 +6,9 @@ import { autoFix, contrast, isHex, oklch, onFill } from "./color";
 import { autoFixContrast, baseOf, contrastRows, presetOf, wholeCustom } from "./palettes";
 import type { ThemeDraft } from "./importExport";
 import type { CustomSyntaxPalette, CustomThemePalette, Hex, PaletteMode, Shade } from "./types";
+import "../i18n/catalogs/en/appearance";
+import { t } from "../i18n/t";
+import type { Key } from "../i18n/types";
 
 export type CoreToken = "ground" | "panel" | "control" | "text" | "text_muted";
 export type MoreToken = "float" | "line" | "button" | "on_button" | "fault";
@@ -17,15 +20,25 @@ const SYNTAX: readonly Token[] = ["key", "string", "number", "name", "added", "d
 const SURFACES: readonly Token[] = ["panel", "control", "float"];
 
 /** The builder's rows, in its groups and order. */
-export const GROUPS: ReadonlyArray<{ name: string; rows: ReadonlyArray<readonly [Token, string]> }> = [
-  { name: "Surfaces", rows: [["ground", "Page"], ["panel", "Panel"], ["control", "Control"], ["float", "Menu"], ["line", "Lines"]] },
-  { name: "Text", rows: [["text", "Text"], ["text_muted", "Secondary"], ["fault", "Fault"]] },
-  { name: "Buttons and accent", rows: [["button", "Button"], ["on_button", "Button text"]] },
-  { name: "Code and syntax", rows: [["key", "Keywords"], ["string", "Strings"], ["number", "Numbers"], ["name", "Names"], ["added", "Added"], ["deleted", "Deleted"], ["modified", "Modified"], ["renamed", "Renamed"]] },
-];
+export const GROUPS = [
+  { name: "appearance.themeRows.surfaces", rows: [["ground", "appearance.themeRows.page"], ["panel", "appearance.themeRows.panel"], ["control", "appearance.themeRows.control"], ["float", "appearance.themeRows.menu"], ["line", "appearance.themeRows.lines"]] },
+  { name: "appearance.themeRows.textGroup", rows: [["text", "appearance.themeRows.text"], ["text_muted", "appearance.themeRows.secondary"], ["fault", "appearance.themeRows.fault"]] },
+  { name: "appearance.themeRows.buttonsAccent", rows: [["button", "appearance.themeRows.button"], ["on_button", "appearance.themeRows.buttonText"]] },
+  { name: "appearance.themeRows.codeSyntax", rows: [["key", "appearance.themeRows.keywords"], ["string", "appearance.themeRows.strings"], ["number", "appearance.themeRows.numbers"], ["name", "appearance.themeRows.names"], ["added", "appearance.preview.added"], ["deleted", "appearance.preview.deleted"], ["modified", "appearance.preview.modified"], ["renamed", "appearance.preview.renamed"]] },
+] as const satisfies ReadonlyArray<{ name: Key; rows: ReadonlyArray<readonly [Token, Key]> }>;
 
 /** What a color is read on, as the chip's list says it. */
-const ON: Readonly<Record<string, string>> = { ground: "Page", panel: "Panel", control: "Control", float: "Menu", button: "Button", tint_added: "Added lines", tint_deleted: "Deleted lines" };
+const ON: Readonly<Record<string, Key>> = {
+  ground: "appearance.themeRows.page",
+  panel: "appearance.themeRows.panel",
+  control: "appearance.themeRows.control",
+  float: "appearance.themeRows.menu",
+  button: "appearance.themeRows.button",
+  tint_added: "appearance.themeRows.addedLines",
+  tint_deleted: "appearance.themeRows.deletedLines",
+};
+/** The words of a key above. Rows are kept while a draft is open (`known`), so each reads its name as it is drawn. */
+const say = (key: Key): string => t(key as "appearance.themeRows.page");
 
 /** The least contrast every color that is read must have. */
 export const NEED = 4.5;
@@ -114,11 +127,11 @@ function workedOut(t: ThemeDraft, shade: Shade): ReadonlyMap<Token, ThemeRow> {
     for (const [token, name] of g.rows) {
       const r = read.get(token);
       const chip: Chip | null = r
-        ? { level: levelOf(r.least), ratio: ratioWords(r.least), pairs: r.pairs.map((p) => ({ on: ON[p.on] ?? p.on, ratio: ratioWords(p.ratio), low: p.ratio < NEED })) }
+        ? { level: levelOf(r.least), ratio: ratioWords(r.least), pairs: r.pairs.map((p) => ({ get on() { return ON[p.on] ? say(ON[p.on]!) : p.on; }, ratio: ratioWords(p.ratio), low: p.ratio < NEED })) }
         : SURFACES.includes(token) && flat(m, token)
           ? { level: "Flat", ratio: null, pairs: [] }
           : null;
-      out.set(token, { token, name, color: m[token] as Hex, auto: saidIn(t[shade], token) === undefined, chip });
+      out.set(token, { token, get name() { return say(name); }, color: m[token] as Hex, auto: saidIn(t[shade], token) === undefined, chip });
     }
   return out;
 }

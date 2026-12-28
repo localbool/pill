@@ -25,7 +25,7 @@ import { SealedSecretField } from "../kit/SealedSecretField";
 import type { SealedSecretFieldHandle } from "../kit/SealedSecretField";
 import { toast } from "../kit/Toast";
 import { plainWords } from "../shell/refusals";
-import { NO_LINE, lineUp, refreshVault } from "./vaultParts";
+import { noLine, lineUp, refreshVault } from "./vaultParts";
 import { vaultSend } from "./vaultLock";
 import { ManagerMark } from "./vaultMarks";
 import { FieldWhy, Fold, PlainField, SegRow, TokenField } from "./vaultForm";
@@ -33,32 +33,36 @@ import { expectSource } from "./vaultWrites";
 import { ACCESS } from "./VaultAccess";
 import { DIRECTIONS, SCHEDULES, STORAGE, STORAGE_LINE, MachinePicks, Tick, useOwnerMachines } from "./VaultSources";
 import type { GoTo } from "./Settings";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 /**
  * Each way to connect: its name and line where its manager has two to choose from (the first is the one most want),
  * what to do in a sentence (`say`), and the page that says how.
  */
 export const WAYS: Readonly<Record<ConnectWay, { name: string; line: string; say: string; docs: string; url?: string }>> = {
-  op_service: { name: "Cloud 24/7", line: "Syncs with your computers off", say: "Make a service account in 1Password, let it read the vaults you want, and paste its token.", docs: "Create a token" },
-  op_desktop: { name: "Desktop app", line: "Uses 1Password on your machine", say: "Turn on the command-line integration in 1Password's Developer settings.", docs: "Show me how", url: "https://developer.1password.com/docs/cli/app-integration/" },
-  bw_api_key: { name: "Password vault", line: "Your logins, both ways", say: "In Bitwarden's web vault, open Settings, Security, Keys, then View API key.", docs: "Find your API key" },
-  bw_secrets: { name: "Secrets Manager", line: "A machine account, read only", say: "Paste an access token of a machine account.", docs: "Create a token", url: "https://bitwarden.com/help/secrets-manager-quick-start/" },
-  proton_pat: { name: "Access token", line: "", say: "Make a personal access token in Proton Pass for the vaults to sync.", docs: "Proton Pass help" },
-  keeper_ksm: { name: "Secrets Manager", line: "", say: "Paste the Base64 config of a Secrets Manager device, not its one-time token.", docs: "Set up Secrets Manager" },
-  dashlane_service: { name: "Cloud 24/7", line: "Syncs with your Mac off", say: "This key opens your whole vault, like your master password. It stays sealed in your hub.", docs: "Create a key" },
-  dashlane_touch: { name: "This Mac", line: "Unlocks with Touch ID", say: "Sign in to Dashlane's command-line tool once on your Mac.", docs: "Show me how" },
-  keepass_file: { name: "Database file", line: "", say: "Say where your .kdbx file is on each machine that syncs it.", docs: "KeePassXC guide" },
+  op_service: { get name() { return t("settings.vaultSources.cloud247"); }, get line() { return t("settings.vaultSourceWizard.syncsComputersOff"); }, get say() { return t("settings.vaultSourceWizard.makeServiceAccount1passwordLet"); }, get docs() { return t("settings.vaultSourceWizard.createToken"); } },
+  op_desktop: { get name() { return t("settings.updates.desktopApp"); }, get line() { return t("settings.vaultSourceWizard.uses1passwordMachine"); }, get say() { return t("settings.vaultSourceWizard.turnCommandLineIntegration1passwords"); }, get docs() { return t("settings.vaultSourceWizard.showMeHow"); }, url: "https://developer.1password.com/docs/cli/app-integration/" },
+  bw_api_key: { get name() { return t("settings.vaultSourceWizard.passwordVault"); }, get line() { return t("settings.vaultSourceWizard.loginsBothWays"); }, get say() { return t("settings.vaultSourceWizard.bitwardensWebVaultOpenSettings"); }, get docs() { return t("settings.vaultSourceWizard.findApiKey"); } },
+  bw_secrets: { get name() { return t("settings.vaultSourceWizard.secretsManager"); }, get line() { return t("settings.vaultSourceWizard.machineAccountReadOnly"); }, get say() { return t("settings.vaultSourceWizard.pasteAccessTokenMachineAccount"); }, get docs() { return t("settings.vaultSourceWizard.createToken"); }, url: "https://bitwarden.com/help/secrets-manager-quick-start/" },
+  proton_pat: { get name() { return t("settings.vaultSourceWizard.accessToken"); }, line: "", get say() { return t("settings.vaultSourceWizard.makePersonalAccessTokenProton"); }, get docs() { return t("settings.vaultSourceWizard.protonPassHelp"); } },
+  keeper_ksm: { get name() { return t("settings.vaultSourceWizard.secretsManager"); }, line: "", get say() { return t("settings.vaultSourceWizard.pasteBase64ConfigSecretsManager"); }, get docs() { return t("settings.vaultSourceWizard.setUpSecretsManager"); } },
+  dashlane_service: { get name() { return t("settings.vaultSources.cloud247"); }, get line() { return t("settings.vaultSourceWizard.syncsMacOff"); }, get say() { return t("settings.vaultSourceWizard.keyOpensWholeVaultLike"); }, get docs() { return t("settings.vaultSourceWizard.createKey"); } },
+  dashlane_touch: { get name() { return t("settings.vaultSourceWizard.mac"); }, get line() { return t("settings.vaultSourceWizard.unlocksTouchId"); }, get say() { return t("settings.vaultSourceWizard.signDashlanesCommandLineTool"); }, get docs() { return t("settings.vaultSourceWizard.showMeHow"); } },
+  keepass_file: { get name() { return t("settings.vaultSourceWizard.databaseFile"); }, line: "", get say() { return t("settings.vaultSourceWizard.sayWhereKdbxFileEach"); }, get docs() { return t("settings.vaultSourceWizard.keepassxcGuide"); } },
 };
 /** A manager Connect offers: Apple Passwords is one no more (macOS lets nothing list what it keeps). */
 type Offered = Exclude<VaultProvider, "apple_passwords">;
 /** Each manager's line in the picker: where it can sync from, in the fewest words. */
 const PICK_LINE: Readonly<Record<Offered, string>> = {
-  onepassword: "Cloud 24/7 or desktop app",
-  bitwarden: "Cloud or your own server",
-  proton_pass: "Cloud 24/7",
-  keeper: "Cloud 24/7",
-  dashlane: "Cloud 24/7 or your Mac",
-  keepassxc: "Encrypted .kdbx file",
+  get onepassword() { return t("settings.vaultSourceWizard.cloud247DesktopApp"); },
+  get bitwarden() { return t("settings.vaultSourceWizard.cloudOwnServer"); },
+  get proton_pass() { return t("settings.vaultSources.cloud247"); },
+  get keeper() { return t("settings.vaultSources.cloud247"); },
+  get dashlane() { return t("settings.vaultSourceWizard.cloud247Mac"); },
+  get keepassxc() { return t("settings.vaultSourceWizard.encryptedKdbxFile"); },
 };
 
 /** A way's own help page, else its manager's. */
@@ -254,9 +258,9 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
       const b = buildSourceAdd(draft(false));
       const own: Record<string, string> = b.ok ? {} : Object.fromEntries(Object.entries(b.problems).filter(([k]) => !atLast(k) && !SECRETS(way()).some((s) => s.key === k) && k !== "client_id"));
       // The sealed fields say only whether each holds something (`filled`): never what, and nothing is read here.
-      for (const s of SECRETS(way())) if (!s.optional && !filled()[s.key]) own[s.key] = "Required";
-      if (way() === "bw_api_key" && !clientId?.value.trim()) own.client_id = "Required";
-      if (way() === "keepass_file" && !filled().password && !(fields().keyfile_path ?? "").trim()) own.password = "A password or a key file";
+      for (const s of SECRETS(way())) if (!s.optional && !filled()[s.key]) own[s.key] = t("settings.vaultSources.required");
+      if (way() === "bw_api_key" && !clientId?.value.trim()) own.client_id = t("settings.vaultSources.required");
+      if (way() === "keepass_file" && !filled().password && !(fields().keyfile_path ?? "").trim()) own.password = t("settings.vaultSourceWizard.passwordKeyFile");
       if (Object.keys(own).length) return void setProblems(own);
       goStep(3);
     }
@@ -271,7 +275,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
       return;
     }
     // Never held to be sent later: what was typed stays, and nothing goes out.
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const mine = session;
     const name = str(built.args.label);
     setBusy(true);
@@ -281,10 +285,10 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
       // Its first pull, whether or not the sheet is still there: one connected on a Manual schedule would else hold nothing.
       if (id) void vaultSend("vault.source_sync", { id, mode: "pull" }).answer.then(() => refreshVault(true), () => {});
       // Closed, or the page moved on, while it was out: said where the person is now, and nothing else changes.
-      if (mine !== session) return void toast(a.ok ? { text: `${name} connected` } : { text: `${name} not connected`, tone: "fault" });
+      if (mine !== session) return void toast(a.ok ? { text: t("settingsInline.sandboxes.connected", { name }) } : { text: t("settings.vaultSourceWizard.notConnected", { name }), tone: "fault" });
       if (!a.ok) {
         setBusy(false);
-        setWhy(plainWords(str((a as { reason?: unknown }).reason), "Not connected") || "Not connected");
+        setWhy(plainWords(str((a as { reason?: unknown }).reason), t("settingsInline.harnesses.notConnected")) || t("settingsInline.harnesses.notConnected"));
         return;
       }
       if (id) expectSource(id, Number((a as { rev?: unknown }).rev) || 0);
@@ -293,22 +297,22 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
     } catch {
       if (mine !== session) return;
       setBusy(false);
-      setWhy("Couldn't reach your hub. Try again.");
+      setWhy(t("settingsInline.settings.couldntReachHubTryAgain"));
     }
   };
 
-  const title = () => (step() === 1 ? "Connect a password manager" : info()!.name);
+  const title = () => (step() === 1 ? t("settings.vaultList.connectPasswordManager") : info()!.name);
   const ways = () => (provider() ? CONNECT_WAYS[provider()!] : []);
   /** The hub's own readiness, said only when it is in the way: a cloud way needs the manager's tool on the hub. */
   const hubSays = () => (onHub() && provider() ? probeOn(provider()!, probes()) : null);
   const writes = () => wayWritesBack(provider()!, way());
   /** What the last step's filters come to, said on their fold. */
-  const limits = () => [vaults().length ? `${vaults().length} ${(vaults().length === 1 ? scopeField().name.replace(/ies$/, "y").replace(/s$/, "") : scopeField().name).toLowerCase()}` : "", domains().length ? `${domains().length} ${domains().length === 1 ? "website" : "websites"}` : ""].filter(Boolean).join(", ");
+  const limits = () => [vaults().length ? `${vaults().length} ${(vaults().length === 1 ? scopeField().name.replace(/ies$/, "y").replace(/s$/, "") : scopeField().name).toLowerCase()}` : "", domains().length ? t(domains().length === 1 ? "settings.vaultSourceWizard.websites.one" : "settings.vaultSourceWizard.websites.many", { n: domains().length }) : ""].filter(Boolean).join(factComma());
   return (
     <Sheet
       open={props.open}
       title={title()}
-      label={step() === 1 ? "Connect a password manager" : `Connect ${info()?.name ?? "a password manager"}`}
+      label={step() === 1 ? t("settings.vaultList.connectPasswordManager") : t("settingsInline.sandboxes.connect", { name: info()?.name ?? t("settings.vaultSourceWizard.passwordManager") })}
       onClose={close}
       class="vt-wz"
       initialFocus=".vt-wz .vt-pv-b"
@@ -316,18 +320,18 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
         step() === 1 ? undefined : (
           <>
             <Btn class="vt-wz-back" onClick={() => goStep(step() === 3 ? 2 : 1)}>
-              Back
+              {t("settingsInline.places.back")}
             </Btn>
             <Show
               when={step() === 3}
               fallback={
                 <Btn kind="pri" class="vt-wz-next" onClick={next}>
-                  Continue
+                  {t("settingsInline.places.continue")}
                 </Btn>
               }
             >
               <Btn kind="pri" class="vt-wz-go" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void connect()}>
-                {busy() ? "Connecting" : "Connect & Sync"}
+                {busy() ? t("settings.devices.connecting") : t("settings.vaultSourceWizard.connectSync")}
               </Btn>
             </Show>
           </>
@@ -335,12 +339,12 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
       }
     >
       <div class="vt-wz-b" data-step={step()} tabindex="-1" ref={(el) => (body = el)}>
-        <div class="vt-steps" role="img" aria-label={`Step ${step()} of 3`}>
+        <div class="vt-steps" role="img" aria-label={t("settings.vaultSourceWizard.step3", { step: step() })}>
           <For each={[1, 2, 3]}>{(n) => <i data-on={step() >= n ? "" : undefined} />}</For>
         </div>
 
         <Show when={step() === 1}>
-          <ul class="vt-pv-list" aria-label="Password managers">
+          <ul class="vt-pv-list" aria-label={t("settings.vaultSourceWizard.passwordManagers")}>
             <For each={managers()}>
               {(p) => (
                 <li>
@@ -366,7 +370,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
         <Show when={step() >= 2 && provider()}>
           <div class="vt-add-f vt-wz-connect" data-way={way()} hidden={step() !== 2}>
             <Show when={ways().length > 1}>
-              <div class="vt-ways" role="radiogroup" aria-label="How it connects" onKeyDown={walk}>
+              <div class="vt-ways" role="radiogroup" aria-label={t("settings.vaultSourceWizard.howConnects")} onKeyDown={walk}>
                 <For each={ways()}>
                   {(w) => (
                     <button type="button" class="vt-pick" role="radio" aria-checked={way() === w ? "true" : "false"} tabindex={way() === w ? 0 : -1} data-way={w} onClick={() => way() !== w && changeWay(w)}>
@@ -387,7 +391,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
                 <a class="u-btn vt-docs" href={docsOf(way(), provider()!)} target="_blank" rel="noopener noreferrer">
                   <span>{WAYS[way()].docs}</span>
                   <Ic i="i-open" class="u-ic" />
-                  <span class="sr"> (opens in a new tab)</span>
+                  <span class="sr">{" "}{t("settingsInline.detailParts.opensNewTab")}</span>
                 </a>
               </div>
             </Show>
@@ -396,8 +400,8 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
               <div class="vt-pick vt-pick-said" data-vault="hub-ready">
                 <Ic i="i-cloud" class="u-ic" />
                 <span class="vt-pick-t">
-                  <span class="vt-pick-n">Your hub</span>
-                  <span class="vt-pick-l fault">{hubSays()!.missing ? `Needs ${info()!.name}'s command-line tool` : hubSays()!.words}</span>
+                  <span class="vt-pick-n">{t("settings.vaultSources.hub")}</span>
+                  <span class="vt-pick-l fault">{hubSays()!.missing ? t("settings.vaultSourceWizard.needsSCommandLineTool", { name: info()!.name }) : hubSays()!.words}</span>
                 </span>
                 <Again busy={checking()} onPress={() => void check()} />
               </div>
@@ -407,7 +411,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
               <div class="vt-wz-f vt-wz-pool" data-state={problems().machine_pool ? "error" : undefined}>
                 <div class="vt-wz-fh">
                   <span class="vt-wz-l" id="vt-wz-pool-l">
-                    {macOnly() ? "Mac" : "Machine"}
+                    {macOnly() ? t("settings.vaultSources.mac") : t("settingsInline.projectPage.machine")}
                   </span>
                   <Show when={offered().length}>
                     <Again busy={checking()} onPress={() => void check()} />
@@ -430,16 +434,16 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
 
             <Show when={way() === "bw_api_key" || way() === "bw_secrets"}>
               <div class="vt-wz-f">
-                <span class="vt-wz-l">Server</span>
-                <Seg label="Server" class="vt-seg vt-seg-w" value={fields().server || "us"} options={BITWARDEN_SERVERS.map((s) => ({ value: s.value, name: s.name.replace("Bitwarden ", "") }))} onChange={(v) => setField("server", v)} />
+                <span class="vt-wz-l">{t("settingsInline.git.server")}</span>
+                <Seg label={t("settingsInline.git.server")} class="vt-seg vt-seg-w" value={fields().server || "us"} options={BITWARDEN_SERVERS.map((s) => ({ value: s.value, name: s.name.replace("Bitwarden ", "") }))} onChange={(v) => setField("server", v)} />
               </div>
               <Show when={fields().server === "self"}>
-                <PlainField id="vt-wz-url" label="Server address" value={fields().server_url ?? ""} placeholder="https://vault.example.com" why={problems().server_url} mono onInput={(v) => setField("server_url", v)} />
+                <PlainField id="vt-wz-url" label={t("settings.vaultSourceWizard.serverAddress")} value={fields().server_url ?? ""} placeholder="https://vault.example.com" why={problems().server_url} mono onInput={(v) => setField("server_url", v)} />
               </Show>
             </Show>
             <Show when={way() === "bw_api_key"}>
               <div class="u-field vf-f" data-state={problems().client_id ? "error" : undefined}>
-                <label for="vt-wz-cid">Client ID</label>
+                <label for="vt-wz-cid">{t("settings.vaultSourceWizard.clientId")}</label>
                 <div class="vf-box">
                   <input
                     id="vt-wz-cid"
@@ -468,34 +472,34 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
                   <span class="vt-wz-l" id={`vt-wz-${s.key}-l`}>
                     {s.label}
                     <Show when={s.optional}>
-                      <span class="vf-opt">Optional</span>
+                      <span class="vf-opt">{t("settings.places.optional")}</span>
                     </Show>
                   </span>
-                  <SealedSecretField name={s.label} id={`vt-wz-${s.key}`} placeholder={s.hint ?? "Paste it here"} busy={busy()} handleRef={(h) => sealed.set(s.key, h)} onMetaChange={(m) => (setFilled((f) => ({ ...f, [s.key]: !m.empty })), setProblems((x) => ({ ...x, [s.key]: "" })))} />
+                  <SealedSecretField name={s.label} id={`vt-wz-${s.key}`} placeholder={s.hint ?? t("settingsInline.setupFields.pasteHere")} busy={busy()} handleRef={(h) => sealed.set(s.key, h)} onMetaChange={(m) => (setFilled((f) => ({ ...f, [s.key]: !m.empty })), setProblems((x) => ({ ...x, [s.key]: "" })))} />
                   <FieldWhy id={`vt-wz-${s.key}-h`} why={problems()[s.key]} />
                 </div>
               )}
             </For>
             <Show when={way() === "keepass_file"}>
-              <PlainField id="vt-wz-keyfile" label="Key file" optional value={fields().keyfile_path ?? ""} placeholder="~/Documents/Passwords.keyx" mono onInput={(v) => setField("keyfile_path", v)} />
+              <PlainField id="vt-wz-keyfile" label={t("settings.vaultSources.keyFile")} optional value={fields().keyfile_path ?? ""} placeholder="~/Documents/Passwords.keyx" mono onInput={(v) => setField("keyfile_path", v)} />
             </Show>
           </div>
         </Show>
 
         <Show when={step() === 3 && provider()}>
           <div class="vt-add-f vt-wz-sync">
-            <PlainField id="vt-wz-label" label="Name" value={label()} placeholder={info()!.name} why={problems().label} onInput={(v) => (setLabel(v), setProblems((x) => ({ ...x, label: "" })))} />
+            <PlainField id="vt-wz-label" label={t("settingsInline.devices.name")} value={label()} placeholder={info()!.name} why={problems().label} onInput={(v) => (setLabel(v), setProblems((x) => ({ ...x, label: "" })))} />
             <ul class="us-rows vt-set">
-              <SegRow name="Direction" data="direction" value={writes() ? direction() : "pull_only"} options={DIRECTIONS} locked={!writes()} line={writes() && direction() === "two_way" ? info()!.twoWay : undefined} onChange={(v) => (setDirection(v), yes())} />
-              <SegRow name="Schedule" data="schedule" value={schedule()} options={SCHEDULES} onChange={(v) => (setSchedule(v), yes())} />
+              <SegRow name={t("settings.vaultSources.direction")} data="direction" value={writes() ? direction() : "pull_only"} options={DIRECTIONS} locked={!writes()} line={writes() && direction() === "two_way" ? info()!.twoWay : undefined} onChange={(v) => (setDirection(v), yes())} />
+              <SegRow name={t("settings.vaultSources.schedule")} data="schedule" value={schedule()} options={SCHEDULES} onChange={(v) => (setSchedule(v), yes())} />
               <Show when={onHub() && info()!.jit}>
-                <SegRow name="Storage" data="storage" value={mode()} options={STORAGE} line={STORAGE_LINE[mode()]} onChange={(v) => (setMode(v), yes())} />
+                <SegRow name={t("settings.vaultSources.storage")} data="storage" value={mode()} options={STORAGE} line={STORAGE_LINE[mode()]} onChange={(v) => (setMode(v), yes())} />
               </Show>
-              <SegRow name="Default access" data="access" value={access()} options={ACCESS} line={access() === "blanket" ? "Your Assistant uses these without asking" : undefined} onChange={(v) => (setAccess(v), yes())} />
+              <SegRow name={t("settings.vaultSources.defaultAccess")} data="access" value={access()} options={ACCESS} line={access() === "blanket" ? t("settings.vaultSourceWizard.assistantUsesTheseWithoutAsking") : undefined} onChange={(v) => (setAccess(v), yes())} />
             </ul>
-            <Fold name="Limit what syncs" says={limits() || "Everything"} open={!!limits()} fault={!!problems().vaults || !!problems().allow_domains} data="limit">
-              <TokenField id="vt-wz-v" name={scopeField().name} placeholder={`All ${scopeField().name.toLowerCase()}`} value={vaults()} check={(v) => scopeNameProblem(way(), v)} why={problems().vaults} onChange={(change) => (setVaults(change), setProblems((x) => ({ ...x, vaults: "" })), yes())} />
-              <TokenField id="vt-wz-d" name="Only these websites" domains placeholder="Any website" value={domains()} why={problems().allow_domains} onChange={(change) => (setDomains(change), setProblems((x) => ({ ...x, allow_domains: "" })), yes())} />
+            <Fold name={t("settings.vaultSourceWizard.limitWhatSyncs")} says={limits() || t("settings.vaultSourceWizard.everything")} open={!!limits()} fault={!!problems().vaults || !!problems().allow_domains} data="limit">
+              <TokenField id="vt-wz-v" name={scopeField().name} placeholder={t("settings.vaultSources.all", { name: scopeField().name.toLowerCase() })} value={vaults()} check={(v) => scopeNameProblem(way(), v)} why={problems().vaults} onChange={(change) => (setVaults(change), setProblems((x) => ({ ...x, vaults: "" })), yes())} />
+              <TokenField id="vt-wz-d" name={t("settings.vaultSources.onlyTheseWebsites")} domains placeholder={t("settings.vaultSources.anyWebsite")} value={domains()} why={problems().allow_domains} onChange={(change) => (setDomains(change), setProblems((x) => ({ ...x, allow_domains: "" })), yes())} />
             </Fold>
             <p class="u-note fault" role="alert" hidden={!why()}>
               <Ic i="i-fault" class="u-ic" />
@@ -512,7 +516,7 @@ export function VaultSourceWizard(props: { open: boolean; onClose: () => void; g
 function Again(props: { busy: boolean; onPress: () => void }): JSX.Element {
   return (
     <Btn icon="i-loop" class="vt-again" aria-disabled={props.busy ? "true" : undefined} aria-busy={props.busy ? "true" : undefined} onClick={() => props.onPress()}>
-      {props.busy ? "Checking" : "Check again"}
+      {props.busy ? t("settingsInline.updates.checking") : t("settingsInline.places.checkAgain")}
     </Btn>
   );
 }

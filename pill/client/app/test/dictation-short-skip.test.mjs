@@ -11,9 +11,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const J = JSON.stringify;
-const source = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+const source = (path) => asEnglish(readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8"));
 
 test("Cleanup's rows: the switch under Clean up, Short under only while it is on, then Model; no caption on either", () => {
   const d = source("settings/Dictation.tsx");

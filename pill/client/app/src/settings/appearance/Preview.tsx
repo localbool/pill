@@ -14,6 +14,9 @@ import { accentVars, paletteVars } from "../../appearance/sheet";
 import type { Palette, PaletteMode, Shade, SyntaxStyle } from "../../appearance/types";
 import { diffs, noShadowRing } from "../../md/pierre";
 import { Ic } from "../../ui";
+import "../../i18n/catalogs/en/appearance";
+import { t } from "../../i18n/t";
+import { Within, asPart } from "../Within";
 
 /** Each color of the highlighter's theme and the token it stands for. */
 const STANDS = {
@@ -127,16 +130,16 @@ export function Preview(props: {
   const vars = createMemo(() => previewVars(props.palette, props.accent, props.shade));
   const style = createMemo(() => props.palette.style);
   return (
-    <div class={["ap-pv", props.class ?? "", props.whole ? "ap-pv-whole" : ""].filter(Boolean).join(" ")} role="img" aria-label="Preview">
+    <div class={["ap-pv", props.class ?? "", props.whole ? "ap-pv-whole" : ""].filter(Boolean).join(" ")} role="img" aria-label={t("appearance.preview.preview")}>
       <div class="ap-pv-s" data-mode={props.shade === "dark" ? "ink" : "paper"} style={vars()} inert>
         <div class="ap-pv-th">
-          <p class="ap-pv-me">Can you make the retry back off?</p>
+          <p class="ap-pv-me">{t("appearance.preview.canMakeRetryBackOff")}</p>
           <p class="ap-pv-ag">
-            Done. <code>fetchPage</code> backs off.
+            <Within words={t("appearance.preview.doneBacksOff", { name: asPart("fetchPage") })} draw={(v) => <code>{v}</code>} />
           </p>
           <div class="ap-pv-acts">
-            <span class="u-btn pri">Approve</span>
-            <span class="u-btn">Not now</span>
+            <span class="u-btn pri">{t("appearance.preview.approve")}</span>
+            <span class="u-btn">{t("appearance.preview.notNow")}</span>
             <span class="u-switch" aria-checked="true">
               <i />
             </span>
@@ -146,11 +149,11 @@ export function Preview(props: {
         <Show when={props.whole}>
           <div class="ap-pv-more">
             <div class="ap-pv-menu">
-              <For each={["Open", "Rename"]}>{(n, i) => <span data-at={i() === 0 ? "" : undefined}>{n}</span>}</For>
-              <span class="fault">Delete</span>
+              <For each={[t("appearance.preview.open"), t("appearance.preview.rename")]}>{(n, i) => <span data-at={i() === 0 ? "" : undefined}>{n}</span>}</For>
+              <span class="fault">{t("appearance.preview.delete")}</span>
             </div>
             <ul class="ap-pv-files">
-              <For each={[["retry.ts", "Added", "added"], ["page.ts", "Modified", "modified"], ["load.ts", "Renamed", "renamed"], ["wait.ts", "Deleted", "deleted"]] as const}>
+              <For each={[["retry.ts", t("appearance.preview.added"), "added"], ["page.ts", t("appearance.preview.modified"), "modified"], ["load.ts", t("appearance.preview.renamed"), "renamed"], ["wait.ts", t("appearance.preview.deleted"), "deleted"]] as const}>
                 {([file, word, tone]) => (
                   <li>
                     <Ic i="i-doc" class="u-ic" />

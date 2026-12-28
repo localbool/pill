@@ -13,7 +13,8 @@ import { load, loadMany } from "./ts.mjs";
 import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+// A screen of Settings is read as the English it says; the shell is read with its keys.
+const source = (path) => ((text) => (path.startsWith("settings/") ? asEnglish(text) : text))(readFileSync(resolve(SRC, path), "utf8"));
 const [rt, model, qr] = await loadMany(["platform/bridgeRuntime", "settings/notificationsModel", "platform/quickReply"]);
 const foreground = await load("platform/foreground", { "../platform": "const getPlatform = () => null;" });
 const chat = await load("chat/inApp", { "../times": "const hm = () => '';" });
@@ -1971,7 +1972,7 @@ test("Settings, Notifications: registered after General, its three addresses, th
   // No raw category key nor id in what is shown: names come from CATEGORIES.
   assert.doesNotMatch(page, />\s*(inbox_|thread_done|agent_pings|agent_activity|discussion_done|in_app_assistant)/);
   const m = source("settings/notificationsModel.ts");
-  for (const c of ["In-app assistant", "Asks that hold up work", "Other asks", "Notices", "Threads done", "Discussions done", "Agent activity", "Tasks done", "Agent pings"]) assert.ok(m.includes(`name: "${c}"`), c);
+  for (const c of ["In-app assistant", "Asks that hold up work", "Other asks", "Notices", "Threads done", "Discussions done", "Agent activity", "Tasks done", "Agent pings"]) assert.ok(m.includes(`get name() { return "${c}"; }`), c);
   assert.doesNotMatch(m, /·/);
   // Quiet hours always sent whole, off included.
   assert.match(page, /quietPatch\(\{ \.\.\.quiet\(\), \.\.\.change \}\)/);

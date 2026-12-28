@@ -27,7 +27,10 @@ import { LPage } from "./DetailParts";
 import { SwitchIn } from "./Form";
 import { SetRow } from "./vaultForm";
 import { allowChannelUnlock, changeVaultPassword, lockVault, setVaultPassword, turnOffVaultPassword, unlockVault, vaultLockOf, vaultLockOn } from "./vaultLock";
-import { NO_LINE, lineUp, useLineAway } from "./vaultParts";
+import { noLine, lineUp, useLineAway } from "./vaultParts";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** The three sheets, or none. */
 export type LockSheet = "" | "set" | "change" | "off";
@@ -40,10 +43,10 @@ export type LockSheet = "" | "set" | "change" | "off";
 export function PausedRow(props: { when: boolean }): JSX.Element {
   return (
     <Show when={props.when && vaultLockOn()}>
-      <SetRow name="Vault password on" data={{ "data-vault": "paused" }}>
+      <SetRow name={t("settings.vaultList.vaultPassword")} data={{ "data-vault": "paused" }}>
         <span class="vt-paused">
           <Ic i="i-pause" class="u-ic" />
-          <span>Always allow paused</span>
+          <span>{t("settings.vaultLockParts.alwaysAllowPaused")}</span>
         </span>
       </SetRow>
     </Show>
@@ -80,7 +83,7 @@ export function VaultGate(): JSX.Element {
     const typed = proof?.read();
     if (!typed) return void proof?.focus();
     // Never held to be sent later: what was typed stays, and nothing goes out.
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     proof?.wipe();
     setWhy("");
     setBusy(true);
@@ -93,17 +96,17 @@ export function VaultGate(): JSX.Element {
     proof?.focus();
   };
   return (
-    <LPage label="Vault" wide>
+    <LPage label={t("settingsInline.detail.vault")} wide>
       <section class="vt-gate" data-vault="gate" aria-labelledby="vt-gate-h">
         <span class="vt-gate-mk" aria-hidden="true">
           <Ic i="i-lock" class="u-ic" />
         </span>
         <h2 class="vt-gate-h" id="vt-gate-h">
-          Vault locked
+          {t("settingsInline.vaultLockParts.vaultLocked")}
         </h2>
         <ProofField id="vt-gate-pw" busy={busy()} why={why()} onFilled={setFilled} onEdit={() => setWhy("")} onEnter={() => void unlock()} handleRef={(h) => (proof = h)}>
           <Btn kind="pri" class="vpf-go vpf-pri" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() || !filled() ? "true" : undefined} onClick={() => void unlock()}>
-            {busy() ? "Unlocking" : "Unlock"}
+            {busy() ? t("settings.vaultLockParts.unlocking") : t("settings.vaultLockParts.unlock")}
           </Btn>
         </ProofField>
       </section>
@@ -114,9 +117,9 @@ export function VaultGate(): JSX.Element {
 /** The setting's name, and whether it is on: a fact beside the name, apart from the presses at the row's end. */
 const LockName = (props: { on: boolean }): JSX.Element => (
   <span class="vt-lock-n">
-    <span>Vault password</span>
+    <span>{t("settings.vaultLockParts.vaultPassword")}</span>
     <span class="u-chip vt-lock-s" data-on={props.on ? "" : undefined}>
-      {props.on ? "On" : "Off"}
+      {props.on ? t("settings.places.on") : t("settingsInline.advancedWords.off")}
     </span>
   </span>
 );
@@ -127,12 +130,12 @@ export function VaultLockBtn(props: { onSheet: (sheet: LockSheet) => void }): JS
   return (
     <>
       <Show when={vaultLockOn()}>
-        <Btn icon="i-lock" class="vt-lock-b" aria-label="Lock vault" onClick={lockVault}>
-          Lock
+        <Btn icon="i-lock" class="vt-lock-b" aria-label={t("settings.vaultLockParts.lockVault")} onClick={lockVault}>
+          {t("settings.vaultLockParts.lock")}
         </Btn>
       </Show>
-      <IconBtn icon="i-gear" class="vt-gear" label="Vault settings" onClick={() => setOpen(true)} />
-      <Sheet open={open()} title="Vault settings" onClose={() => setOpen(false)} class="vt-sets">
+      <IconBtn icon="i-gear" class="vt-gear" label={t("settings.vaultLockParts.vaultSettings")} onClick={() => setOpen(true)} />
+      <Sheet open={open()} title={t("settings.vaultLockParts.vaultSettings")} onClose={() => setOpen(false)} class="vt-sets">
         <VaultLockRows onSheet={(sheet) => (setOpen(false), props.onSheet(sheet))} />
       </Sheet>
     </>
@@ -159,24 +162,24 @@ export function VaultLockRows(props: { onSheet: (sheet: LockSheet) => void }): J
         when={vaultLockOn()}
         fallback={
           <SetRow name={<LockName on={false} />} data={{ "data-lock": "off" }}>
-            <Btn onClick={() => props.onSheet("set")}>Set password</Btn>
+            <Btn onClick={() => props.onSheet("set")}>{t("settings.vaultLockParts.setPassword")}</Btn>
           </SetRow>
         }
       >
         <SetRow name={<LockName on />} data={{ "data-lock": "on" }}>
           <span class="vt-lock-a">
             <Btn kind="quiet" onClick={() => props.onSheet("change")}>
-              Change
+              {t("settings.settings.change")}
             </Btn>
             <Btn kind="quiet" onClick={() => props.onSheet("off")}>
-              Turn off
+              {t("settings.places.turnOff2")}
             </Btn>
             <Btn icon="i-lock" onClick={lockVault}>
-              Lock
+              {t("settings.vaultLockParts.lock")}
             </Btn>
           </span>
         </SetRow>
-        <SetRow name="Allow channel unlock links" id="vt-lock-ch">
+        <SetRow name={t("settings.vaultLockParts.allowChannelUnlockLinks")} id="vt-lock-ch">
           <SwitchIn id="vt-lock-ch" checked={want() ?? allowed()} busy={want() !== null && want() !== allowed()} onChange={(on) => void allow(on)} />
         </SetRow>
       </Show>
@@ -184,11 +187,11 @@ export function VaultLockRows(props: { onSheet: (sheet: LockSheet) => void }): J
   );
 }
 
-const TITLES: Readonly<Record<Exclude<LockSheet, "">, string>> = { set: "Set a Vault password", change: "Change Vault password", off: "Turn off Vault password" };
-const GO: Readonly<Record<Exclude<LockSheet, "">, readonly [string, string]>> = { set: ["Set password", "Setting"], change: ["Change", "Changing"], off: ["Turn off", "Turning off"] };
+const TITLES: Readonly<Record<Exclude<LockSheet, "">, string>> = { get set() { return t("settings.vaultLockParts.setVaultPassword"); }, get change() { return t("settings.vaultLockParts.changeVaultPassword"); }, get off() { return t("settings.vaultLockParts.turnOffVaultPassword"); } };
+const GO = (): Readonly<Record<Exclude<LockSheet, "">, readonly [string, string]>> => ({ set: [t("settings.vaultLockParts.setPassword"), t("settingsInline.form.setting")], change: [t("settings.settings.change"), t("settings.vaultLockParts.changing")], off: [t("settings.places.turnOff2"), t("settings.vaultLockParts.turningOff")] });
 
 /** Said while a recovery key is on its way and the line is gone: the only time the sheet may be left before its answer. */
-const KEY_CUT = "Connection dropped while waiting for your recovery key. Your new password may still be saved. Keep this open until Pill reconnects, or press Cancel and make a new key later.";
+const KEY_CUT = () => t("settings.vaultLockParts.connectionDroppedWhileWaitingRecovery");
 
 /** Setting the password, changing it, turning it off; and the recovery key, where one was made. */
 export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }): JSX.Element {
@@ -286,7 +289,7 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
     if (doing !== "set" && !by) return void proof?.focus();
     const password = doing === "off" ? null : (next?.read() ?? null);
     if (doing !== "off" && password === null) return;
-    if (!lineUp()) return void setWhy(NO_LINE);
+    if (!lineUp()) return void setWhy(noLine());
     const turning = rotate();
     // Out of the fields as the press is taken: a refusal asks for them again.
     wipe();
@@ -315,13 +318,13 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
     }
     reset();
     props.onClose();
-    toast({ text: doing === "off" ? "Vault password off" : "Vault password changed" });
+    toast({ text: doing === "off" ? t("settings.vaultLockParts.vaultPasswordOff") : t("settings.vaultLockParts.vaultPasswordChanged") });
   };
 
   return (
     <Sheet
       open={!!props.sheet}
-      title={key() ? "Recovery key" : TITLES[what()]}
+      title={key() ? t("settings.vaultLockParts.recoveryKey") : TITLES[what()]}
       onClose={close}
       canDrag={() => (!busy() || cut()) && !held()}
       canClose={() => !held()}
@@ -333,16 +336,16 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
           fallback={
             <>
               <Btn aria-disabled={busy() && !cut() ? "true" : undefined} onClick={close}>
-                Cancel
+                {t("settingsInline.form.cancel")}
               </Btn>
               <Btn kind="pri" class="vpf-pri" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() || !ready() ? "true" : undefined} onClick={() => void go()}>
-                {GO[what()][busy() ? 1 : 0]}
+                {GO()[what()][busy() ? 1 : 0]}
               </Btn>
             </>
           }
         >
           <Btn kind="pri" class="vpf-pri" aria-disabled={saved() ? undefined : "true"} onClick={close}>
-            Done
+            {t("settingsInline.form.done")}
           </Btn>
         </Show>
       }
@@ -360,24 +363,24 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
             }}
           >
             <Show when={what() !== "change"}>
-              <p class="vt-lk-l">{what() === "set" ? "Agents will need it each time they use something in your vault." : "Whatever is set to Always allow is used without asking again."}</p>
+              <p class="vt-lk-l">{what() === "set" ? t("settings.vaultLockParts.agentsWillNeedEachTime") : t("settings.vaultLockParts.whateverSetAlwaysAllowUsed")}</p>
             </Show>
             <Show when={what() !== "set"}>
-              <ProofField id="vt-lk-pw" label={what() === "change" ? "Current password" : undefined} busy={busy()} why={proofWhy()} onFilled={setProofed} onEdit={() => (setProofWhy(""), setWhy(""))} onEnter={() => (what() === "off" ? void go() : next?.focus())} handleRef={(h) => (proof = h)} />
+              <ProofField id="vt-lk-pw" label={what() === "change" ? t("settings.vaultLockParts.currentPassword") : undefined} busy={busy()} why={proofWhy()} onFilled={setProofed} onEdit={() => (setProofWhy(""), setWhy(""))} onEnter={() => (what() === "off" ? void go() : next?.focus())} handleRef={(h) => (proof = h)} />
             </Show>
             <Show when={what() !== "off"}>
               <NewPasswordFields id="vt-lk-np" busy={busy()} onFilled={setTyped} onEnter={() => void go()} handleRef={(h) => (next = h)} />
             </Show>
             <Show when={what() === "change"}>
               <ul class="us-rows vt-set">
-                <SetRow name="Rotate recovery key" id="vt-lk-rk" line={rotate() ? "The one you have stops working" : undefined}>
+                <SetRow name={t("settings.vaultLockParts.rotateRecoveryKey")} id="vt-lk-rk" line={rotate() ? t("settings.vaultLockParts.oneHaveStopsWorking") : undefined}>
                   <SwitchIn id="vt-lk-rk" checked={rotate()} disabled={busy()} onChange={setRotate} />
                 </SetRow>
               </ul>
             </Show>
             <p class="u-note fault" role="alert" hidden={!why() && !cut()}>
               <Ic i="i-fault" class="u-ic" />
-              <span>{cut() ? KEY_CUT : why()}</span>
+              <span>{cut() ? KEY_CUT() : why()}</span>
             </p>
           </form>
         }
@@ -386,7 +389,7 @@ export function VaultLockSheets(props: { sheet: LockSheet; onClose: () => void }
           <RecoveryKey id="vt-lk-key" value={key()} saved={saved()} onSaved={(on) => (setSaved(on), setUnsaved(false))} />
           <p class="u-note fault" role="alert" hidden={!unsaved()}>
             <Ic i="i-fault" class="u-ic" />
-            <span>Save the recovery key first</span>
+            <span>{t("settings.vaultLockParts.saveRecoveryKeyFirst")}</span>
           </p>
         </div>
       </Show>

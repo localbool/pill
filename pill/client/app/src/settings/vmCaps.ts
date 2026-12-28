@@ -3,6 +3,9 @@
 // before anything is sent, so a choice that cannot fit is never offered. Pure, so it is tested with no page.
 
 import type { VmView } from "@pill/sync";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 type Row = Record<string, unknown>;
 
@@ -112,7 +115,7 @@ export function fitCaps(c: Caps, l: Limits | null): Caps {
 // ------------------------------------------------------------ the presets: Light, Balanced, Heavy
 
 export type Tier = "light" | "balanced" | "heavy";
-export const TIER_NAME: Readonly<Record<Tier, string>> = { light: "Light", balanced: "Balanced", heavy: "Heavy" };
+export const TIER_NAME: Readonly<Record<Tier, string>> = { get light() { return t("settings.vmCaps.light"); }, get balanced() { return t("settings.vmCaps.balanced"); }, get heavy() { return t("settings.vmCaps.heavy"); } };
 /** What the hub starts every machine on (`VmSettings::default`). */
 export const START: Caps = { maxVms: 2, memoryMb: 2048, cpus: 2 };
 const MEM_STEPS = [VM_MEMORY_LEAST_MB, ...VM_GB_STEPS.map((g) => g * 1024)];
@@ -168,8 +171,8 @@ export interface StandToken {
 }
 
 /** The two that wait on the member. */
-export const OVER_SAID = "Over limit";
-export const RUNS_FAIL_SAID = "New runs fail";
+export const OVER_SAID = () => t("settings.vmCaps.overLimit");
+export const RUNS_FAIL_SAID = () => t("settings.vmCaps.newRunsFail");
 
 export interface VmStand {
   state: "unavailable" | "no_room" | "off" | "over" | "on";
@@ -189,15 +192,15 @@ export function vmStand(v: VmView, l: Limits | null, at: { isDefault: boolean; o
   const active = at.online && (state === "on" || state === "over") ? v.active.filter((x) => x.state !== "stopping").length : 0;
   const runsFail = at.isDefault && ((state !== "on" && state !== "over") || !v.network.on);
   const tokens: StandToken[] = [];
-  if (state === "unavailable") tokens.push({ text: "Unavailable" });
-  else if (state === "no_room") tokens.push({ text: "Not enough memory" });
-  else if (state === "off") tokens.push({ text: "Off" });
-  else if (state === "over") tokens.push({ text: OVER_SAID, fault: true });
+  if (state === "unavailable") tokens.push({ text: t("settings.places.unavailable") });
+  else if (state === "no_room") tokens.push({ text: t("settings.vmCaps.notEnoughMemory") });
+  else if (state === "off") tokens.push({ text: t("settingsInline.advancedWords.off") });
+  else if (state === "over") tokens.push({ text: OVER_SAID(), fault: true });
   else {
     const tier = tierOf(capsOf(v), l);
-    tokens.push({ text: "On" }, { text: v.network.on ? (tier ? TIER_NAME[tier] : "Custom") : "No internet" });
-    if (active) tokens.push({ text: `${active} active` });
+    tokens.push({ text: t("settings.places.on") }, { text: v.network.on ? (tier ? TIER_NAME[tier] : t("settingsInline.settings.custom2")) : t("settings.vmCaps.noInternet") });
+    if (active) tokens.push({ text: t("settings.vmCaps.active", { active }) });
   }
-  if (runsFail) tokens.push({ text: RUNS_FAIL_SAID, fault: true });
+  if (runsFail) tokens.push({ text: RUNS_FAIL_SAID(), fault: true });
   return { state, runsFail, active, tokens };
 }

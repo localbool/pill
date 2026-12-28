@@ -90,7 +90,7 @@ export function inFull(f: SaidFact, run: string | undefined): SaidFact {
     // One with nothing of its own runs the program as it is.
     return by[i] === "head" && (by[i + 1] ?? "head") === "head" ? [line, run] : [line];
   });
-  return { ...f, lines, help: f.k === "Steps" ? SETUP_HELP : "" };
+  return { ...f, lines, help: f.k === "Steps" ? SETUP_HELP() : "" };
 }
 
 /** The ask's words as they are, but for what stands unfolded already: for blocks cut in a way those words do not fill in. */

@@ -446,8 +446,8 @@ test("names: a place by the app's own name for it, never an id", async () => {
     assert.equal(say(P(null, { kind: "files", node: "n", path: "/srv/app" })), "Back to app");
     // A page of Settings by the title its own bar draws, as Settings names its areas' pages (`nameSettingsPages`):
     // "Claude Code" and "pill-router", never the address's "Claude code" and "Router". An address its area does not
-    // know ("Not found"), or a name not known yet, reads as its words; an area's own page keeps the area's name.
-    const titles = { "models/claude-code": "Claude", "models/provider/router": "pill-router", "models/provider/add/router": "Connect pill-router", "models/prices": "Model prices", "places/nope": "Not found" };
+    // know (Settings says "", never its "Not found"), or a name not known yet, reads as its words; an area's own page keeps the area's name.
+    const titles = { "models/claude-code": "Claude", "models/provider/router": "pill-router", "models/provider/add/router": "Connect pill-router", "models/prices": "Model prices", "places/nope": "" };
     L.nameSettingsPages((area, path) => titles[[area, ...path].join("/")] ?? "");
     try {
       assert.equal(say(R.settingsAt("models", "claude-code")), "Back to Claude");

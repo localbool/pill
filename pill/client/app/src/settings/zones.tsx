@@ -35,7 +35,7 @@ const store = (key: string, on: boolean) => {
 export function ZoneSelect(props: { id: string; name: string; value: string; inUse?: string; hubDefault?: boolean; ready: boolean; onChange: (zone: string) => void; disabled?: boolean }): JSX.Element {
   const [flag, setFlag] = createSignal<boolean | null>(stored(props.name), { ownedWrite: true });
   const shown = () => zoneShown({ auto: flag(), value: props.value, inUse: props.inUse, hubDefault: props.hubDefault });
-  const options = createMemo(() => [{ value: AUTO_ZONE, name: AUTO_ZONE_NAME }, ...(props.hubDefault ? [{ value: "", name: hubZoneName(props.inUse) }] : [])]);
+  const options = createMemo(() => [{ value: AUTO_ZONE, name: AUTO_ZONE_NAME() }, ...(props.hubDefault ? [{ value: "", name: hubZoneName(props.inUse) }] : [])]);
   const groups = createMemo(() => zoneGroups(props.value, props.hubDefault ? undefined : props.inUse));
   let sentFor = "";
   createEffect(

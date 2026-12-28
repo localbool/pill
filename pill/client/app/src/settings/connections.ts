@@ -7,6 +7,9 @@ import type { Row } from "@pill/sync";
 import { plainWords } from "../shell/refusals";
 import { STATUS_WORD } from "./integrations/types";
 import type { StatusWord } from "./integrations/types";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { factComma } from "./commas";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : v === null || v === undefined ? "" : String(v));
 
@@ -21,7 +24,7 @@ export function connBackend(c: Row): Backend {
   return { type: "reader" };
 }
 
-const LABEL: Record<Backend["type"], string> = { cli: "CLI", mcp: "MCP", reader: "Reader" };
+const LABEL: Record<Backend["type"], string> = { get cli() { return t("settingsInline.git.cli"); }, mcp: "MCP", get reader() { return t("settingsInline.connections.reader"); } };
 
 /** `CLI`, `MCP` or `Reader`. */
 export function backendLabel(c: Row): string {
@@ -31,7 +34,7 @@ export function backendLabel(c: Row): string {
 /** What it runs, in a few words for its row: `CLI: <program>`, `MCP: <server>`; a reader says nothing here. */
 export function backendSummary(c: Row): string {
   const b = connBackend(c);
-  if (b.type === "cli") return b.program ? `CLI: ${b.program}` : "CLI";
+  if (b.type === "cli") return b.program ? `CLI: ${b.program}` : t("settingsInline.git.cli");
   if (b.type === "mcp") return b.server ? `MCP: ${b.server}` : "MCP";
   return "";
 }
@@ -59,29 +62,29 @@ export function formatProbe(argv: string[]): string {
 const RAW_ID = /\b[a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{20,}\b|\b[0-9A-HJKMNP-TV-Z]{26}\b/;
 // The kinds the hub knows besides a machine's name (`of_kind` in hub/src/connections.rs): any machine, a Mac by any
 // of its names, or a system or CPU word. A Map, so a kind such as `constructor` is never read off a prototype.
-const KINDS = new Map<string, string>([
-  ["any", "Any machine"],
-  ["mac", "Any Mac"],
-  ["macos", "Any Mac"],
-  ["darwin", "Any Mac"],
-  ["osx", "Any Mac"],
-  ["linux", "Any Linux machine"],
-  ["windows", "Any Windows machine"],
+const KINDS = () => new Map<string, string>([
+  ["any", t("settingsInline.projectPage.anyMachine")],
+  ["mac", t("settingsInline.connections.anyMac")],
+  ["macos", t("settingsInline.connections.anyMac")],
+  ["darwin", t("settingsInline.connections.anyMac")],
+  ["osx", t("settingsInline.connections.anyMac")],
+  ["linux", t("settingsInline.connections.anyLinuxMachine")],
+  ["windows", t("settingsInline.connections.anyWindowsMachine")],
 ]);
 
 /** Where it runs, by name: its machine's (`nodes` are the synced node rows), or the kind of machine any of which will do. */
 export function runsOnLabel(c: Row, nodes: Row[]): string {
   const r = (((c.reader ?? {}) as Row).runs_on ?? {}) as Row;
-  if (str(r.on) === "node") return str(nodes.find((n) => str(n.id) === str(r.node))?.name) || "Its machine";
+  if (str(r.on) === "node") return str(nodes.find((n) => str(n.id) === str(r.node))?.name) || t("settingsInline.connections.machine");
   const kind = str(r.kind).trim();
   // "node" is the record's word for any machine, never a kind to name (the glossary: Machine, never Node).
-  if (!kind || /^(node|machine)s?$/i.test(kind)) return "Any machine";
-  const known = KINDS.get(kind.toLowerCase());
+  if (!kind || /^(node|machine)s?$/i.test(kind)) return t("settingsInline.projectPage.anyMachine");
+  const known = KINDS().get(kind.toLowerCase());
   if (known) return known;
   // The hub also takes a machine's own name as its kind.
   const named = nodes.find((n) => !n.revoked && str(n.name).trim().toLowerCase() === kind.toLowerCase());
   if (named) return str(named.name);
-  return RAW_ID.test(kind) ? "Its machine" : `Any ${kind} machine`;
+  return RAW_ID.test(kind) ? t("settingsInline.connections.machine") : t("settingsInline.connections.anyMachine", { kind });
 }
 
 /** Its state's name (`test`, `ok`, `failing`, `sign_in`, `broken`), from the record's tagged state. */
@@ -107,26 +110,26 @@ export function waitingApproval(c: Row): boolean {
 // Why a check was not ok, as the hub and the node say it (hub/src/connections.rs, node/src/connections.rs: a closed
 // set), in a member's words. A probe's own failure says nothing more: what the tool printed (its exit code, its
 // output, an HTTP status) is never shown, so it falls back to the state's own line.
-const SAID: ReadonlyArray<readonly [RegExp, string]> = [
+const SAID = (): ReadonlyArray<readonly [RegExp, string]> => [
   // A probe that ran and failed: what follows is the tool's own output, so first, and nothing of it is said.
   [/health probe (exited with|was stopped by a signal|could not)/i, ""],
   // An MCP server (node): its own words follow its name.
-  [/^MCP server '.*' runs .*, which is not installed/i, "MCP server's program isn't installed on its machine"],
-  [/^MCP server '.*' is not configured or enabled/i, "MCP server isn't set up on its machine"],
-  [/^MCP server '.*' does not expose tool/i, "MCP server doesn't offer its health tool"],
-  [/^MCP server '.*' (cannot be started|could not start)/i, "MCP server couldn't start"],
-  [/^MCP server '.*' asks to be signed in/i, "Sign in again"],
-  [/^MCP server '.*' did not answer within/i, "Timed out"],
-  [/^MCP server '/i, "MCP server didn't answer"],
+  [/^MCP server '.*' runs .*, which is not installed/i, t("settingsInline.connections.mcpServersProgramIsntInstalled")],
+  [/^MCP server '.*' is not configured or enabled/i, t("settingsInline.connections.mcpServerIsntSetUp")],
+  [/^MCP server '.*' does not expose tool/i, t("settingsInline.connections.mcpServerDoesntOfferHealth")],
+  [/^MCP server '.*' (cannot be started|could not start)/i, t("settingsInline.connections.mcpServerCouldntStart")],
+  [/^MCP server '.*' asks to be signed in/i, t("settingsInline.deviceConnections.signAgain")],
+  [/^MCP server '.*' did not answer within/i, t("settingsInline.oauthCapture.timedOut")],
+  [/^MCP server '/i, t("settingsInline.connections.mcpServerDidntAnswer")],
   // The hub.
-  [/no longer paired/i, "Its machine is no longer paired"],
-  [/node is revoked/i, "Its machine was removed"],
-  [/does not serve this connection'?s reach/i, "Its machine doesn't serve where this is used"],
+  [/no longer paired/i, t("settingsInline.connections.machineNoLongerPaired")],
+  [/node is revoked/i, t("settingsInline.connections.machineWasRemoved")],
+  [/does not serve this connection'?s reach/i, t("settingsInline.connections.machineDoesntServeWhereUsed")],
   // The node: a reader, a CLI.
-  [/reader checks are not supported/i, "Checks aren't available for readers yet"],
-  [/health probe must run the declared program/i, "Health check must run this program directly"],
-  [/is not installed on this machine/i, "Not installed on its machine"],
-  [/timed? ?out/i, "Timed out"],
+  [/reader checks are not supported/i, t("settingsInline.connections.checksArentAvailableReadersYet")],
+  [/health probe must run the declared program/i, t("settingsInline.connections.healthCheckMustRunProgram")],
+  [/is not installed on this machine/i, t("settingsInline.connections.notInstalledMachine")],
+  [/timed? ?out/i, t("settingsInline.oauthCapture.timedOut")],
 ];
 // What is never shown as it is: an exit code, an HTTP status, code, or an id.
 const RAW = /exited with|\bHTTP\s?\d{3}\b|[`{}<>[\]]|\b[a-z]{2,8}_[0-9A-HJKMNP-TV-Z]{20,}\b/i;
@@ -135,7 +138,7 @@ const RAW = /exited with|\bHTTP\s?\d{3}\b|[`{}<>[\]]|\b[a-z]{2,8}_[0-9A-HJKMNP-T
 export function connReason(c: Row): string {
   const r = str(c.last_reason).trim();
   if (!r) return "";
-  for (const [re, words] of SAID) if (re.test(r)) return words;
+  for (const [re, words] of SAID()) if (re.test(r)) return words;
   if (RAW.test(r)) return "";
   return plainWords(r, "");
 }
@@ -186,27 +189,27 @@ function health(c: Row): ConnHealth {
   const raw = str(c.last_reason).trim();
   const why = connReason(c);
   const act = (a: ConnAct) => (reader ? undefined : a);
-  const testNow = act({ kind: "test", label: "Test now", aria: `Test ${name} now` });
-  const tryNow = act({ kind: "test", label: "Try now", aria: `Try ${name} now` });
+  const testNow = act({ kind: "test", label: t("settingsInline.connections.testNow"), aria: t("settingsInline.connections.testNow2", { name }) });
+  const tryNow = act({ kind: "test", label: t("settingsInline.connections.tryNow"), aria: t("settingsInline.connections.tryNow2", { name }) });
   if (kind === "test") {
-    if (waitingApproval(c)) return { word: STATUS_WORD.disconnected, line: "Waiting for approval", notYet: true, approve: { kind: "approve", label: "Approve check", aria: `Approve check for ${name}` } };
-    return { word: STATUS_WORD.disconnected, line: "In test", notYet: true, test: act({ kind: "test", label: "Test again", aria: `Test ${name} again` }) };
+    if (waitingApproval(c)) return { word: STATUS_WORD.disconnected, line: t("settingsInline.nodeSignIn.waitingApproval"), notYet: true, approve: { kind: "approve", label: t("settingsInline.connections.approveCheck"), aria: t("settingsInline.connections.approveCheck2", { name }) } };
+    return { word: STATUS_WORD.disconnected, line: t("settingsInline.connections.test"), notYet: true, test: act({ kind: "test", label: t("settingsInline.connections.testAgain"), aria: t("settingsInline.connections.testAgain2", { name }) }) };
   }
-  if (kind === "sign_in") return { word: STATUS_WORD.attention, line: why || "Sign in again", bad: true, fix: testNow };
+  if (kind === "sign_in") return { word: STATUS_WORD.attention, line: why || t("settingsInline.deviceConnections.signAgain"), bad: true, fix: testNow };
   if (kind === "failing") {
     const s = c.state as Row | string;
     const since = typeof s === "string" ? 0 : Number(s.since ?? 0);
-    return { word: STATUS_WORD.attention, line: why || (raw ? "Health check failed" : since ? `Not answering since ${hhmm(since)}` : "Not answering"), bad: true, fix: tryNow };
+    return { word: STATUS_WORD.attention, line: why || (raw ? t("settingsInline.connections.healthCheckFailed") : since ? t("settingsInline.connections.notAnsweringSince", { hhmm: hhmm(since) }) : t("settingsInline.catalog.notAnswering")), bad: true, fix: tryNow };
   }
-  if (kind === "broken") return { word: STATUS_WORD.attention, line: why || (raw ? "Health check failed" : "Broken"), bad: true, fix: tryNow };
+  if (kind === "broken") return { word: STATUS_WORD.attention, line: why || (raw ? t("settingsInline.connections.healthCheckFailed") : t("settingsInline.connections.broken")), bad: true, fix: tryNow };
   if (kind === "ok") return { word: STATUS_WORD.connected, line: "", test: testNow };
   // A state this client does not know yet: never said to be connected.
-  return { word: STATUS_WORD.disconnected, line: "In test", notYet: true };
+  return { word: STATUS_WORD.disconnected, line: t("settingsInline.connections.test"), notYet: true };
 }
 
 /** What a connection reads, as it declares it. */
 export function connReads(c: Row): string {
-  return (((c.declares ?? {}) as Row).reads as Row[] | undefined)?.map((r) => str(r.what)).filter(Boolean).join(", ") ?? "";
+  return (((c.declares ?? {}) as Row).reads as Row[] | undefined)?.map((r) => str(r.what)).filter(Boolean).join(factComma()) ?? "";
 }
 
 /**
@@ -220,8 +223,8 @@ export function midSentence(what: string): string {
 
 /** Its row's line: what needs saying, else its summary, what it runs, or what it reads. */
 export function connMeta(c: Row): string | undefined {
-  const reads = (((c.declares ?? {}) as Row).reads as Row[] | undefined)?.map((r) => midSentence(str(r.what))).filter(Boolean).join(", ") ?? "";
-  return connHealth(c).line || str(c.summary).trim() || backendSummary(c) || (reads ? `Reads ${reads}` : undefined);
+  const reads = (((c.declares ?? {}) as Row).reads as Row[] | undefined)?.map((r) => midSentence(str(r.what))).filter(Boolean).join(factComma()) ?? "";
+  return connHealth(c).line || str(c.summary).trim() || backendSummary(c) || (reads ? t("settingsInline.connections.reads", { reads }) : undefined);
 }
 
 // ---------------------------------------------------------------- when to use it
@@ -269,8 +272,8 @@ const RAW_ID_IN_PARENS = /\s*\([a-z]+_[0-9A-Za-z]{10,}\)/g;
 export function useWhenRefusal(reason: string): string {
   const r = str(reason).replace(RAW_ID_IN_PARENS, "");
   if (/use_when/.test(r)) {
-    if (/at most \d+ characters/i.test(r)) return `Keep it to ${USE_WHEN_MAX} characters`;
-    if (/one line|control characters/i.test(r)) return "Use plain text on one line";
+    if (/at most \d+ characters/i.test(r)) return t("settingsInline.connections.keepCharacters", { useWhenMax: USE_WHEN_MAX });
+    if (/one line|control characters/i.test(r)) return t("settingsInline.connections.usePlainTextOneLine");
   }
-  return plainWords(r, "Not saved") || "Not saved";
+  return plainWords(r, t("settingsInline.settings.notSaved")) || t("settingsInline.settings.notSaved");
 }

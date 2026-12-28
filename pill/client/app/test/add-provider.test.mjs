@@ -7,9 +7,10 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const [P, A, H, M, S] = await loadMany(["settings/addProvider", "settings/authModel", "settings/harnessAuth", "thread/modelHarnesses", "settings/addModels"]);
-const source = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
+const source = (path) => asEnglish(readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8"));
 const preset = (id) => A.API_PRESETS.find((p) => p.preset === id);
 
 test("each harness is offered the providers it can run on, whatever a preset's own list says", () => {
@@ -57,14 +58,14 @@ test("a name taken is numbered, case aside", () => {
 
 test("a provider that lists no models asks for one, from this hub or an older one, and blames neither key nor address", () => {
   const why = (field, reason, retry_later = false) => A.providerRefusal({ rejected: { why: "key_refused", field, retry_later }, reason });
-  const wants = { field: "models", words: A.WANTS_MODEL };
+  const wants = { field: "models", words: A.wantsModel() };
   assert.deepEqual(why("models", "the key was not taken: the address lists no models, and the account names no model to try one request with"), wants);
   assert.deepEqual(why("address", "the key was not taken: the address lists no models, and the account names no model to try one request with"), wants);
   assert.deepEqual(why("address", "the key was not taken: refused"), { field: "address", words: "Nothing answered at that address" });
   assert.deepEqual(why("address", "it did not answer", true), { field: "address", words: "Couldn't reach it. Try again in a moment." });
   assert.equal(why("key", "x").field, "key");
   // Named, and turned down by a provider that answered: said of the model. An address with nothing there is not.
-  assert.deepEqual(why("models", "the key was not taken: the address refused the request (404): no such model"), { field: "models", words: A.REFUSED_MODEL });
+  assert.deepEqual(why("models", "the key was not taken: the address refused the request (404): no such model"), { field: "models", words: A.refusedModel() });
   assert.deepEqual(why("address", "the key was not taken: the address refused the request (404)"), { field: "address", words: "Nothing answered at that address" });
 });
 

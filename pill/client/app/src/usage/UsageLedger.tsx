@@ -8,6 +8,8 @@ import { For, Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { BreakdownRow } from "@pill/sync";
 import { breakdownRows, money, pct, rowTokens, tok } from "./price";
+import "../i18n/catalogs/en/usage";
+import { t } from "../i18n/t";
 
 export interface BreakdownPart {
   id: number;
@@ -25,10 +27,10 @@ export const leftOut = (r: BreakdownRow) => r[6] === 0 && r[7] > 0;
 /** A row's value: "No price yet", "≈ $4.00" (read "About $4.00"), or the value. */
 export function Worth(props: { row: BreakdownRow; estimatedAs: string | null }): JSX.Element {
   return (
-    <Show when={!leftOut(props.row)} fallback="No price yet">
+    <Show when={!leftOut(props.row)} fallback={t("usage.usageLedger.noPriceYet")}>
       <Show when={props.estimatedAs} fallback={money(props.row[6])}>
-        <span title={`Priced as ${props.estimatedAs}`}>
-          <span class="u-sr">About </span>
+        <span title={t("usage.usageLedger.priced", { estimatedAs: props.estimatedAs! })}>
+          <span class="u-sr">{t("usage.usage.about")}{" "}</span>
           <span aria-hidden="true">≈ </span>
           {money(props.row[6])}
         </span>
@@ -42,7 +44,7 @@ export function UsageLedger(props: { rows: BreakdownRow[]; head: string; label: 
   const share = (r: BreakdownRow) => (props.total > 0 ? r[6] / props.total : 0);
   const sum = (k: 2 | 3 | 4 | 5) => rows().reduce((t, r) => t + r[k], 0);
   return (
-    <Show when={rows().length} fallback={<p class="uu-none">Nothing was used in this range.</p>}>
+    <Show when={rows().length} fallback={<p class="uu-none">{t("usage.usageLedger.nothingWasUsedRange")}</p>}>
       <div class="uu-split">
         <table class="uu-t uu-bd" aria-label={props.label}>
           <thead>
@@ -52,25 +54,25 @@ export function UsageLedger(props: { rows: BreakdownRow[]; head: string; label: 
               </th>
               <td class="bar" aria-hidden="true" />
               <th scope="col" class="num kind">
-                Input
+                {t("usage.usageSettings.input")}
               </th>
               <th scope="col" class="num kind">
-                Output
+                {t("usage.usageSettings.output")}
               </th>
               <th scope="col" class="num kind">
-                Cache read
+                {t("usage.usageSettings.cacheRead")}
               </th>
               <th scope="col" class="num kind">
-                Cache write
+                {t("usage.usageSettings.cacheWrite")}
               </th>
               <th scope="col" class="num sum">
-                Tokens
+                {t("usage.usage.tokens")}
               </th>
               <th scope="col" class="num">
-                API value
+                {t("usage.usage.apiValue")}
               </th>
               <th scope="col" class="num">
-                Of total
+                {t("usage.usageLedger.total")}
               </th>
             </tr>
           </thead>
@@ -99,7 +101,7 @@ export function UsageLedger(props: { rows: BreakdownRow[]; head: string; label: 
                     <td class="num">
                       <Worth row={r} estimatedAs={p().estimatedAs} />
                     </td>
-                    <td class="num">{leftOut(r) ? "Left out" : pct(share(r))}</td>
+                    <td class="num">{leftOut(r) ? t("usage.usageLedger.leftOut") : pct(share(r))}</td>
                   </tr>
                 );
               }}
@@ -108,7 +110,7 @@ export function UsageLedger(props: { rows: BreakdownRow[]; head: string; label: 
           <tfoot>
             <tr>
               <th scope="row" class="who">
-                Total
+                {t("usage.usageLedger.total2")}
               </th>
               <td class="bar" aria-hidden="true" />
               <td class="num kind">{tok(sum(2))}</td>

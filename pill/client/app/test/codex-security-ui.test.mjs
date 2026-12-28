@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const API_RS = readFileSync(resolve(here, "../../../crates/proto/src/api.rs"), "utf8");
@@ -417,7 +418,7 @@ test("an OpenAI sign-in's own page speaks for Codex Security where the workspace
   assert.equal(H.accountPageHarness(signIn("claude", "claude", []), [CS]), "claude-code", "a sign-in no other harness shares");
   assert.equal(H.accountPageHarness({ name: "x", kind: "sign_in", provider: "nobody" }, [CS]), null);
   // The page passes it the harnesses added, never Codex's own where Codex is not.
-  const src = readFileSync(resolve(here, "../src/settings/Harnesses.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(here, "../src/settings/Harnesses.tsx"), "utf8"));
   const page = src.slice(src.indexOf("export function AccountPage("), src.indexOf("const seenAccounts"));
   assert.match(page, /accountPageHarness\(a\(\)!, added\(\)\)/);
   assert.doesNotMatch(page, /harnessOfAccount\(/);
@@ -437,7 +438,7 @@ test("the OpenAI preset the app falls back on serves Codex Security, as the hub'
 const SRC = resolve(here, "../src");
 const tsc = (await import("typescript")).default;
 const pure = (rel, from, to, names, head = "", scope = {}) => {
-  const src = readFileSync(resolve(SRC, rel), "utf8");
+  const src = asEnglish(readFileSync(resolve(SRC, rel), "utf8"));
   const a = src.indexOf(from);
   const b = src.indexOf("\n}\n", src.indexOf(to, a)) + 3;
   assert.ok(a >= 0 && b > a, `${names} found in ${rel}`);
@@ -519,7 +520,7 @@ test("CS-5: <Pg> draws the owner's Variant A shield from Pill Pal's own data, ea
   assert.equal(new Set(ids).size, ids.length, "each drawing its own gradient id");
 
   // And <Pg> draws it, for Codex Security.
-  const ui = readFileSync(resolve(SRC, "ui.tsx"), "utf8");
+  const ui = asEnglish(readFileSync(resolve(SRC, "ui.tsx"), "utf8"));
   assert.match(ui, /id\(\) === "codex-security" \? \(\s*<CodexSecurityMark \/>/, "Pg draws it for Codex Security");
   assert.match(ui, /=\s*codexSecurityMark\(\)/, "CodexSecurityMark draws from codexSecurityMark()");
 });

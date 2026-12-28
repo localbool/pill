@@ -27,6 +27,7 @@ import { voice } from "./voice";
 import { terminal } from "./terminal";
 import { jobs } from "./jobs";
 import { settings } from "./settings";
+import { settingsInline } from "./settingsInline";
 import { appearance } from "./appearance";
 import { usage } from "./usage";
 import { fleet } from "./fleet";
@@ -66,6 +67,7 @@ export const words: { readonly [N in keyof English]: Translated<English[N]> } = 
   terminal,
   jobs,
   settings,
+  settingsInline,
   appearance,
   usage,
   fleet,

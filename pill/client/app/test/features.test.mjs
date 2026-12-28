@@ -10,9 +10,10 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { FEATURES_RS, hubTable, saidAt } from "./product-features.mjs";
 import { MODEL_STUBS, loadMany } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const source = (path) => readFileSync(resolve(HERE, "../src", path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(HERE, "../src", path), "utf8"));
 
 globalThis.__features = { status: null };
 const SYNC = "const status = () => globalThis.__features.status;";

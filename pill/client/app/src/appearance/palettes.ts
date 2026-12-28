@@ -5,6 +5,8 @@
 
 import { autoFix, clampSurface, contrast, isHex, lineTint, mix, oklch, onFill, readable, resolveAccent } from "./color";
 import type { AccentFill, AnsiHues, AppearancePrefs, CustomTheme, CustomThemePalette, Hex, Palette, PaletteMode, Shade, SyntaxStyle } from "./types";
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
 
 /** A preset's mode as its table says it: what follows by rule is worked out below (`whole`). */
 type Said = Omit<PaletteMode, "control" | "control_g" | "float_step" | "button" | "on_button">;
@@ -22,8 +24,8 @@ interface Preset {
 const TABLE: readonly Preset[] = [
   {
     id: "pill",
-    name: "Pill Default",
-    variants: { dark: "Dark", light: "Light" },
+    get name() { return t("fleet.palettes.pillDefault"); },
+    variants: { get dark() { return t("fleet.palettes.dark"); }, get light() { return t("fleet.palettes.light"); } },
     style: "quiet",
     dark: {
       ground: "#121311", panel: "#1D1E1B", float: "#2A2B27", line: "#2A2B27", text: "#F4F4F1", text_muted: "#9FA197", fault: "#FF5C6C", shade: "#121311", switch_mix: 18,
@@ -77,7 +79,7 @@ const TABLE: readonly Preset[] = [
   {
     id: "gruvbox",
     name: "Gruvbox",
-    variants: { dark: "Dark", light: "Light" },
+    variants: { get dark() { return t("fleet.palettes.dark"); }, get light() { return t("fleet.palettes.light"); } },
     style: "hued",
     dark: {
       ground: "#282828", panel: "#353332", float: "#423E3C", line: "#423E3C", text: "#EBDBB2", text_muted: "#C4B59F", fault: "#FF8A77", shade: "#0C0C0C", switch_mix: 21,
@@ -149,7 +151,7 @@ const TABLE: readonly Preset[] = [
   {
     id: "solarized",
     name: "Solarized",
-    variants: { dark: "Dark", light: "Light" },
+    variants: { get dark() { return t("fleet.palettes.dark"); }, get light() { return t("fleet.palettes.light"); } },
     style: "hued",
     dark: {
       ground: "#002B36", panel: "#073642", float: "#15414E", line: "#15414E", text: "#C4D3D3", text_muted: "#A6B5B5", fault: "#FF8175", shade: "#000D12", switch_mix: 23,
@@ -167,7 +169,7 @@ const TABLE: readonly Preset[] = [
   {
     id: "github",
     name: "GitHub",
-    variants: { dark: "Dark", light: "Light" },
+    variants: { get dark() { return t("fleet.palettes.dark"); }, get light() { return t("fleet.palettes.light"); } },
     style: "hued",
     dark: {
       ground: "#0D1117", panel: "#151B23", float: "#212830", line: "#212830", text: "#F0F6FC", text_muted: "#959CA5", fault: "#FB544B", shade: "#020306", switch_mix: 18,
@@ -185,7 +187,7 @@ const TABLE: readonly Preset[] = [
   {
     id: "one",
     name: "One",
-    variants: { dark: "Dark Pro", light: "Light" },
+    variants: { dark: "Dark Pro", get light() { return t("fleet.palettes.light"); } },
     style: "hued",
     dark: {
       ground: "#282C34", panel: "#323740", float: "#3D4350", line: "#3D4350", text: "#D7DAE0", text_muted: "#B3BDCC", fault: "#FF9096", shade: "#0A0D14", switch_mix: 22,
@@ -202,8 +204,8 @@ const TABLE: readonly Preset[] = [
   },
   {
     id: "true-black",
-    name: "True Black",
-    variants: { dark: "Dark", light: "Light" },
+    get name() { return t("fleet.palettes.trueBlack"); },
+    variants: { get dark() { return t("fleet.palettes.dark"); }, get light() { return t("fleet.palettes.light"); } },
     style: "quiet",
     dark: {
       ground: "#000000", panel: "#121311", float: "#1D1E1B", line: "#1D1E1B", text: "#F4F4F1", text_muted: "#9FA197", fault: "#FF5C6C", shade: "#000000", switch_mix: 21,
@@ -220,8 +222,8 @@ const TABLE: readonly Preset[] = [
   },
   {
     id: "high-contrast",
-    name: "High Contrast",
-    variants: { dark: "Dark", light: "Light" },
+    get name() { return t("fleet.palettes.highContrast"); },
+    variants: { get dark() { return t("fleet.palettes.dark"); }, get light() { return t("fleet.palettes.light"); } },
     style: "quiet",
     strongRule: true,
     dark: {
@@ -251,7 +253,7 @@ const whole = (p: Said, shade: Shade): PaletteMode => ({
 
 export const DEFAULT_THEME = "pill";
 
-export const PALETTES: readonly Palette[] = TABLE.map((p) => ({ id: p.id, name: p.name, variants: p.variants, style: p.style, strongRule: p.strongRule === true, dark: whole(p.dark, "dark"), light: whole(p.light, "light") }));
+export const PALETTES: readonly Palette[] = TABLE.map((p) => ({ id: p.id, get name() { return p.name; }, variants: p.variants, style: p.style, strongRule: p.strongRule === true, dark: whole(p.dark, "dark"), light: whole(p.light, "light") }));
 
 export const PILL: Palette = PALETTES[0]!;
 
@@ -267,12 +269,12 @@ export interface Accent {
 /** The quiet accents. Default, the monochrome button, is no accent at all and is not listed. */
 // prettier-ignore
 export const ACCENTS: readonly Accent[] = [
-  { id: "indigo", name: "Indigo", dark: { fill: "#8C9CE2", on: "#121311" }, light: { fill: "#5B68AA", on: "#FFFFFF" } },
-  { id: "teal", name: "Teal", dark: { fill: "#64B0AF", on: "#121311" }, light: { fill: "#2D7B7B", on: "#FFFFFF" } },
-  { id: "emerald", name: "Emerald", dark: { fill: "#6BB38A", on: "#121311" }, light: { fill: "#357E58", on: "#FFFFFF" } },
-  { id: "amber", name: "Amber", dark: { fill: "#BB9C58", on: "#121311" }, light: { fill: "#866921", on: "#FFFFFF" } },
-  { id: "rose", name: "Rose", dark: { fill: "#D98494", on: "#121311" }, light: { fill: "#A05162", on: "#FFFFFF" } },
-  { id: "slate", name: "Slate", dark: { fill: "#94A2B4", on: "#121311" }, light: { fill: "#626F7F", on: "#FFFFFF" } },
+  { id: "indigo", get name() { return t("fleet.palettes.indigo"); }, dark: { fill: "#8C9CE2", on: "#121311" }, light: { fill: "#5B68AA", on: "#FFFFFF" } },
+  { id: "teal", get name() { return t("fleet.palettes.teal"); }, dark: { fill: "#64B0AF", on: "#121311" }, light: { fill: "#2D7B7B", on: "#FFFFFF" } },
+  { id: "emerald", get name() { return t("fleet.palettes.emerald"); }, dark: { fill: "#6BB38A", on: "#121311" }, light: { fill: "#357E58", on: "#FFFFFF" } },
+  { id: "amber", get name() { return t("fleet.palettes.amber"); }, dark: { fill: "#BB9C58", on: "#121311" }, light: { fill: "#866921", on: "#FFFFFF" } },
+  { id: "rose", get name() { return t("fleet.palettes.rose"); }, dark: { fill: "#D98494", on: "#121311" }, light: { fill: "#A05162", on: "#FFFFFF" } },
+  { id: "slate", get name() { return t("fleet.palettes.slate"); }, dark: { fill: "#94A2B4", on: "#121311" }, light: { fill: "#626F7F", on: "#FFFFFF" } },
 ];
 
 /** An accent as drawn on `p`: a named one's own fill, a member's color moved until it is seen. Null: the monochrome button. */
@@ -381,16 +383,16 @@ export function wholeCustom(c: CustomThemePalette, shade: Shade, base: Palette =
 export const baseOf = (t: Pick<CustomTheme, "base">): Palette => presetOf(t.base) ?? PILL;
 
 /** A member's own theme as a palette. A theme with no `base` (a VS Code import) is `hued`. */
-export function paletteOfCustom(t: CustomTheme): Palette {
-  const base = presetOf(t.base);
+export function paletteOfCustom(one: CustomTheme): Palette {
+  const base = presetOf(one.base);
   return {
-    id: `custom:${t.id}`,
-    name: t.name,
-    variants: { dark: "Dark", light: "Light" },
+    id: `custom:${one.id}`,
+    name: one.name,
+    variants: { dark: t("fleet.palettes.dark"), light: t("fleet.palettes.light") },
     style: base ? base.style : "hued",
     strongRule: base?.strongRule ?? false,
-    dark: wholeCustom(t.dark, "dark", baseOf(t)),
-    light: wholeCustom(t.light, "light", baseOf(t)),
+    dark: wholeCustom(one.dark, "dark", baseOf(one)),
+    light: wholeCustom(one.light, "light", baseOf(one)),
   };
 }
 

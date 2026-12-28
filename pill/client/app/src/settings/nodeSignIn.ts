@@ -3,6 +3,10 @@
 // the usage meters. Pure, so the tests read it with no page.
 
 import type { NodeHarnessSignIn } from "@pill/sync";
+import "../i18n/catalogs/en/fleet";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** How often a machine whose sign-in waits for its approval is read again. */
 export const POLL_MS = 2000;
@@ -32,21 +36,21 @@ export function stateWords(row: Pick<NodeHarnessSignIn, "state" | "label">): str
   switch (row.state) {
     case "signed_in":
       // Muse's own word for a stored key is the key the hub granted, never a sign-in of the node's.
-      return (row.label ?? "").trim().toLowerCase() === STORED_KEY_LABEL ? "On the hub's account" : row.label || "Signed in";
+      return (row.label ?? "").trim().toLowerCase() === STORED_KEY_LABEL ? t("settings.nodeSignIn.hubsAccount") : row.label || t("settingsInline.devices.signed");
     case "signed_out":
-      return "Not signed in";
+      return t("settingsInline.harnesses.notSigned");
     case "waiting":
-      return "Waiting for approval";
+      return t("settingsInline.nodeSignIn.waitingApproval");
     case "not_installed":
-      return "Not installed";
+      return t("settingsInline.harnesses.notInstalled");
     case "offline":
-      return "Offline";
+      return t("settings.deviceConnections.offline");
     case "unsupported":
-      return "Needs a Pill update";
+      return t("settings.nodeSignIn.needsPillUpdate");
     case "error":
-      return "Couldn't check";
+      return t("settings.updates.couldntCheck");
     default:
-      return "Unknown";
+      return t("settings.desktopIntegrationSection.unknown");
   }
 }
 
@@ -121,18 +125,18 @@ export const FRESH_MS = 5_000;
  */
 export function nodeSignInAuthWords(rows: readonly NodeHarnessSignIn[] | null | undefined, opts?: { reading?: boolean; failed?: boolean }): { words: string; bad: boolean } {
   if (rows == null) {
-    if (opts?.failed) return { words: "Couldn't check", bad: true };
-    if (opts?.reading) return { words: "Checking", bad: false };
-    return { words: "Not set up", bad: false };
+    if (opts?.failed) return { words: t("settings.updates.couldntCheck"), bad: true };
+    if (opts?.reading) return { words: t("settingsInline.updates.checking"), bad: false };
+    return { words: t("fleet.harnessAuth.notSetUp"), bad: false };
   }
   const any = (state: string) => rows.some((r) => r.state === state);
-  if (any("signed_in")) return { words: "Signed in", bad: false };
-  if (any("waiting")) return { words: "Waiting for approval", bad: false };
-  if (any("signed_out")) return { words: "Not set up", bad: false };
-  if (any("error")) return { words: "Couldn't check", bad: true };
-  if (any("offline")) return { words: "Offline", bad: false };
-  if (any("unsupported")) return { words: "Needs a Pill update", bad: false };
-  return { words: "Not set up", bad: false };
+  if (any("signed_in")) return { words: t("settingsInline.devices.signed"), bad: false };
+  if (any("waiting")) return { words: t("settingsInline.nodeSignIn.waitingApproval"), bad: false };
+  if (any("signed_out")) return { words: t("fleet.harnessAuth.notSetUp"), bad: false };
+  if (any("error")) return { words: t("settings.updates.couldntCheck"), bad: true };
+  if (any("offline")) return { words: t("settings.deviceConnections.offline"), bad: false };
+  if (any("unsupported")) return { words: t("settings.nodeSignIn.needsPillUpdate"), bad: false };
+  return { words: t("fleet.harnessAuth.notSetUp"), bad: false };
 }
 
 /**

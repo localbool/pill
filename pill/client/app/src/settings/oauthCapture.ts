@@ -6,6 +6,8 @@
 // Nothing here is kept or logged: not a state, not a return.
 
 import type { OauthCaptureEvent, OauthCaptureRequest, OauthCaptureStarted, PlatformBridge, Unlisten } from "../platform";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 export type CaptureBridge = Pick<PlatformBridge, "oauthCaptureStart" | "oauthCaptureCancel" | "onOauthCapture" | "oauthCaptureOpens">;
 
@@ -41,17 +43,17 @@ export const FOLLOW_MOST_MS = 60_000;
  * was starting took too long. `refused`: the return came and its finish was turned away (why is said apart).
  */
 export function captureStands(s: { own?: OwnWord; hub?: string; port?: number; finishing?: boolean; refused?: boolean; slow?: boolean; elsewhere?: boolean }): CaptureView {
-  if (s.finishing) return { phase: "finishing", word: "Signing in" };
+  if (s.finishing) return { phase: "finishing", word: t("settingsInline.oauthCapture.signing") };
   if (s.refused) return { phase: "ended", word: "" };
   const hub = s.elsewhere && s.hub !== "caught" ? undefined : s.hub;
-  if (s.own === "caught" || hub === "caught") return { phase: "finishing", word: "Signing in" };
-  if (s.own === "listening" || hub === "listening") return { phase: "listening", word: "Waiting for sign-in" };
+  if (s.own === "caught" || hub === "caught") return { phase: "finishing", word: t("settingsInline.oauthCapture.signing") };
+  if (s.own === "listening" || hub === "listening") return { phase: "listening", word: t("settingsInline.oauthCapture.waitingSign") };
   if (!s.slow && (s.own === "starting" || hub === "starting")) return { phase: "starting", word: "" };
   // The hub's own time for it is up with the catcher's: its page and its address are both dead.
-  if (s.own === "timeout") return { phase: "ended", word: "Timed out" };
+  if (s.own === "timeout") return { phase: "ended", word: t("settingsInline.oauthCapture.timedOut") };
   // The member closed the page a phone opened: there is no address to paste, only the page to open again.
-  if (s.own === "cancelled") return { phase: "idle", word: "Page closed" };
-  if (s.own === "port_in_use" || hub === "port_in_use") return { phase: "paste", word: s.port ? `Port ${s.port} in use` : "Port in use" };
+  if (s.own === "cancelled") return { phase: "idle", word: t("settingsInline.oauthCapture.pageClosed") };
+  if (s.own === "port_in_use" || hub === "port_in_use") return { phase: "paste", word: s.port ? t("settingsInline.oauthCapture.portUse", { port: `${s.port}` }) : t("settingsInline.oauthCapture.portUse2") };
   return { phase: "paste", word: "" };
 }
 
@@ -119,7 +121,7 @@ function siteOf(url: string | undefined): string {
   }
 }
 
-const CUT_SHORT = "That link is incomplete. Copy the whole link from the address bar.";
+const CUT_SHORT = () => t("settingsInline.oauthCapture.linkIncompleteCopyWholeLink");
 
 /**
  * What is plainly wrong with a link pasted for a return to `redirect`; "" where the hub is to say. Every return carries
@@ -127,11 +129,11 @@ const CUT_SHORT = "That link is incomplete. Copy the whole link from the address
  * that it cannot tell for a return ("localhost:1455/auth/callback") as its token.
  */
 export function linkMiss(link: string, redirect: string | undefined): string {
-  if (!link) return "Paste the link first.";
+  if (!link) return t("settingsInline.oauthCapture.pasteLinkFirst");
   const site = siteOf(redirect);
   const loopback = (host: string) => host.replace(/^localhost(?=:|$)/i, "127.0.0.1");
-  if (site && /^https?:\/\//i.test(link) && loopback(siteOf(link)) !== loopback(site)) return `That's a different link. It should start with ${site}.`;
-  return /\bstate=[^&#\s]/.test(link) && /\b(?:code|error)=[^&#\s]/.test(link) ? "" : CUT_SHORT;
+  if (site && /^https?:\/\//i.test(link) && loopback(siteOf(link)) !== loopback(site)) return t("settingsInline.oauthCapture.thatsDifferentLinkShouldStart", { site });
+  return /\bstate=[^&#\s]/.test(link) && /\b(?:code|error)=[^&#\s]/.test(link) ? "" : CUT_SHORT();
 }
 
 /**
@@ -139,14 +141,14 @@ export function linkMiss(link: string, redirect: string | undefined): string {
  * (`oauth.rs` `code_of_from`), and an integration's (`pasted_return`, `checked_return`). An integration's that has ended
  * is said in other words, and is none of these: only starting again mends it.
  */
-const LINK_REFUSED: readonly (readonly [RegExp, string])[] = [
-  [/not from this sign-in \(its state differs\): start|from another sign-in: paste/i, "That link is from a different sign-in. Open the page again, then paste the new link."],
+const LINK_REFUSED: readonly (readonly [RegExp, () => string])[] = [
+  [/not from this sign-in \(its state differs\): start|from another sign-in: paste/i, () => t("settingsInline.oauthCapture.linkOtherSignIn")],
   [/carries no sign-in code|^that is not a sign-in code: paste the whole address|^that is not the address this sign-in/i, CUT_SHORT],
-  [/^the sign-in was refused \(access_denied\)/i, "That sign-in was not approved. Open the page again to approve it."],
+  [/^the sign-in was refused \(access_denied\)/i, () => t("settingsInline.oauthCapture.signInNotApproved")],
 ];
 
 /** Why the hub refused a pasted link, as the member can mend it; "" for any other reason. */
-export const linkRefused = (reason: string): string => LINK_REFUSED.find(([said]) => said.test(reason))?.[1] ?? "";
+export const linkRefused = (reason: string): string => LINK_REFUSED.find(([said]) => said.test(reason))?.[1]() ?? "";
 
 /** Where a manifest tells the member to carry the address back by hand, as a clause and as a whole sentence; and what was
  *  only said after it, which nobody setting it up asks. */
@@ -160,7 +162,7 @@ const CARRIED = /^Pill keeps the tokens for this profile only\.$|\b(?:does not|d
  */
 export const caughtWords = (text: string, name: string): string =>
   text
-    .replace(`Continue to ${name}`, `Connect ${name}`)
+    .replace(`Continue to ${name}`, t("settingsInline.sandboxes.connect", { name }))
     .replace(CARRIED_CLAUSE, "")
     .split(/(?<=[.!?])\s+/)
     .filter((sentence) => !CARRIED.test(sentence))

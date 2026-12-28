@@ -26,6 +26,7 @@ import type { voice } from "./voice";
 import type { terminal } from "./terminal";
 import type { jobs } from "./jobs";
 import type { settings } from "./settings";
+import type { settingsInline } from "./settingsInline";
 import type { appearance } from "./appearance";
 import type { usage } from "./usage";
 import type { fleet } from "./fleet";
@@ -65,6 +66,7 @@ export interface English {
   terminal: typeof terminal;
   jobs: typeof jobs;
   settings: typeof settings;
+  settingsInline: typeof settingsInline;
   appearance: typeof appearance;
   usage: typeof usage;
   fleet: typeof fleet;

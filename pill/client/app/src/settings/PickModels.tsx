@@ -16,6 +16,9 @@ import { severalAuths, sourceAuths } from "./harnessAuth";
 import type { Auth } from "./harnessAuth";
 import { picksModels } from "./picksModels";
 import { sourceKey, wayWords } from "../thread/modelHarnesses";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
+import { colon } from "./commas";
 
 export interface Picking {
   harness: string;
@@ -47,7 +50,7 @@ async function lookAgain(auths: readonly Auth[], act: ReturnType<typeof useAct>)
     // A sign-in not signed in, or a key not pasted, has nothing to ask with.
     if (a.mode !== "pill_router" && !str(account?.credential).trim()) continue;
     const ok = a.mode === "pill_router" ? await act.act("pill_router.sync", {}) : await act.act("account.discover_models", { account: str(account!.name) });
-    if (!ok && !fault) fault = `${wayWords(a)}: ${act.why()}`;
+    if (!ok && !fault) fault = `${wayWords(a)}${colon()}${act.why()}`;
   }
   void readAccounts();
   return fault;
@@ -64,7 +67,7 @@ export function PickModels(props: {
   models: readonly Row[];
   returnTo?: () => HTMLElement | null;
 }): JSX.Element {
-  const look = useAct("Couldn't look", (r) => plainWords(r, ""));
+  const look = useAct(() => t("settings.auth.couldntLook"), (r) => plainWords(r, ""));
   const harness = () => props.picking?.harness ?? "";
   const added = () => props.picking?.added ?? "";
   const provider = () => props.accounts.find((a) => str(a.name) === providerOfSource(added()));

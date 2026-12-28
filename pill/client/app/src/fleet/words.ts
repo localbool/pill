@@ -4,6 +4,9 @@
 // released, without its build's commit; and a refusal only when it reads as
 // a sentence. Pure, so the units test it without a page.
 
+import "../i18n/catalogs/en/fleet";
+import { t } from "../i18n/t";
+
 export type FailureCode =
   | "no_artifact"
   | "fetch_failed"
@@ -27,24 +30,24 @@ export type FailureCode =
 
 /** Each code in words. `other` says nothing more than the state beside it does. */
 export const FAILURE: Readonly<Record<FailureCode, string>> = {
-  no_artifact: "No build for this system",
-  fetch_failed: "Download failed",
-  no_space: "Not enough free disk space",
-  verify_failed: "Failed verification",
-  incompatible: "Not compatible with this machine",
-  busy: "Another update was under way",
-  swap_failed: "Couldn't install",
-  start_failed: "New version didn't start",
-  timed_out: "Timed out",
-  no_ack: "Machine didn't respond",
-  stalled: "Update stalled",
-  unsupported: "Can't update itself",
-  release_unavailable: "Release not available",
-  desktop_managed: "Updates with the desktop app",
-  no_watchdog: "Updates by hand",
-  too_many_failed: "Too many machines failed",
-  different_channel: "On another release track",
-  sandbox: "New sandboxes start updated",
+  get no_artifact() { return t("fleet.words.noBuildSystem"); },
+  get fetch_failed() { return t("fleet.words.downloadFailed"); },
+  get no_space() { return t("fleet.words.notEnoughFreeDiskSpace"); },
+  get verify_failed() { return t("fleet.words.failedVerification"); },
+  get incompatible() { return t("fleet.words.notCompatibleMachine"); },
+  get busy() { return t("fleet.words.anotherUpdateWasUnderWay"); },
+  get swap_failed() { return t("fleet.words.couldntInstall"); },
+  get start_failed() { return t("fleet.words.newVersionDidntStart"); },
+  get timed_out() { return t("fleet.words.timedOut"); },
+  get no_ack() { return t("fleet.words.machineDidntRespond"); },
+  get stalled() { return t("fleet.words.updateStalled"); },
+  get unsupported() { return t("fleet.words.cantUpdateItself"); },
+  get release_unavailable() { return t("fleet.words.releaseNotAvailable"); },
+  get desktop_managed() { return t("fleet.words.updatesDesktopApp"); },
+  get no_watchdog() { return t("fleet.words.updatesHand"); },
+  get too_many_failed() { return t("fleet.words.tooManyMachinesFailed"); },
+  get different_channel() { return t("fleet.words.anotherReleaseTrack"); },
+  get sandbox() { return t("fleet.words.newSandboxesStartUpdated"); },
   other: "",
 };
 

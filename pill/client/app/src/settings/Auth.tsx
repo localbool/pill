@@ -43,8 +43,8 @@ import { toast } from "../kit/Toast";
 import {
   API_PRESETS,
   SCOPE_HARNESSES,
-  LISTED,
-  WANTS_MODEL,
+  listedWord,
+  wantsModel,
   labelFrom,
   WIRES,
   addedByHand,
@@ -85,6 +85,12 @@ import { hubAccounts, mediaCaps, readAccounts, useAuthOf } from "./accountsRead"
 import { picksModels } from "./picksModels";
 import "../design/accounts.css";
 import "../design/r5b-accounts-usage.css";
+import "../i18n/catalogs/en/fleet";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { andNames } from "./listWords";
+import { factComma, nameComma } from "./commas";
 
 export { readAccounts, useAuthOf };
 
@@ -167,8 +173,8 @@ export const SUBSCRIPTIONS: Sub[] = [
     format: "messages",
     address: "https://api.anthropic.com",
     harness: ["claude-code", "claude"],
-    paste: "Run claude setup-token and paste the token it prints.",
-    shares: "A pasted credentials file shares its sign-in with the Claude harness there. Renewing it here signs that one out.",
+    get paste() { return t("settings.auth.runAndPaste", { command: "claude setup-token" }); },
+    get shares() { return t("settings.auth.pastedCredentialsFileSharesSign"); },
     signIn: "paste",
   },
   {
@@ -180,8 +186,8 @@ export const SUBSCRIPTIONS: Sub[] = [
     format: "responses",
     address: "",
     harness: ["codex", "codex-security"],
-    paste: "Paste ~/.codex/auth.json.",
-    shares: "Shares its sign-in with the ChatGPT and Codex Security harnesses on that machine. Renewing it here signs them out.",
+    get paste() { return t("settings.auth.pasteCodexAuthJson"); },
+    get shares() { return t("settings.auth.sharesSignChatgptCodexSecurity"); },
     signIn: "paste",
   },
   {
@@ -193,7 +199,7 @@ export const SUBSCRIPTIONS: Sub[] = [
     format: "gemini",
     address: "",
     harness: ["antigravity"],
-    paste: "Paste the token file Antigravity saved.",
+    get paste() { return t("settings.auth.pasteTokenFileAntigravitySaved"); },
     signIn: "oauth",
   },
   {
@@ -294,7 +300,7 @@ function apiPresets(): ApiPresetInfo[] {
 }
 
 /** A preset's name on its tile and sheet: `Custom` for the one with no fixed base URL. */
-const presetName = (p: ApiPresetInfo) => (p.preset === "custom" ? "Custom" : p.label);
+const presetName = (p: ApiPresetInfo) => (p.preset === "custom" ? t("settingsInline.settings.custom2") : p.label);
 
 // ------------------------------------------------------------ words
 
@@ -302,28 +308,28 @@ const presetName = (p: ApiPresetInfo) => (p.preset === "custom" ? "Custom" : p.l
 export function until(at: number, from: number): string {
   const m = Math.max(0, Math.round((at - from) / 60_000));
   if (m < 1) return "now";
-  if (m < 60) return `${m} min`;
-  if (m < 24 * 60) return m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`;
-  return `${Math.round(m / (24 * 60))} d`;
+  if (m < 60) return t("settings.auth.min", { m });
+  if (m < 24 * 60) return m % 60 ? t("settings.auth.hMin", { m: Math.floor(m / 60), m2: m % 60 }) : t("settings.auth.h", { m: m / 60 });
+  return t("settings.auth.d", { m: Math.round(m / (24 * 60)) });
 }
 
 const pct = (share: unknown) => Math.round(Math.min(1, Math.max(0, Number(share ?? 0))) * 100);
 
 /** The standard windows by the names a person reads (`five_hour` is `5-hour`). Maps, so `constructor` is no window. */
-const WINDOW_NAMES: ReadonlyMap<string, string> = new Map([
+const WINDOW_NAMES = (): ReadonlyMap<string, string> => new Map([
   ["five_hour", "5-hour"],
-  ["seven_day", "Weekly"],
-  ["monthly", "Monthly"],
+  ["seven_day", t("settings.auth.weekly")],
+  ["monthly", t("settings.sandboxes.monthly")],
 ]);
 /** A window kept to a model or family as the hubs name it: `seven_day_opus` (Claude's own), `fable-week` and `3p-week`
  * (`quota/claude.rs`, `quota/antigravity.rs`), `gemini-5h`, `gemini-3.8-flash-day`; each by its span and its scope. */
 const SCOPED_WINDOWS: ReadonlyArray<{ re: RegExp; span: string }> = [
   { re: /^five_hour_([a-z0-9]+(?:[_-][a-z0-9]+)*)$/i, span: "5-hour" },
-  { re: /^seven_day_([a-z0-9]+(?:[_-][a-z0-9]+)*)$/i, span: "Weekly" },
-  { re: /^monthly_([a-z0-9]+(?:[_-][a-z0-9]+)*)$/i, span: "Monthly" },
+  { re: /^seven_day_([a-z0-9]+(?:[_-][a-z0-9]+)*)$/i, get span() { return t("settings.auth.weekly"); } },
+  { re: /^monthly_([a-z0-9]+(?:[_-][a-z0-9]+)*)$/i, get span() { return t("settings.sandboxes.monthly"); } },
   { re: /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-5h$/i, span: "5-hour" },
-  { re: /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-week$/i, span: "Weekly" },
-  { re: /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-day$/i, span: "Daily" },
+  { re: /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-week$/i, get span() { return t("settings.auth.weekly"); } },
+  { re: /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-day$/i, get span() { return t("settings.sandboxes.daily"); } },
 ];
 /** A model's own quota (`gemini-4-neon-high-quota`): its model, then quota. */
 const QUOTA_WINDOW = /^([a-z0-9.]+(?:-[a-z0-9.]+)*)-quota$/i;
@@ -345,14 +351,14 @@ const scopeWords = (scope: string): string =>
  * (Gemini)`), a model's quota by its model (`gemini-3.8-flash-quota` is `Gemini 3.8 Flash quota`); any other as named.
  */
 export function windowName(name: string): string {
-  const plain = WINDOW_NAMES.get(name);
+  const plain = WINDOW_NAMES().get(name);
   if (plain !== undefined) return plain;
   for (const { re, span } of SCOPED_WINDOWS) {
     const m = re.exec(name);
     if (m?.[1]) return `${span} (${scopeWords(m[1])})`;
   }
   const quota = QUOTA_WINDOW.exec(name);
-  if (quota?.[1]) return `${scopeWords(quota[1])} quota`;
+  if (quota?.[1]) return t("settings.auth.quota", { scopeWords: scopeWords(quota[1]) });
   return name;
 }
 
@@ -376,7 +382,7 @@ export function scopeShown(w: Row): string {
   const models = modelsOf(w);
   const name = str(w.name);
   if (!models.length || (models.length === 1 && name.startsWith(models[0]!))) return "";
-  return models.length <= 3 ? models.join(", ") : `${models.length} models`;
+  return models.length <= 3 ? models.join(nameComma()) : t("settings.auth.models", { n: models.length });
 }
 
 // ------------------------------------------------------------ the sign-in links
@@ -406,13 +412,13 @@ export async function startSignIn(account: string, shape?: string, provider?: st
   const start = async (port?: number, still: () => boolean = () => true): Promise<StartedSignIn> => {
     try {
       const a = await send("account.sign_in", { account, ...(shape ? { shape } : {}), ...(port ? { redirect_port: port } : {}) }).answer;
-      if (!a.ok) return { why: plainWords((a as { reason?: unknown }).reason, "Not signed in") || "Not signed in" };
+      if (!a.ok) return { why: plainWords((a as { reason?: unknown }).reason, t("settingsInline.harnesses.notSigned")) || t("settingsInline.harnesses.notSigned") };
       const out = (a.output ?? {}) as Row;
       // Called off or started again meanwhile: its page is no longer the one to open.
       if (str(out.link) && still()) setLinks({ ...links(), [account]: { link: str(out.link), ...(str(out.code) ? { code: str(out.code) } : {}) } });
       return { why: "", link: str(out.link), lapsesAt: Number(out.lapses_at ?? 0) };
     } catch {
-      return { why: "Couldn't reach your hub. Try again." };
+      return { why: t("settingsInline.settings.couldntReachHubTryAgain") };
     }
   };
   return shape === "device_code" ? (await start()).why : startCaught(account, provider, start);
@@ -441,7 +447,7 @@ export function subOf(a: Row, subs: Sub[] = subscriptions()): Sub | undefined {
 }
 
 /** The words on the button that opens a provider's own sign-in page. */
-const openWords = (sub: Sub | undefined) => (sub?.id.startsWith("google-") ? "Open Google sign-in" : "Open the sign-in page");
+const openWords = (sub: Sub | undefined) => (sub?.id.startsWith("google-") ? t("settings.auth.openGoogleSign") : t("settings.auth.openSignPage"));
 
 /** A sign-in with nothing to catch: a code, a token. */
 const NOT_CAUGHT: ReturnType<typeof accountCapture> = { phase: "off", word: "", asking: false, why: "", help: false };
@@ -473,8 +479,8 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
   let refusal = "";
   // Whether it was the link the browser landed on, of a sign-in whose return is caught: refused in a link's own words.
   let byLink = false;
-  const { why, busy, act, setWhy } = useAct("Not signed in", (r) => ((refusal = r), (byLink && linkRefused(r)) || plainWords(r, "")));
-  const off = useAct("Not called off", (r) => plainWords(r, ""));
+  const { why, busy, act, setWhy } = useAct(() => t("settingsInline.harnesses.notSigned"), (r) => ((refusal = r), (byLink && linkRefused(r)) || plainWords(r, "")));
+  const off = useAct(() => t("settings.places.notCalledOff"), (r) => plainWords(r, ""));
   const id = uid("si");
   // Copy says Copied for a moment once the code is on the clipboard (the app's own copy, with its fallback for a plain
   // http hub and the webviews), never before; a copy that failed says nothing.
@@ -581,14 +587,14 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
   };
   const token = () => (
     <>
-      <FormRow label={paste() ? "Token" : "Token file"} id={`${id}-t`} help={props.sub?.paste || "A token, or the auth file holding it"}>
-        <TextIn id={`${id}-t`} type="password" value={file()} onInput={setFile} placeholder="Token or auth file" code required={paste()} />
+      <FormRow label={paste() ? t("settingsInline.auth.token") : t("settings.auth.tokenFile")} id={`${id}-t`} help={props.sub?.paste || t("settings.auth.tokenAuthFileHolding")}>
+        <TextIn id={`${id}-t`} type="password" value={file()} onInput={setFile} placeholder={t("settings.auth.tokenAuthFile")} code required={paste()} />
       </FormRow>
       <Show when={paste() && props.sub?.shares}>
         <p class="q">{props.sub!.shares}</p>
       </Show>
-      <FormRow label="Refresh token" id={`${id}-r`}>
-        <TextIn id={`${id}-r`} type="password" value={refresh()} onInput={setRefresh} placeholder="Optional" code />
+      <FormRow label={t("settings.auth.refreshToken")} id={`${id}-r`}>
+        <TextIn id={`${id}-r`} type="password" value={refresh()} onInput={setRefresh} placeholder={t("settings.places.optional")} code />
       </FormRow>
     </>
   );
@@ -599,7 +605,7 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
       when={capture().phase === "ended" ? undefined : link()}
       fallback={
         <button type="button" class={strong() ? "btn pri acx-go" : "btn acx-go"} disabled={again().busy} onClick={() => void fresh()}>
-          {capture().phase === "ended" ? "Try again" : openWords(props.sub)}
+          {capture().phase === "ended" ? t("settingsInline.settings.tryAgain") : openWords(props.sub)}
         </button>
       }
     >
@@ -641,14 +647,14 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
   const landing = () => (
     <>
       <span class="sr" id={`${id}-a`}>
-        {mode() === "browser_code" ? "Code from the sign-in page" : auto() ? "Link you land on" : "Address you land on"}
+        {mode() === "browser_code" ? t("settings.auth.codeSignPage") : auto() ? t("settings.auth.linkLand") : t("settings.auth.addressLand")}
       </span>
       <TextIn
         id={`${id}-a`}
         inputMode={mode() === "browser_code" ? "text" : "url"}
         value={landed()}
         onInput={(v) => (setLanded(v), setMiss(""))}
-        placeholder={mode() === "browser_code" ? "Paste the code" : auto() ? "Paste the link you land on" : "Paste the address you land on"}
+        placeholder={mode() === "browser_code" ? t("settings.auth.pasteCode") : auto() ? t("settings.auth.pasteLinkLand") : t("settings.auth.pasteAddressLand")}
         code
       />
     </>
@@ -657,31 +663,31 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
     <Show
       when={mode() !== "device"}
       fallback={
-        <div class="stf acx-dev" role="group" aria-label={`Finish signing in to ${shown()}`}>
+        <div class="stf acx-dev" role="group" aria-label={t("settings.auth.finishSigning", { shown: shown() })}>
           <Show
             when={link()?.code}
             fallback={
               <button type="button" class="btn pri acx-go" disabled={again().busy} onClick={() => void fresh("device_code")}>
-                Get a code
+                {t("settingsInline.auth.getCode")}
               </button>
             }
           >
             {(code) => (
               <>
                 <span class="kl" id={`${id}-c`}>
-                  Enter this code on the sign-in page
+                  {t("settings.auth.enterCodeSignPage")}
                 </span>
                 <div class="acx-code-row">
                   <output class="acx-code num" aria-labelledby={`${id}-c`}>
                     {code()}
                   </output>
-                  <button type="button" class="btn ton acx-cp" aria-label={`Copy the code ${code()}`} onClick={() => copy(code())}>
+                  <button type="button" class="btn ton acx-cp" aria-label={t("settings.auth.copyCode", { code: code() })} onClick={() => copy(code())}>
                     <Ic i={copied() ? "i-check" : "i-copy"} class="ic s" />
-                    <span aria-hidden="true">{copied() ? "Copied" : "Copy"}</span>
+                    <span aria-hidden="true">{copied() ? t("settingsInline.auth.copied") : t("settingsInline.form.copy")}</span>
                   </button>
                   {/* Said once to a screen reader as it is copied; going back to Copy says nothing. */}
                   <span class="sr" role="status" aria-live="polite">
-                    {copied() ? "Code copied" : ""}
+                    {copied() ? t("settingsInline.auth.codeCopied") : ""}
                   </span>
                 </div>
                 <a class="btn pri acx-go" href={link()!.link} target="_blank" rel="noreferrer noopener">
@@ -696,13 +702,13 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
           <Why why={again().why || off.why()} />
           <div class="set stfa">
             <button type="button" class="btn ton" disabled={off.busy() || props.row.state === "checking"} onClick={cancel}>
-              Cancel
+              {t("settingsInline.form.cancel")}
             </button>
           </div>
         </div>
       }
     >
-      <Sheet class={auto() ? "oac-f" : undefined} label={`Finish signing in to ${shown()}`} ok="Sign in" why={(helping() ? "" : miss() || why()) || again().why || off.why()} busy={busy() || off.busy()} can={!!pasted()} noOk={auto() && !byFile() && !pasted() && !pasteShown()} onSubmit={() => void save()} onCancel={cancel}>
+      <Sheet class={auto() ? "oac-f" : undefined} label={t("settings.auth.finishSigning", { shown: shown() })} ok={t("settingsInline.harnesses.sign2")} why={(helping() ? "" : miss() || why()) || again().why || off.why()} busy={busy() || off.busy()} can={!!pasted()} noOk={auto() && !byFile() && !pasted() && !pasteShown()} onSubmit={() => void save()} onCancel={cancel}>
         <Show when={!paste()} fallback={token()}>
           <Show when={!byFile()}>
             <Show
@@ -746,7 +752,7 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
           >
             <summary>
               <Ic i="i-chev" class="ic s" />
-              Paste a token or auth file instead
+              {t("settings.auth.pasteTokenAuthFileInstead")}
             </summary>
             <div class="psxb">{token()}</div>
           </details>
@@ -755,11 +761,11 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
           <details class="psx">
             <summary>
               <Ic i="i-chev" class="ic s" />
-              Renewal
+              {t("settings.auth.renewal")}
             </summary>
             <div class="psxb">
-              <FormRow label="Token URL" id={`${id}-u`}>
-                <TextIn id={`${id}-u`} type="url" value={tokenUrl()} onInput={setTokenUrl} placeholder="Optional" code />
+              <FormRow label={t("settings.auth.tokenUrl")} id={`${id}-u`}>
+                <TextIn id={`${id}-u`} type="url" value={tokenUrl()} onInput={setTokenUrl} placeholder={t("settings.places.optional")} code />
               </FormRow>
             </div>
           </details>
@@ -774,9 +780,9 @@ export function SignInPanel(props: { account: Row; sub: Sub | undefined; row: Ro
         initialFocus={phone() ? undefined : ".u-input"}
         foot={
           <>
-            <Btn onClick={closeHelp}>Keep waiting</Btn>
+            <Btn onClick={closeHelp}>{t("settingsInline.auth.keepWaiting")}</Btn>
             <Btn kind="pri" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={() => void finishLink()}>
-              Finish
+              {t("settingsInline.auth.finish")}
             </Btn>
           </>
         }
@@ -844,13 +850,13 @@ function CapsFields(props: { id: string; caps: ModelCapsPatch; context: string; 
   );
   return (
     <>
-      <FormRow label="Supports" id={`${props.id}-s`}>
+      <FormRow label={t("settings.auth.supports")} id={`${props.id}-s`}>
         {switches(() => DOES_CAPS)}
       </FormRow>
-      <FormRow label="Input" id={`${props.id}-n`}>
+      <FormRow label={t("settings.auth.input")} id={`${props.id}-n`}>
         {switches(inputs)}
       </FormRow>
-      <FormRow label="Context window" id={`${props.id}-w`} help="The most tokens the model reads at once.">
+      <FormRow label={t("settings.auth.contextWindow")} id={`${props.id}-w`} help={t("settings.auth.mostTokensModelReadsOnce")}>
         <label class="fld num acx-ctx">
           <input type="text" inputmode="numeric" autocorrect="off" spellcheck="false" placeholder="200K" value={props.context} aria-labelledby={`${props.id}-w`} onInput={(e) => props.onContext(e.currentTarget.value)} />
         </label>
@@ -930,7 +936,7 @@ function ApiProviderSheet(props: AddingFor & { preset: ApiPresetInfo; back: () =
       if (bad) return void setErr({ field: "address", words: bad });
     }
     const named = asked() ? model().trim() : "";
-    if (/\s/.test(named)) return void setErr({ field: "models", words: "Model IDs have no spaces" });
+    if (/\s/.test(named)) return void setErr({ field: "models", words: t("fleet.authModel.modelIdsHaveNoSpaces") });
     setTrying(true);
     const provider = name().trim();
     const args: Record<string, unknown> = {
@@ -956,14 +962,14 @@ function ApiProviderSheet(props: AddingFor & { preset: ApiPresetInfo; back: () =
       // It wants one named, or turned down the one it was given: either way its ID is asked for.
       const ask = why.field === "models" && picksModels();
       if (ask) setAsked(true);
-      if (!ask || why.words !== WANTS_MODEL) setErr(why);
+      if (!ask || why.words !== wantsModel()) setErr(why);
       requestAnimationFrame(() => {
         if (ask) form?.querySelector<HTMLElement>(`input[aria-labelledby="${id}-m"]`)?.focus();
         // What was refused may have made the form longer: its buttons stay in sight.
         form?.querySelector(".stfa")?.scrollIntoView({ block: "nearest" });
       });
     } catch {
-      setErr({ field: "form", words: "Couldn't reach your hub. Try again." });
+      setErr({ field: "form", words: t("settingsInline.settings.couldntReachHubTryAgain") });
     } finally {
       setTrying(false);
     }
@@ -977,32 +983,32 @@ function ApiProviderSheet(props: AddingFor & { preset: ApiPresetInfo; back: () =
   const scope = () => scopedHarnesses(asRow(), SCOPE_HARNESSES.filter((h) => speaks(h, wire()))).map((h) => ({ value: h, name: harnessName(h) }));
   const NameField = () => (
     <>
-      <FormRow label="Name" id={`${id}-n`}>
-        <TextIn id={`${id}-n`} value={name()} onInput={(v) => (setTypedName(v), setErr(null))} placeholder="My provider" required />
+      <FormRow label={t("settingsInline.devices.name")} id={`${id}-n`}>
+        <TextIn id={`${id}-n`} value={name()} onInput={(v) => (setTypedName(v), setErr(null))} placeholder={t("settings.auth.myProvider")} required />
       </FormRow>
       <FieldWhy why={at("name")} />
     </>
   );
   const FormatField = () => (
     <Show when={wires.length > 1}>
-      <FormRow label="Format" id={`${id}-f`}>
+      <FormRow label={t("settings.auth.format")} id={`${id}-f`}>
         <SelectIn id={`${id}-f`} value={wire()} options={wires.map((w) => ({ value: w, name: `${wireName(w)}\u2002\u2002${wirePath(w)}` }))} onChange={pickWire} />
       </FormRow>
     </Show>
   );
   const KeyField = () => (
     <>
-      <FormRow label="API key" id={`${id}-k`}>
-        <TextIn id={`${id}-k`} type="password" value={key()} onInput={(v) => (setKey(v), setErr(null))} placeholder="Paste the key" code required />
+      <FormRow label={t("settings.sandboxes.apiKey")} id={`${id}-k`}>
+        <TextIn id={`${id}-k`} type="password" value={key()} onInput={(v) => (setKey(v), setErr(null))} placeholder={t("settings.auth.pasteKey")} code required />
         <Show when={p.keys_at}>
           <a class="u-btn quiet acx-keys" href={p.keys_at!} target="_blank" rel="noreferrer noopener">
-            <span>Get a key</span>
+            <span>{t("settings.auth.getKey")}</span>
           </a>
         </Show>
       </FormRow>
       <FieldWhy why={at("key")} />
       <Show when={asked()}>
-        <FormRow label="Model ID" id={`${id}-m`} hint={WANTS_MODEL}>
+        <FormRow label={t("settings.addModelsModal.modelId2")} id={`${id}-m`} hint={wantsModel()}>
           <TextIn id={`${id}-m`} hint={`${id}-m-h`} why={at("models") ? `${id}-m-w` : undefined} value={model()} onInput={(v) => (setModel(v), setErr(null))} placeholder="llama-4-70b" code required />
         </FormRow>
         <FieldWhy why={at("models")} id={`${id}-m-w`} />
@@ -1011,7 +1017,7 @@ function ApiProviderSheet(props: AddingFor & { preset: ApiPresetInfo; back: () =
   );
   return (
     <div ref={(el) => (form = el)}>
-      <Sheet title={presetName(p)} label={props.harness ? `Add provider to ${props.harness.label}` : `Add ${presetName(p)}`} ok={props.switches ? "Add and switch" : "Add"} why={at("form")} busy={trying()} can={can()} onSubmit={() => void save()} cancel="Back" holdCancel={trying()} onCancel={props.back}>
+      <Sheet title={presetName(p)} label={props.harness ? t("settings.harnesses.addProviderTo", { label: props.harness.label }) : t("settings.auth.add", { presetName: presetName(p) })} ok={props.switches ? t("settings.auth.addSwitch") : t("settingsInline.form.add")} why={at("form")} busy={trying()} can={can()} onSubmit={() => void save()} cancel={t("settingsInline.places.back")} holdCancel={trying()} onCancel={props.back}>
         <Show
           when={custom}
           fallback={
@@ -1024,7 +1030,7 @@ function ApiProviderSheet(props: AddingFor & { preset: ApiPresetInfo; back: () =
           }
         >
           <NameField />
-          <FormRow label="Base URL" id={`${id}-u`}>
+          <FormRow label={t("settings.auth.baseUrl")} id={`${id}-u`}>
             <TextIn id={`${id}-u`} type="url" value={address()} onInput={(v) => (setAddress(v), elsewhere())} placeholder="https://api.example.com" code required /> {/* taste-skill-ignore: the shape of a base URL, not data */}
           </FormRow>
           <FieldWhy why={at("address")} />
@@ -1035,8 +1041,8 @@ function ApiProviderSheet(props: AddingFor & { preset: ApiPresetInfo; back: () =
           <FieldWhy why={at("address")} />
         </Show>
         <Show when={!picksModels()}>
-          <FormRow label="Models" id={`${id}-ms`} help="Model IDs at the provider, separated by commas.">
-            <TextIn id={`${id}-ms`} value={typedModels()} onInput={(v) => (setModels(v), setErr(null))} placeholder="Optional" code />
+          <FormRow label={t("settings.harnesses.models2")} id={`${id}-ms`} help={t("settings.auth.modelIdsProviderSeparatedCommas")}>
+            <TextIn id={`${id}-ms`} value={typedModels()} onInput={(v) => (setModels(v), setErr(null))} placeholder={t("settings.places.optional")} code />
           </FormRow>
           <FieldWhy why={at("models")} />
         </Show>
@@ -1044,7 +1050,7 @@ function ApiProviderSheet(props: AddingFor & { preset: ApiPresetInfo; back: () =
           <DefaultFor id={`${id}-h`} options={scope()} value={harnesses()} onChange={setHarnesses} />
         </Show>
         <p class="q acx-try" role="status" aria-live="polite">
-          {trying() ? "Checking key" : ""}
+          {trying() ? t("settings.auth.checkingKey") : ""}
         </p>
       </Sheet>
     </div>
@@ -1054,8 +1060,8 @@ function ApiProviderSheet(props: AddingFor & { preset: ApiPresetInfo; back: () =
 /** The harnesses a provider is the default for: what the hub reads the list for, and all it does (`single_harness_auth`). */
 function DefaultFor(props: { id: string; options: Array<{ value: string; name: string }>; value: string[]; onChange: (v: string[]) => void }): JSX.Element {
   return (
-    <FormRow label="Default for" id={props.id} hint="If nothing else is set up">
-      <Picks label="Default for" options={props.options} value={props.value} onChange={props.onChange} />
+    <FormRow label={t("settings.auth.defaultFor")} id={props.id} hint={t("settings.auth.ifNothingElseSetUp")}>
+      <Picks label={t("settings.auth.defaultFor")} options={props.options} value={props.value} onChange={props.onChange} />
     </FormRow>
   );
 }
@@ -1084,27 +1090,27 @@ export function AddProviderFlow(props: AddingFor & { done: () => void; onPillRou
           <>
             <Show when={props.onPillRouter}>
               {(go) => (
-                <Sec title="Router" id={`${id}-r`} class="u-set-sec acx-router">
+                <Sec title={t("settings.auth.router")} id={`${id}-r`} class="u-set-sec acx-router">
                   <ul class="u-list acx-rows" aria-labelledby={`${id}-r`}>
                     <li class="acx-pr">
-                      <LRow name="pill-router" second="Local or remote" trail={<span class="u-set-v">Not connected</span>} chevron onClick={() => go()()} />
+                      <LRow name={t("settings.harnessAuth.pillRouter")} second={t("settings.auth.localRemote")} trail={<span class="u-set-v">{t("settingsInline.harnesses.notConnected")}</span>} chevron onClick={() => go()()} />
                     </li>
                   </ul>
                 </Sec>
               )}
             </Show>
-            <Sec title="API providers" id={id} class="u-set-sec">
-              <ul class="u-list acx-rows" aria-label="API providers">
+            <Sec title={t("settings.auth.apiProviders")} id={id} class="u-set-sec">
+              <ul class="u-list acx-rows" aria-label={t("settings.auth.apiProviders")}>
                 <For each={presetsFor(apiPresets(), props.harness?.id)}>
                   {(p) => (
                     <li class="acx-preset" data-preset={p.preset}>
-                      <LRow name={presetName(p)} second={bareAddress(p.wires[0]?.base_url) || "Any base URL"} chevron onClick={() => setPreset(p)} />
+                      <LRow name={presetName(p)} second={bareAddress(p.wires[0]?.base_url) || t("settings.auth.anyBaseUrl")} chevron onClick={() => setPreset(p)} />
                     </li>
                   )}
                 </For>
               </ul>
               <div class="u-set-foot">
-                <Btn onClick={props.done}>Cancel</Btn>
+                <Btn onClick={props.done}>{t("settingsInline.form.cancel")}</Btn>
               </div>
             </Sec>
           </>
@@ -1128,7 +1134,7 @@ export function UsageWindows(props: { account: Row }): JSX.Element {
     <For each={windows()}>
       {(w) => {
         const scope = () => scopeShown(w);
-        const second = () => [w.resets_at ? `Resets in ${until(Number(w.resets_at), now())}` : "", scope(), str(w.error) ? "Not current" : ""].filter(Boolean).join(", ");
+        const second = () => [w.resets_at ? t("settings.auth.resets", { until: until(Number(w.resets_at), now()) }) : "", scope(), str(w.error) ? t("settings.auth.notCurrent") : ""].filter(Boolean).join(factComma());
         const title = () => [scope() ? scopeOf(w) : "", str(w.error)].filter(Boolean).join("\n");
         const named = () => windowName(str(w.name));
         return (
@@ -1138,7 +1144,7 @@ export function UsageWindows(props: { account: Row }): JSX.Element {
               second={second() ? <span title={title() || undefined}>{second()}</span> : undefined}
               trail={
                 <span class="acx-meter">
-                  <span class="ub" role="meter" aria-label={`${named()} used`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct(w.used)}>
+                  <span class="ub" role="meter" aria-label={t("settings.auth.used", { named: named() })} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct(w.used)}>
                     <i style={{ width: `${pct(w.used)}%` }} />
                   </span>
                   <span class="u-set-v num">{pct(w.used)}%</span>
@@ -1161,20 +1167,20 @@ function CapsEditor(props: { account: string; model: CatalogEntry; label: string
   const now = props.model.caps ?? {};
   const [caps, setCaps] = createSignal<ModelCapsPatch>({ ...now });
   const [context, setContext] = createSignal(contextTyped(now.context_window));
-  const { why, busy, act, setWhy } = useAct("Not changed", (r) => plainWords(r, ""));
+  const { why, busy, act, setWhy } = useAct(() => t("settingsInline.form.notChanged"), (r) => plainWords(r, ""));
   const id = uid("ce");
   // Closed while its save was on its way (another model's editor opened), its answer closes nothing.
   let here = true;
   onCleanup(() => (here = false));
   const save = async () => {
     const patch = capsEdit(now, caps(), context());
-    if (patch === null) return void setWhy("Write the context window as tokens, like 200K");
+    if (patch === null) return void setWhy(t("settings.auth.writeContextWindowTokensLike"));
     if (Object.keys(patch).length && !(await act("account.set_model", { account: props.account, model: props.model.name, caps: patch }))) return;
     void readAccounts();
     if (here) props.done();
   };
   return (
-    <Sheet class="acx-edit" label={`Capabilities of ${props.label}`} ok="Save" why={why()} busy={busy()} onSubmit={() => void save()} onCancel={props.done}>
+    <Sheet class="acx-edit" label={t("settings.auth.capabilities2", { label: props.label })} ok={t("settingsInline.settings.save")} why={why()} busy={busy()} onSubmit={() => void save()} onCancel={props.done}>
       <CapsFields id={id} caps={caps()} context={context()} onCaps={setCaps} onContext={setContext} />
     </Sheet>
   );
@@ -1196,8 +1202,8 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
   const shown = () => props.sub?.name ?? name();
   const api = () => !!props.account.api;
   const cat = createMemo(() => catalogOf(props.account));
-  const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
-  const look = useAct("Couldn't look", (r) => plainWords(r, ""));
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"), (r) => plainWords(r, ""));
+  const look = useAct(() => t("settings.auth.couldntLook"), (r) => plainWords(r, ""));
   const id = uid("mx");
   const [adding, setAdding] = createSignal("");
   /** The model whose removal is being asked about: removing asks first (section 7.12, Models: "Remove {model}?"). */
@@ -1206,7 +1212,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
     void act("account.remove_model", { account: name(), model: r.model }).then((ok) => {
       setRemoving(null);
       void readAccounts();
-      if (ok) toast(`${r.label} removed`);
+      if (ok) toast(t("settings.settings.removed", { label: r.label }));
     });
   const [modelId, setModelId] = createSignal("");
   const [display, setDisplay] = createSignal("");
@@ -1217,14 +1223,14 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
   // Its models can be asked for once it holds a credential (signed in, or a key pasted); until then the button waits,
   // and the line beside it says why, in place, so the list under it never moves.
   const ready = () => !!str(props.account.credential).trim() && props.account.state !== "sign_in";
-  const status = () => (look.busy() ? "Looking…" : look.why() || (ready() ? (found()?.words ?? "") : api() ? "Add its key to list its models" : "Sign in to list its models"));
+  const status = () => (look.busy() ? t("settings.auth.looking") : look.why() || (ready() ? (found()?.words ?? "") : api() ? t("settings.auth.addKeyListModels") : t("settings.auth.signListModels")));
   const add = async () => {
     const model = adding().trim();
     if (!model) return;
     const at = (modelId().trim() || model).trim();
-    if (/\s/.test(at)) return void setAddWhy(modelId().trim() ? "IDs have no spaces" : "Add its ID at the provider, with no spaces");
+    if (/\s/.test(at)) return void setAddWhy(modelId().trim() ? t("settings.auth.idsHaveNoSpaces") : t("settings.auth.addIdProviderNoSpaces"));
     const patch = capsPatchOf(caps(), context());
-    if (patch === null) return void setAddWhy("Write the context window as tokens, like 200K");
+    if (patch === null) return void setAddWhy(t("settings.auth.writeContextWindowTokensLike"));
     setAddWhy("");
     const ok = await act("account.set_model", {
       account: name(),
@@ -1269,7 +1275,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
     const on = () => switches.on(m().name, m().enabled);
     const refused = () => (on() || switches.why(m().name) ? "" : refusedWords(m()));
     // On a provider's own page every model is one it lists: only what is not is said.
-    const from = () => (api() && sourceWords(m(), "", true) === LISTED ? "" : sourceWords(m(), fromWords(props.sub), api()));
+    const from = () => (api() && sourceWords(m(), "", true) === listedWord() ? "" : sourceWords(m(), fromWords(props.sub), api()));
     // Open to change, what its switches say is not said twice.
     const tags = () => (open() ? [] : capsTags(m(), hasFeature("multimodal_input_controls")));
     const says = () => !!refused() || !!switches.why(m().name);
@@ -1301,18 +1307,18 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
           trail={
             <span class="u-set-acts acx-mx">
               <Show when={edits()}>
-                <button type="button" id={`${editId}-b`} class="u-ib" data-tip="Capabilities" aria-label={`Capabilities of ${label()}`} aria-expanded={open() ? "true" : "false"} aria-controls={open() ? editId : undefined} onClick={() => setChanging(open() ? "" : m().name)}>
+                <button type="button" id={`${editId}-b`} class="u-ib" data-tip={t("settings.auth.capabilities")} aria-label={t("settings.auth.capabilities2", { label: label() })} aria-expanded={open() ? "true" : "false"} aria-controls={open() ? editId : undefined} onClick={() => setChanging(open() ? "" : m().name)}>
                   <Ic i="i-edit" class="u-ic" />
                 </button>
               </Show>
               <RowSwitch
                 checked={on()}
-                label={`${label()} on`}
+                label={t("settings.auth.on", { label: label() })}
                 describedBy={says() ? whyId : undefined}
                 onCheckedChange={(v: boolean) => switches.press(m().name, v)}
               />
               <Show when={addedByHand(m()) || api()} fallback={<span class="acx-nb" aria-hidden="true" />}>
-                <button type="button" class="u-ib" data-tip="Remove" aria-label={`Remove ${label()} from ${shown()}`} disabled={busy()} onClick={() => setRemoving({ model: m().name, label: label() })}>
+                <button type="button" class="u-ib" data-tip={t("settingsInline.settings.remove3")} aria-label={t("settings.auth.remove", { label: label(), shown: shown() })} disabled={busy()} onClick={() => setRemoving({ model: m().name, label: label() })}>
                   <Ic i="i-x" class="u-ic" />
                 </button>
               </Show>
@@ -1330,7 +1336,7 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
   return (
     <>
     <Show when={cat().models.length}>
-      <span class="u-set-note">{`${count()} of ${cat().models.length} on`}</span>
+      <span class="u-set-note">{t("settings.harnesses.modelsOn", { n: count(), n2: cat().models.length })}</span>
     </Show>
     <div class="acx-models" role="group" aria-labelledby={props.labelledBy}>
       <Show when={props.discovers}>
@@ -1339,20 +1345,20 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
             {status()}
           </span>
           <Btn class="acx-rf" disabled={look.busy() || !ready()} onClick={() => void look.act("account.discover_models", { account: name() }).then(() => readAccounts())}>
-            Refresh models
+            {t("settings.auth.refreshModels")}
           </Btn>
         </div>
       </Show>
       <Show when={cat().models.length > 8}>
         <div class="u-set-bar">
           <label class="u-set-find">
-            <span class="sr">Search models</span>
-            <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder="Search models" onInput={(e) => setQ(e.currentTarget.value)} />
+            <span class="sr">{t("settings.harnesses.searchModels")}</span>
+            <input class="u-input" type="search" autocorrect="off" spellcheck="false" value={q()} placeholder={t("settings.harnesses.searchModels")} onInput={(e) => setQ(e.currentTarget.value)} />
           </label>
         </div>
       </Show>
       <Show when={q().trim() && !listed().length}>
-        <p class="u-set-none" role="status">{`No model called ${q().trim()}`}</p>
+        <p class="u-set-none" role="status">{t("settings.harnesses.noModelCalled", { q: q().trim() })}</p>
       </Show>
       <ul class="u-list acx-rows acx-ml" aria-labelledby={props.labelledBy}>
         <For each={listed()} keyed={(m) => m.name}>
@@ -1371,25 +1377,25 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
           >
             <div class="acx-ar">
               <label class="acx-af">
-                <span class="sr">A model {shown()} serves</span>
-                <input class="u-input" type="text" placeholder="Add a model" autocorrect="off" spellcheck="false" value={adding()} onInput={(e) => (setAdding(e.currentTarget.value), setAddWhy(""))} />
+                <span class="sr">{t("settings.auth.modelServes", { shown: shown() })}</span>
+                <input class="u-input" type="text" placeholder={t("settings.auth.addModel")} autocorrect="off" spellcheck="false" value={adding()} onInput={(e) => (setAdding(e.currentTarget.value), setAddWhy(""))} />
               </label>
               <Btn type="submit" disabled={!adding().trim() || busy()}>
-                Add
+                {t("settingsInline.form.add")}
               </Btn>
             </div>
             <Show when={adding().trim()}>
               <details class="psx acx-more">
                 <summary>
                   <Ic i="i-chev" class="ic s" />
-                  ID and capabilities
+                  {t("settings.auth.idCapabilities")}
                 </summary>
                 <div class="psxb">
-                  <FormRow label="ID at the provider" id={`${id}-i`}>
+                  <FormRow label={t("settings.auth.idProvider")} id={`${id}-i`}>
                     <TextIn id={`${id}-i`} value={modelId()} onInput={setModelId} placeholder={adding().trim()} code />
                   </FormRow>
-                  <FormRow label="Display name" id={`${id}-d`}>
-                    <TextIn id={`${id}-d`} value={display()} onInput={setDisplay} placeholder="Optional" />
+                  <FormRow label={t("settings.auth.displayName")} id={`${id}-d`}>
+                    <TextIn id={`${id}-d`} value={display()} onInput={setDisplay} placeholder={t("settings.places.optional")} />
                   </FormRow>
                   <CapsFields id={`${id}-c`} caps={caps()} context={context()} onCaps={setCaps} onContext={setContext} />
                 </div>
@@ -1405,9 +1411,9 @@ export function ModelsPanel(props: { account: Row; sub: Sub | undefined; discove
       </Show>
       <Confirm
         open={!!removing()}
-        title={`Remove ${removing()?.label ?? ""}?`}
-        lead="It goes from every harness that has it on."
-        ok="Remove"
+        title={t("settings.settings.remove2", { label: removing()?.label ?? "" })}
+        lead={t("settings.auth.goesEveryHarnessHas")}
+        ok={t("settingsInline.settings.remove3")}
         strong
         busy={busy()}
         why={removing() ? why() : ""}
@@ -1427,15 +1433,15 @@ function ApiEditSheet(props: { account: Row; done: () => void }): JSX.Element {
   const [label, setLabel] = createSignal(providerLabel(props.account) === name && str(api.label) !== name ? "" : str(api.label));
   const saved = (api.harnesses as string[] | undefined) ?? [];
   const [harnesses, setHarnesses] = createSignal<string[]>([...saved]);
-  const { why, busy, act } = useAct("Not saved", (r) => providerRefusal({ rejected: undefined, reason: r }).words);
+  const { why, busy, act } = useAct(() => t("settingsInline.settings.notSaved"), (r) => providerRefusal({ rejected: undefined, reason: r }).words);
   const id = uid("ax");
   const options = () => scopedHarnesses(props.account, [...new Set([...SCOPE_HARNESSES.filter((h) => speaks(h, api.wire)), ...saved])]).map((h) => ({ value: h, name: harnessName(h) }));
   const save = async () => {
     if (await act("api_provider.update", { name, label: label().trim(), harnesses: scopedHarnesses(props.account, harnesses()), verify: false })) (readAccounts(), props.done());
   };
   return (
-    <Sheet label={`Change ${name}`} ok="Save" why={why()} busy={busy()} onSubmit={() => void save()} onCancel={props.done}>
-      <FormRow label="Label" id={`${id}-l`}>
+    <Sheet label={t("settings.auth.change", { name })} ok={t("settingsInline.settings.save")} why={why()} busy={busy()} onSubmit={() => void save()} onCancel={props.done}>
+      <FormRow label={t("settings.settings.label")} id={`${id}-l`}>
         <TextIn id={`${id}-l`} value={label()} onInput={setLabel} placeholder={providerLabel(props.account)} />
       </FormRow>
       <DefaultFor id={`${id}-h`} options={options()} value={harnesses()} onChange={setHarnesses} />
@@ -1458,17 +1464,17 @@ function RotateKeySheet(props: { account: Row; done: () => void }): JSX.Element 
       if (a.ok) return void (setKey(""), readAccounts(), props.done());
       const r = providerRefusal(a as { rejected?: { why?: unknown; field?: unknown; retry_later?: unknown }; reason?: unknown });
       // Checked with a model it has on, and named on its page: this sheet has no field for one.
-      setWhy(r.field === "models" ? (r.words === WANTS_MODEL ? "This provider doesn't list its models. Add one under Models first." : "The provider didn't take the model this key was checked with") : r.words);
+      setWhy(r.field === "models" ? (r.words === wantsModel() ? t("settings.auth.addModelFirst") : t("settings.auth.checkedModelRefused")) : r.words);
     } catch {
-      setWhy("Couldn't reach your hub. Try again.");
+      setWhy(t("settingsInline.settings.couldntReachHubTryAgain"));
     } finally {
       setBusy(false);
     }
   };
   return (
-    <Sheet label={`New key for ${name}`} ok="Save key" why={why()} busy={busy()} can={!!key().trim()} onSubmit={() => void save()} onCancel={props.done}>
-      <FormRow label="API key" id={`${id}-k`}>
-        <TextIn id={`${id}-k`} type="password" value={key()} onInput={(v) => (setKey(v), setWhy(""))} placeholder="Paste the new key" code required />
+    <Sheet label={t("settings.auth.newKey", { name })} ok={t("settings.auth.saveKey")} why={why()} busy={busy()} can={!!key().trim()} onSubmit={() => void save()} onCancel={props.done}>
+      <FormRow label={t("settings.sandboxes.apiKey")} id={`${id}-k`}>
+        <TextIn id={`${id}-k`} type="password" value={key()} onInput={(v) => (setKey(v), setWhy(""))} placeholder={t("settings.auth.pasteNewKey")} code required />
       </FormRow>
     </Sheet>
   );
@@ -1512,7 +1518,7 @@ export function closeModels(opts?: { replace?: boolean }): void {
   else closeDetail();
 }
 
-export const SIGN_IN_AGAIN = "Sign in again so the hub can use this account";
+export const SIGN_IN_AGAIN = () => t("settings.auth.signAgainSoHubCan");
 
 /** How long Copy says Copied once a device code is on the clipboard. */
 export const COPIED_MS = 1500;
@@ -1539,22 +1545,22 @@ export function usedByWords(account: Row, of: { roles: Row[]; workspace: Row | u
     const fallbacks = (r.fallbacks as Row[] | undefined) ?? [];
     if (!names(r.model, models) && !fallbacks.some((f) => names(f, models))) continue;
     const scope = (r.scope ?? {}) as Row;
-    const role = str(r.name) || "A role";
-    out.push(scope.kind === "project" && str(scope.project) ? `${role} in ${of.project(str(scope.project))}` : role);
+    const role = str(r.name) || t("settings.auth.role");
+    out.push(scope.kind === "project" && str(scope.project) ? t("settings.auth.in", { role, project: of.project(str(scope.project)) }) : role);
   }
   const ws = of.workspace;
-  if (ws && names(ws.assistant_model ?? ws.default_model, models)) out.push("Assistant");
-  if (ws && names(ws.default_model, models)) out.push("Home threads");
+  if (ws && names(ws.assistant_model ?? ws.default_model, models)) out.push(t("settings.auth.assistant"));
+  if (ws && names(ws.default_model, models)) out.push(t("settings.auth.homeThreads"));
   const cleanup = (of.dictation?.cleanup ?? {}) as Row;
-  if (cleanup.enabled && names(cleanup.model, models)) out.push("Dictation");
+  if (cleanup.enabled && names(cleanup.model, models)) out.push(t("settings.auth.dictation"));
   return [...new Set(out)];
 }
 
 /** What uses an account, short: two names at most, then how many more (all of them in its title). */
 export function usedShort(used: string[]): string {
-  if (!used.length) return "Nothing yet";
-  if (used.length <= 2) return used.join(" and ");
-  return `${used.slice(0, 2).join(", ")} and ${used.length - 2} more`;
+  if (!used.length) return t("settings.auth.nothingYet");
+  if (used.length <= 2) return andNames(used);
+  return t("settings.auth.more", { used: used.slice(0, 2).join(nameComma()), n: used.length - 2 });
 }
 
 /** Which projects may use an account, in plain words, as its reach says (no mid-dots, no ids). */
@@ -1562,12 +1568,12 @@ export function projectsWords(row: Row, name: { project: (id: string) => string;
   const reach = reachOf(row);
   const p = reach.projects;
   const parts: string[] = [];
-  if (p.kind === "all") parts.push(reach.except?.length ? `All projects but ${reach.except.map(name.project).join(", ")}` : "All projects");
-  if (p.kind === "only") parts.push(p.projects.length ? p.projects.map(name.project).join(", ") : "No project");
-  if (p.kind === "compartments") parts.push(p.compartments.map(name.compartment).join(", "));
-  if (p.kind === "none") parts.push("No project");
-  if (reach.threads.kind === "none" && p.kind === "none") return "Nothing";
-  return parts.join(", ");
+  if (p.kind === "all") parts.push(reach.except?.length ? t("settings.auth.allProjectsBut", { except: reach.except.map(name.project).join(nameComma()) }) : t("settingsInline.projectPage.allProjects"));
+  if (p.kind === "only") parts.push(p.projects.length ? p.projects.map(name.project).join(nameComma()) : t("settings.auth.noProject"));
+  if (p.kind === "compartments") parts.push(p.compartments.map(name.compartment).join(nameComma()));
+  if (p.kind === "none") parts.push(t("settings.auth.noProject"));
+  if (reach.threads.kind === "none" && p.kind === "none") return t("settingsInline.auth.nothing");
+  return parts.join(factComma());
 }
 
 
@@ -1626,9 +1632,9 @@ export function AccountPanel(props: {
   const [starting, setStarting] = createSignal({ busy: false, why: "" });
   const [tried, setTried] = createSignal(false);
   const [asking, setAsking] = createSignal(false);
-  const add = useAct("Not signed in", (r) => plainWords(r, ""));
-  const { why, busy, act } = useAct("Not signed out", (r) => plainWords(r, ""));
-  const onOff = useAct("Not changed", (r) => plainWords(r, ""));
+  const add = useAct(() => t("settingsInline.harnesses.notSigned"), (r) => plainWords(r, ""));
+  const { why, busy, act } = useAct(() => t("settings.auth.notSignedOut"), (r) => plainWords(r, ""));
+  const onOff = useAct(() => t("settingsInline.form.notChanged"), (r) => plainWords(r, ""));
   const switchTo = (on: boolean) => {
     const a = account();
     if (!a) return;
@@ -1694,7 +1700,7 @@ export function AccountPanel(props: {
   };
   // A first sign-in that never finished: removed at once, nothing to ask (no sign-in, models or resets go with it).
   // Removed only while it is still at this revision: never one whose sign-in just finished at the provider or elsewhere.
-  const rm = useAct("Couldn't remove sign-in", (r) => plainWords(r, ""));
+  const rm = useAct(() => t("settings.auth.couldntRemoveSign"), (r) => plainWords(r, ""));
   const removeFirst = async () => {
     const a = account();
     if (!a) return;
@@ -1732,26 +1738,26 @@ export function AccountPanel(props: {
   };
   const line = (): { line: string; bad?: boolean; act?: JSX.Element } => {
     const a = account();
-    if (starting().why) return { line: starting().why, bad: true, act: signInButton(a ? "Try again" : "Sign in", !a) };
-    if (!a) return { line: "Not signed in", act: signInButton("Sign in", true) };
+    if (starting().why) return { line: starting().why, bad: true, act: signInButton(a ? t("settingsInline.settings.tryAgain") : t("settingsInline.harnesses.sign2"), !a) };
+    if (!a) return { line: t("settingsInline.harnesses.notSigned"), act: signInButton(t("settingsInline.harnesses.sign2"), true) };
     // Leased from pill-router's grant broker: nothing to sign in to here.
-    if (isLeased(a)) return { line: a.state === "off" ? "Off" : LEASED_WORDS };
+    if (isLeased(a)) return { line: a.state === "off" ? t("settingsInline.advancedWords.off") : LEASED_WORDS() };
     const w = waiting();
     // Checking never traps it: a wedged or lapsed check can always be started over.
     if (w && w.state === "checking")
-      return Number(w.lapses_at ?? 0) > 0 && Number(w.lapses_at) <= now() ? { line: "The sign-in lapsed", bad: true, act: signInButton("Sign in") } : { line: "Signing in…", act: signInButton("Try again") };
+      return Number(w.lapses_at ?? 0) > 0 && Number(w.lapses_at) <= now() ? { line: t("settings.auth.signLapsed"), bad: true, act: signInButton(t("settingsInline.harnesses.sign2")) } : { line: t("settings.auth.signing"), act: signInButton(t("settingsInline.settings.tryAgain")) };
     // A device code is shown large under it: the row says what to do, never the code again.
     if (w && panelSays()) return { line: "" };
-    if (w) return { line: mode() === "device" ? (link()?.code ? "Finish signing in" : "Waiting for the code") : mode() === "paste" ? "Paste the token" : "Finish signing in" };
+    if (w) return { line: mode() === "device" ? (link()?.code ? t("settings.auth.finishSigning2") : t("settings.auth.waitingCode")) : mode() === "paste" ? t("settings.auth.pasteToken") : t("settings.auth.finishSigning2") };
     const r = result();
-    if (r?.state === "done") return { line: "Signed in" };
-    if (r) return { line: r.state === "lapsed" ? "The sign-in lapsed" : plainWords(r.cause, "The sign-in failed"), bad: true, act: signInButton(signedIn(a) ? "Try again" : "Sign in") };
+    if (r?.state === "done") return { line: t("settingsInline.devices.signed") };
+    if (r) return { line: r.state === "lapsed" ? t("settings.auth.signLapsed") : plainWords(r.cause, t("settings.auth.signFailed")), bad: true, act: signInButton(signedIn(a) ? t("settingsInline.settings.tryAgain") : t("settingsInline.harnesses.sign2")) };
     // Never signed in: not signed in, its cause where it has one, never "Sign in again".
-    if (!signedIn(a) && !hadSignIn(a)) return { line: plainWords(a.cause, "Not signed in"), bad: !!str(a.cause).trim(), act: signInButton("Sign in", !str(a.cause).trim()) };
-    if (!signedIn(a)) return { line: plainWords(a.cause, SIGN_IN_AGAIN), bad: true, act: signInButton("Sign in") };
-    if (a.state === "limited") return { line: a.until ? `Limited for ${until(Number(a.until), now())}` : "Limited" };
-    if (a.state === "off") return { line: "Off" };
-    return { line: "Signed in" };
+    if (!signedIn(a) && !hadSignIn(a)) return { line: plainWords(a.cause, t("settingsInline.harnesses.notSigned")), bad: !!str(a.cause).trim(), act: signInButton(t("settingsInline.harnesses.sign2"), !str(a.cause).trim()) };
+    if (!signedIn(a)) return { line: plainWords(a.cause, SIGN_IN_AGAIN()), bad: true, act: signInButton(t("settingsInline.harnesses.sign2")) };
+    if (a.state === "limited") return { line: a.until ? t("settings.auth.limited", { until: until(Number(a.until), now()) }) : t("settings.auth.limited2") };
+    if (a.state === "off") return { line: t("settingsInline.advancedWords.off") };
+    return { line: t("settingsInline.devices.signed") };
   };
   // Drawn as one button: a leased account is not signed in to here, so it keeps its row and its switch.
   const direct = () => !!props.direct && !(account() && isLeased(account()!));
@@ -1760,8 +1766,8 @@ export function AccountPanel(props: {
   // The button says that nothing is signed in; only what went wrong, or how it stands, is said over it.
   const said = () => {
     const l = line();
-    if (open() || (!account() && !l.bad) || l.line === "Not signed in") return "";
-    return l.line === "Signed in" && str(account()?.plan) ? `${l.line}, ${str(account()!.plan)}` : l.line;
+    if (open() || (!account() && !l.bad) || l.line === t("settingsInline.harnesses.notSigned")) return "";
+    return l.line === t("settingsInline.devices.signed") && str(account()?.plan) ? `${l.line}${factComma()}${str(account()!.plan)}` : l.line;
   };
   // The one thing to press now, held as what it is, so its button stays the same one while a press is on its way.
   const next = createMemo((): "" | "sign_in" | "again" => {
@@ -1770,8 +1776,8 @@ export function AccountPanel(props: {
     return !l.act ? "" : waiting()?.state === "checking" && !l.bad ? "again" : "sign_in";
   });
   const manage = (label: string) => (
-    <Btn class="acx-manage" aria-label={`Manage account: ${label}`} onClick={() => props.onManageAccount?.(name())}>
-      Manage account
+    <Btn class="acx-manage" aria-label={t("settings.auth.manageAccount", { label })} onClick={() => props.onManageAccount?.(name())}>
+      {t("settings.auth.manageAccount2")}
     </Btn>
   );
   // The sign-in is flat rows of the page it stands on (section 7.12, "A page is a ledger"): the provider over its plan,
@@ -1785,10 +1791,10 @@ export function AccountPanel(props: {
         </p>
         <Show when={next() === "sign_in"}>
           <Btn kind="pri" class="acx-go" aria-disabled={held()} onClick={() => void start()}>
-            {`Sign in with ${props.direct}`}
+            {t("settings.auth.sign", { direct: props.direct! })}
           </Btn>
         </Show>
-        <Show when={next() === "again"}>{signInButton("Try again")}</Show>
+        <Show when={next() === "again"}>{signInButton(t("settingsInline.settings.tryAgain"))}</Show>
       </Show>
       <Show when={!direct()}>
         <ul class="u-list acx-rows">
@@ -1822,7 +1828,7 @@ export function AccountPanel(props: {
             }
           />
           <Show when={account() && isLeased(account()!) ? account() : undefined}>
-            {(a) => <Fact name="On" trail={<RowSwitch checked={a().state !== "off"} label={`${props.label} on`} disabled={onOff.busy()} onCheckedChange={(on: boolean) => switchTo(on)} />} />}
+            {(a) => <Fact name={t("settings.places.on")} trail={<RowSwitch checked={a().state !== "off"} label={t("settings.auth.on", { label: props.label })} disabled={onOff.busy()} onCheckedChange={(on: boolean) => switchTo(on)} />} />}
           </Show>
         </ul>
       </Show>
@@ -1849,12 +1855,12 @@ export function AccountPanel(props: {
                 {/* Its models, usage and resets are the account's own page: one tap there, never a second list here. */}
                 <Show when={props.onManageAccount && !waiting() && signedIn(a())}>{manage(props.label)}</Show>
                 <Show when={!waiting() && signedIn(a())}>
-                  <Btn aria-label={`Sign in again: ${props.label}`} onClick={() => void start()}>
-                    Sign in again
+                  <Btn aria-label={t("settings.auth.signAgain", { label: props.label })} onClick={() => void start()}>
+                    {t("settingsInline.deviceConnections.signAgain")}
                   </Btn>
                 </Show>
                 <Btn aria-label={outWords().name} onClick={() => setAsking(true)}>
-                  Sign out
+                  {t("settingsInline.devices.signOut")}
                 </Btn>
               </div>
             </Show>
@@ -1862,8 +1868,8 @@ export function AccountPanel(props: {
             <Show when={!direct()}>
               <Show when={!isLeased(a()) && !hadSignIn(a()) && !waiting() && !starting().busy}>
                 <div class="u-set-foot acx-acts">
-                  <Btn aria-label={`Remove sign-in: ${props.label}`} disabled={rm.busy()} onClick={() => void removeFirst()}>
-                    Remove sign-in
+                  <Btn aria-label={t("settings.auth.removeSign", { label: props.label })} disabled={rm.busy()} onClick={() => void removeFirst()}>
+                    {t("settings.auth.removeSign2")}
                   </Btn>
                 </div>
                 <Why why={rm.why()} />
@@ -1873,7 +1879,7 @@ export function AccountPanel(props: {
               open={asking()}
               title={outWords().title}
               lead={outWords().lead}
-              ok="Sign out"
+              ok={t("settingsInline.devices.signOut")}
               strong
               busy={busy()}
               why={asking() ? why() : ""}
@@ -1884,7 +1890,7 @@ export function AccountPanel(props: {
                 <div class="stp-b hnpf">
                   <section class="stp-g">
                     <h2>
-                      Running threads <span class="num">{runningOn(name())}</span>
+                      {t("settings.updates.runningThreads")}{" "}<span class="num">{runningOn(name())}</span>
                     </h2>
                   </section>
                 </div>
@@ -1902,9 +1908,9 @@ export function AccountPanel(props: {
 
 /** How an API provider stands, for its row and its page: off, or a failed connection test. */
 export function providerLine(a: Row): { line: string; bad: boolean } {
-  if (a.state === "off") return { line: "Off", bad: false };
-  const t = testedWords(((a.api ?? {}) as Row).tested as Parameters<typeof testedWords>[0], now());
-  return t?.bad ? { line: t.words, bad: true } : { line: "", bad: false };
+  if (a.state === "off") return { line: t("settingsInline.advancedWords.off"), bad: false };
+  const one = testedWords(((a.api ?? {}) as Row).tested as Parameters<typeof testedWords>[0], now());
+  return one?.bad ? { line: one.words, bad: true } : { line: "", bad: false };
 }
 
 /**
@@ -1925,8 +1931,8 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
   /** Turning it off asks first (section 7.12, Models: "Turn off {provider}?"), with what runs on it. */
   const [turningOff, setTurningOff] = createSignal(false);
   const turnOff = () => void act("account.turn_off", { account: name }).then(() => setTurningOff(false));
-  const { why, busy, act } = useAct("Not changed", (r) => plainWords(r, ""));
-  const test = useAct("Not tested", (r) => plainWords(r, ""));
+  const { why, busy, act } = useAct(() => t("settingsInline.form.notChanged"), (r) => plainWords(r, ""));
+  const test = useAct(() => t("settingsInline.auth.notTested"), (r) => plainWords(r, ""));
   const used = createMemo(() => usedByWords(a(), { roles: roles(), workspace: m.workspace(), dictation: dictation(), project: reachNames.project }));
   const tested = () => testedWords(api().tested as Parameters<typeof testedWords>[0], now());
   const remove = async () => {
@@ -1959,55 +1965,55 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
           )
         }
       >
-        <Sec title="Provider" id={ids.p} class="u-set-sec acx-prov">
+        <Sec title={t("settingsInline.places.provider")} id={ids.p} class="u-set-sec acx-prov">
           <div class="u-set-head-act u-set-acts">
-            <Btn aria-label={`Change ${name}`} onClick={() => setPanel("edit")}>
-              Edit
+            <Btn aria-label={t("settings.auth.change", { name })} onClick={() => setPanel("edit")}>
+              {t("settings.auth.edit")}
             </Btn>
             <Show when={!inModelsArea()}>
-              <Btn aria-label={`Change projects for ${name}`} onClick={() => setPanel("reach")}>
-                Change projects
+              <Btn aria-label={t("settings.auth.changeProjects", { name })} onClick={() => setPanel("reach")}>
+                {t("settings.auth.changeProjects2")}
               </Btn>
             </Show>
-            <Btn aria-label={`New key for ${name}`} onClick={() => setPanel("rotate")}>
-              Change key
+            <Btn aria-label={t("settings.auth.newKey", { name })} onClick={() => setPanel("rotate")}>
+              {t("settings.auth.changeKey")}
             </Btn>
           </div>
           <ul class="u-list acx-rows" aria-labelledby={ids.p}>
             {/* How it stands, said once: not while On says it is off, nor when Connection says the same failure. */}
             <Show when={line().line && a().state !== "off" && !(tested()?.bad && line().line === tested()?.words)}>
-              <Fact name="State" value={line().line} fault={line().bad} />
+              <Fact name={t("settings.updates.state")} value={line().line} fault={line().bad} />
             </Show>
             <Show when={label()}>
-              <Fact name="Label" value={label()} />
+              <Fact name={t("settings.settings.label")} value={label()} />
             </Show>
-            <Fact name="Base URL" value={str(a().address)} code title={str(a().address)} />
-            <Fact name="Format" value={WIRES.find((w) => w.value === api().wire)?.name ?? ""} />
-            <Fact class="acx-wrap" name="Harnesses" value={props.harnesses.length ? props.harnesses.join(", ") : "None"} title={props.harnesses.join(", ") || undefined} />
+            <Fact name={t("settings.auth.baseUrl")} value={str(a().address)} code title={str(a().address)} />
+            <Fact name={t("settings.auth.format")} value={WIRES.find((w) => w.value === api().wire)?.name ?? ""} />
+            <Fact class="acx-wrap" name={t("settings.harnesses.harnesses2")} value={props.harnesses.length ? props.harnesses.join(nameComma()) : t("settingsInline.projectPage.none")} title={props.harnesses.join(nameComma()) || undefined} />
             <Show when={!alike()}>
-              <Fact class="acx-wrap" name="Default for" value={starts().join(", ") || "None"} title={starts().join(", ") || undefined} />
+              <Fact class="acx-wrap" name={t("settings.auth.defaultFor")} value={starts().join(nameComma()) || t("settingsInline.projectPage.none")} title={starts().join(nameComma()) || undefined} />
             </Show>
             <Fact
               class="acx-conn"
-              name="Connection"
+              name={t("settingsInline.devices.connection")}
               trail={
                 <span class="u-set-acts">
                   <span class={tested()?.bad ? "u-set-v fault" : "u-set-v"} role="status" aria-live="polite">
-                    {test.busy() ? "Testing…" : (tested()?.words ?? "Not tested yet")}
+                    {test.busy() ? t("settings.auth.testing") : (tested()?.words ?? t("settings.auth.notTestedYet"))}
                   </span>
                   <Btn disabled={test.busy()} onClick={() => void test.act("api_provider.test", { name }).then(() => readAccounts())}>
-                    Test connection
+                    {t("settingsInline.auth.testConnection")}
                   </Btn>
                 </span>
               }
             />
-            <Fact class="acx-used" name="Used by" value={usedShort(used())} title={used().length > 2 ? used().join(", ") : undefined} />
+            <Fact class="acx-used" name={t("settingsInline.detailParts.used")} value={usedShort(used())} title={used().length > 2 ? used().join(nameComma()) : undefined} />
             <Show when={!inModelsArea()}>
-              <Fact name="Projects" value={projectsWords(a(), reachNames)} />
+              <Fact name={t("settingsInline.settings.projects")} value={projectsWords(a(), reachNames)} />
             </Show>
             <Fact
-              name="On"
-              trail={<RowSwitch checked={a().state !== "off"} label={`${name} on`} onCheckedChange={(on: boolean) => (on ? void act("account.turn_on", { account: name }) : setTurningOff(true))} />}
+              name={t("settings.places.on")}
+              trail={<RowSwitch checked={a().state !== "off"} label={t("settings.auth.on", { label: name })} onCheckedChange={(on: boolean) => (on ? void act("account.turn_on", { account: name }) : setTurningOff(true))} />}
             />
           </ul>
           <Why why={test.why()} />
@@ -2015,7 +2021,7 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
             <Why why={why()} />
           </Show>
         </Sec>
-        <Sec title="Models" id={ids.m} class="u-set-sec acx-models-sec">
+        <Sec title={t("settings.harnesses.models2")} id={ids.m} class="u-set-sec acx-models-sec">
           <ModelsPanel account={a()} sub={undefined} discovers labelledBy={ids.m} />
         </Sec>
         <Show when={inModelsArea()}>
@@ -2023,15 +2029,15 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
         </Show>
         <div class="u-set-danger acx-danger">
           <Btn kind="danger" disabled={busy()} onClick={() => setAsking(true)}>
-            {`Remove ${name}`}
+            {t("settingsInline.form.remove", { name })}
           </Btn>
         </div>
       </Show>
       <Confirm
         open={turningOff()}
-        title={`Turn off ${name}?`}
-        lead={props.harnesses.length ? "The harnesses on it stop running until it is on again or you choose another provider." : "Nothing runs on it until it is on again."}
-        ok="Turn off"
+        title={t("settings.places.turnOff", { name })}
+        lead={props.harnesses.length ? t("settings.auth.harnessesStopRunningUntilAgain") : t("settings.auth.nothingRunsUntilAgain")}
+        ok={t("settings.places.turnOff2")}
         strong
         busy={busy()}
         why={turningOff() ? why() : ""}
@@ -2042,7 +2048,7 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
           <div class="stp-b hnpf">
             <Show when={props.harnesses.length}>
               <section class="stp-g">
-                <h2>Harnesses on it</h2>
+                <h2>{t("settings.auth.harnesses")}</h2>
                 <ul>
                   <For each={props.harnesses}>{(h) => <li>{h}</li>}</For>
                 </ul>
@@ -2051,7 +2057,7 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
             <Show when={running()}>
               <section class="stp-g">
                 <h2>
-                  Running threads <span class="num">{running()}</span>
+                  {t("settings.updates.runningThreads")}{" "}<span class="num">{running()}</span>
                 </h2>
               </section>
             </Show>
@@ -2060,9 +2066,9 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
       </Confirm>
       <Confirm
         open={asking()}
-        title={`Remove ${name}?`}
-        lead={props.harnesses.length ? "The harnesses on it stop running until you choose another provider for them." : "Its key is deleted from the hub."}
-        ok="Remove"
+        title={t("settingsInline.detailParts.remove", { name })}
+        lead={props.harnesses.length ? t("settings.auth.harnessesStopRunningUntilChoose") : t("settings.auth.keyDeletedHub")}
+        ok={t("settingsInline.settings.remove3")}
         strong
         busy={busy()}
         why={asking() ? why() : ""}
@@ -2073,7 +2079,7 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
           <div class="stp-b hnpf">
             <Show when={props.harnesses.length}>
               <section class="stp-g">
-                <h2>Harnesses on it</h2>
+                <h2>{t("settings.auth.harnesses")}</h2>
                 <ul>
                   <For each={props.harnesses}>{(h) => <li>{h}</li>}</For>
                 </ul>
@@ -2082,7 +2088,7 @@ export function ProviderPage(props: { name: string; accounts: Row[]; harnesses: 
             <Show when={running()}>
               <section class="stp-g">
                 <h2>
-                  Running threads <span class="num">{running()}</span>
+                  {t("settings.updates.runningThreads")}{" "}<span class="num">{running()}</span>
                 </h2>
               </section>
             </Show>
@@ -2123,19 +2129,19 @@ export function ApiPicker(props: { harness: string; label: string; options: Row[
   // Flat rows of the page it stands on: the provider picked (a pill at the row's end) and how it answered last, then
   // the way to add another under them.
   return (
-    <div class="acx-panel hx-api" role="group" aria-label={`API provider for ${props.label}`}>
-      <Show when={props.options.length} fallback={<p class="u-set-none">No API provider yet</p>}>
+    <div class="acx-panel hx-api" role="group" aria-label={t("settings.auth.apiProvider", { label: props.label })}>
+      <Show when={props.options.length} fallback={<p class="u-set-none">{t("settings.auth.noApiProviderYet")}</p>}>
         <ul class="u-list acx-rows">
           <Fact
             class="u-set-choice"
-            name="Provider"
+            name={t("settingsInline.places.provider")}
             second={chosen() ? whereSays(chosen()!) : undefined}
             trail={
               <Select
                 class="hx-sel"
-                aria-label={`API provider for ${props.label}`}
+                aria-label={t("settings.auth.apiProvider", { label: props.label })}
                 value={listed() ? value() : ""}
-                placeholder={!listed() ? "Choose a provider" : undefined}
+                placeholder={!listed() ? t("settings.auth.chooseProvider") : undefined}
                 disabled={!!asked()}
                 options={props.options.map((o) => ({ value: str(o.name), name: labels().get(str(o.name)) ?? str(o.name) }))}
                 onChange={(v) => void pick(v)}
@@ -2145,11 +2151,11 @@ export function ApiPicker(props: { harness: string; label: string; options: Row[
           {/* Not while the provider is off: its last check is stale. Whoever draws the picker says how it stands above it:
               the harness's page in Settings (its off cue and Open provider settings) and the guide's Harnesses step
               (its own off cue), as pill-router's panel hides its Connection while off. */}
-          <Show when={chosen()?.state !== "off" && chosen() && tested()}>{(t) => <Fact name="Connection" value={t().words} fault={t().bad} />}</Show>
+          <Show when={chosen()?.state !== "off" && chosen() && tested()}>{(one) => <Fact name={t("settingsInline.devices.connection")} value={one().words} fault={one().bad} />}</Show>
         </ul>
       </Show>
       <div class="u-set-foot">
-        <Btn onClick={props.onAdd}>Add provider</Btn>
+        <Btn onClick={props.onAdd}>{t("settings.harnesses.addProvider")}</Btn>
       </div>
     </div>
   );

@@ -10,6 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const C = await load("settings/channelPlugins", { "../ui": 'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v));' });
 const PLUGINS = resolve(dirname(fileURLToPath(import.meta.url)), "../../../plugins");
@@ -207,7 +208,7 @@ test("the plan features every built-in iMessage plugin reports, in words", () =>
 
 // `siteName` sits in a page module (DetailParts.tsx): its few lines are taken out of the source and compiled alone.
 const siteName = await (async () => {
-  const src = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/settings/DetailParts.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/settings/DetailParts.tsx"), "utf8"));
   const from = src.indexOf("const SITE_SERVICES");
   const to = src.indexOf("\n};\n", src.indexOf("export const siteName", from)) + 4;
   assert.ok(from >= 0 && to > from, "siteName is found in DetailParts.tsx");
@@ -255,7 +256,7 @@ test("M4 (#14434): one built-in predicate for a channel's removal and the plugin
     assert.equal(C.shipsWithPill(entry, row), ships, JSON.stringify([entry, row?.id]));
     assert.equal(C.attachedByHand(entry, row), (!!entry || !!row) && !ships, JSON.stringify([entry, row?.id]));
   }
-  const lines = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/assistant/Lines.tsx"), "utf8");
+  const lines = asEnglish(readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), "../src/assistant/Lines.tsx"), "utf8"));
   assert.match(lines, /const byHand = attachedByHand\(entry\(\), pluginRow\(\)\);/, "a channel's removal");
   assert.match(lines, /const bundled = \(\) => shipsWithPill\(entry\(\), row\(\)\);/, "the plugin page");
   assert.doesNotMatch(lines, /!entry\(\)!\.builtIn|entry\(\)\?\.builtIn \|\|/, "no second predicate of its own");

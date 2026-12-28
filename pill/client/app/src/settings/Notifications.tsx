@@ -57,16 +57,21 @@ import {
 } from "./notificationsModel";
 import type { BadgeSource, Override, Preset, Prefs, Preview, Quiet, Sound } from "./notificationsModel";
 import "../design/notifications.css";
+import { notFound } from "./shared";
+import { said } from "./findWords";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** Sends a command and says how it went: `true`, or the hub's refusal in plain words. */
 async function wrote(name: string, args: Record<string, unknown>): Promise<Wrote> {
   try {
     const a = await send(name, args).answer;
     if (a.ok) return true;
-    if (a.rejected?.why === "expect") return "Changed elsewhere. Try again.";
-    return plainWords(str((a as { reason?: unknown }).reason), "Not saved") || "Not saved";
+    if (a.rejected?.why === "expect") return t("settingsInline.settings.changedElsewhereTryAgain");
+    return plainWords(str((a as { reason?: unknown }).reason), t("settingsInline.settings.notSaved")) || t("settingsInline.settings.notSaved");
   } catch {
-    return "Couldn't reach your hub. Try again.";
+    return t("settingsInline.settings.couldntReachHubTryAgain");
   }
 }
 const setPrefs = (patch: Record<string, unknown>) => wrote("member.set_notification_prefs", patch);
@@ -109,11 +114,11 @@ function lookNow() {
 
 /** The bar's name for a page of the area: Notifications, a device's name, a project's name, or Not found. */
 export function notificationsTitle(path: string[]): string {
-  if (!path.length) return "Notifications";
-  if (path.length !== 2) return "Not found";
-  if (path[0] === "devices") return str(ownDevices(lookNow().devices).find((d) => d.id === path[1])?.name) || "Not found";
-  if (path[0] === "projects") return str(lookNow().projects.find((p) => p.id === path[1] && p.state !== "archived")?.name) || "Not found";
-  return "Not found";
+  if (!path.length) return t("settings.updates.notifications");
+  if (path.length !== 2) return notFound();
+  if (path[0] === "devices") return str(ownDevices(lookNow().devices).find((d) => d.id === path[1])?.name) || notFound();
+  if (path[0] === "projects") return str(lookNow().projects.find((p) => p.id === path[1] && p.state !== "archived")?.name) || notFound();
+  return notFound();
 }
 
 /** What Notifications says on the list of areas: Off, Paused, Quiet hours or On. */
@@ -142,7 +147,7 @@ export function NotificationsArea(props: { path: string[]; go: SettingsGo }): JS
       {(k) =>
         k === "none" ? (
           <LPage>
-            <LEmpty text="This page isn't here." action={{ label: "Open Notifications", onPress: () => props.go("notifications", []) }} />
+            <LEmpty text={t("settings.notifications.pageIsntHere")} action={{ label: t("settings.notifications.openNotifications"), onPress: () => props.go("notifications", []) }} />
           </LPage>
         ) : props.path[0] === "devices" ? (
           <DevicePage id={props.path[1]!} go={props.go} />
@@ -156,10 +161,10 @@ export function NotificationsArea(props: { path: string[]; go: SettingsGo }): JS
 
 // ------------------------------------------------------------------ the page
 
-const TRI = [
-  { value: "default", name: "Default" },
-  { value: "on", name: "On" },
-  { value: "off", name: "Off" },
+const TRI = () => [
+  { value: "default", name: t("settings.sandboxes.default3") },
+  { value: "on", name: t("settings.places.on") },
+  { value: "off", name: t("settingsInline.advancedWords.off") },
 ];
 
 /** This device's OS permission, asked again on demand. */
@@ -191,32 +196,32 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
     setTesting(true);
     const w = await wrote("notifications.test", {});
     setTesting(false);
-    if (w === true) toast("Test sent to your devices");
-    else toast({ text: typeof w === "string" ? w : "Not sent", tone: "fault" });
+    if (w === true) toast(t("settings.notifications.testSentDevices"));
+    else toast({ text: typeof w === "string" ? w : t("settings.notifications.notSent"), tone: "fault" });
   };
   const quiet = () => prefs().quiet;
   const setQuiet = (change: Partial<Quiet>) => {
     const patch = quietPatch({ ...quiet(), ...change });
-    return patch ? setPrefs(patch) : "Start and end can't be the same time.";
+    return patch ? setPrefs(patch) : t("settings.updates.startEndCantSameTime");
   };
-  const projectSays = (p: Row) => (projectCanNotify(p) ? overrideSays(prefs().projects[str(p.id)]) : "Off");
+  const projectSays = (p: Row) => (projectCanNotify(p) ? overrideSays(prefs().projects[str(p.id)]) : t("settingsInline.advancedWords.off"));
   // Updates has a section of its own, with its in-app switch.
   const listed = () => categoriesFor(assistant()).filter((c) => c.key !== UPDATES);
   return (
     <LPage>
-      <LSection name="Delivery">
+      <LSection find="Delivery" name={t("settings.notifications.delivery")}>
         <LRows>
-          <LSwitch name="Allow notifications" line="On every device you're signed in on." checked={prefs().enabled} disabled={!me()} onChange={(on) => setPrefs({ enabled: on })} />
+          <LSwitch find="Allow notifications" name={t("settings.notifications.allowNotifications")} line={t("settings.notifications.everyDeviceYoureSigned")} checked={prefs().enabled} disabled={!me()} onChange={(on) => setPrefs({ enabled: on })} />
           <Show when={permission.state()}>
             {(st) => (
               <LRow
-                name="On this device"
-                line={st() === "denied" ? "Turn them on in your device's settings." : undefined}
+                find="On this device" name={t("settings.notifications.device")}
+                line={st() === "denied" ? t("settings.notifications.turnThemDevicesSettings") : undefined}
                 value={permissionWords(st())}
                 end={
                   st() === "prompt" ? (
                     <Btn class="nt-allow" onClick={() => void permission.ask()}>
-                      Allow
+                      {t("settingsInline.places.allow3")}
                     </Btn>
                   ) : undefined
                 }
@@ -224,8 +229,8 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
             )}
           </Show>
           <LSwitch
-            name="Quiet while you're active"
-            line="Other devices stay quiet while you use one."
+            find="Quiet while you're active" name={t("settings.notifications.quietWhileYoureActive")}
+            line={t("settings.notifications.otherDevicesStayQuietWhile")}
             checked={prefs().suppressElsewhere}
             disabled={!me() || !prefs().enabled}
             onChange={(on) => setPrefs({ suppress_when_focused_elsewhere: on })}
@@ -233,11 +238,11 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
         </LRows>
         <LActs>
           <Btn class="nt-test" disabled={testing() || !prefs().enabled} onClick={() => void test()}>
-            {testing() ? "Sending" : "Send a test"}
+            {testing() ? t("settings.notifications.sending") : t("settings.notifications.sendTest")}
           </Btn>
         </LActs>
       </LSection>
-      <LSection name="What notifies you">
+      <LSection find="What notifies you" name={t("settings.notifications.whatNotifies")}>
         <LRows>
           <For each={listed()}>
             {(c) => (
@@ -259,11 +264,11 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
         </LRows>
       </LSection>
       <Show when={updatesOffered()}>
-        <LSection name={PILL_UPDATES}>
+        <LSection find={PILL_UPDATES} name={said(PILL_UPDATES)}>
           <LRows>
-            <LSwitch name="In-app alerts" checked={prefs().updatesInApp} disabled={!me()} onChange={(on) => setPrefs({ updates_in_app: on })} />
+            <LSwitch find="In-app alerts" name={t("settings.notifications.appAlerts")} checked={prefs().updatesInApp} disabled={!me()} onChange={(on) => setPrefs({ updates_in_app: on })} />
             <LSwitch
-              name="Push notifications"
+              find="Push notifications" name={t("settings.notifications.pushNotifications")}
               checked={prefs().categories[UPDATES] === true}
               disabled={!me() || !prefs().enabled}
               onChange={(on) => setPrefs({ categories: { [UPDATES]: on } })}
@@ -271,30 +276,30 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
           </LRows>
         </LSection>
       </Show>
-      <LSection name="Badge and previews">
+      <LSection find="Badge and previews" name={t("settings.notifications.badgePreviews")}>
         <LRows>
-          <LChoice name="Badge count" value={prefs().badgeSource} options={badgeSources(assistant())} disabled={!me()} onChange={(v) => setPrefs({ badge_source: v as BadgeSource })} />
-          <LChoice seg name="Lock-screen previews" value={prefs().preview} options={PREVIEWS} disabled={!me() || !prefs().enabled} onChange={(v) => setPrefs({ preview_privacy: v as Preview })} />
+          <LChoice find="Badge count" name={t("settings.notifications.badgeCount")} value={prefs().badgeSource} options={badgeSources(assistant())} disabled={!me()} onChange={(v) => setPrefs({ badge_source: v as BadgeSource })} />
+          <LChoice seg find="Lock-screen previews" name={t("settings.notifications.lockScreenPreviews")} value={prefs().preview} options={PREVIEWS} disabled={!me() || !prefs().enabled} onChange={(v) => setPrefs({ preview_privacy: v as Preview })} />
         </LRows>
       </LSection>
-      <LSection name="Quiet hours">
+      <LSection find="Quiet hours" name={t("settings.notifications.quietHours")}>
         <LRows>
-          <LSwitch name="Quiet hours" line={quiet().timezone ? `In ${quiet().timezone.replace(/_/g, " ")}` : undefined} checked={quiet().enabled} disabled={!me() || !prefs().enabled} onChange={(on) => setQuiet({ enabled: on })} />
+          <LSwitch find="Quiet hours" name={t("settings.notifications.quietHours")} line={quiet().timezone ? t("settings.notifications.in", { timezone: quiet().timezone.replace(/_/g, " ") }) : undefined} checked={quiet().enabled} disabled={!me() || !prefs().enabled} onChange={(on) => setQuiet({ enabled: on })} />
           <Show when={quiet().enabled}>
-            <LChoice name="From" value={String(quiet().start)} options={minuteOptions(quiet().start)} disabled={!prefs().enabled} onChange={(v) => setQuiet({ start: Number(v) })} />
-            <LChoice name="Until" value={String(quiet().end)} options={minuteOptions(quiet().end)} disabled={!prefs().enabled} onChange={(v) => setQuiet({ end: Number(v) })} />
-            <LSwitch name="Let blocking asks through" checked={quiet().allowBlocking} disabled={!prefs().enabled} onChange={(on) => setQuiet({ allowBlocking: on })} />
+            <LChoice find="From" name={t("settings.updates.from")} value={String(quiet().start)} options={minuteOptions(quiet().start)} disabled={!prefs().enabled} onChange={(v) => setQuiet({ start: Number(v) })} />
+            <LChoice find="Until" name={t("settings.updates.until")} value={String(quiet().end)} options={minuteOptions(quiet().end)} disabled={!prefs().enabled} onChange={(v) => setQuiet({ end: Number(v) })} />
+            <LSwitch find="Let blocking asks through" name={t("settings.notifications.letBlockingAsksThrough")} checked={quiet().allowBlocking} disabled={!prefs().enabled} onChange={(on) => setQuiet({ allowBlocking: on })} />
             <LSwitch name={assistantThroughName(assistant())} checked={quiet().allowAssistant} disabled={!prefs().enabled} onChange={(on) => setQuiet({ allowAssistant: on })} />
           </Show>
         </LRows>
       </LSection>
-      <LSection name="Devices">
-        <Show when={shownDevices().length} fallback={<LEmpty text="No devices yet" />}>
+      <LSection find="Devices" name={t("settingsInline.devices.devices2")}>
+        <Show when={shownDevices().length} fallback={<LEmpty text={t("settings.devices.noDevicesYet")} />}>
           <LRows>
             <For each={shownDevices()} keyed={(d) => str(d.id)}>
               {(d) => (
                 <LRow
-                  name={str(d().name) || "Device"}
+                  find={str(d().name) || "Device"} name={str(d().name) || t("settings.devices.device2")}
                   line={deviceLineOf(d(), d().id === self(), now(), activityKept()) || undefined}
                   value={overrideSays(prefs().devices[str(d().id)], prefs().categories[UPDATES])}
                   detailKey={`notify-device:${str(d().id)}`}
@@ -305,8 +310,8 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
           </LRows>
         </Show>
       </LSection>
-      <LSection name="Projects">
-        <Show when={projects().length} fallback={<LEmpty text="No projects yet" />}>
+      <LSection find="Projects" name={t("settingsInline.settings.projects")}>
+        <Show when={projects().length} fallback={<LEmpty text={t("settings.notifications.noProjectsYet")} />}>
           <LRows>
             <For each={projects()}>
               {(p) => <LRow name={str(p.name)} value={projectSays(p)} detailKey={`notify-project:${str(p.id)}`} onOpen={() => props.go("notifications", ["projects", str(p.id)])} />}
@@ -322,12 +327,12 @@ function NotificationsPage(props: { go: SettingsGo }): JSX.Element {
 
 /** Lets a saved override go, saying so if the hub refuses. */
 const resetOverride = (field: "device_overrides" | "project_overrides", id: string) =>
-  void setPrefs({ [field]: { [id]: null } }).then((w) => w !== true && toast({ text: typeof w === "string" ? w : "Not saved", tone: "fault" }));
+  void setPrefs({ [field]: { [id]: null } }).then((w) => w !== true && toast({ text: typeof w === "string" ? w : t("settingsInline.settings.notSaved"), tone: "fault" }));
 
 /** "Default (On)": the three ways' first, saying what the member's own choice is, so they read plainly. */
-const tri = (inherit: boolean) => TRI.map((o) => (o.value === "default" ? { value: "default", name: inherit ? "Default (On)" : "Default (Off)" } : o));
+const tri = (inherit: boolean) => TRI().map((o) => (o.value === "default" ? { value: "default", name: inherit ? t("settings.notifications.default") : t("settings.notifications.defaultOff") } : o));
 /** A choice of a device's that may follow the member's: "Default (Inbox + Pill-E)", then each of its own. */
-const followOr = <T extends string>(list: ReadonlyArray<{ value: T; name: string }>, member: T) => [{ value: "default", name: `Default (${list.find((o) => o.value === member)?.name ?? ""})` }, ...list];
+const followOr = <T extends string>(list: ReadonlyArray<{ value: T; name: string }>, member: T) => [{ value: "default", name: t("settings.notifications.default2", { name: list.find((o) => o.value === member)?.name ?? "" }) }, ...list];
 
 /**
  * The choices one device or one project makes for itself: on or off, then each category (a project never Home's own
@@ -343,26 +348,26 @@ function Overrides(props: { field: "device_overrides" | "project_overrides"; id:
     <>
       <LSection name={props.what}>
         <LRows>
-          <LChoice name="Notifications" value={triOf(props.over?.enabled)} options={tri(props.prefs.enabled)} disabled={props.disabled} onChange={(v) => set(null, v)} />
+          <LChoice find="Notifications" name={t("settings.updates.notifications")} value={triOf(props.over?.enabled)} options={tri(props.prefs.enabled)} disabled={props.disabled} onChange={(v) => set(null, v)} />
           <Show when={device()}>
             <LChoice
-              name="Badge count"
+              find="Badge count" name={t("settings.notifications.badgeCount")}
               value={props.over?.badgeSource ?? "default"}
               options={followOr(badgeSources(props.assistant), props.prefs.badgeSource)}
               disabled={props.disabled}
               onChange={(v) => save(withDeviceChoice(props.over, "badgeSource", v === "default" ? undefined : (v as BadgeSource)))}
             />
             <LChoice
-              name="Lock-screen previews"
+              find="Lock-screen previews" name={t("settings.notifications.lockScreenPreviews")}
               value={props.over?.preview ?? "default"}
               options={followOr(PREVIEWS, props.prefs.preview)}
               disabled={props.disabled}
               onChange={(v) => save(withDeviceChoice(props.over, "preview", v === "default" ? undefined : (v as Preview)))}
             />
             <LChoice
-              name="Sound"
+              find="Sound" name={t("settings.notifications.sound")}
               value={props.over?.sound ?? "follow"}
-              options={[{ value: "follow", name: `Default (${SOUNDS.find((o) => o.value === props.prefs.sound)?.name ?? ""})` }, ...SOUNDS]}
+              options={[{ value: "follow", name: t("settings.notifications.default2", { name: SOUNDS.find((o) => o.value === props.prefs.sound)?.name ?? "" }) }, ...SOUNDS]}
               disabled={props.disabled}
               onChange={(v) => save(withDeviceChoice(props.over, "sound", v === "follow" ? undefined : (v as Sound)))}
             />
@@ -370,7 +375,7 @@ function Overrides(props: { field: "device_overrides" | "project_overrides"; id:
         </LRows>
       </LSection>
       <Show when={props.over?.enabled !== false}>
-        <LSection name="What notifies you">
+        <LSection find="What notifies you" name={t("settings.notifications.whatNotifies")}>
           <LRows>
             <For each={categories()}>
               {(c) => (
@@ -380,7 +385,7 @@ function Overrides(props: { field: "device_overrides" | "project_overrides"; id:
                     <LChoice
                       name={assistantSoundName(props.assistant)}
                       value={props.over?.sounds?.[ASSISTANT] ?? "follow"}
-                      options={[{ value: "follow", name: `Default (${SOUNDS.find((o) => o.value === (props.over?.sound ?? soundOf(props.prefs, ASSISTANT)))?.name ?? ""})` }, ...SOUNDS]}
+                      options={[{ value: "follow", name: t("settings.notifications.default2", { name: SOUNDS.find((o) => o.value === (props.over?.sound ?? soundOf(props.prefs, ASSISTANT)))?.name ?? "" }) }, ...SOUNDS]}
                       disabled={props.disabled}
                       onChange={(v) => save(withDeviceSound(props.over, ASSISTANT, v === "follow" ? undefined : (v as Sound)))}
                     />
@@ -394,7 +399,7 @@ function Overrides(props: { field: "device_overrides" | "project_overrides"; id:
       <Show when={overrideKept(props.over)}>
         <LActs>
           <Btn class="nt-reset" disabled={props.disabled} onClick={() => resetOverride(props.field, props.id)}>
-            Reset to default
+            {t("settings.notifications.resetDefault")}
           </Btn>
         </LActs>
       </Show>
@@ -416,10 +421,10 @@ function Presets(props: { id: string; over: Override | undefined; memberUpdates:
     setBusy(p);
     const w = await setPrefs(presetPatch(props.id, p, updatesOffered()));
     setBusy(null);
-    if (w !== true) toast({ text: typeof w === "string" ? w : "Not saved", tone: "fault" });
+    if (w !== true) toast({ text: typeof w === "string" ? w : t("settingsInline.settings.notSaved"), tone: "fault" });
   };
   return (
-    <LSection name="Preset" id={id} class="nt-presets">
+    <LSection find="Preset" name={t("settings.notifications.preset")} id={id} class="nt-presets">
       <LRows>
         <li>
           <div class="us-row nt-pre" role="group" aria-labelledby={id} aria-busy={busy() ? "true" : undefined}>
@@ -431,7 +436,7 @@ function Presets(props: { id: string; over: Override | undefined; memberUpdates:
               )}
             </For>
             <Show when={now() === null}>
-              <span class="u-chip nt-custom">Custom</span>
+              <span class="u-chip nt-custom">{t("settingsInline.settings.custom2")}</span>
             </Show>
           </div>
         </li>
@@ -454,29 +459,29 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
     setClearing(true);
     const w = await wrote("device.set_push_meta", { device: props.id, clear: true });
     setClearing(false);
-    if (w !== true) toast({ text: typeof w === "string" ? w : "Not cleared", tone: "fault" });
+    if (w !== true) toast({ text: typeof w === "string" ? w : t("settings.notifications.notCleared"), tone: "fault" });
   };
   return (
-    <Show when={device()} fallback={<LEmpty text="This device isn't signed in any more." />}>
+    <Show when={device()} fallback={<LEmpty text={t("settings.devices.deviceIsntSignedAnyMore")} />}>
       <LPage>
-        <LSection name="Push">
+        <LSection find="Push" name={t("settings.updates.push")}>
           <LRows>
-            <LRow name="When Pill is closed" value={pushWords(push())} line={push()?.provider ? (push()!.provider === "apns" ? "Apple Push" : "Firebase Cloud Messaging") : "Notifications reach it while Pill is open."} />
+            <LRow find="When Pill is closed" name={t("settings.notifications.whenPillClosed")} value={pushWords(push())} line={push()?.provider ? (push()!.provider === "apns" ? "Apple Push" : "Firebase Cloud Messaging") : t("settings.notifications.notificationsReachWhilePillOpen")} />
             <Show when={push()?.provider}>
-              <LSwitch name="Push notifications" checked={push()!.enabled !== false} onChange={(on) => wrote("device.set_push_meta", { device: props.id, enabled: on })} />
+              <LSwitch find="Push notifications" name={t("settings.notifications.pushNotifications")} checked={push()!.enabled !== false} onChange={(on) => wrote("device.set_push_meta", { device: props.id, enabled: on })} />
             </Show>
           </LRows>
           {/* Not for this device: it registers again each time it opens. "Notifications" set to Off below lets it go. */}
           <Show when={push()?.provider && !isSelf()}>
             <LActs>
               <Btn class="nt-clear" disabled={clearing()} onClick={() => void clear()}>
-                {clearing() ? "Clearing" : "Clear push registration"}
+                {clearing() ? t("settings.notifications.clearing") : t("settings.notifications.clearPushRegistration")}
               </Btn>
             </LActs>
           </Show>
         </LSection>
         <Presets id={props.id} over={prefs().devices[props.id]} memberUpdates={prefs().categories[UPDATES] === true} disabled={!me()} />
-        <Overrides field="device_overrides" id={props.id} over={prefs().devices[props.id]} prefs={prefs()} what={isSelf() ? "On this device" : `On ${str(device()?.name) || "this device"}`} assistant={assistantNameOf(m.workspace())} disabled={!me()} />
+        <Overrides field="device_overrides" id={props.id} over={prefs().devices[props.id]} prefs={prefs()} what={isSelf() ? t("settings.notifications.device") : t("settings.notifications.on", { name: str(device()?.name) || t("settings.devices.device3") })} assistant={assistantNameOf(m.workspace())} disabled={!me()} />
       </LPage>
     </Show>
   );
@@ -491,26 +496,26 @@ function ProjectPage(props: { id: string; go: SettingsGo }): JSX.Element {
   // Off for the project: its overrides would change nothing, so none is shown (as Project settings hides Allow agent
   // pings); only a way to let saved ones go.
   return (
-    <Show when={project()} fallback={<LEmpty text="This project is gone." />}>
+    <Show when={project()} fallback={<LEmpty text={t("settings.notifications.projectGone")} />}>
       <LPage>
         <Show
           when={canNotify()}
           fallback={
             <>
-              <LSection name="Off for this project">
-                <LEmpty text="This project can't notify you. Questions still appear in your Inbox." action={{ label: "Open project settings", onPress: () => props.go("projects", [props.id]) }} />
+              <LSection find="Off for this project" name={t("settings.notifications.offProject")}>
+                <LEmpty text={t("settings.notifications.projectCantNotifyQuestionsStill")} action={{ label: t("settings.notifications.openProjectSettings"), onPress: () => props.go("projects", [props.id]) }} />
               </LSection>
               <Show when={overrideKept(prefs().projects[props.id])}>
                 <LActs>
                   <Btn class="nt-reset" disabled={!me()} onClick={() => resetOverride("project_overrides", props.id)}>
-                    Reset saved overrides
+                    {t("settings.notifications.resetSavedOverrides")}
                   </Btn>
                 </LActs>
               </Show>
             </>
           }
         >
-          <Overrides field="project_overrides" id={props.id} over={prefs().projects[props.id]} prefs={prefs()} what="In this project" assistant={assistantNameOf(m.workspace())} disabled={!me()} />
+          <Overrides field="project_overrides" id={props.id} over={prefs().projects[props.id]} prefs={prefs()} what={t("settings.notifications.project")} assistant={assistantNameOf(m.workspace())} disabled={!me()} />
         </Show>
       </LPage>
     </Show>

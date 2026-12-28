@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SYNC_ROUTES = (up) => `import { directRoute, isE2eKey, isHubKey, kindOfFeed, rankOf, relayRoute, wayOf } from "${up}sync/src/routes";`;
 const hc = await load("hubConfig", { "@pill/sync": SYNC_ROUTES("../../") });
@@ -520,7 +521,7 @@ test("the person trusts the hub's new key here: the engine is told, the key it t
 /** Devices' `connectionOf` and `waysInUse`, compiled alone (as Places' row "Connection" reads them), with `str` from ui.ts. */
 async function waysLogic() {
   const ts = (await import("typescript")).default;
-  const src = ["deviceState.ts", "Devices.tsx"].map((f) => readFileSync(resolve(here, "../src/settings", f), "utf8")).join("\n");
+  const src = ["deviceState.ts", "Devices.tsx"].map((f) => asEnglish(readFileSync(resolve(here, "../src/settings", f), "utf8"))).join("\n");
   const cut = (head) => {
     const at = src.indexOf(head);
     assert.ok(at >= 0, head);

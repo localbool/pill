@@ -16,7 +16,7 @@ import { asEnglish } from "./i18n-english.mjs";
 const H = await load("settings/harnessAuth");
 const M = await load("thread/modelHarnesses");
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const read = (path) => readFileSync(resolve(SRC, path), "utf8");
+const read = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const AUTH = read("settings/Auth.tsx");
 const CSS = read("design/accounts.css");
 /** A function's body in a source, from its `export function` to the closing brace at the line's start. */
@@ -134,7 +134,7 @@ test("a window reads by its name: 5-hour, Weekly and Monthly, each kept to a mod
     ["hasOwnProperty", "hasOwnProperty"],
   ];
   for (const [name, said] of cases) assert.equal(windowName(name), said, name);
-  assert.match(AUTH, /const WINDOW_NAMES: ReadonlyMap<string, string> = new Map\(/, "a Map: a prototype's key is no window");
+  assert.match(AUTH, /const WINDOW_NAMES = \(\): ReadonlyMap<string, string> => new Map\(/, "a Map: a prototype's key is no window");
   const uw = body(AUTH, "UsageWindows");
   assert.match(uw, /const named = \(\) => windowName\(str\(w\.name\)\);/);
   assert.match(uw, /name=\{named\(\)\}/);
@@ -269,7 +269,7 @@ test("an account named only as its provider is titled as people know it", () => 
   for (const n of ["Claude Max", "Antigravity Ultra", "my-work", ""]) assert.ok(!H.namedAsProvider(n), n);
   assert.equal(H.accountLabel({ name: "opencode", kind: "sign_in", provider: "opencode" }), "OpenCode");
   assert.equal(H.accountLabel({ name: "muse", kind: "sign_in", provider: "muse" }), "Muse");
-  assert.match(read("settings/Harnesses.tsx"), /label: isApiProvider\(a\) \? str\(a\.name\) : isLeased\(a\) \? LEASED_PROVIDER_LABEL : namedAsProvider\(str\(a\.name\)\) \? accountLabel\(a\) : providerLabel\(a\)/);
+  assert.match(read("settings/Harnesses.tsx"), /label: isApiProvider\(a\) \? str\(a\.name\) : isLeased\(a\) \? LEASED_PROVIDER_LABEL\(\) : namedAsProvider\(str\(a\.name\)\) \? accountLabel\(a\) : providerLabel\(a\)/);
 });
 
 test("one model list a page (#32222): the account panel lists none, Manage account opens the account's own page, whose Models is a section of its own", () => {

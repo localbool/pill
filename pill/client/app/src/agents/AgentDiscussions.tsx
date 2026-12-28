@@ -50,6 +50,8 @@ import {
 } from "./agents";
 import type { AgentsFilter } from "./agents";
 import "./agents.css";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
 
 /** The thread a row was opened from (`origin.thread`), read for its title and its role's name alone: never its id. */
 function useOpener(row: () => Row): () => { title?: string; role?: string } | null {
@@ -77,7 +79,7 @@ function PinButton(props: { id: string; row: Row; title: string; class?: string 
     setBusy(true);
     void send("thread.pin", { thread: props.id, on: next })
       .answer.then((a: { ok: boolean }) => {
-        toast(a.ok ? pinSaid(next, wrote, hidden) : next ? "Could not pin it. Try again." : "Could not unpin it. Try again.");
+        toast(a.ok ? pinSaid(next, wrote, hidden) : next ? t("settings.agentDiscussions.couldNotPinTryAgain") : t("settings.agentDiscussions.couldNotUnpinTryAgain"));
       })
       .finally(() => setBusy(false));
   };
@@ -85,8 +87,8 @@ function PinButton(props: { id: string; row: Row; title: string; class?: string 
     <button
       type="button"
       class={props.class ? `u-ib ags-pin ${props.class}` : "u-ib ags-pin"}
-      aria-label={`Pin ${props.title}`}
-      title={on() ? "Unpin" : "Pin"}
+      aria-label={t("settings.agentDiscussions.pin", { title: props.title })}
+      title={on() ? t("settings.agentDiscussions.unpin") : t("settings.agentDiscussions.pin2")}
       aria-pressed={on() ? "true" : "false"}
       aria-busy={busy() ? "true" : undefined}
       onClick={press}
@@ -267,8 +269,8 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
   const countDrawn = () => shown().length > 0;
   return (
     <div class="main ags" ref={(el) => (host = el)}>
-      <Page title="Agent Activity" titleId="ags-h" trail={<ScreenTrail />} layout="wide" class="ags-page">
-        <Show when={!failed()} fallback={<Fail text={AGENTS_FAILED} onRetry={() => setAttempt(attempt() + 1)} />}>
+      <Page title={t("settings.agentDiscussions.agentActivity")} titleId="ags-h" trail={<ScreenTrail />} layout="wide" class="ags-page">
+        <Show when={!failed()} fallback={<Fail text={AGENTS_FAILED()} onRetry={() => setAttempt(attempt() + 1)} />}>
           <Show when={loaded() || rows().length > 0} fallback={<Skeleton lines={8} />}>
             <Show
               when={!nothing()}
@@ -280,7 +282,7 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
                   actions={
                     page.hasMore() ? (
                       <Btn aria-busy={page.loading() ? "true" : undefined} onClick={() => page.more()}>
-                        Load more
+                        {t("settings.agentDiscussions.loadMore")}
                       </Btn>
                     ) : undefined
                   }
@@ -290,7 +292,7 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
               <div class="ags-tools">
                 <SegmentedControl
                   class="u-seg ags-seg"
-                  aria-label="Show"
+                  aria-label={t("settings.agentDiscussions.show")}
                   value={filter()}
                   onValueChange={(v: string | null) => {
                     if (!v) return;
@@ -299,7 +301,7 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
                     setFilter(v as AgentsFilter);
                   }}
                 >
-                  <For each={[...AGENTS_FILTERS]}>{([value, words]) => <SegmentedControlItem value={value}>{words}</SegmentedControlItem>}</For>
+                  <For each={[...AGENTS_FILTERS()]}>{([value, words]) => <SegmentedControlItem value={value}>{words}</SegmentedControlItem>}</For>
                 </SegmentedControl>
                 <span class="ags-n num" role="status" aria-live="polite">
                   <Show when={countDrawn()} fallback={<span class="u-sr">{count()}</span>}>
@@ -313,7 +315,7 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
                   <Empty
                     title={emptyWords(filter()).title}
                     text={emptyWords(filter()).text}
-                    actions={<Btn onClick={() => setFilter("all")}>Show all</Btn>}
+                    actions={<Btn onClick={() => setFilter("all")}>{t("settings.agentDiscussions.showAll")}</Btn>}
                   />
                 }
               >
@@ -330,12 +332,12 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
                   <table class="ags-tbl" aria-labelledby="ags-h">
                     <thead>
                       <tr class="ags-hd">
-                        <th scope="col" class="ags-c">Discussion</th>
-                        <th scope="col" class="ags-c">Started by</th>
-                        <th scope="col" class="ags-c">State</th>
-                        <th scope="col" class="ags-c">Last active</th>
+                        <th scope="col" class="ags-c">{t("settings.agentDiscussions.discussion")}</th>
+                        <th scope="col" class="ags-c">{t("settings.agentDiscussions.started")}</th>
+                        <th scope="col" class="ags-c">{t("settings.agentDiscussions.state")}</th>
+                        <th scope="col" class="ags-c">{t("settings.agentDiscussions.lastActive")}</th>
                         <th scope="col" class="ags-c">
-                          <span class="u-sr">Pin</span>
+                          <span class="u-sr">{t("settings.agentDiscussions.pin2")}</span>
                         </th>
                       </tr>
                     </thead>
@@ -357,7 +359,7 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
                 <Show when={!more() && page.hasMore()}>
                   <div class="ags-more">
                     <Btn aria-busy={page.loading() ? "true" : undefined} onClick={() => page.more()}>
-                      Load more
+                      {t("settings.agentDiscussions.loadMore")}
                     </Btn>
                   </div>
                 </Show>

@@ -11,6 +11,10 @@ import { checkMobileOta, forgetMobileOtaWait, mobileOtaResetLoss, otaPrompt, ota
 import { OTA_RETRY_MS, OTA_WAIT_WORDS, otaStatus } from "../shell/mobileOtaLogic";
 import { LActs, LRow, LRows, LSection } from "./DetailParts";
 import { Why } from "./Form";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
+import { said } from "./findWords";
 
 /** What Settings' search finds here: the section, and the row that ends in Reset while there is one. */
 export const MOBILE_APP = "Mobile app";
@@ -79,34 +83,34 @@ function Rows(props: { beside: boolean }): JSX.Element {
     if (await resetMobileOta().catch(() => false)) return;
     setResetting(false);
     setLosing("");
-    setWhy("Couldn't reset");
+    setWhy(t("settings.mobileOtaSection.couldntReset"));
   };
 
   return (
-    <LSection name={MOBILE_APP} note="This device" class="upa" data={{ "data-mobile-ota": otaState().usingOta ? "updated" : "built-in" }}>
+    <LSection find={MOBILE_APP} name={said(MOBILE_APP)} note={t("settings.settings.device")} class="upa" data={{ "data-mobile-ota": otaState().usingOta ? "updated" : "built-in" }}>
       <LRows>
-        <LRow name="Status" value={<span role="status">{status().words}</span>} fault={status().fault} />
+        <LRow find="Status" name={t("settingsInline.updates.status")} value={<span role="status">{status().words}</span>} fault={status().fault} />
         <Show when={otaState().channel === "redpill"}>
-          <LRow name="Release track" value="Redpill" />
+          <LRow find="Release track" name={t("settings.updates.releaseTrack")} value="Redpill" />
         </Show>
         <Show when={otaState().usingOta}>
           <LRow
-            name={BUILT_IN}
+            find={BUILT_IN} name={said(BUILT_IN)}
             line={askingReset() ? <span role="alert">{losing()}</span> : undefined}
             end={
               <Show
                 when={askingReset()}
                 fallback={
-                  <button ref={(el) => (resetButton = el)} type="button" class="u-btn" data-ota="reset" aria-label="Reset to the built-in version" aria-disabled={leaving() ? "true" : undefined} aria-busy={resetting() ? "true" : undefined} onClick={() => void reset()}>
-                    Reset
+                  <button ref={(el) => (resetButton = el)} type="button" class="u-btn" data-ota="reset" aria-label={t("settings.mobileOtaSection.resetBuiltVersion")} aria-disabled={leaving() ? "true" : undefined} aria-busy={resetting() ? "true" : undefined} onClick={() => void reset()}>
+                    {t("settingsInline.settings.reset")}
                   </button>
                 }
               >
                 <button ref={(el) => (cancelButton = el)} type="button" class="u-btn" data-ota="reset-cancel" aria-disabled={leaving() ? "true" : undefined} onClick={() => !leaving() && setLosing("")}>
-                  Cancel
+                  {t("settingsInline.form.cancel")}
                 </button>
                 <button type="button" class="u-btn danger" data-ota="reset-anyway" aria-disabled={leaving() ? "true" : undefined} aria-busy={resetting() ? "true" : undefined} onClick={() => void reset(true)}>
-                  Reset anyway
+                  {t("settings.mobileOtaSection.resetAnyway")}
                 </button>
               </Show>
             }
@@ -115,14 +119,14 @@ function Rows(props: { beside: boolean }): JSX.Element {
       </LRows>
       <LActs>
         <Show when={otaState().staged}>
-          <button type="button" class={["u-btn", { pri: !props.beside }]} data-ota="update" aria-label={applying() ? "Updating the mobile app" : "Update now, the mobile app"} aria-disabled={leaving() || otaWaiting() ? "true" : undefined} aria-busy={applying() ? "true" : undefined} onClick={update}>
-            {applying() ? "Updating" : "Update now"}
+          <button type="button" class={["u-btn", { pri: !props.beside }]} data-ota="update" aria-label={applying() ? t("settings.mobileOtaSection.updatingMobileApp") : t("settings.mobileOtaSection.updateNowMobileApp")} aria-disabled={leaving() || otaWaiting() ? "true" : undefined} aria-busy={applying() ? "true" : undefined} onClick={update}>
+            {applying() ? t("settings.mobileOtaSection.updating") : t("settings.mobileOtaSection.updateNow")}
           </button>
         </Show>
         <button type="button" class="u-btn" data-ota="check" aria-disabled={looking() || leaving() ? "true" : undefined} aria-busy={looking() ? "true" : undefined} onClick={() => void check()}>
-          Check now
+          {t("settings.mobileOtaSection.checkNow")}
         </button>
-        <Show when={otaWaiting()} fallback={<Why why={why() || (otaPrompt().phase === "failed" ? "Couldn't update" : "")} />}>
+        <Show when={otaWaiting()} fallback={<Why why={why() || (otaPrompt().phase === "failed" ? t("settings.mobileOtaSection.couldntUpdate") : "")} />}>
           {(held) => (
             <p class="u-note mota-wait" role="alert">
               {OTA_WAIT_WORDS[held()]}

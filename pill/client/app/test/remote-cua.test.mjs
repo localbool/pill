@@ -12,9 +12,10 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 
 const stub = new Proxy(function () {}, { get: (_, k) => (k === Symbol.toPrimitive ? () => "" : stub), apply: () => stub });
 
@@ -44,7 +45,9 @@ const perm = await load("kit/permission");
 const refusals = await load("shell/refusals");
 // The real computer use rules: Places reads a permission's state through them (`cua/access.ts` `kitState`).
 const access = await load("cua/access");
-const places = await loadTsx("settings/Places", { "../ui": { str }, "./Overlay": { plural }, "../kit/permission": perm, "../shell/refusals": { plainWords: refusals.plainWords }, "../cua/access": access });
+// Why a machine is away, in words (a pure module).
+const placesWords = await load("settings/placesWords");
+const places = await loadTsx("settings/Places", { "../ui": { str }, "./placesWords": placesWords, "./Overlay": { plural }, "../kit/permission": perm, "../shell/refusals": { plainWords: refusals.plainWords }, "../cua/access": access });
 const C = await load("thread/cua");
 
 const T = "thr_this";

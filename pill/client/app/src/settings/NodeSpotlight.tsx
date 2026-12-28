@@ -20,14 +20,17 @@ import type { Wrote } from "./Form";
 import { Facts } from "./NodeStorage";
 import { machineWords } from "./nodeStorageModel";
 import { since, useSecond } from "./Overlay";
-import { NO_LINE, lineUp } from "./vaultParts";
+import { noLine, lineUp } from "./vaultParts";
 import { GROUPS, KEPT, changed, foldOf, pending, reportOf, rowsOf, settingsOf, summed, typed } from "./nodeSpotlightModel";
 import type { Change, FolderRow } from "./nodeSpotlightModel";
 import "./node-storage.css";
 import "./node-spotlight.css";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** The one thing a person cannot see of it. */
-const HELP = "Finder search skips these folders too.";
+const HELP = () => t("settings.nodeSpotlight.finderSearchSkipsTheseFolders");
 /** How long a change the hub took is shown as made while the row that says so is still on its way. */
 const ECHO_MS = 3000;
 
@@ -45,7 +48,7 @@ function Folder(props: { row: FolderRow; onPress: (row: FolderRow) => void; onRe
   const line = () => (r().line ? <span class="nsp-line">{iso(r().line)}</span> : undefined);
   const said = () => (
     <span class={["us-row-v", { fault: r().fault, "nsp-room": !r().words }]} id={`${at}-w`} aria-hidden={r().words ? undefined : "true"}>
-      {r().words || KEPT}
+      {r().words || KEPT()}
     </span>
   );
   const mark = () => <Ic i="i-check" class="ic s" />;
@@ -59,7 +62,7 @@ function Folder(props: { row: FolderRow; onPress: (row: FolderRow) => void; onRe
             <span class="us-row-e">
               <Show when={r().words}>{said()}</Show>
               <Show when={r().remove} fallback={mark()}>
-                <IconBtn icon="i-x" class="nsp-x" label={`Remove ${r().path}`} tip="Remove" onClick={(e) => props.onRemove(r(), e.currentTarget as HTMLElement)} />
+                <IconBtn icon="i-x" class="nsp-x" label={t("settings.nodeSpotlight.remove", { path: r().path })} tip={t("settingsInline.settings.remove3")} onClick={(e) => props.onRemove(r(), e.currentTarget as HTMLElement)} />
               </Show>
             </span>
           </div>
@@ -89,7 +92,7 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
   const [out, setOut] = createSignal<readonly Out[]>([], { ownedWrite: true });
   const timers = new Set<ReturnType<typeof setTimeout>>();
   onCleanup(() => timers.forEach(clearTimeout));
-  const own = useAct("Not changed");
+  const own = useAct(() => t("settingsInline.form.notChanged"));
   const drop = (one: Out) => setOut((all) => all.filter((o) => o !== one));
   const set = createMemo(() => {
     const rev = Number(props.node.rev ?? 0);
@@ -111,7 +114,7 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
     timers.add(timer);
     return true;
   };
-  const refusal = (wrote: Wrote) => void (wrote !== true && toast({ text: wrote || "Not changed", tone: "fault" }));
+  const refusal = (wrote: Wrote) => void (wrote !== true && toast({ text: wrote || t("settingsInline.form.notChanged"), tone: "fault" }));
 
   /** Folders macOS would not give back, checked again here since the Mac last looked. */
   const [again, setAgain] = createSignal<ReadonlySet<string>>(new Set<string>(), { ownedWrite: true });
@@ -179,14 +182,14 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
     const next = all[all.indexOf(from) + 1] ?? all[all.indexOf(from) - 1];
     void configure(row.remove!).then((wrote) => {
       if (wrote !== true) return refusal(wrote);
-      toast({ text: `Removed ${row.path}`, actions: [{ label: "Undo", undo: true, run: () => void configure({ add_extra_paths: [row.path] }).then(refusal) }] });
+      toast({ text: t("settings.nodeSpotlight.removed", { path: row.path }), actions: [{ label: t("settingsInline.desktopIntegrationSection.undo"), undo: true, run: () => void configure({ add_extra_paths: [row.path] }).then(refusal) }] });
     });
     requestAnimationFrame(() => (next?.isConnected ? next : add)?.focus({ preventScroll: true }));
   };
 
   // ---------------------------------------------------------- a fresh look
   // Done once the Mac's own report is a later one, or it is refused; PressPill lets go by itself after 15 seconds.
-  const live = useAct("Not checked");
+  const live = useAct(() => t("settings.nodeSpotlight.notChecked"));
   let look: { from: number; done: () => void } | undefined;
   const settle = () => {
     const was = look;
@@ -195,7 +198,7 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
   };
   /** Sent only on an open line: with it down the app would hold the order and send it later, with nobody watching. */
   const check = (): Promise<void> | void => {
-    if (!lineUp()) return void live.setWhy(NO_LINE);
+    if (!lineUp()) return void live.setWhy(noLine());
     return new Promise<void>((done) => {
       settle();
       const mine = { from: report()?.checkedAt ?? 0, done };
@@ -203,7 +206,7 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
       void live.act("node.spotlight_refresh", { node: id() }).then((ok) => void (!ok && look === mine && settle()));
     });
   };
-  createEffect(() => status()?.line === "open", (up) => void (up && live.why() === NO_LINE && live.setWhy("")));
+  createEffect(() => status()?.line === "open", (up) => void (up && live.why() === noLine() && live.setWhy("")));
   createEffect(
     () => report()?.checkedAt ?? 0,
     (at) => {
@@ -228,7 +231,7 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
     setSending(true);
     const wrote = await configure({ add_extra_paths: [path] });
     setSending(false);
-    if (wrote !== true) return void setFault(wrote || "Not added");
+    if (wrote !== true) return void setFault(wrote || t("settingsInline.desktopIntegrationSection.notAdded"));
     // The list opens with it, so one that is not there is seen to be.
     setOpen(true);
     setAdding(false);
@@ -236,24 +239,24 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
 
   // ---------------------------------------------------------- what stands over the buttons
   const unavailable = () => report()?.unavailable ?? "";
-  const whole = createMemo(() => (report()?.error ? machineWords(plainWords(report()!.error, "The last check didn't finish")) : ""));
+  const whole = createMemo(() => (report()?.error ? machineWords(plainWords(report()!.error, t("settings.nodeSpotlight.lastCheckDidntFinish"))) : ""));
   /** Off, and folders of Pill's still out of Spotlight: it could not give them back. */
   const left = () => (!set().enabled && !waiting() ? (report()?.managed ?? 0) : 0);
 
   return (
     <LSection
-      name="Spotlight"
+      find="Spotlight" name={t("settings.nodeSpotlight.spotlight")}
       class="nsto nsp"
       data={{ "data-spotlight": id() }}
       note={
         <Show when={!unavailable()}>
           <span class="nsto-note">
-            <Show when={props.online} fallback={<span>Applies when online</span>}>
+            <Show when={props.online} fallback={<span>{t("settings.nodeStorage.appliesWhenOnline")}</span>}>
               <Show
                 when={waiting()}
-                fallback={<Show when={set().enabled || left() || whole() ? report()?.checkedAt : 0}>{(at) => <span class="num">{iso(`Checked ${since(at(), now())}`)}</span>}</Show>}
+                fallback={<Show when={set().enabled || left() || whole() ? report()?.checkedAt : 0}>{(at) => <span class="num">{iso(t("settings.nodeSpotlight.checked", { since: since(at(), now()) }))}</span>}</Show>}
               >
-                <span class="u-chip">Applying</span>
+                <span class="u-chip">{t("settings.addModelsModal.applying")}</span>
               </Show>
             </Show>
           </span>
@@ -262,15 +265,15 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
     >
       <LRows>
         {/* One left on can always be turned off, whatever its Mac runs. */}
-        <LSwitch name="Exclude code and AI folders" help={HELP} line={unavailable() || undefined} disabled={!!unavailable() && !set().enabled} checked={set().enabled} onChange={(enabled) => configure({ enabled })} />
+        <LSwitch find="Exclude code and AI folders" name={t("settings.nodeSpotlight.excludeCodeAiFolders")} help={HELP()} line={unavailable() || undefined} disabled={!!unavailable() && !set().enabled} checked={set().enabled} onChange={(enabled) => configure({ enabled })} />
         <Show when={set().enabled && !unavailable()}>
-          <Show when={fold().opens} fallback={<LRow class="nsp-fold" name="Folders" value={fold().value} />}>
+          <Show when={fold().opens} fallback={<LRow class="nsp-fold" find="Folders" name={t("settings.nodeSpotlight.folders")} value={fold().value} />}>
             <li class="nsp-fold">
               <button type="button" class="us-row nsto-fold" aria-expanded={open() ? "true" : "false"} aria-controls={list} onClick={() => setOpen(!open())}>
-                <LWords name="Folders" line={sums().facts.length ? <Facts of={sums().facts} /> : undefined} />
+                <LWords name={t("settings.nodeSpotlight.folders")} line={sums().facts.length ? <Facts of={sums().facts} /> : undefined} />
                 <span class="us-row-e">
                   <Show when={sums().failed}>
-                    <span class="us-row-v num fault nsp-bad">{iso(`${sums().failed} failed`)}</span>
+                    <span class="us-row-v num fault nsp-bad">{iso(t("settings.nodeSpotlight.failed", { failed: String(sums().failed) }))}</span>
                   </Show>
                   <span class="us-row-v num">{iso(fold().value)}</span>
                   <Ic i="i-down" class="ic s" />
@@ -297,7 +300,7 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
                 </div>
               )}
             </For>
-            <Show when={report()?.more}>{(more) => <p class="us-none nsp-more num">{iso(`${more()} more`)}</p>}</Show>
+            <Show when={report()?.more}>{(more) => <p class="us-none nsp-more num">{iso(t("settings.nodeSpotlight.more", { more: more() }))}</p>}</Show>
           </Show>
         </div>
       </Show>
@@ -309,32 +312,32 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
       <Show when={left()}>
         {(n) => (
           <p class="us-none fault" role="alert">
-            {iso(`${n()} folder${n() === 1 ? "" : "s"} still excluded`)}
+            {iso(t(n() === 1 ? "settings.nodeSpotlight.foldersStillExcluded.one" : "settings.nodeSpotlight.foldersStillExcluded.many", { n: n() }))}
           </p>
         )}
       </Show>
       <Show when={!unavailable() && (set().enabled || left() || whole())}>
         <LActs>
-          <Show when={set().enabled} fallback={<PressPill label="Try again" busy="Checking…" disabled={away()} onPress={check} />}>
+          <Show when={set().enabled} fallback={<PressPill label={t("settingsInline.settings.tryAgain")} busy={t("settingsInline.nodeSpotlight.checking")} disabled={away()} onPress={check} />}>
             <Btn ref={(b) => (add = b)} aria-haspopup="dialog" onClick={start}>
-              Add folder
+              {t("settings.nodeSpotlight.addFolder")}
             </Btn>
-            <PressPill label="Check now" busy="Checking…" disabled={away()} onPress={check} />
+            <PressPill label={t("settings.mobileOtaSection.checkNow")} busy={t("settingsInline.nodeSpotlight.checking")} disabled={away()} onPress={check} />
           </Show>
           <Why why={live.why()} />
         </LActs>
       </Show>
       <Sheet
         open={adding()}
-        title="Add folder"
+        title={t("settings.nodeSpotlight.addFolder")}
         initialFocus=".u-input"
         class="nsp-sh"
         onClose={() => setAdding(false)}
         foot={
           <>
-            <Btn onClick={() => setAdding(false)}>Cancel</Btn>
+            <Btn onClick={() => setAdding(false)}>{t("settingsInline.form.cancel")}</Btn>
             <Btn kind="pri" disabled={sending()} onClick={() => void submit()}>
-              Add
+              {t("settingsInline.form.add")}
             </Btn>
           </>
         }
@@ -345,7 +348,7 @@ export function NodeSpotlight(props: { node: Row; online: boolean; hubUp: boolea
             void submit();
           }}
         >
-          <Field label="Folder" mono value={text()} placeholder="~/work/exports" error={fault()} onInput={(v) => (setText(v), setFault(""))} />
+          <Field label={t("settings.attachPlugin.folder")} mono value={text()} placeholder="~/work/exports" error={fault()} onInput={(v) => (setText(v), setFault(""))} />
         </form>
       </Sheet>
     </LSection>

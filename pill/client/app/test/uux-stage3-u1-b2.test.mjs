@@ -10,9 +10,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+// Usage and Settings are read as the English they say; the shell is read with its keys.
+const source = (path) => ((text) => (/^(?:usage|settings)\//.test(path) ? asEnglish(text) : text))(readFileSync(resolve(SRC, path), "utf8"));
 // Its re-pricing helpers are @pill/sync's, which nothing here calls.
 const P = await load("usage/price", { "@pill/sync": "const rateFor = () => null, valueOf = () => ({});" });
 
@@ -181,10 +183,10 @@ test("S11: the address names the range and a change replaces it; Settings has it
 test("S11: the chart and the map are read with the keys; the table is always there for a screen reader", () => {
   const chart = source("usage/UsageChart.tsx");
   assert.match(chart, /role="group"/);
-  assert.match(chart, /The arrow keys read each \$\{props\.step\}\./);
+  assert.match(chart, /The arrow keys read each \$\{props\.step === "hour" \? "hour" : props\.step === "day" \? "day" : "week"\}\./);
   assert.match(chart, /stepPick\(e\.key/);
   assert.match(chart, /e\.key === "Escape"/);
-  assert.match(chart, /" so far"/);
+  assert.match(chart, /\$\{b\.long\} so far/);
   assert.match(chart, /class=\{props\.table \? "uu-twin" : "uu-twin u-sr"\}/);
   // The key is read out only while a bar is picked (P2-1): with none, live ticks move its totals.
   assert.match(chart, /aria-live=\{pick\(\) !== null \? "polite" : "off"\}/);

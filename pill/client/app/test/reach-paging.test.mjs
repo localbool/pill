@@ -14,9 +14,10 @@ import { execFileSync } from "node:child_process";
 import ts from "typescript";
 import { openApp } from "./browser.mjs";
 import { reloadCold } from "./cold-device.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
-const source = (path) => readFileSync(resolve(SRC, path), "utf8");
+const source = (path) => asEnglish(readFileSync(resolve(SRC, path), "utf8"));
 const reach = source("settings/Reach.tsx");
 const lreach = source("settings/LReach.tsx");
 const form = source("settings/Form.tsx");
@@ -50,13 +51,13 @@ test("the latest 40 Home threads until a page is read, then every one held: Load
 test("a picker that is closed reads no page: each list asks Home's listed threads only while it is open", () => {
   assert.match(reach, /export const HOME_LISTED = \{ homeOnly: true, bucket: "listed" as const \};/);
   // The window's picker: only once "Some" threads are picked from (its chips drawn).
-  assert.match(reach, /usePage\("threads", \(\) => \(t\(\)\.kind === "only" \? HOME_LISTED : null\), \{ held: \(\) => roots\(\)\.filter\(listedByHub\)\.length \}\)/);
+  assert.match(reach, /usePage\("threads", \(\) => \(atHome\(\)\.kind === "only" \? HOME_LISTED : null\), \{ held: \(\) => roots\(\)\.filter\(listedByHub\)\.length \}\)/);
   // The page's Access (sheet and ledger): only while "Which threads" is open.
   assert.match(reach, /const \[threadsOpen, setThreadsOpen\] = createSignal\(false, \{ ownedWrite: true \}\);/);
   assert.match(reach, /usePage\("threads", \(\) => \(threadsOpen\(\) \? HOME_LISTED : null\), \{ held: \(\) => roots\(\)\.filter\(listedByHub\)\.length \}\)/);
   // Every usePage in Reach.tsx is gated: none reads with a query that is always there.
   const pages = [...reach.matchAll(/usePage\("threads", \(\) => \(([^?]+)\?/g)].map((m) => m[1].trim());
-  assert.deepEqual(pages, ['t().kind === "only"', "threadsOpen()"]);
+  assert.deepEqual(pages, ['atHome().kind === "only"', "threadsOpen()"]);
   assert.equal((reach.match(/usePage\(/g) ?? []).length, 2, "no other page read");
   // The open state comes from the list's own sheet, and goes false when the list leaves the page.
   for (const [where, text, fn] of [["SubsetRow", reach, "SubsetRow"], ["LSubset", form, "LSubset"]]) {
@@ -95,7 +96,7 @@ test("a thread chosen long ago that the working set lacks is asked for by id, so
   assert.match(hook, /equals: \(a, b\) => a\.length === b\.length && a\.every\(\(x, i\) => x === b\[i\]\)/, "the same ids never watch again");
   // Both pickers name a chosen thread from it first.
   assert.equal((reach.match(/chosen(?:Threads)?\(\)\.get\(n\) \?\? the\(\)\.row\("thread", n\)/g) ?? []).length, 2);
-  assert.match(reach, /useChosenThreads\(\(\) => \(t\(\)\.kind === "only" \? \(t\(\) as \{ threads: string\[\] \}\)\.threads : \[\]\)\)/);
+  assert.match(reach, /useChosenThreads\(\(\) => \(atHome\(\)\.kind === "only" \? \(atHome\(\) as \{ threads: string\[\] \}\)\.threads : \[\]\)\)/);
 });
 
 test("what a list held counts only the threads the hub's listed bucket holds (#26706 P2-2)", () => {

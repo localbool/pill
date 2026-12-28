@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
 import { load } from "./ts.mjs";
+import { asEnglish } from "./i18n-english.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const C = await load("settings/integrations/catalog");
@@ -91,7 +92,7 @@ test("six more are offered only where the hub says each one's own feature: the s
   assert.deepEqual(C.unlistedOf([{ id: "k", integration_id: "quickbooks" }], CAT).map((x) => x.e.id), ["quickbooks"], "one held back everywhere is, whatever the catalog");
   // Settings' own search is one list for every hub: it names none of them.
   assert.ok(C.withoutStaged(CAT).every((e) => !STAGED.includes(e.id)), "by default, none");
-  assert.match(readFileSync(resolve(here, "../src/settings/findSettings.ts"), "utf8"), /withoutStaged\(buildCatalog\(BUNDLED_MANIFESTS\)\)/);
+  assert.match(asEnglish(readFileSync(resolve(here, "../src/settings/findSettings.ts"), "utf8")), /withoutStaged\(buildCatalog\(BUNDLED_MANIFESTS\)\)/);
 });
 
 test("each still ships, and none is in the catalog, by either id, bundled or as a hub answers it", () => {
@@ -135,7 +136,7 @@ const stub = new Proxy(function () {}, {
  * `real`, and an element is the words and links in it.
  */
 async function open(rel, names, real) {
-  const js = ts.transpileModule(readFileSync(resolve(here, `../src/${rel}.tsx`), "utf8"), {
+  const js = ts.transpileModule(asEnglish(readFileSync(resolve(here, `../src/${rel}.tsx`), "utf8")), {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__held_${Math.random().toString(36).slice(2)}`;
@@ -233,7 +234,7 @@ test("each held back keeps what signing in again needs: its way in, its fields a
 });
 
 test("a past request for one held back names it in the Inbox's History", () => {
-  const src = readFileSync(resolve(here, "../src/asks/InboxHistory.tsx"), "utf8");
+  const src = asEnglish(readFileSync(resolve(here, "../src/asks/InboxHistory.tsx"), "utf8"));
   assert.match(src, /namedEntry\(catalog\(\), e\.integration\)\?\.name/);
 });
 

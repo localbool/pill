@@ -6,6 +6,8 @@
 
 import { directRoute, isLoopbackHost, isTailscaleIp, kindOfFeed, mixedContentBlocked, parsePairLink, pillJsonOf, relayRoute, wayOf, withScheme } from "@pill/sync";
 import type { Route, RouteKind } from "@pill/sync";
+import "../i18n/catalogs/en/settings";
+import { t } from "../i18n/t";
 
 /** What a typed way came to: the way, or why not (`anyway`: it could not be checked, and may be kept all the same). */
 export type Typed = { route: Route } | { why: string; anyway?: Route };
@@ -44,7 +46,7 @@ export { withScheme };
 /** What a typed way comes to: read, and for an address, asked which hub it is. */
 export async function typedRoute(text: string, ctx: TypedCtx): Promise<Typed> {
   const typed = text.trim();
-  if (!typed) return { why: "Type an address or paste a link." };
+  if (!typed) return { why: t("settings.manualRoute.typeAddressPasteLink") };
   const read = ctx.fetchJson ?? fetchJsonOf;
 
   // A pairing link: where it points, and which hub it names. Its one-time token is never used.
@@ -54,7 +56,7 @@ export async function typedRoute(text: string, ctx: TypedCtx): Promise<Typed> {
     try {
       const at = new URL(typed.slice(0, typed.indexOf("#")));
       if (at.protocol === "http:" && !isLoopbackHost(at.hostname) && !isTailscaleIp(at.hostname)) {
-        return { why: "A plain http link works on the hub's own computer or your tailnet only. Use its https or pill.link link, or type the address." };
+        return { why: t("settings.manualRoute.plainHttpLinkWorksHubs") };
       }
     } catch {
       /* read below */
@@ -63,47 +65,47 @@ export async function typedRoute(text: string, ctx: TypedCtx): Promise<Typed> {
     try {
       link = await parsePairLink(typed);
     } catch {
-      return { why: "That link can't be read. Copy it again from the hub." };
+      return { why: t("settings.manualRoute.linkCantReadCopyAgain") };
     }
     if (link.mode === "relay") {
-      if (ctx.e2eKey && link.hubKey !== ctx.e2eKey) return { why: "That link is for another hub." };
+      if (ctx.e2eKey && link.hubKey !== ctx.e2eKey) return { why: t("settings.manualRoute.linkAnotherHub") };
       return { route: relayRoute(link.relayUrl, link.hubKey, link.hubId) };
     }
-    if (ctx.hubKey && link.hubKey !== ctx.hubKey) return { why: "That link is for another hub." };
+    if (ctx.hubKey && link.hubKey !== ctx.hubKey) return { why: t("settings.manualRoute.linkAnotherHub") };
     return { route: directRoute(kindOf(link.feedUrl), link.hubUrl) };
   }
 
   // pill.link by name: the hub's own relay way, when it offers one.
   if (typed.replace(/^https?:\/\//i, "").replace(/\/+$/, "").toLowerCase() === PILL_LINK) {
-    return ctx.relay ? { route: ctx.relay } : { why: "Turn on the pill.link relay first, in Places, Connection." };
+    return ctx.relay ? { route: ctx.relay } : { why: t("settings.manualRoute.turnPillLinkRelayFirst") };
   }
 
   let url: URL;
   try {
     url = new URL(withScheme(typed));
   } catch {
-    return { why: "That isn't an address." };
+    return { why: t("settings.manualRoute.isntAddress") };
   }
-  if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return { why: "Use an http or https address." };
-  if (url.username || url.password) return { why: "Leave the name and password out of the address." };
+  if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return { why: t("settings.manualRoute.useHttpHttpsAddress") };
+  if (url.username || url.password) return { why: t("settings.manualRoute.leaveNamePasswordOutAddress") };
   let route: Route;
   try {
     route = directRoute(kindOf(url.href), url.href);
   } catch {
-    return { why: "That isn't an address." };
+    return { why: t("settings.manualRoute.isntAddress") };
   }
   if (mixedContentBlocked(route, ctx.secure)) {
-    return { why: "This page is on https, so your browser blocks plain http to another machine. Use an https address, or the Pill app." };
+    return { why: t("settings.manualRoute.pageHttpsSoBrowserBlocks") };
   }
   let said: unknown;
   try {
     said = await read(pillJsonOf(route.url));
   } catch {
-    return { why: "Couldn't reach that address.", anyway: route };
+    return { why: t("settings.manualRoute.couldntReachAddress"), anyway: route };
   }
   const key = said && typeof said === "object" ? (said as { hub_key?: unknown }).hub_key : undefined;
-  if (typeof key !== "string" || !key) return { why: "There's no Pill hub at that address." };
-  if (ctx.hubKey && key !== ctx.hubKey) return { why: "That address is another hub." };
+  if (typeof key !== "string" || !key) return { why: t("settings.manualRoute.theresNoPillHubAddress") };
+  if (ctx.hubKey && key !== ctx.hubKey) return { why: t("settings.manualRoute.addressAnotherHub") };
   return { route };
 }
 

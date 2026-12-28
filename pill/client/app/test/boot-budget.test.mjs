@@ -68,6 +68,7 @@ const LATER = [
   "settings/Devices.tsx", "settings/Form.tsx", "settings/Integrations.tsx", "settings/Places.tsx", "settings/Reach.tsx", "settings/Settings.tsx", "settings/VaultAdd.tsx", "settings/vaultParts.tsx", "settings/integrations/api.ts", "settings/integrations/icons.gen.ts",
   "settings/integrations/roster.gen.ts", "shell/AppImagePrompt.tsx", "shell/appImageShell.ts", "shell/desktopAppImage.ts", "shell/whatsNewLogic.ts", "onboarding/data.ts", "onboarding/state.ts", "shell/MiniActivityPill.tsx", "shell/MoreSheet.tsx", "shell/SplitWorkspace.tsx", "shell/WhatsNew.tsx", "thread/DeliverableCard.tsx", "thread/Thread.tsx",
   "i18n/catalogs/en/asks.ts", "i18n/catalogs/en/assistant.ts", "i18n/catalogs/en/onboarding.ts", "i18n/catalogs/en/panels.ts", "i18n/catalogs/en/secretForm.ts",
+  "i18n/catalogs/en/settings.ts", "i18n/catalogs/en/settingsInline.ts", "i18n/catalogs/en/appearance.ts",
   "i18n/catalogs/en/deliverables.ts", "i18n/catalogs/en/filesScreen.ts", "i18n/catalogs/en/views.ts", "i18n/catalogs/en/viz.ts",
   "runs/target.ts", "thread/CuaPreview.tsx", "thread/LiveSessionPreview.tsx", "thread/slash/SnippetModal.tsx", "thread/actionLanguage.ts", "thread/blocks.ts", "wiki/words.ts", "wiki/HiveReviewModal.tsx", "wiki/Wiki.tsx", "wiki/WikiMove.tsx",
 ];
@@ -110,7 +111,7 @@ test("Settings stays off the thread pane's path too: a page opened at a thread w
     if (to) seen.add(to);
   }
   assert.ok(seen.has(join(SRC, "thread/Thread.tsx")));
-  for (const file of ["settings/Settings.tsx", "settings/Places.tsx", "settings/areaPage.tsx"]) assert.ok(!seen.has(join(SRC, file)), file);
+  for (const file of ["settings/Settings.tsx", "settings/Places.tsx", "settings/areaPage.tsx", "i18n/catalogs/en/settings.ts"]) assert.ok(!seen.has(join(SRC, file)), file);
 });
 
 test("the sheets' order: each named once and there, ranked by its file's name, unnamed ones after them all", () => {

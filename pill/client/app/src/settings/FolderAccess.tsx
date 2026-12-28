@@ -17,6 +17,9 @@ import { isMachine, FOLDER_WORDS } from "./projectPage";
 import { ACCESS_CHOICES, ACCESS_WORDS, inheritedLine, inheritedMode, machineMode, overridesOf, overridesValue, projectAccessLine, projectMode, workspaceMode } from "./folderAccess";
 import type { FolderPick } from "./folderAccess";
 import "../design/folder-access.css";
+import "../i18n/catalogs/en/settings";
+import "../i18n/catalogs/en/settingsInline";
+import { t } from "../i18n/t";
 
 /** A choice of three at a row's end, its row's whole width on a phone and in a sheet. */
 function AccessRow(props: { name: string; label: string; line?: string; lineFault?: boolean; value: FolderPick; options: typeof ACCESS_CHOICES; busy: boolean; data?: Record<`data-${string}`, string>; onPick: (v: FolderPick) => Promise<boolean> }): JSX.Element {
@@ -47,15 +50,15 @@ function AccessRow(props: { name: string; label: string; line?: string; lineFaul
 /** The workspace's: every folder, or only what each project is given. */
 export function WorkspaceFolderAccess(): JSX.Element {
   const m = useModel();
-  const own = useAct("Not changed");
+  const own = useAct(() => t("settingsInline.form.notChanged"));
   const all = () => workspaceMode(m.workspace() as Row | null) === "all_folders";
   return (
-    <LSection name="Folder access">
+    <LSection find="Folder access" name={t("settings.folderAccess.folderAccess")}>
       <LRows>
         <LSwitch
-          name="All folders"
+          find="All folders" name={t("settings.folderAccess.allFolders")}
           line={all() ? ACCESS_WORDS.readWrite : ACCESS_WORDS.fine_grained}
-          help="Off: agents use a project's folders and the paths you allow, and still see folder names so they can ask."
+          help={t("settings.folderAccess.offAgentsUseProjectsFolders")}
           checked={all()}
           disabled={own.busy()}
           onChange={(on) => own.act("workspace.set_folder_access", { mode: on ? "all_folders" : "fine_grained" })}
@@ -69,14 +72,14 @@ export function WorkspaceFolderAccess(): JSX.Element {
 /** One machine's, set while it is offline too: the hub holds agents to it. */
 export function MachineFolderAccess(props: { n: Row; name: string }): JSX.Element {
   const m = useModel();
-  const own = useAct("Not changed");
+  const own = useAct(() => t("settingsInline.form.notChanged"));
   const mode = () => machineMode(props.n);
   return (
-    <LSection name="Folder access" class="fa-m">
+    <LSection find="Folder access" name={t("settings.folderAccess.folderAccess")} class="fa-m">
       <LRows>
         <AccessRow
-          name="Agent access"
-          label={`Agent access on ${props.name}`}
+          name={t("settings.folderAccess.agentAccess")}
+          label={t("settings.folderAccess.agentAccess2", { name: props.name })}
           line={mode() ? undefined : inheritedLine(workspaceMode(m.workspace() as Row | null))}
           value={mode() ?? ""}
           options={ACCESS_CHOICES}
@@ -92,13 +95,13 @@ export function MachineFolderAccess(props: { n: Row; name: string }): JSX.Elemen
 /** A project's own, over its ledger of folders, and the machines it is told apart on, in their sheet. */
 export function ProjectFolderAccess(props: { project: Row }): JSX.Element {
   const m = useModel();
-  const own = useAct("Not changed");
-  const one = useAct("Not changed");
+  const own = useAct(() => t("settingsInline.form.notChanged"));
+  const one = useAct(() => t("settingsInline.form.notChanged"));
   const rows = useRows("node", () => ({ kind: "node", order: [{ field: "name" }] }));
   const nodes = createMemo(() => rows().filter(isMachine));
   const ws = () => m.workspace() as Row | null;
   const id = () => str(props.project.id);
-  const pname = () => str(props.project.name) || "this project";
+  const pname = () => str(props.project.name) || t("settingsInline.folderAccess.project");
   const [open, setOpen] = createSignal(false);
   // The machine a refusal is about: its reason is said under its row alone.
   const [at, setAt] = createSignal("");
@@ -114,26 +117,26 @@ export function ProjectFolderAccess(props: { project: Row }): JSX.Element {
   const close = () => (setOpen(false), setAt(""), one.setWhy(""));
   return (
     <>
-      <LRows label="Folder access" class="fa-p">
+      <LRows label={t("settings.folderAccess.folderAccess")} class="fa-p">
         <AccessRow
-          name="Agent access"
-          label={`Agent access for ${pname()}`}
+          name={t("settings.folderAccess.agentAccess")}
+          label={t("settings.folderAccess.agentAccess3", { pname: pname() })}
           line={projectAccessLine(ws(), nodes(), props.project) || undefined}
           value={mode() ?? ""}
           options={ACCESS_CHOICES}
           busy={own.busy()}
           onPick={(v) => own.act("project.set_folder_access", { project: id(), ...(v ? { mode: v } : {}) })}
         />
-        <LRow class="fa-o" name="Machine overrides" value={overridesValue(props.project, nodes())} onOpen={() => setOpen(true)} />
+        <LRow class="fa-o" find="Machine overrides" name={t("settings.folderAccess.machineOverrides")} value={overridesValue(props.project, nodes())} onOpen={() => setOpen(true)} />
       </LRows>
       <Why why={own.why()} />
-      <Sheet open={open()} title="Machine overrides" class="fa-sh" onClose={close} foot={<Btn kind="pri" onClick={close}>Done</Btn>}>
-        <LRows label={`Machine overrides for ${pname()}`}>
+      <Sheet open={open()} title={t("settings.folderAccess.machineOverrides")} class="fa-sh" onClose={close} foot={<Btn kind="pri" onClick={close}>{t("settingsInline.form.done")}</Btn>}>
+        <LRows label={t("settings.folderAccess.machineOverrides2", { pname: pname() })}>
           <For each={nodes()} keyed={(n) => str(n.id)}>
             {(n) => (
               <AccessRow
-                name={str(n().name) || "Machine"}
-                label={`Agent access for ${pname()} on ${str(n().name) || "this machine"}`}
+                name={str(n().name) || t("settingsInline.projectPage.machine")}
+                label={t("settings.folderAccess.agentAccess4", { pname: pname(), name: str(n().name) || t("settings.nodeSignIn.machine") })}
                 line={at() === str(n().id) && one.why() ? one.why() : on(str(n().id)) ? undefined : inheritedLine(inheritedMode(ws(), n(), props.project))}
                 lineFault={at() === str(n().id) && !!one.why()}
                 value={on(str(n().id))}
@@ -152,7 +155,7 @@ export function ProjectFolderAccess(props: { project: Row }): JSX.Element {
                 lineFault={at() === o().node && !!one.why()}
                 end={
                   <button type="button" class="u-btn quiet" disabled={one.busy()} onClick={() => void pick(o().node, "")}>
-                    Remove
+                    {t("settingsInline.settings.remove3")}
                   </button>
                 }
               />
@@ -160,7 +163,7 @@ export function ProjectFolderAccess(props: { project: Row }): JSX.Element {
           </For>
         </LRows>
         <Show when={!nodes().length && !gone().length}>
-          <p class="us-none">{iso("No machines yet")}</p>
+          <p class="us-none">{iso(t("settings.places.noMachinesYet"))}</p>
         </Show>
       </Sheet>
     </>
