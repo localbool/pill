@@ -134,6 +134,8 @@ test("an account a thread's person must verify reaches a screen that has the thr
       assert.equal((await hub.ask("verification_required", required)).sent, 0, "no screen has it open");
       pill.watchThread(thread, () => {}, 100_000);
       await until(() => pill.thread(thread)?.live === true, 10_000, "the thread open");
+      // The thread's own row comes apart from its pieces and may land after them: it belongs in the copy compared with.
+      await until(() => !!engine.copy.rows.get("thread")?.has(thread) && !engine.copy.slim.has(thread), 5_000, "the thread's whole row");
       const before = engine.digest().digest;
       assert.equal((await hub.ask("verification_required", required)).sent, 1);
       await until(() => got.length > 0, 5_000, "the address on the page");
