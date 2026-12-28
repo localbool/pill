@@ -1069,9 +1069,9 @@ fn ask_whom_to_trust(der: &[u8]) {
 }
 
 /// The first line each caller waiting at `listener` says, in the order they
-/// came: empty for one that says nothing.
+/// came: empty for one that says nothing. Each is told there is nothing here.
 fn first_lines(listener: &std::net::TcpListener) -> Vec<String> {
-    use std::io::{BufRead as _, Read as _};
+    use std::io::{BufRead as _, Read as _, Write as _};
     listener.set_nonblocking(true).unwrap();
     let mut lines = Vec::new();
     loop {
@@ -1080,8 +1080,12 @@ fn first_lines(listener: &std::net::TcpListener) -> Vec<String> {
                 // (A Mac's is as its listener is: it would not wait.)
                 caller.set_nonblocking(false).unwrap();
                 caller.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-                let mut line = Vec::new();
-                let _ = std::io::BufReader::new(caller.take(4096)).read_until(b'\n', &mut line);
+                // All it asks is read: what is closed on unread words is cut off,
+                // not answered.
+                let mut said = std::io::BufReader::new((&caller).take(4096)).split(b'\n').map_while(Result::ok);
+                let line = said.next().unwrap_or_default();
+                said.find(|line| line.trim_ascii().is_empty());
+                let _ = (&caller).write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 lines.push(String::from_utf8_lossy(&line).trim_end().to_owned());
             }
             Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return lines,
@@ -1102,21 +1106,29 @@ fn looks_for_servers(line: &str) -> bool {
 
 #[test]
 fn only_what_looks_for_servers_is_passed_over() {
-    use std::io::Write as _;
+    use std::io::{Read as _, Write as _};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    assert!(first_lines(&listener).is_empty());
+    // (One that looks for servers may come to this port as well.)
+    let somebody = || {
+        let mut lines = first_lines(&listener);
+        lines.retain(|line| !looks_for_servers(line));
+        lines
+    };
+    assert!(somebody().is_empty());
     let at = listener.local_addr().unwrap();
     // The one that says nothing stays open: it is waited for, and not for ever.
-    let _callers = ["HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n", "", "a mark\n", "HEAD /made.der HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\n\r\n"].map(|said| {
+    let callers = ["HEAD / HTTP/1.1\r\nHost: localhost\r\n\r\n", "", "a mark\n", "HEAD /made.der HTTP/1.1\r\n\r\n", "GET / HTTP/1.1\r\n\r\n"].map(|said| {
         let mut caller = std::net::TcpStream::connect(at).unwrap();
         caller.write_all(said.as_bytes()).unwrap();
         caller
     });
-    let mut lines = first_lines(&listener);
-    assert_eq!(lines.len(), 5, "{lines:?}");
-    lines.retain(|line| !looks_for_servers(line));
-    assert_eq!(lines, ["", "a mark", "HEAD /made.der HTTP/1.1", "GET / HTTP/1.1"]);
-    assert!(first_lines(&listener).is_empty(), "each is heard once");
+    assert_eq!(somebody(), ["", "a mark", "HEAD /made.der HTTP/1.1", "GET / HTTP/1.1"]);
+    for mut caller in callers {
+        let mut answer = String::new();
+        caller.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 404 "), "each is answered: {answer:?}");
+    }
+    assert!(somebody().is_empty(), "each is heard once");
 }
 
 /// macOS: a certificate made for this test alone, whose issuer it says is to be
@@ -1425,8 +1437,11 @@ async fn live_what_takes_the_browser_over_reaches_nothing_on_a_mac() {
     std::fs::create_dir_all(&made).unwrap();
     let port = issuer.local_addr().unwrap().port();
     let (certificate, path) = certificate_that_names(port, &made);
-    ask_whom_to_trust(&certificate);
+    // Answered while it asks: a host that let two fetches time out is asked for
+    // nothing more for a minute, and the sandbox below would only seem to hold.
+    let asking = std::thread::spawn(move || ask_whom_to_trust(&certificate));
     assert!(asked(&path), "macOS's own service fetches what a certificate names");
+    asking.join().unwrap();
     let (certificate, path) = certificate_that_names(port, &made);
     let certificate: String = certificate.iter().map(|byte| format!("{byte:02x}")).collect();
     // Another profile's browser, held as this one is, and left running.
