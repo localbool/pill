@@ -1297,7 +1297,7 @@ function NamingFallbacks(props: { role: Row }): JSX.Element {
                   name={`${i() + 1}. ${f.model}`}
                   second={f.effort ? cap(f.effort) : undefined}
                   trail={
-                    <button type="button" class="u-ib" aria-label={`Stop falling back to ${f.model}`} onClick={() => void put(list().filter((_, j) => j !== i()))}>
+                    <button type="button" class="u-ib" data-tip="Remove" aria-label={`Stop falling back to ${f.model}`} onClick={() => void put(list().filter((_, j) => j !== i()))}>
                       <Ic i="i-x" />
                     </button>
                   }

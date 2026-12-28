@@ -432,7 +432,7 @@ function Stage(props: { open: Open }): JSX.Element {
                   </Show>
                 </span>
                 <Show when={n.state === "open"}>
-                  <button type="button" class="ib" aria-label={pageSink() ? `Dismiss note ${n.n}` : `Remove note ${n.n}`} onClick={() => void remove(n)}>
+                  <button type="button" class="ib" data-tip={pageSink() ? "Dismiss" : "Remove"} aria-label={pageSink() ? `Dismiss note ${n.n}` : `Remove note ${n.n}`} onClick={() => void remove(n)}>
                     <Ic i="i-x" class="ic s" />
                   </button>
                 </Show>

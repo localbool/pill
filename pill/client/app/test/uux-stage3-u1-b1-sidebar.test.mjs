@@ -176,7 +176,7 @@ test("Settings 1: the account button and a project's menu open their addresses, 
   assert.match(sb, /<button type="button" class="wsb" aria-label=\{`\$\{name\(\)\}, settings`\}[^>]*onClick=\{\(\) => go\(settingsAt\(\)\)\}>/, "the account button: #/settings");
   assert.doesNotMatch(sb.slice(sb.indexOf("export function Foot(")), /class="wsb" aria-haspopup/, "a place, not a dialog");
   // The rail's + opens New project's sheet over wherever the member is, behind the same gate (`canCreate`).
-  assert.match(sb, /<Show when=\{canCreate\(\)\}>\s*<button type="button" class="npr" aria-label="New project" title="New project" onClick=\{\(\) => \(tip\.hide\(\), openNewProject\(\)\)\}>/, "the rail: the sheet");
+  assert.match(sb, /<Show when=\{canCreate\(\)\}>\s*<button type="button" class="npr" aria-label="New project" title="New project" onClick=\{\(\) => openNewProject\(\)\}>/, "the rail: the sheet");
   assert.doesNotMatch(sb, /settingsAt\("projects", "add"\)/, "never the old page's address");
   assert.match(sb, /if \(value === "settings"\) go\(settingsAt\("projects", id\(\)\)\);/, "a project's menu: #/settings/projects/<project>");
   // On the desktop the list of areas is the sidebar's body while the member is in Settings.

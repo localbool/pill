@@ -33,7 +33,7 @@ export function FallbackList(props: { label: string; list: readonly FallbackPick
                 <HarnessMark harness={f().harness} />
                 <span class="rp-fb-m">{f().model}</span>
                 <Show when={[effortWord(f().effort), speedWord(f().speed)].filter(Boolean).join(" ")}>{(w) => <span class="rp-fb-e">{w()}</span>}</Show>
-                <button type="button" class="u-ib" aria-label={`Remove fallback ${f().model}`} onClick={() => take(f())}>
+                <button type="button" class="u-ib" data-tip="Remove" aria-label={`Remove fallback ${f().model}`} onClick={() => take(f())}>
                   <Ic i="i-x" class="u-ic" />
                 </button>
               </li>

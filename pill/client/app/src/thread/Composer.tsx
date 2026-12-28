@@ -3832,7 +3832,7 @@ export function Composer(props: {
                     <Show
                       when={steers()}
                       fallback={
-                        <button type="submit" class="ib tn snd" aria-label="Send" disabled={hubUpdating()} aria-busy={sending() ? "true" : undefined}>
+                        <button type="submit" class="ib tn snd" aria-label="Send" data-tip="Send" data-tip-keys={touchOnly() ? undefined : "Enter"} disabled={hubUpdating()} aria-busy={sending() ? "true" : undefined}>
                           <Ic i="i-up" />
                         </button>
                       }

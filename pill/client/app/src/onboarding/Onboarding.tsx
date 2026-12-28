@@ -219,7 +219,7 @@ function Guide(): JSX.Element {
     <SetupContext value={s}>
       <div ref={(el: HTMLDivElement) => (frame = el)} class="onb-frame" style={{ display: "contents" }}>
         <header class="onb-bar">
-          <button type="button" class="onb-logo" aria-label="Pill setup, back to the start" onClick={() => openOnboarding("welcome")}>
+          <button type="button" class="onb-logo" data-tips="off" aria-label="Pill setup, back to the start" onClick={() => openOnboarding("welcome")}>
             <span class="wmk" innerHTML={ONB_LOCKUP} />
           </button>
           <nav class="onb-steps" aria-label="Setup steps">

@@ -394,7 +394,7 @@ export function TaskMenu(props: { id: string; class?: string }): JSX.Element {
   return (
     <span class={props.class ? `mw mr ${props.class}` : "mw mr"}>
       <Menu onAction={act}>
-        <MenuTrigger class="ib" aria-label="Task menu">
+        <MenuTrigger class="ib" data-tip="More" aria-label="Task menu">
           <Ic i="i-more" />
         </MenuTrigger>
         <MenuContent class="pop upop" side="bottom" align="end" sideOffset={4} collisionPadding={8}>

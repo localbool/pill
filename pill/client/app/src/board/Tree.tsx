@@ -116,6 +116,7 @@ export function Tree(props: { listing: Listing | null; scope: Scope; pick: (scop
             payload={it().value}
             class={hot() === it().value ? "ab-more on" : "ab-more"}
             style={{ "grid-row": String(it().row) }}
+            data-tip="Options"
             aria-label={`Options for #${it().value}`}
             onPointerEnter={() => setHot(it().value)}
             onPointerLeave={() => setHot("")}

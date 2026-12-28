@@ -286,6 +286,7 @@ export function TypedSecretFields(props: TypedSecretFieldsProps): JSX.Element {
             <button
               type="button"
               class="u-ib vf-eye"
+              data-tip={shown()[f.key] ? "Hide" : "Show"}
               aria-label={shown()[f.key] ? `Hide ${f.label}` : `Show ${f.label}`}
               aria-pressed={shown()[f.key] ? "true" : "false"}
               onClick={() => setShown((s) => ({ ...s, [f.key]: !s[f.key] }))}

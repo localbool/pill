@@ -25,6 +25,7 @@ import { rowKindOf } from "./entityIds";
 import { viewRefOffered } from "./viewRef";
 import { RefIcon } from "./RefMark";
 import { ownIconOf } from "../views/model";
+import { closeTip, onTip, tipInside } from "../kit/tooltip";
 import type { Entity } from "./entityIds";
 import {
   KIND_LABEL,
@@ -135,6 +136,8 @@ export function EntityHoverHost(): JSX.Element {
       const r = el.getBoundingClientRect();
       at = { x: r.left, y: r.top };
       setShown(target);
+      // One hover surface at a time: the card takes the place of a tooltip, and a tooltip of the card (`onTip`, below).
+      closeTip();
       void card.open({ payload: target, anchor: el });
     }, after);
   };
@@ -158,6 +161,8 @@ export function EntityHoverHost(): JSX.Element {
       if (current && !current.el.isConnected && !closing) leave();
       return;
     }
+    // On an icon control of its own in the chip, which says what it does (`kit/tooltip.ts`), not on what the chip names.
+    if (tipInside(e.target, el)) return leave();
     if (current?.el === el && card.isOpen()) {
       stopClosing();
       return;
@@ -227,9 +232,12 @@ export function EntityHoverHost(): JSX.Element {
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
     window.addEventListener("blur", close);
   }
+  // A tooltip on anything but the card's own words (a time's, in full).
+  const offTip = onTip((el) => void (!card$()?.contains(el) && close()));
   // Said in the body, not from `onSettled`, which never runs for an owner dropped before it settles.
   onCleanup(() => {
     close();
+    offTip();
     document.removeEventListener("pointerover", onOver);
     document.removeEventListener("pointerout", onOut);
     document.removeEventListener("pointerdown", onDown, true);

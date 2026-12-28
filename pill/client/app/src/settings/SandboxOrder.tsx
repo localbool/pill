@@ -232,6 +232,7 @@ export function useRowOrder(ids: () => string[], put: (ids: string[]) => Promise
         <button
           type="button"
           class="us-grip"
+          data-tip="Drag to reorder"
           aria-label={`Reorder ${name()}`}
           aria-keyshortcuts="ArrowUp ArrowDown Alt+ArrowUp Alt+ArrowDown"
           onPointerDown={(e: PointerEvent) => down(e, id, name())}

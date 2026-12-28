@@ -43,9 +43,9 @@ export function deepActive(doc: { activeElement?: Element | null }): Element | n
 /**
  * Popovers that stay in the top layer without being over the screen to answer: the toast host (`kit/Toast.tsx`
  * `TOAST_HOST`, a manual popover opened once and never closed, so it would take the keys for good after the first toast),
- * the rail's tip (`Sidebar.tsx`), any tooltip, and anything hidden from a screen reader.
+ * the app's tooltip (`kit/tooltip.ts`), any other, and anything hidden from a screen reader.
  */
-export const PASSIVE_LAYERS = '.u-toasts, .rail-tip, [role="tooltip"], [aria-hidden="true"]';
+export const PASSIVE_LAYERS = '.u-toasts, .u-tip, [role="tooltip"], [aria-hidden="true"]';
 
 /**
  * An open popover the member is in (`[popover]`, the top layer): a menu or a list over the screen as a sheet is. Drawn

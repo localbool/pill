@@ -206,6 +206,7 @@ export function VoiceButton(props: {
         ref={(el: HTMLButtonElement) => (button = el)}
         type="button"
         class={props.class ?? "ib"}
+        data-tip={label()}
         aria-label={label()}
         aria-pressed={on() ? "true" : "false"}
         aria-describedby={props.describedBy}

@@ -41,6 +41,7 @@ import {
   touchPullOpens,
 } from "./sidebarResize";
 import { DragShield, shieldHolder } from "./dragShield";
+import { sidebarKeys } from "./keyHints";
 import { isTypingActive } from "./typing";
 import { glidePanes } from "../kit/motion";
 import { installHoldToggle } from "./shortcuts";
@@ -666,6 +667,8 @@ function Pull(): JSX.Element {
       type="button"
       class="sb-pull"
       aria-label="Show sidebar"
+      data-tip="Show sidebar"
+      data-tip-keys={sidebarKeys()}
       aria-keyshortcuts={"Meta+\\ Control+\\"}
       data-no-swipe-back=""
       onPointerDown={down}

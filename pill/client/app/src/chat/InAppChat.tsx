@@ -129,7 +129,7 @@ function Picture(props: { id?: string; thread: string | null; file: FeedFile & {
   );
   return (
     <Show when={!gone()} fallback={<FileChip id={props.id} file={props.file} thread={props.thread} />}>
-      <button type="button" class="iac-photo" id={props.id} aria-label={`Photo${props.file.name ? `, ${props.file.name}` : ""}`} onClick={() => props.onOpen()}>
+      <button type="button" class="iac-photo" id={props.id} data-tips="off" aria-label={`Photo${props.file.name ? `, ${props.file.name}` : ""}`} onClick={() => props.onOpen()}>
         <Show when={url()} fallback={<span class="iac-photo-wait" aria-hidden="true"><Ic i="i-img" class="ic s" /></span>}>
           {(u) => <img src={u()} alt="" draggable="false" onLoad={() => props.onLoad?.()} />}
         </Show>
@@ -840,7 +840,7 @@ export function InAppChat(): JSX.Element {
                     <Show when={f().up}>
                       <span class="iac-chip-s">Uploading</span>
                     </Show>
-                    <IconBtn icon="i-x" label={`Remove ${f().name}`} onClick={() => unattach(f().key)} />
+                    <IconBtn icon="i-x" label={`Remove ${f().name}`} tip="Remove" onClick={() => unattach(f().key)} />
                   </li>
                 )}
               </For>

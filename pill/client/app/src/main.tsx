@@ -112,7 +112,7 @@ import "./design/motion.css";
 import "./design/no-focus-outline.css";
 // A review build's stand-in for the desktop shell, before anything asks which platform this is (no other build has it).
 import "./onboarding/flow/sampleShell";
-import { Show, createSignal, flush, untrack } from "solid-js";
+import { Show, createRoot, createSignal, flush, untrack } from "solid-js";
 import { mode as themeMode, onBeforeMode } from "./theme";
 import { stillFrame } from "./appearance/apply";
 import { installTextKeys } from "./appearance/keys";
@@ -149,6 +149,9 @@ import type { Config, Fault, Link } from "./home/SignIn";
 import sprite from "./design/sprite.svg?raw";
 import { startViewport } from "./shell/viewport";
 import { startMotion } from "./kit/motion";
+import { onAddressChange } from "./kit/frame";
+import { closeTip, installTips, tipFor } from "./kit/tooltip";
+import { isIconControl } from "./kit/tipWords";
 import { toast } from "./kit/Toast";
 import { isApplePlatform } from "./shell/newShortcut";
 import { startScrollPassThrough } from "./shell/scrollPassThrough";
@@ -179,6 +182,11 @@ const stopScrollPassThrough = startScrollPassThrough();
 import.meta.hot?.dispose(stopScrollPassThrough);
 const stopMotion = startMotion();
 import.meta.hot?.dispose(stopMotion);
+// The one tooltip, on whatever is drawn below: the app, the sign-in page, Choosing, the tray, the secret form. Another
+// screen closes it.
+const stopTips = installTips();
+import.meta.hot?.dispose(stopTips);
+createRoot(() => onAddressChange(closeTip));
 // Cmd or Ctrl with +, − and 0 step the text size, where the window is Pill's own: a browser tab keeps its own zoom.
 const stopTextKeys = installTextKeys(window, () => document.activeElement, isApplePlatform(), {
   offered: () => untrack(appearanceListed) && (getPlatform().kind === "desktop" || window.matchMedia("(display-mode: standalone)").matches),
@@ -640,7 +648,7 @@ async function begin(c: Config, mode: "ink" | "paper") {
     // for it (test/browser.mjs); a measured launch does not.
     const hooks = { whole: false };
     void screensReady.then(() => (hooks.whole = true));
-    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, marks, warm, the, openSystem, showUpdate, showMobileOta, showUpdating, showSync, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
+    (window as unknown as { __pill: unknown }).__pill = Object.assign(hooks, { go, nav, tips: { tipFor, isIconControl }, marks, warm, the, openSystem, showUpdate, showMobileOta, showUpdating, showSync, openWhatsNew, closeWhatsNew, whatsNew, update: { minAway: setMinAway, hold: holdReload }, assistant, canvas, drafts, fleet, sandboxJobs, briefs, onboarding, toast, toasts, dictation, integrations, hub, inApp, line });
   }
 }
 

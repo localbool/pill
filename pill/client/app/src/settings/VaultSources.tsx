@@ -563,8 +563,8 @@ function MachinePool(props: { source: VaultSource; edit: (edit: SourceEdit) => P
                 data={{ "data-node": id }}
               >
                 <Show when={inPool() && many()}>
-                  <IconBtn icon="i-up" label={`Move ${str(n.name)} up`} disabled={at() === 0} onClick={() => move(id, -1)} />
-                  <IconBtn icon="i-arrow-d" label={`Move ${str(n.name)} down`} disabled={at() === s().machine_pool.length - 1} onClick={() => move(id, 1)} />
+                  <IconBtn icon="i-up" label={`Move ${str(n.name)} up`} tip="Move up" disabled={at() === 0} onClick={() => move(id, -1)} />
+                  <IconBtn icon="i-arrow-d" label={`Move ${str(n.name)} down`} tip="Move down" disabled={at() === s().machine_pool.length - 1} onClick={() => move(id, 1)} />
                 </Show>
                 <SwitchIn id={`vt-pool-${id}`} checked={inPool()} onChange={(on) => void write((now) => (on ? [...now.filter((x) => x !== id), id] : now.filter((x) => x !== id)))} />
               </SetRow>

@@ -189,8 +189,8 @@ html[data-u-at="phone"] .us-row.us-pick:has(select:focus-visible),
   :is(.comp,.iac-field):is(.comp,.iac-field):is(.comp,.iac-field):has(:is(textarea,input:not([type="file"]),.rte):focus-visible){outline:2px solid Highlight !important;outline-offset:-2px !important}
   /* A phone's box holds its chips 4px in: its line grows outward, clear of them. */
   .bd .app.r27.phn>.th>.cmp>.comp{outline-offset:0 !important}
-  /* A label over the page (a rail tile's, a help's) is told from the words it covers by its edge. */
-  .bd .rail-tip,
+  /* A label over the page (a tooltip, a help's) is told from the words it covers by its edge. */
+  .u-tip,
   .tip{outline:1px solid CanvasText;outline-offset:-1px}
 
   /* The item of a menu or a list the keyboard is on is the system's selection, whole: its icons and second words too. A

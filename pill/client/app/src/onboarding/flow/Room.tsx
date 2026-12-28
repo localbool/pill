@@ -85,7 +85,7 @@ export function Bar(props: { first: boolean; still?: boolean; onBack: () => void
           </Show>
         }
       >
-        <button type="button" class="onb-logo" aria-label="Pill setup, back to the start" onClick={() => openOnboarding("welcome")}>
+        <button type="button" class="onb-logo" data-tips="off" aria-label="Pill setup, back to the start" onClick={() => openOnboarding("welcome")}>
           <span class="wmk" innerHTML={MARK} />
         </button>
       </Show>

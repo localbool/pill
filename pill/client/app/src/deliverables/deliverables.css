@@ -1533,7 +1533,7 @@ html[data-mode="paper"] .dlv[data-placement=mobile][data-short-wide=true]>.dlv-b
   .dlv>.dlv-bar:has(.dlv-sig-btn):has(.dlv-back){--_back:calc(30px + var(--_more) * 7 / 12)}
   /* What makes the second line long, or the actions wide: a way back to the head, proposals waiting, a provider's name, a
      revision that is more than `Rev N`, Delivered beside Version history, a live session, Undo and Redo. */
-  .dlv>.dlv-bar:has(.dlv-sig-btn):has(.dlv-head-btn,.dlv-proposal-pill,.dlv-prov-badge,.dlv-rev:not([title^="Rev "]),.dlv-rev-btn+.dlv-sig-btn[data-status=delivered],.dlv-bar-slot .dlv-tool-group,.dlv-studio-btn,.scp){--_up:0px}
+  .dlv>.dlv-bar:has(.dlv-sig-btn):has(.dlv-head-btn,.dlv-proposal-pill,.dlv-prov-badge,.dlv-rev[data-more],.dlv-rev-btn+.dlv-sig-btn[data-status=delivered],.dlv-bar-slot .dlv-tool-group,.dlv-studio-btn,.scp){--_up:0px}
   .dlv-bar:has(.dlv-sig-btn)>.dlv-bar-slot[data-slot=left]{display:contents}
   /* The actions, a tool of the file's own before them (a PDF's Edit) with them at the bar's end. The room before them is
      theirs, never the name's: a margin of the name's would fall on the side its own direction ends on. */

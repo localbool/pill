@@ -56,6 +56,21 @@ test("a control is the float's tone in Dark and Light: a step past the panel, ne
   });
 });
 
+test("Light's tooltip is ink on every palette: it stands off the panel and what floats, and its words and its keys read", () => {
+  // As unified.css draws it, so an edit there is an edit here.
+  const css = readFileSync(resolve(SRC, "design/unified.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const light = css.slice(css.indexOf('html[data-mode="paper"],'), css.indexOf("}", css.indexOf('html[data-mode="paper"],')));
+  for (const said of ["--u-tip: var(--u-text);", "--u-on-tip: var(--u-ground);", "--u-on-tip-2: color-mix(in srgb, var(--u-ground) 70%, var(--u-text));"]) assert.ok(light.includes(said), said);
+  for (const p of P.PALETTES) {
+    const m = p.light;
+    const need = p.id === "high-contrast" ? 7 : 4.5;
+    for (const on of ["ground", "panel", "float"]) assert.ok(contrast(m.text, m[on]) >= 3, `${p.id}: the tip on ${on} ${contrast(m.text, m[on]).toFixed(2)}`);
+    assert.ok(contrast(m.ground, m.text) >= need, `${p.id}: its words ${contrast(m.ground, m.text).toFixed(2)}`);
+    const keys = C.mix(m.ground, m.text, 0.3);
+    assert.ok(contrast(keys, m.text) >= need, `${p.id}: its keys ${contrast(keys, m.text).toFixed(2)}`);
+  }
+});
+
 test("a member's theme that says no float takes the control's tone for it, in either mode, unless that is the page's or the panel's", () => {
   const of = (shade, control) => {
     const [ground, panel, text, text_muted] = shade === "dark" ? ["#101010", "#1C1C1C", "#EEEEEE", "#AAAAAA"] : ["#FFFFFF", "#EEEEEE", "#111111", "#555555"];

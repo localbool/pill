@@ -47,7 +47,7 @@ export function ShownOnce(): JSX.Element {
               <div class="once-h">
                 <b>{it.label}</b>
                 <span class="q">Shown once</span>
-                <button type="button" class="ib" aria-label={`Done with the ${it.label.toLowerCase()}`} onClick={() => setHeld((had) => had.filter((h) => h.key !== it.key))}>
+                <button type="button" class="ib" data-tip="Done" aria-label={`Done with the ${it.label.toLowerCase()}`} onClick={() => setHeld((had) => had.filter((h) => h.key !== it.key))}>
                   <Ic i="i-x" />
                 </button>
               </div>

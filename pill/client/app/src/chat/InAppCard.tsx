@@ -388,7 +388,7 @@ function Frame(props: { page: string; title: string; card: string; inline: boole
         {(m) => <iframe ref={(el) => mount(el, m)} sandbox={FRAME_SANDBOX} src={frameSrc(m.channel)} title={props.title} referrerpolicy="no-referrer" loading="lazy" />}
       </Show>
       <Show when={props.inline && (height() ?? 0) > inlineHeight(height())}>
-        <button type="button" class="iac-frame-more" onClick={() => props.onExpand?.()} aria-label={`Expand ${props.title}`}>
+        <button type="button" class="iac-frame-more" onClick={() => props.onExpand?.()} data-tip="Expand" aria-label={`Expand ${props.title}`}>
           <Ic i="i-full" class="ic xs" />
         </button>
       </Show>
@@ -472,7 +472,7 @@ function Table(props: { t: CardTable; inline: boolean }): JSX.Element {
 function Structured(props: { c: Extract<CardContent, { kind: "structured" }>; inline: boolean }): JSX.Element {
   const d = () => props.c.data;
   return (
-    <div class="iac-qc" data-template={props.c.template}>
+    <div class="iac-qc" data-template={props.c.template} data-tips="off">
       <Switch fallback={<p class="iac-card-cap">{props.c.summary}</p>}>
         <Match when={props.c.template === "price"}>
           <Price d={d()} inline={props.inline} />

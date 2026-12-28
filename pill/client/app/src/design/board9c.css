@@ -786,8 +786,8 @@ textarea.dr{display:block;width:100%;border:0;color:inherit;resize:none;field-si
 .hl>.v{margin-left:auto}
 
 /* Home heads the rail (note 50, as board 9b draws it): a rail button like a project's; on Home it carries the current-place
-   tile. Its tooltip opens on hover and on keyboard focus, to the right of it, drawn in the top layer (`.rail-tip`,
-   sidebar-ux.css): the rail scrolls, and a scroller clips what stands past its edge. The lockup is a link to Home and looks
+   tile. Its tooltip opens on hover and on keyboard focus, to the right of it, drawn in the top layer (`.u-tip`,
+   unified.css): the rail scrolls, and a scroller clips what stands past its edge. The lockup is a link to Home and looks
    as it did */
 .rail .hmi{position:relative}
 a.wmk{text-decoration:none;color:inherit}

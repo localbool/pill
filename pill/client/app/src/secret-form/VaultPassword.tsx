@@ -89,7 +89,7 @@ export function CoveredLine(props: {
         }}
       />
       <Show when={holds()}>
-        <button type="button" class="vpf-eye" aria-label={shown() ? `Hide ${props.name}` : `Show ${props.name}`} aria-pressed={shown() ? "true" : "false"} aria-controls={props.id} onClick={() => setShown((on) => !on)}>
+        <button type="button" class="vpf-eye" data-tip={shown() ? "Hide" : "Show"} aria-label={shown() ? `Hide ${props.name}` : `Show ${props.name}`} aria-pressed={shown() ? "true" : "false"} aria-controls={props.id} onClick={() => setShown((on) => !on)}>
           <Ic i={shown() ? "i-eye-off" : "i-eye"} class="u-ic" />
         </button>
       </Show>

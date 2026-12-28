@@ -160,10 +160,10 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
                 </span>
                 <span class="pmv">
                   <Show when={l().ordered && order().length > 1}>
-                    <button type="button" class="ib" aria-label={`Try ${l().name} sooner`} disabled={at(l().key) === 0} onClick={() => put(moved(order(), at(l().key), -1))}>
+                    <button type="button" class="ib" data-tip="Try sooner" aria-label={`Try ${l().name} sooner`} disabled={at(l().key) === 0} onClick={() => put(moved(order(), at(l().key), -1))}>
                       <Ic i="i-up" class="ic s" />
                     </button>
-                    <button type="button" class="ib" aria-label={`Try ${l().name} later`} disabled={at(l().key) === order().length - 1} onClick={() => put(moved(order(), at(l().key), 1))}>
+                    <button type="button" class="ib" data-tip="Try later" aria-label={`Try ${l().name} later`} disabled={at(l().key) === order().length - 1} onClick={() => put(moved(order(), at(l().key), 1))}>
                       <Ic i="i-up" class="ic s rv" />
                     </button>
                   </Show>

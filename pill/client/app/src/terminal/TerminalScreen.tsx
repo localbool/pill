@@ -1042,7 +1042,7 @@ export function TerminalScreen(): JSX.Element {
                     <span class="tm-chip num">{exitOf({ code: t().exit_code ?? null }).word}</span>
                   </Show>
                 </button>
-                <button type="button" class="tm-tab-x" aria-label={`Close ${tabLabel(t())}`} onClick={() => void closer.want(t())}>
+                <button type="button" class="tm-tab-x" data-tip="Close" aria-label={`Close ${tabLabel(t())}`} onClick={() => void closer.want(t())}>
                   <Ic i="i-x" class="u-ic" />
                 </button>
               </li>

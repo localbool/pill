@@ -123,18 +123,19 @@ export function Crumbs(props: CrumbsProps): JSX.Element {
     </>
   );
   /** `at`: where it stands in the row: the first alone may carry its icon; the parent is cut last. */
+  // A name people gave: one that ends in `(B)` names no key (`data-tip-keys=""`).
   const item = (c: () => Crumb, at: { first: boolean; parent: () => boolean }) => (
     <li class="u-cr-it" data-parent={at.parent() ? "" : undefined} data-short={c().label.length < 6 ? "" : undefined}>
       <Show
         when={c().to}
         fallback={
-          <button type="button" class="u-cr-a" title={c().label} onClick={(e) => press(e, c())}>
+          <button type="button" class="u-cr-a" title={c().label} data-tip-keys="" onClick={(e) => press(e, c())}>
             {inside(c, at.first)}
           </button>
         }
       >
         {(to) => (
-          <a class="u-cr-a" href={hashOf(to())} title={c().label} draggable="false" onClick={(e) => press(e, c())}>
+          <a class="u-cr-a" href={hashOf(to())} title={c().label} data-tip-keys="" draggable="false" onClick={(e) => press(e, c())}>
             {inside(c, at.first)}
           </a>
         )}

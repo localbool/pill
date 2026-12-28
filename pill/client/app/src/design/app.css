@@ -739,7 +739,8 @@ textarea.dri::selection{background:color-mix(in srgb,var(--text) 22%,transparent
 .drp .drmd.pz-w>:last-child{margin-bottom:0}
 .drp .drmd.pz-w pre{margin:10px 0}
 .drt{display:flex;flex:none;gap:0}
-.drt .ib[disabled]{opacity:.35;pointer-events:none}
+.drt .ib[disabled]{opacity:.35}
+.drt .ib[disabled]:hover{background:none}
 .drb{display:flex;flex-wrap:wrap;gap:0 16px;margin:0}
 .drb .lk[disabled]{opacity:.45;pointer-events:none}
 .dre .fe{margin:0;color:var(--fault,var(--text))}

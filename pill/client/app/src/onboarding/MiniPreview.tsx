@@ -33,7 +33,7 @@ const RANKED = (() => {
 function Rail(props: { cur: "home" | "project"; act?: boolean }): JSX.Element {
   const it = (id: "home" | "project", icon: string, label: string) =>
     props.act ? (
-      <button type="button" class="onb-rl" aria-label={label} aria-current={props.cur === id ? "true" : "false"} onClick={() => act.place(id)}>
+      <button type="button" class="onb-rl" data-tip={label} aria-label={label} aria-current={props.cur === id ? "true" : "false"} onClick={() => act.place(id)}>
         <I i={icon} />
       </button>
     ) : (

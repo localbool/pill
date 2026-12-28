@@ -7,6 +7,7 @@
 import { render } from "@solidjs/web";
 import { takeSecretLink } from "../home/relayLink";
 import { SecretForm } from "./SecretForm";
+import { installTips } from "../kit/tooltip";
 import sprite from "../design/sprite.svg?raw";
 import "./standalone.css";
 import "../design/unified.css";
@@ -25,4 +26,5 @@ const phone = matchMedia("(max-width: 600px)").matches;
 document.documentElement.dataset.mode = mode;
 document.documentElement.dataset.uAt = phone ? "phone" : "desk";
 document.body.insertAdjacentHTML("afterbegin", sprite);
+installTips();
 render(() => <SecretForm parts={parts} mode={mode} phone={phone} />, document.getElementById("root")!);

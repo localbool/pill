@@ -894,7 +894,7 @@ function Nest(props: { folder: Folder<Row>; depth: number; ctx: ListCtx }): JSX.
         <FolderLink scope={props.ctx.scope} folder={path()} class="wk-nn" title={props.folder.name} current={here()} onOpen={() => (props.ctx.toggle(path(), true), props.ctx.onFolder())}>
           <span class="wk-nt">{props.folder.name}</span>
         </FolderLink>
-        <button type="button" class="wk-nc" aria-expanded={on() ? "true" : "false"} aria-label={`${on() ? "Close" : "Open"} ${props.folder.name}`} onClick={() => props.ctx.toggle(path(), !on())}>
+        <button type="button" class="wk-nc" aria-expanded={on() ? "true" : "false"} data-tip={on() ? "Close" : "Open"} aria-label={`${on() ? "Close" : "Open"} ${props.folder.name}`} onClick={() => props.ctx.toggle(path(), !on())}>
           <Ic i="i-chev" class="ic wk-chv" />
         </button>
       </div>
@@ -964,7 +964,7 @@ function Section(props: { folder: Folder<Row>; ctx: ListCtx }): JSX.Element {
             <span class="wk-nt">{props.folder.name}</span>
           </FolderLink>
         </h2>
-        <button type="button" class="wk-nc" aria-expanded={on() ? "true" : "false"} aria-controls={on() ? listId() : undefined} aria-label={`${on() ? "Close" : "Open"} ${props.folder.name}`} onClick={() => props.ctx.toggle(path(), !on())}>
+        <button type="button" class="wk-nc" aria-expanded={on() ? "true" : "false"} aria-controls={on() ? listId() : undefined} data-tip={on() ? "Close" : "Open"} aria-label={`${on() ? "Close" : "Open"} ${props.folder.name}`} onClick={() => props.ctx.toggle(path(), !on())}>
           <Ic i="i-chev" class="ic wk-chv" />
         </button>
       </div>

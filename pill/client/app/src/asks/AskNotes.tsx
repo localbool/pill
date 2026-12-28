@@ -31,7 +31,7 @@ export function AskNoteChips(props: { ask: string; part: string }): JSX.Element 
                   </Show>
                 </span>
                 <span class="one anx">{n.text}</span>
-                <button type="button" class="ib" aria-label={`Remove note ${i() + 1}`} onClick={() => dropAskNote(props.ask, props.part, n.id)}>
+                <button type="button" class="ib" data-tip="Remove" aria-label={`Remove note ${i() + 1}`} onClick={() => dropAskNote(props.ask, props.part, n.id)}>
                   <Ic i="i-x" class="ic s" />
                 </button>
               </li>

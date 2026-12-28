@@ -363,7 +363,7 @@ function Media(props: { media: Row; at: At; thumb?: boolean; onUrl?: (u: Accesso
             <Show
               when={!props.thumb}
               fallback={
-                <button type="button" class="rbk-img thumb vid" onClick={open} aria-label={`Open ${name()}`}>
+                <button type="button" class="rbk-img thumb vid" data-tips="off" onClick={open} aria-label={`Open ${name()}`}>
                   {createNativeVideo({ src: u, muted: true, preload: "metadata" })}
                   <Ic i="i-play" class="ic" />
                 </button>

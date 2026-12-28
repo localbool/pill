@@ -945,6 +945,7 @@ function DataGrid(props: DeliverableAdapterProps): JSX.Element {
                           class="dla-grid-h"
                           style={colStyle(c)}
                           aria-colindex={c + 2}
+                          aria-label={t().table.columns[c] || `Column ${columnName(c)}`}
                           aria-sort={sort()?.col === c ? (sort()!.dir === "asc" ? "ascending" : "descending") : "none"}
                           data-num={numeric()[c] ? "" : undefined}
                           title={canEdit() ? `Sort by ${t().table.columns[c] ?? ""}. Double-click to rename.` : `Sort by ${t().table.columns[c] ?? ""}`}

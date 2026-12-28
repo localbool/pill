@@ -1072,8 +1072,8 @@ for (const v of VIEWS)
         if (!phone) {
           const sys = await to(all.nav);
           await keyTo(app, ".rail > button:not([aria-current])");
-          await app.until(`!!document.querySelector('.rail-tip[data-open]')`, 5_000);
-          assert.deepEqual(await app.run(`(() => { const s = getComputedStyle(document.querySelector('.rail-tip[data-open]')); return [s.outlineStyle, s.outlineWidth, s.outlineColor, s.outlineOffset]; })()`), ["solid", "1px", sys.CanvasText, "-1px"], `${tag}: the rail's label`);
+          await app.until(`!!document.querySelector('.u-tip:popover-open')`, 5_000);
+          assert.deepEqual(await app.run(`(() => { const s = getComputedStyle(document.querySelector('.u-tip:popover-open')); return [s.outlineStyle, s.outlineWidth, s.outlineColor, s.outlineOffset]; })()`), ["solid", "1px", sys.CanvasText, "-1px"], `${tag}: the rail's label`);
         }
 
         // A menu's item the keyboard is on is the selection, whole; the menu that holds it draws no ring.

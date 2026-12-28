@@ -133,7 +133,7 @@ const railBox = `(() => {
 
 /** The tip: open in the top layer, its words, and where it is against the rail and the window. */
 const tipBox = `(() => {
-  const t = document.querySelector('.rail-tip');
+  const t = document.querySelector('.u-tip');
   const rail = document.querySelector('.app.r27>.rail');
   if (!t || !rail) return { missing: true };
   const open = t.matches(':popover-open');
@@ -141,8 +141,8 @@ const tipBox = `(() => {
   return { open, text: t.textContent, left: r.left, right: r.right, top: r.top, bottom: r.bottom, w: r.width, h: r.height, railRight: b.right, W: innerWidth, H: innerHeight, display: getComputedStyle(t).display };
 })()`;
 
-const closed = `!document.querySelector('.rail-tip').matches(':popover-open')`;
-const homeTip = `(() => { const t = document.querySelector('.rail-tip'); return t?.matches(':popover-open') && t.textContent === "Home"; })()`;
+const closed = `!document.querySelector('.u-tip')?.matches(':popover-open')`;
+const homeTip = `(() => { const t = document.querySelector('.u-tip'); return t?.matches(':popover-open') && t.textContent === "Home"; })()`;
 const frames = `new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(true))))`;
 const center = (sel) => `(() => { const r = document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, right: r.right }; })()`;
 
@@ -221,14 +221,18 @@ test("the rail scrolls in its row with buttons at full size, New project reachab
         step(`${at}: hover`);
         for (const [sel, words] of [[".rail .hmi:not(.fxr)", "Home"], [".rail .hmi.fxr", "Files"]]) {
           const c = await app.run(center(sel));
-          await mouseTo(app, c.x, c.y);
           if (coarse) {
+            // A finger held on it, then taken by the browser: a press that opens nothing.
+            await app.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: c.x, y: c.y }] });
+            await app.run(frames);
+            await app.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
             await app.run(frames);
             const t = await app.run(tipBox);
             check(!t.open, `${at}: ${words}'s tip opened under a finger`);
             continue;
           }
-          const open = await app.until(`(() => { const t = document.querySelector('.rail-tip'); return t?.matches(':popover-open') && t.textContent === ${J(words)}; })()`, 3_000).then(() => true, () => false);
+          await mouseTo(app, c.x, c.y);
+          const open = await app.until(`(() => { const t = document.querySelector('.u-tip'); return t?.matches(':popover-open') && t.textContent === ${J(words)}; })()`, 3_000).then(() => true, () => false);
           const t = await app.run(tipBox);
           check(open, `${at}: hovering ${words} opened no tip: ${J(t)}`);
           if (!open) continue;

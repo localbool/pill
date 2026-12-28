@@ -1203,17 +1203,17 @@ test("M1 + M3 + M6: keys under IME, shadow fields and popovers; no muted arrow t
   const doc = (over = {}) => ({ querySelectorAll: () => [], activeElement: null, ...over });
   assert.equal(K.navKeyBlocked(plain, doc({ activeElement: { shadowRoot: { activeElement: field }, closest: () => null } })), true, "a field in a shadow root");
   // Review 2 P1-1: only a popover the member is in blocks the keys; the toast host (a manual popover open for good after
-  // the first toast), the rail's tip, a tooltip, a hidden or an inert one never do.
+  // the first toast), the app's tooltip, any other, a hidden or an inert one never do.
   const layer = (passive, { rects = 1, inert = false } = {}) => ({ matches: (sel) => passive && sel === K.PASSIVE_LAYERS, getClientRects: () => Array(rects).fill({}), closest: (sel) => (sel === "[inert]" && inert ? {} : null) });
   const popovers = (...els) => doc({ querySelectorAll: (sel) => (sel.includes(":popover-open") ? els : []) });
   assert.equal(K.navKeyBlocked(plain, popovers(layer(false))), true, "a menu popover open: the keys are the menu's");
-  assert.equal(K.navKeyBlocked(plain, popovers(layer(true))), false, "the toast host or the rail's tip: the keys stay the app's");
+  assert.equal(K.navKeyBlocked(plain, popovers(layer(true))), false, "the toast host or a tooltip: the keys stay the app's");
   assert.equal(K.navKeyBlocked(plain, popovers(layer(false, { rects: 0 }))), false, "an open popover with no box (emptied)");
   assert.equal(K.navKeyBlocked(plain, popovers(layer(false, { inert: true }))), false, "a popover under a modal");
   assert.equal(K.navKeyBlocked(plain, popovers(layer(true), layer(false))), true, "a menu over the toast host still blocks");
-  for (const sel of [".u-toasts", ".rail-tip"]) assert.ok(K.PASSIVE_LAYERS.includes(sel), sel);
+  for (const sel of [".u-toasts", ".u-tip"]) assert.ok(K.PASSIVE_LAYERS.includes(sel), sel);
   assert.match(source("kit/Toast.tsx"), /export const TOAST_HOST = "\.u-toasts";/, "the toast host's selector is the one passed over");
-  assert.match(source("shell/Sidebar.tsx"), /class="rail-tip" popover="manual"/);
+  assert.match(source("kit/tooltip.ts"), /export const TIP = "u-tip";/, "the tooltip's class is the one passed over");
   // A held key with nowhere to go is the browser's.
   const on = {};
   const win = { addEventListener: (t, f) => (on[t] = f), removeEventListener() {} };

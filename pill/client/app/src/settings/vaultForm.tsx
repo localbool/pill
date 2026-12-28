@@ -108,7 +108,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
           {(v) => (
             <span class="vt-tk">
               <span class="vt-tk-t">{v}</span>
-              <button type="button" class="vt-tk-x" aria-label={`Remove ${v}`} onClick={() => drop(v)}>
+              <button type="button" class="vt-tk-x" data-tip="Remove" aria-label={`Remove ${v}`} onClick={() => drop(v)}>
                 <Ic i="i-x" class="u-ic" />
               </button>
             </span>

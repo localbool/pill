@@ -58,6 +58,7 @@ export function SourceLink(props: { thread: string; project?: string | null; at?
     <a
       class={props.class ? `hv-src ${props.class}` : "hv-src"}
       href={project() ? `#/p/${encodeURIComponent(project()!)}/t/${encodeURIComponent(props.thread)}` : `#/t/${encodeURIComponent(props.thread)}`}
+      aria-label={chipTitle(props.what, title(), when())}
       title={chipTitle(props.what, title(), when())}
       onClick={(e) => {
         e.preventDefault();
