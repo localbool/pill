@@ -677,7 +677,9 @@ for (const d of [
       // The thread laid out at its new size first: turned to an iPad's width, the long list measures every turn again
       // (its height swinging by tens of thousands of pixels for a second or two, far longer on a busy machine), and the
       // thread, held at its end, follows the end through it (follow.ts).
-      await untilAtRest(app);
+      // At rest for longer than a thread is held at its end once its turns are in (`OPEN_MS`, 1 s): the scroll below is one
+      // no hand made, so made sooner it is put back at the end by design, and this would test how fast the box is.
+      await untilAtRest(app, { quiet: 1_200 });
 
       // Scrolled up a few screens, and let come to rest. Beside the file on an iPad no finger reaches the thread (the file
       // lies over its pane): this is a scroll no hand made (the keys, Find, a screen reader), which the thread lets go of
