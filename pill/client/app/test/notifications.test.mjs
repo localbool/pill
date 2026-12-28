@@ -62,6 +62,7 @@ function standIn(kind = "desktop", over = {}) {
   const notify = listeners();
   const dismiss = listeners();
   const resume = listeners();
+  const background = listeners();
   const token = listeners();
   const links = listeners();
   const taps = listeners();
@@ -104,6 +105,7 @@ function standIn(kind = "desktop", over = {}) {
     voice: { requestPermission: async () => "denied" },
     links: { launch: async () => state.launch, onOpen: links.on },
     onResume: resume.on,
+    onBackground: background.on,
     ...(kind === "desktop" ? { focus: { isFocused: async () => state.focused, onChange: focusL.on } } : {}),
     ...over,
   };
@@ -130,7 +132,7 @@ function standIn(kind = "desktop", over = {}) {
     doc,
     win,
   };
-  return { deps, said, state, clock, prompts, fire: { notify: notify.fire, dismiss: dismiss.fire, resume: resume.fire, token: token.fire, link: links.fire, tap: taps.fire, focus: focusL.fire, inset: inset.fire, caught: caught.fire }, docEvents, winEvents, doc };
+  return { deps, said, state, clock, prompts, fire: { notify: notify.fire, dismiss: dismiss.fire, resume: resume.fire, background: background.fire, token: token.fire, link: links.fire, tap: taps.fire, focus: focusL.fire, inset: inset.fire, caught: caught.fire }, docEvents, winEvents, doc };
 }
 
 // ------------------------------------------------------------------ focus
@@ -1102,6 +1104,50 @@ test("App lock: locks going to the back, asks once coming back; a failed prompt 
   assert.equal(t.lock.state().locked, false);
 });
 
+test("App lock: put away as the device alone says it, its page hidden all along, it locks, and the next return asks", async () => {
+  const t = lockStandIn();
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const win = new EventTarget();
+  const [resumes, backgrounds] = [new Set(), new Set()];
+  const on = (set) => (fn) => (set.add(fn), () => set.delete(fn));
+  const say = (set) => [...set].forEach((fn) => fn());
+  const off = rt.followAppLock(t.lock, { doc, win, platform: { onResume: on(resumes), onBackground: on(backgrounds) } });
+  t.lock.start();
+  await settle();
+  await t.answer(true);
+  await t.clock.advance(60_000);
+  // Hidden: locked. Back as the app says it, its page still hidden: asked, and opened.
+  doc.visibilityState = "hidden";
+  doc.dispatchEvent(new Event("visibilitychange"));
+  assert.equal(t.lock.state().locked, true);
+  say(resumes);
+  await settle();
+  assert.equal(t.seen.prompts, 2);
+  // The sheet itself may put the app in the back a moment: it locks nothing.
+  say(backgrounds);
+  await t.answer(true);
+  say(backgrounds);
+  assert.equal(t.lock.state().locked, false, "the prompt's own coming and going");
+  await t.clock.advance(60_000);
+  // Put away again: the page has nothing new to say.
+  say(backgrounds);
+  assert.equal(t.lock.state().locked, true, "locked at once");
+  say(backgrounds);
+  assert.equal(t.seen.prompts, 2, "no prompt while away");
+  say(resumes);
+  await settle();
+  assert.equal(t.seen.prompts, 3, "asked as it comes back");
+  await t.answer(true);
+  await t.clock.advance(60_000);
+  // Let go: nothing locks it any more.
+  off();
+  assert.deepEqual([resumes.size, backgrounds.size], [0, 0]);
+  doc.dispatchEvent(new Event("visibilitychange"));
+  win.dispatchEvent(new Event("pagehide"));
+  assert.equal(t.lock.state().locked, false);
+  assert.match(source("shell/BridgeRuntime.tsx"), /\n {6}offLock\(\);\n/, "the app lets its own go with the screen");
+});
+
 test("App lock: Settings' own prompt (turning the lock on) never locks the app as its sheet comes and goes", async () => {
   const t = lockStandIn();
   t.lock.start();
@@ -1508,7 +1554,7 @@ test("App lock: drawn beside the app's frame (never under the first sync's inert
   assert.match(readFileSync(resolve(SRC, "design/app-lock.css"), "utf8"), /\.alk \.alk-go\{[^}]*background:var\(--button\);color:var\(--on-button\)\}/, "Unlock filled, outside .scr too");
   assert.match(runtime, /Couldn't verify it's you\. Try again\./);
   assert.doesNotMatch(runtime, /Not unlocked/);
-  assert.match(runtime, /document\.visibilityState === "hidden" \? lock\.background\(\) : lock\.front\(\)/);
+  assert.match(runtime, /const offLock = followAppLock\(lock, \{ doc: document, win: window, platform \}\);/, "locked and asked again by the page's word and the app's");
   assert.doesNotMatch(runtime, /platform\.onResume\(\(\) => \{\s*lock\(\)/, "never locked on resume");
   assert.match(source("settings/Settings.tsx"), /promptOwner\(\(r\) => platform\.biometrics\.authenticate\(r\), "Turn on App lock"\)/);
   // Locking takes a toast down and tells the hub; opening tells it again and sends the answers held behind the lock.
@@ -2399,7 +2445,7 @@ test("quick answers (N2): the drain checks pins after the part, before the answe
   assert.match(drain, /\.map\(\(answer\): Kept => \(\{ answer, taken: now, seen: catchUps, resume: resumes \}\)\)/, "each answer remembers the return it was taken in");
   assert.match(runtime, /const prompts = deps\.prompts \?\? ownerPrompts;/);
   const resumedFn = runtime.slice(runtime.indexOf("const resumed = (info?: ResumeInfo) => {"), runtime.indexOf("offs.push(platform.onResume(resumed))"));
-  assert.match(resumedFn, /^const resumed = \(info\?: ResumeInfo\) => \{(?:\s*\/\/[^\n]*)*\s*const glance = info\?\.fromBackground === false && focused;(?:\s*\/\/[^\n]*)*\s*if \(!glance && clock\.now\(\) - prompts\.endedAt >= PROMPT_GRACE_MS\) resumes\+\+;/, "a real return counts one before it drains; a prompt's sheet does not");
+  assert.match(resumedFn, /^const resumed = \(info\?: ResumeInfo\) => \{(?:\s*\/\/[^\n]*)*\s*const glance = info\?\.fromBackground === false && \(focused \|\| backHidden\);(?:\s*\/\/[^\n]*)*\s*if \(!glance && clock\.now\(\) - prompts\.endedAt >= PROMPT_GRACE_MS\) resumes\+\+;/, "a real return counts one before it drains; a prompt's sheet does not");
   assert.doesNotMatch(resumedFn, /prompts\.busy/, "the App lock's own prompt is up as a real return lands: never weighed");
   assert.equal(rt.JUST_TAKEN_MS, 30_000);
   assert.equal((drain.match(/deps\.open\(/g) ?? []).length, 1, "the one place the drain navigates");

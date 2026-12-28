@@ -8,7 +8,7 @@ import { Show, createEffect, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Json, Row } from "@pill/sync";
 import { getPlatform, hashFor, setHashOpener } from "../platform";
-import { IN_APP_SURFACE, appLockOn, askSaidHere, createAppLock, pinsReadUnknown, pushWantedFrom, startBridgeRuntime } from "../platform/bridgeRuntime";
+import { IN_APP_SURFACE, appLockOn, askSaidHere, createAppLock, followAppLock, pinsReadUnknown, pushWantedFrom, startBridgeRuntime } from "../platform/bridgeRuntime";
 import type { AppLockState, AskLike, BridgeRuntime as Runtime } from "../platform/bridgeRuntime";
 import type { DeepLinkTarget, PendingAppIntent, PendingShare, QuickReply, SharePayload, ShareTargets } from "../platform/types";
 import { replyCommandId, replyReadAt, replyRefusedForGood } from "../platform/quickReply";
@@ -476,14 +476,9 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
     const p = the();
     lock.start();
     // Locked as the app goes to the back; asked again as it comes back.
-    const away = () => lock.background();
-    const look = () => {
-      setVisible(document.visibilityState === "visible");
-      return document.visibilityState === "hidden" ? lock.background() : lock.front();
-    };
+    const look = () => void setVisible(document.visibilityState === "visible");
     document.addEventListener("visibilitychange", look);
-    window.addEventListener("pagehide", away);
-    const offResume = platform.onResume(() => lock.front());
+    const offLock = followAppLock(lock, { doc: document, win: window, platform });
     const runtime = startBridgeRuntime({
       platform,
       line: {
@@ -519,6 +514,8 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       // The device says the app is back in front: the line is checked at once, a quick reconnect kept off the screen
       // (only asked, when the app was never put away).
       wake: (info) => p.resumed(info),
+      // And that it was put away: the copy is saved at once, whatever the web view says.
+      backgrounded: () => p.backgrounded(),
       // This screen in use or not, as the hub is told: the In-app chat reads only while it is.
       onFocus: setFocused,
       doc: document,
@@ -554,10 +551,9 @@ export function BridgeRuntime(props: { side?: () => boolean; onPeek?: (on: boole
       offSwipe();
       offSystemBack();
       runtime.stop();
-      offResume();
+      offLock();
       offStatus();
       document.removeEventListener("visibilitychange", look);
-      window.removeEventListener("pagehide", away);
       for (const off of offRows.splice(0)) off();
     };
   });

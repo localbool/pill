@@ -585,13 +585,7 @@ export class Pill {
       if (doc?.visibilityState === "hidden") return;
       this.sayShown();
     };
-    const away = () => {
-      // Put away: a show owed is not, and the next show is told however soon it comes.
-      this.wasHidden = true;
-      this.shownOwed = false;
-      this.shownAt = -Infinity;
-      this.post({ op: "shown", visible: false });
-    };
+    const away = () => this.sayAway();
     if (doc) on(doc as unknown as Target, "visibilitychange", () => (doc.visibilityState === "visible" ? shown() : away()));
     on(g, "online", () => {
       if (this.status.ready) this.post({ op: "online" });
@@ -626,6 +620,32 @@ export class Pill {
     }
     this.wasHidden = true;
     this.sayShown();
+  }
+
+  /**
+   * The page is shown again, as the app says before any of its screens hears it: the worker checks the line before it is
+   * handed what they then ask. Told once with the page's own events, which may come after it.
+   */
+  shown(): void {
+    this.sayShown();
+  }
+
+  /**
+   * The app was put away, as the native shell says (`platform.onBackground`): told as the page's own `visibilitychange` or
+   * `pagehide` is, for a web view that says it late, or not at all (one still hidden from before the app came back).
+   * Nothing more is told once either said it.
+   */
+  backgrounded(): void {
+    if (this.wasHidden && !this.shownOwed) return;
+    this.sayAway();
+  }
+
+  /** Tells the worker the page is put away: a show owed is not, and the next show is told however soon it comes. */
+  private sayAway() {
+    this.wasHidden = true;
+    this.shownOwed = false;
+    this.shownAt = -Infinity;
+    this.post({ op: "shown", visible: false });
   }
 
   /** Back from under something that lay over the app (`resumed`). An outage said already is not made quiet by it. */

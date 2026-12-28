@@ -541,6 +541,13 @@ export interface PlatformBridge {
   onResume(listener: (info?: ResumeInfo) => void): Unlisten;
 
   /**
+   * The app was put away (a tab hidden, on the web). May be said again before it is back. An Android app before 1.0.4
+   * never says it, and an iOS one that old only as its grace in the back ends: the page's own `visibilitychange` is heard
+   * beside this (`foreground.ts`, which screens ask).
+   */
+  onBackground(listener: () => void): Unlisten;
+
+  /**
    * The app's own chrome (status and navigation bars, the window behind the web view) to match the page's theme,
    * where the device draws it itself (iOS and Android). `followsSystem`: the page follows the device's own Light or
    * Dark (System), so iOS leaves its style unpinned and the page keeps reading the device's scheme. `ground`: the page's

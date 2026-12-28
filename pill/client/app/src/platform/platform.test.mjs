@@ -1057,6 +1057,66 @@ test("a browser's return is always from the background: a shown tab, or a page b
   assert.equal(win.size, 0);
 });
 
+test("a page put away says so once, by `visibilitychange`, `pagehide` or both, and again only after it was shown", () => {
+  const { env, docListeners } = mockWeb();
+  const win = new Map();
+  env.addEventListener = (t, f) => win.set(t, f);
+  env.removeEventListener = (t, f) => win.get(t) === f && win.delete(t);
+  let away = 0;
+  const b = web.createWebBridge(env);
+  const off = b.onBackground(() => away++);
+  const see = (v) => {
+    env.document.visibilityState = v;
+    for (const f of docListeners) f();
+  };
+  see("hidden");
+  win.get("pagehide")();
+  assert.equal(away, 1, "both said as a page is left: once");
+  see("visible");
+  assert.equal(away, 1, "shown is no word of it");
+  // Left with `pagehide` alone, and back from the back-forward cache.
+  win.get("pagehide")();
+  assert.equal(away, 2);
+  win.get("pageshow")({ persisted: true });
+  win.get("pagehide")();
+  assert.equal(away, 3);
+  // Back with `focus` alone, and put away again.
+  win.get("focus")();
+  see("hidden");
+  assert.equal(away, 4);
+  win.get("focus")();
+  win.get("pagehide")();
+  assert.equal(away, 4, "a focus while hidden is no return");
+  off();
+  assert.equal(docListeners.size, 0);
+  assert.equal(win.size, 0);
+  assert.equal(native.createDesktopBridge(undefined, b).onBackground, b.onBackground, "the desktop app's is its page's");
+  // No page at all.
+  web.createWebBridge({}).onBackground(() => assert.fail("nothing to hear"))();
+});
+
+test("the iOS and Android apps say they were put away; an iOS app that cannot, as its grace in the back ends", async () => {
+  for (const kind of ["ios", "android"]) {
+    const { plugin, listeners, removed } = mockPlugin({});
+    const page = new EventTarget();
+    let away = 0;
+    const off = native.createNativeBridge(kind, plugin, page).onBackground(() => away++);
+    await new Promise((r) => setTimeout(r, 0));
+    listeners.get("background")({});
+    assert.equal(away, 1, kind);
+    page.dispatchEvent(new Event("pillbackgroundexpiring"));
+    assert.equal(away, 2, `${kind}: the grace's end, which older apps alone say`);
+    // Woken in the back, maybe with the app in front: never a word that it was put away.
+    page.dispatchEvent(new Event("pillsyncwake"));
+    assert.equal(away, 2);
+    off();
+    assert.deepEqual(removed, ["background"]);
+    page.dispatchEvent(new Event("pillbackgroundexpiring"));
+    listeners.get("background")({});
+    assert.equal(away, 2, `${kind}: let go of both`);
+  }
+});
+
 // --------------------------------------------------------------------------------------------- desktop bridge
 
 test("the desktop bridge uses the desktop's parts and the web's for the rest", async () => {

@@ -130,7 +130,7 @@ import { DesktopCompanionSync } from "./tray/CompanionSync";
 import { companionApi, shouldMountTray } from "./shell/desktopCompanion";
 import { back, brief, go, marks, navTransition, place, replaceAddress, setBrief } from "./route";
 import type { Brief } from "./route";
-import { askPlainThrough, changeHub, editHub, hubConfig, readPageSecureWith, start, status, the, warm } from "./sync";
+import { askPlainThrough, changeHub, editHub, hubConfig, readPageSecureWith, start, started, status, the, warm } from "./sync";
 import { loadWords } from "./md/Words";
 import { lateSheets } from "./kit/lateSheets";
 import { openSystem } from "./settings/state";
@@ -157,6 +157,7 @@ import { migrate } from "./hubConfig";
 import type { HubConfig } from "./hubConfig";
 import { connectionOf, defaultVia } from "./settings/deviceState";
 import { getPlatform, shouldProbeOwnOrigin } from "./platform";
+import { startForeground } from "./platform/foreground";
 import { desktopWorkspace } from "./shell/workspace";
 import { OtherNameSync } from "./shell/OtherName";
 import { ComposerSyncLater } from "./composerSyncLater";
@@ -167,6 +168,10 @@ onBeforeMode(stillFrame);
 startAppearance();
 // And the member's language: its words on their way before anything is drawn (`localeSettled`).
 startLocale();
+// Before any screen, and before the app can be put away: each screen reads whether it is in front from here. A return
+// wakes the sync client before any screen hears of it.
+const stopForeground = startForeground(started);
+import.meta.hot?.dispose(stopForeground);
 startViewport();
 // A wheel over a table, a draft or a file inside a thread, an ask or a page goes on scrolling the pane when that is what
 // the reader is doing (shell/scrollPassThrough.ts). Let go of when a hot update replaces this module.

@@ -7,7 +7,7 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
 import { caughtUps, link, onIntegrationLiveUrl, onIntegrationPip, readIntegrationSession, status, stopIntegrationSession, the, useRowsLoaded } from "../sync";
-import { getPlatform } from "../platform";
+import { isForeground, onForegroundEvent } from "../platform/foreground";
 import { toast } from "../kit/Toast";
 import { STRIP_MOST, calmAfterPip, type Calm, capFrames, addGap, embedParams, freshRead, gapCovered, nextRefresh, refusedProvider, runCloudEmbedParams, shortGap, gapLimit, gapReadWait, goneIds, hasSeqGap, inReturn, lacksLiveView, liveRetryWait, staleEarly, EARLY_LIVE_MS, nextGapPace, nextLiveUrl, pageSignal, tailGap, readPlan, wakePlan, liveSessions, mergeFrames, nextPip, nextTick, pendingIds, safeLiveUrl, shownFrame } from "./liveSession";
 import type { AwayState, EmbedOpts, FreshRead, Gap, GapPace, LiveProvider, PageSignal, PipFrame, RefreshTally, SessionRow, ShownFrame } from "./liveSession";
@@ -482,37 +482,13 @@ function lineCaughtUp(): boolean {
   return s?.line === "open" && s.caughtUp === true;
 }
 
-/** Whether the page is shown now. */
-const shownNow = () => typeof document === "undefined" || document.visibilityState !== "hidden";
-
-/** Hears the page and the app go and come back (`PageSignal`), until its owner goes. */
+/**
+ * Hears the page and the app go and come back (`PageSignal`), until its owner goes. The app's word that it was put away is
+ * a hide too, and a glance is its `resumed`: nothing is read for one with no hide seen before it (`pageSignal`).
+ */
 function onPageSignal(on: (signal: PageSignal) => void): void {
   if (typeof document === "undefined") return;
-  const look = () => on(document.visibilityState === "hidden" ? "hidden" : "shown");
-  const hide = () => on("hidden");
-  const shown = (e: PageTransitionEvent) => void (e.persisted && on("restored"));
-  const focus = () => on("focus");
-  document.addEventListener("visibilitychange", look);
-  const win = typeof window === "undefined" ? null : window;
-  win?.addEventListener("pagehide", hide);
-  win?.addEventListener("pageshow", shown);
-  win?.addEventListener("focus", focus);
-  // The app's own return, on the iOS and Android apps alone: a browser's, a PWA's and the desktop app's is the page's
-  // own `visibilitychange`, heard above.
-  let offResume: (() => void) | undefined;
-  try {
-    const p = getPlatform();
-    if (p.kind === "ios" || p.kind === "android") offResume = p.onResume(() => on("resumed"));
-  } catch {
-    // No bridge here: the page's own signals alone.
-  }
-  onCleanup(() => {
-    document.removeEventListener("visibilitychange", look);
-    win?.removeEventListener("pagehide", hide);
-    win?.removeEventListener("pageshow", shown);
-    win?.removeEventListener("focus", focus);
-    offResume?.();
-  });
+  onCleanup(onForegroundEvent((e) => on(e.kind === "background" ? "hidden" : e.kind === "glance" ? "resumed" : e.by)));
 }
 
 /**
@@ -593,17 +569,17 @@ export function useFramesOnWake(session: Accessor<string | null>, limit = STRIP_
   };
   createEffect(caughtUps, (_, was) => {
     if (was === undefined) return;
-    // A native shell's wake in the back (`pillsyncwake`) or a hidden tab's redial: read once the page is shown. Within a
-    // return's window (the app's resume said first, the web view's `shown` late) the page is in front already.
+    // A native shell's wake in the back (`pillsyncwake`) or a hidden tab's redial: read once the app is in front. With
+    // the app's resume said and the web view's `shown` late, it is already.
     // With no session to read for (a tile whose strip is open), nothing is owed: the strip reads its own.
-    if (!shownNow() && !inReturn(returnAt, Date.now())) return void (untrack(session) && (owed = true));
+    if (!isForeground()) return void (untrack(session) && (owed = true));
     owed = false;
     again(true);
   });
-  // A gap heard while the page is shown (a line that dropped frames, a web view's drain after a sleep): its hole, paced.
-  createEffect(gapsMoved, () => void (shownNow() && fill(true)));
+  // A gap heard while the app is in front (a line that dropped frames, a web view's drain after a sleep): its hole, paced.
+  createEffect(gapsMoved, () => void (isForeground() && fill(true)));
   if (typeof document === "undefined") return;
-  let away: AwayState = { hiddenAt: document.visibilityState === "hidden" ? Date.now() : null };
+  let away: AwayState = { hiddenAt: isForeground() ? null : Date.now() };
   const on = (signal: PageSignal) => {
     const now = Date.now();
     const next = pageSignal(away, signal, now);
@@ -654,11 +630,8 @@ export function useLiveViewRetry(session: Accessor<SessionRow | null>): Accessor
     run++;
     clearTimeout(timer);
   };
-  /** When the app last said it is back: the page counts as shown for `RETURN_JOIN_MS`, its own `shown` often late. */
-  let resumedAt: number | null = null;
-  const inFront = () => shownNow() || inReturn(resumedAt, Date.now());
   /** Whether the waits may run: from the page or the app coming to the front to its next hide. */
-  let front = inFront();
+  let front = isForeground();
   /** The session lacking its view now, if any. */
   let id: string | null = null;
   const begin = () => {
@@ -670,8 +643,6 @@ export function useLiveViewRetry(session: Accessor<SessionRow | null>): Accessor
       const wait = liveRetryWait(tries);
       if (mine !== run || wait === null) return;
       timer = setTimeout(() => {
-        // Still hidden past the app's return: the page's own showing begins them anew.
-        if (!inFront()) return void (front = false);
         // The line down, or catching up: its catch-up reads, and begins the waits anew.
         if (!lineCaughtUp()) return;
         hearFrames();
@@ -689,12 +660,10 @@ export function useLiveViewRetry(session: Accessor<SessionRow | null>): Accessor
   onPageSignal((signal) => {
     if (signal === "hidden") {
       front = false;
-      resumedAt = null;
       return stop();
     }
-    if (signal === "resumed") resumedAt = Date.now();
     // Two signals of one return begin them once.
-    if (front || !inFront()) return;
+    if (front) return;
     front = true;
     begin();
   });

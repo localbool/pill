@@ -1491,6 +1491,8 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc private func enteredBackground(_ note: Notification) {
         didEnterBackground = true
+        // Told at once: the web view may say nothing, and `pillbackgroundexpiring` comes only as the grace ends.
+        notifyListeners("background", data: [:])
         holdSignIn()
     }
 

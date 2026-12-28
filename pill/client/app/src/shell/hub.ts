@@ -4,7 +4,7 @@
 
 import { createEffect, createMemo, createRoot, createSignal, onCleanup, runWithOwner, untrack } from "solid-js";
 import type { Accessor } from "solid-js";
-import { getPlatform } from "../platform";
+import { isForeground, onForegroundEvent } from "../platform/foreground";
 import { link, pairedRelay, status, the, useList, useRows } from "../sync";
 import { NO_LATCHES, firstSyncRuns, linkWord, nextLatches, showsBackgroundSync, showsFirstSync, syncProgressOf, workspaceKnown } from "./link";
 import type { LinkWord, SyncLatches, SyncPhase, SyncProgress } from "./link";
@@ -126,8 +126,6 @@ function fromPreview(p: SyncPreview): SyncState {
 
 /** Whether this browser says it has a network. */
 const onlineNow = () => typeof navigator === "undefined" || navigator.onLine !== false;
-/** Whether the page is on screen: a window behind others is, a tab or an app put away is not. */
-const shownNow = () => typeof document === "undefined" || document.visibilityState !== "hidden";
 
 /**
  * The one sync store this screen keeps: its signals, its timers and its listeners made once (`useSync`), in a root
@@ -140,28 +138,13 @@ function makeSync(): Accessor<SyncState> {
   const [said, setSaid] = createSignal(false, { ownedWrite: true });
   // Nobody waits on a page put away: a line down there is timed from when the page is shown again and dials, so coming
   // back never opens on "Offline" for a line that went while it was away.
-  const [shown, setShown] = createSignal(shownNow(), { ownedWrite: true });
-  const look = () => setShown(shownNow());
-  // A return may be said with no `visibilitychange` (iOS Safari and a home-screen app say `pageshow` or `focus`, a phone's
-  // web view may say it late): any of them that finds the page on screen counts, and none puts it away.
-  const seen = () => void (shownNow() && setShown(true));
+  // On screen: a window behind others is, a tab or an app put away is not.
+  const [shown, setShown] = createSignal(isForeground(), { ownedWrite: true });
   const on = () => setOnline(onlineNow());
   const off = () => setOnline(false);
   window.addEventListener("online", on);
   window.addEventListener("offline", off);
-  if (typeof document !== "undefined") {
-    document.addEventListener("visibilitychange", look);
-    window.addEventListener("pageshow", seen);
-    window.addEventListener("focus", seen);
-    onCleanup(() => (document.removeEventListener("visibilitychange", look), window.removeEventListener("pageshow", seen), window.removeEventListener("focus", seen)));
-    // The iOS and Android apps' own word that they are in front, whatever the web view says yet.
-    try {
-      const p = getPlatform();
-      if (p.kind === "ios" || p.kind === "android") onCleanup(p.onResume(() => setShown(true)));
-    } catch {
-      // No bridge here: the page's own events alone.
-    }
-  }
+  onCleanup(onForegroundEvent((e) => setShown(e.kind !== "background")));
   // Taken off with the store's root (`resetSync`).
   onCleanup(() => (window.removeEventListener("online", on), window.removeEventListener("offline", off)));
   // Whether the line was open on this screen before: down since, it is reconnecting rather than connecting.

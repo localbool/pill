@@ -49,6 +49,9 @@ export function the(): Pill {
   return pill;
 }
 
+/** As `the`, null before `start`. */
+export const started = (): Pill | null => pill;
+
 const [status, setStatus] = createSignal<Status | null>(null, { ownedWrite: true });
 export { status };
 

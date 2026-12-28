@@ -4,8 +4,9 @@
 // away or brought back, another project's on the screen of all of them, and a page. Hidden, the screen reads nothing; it
 // is read as it is seen again, on a hub that says nothing of changes too, and so is where each file on it stands: a note
 // written meanwhile is on its tile at once. So it is as the line comes back, and as the iOS app says it is in front
-// again, whatever its page says then and after, but not from under what lay over it a moment. The real app on a real hub. (What is never
-// sent to such a hub is the sync client's to hold: client/sync/test/deliverables-watch.test.ts.)
+// again, whatever its page says then and after, until the app says it was put away, but not from under what lay over it
+// a moment. The real app on a real hub. (What is never sent to such a hub is the sync client's to hold:
+// client/sync/test/deliverables-watch.test.ts.)
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
@@ -261,13 +262,19 @@ test("put away before the read a change asked for, the screen does not make it; 
   await live(`window.__lists > 0`, "seen again, read");
 });
 
-/** The iOS app as the page meets it: its plugin, a vault kept across loads, and what listens for its return (`__resume`). */
+/**
+ * The iOS app as the page meets it: its plugin, a vault kept across loads, and what listens for its return (`__resume`) and
+ * for its being put away (`__background`; `__expiring`, all that an app before 1.0.4 says of it).
+ */
 const IOS = `(() => {
   const KEY = "dlw-test-vault";
   const vault = () => JSON.parse(localStorage.getItem(KEY) ?? "{}");
   const keep = (v) => (localStorage.setItem(KEY, JSON.stringify(v)), {});
   const front = (window.__front = new Set());
   window.__resume = (fromBackground = true) => { for (const fn of [...front]) fn({ fromBackground }); return front.size; };
+  const backs = new Set();
+  window.__background = () => { for (const fn of [...backs]) fn({}); return backs.size; };
+  window.__expiring = () => window.dispatchEvent(new Event("pillbackgroundexpiring"));
   // What runs every 30 s, the list's timed read among it, for a test to run without the wait.
   const every = window.setInterval;
   const timed = new Map();
@@ -276,7 +283,7 @@ const IOS = `(() => {
   window.clearInterval = (t) => (timed.delete(t), clear(t));
   window.__tick = () => { for (const fn of [...timed.values()]) fn(); return timed.size; };
   const own = {
-    addListener: (event, fn) => { if (event === "resume") front.add(fn); return Promise.resolve({ remove() { front.delete(fn); } }); },
+    addListener: (event, fn) => { const on = { resume: front, background: backs }[event]; on?.add(fn); return Promise.resolve({ remove() { on?.delete(fn); } }); },
     vaultGet: async ({ key }) => ({ value: vault()[key] ?? null }),
     vaultSet: async ({ key, value }) => keep({ ...vault(), [key]: value }),
     vaultDelete: async ({ key }) => { const v = vault(); delete v[key]; return keep(v); },
@@ -313,7 +320,12 @@ test("the iOS app in front again reads the list and where each file stands, thou
     });
     await leave();
     await app.until(`!document.querySelector(".dlx")`, 10_000);
-    await app.until(`window.__front.size === ${on - 1}`, 5_000);
+    await sleep(1_500);
+    await counting();
+    await app.run(`(window.__resume(), true)`);
+    await sleep(1_000);
+    assert.equal(await lists(), 0, "off the screen, a return reads no list");
+    assert.equal(await app.run(`window.__front.size`), on, "the app is listened to once for every screen, not once for each");
   }));
 
 test("back from under Notification Center, never put away, the iOS app reads nothing again; back from the Home Screen it does", { timeout: 120_000 }, () =>
@@ -343,30 +355,57 @@ test("the iOS app in front again with its page still saying hidden goes on heari
     };
     await shown(false);
     assert.equal(await ticked(), 0, "put away: not on time");
-    await app.run(`(window.__resume(false), true)`);
-    assert.equal(await ticked(), 0, "a glance does not say it is in front");
 
-    // In front again, and the page never says so.
-    await app.run(`(window.__resume(true), true)`);
+    // In front again, and the page never says so: read at once, even where the app calls it a glance, since it was away.
+    await counting();
+    await app.run(`(window.__resume(false), true)`);
+    await live(`window.__lists > 0`, "back from away, said as a glance");
     assert.equal(await app.run(`document.hidden`), true);
     await sleep(1_500);
+    await counting();
+    await app.run(`(window.__resume(false), true)`);
+    await sleep(1_000);
+    assert.equal(await lists(), 0, "in front already: a glance reads nothing");
     const id = deliver(launch, "Page asleep.png", [20, 140, 90]);
     await live(`!!${tile(id)}`, "told of a change, the page still hidden");
     await sleep(1_500);
     assert.ok((await ticked()) > 0, "and read on time");
 
-    // Put away again: the page says hidden once more.
-    await shown(false);
-    await counting();
-    const later = deliver(launch, "Put away again.png", [140, 20, 90]);
+    // Put away again, the page hidden all along with nothing new to say: only the app says so, at once, or (one before
+    // 1.0.4) as its grace in the back ends.
+    let later;
+    for (const [how, name] of [["__background", "Put away again.png"], ["__expiring", "Put away by an older app.png"]]) {
+      await app.run(`(window.__resume(true), true)`);
+      await sleep(1_500);
+      assert.ok((await ticked()) > 0, `${how}: in front, read on time`);
+      await sleep(1_500);
+      await app.run(`(window.${how}(), true)`);
+      assert.equal(await app.run(`document.hidden`), true);
+      await counting();
+      later = deliver(launch, name, [140, 20, 90]);
+      await sleep(1_500);
+      assert.deepEqual([await lists(), await app.run(`!!${tile(later)}`)], [0, false], `${how}: put away, not told`);
+      assert.equal(await ticked(), 0, `${how}: nor on time`);
+    }
+
+    // The screen opened after the app came back, its page still hidden: in front from its first moment.
+    await leave();
+    await app.until(`!document.querySelector(".dlx")`, 10_000);
+    await app.run(`(window.__resume(true), true)`);
+    await go(launch);
+    await app.until(tile(later).replace(/^/, "!!"), 20_000);
     await sleep(1_500);
-    assert.deepEqual([await lists(), await app.run(`!!${tile(later)}`)], [0, false], "put away: not told");
-    assert.equal(await ticked(), 0, "nor on time");
+    assert.ok((await ticked()) > 0, "opened after the return: read on time");
+    await sleep(1_500);
+    const opened = deliver(launch, "Opened after.png", [20, 90, 140]);
+    await live(`!!${tile(opened)}`, "opened after the return: told of a change");
+    await app.run(`(window.__background(), true)`);
 
     // Shown, then hidden: the page's own word holds, whatever the app said before.
+    const last = deliver(launch, "Last one.png", [90, 140, 20]);
     await app.run(`(window.__resume(true), true)`);
     await shown(true);
-    await live(`!!${tile(later)}`, "seen again");
+    await live(`!!${tile(last)}`, "seen again");
     await shown(false);
     await sleep(1_500);
     assert.equal(await ticked(), 0, "hidden after being seen");
