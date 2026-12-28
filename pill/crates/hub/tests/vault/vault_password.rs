@@ -11,6 +11,7 @@
 //! Run with `cargo test -p pill-hub --test vault vault_password::`.
 
 mod anywhere;
+mod card_save;
 
 use crate::common;
 

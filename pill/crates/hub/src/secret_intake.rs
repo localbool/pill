@@ -260,6 +260,7 @@ impl Intake {
             target: ticket.target.clone(),
             amount: ticket.amount,
             currency: ticket.currency.clone(),
+            card_save: ticket.card_save.clone(),
             card_label: ticket.card_label.clone(),
             // Not read, none is told: never as many as a new link's.
             attempts_remaining: if ticket.mode == SecretIntakeMode::VaultUnlock { self.tries_left(digest).ok().flatten() } else { None },

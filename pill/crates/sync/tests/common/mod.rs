@@ -825,6 +825,7 @@ impl Devices for Tokens {
                         target: None,
                         amount: None,
                         currency: None,
+                        card_save: None,
                         card_label: None,
                         attempts_remaining: None,
                         assistant_name: None,

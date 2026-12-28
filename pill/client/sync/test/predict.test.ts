@@ -2373,3 +2373,15 @@ test("ask.answer, ask.answer_many: a yes to a purchase on a locked vault card is
     assert.equal(drawn(at(false), "ask_card", "yes"), true);
   }
 });
+
+test("ask.answer, ask.answer_many: a card saved on file is never drawn as answered before the hub says so, locked or not", () => {
+  const ask: Row = { id: "ask_save", state: "open", parts: [{ id: "s", spec: { kind: "card_save", card: "TRAVEL_CARD", vendor: "Example Cloud", purpose: "Later bills" } }] };
+  for (const enabled of [true, false]) {
+    const c: Record<string, Row> = { ...base(), "workspace:workspace": { id: "workspace", vault_lock: { enabled } }, "ask:ask_save": ask };
+    for (const kind of ["yes", "no"]) {
+      const one = { ask: "ask_save", part: "s", value: { kind } };
+      assert.equal(fold(c, [cmd("ask.answer", { ...one, through: "web" })]).has("ask:ask_save"), false, `${kind}, ${enabled}`);
+      assert.equal(fold(c, [cmd("ask.answer_many", { answers: [one], through: "web" })]).has("ask:ask_save"), false, `${kind} among several, ${enabled}`);
+    }
+  }
+});

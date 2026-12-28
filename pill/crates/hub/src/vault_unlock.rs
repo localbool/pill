@@ -758,11 +758,11 @@ fn not_kept(secret: &str) -> Rejected {
 }
 
 /// The item `part` asks to unlock, and for what use: a `vault_unlock`'s, or
-/// a spend's card.
+/// the card of a spend or a `card_save`.
 pub(crate) fn unlocks_item(part: &pill_proto::ask::Part) -> Option<(&str, VaultUnlockAction)> {
     match &part.spec {
         PartSpec::VaultUnlock { secret, action, .. } => Some((secret.trim(), *action)),
-        PartSpec::Spend { card: Some(card), .. } => Some((card.trim(), VaultUnlockAction::CardFill)),
+        PartSpec::Spend { card: Some(card), .. } | PartSpec::CardSave { card, .. } => Some((card.trim(), VaultUnlockAction::CardFill)),
         _ => None,
     }
 }
@@ -1154,6 +1154,8 @@ pub(crate) struct UnlockTarget {
     /// A spend's, in minor units.
     pub amount: Option<i64>,
     pub currency: Option<String>,
+    /// A card saved on file: with whom, why and on what terms.
+    pub card_save: Option<pill_proto::vault::CardSaveSpec>,
 }
 
 /// Whether `part` was rewritten, or edited, after the revision its reader
@@ -1424,8 +1426,8 @@ impl WayIn {
         token.and_then(|token| self.keys.unlocks.session(member, &token.0, self.clock.now(), true)).map(|(_, key)| key).ok_or_else(|| Rejected::not_allowed(SETTINGS_LOCKED))
     }
 
-    /// Refused when `command` says a plain yes to a vault item's unlock, or
-    /// to a spend naming a card, while a Vault password is on: told by
+    /// Refused when `command` says a plain yes to a vault item's unlock, to
+    /// a card saved on file, or to a spend naming a card, while a Vault password is on: told by
     /// `keys.db`'s own lock, so a record not told of it yet lets none
     /// through. Built on the heap here, never in `WayIn::apply`'s frame.
     pub(crate) fn plain_yes_checked<'a>(&'a self, command: &'a Command) -> crate::deliverables::OnHeap<'a, Result<(), Rejected>> {
@@ -1446,7 +1448,7 @@ impl WayIn {
                     for (ask, part) in &yes {
                         let Some(row) = store.find::<Ask>(ask)? else { continue };
                         let meant = |found: &&pill_proto::ask::Part| part.as_ref().map_or(found.answer.is_none(), |part| found.id == *part);
-                        if row.parts.iter().filter(meant).any(|found| matches!(found.spec, PartSpec::VaultUnlock { .. } | PartSpec::Spend { card: Some(_), .. })) {
+                        if row.parts.iter().filter(meant).any(|found| matches!(found.spec, PartSpec::VaultUnlock { .. } | PartSpec::CardSave { .. } | PartSpec::Spend { card: Some(_), .. })) {
                             return Ok(true);
                         }
                     }
@@ -1547,10 +1549,10 @@ impl WayIn {
     // ---------------------------------------------------- one ask's unlock
 
     /// What `part` of `ask` unlocks now: an open part that is a
-    /// `vault_unlock`, or a spend naming a card, of an item kept, of a kind
-    /// that takes the use, that its asker still reaches. `seen`: the revision
-    /// it was read at, refused when the part was rewritten since. A
-    /// `vault_unlock` its asker could not use from the Isolated VM it is in
+    /// `vault_unlock`, a `card_save`, or a spend naming a card, of an item
+    /// kept, of a kind that takes the use, that its asker still reaches.
+    /// `seen`: the revision it was read at, refused when the part was
+    /// rewritten since. A `vault_unlock` or `card_save` its asker could not use from the Isolated VM it is in
     /// now is refused too, unless it is being said no to (`deny`); a spend
     /// is not, as its project's other threads may pay with it.
     pub(crate) async fn vault_unlock_target(&self, ask: &AskId, part: &str, seen: Option<pill_proto::Revision>, deny: bool) -> Result<UnlockTarget, Rejected> {
@@ -1581,6 +1583,7 @@ impl WayIn {
             reason: String::new(),
             amount: None,
             currency: None,
+            card_save: None,
         };
         match &found.spec {
             PartSpec::VaultUnlock { secret, action, reason, target: on, secret_kind: _ } => {
@@ -1598,14 +1601,23 @@ impl WayIn {
                 target.amount = *amount;
                 target.currency = Some(currency.trim().to_owned()).filter(|currency| !currency.is_empty());
             }
-            _ => return Err(Rejected::invalid("only a `vault_unlock` part, or a spend naming a card, takes the Vault password")),
+            PartSpec::CardSave { card, vendor, purpose, billing_terms } => {
+                target.secret = card.trim().to_owned();
+                target.action = VaultUnlockAction::CardFill;
+                // Read as an unlock's reason and target by a form from
+                // before `card_save`: it says the risk, never a plain use.
+                target.reason = pill_proto::vault::CARD_SAVE_RISK.to_owned();
+                target.target = Some(vendor.trim().to_owned()).filter(|vendor| !vendor.is_empty());
+                target.card_save = Some(pill_proto::vault::CardSaveSpec { vendor: vendor.trim().to_owned(), purpose: purpose.trim().to_owned(), billing_terms: billing_terms.clone() });
+            }
+            _ => return Err(Rejected::invalid("only a `vault_unlock` or `card_save` part, or a spend naming a card, takes the Vault password")),
         }
         if target.thread.is_none() {
             self.vault_unlock_reached(target.project.as_ref(), &target.secret).await?;
         }
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(failed)?;
         (target.action, _) = self.vault_unlock_item(target.thread.as_ref(), &target.secret, target.action, None, ws.as_ref()).await?;
-        if !deny && matches!(found.spec, PartSpec::VaultUnlock { .. }) {
+        if !deny && matches!(found.spec, PartSpec::VaultUnlock { .. } | PartSpec::CardSave { .. }) {
             self.vault_unlock_used_outside_a_vm(target.thread.as_ref(), &target.secret, target.action, ws.as_ref()).await?;
         }
         Ok(target)
@@ -1673,16 +1685,16 @@ impl WayIn {
     /// The item under `secret`, `typed` as it was read, as whoever holds a
     /// link to unlock it for `part` of `ask` may be told of it: only while
     /// its asker may ([`WayIn::vault_unlock_told`]), as the asker has its own
-    /// link too. A card hidden from the asker still pays on the owner's yes:
-    /// a spend's link that is the `owners` own, or his assistant's, tells of
-    /// it, the asker having neither, while no sealed compartment holds the
-    /// ask. Hidden, given away, let go or never kept, it is else refused in
-    /// the same words, so a link tells none of these apart. The item is read
-    /// before any of this is weighed, so what is told is only ever of one
-    /// that might be told of after that; whatever else is read of it goes
-    /// unsaid until this is.
+    /// link too. A card hidden from the asker still pays, or is saved on
+    /// file, on the owner's yes: a spend's or a `card_save`'s link that is
+    /// the `owners` own, or his assistant's, tells of it, the asker having
+    /// neither, while no sealed compartment holds the ask. Hidden, given
+    /// away, let go or never kept, it is else refused in the same words, so
+    /// a link tells none of these apart. The item is read before any of this
+    /// is weighed, so what is told is only ever of one that might be told of
+    /// after that; whatever else is read of it goes unsaid until this is.
     pub(crate) async fn vault_unlock_for_link(&self, ask: &Ask, part: &str, secret: &str, typed: Option<Typed>, owners: bool) -> Result<Typed, Rejected> {
-        let pays = || typed.as_ref().is_some_and(|typed| typed.kind == SecretKind::Card) && ask.part(part).is_some_and(|part| matches!(&part.spec, PartSpec::Spend { card: Some(card), .. } if card.trim() == secret));
+        let pays = || typed.as_ref().is_some_and(|typed| typed.kind == SecretKind::Card) && ask.part(part).is_some_and(|part| matches!(&part.spec, PartSpec::Spend { card: Some(card), .. } | PartSpec::CardSave { card, .. } if card.trim() == secret));
         // Hidden from the asker, it is from those two only behind a wall.
         let hidden = match self.vault_unlock_hidden(ask, secret).await {
             Ok(true) if owners && pays() => crate::cards::approve_link::walled(self, ask).await.map_err(failed),

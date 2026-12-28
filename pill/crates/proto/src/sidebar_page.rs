@@ -1750,7 +1750,7 @@ pub fn page_may_ask(spec: &crate::ask::PartSpec) -> bool {
     use crate::ask::PartSpec as P;
     match spec {
         P::Choice { .. } | P::Approve { .. } | P::Text { .. } | P::Pick { .. } => true,
-        P::Draft { .. } | P::Spend { .. } | P::Private { .. } | P::Secret { .. } | P::SignOff { .. } | P::Change { .. } | P::Connect { .. } | P::Page { .. } | P::File { .. } | P::ComputerUse { .. } | P::Model { .. } | P::OutwardDraft { .. } | P::PreflightApproval { .. } | P::SecretLease { .. } | P::VaultUnlock { .. } => false,
+        P::Draft { .. } | P::Spend { .. } | P::Private { .. } | P::Secret { .. } | P::SignOff { .. } | P::Change { .. } | P::Connect { .. } | P::Page { .. } | P::File { .. } | P::ComputerUse { .. } | P::Model { .. } | P::OutwardDraft { .. } | P::PreflightApproval { .. } | P::SecretLease { .. } | P::VaultUnlock { .. } | P::CardSave { .. } => false,
     }
 }
 

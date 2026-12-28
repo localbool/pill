@@ -38,6 +38,12 @@ export const UNLOCK_ROW = (): string => t("inbox.lease.vaultPassword");
 /** A `vault_unlock` part: one item, unlocked for one use. */
 export const isVaultUnlockPart = (part: unknown): boolean => s(o(o(part).spec).kind) === "vault_unlock";
 
+/** What a row says of a card to save on file while no password is on: no tick either, its risk is read on the ask. */
+export const CARD_SAVE_ROW = (): string => t("inbox.row.cardSave");
+
+/** A `card_save` part: a vault card put on file with a merchant. */
+export const isCardSavePart = (part: unknown): boolean => s(o(o(part).spec).kind) === "card_save";
+
 /** A purchase on a vault card still to answer, while a Vault password is on; never one approved in Link, which has no vault card. */
 export function isLockedSpendPart(part: unknown): boolean {
   const spec = o(o(part).spec);
@@ -45,4 +51,4 @@ export function isLockedSpendPart(part: unknown): boolean {
 }
 
 /** Whether a part's yes is the Vault password. */
-export const takesVaultPassword = (part: unknown): boolean => isVaultUnlockPart(part) || isLockedSpendPart(part);
+export const takesVaultPassword = (part: unknown): boolean => isVaultUnlockPart(part) || isLockedSpendPart(part) || (isCardSavePart(part) && vaultLockOn());

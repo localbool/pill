@@ -1417,7 +1417,7 @@ async fn an_unlock_link_whose_ask_waits_no_more_stays_as_it_was_made() {
 /// What a form is told of an item its link's holder may not be told of,
 /// whatever became of it. It names no item, and says none of the words the
 /// form tells other refusals by (`SecretForm.tsx`): "key", "used", "expired".
-const NOT_TOLD: &str = "nothing is kept for this request";
+pub(super) const NOT_TOLD: &str = "nothing is kept for this request";
 
 /// The token of an unlock link `agent` makes for an ask of its own.
 fn unlock_link(agent: &mut Client, secret: &str, action: &str) -> String {
@@ -1427,7 +1427,7 @@ fn unlock_link(agent: &mut Client, secret: &str, action: &str) -> String {
 
 /// The token of an unlock link `client` makes for `part` of `ask`, or why
 /// none is made.
-fn link_for(client: &mut Client, ask: &str, part: &str) -> Result<String, String> {
+pub(super) fn link_for(client: &mut Client, ask: &str, part: &str) -> Result<String, String> {
     match client.cmd("secret.intake_link", json!({ "mode": "vault_unlock", "ask": ask, "part": part })) {
         Ok(made) => Ok(token_of(made["output"]["url"].as_str().unwrap())),
         refused => Err(said(refused)),
@@ -1447,7 +1447,7 @@ async fn purchase_from_no_thread(h: &Hubbed, project: &str, part: Value) -> Stri
 
 /// What an unlock link's form says of its item: its kind, label and card,
 /// and the use asked for.
-async fn link_shows(h: &Hubbed, token: &str) -> (SecretKind, Option<String>, Option<String>, Option<&'static str>) {
+pub(super) async fn link_shows(h: &Hubbed, token: &str) -> (SecretKind, Option<String>, Option<String>, Option<&'static str>) {
     let spec = h.answer(SecretIntake::GetSpec { token: token.to_owned(), hub_key: None }).await.spec.expect("a form");
     (spec.secret_kind, spec.label, spec.card_label, spec.action.map(|action| action.as_str()))
 }
@@ -1455,7 +1455,7 @@ async fn link_shows(h: &Hubbed, token: &str) -> (SecretKind, Option<String>, Opt
 /// Why an unlock link is refused: the same as its form is read, and as it is
 /// answered with no password, a wrong one, the right one or a no, with
 /// nothing of its form shown by any.
-async fn link_refused(h: &Hubbed, token: &str) -> String {
+pub(super) async fn link_refused(h: &Hubbed, token: &str) -> String {
     let no = SecretIntake::Submit { token: token.to_owned(), hub_key: None, label: None, payload: Value::Null, deny: true, use_recovery_key: false };
     let frames = [SecretIntake::GetSpec { token: token.to_owned(), hub_key: None }, submit(token, ""), submit(token, "a wrong password"), submit(token, PASSWORD), no];
     let mut told = Vec::new();

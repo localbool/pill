@@ -36,7 +36,8 @@ import { sameContent } from "./sameContent";
 import { CUA_PART_HEADING, ComputerUsePart, isComputerUsePart } from "./ComputerUsePart";
 import { SpendApprovalPart, VaultSpendPart, isLinkSpendPart, spendHeading } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
-import { isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
+import { CardSavePart } from "./CardSavePart";
+import { isCardSavePart, isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
 import { CONNECT_PART_HEADING, ConnectHeading, ConnectPart, drawsAsConnect } from "./ConnectPart";
 import { OutwardDraftPart, isOutwardDraftPart } from "./OutwardDraftPart";
 import { outwardDraftsOffered } from "./outwardDraftOffered";
@@ -133,7 +134,7 @@ function focusOpenRequest(root: ParentNode | null | undefined): boolean {
 }
 
 /** The kinds that show something to judge, read before what they rest on. */
-const JUDGED = new Set(["approve", "change", "draft", "page", "sign_off", "spend", "outward_draft", "preflight_approval"]);
+const JUDGED = new Set(["approve", "change", "draft", "page", "sign_off", "spend", "outward_draft", "preflight_approval", "card_save"]);
 
 /** Why an open ask is only read here (`asksMember` says it is not the member's to answer), in a few words. */
 export function readOnlyWhy(a: Row): string {
@@ -2028,6 +2029,29 @@ function AskOfRecord(props: { id: string }): JSX.Element {
               }
             >
             <Show
+              when={!isCardSavePart(p())}
+              fallback={
+                <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
+                  <h2 class="akq-h" id={`akv-${props.id}-${str(p().id)}-h`} tabindex="-1">
+                    <Show when={numbers().get(str(p().id))}>{(n) => <span class="n num">{n()}</span>}</Show>
+                    <span class="akv-q">{headingOf(p())}</span>
+                  </h2>
+                  <div class="akq-b">
+                    <RewriteWatch ask={props.id} part={p()} />
+                    <CardSavePart ask={ask()!} part={p()} live={partLive(p())} beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                    {/* Answered in words here too: words never save a card. */}
+                    <Show when={partLive(p())}>
+                      <div class="ask akv-ctl">
+                        <div class="pt">
+                          <PartControls ask={props.id} title={str(ask()!.title)} part={p()} first={false} always={false} words beforeSend={ownSend} ensureActive={(value) => ensureActive(str(p().id), value)} />
+                        </div>
+                      </div>
+                    </Show>
+                  </div>
+                </section>
+              }
+            >
+            <Show
               when={!isLockedSpendPart(p()) || !partLive(p())}
               fallback={
                 <section class="akv-pt akq" data-part={str(p().id)} aria-labelledby={`akv-${props.id}-${str(p().id)}-h`}>
@@ -2088,6 +2112,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                 quiet={!!bundled.bundle() || numbers().size > 1}
                 rqOptTarget={(rqOn() || singleExpanded()) && optTarget() === str(p().id)}
               />
+            </Show>
             </Show>
             </Show>
             </Show>

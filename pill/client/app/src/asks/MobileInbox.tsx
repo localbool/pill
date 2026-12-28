@@ -35,7 +35,7 @@ import { AskMoreMenu } from "./DismissAsk";
 import { ShownOnce } from "./ShownOnce";
 import { rowRewrites } from "./held";
 import { CONNECT_ROW, PLUGIN_ROW, SECRET_ROW, SHARE_ROW } from "./rowAnswer";
-import { UNLOCK_ROW } from "./vaultLocked";
+import { CARD_SAVE_ROW, UNLOCK_ROW } from "./vaultLocked";
 import type { RowAnswer } from "./rowAnswer";
 import { noticeLead } from "./rowAnswer";
 import { SHOWN, isFolded, queueIds, setFold, showWhole, shownWhole } from "./focusQueue";
@@ -515,6 +515,9 @@ function AskRow(props: MobileInboxProps & { ask: Row; away?: "snoozed" | "settle
                   </Show>
                   <Show when={why() === CONNECT_ROW() || why() === UNLOCK_ROW()}>
                     <Ic i="i-lock" class="ic s akr-key" />
+                  </Show>
+                  <Show when={why() === CARD_SAVE_ROW()}>
+                    <Ic i="i-card" class="ic s akr-key" />
                   </Show>
                   <Show when={why() === SHARE_ROW()}>
                     <Ic i="i-link" class="ic s akr-key" />

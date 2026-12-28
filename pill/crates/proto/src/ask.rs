@@ -992,6 +992,25 @@ pub enum PartSpec {
         #[schemars(skip)]
         secret_kind: Option<crate::vault::SecretKind>,
     },
+    /// One vaulted card put on file with one merchant by the asking thread,
+    /// nothing charged now: the merchant may charge it later, and Pill cannot
+    /// hold it to an amount. A purchase is a `spend` naming the `card`.
+    #[schemars(transform = Required(PartKind::CardSave.required_fields()))]
+    CardSave {
+        /// The card's name in `secrets_list`.
+        #[serde(default)]
+        card: String,
+        /// The merchant that keeps it: one line, at most 80 characters.
+        #[serde(default)]
+        vendor: String,
+        /// Why it is kept there: one line, at most 200 characters.
+        #[serde(default)]
+        purpose: String,
+        /// What the merchant says it will charge, and when: one line, at
+        /// most 120 characters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        billing_terms: Option<String>,
+    },
 }
 
 /// The most characters a `text` part's `initial` holds.
@@ -1180,10 +1199,11 @@ pub enum PartKind {
     PreflightApproval,
     SecretLease,
     VaultUnlock,
+    CardSave,
 }
 
 impl PartKind {
-    pub const ALL: [PartKind; 19] = [
+    pub const ALL: [PartKind; 20] = [
         PartKind::Choice,
         PartKind::Draft,
         PartKind::Approve,
@@ -1203,6 +1223,7 @@ impl PartKind {
         PartKind::PreflightApproval,
         PartKind::SecretLease,
         PartKind::VaultUnlock,
+        PartKind::CardSave,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1226,6 +1247,7 @@ impl PartKind {
             PartKind::PreflightApproval => "preflight_approval",
             PartKind::SecretLease => "secret_lease",
             PartKind::VaultUnlock => "vault_unlock",
+            PartKind::CardSave => "card_save",
         }
     }
 
@@ -1254,6 +1276,7 @@ impl PartKind {
             PartKind::PreflightApproval => &["action", "target", "undo"],
             PartKind::SecretLease => &["vault_integration", "item_name", "target_host", "why"],
             PartKind::VaultUnlock => &["secret", "reason"],
+            PartKind::CardSave => &["card", "vendor", "purpose"],
         }
     }
 
@@ -1370,6 +1393,13 @@ impl PartKind {
                 "action": "login_fill",
                 "reason": "Sign in to download the invoices",
                 "target": "portal.supplier.example"
+            }),
+            PartKind::CardSave => json!({
+                "kind": "card_save",
+                "card": "TRAVEL_CARD",
+                "vendor": "Example Cloud",
+                "purpose": "Keep the test workspace running after its trial",
+                "billing_terms": "Billed monthly for what is used"
             }),
         }
     }
@@ -2053,6 +2083,7 @@ impl PartSpec {
             PartSpec::PreflightApproval { .. } => PartKind::PreflightApproval,
             PartSpec::SecretLease { .. } => PartKind::SecretLease,
             PartSpec::VaultUnlock { .. } => PartKind::VaultUnlock,
+            PartSpec::CardSave { .. } => PartKind::CardSave,
         }
     }
 
@@ -2067,6 +2098,7 @@ impl PartSpec {
                 | PartSpec::PreflightApproval { .. }
                 | PartSpec::SecretLease { .. }
                 | PartSpec::VaultUnlock { .. }
+                | PartSpec::CardSave { .. }
         )
     }
 
@@ -2083,16 +2115,17 @@ impl PartSpec {
                 | PartSpec::PreflightApproval { .. }
                 | PartSpec::SecretLease { .. }
                 | PartSpec::VaultUnlock { .. }
+                | PartSpec::CardSave { .. }
         )
     }
 
     /// A part that acts only on the member's own yes, whoever decides the
-    /// ask's gate: what goes outside, what a pre-flight holds, and what a
-    /// vault lends or unlocks. Never a yes Hive or the owner's assistant
-    /// gave for him. An approval, a channel draft and a spend act too, but
-    /// his assistant may say yes to those.
+    /// ask's gate: what goes outside, what a pre-flight holds, what a vault
+    /// lends or unlocks, and a card saved on file. Never a yes Hive or the
+    /// owner's assistant gave for him. An approval, a channel draft and a
+    /// spend act too, but his assistant may say yes to those.
     pub fn members_own_acting(&self) -> bool {
-        matches!(self, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. })
+        matches!(self, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. } | PartSpec::CardSave { .. })
     }
 
     /// What the part lacks, in the words of the refusal. Empty when it can
@@ -2413,6 +2446,17 @@ impl PartSpec {
                     &format!("a `target` of at most {} characters on one line", crate::vault::VAULT_UNLOCK_TARGET_MOST),
                 );
             }
+            PartSpec::CardSave { card, vendor, purpose, billing_terms } => {
+                use crate::vault::{CARD_SAVE_PURPOSE_MOST, CARD_SAVE_TERMS_MOST, CARD_SAVE_VENDOR_MOST};
+                need(!secret_name_ok(card.trim()), "the `card`: a vaulted card's name as `secrets_list` says it");
+                need(!plain_ok(vendor, CARD_SAVE_VENDOR_MOST, false, true), &format!("the `vendor` that keeps it, one line of at most {CARD_SAVE_VENDOR_MOST} characters"));
+                need(!plain_ok(purpose, CARD_SAVE_PURPOSE_MOST, false, true), &format!("the `purpose` it is kept for, one line of at most {CARD_SAVE_PURPOSE_MOST} characters"));
+                // Blank is none said, and kept so.
+                need(
+                    billing_terms.as_deref().filter(|terms| !terms.trim().is_empty()).is_some_and(|terms| !plain_ok(terms, CARD_SAVE_TERMS_MOST, false, true)),
+                    &format!("`billing_terms` of at most {CARD_SAVE_TERMS_MOST} characters on one line"),
+                );
+            }
             PartSpec::Pick { from, at_most, .. } => {
                 need(from.is_empty(), "a list to pick `from`");
                 need(from.iter().any(|f| blank(f)), "no blank entry in `from`");
@@ -2520,7 +2564,8 @@ impl PartSpec {
                 | PartSpec::OutwardDraft { .. }
                 | PartSpec::PreflightApproval { .. }
                 | PartSpec::SecretLease { .. }
-                | PartSpec::VaultUnlock { .. },
+                | PartSpec::VaultUnlock { .. }
+                | PartSpec::CardSave { .. },
                 AnswerValue::Yes | AnswerValue::No,
             ) => Ok(()),
             (PartSpec::Approve { .. }, AnswerValue::Always { .. }) => Ok(()),
@@ -3604,7 +3649,7 @@ const PART_SPEC_FIELDS: &[&str] = &[
     "event_meta", "outward_kind", "outward_action_id", "target", "category", "facts", "chips", "deliverables", "signers", "line_items", "totals",
     "approve_label", "decline_label", "vault_integration", "item_name", "target_host", "ttl_secs", "vault_profile_id", "vault_profile", "item_ref",
     "target_integration", "vault_state", "vault_unlocked_until", "lease_id", "lease_expires_at", "lease_status",
-    "secret", "reason",
+    "secret", "reason", "purpose", "billing_terms",
 ];
 
 /// The fields that sit on the part itself, beside `spec`: refused inside
@@ -3701,7 +3746,7 @@ pub fn check_parts(parts: &[NewPart]) -> Vec<PartRefusal> {
                     recommended.chars().count() <= RECOMMENDED_MOST,
                     format!("a `recommended` of at most {RECOMMENDED_MOST} characters"),
                 ),
-                PartSpec::Private { .. } | PartSpec::Connect { .. } | PartSpec::File { .. } | PartSpec::Secret { .. } | PartSpec::ComputerUse { .. } | PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. } => {
+                PartSpec::Private { .. } | PartSpec::Connect { .. } | PartSpec::File { .. } | PartSpec::Secret { .. } | PartSpec::ComputerUse { .. } | PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. } | PartSpec::CardSave { .. } => {
                     (false, "no `recommended`".to_owned())
                 }
                 PartSpec::Model { .. } => {
@@ -3750,7 +3795,7 @@ const KINDS_SAID_ON_KIND: [PartKind; 8] =
 /// `kind`'s list alone, as `ask_raise` is held to 4 KiB as sent and each
 /// description to 160 characters. Raised mostly by integrations' own
 /// flows; a thread raising one reads `ask_parts` first.
-pub(crate) const KINDS_SAID_IN_ASK_PARTS: [PartKind; 4] = [PartKind::OutwardDraft, PartKind::PreflightApproval, PartKind::SecretLease, PartKind::VaultUnlock];
+pub(crate) const KINDS_SAID_IN_ASK_PARTS: [PartKind; 5] = [PartKind::OutwardDraft, PartKind::PreflightApproval, PartKind::SecretLease, PartKind::VaultUnlock, PartKind::CardSave];
 
 /// What a `spend` part is said to take: what it is refused without, and
 /// `card`, which nothing refuses it without but `secret_card_fill`, once
@@ -3818,13 +3863,13 @@ pub(crate) fn parts_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::
     properties.insert("required".into(), json!({ "type": "boolean", "default": true }));
     properties.insert(
         "recommended".into(),
-        json!({ "type": "string", "description": "choice: option `id` (set one); pick: a `from`; text: words; else `yes`/`no`. None: private/connect/file/model." }),
+        json!({ "type": "string", "description": "choice: option `id` (set one); pick: a `from`; text: words; else `yes`/`no`. None: private/connect/file/model" }),
     );
     for name in PART_WORDS {
         properties.insert((*name).into(), words());
     }
     properties.insert("several".into(), json!({ "type": "boolean" }));
-    properties.insert("amount".into(), json!({ "type": "integer", "description": "Minor units." }));
+    properties.insert("amount".into(), json!({ "type": "integer", "description": "Minor units" }));
     properties.insert("card".into(), json!({ "type": "string", "description": "Vault card name; `secret_card_fill` needs it." }));
     // Every list or object field a part takes (B104).
     properties.insert(
@@ -3841,7 +3886,7 @@ pub(crate) fn parts_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::
     // The kinds said in `ask_parts` alone (`KINDS_SAID_IN_ASK_PARTS`) add
     // no field here: `ask_raise` is held to 4 KiB as sent, and their fields
     // are taken all the same.
-    properties.insert("of".into(), json!({ "type": "object", "description": "For `change`: {kind: \"rule\", rule?}." }));
+    properties.insert("of".into(), json!({ "type": "object", "description": "For `change`: {kind: \"rule\", rule?}" }));
     properties.insert("accept".into(), list_of(words()));
     // A `model` part's suggestion; its `why` and a `text` part's
     // `initial` are read as taken, said whole in `ask_parts`.
@@ -3850,7 +3895,7 @@ pub(crate) fn parts_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::
     // A `custom` secret's form fields (VC-1); its kind and label are taken
     // as words, said whole in `ask_parts`.
     properties.insert("fields".into(), json!({ "type": "array" }));
-    properties.insert("on".into(), json!({ "type": ["object", "null"], "description": "{thing?, last_message?}" }));
+    properties.insert("on".into(), json!({ "type": ["object", "null"], "description": "{thing?,last_message?}" }));
     // As the ask's own `blocks`, whose description names their format.
     properties.insert("blocks".into(), list_of(json!({ "type": "object" })));
     properties.insert("when".into(), json!({ "type": ["object", "null"], "description": "ask_when" }));
@@ -3908,20 +3953,20 @@ pub(crate) fn ask_deliverables_tool_schema(_: &mut schemars::SchemaGenerator) ->
     schema(serde_json::json!({
         "type": "array",
         "items": { "type": "object" },
-        "description": "At most 12 {deliverable, revision?, compare_from?, title?, summary?}; `deliverable_commit` first.",
+        "description": "At most 12 {deliverable,revision?,compare_from?,title?,summary?}; `deliverable_commit` first.",
     }))
 }
 
 fn figures_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{label, value, note?}" }))
+    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{label,value,note?}" }))
 }
 
 fn plan_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{text, stops_if?}" }))
+    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{text,stops_if?}" }))
 }
 
 fn not_measured_tool_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{kind: projected|not_checked|pending, text}" }))
+    schema(serde_json::json!({ "type": "array", "items": { "type": "object" }, "description": "{kind:projected|not_checked|pending,text}" }))
 }
 
 fn schema_value<T: JsonSchema>() -> Value {
@@ -4074,7 +4119,7 @@ pub fn ask_parts_format() -> Value {
     let part = new_part_schema();
     let needs: serde_json::Map<String, Value> = PartKind::ALL.iter().map(|kind| (kind.as_str().to_owned(), json!(needs_said(*kind)))).collect();
     json!({
-        "how": "Each of `ask_raise`'s `parts` is one flat object: its `kind` and the fields of that kind side by side, never nested under `spec`, with `id`, `required`, `recommended`, `on`, `blocks` and `when` beside them. A part that lacks what its kind needs is refused with what is missing and an example. A `connect` part needs its `connection` or its `account`, or, for an integration profile's sign-in, its `integration_id` and `integration_profile`. A `computer_use` part asks the member, in Inbox, to turn on computer use or grant OS `permissions` on a machine (`node`; left out, the asking thread's), and is answered yes by itself once that machine reports it ready: wait for the answer, then use the desktop again. An outcome, a routine, a role, a project's memory or a whole new project's setup is changed through its own command, never a `change` part. A model is asked for with a `model` part: what you suggest goes in `suggested`, never `recommended`. A `text` part may start filled with an editable proposal in `initial`. An ask with a `gate` may come back `withdrawn` at once, naming a standing approval: that is a yes, on that approval's terms. One naming its item's own `gate` needs at least one part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease` or `vault_unlock`), each such part required; a `choice` may sit beside it, or open it with `when`, since a choice or words alone never lift a gate: leave `gate` out of a plain question. To ask for several of its gates at once, list them in `gates`: a yes lifts each one its answerer decides, and no standing approval answers it or is made from it.",
+        "how": "Each of `ask_raise`'s `parts` is one flat object: its `kind` and the fields of that kind side by side, never nested under `spec`, with `id`, `required`, `recommended`, `on`, `blocks` and `when` beside them. A part that lacks what its kind needs is refused with what is missing and an example. A `connect` part needs its `connection` or its `account`, or, for an integration profile's sign-in, its `integration_id` and `integration_profile`. A `computer_use` part asks the member, in Inbox, to turn on computer use or grant OS `permissions` on a machine (`node`; left out, the asking thread's), and is answered yes by itself once that machine reports it ready: wait for the answer, then use the desktop again. An outcome, a routine, a role, a project's memory or a whole new project's setup is changed through its own command, never a `change` part. A model is asked for with a `model` part: what you suggest goes in `suggested`, never `recommended`. A `text` part may start filled with an editable proposal in `initial`. An ask with a `gate` may come back `withdrawn` at once, naming a standing approval: that is a yes, on that approval's terms. One naming its item's own `gate` needs at least one part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease`, `vault_unlock` or `card_save`), each such part required; a `choice` may sit beside it, or open it with `when`, since a choice or words alone never lift a gate: leave `gate` out of a plain question. To ask for several of its gates at once, list them in `gates`: a yes lifts each one its answerer decides, and no standing approval answers it or is made from it.",
         "part": part,
         "needs": needs,
         "examples": PartKind::ALL.map(|kind| kind.example()),
@@ -4092,7 +4137,7 @@ pub fn ask_parts_format() -> Value {
 mod tests {
     use super::*;
 
-    /// The parts that act only on the member's own yes: these four and no
+    /// The parts that act only on the member's own yes: these five and no
     /// other, each one that acts and that Hive never answers.
     #[test]
     fn the_parts_that_act_on_the_members_own_yes_alone() {
@@ -4105,7 +4150,7 @@ mod tests {
             }
         }
         own.sort_unstable();
-        assert_eq!(own, ["outward_draft", "preflight_approval", "secret_lease", "vault_unlock"]);
+        assert_eq!(own, ["card_save", "outward_draft", "preflight_approval", "secret_lease", "vault_unlock"]);
     }
 
     /// The gates an ask is for, on the wire: with none or one, a row reads
@@ -4509,7 +4554,7 @@ mod tests {
                 ),
                 // Nothing is recommended for a value handed over, a sign-in
                 // or an upload.
-                PartKind::Private | PartKind::Connect | PartKind::File | PartKind::Secret | PartKind::ComputerUse | PartKind::SecretLease | PartKind::VaultUnlock => (
+                PartKind::Private | PartKind::Connect | PartKind::File | PartKind::Secret | PartKind::ComputerUse | PartKind::SecretLease | PartKind::VaultUnlock | PartKind::CardSave => (
                     &[],
                     &["yes", "no", "approve", "", "Sign in"],
                     "no `recommended`",
@@ -5524,6 +5569,74 @@ mod tests {
         assert_eq!(serde_json::to_value(AnswerValue::Model { model: None }).unwrap(), serde_json::json!({ "kind": "model" }));
         let read: AnswerValue = serde_json::from_value(serde_json::json!({ "kind": "model", "model": { "model": "m", "effort": "high" } })).unwrap();
         assert_eq!(read, AnswerValue::Model { model: Some(crate::command::RoleModel { model: "m".into(), harness: None, effort: Some("high".into()), speed: None, source: None }) });
+    }
+
+    /// A card saved on file (`card_save`) names its card, its merchant and
+    /// why, each on one line of words that read as they are; it takes a yes,
+    /// a no or words, recommends nothing, is the member's alone and is never
+    /// swept. It names no site and no amount: neither would be held to.
+    #[test]
+    fn a_card_save_part_is_held_to_plain_lines_and_a_yes_or_a_no() {
+        use crate::vault::{CARD_SAVE_PURPOSE_MOST, CARD_SAVE_TERMS_MOST, CARD_SAVE_VENDOR_MOST};
+        let part = |extra: Value| -> NewPart {
+            let mut part = serde_json::json!({ "kind": "card_save", "card": "TRAVEL_CARD", "vendor": "Example Cloud", "purpose": "Keep the workspace running" });
+            part.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(part).unwrap()
+        };
+        let missing = |extra: Value| check_parts(&[part(extra)]).into_iter().flat_map(|refusal| refusal.missing).collect::<Vec<_>>();
+        for fine in [
+            serde_json::json!({}),
+            serde_json::json!({ "card": " TRAVEL_CARD " }),
+            serde_json::json!({ "vendor": "v".repeat(CARD_SAVE_VENDOR_MOST), "purpose": "p".repeat(CARD_SAVE_PURPOSE_MOST), "billing_terms": "t".repeat(CARD_SAVE_TERMS_MOST) }),
+            serde_json::json!({ "vendor": "Café Zürich \u{2014} 東京" }),
+            // Blank is none said.
+            serde_json::json!({ "billing_terms": "  " }),
+        ] {
+            assert_eq!(missing(fine.clone()), Vec::<String>::new(), "{fine}");
+        }
+        let mut bad = vec![
+            (serde_json::json!({ "card": "" }), "`card`"),
+            (serde_json::json!({ "card": "two words" }), "`card`"),
+            (serde_json::json!({ "vendor": "  " }), "`vendor`"),
+            (serde_json::json!({ "vendor": "v".repeat(CARD_SAVE_VENDOR_MOST + 1) }), "`vendor`"),
+            (serde_json::json!({ "purpose": "" }), "`purpose`"),
+            (serde_json::json!({ "purpose": "p".repeat(CARD_SAVE_PURPOSE_MOST + 1) }), "`purpose`"),
+            (serde_json::json!({ "billing_terms": "t".repeat(CARD_SAVE_TERMS_MOST + 1) }), "`billing_terms`"),
+        ];
+        for mark in ['\n', '\t', '\u{7}', '\u{202E}', '\u{2066}', '\u{200B}', '\u{FEFF}', '\u{2028}', '\u{85}'] {
+            for (field, says) in [("vendor", "`vendor`"), ("purpose", "`purpose`"), ("billing_terms", "`billing_terms`")] {
+                bad.push((serde_json::json!({ field: format!("Bupa{mark}only") }), says));
+            }
+        }
+        for (extra, says) in bad {
+            let said = missing(extra.clone());
+            assert_eq!(said.len(), 1, "{extra}: {said:?}");
+            assert!(said[0].contains(says), "{extra}: {said:?}");
+        }
+        assert_eq!(missing(serde_json::json!({ "recommended": "yes" })), ["no `recommended`"]);
+
+        let spec = part(serde_json::json!({})).spec;
+        assert!(spec.acts() && spec.members_alone() && !spec.names_spend_provider() && spec.names_hub_only().is_none() && spec.outward_kind_on_yes().is_none());
+        for taken in [AnswerValue::Yes, AnswerValue::No, AnswerValue::Text { text: "Use the other card".into() }] {
+            assert_eq!(spec.takes(&taken), Ok(()));
+        }
+        for refused in [AnswerValue::Always { limits: Limits::default() }, AnswerValue::GIVEN, AnswerValue::Chosen { options: vec!["yes".into()] }] {
+            assert!(spec.takes(&refused).is_err(), "{refused:?}");
+        }
+        // What it does not hold is not kept, so nothing shows it as checked.
+        let kept = serde_json::to_value(part(serde_json::json!({ "target": "pay.example.com", "amount": 0, "currency": "EUR" })).spec).unwrap();
+        assert_eq!(kept, serde_json::json!({ "kind": "card_save", "card": "TRAVEL_CARD", "vendor": "Example Cloud", "purpose": "Keep the workspace running" }));
+        assert!(!serde_json::to_string(&schemars::schema_for!(PartSpec)).unwrap().contains("CardSaveSpec"));
+    }
+
+    /// A purchase is never for nothing: `card_save` is what saves a card.
+    #[test]
+    fn a_spends_amount_is_above_zero_still() {
+        for (amount, good) in [(-1, false), (0, false), (1, true)] {
+            let mut part = PartKind::Spend.example();
+            part["amount"] = serde_json::json!(amount);
+            assert_eq!(check_parts(&[serde_json::from_value(part).unwrap()]).is_empty(), good, "{amount}");
+        }
     }
 
     /// A `text` part may start filled (`initial`) with a hint when empty

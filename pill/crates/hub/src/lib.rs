@@ -999,9 +999,12 @@ impl Hub {
             let login_anywhere = way.offers_feature(vault::LOGIN_ANYWHERE);
             let card_blocks = way.offers_feature(cards::blocks::FEATURE);
             let models_search = way.offers_feature(models_dev::FEATURE);
+            let card_save = way.offers_feature(pill_proto::vault::VAULT_CARD_SAVE_FEATURE);
             move |catalog: tools::Catalog| {
                 // Nothing of the Vault password is said where it is not offered.
                 let catalog = if vault_password { catalog } else { catalog.without_vault_password() };
+                // Nor of a card saved on file.
+                let catalog = if card_save { catalog } else { catalog.without_vault_card_save() };
                 // Nor of agents' vault writes.
                 let catalog = if vault_writes { catalog } else { catalog.without_agent_vault_writes() };
                 // Nor of a vault's secret leases.

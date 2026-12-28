@@ -38,6 +38,7 @@ export const secretForm: Translated<typeof en> = {
   "row.usedOn": "用于",
   "row.for": "用途",
   "row.reason": "原因",
+  "row.billing": "计费方式",
   singleUse: "仅限一次",
   optional: "可选",
   // Why a link is no good.
@@ -152,8 +153,11 @@ export const secretForm: Translated<typeof en> = {
   // Unlocking for one request.
   "unlock.title": "解锁一次",
   "unlock.purchase": "批准购买",
+  "unlock.cardSave": "在商家处保存银行卡",
+  "unlock.cardSaveRisk": "商家以后可以从这张卡扣款，金额不限，Pill 无法阻止。",
   "unlock.allow": "解锁并允许",
   "unlock.approve": "解锁并批准",
+  "unlock.allowSaving": "解锁并允许保存",
   "unlock.unlocking": "正在解锁",
   "unlock.deny": "不允许",
   "unlock.denying": "正在提交",

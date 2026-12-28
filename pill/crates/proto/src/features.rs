@@ -378,6 +378,10 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // unsaid, the app has no control of it, holds no picture back, and keeps
     // the line on `auto`.
     hidden("low_bandwidth_mode", "Low-bandwidth mode: its choice in Connections, its word beside Health, and pictures held until asked for"),
+    // The hub and its agents' tools wait for it too (`WayIn::offers_feature`):
+    // one that does not say it names the kind in no tool, and raises none
+    // (`vault::VAULT_CARD_SAVE_FEATURE`).
+    redpill("vault_card_save", "A vaulted card saved on file with a merchant, on an approval of its own"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -570,6 +574,19 @@ mod tests {
                     assert_eq!((told.tokens, told.unknown), (rest.clone(), vec![]), "{off} on {version}");
                 }
             }
+        }
+    }
+
+    /// A card put on file, until it has been lived with on Redpill.
+    #[test]
+    fn a_card_is_saved_on_file_by_a_redpill_build_and_no_public_one() {
+        let id = crate::vault::VAULT_CARD_SAVE_FEATURE;
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let token = format!("{FEATURE_PREFIX}{id}");
+        let offers = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&token);
+        assert!(offers("1.0.3-redpill.1", None) && !offers("1.0.3-redpill.1", Some("-vault_card_save")));
+        for public in ["1.0.3", "1.0.0", "0.1.0-0123456789ab"] {
+            assert!(!offers(public, None) && offers(public, Some(id)) && offers(public, Some("redpill")), "{public}");
         }
     }
 

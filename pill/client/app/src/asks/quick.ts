@@ -29,9 +29,10 @@ export const APPROVABLE = ["approve", "sign_off", "draft", "change", "spend"];
 /**
  * The parts read and answered on their own ask, never in passing (NI-P3): an outward draft (it goes outside as
  * edited), a pre-flight approval (a signature, a payment, a deploy), and a secret lease (the vault unlocked on this
- * device first) or a vault item unlocked with the Vault password (VP-2). No row's tick, no sweep, no Take all, no A key ever answers one, nor does a recommendation stand for it.
+ * device first), a vault item unlocked with the Vault password (VP-2), or a vault card saved on file with a merchant, who may
+ * charge it later: that is read first. No row's tick, no sweep, no Take all, no A key ever answers one, nor does a recommendation stand for it.
  */
-export const REVIEW_FIRST: readonly string[] = ["outward_draft", "preflight_approval", "secret_lease", "vault_unlock"];
+export const REVIEW_FIRST: readonly string[] = ["outward_draft", "preflight_approval", "secret_lease", "vault_unlock", "card_save"];
 
 /**
  * Whether a part is one of those, a purchase whose yes is the Vault password (`vaultLocked.ts`), a share's approval (a
@@ -213,12 +214,12 @@ function deletes(part: Row): boolean {
 }
 
 /**
- * Whether a yes to this part does something the member has to press for themselves: a message sent, a spend, an approval
+ * Whether a yes to this part does something the member has to press for themselves: a message sent, a spend, a card saved on file, an approval
  * or a change on an ask that goes outside or cannot be undone, or a deletion. Never sent along by another part's button.
  */
 export function yesOnItsOwn(ask: Row, part: Row): boolean {
   const kind = str(((part.spec as Row | undefined) ?? {}).kind);
-  return kind === "draft" || kind === "spend" || ((kind === "approve" || kind === "change") && gatedOut(ask)) || deletes(part);
+  return kind === "draft" || kind === "spend" || kind === "card_save" || ((kind === "approve" || kind === "change") && gatedOut(ask)) || deletes(part);
 }
 
 /**

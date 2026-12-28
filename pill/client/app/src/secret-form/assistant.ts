@@ -28,10 +28,13 @@ const UNSEEN = new RegExp(
   "gu",
 );
 
+/** Words as what is seen of them: nothing hidden in them, or that turns the text around them. */
+export const seenOf = (text: string): string => text.replace(UNSEEN, "$1");
+
 /** The name as one line of what is seen: nothing hidden in it, or that turns the text around it; null when nothing is left. */
 export function assistantNameOf(name: unknown): string | null {
   if (typeof name !== "string") return null;
-  const line = name.slice(0, NAME_READ).replace(UNSEEN, "$1").replace(/[\s\p{Cc}]+/gu, " ").trim();
+  const line = seenOf(name.slice(0, NAME_READ)).replace(/[\s\p{Cc}]+/gu, " ").trim();
   if (!/[^\s\p{C}]/u.test(line)) return null;
   const chars = [...line];
   return chars.length > NAME_MOST ? `${chars.slice(0, NAME_MOST - 1).join("").replace(/[\s\u200c\u200d]+$/, "")}…` : line;

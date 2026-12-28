@@ -1772,6 +1772,21 @@ fn without_cards_said(input: &mut Value, tool: &str) {
     }
 }
 
+/// Takes one kind of ask part out of every list of words a tool's shown
+/// input names it in. Display only: what is read is unchanged.
+fn without_part_kind(schema: &mut Value, kind: pill_proto::ask::PartKind) {
+    match schema {
+        Value::Object(fields) => {
+            if let Some(Value::Array(words)) = fields.get_mut("enum") {
+                words.retain(|word| word != kind.as_str());
+            }
+            fields.values_mut().for_each(|value| without_part_kind(value, kind));
+        }
+        Value::Array(items) => items.iter_mut().for_each(|item| without_part_kind(item, kind)),
+        _ => {}
+    }
+}
+
 /// Takes these `mode`s out of `secret_intake_link`'s shown input, and the
 /// field with its last one. Display only: what is read is unchanged.
 fn without_intake_modes(input: &mut Value, tool: &str, modes: &[&str]) {
@@ -7216,21 +7231,22 @@ impl Catalog {
     /// arguments are read against is as it was, so one naming either is
     /// told why it is refused.
     pub fn without_vault_password(mut self) -> Catalog {
-        fn unsaid(schema: &mut Value) {
-            match schema {
-                Value::Object(fields) => {
-                    if let Some(Value::Array(words)) = fields.get_mut("enum") {
-                        words.retain(|word| word != pill_proto::ask::PartKind::VaultUnlock.as_str());
-                    }
-                    fields.values_mut().for_each(unsaid);
-                }
-                Value::Array(items) => items.iter_mut().for_each(unsaid),
-                _ => {}
-            }
-        }
         for tool in &mut self.list {
             without_intake_modes(&mut tool.input, &tool.name, &["vault_unlock", "vault_password_setup"]);
-            unsaid(&mut tool.input);
+            without_part_kind(&mut tool.input, pill_proto::ask::PartKind::VaultUnlock);
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
+    /// The tools as a hub that does not offer a card saved on file
+    /// ([`pill_proto::vault::VAULT_CARD_SAVE_FEATURE`]) lists them:
+    /// `ask_raise`'s `card_save` part said nothing of. What a call's
+    /// arguments are read against is as it was, so one naming it is told why
+    /// it is refused (`WayIn::check_spend_cards`).
+    pub fn without_vault_card_save(mut self) -> Catalog {
+        for tool in &mut self.list {
+            without_part_kind(&mut tool.input, pill_proto::ask::PartKind::CardSave);
         }
         self.digest = digest_of(&self.list);
         self
@@ -10086,6 +10102,24 @@ pub(crate) mod tests {
         differ.sort_unstable();
         assert_eq!(differ, ["ask_raise", "secret_intake_link"]);
         assert!(off.list.iter().any(|tool| tool.name == "secret_intake_link" && tool.input["properties"]["name"].is_object()));
+    }
+
+    /// A hub that saves no card on file lists its tools without a word of it;
+    /// one that does, `ask_raise`'s part alone. What a call is read against
+    /// never differs, and the two parts of the Vault go one without the other.
+    #[test]
+    fn a_card_saved_on_file_is_in_no_tool_until_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_vault_card_save());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert!(!serde_json::to_string(&off.list).unwrap().contains("card_save"));
+        let differ: Vec<&str> = on.list.iter().zip(&off.list).filter(|(with, without)| (&with.input, &with.description) != (&without.input, &without.description)).map(|(with, _)| with.name.as_str()).collect();
+        assert_eq!(differ, ["ask_raise"]);
+        let kinds = |catalog: &Catalog| catalog.list.iter().find(|tool| tool.name == "ask_raise").unwrap().input["properties"]["parts"]["items"]["properties"]["kind"]["enum"].as_array().unwrap().iter().map(|kind| kind.as_str().unwrap().to_owned()).collect::<Vec<_>>();
+        let has = |catalog: &Catalog| ["spend", "vault_unlock", "card_save"].map(|kind| kinds(catalog).iter().any(|said| said == kind));
+        assert_eq!(has(&on), [true, true, true]);
+        assert_eq!(has(&off), [true, true, false]);
+        assert_eq!(has(&Catalog::build(None).without_vault_password()), [true, false, true]);
     }
 
     /// PC-2 N3d: a hub with cards off says nothing of approving a card's

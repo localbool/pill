@@ -15,6 +15,7 @@ test("each kind says what its answer does", () => {
   assert.equal(gistOf(ask({ kind: "draft", recipient: "Jordan", text: "Rolling back at 18:00" })), "To Jordan: Rolling back at 18:00");
   assert.equal(gistOf(ask({ kind: "spend", amount: "12.00", currency: "USD", vendor: "Fly" }), (n, c) => `${c} ${n}`), "USD 12.00 to Fly");
   assert.equal(gistOf(ask({ kind: "secret", what: "The staging key" })), "The staging key");
+  assert.equal(gistOf(ask({ kind: "card_save", card: "TRAVEL_CARD", vendor: "Fly", purpose: "Later bills" })), "Save card on file with Fly");
 });
 
 test("a spend approved in Link says what it is for: its title has the amount and the payee already", () => {

@@ -80,8 +80,10 @@ import { SecretPart, isSecretPart } from "./SecretPart";
 import { ComputerUsePart, isComputerUsePart } from "./ComputerUsePart";
 import { SpendApprovalPart, VaultSpendPart, isLinkSpendPart } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
+import { CardSavePart } from "./CardSavePart";
+import { cardSaveDone } from "./cardSave";
 import { unlockDone } from "./vaultUnlock";
-import { isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
+import { isCardSavePart, isLockedSpendPart, isVaultUnlockPart } from "./vaultLocked";
 import { AskItem } from "../settings/vaultItem";
 import { ConnectPart, drawsAsConnect } from "./ConnectPart";
 import { OutwardDraftPart, isOutwardDraftPart } from "./OutwardDraftPart";
@@ -857,6 +859,7 @@ export function decision(p: Row): { line: string; rest: string[]; dictated?: boo
   if (s === "preflight_approval" && (kind === "yes" || kind === "no")) return { line: preflightDone(p, readPreflight(spec(p))).word, rest: [] };
   if (s === "secret_lease" && (kind === "yes" || kind === "no")) return { line: leaseDoneLine(p), rest: [] };
   if (s === "vault_unlock" && (kind === "yes" || kind === "no")) return { line: unlockDone(p.answer).word, rest: [] };
+  if (s === "card_save" && (kind === "yes" || kind === "no")) return { line: cardSaveDone(p.answer).word, rest: [] };
   // Said yes to and not made: it could no longer be, by the time its yes came (`PartAnswer::lapsed`).
   if ((kind === "yes" || kind === "always") && (p.answer as Row | undefined)?.lapsed) return { line: t("asks.notMade"), rest: [] };
   if (kind === "yes") return { line: s === "draft" ? t("asks.sent") : s === "sign_off" ? t("asks.signedOff") : t("asks.approved"), rest: [] };
@@ -1017,6 +1020,7 @@ const KINDS = (): Record<string, string> => ({
   text: t("asks.inWords"),
   spend: t("asks.kind.spend"),
   vault_unlock: t("asks.kind.unlock"),
+  card_save: t("asks.kind.cardSave"),
   pick: t("asks.kind.pick"),
   change: t("asks.kind.change"),
   private: t("asks.kind.private"),
@@ -1316,6 +1320,15 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
       }
     >
     <Show
+      when={!isCardSavePart(props.part) || props.pending}
+      fallback={
+        <div class="pt">
+          <Rewritten ask={props.ask} part={props.part} />
+          <CardSavePart ask={props.askRow ?? { id: props.ask }} part={props.part} inline live={props.live} ensureActive={props.ensureActive} trail={props.trail?.()} />
+        </div>
+      }
+    >
+    <Show
       when={!isLockedSpendPart(props.part) || !props.live || props.pending}
       fallback={
         <div class="pt">
@@ -1425,6 +1438,7 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
         </Show>
       </Show>
     </div>
+    </Show>
     </Show>
     </Show>
     </Show>

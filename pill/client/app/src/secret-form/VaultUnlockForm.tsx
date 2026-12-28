@@ -1,5 +1,5 @@
 // The `secrets.pill.link` form for one unlock (VP-2; wiki `security/vault-password-unlock`): what is asked for (the item,
-// what it is used for and where, a purchase's amount), who asks, then the Vault password (or the recovery key) with
+// what it is used for and where, a purchase's amount, a card saved on file and what that risks), who asks, then the Vault password (or the recovery key) with
 // Unlock & Allow, or Deny. A wrong one leaves the link good for its other tries, each on a line of its own with the same
 // token, and says how many are left. Nothing typed is kept: the field is emptied as the press is taken.
 
@@ -9,8 +9,9 @@ import { kindOf } from "@pill/sync/vault";
 import { SecretIntakeError } from "@pill/sync/secretIntake";
 import type { VaultUnlockWith } from "@pill/sync/secretIntake";
 import type { SecretIntakeKept, SecretIntakeSpec } from "@pill/sync/frames";
-import { assistantNameOf } from "./assistant";
+import { assistantNameOf, seenOf } from "./assistant";
 import { Ic } from "./bits";
+import { CardSaveRisk } from "./CardSaveRisk";
 import { ProofField } from "./VaultPassword";
 import type { ProofHandle } from "./VaultPassword";
 import { say } from "./say";
@@ -21,14 +22,30 @@ import { actionWords, itemTitle, moneyWords, triesWords, vaultRefusal } from "./
 /** Whether an unlock is of a purchase: it has an amount, and its yes approves it. */
 export const isSpendUnlock = (spec: Pick<SecretIntakeSpec, "action" | "amount">): boolean => spec.action === "card_fill" && typeof spec.amount === "number";
 
+/** Whether an unlock saves a card on file with a merchant (`card_save`): its yes approves that, and no charge. */
+export const isCardSaveUnlock = (spec: Pick<SecretIntakeSpec, "card_save">): boolean => !!spec.card_save && typeof spec.card_save === "object";
+
+const said = (v: unknown): string => (typeof v === "string" ? v : "");
+
 /** What an unlock is of, as rows: only what the hub said. Who asks may be a thread's title, which its agent words: one line
  *  of what is seen, as on a card's share (`CardApproveForm.tsx`), and no row where nothing of it is. */
 export function unlockFacts(spec: SecretIntakeSpec): Array<[string, string]> {
   const spend = isSpendUnlock(spec);
+  // A card saved on file by its own terms: `what` and `target` are there for a form from before it, and say them again.
+  const save = isCardSaveUnlock(spec) ? spec.card_save : null;
+  const of: Array<[string, string]> = save
+    ? [
+        [say("row.merchant"), seenOf(said(save.vendor))],
+        [say("row.reason"), seenOf(said(save.purpose))],
+        [say("row.billing"), seenOf(said(save.billing_terms))],
+      ]
+    : [
+        [say(spend ? "row.merchant" : "row.usedOn"), spec.target ?? ""],
+        [say(spend ? "row.for" : "row.reason"), spec.what],
+      ];
   return (
     [
-      [say(spend ? "row.merchant" : "row.usedOn"), spec.target ?? ""],
-      [say(spend ? "row.for" : "row.reason"), spec.what],
+      ...of,
       [say("row.askedBy"), assistantNameOf(spec.requester) ?? ""],
     ] as Array<[string, string]>
   ).filter(([, v]) => !!v.trim());
@@ -53,7 +70,10 @@ export function VaultUnlockForm(props: {
   const [why, setWhy] = createSignal("");
   const [left, setLeft] = createSignal<number | null>(null);
   const tries = () => left() ?? props.spec.attempts_remaining ?? null;
-  const spend = () => isSpendUnlock(props.spec);
+  const save = () => isCardSaveUnlock(props.spec);
+  const spend = () => !save() && isSpendUnlock(props.spec);
+  /** A yes that is more than one use of an item: the heading says what, so no chip says the use. */
+  const approves = () => save() || spend();
   const kind = () => kindOf(props.spec.secret_kind);
   const item = () => props.spec.label || props.spec.card_label || itemTitle(props.spec.name);
 
@@ -88,7 +108,7 @@ export function VaultUnlockForm(props: {
   return (
     <section class="vf-card u-on-panel" data-state="form" data-mode="vault_unlock" aria-labelledby="vf-h">
       <h1 class="vf-t" id="vf-h">
-        {say(spend() ? "unlock.purchase" : "unlock.title")}
+        {say(save() ? "unlock.cardSave" : spend() ? "unlock.purchase" : "unlock.title")}
       </h1>
       <Show when={spend()}>
         <p class="vf-amount vf-num">{moneyWords(props.spec.amount, props.spec.currency)}</p>
@@ -99,12 +119,12 @@ export function VaultUnlockForm(props: {
           <dd class="vf-item">
             <span class="vf-item-n">{item()}</span>
             {/* One group: beside the name where both fit, else under it whole. A card's row says its kind already. */}
-            <Show when={kind() !== "card" || (!spend() && actionWords(props.spec.action))}>
+            <Show when={kind() !== "card" || (!approves() && actionWords(props.spec.action))}>
               <span class="vf-item-c">
                 <Show when={kind() !== "card"}>
                   <span class="u-chip">{kindWord(kind())}</span>
                 </Show>
-                <Show when={!spend() && actionWords(props.spec.action)}>{(w) => <span class="u-chip">{w()}</span>}</Show>
+                <Show when={!approves() && actionWords(props.spec.action)}>{(w) => <span class="u-chip">{w()}</span>}</Show>
               </span>
             </Show>
           </dd>
@@ -124,6 +144,9 @@ export function VaultUnlockForm(props: {
           </div>
         </Show>
       </dl>
+      <Show when={save()}>
+        <CardSaveRisk />
+      </Show>
       <form
         class="vf-form"
         novalidate
@@ -146,7 +169,7 @@ export function VaultUnlockForm(props: {
         <div class="vf-acts vf-send">
           <button type="submit" class="u-btn pri wide vpf-pri" aria-disabled={busy() || !filled() ? "true" : undefined} aria-busy={busy() === "unlock" ? "true" : undefined}>
             <Ic i="i-lock" class="u-ic" />
-            <span>{say(busy() === "unlock" ? "unlock.unlocking" : spend() ? "unlock.approve" : "unlock.allow")}</span>
+            <span>{say(busy() === "unlock" ? "unlock.unlocking" : save() ? "unlock.allowSaving" : spend() ? "unlock.approve" : "unlock.allow")}</span>
           </button>
           <button type="button" class="u-btn quiet wide" aria-disabled={busy() ? "true" : undefined} aria-busy={busy() === "deny" ? "true" : undefined} onClick={() => void go(true)}>
             <span>{say(busy() === "deny" ? "unlock.denying" : "unlock.deny")}</span>

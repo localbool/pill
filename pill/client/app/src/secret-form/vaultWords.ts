@@ -41,6 +41,13 @@ export function actionWords(action: unknown): string {
   return word ? say(word) : "";
 }
 
+/**
+ * What saying yes to a vault card saved on file risks: in English word for word as the hub has it
+ * (`pill_proto::vault::CARD_SAVE_RISK`). It takes no name on purpose: a merchant's is the asker's to write, and one could
+ * turn the sentence into its opposite.
+ */
+export const cardSaveRisk = (): string => say("unlock.cardSaveRisk");
+
 /** What a name's words are written as where not in lower case: initials, and names with a case of their own. */
 const WRITTEN: Readonly<Record<string, string>> = Object.fromEntries(
   ["API", "AWS", "CI", "DB", "DNS", "GCP", "ID", "IMAP", "OTP", "PIN", "SMTP", "SSH", "SSO", "TLS", "URL", "VPN", "GitHub", "GitLab", "LinkedIn", "OpenAI", "PayPal", "YouTube"].map((w) => [w.toUpperCase(), w]),

@@ -951,6 +951,11 @@ export interface SecretIntakeSpec {
   /** A spend's, in minor units, with its currency. */
   amount?: number | null;
   currency?: string | null;
+  /**
+   * A vault card saved on file: with whom, why and on what terms. The same hub says the risk as `what` and the merchant as
+   * `target`, for a form from before this.
+   */
+  card_save?: CardSaveTerms | null;
   /** The card's label, never its number. */
   card_label?: string | null;
   /** An unlock's: how many wrong passwords the link still takes. */
@@ -958,6 +963,8 @@ export interface SecretIntakeSpec {
   /** A card's share, as it stands now: what a `card_approve` form shows. */
   card?: CardApprovalSpec | null;
 }
+/** Who a vault card is put on file with, why, and what they say they will charge (`CardSaveSpec`). */
+export interface CardSaveTerms { vendor: string; purpose: string; billing_terms?: string | null }
 /** What a one-use end-to-end form is for (`SecretIntakeMode`). */
 export type SecretIntakeMode = "intake" | "vault_unlock" | "vault_password_setup" | "card_approve";
 /** An answer to a card's share, by its option's id. */
@@ -990,6 +997,8 @@ export interface SecretIntakeKept { name: string; kind: string; label?: string |
 export interface VaultLockSettings { enabled: boolean; channels_may_unlock: boolean }
 /** An ask part that unlocks one vault item for one use (`PartSpec::VaultUnlock`). `secret_kind`: the item's, as the hub stamps it; none from an older hub. */
 export interface VaultUnlockSpec { kind: "vault_unlock"; secret: string; action?: VaultUnlockAction; reason: string; target?: string | null; secret_kind?: SecretKind | null }
+/** An ask part that saves one vault card on file with a merchant, nothing charged now (`PartSpec::CardSave`). */
+export interface CardSavePartSpec extends CardSaveTerms { kind: "card_save"; card: string }
 /** The Vault password's commands and what each carries, as `pill_proto::vault` has them. None is ever kept on the device (`ALWAYS_SECRET`). */
 export interface VaultPasswordCommands {
   "vault.lock_status": { settings_token?: string };

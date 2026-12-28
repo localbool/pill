@@ -3,8 +3,8 @@
 // password (or the recovery key) with Unlock & Allow, or Deny. The yes is the password: `vault.unlock_for_ask` unlocks
 // the one item for the asking thread and answers the part in one step, and the vault stays locked.
 //
-// `VaultAnswer` is that step alone, shared with a purchase on a vault card (`SpendApprovalPart.tsx`, `VaultSpendPart`),
-// which it approves and unlocks the card for at once: nobody is asked twice.
+// `VaultAnswer` is that step alone, shared with a purchase on a vault card (`SpendApprovalPart.tsx`, `VaultSpendPart`)
+// and a card saved on file (`CardSavePart.tsx`), which it approves and unlocks the card for at once: nobody is asked twice.
 //
 // With the password turned off since it was asked, there is nothing to type: the yes is a plain one (Allow).
 //
@@ -42,6 +42,10 @@ export interface VaultAnswerProps {
   part: Row;
   /** The primary's words: Unlock & Allow, Unlock & Approve. */
   yes: string;
+  /** Its words where no password is on, and as it is sent; left out, Allow and Allowing. Given, no lock stands on it. */
+  plain?: { yes: string; busy: string };
+  /** What stands in the primary's place for anyone but the owner; left out, Owner unlocks. */
+  ownerWord?: string;
   live: boolean;
   trail?: JSX.Element;
   beforeSend?: BeforeSend;
@@ -117,9 +121,9 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
       <Show when={props.live || props.trail}>
         <div class="nip-acts">
           <Show when={props.live}>
-            <Show when={owner()} fallback={<Chip icon="i-lock">{t("asks.unl.owner")}</Chip>}>
-              <Btn kind="pri" class="vpf-pri" icon="i-lock" aria-busy={busy() === "yes" ? "true" : undefined} aria-disabled={busy() || (vaultLockOn() && !filled()) ? "true" : undefined} onClick={(e) => void go(true, e)}>
-                {vaultLockOn() ? (busy() === "yes" ? t("asks.lease.unlocking") : props.yes) : busy() === "yes" ? t("asks.unl.allowing") : t("asks.w.allow")}
+            <Show when={owner()} fallback={<Chip icon={props.ownerWord ? undefined : "i-lock"}>{props.ownerWord ?? t("asks.unl.owner")}</Chip>}>
+              <Btn kind="pri" class="vpf-pri" icon={props.plain && !vaultLockOn() ? undefined : "i-lock"} aria-busy={busy() === "yes" ? "true" : undefined} aria-disabled={busy() || (vaultLockOn() && !filled()) ? "true" : undefined} onClick={(e) => void go(true, e)}>
+                {vaultLockOn() ? (busy() === "yes" ? t("asks.lease.unlocking") : props.yes) : busy() === "yes" ? (props.plain?.busy ?? t("asks.unl.allowing")) : (props.plain?.yes ?? t("asks.w.allow"))}
               </Btn>
             </Show>
             <Btn kind="quiet" aria-busy={busy() === "no" ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={(e) => void go(false, e)}>
@@ -138,7 +142,7 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
   );
 }
 
-export interface VaultUnlockPartProps extends Omit<VaultAnswerProps, "yes"> {
+export interface VaultUnlockPartProps extends Omit<VaultAnswerProps, "yes" | "plain" | "ownerWord"> {
   /** Inside a card (a thread's, the Inbox's): its own row's way out (Discuss, Dismiss) beside the actions. */
   inline?: boolean;
 }

@@ -75,6 +75,10 @@ export const askUnlock = (app, thread, title = "Download the supplier invoices")
 export const askSpend = (app, thread, title = "Renew the hosting") =>
   raise(app, thread, title, [{ id: "s", kind: "spend", vendor: "Example Hosting", item: "Hosting, 12 months", amount: 14_900, currency: "USD", how_often: "once", card: "TRAVEL_CARD" }]);
 
+/** A card saved on file with a merchant, nothing charged now: on a hub told to offer `vault_card_save`. */
+export const askCardSave = (app, thread, title = "Keep the test workspace running", more = {}) =>
+  raise(app, thread, title, [{ id: "c", kind: "card_save", card: "TRAVEL_CARD", vendor: "Example Cloud", purpose: "Keep the test workspace running after its trial ends", billing_terms: "Billed monthly for what is used", ...more }]);
+
 /** What the hub has of an ask's first part. */
 export const partOf = (app, ask) => rows(app.hub, "ask").find((a) => a.id === ask)?.parts?.[0];
 

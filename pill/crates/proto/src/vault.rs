@@ -66,10 +66,27 @@ pub const VAULT_UNLOCK_TRIES_MOST: u32 = 3;
 pub const VAULT_UNLOCK_REASON_MOST: usize = 200;
 /// A `vault_unlock` part's `target` at most, in characters.
 pub const VAULT_UNLOCK_TARGET_MOST: usize = 253;
+/// The product feature that offers a `card_save` part
+/// ([`crate::features::PRODUCT_FEATURES`]): a vaulted card put on file with
+/// a merchant, on an approval of its own. A hub that does not say it lists
+/// the kind in no tool and raises none.
+pub const VAULT_CARD_SAVE_FEATURE: &str = "vault_card_save";
+/// What saying yes to a `card_save` part risks, word for word on every
+/// screen and form that asks it (the app's copy is `CARD_SAVE_RISK` in
+/// `secret-form/vaultWords.ts`; its tests hold the two alike). It names no
+/// merchant on purpose: a name is the asker's to write, and one could turn
+/// the sentence into its opposite.
+pub const CARD_SAVE_RISK: &str = "The merchant can charge this card later, for any amount, and Pill can't stop it.";
+/// A `card_save` part's `vendor` at most, in characters.
+pub const CARD_SAVE_VENDOR_MOST: usize = 80;
+/// A `card_save` part's `purpose` at most, in characters.
+pub const CARD_SAVE_PURPOSE_MOST: usize = 200;
+/// A `card_save` part's `billing_terms` at most, in characters.
+pub const CARD_SAVE_TERMS_MOST: usize = 120;
 /// What a yes given with the Vault password says it came through: the
 /// hub's alone to say, once the password opened the vault. With the
-/// password on, a `vault_unlock` part and a spend naming a card take no
-/// other yes.
+/// password on, a `vault_unlock` or `card_save` part and a spend naming a
+/// card take no other yes.
 pub const VAULT_UNLOCK_THROUGH: &str = "vault_password";
 
 /// What kind of secret a name holds. `generic` is every secret kept before
@@ -844,6 +861,11 @@ pub struct SecretIntakeSpec {
     pub amount: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
+    /// A `card_save` part's terms, in the asker's words. The form that knows
+    /// it draws these; one from before shows `what`, which the hub makes
+    /// [`CARD_SAVE_RISK`] here, and `target`, the merchant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_save: Option<CardSaveSpec>,
     /// The card's label (`Visa 4242`), never its number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_label: Option<String>,
@@ -862,6 +884,16 @@ pub struct SecretIntakeSpec {
     /// A card's share, as it stands now ([`SecretIntakeMode::CardApprove`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card: Option<CardApprovalSpec>,
+}
+
+/// Who a vaulted card is put on file with, why, and what they say they will
+/// charge ([`crate::ask::PartSpec::CardSave`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardSaveSpec {
+    pub vendor: String,
+    pub purpose: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billing_terms: Option<String>,
 }
 
 /// A card's share as its approval form shows it: the hub's own record of
@@ -1199,8 +1231,8 @@ pub struct VaultSettingsLock {
     pub settings_token: Option<crate::dictation::PastedKey>,
 }
 
-/// `vault.unlock_for_ask`: the owner's yes to a `vault_unlock` part, or to
-/// a spend naming a card, with the password (or the recovery key) in the
+/// `vault.unlock_for_ask`: the owner's yes to a `vault_unlock` part, a
+/// `card_save` part, or a spend naming a card, with the password (or the recovery key) in the
 /// same step; or his no, with neither.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VaultUnlockForAsk {
@@ -2725,5 +2757,21 @@ mod tests {
         let policy: VaultPolicy = serde_json::from_value(serde_json::json!({ "secret": "1p/github", "allow_domains": ["github.com"] })).unwrap();
         assert!(policy.check().is_ok() && !policy.is_plain());
         assert!(VaultPolicy { secret: "x".into(), allow_domains: vec!["nope".into()], ..Default::default() }.check().is_err());
+    }
+
+    /// What saving a card risks names nobody, so nothing an asker writes
+    /// changes it; and a form's spec from a hub before it, or of anything
+    /// else, reads and is written without `card_save`.
+    #[test]
+    fn a_card_saves_risk_is_fixed_and_its_terms_are_left_out_of_every_other_form() {
+        assert_eq!(CARD_SAVE_RISK, "The merchant can charge this card later, for any amount, and Pill can't stop it.");
+        assert!(!CARD_SAVE_RISK.contains(['{', '}']));
+        let old = serde_json::json!({ "title": "Pay", "what": "A flight", "requester": "You", "name": "CARD", "secret_kind": "card", "expires_at": 1, "mode": "vault_unlock", "action": "card_fill" });
+        let mut spec: SecretIntakeSpec = serde_json::from_value(old).unwrap();
+        assert!(spec.card_save.is_none() && serde_json::to_value(&spec).unwrap().get("card_save").is_none());
+        spec.card_save = Some(CardSaveSpec { vendor: "A shop".into(), purpose: "Later orders".into(), billing_terms: None });
+        let said = serde_json::to_value(&spec).unwrap();
+        assert_eq!(said["card_save"], serde_json::json!({ "vendor": "A shop", "purpose": "Later orders" }));
+        assert_eq!(serde_json::from_value::<SecretIntakeSpec>(said).unwrap(), spec);
     }
 }

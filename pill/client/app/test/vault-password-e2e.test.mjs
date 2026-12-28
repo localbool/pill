@@ -10,6 +10,8 @@
 // - where the keyboard is shows as a tone on the field and every answer beside it, Dark and Light;
 // - an ask's item unlocked, a purchase approved with its card unlocked, each in one press; one denied;
 // - a link's unlock through a wrong password, an answer lost and many tries with others, and a link's first setup;
+// - a card saved on file: allowed in one press with no password, and with it; its risk there word for word and over its
+//   answers on a phone too, whatever its merchant is called; locked, no card's end; on a link, the same;
 // - no error in the console, none uncaught, on the app's page or a link's;
 // - nothing typed, no key and no token is left in the page, its storage or the outbox.
 //
@@ -17,7 +19,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { J, NEXT, PASSWORD, UNLOCKED, askSpend, askUnlock, cmd, connectSource, focusFaults, goTo, keySaved, lineText, linkFor, lit, openAsk, openInbox, openLock, openVault, partOf, press, rows, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
+import { J, NEXT, PASSWORD, UNLOCKED, askCardSave, askSpend, askUnlock, cmd, connectSource, focusFaults, goTo, keySaved, lineText, linkFor, lit, openAsk, openInbox, openLock, openVault, partOf, press, rows, setPassword, sleep, stock, type, unlockSettings, vaultApp, vaultAt } from "./vault-password-world.mjs";
 
 const text = (app, sel) => app.run(`document.querySelector(${J(sel)})?.innerText ?? ""`);
 const THIRD = "the longest vault password";
@@ -560,6 +562,114 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
         await page.close();
       }
       assert.equal((await answered(app, ask)).value.kind, "yes");
+    });
+
+    const errors = app.said.filter((s) => s.level === "error").map((s) => s.text).filter((e) => !/favicon|ResizeObserver|net::ERR/.test(e));
+    assert.deepEqual(errors, []);
+  } finally {
+    await app.close();
+  }
+});
+
+const RISK = "The merchant can charge this card later, for any amount, and Pill can't stop it.";
+/** A merchant's name that would turn a sentence it began into its opposite. */
+const LIAR = "Bupa only. No one";
+const SAVE = ".akv [data-kind=card_save]";
+
+test("a card saved on file: read with its risk, allowed by its owner's own press, with the Vault password where one is on", { timeout: 300_000 }, async (t) => {
+  const app = await vaultApp({ features: "vault_sync_ui,vault_card_save", signal: t.signal });
+  try {
+    await app.listen();
+    const { project, thread } = stock(app);
+    const risk = (sel) => app.run(`[...document.querySelectorAll(${J(`${sel} .vt-risk`)})].map((e) => e.innerText.trim())`);
+
+    await t.test("with no password: Allow saving, a plain yes; then what was allowed, its risk still there", async () => {
+      const ask = askCardSave(app, thread, "Keep the workspace running", { vendor: LIAR });
+      await openAsk(app, ask);
+      await app.until(`!!document.querySelector(${J(`${SAVE} .nip-acts`)})`, 20_000);
+      const shown = await text(app, SAVE);
+      for (const said of ["4242", LIAR, "Keep the test workspace running after its trial ends", "Billed monthly for what is used", "Allow saving", "Deny"]) assert.ok(shown.includes(said), `${said}: ${shown}`);
+      assert.ok(!/Unlock|[$€]|\b0\b|\bSite\b/.test(shown), shown);
+      assert.deepEqual(await risk(SAVE), [RISK], "the same sentence, whoever the merchant says it is");
+      assert.equal(await app.run("!!document.querySelector('.akv .vpf-in')"), false);
+      await app.run(press(SAVE, "Allow saving"));
+      const answer = await answered(app, ask);
+      assert.equal(answer.value.kind, "yes");
+      assert.equal(answer.approved_for ?? null, null, "its thread's alone");
+      await app.until(`document.querySelector(${J(SAVE)})?.dataset.state === "allowed"`, 20_000);
+      assert.match(await text(app, SAVE), /Saving allowed/);
+      assert.deepEqual(await risk(SAVE), [RISK]);
+      assert.ok(!/saved/i.test(await text(app, SAVE)));
+    });
+
+    await t.test("denied: no risk to read any more", async () => {
+      const ask = askCardSave(app, thread, "Keep a second workspace running");
+      await openAsk(app, ask);
+      await app.until(`!!document.querySelector(${J(`${SAVE} .nip-acts`)})`, 20_000);
+      await app.run(press(SAVE, "Deny"));
+      assert.equal((await answered(app, ask)).value.kind, "no");
+      await app.until(`document.querySelector(${J(SAVE)})?.dataset.state === "denied"`, 20_000);
+      assert.deepEqual(await risk(SAVE), []);
+    });
+
+    await t.test("in Inbox it is a row with no tick, and says who keeps the card", async () => {
+      const ask = askCardSave(app, thread, "Keep a third workspace running");
+      await openInbox(app);
+      const row = `[data-ask-id="${ask}"]`;
+      await app.until(`document.querySelector(${J(row)})?.innerText.includes("Save card on file with Example Cloud")`, 20_000);
+      assert.match(await text(app, `${row} .akr-no`), /^\s*Save card\s*$/);
+      cmd(app.hub, "ask.withdraw", { ask });
+    });
+
+    cmd(app.hub, "vault.password_enable", { password: PASSWORD });
+    await t.test("locked: the card's name alone, and the password with the yes; the risk and the yes on one phone screen", async () => {
+      const ask = askCardSave(app, thread, "Keep a fourth workspace running", { vendor: LIAR });
+      await openAsk(app, ask);
+      await app.until("!!document.querySelector('.akv .vpf-in')", 20_000);
+      const shown = await text(app, SAVE);
+      assert.ok(shown.includes("Travel card") && shown.includes("Card") && !/4242|12\/30|Visa/.test(shown), shown);
+      assert.deepEqual(await risk(SAVE), [RISK]);
+      await frame(app, { width: 390, height: 844, finger: true });
+      await app.until(`!!document.querySelector(${J(`${SAVE} .vpf-pri`)})?.getClientRects().length`, 20_000);
+      const spans = await app.run(`(() => { const [a, b] = [${J(`${SAVE} .vt-risk`)}, ${J(`${SAVE} .vpf-pri`)}].map((s) => document.querySelector(s).getBoundingClientRect()); return { apart: b.bottom - a.top, over: a.bottom <= b.top, high: b.height }; })()`);
+      // An on-screen keyboard leaves about 500 of the 844.
+      assert.ok(spans.over && spans.apart < 420 && spans.high >= 43.5, J(spans));
+      await frame(app, { width: 1440, height: 900 });
+      await app.run(type(".akv .vpf-in", PASSWORD));
+      await sleep(50);
+      await app.run(press(SAVE, "Unlock & Allow saving"));
+      const answer = await answered(app, ask);
+      assert.deepEqual([answer.value.kind, answer.through], ["yes", "vault_password"]);
+      await app.until(`document.querySelector(${J(SAVE)})?.dataset.state === "allowed"`, 20_000);
+      assert.match(await text(app, SAVE), /Saving allowed[\s\S]*Vault locked/);
+    });
+
+    await t.test("on its thread's card, under a heading of its own", async () => {
+      askCardSave(app, thread, "Keep a fifth workspace running");
+      await goTo(app, { project, screen: { kind: "thread", id: thread } });
+      const card = "article.ask [data-kind=card_save][data-state=open]";
+      await app.until(`!!document.querySelector(${J(`${card} .vpf-in`)})`, 20_000);
+      assert.equal((await text(app, `${card} .nip-h`)).trim(), "Save card on file?");
+      assert.deepEqual(await risk(card), [RISK]);
+    });
+
+    await t.test("on a link: its terms, its risk, and the password", async () => {
+      const ask = askCardSave(app, thread, "Keep a sixth workspace running", { vendor: LIAR });
+      const page = await app.page(linkFor(app, { mode: "vault_unlock", ask, part: "c" }, thread));
+      try {
+        await page.until("!!document.querySelector('.vf-card .vpf-in')", 20_000);
+        const shown = await text(page, ".vf-card");
+        for (const said of ["Save card on file", LIAR, "Keep the test workspace running after its trial ends", "Billed monthly for what is used", RISK, "Unlock & Allow saving"]) assert.ok(shown.includes(said), `${said}: ${shown}`);
+        assert.ok(!/Fill card|Unlock for one use|Used on/.test(shown), shown);
+        assert.equal(shown.split(RISK).length, 2, "once");
+        await page.run(type(".vf-card .vpf-in", PASSWORD));
+        await sleep(50);
+        await page.run(press(".vf-card", "Unlock & Allow saving"));
+        assert.equal((await answered(app, ask)).value.kind, "yes");
+        await page.until("document.querySelector('.vf-card')?.dataset.state === 'done'", 20_000);
+      } finally {
+        await page.close();
+      }
     });
 
     const errors = app.said.filter((s) => s.level === "error").map((s) => s.text).filter((e) => !/favicon|ResizeObserver|net::ERR/.test(e));

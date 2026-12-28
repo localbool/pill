@@ -52,6 +52,8 @@ import type { Bulk } from "./BundleReview";
 import { currencyCode, minorWords } from "./currency";
 import { SpendApprovalPart, isLinkSpendPart, spendHeading } from "./SpendApprovalPart";
 import { VaultUnlockPart } from "./VaultUnlockPart";
+import { CardSavePart } from "./CardSavePart";
+import { cardSaveHeading } from "./cardSave";
 import { readVaultUnlock, unlockHeading } from "./vaultUnlock";
 import { OutwardDraftPart } from "./OutwardDraftPart";
 import { PreflightApprovalPart } from "./PreflightApprovalPart";
@@ -116,6 +118,8 @@ export function headingOf(p: Row): string {
       const x = readVaultUnlock(s);
       return unlockHeading({ secret: x.secret, label: vaultLabel(x.secret) || x.label });
     }
+    case "card_save":
+      return cardSaveHeading();
     default:
       return t("asks.yourAnswer");
   }
@@ -367,6 +371,9 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
         </Match>
         <Match when={k() === "vault_unlock"}>
           <VaultUnlockPart ask={props.ask} part={props.part} live={false} />
+        </Match>
+        <Match when={k() === "card_save"}>
+          <CardSavePart ask={props.ask} part={props.part} live={false} />
         </Match>
         <Match when={k() === "spend"}>
           {/* The amount and who it goes to lead, as on its card in a thread: never a row among others. */}

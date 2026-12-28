@@ -12085,7 +12085,7 @@ mod kept_ask_media {
                     assert!(field["items"]["properties"].get(wanted).is_some(), "{wanted}: {field}");
                 }
             } else {
-                assert!(said.contains("{deliverable, revision?, compare_from?, title?, summary?}"), "{said}");
+                assert!(said.contains("{deliverable,revision?,compare_from?,title?,summary?}"), "{said}");
             }
             assert!(said.to_lowercase().contains(&format!("at most {}", crate::DELIVERABLE_REFS_MOST)) && said.contains("`deliverable_commit`"), "{name}: {said}");
             for never in ["$ref", "oneOf", "$defs"] {

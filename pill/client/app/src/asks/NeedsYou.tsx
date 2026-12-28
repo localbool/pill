@@ -33,7 +33,7 @@ import { rowRewrites } from "./held";
 import { answerOf, answerRows, answering, nameAsksWith } from "./answerRows";
 import { outsideOrDeleting } from "./quick";
 import { CONNECT_ROW, CUA_ROW, PLUGIN_ROW, SECRET_ROW, SHARE_ROW, cuaRowWords, sweepWords } from "./rowAnswer";
-import { UNLOCK_ROW } from "./vaultLocked";
+import { CARD_SAVE_ROW, UNLOCK_ROW } from "./vaultLocked";
 import { askMachineNode } from "../cua/access";
 import { revalidatePages } from "./pageCache";
 import { askPageIds } from "./askReviewNotes";
@@ -285,6 +285,14 @@ function AskRowItem(props: {
                       <>
                         <Ic i="i-lock" class="ic s akr-key" />
                         {UNLOCK_ROW()}
+                      </>
+                    );
+                  // A vault card to save on file: its risk is read on the ask, never allowed by a tick.
+                  if (r && !r.ok && r.why === CARD_SAVE_ROW())
+                    return (
+                      <>
+                        <Ic i="i-card" class="ic s akr-key" />
+                        {CARD_SAVE_ROW()}
                       </>
                     );
                   // A card to share as a public link: its terms are read on the ask, never allowed by a tick.

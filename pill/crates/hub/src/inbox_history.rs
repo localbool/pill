@@ -406,6 +406,10 @@ fn part_words(ask: &Ask, part: &Part, words: &mut Vec<String>) {
             words.extend([secret.clone(), reason.clone()]);
             words.extend(target.iter().cloned());
         }
+        PartSpec::CardSave { card, vendor, purpose, billing_terms } => {
+            words.extend([card.clone(), vendor.clone(), purpose.clone()]);
+            words.extend(billing_terms.iter().cloned());
+        }
         PartSpec::Page { .. } => {}
     }
     if unsaid(part) {
@@ -440,6 +444,7 @@ fn answer_said(_ask: &Ask, part: &Part) -> Option<String> {
             | PartSpec::PreflightApproval { .. }
             | PartSpec::SecretLease { .. }
             | PartSpec::VaultUnlock { .. }
+            | PartSpec::CardSave { .. }
     );
     Some(match &answer.value {
         AnswerValue::Yes if matches!(part.spec, PartSpec::SignOff { .. }) => "Signed off".into(),

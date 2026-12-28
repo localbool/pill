@@ -266,6 +266,15 @@ fn typed_part_raised(ctx: &Ctx, spec: &PartSpec, thread: Option<&ThreadId>) -> R
             *reason = reason.trim().to_owned();
             *target = target.take().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
         }
+        PartSpec::CardSave { card, vendor, purpose, billing_terms } => {
+            if thread.is_none() {
+                return invalid("a card is saved on file by the thread that asks for it: raise it on a thread");
+            }
+            *card = card.trim().to_owned();
+            *vendor = vendor.trim().to_owned();
+            *purpose = purpose.trim().to_owned();
+            *billing_terms = billing_terms.take().map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        }
         _ => {}
     }
     Ok(spec)
@@ -287,11 +296,15 @@ fn profile_named(ctx: &Ctx, profile: Option<&IntegrationProfileId>, integration:
 /// (`integration.secret_lease_{unlock,lock,revoke}`), so another member
 /// could neither lend nor end it.
 fn lease_addressee_ok<'a>(to: &Member, mut specs: impl Iterator<Item = &'a PartSpec>) -> R<()> {
-    let mut unlocks = false;
+    let (mut unlocks, mut saves) = (false, false);
     let lends = specs.any(|spec| {
         unlocks |= matches!(spec, PartSpec::VaultUnlock { .. });
-        matches!(spec, PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. })
+        saves |= matches!(spec, PartSpec::CardSave { .. });
+        matches!(spec, PartSpec::SecretLease { .. } | PartSpec::VaultUnlock { .. } | PartSpec::CardSave { .. })
     });
+    if lends && saves && (to.role != MemberRole::Owner || to.revoked) {
+        return invalid(format!("a vaulted card is the owner's to save on file: address it to the owner, or leave `to` out (not {})", to.name));
+    }
     if lends && unlocks && (to.role != MemberRole::Owner || to.revoked) {
         return invalid(format!("the vault is the owner's to unlock: address it to the owner, or leave `to` out (not {})", to.name));
     }
@@ -626,7 +639,7 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
         if acting.is_empty() || !optional.is_empty() {
             let found = if optional.is_empty() { String::new() } else { format!(" (optional here: {})", optional.join(", ")) };
             return invalid(format!(
-                "an ask for an item's `{gate}` gate needs at least one required approval or other part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease` or `vault_unlock`), and no optional ones{found}: the gate lifts only once each one asked is answered yes, never on a choice or words alone (make every such part required, alongside a choice or `when` its proceed option is chosen, or omit `gate` for a plain question)"
+                "an ask for an item's `{gate}` gate needs at least one required approval or other part that acts (`approve`, `draft`, `spend`, `outward_draft`, `preflight_approval`, `secret_lease`, `vault_unlock` or `card_save`), and no optional ones{found}: the gate lifts only once each one asked is answered yes, never on a choice or words alone (make every such part required, alongside a choice or `when` its proceed option is chosen, or omit `gate` for a plain question)"
             ));
         }
     }
@@ -1184,6 +1197,9 @@ fn part_said(part: &Part) -> String {
         // The entry and where it goes: never a value, which is in no row.
         PartSpec::SecretLease { item_name, target_host, ttl_secs, .. } => format!("{} for {} ({}s)", item_name.trim(), target_host.trim(), ttl_secs),
         PartSpec::VaultUnlock { secret, reason, .. } => joined(&[secret.as_str(), reason.as_str()]),
+        PartSpec::CardSave { card, vendor, purpose, billing_terms } => {
+            joined(&[&format!("{} on file with {}", card.trim(), vendor.trim()), purpose, billing_terms.as_deref().unwrap_or_default()])
+        }
         PartSpec::File { question, accept, several } => {
             let how = if *several { "one or more files" } else { "one file" };
             if accept.is_empty() {
@@ -1300,12 +1316,13 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
-    // An outward draft goes out, a pre-flight's action goes ahead and a
-    // secret is lent on the owner's own yes alone (`answer_part`). A secret
-    // to paste and a vault item to unlock are his too, but a one-use link
-    // takes them on a channel, and computer use is answered by its machine:
-    // none of those is said to wait for him in the app alone.
-    alone = alone || ask.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. }));
+    // An outward draft goes out, a pre-flight's action goes ahead, a secret
+    // is lent and a card is saved on file on the owner's own yes alone
+    // (`answer_part`). A secret to paste and a vault item to unlock are his
+    // too, but a one-use link takes them on a channel, and computer use is
+    // answered by its machine: none of those is said to wait for him in the
+    // app alone.
+    alone = alone || ask.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. } | PartSpec::PreflightApproval { .. } | PartSpec::SecretLease { .. } | PartSpec::CardSave { .. }));
     // A pill.link card's share: its yes counts from the member alone, never
     // through his assistant ([`members_own`]), which may send him the
     // one-use form that takes it.
@@ -2103,7 +2120,7 @@ pub(crate) fn update(ctx: &mut Ctx, a: &AskUpdate) -> R<Output> {
     if written.iter().any(|p| p.spec.members_own_acting())
         || a.replace_parts.iter().any(|p| p.id.as_deref().and_then(|id| ask.part(id)).is_some_and(|old| old.spec.members_own_acting()))
     {
-        return invalid("an outward draft, a pre-flight approval, a secret's lease or a vault unlock is raised in an ask of its own and changed only in Inbox: withdraw the ask and raise a new one");
+        return invalid("an outward draft, a pre-flight approval, a secret's lease, a vault unlock or a card saved on file is raised in an ask of its own and changed only in Inbox: withdraw the ask and raise a new one");
     }
     // Nor is a computer-use part replaced: its machine and what it needs
     // are what its report answers.
@@ -3437,15 +3454,32 @@ fn answer_part(
     if matches!((&slot.spec, value), (PartSpec::PreflightApproval { .. }, AnswerValue::Yes)) && assistant.is_some() {
         return not_allowed("a pre-flight approval is approved by the member alone, in Inbox");
     }
+    // A card is put on file on the owner's own yes too: the merchant may
+    // charge it later for any amount, so a chat's word never stands for the
+    // owner reading that, and the card's `channels_may_approve`, a spend's
+    // alone, lets none.
+    if matches!((&slot.spec, value), (PartSpec::CardSave { .. }, AnswerValue::Yes)) {
+        if assistant.is_some() {
+            return not_allowed("a card on file is approved by the member alone, in Inbox");
+        }
+        let owner = match &member {
+            Some(member) => ctx.get::<Member>(member.as_str())?.is_some_and(|m| m.role == MemberRole::Owner && !m.revoked),
+            None => false,
+        };
+        if !owner {
+            return not_allowed(CARD_SAVE_OWNERS_OWN);
+        }
+    }
     // With a Vault password on, a vault item is unlocked, and a spend paid
-    // with a vaulted card approved, only with the password: the hub's own
-    // answer once it opened the vault (`vault.unlock_for_ask`, an unlock
-    // link), so no yes ever stands for a card that is still locked. The
-    // hub refuses that `through` to anyone else.
+    // with a vaulted card (or that card saved on file) approved, only with
+    // the password: the hub's own answer once it opened the vault
+    // (`vault.unlock_for_ask`, an unlock link), so no yes ever stands for a
+    // card that is still locked. The hub refuses that `through` to anyone
+    // else.
     if matches!(value, AnswerValue::Yes) && through != pill_proto::vault::VAULT_UNLOCK_THROUGH {
         // Turned off since it was asked, an unlock takes a plain yes: the
         // item is used as its grants say again, so no ask is left stuck.
-        let vaulted = matches!(&slot.spec, PartSpec::VaultUnlock { .. } | PartSpec::Spend { card: Some(_), .. });
+        let vaulted = matches!(&slot.spec, PartSpec::VaultUnlock { .. } | PartSpec::CardSave { .. } | PartSpec::Spend { card: Some(_), .. });
         if vaulted && ctx.get::<Workspace>(WORKSPACE_KEY)?.is_some_and(|ws| ws.vault_lock.enabled) {
             return not_allowed(VAULT_PASSWORD_NEEDED);
         }
@@ -3628,6 +3662,9 @@ fn spend_approved_for(ctx: &Ctx, asker: Option<&ThreadId>, project: Option<&Proj
 
 /// Refused for a yes that needs the Vault password and came without it.
 pub const VAULT_PASSWORD_NEEDED: &str = "the vault is locked with a password: the owner says yes with it, in Inbox or on a one-use unlock link (`secret_intake_link`, `mode: vault_unlock`)";
+
+/// Refused for a card saved on file from anyone but the workspace's owner.
+const CARD_SAVE_OWNERS_OWN: &str = "a vaulted card is the owner's to save on file: only the workspace's owner approves it, in Inbox";
 
 /// Refused for a vault item's unlock from anyone but the workspace's owner.
 const UNLOCK_OWNERS_OWN: &str = "a vault item's unlock is the owner's to give: only the workspace's owner approves it, in Inbox";
@@ -6745,7 +6782,8 @@ pub(crate) fn carries_word(part: &Part, given: &PartAnswer) -> bool {
             | PartSpec::OutwardDraft { .. }
             | PartSpec::PreflightApproval { .. }
             | PartSpec::SecretLease { .. }
-            | PartSpec::VaultUnlock { .. } => false,
+            | PartSpec::VaultUnlock { .. }
+            | PartSpec::CardSave { .. } => false,
         },
         AnswerValue::Yes | AnswerValue::Always { .. } | AnswerValue::Chosen { .. } | AnswerValue::Given { .. } | AnswerValue::Files { .. } | AnswerValue::Model { .. } => true,
     }
@@ -6963,6 +7001,7 @@ pub(crate) fn answer_line(part: &Part, given: &PartAnswer, harness: bool, start:
         PartSpec::PreflightApproval { action, target, .. } => format!("{} on {}", action.trim(), target.trim()),
         PartSpec::SecretLease { item_name, target_host, .. } => format!("Lend {} for {}", item_name.trim(), target_host.trim()),
         PartSpec::VaultUnlock { secret, .. } => format!("Unlock {}", secret.trim()),
+        PartSpec::CardSave { card, vendor, .. } => format!("Save {} on file with {}", card.trim(), vendor.trim()),
     };
     let asked = if asked.is_empty() { format!("Part {}", part.id) } else { asked };
     let answer = match (&given.value, &part.spec) {
@@ -7009,6 +7048,14 @@ pub(crate) fn answer_line(part: &Part, given: &PartAnswer, harness: bool, start:
             action.as_str()
         ),
         (AnswerValue::No, PartSpec::VaultUnlock { .. }) => "no, it stays locked: do not ask again for the same use".to_owned(),
+        // How it is used, once: this approves no charge, so a fill that names
+        // an amount is refused.
+        (AnswerValue::Yes, PartSpec::CardSave { card, vendor, .. }) => format!(
+            "yes, this thread may save `{}` on file with {} once, within 4 hours: call `secret_card_fill` with this ask's id as `ask` and no `amount_minor`; a purchase needs a `spend` of its own",
+            card.trim(),
+            vendor.trim()
+        ),
+        (AnswerValue::No, PartSpec::CardSave { .. }) => "no, the card is not saved there: do not ask again for the same merchant".to_owned(),
         // A project's setup said yes to is made in the same step, and its
         // setup discussion opened: the asker sends the member there.
         (AnswerValue::Yes, PartSpec::Change { of: Some(ChangeOf::ProjectSetup { setup, made, setup_thread, .. }), .. }) if start => {

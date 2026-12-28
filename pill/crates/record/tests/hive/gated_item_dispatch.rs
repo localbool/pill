@@ -627,7 +627,7 @@ fn a_gates_refusal_names_the_optional_part_that_acts() {
         let said = raise_refused(&mut lab, &asker, &item, vec![choice("p1")], "a choice alone");
         assert!(said.contains(&format!("`{kind}`")) && !said.contains("optional here"), "{kind}: {said}");
     }
-    assert_eq!(acting, 7, "each kind that acts was tried");
+    assert_eq!(acting, 8, "each kind that acts was tried");
 }
 
 /// A choice with an approval asked only once it picks going ahead: putting

@@ -1027,6 +1027,12 @@ impl ApprovedUses {
         self.may_use(&Self::spend(ask, part), place, spend_shut, now)
     }
 
+    /// [`ApprovedUses::spend_open`], of a `card_save` part: counted, windowed
+    /// and held to one tab as a spend is, by its own part.
+    fn save_open(&self, ask: &AskId, part: &str, place: Option<&Place>, now: i64) -> Result<(), String> {
+        self.may_use(&Self::spend(ask, part), place, save_shut, now)
+    }
+
     /// Holds one fill of an approved spend part for `place`, so one yes pays
     /// for one checkout whichever threads fill it: refused as
     /// [`ApprovedUses::spend_open`] refuses, in one step, so of two tabs at
@@ -1034,6 +1040,11 @@ impl ApprovedUses {
     /// `expires_at`: the spend's own lapse, when it names one.
     fn spend_reserved(&self, ask: &AskId, part: &str, place: &Place, expires_at: Option<i64>, now: i64) -> Result<UseGuard<'_>, String> {
         self.reserved(Self::spend(ask, part), Some(place), expires_at, spend_shut, now)
+    }
+
+    /// [`ApprovedUses::spend_reserved`], of a `card_save` part.
+    fn save_reserved(&self, ask: &AskId, part: &str, place: &Place, now: i64) -> Result<UseGuard<'_>, String> {
+        self.reserved(Self::spend(ask, part), Some(place), None, save_shut, now)
     }
 
     /// Whether an approved ask's login may be used: refused past its window
@@ -1096,9 +1107,11 @@ impl Drop for JobApproval {
     }
 }
 
-/// The approved spend part a card's fill is counted against.
+/// The approved part a card's fill is counted against: a spend, or a card
+/// saved on file (`saves`).
 struct SpentOn {
     part: String,
+    saves: bool,
     /// The spend's own lapse, when it names one.
     expires_at: Option<i64>,
 }
@@ -1209,8 +1222,14 @@ const CANNOT_TYPE_LOGIN: &str = "that machine is away, or its Pill desktop app c
 /// another frame.
 const NO_FRAME_HOST: &str = "that machine's node cannot target a cross-origin frame yet: update it";
 
+/// Why a `card_save` part is not raised on a hub that does not offer it.
+const CARD_SAVE_NOT_OFFERED: &str = "this hub saves no card on file (`card_save`): raise a `spend` naming the `card` for a purchase";
+
 /// Why a spend's fill in another tab than its first is refused.
 const SPEND_ELSEWHERE: &str = "this spend's card is pinned to the one tab it was first filled in; another checkout needs a spend of its own";
+
+/// The same, of a card saved on file.
+const SAVE_ELSEWHERE: &str = "this ask's card is pinned to the one tab it was first filled in; saving it anywhere else needs a `card_save` of its own";
 
 fn spend_filled_already() -> String {
     format!("this spend's card was filled already: its fields are filled within {} minutes of the first, at most {} times; raise a new spend", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST)
@@ -1222,6 +1241,16 @@ fn spend_shut(why: Shut) -> String {
         Shut::Used | Shut::Held => spend_filled_already(),
         Shut::Elsewhere => SPEND_ELSEWHERE.into(),
         Shut::Busy => "this spend's card is being filled now, try again".into(),
+    }
+}
+
+/// As [`spend_shut`], of a card saved on file.
+fn save_shut(why: Shut) -> String {
+    match why {
+        // A fill is held for seconds alone, never past its window.
+        Shut::Used | Shut::Held => format!("this ask's card was filled already: its fields are filled within {} minutes of the first, at most {} times; raise a new `card_save`", SPEND_CHECKOUT_MS / 60_000, SPEND_FILLS_MOST),
+        Shut::Elsewhere => SAVE_ELSEWHERE.into(),
+        Shut::Busy => "this ask's card is being filled now, try again".into(),
     }
 }
 
@@ -1288,34 +1317,105 @@ impl SpendApproval {
     }
 }
 
-/// The part of an ask a fill is held to and counted against, from its
-/// `approved` spends of the card (at least one). One alone is it, when the
-/// fill is within its terms. Of several, only the one the fill's amount and
-/// currency single out: never guessed between, and never chosen by how many
-/// fills each has left, so a spent part never spills into another's.
-fn spend_part_for<'a>(approved: &'a [(&'a str, SpendApproval)], fill: &v::SecretCardFill) -> Result<&'a str, Rejected> {
-    if let [(part, approval)] = approved {
-        if !approval.allows(fill) {
-            return Err(Rejected::not_allowed(format!("the spend approved {} {}: a fill names that currency and at most that amount", approval.amount.unwrap_or_default(), approval.currency)));
+/// What the owner's yes to one part of an ask lets a card be filled for.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CardApproval {
+    /// A purchase, on its terms.
+    Spend(SpendApproval),
+    /// The card saved on file with one merchant (`card_save`), nothing
+    /// charged now, by who said yes.
+    Save { by: pill_proto::MemberId },
+}
+
+impl CardApproval {
+    fn by(&self) -> &pill_proto::MemberId {
+        match self {
+            CardApproval::Spend(spend) => &spend.by,
+            CardApproval::Save { by } => by,
         }
-        return Ok(part);
     }
-    let named = |parts: &[&(&str, SpendApproval)]| {
-        let each = parts.iter().map(|(part, its)| match its.amount {
-            Some(amount) => format!("`{part}` ({amount} {})", its.currency),
-            None => format!("`{part}` (no amount, {})", its.currency),
+
+    /// Whether `fill` is within it: a purchase's terms ([`SpendApproval::allows`]);
+    /// of a card saved on file, no amount or zero alone, whatever currency
+    /// the page names. It approved no charge, so any amount is refused.
+    fn allows(&self, fill: &v::SecretCardFill) -> bool {
+        match self {
+            CardApproval::Spend(spend) => spend.allows(fill),
+            CardApproval::Save { .. } => matches!(fill.amount_minor, None | Some(0)),
+        }
+    }
+}
+
+/// The part of an ask a fill is held to and counted against, from its
+/// `approved` spends of the card and cards saved on file (at least one). One
+/// alone is it, when the fill is within its terms. Of several, only the one
+/// the fill's amount and currency single out: never guessed between, and
+/// never chosen by how many fills each has left, so a spent part never
+/// spills into another's. `saves_offered`: this hub takes a `card_save`
+/// part, so a refusal may name it.
+fn card_part_for<'a>(approved: &'a [(&'a str, CardApproval)], fill: &v::SecretCardFill, saves_offered: bool) -> Result<&'a str, Rejected> {
+    // A spend's fill for nothing, or less: said so, never as an amount past
+    // what was approved.
+    let for_nothing = fill.amount_minor.is_some_and(|amount| amount <= 0);
+    let instead = if saves_offered { "; to save the card on file with nothing charged, raise a `card_save` part" } else { "" };
+    if let [(part, approval)] = approved {
+        if approval.allows(fill) {
+            return Ok(part);
+        }
+        return Err(Rejected::not_allowed(match approval {
+            CardApproval::Spend(spend) if for_nothing => {
+                format!("the spend approved {} {}: a `spend` fill's `amount_minor` is above zero and at most that amount{instead}", spend.amount.unwrap_or_default(), spend.currency)
+            }
+            CardApproval::Spend(spend) => format!("the spend approved {} {}: a fill names that currency and at most that amount", spend.amount.unwrap_or_default(), spend.currency),
+            CardApproval::Save { .. } => SAVE_CHARGES_NOTHING.to_owned(),
+        }));
+    }
+    let named = |parts: &[&(&str, CardApproval)]| {
+        let each = parts.iter().map(|(part, its)| match its {
+            CardApproval::Spend(SpendApproval { amount: Some(amount), currency, .. }) => format!("`{part}` ({amount} {currency})"),
+            CardApproval::Spend(SpendApproval { currency, .. }) => format!("`{part}` (no amount, {currency})"),
+            CardApproval::Save { .. } => format!("`{part}` (saved on file, no amount)"),
         });
         each.collect::<Vec<_>>().join(", ")
     };
     let fits: Vec<_> = approved.iter().filter(|(_, approval)| approval.allows(fill)).collect();
     match fits.as_slice() {
         [(part, _)] => Ok(part),
-        [] => Err(Rejected::not_allowed(format!(
-            "no approved spend part of this ask allows that amount and currency: a fill names a part's currency and at most its amount, of {}",
-            named(&approved.iter().collect::<Vec<_>>())
-        ))),
-        several => Err(Rejected::not_allowed(format!("more than one approved spend part of this ask fits: pass `part`, one of {}", named(several)))),
+        [] => {
+            let all = named(&approved.iter().collect::<Vec<_>>());
+            let how = if for_nothing { format!("a `spend` fill's `amount_minor` is above zero{instead}. Approved: {all}") } else { format!("a fill names a part's currency and at most its amount, of {all}") };
+            Err(Rejected::not_allowed(format!("no approved spend part of this ask allows that amount and currency: {how}")))
+        }
+        several if several.iter().all(|(_, its)| matches!(its, CardApproval::Spend(_))) => {
+            Err(Rejected::not_allowed(format!("more than one approved spend part of this ask fits: pass `part`, one of {}", named(several))))
+        }
+        several => Err(Rejected::not_allowed(format!("more than one approved part of this ask fits: pass `part`, one of {}", named(several)))),
     }
+}
+
+/// Why a fill that names an amount is refused on a card saved on file.
+const SAVE_CHARGES_NOTHING: &str = "this ask saves the card on file and approves no charge: leave `amount_minor` out, or raise a `spend` for what is paid";
+
+/// Whether `part` asks to save `card` on file.
+fn saves_card(part: &pill_proto::Part, card: &str) -> bool {
+    matches!(&part.spec, pill_proto::PartSpec::CardSave { card: named, .. } if named.trim() == card)
+}
+
+/// Who said yes to `part`, a `card_save` naming `card`, when it is approved
+/// now: not lapsed, within 4 hours, and never by his assistant, whatever the
+/// card's `channels_may_approve` says of its spends. `unlocked`: it is asked
+/// of a yes given with the Vault password (whose unlock says how long it
+/// holds), else of one given without, each good for itself alone, as a
+/// spend's is ([`spend_unlocked`], [`spend_approval`]).
+fn card_save_approval(part: &pill_proto::Part, card: &str, now: i64, unlocked: bool) -> Option<pill_proto::MemberId> {
+    let answer = part.answer.as_ref().filter(|_| saves_card(part, card))?;
+    if !matches!(answer.value, pill_proto::AnswerValue::Yes) || answer.lapsed.is_some() || answer.through == ASSISTANT_THROUGH {
+        return None;
+    }
+    if (answer.through == v::VAULT_UNLOCK_THROUGH) != unlocked || answer.at.saturating_add(SPEND_FILL_WINDOW_MS) <= now {
+        return None;
+    }
+    answer.by.clone()
 }
 
 /// Whether every thread of the project `row` is in may pay with its spends,
@@ -1726,18 +1826,25 @@ impl WayIn {
         }
     }
 
-    /// Each `spend` part naming a card names a kept card the raising
-    /// thread reaches (M6), checked before the record raises it.
+    /// Each `spend` part naming a card, and each `card_save`, names a kept
+    /// card the raising thread reaches (M6), checked before the record raises
+    /// it. A `card_save` is raised only where this hub offers it, and by no
+    /// thread in an Isolated VM, which could never fill one: the yes is its
+    /// asker's alone.
     pub(crate) async fn check_spend_cards(&self, actor: &Actor, parts: &[pill_proto::NewPart]) -> Result<(), Rejected> {
         let cards: Vec<&str> = parts
             .iter()
             .filter_map(|part| match &part.spec {
-                pill_proto::PartSpec::Spend { card: Some(card), .. } => Some(card.trim()),
+                pill_proto::PartSpec::Spend { card: Some(card), .. } | pill_proto::PartSpec::CardSave { card, .. } => Some(card.trim()),
                 _ => None,
             })
             .collect();
         if cards.is_empty() {
             return Ok(());
+        }
+        let saves = parts.iter().any(|part| matches!(part.spec, pill_proto::PartSpec::CardSave { .. }));
+        if saves && !self.offers_feature(v::VAULT_CARD_SAVE_FEATURE) {
+            return Err(Rejected::invalid(CARD_SAVE_NOT_OFFERED));
         }
         for card in cards {
             let refused = || Rejected::invalid(format!("no card is kept under `{card}` that this ask's work reaches: name one `secrets_list` lists"));
@@ -1753,6 +1860,9 @@ impl WayIn {
             // Not read is not "not kept": said once it is known to be one
             // the thread reaches, so a refusal tells of no other.
             typed.map_err(|error| Rejected::Failed { error })?;
+        }
+        if saves && matches!(actor, Actor::Thread { .. }) {
+            self.fills_from_outside_a_vm(actor).await?;
         }
         Ok(())
     }
@@ -2052,22 +2162,34 @@ impl WayIn {
     ///   approve; within its lapse (4 hours of its yes by default), its
     ///   checkout window and fill count, and its amount and currency when
     ///   given. Of an ask with several such spends, the `part` named, else
-    ///   the only one that amount and currency fit (`spend_part_for`). Of
+    ///   the only one that amount and currency fit (`card_part_for`). Of
     ///   an ask whose parts go together, none until every required one is
-    ///   answered.
+    ///   answered;
+    /// - an approved `card_save` of the card, in an ask its own thread raised
+    ///   ([`card_save_approval`]): for no amount alone, counted, windowed and
+    ///   held to one tab as a spend is. A fill naming an ask that has one is
+    ///   weighed by that ask, never let through by a blanket grant: the owner
+    ///   was asked, and his no holds.
     ///
-    /// The spend part it is counted against, when it is one:
+    /// The part it is counted against, when it is one:
     /// counted only as it ends ([`ApprovedUses::spend_reserved`]).
     async fn vault_may_fill(&self, caller: &VaultCaller, card: &str, fill: &v::SecretCardFill, place: Option<&Place>) -> Result<Option<SpentOn>, Rejected> {
         let Some(thread) = &caller.thread else { return Ok(None) };
         let ws = self.record.read_fast(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
         let policy = ws.as_ref().and_then(|ws| ws.vault_policies.iter().find(|p| p.secret == card)).cloned();
+        let named = match fill.ask.as_ref() {
+            Some(ask) => Some(self.vault_ask_named(thread, ask).await?),
+            None => None,
+        };
+        // A `part` that names none of the ask is refused below: the whole ask
+        // is looked at here, so it opens no grant either.
+        let saves = matches!(&named, Some(NamedAsk::Ours(row)) if parts_named(row, fill.part.as_deref()).or_else(|_| parts_named(row, None))?.iter().any(|part| saves_card(part, card)));
         // A blanket grant fills at once, within its cap; a capped one that
         // misses (or names no amount) falls through to an approved spend
         // when one is named, so the owner's yes to a larger purchase still
         // counts.
         let mut capped: Option<Rejected> = None;
-        if let Some(grant) = policy.as_ref().and_then(|p| caller.grant(p)).filter(|grant| grant.is_blanket()) {
+        if let Some(grant) = policy.as_ref().and_then(|p| caller.grant(p)).filter(|grant| grant.is_blanket() && !saves) {
             match grant.max_amount_minor {
                 None => return Ok(None),
                 Some(most) => {
@@ -2086,14 +2208,17 @@ impl WayIn {
             }
         }
         let refused = || {
+            if saves {
+                return Rejected::not_allowed(format!("no `card_save` of `{card}` this thread asked for is approved by the owner now in that ask: only its asker fills it, within 4 hours of his yes"));
+            }
             capped.clone().unwrap_or_else(|| {
                 Rejected::not_allowed(format!(
                     "`{card}` is filled only on a blanket grant or an approved `spend` naming it: raise one (`ask_raise`, kind `spend`, `card: \"{card}\"`) and pass its id as `ask`"
                 ))
             })
         };
-        let Some(ask) = fill.ask.as_ref() else { return Err(refused()) };
-        let row = match self.vault_ask_named(thread, ask).await? {
+        let (Some(ask), Some(named)) = (fill.ask.as_ref(), named) else { return Err(refused()) };
+        let row = match named {
             NamedAsk::Ours(row) => row,
             NamedAsk::AnotherHomes => {
                 return Err(Rejected::not_allowed(format!(
@@ -2111,13 +2236,20 @@ impl WayIn {
         let channels_may = policy.as_ref().is_some_and(|p| p.channels_may_approve);
         let mut approved = Vec::new();
         for part in parts_named(&row, fill.part.as_deref())? {
-            if row.thread.as_ref() != Some(&thread.id) && !spend_approved_for(&row, part, thread.project.as_ref()) {
-                continue;
-            }
-            let Some(approval) = spend_approval(part, card, now, channels_may).filter(|_| self.approved_uses.vouches_for(part, now)) else { continue };
+            let own = row.thread.as_ref() == Some(&thread.id);
+            // A card saved on file is its asker's alone, whoever else a
+            // spend of the same ask is shared with.
+            let approval = if saves_card(part, card) {
+                card_save_approval(part, card, now, false).filter(|_| own).map(|by| CardApproval::Save { by })
+            } else if own || spend_approved_for(&row, part, thread.project.as_ref()) {
+                spend_approval(part, card, now, channels_may).map(CardApproval::Spend)
+            } else {
+                None
+            };
+            let Some(approval) = approval.filter(|_| self.approved_uses.vouches_for(part, now)) else { continue };
             // Who said yes is the owner, unrevoked (defense in depth: the
             // record lets only a member answer a spend).
-            let by = approval.by.clone();
+            let by = approval.by().clone();
             let owner = self.record.read_fast(move |store| store.find::<Member>(by.as_str())).await.map_err(|err| Rejected::Failed { error: err.to_string() })?;
             if owner.is_some_and(|row| !row.revoked && row.role == MemberRole::Owner) {
                 approved.push((part.id.as_str(), approval));
@@ -2126,10 +2258,14 @@ impl WayIn {
         if approved.is_empty() {
             return Err(refused());
         }
-        let part = spend_part_for(&approved, fill)?;
-        let expires_at = approved.iter().find(|(id, _)| *id == part).and_then(|(_, approval)| approval.expires_at);
-        self.approved_uses.spend_open(ask, part, place, now).map_err(Rejected::not_allowed)?;
-        Ok(Some(SpentOn { part: part.to_owned(), expires_at }))
+        let part = card_part_for(&approved, fill, self.offers_feature(v::VAULT_CARD_SAVE_FEATURE))?;
+        let (saves, expires_at) = match approved.iter().find(|(id, _)| *id == part) {
+            Some((_, CardApproval::Spend(spend))) => (false, spend.expires_at),
+            _ => (true, None),
+        };
+        let open = if saves { self.approved_uses.save_open(ask, part, place, now) } else { self.approved_uses.spend_open(ask, part, place, now) };
+        open.map_err(Rejected::not_allowed)?;
+        Ok(Some(SpentOn { part: part.to_owned(), saves, expires_at }))
     }
 
     /// The ask `thread` names for a fill, as far as it may know of it. One it
@@ -2158,7 +2294,7 @@ impl WayIn {
 
     /// The unlock a card's fill is on while a Vault password is on; none
     /// while it is off. Which part of its ask is settled as on a spend
-    /// approved with no password (`spend_part_for`), from what the owner
+    /// approved with no password (`card_part_for`), from what the owner
     /// said yes to and never from which unlocks are left: a spent part, or
     /// one begun in another tab, never spills into another's. With no ask
     /// named, that of the thread's own oldest unlock of the card.
@@ -2181,17 +2317,31 @@ impl WayIn {
         let NamedAsk::Ours(row) = self.vault_ask_named(thread, &ask).await? else { return Err(locked()) };
         let now = self.clock.now();
         let parts = parts_named(&row, fill.part.as_deref())?;
+        // Each part said yes to with the password: a card saved on file is
+        // its asker's alone, unlike a spend, which its project shares.
+        let own = row.thread.as_ref() == Some(&thread.id);
+        let approval = |part: &pill_proto::Part| {
+            if saves_card(part, card) {
+                return card_save_approval(part, card, now, true).filter(|_| own).map(|by| CardApproval::Save { by });
+            }
+            spend_unlocked(part, card, now).map(CardApproval::Spend)
+        };
+        let approved: Vec<_> = parts.iter().filter_map(|part| Some((part.id.as_str(), approval(part)?))).collect();
         // The card's own unlock, in an ask of its own, names no amount.
         let part = match parts.iter().find(|part| matches!(&part.spec, pill_proto::PartSpec::VaultUnlock { secret, .. } if secret.trim() == card)) {
             // Its asker's alone, unlike a spend, which its project shares.
             Some(_) if !unlock_is_for(&row, thread) => return Err(locked()),
+            // Beside a card saved on file, which takes no charge, the two
+            // are told apart by name alone.
+            Some(_) if fill.part.is_none() && approved.iter().any(|(_, its)| matches!(its, CardApproval::Save { .. })) => {
+                return Err(Rejected::not_allowed("more than one part of this ask unlocks the card: pass `part`"));
+            }
             Some(part) => part.id.clone(),
             None => {
-                let approved: Vec<_> = parts.iter().filter_map(|part| Some((part.id.as_str(), spend_unlocked(part, card, now)?))).collect();
                 if approved.is_empty() {
                     return Err(locked());
                 }
-                spend_part_for(&approved, fill)?.to_owned()
+                card_part_for(&approved, fill, self.offers_feature(v::VAULT_CARD_SAVE_FEATURE))?.to_owned()
             }
         };
         self.vault_unlocked(caller, card, action, (Some(&ask), Some(&part)), place).await
@@ -2288,7 +2438,11 @@ impl WayIn {
                 let value = card_field(&sealed, fill.field).map_err(Rejected::invalid)?;
                 let held = match (&fill.ask, &spent) {
                     (Some(ask), Some(on)) => {
-                        let held = place.as_ref().ok_or_else(|| SPEND_ELSEWHERE.to_owned()).and_then(|place| self.approved_uses.spend_reserved(ask, &on.part, place, on.expires_at, self.clock.now()));
+                        let elsewhere = if on.saves { SAVE_ELSEWHERE } else { SPEND_ELSEWHERE };
+                        let held = place.as_ref().ok_or_else(|| elsewhere.to_owned()).and_then(|place| {
+                            let now = self.clock.now();
+                            if on.saves { self.approved_uses.save_reserved(ask, &on.part, place, now) } else { self.approved_uses.spend_reserved(ask, &on.part, place, on.expires_at, now) }
+                        });
                         FillHeld::Approval(held.map_err(|why| lost(Rejected::not_allowed(why)))?)
                     }
                     _ => FillHeld::Free,
@@ -2901,7 +3055,7 @@ impl WayIn {
     }
 
     /// A link that takes the Vault password for one ask's part (VP-1): a
-    /// `vault_unlock`, or a spend naming a card. The asking thread's own, or
+    /// `vault_unlock`, a `card_save`, or a spend naming a card. The asking thread's own, or
     /// the owner's assistant's for any ask outside every sealed
     /// compartment, only while the owner lets his channels unlock, and
     /// never of an item its holder may not be told of
@@ -2948,6 +3102,7 @@ impl WayIn {
             target: target.target,
             amount: target.amount,
             currency: target.currency,
+            card_save: target.card_save,
             card_label: card_label(&typed),
             ..Ticket::default()
         })
@@ -3168,6 +3323,9 @@ pub(crate) struct Ticket {
     pub amount: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub currency: Option<String>,
+    /// A card saved on file: with whom, why and on what terms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_save: Option<v::CardSaveSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_label: Option<String>,
 }
@@ -4103,20 +4261,102 @@ mod tests {
     /// none that says what it pays.
     #[test]
     fn a_spend_with_no_amount_fits_no_fill_that_names_one() {
-        let its = |amount: Option<i64>, currency: &str| SpendApproval { amount, currency: currency.into(), by: pill_proto::MemberId::parse("mem_01JD0000000000000000000003").unwrap(), expires_at: None };
+        let its = |amount: Option<i64>, currency: &str| CardApproval::Spend(SpendApproval { amount, currency: currency.into(), by: pill_proto::MemberId::parse("mem_01JD0000000000000000000003").unwrap(), expires_at: None });
         let fill = |extra: Value| -> v::SecretCardFill {
             let mut args = json!({ "card": "CARD", "field": "card_cvv" });
             args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             serde_json::from_value(args).unwrap()
         };
         let one = [("open", its(None, "EUR"))];
-        assert_eq!(spend_part_for(&one, &fill(json!({}))).unwrap(), "open");
-        assert_eq!(spend_part_for(&one, &fill(json!({ "currency": "eur" }))).unwrap(), "open");
-        assert!(spend_part_for(&one, &fill(json!({ "amount_minor": 1, "currency": "EUR" }))).is_err());
+        assert_eq!(card_part_for(&one, &fill(json!({})), false).unwrap(), "open");
+        assert_eq!(card_part_for(&one, &fill(json!({ "currency": "eur" })), false).unwrap(), "open");
+        assert!(card_part_for(&one, &fill(json!({ "amount_minor": 1, "currency": "EUR" })), false).is_err());
         let two = [("open", its(None, "EUR")), ("set", its(Some(500), "EUR"))];
-        assert_eq!(spend_part_for(&two, &fill(json!({ "amount_minor": 500, "currency": "EUR" }))).unwrap(), "set");
-        let said = format!("{:?}", spend_part_for(&two, &fill(json!({ "currency": "EUR" }))).unwrap_err());
+        assert_eq!(card_part_for(&two, &fill(json!({ "amount_minor": 500, "currency": "EUR" })), false).unwrap(), "set");
+        let said = format!("{:?}", card_part_for(&two, &fill(json!({ "currency": "EUR" })), false).unwrap_err());
         assert!(said.contains("`open` (no amount, EUR), `set` (500 EUR)"), "{said}");
+    }
+
+    /// A card saved on file takes no charge at all, and beside a spend is
+    /// told apart by the amount alone; a spend takes none for nothing, and
+    /// says so, naming `card_save` only where this hub offers it.
+    #[test]
+    fn a_card_saved_on_file_is_filled_for_no_amount_and_a_spend_for_one() {
+        let fill = |extra: Value| -> v::SecretCardFill {
+            let mut args = json!({ "card": "CARD", "field": "card_number" });
+            args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(args).unwrap()
+        };
+        let owner = || pill_proto::MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
+        let spend = |amount: i64| CardApproval::Spend(SpendApproval { amount: Some(amount), currency: "EUR".into(), by: owner(), expires_at: None });
+        let save = || CardApproval::Save { by: owner() };
+        let said = |approved: &[(&str, CardApproval)], extra: Value, offered: bool| match card_part_for(approved, &fill(extra), offered).unwrap_err() {
+            Rejected::NotAllowed { reason } => reason,
+            other => panic!("{other:?}"),
+        };
+        let nothing = [json!({}), json!({ "amount_minor": 0 }), json!({ "amount_minor": 0, "currency": "USD" }), json!({ "currency": "EUR" })];
+        let charges = [json!({ "amount_minor": 1, "currency": "EUR" }), json!({ "amount_minor": 1 }), json!({ "amount_minor": -1 }), json!({ "amount_minor": i64::MAX }), json!({ "amount_minor": i64::MIN })];
+
+        let one = [("file", save())];
+        for extra in nothing.clone() {
+            assert_eq!(card_part_for(&one, &fill(extra), true).unwrap(), "file");
+        }
+        for extra in charges {
+            assert_eq!(said(&one, extra, true), SAVE_CHARGES_NOTHING);
+        }
+
+        // With a spend beside it: an amount is the spend's, zero the other's,
+        // and none given either's, so neither.
+        let both = [("pay", spend(500)), ("file", save())];
+        assert_eq!(card_part_for(&both, &fill(json!({ "amount_minor": 500, "currency": "EUR" })), true).unwrap(), "pay");
+        assert_eq!(card_part_for(&both, &fill(json!({ "amount_minor": 0, "currency": "EUR" })), true).unwrap(), "file");
+        for extra in [json!({}), json!({ "currency": "EUR" })] {
+            let why = said(&both, extra, true);
+            assert!(why.contains("pass `part`") && why.contains("`pay` (500 EUR), `file` (saved on file, no amount)"), "{why}");
+        }
+        for extra in [json!({ "amount_minor": 501, "currency": "EUR" }), json!({ "amount_minor": -1, "currency": "EUR" })] {
+            assert!(said(&both, extra, true).contains("no approved spend part"));
+        }
+        assert!(said(&[("one", save()), ("two", save())], json!({}), true).contains("pass `part`"), "never guessed between two");
+
+        // A spend filled for nothing, or less.
+        for amount in [0, -1] {
+            let extra = json!({ "amount_minor": amount, "currency": "EUR" });
+            for (approved, starts) in [(&[("pay", spend(500))][..], "the spend approved 500 EUR"), (&[("pay", spend(500)), ("tip", spend(90))][..], "no approved spend part")] {
+                let offered = said(approved, extra.clone(), true);
+                assert!(offered.starts_with(starts) && offered.contains("above zero") && offered.contains("raise a `card_save` part"), "{offered}");
+                let not = said(approved, extra.clone(), false);
+                assert!(not.starts_with(starts) && not.contains("above zero") && !not.contains("card_save"), "{not}");
+            }
+        }
+        assert!(!said(&[("pay", spend(500))], json!({ "amount_minor": 501, "currency": "EUR" }), true).contains("above zero"), "past its amount reads as before");
+    }
+
+    /// Whose yes saves a card on file, and until when: a member's own, not
+    /// lapsed, for four hours, never his assistant's; and one given with the
+    /// Vault password is its unlock's alone, as the other is never one.
+    #[test]
+    fn a_card_is_saved_on_file_on_the_members_own_yes_for_four_hours() {
+        let part = |answer: Value| -> pill_proto::Part {
+            serde_json::from_value(json!({ "id": "file", "spec": { "kind": "card_save", "card": "CARD", "vendor": "A shop", "purpose": "Later orders" }, "answer": answer })).unwrap()
+        };
+        let yes = |through: &str| part(json!({ "value": { "kind": "yes" }, "by": "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV", "at": 1_000, "through": through }));
+        let good = |part: &pill_proto::Part, now: i64| [false, true].map(|unlocked| card_save_approval(part, "CARD", now, unlocked).is_some());
+        assert_eq!(good(&yes("the app"), 2_000), [true, false]);
+        assert_eq!(good(&yes(v::VAULT_UNLOCK_THROUGH), 2_000), [false, true]);
+        assert_eq!(good(&yes(ASSISTANT_THROUGH), 2_000), [false, false]);
+        assert_eq!(good(&yes("the app"), 1_000 + SPEND_FILL_WINDOW_MS - 1), [true, false]);
+        assert_eq!(good(&yes("the app"), 1_000 + SPEND_FILL_WINDOW_MS), [false, false]);
+        assert!(card_save_approval(&yes("the app"), "OTHER", 2_000, false).is_none(), "another card");
+        for answer in [
+            json!({ "value": { "kind": "no" }, "by": "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV", "at": 1_000, "through": "the app" }),
+            json!({ "value": { "kind": "yes" }, "by": "mem_01ARZ3NDEKTSV4RRFFQ69G5FAV", "at": 1_000, "through": "the app", "lapsed": "moved on" }),
+            json!({ "value": { "kind": "yes" }, "at": 1_000, "through": "the app" }),
+            Value::Null,
+        ] {
+            assert_eq!(good(&part(answer.clone()), 2_000), [false, false], "{answer}");
+        }
+        assert!(spend_approval(&yes("the app"), "CARD", 2_000, true).is_none() && spend_unlocked(&yes(v::VAULT_UNLOCK_THROUGH), "CARD", 2_000).is_none(), "never a spend's");
     }
 
     /// Where a live fetch is done (`item_sealed`), past every check before

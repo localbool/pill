@@ -1827,3 +1827,108 @@ fn an_unlock_ruled_out_by_its_asks_answers_keeps_its_kind() {
     w.ok(w.member(), answer(&plain, AnswerValue::No));
     assert_eq!(looked_over(&w), [ask], "answered: looked over no more");
 }
+
+fn card_save(extra: Value) -> Value {
+    let mut part = json!({ "kind": "card_save", "card": " TRAVEL_CARD ", "vendor": " Example Cloud ", "purpose": " Keep the workspace running ", "billing_terms": "  " });
+    part.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    json!([part])
+}
+
+/// A card saved on file is the owner's alone to allow, whether a Vault
+/// password is on or not: no other member's yes is taken, in Inbox or on its
+/// thread. With the password on, no plain yes is taken at all; a no always
+/// is, from any member.
+#[test]
+fn only_the_owner_says_yes_to_a_card_saved_on_file() {
+    let (db, mut w) = on_disk("card-save-yes");
+    let thread = drafter(&mut w, "Saves a card");
+    let sam = another_member(&w, &db, "Sam");
+    let as_sam = Actor::Member { member: sam.clone() };
+    let ask = raised(&mut w, &thread, card_save(json!({})));
+    let owners_alone = |refused: Rejected, when: &str| {
+        let Rejected::NotAllowed { reason } = &refused else { panic!("{when}: {refused:?}") };
+        assert!(reason.contains("only the workspace's owner"), "{when}: {reason}");
+    };
+    owners_alone(w.refused(as_sam.clone(), answer(&ask, AnswerValue::Yes)), "in Inbox");
+    let on_thread: Command = serde_json::from_value(json!({ "name": "thread.respond", "args": { "thread": thread, "request": ask, "response": { "kind": "yes" } } })).unwrap();
+    owners_alone(w.refused(as_sam.clone(), on_thread), "on its thread");
+    assert!(w.ask(&ask).parts[0].answer.is_none());
+
+    w.hub(Command::HubVaultLock(vault::VaultLockSettings { enabled: true, channels_may_unlock: true })).unwrap();
+    let Rejected::NotAllowed { reason } = w.refused(w.member(), answer(&ask, AnswerValue::Yes)) else { panic!("not refused as locked") };
+    assert!(reason.contains("locked with a password"), "{reason}");
+    w.hub(Command::HubVaultLock(vault::VaultLockSettings::default())).unwrap();
+    w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    let row = w.ask(&ask);
+    assert!(row.parts[0].answer.as_ref().unwrap().approved_for.is_none(), "never its project's");
+    let told = told_text(&w, &thread);
+    assert!(told.contains("Save TRAVEL_CARD on file with Example Cloud") && told.contains("with this ask's id as `ask` and no `amount_minor`"), "{told}");
+
+    let declined = raised(&mut w, &thread, card_save(json!({})));
+    w.ok(as_sam, answer(&declined, AnswerValue::No));
+
+    // Addressed to the owner or to no one: never to another member.
+    let mut to_sam = raise_of(&thread, card_save(json!({})));
+    to_sam.to = Some(sam);
+    let refused = w.refused(World::agent(&thread), Command::AskRaise(to_sam));
+    assert!(refused.to_string().contains("save on file") && refused.to_string().contains("Sam"), "{refused}");
+    let mut to_owner = raise_of(&thread, card_save(json!({})));
+    to_owner.to = Some(w.owner.clone());
+    w.ok(World::agent(&thread), Command::AskRaise(to_owner));
+}
+
+/// Told of its helper's ask to save a card on file, the owner's assistant is
+/// told it is the owner's own to approve, never invited to answer it, also
+/// where the ask holds something else too.
+#[test]
+fn the_owners_assistant_is_told_a_card_saved_on_file_is_not_its_to_answer() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let question = json!({ "kind": "text", "question": "Which plan?" });
+    for parts in [card_save(json!({})), json!([question, card_save(json!({}))[0]])] {
+        let ask = raised(&mut w, &helper, parts);
+        let told = told_text(&w, &assistant);
+        assert!(told.contains(ask.as_str()), "{told}");
+        assert!(told.contains("It is the owner's own to approve") && told.contains("it is not yours to answer"), "{told}");
+        assert!(!told.contains("`ask_answer`"), "{told}");
+    }
+}
+
+/// A card saved on file is raised on a thread, kept trimmed, never Hive's,
+/// never swept, and never written into an ask that is there nor rewritten.
+#[test]
+fn a_card_saved_on_file_is_raised_whole_on_a_thread_and_never_rewritten() {
+    let mut w = World::new();
+    let project = w.project("Ops");
+    let role = w.role("ops", |r| r.scope = Scope::Project { project: project.clone() });
+    let thread = w.thread_in(&project, &role, "Save a card");
+    w.hive(&project);
+    let ask = raised(&mut w, &thread, card_save(json!({})));
+    let row = w.ask(&ask);
+    assert_eq!(serde_json::to_value(&row.parts[0].spec).unwrap(), json!({ "kind": "card_save", "card": "TRAVEL_CARD", "vendor": "Example Cloud", "purpose": "Keep the workspace running" }), "trimmed, a blank term left out");
+    assert!(row.for_hive.is_none() && row.outside_or_deleting(), "the member's, and never taken by Take all");
+
+    // Among several answers it is passed over, the owner's own too.
+    let many: Command = serde_json::from_value(json!({ "name": "ask.answer_many", "args": { "answers": [{ "ask": ask, "part": row.parts[0].id, "value": { "kind": "yes" } }], "through": "inbox" } })).unwrap();
+    let _ = w.send(w.member(), many);
+    assert!(w.ask(&ask).parts[0].answer.is_none(), "left for the owner to answer himself");
+
+    // On no thread, nobody could fill it.
+    let mut nobodys = raise_of(&thread, card_save(json!({})));
+    nobodys.thread = None;
+    let refused = w.refused(w.member(), Command::AskRaise(nobodys));
+    assert!(refused.to_string().contains("raise it on a thread"), "{refused}");
+
+    // Neither rewritten, nor written into an ask that is there.
+    let part = row.parts[0].id.clone();
+    let change = |ask: &AskId, field: &str, part: Value| -> Command { serde_json::from_value(json!({ "name": "ask.update", "args": { "ask": ask, "reason": "Another shop.", field: [part] } })).unwrap() };
+    let other = card_save(json!({ "id": part, "vendor": "Another shop" }))[0].clone();
+    let question = json!({ "id": part, "kind": "text", "question": "Which card?" });
+    let plain = raised(&mut w, &thread, json!([{ "id": "q", "kind": "text", "question": "Which card?" }]));
+    for command in [change(&ask, "replace_parts", other), change(&ask, "replace_parts", question), change(&plain, "add_parts", card_save(json!({ "id": "file" }))[0].clone()), change(&plain, "replace_parts", card_save(json!({ "id": "q" }))[0].clone())] {
+        let refused = w.refused(World::agent(&thread), command);
+        assert!(refused.to_string().contains("raise a new one"), "{refused}");
+    }
+    assert_eq!(w.ask(&ask).parts[0].spec, row.parts[0].spec);
+}

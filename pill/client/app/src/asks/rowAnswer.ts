@@ -11,7 +11,7 @@ import { matchesInboxScope } from "./inboxScope";
 import { activePartIds } from "./when";
 import { heldYes, isLinkSpendPart, readLinkSpend } from "./spendApproval";
 import { preflightRowWords } from "./preflightRow";
-import { UNLOCK_ROW, takesVaultPassword } from "./vaultLocked";
+import { CARD_SAVE_ROW, UNLOCK_ROW, isCardSavePart, takesVaultPassword } from "./vaultLocked";
 import { isCardApprovalPart } from "./cardApprovalKind";
 import type { Value } from "./when";
 import type { Held } from "./held";
@@ -211,6 +211,8 @@ export function rowAnswer(ask: Row, held: (part: string) => Held, pageNotes: (pa
     if (k === "secret_lease") return LEASE_ROW();
     // Nor what the Vault password answers: an item unlocked, or a purchase on a vault card while one is on (VP-2).
     if (takesVaultPassword(p)) return UNLOCK_ROW();
+    // Nor a vault card saved on file, with no password on: what it risks is on its ask.
+    if (isCardSavePart(p)) return CARD_SAVE_ROW();
     // Nor a share's approval: its link's terms, and the password it may get, are on its ask alone.
     if (isCardApprovalPart(p)) return SHARE_ROW();
     // Nor a plugin of the member's own to approve: what it may do is on its ask.

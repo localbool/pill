@@ -255,13 +255,14 @@ export function keepsSecret(ask: Row, a: Row): boolean {
  * Whether an answer lands on a `secret_lease` part (NI-P3): never drawn before the hub takes it, whatever its value. A
  * yes is refused while the vault is locked or its unlock ran out, and the lease it mints (its id, its expiry) is the
  * hub's alone to say: drawn ahead, the part would read approved, or even active, on a lease that was never issued.
- * A `vault_unlock` part's likewise (VP-2): its yes is the hub's to give, with the Vault password. So is a plain yes to a
+ * A `vault_unlock` part's likewise (VP-2): its yes is the hub's to give, with the Vault password. A `card_save`'s too: the
+ * owner's alone, it is never drawn as allowed before the hub says it is. So is a plain yes to a
  * `spend` on a vault card while one is on (`locked`), which the hub refuses; a no, and words, are drawn as any.
  */
 export function leasesSecret(ask: Row, a: Row, locked = false): boolean {
   const part = (ask.parts as Row[] | undefined)?.find((p) => p.id === a.part);
   const spec = (part?.spec ?? {}) as Row;
-  if (spec.kind === "secret_lease" || spec.kind === "vault_unlock") return true;
+  if (spec.kind === "secret_lease" || spec.kind === "vault_unlock" || spec.kind === "card_save") return true;
   return locked && spec.kind === "spend" && !!spec.card && (a.value as Row | null | undefined)?.kind === "yes";
 }
 /** Whether a Vault password is on, as the workspace's row says. */

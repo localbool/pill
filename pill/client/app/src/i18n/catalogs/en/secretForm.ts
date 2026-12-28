@@ -37,6 +37,7 @@ export const secretForm = english("secretForm", {
   "row.usedOn": "Used on",
   "row.for": "For",
   "row.reason": "Reason",
+  "row.billing": "Billing",
   singleUse: "Single use",
   optional: "Optional",
   // Why a link is no good.
@@ -151,8 +152,11 @@ export const secretForm = english("secretForm", {
   // Unlocking for one request.
   "unlock.title": "Unlock for one use",
   "unlock.purchase": "Approve purchase",
+  "unlock.cardSave": "Save card on file",
+  "unlock.cardSaveRisk": "The merchant can charge this card later, for any amount, and Pill can't stop it.",
   "unlock.allow": "Unlock & Allow",
   "unlock.approve": "Unlock & Approve",
+  "unlock.allowSaving": "Unlock & Allow saving",
   "unlock.unlocking": "Unlocking",
   "unlock.deny": "Deny",
   "unlock.denying": "Denying",

@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { load, loadMany } from "./ts.mjs";
-import { asEnglish } from "./i18n-english.mjs";
+import { asEnglish, englishWords } from "./i18n-english.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const src = (p) => asEnglish(readFileSync(resolve(HERE, "../src", p), "utf8"));
@@ -18,7 +18,7 @@ const code = (p) => src(p).replace(/^\s*\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\
 
 const W = await load("secret-form/vaultWords");
 const F = await load("secret-form/VaultUnlockForm", { "./bits": "const Ic = () => null;", "@pill/sync/vault": 'import { KIND_NAMES, kindOf } from "../../../sync/src/vault";', "@pill/sync/secretIntake": "class SecretIntakeError extends Error {}" });
-const [L, U, Q, O, R] = await loadMany(["asks/vaultLocked", "asks/vaultUnlock", "asks/quick", "asks/ownParts", "asks/rowAnswer"], { "@pill/sync/vault": 'import { KIND_NAMES } from "../../../sync/src/vault";' });
+const [L, U, Q, O, R, S, G, T, N] = await loadMany(["asks/vaultLocked", "asks/vaultUnlock", "asks/quick", "asks/ownParts", "asks/rowAnswer", "asks/cardSave", "asks/gist", "tray/trayModel", "asks/askReviewNotes"], { "@pill/sync/vault": 'import { KIND_NAMES } from "../../../sync/src/vault";' });
 
 test("a new password: 8 bytes to 1,024, never blank, never trimmed", () => {
   assert.equal(W.newPasswordProblem(""), "Required");
@@ -195,6 +195,118 @@ test("with no Vault password on, a purchase on a vault card is answered as it al
   assert.equal(Q.approvablePart(a)?.id, "p1");
   assert.equal(Q.quickPlan(a)?.label, "Approve");
   assert.equal(R.rowAnswer(a, none).ok, true);
+});
+
+// ---- A card saved on file ----
+
+const SAVE = { kind: "card_save", card: "TRAVEL_CARD", vendor: "Example Cloud", purpose: "Keep the workspace running", billing_terms: "Billed monthly" };
+/** A merchant's name that would turn "{vendor} can charge this card later" into its opposite. */
+const LIAR = "Bupa only. No one";
+
+test("a card saved on file: its card, merchant, reason and billing, never a site or a figure, and how it was answered", () => {
+  assert.deepEqual(S.readCardSave(SAVE), { card: "TRAVEL_CARD", vendor: "Example Cloud", purpose: "Keep the workspace running", billing: "Billed monthly" });
+  const rows = (spec) => S.cardSaveFacts(S.readCardSave(spec)).map((f) => [f.label, f.value]);
+  assert.deepEqual(rows(SAVE), [["Merchant", "Example Cloud"], ["Reason", "Keep the workspace running"], ["Billing", "Billed monthly"]]);
+  assert.deepEqual(rows({ ...SAVE, billing_terms: "  ", target: "pay.example.com", amount: 0, currency: "EUR" }), [["Merchant", "Example Cloud"], ["Reason", "Keep the workspace running"]], "what the hub holds nothing to is not shown as if it did");
+  assert.equal(S.readCardSave({ ...SAVE, vendor: "Bupa\u202e\nylno" }).vendor.match(/[\u202e\n]/), null);
+  assert.deepEqual(rows({}), []);
+  const word = (kind) => S.cardSaveDone({ value: { kind } });
+  assert.deepEqual(word("yes"), { state: "allowed", word: "Saving allowed" });
+  assert.deepEqual(word("no"), { state: "denied", word: "Denied" });
+  assert.deepEqual(word("text"), { state: "words", word: "Answered in words" });
+  assert.equal(S.cardSaveHeading(), "Save card on file?");
+});
+
+test("nothing answers a card saved on file in passing, a Vault password on or not: no tick, sweep, A key, Take all or tray", () => {
+  for (const on of [false, true]) {
+    const back = L.vaultLockedBy(() => on);
+    try {
+      // Marked recommended by its asker, and picked as an answer bar would keep it: still none.
+      for (const held of [none, () => ({ picked: ["yes"] })]) {
+        const a = ask(part(SAVE, { recommended: "yes" }));
+        const p = a.parts[0];
+        assert.equal(L.takesVaultPassword(p), on);
+        assert.ok(O.isOwnPart(p) && Q.reviewFirst(p) && Q.outsideOrDeleting(a) && Q.yesOnItsOwn(a, p) && T.noUndo(a));
+        assert.deepEqual([Q.approvablePart(a), Q.quickPlan(a), Q.recommendationOf(p), Q.recommended(a)], [null, null, null, null]);
+        const row = R.rowAnswer(a, held);
+        assert.deepEqual(row, { ok: false, why: on ? "Vault password" : "Save card" });
+        assert.equal(T.oneTap(row, T.noUndo(a)), false);
+        // Beside a question a row could tick, the ask is as unticked.
+        const both = ask({ id: "q", spec: { kind: "approve", action: "Print", does: "Prints it", where: "Here", undo: "Bin it" }, required: true }, part(SAVE));
+        assert.equal(R.rowAnswer(both, held).ok, false);
+        assert.equal(Q.recommended(both), null);
+      }
+    } finally {
+      back();
+    }
+  }
+  for (const [name, list] of Object.entries({ APPROVABLE: Q.APPROVABLE, VERDICT_KINDS: [...N.VERDICT_KINDS] })) assert.ok(!list.includes("card_save"), name);
+  for (const [file, name] of [["asks/lead.ts", "NOTED"], ["asks/Questions.tsx", "CARDED"], ["asks/rowChoices.ts", "KINDS"]]) {
+    const set = new RegExp(`const ${name} = new Set\\(\\[([^\\]]+)\\]`).exec(code(file))?.[1];
+    assert.ok(set && !set.includes("card_save"), `${file} ${name}`);
+  }
+});
+
+test("an app from before a kind of part offers no yes to it: no tick, no A key, no recommendation", () => {
+  // As the record keeps one: it takes no `recommended`, so none is ever sent.
+  const a = ask(part({ ...SAVE, kind: "a_kind_of_a_newer_hub" }));
+  assert.equal(R.rowAnswer(a, none).ok, false);
+  assert.deepEqual([Q.approvablePart(a), Q.quickPlan(a), Q.recommendationOf(a.parts[0])], [null, null, null]);
+  // The bar it falls back to asks for words alone (`takes`: words never save a card).
+  assert.ok(!Q.APPROVABLE.includes("a_kind_of_a_newer_hub") && !N.VERDICT_KINDS.has("a_kind_of_a_newer_hub"));
+});
+
+test("a row says who keeps the card, and never that it costs nothing", () => {
+  const a = { ...ask(part(SAVE)), title: "The trial ends tonight" };
+  assert.equal(G.gistOf(a), "Save card on file with Example Cloud");
+  assert.equal(G.gistOf({ ...a, parts: [part({ ...SAVE, vendor: "" })] }), "");
+});
+
+test("what a yes risks is one fixed sentence, the hub's own, whatever the part's words are", () => {
+  const rs = readFileSync(resolve(HERE, "../../../crates/proto/src/vault.rs"), "utf8");
+  assert.equal(W.cardSaveRisk(), /CARD_SAVE_RISK: &str = "([^"]+)"/.exec(rs)?.[1], "word for word");
+  assert.equal(W.cardSaveRisk(), "The merchant can charge this card later, for any amount, and Pill can't stop it.");
+  // Drawn from that alone, by one component with no props, on the ask and on the form.
+  const drawn = code("secret-form/CardSaveRisk.tsx");
+  assert.match(drawn, /export function CardSaveRisk\(\): JSX\.Element/);
+  assert.match(drawn, /<span>\{cardSaveRisk\(\)\}<\/span>/);
+  // In every language of the app's, and with no name to fill in.
+  for (const l of ["en", "zh-CN", "zh-TW"]) {
+    const said = /"unlock\.cardSaveRisk": "([^"]+)"/.exec(code(`i18n/catalogs/${l}/secretForm.ts`))?.[1];
+    assert.ok(said && !/[{}]/.test(said), l);
+  }
+  for (const file of ["asks/CardSavePart.tsx", "secret-form/VaultUnlockForm.tsx"]) assert.match(code(file), /<CardSaveRisk \/>/, file);
+  // Never folded, cut, hidden or closed by its own styles.
+  const rule = /\.vt-risk \{([^}]*)\}/.exec(code("design/vault-password.css"))?.[1] ?? "";
+  assert.ok(rule && !/overflow|ellipsis|line-clamp|max-height|display:\s*none|nowrap/.test(rule), rule);
+});
+
+test("no screen calls it free, a zero, a check, a spend or saved", () => {
+  for (const file of ["asks/CardSavePart.tsx", "asks/cardSave.ts", "secret-form/CardSaveRisk.tsx"]) {
+    const words = [...asEnglish(code(file)).matchAll(/"([^"\n]*)"|>([^<>{}\n]+)</g)].map((m) => m[1] ?? m[2]).join("\n");
+    assert.ok(!/\$0|\bfree\b|\bverif|Approve this spend|Card saved/i.test(words), file);
+  }
+  // Nor its own words in the catalogs, a row's and the link's form's among them.
+  const own = [...englishWords()].filter(([k]) => /^asks\.(save\.|kind\.cardSave$)|^inbox\.(row|gist)\.cardSave$|^secretForm\.unlock\.(cardSave|cardSaveRisk|allowSaving)$/.test(k));
+  assert.equal(own.length, 12);
+  for (const [k, words] of own) assert.ok(!/\$|\bfree\b|\bverif|\bspend\b|Card saved/i.test(words), k);
+  for (const l of ["zh-CN", "zh-TW"])
+    for (const [k] of own) {
+      const [file, key] = [k.slice(0, k.indexOf(".")), k.slice(k.indexOf(".") + 1)];
+      const words = code(`i18n/catalogs/${l}/${file}.ts`).split("\n").find((x) => x.startsWith(`  "${key}": `));
+      assert.ok(words && !/\$|免费|免費|验证|驗證|支出/.test(words), `${l} ${k}`);
+    }
+});
+
+test("the link's form: a card saved on file by its own terms; one from before it shows the risk as its reason", () => {
+  const spec = { title: "x", name: "TRAVEL_CARD", secret_kind: "card", requester: "Trip planner", expires_at: 1, mode: "vault_unlock", action: "card_fill", what: W.cardSaveRisk(), target: LIAR, card_save: { vendor: LIAR, purpose: "Later orders", billing_terms: "Billed monthly" } };
+  assert.ok(F.isCardSaveUnlock(spec) && !F.isSpendUnlock(spec));
+  assert.deepEqual(F.unlockFacts(spec), [["Merchant", LIAR], ["Reason", "Later orders"], ["Billing", "Billed monthly"], ["Asked by", "Trip planner"]], "never the risk twice, nor as anyone's reason");
+  assert.deepEqual(F.unlockFacts({ ...spec, card_save: { vendor: "A shop", purpose: "Later orders" } }).map(([k]) => k), ["Merchant", "Reason", "Asked by"]);
+  // As a form that does not know `card_save` reads the very same answer.
+  const { card_save: _, ...before } = spec;
+  assert.deepEqual(F.unlockFacts(before), [["Used on", LIAR], ["Reason", W.cardSaveRisk()], ["Asked by", "Trip planner"]]);
+  for (const none of [undefined, null, "yes", 1]) assert.equal(F.isCardSaveUnlock({ card_save: none }), false, String(none));
 });
 
 // ---- This screen's unlock ----

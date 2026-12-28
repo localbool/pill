@@ -655,6 +655,12 @@ fn scrub_part(part: &mut Part) -> Vec<(String, String)> {
             line(reason);
             line_opt(target);
         }
+        PartSpec::CardSave { card, vendor, purpose, billing_terms } => {
+            line(card);
+            line(vendor);
+            line(purpose);
+            line_opt(billing_terms);
+        }
     }
     part.blocks.clear();
     // What it recommended named an option, a pick or words: none stays.

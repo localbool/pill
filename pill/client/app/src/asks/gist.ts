@@ -68,6 +68,8 @@ function effectOf(part: Row, title: string, amount?: Amount): string {
       const sum = amount ? amount(s.amount, text(s.currency)) : "";
       return [sum, text(s.vendor) && t("inbox.gist.toVendor", { who: text(s.vendor) })].filter(Boolean).join(" ");
     }
+    case "card_save":
+      return text(s.vendor) ? t("inbox.gist.cardSave", { who: text(s.vendor) }) : "";
     case "secret":
       return text(s.what);
     default:

@@ -9402,6 +9402,7 @@ mod tests {
                 PartKind::PreflightApproval => one(json!({ "kind": "preflight_approval", "action": "Print", "target": "The print shop", "undo": "Cancel the order" })),
                 PartKind::SecretLease => one(json!({ "kind": "secret_lease", "vault_integration": "bitwarden", "item_name": "Print key", "target_host": "print.example", "ttl_secs": 600, "why": "Send the order" })),
                 PartKind::VaultUnlock => one(json!({ "kind": "vault_unlock", "secret": "PRINT_KEY", "reason": "Send the order" })),
+                PartKind::CardSave => one(json!({ "kind": "card_save", "card": "PRINT_CARD", "vendor": "The print shop", "purpose": "Pay for later orders" })),
             }
         };
         // Whether the record weighs a part of this kind by what it names:
@@ -9426,7 +9427,8 @@ mod tests {
             | PartSpec::OutwardDraft { .. }
             | PartSpec::PreflightApproval { .. }
             | PartSpec::SecretLease { .. }
-            | PartSpec::VaultUnlock { .. } => false,
+            | PartSpec::VaultUnlock { .. }
+            | PartSpec::CardSave { .. } => false,
         };
 
         let mut naming = 0;

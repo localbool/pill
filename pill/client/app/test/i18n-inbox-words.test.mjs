@@ -71,6 +71,9 @@ test("the channel wizard's sentences stand on their own: no English article, no 
 test("a row that cannot be answered says why, and is told by those words in every language", () => {
   const ask = { id: "ask_1", parts: [{ id: "p", spec: { kind: "secret", name: "KEY" } }] };
   each(() => assert.equal(Row.rowAnswer(ask, () => ({})).why, Row.SECRET_ROW()));
+  // A vault card to save on file: said by its row, and never ticked, whatever the language.
+  const save = { id: "ask_2", parts: [{ id: "p", spec: { kind: "card_save", card: "TRAVEL_CARD", vendor: "Fly", purpose: "Later bills" } }] };
+  assert.deepEqual(each(() => Row.rowAnswer(save, () => ({}))), ["Save card", "保存银行卡", "儲存卡片"].map((why) => ({ ok: false, why })));
 });
 
 test("a move is refused by what is wrong with it, not by its English", () => {
