@@ -1407,9 +1407,17 @@ impl Keys {
     }
 
     /// The version of the secret kept under `name`, which is not opened.
-    /// None when none is kept.
+    /// None when none is kept, or the key store does not read: where that
+    /// matters, [`Keys::try_secret_version`].
     pub(crate) fn secret_version(&self, name: &str) -> Option<u64> {
-        self.conn().query_row("SELECT version FROM secret WHERE name = ?1", [name], |row| row.get::<_, i64>(0)).optional().ok().flatten().map(|version| version as u64)
+        self.try_secret_version(name).ok().flatten()
+    }
+
+    /// [`Keys::secret_version`], or why the key store could not tell: never
+    /// taken as none kept.
+    pub(crate) fn try_secret_version(&self, name: &str) -> Result<Option<u64>, String> {
+        let version = self.conn().query_row("SELECT version FROM secret WHERE name = ?1", [name], |row| row.get::<_, i64>(0)).optional().map_err(|err| err.to_string())?;
+        Ok(version.map(|version| version as u64))
     }
 
     /// Keeps a hub secret under `name` only where none is kept there now, in
@@ -2487,6 +2495,26 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// A secret's version the key store cannot tell is an error, never none
+    /// kept: its table not there, or the version itself not reading.
+    #[test]
+    fn a_version_that_does_not_read_is_never_none_kept() {
+        let dir = scratch("version-read");
+        let keys = Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap();
+        assert_eq!(keys.try_secret_version("A"), Ok(None));
+        let version = keys.put_hub_secret("A", "one", 1).unwrap();
+        assert_eq!((keys.try_secret_version("A"), keys.secret_version("A")), (Ok(Some(version)), Some(version)));
+        for (spoil, mend) in [("ALTER TABLE secret RENAME TO secret_away", "ALTER TABLE secret_away RENAME TO secret".to_owned()), ("UPDATE secret SET version = 'x'", format!("UPDATE secret SET version = {version}"))] {
+            keys.conn().execute_batch(spoil).unwrap();
+            assert!(keys.try_secret_version("A").is_err(), "{spoil}");
+            assert_eq!(keys.secret_version("A"), None, "{spoil}");
+            keys.conn().execute_batch(&mend).unwrap();
+            assert_eq!(keys.try_secret_version("A"), Ok(Some(version)), "{spoil}, mended");
+        }
+        drop(keys);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The links to one card's share go together, whoever made them; no

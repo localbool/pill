@@ -70,7 +70,7 @@ use self::handed::{by_spot, Handed, Handing, Ledger, Place, Spot};
 use super::oauth_broker::{self, Confidential};
 use super::Entry;
 use crate::remote_mcp::{percent_decode, scrub_text, GrantedScope, HttpRequest, KeptGrant, RemoteMcpTokenStore, RemoteMcpTokens, Transport, TOKEN_PREFIX};
-use crate::remote_mcp_oauth::{connected_redirect, lowered_since, mark_signed_out, mark_unless_kept, CallbackMode, ThreadSlot, FINISH_WITHIN, FLOW_TTL, LEVEL_CHANGED, LOWERED_MEANWHILE, MAX_FLOWS, NARROWED_REASON, PASTE_PORT, THREAD_PASTE_REFUSED, THREAD_SIGNED_IN_REFUSED};
+use crate::remote_mcp_oauth::{connected_redirect, lowered_since, mark_signed_out, mark_unless_kept, removed_profiles_past, CallbackMode, ThreadSlot, FINISH_WITHIN, FLOW_TTL, LEVEL_CHANGED, LOWERED_MEANWHILE, MAX_FLOWS, NARROWED_REASON, PASTE_PORT, THREAD_PASTE_REFUSED, THREAD_SIGNED_IN_REFUSED};
 use crate::way_in::WayIn;
 
 mod handed;
@@ -1171,12 +1171,20 @@ async fn finish(way: &WayIn, id: &str, flow: &CliFlow, returned: &str) -> Result
 /// refused lowering's letting it go and keeping it again
 /// ([`crate::remote_mcp_oauth::narrow`]), and a lowering under way has left
 /// what it let go.
+///
+/// What is under a removed profile's key keeps none of it from being revoked
+/// ([`removed_profiles_past`]), this very profile's included: its removal lets
+/// go of that.
 async fn see_to_gone(way: &WayIn, flow: &CliFlow, finishing: &Finishing<'_>, mut gone: Vec<RemoteMcpTokens>) {
     let key = crate::remote_mcp::token_key(&flow.integration_id, Some(&flow.profile_id));
     let level_turn = way.remote_mcp_oauth.level_turn(&key);
     let _level = level_turn.lock().await;
+    // Both read first: what is kept is told, and the rest revoked, with no
+    // wait between.
+    let past = removed_profiles_past(way).await;
+    let removed = matches!(hosted(way, &flow.profile_id).await, Ok(None));
     gone.extend(finishing.end());
-    let now = RemoteMcpTokenStore::new(way.keys.clone()).load(&key).map(|(now, _)| now);
+    let now = RemoteMcpTokenStore::new(way.keys.clone()).load(&key).filter(|_| !removed).map(|(now, _)| now);
     let mut mine: Vec<RemoteMcpTokens> = Vec::new();
     for gone in way.remote_mcp_oauth.cli.leave_to_finish(&flow.profile_id, gone) {
         // Called off or moved, and its level lowered too, a sign-in is let go
@@ -1187,7 +1195,7 @@ async fn see_to_gone(way: &WayIn, flow: &CliFlow, finishing: &Finishing<'_>, mut
             mine.push(gone);
         }
     }
-    oauth_broker::spawn_revokes(way, mine);
+    oauth_broker::spawn_revokes_past(way, mine, past);
 }
 
 /// Whether revoking one of two sign-ins let go is revoking the other: the
@@ -1202,14 +1210,41 @@ fn revoked_as_one(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
     (&a.client_id, &at.broker, &at.env, &at.revoke_url) == (&b.client_id, &bt.broker, &bt.env, &bt.revoke_url) && sent(a) == sent(b)
 }
 
-/// Sign-ins of `profile` let go under its `turn`, or as a hosted server's
-/// renewed ([`crate::mcp_proxy`]), revoked at their vendor:
+/// Sign-ins of `profile` let go under its `turn`, revoked at their vendor:
 /// by a sign-in of it being finished, where one is, once what the profile
 /// keeps in the end is known ([`see_to_gone`]). That one may be to the same
-/// company, and waits for this very turn to be kept.
+/// company, and waits for this very turn to be kept: held until this returns,
+/// what else is kept having been read by then. Seen to all the same where its
+/// caller goes meanwhile.
+async fn revoke_or_leave_in_turn(way: &WayIn, profile: &IntegrationProfileId, gone: Vec<RemoteMcpTokens>) {
+    let Some(revoking) = revoking_or_left(way, profile, gone) else { return };
+    if let Err(err) = revoking.await {
+        eprintln!("pill-hub: profile {profile}'s sign-in was let go, and its revoking cut short: {err}");
+    }
+}
+
+/// [`revoke_or_leave_in_turn`], of a hosted server's let go as it renewed
+/// ([`crate::mcp_proxy`]), and never waited for. What else is kept is read a
+/// moment later, in no turn: another by its client at its server kept
+/// meanwhile only holds it back.
 pub(crate) fn revoke_or_leave(way: &WayIn, profile: &IntegrationProfileId, gone: Vec<RemoteMcpTokens>) {
+    drop(revoking_or_left(way, profile, gone));
+}
+
+/// `gone`, left at once to a sign-in of `profile` being finished; or, where
+/// none is, revoked past what removed profiles still have kept
+/// ([`removed_profiles_past`]), in the task given back: over once what else is
+/// kept was read. None where there is nothing to do.
+fn revoking_or_left(way: &WayIn, profile: &IntegrationProfileId, gone: Vec<RemoteMcpTokens>) -> Option<tokio::task::JoinHandle<()>> {
     let mine = way.remote_mcp_oauth.cli.leave_to_finish(profile.as_str(), gone);
-    oauth_broker::spawn_revokes(way, mine);
+    if mine.is_empty() {
+        return None;
+    }
+    let way = way.me.get().and_then(Weak::upgrade)?;
+    Some(tokio::spawn(async move {
+        let past = removed_profiles_past(&way).await;
+        oauth_broker::spawn_revokes_past(&way, mine, past);
+    }))
 }
 
 /// [`finish`]'s steps. `gone`: the sign-ins it let go, and its own where it
@@ -1974,7 +2009,7 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
     }
     let moved = settle_moved(way, entry, row, at.as_ref(), false).await?;
     pay_soon(way, moved.owed);
-    revoke_or_leave(way, &row.id, moved.gone.into_iter().collect());
+    revoke_or_leave_in_turn(way, &row.id, moved.gone.into_iter().collect()).await;
     let Ok(auth_way) = entry.manifest.way(row.provider.as_deref()) else { return Ok(()) };
     if !auth_way.hub_pkce() {
         return Ok(());
@@ -2094,7 +2129,7 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
                             None if none_kept(&way.keys, &key) => {
                                 // Renewed as it was let go: what was let go is
                                 // the token before this one.
-                                revoke_or_leave(way, &row.id, vec![kept]);
+                                revoke_or_leave_in_turn(way, &row.id, vec![kept]).await;
                                 return Err(signed_out_meanwhile(entry));
                             }
                             // It may be kept still: revoked, this one could
@@ -2341,7 +2376,7 @@ pub(crate) async fn clear(way: &WayIn, entry: &Entry, row: &IntegrationProfileRo
     if gone.is_some() {
         mark_signed_out(way, &row.id, "Signed out").await;
     }
-    revoke_or_leave(way, &row.id, gone.into_iter().collect());
+    revoke_or_leave_in_turn(way, &row.id, gone.into_iter().collect()).await;
     let gave = pay_owed(way, &owed).await;
     if let Some(err) = &owed.unnoted {
         return Ok(Some(format!("{} is signed out, but Pill could not note which machines still keep its sign-in: {err}", entry.name())));
@@ -2381,8 +2416,9 @@ pub(crate) fn let_go_soon(way: &WayIn, key: &str) {
             let _held = turn.lock().await;
             // Kept again by what was under way: let go with its profile.
             if matches!(hosted(&way, profile.as_str()).await, Ok(None)) {
+                let past = removed_profiles_past(&way).await;
                 match take_out(&way, &key).await {
-                    Ok(gone) => oauth_broker::spawn_revokes(&way, gone.into_iter().collect()),
+                    Ok(gone) => oauth_broker::spawn_revokes_past(&way, gone.into_iter().collect(), past),
                     Err(err) => eprintln!("pill-hub: a removed profile's sign-in ({key}) could not be let go: {err}"),
                 }
             }
@@ -2509,7 +2545,7 @@ pub(crate) async fn settle_moves(way: &WayIn, applied: &Applied, profiles: Vec<(
         match settle_moved(way, &entry, &row, at.as_ref(), pinned).await {
             Ok(moved) => {
                 pay_soon(way, moved.owed);
-                revoke_or_leave(way, &profile, moved.gone.into_iter().collect());
+                revoke_or_leave_in_turn(way, &profile, moved.gone.into_iter().collect()).await;
             }
             Err(err) => eprintln!("pill-hub: profile {profile} was moved and its sign-in could not be let go: {err}"),
         }
@@ -2593,8 +2629,9 @@ async fn settle_gone(way: &WayIn, kept: &Handed) {
     let _held = turn.lock().await;
     match hosted(way, &kept.profile).await {
         Ok(None) => {
+            let past = removed_profiles_past(way).await;
             match take_out(way, &key).await {
-                Ok(gone) => oauth_broker::spawn_revokes(way, gone.into_iter().collect()),
+                Ok(gone) => oauth_broker::spawn_revokes_past(way, gone.into_iter().collect(), past),
                 Err(err) => eprintln!("pill-hub: a removed profile's sign-in ({key}) could not be let go: {err}"),
             }
             owe(way, &kept.place.integration, &kept.profile, &[]);
@@ -2608,7 +2645,7 @@ async fn settle_gone(way: &WayIn, kept: &Handed) {
             }
             let Some(entry) = way.custom_plugins.for_owner().get(&row.integration_id).cloned() else { return };
             match settle_moved(way, &entry, &row, at.as_ref(), false).await {
-                Ok(moved) => revoke_or_leave(way, &profile, moved.gone.into_iter().collect()),
+                Ok(moved) => revoke_or_leave_in_turn(way, &profile, moved.gone.into_iter().collect()).await,
                 Err(err) => eprintln!("pill-hub: profile {profile}'s sign-in could not be let go: {err}"),
             }
         }
@@ -3219,7 +3256,7 @@ pub(crate) mod tests {
 
     // ------------------------------------- a level changed as it signs in
 
-    use crate::remote_mcp_oauth::tests::{at, in_line, soon, told_in_line, update, Meanwhile, Seam};
+    use crate::remote_mcp_oauth::tests::{another_profile, at, both, in_line, removed_alone, revocable, soon, told_in_line, update, Meanwhile, Revokes, Seam, AS_KEPT};
 
     /// A hub with a Zoho Cliq profile, and a sign-in of it traded already:
     /// what is left is [`keep`]. Its machine is away, so one kept says so.
@@ -4095,6 +4132,92 @@ pub(crate) mod tests {
                 assert_eq!(vendor.revoked(revoked.len()).await, revoked, "{site}, then signed in to company {company}");
             }
         }
+    }
+
+    /// Every way a sign-in is let go here is revoked though a removed profile's,
+    /// by the same client at the same server, is there still (its removal about
+    /// to let go of it, or not able to): it is no one's again. A live
+    /// profile's holds it back.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn what_is_let_go_is_never_held_back_by_a_removed_profiles_sign_in() {
+        for (site, live) in ["finished", "cleared", "renewed", "let-go-soon", "swept"].into_iter().flat_map(|site| [false, true].map(|live| (site, live))) {
+            let name = format!("{site}-{live}");
+            let keeping = Keeping::new(&format!("past-{name}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
+            let (way, member, vendor) = (keeping.hub.way.clone(), keeping.flow.member.clone(), Arc::new(Revokes::default()));
+            way.remote_mcp_oauth.set_transport(vendor.clone());
+            let removed = another_profile(&way, &member, "better-stack").await;
+            keeping.store().save(&removed, &revocable("removed", AS_KEPT), 1).unwrap();
+            removed_alone(&way, &member, &removed).await;
+            if live {
+                keeping.store().save(&another_profile(&way, &member, "intercom").await, &revocable("live", AS_KEPT), 1).unwrap();
+            }
+            let old = RemoteMcpTokens { resource: String::new(), ..revocable("old", AS_KEPT) };
+            let profile: IntegrationProfileId = keeping.flow.profile_id.parse().unwrap();
+            match site {
+                "finished" => {
+                    let finishing = way.remote_mcp_oauth.cli.finishing("opk_keep", &keeping.flow.profile_id);
+                    see_to_gone(&way, &keeping.flow, &finishing, vec![old]).await;
+                }
+                "cleared" => {
+                    keeping.store().save(&keeping.key, &old, 1).unwrap();
+                    let entry = way.custom_plugins.for_owner().get("zoho-cliq").unwrap().clone();
+                    clear(&way, &entry, &keeping.row().await, &keeping.flow.node).await.unwrap();
+                }
+                // As a hosted server's is, in no turn.
+                "renewed" => revoke_or_leave(&way, &profile, vec![old]),
+                // Kept again under its own removed profile by what was under way.
+                _ => {
+                    keeping.store().save(&keeping.key, &old, 1).unwrap();
+                    removed_alone(&way, &member, &keeping.key).await;
+                    if site == "swept" {
+                        let spot = Spot { integration: "zoho-cliq".into(), slug: "work".into(), node: keeping.flow.node.clone() };
+                        let kept = Handing { spot, envs: v(&[TOKEN_ENV]), profile: keeping.flow.profile_id.clone(), provider: None };
+                        settle_gone(&way, &kept.entries()[0]).await;
+                    } else {
+                        // One of it ran here, so it is looked for.
+                        drop(way.remote_mcp_oauth.cli.turn(&keeping.key));
+                        let_go_soon(&way, &keeping.key);
+                    }
+                }
+            }
+            let expected = if live { vec![] } else { both("old") };
+            assert_eq!(vendor.sent(expected.len()).await, expected, "{name}");
+            assert_eq!(keeping.access(), None, "{name}");
+            assert!(keeping.store().holds(&removed), "{name}: its removal's to let go");
+        }
+    }
+
+    /// What a finish let go is revoked though its own profile, removed
+    /// meanwhile, has a sign-in to the same company there still: its removal
+    /// lets go of that one. While the profile stands, it is not.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_finish_whose_profile_is_removed_leaves_no_sign_in_to_its_company() {
+        for (removed, revoked) in [(true, vec!["rt of at-old"]), (false, vec![])] {
+            let keeping = Keeping::new(&format!("finish-removed-{removed}"), CapabilityTier::Standard, CapabilityTier::Standard).await;
+            let (way, vendor) = (keeping.hub.way.clone(), keeping.brokered(Broker::default()));
+            keeping.store().save(&keeping.key, &keeping.of_company("at-kept", "1", false), 1).unwrap();
+            let finishing = way.remote_mcp_oauth.cli.finishing("opk_keep", &keeping.flow.profile_id);
+            if removed {
+                removed_alone(&way, &keeping.flow.member, &keeping.key).await;
+            }
+            see_to_gone(&way, &keeping.flow, &finishing, vec![keeping.of_company("at-old", "1", false)]).await;
+            assert_eq!(vendor.revoked(revoked.len()).await, revoked, "removed: {removed}");
+        }
+    }
+
+    /// A sign-in let go under its `turn` whose caller goes as what else is kept
+    /// is read: revoked all the same.
+    #[tokio::test]
+    async fn what_is_let_go_is_revoked_though_its_caller_goes() {
+        let keeping = Keeping::new("let-go-caller-gone", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let (way, vendor) = (keeping.hub.way.clone(), keeping.brokered(Broker::default()));
+        let profile: IntegrationProfileId = keeping.flow.profile_id.parse().unwrap();
+        {
+            // Asked once, and dropped: its task has not run yet on this thread.
+            let mut going = std::pin::pin!(revoke_or_leave_in_turn(&way, &profile, vec![keeping.of_company("at-old", "1", false)]));
+            assert!(futures_util::poll!(going.as_mut()).is_pending());
+        }
+        assert_eq!(vendor.revoked(1).await, ["rt of at-old"]);
     }
 
     /// A sign-in out for a moment, by a lowering that is then refused,
