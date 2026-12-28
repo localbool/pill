@@ -1243,6 +1243,10 @@ html[data-u-at="phone"] .vt-sec > .us-row.us-add:not(:has(> .ic)) {
   .vt-cap-in > .vt-cur:hover::before {
     background: color-mix(in srgb, var(--u-text) 8%, transparent);
   }
+  /* Its fill says the mouse is on it: the shared fade over a quiet ink would read as disabled. */
+  .vt-cap-in > .vt-cur.sel.pd-sel > select:hover:not(:disabled) {
+    opacity: 1;
+  }
 }
 .vt-cap-in > .vt-cur:has(> select:focus-visible)::before {
   background: color-mix(in srgb, var(--u-text) 8%, transparent);

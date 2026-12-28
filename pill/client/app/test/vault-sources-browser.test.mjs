@@ -1494,7 +1494,7 @@ test("a limit's name pressed while its amount is typed saves nothing; pressed fr
   assert.equal((await sent("secret.set_policy"))[0].assistant.max_amount_minor, 75000);
 });
 
-test("with No limit the currency is quiet, and every one in the list it opens is in full ink", async () => {
+test("with No limit the currency is quiet, the same under a mouse, and every one in the list it opens is in full ink", async () => {
   const inks = () => run(`(() => { const a = document.querySelector("#vt-as-cap"), s = a.parentElement.querySelector(".vt-cur > select"), ink = (e) => getComputedStyle(e).color; return { amount: ink(a), currency: ink(s), name: ink(a.parentElement.querySelector(".vt-cap-n")), list: [...new Set([...s.options].map(ink))] }; })()`);
   for (const mode of ["ink", "paper"]) {
     await open({ path: "TRAVEL_CARD", mode });
@@ -1506,6 +1506,14 @@ test("with No limit the currency is quiet, and every one in the list it opens is
     await sleep(50);
     const none = await inks();
     assert.deepEqual([none.currency, none.list], [kept.name, [kept.amount]], `${mode}: No limit`);
+    // Under a mouse its fill answers; its ink does not fade, as one that can't be picked would.
+    const cur = `document.querySelector("#vt-as-cap").parentElement.querySelector(".vt-cur > select")`;
+    const [x, y] = await run(`(() => { const s = ${cur}; s.scrollIntoView({ block: "center" }); const b = s.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    assert.ok(await until(`${cur}.matches(":hover")`), `${mode}: the mouse is on it`);
+    await sleep(300);
+    assert.deepEqual(await run(`(() => { const c = getComputedStyle(${cur}); return [c.opacity, c.color]; })()`), ["1", kept.name], `${mode}: No limit, under a mouse`);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 1, y: 1 });
   }
 });
 
