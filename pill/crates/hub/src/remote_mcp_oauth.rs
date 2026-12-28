@@ -79,7 +79,7 @@ use serde_json::{json, Value};
 
 use crate::integrations::{Entry, RemoteMcpAuth};
 use crate::remote_mcp::{
-    client_info, discover, discover_message, discovered_stateless, exchange_code, failure, mcp_delete, mcp_post, mirrored_params, percent_decode, plan_client, register_client, same_resource, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth, McpEra, McpMessage,
+    client_info, discover, discover_message, discovered_stateless, exchange_code, failure, mcp_delete, mcp_post, percent_decode, plan_client, register_client, same_resource, scopes_to_request, scrub_text, start_authorization_with_params, verify_token_audience, AuthorizationStart, ClientPlan, GrantedScope, HyperTransport, KeptGrant, McpAuth, McpEra, McpMessage,
     RegisterError, RemoteMcpTokenStore, RemoteMcpTokens, SharedTransport, SignInHosts, TokenClient, Tokens, Transport, VersionsNamed, CLIENT_NAME, PROBE_PROTOCOL_VERSION,
 };
 use crate::way_in::WayIn;
@@ -2335,10 +2335,10 @@ pub async fn probe_session<T: Transport + Sync>(transport: &T, url: &str, auth: 
 /// The probe's one tool call ([`probe_session`]).
 #[allow(clippy::too_many_arguments)]
 async fn probe_call<T: Transport + Sync>(transport: &T, url: &str, auth: Option<McpAuth<'_>>, headers: &BTreeMap<String, String>, (era, client): (McpEra, &Value), session: Option<&str>, protocol: Option<&str>, tools: &[Value], tool: &pill_plugin::integration::McpTestTool, policy: &crate::remote_mcp::ToolPolicy, refused: &str) -> Result<(), String> {
-    crate::remote_mcp::authorize_tool_call(&tool.name, tools, policy).map_err(|_| format!("its check tool {} is not one this server lists for reading", tool.name))?;
+    crate::remote_mcp::authorize_tool_call(&tool.name, tools, &policy.clone().speaking(era)).map_err(|_| format!("its check tool {} is not one this server lists for reading", tool.name))?;
     let message = json!({ "jsonrpc": "2.0", "id": "pill-hub-probe-call", "method": "tools/call", "params": { "name": tool.name, "arguments": tool.arguments } });
     let sent = era.dressed(&message, client, false);
-    let mirrored = mirrored_params(tools, &message);
+    let mirrored = era.mirrored(tools, &message)?;
     let posted = mcp_post(transport, url, auth, headers, session, protocol, McpMessage::mirroring(&sent, &mirrored), PROBE_MOST).await?;
     if posted.unauthorized() {
         return Err(refused.into());

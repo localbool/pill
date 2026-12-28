@@ -1,8 +1,9 @@
 // A hosted MCP server made with MCP's own SDK (@modelcontextprotocol/server
 // 2.6.0), for the hub's ignored conformance test
-// (`mcp_proxy::tests::the_sdks_own_server_is_spoken_to_on_every_path`). Run
-// from a folder that has the SDK and zod installed:
-//   LEGACY=reject|stateless node mcp-sdk-server.mjs
+// (`mcp_proxy::tests::the_sdks_own_server_is_spoken_to_on_every_path`), which
+// .github/workflows/mcp-sdk-conformance.yml runs nightly. Run from a folder
+// that has the SDK installed (`npm ci --ignore-scripts` in mcp-sdk/):
+//   LEGACY=reject|stateless node ../mcp-sdk-server.mjs
 // It says the port it listens on (127.0.0.1) on its first line.
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';

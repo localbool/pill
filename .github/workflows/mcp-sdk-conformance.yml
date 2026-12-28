@@ -1,0 +1,73 @@
+# The hub against a hosted MCP server made with MCP's own SDK
+# (@modelcontextprotocol/server, pinned with its lockfile in
+# pill/crates/hub/tests/fixtures/mcp-sdk), on every path the hub speaks to
+# one: `mcp_proxy::tests::the_sdks_own_server_is_spoken_to_on_every_path`.
+#
+# The hub's other tests speak to a stand-in that works out the headers it
+# expects with the hub's own code, so a drift from what the SDK takes shows
+# here alone. The test is ignored in ci.yml, which installs no SDK.
+#
+# Nightly, and by hand. It has no secret and hands on nothing: the SDK is
+# installed by `npm ci` with no install script run, and listens on 127.0.0.1.
+# A new SDK version is a pull request that moves the pin and its lockfile.
+
+name: mcp-sdk-conformance
+
+on:
+  schedule:
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  LANG: C.UTF-8
+  LC_ALL: C.UTF-8
+  RUSTUP_TOOLCHAIN: "1.100.1"
+  NODE_VERSION: "24.22.3"
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_RETRY: "4"
+  RUST_BACKTRACE: "1"
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  PILL_HUB_RELEASE_CHECK_MS: "0"
+
+jobs:
+  conformance:
+    name: The hub against MCP's own SDK server
+    # A scheduled run's event has no `repository`, so it is always hosted.
+    runs-on: ${{ github.event.repository.private && 'boat-large' || 'ubuntu-24.04' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
+      - name: MCP's SDK, as pinned
+        working-directory: pill/crates/hub/tests/fixtures/mcp-sdk
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Toolchain
+        run: bash pill/scripts/ci/setup-rust.sh
+      - name: mold and cargo-nextest
+        run: |
+          set -euo pipefail
+          bash pill/scripts/boat-rust-tools.sh
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+      # nextest fails where its filter names no test, so a renamed one is
+      # not taken for one that passed.
+      - name: Conformance
+        working-directory: pill
+        run: |
+          set -euo pipefail
+          export PILL_MCP_SDK_DIR="$PWD/crates/hub/tests/fixtures/mcp-sdk"
+          cargo nextest run --locked --profile boat -p pill-hub --lib --run-ignored only \
+            -E 'test(=mcp_proxy::tests::the_sdks_own_server_is_spoken_to_on_every_path)'

@@ -487,9 +487,12 @@ impl HostedSession {
             Err(Asked::OtherEra { why, named }) => {
                 session.era = McpEra::Stateless2026;
                 if !named {
-                    let said = session.ask(crate::remote_mcp::DISCOVER, json!({}), deadline).await.map_err(missed)?;
-                    if !crate::remote_mcp::names_stateless_in(&said) {
-                        return Err(PollRefusal::ours(why));
+                    match session.ask(crate::remote_mcp::DISCOVER, json!({}), deadline).await {
+                        Ok(said) if crate::remote_mcp::names_stateless_in(&said) => {}
+                        // It is there, and speaks neither: why it refused to
+                        // be opened says more.
+                        Ok(_) | Err(Asked::Gone) => return Err(PollRefusal::ours(why)),
+                        Err(asked) => return Err(missed(asked)),
                     }
                 }
                 return Ok(session);
@@ -554,7 +557,7 @@ impl HostedSession {
             return Err(failed(TOO_MANY_TOOLS));
         }
         let tools = kept_tools(None, given);
-        crate::remote_mcp::authorize_tool_call(&call.tool_name, &tools, &remote_policy(&self.plan, self.tokens.as_ref())).map_err(failed)?;
+        crate::remote_mcp::authorize_tool_call(&call.tool_name, &tools, &remote_policy(&self.plan, self.tokens.as_ref()).speaking(self.era)).map_err(failed)?;
         check_polled_tool(call, &tools).map_err(failed)?;
         self.tool = tools.iter().filter(|tool| tool.get("name").and_then(Value::as_str) == Some(call.tool_name.as_str())).cloned().collect();
         self.checked = true;
@@ -600,7 +603,7 @@ impl HostedSession {
     /// ([`Asked::Renewed`]).
     async fn post(&mut self, message: &Value, deadline: Instant) -> Result<McpPosted, Asked> {
         let mut renewed = false;
-        let mirrored = crate::remote_mcp::mirrored_params(&self.tool, message);
+        let mirrored = self.era.mirrored(&self.tool, message).map_err(failed)?;
         let wired = self.era.dressed(message, &crate::remote_mcp::client_info("pill-hub-trigger"), false);
         loop {
             let bearer = self.tokens.as_ref().map(|tokens| tokens.access_token.clone());
@@ -1021,6 +1024,23 @@ mod tests {
         assert!(poll(&mut kept).await.is_ok(), "opened again");
         assert!(kept.as_ref().unwrap().era.stateless());
         assert_eq!(server.bodies("initialize").len(), 3);
+        let _ = std::fs::remove_dir_all(&b.dir);
+    }
+
+    /// A server that refuses every version, naming none it speaks, is said to
+    /// have, by that refusal's code: it is at its address.
+    #[tokio::test]
+    async fn a_server_that_speaks_no_revision_is_said_to_refuse_it() {
+        use crate::remote_mcp::strict::{Strict, ECHOED};
+        let mut server = Strict::new(vec![vec![json!({ "name": "monitor", "annotations": { "readOnlyHint": true } })]], |_, _| record("up"));
+        server.names = false;
+        server.reverted.store(true, Ordering::SeqCst);
+        let server = Arc::new(server);
+        let b = bench("stateless-neither", &server).await;
+        let run = spec(RTN).integration.unwrap();
+        let Err(why) = call_tool(&b.triggers.mcp, &run, &serde_json::Map::new(), &mut None, Instant::now() + SOON).await else { panic!("called") };
+        assert!(matches!(why.miss(&run), PollMiss::Failed(why) if why.contains("-32022") && !why.contains("not at its address") && !why.contains(ECHOED)));
+        assert_eq!(server.methods(), ["initialize", "server/discover"]);
         let _ = std::fs::remove_dir_all(&b.dir);
     }
 
