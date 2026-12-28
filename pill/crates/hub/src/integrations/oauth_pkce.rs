@@ -2537,16 +2537,15 @@ async fn settle_moved(way: &WayIn, entry: &Entry, row: &IntegrationProfileRow, a
 /// no longer signs in, or whose sign-in is no longer kept, by whatever
 /// changed it (a hub stopped halfway through letting it go): owed back too.
 ///
-/// Whether it is kept is asked in a turn of its level ([`still_kept`]), over
-/// before any machine is: one a lowering has out for a moment, and keeps again
-/// as it is refused, is never taken back. None can be handed over since, under
-/// the `turn` held here.
+/// Whether it is kept is asked only of a profile still there, in a turn of its
+/// level ([`still_kept`]), over before any machine is: one a lowering has out
+/// for a moment, and keeps again as it is refused, is never taken back. None
+/// can be handed over since, under the `turn` held here.
 async fn settle_gone(way: &WayIn, kept: &Handed) {
     let Ok(profile) = kept.profile.parse::<IntegrationProfileId>() else { return };
     let key = crate::remote_mcp::token_key(&kept.place.integration, Some(&kept.profile));
     let turn = way.remote_mcp_oauth.cli.turn(&key);
     let _held = turn.lock().await;
-    let signed_in = still_kept(way, &key).await;
     match hosted(way, &kept.profile).await {
         Ok(None) => {
             match take_out(way, &key).await {
@@ -2556,11 +2555,12 @@ async fn settle_gone(way: &WayIn, kept: &Handed) {
             owe(way, &kept.place.integration, &kept.profile, &[]);
             end_bridged(way, &kept.place.integration, &profile);
         }
-        Ok(Some(_)) if !signed_in => {
-            owe(way, &kept.place.integration, &kept.profile, &[]);
-            end_bridged(way, &kept.place.integration, &profile);
-        }
         Ok(Some((row, at))) => {
+            if !still_kept(way, &key).await {
+                owe(way, &kept.place.integration, &kept.profile, &[]);
+                end_bridged(way, &kept.place.integration, &profile);
+                return;
+            }
             let Some(entry) = way.custom_plugins.for_owner().get(&row.integration_id).cloned() else { return };
             match settle_moved(way, &entry, &row, at.as_ref(), false).await {
                 Ok(moved) => revoke_or_leave(way, &profile, moved.gone.into_iter().collect()),
@@ -4233,6 +4233,28 @@ pub(crate) mod tests {
             assert_eq!(keeping.noted(), if kept { vec![(false, true)] } else { vec![] }, "{name}");
             assert_eq!(way.remote_mcp_oauth.cli.was_handed_any(&keeping.key, &keeping.flow.node), kept, "{name}: what it was handed is known still");
         }
+    }
+
+    /// A profile that does not read is left as it is by the refresher, which
+    /// waits for no turn of its level to find that out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_profile_that_does_not_read_is_settled_in_no_turn_of_its_level() {
+        let keeping = Keeping::new("unread-settled", CapabilityTier::Standard, CapabilityTier::Standard).await;
+        let way = &keeping.hub.way;
+        keeping.store().save(&keeping.key, &keeping.token("at-kept", &["read"]), 1).unwrap();
+        let spot = Spot { integration: "zoho-cliq".into(), slug: "work".into(), node: keeping.flow.node.clone() };
+        let to = Handing { spot, envs: v(&[TOKEN_ENV]), profile: keeping.flow.profile_id.clone(), provider: None };
+        way.remote_mcp_oauth.cli.ledger.change(&way.keys, 1, |all| to.entries().iter().for_each(|one| handed::note(all, one))).unwrap();
+        let before = keeping.noted();
+        let raw = rusqlite::Connection::open(keeping.hub.config.record_path()).unwrap();
+        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(raw.execute("UPDATE r_integration_profile SET body = '~' || body WHERE id = ?1", [&keeping.flow.profile_id]).unwrap(), 1);
+        assert!(hosted(way, &keeping.flow.profile_id).await.is_err());
+
+        let level_turn = way.remote_mcp_oauth.level_turn(&keeping.key);
+        let _another = level_turn.lock().await;
+        soon(settle_gone(way, &to.entries()[0]), "in its level's turn").await;
+        assert_eq!((keeping.access().as_deref(), keeping.noted()), (Some("at-kept"), before));
     }
 
     /// A sign-in let go by hand, and another kept and handed over since by what

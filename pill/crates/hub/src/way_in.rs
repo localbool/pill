@@ -1661,11 +1661,11 @@ impl WayIn {
             let reserved = if targets.is_empty() { Vec::new() } else { built_on_heap(|| crate::integrations::reserve_wipes(self, targets)).await };
             let applied = self.apply_now(envelope).await?;
             if matches!(applied.output, pill_proto::Output::Done) && !sign_ins.is_empty() {
-                // Read before they are let go here, revoked at their vendor
-                // after.
-                let revoked = crate::integrations::oauth_broker::to_revoke(self, &sign_ins);
-                crate::remote_mcp_oauth::forget_sign_ins(self, &sign_ins);
-                crate::integrations::oauth_broker::spawn_revokes(self, revoked);
+                // Exactly what was let go here is revoked at its vendor: one a
+                // refused lowering keeps again meanwhile is let go by this, or
+                // by that lowering after it.
+                let gone = crate::remote_mcp_oauth::let_go(self, &sign_ins).gone;
+                crate::integrations::oauth_broker::spawn_revokes(self, gone);
             }
             // What Pill keeps of a retention-bound integration's data goes
             // with it (its own task, including synced cloud document copies);

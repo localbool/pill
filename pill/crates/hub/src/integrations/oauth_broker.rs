@@ -420,13 +420,6 @@ fn is_revoked(tokens: &RemoteMcpTokens) -> bool {
     tokens.confidential.is_some() || tokens.revocation_endpoint.is_some()
 }
 
-/// The sign-ins kept under `keys` to revoke ([`is_revoked`]), read before
-/// they are let go.
-pub(crate) fn to_revoke(way: &WayIn, keys: &[String]) -> Vec<RemoteMcpTokens> {
-    let store = RemoteMcpTokenStore::new(way.keys.clone());
-    keys.iter().filter(|key| store.holds(key)).filter_map(|key| store.load(key)).map(|(tokens, _)| tokens).filter(is_revoked).collect()
-}
-
 /// Whether two sign-ins are to one company in one environment of the
 /// vendor's.
 pub(crate) fn same_company(a: &RemoteMcpTokens, b: &RemoteMcpTokens) -> bool {
@@ -485,12 +478,12 @@ fn hash_of<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> [u8; 32] {
 }
 
 /// The revocations asked for now, and those taken in the last
-/// [`REVOKED_FOR`], each by a hash of its whole request (where it is sent, by
-/// which client, and the one token it names), never by a token. So one token
-/// two sign-ins let go share is revoked once, whoever let them go: a renewal
-/// that kept its refresh token gives another sign-in with the same one, let
-/// go beside the one a lowering took ([`super::oauth_pkce`]'s `see_to_gone`
-/// tells those left to one finish apart the same way).
+/// [`REVOKED_FOR`], each by a hash of its whole request (how and where it is
+/// sent, by which client, and the one token it names), never by a token. So
+/// one token two sign-ins let go share is revoked once, whoever let them go: a
+/// renewal that kept its refresh token gives another sign-in with the same
+/// one, let go beside the one a lowering took ([`super::oauth_pkce`]'s
+/// `see_to_gone` tells those left to one finish apart the same way).
 ///
 /// Only one its server took is remembered. One refused, not answered or
 /// stopped is asked for again by whoever still wants it.
@@ -558,7 +551,7 @@ impl Revocations {
 /// A revocation's request, as [`Revocations`] knows it.
 fn asked_as(request: &HttpRequest) -> [u8; 32] {
     let headers = request.headers.iter().flat_map(|(name, value)| [name.as_bytes(), value.as_bytes()]);
-    hash_of([request.url.as_bytes(), request.body.as_slice()].into_iter().chain(headers))
+    hash_of([request.method.as_bytes(), request.url.as_bytes(), request.body.as_slice()].into_iter().chain(headers))
 }
 
 /// One revocation being sent, until it is [answered](Asking::answered), or
@@ -915,9 +908,19 @@ mod tests {
         assert!(all.lock().is_empty(), "nor does that one, dropped as well");
     }
 
+    /// A request is told by its method as well: the same one sent another way
+    /// is another.
+    #[test]
+    fn a_revocation_sent_another_way_is_another() {
+        let sent = |method: &'static str| asked_as(&HttpRequest { method, ..asking_for("rt-1") });
+        assert_eq!(sent("POST"), asked_as(&asking_for("rt-1")), "as a broker is asked");
+        let told: BTreeSet<[u8; 32]> = ["POST", "GET", "PUT", "DELETE"].into_iter().map(sent).collect();
+        assert_eq!(told.len(), 4);
+    }
+
     /// What was taken is remembered a while and no longer, so many at most,
     /// and only for the very same request: another token, environment,
-    /// address or client is another's.
+    /// method, address or client is another's.
     #[test]
     fn a_revocation_taken_is_remembered_a_while_and_for_itself_alone() {
         let all = Revocations::default();
@@ -931,9 +934,10 @@ mod tests {
         assert!(matches!(all.turn(asked_as(&one), start + REVOKED_FOR - Duration::from_secs(1)), Turn::Taken));
         let env = post_json(one.url.clone(), &json!({ "token": "rt-1", "env": "sandbox" }));
         let elsewhere = HttpRequest { url: "https://other.example.com/revoke".into(), ..one.clone() };
+        let method = HttpRequest { method: "DELETE", ..one.clone() };
         let mut client = one.clone();
         client.headers.push(("authorization".into(), "Basic b25lOnR3bw==".into()));
-        for other in [asking_for("rt-2"), env, elsewhere, client] {
+        for other in [asking_for("rt-2"), env, elsewhere, method, client] {
             assert!(matches!(all.turn(asked_as(&other), start), Turn::Mine(_)));
         }
         assert!(matches!(all.turn(asked_as(&one), start + REVOKED_FOR), Turn::Mine(_)), "no longer");
