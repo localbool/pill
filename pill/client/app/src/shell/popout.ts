@@ -15,7 +15,7 @@ import { getPlatform, isConnectOnly } from "../platform";
 import { phone } from "../route";
 import { toast } from "../kit/Toast";
 import { isApplePlatform } from "./newShortcut";
-import { desktopOf, isPopoutSearch, isPopoutWindow, setPopoutMenu, shellTheme, type DesktopWindows, type PopoutKind } from "./popoutDesktop";
+import { desktopOf, groundOnShow, isPopoutSearch, isPopoutWindow, setPopoutMenu, shellTheme, type DesktopWindows, type PopoutKind } from "./popoutDesktop";
 
 export { syncDesktopWindowTheme } from "./popoutDesktop";
 export type { DesktopWindows, PopoutKind };
@@ -162,7 +162,7 @@ export async function openInNewWindow(target: PopoutTarget, env: PopoutEnv = pop
   const d = env.desktop;
   if (env.kind === "desktop" && d?.openWindow) {
     try {
-      await d.openWindow({ kind: target.kind, targetKey: target.key, hash: target.hash, title: target.title, theme: shellTheme(storedTheme()) });
+      await d.openWindow({ kind: target.kind, targetKey: target.key, hash: target.hash, title: target.title, theme: shellTheme(storedTheme()), ground: groundOnShow() });
       return true;
     } catch (e) {
       toast(popoutRefusal(e));

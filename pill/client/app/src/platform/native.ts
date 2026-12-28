@@ -873,10 +873,11 @@ export function createNativeBridge(kind: "ios" | "android", plugin: PillNativePl
       };
     },
     appearance: {
-      async setMode(mode, followsSystem, ground) {
+      async setMode(mode, followsSystem, ground, grounds) {
         if (mode !== "ink" && mode !== "paper") return;
-        // A shell from before `ground` reads the two it knows and leaves the rest.
-        await call("setAppearance", { mode, followsSystem: followsSystem === true, ...(ground && /^#[0-9a-f]{6}$/i.test(ground) ? { ground } : {}) });
+        // A shell from before the grounds reads the two it knows and leaves the rest.
+        const said = Object.entries({ ground, inkGround: grounds?.ink, paperGround: grounds?.paper }).filter(([, v]) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v));
+        await call("setAppearance", { mode, followsSystem: followsSystem === true, ...Object.fromEntries(said) });
       },
     },
     // The signed UI update. An app from before it refuses each call, read as an app that takes none.

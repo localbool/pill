@@ -28,7 +28,7 @@
          none load. Its words use the system face, so they paint at once, never waiting on Instrument Sans. Its tones (the line, the second text) follow the same data-mode app.css and theme.ts key Light on,
          never the system's scheme, which the app's Dark default ignores. No dot, no accent; still with reduced motion. -->
     <style>
-      html{background:#121311}
+      html{background:var(--u-ground,#121311)}
       .boot{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;pointer-events:none;color:#9FA197;font:400 13px/20px "Instrument Sans",ui-sans-serif,system-ui,sans-serif}
       .boot i{position:relative;display:block;width:160px;height:3px;border-radius:999px;overflow:hidden;background:#2A2B27;opacity:0;animation:boot-in .2s ease-out .08s forwards}
       .boot i::after{content:"";position:absolute;top:0;bottom:0;left:0;width:30%;border-radius:inherit;background:#9FA197;animation:boot-run 1.6s cubic-bezier(.65,0,.35,1) infinite}

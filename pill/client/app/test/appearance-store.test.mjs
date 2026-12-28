@@ -99,6 +99,7 @@ test("with no hub joined a palette is drawn and held here: its sheet, the title 
   await S.changeAppearance({ theme: "nord", accent: "rose" });
   assert.equal(activePalette().id, "nord");
   assert.equal(meta.content, "#2E3440");
+  assert.equal(root.style.backgroundColor, "#2E3440", "said outright, for what draws the bar over the page");
   assert.match(head[0].textContent, /--u-ground:#2E3440/);
   assert.equal(attrs.get("data-u-theme"), "nord");
   const was = attrs.get("data-u-look");

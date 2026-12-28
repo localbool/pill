@@ -11,6 +11,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -90,6 +91,40 @@ internal fun pageTookBack(result: String?): Boolean = result == "true"
 internal const val APPEARANCE_PREFS = "pill.appearance"
 internal const val APPEARANCE_MODE = "mode"
 internal const val APPEARANCE_FOLLOWS_SYSTEM = "followsSystem"
+/** A palette's ground in Dark and in Light (`#RRGGBB`), as iOS keeps them; not there for Pill Default's. */
+internal const val APPEARANCE_INK_GROUND = "inkGround"
+internal const val APPEARANCE_PAPER_GROUND = "paperGround"
+
+private val HEX_COLOR = Regex("#[0-9a-fA-F]{6}")
+
+/** `#RRGGBB`, exactly, as an opaque color; null for anything else. */
+internal fun parseHexColor(hex: String?): Int? =
+    if (hex != null && HEX_COLOR.matches(hex)) (0xFF000000L or hex.substring(1).toLong(16)).toInt() else null
+
+/**
+ * A palette's two grounds from what the page said, Dark's then Light's, each null for Pill Default's. `ground` is the
+ * page's now, in `mode`: a page that says it alone leaves the other mode Pill Default's. A color of any other shape is none.
+ */
+internal fun appearanceGrounds(mode: String, ground: String?, inkGround: String?, paperGround: String?): Pair<String?, String?> {
+    fun of(own: String, said: String?) = listOf(ground.takeIf { mode == own }, said).firstOrNull { parseHexColor(it) != null }
+    return of("ink", inkGround) to of("paper", paperGround)
+}
+
+/** The ground behind the page, Light or Dark: the palette's kept, else Pill Default's. */
+internal fun appearanceBackground(light: Boolean, inkGround: String?, paperGround: String?, defaultDark: Int, defaultLight: Int): Int =
+    parseHexColor(if (light) paperGround else inkGround) ?: if (light) defaultLight else defaultDark
+
+/** The same, from what is kept on this phone: read before the page loads, and by every repaint after. */
+internal fun chromeBackground(context: Context, light: Boolean): Int {
+    val prefs = context.getSharedPreferences(APPEARANCE_PREFS, Context.MODE_PRIVATE)
+    return appearanceBackground(
+        light,
+        prefs.getString(APPEARANCE_INK_GROUND, null),
+        prefs.getString(APPEARANCE_PAPER_GROUND, null),
+        ContextCompat.getColor(context, R.color.pill_background),
+        ContextCompat.getColor(context, R.color.pill_background_light),
+    )
+}
 
 /**
  * Whether the app's own chrome is drawn Light before the page says: the theme it last gave (`paper` Light, `ink` Dark),
@@ -101,13 +136,17 @@ internal fun appearanceIsLight(mode: String?, followsSystem: Boolean, systemNigh
     else -> mode == "paper"
 }
 
-/** The status and navigation bars' icons, and the window and web view behind the page, for a Light or Dark theme. Main thread only. */
+/**
+ * The status and navigation bars' icons, and the window and web view behind the page, for a Light or Dark theme, on the
+ * ground kept (`chromeBackground`). Main thread only.
+ */
 internal fun paintChrome(activity: Activity, webView: WebView?, light: Boolean) {
     val win = activity.window
     val controller = WindowCompat.getInsetsController(win, win.decorView)
     controller.isAppearanceLightStatusBars = light
     controller.isAppearanceLightNavigationBars = light
-    val bg = ContextCompat.getColor(activity, if (light) R.color.pill_background_light else R.color.pill_background)
+    val bg = chromeBackground(activity, light)
+    win.setBackgroundDrawable(ColorDrawable(bg))
     win.decorView.setBackgroundColor(bg)
     webView?.setBackgroundColor(bg)
 }
@@ -1570,17 +1609,21 @@ class PillNativePlugin : Plugin() {
      * window and WebView behind the page. Resolves even with no activity, so the page's promise never hangs.
      * `followsSystem` pins nothing: the WebView's `prefers-color-scheme` keeps following the phone (DayNight), so a page
      * on System already sees the phone's own scheme. It is kept with the mode, so the next cold launch reads the phone's
-     * scheme for System rather than the one it had last time.
+     * scheme for System rather than the one it had last time. `ground`, and `inkGround` and `paperGround` for both modes
+     * (`#RRGGBB`): a palette's own, kept too; with none of them it is Pill Default again, and none is kept.
      */
     @PluginMethod
     fun setAppearance(call: PluginCall) {
         val mode = call.getString("mode")
         if (mode != "ink" && mode != "paper") return call.reject("mode must be ink or paper")
+        val (ink, paper) = appearanceGrounds(mode, call.getString("ground"), call.getString("inkGround"), call.getString("paperGround"))
         // Kept for the next cold launch (MainActivity paints it before the page loads), so a Light theme never opens
-        // on Dark bars for a moment.
+        // on Dark bars for a moment, and for every repaint. A null takes the key away.
         context.getSharedPreferences(APPEARANCE_PREFS, Context.MODE_PRIVATE).edit()
             .putString(APPEARANCE_MODE, mode)
             .putBoolean(APPEARANCE_FOLLOWS_SYSTEM, call.getBoolean("followsSystem", false) == true)
+            .putString(APPEARANCE_INK_GROUND, ink)
+            .putString(APPEARANCE_PAPER_GROUND, paper)
             .apply()
         bridge.executeOnMainThread {
             // Capacitor still answers with an activity that is going away; the page's promise resolves all the same.

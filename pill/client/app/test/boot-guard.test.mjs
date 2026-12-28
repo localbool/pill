@@ -254,6 +254,27 @@ test("the look kept is drawn before the app, but never on a hub known not to off
   assert.deepEqual(look({ "pill.appearance.boot": boot, "pill.appearance.off": "1", "pill.theme": "light" }), { "data-mode": "paper" });
 });
 
+/** The page's theme-color and the root's own color, as the guard leaves them on a page that opens with `content`. */
+function bar(kept, content = "#121311") {
+  const root = { setAttribute() {}, style: { setProperty() {} } };
+  const page = { meta: null };
+  page.meta = { name: "theme-color", content, first: true, getAttribute: () => content, replaceWith: (el) => void (page.meta = el) };
+  const store = new Map(Object.entries(kept));
+  const window = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false }) };
+  const document = { documentElement: root, head: { append() {} }, createElement: () => ({}), querySelector: (q) => (q === 'meta[name="theme-color"]' ? page.meta : null), getElementById: () => null, addEventListener() {} };
+  vm.runInNewContext(GUARD, { window, document, location: { search: "", href: ORIGIN }, localStorage: { getItem: (k) => store.get(k) ?? null }, URLSearchParams, URL, console });
+  return [page.meta.name, page.meta.content, page.meta.first === true, root.style.backgroundColor];
+}
+
+test("the bar over the page is the palette's ground before anything is painted: a new theme-color, and the root's own color", () => {
+  const boot = JSON.stringify({ v: 1, attrs: {}, vars: {}, look: { dark: { "--u-ground": "#1E1E2E" }, light: { "--u-ground": "#EFF1F5" } } });
+  assert.deepEqual(bar({}), ["theme-color", "#121311", true, "#121311"], "Pill Default: the element index.html has");
+  assert.deepEqual(bar({ "pill.theme": "light" }), ["theme-color", "#f4f4f1", false, "#f4f4f1"]);
+  assert.deepEqual(bar({ "pill.appearance.boot": boot }), ["theme-color", "#1E1E2E", false, "#1E1E2E"]);
+  assert.deepEqual(bar({ "pill.appearance.boot": boot, "pill.theme": "light" }), ["theme-color", "#EFF1F5", false, "#EFF1F5"]);
+  assert.deepEqual(bar({ "pill.appearance.boot": boot, "pill.appearance.off": "1" }), ["theme-color", "#121311", true, "#121311"]);
+});
+
 /** What the guard leaves the page's viewport at, on a browser of this `userAgent`; `writes` how often it wrote it. */
 function viewport(navigator, content = INDEX.match(/<meta name="viewport" content="([^"]*)"/)[1], runs = 1) {
   const meta = { content, writes: 0, getAttribute: (k) => (k === "content" ? meta.content : null), setAttribute: (k, v) => k === "content" && ((meta.content = v), meta.writes++) };

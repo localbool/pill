@@ -1,5 +1,6 @@
 import UIKit
 import Capacitor
+import Combine
 import ObjectiveC.runtime
 import PillCore
 import UserNotifications
@@ -10,7 +11,7 @@ import WebKit
 final class MainViewController: CAPBridgeViewController {
     /// The theme the chrome wears: from the bridge's load, the one the page gave on the last launch (see
     /// `savedAppearance`), then whatever `PillNative.setAppearance` gives.
-    private var appliedAppearance: (mode: String, followsSystem: Bool)?
+    private var appliedAppearance: ChromeAppearance?
     /// Holds the web view's document scroll at its top (kept here: the scroll view holds its delegate weakly).
     private var scrollLock: DocumentScrollLock?
     /// Hands a trackpad's pinch to the page (`pill:trackpad-pinch`): kept here, the recognizer holds its target weakly.
@@ -23,7 +24,7 @@ final class MainViewController: CAPBridgeViewController {
 
     override var preferredStatusBarStyle: UIStatusBarStyle {
         guard let state = appliedAppearance, !state.followsSystem else { return .default }
-        return state.mode == "paper" ? .darkContent : .lightContent
+        return state.isLight ? .darkContent : .lightContent
     }
 
     // MARK: Hardware keyboard shortcuts
@@ -144,8 +145,7 @@ final class MainViewController: CAPBridgeViewController {
         // it paints: no white flash, and status-bar icons that read on the ground. System stays unpinned, so a page on
         // System still reads the phone's own scheme when it loads.
         webView?.isOpaque = false
-        let saved = Self.savedAppearance()
-        paint(mode: saved.mode, followsSystem: saved.followsSystem)
+        paint(ChromeGround.saved())
 
         // Back is the app's own: a swipe in from the left edge (`shell/swipeBack.ts`) takes the app's one Back, which also
         // goes up from a screen opened with no history behind it. WebKit's back gesture only walks the history, and with
@@ -231,46 +231,70 @@ final class MainViewController: CAPBridgeViewController {
     /// The theme the chrome wears, again: a theme given before the view had a window reaches the window.
     private func repaint() {
         if let state = appliedAppearance {
-            paint(mode: state.mode, followsSystem: state.followsSystem)
+            paint(state)
         }
     }
 
     /// The app's own chrome follows the page's theme, now and from the next cold launch on. Main thread only.
-    func applyAppearance(mode: String, followsSystem: Bool) {
-        let state: [String: Any] = ["mode": mode, "followsSystem": followsSystem]
-        UserDefaults.standard.set(state, forKey: Self.appearanceKey)
-        paint(mode: mode, followsSystem: followsSystem)
-    }
-
-    private static let appearanceKey = "pill.appearance"
-    private static let ink = UIColor(red: 0x12 / 255, green: 0x13 / 255, blue: 0x11 / 255, alpha: 1)
-    private static let paper = UIColor(red: 0xF4 / 255, green: 0xF4 / 255, blue: 0xF1 / 255, alpha: 1)
-
-    /// The theme the page last gave, kept on this device; the page's own default (Dark) before it ever has.
-    private static func savedAppearance() -> (mode: String, followsSystem: Bool) {
-        let saved = UserDefaults.standard.dictionary(forKey: appearanceKey)
-        guard let mode = saved?["mode"] as? String, mode == "ink" || mode == "paper" else { return ("ink", false) }
-        return (mode, saved?["followsSystem"] as? Bool ?? false)
+    func applyAppearance(_ appearance: ChromeAppearance) {
+        UserDefaults.standard.set(appearance.saved, forKey: ChromeAppearance.key)
+        paint(appearance)
     }
 
     /// The interface style (and so the status bar, through the window) and the ground behind the web view. Explicit
     /// Light or Dark pins the style; System leaves it unspecified, so the web view keeps reading the phone's scheme,
-    /// and the ground follows the phone too.
-    private func paint(mode: String, followsSystem: Bool) {
-        appliedAppearance = (mode, followsSystem)
-        let isLight = mode == "paper"
-        let style: UIUserInterfaceStyle = followsSystem ? .unspecified : (isLight ? .light : .dark)
-        let bg = followsSystem
-            ? UIColor { $0.userInterfaceStyle == .light ? Self.paper : Self.ink }
-            : (isLight ? Self.paper : Self.ink)
+    /// and the ground follows the phone too. Every layer the ground may show through wears it: the window and its root
+    /// (SwiftUI's hosting controller) are seen past this view's edges while a window is resized or turned.
+    private func paint(_ appearance: ChromeAppearance) {
+        appliedAppearance = appearance
+        let style: UIUserInterfaceStyle = appearance.followsSystem ? .unspecified : (appearance.isLight ? .light : .dark)
+        let bg = ChromeGround.color(of: appearance)
         overrideUserInterfaceStyle = style
         view.window?.overrideUserInterfaceStyle = style
-        view.backgroundColor = bg
-        webView?.backgroundColor = bg
-        webView?.scrollView.backgroundColor = bg
+        let layers: [UIView?] = [view, view.window, view.window?.rootViewController?.view, webView, webView?.scrollView]
+        for layer in layers { layer?.backgroundColor = bg }
+        webView?.underPageBackgroundColor = bg
+        ChromeGround.shared.wear(appearance)
         // The window's root (SwiftUI's hosting controller) decides the status bar, not this child.
         setNeedsStatusBarAppearanceUpdate()
         view.window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+    }
+}
+
+/// The ground behind the web view, for SwiftUI too (`App.swift`): the page's own, from the theme kept on this device at
+/// launch, then as the page gives it (`MainViewController.paint`). Main thread only.
+final class ChromeGround: ObservableObject {
+    static let shared = ChromeGround()
+
+    @Published private var worn: ChromeAppearance = ChromeGround.saved()
+
+    var color: UIColor { ChromeGround.color(of: worn) }
+
+    /// Says nothing for the theme already worn: a repaint never draws the scene again.
+    func wear(_ next: ChromeAppearance) {
+        if next != worn { worn = next }
+    }
+
+    private static let ink = UIColor(red: 0x12 / 255, green: 0x13 / 255, blue: 0x11 / 255, alpha: 1)
+    private static let paper = UIColor(red: 0xF4 / 255, green: 0xF4 / 255, blue: 0xF1 / 255, alpha: 1)
+
+    /// The theme the page last gave, kept on this device; the page's own default (Dark) before it ever has.
+    static func saved() -> ChromeAppearance {
+        ChromeAppearance(saved: UserDefaults.standard.dictionary(forKey: ChromeAppearance.key))
+    }
+
+    /// The palette's ground, or Pill Default's; on System, the one of the scheme the view it is in wears.
+    static func color(of appearance: ChromeAppearance) -> UIColor {
+        let light = appearance.ground(light: true).map(UIColor.init(pill:)) ?? paper
+        let dark = appearance.ground(light: false).map(UIColor.init(pill:)) ?? ink
+        guard appearance.followsSystem else { return appearance.isLight ? light : dark }
+        return UIColor { $0.userInterfaceStyle == .light ? light : dark }
+    }
+}
+
+private extension UIColor {
+    convenience init(pill color: HexColor) {
+        self.init(red: CGFloat(color.red) / 255, green: CGFloat(color.green) / 255, blue: CGFloat(color.blue) / 255, alpha: 1)
     }
 }
 

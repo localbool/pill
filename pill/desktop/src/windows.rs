@@ -26,6 +26,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use tauri::window::Color;
 use tauri::{AppHandle, Emitter, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::i18n::{t, T};
@@ -111,6 +112,9 @@ pub struct OpenRequest {
     /// `dark`, `light`, or none (the system's).
     #[serde(default)]
     pub theme: Option<String>,
+    /// The page's ground (`#RRGGBB`), which its title bar is drawn in; none from an older page.
+    #[serde(default)]
+    pub ground: Option<String>,
 }
 
 /// A request checked: every value is one the window may take.
@@ -122,6 +126,7 @@ pub struct Checked {
     pub title: String,
     pub size: (f64, f64),
     pub theme: Option<tauri::Theme>,
+    pub ground: Option<Color>,
 }
 
 /// Checks everything the page sent: a refusal names what was wrong, never the value.
@@ -131,6 +136,7 @@ pub fn check(req: OpenRequest) -> Result<Checked, String> {
     }
     let hash = validate_hash(&req.hash).ok_or_else(|| "not a route this window can show".to_owned())?;
     let theme = parse_theme(req.theme.as_deref())?;
+    let ground = parse_ground(req.ground.as_deref())?;
     Ok(Checked {
         kind: req.kind,
         target_key: req.target_key,
@@ -138,6 +144,7 @@ pub fn check(req: OpenRequest) -> Result<Checked, String> {
         title: window_title(req.title.as_deref(), req.kind),
         size: clamp_size(req.width, req.height, req.kind),
         theme,
+        ground,
     })
 }
 
@@ -217,6 +224,25 @@ pub fn parse_theme(theme: Option<&str>) -> Result<Option<tauri::Theme>, String> 
         Some("light") => Ok(Some(tauri::Theme::Light)),
         Some(_) => Err("not a theme".to_owned()),
     }
+}
+
+/// The page's ground, `#RRGGBB` exactly, or none said.
+pub fn parse_ground(ground: Option<&str>) -> Result<Option<Color>, String> {
+    let Some(said) = ground else { return Ok(None) };
+    let hex = said.strip_prefix('#').filter(|hex| hex.len() == 6 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
+    let rgb = hex.and_then(|hex| u32::from_str_radix(hex, 16).ok()).ok_or_else(|| "not a color".to_owned())?;
+    let [_, r, g, b] = rgb.to_be_bytes();
+    Ok(Some(Color(r, g, b, 255)))
+}
+
+/// How the windows' own title bars are drawn, as the page last said: a window
+/// made from now on is drawn so from its first frame, `main` opened again too.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Chrome {
+    /// Dark, Light, or the system's.
+    pub theme: Option<tauri::Theme>,
+    /// The page's ground; none, the system's own title bar.
+    pub ground: Option<Color>,
 }
 
 /// A work area in logical pixels: its left, top, width and height.
@@ -337,18 +363,69 @@ impl Popouts {
 #[derive(Default)]
 pub struct PopoutState {
     popouts: Mutex<Popouts>,
+    chrome: Mutex<Chrome>,
     reopen: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl PopoutState {
     pub fn new(app: &AppHandle) -> PopoutState {
         let handle = app.clone();
-        PopoutState { popouts: Mutex::default(), reopen: Some(Box::new(move || reopen_main(&handle))) }
+        PopoutState { popouts: Mutex::default(), chrome: Mutex::default(), reopen: Some(Box::new(move || reopen_main(&handle))) }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Popouts> {
         self.popouts.lock().unwrap_or_else(|e| e.into_inner())
     }
+
+    fn keep_chrome(&self, chrome: Chrome) {
+        *self.chrome.lock().unwrap_or_else(|e| e.into_inner()) = chrome;
+    }
+
+    /// What the page last said of the title bars; the system's own before it has.
+    pub fn chrome(&self) -> Chrome {
+        *self.chrome.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// What the page last said of the title bars, for a window made now.
+pub fn chrome<R: Runtime>(app: &AppHandle<R>) -> Chrome {
+    app.try_state::<PopoutState>().map(|state| state.chrome()).unwrap_or_default()
+}
+
+/// Has a new window's title bar drawn in the window's own color (`dress`),
+/// under the system's title and buttons. macOS alone asks for it as the window
+/// is made: `Transparent` keeps the page below the title bar, where making the
+/// default one see-through would show the page's top under it.
+pub fn plain_title_bar<R: Runtime, M: Manager<R>>(builder: WebviewWindowBuilder<'_, R, M>) -> WebviewWindowBuilder<'_, R, M> {
+    #[cfg(target_os = "macos")]
+    let builder = builder.title_bar_style(tauri::TitleBarStyle::Transparent);
+    builder
+}
+
+/// Draws `window`'s title bar in the page's ground, or as the system does with
+/// none. The window's color alone, never the web view's: the page paints its own.
+/// Linux leaves the title bar to the desktop's theme.
+pub fn dress<R: Runtime>(window: &WebviewWindow<R>, ground: Option<Color>) {
+    let webview: &tauri::Webview<R> = window.as_ref();
+    let _ = webview.window().set_background_color(ground);
+    #[cfg(windows)]
+    caption(window, ground);
+}
+
+/// Windows 11's title bar color; Windows 10 knows no such thing and refuses it, and its title bar stays the system's.
+#[cfg(windows)]
+fn caption<R: Runtime>(window: &WebviewWindow<R>, ground: Option<Color>) {
+    use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT};
+    let Ok(hwnd) = window.hwnd() else { return };
+    let color: u32 = ground.map_or(DWMWA_COLOR_DEFAULT, colorref);
+    // SAFETY: the window's own handle, and a COLORREF read during the call alone, its size said.
+    let _ = unsafe { DwmSetWindowAttribute(hwnd.0, DWMWA_CAPTION_COLOR as u32, std::ptr::from_ref(&color).cast(), std::mem::size_of::<u32>() as u32) };
+}
+
+/// A color as Win32 takes it (`COLORREF`): `0x00BBGGRR`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn colorref(Color(r, g, b, _): Color) -> u32 {
+    u32::from_be_bytes([0, b, g, r])
 }
 
 /// What a window is told on `NAVIGATE_EVENT`.
@@ -459,10 +536,11 @@ pub async fn pill_window_open(window: WebviewWindow, app: AppHandle, req: OpenRe
     if let Some((x, y)) = at {
         builder = builder.position(x, y);
     }
-    let builder = crate::attach_navigation(builder, port);
+    let builder = crate::attach_navigation(plain_title_bar(builder), port);
     let builder = crate::permissions::attach(builder, port);
     match crate::downloads::attach(builder, port).build() {
         Ok(popout) => {
+            dress(&popout, req.ground.or(chrome(&app).ground));
             app.state::<PopoutState>().lock().built(&label);
             crate::downloads::hold(&popout, Some(port));
             watch(&popout);
@@ -531,14 +609,18 @@ pub fn pill_window_close(window: WebviewWindow, app: AppHandle) -> Result<(), St
     window.close().map_err(|_| "the window did not close".to_owned())
 }
 
-/// Sets `main`'s and every pop-out's own theme (`dark`, `light`, or the system's).
+/// Sets `main`'s and every pop-out's own theme (`dark`, `light`, or the
+/// system's) and the ground its title bar is drawn in (`#RRGGBB`; none from an
+/// older page, the system's), and keeps both for a window made later.
 #[tauri::command]
-pub fn pill_window_set_theme(window: WebviewWindow, app: AppHandle, theme: Option<String>) -> Result<(), String> {
+pub fn pill_window_set_theme(window: WebviewWindow, app: AppHandle, theme: Option<String>, ground: Option<String>) -> Result<(), String> {
     checked_caller(&window, &app)?;
-    let theme = parse_theme(theme.as_deref())?;
+    let chrome = Chrome { theme: parse_theme(theme.as_deref())?, ground: parse_ground(ground.as_deref())? };
+    app.state::<PopoutState>().keep_chrome(chrome);
     for (label, open) in app.webview_windows() {
         if is_allowed_window(&label) {
-            let _ = open.set_theme(theme);
+            let _ = open.set_theme(chrome.theme);
+            dress(&open, chrome.ground);
         }
     }
     Ok(())
@@ -711,7 +793,7 @@ mod tests {
     use super::*;
 
     fn req(kind: PopoutKind, key: &str, hash: &str) -> OpenRequest {
-        OpenRequest { kind, target_key: key.to_owned(), hash: hash.to_owned(), title: None, width: None, height: None, theme: None }
+        OpenRequest { kind, target_key: key.to_owned(), hash: hash.to_owned(), title: None, width: None, height: None, theme: None, ground: None }
     }
 
     fn checked(key: &str, hash: &str) -> Checked {
@@ -852,6 +934,40 @@ mod tests {
         assert_eq!(parse_theme(Some("dark")), Ok(Some(tauri::Theme::Dark)));
         assert_eq!(parse_theme(Some("light")), Ok(Some(tauri::Theme::Light)));
         assert!(parse_theme(Some("Dark")).is_err());
+    }
+
+    #[test]
+    fn a_ground_is_six_hex_digits_and_nothing_else() {
+        assert_eq!(parse_ground(None), Ok(None));
+        assert_eq!(parse_ground(Some("#1E1E2E")), Ok(Some(Color(0x1E, 0x1E, 0x2E, 255))));
+        assert_eq!(parse_ground(Some("#eff1f5")), Ok(Some(Color(0xEF, 0xF1, 0xF5, 255))));
+        for bad in ["", "#", "1E1E2E", "#1E1E2", "#1E1E2E0", "#1E1E2EFF", "#1E1E2G", "#+1E1E2", " #1E1E2E", "#1E1E2E ", "red", "rgb(1 2 3)", "#ééé"] {
+            assert_eq!(parse_ground(Some(bad)), Err("not a color".to_owned()), "{bad}");
+        }
+        // Read from what the page sends, and refused with it.
+        let open = |ground: serde_json::Value| check(serde_json::from_value(serde_json::json!({ "kind": "ask", "targetKey": "ask:a", "hash": "#/inbox/a", "ground": ground })).unwrap());
+        assert_eq!(open(serde_json::json!("#1E1E2E")).unwrap().ground, Some(Color(0x1E, 0x1E, 0x2E, 255)));
+        assert_eq!(open(serde_json::Value::Null).unwrap().ground, None);
+        assert!(open(serde_json::json!("url(x)")).is_err());
+        assert_eq!(colorref(Color(0x1E, 0x2F, 0x3D, 255)), 0x003D_2F1E);
+    }
+
+    #[test]
+    fn the_last_theme_and_ground_are_kept_for_the_next_window() {
+        let state = PopoutState::default();
+        assert_eq!(state.chrome(), Chrome::default(), "the system's before the page has said");
+        let said = Chrome { theme: Some(tauri::Theme::Dark), ground: Some(Color(0x1E, 0x1E, 0x2E, 255)) };
+        state.keep_chrome(said);
+        assert_eq!(state.chrome(), said);
+        // The system's theme, and an older page that says no ground: neither is left over from before.
+        state.keep_chrome(Chrome::default());
+        assert_eq!(state.chrome(), Chrome::default());
+        // Every window on the hub's page is made with that title bar and dressed as it is made.
+        for (name, src) in [("main.rs", include_str!("main.rs")), ("windows.rs", include_str!("windows.rs"))] {
+            let code = &src[..src.find("#[cfg(test)]\nmod tests {").unwrap()];
+            assert_eq!(code.matches("plain_title_bar(builder)").count(), 1, "{name}");
+            assert!(code.contains(if name == "main.rs" { "windows::dress(&window, chrome.ground)" } else { "dress(&popout, req.ground.or(chrome(&app).ground))" }), "{name}");
+        }
     }
 
     #[test]

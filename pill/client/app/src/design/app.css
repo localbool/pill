@@ -1,7 +1,7 @@
 /* The app's own, around the boards' rules: the boards draw each screen in a
    frame on a page; here a screen is the whole window. Nothing here restyles
    a part: sizes, tones and type all come from the boards. */
-html,body{margin:0;height:100%;background:#121311;color-scheme:dark}
+html,body{margin:0;height:100%;background:var(--u-ground,#121311);color-scheme:dark}
 /* An app's window, not a page: the document never scrolls, never rubber-bands and never zooms (a double tap, a pinch).
    Only the regions meant to scroll do, each keeping its scroll to itself. `--app-h` is the visible height
    (shell/viewport.ts): above the keyboard when it is up, never the taller 100dvh Safari then scrolls the page for. */
@@ -19,7 +19,7 @@ body{overflow:clip}
    the page may scale, and index.html's viewport says `maximum-scale=1` (shell/viewport.ts puts it back for a field typed
    in while a file is open and may be pinched). A floor here grew a 13px cell's words as it opened, on an iPad with a
    trackpad too. What grows under a finger is what it presses, never the words (unified.css). */
-html[data-mode=paper],html[data-mode=paper] body{background:#F4F4F1;color-scheme:light}
+html[data-mode=paper],html[data-mode=paper] body{background:var(--u-ground,#F4F4F1);color-scheme:light}
 .scr[data-mode=ink]{color-scheme:dark}
 .scr[data-mode=paper]{color-scheme:light}
 /* Light's raised controls: the boards set Paper's `--control` to the ground itself, so a control raised by it vanished

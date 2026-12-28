@@ -57,7 +57,7 @@ function syncNative(m: Mode) {
   if (!isConnectOnly()) return;
   const follows = followsSystem();
   void getPlatform()
-    .appearance?.setMode(m, follows, ...(grounds ? [grounds[m]] : []))
+    .appearance?.setMode(m, follows, ...(grounds ? ([grounds[m], grounds] as const) : []))
     .then(() => {
       // iOS unpinning its style may change the device's scheme with no `change`: a picker's System reads it either way.
       syncDeviceMode();
@@ -70,8 +70,26 @@ function syncNative(m: Mode) {
 /** The browser's chrome over the page (a PWA's title bar, a phone browser's address bar): the page's own ground. */
 export const THEME_COLOR: Readonly<Record<Mode, string>> = { ink: "#121311", paper: "#f4f4f1" };
 
+/**
+ * The grounds the page was last drawn on, from the snapshot `public/boot-guard.js` paints by (`appearance/apply.ts`), or
+ * null for Pill Default's. This module runs before the choices are read (`startAppearance`): without them the app's own
+ * chrome would be told Pill Default's ground first at every start, and flash it.
+ */
+function keptGrounds(): Readonly<Record<Mode, string>> | null {
+  try {
+    const text = localStorage.getItem("pill.appearance.off") === null ? localStorage.getItem("pill.appearance.boot") : null;
+    const boot = text ? JSON.parse(text) : null;
+    if (boot?.v !== 1) return null;
+    const [ink, paper] = [boot.look?.dark?.["--u-ground"], boot.look?.light?.["--u-ground"]];
+    return isGround(ink) && isGround(paper) ? { ink, paper } : null;
+  } catch {
+    return null;
+  }
+}
+const isGround = (v: unknown): v is string => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
+
 /** A palette's grounds where one is chosen over Pill Default (`appearance/store.ts`); null, the two above. */
-let grounds: Readonly<Record<Mode, string>> | null = null;
+let grounds: Readonly<Record<Mode, string>> | null = keptGrounds();
 /** The page's ground in `m`: what the chrome around it is drawn in. */
 export const groundOf = (m: Mode): string => (grounds ?? THEME_COLOR)[m];
 
@@ -81,24 +99,38 @@ export function setGrounds(next: Readonly<Record<Mode, string>> | null): void {
   grounds = next;
   syncThemeColor(shown);
   syncNative(shown);
+  syncDesktop();
 }
+
+/** The desktop app's windows (the main one and every pop-out): their title bars take the theme chosen, on the page's ground. */
+const syncDesktop = (): void => syncDesktopWindowTheme(chosen, groundOf(shown));
 
 /** Called before the page takes on another mode: `main.tsx` has every transition held for that frame. */
 let beforeMode: () => void = () => {};
 export const onBeforeMode = (f: () => void): void => void (beforeMode = f);
 
-/** Sets the page's `theme-color` to the mode's ground, everywhere (index.html ships Dark's, the mode until one is chosen). */
+/**
+ * Sets the page's `theme-color` to the mode's ground (index.html ships Dark's, the mode until one is chosen), and paints
+ * the root and the body in it. Safari on iOS and iPadOS draws a home-screen app's status bar from these, and misses a
+ * `content` changed in place and a color that moved only behind a custom property: the element is a new one each time
+ * the ground changes, and the two backgrounds are said outright.
+ */
 export function syncThemeColor(m: Mode, doc: Document = document): void {
   if (typeof doc.querySelectorAll !== "function") return;
-  const metas = [...doc.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')];
-  if (!metas.length && doc.head) {
-    const meta = doc.createElement("meta");
-    meta.name = "theme-color";
-    doc.head.append(meta);
-    metas.push(meta);
-  }
   const ground = groundOf(m);
-  for (const meta of metas) if (meta.content !== ground) meta.content = ground;
+  const metas = [...doc.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')];
+  if (metas.length !== 1 || metas[0]!.content !== ground) {
+    // A page that takes no element out (a unit test's stand-in) has each one's words changed instead.
+    const removable = metas.every((meta) => typeof meta.remove === "function");
+    if (doc.head && removable) {
+      const meta = doc.createElement("meta");
+      meta.name = "theme-color";
+      meta.content = ground;
+      for (const old of metas) old.remove();
+      doc.head.append(meta);
+    } else for (const meta of metas) meta.content = ground;
+  }
+  for (const el of [doc.documentElement, doc.body]) if (el?.style) el.style.backgroundColor = ground;
 }
 
 function apply(m: Mode) {
@@ -109,6 +141,7 @@ function apply(m: Mode) {
   document.documentElement.dataset.mode = m;
   syncThemeColor(m);
   syncNative(m);
+  syncDesktop();
 }
 
 /** The theme taken on in this page: from a choice made here, or in another window of the app (`storage`). */
@@ -126,8 +159,6 @@ export function setTheme(t: Theme): void {
     // Private mode: it holds for this page only.
   }
   take(t);
-  // The desktop app's windows (the main one and every pop-out) take it in their own title bars too.
-  syncDesktopWindowTheme(t);
 }
 
 // Another window of the app (a pop-out, another tab) chose a theme: this one follows at once. `storage` is told only to
@@ -148,4 +179,4 @@ light.addEventListener("change", () => {
 document.documentElement.dataset.mode = shown;
 syncThemeColor(shown);
 syncNative(shown);
-syncDesktopWindowTheme(chosen);
+syncDesktop();

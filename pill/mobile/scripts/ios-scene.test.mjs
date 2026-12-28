@@ -54,3 +54,15 @@ test("the app's delegate hands every scene to SceneDelegate, so its controls sty
   assert.match(app, /\.delegateClass\s*=\s*SceneDelegate\.self/, "with SceneDelegate as its delegate");
   assert.match(code("App.swift"), /\.onOpenURL\b/, "SwiftUI still delivers URLs");
 });
+
+test("behind the web view SwiftUI wears the page's ground, kept from the last launch, never the launch screen's", () => {
+  const app = readFileSync(join(APP, "App.swift"), "utf8").replace(/\/\/[^\n]*/g, "");
+  assert.doesNotMatch(app, /LaunchBackground/, "Pill Default's Dark, past the page's edges on any other palette");
+  assert.match(app, /@ObservedObject\s+private\s+var\s+ground\s*=\s*ChromeGround\.shared/);
+  assert.match(app, /\.background\(Color\(uiColor: ground\.color\)\)/);
+  const view = code("MainViewController.swift");
+  const paint = view.slice(view.indexOf("private func paint(_ appearance: ChromeAppearance)"));
+  for (const layer of ["view,", "view.window,", "view.window?.rootViewController?.view,", "webView,", "webView?.scrollView]"]) assert.ok(paint.slice(0, paint.indexOf("\n    }")).includes(layer), layer);
+  assert.match(paint, /webView\?\.underPageBackgroundColor = bg/);
+  assert.match(paint, /ChromeGround\.shared\.wear\(appearance\)/);
+});

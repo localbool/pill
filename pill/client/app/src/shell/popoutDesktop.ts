@@ -5,10 +5,10 @@ export type PopoutKind = "deliverable" | "ask" | "thread";
 
 /** The desktop shell's window methods; each optional, so an older shell (or none) offers none. */
 export interface DesktopWindows {
-  openWindow?(req: { kind: PopoutKind; targetKey: string; hash: string; title?: string; width?: number; height?: number; theme?: string | null }): Promise<unknown>;
+  openWindow?(req: { kind: PopoutKind; targetKey: string; hash: string; title?: string; width?: number; height?: number; theme?: string | null; ground?: string | null }): Promise<unknown>;
   focusMainWindow?(hash?: string | null): Promise<unknown>;
   closeWindow?(): Promise<unknown>;
-  setWindowTheme?(theme: string | null): Promise<unknown>;
+  setWindowTheme?(theme: string | null, ground?: string | null): Promise<unknown>;
   listWindows?(): Promise<unknown>;
   onWindowNavigate?(cb: (hash: string) => void): () => unknown;
 }
@@ -22,11 +22,22 @@ export const desktopOf = (g: unknown): DesktopWindows | null => {
 /** The theme a window's own title bar takes: Dark, Light, or the system's (null). */
 export const shellTheme = (t: string): "dark" | "light" | null => (t === "dark" || t === "light" ? t : null);
 
-/** The shell's windows follow the theme chosen here (`theme.ts`): their title bars, in every window at once. */
-export function syncDesktopWindowTheme(theme: string, d: DesktopWindows | null = desktopOf(globalThis)): void {
+/** The page's ground as the shell takes it, for the title bar over it: `#RRGGBB`, or null (the system's own). */
+export const shellGround = (g: string | null | undefined): string | null => (typeof g === "string" && /^#[0-9a-f]{6}$/i.test(g) ? g : null);
+
+let onShow: string | null = null;
+/** The page's ground as `theme.ts` last gave it, for a window opened now (this module and `popout.ts` reach no theme). */
+export const groundOnShow = (): string | null => onShow;
+
+/**
+ * The shell's windows follow the theme chosen here (`theme.ts`): their title bars, in every window at once, on the
+ * page's `ground`. A shell from before the ground takes the theme alone.
+ */
+export function syncDesktopWindowTheme(theme: string, ground: string | null = null, d: DesktopWindows | null = desktopOf(globalThis)): void {
+  onShow = shellGround(ground);
   if (!d?.setWindowTheme) return;
   try {
-    void Promise.resolve(d.setWindowTheme(shellTheme(theme))).catch(() => undefined);
+    void Promise.resolve(d.setWindowTheme(shellTheme(theme), onShow)).catch(() => undefined);
   } catch {
     // An older shell, or one with no windows of its own: its title bars follow the system.
   }

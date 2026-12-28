@@ -298,13 +298,16 @@ const BRIDGE: &str = r##"  var tauri = function () {
     for (var i = 0; i < paths.length && i < 16; i++) out.push(String(paths[i]));
     return out;
   };
-  var WINDOW_FIELDS = ["kind", "targetKey", "hash", "title", "width", "height", "theme"];
+  var WINDOW_FIELDS = ["kind", "targetKey", "hash", "title", "width", "height", "theme", "ground"];
+  // The page's own ground, for the title bar over it: `#RRGGBB` or nothing.
+  var windowGround = function (g) { return typeof g === "string" && /^#[0-9A-Fa-f]{6}$/.test(g) ? g : null; };
   var windowReq = function (req) {
     var out = {};
     if (!req || typeof req !== "object") return out;
     for (var i = 0; i < WINDOW_FIELDS.length; i++) {
       if (req[WINDOW_FIELDS[i]] !== undefined && req[WINDOW_FIELDS[i]] !== null) out[WINDOW_FIELDS[i]] = req[WINDOW_FIELDS[i]];
     }
+    if (windowGround(out.ground) === null) delete out.ground;
     return out;
   };
   var CAPTURE_FIELDS = ["host", "port", "path", "state", "ttl_ms"];
@@ -454,7 +457,7 @@ const BRIDGE: &str = r##"  var tauri = function () {
     openWindow: function (req) { return call("pill_window_open", { req: windowReq(req) }); },
     focusMainWindow: function (hash) { return call("pill_window_focus_main", { hash: typeof hash === "string" && hash ? hash : null }); },
     closeWindow: function () { return call("pill_window_close"); },
-    setWindowTheme: function (theme) { return call("pill_window_set_theme", { theme: windowTheme(theme) }); },
+    setWindowTheme: function (theme, ground) { return call("pill_window_set_theme", { theme: windowTheme(theme), ground: windowGround(ground) }); },
     listWindows: function () { return call("pill_window_list"); },
     onWindowNavigate: function (cb) {
       if (typeof cb !== "function") return noop;
@@ -690,7 +693,7 @@ mod tests {
             assert!(s.contains(&format!("call(\"{command}\"")), "{command}");
         }
         assert!(s.contains(&format!("listen(\"{}\", function (p)", crate::windows::NAVIGATE_EVENT)));
-        assert!(s.contains(r#"var WINDOW_FIELDS = ["kind", "targetKey", "hash", "title", "width", "height", "theme"];"#));
+        assert!(s.contains(r#"var WINDOW_FIELDS = ["kind", "targetKey", "hash", "title", "width", "height", "theme", "ground"];"#));
         // The sign-in catcher's commands and its event.
         for command in crate::oauth_capture::COMMANDS {
             assert_eq!(BRIDGE.matches(&format!("call(\"{command}\"")).count(), 1, "{command}");
@@ -1188,7 +1191,17 @@ const resolvesTo = async (w, want, what) => {
   await dw.setWindowTheme("neon");
   check(last().cmd === "pill_window_set_theme" && last().args.theme === null, "an unknown theme is the system's");
   await dw.setWindowTheme("light");
-  check(last().args.theme === "light", "light");
+  check(last().args.theme === "light" && last().args.ground === null, "light, and no ground from an older page");
+  await dw.setWindowTheme("dark", "#1E1E2E");
+  check(JSON.stringify(last().args) === JSON.stringify({ theme: "dark", ground: "#1E1E2E" }), "the page's ground");
+  for (const bad of ["#1E1E2", "1E1E2E", "#1E1E2E ", "#1E1E2EFF", "#GGGGGG", "red", "", 0x1e1e2e, {}, ["#1E1E2E"], null]) {
+    await dw.setWindowTheme("dark", bad);
+    check(last().args.theme === "dark" && last().args.ground === null, "no ground: " + JSON.stringify(bad));
+    await dw.openWindow({ kind: "ask", ground: bad });
+    check(JSON.stringify(last().args) === JSON.stringify({ req: { kind: "ask" } }), "a window opened with no ground: " + JSON.stringify(bad));
+  }
+  await dw.openWindow({ kind: "ask", ground: "#eff1f5" });
+  check(JSON.stringify(last().args) === JSON.stringify({ req: { kind: "ask", ground: "#eff1f5" } }), "a window opened on the page's ground");
   await dw.focusMainWindow("");
   check(last().cmd === "pill_window_focus_main" && last().args.hash === null, "focusMainWindow with no route");
   await dw.focusMainWindow("#/t/x");

@@ -770,6 +770,8 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
         }
     });
     let (size, smallest) = window_bounds::opening(window_bounds::Screen::first(app), window_bounds::MAIN);
+    // Opened again while Pill runs: its title bar as the page last had it, before the page has loaded.
+    let chrome = windows::chrome(app);
     let builder = WebviewWindowBuilder::new(app, notify::MAIN, WebviewUrl::External(url))
         .title("Pill")
         .inner_size(size.0, size.1)
@@ -779,6 +781,7 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
         .disable_drag_drop_handler()
         // Shown once it is fitted to its monitor.
         .visible(place.is_none() && !window_bounds::MEASURED)
+        .theme(chrome.theme)
         .initialization_script(script::init_script_main(&page, here_machine, in_appimage))
         .on_page_load(|window, load| {
             if matches!(load.event(), tauri::webview::PageLoadEvent::Finished) {
@@ -786,10 +789,11 @@ fn show_app(app: &AppHandle, place: Option<Placed>) {
             }
             oauth_capture::on_page_load(window.app_handle(), load.event())
         });
-    let builder = attach_navigation(builder, port);
+    let builder = attach_navigation(windows::plain_title_bar(builder), port);
     let builder = permissions::attach(builder, port);
     match downloads::attach(builder, port).build() {
         Ok(window) => {
+            windows::dress(&window, chrome.ground);
             downloads::hold(&window, Some(port));
             if let Some(place) = place {
                 place.put(&window);

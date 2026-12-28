@@ -30,7 +30,7 @@ function shell(answer = () => Promise.resolve({ label: "pop-1", reused: false })
     calls,
     openWindow: (req) => (calls.push(["openWindow", req]), answer(req)),
     focusMainWindow: (hash) => (calls.push(["focusMainWindow", hash]), Promise.resolve()),
-    setWindowTheme: (t) => (calls.push(["setWindowTheme", t]), Promise.resolve()),
+    setWindowTheme: (...said) => (calls.push(["setWindowTheme", ...said]), Promise.resolve()),
     onWindowNavigate: (cb) => {
       calls.push(["onWindowNavigate"]);
       d.tell = cb;
@@ -123,7 +123,13 @@ test("openInNewWindow on the desktop: the shell is asked with the target and the
   const d = shell();
   const t = P.askPopoutTarget("ask_1", "prj_1", "Approve");
   assert.equal(await P.openInNewWindow(t, env({ kind: "desktop", desktop: d })), true);
-  assert.deepEqual(d.calls, [["openWindow", { kind: "ask", targetKey: "ask:ask_1", hash: "#/p/prj_1/inbox/ask_1", title: "Approve", theme: "dark" }]]);
+  assert.deepEqual(d.calls, [["openWindow", { kind: "ask", targetKey: "ask:ask_1", hash: "#/p/prj_1/inbox/ask_1", title: "Approve", theme: "dark", ground: null }]]);
+  // On the ground the page shows, as theme.ts last said it.
+  D.syncDesktopWindowTheme("dark", "#1E1E2E", null);
+  d.calls.length = 0;
+  await P.openInNewWindow(t, env({ kind: "desktop", desktop: d }));
+  assert.equal(d.calls[0][1].ground, "#1E1E2E");
+  D.syncDesktopWindowTheme("dark", null, null);
 });
 
 test("openInNewWindow: a refusal is said in one line (the cap in its own words), never thrown", async () => {
@@ -197,13 +203,16 @@ test("usePopoutNavigation: a route the shell tells goes through `go`; anything e
   assert.equal(typeof P.usePopoutNavigation(() => {}, {}), "function");
 });
 
-test("syncDesktopWindowTheme: Dark and Light by name, the system's otherwise; never a throw", () => {
+test("syncDesktopWindowTheme: Dark and Light by name, the system's otherwise, on the page's ground; never a throw", () => {
   const d = shell();
-  for (const t of ["dark", "light", "system", "neon"]) D.syncDesktopWindowTheme(t, d);
-  assert.deepEqual(d.calls, [["setWindowTheme", "dark"], ["setWindowTheme", "light"], ["setWindowTheme", null], ["setWindowTheme", null]]);
-  D.syncDesktopWindowTheme("dark", null);
-  D.syncDesktopWindowTheme("dark", { setWindowTheme: () => { throw new Error("old"); } });
-  D.syncDesktopWindowTheme("dark", { setWindowTheme: () => Promise.reject(new Error("refused")) });
+  for (const t of ["dark", "light", "system", "neon"]) D.syncDesktopWindowTheme(t, "#1E1E2E", d);
+  assert.deepEqual(d.calls, [["setWindowTheme", "dark", "#1E1E2E"], ["setWindowTheme", "light", "#1E1E2E"], ["setWindowTheme", null, "#1E1E2E"], ["setWindowTheme", null, "#1E1E2E"]]);
+  d.calls.length = 0;
+  for (const g of [undefined, null, "", "#FFF", "1E1E2E", "#1E1E2E00", "red", "#eff1f5"]) D.syncDesktopWindowTheme("dark", g, d);
+  assert.deepEqual(d.calls.map((c) => c[2]), [null, null, null, null, null, null, null, "#eff1f5"], "a ground is #RRGGBB or none");
+  D.syncDesktopWindowTheme("dark", "#1E1E2E", null);
+  D.syncDesktopWindowTheme("dark", null, { setWindowTheme: () => { throw new Error("old"); } });
+  D.syncDesktopWindowTheme("dark", null, { setWindowTheme: () => Promise.reject(new Error("refused")) });
   assert.equal(P.syncDesktopWindowTheme, D.syncDesktopWindowTheme, "popout.ts gives the same one");
 });
 
@@ -211,9 +220,9 @@ test("theme.ts follows another window's choice (`storage`) and keeps the shell's
   const src = readFileSync(new URL("../theme.ts", import.meta.url), "utf8");
   assert.match(src, /import \{ syncDesktopWindowTheme \} from "\.\/shell\/popoutDesktop";/);
   assert.match(src, /window\.addEventListener\("storage", \(e\) => \{\n\s+if \(e\.key !== KEY \|\| e\.storageArea !== localStorage\) return;/);
-  // Set here: this page, then every window's title bar; at boot: the choice held.
-  assert.match(src, /take\(t\);\n\s+\/\/ [^\n]*\n\s+syncDesktopWindowTheme\(t\);/);
-  assert.match(src, /syncNative\(shown\);\nsyncDesktopWindowTheme\(chosen\);/);
+  // Every window's title bar with the page: a mode taken on (chosen here, or the device's turned), a palette, and at boot.
+  assert.match(src, /const syncDesktop = \(\): void => syncDesktopWindowTheme\(chosen, groundOf\(shown\)\);/);
+  assert.equal(src.match(/syncNative\((?:shown|m)\);\n\s*syncDesktop\(\);/g)?.length, 3);
   // The module theme.ts reads at boot imports nothing: no router, sync or toast before the page is up.
   assert.doesNotMatch(readFileSync(new URL("./popoutDesktop.ts", import.meta.url), "utf8"), /^import /m);
 });

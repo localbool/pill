@@ -138,15 +138,19 @@ test("UX-42 P2-1: diffs' shadow roots take their own bars back (scrollbar-color 
 // ------------------------------------------------------------------ UX-10
 
 /** A page enough for theme.ts: its root, its head's metas, the address, the device's scheme and storage. */
-function page({ search = "", stored = null, metas = ["#000000"] } = {}) {
+function page({ search = "", stored = null, metas = ["#000000"], real = false, kept = {} } = {}) {
   const head = { metas: metas.map((c) => ({ name: "theme-color", content: c })), append(m) { this.metas.push(m); } };
+  // A real page's: an element that can be taken out, a root and a body with a style.
+  const removable = (m) => (real ? Object.assign(m, { remove: () => void head.metas.splice(head.metas.indexOf(m), 1) }) : m);
+  head.metas.forEach(removable);
   const doc = {
-    documentElement: { dataset: {} },
+    documentElement: { dataset: {}, ...(real ? { style: {} } : {}) },
+    ...(real ? { body: { style: {} } } : {}),
     head,
     querySelectorAll: (sel) => (sel === 'meta[name="theme-color"]' ? head.metas.filter((m) => m.name === "theme-color") : []),
-    createElement: () => ({ name: "", content: "" }),
+    createElement: () => removable({ name: "", content: "" }),
   };
-  const store = new Map(stored ? [["pill.theme", stored]] : []);
+  const store = new Map([...(stored ? [["pill.theme", stored]] : []), ...Object.entries(kept)]);
   Object.assign(globalThis, {
     document: doc,
     location: { search },
@@ -180,6 +184,92 @@ test("UX-10 syncThemeColor: every theme-color meta, one made where the page has 
   T.syncThemeColor("paper", none);
   assert.equal(none.head.metas.length, 1);
   assert.deepEqual([none.head.metas[0].name, none.head.metas[0].content], ["theme-color", "#f4f4f1"]);
+});
+
+const DUSK = { ink: "#1E1E2E", paper: "#EFF1F5" };
+/** A page's snapshot of a palette, as `appearance/apply.ts` keeps it for `boot-guard.js`. */
+const snapshot = (dark, light) => ({ "pill.appearance.boot": JSON.stringify({ v: 1, attrs: {}, vars: {}, look: { dark: { "--u-ground": dark }, light: { "--u-ground": light } } }) });
+
+test("top bar: a ground that changes is a new theme-color element, and the root and the body are painted in it", async () => {
+  const doc = page({ real: true, metas: ["#121311"] });
+  const T = await load("theme", PLATFORM);
+  const [first] = doc.head.metas;
+  const painted = () => [doc.head.metas.map((m) => [m.name, m.content]), doc.documentElement.style.backgroundColor, doc.body.style.backgroundColor];
+  const all = (c) => [[["theme-color", c]], c, c];
+  assert.deepEqual(painted(), all("#121311"));
+  assert.equal(doc.head.metas[0], first, "the ground it already has: the element stays");
+  T.setGrounds(DUSK);
+  assert.deepEqual(painted(), all("#1E1E2E"));
+  assert.notEqual(doc.head.metas[0], first, "Safari misses a content changed in place");
+  const dusk = doc.head.metas[0];
+  T.setGrounds({ ...DUSK });
+  T.setTheme("dark");
+  assert.equal(doc.head.metas[0], dusk, "nothing changed: nothing replaced");
+  T.setTheme("light");
+  assert.deepEqual(painted(), all("#EFF1F5"));
+  T.setGrounds(null);
+  assert.deepEqual(painted(), all("#f4f4f1"), "Pill Default again");
+  // Two of them become one.
+  const two = page({ real: true, metas: ["#f4f4f1", "#f4f4f1"] });
+  T.syncThemeColor("paper", two);
+  assert.deepEqual(two.head.metas.map((m) => m.content), ["#f4f4f1"]);
+});
+
+test("top bar: the palette kept is the ground from the first word said, to the phone's app and the desktop's windows", async () => {
+  const said = [];
+  globalThis.__plat = { appearance: { setMode: async (...a) => void said.push(["native", ...a]) } };
+  globalThis.__PILL_DESKTOP__ = { setWindowTheme: async (...a) => void said.push(["desktop", ...a]) };
+  const NATIVE = { "./platform": "const getPlatform = () => globalThis.__plat; const isConnectOnly = () => true;" };
+  try {
+    const doc = page({ real: true, stored: "light", metas: ["#EFF1F5"], kept: snapshot(DUSK.ink, DUSK.paper) });
+    const T = await load("theme", NATIVE);
+    assert.deepEqual(said, [["native", "paper", false, "#EFF1F5", DUSK], ["desktop", "light", "#EFF1F5"]], "never Pill Default's first");
+    assert.equal(doc.body.style.backgroundColor, "#EFF1F5");
+    T.setGrounds({ ...DUSK });
+    assert.equal(said.length, 2, "the choices as they are read then change nothing");
+    said.length = 0;
+    T.setTheme("dark");
+    assert.deepEqual(said, [["native", "ink", false, "#1E1E2E", DUSK], ["desktop", "dark", "#1E1E2E"]], "once each");
+    said.length = 0;
+    // Pill Default says no ground to the phone's app, which then forgets the palette's.
+    T.setGrounds(null);
+    assert.deepEqual(said, [["native", "ink", false], ["desktop", "dark", "#121311"]]);
+    // A hub known not to offer the choices, an accent alone, a snapshot of another shape: Pill Default's.
+    for (const kept of [{ ...snapshot(DUSK.ink, DUSK.paper), "pill.appearance.off": "1" }, snapshot(undefined, undefined), snapshot("red", DUSK.paper), { "pill.appearance.boot": "{" }, { "pill.appearance.boot": "null" }]) {
+      said.length = 0;
+      page({ real: true, kept });
+      await load("theme", NATIVE);
+      assert.deepEqual(said, [["native", "ink", false], ["desktop", "dark", "#121311"]], JSON.stringify(kept));
+    }
+  } finally {
+    delete globalThis.__plat;
+    delete globalThis.__PILL_DESKTOP__;
+  }
+});
+
+test("top bar: the device turning on System turns the title bars' ground too", async () => {
+  const said = [];
+  const mq = { matches: false, addEventListener: (_k, f) => void (mq.turn = f) };
+  globalThis.__PILL_DESKTOP__ = { setWindowTheme: async (...a) => void said.push(a) };
+  try {
+    page({ real: true, stored: "system", kept: snapshot(DUSK.ink, DUSK.paper) });
+    globalThis.window.matchMedia = () => mq;
+    await load("theme", PLATFORM);
+    mq.matches = true;
+    mq.turn();
+    assert.deepEqual(said, [[null, "#1E1E2E"], [null, "#EFF1F5"]]);
+  } finally {
+    delete globalThis.__PILL_DESKTOP__;
+  }
+});
+
+test("top bar: the page's own background is the palette's ground in both sheets, and no black-translucent bar", () => {
+  const html = readFileSync(resolve(SRC, "../index.html"), "utf8");
+  assert.match(html, /\n\s*html\{background:var\(--u-ground,#121311\)\}/);
+  assert.doesNotMatch(html, /apple-mobile-web-app-status-bar-style/);
+  const app = source("design/app.css");
+  assert.match(app, /\nhtml,body\{[^}]*background:var\(--u-ground,#121311\);/);
+  assert.match(app, /\nhtml\[data-mode=paper\],html\[data-mode=paper\] body\{background:var\(--u-ground,#F4F4F1\);/);
 });
 
 test("UX-10 index.html and the manifest ship Dark's ground, the mode until one is chosen", () => {

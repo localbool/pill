@@ -46,6 +46,57 @@ class AppearanceAndKeyboardTest {
         assertEquals("pill.appearance", APPEARANCE_PREFS)
     }
 
+    @Test
+    fun aColorIsAHashAndSixHexDigits() {
+        assertEquals(0xFF1E1E2E.toInt(), parseHexColor("#1E1E2E"))
+        assertEquals(0xFFEFF1F5.toInt(), parseHexColor("#eff1f5"))
+        assertEquals(0xFF000000.toInt(), parseHexColor("#000000"))
+        for (bad in listOf(null, "", "#", "1E1E2E", "#1E1E2", "#1E1E2E0", "#FF1E1E2E", "#1E1E2G", "#+1E1E2", " #1E1E2E", "#1E1E2E\n", "red")) {
+            assertEquals(bad, null, parseHexColor(bad))
+        }
+    }
+
+    private val dark = 0xFF121311.toInt()
+    private val light = 0xFFF4F4F1.toInt()
+
+    /** What is painted at a cold launch or a repaint, from what one call left kept. */
+    private fun painted(mode: String, follows: Boolean, night: Boolean, kept: Pair<String?, String?>): Int =
+        appearanceBackground(appearanceIsLight(mode, follows, night), kept.first, kept.second, dark, light)
+
+    @Test
+    fun aPalettesGroundIsPaintedInTheModeChosen() {
+        val dusk = appearanceGrounds("ink", "#1E1E2E", "#1E1E2E", "#EFF1F5")
+        assertEquals("#1E1E2E" to "#EFF1F5", dusk)
+        assertEquals(0xFF1E1E2E.toInt(), painted("ink", follows = false, night = false, kept = dusk))
+        assertEquals(0xFFEFF1F5.toInt(), painted("paper", follows = false, night = true, kept = dusk))
+    }
+
+    @Test
+    fun onSystemTheGroundTurnsWithThePhone() {
+        val kept = appearanceGrounds("ink", "#1E1E2E", "#1E1E2E", "#EFF1F5")
+        assertEquals(0xFF1E1E2E.toInt(), painted("ink", follows = true, night = true, kept = kept))
+        assertEquals("the phone went Light since", 0xFFEFF1F5.toInt(), painted("ink", follows = true, night = false, kept = kept))
+    }
+
+    @Test
+    fun aGroundSaidAloneIsItsOwnModesOnly() {
+        val kept = appearanceGrounds("ink", "#1E1E2E", null, null)
+        assertEquals("#1E1E2E" to null, kept)
+        assertEquals("never a Dark ground in Light", light, painted("ink", follows = true, night = false, kept = kept))
+        assertEquals(null to "#EFF1F5", appearanceGrounds("paper", "#EFF1F5", null, null))
+    }
+
+    @Test
+    fun pillDefaultKeepsNoGroundAndNoColorIsPillDefaults() {
+        assertEquals(null to null, appearanceGrounds("ink", null, null, null))
+        assertEquals(null to null, appearanceGrounds("ink", "red", "#FFF", "url(x)"))
+        assertEquals("#1E1E2E" to null, appearanceGrounds("ink", "red", "#1E1E2E", null))
+        val reset: Pair<String?, String?> = null to null
+        assertEquals(dark, painted("ink", follows = false, night = false, kept = reset))
+        assertEquals(light, painted("paper", follows = false, night = true, kept = reset))
+        assertEquals("kept by something else: read as not there", dark, appearanceBackground(false, "#12", null, dark, light))
+    }
+
     // ------------------------------------------------------------------ the keys over the WebView (Wave C2)
 
     @Test

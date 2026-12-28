@@ -4,11 +4,13 @@ import Capacitor
 @main
 struct CapacitorApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    /// Never the launch screen's `LaunchBackground` (Pill Default's Dark): it would show past the page's edges.
+    @ObservedObject private var ground = ChromeGround.shared
 
     var body: some Scene {
         WindowGroup {
             CapacitorView()
-                .background(Color("LaunchBackground"))
+                .background(Color(uiColor: ground.color))
                 .ignoresSafeArea()
                 .onOpenURL { url in
                     #if DEBUG

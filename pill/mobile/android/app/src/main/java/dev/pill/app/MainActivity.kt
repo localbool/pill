@@ -14,7 +14,6 @@ import android.view.WindowManager
 import android.webkit.WebSettings
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
-import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import com.getcapacitor.BridgeActivity
 import com.getcapacitor.ServerPath
@@ -64,13 +63,14 @@ class MainActivity : BridgeActivity() {
             bridge.webView.settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         // Until the page says, the theme it last gave (Pill's Dark before it ever has; the phone's own scheme when that
-        // was System) dresses the bars and the ground, as iOS does from UserDefaults: a Light theme never opens on Dark
-        // bars, and nothing flashes before the page paints.
+        // was System) dresses the bars and the ground, its palette's own, as iOS does from UserDefaults: a Light theme
+        // never opens on Dark bars, and nothing flashes before the page paints.
         val light = savedAppearanceIsLight()
         val bars = if (light) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT) else SystemBarStyle.dark(Color.TRANSPARENT)
         enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
-        val ground = ContextCompat.getColor(this, if (light) R.color.pill_background_light else R.color.pill_background)
+        val ground = chromeBackground(this, light)
         window.setBackgroundDrawable(ColorDrawable(ground))
+        window.decorView.setBackgroundColor(ground)
         getBridge()?.webView?.setBackgroundColor(ground)
         // No native focus rectangle over the page from a keyboard or D-pad (minSdk 26): the app draws no focus rings.
         getBridge()?.webView?.defaultFocusHighlightEnabled = false

@@ -1399,11 +1399,15 @@ test("the native bridge sets the app's appearance, says whether it follows the d
     await b.appearance.setMode("ink", "yes");
     await b.appearance.setMode("dark", true);
     await b.appearance.setMode(undefined);
+    await b.appearance.setMode("ink", true, "#1E1E2E", { ink: "#1E1E2E", paper: "#EFF1F5" });
+    await b.appearance.setMode("ink", false, "red", { ink: "#1E1E2E", paper: "#FFF" });
     assert.deepEqual(calls, [
       ["setAppearance", { mode: "paper", followsSystem: false }],
       ["setAppearance", { mode: "ink", followsSystem: false }],
       ["setAppearance", { mode: "paper", followsSystem: true }],
       ["setAppearance", { mode: "ink", followsSystem: false }],
+      ["setAppearance", { mode: "ink", followsSystem: true, ground: "#1E1E2E", inkGround: "#1E1E2E", paperGround: "#EFF1F5" }],
+      ["setAppearance", { mode: "ink", followsSystem: false, inkGround: "#1E1E2E" }],
     ]);
   }
   const throwing = {

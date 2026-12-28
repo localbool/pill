@@ -1100,15 +1100,21 @@ public class PillNativePlugin: CAPPlugin, CAPBridgedPlugin {
     // MARK: - Appearance
 
     /// The page's theme (`ink` Dark, `paper` Light) for the app's own chrome: the interface style, the status bar and
-    /// the ground behind the web view. `followsSystem` (System in the page) leaves the style unpinned.
+    /// the ground behind the web view. `followsSystem` (System in the page) leaves the style unpinned. `ground`, and
+    /// `inkGround` and `paperGround` for both modes (`#RRGGBB`): a palette's own; none of them, Pill Default's.
     @objc func setAppearance(_ call: CAPPluginCall) {
-        guard let mode = call.getString("mode"), mode == "ink" || mode == "paper" else {
+        guard let appearance = ChromeAppearance(
+            mode: call.getString("mode"),
+            followsSystem: call.getBool("followsSystem") ?? false,
+            ground: call.getString("ground"),
+            inkGround: call.getString("inkGround"),
+            paperGround: call.getString("paperGround")
+        ) else {
             call.reject("mode must be ink or paper")
             return
         }
-        let followsSystem = call.getBool("followsSystem") ?? false
         DispatchQueue.main.async {
-            (self.bridge?.viewController as? MainViewController)?.applyAppearance(mode: mode, followsSystem: followsSystem)
+            (self.bridge?.viewController as? MainViewController)?.applyAppearance(appearance)
             call.resolve([:])
         }
     }
