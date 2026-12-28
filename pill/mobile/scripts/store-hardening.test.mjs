@@ -8,6 +8,8 @@
 //     check behind it (9.2.0, GHSA-7h4g-wwcm-g79w) must be there too, and its replies must quote what the page sent.
 //   - iOS permissions (A11, B2): no speech recognition, local networking only (never arbitrary loads), and the usage
 //     strings App Review reads.
+//   - iOS version: the app, its extensions and PillCore all start at iOS 17.4, the first whose WebKit has the web client's
+//     CSS `@scope`; below it the app is drawn without styles.
 //   - iOS share extension and store declarations (A3, A4, A5): no responder-chain `openURL:`, a saved-or-not card, Safari
 //     pages through the preprocessing script, Pill offering the waiting share when it comes to the front; the
 //     relay's anonymous analytics in the privacy manifest; standard encryption only.
@@ -410,6 +412,32 @@ test("iOS allows local networking and plain http to the tailnet only, never arbi
   assert.equal(plistValue(plist, "NSLocalNetworkUsageDescription"), "Pill uses the local network to connect directly to your Hub on the same Wi-Fi.");
   assert.equal(plistValue(plist, "NSPhotoLibraryAddUsageDescription"), "Pill saves images you choose to your photo library.");
   assert.equal(plistValue(plist, "NSCameraUsageDescription"), "Pill uses the camera to scan pairing codes and attach photos.");
+});
+
+/** Every iOS version an XcodeGen spec sets, for the project or a target, comments aside. */
+const iosTargets = (yml) =>
+  [...yml.replace(/^\s*#.*$/gm, "").matchAll(/\b(?:deploymentTarget|iOS|IPHONEOS_DEPLOYMENT_TARGET(?:\[[^\]]*\])?)["']?\s*:\s*["']?(\d+(?:\.\d+)*)/g)].map((m) => m[1]);
+/** Whether an iOS version is 17.4 or later. */
+const from17_4 = (version) => {
+  const [major, minor = 0] = version.split(".").map(Number);
+  return major > 17 || (major === 17 && minor >= 4);
+};
+
+test("the app, its extensions and PillCore start at iOS 17.4, and no target below it", () => {
+  const yml = read("ios/project.yml");
+  const project = /^options:\n(?:(?: .*)?\n)*?  deploymentTarget:\n    iOS: "([\d.]+)"$/m.exec(yml)?.[1];
+  const base = /^settings:\n  base:\n(?:(?:    .*)?\n)*?    IPHONEOS_DEPLOYMENT_TARGET: "([\d.]+)"$/m.exec(yml)?.[1];
+  assert.ok(project && from17_4(project), `options.deploymentTarget.iOS: ${project}`);
+  assert.ok(base && from17_4(base), `settings.base.IPHONEOS_DEPLOYMENT_TARGET: ${base}`);
+  assert.deepEqual(iosTargets(yml).filter((v) => !from17_4(v)), []);
+  // A target that sets a lower one of its own is caught, whichever way it is written.
+  for (const [line, lower] of [
+    ['    deploymentTarget: "17.0"', "17.0"],
+    ["    deploymentTarget: { iOS: 16.4 }", "16.4"],
+    ['    settings:\n      base:\n        IPHONEOS_DEPLOYMENT_TARGET: "17"', "17"],
+  ]) assert.deepEqual(iosTargets(yml.replace("  PillWidgets:\n", (at) => `${at}${line}\n`)).filter((v) => !from17_4(v)), [lower], line);
+  const core = /\bplatforms:\s*\[[^\]]*\.iOS\("([\d.]+)"\)/.exec(read("ios/PillCore/Package.swift"))?.[1];
+  assert.ok(core && from17_4(core), `PillCore: ${core}`);
 });
 
 test("the QR scanner keeps its preview upright in every orientation", () => {
