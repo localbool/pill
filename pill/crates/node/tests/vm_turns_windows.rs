@@ -61,9 +61,11 @@ fn main() {
 #[cfg(windows)]
 mod windows {
     use std::io::{BufRead, Write};
+    use std::panic::AssertUnwindSafe;
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
+    use futures::FutureExt;
     use pill_node::vm::{exec, image, paths};
     use pill_proto::sandbox_jobs::sh_quote;
     use pill_proto::vm::{Isolation, VmSettings, exec::Request};
@@ -74,6 +76,11 @@ mod windows {
     use super::stand_in_model::Model;
 
     const SOON: Duration = Duration::from_secs(90);
+
+    /// The heartbeat a node has outside a test. The tests' own gives the hub up
+    /// after 2.9 s of silence, which this machine keeps while real harnesses are
+    /// unpacked and read through.
+    const AS_SHIPPED: (&str, &str) = ("PILL_HEARTBEAT_MS", "15000");
 
     /// Claude Code as far as the engine needs it, on the machine: writes down
     /// that it ran and for which thread, beside itself.
@@ -338,7 +345,7 @@ EOF
         let home = root.join("home");
         std::fs::create_dir_all(&home).unwrap();
         let (home, system) = (home.to_str().unwrap().to_owned(), format!("{}\\System32", std::env::var("SystemRoot").unwrap()));
-        let node = NodeProcess::start(root, &hub.address(), free_port(), &[("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
+        let node = NodeProcess::start(root, &hub.address(), free_port(), &[AS_SHIPPED, ("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
         hub.hellos(1, SOON).await;
         let tables = vec![table(include_str!("../../../harnesses/claude-code.json")), table(include_str!("../../../harnesses/codex.json"))];
         let mut w = World { hub, node, ran: root.join("ran.log"), claude: String::new(), tables, address: model.address.clone(), asked: 0.into() };
@@ -418,7 +425,7 @@ EOF
             }
             w.node.kill();
             let (hellos, since) = (w.hub.seen(|seen| seen.hellos.len()), Instant::now());
-            w.node.start_again(&[("PILL_VM_AUTO_FETCH", "0"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
+            w.node.start_again(&[AS_SHIPPED, ("PILL_VM_AUTO_FETCH", "0"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
             w.hub.hellos(hellos + 1, SOON).await;
             let said = w.hub.seen(|seen| seen.hellos.last().unwrap().microvm.clone()).expect("what it says of its VM");
             println!("started again with Isolated VMs {}: at the hub after {:.1} s, available: {}, {:?}", if off { "off" } else { "on" }, since.elapsed().as_secs_f64(), said.available, said.reason);
@@ -458,7 +465,7 @@ EOF
         let (model, hub, home) = (Model::start().await, Hub::start().await, root.join("home"));
         std::fs::create_dir_all(&home).unwrap();
         let (home, system) = (home.to_str().unwrap().to_owned(), format!("{}\\System32", std::env::var("SystemRoot").unwrap()));
-        let node = NodeProcess::start(root, &hub.address(), free_port(), &[("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
+        let node = NodeProcess::start(root, &hub.address(), free_port(), &[AS_SHIPPED, ("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
         hub.hellos(1, SOON).await;
         // As the hub sends it (`with_bodies`): marked to be written as it is.
         let body = serde_json::json!(format!("{}{}", pill_proto::wire::VERBATIM, include_str!("../../../harnesses/pi/pill.ts")));
@@ -488,21 +495,28 @@ EOF
         for (name, _, launchers, sessions) in &tried {
             assert!(launchers.iter().all(|launcher| !w.launchers().join(format!("{launcher}.json")).exists()), "{name}: its launcher names a program of the machine's");
             let thread = w.hub.create("Isolated", name).await;
-            let (from, file, since) = (model.asked(), model.arm(), Instant::now());
-            let came_to = w.run(&thread, true).await;
-            let asked = model.since(from);
-            println!("{name}: its first turn took {:.1} s: {came_to:?}, its command ran in the guest: {}", since.elapsed().as_secs_f64(), w.wrote(&thread, &file));
-            let mut went = came_to == Ok(TurnOutcome::Completed) && w.wrote(&thread, &file);
-            if went {
-                World::asked_with_the_machines_key(name, &asked);
+            let from = model.asked();
+            // One that panics (its turn never ends) hides nothing of the next.
+            let went = AssertUnwindSafe(async {
+                let (file, since) = (model.arm(), Instant::now());
+                let came_to = w.run(&thread, true).await;
+                println!("{name}: its first turn took {:.1} s: {came_to:?}, its command ran in the guest: {}", since.elapsed().as_secs_f64(), w.wrote(&thread, &file));
+                if came_to != Ok(TurnOutcome::Completed) || !w.wrote(&thread, &file) {
+                    return false;
+                }
+                World::asked_with_the_machines_key(name, &model.since(from));
                 w.take_away(false).await;
                 let kept = w.node.data.join("vm").join("sessions").join(thread.as_str()).join(sessions).is_dir();
                 let from = model.asked();
                 let came_to = w.run(&thread, true).await;
                 let went_on = model.went_on(from);
                 println!("{name}: its sessions were kept: {kept}; its next turn, in a VM just made: {came_to:?}, with the session it had: {went_on}");
-                went = kept && came_to == Ok(TurnOutcome::Completed) && went_on;
-            }
+                kept && came_to == Ok(TurnOutcome::Completed) && went_on
+            })
+            .catch_unwind()
+            .await
+            .unwrap_or(false);
+            let asked = model.since(from);
             w.nothing_here(&thread, name);
             if !went {
                 println!("{name}: what the model was asked: {asked:#?}\n{name}: node.log:\n{}", log().lines().rev().take(40).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n"));
