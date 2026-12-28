@@ -979,6 +979,17 @@ done
 check "  ... the channel names Windows' app" jq -e 'any(.artifacts[]; .os == "windows" and .arch == "x86_64" and .kind == "desktop")' "$tmp/winfeed/channels/redpill.json"
 check "  ... and its programs" jq -e 'any(.artifacts[]; .os == "windows" and .arch == "x86_64" and .kind == "cli")' "$tmp/winfeed/channels/redpill.json"
 check "  ... the sums are no release file" test ! -e "$tmp/winfeed/v0.1.1-redpill.2/pill-v0.1.1-redpill.2-windows-x86_64.sums"
+# Signed with one of them left out, as an older pill-release does: refused,
+# the tarball as any release file is, the installer as Windows' app.
+for f in pill-v0.1.1-redpill.2-windows-x86_64.tar.gz pill-desktop-v0.1.1-redpill.2-windows-x86_64.exe; do
+  : >"$log"
+  FAKE_SIGN_DROP_ARTIFACT="$f" exits "a manifest with no $f is refused" 1 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows
+  case "$f" in
+    pill-desktop-*) says "  ... saying so" "$tmp/err" "the manifest's windows x86_64 desktop is 'none', not '$f " ;;
+    *) says "  ... saying so" "$tmp/err" "the signed manifest leaves out $f" ;;
+  esac
+  says_not "  ... publish not even as a dry run" "$log" "pill-release publish"
+done
 exits "--feed-out never writes into a folder with files in it" 2 run "${winargs[@]}" --dist "$tmp/windist" --dry-run --include-windows --feed-out "$tmp/winfeed"
 exits "--feed-out needs --dry-run" 2 run "${winargs[@]}" --dist "$dist" --feed-out "$tmp/winfeed2"
 python3 -I "$here/tests/fake-pe.py" "$tmp/inside/pill-node.exe" KERNEL32.dll VCRUNTIME140.dll
