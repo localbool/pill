@@ -781,7 +781,7 @@ test("CUA permissions: Restart computer use is offered while macOS charges the d
 test("Delta 2: Add node and Move hub are pages, run to their end as shipped, and Call off and Revoke token ask first", () => {
   const s = source("settings/Places.tsx");
   assert.match(s, /if \(a === "add"\)\s+return \(\s+<LPage>\s+<AddNode toSandbox=\{\(\) => props\.go\("places", \["sandboxes", "add"\]\)\} \/>/);
-  assert.match(s, /if \(a === "move"\)\s+return \(\s+<LPage>[\s\S]{0,240}<Show when=\{nodeRowsLoaded\(\)\}>\s*<MoveHub /);
+  assert.match(s, /if \(a === "move"\)\s+return \(\s+<LPage>[\s\S]{0,320}<Once when=\{nodeRowsLoaded\(\) && status\(\)\?\.caughtUp === true\}>\s*<MoveHub /);
   assert.doesNotMatch(s, /<Drawer\b/, "no drawer is left");
   assert.match(s, /aria-label="Call off the hub's move" onClick=\{\(\) => setCallingOff\(true\)\}/);
   assert.equal((s.match(/title="Call off the move\?"/g) ?? []).length, 2);
@@ -790,7 +790,8 @@ test("Delta 2: Add node and Move hub are pages, run to their end as shipped, and
   for (const w of ["Try again", "New command"]) assert.ok(s.includes(w), w);
   // A refused "Revoke token" is said beside the command too (P2-8), and Move hub waits for the rows (P2-2).
   assert.match(s, /New command\s*<\/button>\s*<\/Show>\s*\{\/\*[^*]*\*\/\}\s*<Why why=\{why\(\)\} \/>/);
-  assert.match(s, /<Show when=\{nodeRowsLoaded\(\)\}>\s*<MoveHub /);
+  assert.match(s, /<Once when=\{nodeRowsLoaded\(\) && status\(\)\?\.caughtUp === true\}>\s*<MoveHub /, "and for the hub's own, never a copy kept from before");
+  assert.match(s, /function Once\([\s\S]{0,120}createMemo<boolean>\(\(was\) => !!was \|\| props\.when\)/, "open, it stays: a line that drops loses no step");
   for (const c of ["node.join_token", "token.revoke", "hub.move_preflight", "workspace.move_hub"]) assert.ok(s.includes(`"${c}"`), c);
 });
 

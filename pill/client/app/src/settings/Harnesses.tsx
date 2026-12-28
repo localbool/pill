@@ -46,6 +46,7 @@ import { backgroundCompactionOn, codeModeOn } from "./authModel";
 import type { HarnessVersions } from "./authModel";
 import { clearsAny, harnessCascade, onlyIn } from "./harnessCascade";
 import type { HarnessCascade } from "./harnessCascade";
+import { machineAwayWord } from "./nodeStorageModel";
 import { awaySaid, awayWord, backUp, machineHealth } from "./placesWords";
 import { accountAlone, accountCapable, accountLabel, accountPageHarness, apiProvidersFor, harnessId, hasToggle, isApiProvider, offWords, ownSignInOnly, pillRouterCapable, pillRouterMeta, providerLabel, runsBare, setAuthArgs, signedIn, hadSignIn, isLeased, isLeasedSuperseded, LEASED_PROVIDER_LABEL, LEASED_WORDS, providerOf, namedAsProvider, pillRouterSwitches, pillRouterRoutable, runnable, harnessRowWords } from "./harnessAuth";
 import { harnessSourcesTaken, isMultiSource, signInOf, sourceAuths, sourcesNow, waysKey } from "./harnessAuth";
@@ -724,7 +725,7 @@ function InstallationSection(props: { harness: string; label: string; go?: Model
       <Show when={machines().length} fallback={<Show when={base() !== null}><p class="u-set-none">{t("settings.places.noMachinesYet")}</p></Show>}>
         <ul class="u-list" aria-labelledby={id}>
           <For each={machines()} keyed={(m) => m.node}>
-            {(m) => <MachineRow m={m()} away={awaySaid(awayWord(machineHealth(health(), { id: m().node, name: m().name })))} label={props.label} sending={!!pending()[m().node]} onUpdate={() => update(m())} onCancel={() => void one(m().node, "cancel", "updating")} onRetry={() => void one(m().node, "check", "checking")} onManual={() => setManual(m())} onNewer={() => props.go?.("updates")} />}
+            {(m) => <MachineRow m={m()} away={machineAwayWord(awayWord(machineHealth(health(), { id: m().node, name: m().name })))} label={props.label} sending={!!pending()[m().node]} onUpdate={() => update(m())} onCancel={() => void one(m().node, "cancel", "updating")} onRetry={() => void one(m().node, "check", "checking")} onManual={() => setManual(m())} onNewer={() => props.go?.("updates")} />}
           </For>
         </ul>
       </Show>

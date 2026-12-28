@@ -64,7 +64,7 @@
 .spk-k{display:grid;place-items:center;flex:none;width:16px;height:16px}
 .spk-e{padding:8px 12px;color:var(--text-2);font:var(--t-ui)}
 .spk-e:not([data-empty]){display:none}
-:is(.phn,.phw) .spk{max-width:none}
+:is(.phn,.phw) .spk{max-width:none;border-radius:24px}
 :is(.phn,.phw) .spk .spk-i,:is(.phn,.phw) .spk>.spk-t{height:40px}
 :is(.phn,.phw) .spk>.spk-t{width:40px}
 :is(.phn,.phw) .spk-o{min-height:44px}

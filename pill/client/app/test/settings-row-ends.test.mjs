@@ -124,14 +124,18 @@ for (const f of FRAMES) {
             const { data } = await app.send("Page.captureScreenshot", { format: "png" });
             writeFileSync(join(SHOTS, `${f.name}-${mode === "ink" ? "dark" : "light"}-${name}.png`), Buffer.from(data, "base64"));
           }
-          if (name === "git-account") {
+          const fields = async (way) => {
+            if (name !== "git-account") return;
             const arrows = await app.run(FIELD_ARROWS), [choice] = arrows.filter((a) => !a.search), search = arrows.filter((a) => a.search);
-            assert.ok(choice && search.length, `${at}: Access's choices and Except: ${J(arrows)}`);
-            for (const a of search) if (Math.abs(a.in - choice.in) > 0.5 || a.tone !== choice.tone) bad.push(`${name}: Except's arrow is not the choices': ${J(arrows)}`);
-          }
+            assert.ok(choice && search.length, `${at}${way}: Access's choices and Except: ${J(arrows)}`);
+            for (const a of search) if (Math.abs(a.in - choice.in) > 0.5 || a.tone !== choice.tone) bad.push(`${name}${way}: Except's arrow is not the choices': ${J(arrows)}`);
+            for (const a of search) if (!a.round) bad.push(`${name}${way}: Except is a box among pills: ${J(arrows)}`);
+          };
+          await fields("");
           // The same page read right to left: the same ends, on the other side.
           await app.run(`(document.documentElement.dir = 'rtl', true)`);
           const back = await settled(app, `${at} right to left`, has);
+          await fields(", right to left");
           await app.run(`(document.documentElement.removeAttribute('dir'), true)`);
           bad.push(...strays(back).map((b) => `${name}, right to left: ${b}`));
         }

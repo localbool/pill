@@ -1257,10 +1257,11 @@ export function PlacesArea(props: AreaProps): JSX.Element {
     if (a === "move")
       return (
         <LPage>
-          {/* What the hub's machine keeps is fixed as the wizard opens: only once the rows are read (P2-2). */}
-          <Show when={nodeRowsLoaded()}>
+          {/* What the hub's machine keeps is fixed as the wizard opens: only once the rows are read (P2-2), and the hub's
+              own, never a copy kept from before. */}
+          <Once when={nodeRowsLoaded() && status()?.caughtUp === true}>
           <MoveHub nodes={nodes()} localId={localId()} hasLocal={hasLocal()} host={hostName()} online={online} busyOn={busyOn} beat={beat} close={() => props.go("places", ["hub"])} bind={() => {}} />
-          </Show>
+          </Once>
         </LPage>
       );
     if (a === "computer-use") return b ? null : <CuaList />;
@@ -2637,6 +2638,12 @@ function Opt(props: { name: string; value: string; current: string; title: strin
       </Show>
     </label>
   );
+}
+
+/** Its children from the first moment `when` holds, and kept from then on: a line that drops and catches up again takes no step back. */
+function Once(props: { when: boolean; children: JSX.Element }): JSX.Element {
+  const open = createMemo<boolean>((was) => !!was || props.when);
+  return <Show when={open()}>{props.children}</Show>;
 }
 
 function MoveHub(props: { nodes: Row[]; localId: string; hasLocal: boolean; host: string; online: (n: Row) => boolean; busyOn: (n: Row) => number; beat: (n: Row) => string; close: () => void; bind: (cancel: () => void) => void }): JSX.Element {

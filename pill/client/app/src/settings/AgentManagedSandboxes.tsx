@@ -23,9 +23,9 @@ import { IntegrationIcon } from "./integrations/parts";
 import { INTEGRATION_ICONS } from "./integrations/icons.gen";
 import { useCatalog } from "./integrations/api";
 import { entryOf } from "./integrations/catalog";
-import { TRANSPORT_WORDS, activeWords, capacityParts, catalogSlug, disconnectSays, disconnectedToast, lifecycleWord, managedGroupsOf, pauseAction, serverStateWord } from "./agentManaged";
+import { TRANSPORT_WORDS, capacityParts, catalogSlug, disconnectSays, disconnectedToast, lifecycleWord, managedGroupsOf, pauseAction, serverStateWord, serverUp, serversWords } from "./agentManaged";
 import type { ManagedGroup, ManagedServer } from "./agentManaged";
-import { machineHealth } from "./placesWords";
+import { awaySaid, machineHealth } from "./placesWords";
 import "../design/agent-managed.css";
 import "../i18n/catalogs/en/settings";
 import "../i18n/catalogs/en/settingsInline";
@@ -172,8 +172,8 @@ export function ManagedRows(props: { go: GoTo }): JSX.Element {
           lead={<ManagedIcon integration={g().integrationId} />}
           name={g().integrationName}
           line={<ManagedChip />}
-          value={activeWords(g().active)}
-          label={t("settings.agentManagedSandboxes.agentManaged2", { integrationName: g().integrationName, activeWords: activeWords(g().active) })}
+          value={serversWords(g().active)}
+          label={t("settings.agentManagedSandboxes.agentManaged2", { integrationName: g().integrationName, servers: serversWords(g().active) })}
           onOpen={() => toManaged(props.go, g().integrationId)}
         />
       )}
@@ -212,7 +212,7 @@ export function ManagedPage(props: { integration: string; go: GoTo }): JSX.Eleme
             <div class="amn-head">
               <ManagedIcon integration={g().integrationId} size={36} />
               <ManagedChip />
-              <span class="amn-count">{activeWords(g().active)}</span>
+              <span class="amn-count">{serversWords(g().active)}</span>
             </div>
             <For each={g().servers} keyed={(s) => s.id}>
               {(s) => <ServerSection s={s()} integrationName={g().integrationName} />}
@@ -231,7 +231,10 @@ function ServerSection(props: { s: ManagedServer; integrationName: string }): JS
   const s = () => props.s;
   const project = () => m.projects().find((p) => str(p.id) === s().ownerProject);
   const health = useHealth();
-  const word = () => serverStateWord(s(), machineHealth(health(), { id: s().id, name: s().name }));
+  const row = () => machineHealth(health(), { id: s().id, name: s().name });
+  const word = () => serverStateWord(s(), row());
+  // The state's own "up", so its word, Last seen and Terminal never disagree while the list is a few seconds old.
+  const online = () => serverUp(s(), row());
   const [busy, setBusy] = createSignal(false);
   const [asking, setAsking] = createSignal(false);
   const [why, setWhy] = createSignal("");
@@ -280,7 +283,7 @@ function ServerSection(props: { s: ManagedServer; integrationName: string }): JS
         <h2 class="amn-srv-n" id={`amn-${s().id}`} title={s().label}>
           {s().label}
         </h2>
-        <StatePill word={word()} ok={word() === t("settingsInline.projectPage.running")} bad={word() === t("settings.deviceConnections.offline")} />
+        <StatePill word={word()} ok={word() === t("settingsInline.projectPage.running")} bad={word() === awaySaid()} />
       </div>
       <LRows label={t("settings.agentManagedSandboxes.facts", { label: s().label })}>
         <LRow find="Kind" name={t("settings.places.kind")} value={<Parts parts={[lifecycleWord(s()), TRANSPORT_WORDS[s().transport]]} />} />
@@ -304,7 +307,7 @@ function ServerSection(props: { s: ManagedServer; integrationName: string }): JS
         <Show when={up()}>
           <LRow find="Attached" name={t("settings.agentManagedSandboxes.attached")} value={up()} />
         </Show>
-        <Show when={!s().up && s().lastSeen}>
+        <Show when={!online() && s().lastSeen}>
           <LRow find="Last seen" name={t("settingsInline.devices.lastSeen")} value={since(s().lastSeen, now())} />
         </Show>
       </LRows>
@@ -315,7 +318,7 @@ function ServerSection(props: { s: ManagedServer; integrationName: string }): JS
           </button>
         </Show>
         {/* A shell on the server in the standalone Terminal, while it is up. */}
-        <Show when={s().up && terminalOffered()}>
+        <Show when={online() && terminalOffered()}>
           <button type="button" class="u-btn" aria-label={t("settings.agentManagedSandboxes.openTerminal", { label: s().label })} onClick={() => (leaveSettings(), goApp({ project: null, screen: { kind: "terminal", node: s().id } }))}>
             {t("settings.places.terminal")}
           </button>

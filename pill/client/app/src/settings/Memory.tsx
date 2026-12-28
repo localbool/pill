@@ -31,6 +31,7 @@ import { LActs, LDanger, LEmpty, LModel, LPage, LRow, LRows, LSection } from "./
 import { toast } from "../kit/Toast";
 import { BATCH_BYTES_MOST, FILES_MOST, FILE_BYTES_MOST, agentPrompt, batches, codeRuns, sessionChecker, sessionFilesOf, tooBig } from "./sessionFormat";
 import type { Checked, FormatInfo } from "./sessionFormat";
+import { machineAwayWord } from "./nodeStorageModel";
 import { awaySaid, awayWord, machineHealth } from "./placesWords";
 import type { Away } from "./placesWords";
 import "../design/memory.css";
@@ -50,11 +51,11 @@ const count = (n: number, one: string) => `${n.toLocaleString("en-GB")} ${n === 
 const REACH = /no answer from the hub|not reached|unreachable|timed? ?out|network|offline|not connected|closed/i;
 const SOURCE_STATE: Record<string, string> = { get indexing() { return t("memory.memory.reading"); }, get failed() { return t("memory.memory.notRead"); } };
 
-/** How a source stands. `away`: why its machine is away while it is, as its State on Places says it ("Updating"). */
+/** How a source stands. `away`: why its machine is away while it is, said with the machine named ("Machine updating"): the row is the folder's. */
 function stateOf(s: Row, away: Away) {
   const st = (s.state ?? {}) as Row;
   const k = typeof s.state === "string" ? s.state : str(st.kind);
-  return { kind: k, word: k === "offline" ? awaySaid(away) : (SOURCE_STATE[k] ?? ""), bad: k === "failed" };
+  return { kind: k, word: k === "offline" ? machineAwayWord(away) : (SOURCE_STATE[k] ?? ""), bad: k === "failed" };
 }
 
 /** How far a folder read in place has come, in a few words. */

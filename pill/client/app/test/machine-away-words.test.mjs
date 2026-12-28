@@ -62,10 +62,24 @@ test("a project's place is read in Health by its machine, never by the place's o
   assert.doesNotMatch(parts, /str\(x\.id\) === place\b/);
 });
 
+test("a row that is not the machine's own names it: Machine updating, never Updating, which there is the harness's or the folder's", () => {
+  assert.match(source("settings/Harnesses.tsx"), /away=\{machineAwayWord\(awayWord\(machineHealth\(/);
+  const memory = source("settings/Memory.tsx");
+  assert.match(memory, /word: k === "offline" \? machineAwayWord\(away\) :/, "a folder of past sessions, wherever it stands");
+  assert.match(memory, /value=\{progress\(s\(\), away\(s\(\)\.node\)\)\}/, "in the list");
+  assert.match(memory, /value=\{progress\(src\(\), machineAway\(\)\)\}/, "and on its page");
+  assert.match(memory, /value=\{m\.connected === false \? awaySaid\(away\(m\.node, m\.name\)\) : t\("memory\.memory\.notChecked"\)\}/, "a machine's own row says the short word");
+});
+
+test("a project's place that is switched off is never drawn as a fault", () => {
+  assert.match(source("settings/ProjectParts.tsx"), /l\(\)\.state\.bad && l\(\)\.on \? "ppst bad" : undefined/);
+});
+
 test("no page of Settings says a machine is Offline off its connection alone", () => {
   for (const f of ["AgentManagedSandboxes", "Harnesses", "IsolatedVms", "Memory", "NodeSignIn", "ProjectParts", "Skills", "VaultSources"]) {
     const s = source(`settings/${f}.tsx`);
-    assert.doesNotMatch(s, /\? "Online" : "Offline"|\? "" : "Offline"|text: "Offline"|\? "Offline" : "Not checked"/, f);
+    // Only `awaySaid` and `machineAwayWord` say it: no word for Offline of the page's own, written out or by its key.
+    assert.doesNotMatch(s, /[?:] "Offline"|t\("[\w.]*\.offline"\)/, f);
     assert.match(s, /from "\.\/placesWords"/, f);
   }
 });

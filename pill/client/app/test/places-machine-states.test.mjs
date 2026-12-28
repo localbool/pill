@@ -10,8 +10,8 @@
 // Read on the machines' list, a machine's own page (its Storage, Computer use and File access say the same word as its
 // State, whose value ends on the line all of that group's do), its place's page (where the fault's red is), Remote commands,
 // Computer use and File access; and on every other page that says how a machine stands (itm_01MAWH3T6NQQ6AF4Q73R99KF5R):
-// Isolated VMs, Memory, a harness's own, a project's Places and an Agent-Managed server's, which asks again once it is
-// back. As Places opens, a paired machine is never drawn under "Other machines" for a moment.
+// Isolated VMs, Memory, a harness's own, a password manager's machines, a skill's, a project's Places and an Agent-Managed
+// server's. A row that is not the machine's own names it ("Machine updating"), and a harness's page asks again once it is back. As Places opens, a paired machine is never drawn under "Other machines" for a moment.
 //
 // And the phone's More: a machine's long name in Health's row is cut with an ellipsis, never the "offline" after it, and
 // nothing in the sheet reaches past its edge, at 320 and 390.
@@ -26,6 +26,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cmd, openApp, rows } from "./browser.mjs";
+import { macRow, reload, standIn } from "./mac-layer.mjs";
 
 const J = JSON.stringify;
 const SHOTS = process.env.PLACES_SHOTS || "";
@@ -105,7 +106,7 @@ async function shot(app, name) {
 /** The machines' list, by name: the state each row says (its own cell; on the phone, the row's end) and all its words. */
 const LIST = `Object.fromEntries([...document.querySelectorAll('.us-page .nds li.ndr')].map((li) => [
   li.querySelector('.pnm .one')?.textContent.trim(),
-  { state: li.querySelector('.pst-w')?.textContent.trim(), words: li.innerText.replace(/\\s+/g, ' ').trim() },
+  { state: li.querySelector('.pst-w')?.textContent.trim(), name: getComputedStyle(li.querySelector('.pnm .one')).color, words: li.innerText.replace(/\\s+/g, ' ').trim() },
 ]))`;
 /** The State row of the page on show (a machine's, or a place's) and whether it is drawn as a fault. */
 const STATE = `(() => {
@@ -130,10 +131,11 @@ const TEXT = (el) => `(${el})?.innerText.replace(/\\s+/g, ' ').trim() ?? null`;
 const PROJECT_PLACES = `Object.fromEntries([...document.querySelectorAll('.pjp .ppl .ppr')].map((li) => [li.querySelector('.ppn b')?.textContent.trim(), { state: li.querySelector('.ppst > span:last-child')?.textContent.trim(), fault: !!li.querySelector('.ppst > .bad') }]))`;
 /** The room between a page's first words and the first section under them. */
 const LEAD_GAP = `(() => { const l = document.querySelector('.us-page .us-lead'), s = document.querySelector('.us-page .us-sec'); return l && s ? { gap: Math.round(s.getBoundingClientRect().top - l.getBoundingClientRect().bottom), words: document.querySelector('.us-page').innerText } : null; })()`;
-/** One Agent-Managed server, as `places.list` says it, standing on `node`: the page's own read answers it. */
+/** One Agent-Managed server, as `places.list` says it, standing on `node`: the page's own read answers it. Read a moment
+ *  before its machine went, it says the server is up still; Health knows better. */
 const managedOn = (node) => `(() => {
   const p = __pill.the(), read = p.__read ?? (p.__read = p.read.bind(p));
-  const server = { id: ${J("ID")}, label: 'web-prod-1', name: ${J(LAPTOP)}, integration_id: 'hetzner-cloud', integration_name: 'Hetzner Cloud', external_id: '4712', host_display: '203.0.113.7', os: 'Ubuntu 24.04', transport: 'ssh_tunnel', persistent: true, state: 'running', up: false, running_threads: 0, created_at: Date.now() - 3600000 };
+  const server = { id: ${J("ID")}, label: 'web-prod-1', name: ${J(LAPTOP)}, integration_id: 'hetzner-cloud', integration_name: 'Hetzner Cloud', external_id: '4712', host_display: '203.0.113.7', os: 'Ubuntu 24.04', transport: 'ssh_tunnel', persistent: true, state: 'running', up: true, last_seen: Date.now() - 240000, running_threads: 0, created_at: Date.now() - 3600000 };
   p.read = (name, ...rest) => name === 'places.list' ? read(name, ...rest).then((a) => ({ ...a, agent_managed_sandboxes: [{ integration_id: 'hetzner-cloud', integration_name: 'Hetzner Cloud', nodes: [server] }] })) : read(name, ...rest);
   return true;
 })()`.replace('"ID"', J(node));
@@ -144,7 +146,7 @@ const CONNECTIONS = `Object.fromEntries([...document.querySelectorAll('.us-page 
 
 for (const s of SURFACES) {
   test(`Places at ${s.name} ${s.width}x${s.height}: updating and reconnecting are said calmly, only offline is a fault`, async (t) => {
-    process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "disk_retention_ui" });
+    process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "disk_retention_ui,vault_sync_ui" });
     const app = await openApp({ width: s.width, height: s.height, restartable: true, signal: t.signal });
     try {
       await pointer(app, s.coarse);
@@ -154,6 +156,14 @@ for (const s of SURFACES) {
       // A folder of past sessions on it, so Memory has a source there.
       const past = "/home/rowan/past-sessions";
       await joinOnce(app.hub, paired, { then: () => assert.equal(cmd(app.hub, "source.add", { node: laptop, path: past, name: "Rowan's past sessions", format: { kind: "open" } }).ok, true) });
+      // A password manager kept on the Studio server, which could sync on it too, and a skill for these two alone.
+      const studioNode = rows(app.hub, "node").find((n) => n.name === "Studio server")?.id;
+      assert.equal(cmd(app.hub, "vault.source_add", { provider: "keepassxc", label: "Archive.kdbx", locality: "machine_pool", machine_pool: [studioNode], direction: "pull_only", schedule: { every: "manual" }, credential: "not-a-real-one" }).ok, true, "the password manager");
+      const source = rows(app.hub, "workspace")[0].vault_sources[0].id;
+      const skillMd = "---\nname: Release notes\ndescription: Writes a release's notes.\n---\n\nOne line for each change.\n";
+      assert.equal(cmd(app.hub, "skill.create", { slug: "release-notes", name: "Release notes", description: "Writes a release's notes.", files: [{ path: "SKILL.md", utf8: skillMd }] }).ok, true, "the skill");
+      const skill = rows(app.hub, "skill").find((x) => x.slug === "release-notes").id;
+      assert.equal(cmd(app.hub, "skill.set_access", { id: skill, access: { audience: { kind: "all" }, runtime: { kind: "scoped", nodes: { kind: "specific", nodes: [studioNode, laptop] }, sandboxes: true, vms: true } } }).ok, true, "its machines");
       const cobalt = rows(app.hub, "project").find((p) => p.name === "Cobalt")?.id;
       assert.ok(cobalt, "a project");
       const openProject = () => app.run(`(location.hash = '#/settings/projects/${cobalt}', true)`);
@@ -174,6 +184,8 @@ for (const s of SURFACES) {
         for (const name of [LAPTOP, HOME]) assert.doesNotMatch(start[name].words, /offline/i, `never offline too: ${J(start)}`);
         // Its state is said once: beside it, only when it was last seen.
         for (const name of [LAPTOP, HOME]) assert.equal(start[name].words.match(/Updating|Reconnecting/g).length, 1, J(start));
+        // A machine that is away is named as strongly as one that is up.
+        assert.equal(new Set([LAPTOP, HOME, "Studio server"].map((n) => start[n].name)).size, 1, `the names in one colour: ${J(start)}`);
         await shot(app, `${s.name}-${theme}-list-updating-reconnecting`);
         await openPlaces(app, placeOf(home));
         const back = await read(app, "the Home server's place, reconnecting", STATE, (g) => g.title === HOME && /^(Reconnecting|Offline)/.test(g.state));
@@ -221,27 +233,63 @@ for (const s of SURFACES) {
 
         // Every other page that says how a machine stands says the same.
         const area = (a, ...path) => app.run(`(__pill.go({ project: null, screen: { kind: "settings-page", area: ${J(a)}, path: ${J(path)} } }), true)`);
-        const says = async (what, el, name) => {
-          const got = await read(app, what, `({ words: ${TEXT(el)}, fault: !!(${el})?.querySelector('.fault, .bad') })`, (g) => /Updating/.test(g.words ?? ""));
+        const says = async (what, el, name, word = /\bUpdating\b/) => {
+          const got = await read(app, what, `({ words: ${TEXT(el)}, fault: !!(${el})?.querySelector('.fault, .bad') })`, (g) => word.test(g.words ?? ""));
           assert.doesNotMatch(got.words, /offline/i, `${what}: ${J(got)}`);
           assert.equal(got.fault, false, `${what}: calm: ${J(got)}`);
+          await app.run(`(${el}.scrollIntoView({ block: 'center' }), true)`);
           await shot(app, `${s.name}-${theme}-${name}-updating`);
+          return got.words;
         };
         await area("isolated-vms");
         await says("Isolated VMs", `document.querySelector('.us-page li[data-machine=${J(laptop)}]')`, "isolated-vms");
         await area("memory");
-        await says("Memory", `[...document.querySelectorAll('.us-page .us-rows > li')].find((li) => li.textContent.includes("Rowan's past sessions"))`, "memory");
+        // The row is the folder's, so the word names the machine, or it reads as the sessions being read again.
+        const pastRow = `[...document.querySelectorAll('.us-page .us-rows > li')].find((li) => li.textContent.includes("Rowan's past sessions"))`;
+        await says("Memory", pastRow, "memory", /Machine updating/);
+        if (s.name === "phone") {
+          // At 320, the narrowest phone: both words whole on one line, the name beside them whole, nothing past the edge.
+          await app.send("Emulation.setDeviceMetricsOverride", { width: 320, height: 693, deviceScaleFactor: 0, mobile: true });
+          await app.until(`innerWidth === 320`, 10_000);
+          for (const word of ["Machine updating", "Machine reconnecting"]) {
+            const fit = await read(app, `Memory at 320, ${word}`, `(() => {
+              const li = ${pastRow}, v = li.querySelector('.us-row-v'), n = li.querySelector('.us-row-n'), t = document.createTreeWalker(v, NodeFilter.SHOW_TEXT).nextNode(), was = t.data;
+              t.data = ${J(word)};
+              const b = v.getBoundingClientRect(), a = n.getBoundingClientRect(), line = parseFloat(getComputedStyle(v).lineHeight);
+              const got = { words: v.textContent.trim(), whole: v.scrollWidth <= v.clientWidth + 1 && n.scrollWidth <= n.clientWidth + 1, line: b.height < 1.6 * line, apart: a.right <= b.left + 0.5, inside: b.right <= innerWidth && a.left >= 0, sideways: document.documentElement.scrollWidth - innerWidth };
+              t.data = was;
+              return got;
+            })()`, (g) => !!g.words);
+            assert.deepEqual(fit, { words: word, whole: true, line: true, apart: true, inside: true, sideways: 0 }, J(fit));
+          }
+          await shot(app, `phone320-${theme}-memory-updating`);
+          await app.send("Emulation.setDeviceMetricsOverride", { width: s.width, height: s.height, deviceScaleFactor: 0, mobile: true });
+          await app.until(`innerWidth === ${s.width}`, 10_000);
+        }
         await area("models", "claude-code");
-        await says("Claude Code's page", `document.querySelector('.us-page li[data-node=${J(laptop)}]')`, "harness");
+        await says("Claude Code's page", `document.querySelector('.us-page li[data-node=${J(laptop)}]')`, "harness", /Machine updating/);
+        await area("vault", "sources", source);
+        await says("a password manager's machines", `document.querySelector('[data-vault="source-pool"] li[data-node=${J(laptop)}], [data-vault="source-pool"] [data-node=${J(laptop)}]')`, "vault-source");
+        await area("skills", "release-notes");
+        const which = `[...document.querySelectorAll('.us-page button.us-row')].find((b) => b.querySelector('.us-row-n')?.textContent.trim() === 'Which machines')`;
+        await app.until(`!!${which}`, 15_000);
+        await app.run(`(${which}.click(), true)`);
+        await says("a skill's machines", `[...document.querySelectorAll('.us-checks li')].find((li) => li.textContent.includes(${J(LAPTOP)}))`, "skill-access");
         await app.run(managedOn(laptop));
         await area("places", "sandboxes", "managed", "hetzner-cloud");
-        await says("an Agent-Managed server", `document.querySelector('.us-page .amn-srv')`, "agent-managed");
+        const server = await says("an Agent-Managed server", `document.querySelector('.us-page .amn-srv')`, "agent-managed");
+        // Read as up a moment ago, away by Health: its word, Last seen and Terminal all go by Health.
+        assert.match(server, /Last seen/, server);
+        assert.doesNotMatch(server, /Terminal/, server);
+        assert.equal(await app.run(`document.querySelector('.us-page .amn-count')?.textContent.trim()`), "1 server", "however it stands");
         await app.run(`(__pill.the().read = __pill.the().__read, true)`);
         await openProject();
         const mine = await read(app, "a project's Places", PROJECT_PLACES, (g) => g[LAPTOP] && g[HOME] && g["Studio server"]);
         assert.deepEqual([mine[LAPTOP], mine["Studio server"]], [{ state: "Updating", fault: false }, { state: "Up", fault: false }], J(mine));
         assert.notEqual(mine[HOME].state, "Up", `it is away: ${J(mine)}`);
         assert.equal(mine[HOME].fault, mine[HOME].state === "Offline", J(mine));
+        // Not ready, and switched off for this project: nothing to put right here.
+        assert.deepEqual(mine["Cloud sandboxes"], { state: "Not ready", fault: false }, J(mine));
         await app.run(`(document.querySelector('.pjp .ppl').scrollIntoView({ block: 'center' }), true)`);
         await shot(app, `${s.name}-${theme}-project-places-updating`);
 
@@ -267,9 +315,9 @@ for (const s of SURFACES) {
       // The laptop is back while a harness's page is open: what was read of it while it was away is asked again.
       await app.run(`(__pill.go({ project: null, screen: { kind: "settings-page", area: "models", path: ["claude-code"] } }), true)`);
       const row = `({ words: ${TEXT(`document.querySelector('.us-page li[data-node=${J(laptop)}]')`)} })`;
-      await read(app, "the laptop's row on Claude Code's page", row, (g) => /Updating/.test(g.words ?? ""));
+      await read(app, "the laptop's row on Claude Code's page", row, (g) => /Machine updating/.test(g.words ?? ""));
       const leave = await joinOnce(app.hub, paired, { stay: true });
-      await read(app, "the laptop's row once it is back", row, (g) => !!g.words && !/Updating|Offline/.test(g.words));
+      await read(app, "the laptop's row once it is back", row, (g) => !!g.words && !/updating|offline/i.test(g.words));
       leave();
 
       // The hub paused: a machine up waits for it, said once, its State ending where the value under it does.
@@ -280,6 +328,31 @@ for (const s of SURFACES) {
       assert.equal(paused.words.match(/Waits for the hub/g)?.length, 1, J(paused));
       assert.equal(paused.ends.State, paused.ends.Threads, J(paused.ends));
       await shot(app, `${s.name}-${s.themes.at(-1)[1]}-machine-hub-paused`);
+    } finally {
+      await app.close();
+    }
+  });
+}
+
+for (const s of SURFACES) {
+  test(`Computer use at ${s.name} ${s.width}x${s.height}, on a machine that is up: its sections stand as far apart as every Settings page's`, async (t) => {
+    const app = await openApp({ width: s.width, height: s.height, signal: t.signal });
+    try {
+      await pointer(app, s.coarse);
+      const node = rows(app.hub, "node").find((n) => n.name === "Studio server")?.id;
+      // One of the demo's own machines, which says it is a Mac with its permissions given.
+      await standIn(app, { node, row: macRow({ macos: "27.3", items: { accessibility: "granted", screen_recording: "granted" } }) });
+      for (const [mode, theme] of s.themes) {
+        await reload(app, { query: `?mode=${mode}` });
+        await openPlaces(app, node, "computer-use");
+        const got = await read(app, "Computer use's sections", `(() => { const all = [...document.querySelectorAll('.us-page .pcu > .us-sec')]; return { names: all.map((x) => x.dataset.secName), gaps: all.slice(1).map((x, i) => Math.round(x.getBoundingClientRect().top - all[i].getBoundingClientRect().bottom)) }; })()`, (g) => g.names.includes("Live preview"));
+        assert.deepEqual(got.names, ["Status", "Permissions", "Screen in use", "Live preview"]);
+        const want = s.name === "phone" ? 32 : 36;
+        assert.ok(got.gaps.every((g) => Math.abs(g - want) <= 1), `${want} between sections: ${J(got)}`);
+        await shot(app, `${s.name}-${theme}-computer-use-online`);
+        await app.run(`(document.querySelector('.us-page .pcu > .us-sec:last-of-type').scrollIntoView({ block: 'end' }), true)`);
+        await shot(app, `${s.name}-${theme}-computer-use-online-end`);
+      }
     } finally {
       await app.close();
     }

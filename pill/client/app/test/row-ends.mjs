@@ -77,12 +77,13 @@ export const ENDS = `(() => {
 })()`;
 
 /** The arrows of Access's fields where they are the older form's (a Git account): how far each one's middle is from its
- *  own pill's end edge, and its colour. "Except", a search to pick from, has the arrow the choices around it have. */
+ *  own pill's end edge, its colour, and whether the field's ends are round. "Except", a search to pick from, has the arrow
+ *  the choices around it have, and on one line their round ends. */
 export const FIELD_ARROWS = `(() => {
   const rtl = getComputedStyle(document.documentElement).direction === 'rtl';
   return [...document.querySelectorAll('.us-page .stfv > :is(.sel, .spk)')].filter((f) => f.getClientRects().length).map((f) => {
     const ic = f.querySelector(':scope > .ic, :scope > .spk-t > .ic'), i = ic.getBoundingClientRect(), b = (f.querySelector('select') ?? f).getBoundingClientRect(), mid = i.left + i.width / 2;
-    return { search: f.matches('.spk'), in: Math.round((rtl ? mid - b.left : b.right - mid) * 10) / 10, tone: getComputedStyle(ic).color };
+    return { search: f.matches('.spk'), in: Math.round((rtl ? mid - b.left : b.right - mid) * 10) / 10, tone: getComputedStyle(ic).color, round: 2 * parseFloat(getComputedStyle(f.querySelector('select') ?? f).borderStartStartRadius) >= b.height - 0.5 };
   });
 })()`;
 

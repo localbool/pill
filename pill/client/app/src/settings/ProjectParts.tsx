@@ -149,7 +149,7 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
             {(l) => (
               <li class={l().on ? "ppr" : "ppr off"} data-a21="">
                 {/* A21: the name takes a second line when it must (never cut); what it is and its state under it, the
-                    fault colour on the state word only; the controls at the row's end. Providers tried in order: the
+                    fault colour on the state word only, while its place is on; the controls at the row's end. Providers tried in order: the
                     first with how many stand behind it, and which they are under its state, as the composer's list. */}
                 <span class="ppn">
                   <Show when={l().chain} fallback={<b>{l().name}</b>}>
@@ -163,7 +163,7 @@ export function PlacesPart(props: { project: Row; /** On the project's settings 
                   <span class="ppst">
                     <span class="ppb">{badgeWord(l().badge)}</span>
                     {factComma()}
-                    <span class={l().state.bad ? "ppst bad" : undefined}>{l().state.word}</span>
+                    <span class={l().state.bad && l().on ? "ppst bad" : undefined}>{l().state.word}</span>
                   </span>
                   <Show when={l().chain}>{(c) => <FailoverOrder class="ppst" failovers={c().failovers} />}</Show>
                 </span>
