@@ -482,6 +482,28 @@ struct LockedClaude {
     _lock: zeron_harness::claude::refresh_lock::RefreshLock,
 }
 
+/// Where [`AgentAccounts::write_claude_credentials`] put a login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClaudeCredsTarget {
+    File,
+    #[cfg(target_os = "macos")]
+    Keychain,
+}
+
+/// The dirs to lock for the login in `sign_in`: it, and those of `others` that
+/// are the same dir by another path (a bind mount's). An older CLI told of that
+/// path locks beside it alone. No other: that one is another login's, and may
+/// not be ours to write.
+fn claude_lock_dirs<'a>(
+    sign_in: &'a Path,
+    others: impl IntoIterator<Item = &'a Path>,
+) -> Vec<&'a Path> {
+    let same = |dir: &&Path| zeron_harness::claude::refresh_lock::same_dir(sign_in, dir);
+    std::iter::once(sign_in)
+        .chain(others.into_iter().filter(same))
+        .collect()
+}
+
 /// `dir` created (parents as needed) and itself made owner-only — 0700 on
 /// Unix, an existing looser dir included. Sign-in homes hold whatever a CLI
 /// writes there (fresh tokens, in modes the CLI picks), so the directory is
@@ -1548,14 +1570,24 @@ impl AgentAccounts {
     /// (see [`zeron_harness::claude::refresh_lock`]), held while the login is
     /// read and replaced.
     ///
-    /// Only that store's: a CLI told of another folder has another login there.
+    /// Only that store's: a CLI told of another folder has another login there,
+    /// but where it is the same folder by another path ([`claude_lock_dirs`]).
     /// Where the folder can't be written there is no lock, and nothing is
     /// replaced: neither would its credentials file be, and a Keychain entry,
     /// which could, would be replaced under a CLI that may be renewing it.
     async fn lock_claude(&self) -> Result<LockedClaude, EngineError> {
         use zeron_harness::claude::refresh_lock::{RefreshLock, is_unwritable};
-        let store = self.inner.config.claude_store();
-        match RefreshLock::acquire(&store.sign_in_dir, CLAUDE_REFRESH_LOCK_WAIT).await {
+        let config = &self.inner.config;
+        let store = config.claude_store();
+        // Never this machine's own for a config of a test's.
+        let default = config
+            .claude_sign_in_dir
+            .is_none()
+            .then(|| home_dir().join(".claude"));
+        let others = [Some(&config.claude_config_dir), default.as_ref()];
+        let others = others.into_iter().flatten().map(PathBuf::as_path);
+        let dirs = claude_lock_dirs(&store.sign_in_dir, others);
+        match RefreshLock::acquire_all(&dirs, CLAUDE_REFRESH_LOCK_WAIT).await {
             Ok(lock) => Ok(LockedClaude { store, _lock: lock }),
             Err(err) => Err(EngineError::Other(match err.kind() {
                 std::io::ErrorKind::WouldBlock => {
@@ -1664,13 +1696,19 @@ impl AgentAccounts {
     ) -> Result<(), EngineError> {
         let file = &claude.store.config_file;
         let (before, staged) = stage_claude_identity(file, &change)?;
-        if let Some(credentials) = credentials {
-            self.write_claude_credentials(claude, credentials).await?;
-        }
+        let written = match credentials {
+            Some(credentials) => Some((
+                credentials,
+                self.write_claude_credentials(claude, credentials).await?,
+            )),
+            None => None,
+        };
         let committed = commit_claude_identity(file, &before, staged, &change);
         if committed.is_err()
-            && let Some(written) = credentials
-            && let Err(err) = self.restore_claude_credentials(claude, was, written).await
+            && let Some((written, target)) = written
+            && let Err(err) = self
+                .restore_claude_credentials(claude, was, written, target)
+                .await
         {
             tracing::warn!(error = %err, "Claude login not put back after its identity file could not be written");
         }
@@ -1678,24 +1716,42 @@ impl AgentAccounts {
         committed
     }
 
-    /// Undo [`Self::write_claude_credentials`] of `written` over `was`.
+    /// Undo [`Self::write_claude_credentials`] of `written` over `was`, where
+    /// it was put (`target`).
     async fn restore_claude_credentials(
         &self,
         claude: &LockedClaude,
         was: &(Option<serde_json::Value>, Option<String>),
-        written: &serde_json::Value,
+        #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] written: &serde_json::Value,
+        target: ClaudeCredsTarget,
     ) -> Result<(), EngineError> {
-        match was {
-            (Some(was), None) => self.write_claude_credentials(claude, was).await,
-            (None, None) => self.remove_claude_credentials(claude).await,
-            // The Keychain never said what it held, so that can't be put back:
-            // signed out, rather than on another account than the one named.
-            (_, Some(_)) => {
-                let mut out = written.clone();
-                if let Some(map) = out.as_object_mut() {
-                    map.remove("claudeAiOauth");
+        match target {
+            // Written only where the Keychain says it holds none, so `was` is
+            // the file's, though the Keychain didn't answer when it was read.
+            ClaudeCredsTarget::File => match &was.0 {
+                Some(was) => write_claude_creds_file(&claude.store, was),
+                None => remove_if_exists(&claude.store.creds_file()),
+            },
+            #[cfg(target_os = "macos")]
+            ClaudeCredsTarget::Keychain => {
+                let back = match was {
+                    (Some(was), None) => was.clone(),
+                    (None, None) => return self.remove_claude_credentials(claude).await,
+                    // The Keychain never said what it held, so that can't be put back:
+                    // signed out, rather than on another account than the one named.
+                    (_, Some(_)) => {
+                        let mut out = written.clone();
+                        if let Some(map) = out.as_object_mut() {
+                            map.remove("claudeAiOauth");
+                        }
+                        out
+                    }
+                };
+                // Its item is there now, whether or not it says so when asked again.
+                match &claude.store.keychain_service {
+                    Some(service) => keychain::write_credentials(service, &back.to_string()).await,
+                    None => Ok(()),
                 }
-                self.write_claude_credentials(claude, &out).await
             }
         }
     }
@@ -1829,7 +1885,9 @@ impl AgentAccounts {
                             .into(),
                     ));
                 }
-                if let (None, Some(warning)) = &was {
+                // Nor by a file read in the Keychain's place: it may be stale,
+                // and what else the Keychain holds would be written over.
+                if let Some(warning) = &was.1 {
                     return Err(EngineError::Other(format!(
                         "Couldn't sign Claude out: {warning}"
                     )));
@@ -3388,22 +3446,33 @@ impl AgentAccounts {
         (read_json(&store.creds_file()), None)
     }
 
+    /// Replace the live Claude credentials, and say where they were put.
     async fn write_claude_credentials(
         &self,
         LockedClaude { store, .. }: &LockedClaude,
         credentials: &serde_json::Value,
-    ) -> Result<(), EngineError> {
-        let json = credentials.to_string();
+    ) -> Result<ClaudeCredsTarget, EngineError> {
         #[cfg(target_os = "macos")]
         if let Some(service) = &store.keychain_service {
             // claude-swap's primitive: update the Keychain item in place —
             // wherever Claude Code will READ it (see `read_claude_credentials`):
             // the Keychain whenever it holds an item or no file exists; the
             // file only for a file-only (Keychain-less) login.
-            let has_item = keychain::has_item(service).await;
+            let found = keychain::lookup(service).await;
+            // An item it didn't tell of would shadow the file, and be read
+            // again once it does.
+            if found == keychain::Lookup::Unknown {
+                return Err(EngineError::Other(
+                    "macOS Keychain didn't answer for the Claude Code login, so it can't be \
+                     changed here and was left as it was. Unlock your login Keychain and answer \
+                     any prompt it shows, then try again."
+                        .into(),
+                ));
+            }
+            let has_item = found == keychain::Lookup::Present;
             if has_item || !store.creds_file().exists() {
-                match keychain::write_credentials(service, &json).await {
-                    Ok(()) => return Ok(()),
+                match keychain::write_credentials(service, &credentials.to_string()).await {
+                    Ok(()) => return Ok(ClaudeCredsTarget::Keychain),
                     // Claude Code's own fallback when the Keychain can't be
                     // used (no item it can see, writes refused — e.g. an
                     // engine outside the login session): the plaintext file,
@@ -3424,22 +3493,23 @@ impl AgentAccounts {
                 }
             }
         }
-        std::fs::create_dir_all(&store.sign_in_dir)?;
-        // Atomic + owner-only from birth — live tokens.
-        write_file_atomic(&store.creds_file(), json.as_bytes(), true)
+        write_claude_creds_file(store, credentials)?;
+        Ok(ClaudeCredsTarget::File)
     }
 
     /// Undo [`Self::write_claude_credentials`] where it found no login: what it
-    /// made, in the Keychain or the file, goes.
+    /// made in the Keychain goes, and any file, though the Keychain refuses.
+    #[cfg(target_os = "macos")]
     async fn remove_claude_credentials(
         &self,
         LockedClaude { store, .. }: &LockedClaude,
     ) -> Result<(), EngineError> {
-        #[cfg(target_os = "macos")]
-        if let Some(service) = &store.keychain_service {
-            keychain::delete_credentials(service).await?;
-        }
-        remove_if_exists(&store.creds_file())
+        let item = match &store.keychain_service {
+            Some(service) => keychain::delete_credentials(service).await,
+            None => Ok(()),
+        };
+        let file = remove_if_exists(&store.creds_file());
+        item.and(file)
     }
 
     // ── slot files ──────────────────────────────────────────────────────────
@@ -4118,12 +4188,8 @@ mod keychain {
         std::env::var("USER").unwrap_or_else(|_| "unknown".into())
     }
 
-    /// Whether the item exists (metadata only — needs no authorization).
-    pub(super) async fn has_item(service: &str) -> bool {
-        exec(&["find-generic-password", "-s", service]).await.0
-    }
-
-    /// [`has_item`] for one account of a shared service (metadata only).
+    /// Whether one account of a shared service has an item (metadata only —
+    /// needs no authorization).
     pub(super) async fn has_account_item(service: &str, account: &str) -> bool {
         exec(&["find-generic-password", "-s", service, "-a", account])
             .await
@@ -5552,6 +5618,19 @@ fn urlencode(input: &str) -> String {
     out
 }
 
+/// Atomic + owner-only from birth — live tokens.
+fn write_claude_creds_file(
+    store: &ClaudeStore,
+    credentials: &serde_json::Value,
+) -> Result<(), EngineError> {
+    std::fs::create_dir_all(&store.sign_in_dir)?;
+    write_file_atomic(
+        &store.creds_file(),
+        credentials.to_string().as_bytes(),
+        true,
+    )
+}
+
 fn remove_if_exists(file: &Path) -> Result<(), EngineError> {
     match std::fs::remove_file(file) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
@@ -5760,6 +5839,242 @@ mod tests {
             assert!(!config.claude_creds_file().exists());
         }
         *keychain::SECURITY_OVERRIDE.lock().unwrap() = None;
+    }
+
+    /// A stand-in for `security`, whose one item is in `item`, by what is in
+    /// its dir besides: `silent` (its lookup fails, or never ends where that
+    /// says `hang`), `denied` (the secret isn't shown), `readonly` (nothing is
+    /// added or deleted), `mutes` (it is `silent` once something is added).
+    /// Every verb it is given is in `verbs`.
+    #[cfg(target_os = "macos")]
+    struct FakeKeychain {
+        dir: tempfile::TempDir,
+        accounts: AgentAccounts,
+        config: AgentAccountsConfig,
+        _alone: tokio::sync::MutexGuard<'static, ()>,
+    }
+
+    #[cfg(target_os = "macos")]
+    impl FakeKeychain {
+        async fn new() -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let alone = keychain::SECURITY_TEST.lock().await;
+            let dir = tempfile::tempdir().unwrap();
+            let security = dir.path().join("security");
+            std::fs::write(
+                &security,
+                format!(
+                    "#!/bin/sh\ncd '{}' || exit 1\necho \"$1\" >> verbs\n\
+                     verb=$1; for last; do :; done\n\
+                     case \"$verb\" in\n\
+                     find-generic-password)\n\
+                       if [ -f silent ]; then grep -q hang silent && exec sleep 5; exit 1; fi\n\
+                       [ -f item ] || exit 44\n\
+                       [ \"$last\" = -w ] || exit 0\n\
+                       [ ! -f denied ] && cat item; exit ;;\n\
+                     esac\n\
+                     [ ! -f readonly ] || {{ echo refused >&2; exit 1; }}\n\
+                     case \"$verb\" in\n\
+                     add-generic-password) printf %s \"$last\" > item; [ ! -f mutes ] || : > silent; exit 0 ;;\n\
+                     delete-generic-password) rm item || exit 44; exit ;;\n\
+                     esac\nexit 1\n",
+                    dir.path().display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(&security, std::fs::Permissions::from_mode(0o755)).unwrap();
+            *keychain::SECURITY_OVERRIDE.lock().unwrap() = Some(security);
+            let mut config = AgentAccountsConfig::isolated(&dir.path().join("root"));
+            config.claude_keychain_service = Some("Claude Code-credentials-test".into());
+            std::fs::create_dir_all(&config.claude_config_dir).unwrap();
+            Self {
+                accounts: AgentAccounts::new(config.clone()),
+                dir,
+                config,
+                _alone: alone,
+            }
+        }
+
+        fn at(&self, name: &str) -> PathBuf {
+            self.dir.path().join(name)
+        }
+
+        fn set(&self, name: &str, value: impl std::fmt::Display) {
+            std::fs::write(self.at(name), value.to_string()).unwrap();
+        }
+
+        fn unset(&self, name: &str) {
+            std::fs::remove_file(self.at(name)).unwrap();
+        }
+
+        /// What the item and the credentials file hold.
+        fn held(&self) -> [Option<serde_json::Value>; 2] {
+            [self.at("item"), self.config.claude_creds_file()].map(|file| read_json(&file))
+        }
+
+        fn write_file(&self, login: &serde_json::Value) {
+            std::fs::write(self.config.claude_creds_file(), login.to_string()).unwrap();
+        }
+
+        /// Replace the login by `new` where its identity file can't be.
+        async fn replace_in_vain(
+            &self,
+            was: &(Option<serde_json::Value>, Option<String>),
+            new: &serde_json::Value,
+        ) {
+            let claude = self.accounts.lock_claude().await.unwrap();
+            let file = &self.config.claude_config_file;
+            let refused = self
+                .accounts
+                .replace_claude_login(&claude, was, Some(new), |map| {
+                    map.insert("oauthAccount".into(), "new".into());
+                    let _ = std::fs::create_dir_all(file);
+                })
+                .await;
+            assert!(refused.is_err());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    impl Drop for FakeKeychain {
+        fn drop(&mut self) {
+            *keychain::SECURITY_OVERRIDE.lock().unwrap() = None;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn keychain_login(token: &str) -> serde_json::Value {
+        serde_json::json!({ "claudeAiOauth": { "refreshToken": token }, "mcpOAuth": 1 })
+    }
+
+    /// A Keychain that doesn't say whether it holds a login, by an error or by
+    /// no answer at all, may hold one that goes before the file: nothing is
+    /// written in either, with a file there and without.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_keychain_that_does_not_answer_is_not_written_around() {
+        let fake = FakeKeychain::new().await;
+        let (old, new) = (keychain_login("old"), keychain_login("new"));
+        let claude = fake.accounts.lock_claude().await.unwrap();
+        fake.set("item", &old);
+        for silent in ["refused", "hang"] {
+            fake.set("silent", silent);
+            if silent == "hang" {
+                // Its time to answer in is then over at once.
+                tokio::time::pause();
+            }
+            for file in [None, Some(&old)] {
+                if let Some(file) = file {
+                    fake.write_file(file);
+                }
+                let refused = fake.accounts.write_claude_credentials(&claude, &new).await;
+                let err = refused.unwrap_err().to_string();
+                assert!(err.contains("Keychain didn't answer"), "{silent}: {err}");
+                assert_eq!(fake.held(), [Some(&old), file].map(Option::<&_>::cloned));
+            }
+            std::fs::remove_file(fake.config.claude_creds_file()).unwrap();
+        }
+        let verbs = std::fs::read_to_string(fake.at("verbs")).unwrap();
+        assert!(
+            verbs.lines().all(|verb| verb == "find-generic-password"),
+            "{verbs}"
+        );
+    }
+
+    /// A login written in the file is put back there, or taken away again,
+    /// though the Keychain didn't answer when the one before was read.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_file_login_is_put_back_though_the_keychain_had_not_answered() {
+        for before in [Some(keychain_login("old")), None] {
+            let fake = FakeKeychain::new().await;
+            if let Some(before) = &before {
+                fake.write_file(before);
+            }
+            fake.set("silent", "refused");
+            let store = fake.config.claude_store();
+            let was = fake.accounts.read_claude_credentials(&store).await;
+            assert_eq!((&was.0, was.1.is_some()), (&before, true));
+            fake.unset("silent");
+            // So that with no file there it is not the Keychain's either.
+            fake.set("readonly", "");
+            fake.replace_in_vain(&was, &keychain_login("new")).await;
+            assert_eq!(fake.held(), [None, before]);
+        }
+    }
+
+    /// A login replaced in the Keychain is put back there though it no longer
+    /// answers when asked for it: the new one isn't left under the old name.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_keychain_login_is_put_back_though_it_stops_answering() {
+        let fake = FakeKeychain::new().await;
+        let old = keychain_login("old");
+        fake.set("item", &old);
+        fake.set("mutes", "");
+        let store = fake.config.claude_store();
+        let was = fake.accounts.read_claude_credentials(&store).await;
+        assert_eq!(was, (Some(old.clone()), None));
+        fake.replace_in_vain(&was, &keychain_login("new")).await;
+        assert!(fake.at("silent").exists(), "it was written");
+        assert_eq!(fake.held(), [Some(old), None]);
+    }
+
+    /// The file goes though the Keychain won't delete its item, which is said.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_credentials_file_is_removed_though_the_keychain_refuses() {
+        let fake = FakeKeychain::new().await;
+        let claude = fake.accounts.lock_claude().await.unwrap();
+        let login = keychain_login("new");
+        fake.set("item", &login);
+        fake.write_file(&login);
+        fake.set("readonly", "");
+        let refused = fake.accounts.remove_claude_credentials(&claude).await;
+        let err = refused.unwrap_err().to_string();
+        assert!(err.contains("Keychain delete failed: refused"), "{err}");
+        assert_eq!(fake.held(), [Some(login.clone()), None]);
+        fake.unset("readonly");
+        fake.write_file(&login);
+        fake.accounts
+            .remove_claude_credentials(&claude)
+            .await
+            .unwrap();
+        assert_eq!(fake.held(), [None, None]);
+    }
+
+    /// A sign-out by a file read in the Keychain's place would strip the stale
+    /// one, or put its MCP logins over the Keychain's: it is refused, and
+    /// nothing is changed.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_sign_out_is_refused_where_the_keychain_does_not_show_its_login() {
+        for (flag, stale) in [
+            ("denied", true),
+            ("denied", false),
+            ("silent", true),
+            ("silent", false),
+        ] {
+            let fake = FakeKeychain::new().await;
+            let (live, old) = (keychain_login("live"), keychain_login("stale"));
+            fake.set("item", &live);
+            if stale {
+                fake.write_file(&old);
+            }
+            let identity = serde_json::json!({ "oauthAccount": { "accountUuid": "acct-a" } });
+            std::fs::write(&fake.config.claude_config_file, identity.to_string()).unwrap();
+            fake.set(flag, "");
+            let refused = fake
+                .accounts
+                .sign_out(HarnessId::ClaudeCode, None, "acct-a")
+                .await;
+            let err = refused.unwrap_err().to_string();
+            assert!(err.contains("Couldn't sign Claude out"), "{flag}: {err}");
+            assert_eq!(fake.held(), [Some(live), stale.then_some(old)], "{flag}");
+            assert_eq!(read_json(&fake.config.claude_config_file), Some(identity));
+            let verbs = std::fs::read_to_string(fake.at("verbs")).unwrap();
+            assert!(!verbs.contains("add-generic-password"), "{flag}: {verbs}");
+        }
     }
 
     #[test]
@@ -7012,6 +7327,51 @@ mod login_tests {
         assert!(busy.to_string().contains("still saving"), "{busy}");
         for lock in lock_paths(&config.claude_config_dir) {
             assert!(!lock.exists(), "{}", lock.display());
+        }
+    }
+
+    /// The sign-in folder is locked by each path that leads to it, and no
+    /// other folder is, nor need it be one that can be written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_claude_login_is_locked_by_each_path_of_its_folder_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        use zeron_harness::claude::refresh_lock::lock_paths;
+        let tmp = tempfile::tempdir().unwrap();
+        let [sign_in, again, other, gone] =
+            ["sign-in", "again", "other", "gone"].map(|name| tmp.path().join(name));
+        for dir in [&sign_in, &other] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        // In place of a bind mount, which leads to it as well.
+        std::os::unix::fs::symlink(&sign_in, &again).unwrap();
+        let others = [&other, &again, &gone].map(PathBuf::as_path);
+        assert_eq!(claude_lock_dirs(&sign_in, others), [&*sign_in, &*again]);
+        assert_eq!(claude_lock_dirs(&gone, others), [&*gone, &*gone]);
+        assert!(!gone.exists());
+
+        for (config_dir, held) in [(&again, true), (&other, false)] {
+            let mode = |mode| {
+                std::fs::set_permissions(&other, std::fs::Permissions::from_mode(mode)).unwrap();
+            };
+            mode(0o555);
+            let config = AgentAccountsConfig {
+                claude_config_dir: config_dir.clone(),
+                claude_sign_in_dir: Some(sign_in.clone()),
+                ..config(tmp.path())
+            };
+            let claude = AgentAccounts::new(config).lock_claude().await;
+            mode(0o755);
+            let claude = claude.unwrap();
+            for (dir, held) in [(&sign_in, true), (config_dir, held)] {
+                for lock in lock_paths(dir) {
+                    assert_eq!(lock.exists(), held, "{}", lock.display());
+                }
+            }
+            drop(claude);
+            for lock in lock_paths(&sign_in) {
+                assert!(!lock.exists(), "{}", lock.display());
+            }
         }
     }
 
