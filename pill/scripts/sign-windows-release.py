@@ -4,12 +4,16 @@ desktop app's installer (NSIS) and its .msi (WiX), and install.ps1.
 
     SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct) PILL_WIN_SIGN_BACKEND=<who signs> \\
       python3 -I pill/scripts/sign-windows-release.py --version <ver> --bin-dir <dir> \\
-        --pill-exe <Pill.exe> --app-dist <dir> --install-ps1 <file> --out-dir <dir> \\
-        [--targets nsis,msi] [--backend <name>] [--timestamp-url <url>] [--defender-scan]
+        --pill-exe <Pill.exe> --app-dist <dir> --install-ps1 <file> --unsigned-sums <file> \\
+        --out-dir <dir> [--targets nsis,msi] [--backend <name>] [--timestamp-url <url>] [--defender-scan]
 
     --bin-dir    build-release.sh's bin/x86_64 for windows
     --pill-exe   the desktop app's program, as built (desktop/target/x86_64-pc-windows-msvc/release/Pill.exe)
-    --app-dist   the web app's build
+    --app-dist   the web app's build, of this version (its pill-build.json)
+    --unsigned-sums
+                 the build's own pill-v<ver>-windows-x86_64.sums (build-release.sh), for the
+                 address its app looks for updates at ("# updates from <address>"): the live
+                 site's, or for a test alone another's, which PILL_DESKTOP_TEST_BUILD=1 says it is
     --out-dir    a folder that is not there yet, or is empty
 
 The build and its rebuild on Linux stay unsigned and reproducible
@@ -35,10 +39,14 @@ Pill takes itself for whole only when each file has the size its list says
      installer is made, too. makensis goes on when signing the uninstaller fails;
   6. install.ps1 is signed;
   7. with --defender-scan, Microsoft Defender finds nothing in any of it;
-  8. pill-v<ver>-windows-x86_64.sums has the SHA-256 of each file.
+  8. pill-v<ver>-windows-x86_64.sums has the SHA-256 of each file as it was
+     checked, after the build's own "# updates from" line. A file that has changed or
+     gone since its check, or one nothing here made, ends it (a scanner takes files
+     away when it likes, not in step 7 alone).
 
 --out-dir is put in place whole, by one rename, once all of that has passed:
-anything else leaves nothing in it. Every signature is one signer's.
+anything else leaves nothing in it. Every signature is one signer's, and but for a
+test's that is PILL_WIN_SIGN_PUBLISHER, which must be set.
 
 Needs bash and GNU tar (Git for Windows has both), 7z, the Tauri CLI
 (cargo tauri) that release.yml pins, and what sign-windows-file.py needs;
@@ -51,6 +59,7 @@ must be as in Git (core.autocrlf false).
 
 import argparse
 import gzip
+import hashlib
 import importlib.util
 import io
 import json
@@ -73,6 +82,8 @@ REPO = os.path.dirname(os.path.dirname(HERE))
 TARGET = "x86_64-pc-windows-msvc"
 LIST = "pill-files.json"
 OFFER = "WRITTEN_OFFER.txt"
+# Where a released app looks for its updates (pill/desktop/src/update.rs).
+LIVE = "https://releases.pill.dev"
 PLACE = b"<RELEASE_VERSION>"
 # build-windows-desktop.sh's.
 PLUGINS = ("sendblue", "linq", "photon", "whatsapp", "telegram")
@@ -128,14 +139,18 @@ def copy(source, to, what):
     shutil.copyfile(source, to)
 
 
-def tree(root):
-    """Every file under `root`, by its path there with /; a link, or what is no file, is refused."""
+def tree(root, leave=()):
+    """Every file under `root`, by its path there with /; a link, or what is no file, is
+    refused. What is right in `root` by a name in `leave` is never looked at."""
     found = {}
 
     def stop(err):
         raise err
 
     for top, folders, names in os.walk(root, onerror=stop):
+        if top == root:
+            folders[:] = [name for name in folders if name not in leave]
+            names = [name for name in names if name not in leave]
         folders.sort()
         for name in folders + names:
             at = os.path.join(top, name)
@@ -151,10 +166,9 @@ def tree(root):
 def copy_tree(source, to, what, leave=()):
     if os.path.islink(source) or not os.path.isdir(source):
         raise Refused(f"no folder of {what}")
-    for rel, at in tree(source).items():
-        if rel.split("/")[0] not in leave:
-            os.makedirs(os.path.dirname(os.path.join(to, rel)), exist_ok=True)
-            shutil.copyfile(at, os.path.join(to, rel))
+    for rel, at in tree(source, leave).items():
+        os.makedirs(os.path.dirname(os.path.join(to, rel)), exist_ok=True)
+        shutil.copyfile(at, os.path.join(to, rel))
 
 
 def merged(a, b):
@@ -178,6 +192,22 @@ def msi_version(version):
     return ".".join(numbers)
 
 
+def feed(path, version):
+    """Where the build's app looks for its updates, as the build's own sums say."""
+    lines = read(plain(path, "sums of the build (--unsigned-sums)")).decode("utf-8", "replace").splitlines()
+    tarball = f"pill-v{version}-windows-x86_64.tar.gz"
+    if not any(re.fullmatch(rf"[0-9a-f]{{64}} [ *]{re.escape(tarball)}", line) for line in lines):
+        raise Refused(f"--unsigned-sums has no SHA-256 of {tarball}: it is not this version's build's")
+    said = [line[len("# updates from ") :] for line in lines if line.startswith("# updates from ")]
+    if len(said) != 1 or not re.fullmatch(r"https?://[A-Za-z0-9.:/_~-]+", said[0]):
+        raise Refused("--unsigned-sums does not say, once, where the app looks for its updates (# updates from <address>)")
+    if said[0] != LIVE:
+        if os.environ.get("PILL_DESKTOP_TEST_BUILD") != "1":
+            raise Refused(f"this app looks for its updates at {said[0]}, not {LIVE}: for a test alone, which PILL_DESKTOP_TEST_BUILD=1 says this is")
+        say(f"{NAME}: warning: this app looks for its updates at {said[0]}: for a test, never a release")
+    return said[0]
+
+
 class Release:
     def __init__(self, args, work):
         self.version, self.targets, self.scan = args.version, args.targets, args.defender_scan
@@ -193,6 +223,7 @@ class Release:
         self.sidecars = [s.rsplit("/", 1)[-1] for s in self.conf["bundle"]["externalBin"]]
         self.programs = {}  # name in unsigned.sha256: its copy here
         self.signed = {}  # the same: its SHA-256 once signed
+        self.made = {}  # what goes in --out-dir: its SHA-256 as it was checked
 
     # --- Tools. ---
 
@@ -220,7 +251,33 @@ class Release:
         self.by_one(path, signer.verify(path, self.backend))
 
     def sign(self, path):
-        self.by_one(path, signer.sign(path, self.backend, self.url))
+        """Its SHA-256, as it was checked once signed: never what it was before."""
+        before = sha256(path)
+        by, after = signer.sign(path, self.backend, self.url)
+        self.by_one(path, by)
+        if after == before:
+            raise Refused(f"{os.path.basename(path)} is as it was before it was signed")
+        return after
+
+    def settle(self, path, check):
+        """Checks a file of the release, and keeps the SHA-256 it had all through that."""
+        name = os.path.basename(path)
+        digest = sha256(path)
+        check()
+        if sha256(path) != digest:
+            raise Refused(f"{name} changed while it was checked")
+        self.made[name] = digest
+
+    def intact(self):
+        """All that was made is there, as it was checked, and nothing else is."""
+        there = set(os.listdir(self.stage))
+        wrong = [f"no {name}, which was made and checked" for name in sorted(set(self.made) - there)]
+        wrong += [f"{name}, which nothing here made" for name in sorted(there - set(self.made))]
+        for name in sorted(there & set(self.made)):
+            at = os.path.join(self.stage, name)
+            if os.path.islink(at) or not os.path.isfile(at) or sha256(at) != self.made[name]:
+                wrong.append(f"a {name} that has changed since it was checked")
+        self.wrong(wrong, "what was made")
 
     # --- 1 and 2: what came. ---
 
@@ -242,22 +299,32 @@ class Release:
         self.programs["desktop/Pill.exe"] = self.shell
         copy_tree(given.app_dist, self.app, "the web app")
         plain(os.path.join(self.app, "index.html"), "index.html in the web app")
-        self.installer = os.path.join(self.stage, "install.ps1")
+        self.app_version(plain(os.path.join(self.app, "pill-build.json"), "pill-build.json in the web app"))
+        # Signed there, and not in the stage, which holds what is made and nothing else.
+        self.installer = os.path.join(self.work, "installer", "install.ps1")
         copy(given.install_ps1, self.installer, "install.ps1")
         self.crt(self.bin, os.path.dirname(self.shell))
         self.unsigned = {rel: sha256(at) for rel, at in self.programs.items()}
         name = f"pill-v{self.version}-windows-x86_64-unsigned.sha256"
-        write(os.path.join(self.stage, name), "".join(f"{self.unsigned[rel]}  {rel}\n" for rel in sorted(self.unsigned)).encode())
+        hashes = "".join(f"{self.unsigned[rel]}  {rel}\n" for rel in sorted(self.unsigned)).encode()
+        write(os.path.join(self.stage, name), hashes)
+        self.made[name] = hashlib.sha256(hashes).hexdigest()
+
+    def app_version(self, stamp):
+        """The web app is this version's: as pack-web-ui.py reads what its build says."""
+        try:
+            said = json.loads(read(stamp).decode("utf-8")).get("app_version")
+        except (ValueError, AttributeError):
+            said = None
+        if not isinstance(said, str) or not re.fullmatch(re.escape(self.version) + r"(\+[0-9a-f]{12})?", said):
+            raise Refused(f"the web app says it was built as {said!r}, not {self.version} (pill-build.json)")
 
     # --- 3: signed. ---
 
     def sign_programs(self):
         step(f"{len(self.programs)} programs and libraries, signed")
         for rel, at in self.programs.items():
-            self.sign(at)
-            self.signed[rel] = sha256(at)
-            if self.signed[rel] == self.unsigned[rel]:
-                raise Refused(f"{rel} is as it was before it was signed")
+            self.signed[rel] = self.sign(at)
         self.done = os.path.join(self.work, "signed.txt")
         write(self.done, "".join(f"{d}\n" for d in sorted(self.signed.values())).encode())
 
@@ -302,7 +369,7 @@ class Release:
                         entry.size = len(held[name])
                         entry.mode = 0o755 if name.lower().endswith(signer.PE) else 0o644
                         new.addfile(entry, io.BytesIO(held[name]))
-        self.check_tarball(out, top)
+        self.settle(out, lambda: self.check_tarball(out, top))
 
     def check_tarball(self, path, top):
         inside = os.path.join(self.work, "unpacked-cli")
@@ -362,7 +429,7 @@ class Release:
         shutil.rmtree(release, ignore_errors=True)
         shell = os.path.join(release, "Pill.exe")
         copy(self.shell, shell, "Pill.exe")
-        powershell = os.environ.get("PILL_WIN_POWERSHELL") or "powershell"
+        powershell = signer.tool("PILL_WIN_POWERSHELL", "powershell")
         windows = {"signCommand": {"cmd": powershell, "args": ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", os.path.join(HERE, "sign-windows-file.ps1"), "%1"]}}
         if nsis:
             windows["nsis"] = {"installerHooks": os.path.join(desktop, "windows", "installer-hooks.nsh")}
@@ -385,9 +452,10 @@ class Release:
         )
         # What each file must be, before Tauri has had it in hand.
         expected = self.expected(conf, desktop, shell)
-        # Tauri's own children sign, so it alone has the signer's secrets.
+        # Tauri's own children sign, so it has what the backend signs with, and no
+        # other secret: makensis and WiX are given all it has.
         env = {
-            **os.environ,
+            **signer.without_secrets(keep=signer.OWN[self.backend]),
             "CARGO_TARGET_DIR": os.path.join(self.work, "t"),
             "PILL_PYTHON": sys.executable,
             "PILL_WIN_SIGN_BACKEND": self.backend,
@@ -407,8 +475,12 @@ class Release:
             raise Refused(f"Tauri made no {name}: {' '.join(made) or 'nothing'}")
         out = os.path.join(self.stage, name)
         copy(os.path.join(folder, made[0]), out, made[0])
-        self.verify(out)
-        self.check_installer(out, kind, expected)
+
+        def check():
+            self.verify(out)
+            self.check_installer(out, kind, expected)
+
+        self.settle(out, check)
 
     def expected(self, conf, desktop, shell):
         """The SHA-256 of each file the installer puts in the app's folder, by its place there."""
@@ -445,14 +517,17 @@ class Release:
         if len(found) != 1:
             raise Refused(f"{os.path.basename(path)} holds {len(found)} of Pill.exe")
         root = found[0]
-        # The .msi itself is copied there too, with no files in it.
-        more = [rel for rel, at in tree(to).items() if not at.startswith(root + os.sep) and not rel.lower().endswith(".msi")]
+        # The .msi itself is copied there too, right in the folder, with no files in it.
+        more = [rel for rel, at in tree(to).items() if not at.startswith(root + os.sep) and not ("/" not in rel and rel.lower().endswith(".msi"))]
         if more:
             raise Refused(f"{os.path.basename(path)} puts files outside the app's folder: {', '.join(more[:10])}")
         return root
 
     def run_line(self, line, what):
-        code = subprocess.run(line, env=signer.without_secrets(), stdin=subprocess.DEVNULL, check=False, timeout=1800).returncode
+        try:
+            code = subprocess.run(line, env=signer.without_secrets(), stdin=subprocess.DEVNULL, check=False, timeout=1800).returncode
+        except subprocess.TimeoutExpired:
+            raise Refused(f"{what} (msiexec did not end in 1800 seconds)") from None
         if code != 0:
             raise Refused(f"{what} (msiexec's exit {code})")
 
@@ -539,16 +614,16 @@ class Release:
 
     def finish(self):
         step("install.ps1")
-        self.sign(self.installer)
-        kept = {name: sha256(os.path.join(self.stage, name)) for name in sorted(os.listdir(self.stage))}
+        self.made["install.ps1"] = self.sign(self.installer)
+        copy(self.installer, os.path.join(self.stage, "install.ps1"), "install.ps1")
+        self.intact()
         if self.scan:
             step("Microsoft Defender")
             # -DisableRemediation: what it finds is said, and not taken away.
             self.run([self.defender(), "-Scan", "-ScanType", "3", "-File", self.stage, "-DisableRemediation"], "Microsoft Defender found something, or did not scan")
-        now = {name: sha256(os.path.join(self.stage, name)) for name in sorted(os.listdir(self.stage))}
-        if now != kept:
-            raise Refused("what was signed has changed since")
-        sums = "".join(f"{digest}  {name}\n" for name, digest in kept.items())
+            self.intact()
+        # The build's own first line stays: pill-redpill-release ships no app without it.
+        sums = f"# updates from {self.args.feed}\n" + "".join(f"{self.made[name]}  {name}\n" for name in sorted(self.made))
         write(os.path.join(self.stage, f"pill-v{self.version}-windows-x86_64.sums"), sums.encode())
         return sums
 
@@ -571,7 +646,7 @@ class Release:
 
 def arguments(argv):
     parser = argparse.ArgumentParser(prog=NAME, description="Signs a release's Windows programs and packs them.", allow_abbrev=False)
-    for name in ("version", "bin-dir", "pill-exe", "app-dist", "install-ps1", "out-dir"):
+    for name in ("version", "bin-dir", "pill-exe", "app-dist", "install-ps1", "unsigned-sums", "out-dir"):
         parser.add_argument(f"--{name}", required=True)
     parser.add_argument("--targets", default="nsis,msi")
     parser.add_argument("--backend")
@@ -592,6 +667,9 @@ def arguments(argv):
     args.timestamp_url = signer.timestamp_url(args.backend, args.timestamp_url)
     if args.backend == "command":
         say(f"{NAME}: warning: signed by a test's stand-in: for a test, never a release")
+    elif not os.environ.get("PILL_WIN_SIGN_PUBLISHER", "").strip():
+        raise Refused("PILL_WIN_SIGN_PUBLISHER is not set: the name on the certificate, which every signature is held to")
+    args.feed = feed(args.unsigned_sums, args.version)
     args.out_dir = os.path.abspath(args.out_dir)
     if os.path.islink(args.out_dir) or (os.path.lexists(args.out_dir) and (not os.path.isdir(args.out_dir) or os.listdir(args.out_dir))):
         raise Refused("--out-dir is there already, and not an empty folder")
@@ -606,6 +684,8 @@ def arguments(argv):
 def main(argv):
     # A run told to stop cleans up as one that failed.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(f"{NAME}: stopped"))
+    # What was signed already is this run's to say, to Tauri alone: never the caller's.
+    os.environ.pop("PILL_WIN_SIGN_DONE", None)
     stage = None
     try:
         args = arguments(argv)
@@ -632,4 +712,5 @@ def main(argv):
             shutil.rmtree(stage, ignore_errors=True)
 
 
-main(sys.argv[1:])
+if __name__ == "__main__":
+    main(sys.argv[1:])

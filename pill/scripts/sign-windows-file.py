@@ -103,6 +103,13 @@ NOT_SECRET = re.compile(r"_(FILE|PATH|DIR|URL|URI|ID|NAME|ENDPOINT|TYPE)$", re.I
 SHORTEST = 6
 # What Azure's own chain signs in with: left to a tool that uses it.
 AZURE_CHAIN = re.compile(r"^(AZURE_|ACTIONS_ID_TOKEN_|IDENTITY_|MSI_|IMDS_)", re.I)
+# The secrets each backend signs with, for a program that runs this one: no other's.
+OWN = {
+    "azure-keyvault": re.compile(rf"^PILL_WIN_SIGN_KEYVAULT_|{AZURE_CHAIN.pattern}", re.I),
+    "esigner": re.compile(r"^PILL_WIN_SIGN_ESIGNER_", re.I),
+    "artifact-signing": AZURE_CHAIN,
+    "command": None,
+}
 
 # What a check answers, on a line of its own. The signer's name is base64 of its
 # UTF-8: a console's code page would lose the letters of it that are not ASCII.
@@ -139,9 +146,11 @@ def secrets(env=None):
 
 
 def forms(value):
-    """A secret as it is, and as an address or JSON would hold it."""
+    """A secret as it is, and as an address or JSON would hold it; and each line of
+    one that has several (a PEM key), for what a tool prints is read by the line."""
     value = value.strip()
-    return {value, quote(value, safe=""), json.dumps(value)[1:-1]}
+    lines = {line.strip() for line in value.splitlines()} if len(value.splitlines()) > 1 else set()
+    return {value, quote(value, safe=""), json.dumps(value)[1:-1]} | {line for line in lines if len(line) >= SHORTEST}
 
 
 def redact(text, hidden):
@@ -310,16 +319,19 @@ def azure_keyvault(file, url, _folder):
 
 def esigner(file, url, folder):
     program = tool("PILL_WIN_CODESIGNTOOL", "CodeSignTool", "CodeSignTool.sh")
+    home = os.path.dirname(os.path.realpath(program))
     # It takes no timestamp server as an argument: its configuration names one.
-    conf = os.path.join(os.path.dirname(os.path.realpath(program)), "conf", "code_sign_tool.properties")
-    own = None
+    conf = os.path.join(home, "conf", "code_sign_tool.properties")
+    own = None  # said nowhere; "" is said, and none
     if os.path.isfile(conf):
         with open(conf, encoding="utf-8", errors="replace") as f:
             for line in f:
                 key, _, value = line.partition("=")
                 if key.strip() == "TSA_URL":
                     own = value.strip().replace("\\:", ":")
-    if (own or TIMESTAMP["esigner"]).rstrip("/") != url.rstrip("/"):
+    if own == "":
+        raise Refused("CodeSignTool's configuration names an empty TSA_URL: it would sign with no timestamp")
+    if (TIMESTAMP["esigner"] if own is None else own).rstrip("/") != url.rstrip("/"):
         raise Refused(f"CodeSignTool timestamps by its own configuration ({own or 'which names no TSA_URL'}), not by {url}: set TSA_URL in conf/code_sign_tool.properties to the same")
     signed = os.path.join(folder, "signed")
     os.mkdir(signed)
@@ -331,7 +343,8 @@ def esigner(file, url, folder):
     # A .bat's arguments are read again by cmd.exe, which would run part of one.
     if program.lower().endswith((".bat", ".cmd")) and any(re.search(r'[%"&|<>^!\r\n]', arg) for arg in argv[1:]):
         raise Refused('CodeSignTool.bat cannot be given a value with any of % " & | < > ^ ! in it: name its .exe or a wrapper in PILL_WIN_CODESIGNTOOL')
-    code, said = run(argv, env=without_secrets(), cwd=os.path.dirname(os.path.realpath(program)), may_hold=held)
+    # CODE_SIGN_TOOL_PATH is where it looks for that configuration: the one read here.
+    code, said = run(argv, env={**without_secrets(), "CODE_SIGN_TOOL_PATH": home}, cwd=home, may_hold=held)
     made = os.path.join(signed, os.path.basename(file))
     # It has said 0 of a file it did not sign: then there is none here.
     if code == 0 and os.path.isfile(made):
@@ -436,7 +449,8 @@ def done():
 
 
 def sign(file, backend, url):
-    """Signs `file` in place, whole or not at all: its signer's name."""
+    """Signs `file` in place, whole or not at all: its signer's name, and the SHA-256
+    of the very bytes whose signature was checked."""
     file = os.path.abspath(file)
     name = os.path.basename(file)
     if os.path.islink(file) or not os.path.isfile(file):
@@ -454,25 +468,27 @@ def sign(file, backend, url):
     if before in done():
         signer = verify(file, backend)
         say(f"{NAME}: {name} is signed already, and left as it is")
-        return signer
+        return signer, before
     attempts, delay = number("PILL_WIN_SIGN_ATTEMPTS", 3, 1, 10), number("PILL_WIN_SIGN_RETRY_DELAY", 5, 0, 300)
     for attempt in range(1, attempts + 1):
         # Beside the file, so putting it there is a rename; and from the file as
-        # it came each time, so nothing is ever signed twice.
-        with tempfile.TemporaryDirectory(prefix=".pill-sign-", dir=os.path.dirname(file)) as folder:
+        # it came each time, so nothing is ever signed twice. A scanner may hold
+        # what is in it for a moment: that fails nothing already signed.
+        with tempfile.TemporaryDirectory(prefix=".pill-sign-", dir=os.path.dirname(file), ignore_cleanup_errors=True) as folder:
             copy = os.path.join(folder, (os.path.splitext(name)[0] or "file") + ending)
             shutil.copyfile(file, copy)
             code, said = SIGN[backend](copy, url, folder)
             # Not taken from the tool: one that signed nothing may say 0, and
             # what was signed by another before would then pass for ours.
-            if code == 0 and sha256(copy) != before:
+            after = sha256(copy)
+            if code == 0 and after != before:
                 signer = verify(copy, backend)
-                if sha256(file) != before:
+                if sha256(copy) != after or sha256(file) != before:
                     raise Refused(f"{name} was changed while it was signed")
                 shutil.copymode(file, copy)
                 put(copy, file)
                 say(f"{NAME}: {name}: signed by {signer}, timestamped by {url}")
-                return signer
+                return signer, after
         why = f"{backend} failed (exit {code})" if code else f"{backend} said it signed it, and did not"
         if not TRANSIENT.search(said):
             raise Refused(f"{name}: {why}")

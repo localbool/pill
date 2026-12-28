@@ -3,7 +3,7 @@
 #
 #   powershell -NoProfile -ExecutionPolicy Bypass -File pill\scripts\sign-windows-release.ps1 `
 #     --version 1.2.3 --bin-dir <dir> --pill-exe <file> --app-dist <dir> `
-#     --install-ps1 <file> --out-dir <dir>
+#     --install-ps1 <file> --unsigned-sums <file> --out-dir <dir>
 #
 # The exit code is Python's, and 1 when Python never ran. No parameters are
 # declared and no cmdlet is used, as in sign-windows-file.ps1.

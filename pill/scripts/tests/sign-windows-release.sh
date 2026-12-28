@@ -18,7 +18,7 @@
 #   - the .ps1 entries: run under PowerShell where there is one (pwsh).
 #
 #   bash pill/scripts/tests/sign-windows-release.sh            all of it, its parts at once
-#   bash pill/scripts/tests/sign-windows-release.sh <part>     files, release, packed or given
+#   bash pill/scripts/tests/sign-windows-release.sh <part>     files, release, inputs, packed or given
 set -uo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 if [ "$#" -eq 0 ]; then
@@ -26,7 +26,7 @@ if [ "$#" -eq 0 ]; then
   logs="$(mktemp -d "${TMPDIR:-/tmp}/pill-sign-windows-logs.XXXXXX")" || exit 1
   [ -n "$logs" ] || exit 1
   trap 'rm -rf "$logs"' EXIT
-  parts=(files release packed given) pids=() failed=0
+  parts=(files release inputs packed given) pids=() failed=0
   for part in "${parts[@]}"; do bash "$0" "$part" >"$logs/$part" 2>&1 & pids+=($!); done
   for i in "${!parts[@]}"; do
     wait "${pids[$i]}" || failed=1
@@ -34,7 +34,7 @@ if [ "$#" -eq 0 ]; then
   done
   exit "$failed"
 fi
-case "$1" in files | release | packed | given) part="$1" ;; *) echo "usage: sign-windows-release.sh [files|release|packed|given]" >&2; exit 2 ;; esac
+case "$1" in files | release | inputs | packed | given) part="$1" ;; *) echo "usage: sign-windows-release.sh [files|release|inputs|packed|given]" >&2; exit 2 ;; esac
 pill="$(cd "$here/.." && pwd)"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/pill-sign-windows-test.XXXXXX")" || exit 1
 [ -n "$tmp" ] || exit 1
@@ -100,6 +100,8 @@ else:
 PY
 cat >"$fake/sign" <<'SH2'
 #!/bin/sh
+# What a scanner may do to what is made already, while the last file is signed.
+case "$1" in *install.ps1) [ -z "$MEANWHILE" ] || (cd "$DIST"/.signing-* && eval "$MEANWHILE") ;; esac
 exec python3 -IS "$FAKE/signature.py" sign "$@"
 SH2
 cat >"$fake/verify" <<'SH2'
@@ -151,7 +153,7 @@ SH2
 cat >"$tools/cargo" <<'SH2'
 #!/usr/bin/env bash
 set -euo pipefail
-echo "$*" >>"$FAKE/cargo.args"; pwd >"$FAKE/cargo.pwd"
+echo "$*" >>"$FAKE/cargo.args"; pwd >"$FAKE/cargo.pwd"; env >"$FAKE/cargo.env"
 [ "$1 $2" = "tauri bundle" ]
 kind="$(printf '%s\n' "$@" | sed -n '/^--bundles$/{n;p;}')"
 conf="$(printf '%s\n' "$@" | sed -n '/^--config$/{n;p;}')"
@@ -340,6 +342,16 @@ one "  ... whose own timestamp server is not the one asked for" 1 "${ssl[@]}" PI
 says "  ... said" "CodeSignTool timestamps by its own configuration"
 mkdir -p "$tmp/cst/conf"; cp "$tools/CodeSignTool" "$tmp/cst/CodeSignTool.bat"; printf 'CLIENT_ID=x\nTSA_URL=http\\://timestamp.digicert.com\n' >"$tmp/cst/conf/code_sign_tool.properties"
 one "  ... and is, by its configuration" 0 "${ssl[@]}" PILL_WIN_CODESIGNTOOL="$tmp/cst/CodeSignTool.bat" PILL_WIN_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com -- "$f"
+holds "  ... which it is told to read" grep -qxF "CODE_SIGN_TOOL_PATH=$tmp/cst" "$fake/env"
+fresh
+one "  ... whatever other one is named" 0 "${ssl[@]}" CODE_SIGN_TOOL_PATH="$tmp/elsewhere" PILL_WIN_CODESIGNTOOL="$tmp/cst/CodeSignTool.bat" PILL_WIN_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com -- "$f"
+holds "  ... told so again" grep -qxF "CODE_SIGN_TOOL_PATH=$tmp/cst" "$fake/env"
+fresh
+mkdir -p "$tmp/cst0/conf"; cp "$tools/CodeSignTool" "$tmp/cst0/"; printf 'CLIENT_ID=x\nTSA_URL=\n' >"$tmp/cst0/conf/code_sign_tool.properties"
+one "  ... and one that names none is not taken for the usual" 1 "${ssl[@]}" PILL_WIN_CODESIGNTOOL="$tmp/cst0/CodeSignTool" -- "$f"
+says "  ... said" "names an empty TSA_URL"
+printf 'CLIENT_ID=x\n' >"$tmp/cst0/conf/code_sign_tool.properties"
+one "  ... though one that says nothing of it is" 0 "${ssl[@]}" PILL_WIN_CODESIGNTOOL="$tmp/cst0/CodeSignTool" -- "$f"
 fresh
 one "  ... its .bat and a password cmd.exe would read" 1 "${ssl[@]}" PILL_WIN_CODESIGNTOOL="$tmp/cst/CodeSignTool.bat" PILL_WIN_SIGN_TIMESTAMP_URL=http://timestamp.digicert.com PILL_WIN_SIGN_ESIGNER_PASSWORD='abcdef&calc' -- "$f"
 says "  ... said" "CodeSignTool.bat cannot be given"
@@ -394,7 +406,14 @@ for form in "$secret" "$(python3 -c 'import sys, urllib.parse; print(urllib.pars
   lacks "  ... and not shown" grep -qF "$form" "$tmp/out"
 done
 untouched
-
+# One of several lines, which a tool prints a line at a time.
+pem="$(printf -- '-----BEGIN PRIVATE KEY-----\nMIIfirstLineOfTheKey0123\nsecondLineOfTheKey4567==\n-----END PRIVATE KEY-----')"
+one "a tool that prints a key of several lines" 1 "${test_signer[@]}" SOME_PRIVATE_KEY="$pem" LEAK="$pem" -- "$f"
+says "  ... said" "printed a secret"
+lacks "  ... and no line of it shown" grep -qE 'firstLine|secondLine|PRIVATE KEY' "$tmp/out"
+one "  ... or one line of it" 1 "${test_signer[@]}" SOME_PRIVATE_KEY="$pem" LEAK=secondLineOfTheKey4567== -- "$f"
+lacks "  ... nor that" grep -q secondLine "$tmp/out"
+one "  ... though a brace, in one that is JSON, is no secret" 0 "${test_signer[@]}" SOME_SECRET="$(printf '{\n  "key": "valueOfTheKey"\n}')" LEAK='{ }' -- "$f"
 
 # --- The .ps1 entries. ---
 for n in sign-windows-file sign-windows-release; do
@@ -449,14 +468,20 @@ state() { (cd "$1" && find . -type f -exec sha256sum {} + | sort -k2); }
 state "$repo" >"$tmp/repo.before"; state "$tmp/bin" >"$tmp/bin.before"
 
 v=1.2.3
+sums_of() { # version feed: as build-release.sh writes them
+  [ -z "$2" ] || echo "# updates from $2"
+  printf '%064d  %s\n' 1 "pill-v$1-windows-x86_64.tar.gz" 2 "pill-desktop-v$1-windows-x86_64.exe"
+}
 release() { # name exit-code [VAR=value]... -- argument...
   local name="$1" want="$2" got=0 set=()
   shift 2
   while [ "$1" != -- ]; do set+=("$1"); shift; done
   shift
-  rm -rf "$tmp/dist"; mkdir -p "$tmp/dist/out" "$tmp/work"; rm -f "$fake/signed" "$fake/cargo.args" "$fake/transient"
-  env "${test_signer[@]}" SOURCE_DATE_EPOCH=1700000000 TMPDIR="$tmp/work" "${set[@]}" python3 -I "$repo/pill/scripts/sign-windows-release.py" \
-    --version "$v" --bin-dir "$tmp/bin" --pill-exe "$tmp/shell/Pill.exe" --app-dist "$tmp/app" --install-ps1 "$tmp/install.ps1" --out-dir "$tmp/dist/out" "$@" >"$tmp/out" 2>&1 || got=$?
+  rm -rf "$tmp/dist"; mkdir -p "$tmp/dist/out" "$tmp/work"; rm -f "$fake/signed" "$fake/cargo.args" "$fake/cargo.env" "$fake/transient"
+  printf '{"commit":null,"app_version":"%s"}\n' "${built-$v+0123456789ab}" >"$tmp/app/pill-build.json"
+  sums_of "$v" "${feed-https://releases.pill.dev}" >"$tmp/build.sums"
+  env "${test_signer[@]}" DIST="$tmp/dist" SOURCE_DATE_EPOCH=1700000000 TMPDIR="$tmp/work" "${set[@]}" python3 -I "$repo/pill/scripts/sign-windows-release.py" \
+    --version "$v" --bin-dir "$tmp/bin" --pill-exe "$tmp/shell/Pill.exe" --app-dist "$tmp/app" --install-ps1 "$tmp/install.ps1" --unsigned-sums "$tmp/build.sums" --out-dir "$tmp/dist/out" "$@" >"$tmp/out" 2>&1 || got=$?
   if [ "$got" = "$want" ]; then ok "$name"; else bad "$name: exit $got, not $want: $(cat "$tmp/out")"; fi
   if grep -q Traceback "$tmp/out"; then bad "  ... with no traceback"; fi
   [ "$want" = 0 ] || holds "  ... nothing in --out-dir, or beside it" test "$(find "$tmp/dist" -mindepth 1)" = "$tmp/dist/out"
@@ -468,7 +493,8 @@ if [ "$part" = release ]; then
 release "a release" 0 -- --defender-scan
 holds "  ... every file of it, and no other" test "$(ls "$out" | paste -sd' ' -)" = "install.ps1 $app.exe $app.msi $cli-unsigned.sha256 $cli.sums $cli.tar.gz"
 holds "  ... its sums right" bash -c "cd '$out' && sha256sum --quiet -c '$cli.sums'"
-holds "  ... of every file but themselves" test "$(sed 's/^[^ ]*  //' "$out/$cli.sums" | paste -sd' ' -)" = "install.ps1 $app.exe $app.msi $cli-unsigned.sha256 $cli.tar.gz"
+holds "  ... of every file but themselves" test "$(sed '1d; s/^[^ ]*  //' "$out/$cli.sums" | paste -sd' ' -)" = "install.ps1 $app.exe $app.msi $cli-unsigned.sha256 $cli.tar.gz"
+holds "  ... after the build's own first line, as pill-redpill-release reads it" test "$(head -n 1 "$out/$cli.sums")|$(sed -n 's/^# updates from //p' "$out/$cli.sums")" = "# updates from https://releases.pill.dev|https://releases.pill.dev"
 for n in install.ps1 "$app.exe" "$app.msi"; do holds "  ... $n signed" valid "$out/$n"; done
 holds "  ... install.ps1 with its own text first" test "$(head -n 2 "$out/install.ps1")" = "$(cat "$tmp/install.ps1")"
 # The hashes from before.
@@ -523,7 +549,72 @@ holds "  ... its .msi's version in numbers" grep -qx 1.2.3.4 "$fake/wix.version"
 v=1.2.3-rc release "a pre-release Windows Installer cannot count" 1 --
 v=1.2.3-rc release "  ... can still have an installer" 0 -- --targets nsis
 v=1.2 release "no version" 1 --
+fi
 
+if [ "$part" = inputs ]; then
+# By a real backend's tools, with secrets about: Tauri's children sign with the
+# one that is theirs, and are given no other.
+kv=(PILL_WIN_SIGN_BACKEND=azure-keyvault PILL_WIN_SIGN_KEYVAULT_URL=https://v.vault.azure.net PILL_WIN_SIGN_KEYVAULT_CERTIFICATE=pill-ov AZURE_CLIENT_SECRET="$secret"
+  GITHUB_TOKEN=ghp_other_secret PILL_WIN_SIGN_ESIGNER_PASSWORD=other_backends_own)
+release "a release by Azure Key Vault" 0 "${kv[@]}" PILL_WIN_SIGN_PUBLISHER='Pill Technologies OÜ' --
+for n in install.ps1 "$app.exe" "$app.msi"; do holds "  ... $n signed" valid "$out/$n"; done
+holds "  ... Tauri given what signs" grep -qxF "AZURE_CLIENT_SECRET=$secret" "$fake/cargo.env"
+holds "  ... and whose name it must be" grep -qxF 'PILL_WIN_SIGN_PUBLISHER=Pill Technologies OÜ' "$fake/cargo.env"
+lacks "  ... and no other secret" grep -qE 'ghp_other_secret|other_backends_own' "$fake/cargo.env"
+release "  ... with no publisher said" 1 "${kv[@]}" --
+says "  ... said" "PILL_WIN_SIGN_PUBLISHER is not set"
+release "  ... or another's certificate" 1 "${kv[@]}" PILL_WIN_SIGN_PUBLISHER='Somebody Else' --
+says "  ... said" "signed by Pill Technologies OÜ, not Somebody Else"
+
+# Where the app looks for its updates, and which version it is.
+feed='' release "a build that does not say where its app looks for updates" 1 --
+says "  ... said" "does not say, once, where the app looks for its updates"
+feed='' release "  ... not for a test either" 1 PILL_DESKTOP_TEST_BUILD=1 --
+feed=http://127.0.0.1:8899 release "one that looks elsewhere" 1 --
+says "  ... said" "looks for its updates at http://127.0.0.1:8899, not https://releases.pill.dev"
+holds "  ... with nothing signed" test ! -e "$fake/signed"
+feed=http://127.0.0.1:8899 release "  ... said to be a test" 0 PILL_DESKTOP_TEST_BUILD=1 -- --targets nsis
+says "  ... is one, out loud" "http://127.0.0.1:8899: for a test, never a release"
+holds "  ... and in its sums" test "$(head -n 1 "$out/$cli.sums")" = "# updates from http://127.0.0.1:8899"
+sums_of 1.2.2 https://releases.pill.dev >"$tmp/old.sums"
+release "another version's sums" 1 -- --unsigned-sums "$tmp/old.sums"
+says "  ... said" "it is not this version's build's"
+built=1.2.2+0123456789ab release "a web app of another version" 1 --
+says "  ... said" "the web app says it was built as '1.2.2+0123456789ab', not 1.2.3"
+built='' release "one of no version" 1 --
+built=1.2.3 release "one that names no commit" 0 -- --targets nsis
+
+# A caller's list of what is signed already is not this run's.
+release "a list of the caller's that is not there" 0 PILL_WIN_SIGN_DONE="$tmp/none" -- --targets nsis
+cp "$tmp/install.ps1" "$tmp/aside"; "$fake/sign" "$tmp/install.ps1" x; sha "$tmp/install.ps1" >"$tmp/ambient"
+release "an install.ps1 it says is signed" 1 PILL_WIN_SIGN_DONE="$tmp/ambient" -- --targets nsis
+says "  ... is signed again all the same" "install.ps1 is signed already: signed twice"
+mv "$tmp/aside" "$tmp/install.ps1"
+
+# What is left out is not looked at: a build's own links stop nothing.
+ln -s /nowhere "$repo/pill/desktop/target/link"; ln -s /nowhere "$repo/pill/plugins/linq/tests/link"
+release "links in what an earlier build left, and in a plugin's tests" 0 -- --targets nsis
+rm "$repo/pill/desktop/target/link" "$repo/pill/plugins/linq/tests/link"
+ln -s /nowhere "$repo/pill/desktop/windows/link"
+release "  ... but not in what is packed" 1 -- --targets nsis
+says "  ... said" "windows/link is a link"
+rm "$repo/pill/desktop/windows/link"
+
+# msiexec, which is on Windows alone, not ending.
+cat >"$tmp/hang.py" <<'PY2'
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location("release", sys.argv[1])
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+def hangs(line, timeout, **_):
+    raise subprocess.TimeoutExpired(line, timeout)
+release.subprocess.run = hangs
+try:
+    release.Release.run_line(None, "msiexec /a x", "x.msi cannot be unpacked")
+except release.Refused as err:
+    print(err)
+PY2
+holds "an msiexec that does not end is refused as all else is" test "$(python3 -IB "$tmp/hang.py" "$repo/pill/scripts/sign-windows-release.py")" = "x.msi cannot be unpacked (msiexec did not end in 1800 seconds)"
 fi
 
 fails() { release "$1" 1 "${@:3}" --; says "  ... said" "$2"; }
@@ -555,6 +646,8 @@ for kind in nsis msi; do
 done
 release "a .msi with files outside the app's folder" 1 CHANGE='echo x >../../x.txt' -- --targets msi
 says "  ... said" "puts files outside the app's folder: x.txt"
+release "  ... or another .msi in a folder of its own" 1 CHANGE='mkdir ../../more; echo x >../../more/x.msi' -- --targets msi
+says "  ... said" "puts files outside the app's folder: more/x.msi"
 fi
 
 if [ "$part" = given ]; then
@@ -566,10 +659,18 @@ fails "  ... and a signer that says it was" "install.ps1: command said it signed
 fails "one program no signature could be put on" "libkrunfw.dll: command failed" FAIL_FOR=libkrunfw
 fails "one somebody else signed" "signed by another than the rest" OTHER_SIGNER=pill-shim
 fails "a plugin that needs the C runtime's DLLs" "needs the C runtime's DLLs (VCRUNTIME140.dll)" CHANGE='[ ! -d "\$PLUGINSDIR" ] || { python3 -I "$FAKE_PE" "\$PLUGINSDIR/crt.dll" VCRUNTIME140.dll; "$FAKE/sign" "\$PLUGINSDIR/crt.dll" x; }'
+# Between its check and the end, with no scan asked for.
+for n in "$app.msi" "$app.exe" "$cli.tar.gz" "$cli-unsigned.sha256"; do
+  fails "$n gone since it was checked" "holds no $n, which was made and checked" MEANWHILE="rm '$n'"
+  fails "$n changed since" "holds a $n that has changed since it was checked" MEANWHILE="printf x >>'$n'"
+done
+fails "a file nothing here made" "holds more.exe, which nothing here made" MEANWHILE='echo x >more.exe'
+release "an installer gone before a scan that finds nothing" 1 MEANWHILE="rm '$app.exe'" -- --defender-scan
+says "  ... said" "holds no $app.exe, which was made and checked"
 release "Defender finding something" 1 INFECTED=1 -- --defender-scan
 says "  ... said" "Microsoft Defender found something"
 release "Defender taking something away" 1 TAKES_AWAY=1 -- --defender-scan
-says "  ... said" "has changed since"
+says "  ... said" "holds no $app.msi, which was made and checked"
 fails "a signer that prints a secret" "printed a secret" AZURE_CLIENT_SECRET="$secret" LEAK="$secret"
 lacks "  ... which is not shown" grep -qF "$secret" "$tmp/out"
 release "a secret and no trouble" 0 AZURE_CLIENT_SECRET="$secret" --
@@ -606,7 +707,7 @@ rm -f "$tmp/app/x.exe"
 release "a release to go over" 0 --
 state "$out" >"$tmp/there"
 env "${test_signer[@]}" SOURCE_DATE_EPOCH=1 python3 -I "$repo/pill/scripts/sign-windows-release.py" --version 1.2.3 --bin-dir "$tmp/bin" --pill-exe "$tmp/shell/Pill.exe" \
-  --app-dist "$tmp/app" --install-ps1 "$tmp/install.ps1" --out-dir "$out" >"$tmp/out" 2>&1 && bad "a folder with something in it" || ok "a folder with something in it"
+  --app-dist "$tmp/app" --install-ps1 "$tmp/install.ps1" --unsigned-sums "$tmp/build.sums" --out-dir "$out" >"$tmp/out" 2>&1 && bad "a folder with something in it" || ok "a folder with something in it"
 says "  ... said" "--out-dir is there already"
 holds "  ... and left as it was" cmp -s "$tmp/there" <(state "$out")
 fi
