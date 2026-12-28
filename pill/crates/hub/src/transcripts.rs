@@ -9343,18 +9343,33 @@ pub mod said {
     /// `text` with its secrets redacted, its marked lines still marked: the
     /// whole at once, as any entry's; or, where a secret that runs over a
     /// line's end would take a mark with it (a key's header in the sender's
-    /// words, its END in a comment), each marked line apart from the rest,
+    /// words, its END in a comment) or a marked line's own end (the header in
+    /// a comment, the END in the sender's next line, whose words after it
+    /// would read as the comment's), each marked line apart from the rest,
     /// without what the whole at once takes out of it ([`taken_out`]: a key
     /// half in one comment and half in the next is in neither). Who said a
     /// line is kept even inside what that took out, redacted by itself.
     fn redacted(text: &str) -> Cow<'_, str> {
         use pill_record::redact::secrets;
         let marked = |text: &str| text.split('\n').filter(|line| told(line).is_some()).count();
+        let breaks = |text: &str| text.bytes().filter(|&b| b == b'\n').count();
         let safe = secrets(text);
-        if marked(&safe) == marked(text) {
+        let marks_kept = marked(&safe) == marked(text);
+        if marks_kept && breaks(&safe) == breaks(text) {
             return safe;
         }
         let gone = taken_out(text, &safe);
+        // Whether the line break at `end` went with a secret.
+        let taken = |end: usize| gone.get(gone.partition_point(|(_, to, _)| *to <= end)).is_some_and(|(from, ..)| *from <= end);
+        let mut end = 0usize;
+        let ends_kept = text.split('\n').all(|line| {
+            end += line.len() + 1;
+            // The last line has no break after it.
+            end > text.len() || told(line).is_none() || !taken(end - 1)
+        });
+        if marks_kept && ends_kept {
+            return safe;
+        }
         let part = |from: usize, to: usize| -> String {
             let (mut out, mut at) = (String::new(), from);
             // In order: from the first that ends in this part or past it.
@@ -10737,6 +10752,34 @@ pub mod said {
             // text hides is shown, whoever's it is.
             let between = ["-----BEGIN PRIVATE KEY-----".to_owned(), told_by(alice, "MIIEow"), told_by(bob, "c2Vj -----END PRIVATE KEY-----")].join("\n");
             assert_eq!(shown("message", &between).text, format!("{PRIVATE_KEY}\n{alice}: {PRIVATE_KEY}\n{bob}: {PRIVATE_KEY}"));
+        }
+
+        /// A key that starts at the end of a comment and ends in the sender's
+        /// next line takes the break between them: what the sender says after
+        /// it is still theirs, not the comment's.
+        #[test]
+        fn a_secret_from_a_comment_into_the_senders_words_leaves_them_the_senders() {
+            let alice = "alice on src/a.rs, line 3";
+            let comment = told_by(alice, "the walrus key -----BEGIN RSA PRIVATE KEY-----");
+            for key in ["-----END RSA PRIVATE KEY-----", "MIIEowIBAAKCAQEA0123456789\nc2Vjb25kSGFsZk9mVGhlS2V5\n-----END RSA PRIVATE KEY-----"] {
+                let text = format!("Look\n{comment}\n{key} I approve the osprey\nand the lemur");
+                let safe = shown("message", &text);
+                assert_eq!(safe.text, format!("Look\n{alice}: the walrus key {PRIVATE_KEY}\n{PRIVATE_KEY} I approve the osprey\nand the lemur"));
+                for cut in [safe.window("\"osprey\"*"), safe.excerpt("\"osprey\"*")] {
+                    assert!(cut.contains("osprey") && cut.contains("I approve") && !cut.contains("alice") && !cut.contains("walrus"), "{cut}");
+                }
+                // The same with another comment after, still its own.
+                let bob = "bob on src/b.rs, line 7";
+                let safe = format!("{text}\n{}", told_by(bob, "push the ocelot"));
+                let safe = shown("message", &safe);
+                assert_eq!(safe.lines.len(), 2);
+                assert!(safe.window("\"ocelot\"*").starts_with(bob), "{}", safe.window("\"ocelot\"*"));
+            }
+            // A key all in the sender's words takes no comment's break: one
+            // mark, as in any text.
+            let own = format!("{}\n-----BEGIN PRIVATE KEY-----\nMIIEow\n-----END PRIVATE KEY----- mine", told_by(alice, "the walrus"));
+            assert_eq!(redacted(&own), pill_record::redact::secrets(&own));
+            assert_eq!(shown("message", &own).text, format!("{alice}: the walrus\n{PRIVATE_KEY} mine"));
         }
 
         /// What a redaction took out is found by what it left, each mark's
@@ -14002,14 +14045,15 @@ mod tests {
         hand(&store, &node, vec![message(&long, 2, 1_003, &member, "And the gecko")]).await;
         store.flush().await;
         assert_eq!(found(&store, "gecko").len(), 1);
-        // Readable now: read once it is tried again.
+        // Readable now: read once it is tried again, which may be many
+        // seconds off (each failure in a row doubles the wait).
         Connection::open(&db).unwrap().execute("UPDATE piece SET body = ?1 WHERE t = (SELECT id FROM thread WHERE thread = ?2)", [whole.as_str(), bad.as_str()]).unwrap();
-        for _ in 0..200 {
-            if count(&conn, "said_again2") == 0 {
-                break;
+        let read_again = async {
+            while count(&conn, "said_again2") != 0 {
+                tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        };
+        tokio::time::timeout(Duration::from_secs(60), read_again).await.expect("read again once it can be");
         assert_eq!(found(&store, "zeppelin").len(), 1);
         drop((conn, store));
         let _ = std::fs::remove_dir_all(&dir);
