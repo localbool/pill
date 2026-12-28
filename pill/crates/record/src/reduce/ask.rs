@@ -405,13 +405,19 @@ fn raise_as(ctx: &mut Ctx, a: &AskRaise, from: AskFrom, raising: Raising, record
             turn = row.turn;
         }
     }
-    // A thread raises a draft only if its role drafts outward.
+    // A thread raises a channel draft only if its role drafts outward, and
+    // an outward draft (for the member to approve) unless it only reads.
+    // Nor is an outward draft raised for a thread that only reads: the
+    // thread an ask is for is the one that sends it.
     if let Actor::Thread { thread: asker } = &ctx.actor {
-        if a.parts
-            .iter()
-            .any(|part| matches!(part.spec, PartSpec::Draft { .. } | PartSpec::OutwardDraft { .. }))
-        {
+        if a.parts.iter().any(|part| matches!(part.spec, PartSpec::Draft { .. })) {
             may::draft_outward(ctx, asker)?;
+        }
+        if a.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. })) {
+            may::draft_for_inbox(ctx, asker)?;
+            if let Some(sender) = thread.as_ref().filter(|sender| *sender != asker) {
+                may::draft_for_inbox(ctx, sender)?;
+            }
         }
     }
     if let Some(member) = &a.to {
@@ -1260,6 +1266,8 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         }
     }
     alone = alone || revokes_last_device(ctx, ask)?;
+    // An outward draft goes out on the owner's own yes alone (`answer_part`).
+    alone = alone || ask.parts.iter().any(|part| matches!(part.spec, PartSpec::OutwardDraft { .. }));
     // A pill.link card's share: its yes counts from the member alone, never
     // through his assistant ([`members_own`]), which may send him the
     // one-use form that takes it.
@@ -3375,6 +3383,13 @@ fn answer_part(
         if !owner {
             return not_allowed(UNLOCK_OWNERS_OWN);
         }
+    }
+    // An outward draft goes out on the member's own yes: never the owner's
+    // assistant thread's, whoever raised it (itself, its helper, or a
+    // project's thread it may have started), or it would send mail no
+    // person saw. It may decline one or answer in words for him.
+    if matches!((&slot.spec, value), (PartSpec::OutwardDraft { .. }, AnswerValue::Yes)) && assistant.is_some() {
+        return not_allowed("an outward draft is approved by the member alone, in Inbox");
     }
     // With a Vault password on, a vault item is unlocked, and a spend paid
     // with a vaulted card approved, only with the password: the hub's own

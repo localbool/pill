@@ -8,10 +8,12 @@
 //! Run with `cargo test -p pill-record --test ask_flows ni_p3_ask_parts::`.
 
 use crate::common;
+use crate::held_conversation_ask_oracles::{contact, helper_of, imessage};
 
 use common::*;
 use pill_proto::command::*;
 use pill_proto::*;
+use pill_record::RecordStore;
 use serde_json::{json, Value};
 
 const CONTEXT: &str = "The supplier asked us to confirm the revised terms by Friday; approving sends exactly this reply and logs it, declining sends nothing.";
@@ -105,6 +107,252 @@ fn the_three_parts_are_the_members_alone_and_never_swept() {
         let example: NewPart = serde_json::from_value(kind.example()).unwrap();
         assert!(check_parts(&[example]).is_empty(), "{}", kind.as_str());
     }
+}
+
+/// An invite, as a thread drafts one.
+fn invite() -> Value {
+    json!([{
+        "kind": "outward_draft", "channel": "calendar_invite", "to": ["alex@supplier.example"], "subject": "Terms review", "body": "Half an hour on the terms.",
+        "integration_id": "apple-calendar", "event_meta": [{ "label": "Start", "value": "2027-01-08 10:00" }, { "label": "End", "value": "2027-01-08 10:30" }]
+    }])
+}
+
+/// A draft that goes out on a channel, as `PartSpec::Draft` says it.
+fn channel_draft() -> Value {
+    json!([PartKind::Draft.example()])
+}
+
+fn role_may_not(refused: Rejected) -> (Option<RoleId>, String) {
+    match refused {
+        Rejected::RoleMayNot { role, reason } => (role, reason),
+        other => panic!("refused for another reason: {other:?}"),
+    }
+}
+
+/// Every thread that writes raises an email or an invite for the member to
+/// send: a thread with no role (Home, the owner's assistant, its helper), a
+/// project's Hive and its workhorse, none of whose roles drafts outward.
+/// Each is the member's alone, and sends nothing unanswered. A draft on a
+/// channel is still refused each of them.
+#[test]
+fn an_outward_draft_needs_no_role_that_drafts_outward() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let home = w.thread(None, "Errands");
+    let project = w.project("Supply");
+    let hive = w.hive(&project);
+    let workhorse = w.thread(Some(&project), "Answer the supplier");
+    for (who, thread, kind) in [
+        ("the owner's assistant", &assistant, None),
+        ("its helper", &helper, None),
+        ("a Home thread", &home, None),
+        ("the Hive", &hive, Some(ProjectRole::Hive)),
+        ("the workhorse", &workhorse, Some(ProjectRole::Workhorse)),
+    ] {
+        let role = w.store.find::<Thread>(thread.as_str()).unwrap().unwrap().role;
+        assert_eq!(role, kind.map(|kind| w.project_role(&project, kind)), "the premise: {who}'s role");
+        if let Some(role) = &role {
+            assert!(!w.store.find::<Role>(role.as_str()).unwrap().unwrap().drafts_outward, "the premise: {who} as a project starts");
+        }
+        for (parts, channel) in [(outward(json!([])), OutwardDraftChannel::Email), (invite(), OutwardDraftChannel::CalendarInvite)] {
+            let ask = raised(&mut w, thread, parts);
+            let row = w.ask(&ask);
+            assert!(matches!(&row.parts[0].spec, PartSpec::OutwardDraft { channel: of, .. } if *of == channel), "{who}: {:?}", row.parts[0].spec);
+            assert!(row.for_hive.is_none() && row.outside_or_deleting(), "{who}: the member's alone");
+        }
+        let (refused, why) = role_may_not(w.refused(World::agent(thread), Command::AskRaise(raise_of(thread, channel_draft()))));
+        assert_eq!(refused, role, "{who}");
+        assert!(why.contains("does not write text that goes outside"), "{who}: {why}");
+    }
+    assert!(outward_actions(&w).is_empty(), "nothing goes out before a yes");
+}
+
+/// A thread that only reads raises no outward draft, whatever else its role
+/// may do; nor does a helper, in a role that writes, of one that only
+/// reads. Either still asks a question.
+#[test]
+fn a_thread_that_only_reads_raises_no_outward_draft() {
+    let mut w = World::new();
+    let project = w.project("Supply");
+    let role = |w: &mut World, name: &str, set: fn(&mut RoleCreate)| {
+        w.role(name, |r| {
+            r.scope = Scope::Project { project: project.clone() };
+            set(r);
+        })
+    };
+    let reader = role(&mut w, "reader", |r| r.reads_only = true);
+    let reading_drafter = role(&mut w, "reading drafter", |r| (r.reads_only, r.drafts_outward) = (true, true));
+    let lead_role = role(&mut w, "lead", |_| {});
+    let helper_role = role(&mut w, "helper", |_| {});
+    let reads = w.thread_in(&project, &reader, "Reads");
+    let reads_and_drafts = w.thread_in(&project, &reading_drafter, "Reads and drafts");
+    let lead = w.thread_in(&project, &lead_role, "Lead");
+    let helps = |w: &mut World, of: &ThreadId| -> ThreadId {
+        let mut create = new_thread(Some(&project), "Helps");
+        create.role = Some(helper_role.clone());
+        create.parent = Some(ThreadParent { thread: of.clone(), parent_as: ParentAs::Helper });
+        made(&w.ok(World::agent(of), Command::ThreadCreate(create)))
+    };
+    let helper = helps(&mut w, &lead);
+    let below = helps(&mut w, &helper);
+    for thread in [&helper, &below] {
+        raised(&mut w, thread, outward(json!([])));
+    }
+    // The member makes the lead's role one that only reads.
+    w.ok(w.member(), Command::RoleUpdate(serde_json::from_value(json!({ "role": lead_role, "reads_only": true })).unwrap()));
+    for (thread, role, says) in [
+        (&reads, &reader, "`reader` only reads"),
+        (&reads_and_drafts, &reading_drafter, "`reading drafter` only reads"),
+        (&lead, &lead_role, "`lead` only reads"),
+        (&helper, &helper_role, "helps one that only reads"),
+        (&below, &helper_role, "helps one that only reads"),
+    ] {
+        let question = json!({ "kind": "text", "question": "Which terms?" });
+        let mixed = json!([question, outward(json!([]))[0]]);
+        for parts in [outward(json!([])), invite(), mixed] {
+            let (refused, why) = role_may_not(w.refused(World::agent(thread), Command::AskRaise(raise_of(thread, parts))));
+            assert_eq!(refused.as_ref(), Some(role), "{why}");
+            assert!(why.contains(says), "{says}: {why}");
+        }
+        raised(&mut w, thread, json!([question]));
+    }
+    // A channel draft is held to `drafts_outward` alone, as before.
+    raised(&mut w, &reads_and_drafts, channel_draft());
+}
+
+/// A thread that writes raises no outward draft for one that only reads,
+/// though it may ask anything else for it: the thread an ask is for is the
+/// one that sends it. Held for a project's Hive and for the thread that
+/// started the reader, and for a helper of a thread that only reads.
+#[test]
+fn no_outward_draft_is_raised_for_a_thread_that_only_reads() {
+    let mut w = World::new();
+    let project = w.project("Supply");
+    let hive = w.hive(&project);
+    let role = |w: &mut World, name: &str, reads_only: bool| {
+        w.role(name, |r| {
+            r.scope = Scope::Project { project: project.clone() };
+            r.reads_only = reads_only;
+        })
+    };
+    let (reader, writer, lead_role) = (role(&mut w, "reader", true), role(&mut w, "writer", false), role(&mut w, "lead", false));
+    let starts = |w: &mut World, by: &ThreadId, role: &RoleId, helps: bool| -> ThreadId {
+        let mut create = new_thread(Some(&project), "Started");
+        create.role = Some(role.clone());
+        create.parent = helps.then(|| ThreadParent { thread: by.clone(), parent_as: ParentAs::Helper });
+        made(&w.ok(World::agent(by), Command::ThreadCreate(create)))
+    };
+    let reads = w.thread_in(&project, &reader, "Reads");
+    let parent = w.thread_in(&project, &writer, "Starts others");
+    let (child_reads, child_writes) = (starts(&mut w, &parent, &reader, false), starts(&mut w, &parent, &writer, false));
+    let lead = w.thread_in(&project, &lead_role, "Lead");
+    let helper = starts(&mut w, &lead, &writer, true);
+    let question = json!([{ "kind": "text", "question": "Which terms?" }]);
+    let raises = |w: &mut World, by: &ThreadId, on: &ThreadId, parts: Value| w.send(World::agent(by), Command::AskRaise(raise_of(on, parts)));
+
+    // The premise: each may name the thread, and one that writes takes it.
+    for (by, on) in [(&hive, &helper), (&hive, &child_writes), (&parent, &child_writes)] {
+        raises(&mut w, by, on, outward(json!([]))).expect("a thread that writes");
+    }
+    w.ok(w.member(), Command::RoleUpdate(serde_json::from_value(json!({ "role": lead_role, "reads_only": true })).unwrap()));
+    let before = w.store.all::<Ask>().unwrap().len();
+    for (by, on, role, says) in [
+        (&hive, &reads, &reader, "`reader` only reads".to_owned()),
+        (&parent, &child_reads, &reader, "`reader` only reads".to_owned()),
+        (&hive, &lead, &lead_role, "`lead` only reads".to_owned()),
+        (&hive, &helper, &writer, format!("{helper} helps one that only reads")),
+    ] {
+        let mixed = json!([question[0], outward(json!([]))[0]]);
+        for parts in [outward(json!([])), invite(), mixed] {
+            let (refused, why) = role_may_not(raises(&mut w, by, on, parts).unwrap_err());
+            assert_eq!(refused.as_ref(), Some(role), "{why}");
+            assert!(why.contains(&says), "{says}: {why}");
+        }
+    }
+    assert_eq!(w.store.all::<Ask>().unwrap().len(), before, "a refused draft leaves no ask");
+    raises(&mut w, &hive, &reads, question.clone()).expect("anything else is asked for it");
+    raises(&mut w, &parent, &child_reads, question).expect("anything else is asked for it");
+}
+
+/// The owner's assistant thread never says yes to an outward draft for him,
+/// whoever raised it: itself, its helper, or a project's thread (one it may
+/// have started). Nothing is recorded to send, and the draft waits for his
+/// own yes. It may decline one or answer in words, as it may a lease.
+#[test]
+fn the_owners_assistant_never_approves_an_outward_draft() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let project = w.project("Supply");
+    let worker = w.thread(Some(&project), "Answer the supplier");
+    for (who, thread) in [("its own", &assistant), ("its helper's", &helper), ("a project thread's", &worker)] {
+        for parts in [outward(json!([])), invite()] {
+            let ask = raised(&mut w, thread, parts.clone());
+            let refused = w.refused(World::agent(&assistant), answer(&ask, AnswerValue::Yes));
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("approved by the member alone, in Inbox")), "{who}: {refused:?}");
+            // Nor among several answers at once: it is left as it was.
+            let many = json!({ "answers": [{ "ask": ask, "part": "p1", "value": { "kind": "yes" } }], "through": "web" });
+            let _ = w.send(World::agent(&assistant), Command::AskAnswerMany(serde_json::from_value(many).unwrap()));
+            let row = w.ask(&ask);
+            assert!(row.state == AskState::Open && row.parts[0].answer.is_none(), "{who}: waits for the member");
+            assert!(outward_actions(&w).is_empty(), "{who}: nothing to send");
+
+            w.ok(World::agent(&assistant), answer(&ask, AnswerValue::No));
+            let given = w.ask(&ask).parts[0].answer.clone().unwrap();
+            assert_eq!((given.value, given.through.as_str()), (AnswerValue::No, "assistant"), "{who}: declined for him");
+            let worded = raised(&mut w, thread, parts);
+            w.ok(World::agent(&assistant), answer(&worded, AnswerValue::Text { text: "Say Monday instead".into() }));
+            assert!(outward_actions(&w).is_empty(), "{who}: words send nothing");
+        }
+    }
+    // The member's own yes to one it raised is what records it.
+    let ask = raised(&mut w, &assistant, outward(json!([])));
+    w.ok(w.member(), answer(&ask, AnswerValue::Yes));
+    assert_eq!(outward_actions(&w).len(), 1);
+}
+
+/// Told of its helper's outward draft, the owner's assistant is told it is
+/// the owner's own to approve, never invited to answer it, also where the
+/// ask holds something else too.
+#[test]
+fn the_owners_assistant_is_told_an_outward_draft_is_not_its_to_answer() {
+    let mut w = World::new();
+    let assistant = imessage(&mut w);
+    let helper = helper_of(&mut w, &assistant, "Look up hours");
+    let question = json!({ "kind": "text", "question": "Which terms?" });
+    for parts in [outward(json!([])), invite(), json!([question, outward(json!([]))[0]])] {
+        let ask = raised(&mut w, &helper, parts);
+        let told = told_text(&w, &assistant);
+        assert!(told.contains(ask.as_str()), "{told}");
+        assert!(told.contains("It is the owner's own to approve") && told.contains("it is not yours to answer"), "{told}");
+        assert!(!told.contains("`ask_answer`"), "{told}");
+    }
+    // A question alone is still its to answer.
+    raised(&mut w, &helper, json!([question]));
+    assert!(told_text(&w, &assistant).contains("`ask_answer`"));
+}
+
+/// A contact's conversation raises no outward draft, nor does a helper of
+/// it, though a thread with no role now may.
+#[test]
+fn a_contacts_conversation_still_raises_no_outward_draft() {
+    let mut w = World::new();
+    imessage(&mut w);
+    let (_, dana) = contact(&mut w, "Dana", "+1 555 0123", 2);
+    let helper = helper_of(&mut w, &dana, "Look up hours");
+    // The conversation itself is held first to what a contact's assistant
+    // may do at all; its helper here meets the ask's own check.
+    for (thread, says) in [(&dana, "only talks with them on their line"), (&helper, "contact's conversation")] {
+        for parts in [outward(json!([])), invite()] {
+            let refused = w.refused(World::agent(thread), Command::AskRaise(raise_of(thread, parts.clone())));
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains(says)), "{refused:?}");
+            // Nor does the hub raise one for it.
+            let refused = w.hub(Command::AskRaise(raise_of(thread, parts))).unwrap_err();
+            assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("contact's conversation")), "{refused:?}");
+        }
+    }
+    assert!(w.store.needs(&w.owner).unwrap().is_empty());
 }
 
 /// What the record stamps (an outward action's id) and what the hub keeps
@@ -377,8 +625,7 @@ fn told_text(w: &World, thread: &ThreadId) -> String {
         .unwrap_or_default()
 }
 
-/// A thread whose role drafts outward, as a thread raising an outward
-/// draft must be.
+/// A thread whose role drafts outward: it may raise a channel draft too.
 fn drafter(w: &mut World, title: &str) -> ThreadId {
     let project = w.project(&format!("{title} project"));
     let role = w.role(&format!("{title} drafter").to_lowercase().replace(' ', "-"), |r| {

@@ -4,7 +4,8 @@
 //! Deliverable changed after the yes, a file of another project, a header
 //! with a line break are never sent; two calls at once never both send;
 //! the outward action is resolved with the provider's ids or cancelled with
-//! why. The machine is stood in for at `send_via`'s seam (what
+//! why. The threads are as a workspace starts with them: no role of theirs
+//! drafts outward. The machine is stood in for at `send_via`'s seam (what
 //! `integration_exec` would run is checked, never run); a hosted server's
 //! call is held by `mcp_gate`.
 //!
@@ -19,7 +20,8 @@ use common::*;
 use pill_hub::attachments::{carry, keep_upload, Stores};
 use pill_hub::integrations::outward_email_cal::{self as outward, McpGate, OUTWARD_EMAIL_CAL_DRAFTS_FEATURE, OUTWARD_SEND_TOOL};
 use pill_hub::{Config, Hub, ManualClock};
-use pill_proto::{Actor, Applied, Ask, AskId, MemberId, OutwardAction, OutwardActionStatus, Output, PartSpec, ProjectId, Rejected, ThreadId};
+use pill_proto::command::{ChannelAdd, PluginInstall};
+use pill_proto::{Actor, Applied, Ask, AskId, Audience, ChannelAddress, Command, Envelope, MemberId, OutwardAction, OutwardActionStatus, Output, PartSpec, PluginOffers, PluginPermissions, PluginSource, ProjectId, ProjectRole, Rejected, Role, Scope, Thread, ThreadId, Workspace, WORKSPACE_KEY};
 use serde_json::{json, Value};
 
 const T0: i64 = 1_900_000_000_000;
@@ -30,8 +32,12 @@ struct Hubbed {
     clock: Arc<ManualClock>,
     owner: MemberId,
     project: ProjectId,
+    /// The project's Hive.
+    lead: ThreadId,
     thread: ThreadId,
     other: ThreadId,
+    /// The machine its threads run on.
+    target: String,
     _scratch: Scratch,
 }
 
@@ -62,10 +68,18 @@ async fn start_hub_as(name: &str, told: impl FnOnce(&mut Config)) -> Hubbed {
     let node = created(hub.way.send(member.clone(), None, "node.pair", json!({ "name": "the studio", "public_key": pill_hub::keys::digest("a-node-key") }), vec![]).await.unwrap());
     let target = format!("node:{node}");
     let project = created(hub.way.send(member.clone(), None, "project.create", json!({ "name": "Supply" }), vec![]).await.unwrap());
-    // A worker in a role that writes outside (only such a thread drafts
-    // what goes out), started by the project's lead, as a member names no
-    // role.
-    let role = created(hub.way.send(member.clone(), None, "role.create", json!({ "scope": { "kind": "project", "project": project }, "name": "Writes outward", "harness": "a-harness", "drafts_outward": true }), vec![]).await.unwrap());
+    // Workers in the project's own workhorse role, as it starts (it drafts
+    // nothing outward on a channel), started by its Hive, as a member names
+    // no role.
+    let of = project.clone();
+    let role = hub
+        .record
+        .read(move |store| Ok(store.all::<Role>()?.into_iter().find(|r| r.project_role == Some(ProjectRole::Workhorse) && matches!(&r.scope, Scope::Project { project } if project.as_str() == of))))
+        .await
+        .unwrap()
+        .expect("the project's workhorse");
+    assert!(!role.drafts_outward && !role.reads_only, "the premise: a role as a project starts with it");
+    let role = role.id;
     let lead = created(hub.way.send(member, None, "thread.create", json!({ "project": project, "title": "Lead", "harness": "a-harness", "target": target }), vec![]).await.unwrap());
     let as_lead = Actor::Thread { thread: ThreadId::parse(&lead).unwrap() };
     let worker = |title: &'static str| {
@@ -74,7 +88,7 @@ async fn start_hub_as(name: &str, told: impl FnOnce(&mut Config)) -> Hubbed {
     };
     let thread = worker("Answer the supplier").await;
     let other = worker("Something else").await;
-    let h = Hubbed { hub, clock, owner, project: ProjectId::parse(&project).unwrap(), thread: ThreadId::parse(&thread).unwrap(), other: ThreadId::parse(&other).unwrap(), _scratch: scratch };
+    let h = Hubbed { hub, clock, owner, project: ProjectId::parse(&project).unwrap(), lead: ThreadId::parse(&lead).unwrap(), thread: ThreadId::parse(&thread).unwrap(), other: ThreadId::parse(&other).unwrap(), target, _scratch: scratch };
     // Email, signed in as the drafts here say, the project's to use.
     h.send(h.member(), "integration.connect", json!({ "integration_id": "emails", "default_node": node })).await.expect("connected");
     h.email_profile("work", "ops@pill.dev").await;
@@ -110,11 +124,16 @@ impl Hubbed {
     }
 
     async fn raise(&self, part: Value) -> AskId {
-        let raised = self.send(self.agent(), "ask.raise", json!({ "thread": self.thread, "title": "Send the signed terms?", "context": CONTEXT, "blocking": false, "parts": [part] })).await.expect("raised");
-        match raised.output {
+        self.raise_as(&self.thread, part).await.expect("raised")
+    }
+
+    /// An ask `thread` raises for itself, as its agent.
+    async fn raise_as(&self, thread: &ThreadId, part: Value) -> Result<AskId, Rejected> {
+        let raised = self.send(Actor::Thread { thread: thread.clone() }, "ask.raise", json!({ "thread": thread, "title": "Send the signed terms?", "context": CONTEXT, "blocking": false, "parts": [part] })).await?;
+        Ok(match raised.output {
             Output::Raised { ask } => ask.id,
             other => panic!("{other:?}"),
-        }
+        })
     }
 
     async fn ask(&self, ask: &AskId) -> Ask {
@@ -228,6 +247,216 @@ async fn an_approved_email_is_sent_once_exactly_as_the_member_edited_it() {
     .await
     .unwrap_err();
     assert!(again.contains("used already") && again.contains("it was sent"), "{again}");
+}
+
+/// The project's Hive, its workhorse and a Home thread with no role, none
+/// of whose roles drafts outward, each send an email and an invite once the
+/// member says yes, and not before. A thread that only reads raises none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn threads_as_a_workspace_starts_with_them_send_what_the_member_approves() {
+    let h = start_hub("ni-w5-default-roles").await;
+    h.send(h.member(), "integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "emails", "all_profiles": true, "max_capability_tier": "standard" })).await.expect("given");
+    let home = ThreadId::parse(&created(h.send(h.member(), "thread.create", json!({ "title": "Errands", "harness": "a-harness", "target": h.target })).await.expect("made"))).unwrap();
+    let times = json!([{ "label": "Start", "value": "2027-01-08 10:00" }, { "label": "End", "value": "2027-01-08 10:30" }, { "label": "Time zone", "value": "Europe/Tallinn" }]);
+    for (who, thread) in [("the Hive", &h.lead), ("the workhorse", &h.thread), ("a Home thread", &home)] {
+        let id = thread.clone();
+        let role = h
+            .hub
+            .record
+            .read(move |store| match store.find::<Thread>(id.as_str())?.and_then(|row| row.role) {
+                Some(role) => store.find::<Role>(role.as_str()),
+                None => Ok(None),
+            })
+            .await
+            .unwrap();
+        assert_eq!(role.is_none(), *thread == home, "the premise: {who}");
+        assert!(!role.is_some_and(|role| role.drafts_outward), "the premise: {who}");
+        for (part, sends) in [(email(json!({})), "emails"), (email(json!({ "channel": "calendar_invite", "integration_id": "apple-calendar", "event_meta": times })), "apple-calendar")] {
+            let ask = h.raise_as(thread, part).await.unwrap_or_else(|why| panic!("{who}, {sends}: {why:?}"));
+            assert!(h.ask(&ask).await.for_hive.is_none(), "{who}: the member's alone");
+            let call = json!({ "ask": ask, "part": "p1" });
+            let never = |_: Value, _claim: outward::Claim<'_>| async move { Err::<Value, String>("run without a yes".to_owned()) };
+            let early = outward::send_via(&h.hub.way, thread, &call, never).await.unwrap_err();
+            assert!(!early.contains("run without a yes"), "{who}, {sends}: {early}");
+            h.yes(&ask).await;
+            let seen: Arc<std::sync::Mutex<Value>> = Arc::default();
+            let keep = seen.clone();
+            outward::send_via(&h.hub.way, thread, &call, |args, claim| async move {
+                claim.await?;
+                *keep.lock().unwrap() = args["integration"].clone();
+                Ok(sent_ok())
+            })
+            .await
+            .unwrap_or_else(|why| panic!("{who}, {sends}: {why}"));
+            assert_eq!(*seen.lock().unwrap(), json!(sends), "{who}");
+            assert!(h.used(&ask).await, "{who}, {sends}");
+            assert_eq!(h.action(&ask).await.status, OutwardActionStatus::Resolved, "{who}, {sends}");
+        }
+    }
+
+    let reader = created(h.send(h.member(), "role.create", json!({ "scope": { "kind": "project", "project": h.project }, "name": "Reader", "reads_only": true, "harness": "a-harness" })).await.expect("made"));
+    let reads = created(h.send(Actor::Thread { thread: h.lead.clone() }, "thread.create", json!({ "project": h.project, "title": "Reads", "role": reader, "harness": "a-harness" })).await.expect("made"));
+    let refused = h.raise_as(&ThreadId::parse(&reads).unwrap(), email(json!({}))).await.unwrap_err();
+    assert!(matches!(&refused, Rejected::RoleMayNot { role: Some(role), .. } if role.as_str() == reader), "{refused:?}");
+}
+
+impl Hubbed {
+    /// The owner's assistant thread, on a line of theirs and on the machine,
+    /// given Email: only a yes is missing for it to send.
+    async fn assistant(&self) -> ThreadId {
+        const SENDBLUE: &str = "dev.pill.sendblue";
+        let plugin = PluginInstall {
+            id: SENDBLUE.into(),
+            name: "iMessage".into(),
+            version: "1.0.0".into(),
+            kind: "channel".into(),
+            manifest_hash: "sha256:1".into(),
+            source: PluginSource::BuiltIn,
+            package: format!("/hub/plugins/{SENDBLUE}"),
+            permissions: PluginPermissions::default(),
+            offers: PluginOffers { audience: Audience::Groups, addresses: vec!["phone".into()], voices: false, ..Default::default() },
+        };
+        self.hub.record.apply(Envelope::new("plugin", Actor::Hub, Command::HubPluginBuiltIn(plugin))).await.expect("installed");
+        let line = ChannelAdd { name: "imessage".into(), plugin: Some(SENDBLUE.into()), assistant: true, member_address: Some(ChannelAddress { kind: "phone".into(), address: "+15550100".into() }), ..ChannelAdd::default() };
+        self.hub.record.apply(Envelope::new("line", self.member(), Command::ChannelAdd(line))).await.expect("added");
+        self.send(self.member(), "integration.set_access", json!({ "place": { "kind": "home" }, "integration_id": "emails", "all_profiles": true, "max_capability_tier": "standard" })).await.expect("given");
+        let thread = self.hub.record.read(|store| Ok(store.find::<Workspace>(WORKSPACE_KEY)?.and_then(|w| w.assistant_thread))).await.unwrap().expect("the owner's assistant thread");
+        self.send(self.member(), "thread.set_target", json!({ "thread": thread, "target": self.target })).await.expect("on the machine");
+        thread
+    }
+
+    /// A tool called by `thread`, as its node's call is: why it was refused.
+    async fn tool_refused(&self, thread: &ThreadId, call: &str, tool: &str, args: Value) -> String {
+        let (content, error) = self.hub.tools.call_as_thread(thread, call, tool, args).await;
+        error.unwrap_or_else(|| panic!("`{tool}` was let through: {content}"))
+    }
+
+    /// What `mcp_gate` makes of `thread`'s `tool` call to a hosted server,
+    /// naming `ask` as its draft.
+    async fn gated(&self, thread: &ThreadId, integration: &str, tool: &str, ask: &AskId) -> Result<McpGate, String> {
+        let list = json!({ "type": "array", "items": { "type": "string" } });
+        let schema = json!({ "type": "object", "properties": { "to": list, "cc": list, "subject": { "type": "string" }, "body": { "type": "string" } } });
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": { "_pill_outward_draft": { "ask": ask, "part": "p1" } } } });
+        outward::mcp_gate(Some(&self.hub.way), thread, integration, &pill_hub::remote_mcp::token_key(integration, None), &schema, &call).await
+    }
+}
+
+/// The owner's assistant thread raises an email or an invite, and cannot
+/// approve it for the owner nor send it: not by its tools, not by the
+/// record's command, not through a hosted server. The provider is never
+/// run. The owner's own yes then sends it, once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_owners_assistant_never_approves_and_sends_its_own_draft() {
+    let h = start_hub("ni-w5-assistant").await;
+    let assistant = h.assistant().await;
+    let as_assistant = Actor::Thread { thread: assistant.clone() };
+    let runs = Arc::new(AtomicUsize::new(0));
+    let send = |ask: &AskId| {
+        let (runs, args) = (runs.clone(), json!({ "ask": ask, "part": "p1" }));
+        let (way, thread) = (&h.hub.way, &assistant);
+        async move {
+            outward::send_via(way, thread, &args, |_, claim| async move {
+                runs.fetch_add(1, Ordering::SeqCst);
+                claim.await?;
+                Ok(sent_ok())
+            })
+            .await
+        }
+    };
+    let times = json!([{ "label": "Start", "value": "2027-01-08 10:00" }, { "label": "End", "value": "2027-01-08 10:30" }, { "label": "Time zone", "value": "Europe/Tallinn" }]);
+    let hosted = json!({ "integration_id": "google-workspace", "from_label": "Pill Ops" });
+    let mut asks = Vec::new();
+    for (n, extra) in [json!({}), json!({ "channel": "calendar_invite", "integration_id": "apple-calendar", "event_meta": times }), hosted].into_iter().enumerate() {
+        let ask = h.raise_as(&assistant, email(extra)).await.expect("raised");
+        let yes = json!({ "ask": ask, "part": "p1", "value": { "kind": "yes" }, "through": "web" });
+        let refused = h.send(as_assistant.clone(), "ask.answer", yes.clone()).await.unwrap_err();
+        assert!(matches!(&refused, Rejected::NotAllowed { reason } if reason.contains("approved by the member alone, in Inbox")), "{refused:?}");
+        let refused = h.tool_refused(&assistant, &format!("yes-{n}"), "ask_answer", yes).await;
+        assert!(refused.contains("approved by the member alone, in Inbox"), "{refused}");
+        assert!(h.ask(&ask).await.parts[0].answer.is_none(), "it waits for the owner");
+        for refused in [send(&ask).await.unwrap_err(), h.tool_refused(&assistant, &format!("send-{n}"), OUTWARD_SEND_TOOL, json!({ "ask": ask, "part": "p1" })).await] {
+            assert!(refused.contains("the draft is not answered"), "{refused}");
+        }
+        asks.push(ask);
+    }
+    let gated = h.gated(&assistant, "google-workspace", "send_email", &asks[2]).await.unwrap_err();
+    assert!(gated.contains("not answered"), "{gated}");
+    assert_eq!(runs.load(Ordering::SeqCst), 0, "the provider is never run");
+
+    h.yes(&asks[0]).await;
+    send(&asks[0]).await.expect("the owner's own yes sends it");
+    assert_eq!(runs.load(Ordering::SeqCst), 1);
+    assert!(h.used(&asks[0]).await);
+}
+
+/// A yes the record kept from the owner's assistant, or a Hive's, approves
+/// nothing, though it names the owner: only their own does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_yes_given_for_the_member_is_never_an_approval() {
+    let h = start_hub("ni-w5-members-own").await;
+    let ask = h.raise(email(json!({}))).await;
+    h.yes(&ask).await;
+    let row = h.ask(&ask).await;
+    pill_hub::outward_draft::approved_outward_draft(&row, "p1").expect("the member's own");
+    let with = |set: &dyn Fn(&mut pill_proto::PartAnswer)| {
+        let mut row = row.clone();
+        set(row.parts[0].answer.as_mut().unwrap());
+        assert_eq!(row.parts[0].answer.as_ref().unwrap().by.as_ref(), Some(&h.owner), "the premise: it names the owner");
+        pill_hub::outward_draft::approved_outward_draft(&row, "p1")
+    };
+    for refused in [with(&|given| given.through = pill_proto::ask::ASSISTANT_THROUGH.into()), with(&|given| given.hive = Some(h.lead.clone()))] {
+        let why = refused.unwrap_err();
+        assert!(why.contains("not approved by the member"), "{why}");
+    }
+}
+
+/// A thread that only reads sends nothing the member approved, by the
+/// hub's own tool or a hosted server's: its role made one that only reads
+/// after the yes, or that of the thread it helps. The yes is not spent, and
+/// what sends nothing still passes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_thread_made_to_only_read_after_the_yes_sends_nothing() {
+    let h = start_hub("ni-w5-reader").await;
+    let role = |name: &'static str| {
+        let h = &h;
+        async move { created(h.send(h.member(), "role.create", json!({ "scope": { "kind": "project", "project": h.project }, "name": name, "harness": "a-harness" })).await.expect("made")) }
+    };
+    let (leads, helps) = (role("Leads").await, role("Helps").await);
+    let starts = |by: ThreadId, args: Value| {
+        let h = &h;
+        async move { ThreadId::parse(&created(h.send(Actor::Thread { thread: by }, "thread.create", args).await.expect("started"))).unwrap() }
+    };
+    let direct = starts(h.lead.clone(), json!({ "project": h.project, "title": "Leads", "role": leads, "harness": "a-harness" })).await;
+    let helper = starts(direct.clone(), json!({ "project": h.project, "title": "Helps", "role": helps, "harness": "a-harness", "parent": { "thread": direct, "as": "helper" } })).await;
+    let hosted = [("google-workspace", "send_email"), ("fastmail", "send_email"), ("microsoft-365", "send-mail")];
+    let mut approved = Vec::new();
+    for thread in [&direct, &helper] {
+        let by_tool = h.raise_as(thread, email(json!({}))).await.expect("raised");
+        h.yes(&by_tool).await;
+        let mut by_server = Vec::new();
+        for (integration, tool) in hosted {
+            let ask = h.raise_as(thread, email(json!({ "integration_id": integration, "from_label": "Pill Ops" }))).await.expect("raised");
+            h.yes(&ask).await;
+            let gate = h.gated(thread, integration, tool, &ask).await;
+            assert!(matches!(gate, Ok(McpGate::Outward(_))), "the premise, {integration}: {gate:?}");
+            by_server.push((integration, tool, ask));
+        }
+        approved.push((thread, by_tool, by_server));
+    }
+
+    h.send(h.member(), "role.update", json!({ "role": leads, "reads_only": true })).await.expect("made to only read");
+    for (thread, by_tool, by_server) in &approved {
+        let refused = h.tool_refused(thread, &format!("send-{thread}"), OUTWARD_SEND_TOOL, json!({ "ask": by_tool, "part": "p1" })).await;
+        assert!(refused.contains("it sends no email or invite, approved or not"), "{refused}");
+        assert!(!h.used(by_tool).await);
+        for (integration, tool, ask) in by_server {
+            let refused = h.gated(thread, integration, tool, ask).await.unwrap_err();
+            assert_eq!(refused, pill_hub::tools::OUTWARD_SEND_READS_ONLY_REFUSED, "{integration}");
+            assert!(!h.used(ask).await, "{integration}");
+        }
+        let read = h.gated(thread, "google-workspace", "search_emails", by_tool).await;
+        assert!(matches!(read, Ok(McpGate::Stripped(_))), "{read:?}");
+    }
 }
 
 /// Refused before the provider is called (here, by the run itself; a
@@ -639,12 +868,12 @@ async fn a_stable_hub_holds_no_send_for_a_draft_and_a_redpill_one_does() {
 
 /// `h` stopped, and its record started again on a hub `told` otherwise.
 async fn restarted(h: Hubbed, told: impl FnOnce(&mut Config)) -> Hubbed {
-    let Hubbed { hub, clock, owner, project, thread, other, _scratch } = h;
+    let Hubbed { hub, clock, owner, project, lead, thread, other, target, _scratch } = h;
     let mut config = Config::at(&hub.config.data);
     told(&mut config);
     hub.stop().await;
     let hub = Hub::start(config, clock.clone()).await.expect("started again");
-    Hubbed { hub, clock, owner, project, thread, other, _scratch }
+    Hubbed { hub, clock, owner, project, lead, thread, other, target, _scratch }
 }
 
 /// Drafts approved on a Stable hub, where the thread sends them itself and
