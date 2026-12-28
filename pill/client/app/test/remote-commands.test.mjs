@@ -68,17 +68,20 @@ test("Places' words: the summary, a machine's one token, and a standing approval
   assert.equal(rc.remotePlaceName("-", projects), "Outside projects");
   assert.equal(rc.remotePlaceName(PRJ, projects), "Cobalt");
   assert.equal(rc.remotePlaceName("prj_gone", projects), "Removed project", "never an id");
-  assert.deepEqual(rc.ruleUse(0), { runs: "Unused", ago: null });
-  assert.deepEqual(rc.ruleUse(0, "2 h ago"), { runs: "Unused", ago: null }, "never used: no time");
-  assert.deepEqual(rc.ruleUse(1), { runs: "1 run", ago: null });
-  assert.deepEqual(rc.ruleUse(3, "2 h ago"), { runs: "3 runs", ago: "2 h ago" });
-  for (const said of ["Just now", "just now", "12 s ago", "14 min ago", "3 d ago"]) assert.equal(rc.ruleUse(3, said).ago, said, "how long ago stands as it is");
-  // A date beside the runs says it is the last of them, never the day all three ran; said so already, it stays.
-  assert.deepEqual(rc.ruleUse(3, "13 Dec"), { runs: "3 runs", ago: "last 13 Dec" });
-  assert.deepEqual(rc.ruleUse(3, "13 Dec 2025"), { runs: "3 runs", ago: "last 13 Dec 2025" });
-  assert.deepEqual(rc.ruleUse(3, "last 13 Dec"), { runs: "3 runs", ago: "last 13 Dec" });
-  assert.deepEqual(rc.ruleUse(3, ""), { runs: "3 runs", ago: null }, "a time not known");
-  assert.deepEqual(rc.ruleUse(0, "13 Dec"), { runs: "Unused", ago: null });
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  const [S, MIN, H, D] = [1000, 60_000, 3_600_000, 86_400_000];
+  const use = (uses, gone) => rc.ruleUse(uses, now - gone, now);
+  assert.deepEqual(rc.ruleUse(0, null, now), { runs: "Unused", ago: null });
+  assert.deepEqual(use(0, 2 * H), { runs: "Unused", ago: null }, "never used: no time");
+  assert.deepEqual(rc.ruleUse(1, null, now), { runs: "1 run", ago: null });
+  assert.deepEqual(use(3, 2 * H), { runs: "3 runs", ago: "2 h ago" });
+  for (const [gone, said] of [[-5 * S, "0 s ago"], [12 * S, "12 s ago"], [14 * MIN, "14 min ago"], [3 * D, "3 d ago"], [7 * D - 1, "6 d ago"]]) assert.equal(use(3, gone).ago, said, "how long ago stands as it is");
+  // A date beside the runs says it is the last of them, never the day all three ran.
+  assert.deepEqual(use(3, 7 * D), { runs: "3 runs", ago: "last 20 Dec" });
+  assert.deepEqual(use(3, 14 * D), { runs: "3 runs", ago: "last 13 Dec" });
+  assert.deepEqual(use(3, 379 * D), { runs: "3 runs", ago: "last 13 Dec 2025" });
+  for (const at of [0, -1, Number.NaN]) assert.deepEqual(rc.ruleUse(3, at, now), { runs: "3 runs", ago: null }, "a time not known");
+  assert.deepEqual(use(0, 14 * D), { runs: "Unused", ago: null });
 
   // What Allow can still add: live projects without one, then threads outside a project.
   assert.deepEqual(rc.approvalOptions(projects, []).map((o) => o.name), ["Cobalt", "Harbor launch", "Outside projects"]);

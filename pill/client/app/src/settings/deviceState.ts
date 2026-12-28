@@ -6,6 +6,7 @@ import type { Row } from "@pill/sync";
 import { fullTime } from "../attach/entityMeta";
 import { ago } from "../kit/say";
 import { str } from "../ui";
+import { saysDate } from "./since";
 
 export type Via = "relay" | "tailscale" | "custom" | "local";
 
@@ -83,6 +84,9 @@ export function deviceActivityOf(d: Row, here: boolean, now: number, kept: boole
   if (!at) return { active: false, text: "", title: "" };
   return { active: false, text: ago(at, now), title: fullTime(at) };
 }
+
+/** Whether how long ago `deviceActivityOf` says of a device last seen is its date by now. */
+export const deviceSaidAsDate = (d: Row, now: number): boolean => saysDate(seenAt(d), now);
 
 /**
  * Devices in the order they are listed: this one, the others active now by name, then the last active first; those

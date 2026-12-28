@@ -2045,7 +2045,7 @@ function RemoteCommandsMachine(props: { n: Row; name?: string; online: () => boo
     setPick("");
   });
   const where = (r: RemoteRule) => remotePlaceName(r.place, m.projects());
-  const used = (r: RemoteRule) => ruleUse(r.uses, r.lastUsed ? since(r.lastUsed, now()) : null);
+  const used = (r: RemoteRule) => ruleUse(r.uses, r.lastUsed, now());
   // Each approval's mark, as the place it holds for: the project's own, a house for threads outside a project.
   const mark = (r: RemoteRule) => {
     if (r.place === OUTSIDE) return <Ic i="i-home" class="ic s" />;
