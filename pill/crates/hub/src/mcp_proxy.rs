@@ -7176,7 +7176,9 @@ fn admit(store: &SqliteStore, bridge: Option<&Bridge>, known: Option<Bridged>, t
 /// (`Thread::turn_in_vm`) is in the VM of the node calling, and so is what is
 /// left there of the last one until the next is placed
 /// ([`pill_record::left_in_vm`]), but where its row says that VM is another
-/// machine's (`Thread::turn_vm_host`); a helper run in the VM of the thread it
+/// machine's (`Thread::turn_vm_host`), read first for both as
+/// `Thread::placed_vm_host` reads it: work of its own in one VM keeps
+/// `turn_in_vm` through a task given it from another; a helper run in the VM of the thread it
 /// helps is in that one ([`pill_record::helps_in_vm`]). Fails closed: a
 /// sandbox's link with no provider known, or a node's link for a thread
 /// whose target is a sandbox or whose turn is in one, on no machine
@@ -7207,9 +7209,7 @@ pub fn caller_runtime(store: &SqliteStore, row: &Thread, caller: &NodeId, sandbo
             _ => return Ok(None),
         };
         EffectiveRuntime::Sandbox { provider }
-    } else if row.turn_in_vm {
-        EffectiveRuntime::Vm { host_node: caller.clone() }
-    } else if pill_record::left_in_vm(row) {
+    } else if row.turn_in_vm || pill_record::left_in_vm(row) {
         match &row.turn_vm_host {
             Some(pill_proto::PlacedVmHost::On(host)) => EffectiveRuntime::Vm { host_node: host.clone() },
             Some(pill_proto::PlacedVmHost::Unknown) => return Ok(None),
@@ -9091,6 +9091,15 @@ mod tests {
                 assert_eq!(caller_runtime(&w.store, &row, &mac, None).unwrap(), vm, "it helps one in another machine's VM, set to {target:?}");
                 assert_eq!(access_policy::runtime_of(&w.store, &row).unwrap(), vm, "the record's own reading: it helps one in another machine's VM, set to {target:?}");
             }
+            // Set to run in another machine's VM next, it is where it helps
+            // still, by every reading; and in none known where that is not.
+            for (parent, host) in [(&in_vm.id, Some(studio.clone())), (&gone, None)] {
+                let row = helps(parent, Some(ExecTarget::Vm { node: mac.clone() }));
+                let runtime = host.clone().map(|host_node| EffectiveRuntime::Vm { host_node });
+                assert_eq!(caller_runtime(&w.store, &row, &studio, None).unwrap(), runtime, "helping {host:?}, set to another's VM");
+                assert_eq!(access_policy::runtime_of(&w.store, &row).unwrap(), runtime, "helping {host:?}, set to another's VM, the record's own reading");
+                assert_eq!(crate::file_write::vm_host(&w.store, &row).unwrap(), host, "helping {host:?}, set to another's VM, where its files are");
+            }
         }
 
         /// A helper left in the VM of another machine than its row names is in
@@ -9116,9 +9125,11 @@ mod tests {
                 let row = left(host, &studio);
                 assert_eq!(caller_runtime(&w.store, &row, &studio, None).unwrap(), runs, "{what}");
                 assert_eq!(access_policy::runtime_of(&w.store, &row).unwrap(), runs, "{what}, the record's own reading");
-                // Its own turn in its caller's VM comes first.
-                let own = Thread { turn_in_vm: true, ..row };
-                assert_eq!(caller_runtime(&w.store, &own, &studio, None).unwrap(), vm(&studio), "{what}, its own turn in one");
+                // So too beside work of its own in its caller's VM: the task it
+                // was given since is where its row says.
+                let own = Thread { turn_in_vm: true, holds_work: true, ..row };
+                assert_eq!(caller_runtime(&w.store, &own, &studio, None).unwrap(), runs, "{what}, work of its own in one");
+                assert_eq!(access_policy::runtime_of(&w.store, &own).unwrap(), runs, "{what}, work of its own in one, the record's own reading");
             }
             // The machine its row says is weighed, not its caller's.
             let provider = provider_added(&mut w);

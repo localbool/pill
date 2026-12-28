@@ -187,6 +187,11 @@ pub enum HelpsInVm {
 /// nest ([`ROOT_DEPTH`]): this holds what a thread may start at all, so a line
 /// that is only long is looked through, never taken for one in a VM.
 ///
+/// On the machine of the nearest one that is in a VM. Where one is only set to
+/// run is its next turn's, so it is read last, of the furthest up: whoever is
+/// between runs where that one's harness does, as this one does, whatever VM it
+/// is set to run in itself.
+///
 /// An Isolated VM alone, never an Agent-Managed server, which
 /// [`kept_with_helped`] holds as strictly: what runs on one still runs
 /// commands there.
@@ -200,15 +205,19 @@ pub(crate) fn helps_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<Helps
         return Ok(HelpsInVm::No);
     }
     let (line, whole) = helped_line(look, row, ROOT_DEPTH, |at| placed_on_its_node(at) || runs_off_machines(at))?;
+    let mut last_set = None;
     for up in &line[1..] {
         // Off every machine, where it is set to run is its next turn's.
         let set = if runs_off_machines(up) { None } else { super::integrations::vm_host(look, up)? };
-        if up.turn_in_vm || left_in_vm(up) || set.is_some() {
-            let on = if up.turn_in_vm || left_in_vm(up) { up.placed_vm_host(set) } else { set };
-            return Ok(on.map_or(HelpsInVm::Unknown, HelpsInVm::On));
+        if up.turn_in_vm || left_in_vm(up) {
+            return Ok(up.placed_vm_host(set).map_or(HelpsInVm::Unknown, HelpsInVm::On));
         }
+        last_set = set.or(last_set);
     }
-    Ok(if whole { HelpsInVm::No } else { HelpsInVm::Unknown })
+    if !whole {
+        return Ok(HelpsInVm::Unknown);
+    }
+    Ok(last_set.map_or(HelpsInVm::No, HelpsInVm::On))
 }
 
 /// Whether the caller is a thread [`left_in_vm`]. One the record does not
