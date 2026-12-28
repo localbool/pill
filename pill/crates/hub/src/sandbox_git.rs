@@ -3381,13 +3381,15 @@ pub(crate) mod tests {
     /// writes anything down.
     const EXEC_PROBE: &str = "PILL_TEST_EXEC_PROBE";
 
-    /// Writes the `#!/bin/sh` `script` to `path`, executable, with a guard
-    /// right after its first line that a pre-flight run takes to exit at
+    /// Writes `script`, run by an `sh` its first line names (`#!/bin/sh`,
+    /// or a test's own `#!<dir>/tools/sh`), to `path`, executable, with a
+    /// guard right after that line that a pre-flight run takes to exit at
     /// once (`$?` stays 0 on a real run), and runs it so until it can be
     /// run ([`exec_ready`]).
     pub(crate) fn exec_ready_script(path: &std::path::Path, script: &str) {
-        let body = script.strip_prefix("#!/bin/sh\n").expect("a stand-in is a #!/bin/sh script");
-        std::fs::write(path, format!("#!/bin/sh\n[ -z \"${EXEC_PROBE}\" ] || exit 0\n{body}")).unwrap();
+        let (run_by, body) = script.split_once('\n').expect("a stand-in's first line says what runs it");
+        assert!(run_by.starts_with("#!") && run_by.ends_with("/sh"), "a stand-in is an sh script: {run_by}");
+        std::fs::write(path, format!("{run_by}\n[ -z \"${EXEC_PROBE}\" ] || exit 0\n{body}")).unwrap();
         set_mode(path, 0o755).unwrap();
         exec_ready(path);
     }
@@ -3424,6 +3426,21 @@ pub(crate) mod tests {
 
     #[cfg(not(unix))]
     fn exec_ready(_path: &std::path::Path) {}
+
+    /// A stand-in may name an `sh` of its test's own: its pre-flight runs
+    /// nothing of it, and a real run starts it with `$?` at 0.
+    #[cfg(unix)]
+    #[test]
+    fn a_stand_in_run_by_a_tests_own_sh_is_ready_and_its_pre_flight_does_nothing() {
+        let dir = scratch("exec-ready");
+        let (sh, program, ran) = (dir.join("sh"), dir.join("stand-in"), dir.join("ran"));
+        std::os::unix::fs::symlink("/bin/sh", &sh).unwrap();
+        exec_ready_script(&program, &format!("#!{}\necho \"$? $1\" >> \"{}\"\n", sh.display(), ran.display()));
+        assert!(!ran.exists(), "the pre-flight does nothing");
+        assert!(std::process::Command::new(&program).arg("asked").env_remove(EXEC_PROBE).status().unwrap().success());
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "0 asked\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_real_clone_goes_through_its_tarball_into_a_working_checkout() {

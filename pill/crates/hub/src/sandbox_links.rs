@@ -8030,10 +8030,8 @@ pub(crate) mod tests {
 
     #[cfg(unix)]
     fn program(path: &Path, text: &str) {
-        use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::sandbox_git::tests::exec_ready_script(path, text);
     }
 
     /// The bootstrap, run here with `path` its whole `PATH`: its exit code
@@ -9209,9 +9207,7 @@ esac
                 let here = dir.join("plugin");
                 std::fs::create_dir_all(&here).unwrap();
                 let program = here.join("pill-sandbox-mock");
-                std::fs::write(&program, PLUGIN).unwrap();
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::sandbox_git::tests::exec_ready_script(&program, PLUGIN);
                 let welcomed = sandboxd(&here).await;
                 let data = dir.join("hub");
                 std::fs::create_dir_all(&data).unwrap();
@@ -9504,9 +9500,7 @@ esac
                 std::fs::write(at.join("base"), PLUGIN).unwrap();
                 std::fs::copy(self.here.join("port"), at.join("port")).unwrap();
                 let program = at.join("pill-sandbox-listing");
-                std::fs::write(&program, LISTING_PLUGIN).unwrap();
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::sandbox_git::tests::exec_ready_script(&program, LISTING_PLUGIN);
                 let provider = self.listing_at(name, &program).await;
                 Listing { provider, at }
             }
@@ -10371,6 +10365,8 @@ esac
                 let mut w = World::start(&format!("must-replace-{name}")).await;
                 let at = [w.provider.clone()];
                 let (thread, link) = w.made("Ran before").await;
+                // Counted as the server reads it, just after the link is up.
+                until("its first welcome counted", || w.welcomed.load(Ordering::Acquire) == 1).await;
                 // Its sandbox lost once it ran: the next goes on with it.
                 let turns = [
                     TurnMark::Started { harness: None, model: None, member: false, grant: None },
