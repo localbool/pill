@@ -99,10 +99,11 @@ test("a device code shows while the step waits; Stop waiting ends its whole grou
     step("the code, live, while the step still waits on the machine");
     assert.ok(await until(async () => (await sheetText(app)).includes("E2E7-C0DE")), `the code shows: ${await sheetText(app)}\n${node.log().slice(-1500)}`);
     const live = await sheetText(app);
-    // Once the code is shown, the wait is said at the foot, short beside its buttons (Wave 2C).
-    assert.match(live, /Waiting…\s+Stop waiting/, "still waiting: the step has not ended");
+    // Once the code is shown, the wait is said once, on the line of the code's clock, and the foot holds its buttons alone.
+    assert.match(live, /Waiting for GitHub\.\s+Expires in/, "still waiting: the step has not ended");
+    assert.equal((live.match(/Waiting/g) ?? []).length, 1, "said once");
     assert.match(live, /Copy code/);
-    assert.match(live, /github\.com/, "where to enter it");
+    assert.match(live, /github\.com\/login\/device/, "where to enter it, whole: it is typed on another device");
     assert.match(live, /Expires in 1[45]:\d\d/, "its time, as the step said it");
     assert.equal(await app.run(`[...document.querySelectorAll('.u-sheet .u-sheet-f button')].map((b) => b.textContent.trim()).filter((t) => t === 'Cancel').length`), 0, "Stop waiting stands in for Cancel while it waits");
     assert.ok(await app.run(`!!document.querySelector('.u-sheet a.um-int-link[href^="https://github.com/"]')`), "the page to enter it on is a link");

@@ -848,6 +848,23 @@ function usePastedCode(x: Setup, url: () => string | undefined) {
   };
 }
 
+/**
+ * The page a code is entered on, as a person types it on another device: its host and path, with no scheme, query or
+ * slash at its end ("github.com/login/device", "device.sso.eu-central-1.amazonaws.com"). A route after the `#` is part
+ * of the page and stays, as in AWS's access portal ("d-1234567890.awsapps.com/start/#/device"); any other fragment
+ * goes. "" where it is not `https`.
+ */
+export const pageOf = (url: string | undefined): string => {
+  try {
+    const u = new URL(url ?? "");
+    if (u.protocol !== "https:") return "";
+    const route = /^#\/[^?]*[^?/]/.exec(u.hash)?.[0];
+    return route ? `${u.host}${u.pathname}${route}` : `${u.host}${u.pathname.replace(/\/+$/, "")}`;
+  } catch {
+    return "";
+  }
+};
+
 function DeviceKind(p: { x: Setup }): JSX.Element {
   const x = p.x;
   const who = x.vendor;
@@ -976,20 +993,23 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
     // While it waits, it can always be stopped: the sign-in ends on the machine too. It stands in for Cancel then.
     alt: () => (working(x) ? waits.stop : null),
     replacesCancel: () => working(x),
-    // As a QR's sheet does: once the code or the link is shown, what it waits on sits at the foot's start (desktop and iPad),
-    // across from Stop waiting; a phone says it under the code.
+    // A code says what it waits on itself, beside its clock. A link alone does as a QR's sheet does: at the foot's start
+    // (desktop and iPad), across from Stop waiting; a phone says it under the link.
     // Short there: it shares the line with Stop waiting and Open again, and never wraps or is cut.
-    status: () => (working(x) && ready() && !paste.sent() && !phone() ? <span class="um-int-foot-status">{waiting("Waiting…")}</span> : null),
+    status: () => (working(x) && ready() && !found().code && !paste.sent() && !phone() ? <span class="um-int-foot-status">{waiting("Waiting…")}</span> : null),
   });
-  /** What the sheet waits on once the code or the link is shown: the member, at the vendor's page. */
+  /** What the sheet waits on once a link is shown: the member, at the vendor's page. */
   const waiting = (words = "Waiting for approval…") => (
     <>
       <Spin label="Waiting for approval" />
       <span>{words}</span>
     </>
   );
-  /** The page to enter the code on, as a link: it opens outside Pill, `https` alone. */
-  const site = () => siteOf(found().url);
+  /**
+   * The page to enter the code on, as a link: it opens outside Pill, `https` alone. Whole, so it can be typed on another
+   * device; a Link phrase is approved in the app, never typed, so its site is enough.
+   */
+  const site = () => (link ? siteOf(found().url) : pageOf(found().url));
   /** How long it lasts, on the end edge of the line under it: only where the sign-in said, never a guess (Heroku's is 10 minutes). */
   const lasts = () => (
     <Show when={found().expiresIn !== undefined}>
@@ -1014,25 +1034,28 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
                 {link ? "Copy phrase" : "Copy code"}
               </Btn>
             </div>
-            {/* Where it goes on the start edge, how long it lasts on the end edge: two facts, never one sentence. */}
-            <div class="um-int-code-m">
-              <p class="um-int-say">
-                <Show when={site()} fallback={`${cap(does())} it on ${x.entry.name}'s sign-in page`}>
-                  {cap(does())} it at{" "}
-                  <a
-                    class="um-int-link"
-                    href={found().url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    onClick={(ev) => {
-                      ev.preventDefault();
-                      visit();
-                    }}
-                  >
-                    {site()}
-                  </a>
-                </Show>
-              </p>
+            <p class="um-int-say">
+              <Show when={site()} fallback={`${cap(does())} it on ${x.entry.name}'s sign-in page`}>
+                {cap(does())} it at{" "}
+                <a
+                  class="um-int-link"
+                  href={found().url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(ev) => {
+                    ev.preventDefault();
+                    visit();
+                  }}
+                >
+                  {site()}
+                </a>
+              </Show>
+            </p>
+            {/* Whom it waits on, on the start edge, and how long it lasts, on the end edge: one line, on every screen. */}
+            <div class="um-int-code-wait">
+              <Show when={working(x) && !paste.sent()}>
+                <Wait>{`Waiting for ${who}.`}</Wait>
+              </Show>
               {lasts()}
             </div>
           </>
@@ -1081,9 +1104,9 @@ function DeviceKind(p: { x: Setup }): JSX.Element {
           </>
         }
       >
-        {/* Until it comes, the wait is the stage's one object; once it is shown, the foot says it (a phone: here). */}
+        {/* Until it comes, the wait is the stage's one object; once it is shown, the code's own line says it, and a link's foot (a phone: here). */}
         <Show when={ready()} fallback={<SettingUp x={x}><Wait>{link ? `Getting a verification phrase from ${who}.` : page ? `Getting a sign-in link from ${who}.` : `Getting a code from ${who}.`}</Wait></SettingUp>}>
-          <Show when={phone() && !paste.sent()}>
+          <Show when={phone() && !found().code && !paste.sent()}>
             <p class="um-int-qr-wait">{waiting()}</p>
           </Show>
         </Show>

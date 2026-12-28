@@ -8,7 +8,7 @@
 //   b-local-permission    Apple Notes' sheet on the Studio after a permission check that said nothing plain: the
 //                         plain fallback first, each permission "Unchecked", Check again as the primary
 //   c-gitlab-device       GitLab's browser sign-in on a real `pill-node` (glab's stand-in): the code, its page, and
-//                         "Waiting…" at the foot, one line beside its buttons (a phone: "Waiting for approval…" under the code)
+//                         under it whom it waits on, with the code's clock on the end edge
 //   d-suggest-unchecked   a thread's suggested integration (Better Stack) connected with only an Unchecked profile:
 //                         listed as "Unchecked", never "Connected", and never asked to connect again
 //

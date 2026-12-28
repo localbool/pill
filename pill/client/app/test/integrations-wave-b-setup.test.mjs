@@ -164,6 +164,25 @@ test("addresses outside Pill open only in a new tab, only where they are https",
 
 // ------------------------------------------------------------------ QR (rulings 6) and a machine's settings (ruling 7)
 
+test("a code's page is said whole, as it is typed on another device, with nothing a person would not type", () => {
+  for (const [url, page] of [
+    ["https://github.com/login/device", "github.com/login/device"],
+    ["https://github.com/login/device/", "github.com/login/device"],
+    ["https://dash.cloudflare.com/oauth2/device/verify", "dash.cloudflare.com/oauth2/device/verify"],
+    ["https://device.sso.eu-central-1.amazonaws.com/?user_code=ABCD-EFGH", "device.sso.eu-central-1.amazonaws.com"],
+    // AWS's access portal keeps its code page behind the `#`: without it, the address opens the portal instead.
+    ["https://d-1234567890.awsapps.com/start/#/device?user_code=ABCD-EFGH", "d-1234567890.awsapps.com/start/#/device"],
+    ["https://d-1234567890.awsapps.com/start/#/device", "d-1234567890.awsapps.com/start/#/device"],
+    ["https://d-1234567890.awsapps.com/start/#/device/", "d-1234567890.awsapps.com/start/#/device"],
+    ["https://d-1234567890.awsapps.com/start/#/?user_code=ABCD-EFGH", "d-1234567890.awsapps.com/start"],
+    ["https://vercel.com/oauth/device?user_code=ABCD-EFGH#x", "vercel.com/oauth/device"],
+    ["https://example.com:8443/activate", "example.com:8443/activate"],
+  ])
+    assert.equal(K.pageOf(url), page, url);
+  // Only what a press would open: never another scheme, never what is no address.
+  for (const bad of ["http://github.com/login/device", "javascript:alert(1)", "github.com/login/device", "", undefined]) assert.equal(K.pageOf(bad), "", String(bad));
+});
+
 test("a QR drawn in text is read back into modules, and a dark terminal's code is turned over", () => {
   const art = ["█▀▀█", "█▄▄█"].join("\n");
   // Its edge is all ink, so it was printed for a dark terminal: it is turned over.
