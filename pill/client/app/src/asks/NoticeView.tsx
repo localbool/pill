@@ -28,9 +28,10 @@ import { lineReady, link, the, useRow } from "../sync";
 import { canMessageThread } from "../thread/messageable";
 import { PAGE_LIMIT, seekPages } from "../paging";
 import type { Row } from "@pill/sync";
-import { discussBrief, go, goBack, phone, place, previousPlace } from "../route";
-import { wideDetailBack } from "../shell/wideBack";
-import { backLabelFor, liveNames } from "../shell/backLabel";
+import { discussBrief, go, goBack, phone, place } from "../route";
+import { climb, isCrumbOf, leaveInPlace, stayOver, type Crumb, type Room } from "../shell/breadcrumbs";
+import { shownScreenOf } from "../shell/useTrail";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { useCrumbName } from "../shell/crumbNames";
 import { toast } from "../kit/Toast";
 import { Confirm } from "../kit/Sheet";
@@ -409,8 +410,6 @@ export function NoticeView(props: { id: string }): JSX.Element {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-  /** What Back says: the place it lands ("Back to Inbox", "Back to <thread>"). */
-  const backName = () => backLabelFor(previousPlace() ?? inbox(), liveNames);
   /**
    * The project the notice came from, as the Inbox files it (`noticeProjectOf`, noticeProject.ts): the one it names, else
    * that of its thread (who posted it, else the one it is about). Null for a notice of Home.
@@ -672,7 +671,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
   const head = () => (
     <h1
       id={`akn-${props.id}-h`}
-      class="tt who one akv-t"
+      class="tt who one akv-t u-trail-who"
       tabindex="-1"
       title={heading()}
       data-whole={whole() ? "" : undefined}
@@ -710,13 +709,11 @@ export function NoticeView(props: { id: string }): JSX.Element {
   );
   return (
     <div class="main nar akv akn-focus" data-notice={props.id}>
-      {/* A phone's bar, whatever there is to show under it: the dock is away on a notice (shell/dock.ts), so Back is the way
-          out of one still read, or not found. */}
+      {/* A phone's bar, whatever there is to show under it: the dock is away on a notice (shell/dock.ts), so its trail is
+          the way out of one still read, or not found. */}
       <Show when={phone()}>
-        <header class="pgh">
-          <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={toInbox}>
-            <Ic i="i-back" />
-          </button>
+        <header class="pgh u-trail-h">
+          <ScreenTrail shape="stacked" />
           {head()}
           {ways()}
         </header>
@@ -736,18 +733,17 @@ export function NoticeView(props: { id: string }): JSX.Element {
             <div class="akv-nf">
               <p class="nil">{t("asks.not.notFound")}</p>
               <p class="q">{t("asks.not.maybeDismissed")}</p>
-              <button type="button" class="btn" onClick={toInbox}>
-                {backName()}
+              <button type="button" class="btn" onClick={() => climb(inbox())}>
+                {t("asks.view.backInbox")}
               </button>
             </div>
           }
         >
           {(n) => (
             <>
-              {/* Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, no Back of its own (#38479). */}
-              <Show when={inboxBeside() || wideDetailBack()}>
-                <nav class="akv-nav" aria-label={t("asks.w.back")}>
-                  {/* Beside the Inbox's list there is nothing to go back to: it closes. */}
+              <Show when={!phone()}>
+                <div class="akv-nav" data-trail-host>
+                  {/* Beside the Inbox's list there is nothing to go up to: it closes. */}
                   <Show
                     when={!inboxBeside()}
                     fallback={
@@ -756,10 +752,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                       </button>
                     }
                   >
-                    <button type="button" class="lk akv-bk" aria-label={backName()} title={backName()} onClick={toInbox}>
-                      <Ic i="i-back" class="ic s" />
-                      <span class="akv-bkw">{backName().replace(/^Back to /, "")}</span>
-                    </button>
+                    <ScreenTrail shape="stacked" />
                   </Show>
                   {/* The keys, as an open ask says its own: beside the list, while they lead to another notice. */}
                   <span class="akv-end">
@@ -771,7 +764,7 @@ export function NoticeView(props: { id: string }): JSX.Element {
                       </p>
                     </Show>
                   </span>
-                </nav>
+                </div>
               </Show>
             <article class="akv-a" aria-labelledby={`akn-${props.id}-h`}>
               <header class="akv-h akn-h">
@@ -998,10 +991,18 @@ function NoticeFile(props: {
   const collapse = () => props.onOpen("panel");
   const expanded = () => !placementCloses(surfacePlacement(), "panel");
   const escape = async () => {
+    stayOver(shownScreenOf());
     if (expanded()) return collapse();
     if (check && !(await check())) return;
     back();
   };
+  /** A crumb pressed over the notice: the notice itself is where the file came from (as Escape); any other leaves both. */
+  const goUp = (c: Crumb) => {
+    const self = shownScreenOf();
+    if (isCrumbOf(c, self)) return void escape();
+    void leaveInPlace(c, { check: () => check, close: () => (expanded() ? collapse() : back()), self });
+  };
+  const trail = (room: () => Room) => <ScreenTrail over={() => props.pin.name ?? ""} room={room()} onGo={goUp} />;
   // Open over the notice, the file is left with it: its close steps run first, whichever way the notice is left.
   onCleanup(guardInPlace({ open: () => props.placement !== "panel", save: () => save, check: () => check }));
   /** The placement the surface is given: a phone keeps Compare, drawn for its width, as an ask's pin does (`AskPin`). */
@@ -1058,11 +1059,10 @@ function NoticeFile(props: {
                   }}
                   // The surface ran its close steps already (Back from Compare): in the column, mounted again.
                   onClose={props.placement !== "panel" ? back : undefined}
-                  onBack={props.placement !== "panel" && expanded() ? collapse : undefined}
+                  trail={props.placement !== "panel" ? trail : undefined}
                   closeCheck={close}
                   saveCheck={saveHere}
                   pendingCheck={pendingHere}
-                  backLabel={t("asks.not.back")}
                   onOpenThread={props.onOpenThread}
                   onOpenInFiles={props.onOpenInFiles}
                   filesInBar={props.filesInBar}

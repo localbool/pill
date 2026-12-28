@@ -77,8 +77,8 @@ for (const d of DEVICES) {
     if (INTERNAL.test(words)) found.push(`internal: ${words.match(INTERNAL)[0]}`);
     if (contactWiki && (await app.run(`!!document.querySelector('.wk .wk-hive, .wkr')`))) found.push("Hive Review on a contact's wiki");
     if (contactWiki && (await app.run(`[...document.querySelectorAll('.wk .wk-sh, .wk .wk-bn, .wk .wk-pushn')].some((e) => e.textContent.trim() === 'Playbooks')`))) found.push("Playbooks on a contact's wiki");
-    // The way back names the contact whole where the bar has room ("Jordan Lee", never "Jorda…" on a tablet).
-    if (contactWiki && (await app.run(`[...document.querySelectorAll('.wk .wk-cback .wk-cbn')].some((e) => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1)`))) found.push("the way back's name cut");
+    // The trail names the contact whole where the bar has room ("Jordan Lee", never "Jorda…" on a tablet).
+    if (contactWiki && (await app.run(`[...document.querySelectorAll('.wk nav.u-cr .u-cr-it[data-parent] .u-cr-l')].some((e) => e.getClientRects().length && e.scrollWidth > e.clientWidth + 1)`))) found.push("the trail's name cut");
     screens.push({ file, hash: await app.run("location.hash"), found });
     if (found.length) notes.push(`${file}: ${found.join("; ")}`);
   };
@@ -162,11 +162,11 @@ for (const d of DEVICES) {
         await shot("05-wiki-doc", mode, true);
         if (d.name === "phone") {
           // Back from the pushed doc: to the list, then from the list to your page.
-          await app.run(`document.querySelector('.wk .wk-bar .wk-back').click()`);
+          await app.run(`document.querySelector('.wk .wk-bar .u-cr-it[data-parent]>.u-cr-a').click()`);
           await app.until(`location.hash === ${J(`#/assistant/wiki/${ids.owner}`)}`, 10_000);
           await wait(400);
           await shot("05-wiki-back-to-list", mode, true);
-          await app.run(`document.querySelector('.wk .wk-bar .wk-cback').click()`);
+          await app.run(`document.querySelector('.wk .wk-bar .u-cr-it[data-parent]>.u-cr-a').click()`);
           await app.until(`location.hash === '#/assistant/approved/you-0'`, 10_000);
           await shot("05-wiki-back-to-you", mode);
           await go(wikiOf(ids.owner, { slug: "preferences/food" }), `document.getElementById('wk-dt')?.textContent === 'Food'`);
@@ -227,13 +227,13 @@ for (const d of DEVICES) {
         if (d.name === "phone") {
           // The phone's Back is on the wiki's root: back there (a step back through the docs' entries).
           await app.run(`__pill.go(${J(wikiOf(ids.owner))})`);
-          await app.until(`!!document.querySelector('.wk .wk-bar .wk-cback')`, 10_000);
+          await app.until(`!!document.querySelector('.wk .wk-bar .u-cr-it[data-parent]>.u-cr-a')`, 10_000);
           await wait(400);
         }
-        const href = await app.run(`document.querySelector('.wk .wk-cback')?.getAttribute('href')`);
+        const href = await app.run(`document.querySelector('.wk nav.u-cr a[href*="/approved/"]')?.getAttribute('href')`);
         if (href !== "#/assistant/approved/you-1") notes.push(`${d.name} ${mode}: Back from a deeper doc names ${href}, not you-1`);
         await shot("09-you1-deep-doc", mode, true);
-        await app.run(`document.querySelector('.wk .wk-cback').click()`);
+        await app.run(`document.querySelector('.wk nav.u-cr a[href*="/approved/"]').click()`);
         await app.until(`location.hash === '#/assistant/approved/you-1'`, 10_000);
         await shot("09-you1-back", mode);
       });

@@ -92,6 +92,8 @@ html[data-u-at="phone"] .tf-opts::-webkit-scrollbar,.phn .tf-opts::-webkit-scrol
 /* ================= the Side Panel: linked results ================= */
 /* The phone: a sheet from the screen's foot, never a pane beside. */
 .th>.lnp[data-mode="sheet"]{inset-block:auto 0;inset-inline:0;width:100%!important;height:min(72%,600px);border-inline-start:0;border-radius:var(--_sheet-r,20px) var(--_sheet-r,20px) 0 0;box-shadow:var(--u-shadow-window);z-index:40;overflow:hidden} /* taste-skill-ignore: it floats over the thread (Pill: what floats is lifted, never bordered) */
+/* Never up under the Find bar, which floats over it: on a short screen, or under a tall head, it is as tall as what is left. */
+.th[data-tf-open]>.lnp.tf-frame[data-mode="sheet"]{max-height:calc(100% - var(--tf-at,0px) - var(--tf-top,8px) - var(--tf-h,52px) - 8px)}
 .th>.lnp[data-mode="sheet"] .lnp-bd{padding-bottom:calc(16px + var(--u-safe-b,0px))}
 /* Windows' High Contrast drops its shadow and paints it as the thread behind it: a line round it, open at the foot, as the
    Turn Outline's sheet has. Beside the pane and over it, the panel's own line is there already (thread-lineage.css). */

@@ -290,7 +290,6 @@ html:not([data-u-at="phone"]) .us-sec.upw-changes>.us-sec-h{min-height:32px}
 .upw-cs{display:grid;gap:8px;margin:10px 0 0;padding:0;list-style:none}
 /* The window's tab hosting the areas until Settings 1 (areaPage.tsx): another area's root has the way back. */
 .uap-host{display:grid;gap:8px;min-width:0}
-.uap-home{justify-self:start;display:inline-flex;align-items:center;gap:6px}
 /* Cloud sandboxes (Settings 14) on its own: its pages' wrappers, the list's bar, a thread's name. */
 .sbxl{display:grid;gap:8px;min-width:0}
 .sbxf{display:flex;flex-wrap:wrap;align-items:center;gap:8px}

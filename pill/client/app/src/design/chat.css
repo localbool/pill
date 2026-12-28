@@ -6,19 +6,11 @@
 
 /* ---- the pane (section 7.8, The chat; R4, R5): the bar, then the transcript and, from 880px of the pane, the contact ---- */
 /* One reading column of 760px (--u-read), centred in what the contact column leaves. The bar holds the pane's own edges,
-   as every page's bar does on the desktop frame (unified.css): Back 8px off the pane's start, the name 4px after it (0
-   under a finger, whose 44px box already leaves air), the tools ending 16px off the pane's end, over the contact column
+   as every page's bar does on the desktop frame (unified.css): its trail, or its name, 16px off the pane's start, the tools ending 16px off the pane's end, over the contact column
    when it is open. The pane is measured on the screen itself (ChannelChat `beside`), so the sidebar's width counts as the
    window's does. */
 .bd .app.r27>.main.s10k,.bd .app.r27.phn>.main.s10k{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto auto minmax(0,1fr);gap:0;height:100%;min-height:0;padding:0;margin:0;overflow:hidden;background:var(--u-ground);color:var(--u-text);font:var(--u-t-ui)}
-.s10k .ccbar{--cc-back-gap:4px;display:flex;align-items:center;gap:8px;min-width:0;min-height:calc(var(--u-bar) + 1px);padding-block:0;padding-inline:8px var(--u-gutter);border-bottom:1px solid color-mix(in srgb,var(--u-rule) 60%,transparent)}
-@media (pointer:coarse){.s10k .ccbar{--cc-back-gap:0px}}
-/* Back's box 8px off the pane's start; only Back to what follows it closes to --cc-back-gap (a contact's name, or a
-   group's icon before its name, or the field renaming either), the bar's 8px gap stays elsewhere (a group's icon to its name) */
-.s10k .ccbar>.ccback{flex:none;margin-inline-start:0;margin-inline-end:calc(var(--cc-back-gap) - 8px)}
-/* No Back of its own beside the sidebar's (#38479): the contact's name (or a group's icon) starts on the pane's gutter,
-   as a unified bar's title does (`.u-bar`). */
-.s10k .ccbar:not(:has(>.ccback)){padding-inline-start:var(--u-gutter)}
+.s10k .ccbar{display:flex;align-items:center;gap:8px;min-width:0;min-height:calc(var(--u-bar) + 1px);padding-block:0;padding-inline:var(--u-gutter);border-bottom:1px solid color-mix(in srgb,var(--u-rule) 60%,transparent)}
 .s10k .ccbar>.ccg{flex:none;width:var(--u-ic);height:var(--u-ic);color:var(--u-text-2)}
 .s10k .ccwho{display:grid;gap:1px;min-width:0;flex:1}
 .s10k .ccwho h1{margin:0;min-width:0;overflow:hidden;font:var(--u-t-title);text-overflow:ellipsis;white-space:nowrap;outline:0}
@@ -140,10 +132,9 @@ html[data-mode="paper"] .s10k{--cc-out:#0068db;--cc-in:#e5e5e0}
 :is(.s10k,.ccsheet) .ccmemf .ccwhy{color:var(--u-fault)}
 :is(.s10k,.ccsheet) .ccmemf .u-input{width:100%}
 
-/* ---- the phone: the bar is the screen's one name between Back and its tools; the foot stays above the dock ---- */
+/* ---- the phone: the bar is the screen's one name after its trail, then its tools; the foot stays above the dock ---- */
 html[data-u-at="phone"] .s10k .ccnone,.phn .s10k .ccnone{padding:24px var(--u-gutter)}
-html[data-u-at="phone"] .s10k .ccbar,.phn .s10k .ccbar{padding:calc(4px + var(--u-safe-t, 0px)) 0 4px;min-height:calc(var(--u-bar) + var(--u-safe-t, 0px))}
-html[data-u-at="phone"] .s10k .ccbar>.ccback,.phn .s10k .ccbar>.ccback{margin-inline-start:0;margin-inline-end:0;padding-inline-start:calc(var(--u-gutter) - var(--u-ic) * 0.3);justify-content:start}
+html[data-u-at="phone"] .s10k .ccbar,.phn .s10k .ccbar{padding:calc(4px + var(--u-safe-t, 0px)) 0 4px;padding-inline-start:var(--u-gutter);min-height:calc(var(--u-bar) + var(--u-safe-t, 0px))}
 html[data-u-at="phone"] .s10k .ccwho h1,.phn .s10k .ccwho h1{font:var(--u-t-bar)}
 html[data-u-at="phone"] .s10k .trx,.phn .s10k .trx{padding:16px var(--u-gutter)}
 html[data-u-at="phone"] .s10k .bu,html[data-u-at="phone"] .s10k .rn>.by,.phn .s10k .bu{max-width:82%}

@@ -117,7 +117,7 @@ test("a file stays in the turn that made it; a revision folds the earlier card; 
     assert.ok(await app.run(`!!document.querySelector('.th > .dlp')`), "the Side Panel");
 
     step("More lists both files, newest first, Beside on the one beside the thread; the head keeps its tools and the compact Deliverables and files control");
-    const tools = await app.run(`[...document.querySelectorAll('.thh > :is(button, [role=button]):not(.bk)')].map((b) => b.getAttribute('aria-label') ?? b.textContent.trim())`);
+    const tools = await app.run(`[...document.querySelectorAll('.thh > :is(button, [role=button])')].map((b) => b.getAttribute('aria-label') ?? b.textContent.trim())`);
     // Wave N13 (owner-approved): Deliverables and files joins Lineage and More once the thread has any.
     assert.ok(tools.length <= 3 && tools.includes("More"), `the head's tools: ${J(tools)}`);
     assert.equal(tools.filter((t) => /^Deliverables and files, \d+$/.test(t)).length, 1, `one Deliverables and files control with its count: ${J(tools)}`);

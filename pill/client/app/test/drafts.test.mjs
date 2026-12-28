@@ -596,7 +596,7 @@ test("a picture on an ask from a routine's run opens full size, and its notes go
     await sleep(400);
     assert.equal(await app.run(shownSrc), other, "the file opened after the press is still the one shown");
     assert.equal(await app.run(`document.querySelectorAll('.dlo img.dla-img').length`), 1);
-    await app.run(`document.querySelector('.dlo .dlv-back').click()`);
+    await app.run(`document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`!document.querySelector('.dlo')`);
 
     step("pressed while it is still read, it opens full size once read: the press is never lost");
@@ -634,7 +634,7 @@ test("a picture on an ask from a routine's run opens full size, and its notes go
     step("opened again, Back closes it the same");
     await app.run(`${picture}.click()`);
     await app.until(`!!document.querySelector('.dlo img.dla-img')`);
-    await app.run(`document.querySelector('.dlo .dlv-back').click()`);
+    await app.run(`document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`!document.querySelector('.dlo')`);
     assert.deepEqual(await app.run(keys), before, "still no draft entry");
 

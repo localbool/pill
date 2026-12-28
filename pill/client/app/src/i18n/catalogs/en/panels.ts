@@ -56,8 +56,6 @@ export const panels = english("panels", {
   "steps.ready": "Ready",
   "steps.notAdded": "Couldn't add {name}",
   // The kit's parts that come later: the context menu, a sealed field, a stepper.
-  "kit.breadcrumb": "Breadcrumb",
-  "kit.fullPath": "Show full path",
   "kit.atOnce": "at once",
   "kit.atOnceNone": "No limit",
   "kit.atOnceOf": "{label}: threads at once",

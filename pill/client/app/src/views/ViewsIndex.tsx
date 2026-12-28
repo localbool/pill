@@ -19,9 +19,8 @@ import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { hasFeature } from "../features";
 import { useModel } from "../model";
-import { back, discussBrief, hashOf, phone } from "../route";
-import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
-import { listBack, rootBack } from "../shell/wideBack";
+import { discussBrief, hashOf, phone } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { Ic, now, str } from "../ui";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 import { ViewBadge, ViewIcon, viewBadges } from "./ViewIcon";
@@ -184,16 +183,11 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
       class="vw-index"
       layout="wide"
       title="Views"
-      // On a phone Home's is a root (More opens it), a project's is pushed from its list. On a desktop or an iPad Back
-      // shows only with the sidebar folded.
-      root={!props.project && !!rootBack()}
-      back={phone() && !props.project ? rootBack() : () => back()}
-      deskBack={listBack()}
-      backLabel={placeLabel(backTarget() ?? { project: null, screen: { kind: "none" } }, liveNames)}
+      trail={<ScreenTrail />}
       // With no View yet the empty state holds the ways to start one: never two of them.
       tools={
         <Show when={rows().length}>
-          {/* A phone's pushed bar keeps its title centred: New view is its plus there, named for a screen reader. */}
+          {/* A phone's bar keeps its room for the title: New view is its plus there, named for a screen reader. */}
           <Show when={!phone() && !coarse()} fallback={<IconBtn icon="i-plus" label="New view" onClick={newView} />}>
             <Btn icon="i-plus" onClick={newView}>
               New view

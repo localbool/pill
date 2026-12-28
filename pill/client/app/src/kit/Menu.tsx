@@ -52,6 +52,8 @@ export interface MenuProps {
   /** Where it opens beside its button. */
   side?: "top" | "bottom";
   align?: "start" | "end";
+  /** The box it opens beside, where its button's own is not what is seen (a target that reaches past its glyph). */
+  anchor?: { getBoundingClientRect(): DOMRect };
   disabled?: boolean;
   /** A class of its own on what opens, beside the kit's. */
   menuClass?: string;
@@ -95,7 +97,7 @@ export function Menu(props: MenuProps): JSX.Element {
       <MenuTrigger class={props.triggerClass ?? "u-ib"} aria-label={props.label} title={props.label} disabled={props.disabled}>
         {props.trigger}
       </MenuTrigger>
-      <MenuContent class={`${phone() ? "u-menu u-menu-sheet u-on-float" : "u-menu u-on-float"}${props.menuClass ? ` ${props.menuClass}` : ""}`} side={props.side ?? "bottom"} align={props.align ?? "start"} sideOffset={4} collisionPadding={8}>
+      <MenuContent class={`${phone() ? "u-menu u-menu-sheet u-on-float" : "u-menu u-on-float"}${props.menuClass ? ` ${props.menuClass}` : ""}`} side={props.side ?? "bottom"} align={props.align ?? "start"} anchor={props.anchor} sideOffset={4} collisionPadding={8}>
         {/* Rows by position, not by the line's identity: items computed again (a status that moved) keep each row, so the
             focused one is never destroyed under the keyboard. */}
         <For each={props.items ?? []} keyed={false}>

@@ -1,6 +1,7 @@
 /* One ask expanded (waves/active #75715; askExpand.ts): the ask alone in the full column, `data-single-expand` on its
-   view. Its bar is a Quick review's (`.rq-bar`, review-queue.css) with nothing of a queue in it, only the way out; the
-   keys it takes, at that row's end, and the 1 to 9 on its options show by a Quick review's measure. Then the buttons that
+   view. Its row is its trail's, then a Quick review's bar (`.rq-bar`, review-queue.css) with nothing of a queue in it, only
+   the way back beside the list; the keys it takes, at that row's end, and the 1 to 9 on its options show by a Quick
+   review's measure. Then the buttons that
    open and close it: Expand beside the reading pane's Close (`.akv-exp`; its place there: design/inbox-split.css) and in
    a card's head (`.ask-exp`), and Show beside Inbox (`.akv-col`). Flat, the app's tokens alone. */
 
@@ -29,8 +30,7 @@
   }
 }
 
-/* ---- The row over it: Close has its mark on the column's edge, as beside the list ---- */
-.bd .main.akv[data-single-expand]>.akv-nav>.akv-x{margin-inline-start:-8px}
+/* ---- Back beside the list, after the trail ---- */
 .bd .akv-nav .akv-col{display:inline-flex;align-items:center;gap:6px;border-radius:var(--u-r-pill);white-space:nowrap}
 @container akv-pane (max-width:592px){.bd .akv-nav .akv-col>.akv-col-w{display:none}}
 
@@ -42,7 +42,6 @@
 /* A finger: 44px square at least. */
 @media (pointer:coarse),(any-hover:none){
   .bd .akv-nav :is(.akv-exp,.akv-col){min-width:44px;min-height:44px}
-  .bd .main.akv[data-single-expand]>.akv-nav>.akv-x{margin-inline-start:-14px}
   .bd article.ask.ask .ask-exp{width:44px;height:44px;min-width:44px;min-height:44px;margin-block:-12px}
 }
 .bd .phn article.ask.ask .ask-exp{width:44px;height:44px;min-width:44px;min-height:44px;margin-block:-12px}

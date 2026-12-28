@@ -369,10 +369,10 @@ test("the wiki on a phone at 390x844 with a finger: the root list's sections sta
       await assertHeld(app, `390 ${mode} opened`, 2);
       await shot(app, `phone-390x844-coarse-${dark(mode)}-expanded`);
 
-      step(`390 ${mode}: a closed section's name pushes its screen; Back finds it closed as it was left`);
+      step(`390 ${mode}: a closed section's name pushes its screen; its trail back to the list finds it closed as it was left`);
       await app.run(`${SEC("support")}.querySelector('a.wk-shl').click()`);
       await app.until(`!!document.getElementById('wk-ovt') && location.hash.endsWith('/wiki/' + ${q(encodeURIComponent("support/"))})`, 10_000);
-      await app.run(`document.querySelector('.wk .wk-back').click()`);
+      await app.run(`document.querySelector('.wk .wk-bar .u-cr-it[data-parent]>.u-cr-a').click()`);
       await app.until(`!!document.querySelector('.wk.wk-ph .wk-nav') && !document.querySelector('.wk .wk-pane') && !!${SEC("support")}`, 10_000);
       assert.equal(await app.run(`${SEC_CHEV("support")}.getAttribute('aria-expanded')`), "false", "pushing its screen keeps no open for it");
 

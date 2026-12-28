@@ -1,8 +1,6 @@
-// What Back and Forward say: the screen they go to, by the name the app gives it (the locked glossary), so a button
-// never says "Back" while it lands somewhere the member did not expect. "Back to Inbox", "Back to Home", "Back to
-// <thread title>", "Back to Models", "Forward to <place>". Pure over a resolver of names (`Names`); `liveNames` reads
-// them from the device's copy, kept current while a screen reads them. Every Back's `aria-label` and `title` (and its
-// words where it shows them) reads here.
+// The name the app gives a screen (the locked glossary): what a swipe's pill says of where Back lands, and what a crumb is
+// called (`breadcrumbs.ts`). "Inbox", "Home", a thread's title, "Models". Pure over a resolver of names (`Names`);
+// `liveNames` reads them from the device's copy, kept current while a screen reads them.
 
 import { createSignal, getObserver, onCleanup, runWithOwner } from "solid-js";
 import type { Accessor } from "solid-js";
@@ -18,9 +16,8 @@ import { chatTitle } from "../chat/names";
 import { titleOf as askTitle } from "../asks/askTitle";
 import { noticeSheetParts } from "../asks/mobileInbox";
 import { parseTaskTitle } from "../outcome/title";
-import { nameCrumb, saidName } from "./crumbNames";
+import { saidName } from "./crumbNames";
 import { settingsPageName } from "./settingsPageNames";
-import { shownPreviousPlace, shownUpOf } from "./shownPlace";
 import { viewName } from "../views/model";
 
 /** Settings names its pages here as it loads (the leaf `settingsPageNames.ts`, which imports nothing of the app). */
@@ -65,12 +62,14 @@ const isId = (part: string): boolean => /^[a-z]{2,5}_[0-9A-Za-z]{6,}$/.test(part
 /** Settings' areas by their address part, as the list of areas names them. */
 const AREA_NAMES = {
   general: "shell.area.general",
+  appearance: "shell.area.appearance",
   notifications: "shell.area.notifications",
   agents: "shell.area.agents",
   models: "common.models",
   skills: "shell.area.skills",
   integrations: "shell.area.integrations",
   memory: "common.memory",
+  vault: "shell.area.vault",
   voice: "shell.area.voice",
   places: "shell.area.places",
   "isolated-vms": "shell.area.vms",
@@ -111,7 +110,7 @@ export function placeLabel(p: Place, names: Names = {}): string {
     case "needs":
       if (s.ask) return names.ask?.(s.ask) || t("common.ask");
       if (s.notice) return names.notice?.(s.notice) || t("common.notice");
-      if (inboxHistoryActive(s)) return t("shell.crumb.inboxHistory");
+      if (inboxHistoryActive(s)) return s.home ? t("shell.crumb.homeInboxHistory") : t("shell.crumb.inboxHistory");
       return t("common.inbox");
     case "runs":
       if (s.id) return names.routine?.(s.id) || t("common.routine");
@@ -180,17 +179,7 @@ export function placeLabel(p: Place, names: Names = {}): string {
   }
 }
 
-/** "Back to <place>", or plain "Back" when there is nowhere named to go. */
-export function backLabelFor(to: Place | null, names: Names = {}): string {
-  return to ? t("shell.crumb.backTo", { place: placeLabel(to, names) }) : t("common.back");
-}
-
-/** "Forward to <place>", or plain "Forward". */
-export function forwardLabelFor(to: Place | null, names: Names = {}): string {
-  return to ? t("shell.crumb.forwardTo", { place: placeLabel(to, names) }) : t("shell.crumb.forward");
-}
-
-/** A row a Back's name reads, kept current while a screen reads it: watched for as long as one reader holds it. */
+/** A row a name reads, kept current while a screen reads it: watched for as long as one reader holds it. */
 interface HeldRow {
   /** The copy it is watched in: a copy started since (another hub, signed in again) watches its own. */
   pill: object;
@@ -304,14 +293,6 @@ const listedTitle = (kind: string, where: Record<string, string> | undefined, ma
   return row ? titled(row) : "";
 };
 
-/**
- * Names a run by its task while the screen that knows it is shown (`nameCrumb`); the function returned takes the name
- * back, unless a screen shown since has named it again (a sibling run opened from this one, whose parent is the same).
- */
-export function nameRun(thread: string, run: string, task: string): () => void {
-  return nameCrumb({ project: null, screen: { kind: "thread", id: thread, run } }, task);
-}
-
 const placed = (screen: Place["screen"]): string => saidName({ project: null, screen });
 /** A row's name in the device's copy, else the one its own screen said this session (`nameCrumb`). */
 const nameOr = (row: (id: string) => string, screen: (id: string) => Place["screen"]) => (id: string): string => row(id) || placed(screen(id));
@@ -361,16 +342,3 @@ export const liveNames: Names = {
     }
   },
 };
-
-/**
- * Where the app's one Back goes from the screen shown: the screen behind it in this session, else the one above. Read
- * from the frame shown (`shownPlace`), so a Back drawn while a move waits on its thread keeps its words and its place.
- */
-export function backTarget(): Place | null {
-  return shownPreviousPlace() ?? shownUpOf();
-}
-
-/** What the app's one Back says from the screen shown, reactive: "Back to Inbox". */
-export function backLabel(): string {
-  return backLabelFor(backTarget(), liveNames);
-}

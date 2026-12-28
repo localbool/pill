@@ -413,7 +413,7 @@ test("where a role runs against a real hub: one read for the page, a picker on e
     await app.until(`location.hash.endsWith(${J(`/roles/${courier.id}`)}) && ${page("Courier")} && document.querySelector('.rlp .rp .rx-at select')?.value === ${J(choice.value)}`);
     await app.run(`(() => { const s = document.querySelector('.rlp .rp .rx-at select'); s.value = ''; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
     assert.ok(await settle(() => !roleOf(courier.id)?.target), `cleared: ${J(roleOf(courier.id))}`);
-    await app.run(`document.querySelector('.rlp .rp-mh .ib').click()`);
+    await app.run(`document.querySelector('.rlp .rp-mh .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`location.hash.endsWith('/roles') && !!${card("Courier")}`);
 
     step("a project's Hive on its page: its built-in words, new ones saved by Save alone, its files; no Rename, no Remove");
@@ -441,7 +441,7 @@ test("where a role runs against a real hub: one read for the page, a picker on e
     assert.equal(await app.run(`!!document.querySelector('.rlp :is(.rx-why, .rp-why)')`), false, "no refusal said");
     cmd(app.hub, "role.update", { role: hive.id, reads_only: hiveBefore.reads_only, ...(hiveBefore.text ? { text: hiveBefore.text } : { clear: ["text"] }) });
     assert.ok(await settle(() => !!roleOf(hive.id)?.reads_only === hiveBefore.reads_only), "Hive as it was");
-    await app.run(`document.querySelector('.rlp .rp-mh .ib').click()`);
+    await app.run(`document.querySelector('.rlp .rp-mh .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`!!${card(hiveName)}`);
     await app.run(`${card(hiveName)}.querySelector('[aria-label="More for ${hiveName}"]').click()`);
     await app.until(`[...document.querySelectorAll('[data-slot=menu-content] .mi')].some((m) => m.textContent.trim() === 'Refine with Hive')`);
@@ -1416,7 +1416,7 @@ test("where a role runs at its longest: an auto chain and a 60-character machine
         if (name === hiveName) assert.equal(await app.run(`document.querySelector('.rlp .rp .rx-at select').options[0]?.textContent`), "Project default", "what it inherits, by its word");
         if (name === hiveName) assert.deepEqual(await app.run(`[...document.querySelectorAll('.rlp .rp-l')].filter((l) => l.querySelector('.rp-n')?.textContent.trim() === 'Runs on').map((l) => l.querySelector('.rp-s')?.textContent.trim())`), ["Home Sandbox, +1 failover"], "and where that is, under its name");
         assert.deepEqual(await app.run(roleGeometry(v.finger, PAGE)), [], `${v.name}: ${name}'s page`);
-        await app.run(`document.querySelector('.rlp .rp-mh .ib').click()`);
+        await app.run(`document.querySelector('.rlp .rp-mh .u-cr-it[data-parent]>.u-cr-a').click()`);
         await app.until(`!!${card(name)}`);
       }
       step(`${v.name}: the Add sheet`);

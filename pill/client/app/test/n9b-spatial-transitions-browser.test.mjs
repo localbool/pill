@@ -773,7 +773,7 @@ test("follow-up 2: the Side Panel moved without being resized (the window narrow
     // Back to the Side Panel: a silhouette of Expanded shrinks onto the panel's box.
     await sleep(300);
     await app.run(RECORD);
-    await app.run(`(${DLP}.querySelector('.dlv .dlv-beside') ?? ${DLP}.querySelector('.dlv .dlv-back')).click()`);
+    await app.run(`(${DLP}.querySelector('.dlv .dlv-beside') ?? ${DLP}.querySelector('.dlv .dlv-bar .u-cr-it[data-parent]>.u-cr-a')).click()`);
     await app.until(`${DLP}?.dataset.mode !== 'expanded' && !!${DLP}.querySelector('.dlv .dlv-expand')`, 10_000);
     await app.until(`${CLEAN}.ok`, 3000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(CLEAN))}`));
     const back = await app.run(boxOf);
@@ -809,7 +809,7 @@ test("Wave N9e: with view transitions, the Side Panel Expanded in place and back
     await sleep(400);
     // The transition's own moves, seen as they run: the file's box among them.
     await app.run(`(() => { window.__carried = 0; const look = () => { if (document.getAnimations().some((a) => a.effect?.pseudoElement === '::view-transition-group(dlv-file)')) window.__carried++; requestAnimationFrame(look); }; look(); return true; })()`);
-    for (const [button, there] of [[`${DLP}.querySelector('.dlv .dlv-expand')`, `${DLP}?.dataset.mode === 'expanded'`], [`(${DLP}.querySelector('.dlv .dlv-beside') ?? ${DLP}.querySelector('.dlv .dlv-back'))`, `${DLP}?.dataset.mode !== 'expanded'`]]) {
+    for (const [button, there] of [[`${DLP}.querySelector('.dlv .dlv-expand')`, `${DLP}?.dataset.mode === 'expanded'`], [`(${DLP}.querySelector('.dlv .dlv-beside') ?? ${DLP}.querySelector('.dlv .dlv-bar .u-cr-it[data-parent]>.u-cr-a'))`, `${DLP}?.dataset.mode !== 'expanded'`]]) {
       await app.run(`(window.__carried = 0, true)`);
       await app.run(RECORD);
       await app.run(`${button}.click()`);
@@ -935,7 +935,7 @@ test("follow-up Step 4 (P2-1): file B opened from its card while file A is besid
     // B closed: its silhouette shrinks onto card B (its top and bottom), never card A.
     await app.run(RECORD);
     const from = await app.run(HOST);
-    await app.run(`document.querySelector('.th > .dlp .dlv :is(.dlv-back, [aria-label="Close"])').click()`);
+    await app.run(`document.querySelector('.th > .dlp .dlv :is(.dlv-bar .u-cr-it[data-parent]>.u-cr-a, [aria-label="Close"])').click()`);
     await app.until(`!document.querySelector('.th > .dlp .dlv')`, 10_000);
     await app.until(`${CLEAN}.ok`, 3000).catch(async (e) => assert.fail(`${e.message}: ${J(await app.run(CLEAN))}`));
     seen = await app.run(SEEN);
@@ -982,8 +982,8 @@ const FRAMES = (act, ms, rate = 1) => `(async () => {
       rows: seen(col) ? [...col.querySelectorAll('.row')].filter(seen).slice(0, 12).map((e) => Math.round(e.getBoundingClientRect().top)).join() : null,
       dock: [...document.querySelectorAll('.u-dock')].filter(seen).map((e) => Math.round(e.getBoundingClientRect().top)).join(),
       scroll: seen(col) ? Math.round(col.scrollTop) : null,
-      back: seen(app.querySelector(':scope > .sh > .sh-back')),
-      search: [...app.querySelectorAll(':scope > .sh > .tn:not(.sh-back)')].some(seen),
+      back: seen(app.querySelector(':scope > .sh [aria-label^=Back]')),
+      search: [...app.querySelectorAll(':scope > .sh > .tn')].some(seen),
       dim: dim ? Number(getComputedStyle(dim).opacity) : null,
       ghost: !!document.querySelector('.u-tx-ghost'),
       moved: location.hash !== from,
@@ -1264,7 +1264,7 @@ test("phone: under an edge swipe the list and its dock stand where the swipe lan
       rows: [...app.querySelectorAll(':scope > .col .row')].filter(seen).slice(0, 8).map((e) => Math.round(e.getBoundingClientRect().top)),
       head: Math.round(app.querySelector(':scope > .sh').getBoundingClientRect().top),
       foot: Math.round(app.querySelector(':scope > .col').getBoundingClientRect().bottom),
-      icons: [...app.querySelectorAll(':scope > .sh > .tn:not(.sh-back)')].filter(seen).length,
+      icons: [...app.querySelectorAll(':scope > .sh > .tn')].filter(seen).length,
       docks: dock.length, x, top, home: document.querySelector('.u-dock [data-tab=home]')?.getAttribute('aria-current') ?? null,
       z: { dock: z('.u-dock'), pane: z(':scope > [data-swb-pane]'), plate: z(':scope > .u-swb-plate'), scrim: z(':scope > .u-swb-scrim') },
       plate: (() => { const e = app.querySelector(':scope > .u-swb-plate'); if (!e) return null; const r = e.getBoundingClientRect(); return [r.top, r.width, r.height].map(Math.round); })(),

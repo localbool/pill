@@ -55,7 +55,7 @@
    list to that lane; the picked cell takes the control's surface, a tap again shows every lane. Each cell's words start
    on the page title's start edge (the strip hangs 8px before it, the room a cell's surface needs; never past its end). */
 .s10e .cnt.oc-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0;min-height:0;margin-inline:-8px 0;padding:0;list-style:none}
-.s10e .pgh+.cnt.oc-strip,.s10e .pgh+.oc-srch-drawer+.cnt.oc-strip,.s10e .pto+.cnt.oc-strip{margin-top:8px}
+.s10e .pgh+.cnt.oc-strip,.s10e .pgh+.oc-srch-drawer+.cnt.oc-strip{margin-top:8px}
 .s10e .cnt.oc-strip>li{display:flex;min-width:0;padding:0;white-space:normal}
 .s10e .cnt.oc-strip>li+li{border-inline-start:1px solid var(--u-rule,var(--line))}
 .s10e .oc-strip .oc-cell{display:grid;align-content:center;gap:2px;width:100%;min-width:0;min-height:48px;margin:2px 4px;padding:4px;border:0;border-radius:8px;background:none;color:inherit;font:inherit;text-align:start;cursor:pointer;transition:background-color .12s ease-out}
@@ -69,9 +69,9 @@
 .s10e .oc-strip .oc-cell:focus-visible{outline:2px solid var(--u-text,var(--text));outline-offset:-2px}
 @media (hover:hover){.s10e .oc-strip .oc-cell:not(:disabled,[aria-pressed=true]):hover{background:var(--u-panel,var(--panel))}}
 @media (any-hover:none),(pointer:coarse){.s10e .oc-strip .oc-cell{min-height:52px}}
-/* Under 600px of pane the open task takes the pane alone and the header is the task's: the outcome's strip and its
-   "Part of" go with the list they narrow, never dead cells over a task. */
-@container mn (max-width:599.98px){.s10e.tko>.mh.lh>:is(.cnt.oc-strip,.pto){display:none}}
+/* Under 600px of pane the open task takes the pane alone and the header is the task's: the outcome's strip goes
+   with the list it narrows, never dead cells over a task. */
+@container mn (max-width:599.98px){.s10e.tko>.mh.lh>.cnt.oc-strip{display:none}}
 
 /* The strip stands on the one hairline, from the page title's start edge to the end (the cells' surface hangs 8px
    before it, the rule does not). */

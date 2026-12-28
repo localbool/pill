@@ -34,8 +34,6 @@ import "./design/settings-fix.css";
 import "./design/r5a-pal.css";
 import "./design/r5a-work.css";
 import "./design/outcome-ledger.css";
-import "./design/r5a-settings.css";
-import "./design/r5a-assistant.css";
 import "./design/r5a-core.css";
 import "./design/r5b-ops.css";
 import "./design/r5c-polish.css";
@@ -90,6 +88,8 @@ import "./design/transitions.css";
 import "./design/mobile-bar-line.css";
 // Every screen's name on one line, on a desktop and an iPad; a phone's bars are the sheet above.
 import "./design/title-line.css";
+// The trail in each header, over the sheet each header has of its own.
+import "./design/trail-heads.css";
 // A pop-out window's frame and bar (Wave N3, `?popout=1`).
 import "./design/popout.css";
 // Right to left, a chevron or Back points the way the page reads (itm_01MADYCBPSW7G1PF692D8NJ60M).

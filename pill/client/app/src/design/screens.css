@@ -643,9 +643,8 @@
 
 :where(.s10h) .pgh,.pgh:where(.s10h){display:flex;align-items:center;gap:4px;min-height:50px;padding:6px 6px 0 0}
 :where(.s10h) .pgh>.ib:first-child,.pgh:where(.s10h)>.ib:first-child,.pgh>.ib:first-child:where(.s10h){box-sizing:border-box;width:44px;min-width:44px;height:44px;margin-left:0;margin-right:calc(var(--pgx,16px) - 16px);padding:0 0 0 calc(var(--pgx,16px) - 5.4px);place-items:center start;justify-content:flex-start}
-:where(.s10h) svg:is(.pgh>:is(.ib,.bk):first-child>:where(svg)){width:18px;height:18px}
-:where(.s10h) .pgh>.bk:first-child,.pgh:where(.s10h)>.bk:first-child,.pgh>.bk:first-child:where(.s10h){margin-left:0;padding-left:calc(var(--pgx,16px) - 5.4px)}
-:where(.s10h) .pgh>:first-child:not(.ib,.bk),.pgh:where(.s10h)>:first-child:not(.ib,.bk),.pgh>:first-child:not(.ib,.bk):where(.s10h){margin-left:var(--pgx,16px)}
+:where(.s10h) svg:is(.pgh>.ib:first-child>:where(svg)){width:18px;height:18px}
+:where(.s10h) .pgh>:first-child:not(.ib),.pgh:where(.s10h)>:first-child:not(.ib),.pgh>:first-child:not(.ib):where(.s10h){margin-left:var(--pgx,16px)}
 
 :where(.s10h) .hd>.rt,.hd:where(.s10h)>.rt,.hd>.rt:where(.s10h),:where(.s10h) .hb-t,.hb-t:where(.s10h){font:var(--t-time)}
 
@@ -1137,7 +1136,6 @@
 :where(.s10e) .main.dk>.cmp,.main.dk:where(.s10e)>.cmp,.main.dk>.cmp:where(.s10e){align-self:end}
 
 :where(.s10e) .mh>.q,.mh:where(.s10e)>.q,.mh>.q:where(.s10e){flex-basis:100%;order:9;margin-top:-4px}
-:where(.s10e) .mh>.pto+.hl,.mh:where(.s10e)>.pto+.hl,.mh>.pto+.hl:where(.s10e){margin-top:-14px}
 
 :where(.s10e) .hl,.hl:where(.s10e),:where(.s10e) .by,.by:where(.s10e){display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 :where(.s10e) .tg,.tg:where(.s10e){display:grid;justify-items:end;text-align:end}
@@ -1160,7 +1158,6 @@
 :where(.s10e) .pn,.pn:where(.s10e){display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-content:start;min-width:0;container-type:inline-size}
 :where(.s10e) .sp>.ls,.sp:where(.s10e)>.ls,.sp>.ls:where(.s10e),:where(.s10e) .ih:is(.sp :where(.ih)),.sp .ih:where(.s10e),:where(.s10e) .ta:is(.lh :where(.ta)),.lh .ta:where(.s10e),:where(.s10e) .lh>.q,.lh:where(.s10e)>.q,.lh>.q:where(.s10e){display:none}
 :where(.s10e) .lh,.lh:where(.s10e){flex-wrap:nowrap;align-items:flex-start}
-:where(.s10e) .bk:is(.lh :where(.bk)),.lh .bk:where(.s10e){margin-left:-8px}
 :where(.s10e) .tt:is(.lh :where(.tt)),.lh .tt:where(.s10e){padding:4px 0;text-wrap:balance}
 :where(.s10e) .xb:is(.itm :where(.xb)),.itm .xb:where(.s10e){display:none}
 @container mn (min-width:600px){
@@ -1168,7 +1165,7 @@
   :where(.s10e) .sp>.ls,.sp:where(.s10e)>.ls,.sp>.ls:where(.s10e){display:grid}
   :where(.s10e) .ih:is(.sp :where(.ih)),.sp .ih:where(.s10e){display:flex}
   :where(.s10e) .lh,.lh:where(.s10e){flex-wrap:wrap;align-items:center}
-  :where(.s10e) .bk:is(.lh :where(.bk)),.lh .bk:where(.s10e),:where(.s10e) .tb:is(.lh :where(.tb)),.lh .tb:where(.s10e){display:none}
+  :where(.s10e) .tb:is(.lh :where(.tb)),.lh .tb:where(.s10e){display:none}
   :where(.s10e) .ta:is(.lh :where(.ta)),.lh .ta:where(.s10e){display:inline}
   :where(.s10e) .lh>.q,.lh:where(.s10e)>.q,.lh>.q:where(.s10e){display:block}
   :where(.s10e) .xb:is(.itm :where(.xb)),.itm .xb:where(.s10e){display:grid}
@@ -1586,9 +1583,8 @@
 
 :where(.s10e) .pgh,.pgh:where(.s10e){display:flex;align-items:center;gap:4px;min-height:50px;padding:6px 6px 0 0}
 :where(.s10e) .pgh>.ib:first-child,.pgh:where(.s10e)>.ib:first-child,.pgh>.ib:first-child:where(.s10e){box-sizing:border-box;width:44px;min-width:44px;height:44px;margin-left:0;margin-right:calc(var(--pgx,16px) - 16px);padding:0 0 0 calc(var(--pgx,16px) - 5.4px);place-items:center start;justify-content:flex-start}
-:where(.s10e) svg:is(.pgh>:is(.ib,.bk):first-child>:where(svg)){width:18px;height:18px}
-:where(.s10e) .pgh>.bk:first-child,.pgh:where(.s10e)>.bk:first-child,.pgh>.bk:first-child:where(.s10e){margin-left:0;padding-left:calc(var(--pgx,16px) - 5.4px)}
-:where(.s10e) .pgh>:first-child:not(.ib,.bk),.pgh:where(.s10e)>:first-child:not(.ib,.bk),.pgh>:first-child:not(.ib,.bk):where(.s10e){margin-left:var(--pgx,16px)}
+:where(.s10e) svg:is(.pgh>.ib:first-child>:where(svg)){width:18px;height:18px}
+:where(.s10e) .pgh>:first-child:not(.ib),.pgh:where(.s10e)>:first-child:not(.ib),.pgh>:first-child:not(.ib):where(.s10e){margin-left:var(--pgx,16px)}
 
 :where(.s10e) .hd>.rt,.hd:where(.s10e)>.rt,.hd>.rt:where(.s10e),:where(.s10e) .hb-t,.hb-t:where(.s10e){font:var(--t-time)}
 
@@ -2161,9 +2157,8 @@
 
 :where(.s10g) .pgh,.pgh:where(.s10g){display:flex;align-items:center;gap:4px;min-height:50px;padding:6px 6px 0 0}
 :where(.s10g) .pgh>.ib:first-child,.pgh:where(.s10g)>.ib:first-child,.pgh>.ib:first-child:where(.s10g){box-sizing:border-box;width:44px;min-width:44px;height:44px;margin-left:0;margin-right:calc(var(--pgx,16px) - 16px);padding:0 0 0 calc(var(--pgx,16px) - 5.4px);place-items:center start;justify-content:flex-start}
-:where(.s10g) svg:is(.pgh>:is(.ib,.bk):first-child>:where(svg)){width:18px;height:18px}
-:where(.s10g) .pgh>.bk:first-child,.pgh:where(.s10g)>.bk:first-child,.pgh>.bk:first-child:where(.s10g){margin-left:0;padding-left:calc(var(--pgx,16px) - 5.4px)}
-:where(.s10g) .pgh>:first-child:not(.ib,.bk),.pgh:where(.s10g)>:first-child:not(.ib,.bk),.pgh>:first-child:not(.ib,.bk):where(.s10g){margin-left:var(--pgx,16px)}
+:where(.s10g) svg:is(.pgh>.ib:first-child>:where(svg)){width:18px;height:18px}
+:where(.s10g) .pgh>:first-child:not(.ib),.pgh:where(.s10g)>:first-child:not(.ib),.pgh>:first-child:not(.ib):where(.s10g){margin-left:var(--pgx,16px)}
 
 :where(.s10g) .hd>.rt,.hd:where(.s10g)>.rt,.hd>.rt:where(.s10g),:where(.s10g) .hb-t,.hb-t:where(.s10g){font:var(--t-time)}
 

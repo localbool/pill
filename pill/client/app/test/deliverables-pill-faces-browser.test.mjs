@@ -303,13 +303,15 @@ const NAMED = `(() => {
 const BARE = `(() => {
   const s = document.querySelector(${J(MAIN)}), bar = s.querySelector(":scope > .dlv-bar"), R = (v) => Math.round(v * 10) / 10;
   const drawn = (e) => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 2, name = (e) => e.getAttribute("aria-label") ?? e.className.split(" ").find((c) => c !== "dlv-btn") ?? e.className;
-  const parts = [...bar.querySelectorAll(".dlv-bar-slot[data-slot=left] > *, .dlv-bar-slot:not([data-slot=left]) button")].filter(drawn).map((e) => { const b = e.getBoundingClientRect(), c = getComputedStyle(e), k = c.backgroundClip === "padding-box" ? parseFloat(c.borderLeftWidth) : 0; return { is: name(e), press: e.matches("button"), l: b.left, r: b.right, t: b.top, b: b.bottom, fl: b.left + k, fr: b.right - k }; }).sort((x, y) => x.l - y.l);
+  const parts = [...bar.querySelectorAll(".dlv-bar-slot[data-slot=left] > *, .dlv-bar-slot:not([data-slot=left]) button")].filter(drawn).map((e) => { const b = e.getBoundingClientRect(), c = getComputedStyle(e), k = c.backgroundClip === "padding-box" ? parseFloat(c.borderLeftWidth) : 0; return { is: name(e), words: e.matches("nav.u-cr"), press: e.matches("button"), l: b.left, r: b.right, t: b.top, b: b.bottom, fl: b.left + k, fr: b.right - k }; }).sort((x, y) => x.l - y.l);
   const face = (e) => { const x = e.getBoundingClientRect(), c = getComputedStyle(e), k = (v) => (c.backgroundClip === "padding-box" ? parseFloat(v) || 0 : 0); return { l: x.left + k(c.borderLeftWidth), r: x.right - k(c.borderRightWidth), t: x.top + k(c.borderTopWidth), b: x.bottom - k(c.borderBottomWidth), tall: x.height, wide: x.width }; };
   const over = [], b = bar.getBoundingClientRect(), save = bar.querySelector(".dlv-save"), pill = bar.querySelector(".dlv-proposal-pill"), marked = s.querySelector(".dlv-save-notice"), rev = bar.querySelector(".dlv-rev");
   parts.forEach((x, i) => parts.slice(i + 1).forEach((y) => { if (x.l < y.r - 0.5 && y.l < x.r - 0.5 && x.t < y.b - 0.5 && y.t < x.b - 0.5) over.push(x.is + " over " + y.is + " by " + R(Math.min(x.r, y.r) - Math.max(x.l, y.l))); }));
   return {
     rtl: getComputedStyle(bar).direction === "rtl", parts: parts.map((x) => [x.is, R(x.l), R(x.r)]), over, out: parts.filter((x) => x.l < b.left - 0.5 || x.r > b.right + 0.5).map((x) => x.is),
-    small: parts.filter((x) => x.press && Math.min(x.r - x.l, x.b - x.t) < 43.9).map((x) => x.is), faces: R(Math.min(...parts.slice(1).map((x, i) => x.fl - parts[i].fr))),
+    small: parts.filter((x) => x.press && Math.min(x.r - x.l, x.b - x.t) < 43.9).map((x) => x.is), faces: R(Math.min(...parts.slice(1).map((x, i) => (x.words || parts[i].words ? Infinity : x.fl - parts[i].fr)))),
+    trail: ((c, t) => (c ? R(Math.max(t.left - c.right, c.left - t.right)) : null))(bar.querySelector("nav.u-cr li:last-child .u-cr-c")?.getBoundingClientRect(), bar.querySelector(".dlv-title").getBoundingClientRect()),
+    up: R(Math.min(...[...bar.querySelectorAll("nav.u-cr .u-cr-a")].map((e) => { const r = e.getBoundingClientRect(); return Math.min(r.width, r.height); }))),
     name: R(bar.querySelector(".dlv-title").getBoundingClientRect().width), save: { said: save.textContent.trim(), drawn: drawn(save), live: save.getAttribute("role") + " " + save.getAttribute("aria-live") }, pill: drawn(pill), listed: !!pill?.hasAttribute("data-listed"),
     rev: rev?.getAttribute("aria-label") ?? rev?.textContent.trim() ?? null, history: [...bar.querySelectorAll(".dlv-nav-tools .dlv-tool-group button")].filter(drawn).length, edit: drawn(bar.querySelector(".dlv-nav-tools .pdfe-toggle")),
     end: R(getComputedStyle(bar).direction === "rtl" ? parts[0].l - b.left : b.right - parts.at(-1).r),
@@ -433,7 +435,7 @@ const HELD = { "pptx-colour": /^Present$/, "docx-find": /^Toggle replace$/, "xls
 /** With PILL_SHOTS, the keys' place close up: each one's row, the keys on it. */
 const CLOSE = {
   docx: { find: `${BAR}[aria-label="Find in file"]`, notes: `${MAIN} .dlv-notes-btn` },
-  xlsx: { back: `${MAIN} .dlv-back`, download: `${MAIN} .dlv-download-btn`, compare: `${MAIN} .dlv-compare-btn`, more: `${MAIN} [aria-label="More"]` },
+  xlsx: { back: `${MAIN} .dlv-bar .u-cr-it[data-parent]>.u-cr-a`, download: `${MAIN} .dlv-download-btn`, compare: `${MAIN} .dlv-compare-btn`, more: `${MAIN} [aria-label="More"]` },
   "pptx-colour": { present: `${MAIN} .dlv-sp-present-btn` },
   "xlsx-rev-1": { edit: `${MAIN} .dlv-bar .dlv-head-btn` },
   "pdf-page-chosen": { turn: `${MAIN} .pdfe-thumb[data-chosen] .pdfe-mini` },
@@ -784,11 +786,13 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
     t.diagnostic(`${what}, ${dir}: name ${m.name}px, ${m.letters} of ${m.of} letters; faces ${m.faces}px apart at the least; ${m.parts.map(([is, l, r]) => `${is} ${l}-${r}`).join(" · ")}`);
     assert.equal(m.rtl, dir === "rtl", at("the bar reads that way"));
     assert.deepEqual([m.over, m.out, m.small], [[], [], []], at("nothing over anything else or past the bar, every button a finger's"));
+    // The trail is words, with no face: its last chevron stands 4px before the name, as in every header; a finger's target.
+    assert.ok(m.trail >= 3.9 && m.up >= 43.9, at("the trail clear of the name, a finger's target"));
     assert.ok(m.overflowX <= 1, at("nothing sideways"));
     assert.ok(Math.abs(m.end - 8) <= 0.6, at("More's target ends 8px from the edge, its face 14px"));
     assert.ok(m.name > 0 && m.letters >= least, at(`the name read, ${least} letters at the least`));
-    // Back's 44px, 13px of it past the 16px gutter: the name starts where it ends, whatever comes and goes after it.
-    assert.ok(Math.abs(m.start - 47) <= 0.6, at("the name starts 47px in, as at rest"));
+    // The trail there is `…` and its chevron, one width in every state: the name starts 4px after it, whatever comes and goes.
+    assert.ok(Math.abs(m.start - 49.5) <= 0.6, at("the name starts 49.5px in, as at rest"));
     return { m, at };
   };
   /** The word read out and not drawn while the line under the bar says it; drawn, clear of the rest, where there is no such line. */
@@ -858,10 +862,10 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
             else assert.deepEqual([r.m.pill, r.m.listed, /, 1 proposal waiting$/.test(r.m.rev)], [false, true, true], r.at("the pill folded into Version history, which says so"));
             await once(r, "Save failed", ["Retry"]);
           });
-          // A signed file (its badge stood in for): two lines, the plain `Rev 1` under the name, Undo and Redo or not.
+          // A signed file (its badge stood in for): two lines, the plain `Rev 1` on the gutter as the trail over it, Undo and Redo or not.
           if (one) {
-            const lines = await s.app.run(`(() => { const rev = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)}), b = rev.parentElement.insertBefore(Object.assign(document.createElement("button"), { type: "button", className: "dlv-sig-btn", textContent: "Signed" }), rev.nextSibling), l = (e) => e.getBoundingClientRect().left; const m = { name: l(document.querySelector(${J(`${MAIN} .dlv-bar .dlv-title`)})), rev: l(rev), history: document.querySelectorAll(${J(`${MAIN} .dlv-nav-tools .dlv-tool-group button`)}).length }; b.remove(); return m; })()`);
-            assert.ok(lines.history === 2 && Math.abs(lines.name - lines.rev) <= 0.6, `${d.name}, a signed file: Rev 1 starts where the name does: ${J(lines)}`);
+            const lines = await s.app.run(`(() => { const rev = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)}), b = rev.parentElement.insertBefore(Object.assign(document.createElement("button"), { type: "button", className: "dlv-sig-btn", textContent: "Signed" }), rev.nextSibling), l = (e) => e.getBoundingClientRect().left; const m = { trail: l(document.querySelector(${J(`${MAIN} .dlv-bar nav.u-cr .u-cr-g`)})), rev: l(rev), history: document.querySelectorAll(${J(`${MAIN} .dlv-nav-tools .dlv-tool-group button`)}).length }; b.remove(); return m; })()`);
+            assert.ok(lines.history === 2 && Math.abs(lines.trail - lines.rev) <= 0.6, `${d.name}, a signed file: Rev 1 starts where the trail does: ${J(lines)}`);
             // Its name, too, starts in one place, Undo and Redo there or not.
             const starts = await s.app.run(`(() => { const name = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-title`)}), rev = document.querySelector(${J(`${MAIN} .dlv-bar .dlv-rev`)}), b = rev.parentElement.insertBefore(Object.assign(document.createElement("button"), { type: "button", className: "dlv-sig-btn", textContent: "Signed" }), rev.nextSibling), g = document.querySelector(${J(`${MAIN} .dlv-nav-tools .dlv-tool-group`)}), was = g.nextSibling, home = g.parentNode, l = () => name.getBoundingClientRect().left; const edited = l(); g.remove(); const rest = l(); home.insertBefore(g, was); b.remove(); return { edited, rest }; })()`);
             assert.ok(Math.abs(starts.edited - starts.rest) <= 0.6, `${d.name}, a signed file: the name never moves: ${J(starts)}`);
@@ -1033,7 +1037,7 @@ test("a phone's bar held upright, 390px and 360px, left to right and right to le
             assert.deepEqual([b.over, b.out, b.small], [[], [], []], at("nothing over anything else or past the bar"));
             if (d === SIDE) return;
             // (Over 440px the bar keeps its 8px gaps, and has room for more of the name.)
-            const [least, start] = d.width > 440 ? [8, 55] : [3, 47];
+            const [least, start] = d.width > 440 ? [8, 57.5] : [3, 49.5];
             assert.ok(b.letters >= least && Math.abs(b.start - start) <= 0.6, at(`${least} letters of the name at the least, from where it starts at rest`));
             assert.equal(b.pill, false, at("a proposal is in Version history, which says one waits"));
             if (proposed) assert.match(b.rev, /, 1 proposal waiting$/, at("its button says so"));

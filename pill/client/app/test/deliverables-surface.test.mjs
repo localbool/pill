@@ -1330,7 +1330,15 @@ export function render(props: any) {
     const full = barOf(render({ placement: "fullpage", onPlacementChange() {}, onClose() {}, canShowBeside: true }));
     assert.match(full, /<button[^>]*class="dlv-icon-btn dlv-beside"[^>]*aria-label="Show beside the thread"[^>]*title="Show beside the thread"[^>]*>[\s\S]{0,80}?<svg class="ic"[^>]*>[\s\S]{0,40}?<use href="#i-beside"/);
     assert.doesNotMatch(full, />\s*Show beside the thread\s*</);
-    assert.match(full, /class="dlv-icon-btn dlv-back"[^>]*>[\s\S]{0,80}?<svg class="ic"[^>]*>[\s\S]{0,40}?<use href="#i-back"/);
+    // Its start is the host's trail, given the room the bar has; none is drawn where the host gives none.
+    assert.doesNotMatch(full, /#i-back|u-cr/);
+    const rooms = [];
+    const trailed = barOf(render({ placement: "fullpage", onPlacementChange() {}, onClose() {}, trail: (room) => (rooms.push(room()), "TRAIL") }));
+    assert.match(trailed, /data-slot="left"[\s\S]*TRAIL[\s\S]*class="dlv-title"/);
+    assert.deepEqual(rooms, ["tight"]);
+    // A phone's has room for `…` alone where more than one stands above: a parent named there was cut to three letters.
+    barOf(render({ placement: "mobile", onPlacementChange() {}, onClose() {}, trail: (room) => (rooms.push(room()), "TRAIL") }));
+    assert.deepEqual(rooms, ["tight", "one"]);
   });
 
   test("Find in file opens its field on a phone too: a row of its own under the bar, the tools staying in the bottom bar", () => {
@@ -1353,11 +1361,11 @@ export function render(props: any) {
     // Empty is what it shows: an adapter's portaled toolbar with no tool in it draws nothing either (#18388 M1).
     assert.match(css, /\.dlv-bar-slot\[data-slot=center\]:not\(:has\(\.dlv-tools>\*,\.dlv-find,\.dlv-stepper,\.dlv-cmpview\)\)\{display:none\}/);
     assert.doesNotMatch(css, /\.dlv-bar-slot\[data-slot=center\]:empty/);
-    // The end of the row keeps the gutter alone; Back's arrow stands on it, a finger's 44px Back too (#18388 M4).
+    // The end of the row keeps the gutter alone; the trail starts on the other (#18388 M4).
     assert.match(css, /\.dlv-bar-slot\[data-slot=right\]>\.dlv-btn:last-child\{margin-inline-end:0\}/);
-    assert.match(css, /\.dlv-back\{margin-inline-start:calc\(\(16px - var\(--u-tap\)\) \/ 2\)\}/);
-    // Under a finger the bar's glyphs are 18px in 44px targets: (18 - 44) / 2.
-    assert.match(css, /@media \(pointer:coarse\)\{[\s\S]*?\.dlv-bar \.ic,:is\(\.dlv-tool,\.dlv-btn,\.dlv-icon-btn,\.dlv-tab\)>\.ic\{width:18px;height:18px\}[\s\S]*?\.dlv-back\{margin-inline-start:-13px\}/);
+    assert.match(css, /\.dlv-bar \.u-cr\{flex:0 1000 auto;max-width:50%;margin-inline-end:-4px\}/);
+    // Under a finger the bar's glyphs are 18px in 44px targets.
+    assert.match(css, /@media \(pointer:coarse\)\{[\s\S]*?\.dlv-bar \.ic,:is\(\.dlv-tool,\.dlv-btn,\.dlv-icon-btn,\.dlv-tab\)>\.ic\{width:18px;height:18px\}/);
     // Notes is its icon at every count (Iter 1.5): as quiet as the bar's other icons, never a pill's or a circle's face.
     assert.match(css, /\.dlv-notes-btn\{flex:none;width:auto;min-width:var\(--u-tap\);padding:0 6px;gap:3px;background-color:transparent;color:var\(--u-text-2\)\}/);
     assert.doesNotMatch(css, /\.dlv-notes-btn\[data-count="0"\]/);
@@ -1367,11 +1375,11 @@ export function render(props: any) {
     assert.match(css, /\.dlv-tool\.is-icon\.is-primary,\.dlv-tool\.is-icon\.is-primary:hover:not\(:disabled\)\{background-color:var\(--u-button\);color:var\(--u-on-button\)\}/);
     assert.match(css, /\.dlv-bar-slot\[data-slot=right\]\{[^}]*flex:none;[^}]*margin-inline-start:auto\}/);
     // Only beside a strip in a phone's bar on its side is the name held, so the strip has room: 112px at the least, and
-    // 96px on the smallest while a word that needs the member (Save failed, Conflict) stands beside it.
+    // 90px on the smallest while a word that needs the member (Save failed, Conflict) stands beside it.
     // (`max-content` is no limit: a signed file's name in a narrow bar, no wider than its words, so either way it reads it starts at the start.)
     const held = [...css.matchAll(/([^{}]*\.dlv-title)\{[^}]*max-width:([^;}]*)/g)].map((m) => [m[1].trim(), m[2]]).filter(([, most]) => most !== "max-content");
     const strip = ".dlv[data-placement=mobile][data-short-wide=true]>.dlv-bar:has([data-strip],.pdfe-bar)>.dlv-bar-slot[data-slot=left]";
-    assert.deepEqual(held, [[`${strip}>.dlv-title`, "max(112px,20cqi)"], [`${strip}:has(>.dlv-head-btn)>.dlv-title`, "max(112px,14cqi)"], [`${strip.replace(">.dlv-bar-slot", ":has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot")}>.dlv-title`, "96px"]], "the name takes what the actions leave it");
+    assert.deepEqual(held, [[`${strip}>.dlv-title`, "max(112px,18cqi)"], [`${strip}:has(>.dlv-head-btn)>.dlv-title`, "max(112px,14cqi)"], [`${strip.replace(">.dlv-bar-slot", ":has(.dlv-save:is(.is-error,.is-conflict))>.dlv-bar-slot")}>.dlv-title`, "90px"]], "the name takes what the actions leave it");
     assert.doesNotMatch(css, /\.dlv\[data-placement=mobile\] \.dlv-title\{[^}]*max-width/);
     assert.match(css, /@media \(pointer:coarse\)\{\s*\.dlv-bar\{min-height:calc\(50px \+ 1px\);padding-block:3px\}/);
     assert.match(css, /\.dlv\[data-placement=mobile\]\{[^}]*padding-top:var\(--u-safe-t\)/);
@@ -1393,9 +1401,9 @@ export function render(props: any) {
     const rt = readFileSync(resolve(APP, "src/files/ReaderTrouble.tsx"), "utf8");
     assert.match(rt, /const role = \(\) => \(t\(\)\.gone && props\.back \? undefined : "alert"\);/);
     assert.match(rt, /<div class="u-col" role=\{role\(\)\} data-reader-trouble="">/);
-    // Opening and failed alike, outside a card, a host that closes the file gets the surface's bar: Back, or Close beside a thread.
-    assert.match(view, /<Show when=\{props\.placement !== "inline" && props\.onClose && \(!props\.fallback \|\| comingIn\(\)\)\} fallback=\{stateBody\(\)\}>\s*<div class="dlv-state-shell"/);
-    assert.match(view, /class="dlv-icon-btn dlv-back" aria-label=\{props\.backLabel \?\? "Close"\}[^\n]*\n\s*<Ic i="i-back" \/>/);
+    // Opening and failed alike, outside a card, a host that closes the file gets the surface's bar: its trail, or Close beside a thread.
+    assert.match(view, /<Show when=\{props\.placement !== "inline" && \(props\.onClose \|\| \(props\.trail && props\.placement !== "panel"\)\) && \(!props\.fallback \|\| comingIn\(\)\)\} fallback=\{stateBody\(\)\}>\s*<div class="dlv-state-shell"/);
+    assert.match(view, /<Show when=\{props\.placement !== "panel"\}>\{fileTrail\(props, \(\) => fileTrailRoom\(props\.placement\)\)\}<\/Show>/);
     assert.match(view, /<Show when=\{props\.placement === "panel"\}>\s*<button type="button" class="dlv-icon-btn" aria-label=\{props\.closeLabel \?\? "Close"\}[^\n]*\n\s*<Ic i="i-x" \/>/);
     const css = readFileSync(resolve(APP, "src/deliverables/deliverables.css"), "utf8");
     // One .dlv-state rule (#18388 M6).

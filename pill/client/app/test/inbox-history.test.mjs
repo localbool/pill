@@ -315,7 +315,7 @@ test("its address, Back and the dock: `#/inbox/history` (and `#/needs/history`),
   assert.deepEqual(R.parseHash("#/inbox/ask_01").screen, { kind: "needs", ask: "ask_01" }, "an ask is still an ask");
   assert.deepEqual(R.parentOf(proj), P("prj_1", { kind: "needs" }), "History's parent is its Inbox");
   assert.equal(L.placeLabel(home), "Inbox history");
-  assert.equal(L.backLabelFor(home, {}), "Back to Inbox history");
+  assert.equal(L.placeLabel(home, {}), "Inbox history");
   // The page's own open path (`openEntry`, with the real `openAsk`): an ask the Inbox's list opened before leaves its
   // marker (here left behind by a Back that skipped the ask's own, as an edge swipe does); opened again from History it
   // is no Inbox list's: the marker is cleared, Back returns to History, never into the Inbox or the Review queue.
@@ -358,7 +358,7 @@ test("on a hub that does not offer it, its address is the Inbox: Back's words, t
     offered = false;
     const { R, L, A, D } = await at_("#/");
     assert.equal(L.placeLabel(home), "Inbox");
-    assert.equal(L.backLabelFor(home, {}), "Back to Inbox");
+    assert.equal(L.placeLabel(home, {}), "Inbox");
     assert.equal(D.isRoot(home), true, "a root, as the Inbox is");
     assert.equal(D.dockTab(home), "needs");
     // The address is left as it is: once a welcome says so, the page is there.

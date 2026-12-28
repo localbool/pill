@@ -10,6 +10,18 @@
 :is(.us-page, .pjp) > .u-bar {
   border-bottom-color: transparent;
 }
+/* A phone's (and a narrow pop-out's) page scrolls as a whole in the pane: its bar stays at the top, as Usage's and
+   Overview's do, since its trail is the one way up that is drawn. The page's own ground under it, no rule, no shadow. */
+html[data-u-at="phone"] :is(.us-page, .pjp) > .u-bar {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  background: var(--u-ground);
+}
+/* What takes the keyboard or is brought into view stops under that bar, never behind it. */
+html[data-u-at="phone"] .main.us-main {
+  scroll-padding-top: calc(var(--u-bar) + 16px);
+}
 /* What a page draws only sometimes has none either: an agent-managed server's head, an update under way, Stripe Link's
    wallet. Space holds them apart; on a phone, their surfaces (below). */
 html[data-u-at] .us-page :is(.amn-srv-h, .slink-bar, .slink-acct, .slink-pm-r),

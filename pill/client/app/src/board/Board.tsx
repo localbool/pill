@@ -13,9 +13,9 @@ import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, on
 import type { JSX } from "@solidjs/web";
 import type { BoardEvent, BoardReadAsk, Row } from "@pill/sync";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
-import { back, go, phone } from "../route";
+import { go } from "../route";
 import { shownScreen } from "../shell/shownPlace";
-import { backLabel } from "../shell/backLabel";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { link, status, the } from "../sync";
 import { Select } from "../Select";
 import { Ic, str } from "../ui";
@@ -1112,11 +1112,7 @@ export function Board(props: { project: string }): JSX.Element {
   return (
     <div ref={(el) => (rootEl = el)} class={{ main: true, s10m: true, "ab-b": isB(), "ab-a": !isB(), compact: compact() }}>
       <header class="ab-bar">
-        <Show when={phone()}>
-          <button type="button" class="ab-ib" aria-label={backLabel()} title={backLabel()} onClick={() => void back()}>
-            <Ic i="i-back" class="ab-i" />
-          </button>
-        </Show>
+        <ScreenTrail />
         <Show
           when={compact()}
           fallback={

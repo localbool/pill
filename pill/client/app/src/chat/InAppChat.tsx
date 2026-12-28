@@ -15,8 +15,8 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCle
 import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import mascot from "../design/pill-dev-mascot-small.svg?url";
-import { go, goBack, openThread, phone, previousPlace } from "../route";
-import { backLabelFor, liveNames } from "../shell/backLabel";
+import { go, openThread, phone } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { isSlowRelay, mayCrossRelay, send } from "../sync";
 import { useModel } from "../model";
 import { ASSISTANT_NAME, Ic, str } from "../ui";
@@ -655,11 +655,6 @@ export function InAppChat(): JSX.Element {
     if (t) openThread(t, null);
   };
   const settings = () => go({ project: null, screen: { kind: "assistant", tab: "lines", sel: LINES_SEL.channel(chName() || IN_APP) } });
-  // The app's one Back (#31374): to the screen the chat was opened from, else Home written over it, never Home pushed
-  // on top (Back from Home would come back here, a loop). Its words say where it lands.
-  const homePlace = { project: null, screen: { kind: "none" as const } };
-  const home = () => void goBack(homePlace);
-  const backSays = () => backLabelFor(previousPlace() ?? homePlace, liveNames);
   const turnOn = async () => {
     const out = await act("assistant.line.update", { line: chName(), paused: false });
     if (!out.ok) toast(out.reason);
@@ -707,12 +702,12 @@ export function InAppChat(): JSX.Element {
             </>
           }
         >
-          <IconBtn icon="i-back" label={backSays()} class="iac-back" onClick={home} />
+          <ScreenTrail />
           <div class="iac-who mid">
             <Avatar />
             <h1 id="iac-t">{name()}</h1>
           </div>
-          <Show when={feed().thread} fallback={<span class="iac-pad" aria-hidden="true" />}>
+          <Show when={feed().thread}>
             <IconBtn icon="i-open" label={t("assistant.chat.openFull")} onClick={fullThread} />
           </Show>
         </Show>

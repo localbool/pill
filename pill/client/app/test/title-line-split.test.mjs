@@ -24,13 +24,13 @@ test("the split: title-line.css is a desktop's and an iPad's, mobile-bar-line.cs
   assert.equal([...css("title-line.css").matchAll(/height:56px/g)].length, 1);
 });
 
-test("a phone's bar is evened by its left, whichever way the page reads: the 6px it has is on its right", () => {
+test("a phone's bar starts on the pane's edge, whichever way the page reads: the 6px it has is on its right", () => {
   assert.match(css("app.css"), /\.bd \.app\.r27\.phn>\.main>\.pgh\{[^}]*padding:6px 6px 0 0\}/, "the bar's own, physical");
   const bars = css("mobile-bar-line.css");
-  assert.match(bars, /\.pgh:not\(\.wrh\)\{display:grid;[^}]*;padding-left:6px\}/);
-  // Back's own are by the direction: it reaches the edge it stands at, its chevron padded in from there.
+  assert.match(bars, /\.pgh:not\(\.wrh\)\{align-items:center;gap:0\}/, "its trail, then its name, in a row from the start");
+  assert.doesNotMatch(bars, /padding-(?:left|right)|margin-(?:left|right)/, "no side of its own");
+  // The one first button a phone's bar still has, the search's own way out, by the direction it reads.
   assert.match(css("app.css"), /\.bd \.app\.r27\.phn>\.main>\.pgh>\.ib:first-child,[^{]*\{[^}]*padding:0 0 0 calc\(var\(--phx\) - 5\.4px\)/, "the padding it turns");
-  assert.match(bars, /\.pgh:not\(\.wrh\)>\.ib:first-child\{[^}]*;margin-inline-start:-6px;padding-inline:calc\(var\(--phx\) - 5\.4px\) 0\}/);
   // The pane's own start margin (Queue's 20px) is taken back on both sides, in app.css alone.
   assert.match(css("screens.css"), /\.app>\.main:where\(\.s10h\)[^{]*\{[^}]*margin-inline-start:20px\}/, "what is taken back");
   assert.match(css("app.css"), /\.bd \.app\.r27\.phn>\.main\{margin-inline:0;/);

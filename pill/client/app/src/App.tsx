@@ -12,14 +12,14 @@ import { ShownOnce, holdsOnce } from "./asks/ShownOnce";
 import { back, brief, canGoBack, canGoForwardHistory, drawer, go, goForward, hashOf, onNavTransition, openThread, outcomeKey, parseHash, phone, place, settingsAt, shownEntry } from "./route";
 import { installNavKeys } from "./shell/navKeys";
 import { installAppShortcuts, installHoldToggle, isSearchShortcut } from "./shell/shortcuts";
-import { backLabel } from "./shell/backLabel";
+import { ScreenTrail } from "./shell/ScreenTrail";
 // Loaded with the app: it tells the router what stands above each screen (`registerStructure`).
 import "./shell/breadcrumbs";
 import { clearShownFrame, publishShownFrame, sameShownFrame, type ShownFrame } from "./shell/shownPlace";
 import type { Screen } from "./route";
 import { Column, Foot, Header, Rail, SettingsSide, useChatThreadIds } from "./shell/Sidebar";
 import { SidebarEdges, sidebarCollapsing, sidebarOff, sidebarStyle } from "./shell/SidebarResize";
-import { Dock, dockOn } from "./shell/Dock";
+import { Dock, MoreSheet, dockOn } from "./shell/Dock";
 import { seedPane, watchPane } from "./shell/viewport";
 import { inboxWide, setInboxBeside } from "./shell/inboxSplit";
 import { isReviewQueueActive } from "./asks/reviewQueue";
@@ -51,7 +51,7 @@ import { ASSISTANT_NAME, Ic, now, str } from "./ui";
 import { lastTurnAt, lastTurnTitle, shortAgo, threadTitle } from "./shell/threadOrder";
 import { hasDraft } from "./drafts";
 
-import { Composer, VaultPicker, mayAutoFocusPointer } from "./thread/Composer";
+import { Composer, SnippetModal, VaultPicker, mayAutoFocusPointer } from "./thread/Composer";
 import { UpdateBanner } from "./shell/Update";
 import { AppImageCard, AppImageSaid } from "./shell/appImageHome";
 import { UpdatingHub, updatingOverDock } from "./shell/Updating";
@@ -127,7 +127,7 @@ const LaunchLayer = host(() => import("./craft/LaunchLayer"), "LaunchLayer");
 const ShipHost = host(() => import("./craft/ShipLayer"), "ShipHost");
 // A review build's own, in no other.
 const ReviewBar = later(() => import("./craft/ReviewBar"), "ReviewBar", nothing);
-const SOON = [composerSyncFirst, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
+const SOON = [composerSyncFirst, ThreadPane, SplitWorkspace, Search, GoTo, EntityHoverHost, ContextMenuHost, SharedSurfaceHost, DeliverableOverlayHost, ReviewHost, DismissHost, AskCard, NoticeView, MiniActivityPill, WhatsNewHost, MobileOtaHost, OnboardingHost, NewProjectHost, VaultAddHost, VaultPicker, SnippetModal, MoreSheet, LaunchLayer, ShipHost, DeliverablePage, Wiki, WikiMoveDialog, HiveReviewModal, Runs, RolesScreen, SettingsHost, SettingsPlace, SettingsSide];
 /** What the first wave draws at an address: the screen, and what stands on it or beside it from the first paint. */
 const FIRST: Partial<Record<Screen["kind"], readonly Part[]>> = {
   // A split put back as it was, its second pane beside the first.
@@ -288,12 +288,7 @@ function NewThread(props: { project: string | null }): JSX.Element {
   return (
     <section class="th pane fresh" ref={(el: HTMLElement) => seedPane(el)} data-calm={calm() ? "" : undefined} aria-labelledby="nt-t">
       <header class="thh">
-        {/* A phone's Back; none on a desktop or an iPad, the sidebar folded or not, as Home's threads have none (#53300). */}
-        <Show when={phone()}>
-          <button type="button" class={{ ib: true, bk: true, "bk-on": true }} aria-label={backLabel()} title={backLabel()} onClick={() => void back()}>
-            <Ic i="i-back" />
-          </button>
-        </Show>
+        <ScreenTrail />
         {/* Where it starts, switched in place beside the title (Cmd+J): the draft goes along. */}
         <div class="who nt-who">
           <h1 id="nt-t">{props.project ? t("common.newDiscussion") : t("common.newThread")}</h1>
@@ -364,6 +359,8 @@ function HomeThreads(): JSX.Element {
   return (
     <section class="th pane home-th" ref={(el: HTMLElement) => seedPane(el)} aria-labelledby="ht-t">
       <header class="thh">
+        {/* Home is a root: its trail is a pop-out's alone. */}
+        <ScreenTrail />
         <div class="who">
           <h1 id="ht-t">{today(now())}</h1>
         </div>

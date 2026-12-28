@@ -13,11 +13,8 @@
 import { For, Show, createMemo, createSignal, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { go, goBack, hashOf, phone } from "../route";
-import type { Place } from "../route";
-import { shownPreviousPlace } from "../shell/shownPlace";
-import { rootBack } from "../shell/wideBack";
-import { liveNames, placeLabel } from "../shell/backLabel";
+import { go, hashOf, phone } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { keepListScroll } from "../shell/listScroll";
 import { Ic, iso, str } from "../ui";
 import { Btn, IconBtn } from "../kit/Button";
@@ -54,8 +51,6 @@ export interface RoutineListProps {
   /** Home only: every project's routines, not Home's alone; null where there is nothing to choose. */
   everywhere: boolean | null;
   setEverywhere: (on: boolean) => void;
-  /** A project's page, for a phone's Back. */
-  home: Place;
 }
 
 export function RoutineList(props: RoutineListProps): JSX.Element {
@@ -100,9 +95,7 @@ export function RoutineList(props: RoutineListProps): JSX.Element {
       titleId="b-h"
       layout="wide"
       class="rt-pane rt-listpg"
-      root={props.project == null && !!rootBack()}
-      back={props.project != null && phone() ? () => void goBack(props.home) : rootBack()}
-      backLabel={placeLabel(shownPreviousPlace() ?? props.home, liveNames)}
+      trail={<ScreenTrail />}
       tools={
         <Show when={phone()} fallback={<Btn icon="i-plus" onClick={props.make}>New routine</Btn>}>
           <IconBtn icon="i-plus" label="New routine" onClick={props.make} />

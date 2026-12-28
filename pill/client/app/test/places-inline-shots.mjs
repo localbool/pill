@@ -240,7 +240,7 @@ for (const [view, width, height, finger] of VIEWS) {
         hold(at, "Cancel puts the choice back (the select itself)", back === "all_outside", back);
         hold(at, "nothing changed on the hub", (rows(app.hub, "place").find((p) => p.id === spare).reach?.threads?.kind ?? "all_outside") === "all_outside", rows(app.hub, "place").find((p) => p.id === spare).reach ?? {});
         // The page's own Back, else (a desktop, the sidebar beside it) the sidebar's (#38479).
-        await app.run(`(document.querySelector('.us-page .u-bar-back') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+        await app.run(`document.querySelector('.us-page .u-bar .u-cr-it[data-parent]>.u-cr-a').click()`);
         await app.until(`${TITLE} === 'Places'`, 10_000).catch(() => {});
         const hash = await app.run(`location.hash`);
         hold(at, "Back from the place's page is Places itself", hash === "#/settings/places", hash);

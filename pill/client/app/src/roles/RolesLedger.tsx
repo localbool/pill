@@ -15,8 +15,8 @@ import type { Row } from "@pill/sync";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
 import { Meter, MeterIndicator, MeterTrack } from "@ui-sdk/solid/meter";
 import { useModel } from "../model";
-import { back, discussBrief, go, hashOf, phone, place } from "../route";
-import { backLabel } from "../shell/backLabel";
+import { discussBrief, go, hashOf, phone, place } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { plainWords } from "../shell/refusals";
 import { send } from "../sync";
 import { RoleBotAvatar } from "../board/RoleBotAvatar";
@@ -157,11 +157,6 @@ export function RolesLedger(props: { project: string }): JSX.Element {
       </button>
     </span>
   );
-  const backTo = () => (
-    <button type="button" class="ib" aria-label={backLabel()} title={backLabel()} onClick={() => void back()}>
-      <Ic i="i-back" />
-    </button>
-  );
   /** A role's name in the bar, with what else is done to it at the bar's end. */
   const named = () => (
     <>
@@ -185,7 +180,7 @@ export function RolesLedger(props: { project: string }): JSX.Element {
               when={!phone()}
               fallback={
                 <header class="pgh">
-                  {backTo()}
+                  <ScreenTrail />
                   <h1 class="tt who" id="rl-h">
                     {t("roles.title")}
                   </h1>
@@ -194,6 +189,7 @@ export function RolesLedger(props: { project: string }): JSX.Element {
               }
             >
               <header class="mh">
+                <ScreenTrail />
                 <h1 id="rl-h">{t("roles.title")}</h1>
                 <SyncChromeStatus />
                 <Show when={!cramped()}>{actions()}</Show>
@@ -231,9 +227,10 @@ export function RolesLedger(props: { project: string }): JSX.Element {
           </>
         }
       >
-        <Show when={phone()} fallback={<header class="mh rp-mh">{[backTo(), named()]}</header>}>
-          <header class="pgh rp-mh">{[backTo(), named()]}</header>
-        </Show>
+        <header class={phone() ? "pgh rp-mh" : "mh rp-mh"}>
+          <ScreenTrail />
+          {named()}
+        </header>
         <SyncOfflineBar />
         <section class="rlp-sec" aria-labelledby="rl-h" ref={measure}>
           {/* A role removed, or an address kept from before: said once the project's roles are here to tell. */}

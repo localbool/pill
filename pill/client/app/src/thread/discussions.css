@@ -126,7 +126,9 @@ html .bd .app.r27:not(.phn)>.th>.rdk{margin-inline:var(--th-x)}
 .th .thh .th-q>:is(.th-word,.th-el){flex:none}
 .th .thh .th-q>.exw{flex:0 1 auto;overflow:hidden}
 /* On a phone the title keeps clear of the head's tools; the line under it runs on beneath them, to the screen's edge. */
-.phn .th .thh .th-q{width:max-content;max-width:calc(100vw - 64px)}
+.phn .th .thh .th-q{width:max-content;max-width:calc(100vw - 32px)}
+/* Under a trail (trail-heads.css) the title has a row of its own from gutter to gutter, and so has this line. */
+.phn .th .thh[data-trail=stacked] .th-q{max-width:100%}
 .th .thh .th-el{color:var(--text-2);font:var(--t-time)}
 /* A lineage group's count ends where its rows' states do: room for a disclosure only where a row has one. */
 .lnb-grp:not(:has(button.lnr-x)) .lnb-gh{padding-inline-end:8px}

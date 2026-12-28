@@ -37,6 +37,10 @@ const STUBS = {
     export const place = () => ({ project: null, screen: { kind: "none" } });
     export const onAddressChange = () => () => {};
     export const stepInFlight = () => false;`,
+  // A page's trail reads the app's structure: none here.
+  "shell/ScreenTrail": `export const ScreenTrail = () => null;`,
+  "kit/Crumbs": `export const Crumbs = () => null;`,
+  "shell/breadcrumbs": `export const climb = () => {}; export const sayAbove = () => () => {}; export const isCrumbOf = () => false; export const nameCrumb = () => {}; export const leaveInPlace = async () => {};`,
   "shell/IconPicker": `export const IconPicker = () => "[icon picker]";`,
   "settings/Settings": `export const openSystem = () => {}; export const useSettings = () => () => [];`,
   "settings/Places": `export const BuildWithAgent = (p) => p.label;`,

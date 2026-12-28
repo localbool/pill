@@ -55,8 +55,6 @@ export const panels: Translated<typeof en> = {
   "steps.ready": "已就緒",
   "steps.notAdded": "未能加入{name}",
   // The kit's parts that come later: the context menu, a sealed field, a stepper.
-  "kit.breadcrumb": "目前位置",
-  "kit.fullPath": "顯示完整路徑",
   "kit.atOnce": "並行",
   "kit.atOnceNone": "不限",
   "kit.atOnceOf": "{label}：並行對話串數",

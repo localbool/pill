@@ -420,7 +420,6 @@ export const onboarding: Translated<typeof en> = {
   "mini.nothingNeeds": "没有需要你处理的事",
   "mini.carryOn": "智能体会自行继续。",
   "mini.answered": "已回答",
-  "mini.backToDiscussions": "返回讨论",
   "mini.whenNeeded": "需要时再添加",
   "mini.notSent": "未发送",
   "mini.connected": "已连接",

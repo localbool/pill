@@ -127,7 +127,7 @@ for (const device of devices) {
     await app.until(`!!window.__pill?.the?.().status?.caughtUp`, 30_000);
     notes.push(`${device}: workingSetActive=${await app.run(`window.__pill.the().workingSetActive`)} threadsPageFilters=${await app.run(`window.__pill.the().threadsPageFilters`)}`);
     const drawer = async () => {
-      if (device === "phone") await app.run(`(() => { const b = document.querySelector('.pgh .ib[aria-label=Back], .mh .ib[aria-label=Menu], [aria-label="Open menu"]'); b?.click(); return !!b; })()`);
+      if (device === "phone") await app.run(`(() => { const b = document.querySelector('.pgh .u-cr-it[data-parent]>.u-cr-a, .mh .ib[aria-label=Menu], [aria-label="Open menu"]'); b?.click(); return !!b; })()`);
       await wait(600);
     };
     if (want("search")) {

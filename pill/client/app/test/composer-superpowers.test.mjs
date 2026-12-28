@@ -880,15 +880,15 @@ test("in the app: the snippets' modal: a card says a snippet's words, the filter
     assert.equal(await app.run(lit), false);
     assert.equal(await nameOf(app, ".snp-sheet"), "Snippets Project · 1");
 
-    step("Edit, and the title's arrow back to it with nothing changed");
+    step("Edit, and its trail back to it with nothing changed");
     await press(".snp-ed");
     await app.until(focused(".snp-title input"));
     assert.equal(await nameOf(app, ".snp-sheet"), "Edit snippet", "the way back is no part of it");
-    assert.equal(await nameOf(app, ".snp-sheet .u-sheet-bk"), "Back to snippets");
+    assert.equal(await text(".u-sheet-h .u-cr-a"), "Snippets");
     assert.equal(await text(".snp-will"), "", "its own slug is not another's");
-    await press(".u-sheet-bk");
+    await press(".u-sheet-h .u-cr-a");
     await app.until(focused(".snp-ins"));
-    assert.equal(await app.run(has(".u-sheet-bk")), false, "the list is no step of another");
+    assert.equal(await app.run(has(".u-sheet-h .u-cr")), false, "the list is no step of another");
 
     step("New: an empty prompt is refused, a command's slug says what it gets instead, Ctrl+Enter saves; then it has the focus");
     await press(".snp-new");

@@ -397,7 +397,7 @@ test("a file part at 1440: pick, drop, paste, replace, stop, fail, retry, keep, 
 
     step("Back, then the ask again: the files are there, never uploaded twice; the row prints them with a tick");
     const before = (await app.run(uploads)).length;
-    await app.run(`(${view(s.receipts)}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+    await app.run(`((x) => (x ? x.click() : __pillRoute.back()))(${view(s.receipts)}.querySelector('.akv-x'))`);
     await app.until(`!!${li(s.receipts)}`, 10_000);
     await app.until(`${li(s.receipts)}.querySelector('.akr-a1 .rt')?.textContent === '2 files'`, 10_000);
     assert.equal((await rowOf(s.receipts)).own, "With your comment");
@@ -418,7 +418,7 @@ test("a file part at 1440: pick, drop, paste, replace, stop, fail, retry, keep, 
     await app.run(`__hold()`);
     await app.run(pickFiles(rc, [["parking.png", "image/png", PNG]]));
     await app.until(`!!${rc}.querySelector('.akfu-f[data-state="up"]')`);
-    await app.run(`(${view(s.receipts)}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+    await app.run(`((x) => (x ? x.click() : __pillRoute.back()))(${view(s.receipts)}.querySelector('.akv-x'))`);
     await app.until(`!!${li(s.receipts)}`, 10_000);
     await app.until(`${li(s.receipts)}.querySelector('.akr-no')?.textContent === 'Uploading…' && !${li(s.receipts)}.querySelector(':scope > .apr')`, 10_000);
     await app.run(`__go()`);

@@ -98,9 +98,6 @@ const Frame = (p: { name: string; ext: string; children: unknown; body: string }
   <section class="dlv" data-placement={phone ? "mobile" : "fullpage"} data-context="thread" aria-label={p.name + p.ext} style={{ height: "auto", "border-radius": "var(--u-r-panel)", border: "1px solid var(--u-rule)", overflow: "hidden" }}>
     <header class="dlv-bar">
       <div class="dlv-bar-slot" data-slot="left">
-        <button type="button" class="dlv-icon-btn dlv-back" aria-label="Back">
-          <Ic i="i-back" />
-        </button>
         <h2 class="dlv-title" title={p.name + p.ext}>
           <span class="dlv-title-stem">{p.name}</span>
           <span class="dlv-title-ext">{p.ext}</span>

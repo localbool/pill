@@ -238,7 +238,7 @@ test("threads: from one to another the head and the composer stand, a new one co
     const seen = await app.run(SEEN);
     lawful(seen);
     const parts = seen.filter(comesUp).map((a) => a.on);
-    assert.ok(parts.includes("who") && parts.some((c) => /\bmsgs\b/.test(c)), J(parts));
+    assert.ok(parts.some((c) => /\bwho\b/.test(c)) && parts.some((c) => /\bmsgs\b/.test(c)), J(parts));
     assert.ok(!parts.some((c) => /\b(comp|cmp|thh|pane|th-foot)\b/.test(c)), `the head and the composer stand: ${J(parts)}`);
     if (gone) {
       const m = await app.run(`(() => { const m = ${MARK}.getBoundingClientRect(), c = document.querySelector('.col').getBoundingClientRect(); return { foot: m.bottom, top: c.top }; })()`);
@@ -593,8 +593,9 @@ test("an ask handed on, a file carried (N9e): that is the motion, and the screen
       const button = (re) => `[...document.querySelectorAll('section.dlv .dlv-bar button')].find((b) => ${re}.test(b.getAttribute('aria-label') ?? b.title ?? ''))`;
       await press(app, `${POSTER}.querySelector('img')`);
       await app.until(at("panel"), 20_000);
-      for (const [what, re, to] of [["a file to Full screen", /^Expand/, "fullpage"], ["to Compare", /^Compare/, "compare"], ["back to Full screen", /^Compare/, "fullpage"], ["back beside its thread", /^Back/, "panel"]])
-        await alone(app, what, () => press(app, button(re)), `${at(to)} && !document.documentElement.hasAttribute('data-morph')`);
+      for (const [what, re, to] of [["a file to Full screen", /^Expand/, "fullpage"], ["to Compare", /^Compare/, "compare"], ["back to Full screen", /^Compare/, "fullpage"], ["back beside its thread", null, "panel"]])
+        // Back beside it by the thread's own crumb, the nearest in the file's bar.
+        await alone(app, what, () => press(app, re ? button(re) : `[...document.querySelectorAll('section.dlv .dlv-bar nav.u-cr a.u-cr-a')].at(-1)`), `${at(to)} && !document.documentElement.hasAttribute('data-morph')`);
     } finally {
       await app.close();
     }

@@ -22,10 +22,11 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, untrack }
 import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import type { Row, SentOnChannel } from "@pill/sync";
-import { goBack, openThread, phone, previousPlace } from "../route";
+import { openThread, phone } from "../route";
 import type { Place } from "../route";
-import { detailBack } from "../shell/wideBack";
-import { liveNames, placeLabel } from "../shell/backLabel";
+import { climb, sayAbove } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { shownPlace } from "../shell/shownPlace";
 import { link, status, the, usePage, useRow, useRows, useThread, warm } from "../sync";
 import { hubExhaustion } from "../paging";
 import { FOOT_PX, PAGE_SETTLE_MS, handScroll, keepScroll, rowsLanded, scrollKey } from "./chatScroll";
@@ -600,8 +601,8 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
   };
   const open = (t: Row | undefined) => t && openThread(str(t.id), str(t.project) || null);
 
-  // Back, on both frames: the app's one Back, to the screen the chat was opened from (Home, a thread, the contact's
-  // page), else up to the contact's page in Approved (the owner's own by the line this chat is on), written over it.
+  // The chat stands under the contact's page in Approved: the owner's own by the line this chat is on, the list for a
+  // contact removed. Its address alone does not say which.
   const contactPlace = (): Place => {
     const c = contact();
     if (!c) return { project: null, screen: { kind: "assistant", tab: "approved" } };
@@ -611,10 +612,8 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
     }
     return { project: null, screen: { kind: "assistant", tab: "approved", sel: str(c.id) } };
   };
-  const back = () => void goBack(contactPlace());
-  // Says where Back lands: the screen behind, else the contact's page it goes up to ("You" for the owner's own line, the
-  // Approved list for a contact removed). The copy's names are kept current, so one drawn before its row says it once in.
-  const backWhere = () => placeLabel(previousPlace() ?? contactPlace(), liveNames);
+  const above = createMemo(() => ({ at: shownPlace(), up: contactPlace() }), { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) });
+  createEffect(above, ({ at, up }) => (at.screen.kind === "chat" ? sayAbove(at, [{ to: up }]) : undefined));
 
   // Each thread's parts, as its feed hands them up, stitched into one conversation, oldest first.
   const chat = createMemo((): ChatOf => ({ channel: props.channel, contact: props.contact, owner: owner(), group: group() }));
@@ -1118,10 +1117,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
       {/* `data-renaming` while the name is a field: the bar's rule reads it, never a `:has(.ccrn)` left of the tools
           (css-has-perf.test.mjs). */}
       <header class="ccbar" data-renaming={renaming() ? "" : undefined}>
-        {/* Beside the sidebar's own Back (`.sh-back`) on a desktop or an iPad, none of its own (#38479). */}
-        <Show when={detailBack()}>
-          <IconBtn icon="i-back" label={t("assistant.chat.backTo", { place: backWhere() })} class="ccback" onClick={back} />
-        </Show>
+        <ScreenTrail />
         <Show when={group()}>
           <Ic i="i-users" class="u-ic ccg" />
         </Show>
@@ -1187,7 +1183,7 @@ export function ChannelChat(props: { channel: string; contact: string }): JSX.El
                 icon="i-bubble"
                 title={CHAT_WORDS.noChat}
                 text={noChatText(name(), true)}
-                actions={<Btn onClick={back}>{CHAT_WORDS.goApproved}</Btn>}
+                actions={<Btn onClick={() => climb(contactPlace())}>{CHAT_WORDS.goApproved}</Btn>}
               />
             </Show>
           </div>

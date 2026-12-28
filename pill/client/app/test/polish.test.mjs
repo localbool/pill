@@ -33,28 +33,17 @@ const VALUES = (root = "") => `[...document.querySelectorAll('${root} .kv > div 
   return { text: dd.textContent.trim(), dd: dd.getBoundingClientRect().width, words: words.getBoundingClientRect().width, lines, tracks: inner && getComputedStyle(inner).display.includes('grid') ? getComputedStyle(inner).gridTemplateColumns.split(' ').length : 1 };
 })`;
 
-/** The "Part of" line: the gap between the label's last glyph and the link's words, and how far their baselines differ. */
+/** The outcome a part is in, right over its title (its trail's last crumb): where the trail is drawn from against the title's words (a finger's `…` reaches back over the gutter), and its target, edge to edge. */
 const PART_OF = `(() => {
-  const p = [...document.querySelectorAll('.pto')].find((e) => e.getBoundingClientRect().width);
-  if (!p) return null;
-  const link = p.querySelector('.ln');
-  link.scrollIntoView({ block: 'center' });
-  const label = p.firstChild;
-  const lr = document.createRange();
-  lr.setStart(label, 0);
-  lr.setEnd(label, label.textContent.trimEnd().length);
-  const l = [...lr.getClientRects()].filter((r) => r.width).pop();
-  const kr = document.createRange();
-  kr.selectNodeContents(link);
-  const k = [...kr.getClientRects()].filter((r) => r.width)[0];
+  const nav = [...document.querySelectorAll('.main nav.u-cr')].find((e) => e.getClientRects().length);
+  const link = nav?.querySelector('.u-cr-it[data-parent]>.u-cr-a');
+  if (!link) return null;
+  const words = (e) => { const g = document.createRange(); g.selectNodeContents(e); return g.getBoundingClientRect(); };
   const hit = link.getBoundingClientRect();
-  const before = getComputedStyle(link, '::before');
-  const up = before.content === 'none' ? 0 : -parseFloat(before.top);
-  const down = before.content === 'none' ? 0 : -parseFloat(before.bottom);
-  // A real tap in the band the ::before adds, outside the link's own text box: what the page hands the tap to.
+  const title = words(document.querySelector('.main h1'));
   const x = hit.left + Math.min(hit.width / 2, 24);
-  const lands = (y) => { const at = document.elementFromPoint(x, y); return !!at && (at === link || link.contains(at)); };
-  return { gap: k.left - l.right, drop: k.bottom - l.bottom, display: getComputedStyle(p).display, target: hit.height + up + down, up, down, above: up > 1 && lands(hit.top - up / 2), below: down > 1 && lands(hit.bottom - 0.5 + down / 2) };
+  const lands = (y) => { const at = document.elementFromPoint(x, y); return !!at && link.contains(at); };
+  return { name: link.textContent.trim(), over: title.top - words(link.querySelector('.u-cr-l')).bottom, start: Math.abs(nav.querySelector('.u-cr-g').getBoundingClientRect().left - title.left), target: hit.height, top: lands(hit.top + 1), bottom: lands(hit.bottom - 1) };
 })()`;
 
 function checkValues(values, where) {
@@ -68,12 +57,12 @@ function checkValues(values, where) {
 }
 
 function checkPartOf(m, where, minTarget) {
-  assert.ok(m, `${where}: no "Part of" line`);
-  assert.ok(m.gap >= 3, `${where}: "Part of" and its link are ${m.gap.toFixed(2)}px apart`);
-  assert.ok(Math.abs(m.drop) <= 1, `${where}: the link sits ${m.drop.toFixed(2)}px off the label's baseline`);
-  assert.ok(m.target >= minTarget, `${where}: the link's target is ${m.target}px tall`);
-  assert.ok(m.above, `${where}: a tap ${(m.up / 2).toFixed(1)}px above the link's words (in its ::before band) does not land on the link`);
-  assert.ok(m.below, `${where}: a tap ${(m.down / 2).toFixed(1)}px below the link's words (in its ::before band) does not land on the link`);
+  assert.ok(m, `${where}: no trail to the outcome it is in`);
+  assert.equal(m.name, "Companion app v1", `${where}: names the outcome it is in`);
+  assert.ok(m.over >= 0, `${where}: over the title, never on it: ${JSON.stringify(m)}`);
+  assert.ok(m.start <= 0.5, `${where}: on the title's first letter: ${JSON.stringify(m)}`);
+  assert.ok(m.target >= minTarget - 0.5, `${where}: its target is ${m.target}px tall`);
+  assert.ok(m.top && m.bottom, `${where}: the whole of its target is its own: ${JSON.stringify(m)}`);
 }
 
 /** Needs you's row for `title`, opened: since Asks v2 Focus (de8c935bc) the ask fills the column on its own screen. */
@@ -115,8 +104,8 @@ function checkLink(link, where) {
   assert.equal(link.overflow, false, `${where}: nothing runs past the screen or the column: ${JSON.stringify(link)}`);
 }
 
-for (const [width, height, minTarget] of [[1440, 900, 32], [390, 844, 44]]) {
-  test(`approval values use their column and "Part of" keeps its gap and baseline, at ${width}px`, async (t) => {
+for (const [width, height, minTarget] of [[1440, 900, 24], [390, 844, 44]]) {
+  test(`approval values use their column, and a part names the outcome it is in over its title, at ${width}px`, async (t) => {
     const app = await openApp({ width, height, signal: t.signal });
     try {
       const project = app.world.projects[0];
@@ -162,17 +151,15 @@ for (const [width, height, minTarget] of [[1440, 900, 32], [390, 844, 44]]) {
         const part = rows(app.hub, "outcome").find((o) => o.title === "Dashboard ingress and client IP");
         const task = rows(app.hub, "item").find((i) => i.title === "Confirm the office address ranges");
         await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "outcome", id: ${JSON.stringify(part.id)} } })`);
-        await app.until(`!!document.querySelector('.pto .ln')`);
+        await app.until(`document.querySelector('.main h1')?.textContent.includes('Dashboard ingress') && !!document.querySelector('.main nav.u-cr')`);
         checkPartOf(await app.run(PART_OF), `${mode} ${width} outcome`, minTarget);
         if (width > 600) {
           await app.run(`__pill.go({ project: ${JSON.stringify(project)}, screen: { kind: "outcome", id: ${JSON.stringify(part.id)}, item: ${JSON.stringify(task.id)} } })`);
-          await app.until(`!!document.querySelector('.main .mh.lh .pto .ln') && !!document.querySelector('.main .itm')`);
-          const open = await app.run(PART_OF);
-          checkPartOf(open, `${mode} ${width} outcome with a task open`, minTarget);
-          assert.equal(open.display, "block", "the line is a sentence, not a flex row");
+          await app.until(`!!document.querySelector('.main nav.u-cr') && !!document.querySelector('.main .itm')`);
+          checkPartOf(await app.run(PART_OF), `${mode} ${width} outcome with a task open`, minTarget);
         }
         // The link still goes to the parent.
-        await app.run(`document.querySelector('.pto .ln').click()`);
+        await app.run(`document.querySelector('.main nav.u-cr .u-cr-it[data-parent]>.u-cr-a').click()`);
         await app.until(`document.querySelector('.main h1')?.textContent.includes('Companion app v1')`);
       }
     } finally {

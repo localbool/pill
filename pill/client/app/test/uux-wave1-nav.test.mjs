@@ -272,7 +272,7 @@ test("S3/S4: the Inbox's count is the Inbox's own: never an ask from a channel's
 
 test("S3: wiring: the dock and More on the kit, the frame keeps the dock's room, the keyboard hides it", () => {
   const app = source("App.tsx");
-  assert.match(app, /import \{ Dock, dockOn \} from "\.\/shell\/Dock";/);
+  assert.match(app, /import \{ Dock, MoreSheet, dockOn \} from "\.\/shell\/Dock";/);
   assert.match(app, /<Dock \/>/);
   assert.match(app, /dock: dockOn\(\)/);
   const dock = source("shell/Dock.tsx");

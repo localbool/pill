@@ -11,8 +11,8 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { back, openThread, phone, place } from "../route";
-import { backLabel } from "../shell/backLabel";
+import { openThread, phone, place } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { Switch } from "@ui-sdk/solid/switch";
 import { useRows } from "../sync";
 import { sendSaid } from "../shell/sendSaid";
@@ -227,9 +227,7 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
         when={!phone()}
         fallback={
           <header class="pgh">
-            <button type="button" class="ib" aria-label={backLabel()} title={backLabel()} onClick={() => void back()}>
-              <Ic i="i-back" />
-            </button>
+            <ScreenTrail />
             <div class="who">
               <h1>{t("outcomes.queue.name")}</h1>
               <p class="sub">
@@ -245,6 +243,7 @@ export function Queue(props: { project?: string | null } = {}): JSX.Element {
         }
       >
         <header class="mh">
+          <ScreenTrail />
           <h1>{t("outcomes.queue.name")}</h1>
           <SyncChromeStatus />
           {everyProject()}

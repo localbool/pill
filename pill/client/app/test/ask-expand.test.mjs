@@ -13,8 +13,8 @@
 // - A picked Recommended option: its keycap and its chip one tone, read at AA, in Dark and in Light, as in a Quick review.
 // - An access request's answer bar docked on the pane's foot, as an ask's; another project's row written draws none of its
 //   answers again, and the one under the keyboard keeps the focus.
-// - One way out per view (Back where one is drawn, else Exit), Snooze in the title's row, the title at one height beside
-//   the list and expanded, and the hints dropped whole beside the sync's words.
+// - One way out per view, its trail, however it was expanded; Show beside Inbox where there is room for both; Snooze in the
+//   title's row, the title at one height beside the list and expanded, and the hints dropped whole beside the sync's words.
 // - The keys after an option is clicked with the mouse, here and in a Quick review; S while an answer settles does
 //   nothing, and one Escape still leaves.
 
@@ -25,6 +25,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMany } from "./ts.mjs";
 import { openApp, openAppWithRoom } from "./browser.mjs";
+import { aboveIn, upFrom } from "./crumbs-up.mjs";
 import { HUB, cmd, rows } from "./deliverables-seed.mjs";
 import { signInSeeded } from "./integrations-signed-in.mjs";
 import { hubPid } from "./hub-pid.mjs";
@@ -141,7 +142,9 @@ const ONLY_LIST = `(!!${LIST} && !${LIST}.hidden && !document.querySelector('.ma
 const picks = (id) => `[...(${view(id)}?.querySelectorAll('fieldset.aop label.aop-o > input') ?? [])].map((i) => i.checked).slice(0, 3)`;
 const keysSaid = (id) => `(() => { const k = ${view(id)}?.querySelector('.akv-nav > .akv-end > .rq-kh'); return k && k.getClientRects().length ? k.textContent.replace(/\\s+/g, ' ').trim() : null; })()`;
 /** The ways out drawn over the ask, and what is done with it in its title's row, each in order. */
-const outs = (id) => `[...${view(id)}.querySelectorAll('.akv-x, .akv-bk, .akv-col, .rq-exit')].filter((b) => b.getClientRects().length).map((b) => ['akv-x', 'akv-bk', 'akv-col', 'rq-exit'].find((c) => b.classList.contains(c)))`;
+const outs = (id) => `[...${view(id)}.querySelectorAll('nav.u-cr, .akv-x, .akv-exp, .akv-col, .rq-exit')].filter((b) => b.getClientRects().length).map((b) => ['u-cr', 'akv-x', 'akv-exp', 'akv-col', 'rq-exit'].find((c) => b.classList.contains(c)))`;
+/** The view's own bar, for its trail (`crumbs-up.mjs`). */
+const barOf = (id) => `.main.akv[data-ask="${id}"]`;
 const acts = (id) => `[...${view(id)}.querySelectorAll('.akv-acts :is(a, button)')].filter((b) => b.getClientRects().length).map((b) => ['ask-src', 'akv-sz', 'cpi', 'akd-more'].find((c) => b.classList.contains(c)) ?? b.className)`;
 const titleTop = (id) => `${view(id)}.querySelector('.akv-tr .akv-t').getBoundingClientRect().top`;
 const MENU = `[...document.querySelectorAll('[role="menu"]')].some((m) => m.getClientRects().length)`;
@@ -239,10 +242,10 @@ test("beside the Inbox, expanded and back: the same view, its pick, its comment 
     assert.equal(await app.run(titleTop(id)), y, "the title never moves");
     await app.until(`document.activeElement?.closest('.akv-t') !== null && document.activeElement !== document.body`, 3_000);
     const seen = await app.run(`(() => { const v = ${view(id)}; const a = v.querySelector('.akv-h').getBoundingClientRect(); return {
-      bar: [...v.querySelectorAll('.akv-nav button')].filter((b) => b.getClientRects().length).map((b) => b.getAttribute('aria-label') ?? b.textContent.trim()),
       queue: !!v.querySelector('.rq-pos, .rq-track, .rq-step, .rq-name, .akv-sp, .akv-kh') || v.hasAttribute('data-review-queue'), wide: Math.round(a.width),
       cap: getComputedStyle(v.querySelector('.akq[data-rq-opt-target] label.aop-o'), '::after').content }; })()`);
-    assert.deepEqual(seen.bar, ["Close", "Show beside Inbox"]);
+    assert.deepEqual(await app.run(outs(id)), ["u-cr", "akv-col"], "its trail, then the way back beside the list: no Close, no Exit");
+    assert.equal(await aboveIn(app, barOf(id)), "Inbox");
     assert.deepEqual(await app.run(acts(id)), ["ask-src", "akv-sz", "cpi", "akd-more"], "Snooze in the title's row, as beside the list");
     assert.equal(seen.queue, false, "nothing of a queue");
     assert.equal(seen.wide, 752, "the full column");
@@ -263,7 +266,7 @@ test("beside the Inbox, expanded and back: the same view, its pick, its comment 
     const row = await app.run(`(() => { const v = ${view(id)}, w = [...v.querySelectorAll('.akv-nav > .sy-st')].find((e) => e.getClientRects().length), b = v.querySelector('.akv-col').getBoundingClientRect(); return { words: w.textContent.trim(), cut: w.scrollWidth > w.clientWidth, gap: w.getBoundingClientRect().left - b.right }; })()`);
     assert.ok(row.words === "Syncing 34%" && !row.cut && row.gap >= 7.5, `the words whole, clear of the button: ${J(row)}`);
     assert.equal(await app.run(titleTop(id)), y, "the title still where it was");
-    assert.deepEqual(await app.run(outs(id)), ["akv-x", "akv-col"]);
+    assert.deepEqual(await app.run(outs(id)), ["u-cr", "akv-col"]);
     await app.run(`__pill.showSync(null).then(() => true)`);
     await fold(app, false);
 
@@ -308,10 +311,11 @@ test("beside the Inbox, expanded and back: the same view, its pick, its comment 
     step("Escape once more closes it, as beside the list it always has");
     await press(app, "Escape");
     await app.until(ONLY_LIST, 5_000);
-    step("expanded, Close: the list alone");
+    step("expanded, up to the Inbox: the list alone");
     await openBeside(app, id);
+    assert.deepEqual(await app.run(outs(id)), ["akv-x", "akv-exp"], "beside the list, no trail: it closes");
     await expand(app, id);
-    await app.run(`${view(id)}.querySelector('.akv-x').click()`);
+    await upFrom(app, barOf(id));
     await app.until(ONLY_LIST, 5_000);
     step("the next one opened is beside the list, never expanded");
     await openBeside(app, ids[7]);
@@ -395,7 +399,7 @@ test("expanded and answered, snoozed, dismissed: back to the list each time, nev
     await sleep(500);
     assert.deepEqual(await watched(), { asks: [c], split: 0 });
 
-    step("a narrower window: Exit in place of the way back beside the list; wider, that way back again");
+    step("a narrower window: the trail alone; wider, the way back beside the list again");
     await openBeside(app, d);
     await expand(app, d);
     const size = async (width) => {
@@ -403,11 +407,11 @@ test("expanded and answered, snoozed, dismissed: back to the list each time, nev
       await app.until(`innerWidth === ${width}`, 5_000);
     };
     await size(1100);
-    await app.until(`${ALONE(d)} && !!${view(d)}.querySelector('.rq-exit') && !${view(d)}.querySelector('.akv-col, .akv-x')`, 5_000);
+    await app.until(`${ALONE(d)} && ${J(J(["u-cr"]))} === JSON.stringify(${outs(d)})`, 5_000);
     await size(1440);
-    await app.until(`${ALONE(d)} && !!${view(d)}.querySelector('.akv-col') && !${view(d)}.querySelector('.rq-exit')`, 5_000);
+    await app.until(`${ALONE(d)} && ${J(J(["u-cr", "akv-col"]))} === JSON.stringify(${outs(d)})`, 5_000);
     await size(1100);
-    await app.until(`!!${view(d)}.querySelector('.rq-exit')`, 5_000);
+    await app.until(`!${view(d)}.querySelector('.akv-col')`, 5_000);
     await blur(app);
     await press(app, "Escape");
     await app.until(ONLY_LIST, 5_000);
@@ -468,8 +472,9 @@ for (const at of [
       };
       step("Expand: alone, no list and no queue");
       await open(id);
-      const v = await app.run(`(() => { const v = ${view(id)}; return { controls: [...v.querySelectorAll('.akv-nav button, .akv-acts :is(a, button)')].filter((b) => b.getClientRects().length).map((b) => ${box("b")}), queue: !!v.querySelector('.rq-pos, .rq-track, .akv-sp, .akv-col'), over: document.documentElement.scrollWidth > innerWidth + 1, cap: getComputedStyle(v.querySelector('.akq[data-rq-opt-target] label.aop-o'), '::after').content }; })()`);
-      assert.deepEqual(await app.run(outs(id)), [at.phone ? "akv-bk" : "rq-exit"], "one way out");
+      const v = await app.run(`(() => { const v = ${view(id)}; return { controls: [...v.querySelectorAll('.u-cr-a, .akv-nav button, .akv-acts :is(a, button)')].filter((b) => b.getClientRects().length).map((b) => ${box("b")}), queue: !!v.querySelector('.rq-pos, .rq-track, .akv-sp, .akv-col'), over: document.documentElement.scrollWidth > innerWidth + 1, cap: getComputedStyle(v.querySelector('.akq[data-rq-opt-target] label.aop-o'), '::after').content }; })()`);
+      assert.deepEqual(await app.run(outs(id)), ["u-cr"], "one way out");
+      assert.equal(await aboveIn(app, barOf(id)), "Ship it", "the thread it was opened from");
       assert.deepEqual(await app.run(acts(id)), at.phone ? ["ask-src", "akv-sz", "akd-more"] : ["ask-src", "akv-sz", "cpi", "akd-more"]);
       assert.equal(await app.run(`!!${view(id)}.querySelector('.akv-m > .akv-acts')`), false, "no second line of actions");
       assert.deepEqual([v.queue, v.over], [false, false]);
@@ -481,16 +486,15 @@ for (const at of [
         assert.match(await app.run(keysSaid(id)), /Esc Exit$/, "the keys, though it is not the list's");
       }
 
-      const OUT = at.phone ? ".pgh > .akv-bk" : ".rq-exit";
-      step("the way out: the thread, and nothing left expanded");
-      await app.run(`${view(id)}.querySelector(${J(OUT)}).click()`);
+      step("up: the thread, and nothing left expanded");
+      await upFrom(app, barOf(id));
       await app.until(THREAD, 10_000);
       if (!at.phone) {
-        step("the sidebar folded: Back alone, no Exit beside it, and it ends the expanding too");
+        step("the sidebar folded: the same trail alone, and it ends the expanding too");
         await fold(app, true);
         await open(id);
-        assert.deepEqual(await app.run(outs(id)), ["akv-bk"]);
-        await app.run(`${view(id)}.querySelector('.akv-nav > .akv-bk').click()`);
+        assert.deepEqual(await app.run(outs(id)), ["u-cr"]);
+        await upFrom(app, barOf(id));
         await app.until(THREAD, 10_000);
         await fold(app, false);
         step("Escape, pressed twice at once: the thread, never a screen further back");
@@ -514,7 +518,7 @@ for (const at of [
       }
       await app.until(`${view(id)}?.dataset.state === 'answered'`, 15_000);
       assert.equal(await app.run(`document.querySelectorAll('.main.akv[data-ask]').length`), 1, "no other ask opened");
-      await app.run(`${view(id)}.querySelector(${J(OUT)}).click()`);
+      await upFrom(app, barOf(id));
       await app.until(THREAD, 10_000);
 
       step("snoozed: the thread");
@@ -697,7 +701,8 @@ test("an access request: Close and Expand beside the Inbox; expanded, Show besid
     await expand(app, id);
     await held();
     assert.deepEqual(await app.run(bar), { ...docked, says: "Allow once" }, "docked as well expanded");
-    assert.deepEqual(await app.run(`[...${view(id)}.querySelectorAll('.akv-nav button')].map((b) => b.getAttribute('aria-label'))`), ["Close", "Show beside Inbox"]);
+    assert.deepEqual(await app.run(outs(id)), ["u-cr", "akv-col"]);
+    assert.equal(await aboveIn(app, barOf(id)), "Inbox");
     await app.run(`${view(id)}.querySelector('.akv-col').click()`);
     await app.until(BESIDE(id), 5_000);
     await expand(app, id);
@@ -714,13 +719,13 @@ test("an access request: Close and Expand beside the Inbox; expanded, Show besid
       assert.equal(await app.run(`document.activeElement === ${v}.querySelector('.akv-exp')`), true, `and it stays there (${i})`);
     }
     await expand(app, id);
-    await app.run(`${view(id)}.querySelector('.akv-x').click()`);
+    await upFrom(app, barOf(id));
     await app.until(ONLY_LIST, 5_000);
     step("a narrower window, no room beside the list: Escape leaves for the list");
     await open();
     await expand(app, id);
     await app.send("Emulation.setDeviceMetricsOverride", { width: 1100, height: 900, deviceScaleFactor: 0, mobile: false });
-    await app.until(`innerWidth === 1100 && ${ALONE(id)} && !${view(id)}.querySelector('.akv-col, .akv-x')`, 5_000);
+    await app.until(`innerWidth === 1100 && ${ALONE(id)} && ${J(J(["u-cr"]))} === JSON.stringify(${outs(id)})`, 5_000);
     await blur(app);
     await press(app, "Escape");
     await app.until(ONLY_LIST, 5_000);
@@ -757,10 +762,11 @@ test("from Home's own Inbox: opened, expanded, put back, expanded again and clos
     await app.until(BESIDE(id), 5_000);
     await at(`#/inbox/home/${id}`, "put back");
     await listed("beside it again");
-    step("Expand again, and Close");
+    step("Expand again, and its trail's Inbox");
     await expand(app, id);
     await at(`#/inbox/home/${id}`, "expanded again");
-    await app.run(`${view(id)}.querySelector('.akv-x').click()`);
+    assert.equal(await aboveIn(app, barOf(id)), "Inbox");
+    await upFrom(app, barOf(id));
     await app.until(ONLY_LIST, 5_000);
     await at("#/inbox/home", "closed");
     await listed("Home's list as it was");

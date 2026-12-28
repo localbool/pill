@@ -105,7 +105,7 @@ for (const [frame, mode] of [["desktop", "ink"], ["desktop", "paper"], ["ipad", 
   x("form refused", async (app, k) => { await k.list(); await app.run(press("New routine", ".main")); await wait(500); await app.run(type("times", "soon")); await app.run(press("Make routine", ".rt-formpg")); await wait(500); });
   x("form edit check", async (app, k) => { await k.page("Invoice run check"); await k.need("Edit check", press("Edit check", ".rt-trouble")); await wait(500); });
   x("form edit paused", async (app, k) => { await k.page("Old metrics export"); await k.need("Edit", press("Edit", ".rt-pg")); });
-  x("form leave", async (app, k) => { await fill(app, k); await app.run(frame === "phone" ? `document.querySelector('.rt-formpg .u-bar-back')?.click()` : press("Cancel", ".rt-formpg")); await wait(500); });
+  x("form leave", async (app, k) => { await fill(app, k); await app.run(frame === "phone" ? `document.querySelector('.rt-formpg .u-cr-it[data-parent]>.u-cr-a')?.click()` : press("Cancel", ".rt-formpg")); await wait(500); });
   if (frame === "phone") x("run screen", async (app, k) => { await k.page("Invoice run check"); await app.run(`document.querySelector('.rt-led .u-row')?.click()`); await wait(500); });
 }
 

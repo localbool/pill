@@ -213,9 +213,8 @@ test("F3: a folder that reads again keeps its rows; no 'No machine is paired yet
   for (const head of ["Name", "Size", "Modified"]) assert.ok(files.includes(`sortBy("${head.toLowerCase()}")`), head);
 });
 
-test("F3: the path bar: the location button, then the crumbs under the mount, folded past four", () => {
-  assert.deepEqual(X.foldCrumbs([1, 2, 3, 4]), [1, 2, 3, 4]);
-  assert.deepEqual(X.foldCrumbs([1, 2, 3, 4, 5]), [1, null, 4, 5]);
+test("F3: the path bar: the location button, then the crumbs under the mount, on the kit's trail", () => {
+  assert.match(code(read("files/Files.tsx")), /<Crumbs trail=\{pathAbove\(\)\} leaf=\{path\(\)\.at\(-1\)\?\.name\} label="Path"/);
   assert.deepEqual(
     X.crumbsUnder("/Volumes/Backup/Film/2024", "/Volumes/Backup").map((c) => c.name),
     ["Film", "2024"],
@@ -377,10 +376,10 @@ test("F7: the reader keeps its 5,000 lines and says the limit in plain words", (
 
 test("F8: a screen reader pass: named controls and live regions across Files", () => {
   const files = code(read("files/Files.tsx"));
-  assert.match(files, /<nav class="fx-path" aria-label="Path">/);
+  assert.match(files, /<Crumbs [^>]*label="Path"/);
   assert.match(files, /aria-label="Files and folders"/);
-  assert.match(files, /const backLabel = \(\) => \(fileView\(\) \? "Back to Files" : phone\(\) \? `Back to \$\{backWhere\(\)\}` : `Back to \$\{folderName\(\)\}`\);/, "Back says where it goes");
-  assert.match(files, /backLabel=\{backLabel\(\)\}/, "the reader's bar says it");
+  assert.match(files, /trail=\{trail\}/, "the reader's bar holds its trail");
+  assert.match(files, /label: `Back to \$\{folderName\(\)\}`, run: leaveTrouble/, "out of a file that did not open: its folder, by name");
   assert.match(files, /<p class="sr" role="status" aria-live="polite">\s*\{slow\(\) && listing\(\)\?\.loading && !listing\(\)\?\.entries\.length \? `Reading \$\{folderName\(\)\}` : ""\}/, "a folder being read is said after 300ms, in a region already on the page");
   const goto = code(read("files/GoTo.tsx"));
   assert.match(goto, /<p class="sr" role="status" aria-live="polite">\s*\{said\(\)\}/, "results counted out loud");

@@ -1696,7 +1696,7 @@ test("on a phone under a finger: a row swiped right shows Pin and Unread; Unread
       await sleep(16);
     }
     await sleep(60);
-    const mid = await app.run(`(() => { const a = document.querySelector('.app.r27'); const p = a.querySelector(':scope > [data-swb-pane]'); const c = a.querySelector(':scope > .col'); return { head: a.querySelectorAll(':scope > .sh > .sh-back').length, active: a.dataset.swbActive ?? null, peek: a.dataset.swbPeek ?? null, x: p && new DOMMatrix(getComputedStyle(p).transform).m41, own: a.getAttribute('style'), transform: p && getComputedStyle(p).transform, col: c && getComputedStyle(c).display, top: c && c.scrollTop, mark: !!document.querySelector('.u-swb:not([data-out])'), z: p && getComputedStyle(p).zIndex, scrim: !!a.querySelector(':scope > .u-swb-scrim') }; })()`);
+    const mid = await app.run(`(() => { const a = document.querySelector('.app.r27'); const p = a.querySelector(':scope > [data-swb-pane]'); const c = a.querySelector(':scope > .col'); return { head: a.querySelectorAll(':scope > .sh [aria-label^=Back]').length, active: a.dataset.swbActive ?? null, peek: a.dataset.swbPeek ?? null, x: p && new DOMMatrix(getComputedStyle(p).transform).m41, own: a.getAttribute('style'), transform: p && getComputedStyle(p).transform, col: c && getComputedStyle(c).display, top: c && c.scrollTop, mark: !!document.querySelector('.u-swb:not([data-out])'), z: p && getComputedStyle(p).zIndex, scrim: !!a.querySelector(':scope > .u-swb-scrim') }; })()`);
     assert.equal(mid.active, "drag", J(mid));
     assert.equal(mid.peek, "side", `Back goes to the list: it peeks (${J(mid)})`);
     assert.ok(Math.abs(mid.top - scrolled) <= 1, `the list peeks where it was scrolled, not at its top: ${J({ scrolled, mid })}`);
@@ -1714,7 +1714,7 @@ test("on a phone under a finger: a row swiped right shows Pin and Unread; Unread
     // Opened (and gone back from): read, and the unread mark let go.
     assert.notEqual(await app.run(`JSON.parse(localStorage.getItem('pill.seen.threads')).at[${J(tid)}]?.unread ?? false`), true);
     // The phone's list, a root: no Back left of the lockup (#53300), and nothing behind it, though Home was open before (#62368).
-    assert.deepEqual(await app.run(`({ back: document.querySelectorAll('.app.r27 > .sh > .sh-back').length, behind: __pillRoute.canGoBackHistory() })`), { back: 0, behind: false });
+    assert.deepEqual(await app.run(`({ back: document.querySelectorAll('.app.r27 > .sh [aria-label^=Back]').length, behind: __pillRoute.canGoBackHistory() })`), { back: 0, behind: false });
 
     // Thread A, then thread B: a swipe back never shows the list under it (Back goes to thread A, not the list): the
     // pane stays, the edge's pill says "‹ <thread A>", and let go, thread A at once.

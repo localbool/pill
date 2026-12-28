@@ -148,6 +148,25 @@ test("Appearance: the builder, a theme as a file, and the search", { timeout: 30
       assert.equal(await app.run(`${ground(".ap-build-pv .ap-pv-me")}`), "rgb(59, 66, 80)");
       assert.deepEqual([await app.run("window.__sent.length"), kept(app).custom_themes], [0, undefined]);
       assert.equal(await app.run(`document.querySelector('.u-bar .u-chip')?.textContent`), "Draft");
+      // In a narrow column (an iPad held upright) it is drawn while it fits beside the whole name, at every text size; a
+      // longer name has the row to itself, and the chip is read out alone.
+      const named = (name) => app.run(`(() => { const i = document.querySelector("input[aria-labelledby='ap-name-n']"); i.value = ${J(name)}; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+      const LONG = "A calm harbour at dusk, seen from the old quay";
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 834, height: 1194, deviceScaleFactor: 0, mobile: false });
+      await app.until(`document.querySelector('.us-page > .u-bar').dataset.trailRoom === 'one'`, 5_000);
+      for (const fontScale of [85, 100, 125])
+        for (const name of ["Nord copy", LONG]) {
+          await app.run(`(__pillAppearance.changeDevice({ fontScale: ${fontScale} }), true)`);
+          await named(name);
+          await app.until(`${title} === ${J(name)}`, 3_000);
+          await wait(200);
+          const at = await app.run(`(() => { const R = (s) => document.querySelector('.us-page > .u-bar ' + s).getBoundingClientRect(); const w = R('.u-bar-who'), t = R('.u-bar-t'), c = R('.u-chip'), n = document.querySelector('.us-page .u-bar-t'); return { whole: n.scrollWidth <= n.clientWidth, drawn: c.top >= w.top - 0.6 && c.bottom <= w.bottom + 0.6 && c.right <= w.right + 0.6, hidden: c.top >= w.bottom, gap: Math.round(c.left - t.right), row: Math.round(w.width - t.width), inside: t.top >= w.top - 0.6 && t.bottom <= w.bottom + 0.6 }; })()`);
+          if (name === LONG) assert.deepEqual([at.hidden, at.row, at.inside], [true, 0, true], `${fontScale}%, a long name: ${J(at)}`);
+          else assert.deepEqual([at.whole, at.drawn, at.gap, at.inside], [true, true, 8, true], `${fontScale}%, a short name: ${J(at)}`);
+        }
+      await app.run(`(__pillAppearance.changeDevice({ fontScale: 100 }), true)`);
+      await named("Nord copy");
+      await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false });
       // Left and come back to: nothing lost.
       await open(app);
       await open(app, "/builder");

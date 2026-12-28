@@ -10,10 +10,11 @@ import { inboxBeside, inboxWide } from "../shell/inboxSplit";
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { canGoBackHistory, go, goBack, phone, place, previousPlace } from "../route";
-import { backLabelFor, liveNames, placeLabel } from "../shell/backLabel";
+import { go, goBack, hashOf, phone, place } from "../route";
 import { useCrumbName } from "../shell/crumbNames";
-import { wideDetailBack } from "../shell/wideBack";
+import { climb, type Crumb } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { trailThread } from "../shell/useTrail";
 import { Words } from "../md/Words";
 import { send } from "../sync";
 import { asksMember, useModel } from "../model";
@@ -88,7 +89,7 @@ import { SnoozeMenu, snoozedUntil } from "../shell/settle";
 import { arriveFrom, handOff, handingOver } from "../kit/handoff";
 import { byHand } from "./byHand";
 import { leftAsk } from "./cleared";
-import { backToList, openAsk } from "./openAsk";
+import { backToList, listPlace, openAsk } from "./openAsk";
 import { inboxPlace, inboxScopeOf, matchesInboxScope } from "./inboxScope";
 import { clickStart, groupsOf, moved, nextAfter, openedFromList, pressCounts, pressTime, queueIds, rememberQueue, showToast, toastText } from "./focusQueue";
 import { aboutAsk } from "./askToast";
@@ -508,6 +509,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     const s = untrack(place).screen;
     return s.kind === "needs" && s.ask === props.id;
   };
+  /** Where Escape goes from the expanded ask: the list for one opened from it, else the screen it was opened from. */
   const back = () => (queued() ? backToList() : goBack(needs()));
   /** After Expand or its way back took the button pressed with it: the focus on `sel`, else the title, never lost. */
   // The last press has it: one still waiting for its frame is dropped, and so is the title's own wait as the ask opened.
@@ -539,12 +541,13 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     if (besideAgain()) return showBeside();
     if (onThisAsk()) back();
   };
-  /** Where Back lands: the list for an ask opened from it, else the screen it was opened from, else its Inbox. */
-  const backTo = () => (queued() ? needs() : (previousPlace() ?? needs()));
-  /** The words beside Back on a desktop: the place it lands, as the sidebar names it ("Inbox", a thread's title). */
-  const backLabel = () => placeLabel(backTo(), liveNames);
-  /** Back's name for a screen reader and its tooltip: "Back to Inbox". */
-  const backName = () => backLabelFor(backTo(), liveNames);
+  /** A crumb pressed. The Inbox an ask was opened from is gone back to as the ask's own ways out do (its row takes the keyboard). */
+  const goUp = (c: Crumb) => {
+    if (queued() && c.to && hashOf(c.to) === hashOf(listPlace())) return backToList();
+    climb(c);
+  };
+  /** The thread that raised it stands right above it: the line under the title need not say it again. */
+  const underThread = createMemo(() => !!threadId() && trailThread() === threadId());
 
   onSettled(() => {
     // A modal over this view (an HtmlView full screen, a sheet, a dialog) has the keys: J, K, A and Escape are its,
@@ -1592,10 +1595,10 @@ function AskOfRecord(props: { id: string }): JSX.Element {
       />
     </Show>
   );
-  /** Expanded on its own: the way out, in the same place. */
+  /** Expanded from beside the list, with room for both: the way back beside it, in the same place. The trail is the way out. */
   const singleBar = () => (
-    <Show when={singleExpanded()}>
-      <SingleAskFocusBar beside={besideAgain()} onBeside={showBeside} onExit={leaveExpanded} />
+    <Show when={besideAgain()}>
+      <SingleAskFocusBar onBeside={showBeside} />
     </Show>
   );
   /**
@@ -2035,18 +2038,6 @@ function AskOfRecord(props: { id: string }): JSX.Element {
     </Show>
   );
 
-  /** Back in a narrow window's title row, and on a wide one's strip. */
-  const backIcon = () => (
-    <button type="button" class="ib akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-      <Ic i="i-back" />
-    </button>
-  );
-  const backWords = () => (
-    <button type="button" class="lk akv-bk" aria-label={backName()} title={backName()} onClick={back}>
-      <Ic i="i-back" class="ic s" />
-      <span class="akv-bkw">{backLabel()}</span>
-    </button>
-  );
   /** Words of the ask, or of a page it brings, cited in its thread's next message (`target`). */
   const cite = (excerpt: string, comment: string) => {
     const to = target();
@@ -2057,89 +2048,59 @@ function AskOfRecord(props: { id: string }): JSX.Element {
 
   return (
     <div ref={(el: HTMLDivElement) => (rootEl = el)} class="main nar akv" data-ask={props.id} data-state={state() || undefined} data-review-queue={rqOn() ? "" : undefined} data-single-expand={singleExpanded() ? "" : undefined} aria-busy={got.loading() ? "true" : undefined}>
-      {/* A pop-out window (Wave N3) is this ask alone under its own bar: no stepper through the Inbox, no queue, and no
-          Back but to the screen it was opened from there (its thread's window, Read it all). Its sync's words stay;
-          narrow, its title stays too. */}
-      <Show
-        when={!isPopoutWindow()}
-        fallback={
-          <Show
-            when={phone()}
-            fallback={
-              <Show when={canGoBackHistory()} fallback={<SyncChromeStatus />}>
-                <nav class="akv-nav" aria-label={t("asks.w.back")}>
-                  {backWords()}
-                  <SyncChromeStatus />
-                </nav>
-              </Show>
-            }
-          >
-            <header class="pgh">
-              <Show when={canGoBackHistory()}>{backIcon()}</Show>
-              <h1 class="tt who one akv-t" id={ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
-                <bdi>{headed()}</bdi>
-              </h1>
-              <SyncChromeStatus />
-              <Show when={ask()}>{actions()}</Show>
-            </header>
-          </Show>
-        }
-      >
+      {/* A pop-out window (Wave N3) is this ask alone under its own bar: no stepper through the Inbox, no queue. Its
+          sync's words stay; narrow, its title stays too. Its trail starts at the screen it was opened on. */}
       <Show
         when={phone()}
         fallback={
-          <nav class="akv-nav" aria-label={t("asks.w.back")}>
-            {/* Beside the Inbox's list there is nothing to go back to: it closes. */}
+          <div class="akv-nav" data-trail-host data-steps={queued() && (rqOn() || pos() >= 0) && !singleExpanded() && !isPopoutWindow() ? "" : undefined}>
+            {/* Beside the Inbox's list there is nothing to go up to: it closes. */}
             <Show
-              when={!inboxBeside() && !besideAgain()}
+              when={!inboxBeside()}
               fallback={
                 <>
                   <button type="button" class="ib akv-x" aria-label={t("asks.w.close")} title={t("asks.w.close")} onClick={() => backToList()}>
                     <Ic i="i-x" />
                   </button>
-                  <Show when={!singleExpanded()}>
-                    <button type="button" class="ib akv-exp" aria-label={t("asks.expand")} title={t("asks.expand")} onClick={expand}>
-                      <Ic i="i-full" class="ic s" />
-                    </button>
-                  </Show>
+                  <button type="button" class="ib akv-exp" aria-label={t("asks.expand")} title={t("asks.expand")} onClick={expand}>
+                    <Ic i="i-full" class="ic s" />
+                  </button>
                 </>
               }
             >
-              {/* Beside the sidebar's own Back (`.sh-back`) a second one is the same button twice: drawn only with the
-                  sidebar folded away or nothing of this session behind the ask (#38479). */}
-              <Show when={wideDetailBack()}>
-                {backWords()}
+              <ScreenTrail shape="stacked" onGo={goUp} />
+            </Show>
+            {/* Beside the trail, never at the row's end: a toast stands top right over that end for as long as answers come. */}
+            <Show when={!isPopoutWindow()}>
+              <Show when={!singleExpanded()} fallback={singleBar()}>
+                {stepper()}
               </Show>
+              {queueBar()}
             </Show>
-            {/* Beside Back, never at the row's end: a toast stands top right over that end for as long as answers come.
-                Expanded with a Back drawn, that is the way out: never Exit beside it. */}
-            <Show when={!singleExpanded()} fallback={<Show when={besideAgain() || !wideDetailBack()}>{singleBar()}</Show>}>
-              {stepper()}
-            </Show>
-            {queueBar()}
             <SyncChromeStatus />
-            <span class="akv-end">
-              {/* Expanded, its keys stand where J, K and A do beside the list: the title never moves. */}
-              <Show when={!singleExpanded()} fallback={<ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={!!snoozeThread()} single beside={besideAgain()} />}>
-                {keys()}
-              </Show>
-            </span>
-          </nav>
+            <Show when={!isPopoutWindow()}>
+              <span class="akv-end">
+                {/* Expanded, its keys stand where J, K and A do beside the list: the title never moves. */}
+                <Show when={!singleExpanded()} fallback={<ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={!!snoozeThread()} single beside={besideAgain()} />}>
+                  {keys()}
+                </Show>
+              </span>
+            </Show>
+          </div>
         }
       >
-        <header class="pgh">
-          {backIcon()}
-          <h1 class="tt who one akv-t" id={phone() && ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
+        <header class="pgh u-trail-h">
+          <ScreenTrail shape="stacked" onGo={goUp} />
+          <h1 class="tt who one akv-t u-trail-who" id={phone() && ask() ? hid : undefined} tabindex="-1" title={headed()} data-whole={whole() ? "" : undefined} onClick={() => setWhole((w) => !w)}>
             <bdi>{headed()}</bdi>
           </h1>
           <SyncChromeStatus />
           {/* The review queue's bar takes the row's end while it runs; what else is done with the ask goes to the line under
-              it. Expanded, the row is as ever: Back is the way out. */}
-          <Show when={rqOn()} fallback={<Show when={ask()}>{actions()}</Show>}>
+              it. Expanded, the row is as ever: the trail is the way out. */}
+          <Show when={rqOn() && !isPopoutWindow()} fallback={<Show when={ask()}>{actions()}</Show>}>
             {queueBar()}
           </Show>
         </header>
-      </Show>
       </Show>
       <Show when={rqOn() && !phone() && !isPopoutWindow()}>
         <ReviewQueueKeys root={() => rootEl} answerable={answerable()} snoozable={open() && !!threadId()} />
@@ -2163,7 +2124,7 @@ function AskOfRecord(props: { id: string }): JSX.Element {
                     {badge()}
                     {/* The record's own asks: a quiet word for what it is about. */}
                     <Show when={categoryOf(a())}>{(c) => <span class="ntc">{c()}</span>}</Show>
-                    <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} class="q akv-from" tag={<ProjectTag project={project()} />} />
+                    <AskOrigin ask={a()} thread={src.thread()} role={src.role()} item={src.item()} inThread={underThread()} class="q akv-from" tag={<ProjectTag project={project()} />} />
                     {/* A phone keeps the stepper here, its title's row being the actions' (and theirs while the queue runs).
                         Expanded, neither. */}
                     <Show when={phone()}>

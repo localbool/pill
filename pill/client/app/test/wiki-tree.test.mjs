@@ -106,23 +106,6 @@ test("folder overview: its index page when live, never an archived one", () => {
   assert.equal(W.folderIndex(PAGES, ""), null);
 });
 
-test("trail: each sub-wiki above, named as the tree names it; a sub-wiki's own name is not in it (U6-W2, crumbs retired)", () => {
-  assert.deepEqual(W.trailOf("app.example/spec/hosting").head, [
-    { name: "app.example", folder: "app.example" },
-    { name: "Spec", folder: "app.example/spec" },
-  ]);
-  assert.deepEqual(
-    W.trailOf("release-notes/v1.2/summary").head.map((c) => c.name),
-    ["Release notes", "v1.2"],
-    "a plain name as the tree says it, a dotted one as written",
-  );
-  assert.deepEqual(W.trailOf("rules").head, []);
-  assert.deepEqual(W.trailOf("app.example/spec").head, [{ name: "app.example", folder: "app.example" }]);
-  const deep = W.trailOf(DEEP);
-  assert.equal(deep.head.length + deep.folded.length + deep.tail.length, 5);
-  assert.deepEqual(W.trailOf("a.b/c.d/e.f").head.map((c) => c.folder), ["a.b", "a.b/c.d"]);
-});
-
 // ------------------------------------------------------------------ folders kept closed
 
 /** A store as a browser's: kept strings, and one that throws as private browsing or a full store does. */

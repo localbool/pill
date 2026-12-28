@@ -299,7 +299,7 @@ for (const [width, height] of [
         assert.ok(order.from && order.above && order.text.includes(SHORT), J(order));
         assert.equal(await app.run(`document.querySelectorAll('.rpg, .sheet').length`), 0, "no pane and no sheet over the thread");
         // The ask's own Back (a phone's), else the sidebar's one Back, beside which it draws none (#38479).
-        await app.run(`(${pane}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+        await app.run(`((x) => (x ? x.click() : __pillRoute.back()))(${pane}.querySelector('.akv-x'))`);
         await app.until(`location.hash === ${J(at)} && !document.querySelector('.main.akv')`, 15_000);
 
         step(`${tag} Needs you: the note has the focus, A, D and Escape are typed in it, and Approve sends it`);

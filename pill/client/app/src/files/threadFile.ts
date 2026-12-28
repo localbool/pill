@@ -476,7 +476,6 @@ export function showFile(target: DeliverableTarget, to: PictureNotesTo, name: st
     target,
     noteSink: sink,
     context: ask ? "ask" : (opts.context ?? "thread"),
-    backLabel: ask ? "Back to the ask" : "Back",
     ...(opts.title ? { title: opts.title } : {}),
     ...(opts.mime ? { mime: opts.mime } : {}),
     ...(opts.onClosed ? { onClosed: opts.onClosed } : {}),

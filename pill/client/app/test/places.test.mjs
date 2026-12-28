@@ -890,7 +890,7 @@ test("Places: the hub and its page, node and hub confirmations, Add node's token
     step("Back from the machine's page, after its rows were set and their sheets opened, is Places itself");
     assert.equal(await app.run(`location.hash`), `#/settings/places/${studio.id}`);
     // The page's own Back, else (a desktop, the sidebar beside it) the sidebar's (#38479).
-    await app.run(`(document.querySelector('.us-page .u-bar-back') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+    await app.run(`document.querySelector('.us-page > .u-bar .u-cr-it[data-parent]>.u-cr-a').click()`);
     await titled(app, "Places");
     assert.equal(await app.run(`location.hash`), "#/settings/places");
 

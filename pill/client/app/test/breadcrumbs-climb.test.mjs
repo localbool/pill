@@ -648,6 +648,77 @@ test("a crumb pressed on a file in place: its close steps once, the file closed,
   assert.equal(here(), "#/inbox/k");
 });
 
+test("crumbs pressed while a file's close steps run: one set of steps, one close, one climb, to the first pressed", async () => {
+  const { R, B, S } = await app("#/", { late: true });
+  open(R, thr("a"), thr("c"), ask("k"));
+  await settle();
+  const trail = B.trailThrough(S.shownPlace(), S.shownUnder(), B.liveRows, "shots.pdf");
+  let answer;
+  let asked = 0;
+  let closed = 0;
+  const file = { check: () => () => (asked++, new Promise((r) => (answer = r))), close: () => closed++, self: ask("k") };
+  const pressed = [B.leaveInPlace(trail[1], file), B.leaveInPlace(trail[1], file), B.leaveInPlace(trail[2], file)];
+  await settle();
+  assert.deepEqual([asked, closed, here()], [1, 0, "#/inbox/k"], "asked once");
+  answer(false);
+  await Promise.all(pressed);
+  await settle();
+  assert.deepEqual([asked, closed, here()], [1, 0, "#/inbox/k"], "a no changes nothing");
+  // Let go once answered: the next press asks again, and a second beside it is dropped.
+  const again = [B.leaveInPlace(trail[1], file), B.leaveInPlace(trail[3], file)];
+  await settle();
+  answer(true);
+  await Promise.all(again);
+  await settle();
+  assert.deepEqual([asked, closed, here()], [2, 1, R.hashOf(thr("a"))]);
+  // A step that fails lets go too.
+  open(R, ask("k"));
+  await settle();
+  await B.leaveInPlace(trail[1], { ...file, check: () => () => Promise.reject(new Error("offline")) });
+  await B.leaveInPlace(trail[1], { ...file, check: () => null });
+  await settle();
+  assert.deepEqual([closed, here()], [2, R.hashOf(thr("a"))]);
+});
+
+test("Escape, or the crumb of the screen under the file, while an earlier crumb's close steps run: the last word is to stay", async () => {
+  const { R, B, S } = await app("#/", { late: true });
+  open(R, thr("a"), thr("c"), ask("k"));
+  await settle();
+  const trail = B.trailThrough(S.shownPlace(), S.shownUnder(), B.liveRows, "shots.pdf");
+  let answer;
+  let closed = 0;
+  // One set of steps however many ask, as the surface's own (`oneAtATime`).
+  let steps = null;
+  const file = { check: () => () => (steps ??= new Promise((r) => (answer = (v) => ((steps = null), r(v))))), close: () => closed++, self: ask("k") };
+  const up = B.leaveInPlace(trail[1], file);
+  await settle();
+  B.stayOver(ask("k"));
+  answer(true);
+  await up;
+  await settle();
+  assert.deepEqual([closed, here()], [0, "#/inbox/k"], "saved, and still on the ask: its own way out closes the file");
+  // Stayed, then a crumb pressed again before the steps end: that press goes, the one before it still does not.
+  const first = B.leaveInPlace(trail[1], file);
+  await settle();
+  B.stayOver(ask("k"));
+  const second = B.leaveInPlace(trail[2], file);
+  await settle();
+  answer(true);
+  await Promise.all([first, second]);
+  await settle();
+  assert.deepEqual([closed, here()], [1, R.hashOf(trail[2].to)]);
+  // Nothing pending: nothing to call off, and the next press goes.
+  open(R, ask("k"));
+  await settle();
+  B.stayOver(ask("k"));
+  await B.leaveInPlace(trail[1], { ...file, check: () => null });
+  await settle();
+  assert.deepEqual([closed, here()], [2, R.hashOf(thr("a"))]);
+  for (const path of ["asks/AskPin.tsx", "asks/NoticeView.tsx"]) assert.match(source(path), /const escape = async \(\) => \{\s*stayOver\(shownScreenOf\(\)\);/, path);
+  assert.match(source("deliverables/DeliverableOverlay.tsx"), /const leave = async \(done: boolean\) => \{\s*stayOver\(shownScreenOf\(\)\);/);
+  assert.match(source("thread/Thread.tsx"), /const collapse = async \(\) => \{\s*stayOver\(shownScreenOf\(\)\);/);
+});
+
 test("the three hosts of a file open in place hold their screen by its own close steps and save state, for as long as they live", () => {
   const hosts = {
     "asks/AskPin.tsx": 'open: () => props.open !== "panel"',

@@ -672,12 +672,11 @@ test("Files: the reader's save state and close steps guard every way out, Start 
 
 // ------------------------------------------------------------------ 4. DeliverablePage: every Back asks the surface first
 
-// Review 1 (#40091) of wave #38479: with a Deliverable Expanded (`DeliverablePage`) and the sidebar peeked out, the
-// sidebar's Back (`.sh-back`, `goBack()`), Cmd+[ (`navKeys`, the app's `back`) and the browser's own Back must leave the
-// page as `.dlv-back` does: the shared surface's one leave guard (`surfaceLeaves`) runs its close steps (an Office
+// Review 1 (#40091) of wave #38479: with a Deliverable Expanded (`DeliverablePage`), the route's own Back (`goBack()`: a
+// swipe, Android's), Cmd+[ (`navKeys`, the app's `back`) and the browser's own Back must leave the page as a crumb does: the shared surface's one leave guard (`surfaceLeaves`) runs its close steps (an Office
 // editor's unsaved edits saved first, R-5) before anything moves, and a no keeps the file where it is.
 
-test("DeliverablePage over unsaved edits: the sidebar's Back, Cmd+[ and the browser's Back each run the close steps first", async () => {
+test("DeliverablePage over unsaved edits: the route's Back, Cmd+[ and the browser's Back each run the close steps first", async () => {
   for (const k of Object.keys(listeners)) delete listeners[k];
   phoneWide = false;
   asyncGo = false;
@@ -709,12 +708,12 @@ test("DeliverablePage over unsaved edits: the sidebar's Back, Cmd+[ and the brow
     assert.equal(R.canGoBackHistory(), true, `${how}: the stack is as it was`);
   };
 
-  // The sidebar's Back (`Sidebar.tsx`'s `.sh-back`): `goBack()`, no fallback.
-  assert.equal(R.goBack(), true, "the sidebar's Back is handled");
+  // The route's own (a swipe, Android's): `goBack()`, no fallback.
+  assert.equal(R.goBack(), true, "the route's Back is handled");
   await settle();
-  assert.deepEqual(asked, [[R.hashOf(D), R.hashOf(T)]], "the sidebar's Back asked the close steps, for the thread behind");
+  assert.deepEqual(asked, [[R.hashOf(D), R.hashOf(T)]], "it asked the close steps, for the thread behind");
   assert.deepEqual(entries, [], "held: no step taken");
-  kept("the sidebar's Back");
+  kept("the route's Back");
 
   // Cmd+[, as the app installs the keys (`App.tsx`): over the route's own Back.
   const on = {};
@@ -1657,6 +1656,37 @@ test("#57752 m1: an app move refused once the way back is given up keeps the fil
   }
 });
 
+test("#75019: a refused Back the browser never undoes: the screen shown keeps what it was opened under, and so does what it opens", async () => {
+  const N = thread("new");
+  for (const [what, to] of [["the screen shown pressed", null], ["another opened from it", N]]) for (const [how, no] of NOES) {
+    const R = await routeAt("#/");
+    const opened = [];
+    R.registerStructure({
+      above: (_p, under) => (under ? [under.at] : []),
+      under: (_to, { from, under }) => (opened.push([from, under]), { at: from }),
+    });
+    await clocked("order", 1, async (clock) => {
+      const said = `${what}, ${how}`;
+      const { D } = await fileAmong(R, clock, ["s", "t"], ["x"]);
+      assert.deepEqual(R.currentUnder(), { at: thread("t") });
+      const off = R.beforeLeave(no);
+      history.back();
+      clock.lost = Infinity;
+      await clock.run();
+      clock.lost = 0;
+      off();
+      assert.deepEqual([R.place(), location.hash], [D, R.hashOf(thread("t"))], `${said}: the file up, the browser on the thread behind it`);
+      assert.deepEqual(R.currentUnder(), { at: thread("t") }, `${said}: never what the thread was opened under`);
+      opened.length = 0;
+      R.go(to ?? D);
+      await clock.run();
+      assert.deepEqual([R.place(), location.hash], [to ?? D, R.hashOf(to ?? D)], said);
+      assert.deepEqual(R.currentUnder(), { at: to ? D : thread("t") }, said);
+      assert.deepEqual(opened, to ? [[D, { at: thread("t") }]] : [], `${said}: opened from the file, under what it was`);
+    });
+  }
+});
+
 test("#57752 m1: Compare queued on a way back that is given up writes over no other entry", async () => {
   const compare = P("prj_1", { kind: "deliverable", id: "del_a", view: "compare" });
   const R = await routeAt("#/");
@@ -1793,9 +1823,7 @@ test("#57752: any run of the browser's traversals and the app's own moves, steps
 
 test("DeliverablePage's Backs, read as source: every one goes through the route's guarded moves, none around them", () => {
   const sidebar = strip(source("shell/Sidebar.tsx"));
-  const shBack = sidebar.split("\n").find((l) => l.includes('class="ib tn sh-back"')) ?? "";
-  assert.match(shBack, /onClick=\{\(\) => void goBack\(\)\}/, "the sidebar's Back is the route's goBack");
-  assert.match(sidebar, /import \{[^}]*\bgoBack\b[^}]*\} from "\.\.\/route";/);
+  assert.doesNotMatch(sidebar, /sh-back|\bgoBack\(/, "the sidebar has no Back");
   const page = strip(source("deliverables/DeliverablePage.tsx"));
   assert.match(page, /const stepBack = \(\) => void goBack\(up\(\)\);/, "the page's own Back is the route's goBack");
   // Shown as a move into the panel, or into the file's card (Wave N9e), or not at all: each is that same goBack, and the
@@ -1803,12 +1831,12 @@ test("DeliverablePage's Backs, read as source: every one goes through the route'
   assert.match(page, /morph\(from as FilePlace, "panel", stepBack, [^\n]*\);\s*else if \(!\([^\n]*pull\?\.land\(\)\)\) stepBack\(\);/, "every way Back is shown ends in it");
   assert.match(page, /steps: async \(\) => !check \|\| \(await check\(\)\),\s*leave: async \(carried\) => \{[\s\S]{0,900}?stepBack\(\);[\s\S]{0,260}?return left \|\| stepInFlight\(\);/, "a file pulled away: its close steps, then that Back");
   assert.deepEqual([...page.matchAll(/\bgoBack\([^\n;]*/g)].map((m) => m[0]), ["goBack(up())"], "and nothing else steps back");
-  assert.match(page, /onClose=\{pop \? undefined : back\}/, "`.dlv-back` runs the close steps (requestClose), then that Back");
+  assert.match(page, /onClose=\{pop \? undefined : back\}/, "a close runs the close steps (requestClose), then that Back");
+  // A crumb asks the close steps itself, then steps back to what is behind or climbs past it.
+  assert.match(page, /const goUp = async \(c: Crumb\) => \{\s*if \(check && !\(await check\(\)\)\) return;[\s\S]{0,160}?return back\(\);\s*climb\(c\);\s*\};/, "a crumb asks the close steps first");
+  assert.match(page, /<ScreenTrail room=\{room\(\)\} onGo=\{\(c\) => void goUp\(c\)\} \/>/);
   const surface = strip(source("deliverables/DeliverableSurface.tsx"));
-  const dlvBack = surface.split("\n").find((l) => l.includes('class="dlv-icon-btn dlv-back"')) ?? "";
-  assert.match(dlvBack, /onClick=\{goBack\}/);
-  assert.match(surface, /const goBack = \(\) => \(props\.onBack \? props\.onBack\(\) : void requestClose\(\)\);/, "`.dlv-back` asks the close steps itself first");
-  assert.doesNotMatch(page, /onBack=/, "this page's Back leaves it: never the way back that closes nothing (#59658)");
+  assert.doesNotMatch(surface, /dlv-back|onBack/, "the surface has no Back of its own: its host's trail is the way up");
   // Nothing steps the browser's history, writes an entry or sets the address on its own, past the guards.
   for (const [name, s] of [["Sidebar.tsx", sidebar], ["DeliverablePage.tsx", page], ["DeliverableSurface.tsx", surface], ["sharedSurface.tsx", strip(source("deliverables/sharedSurface.tsx"))]]) {
     assert.ok(!/\bhistory\.(back|go|forward)\(/.test(s), `${name} never steps the history past the guards`);

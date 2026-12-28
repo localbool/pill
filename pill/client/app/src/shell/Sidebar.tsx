@@ -12,8 +12,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { useModel } from "../model";
 import { useWaiting } from "../assistant/data";
 import { AssistantAvatar } from "../assistant/AssistantAvatar";
-import { type GoOpts, type Place, OTHER_OUTCOME, canGoBackHistory, discussBrief, drawer, go as goTo, goBack, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, previousPlace, settingsAt } from "../route";
-import { backLabelFor, liveNames } from "./backLabel";
+import { type GoOpts, type Place, OTHER_OUTCOME, discussBrief, drawer, go as goTo, isOtherOutcome, openChat, openThread as openThreadAt, phone, place, settingsAt } from "../route";
 import { armedDragProps, clearOwnDrag, dropProps, onAction, pointerDragEndedAt, pointerDragging, pointerRefDrag, putRef, readRef, refDropTarget } from "../attach/drag";
 import type { PointerReorder } from "../attach/drag";
 import type { PendingRef } from "../attach/format";
@@ -124,59 +123,13 @@ export function useInbox(): () => InboxCounts {
   return createMemo(() => inboxCounts(m.asks(), m.askThreads(), m.projectOf, integrations.requests() as unknown as Row[]));
 }
 
-/** The keyboard's Back, as the sidebar's Back says it: Cmd+[ on a Mac or an iPad, Alt+Left elsewhere. */
-const APPLE = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-const BACK_KEY = APPLE ? "\u2318[" : "Alt+\u2190";
-
-/**
- * Back through this session's screens, taken out when there is nowhere left to go back to (most often by its own
- * press). A focus it held then goes to `focusTo` (Search beside it), never dropped to the page, so a keyboard or a screen
- * reader keeps its place in the header. Checked once the button is out of the page: some browsers blur a removed
- * button, others only drop its focus, and the owner may be let go before or after the button leaves.
- */
-function SidebarBack(props: { focusTo: () => HTMLElement | undefined }): JSX.Element {
-  let el: HTMLButtonElement | undefined;
-  let held = false;
-  // Three frames on: a screen that puts the focus on what it went back to (the Assistant's row, two frames on) goes first.
-  const handOff = () => {
-    let frames = 3;
-    const look = (): void => {
-      if (--frames > 0) return void requestAnimationFrame(look);
-      const at = document.activeElement;
-      if (el && !el.isConnected && (!at || at === document.body)) props.focusTo()?.focus();
-    };
-    requestAnimationFrame(look);
-  };
-  onCleanup(() => {
-    if (held) handOff();
-  });
-  const to = () => previousPlace();
-  return (
-    <button ref={el} type="button" class="ib tn sh-back" aria-label={backLabelFor(to(), liveNames)} title={`${backLabelFor(to(), liveNames)} (${BACK_KEY})`} onFocus={() => (held = true)} onBlur={() => ((held = false), handOff())} onClick={() => void goBack()}>
-      <Ic i="i-back" />
-    </button>
-  );
-}
-
 export function Header(): JSX.Element {
-  let search: HTMLButtonElement | undefined;
-  let home: HTMLAnchorElement | undefined;
-  // Where a focus the Back held goes once it is out: Search beside it, or where the phone's dock hides Search
-  // (`.phn.dock>.sh>.tn`), the lockup, the next thing drawn in the head.
-  const focusTo = () => (search && search.getClientRects().length > 0 ? search : home);
-  // The header says whether it holds Back (`data-sh-back`) for the lockup's width steps (sidebar-ux.css): a
-  // `:has(>.sh-back)` left of the lockup's `svg` re-ran for every node a streaming reply appended (css-has-perf.test.mjs).
   return (
-    <header class="sh" data-sh-back={!phone() && canGoBackHistory() ? "" : undefined}>
-      <a ref={home} class="wmk" href="#/" aria-label={t("common.home")} data-tips="off" innerHTML={LOCKUP} onClick={(e) => (e.preventDefault(), go({ project: null, screen: { kind: "none" } }))} />
+    <header class="sh">
+      <a class="wmk" href="#/" aria-label={t("common.home")} data-tips="off" innerHTML={LOCKUP} onClick={(e) => (e.preventDefault(), go({ project: null, screen: { kind: "none" } }))} />
       {/* The phone's drawer says the sync across from the lockup; offline, a row of its own under it (#19262). */}
       <SyncChromeStatus at="side" />
-      {/* Back through this session's screens, on a desktop and an iPad: drawn only with somewhere to go, and saying where.
-          Forward is the keyboard's and the browser's. Never on a phone (#53300): its list is a root (`route.ts`). */}
-      <Show when={!phone() && canGoBackHistory()}>
-        <SidebarBack focusTo={focusTo} />
-      </Show>
-      <button ref={search} type="button" class="ib tn" aria-label={t("common.search")} data-tip={t("common.search")} data-tip-keys={searchKeys()} aria-haspopup="dialog" onClick={() => setSearching(true)}>
+      <button type="button" class="ib tn" aria-label={t("common.search")} data-tip={t("common.search")} data-tip-keys={searchKeys()} aria-haspopup="dialog" onClick={() => setSearching(true)}>
         <Ic i="i-search" />
       </button>
       <button type="button" class="ib tn" aria-label={place().project ? t("common.newDiscussion") : t("common.newThread")} data-tip={place().project ? t("common.newDiscussion") : t("common.newThread")} data-tip-keys={newKeys()} aria-keyshortcuts="Meta+N Control+N" onClick={() => go({ project: place().project, screen: { kind: "new" } })}>

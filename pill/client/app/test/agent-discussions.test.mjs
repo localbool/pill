@@ -325,8 +325,8 @@ test("the page's words and styles: no mid-dots, no status dots, no orange, type 
   assert.doesNotMatch(css, /\.ags-r2?[^{,]*\{[^}]*min-height:\s*\d+px/, "no row height of its own: the kit's tokens");
   assert.match(css, /\.ags \.ags-r2 \{[^}]*min-height: var\(--u-row-2\);/, "a two-line row is the kit's (48px; 56px on the phone)");
   assert.match(tsx, /<Show when=\{!phone\(\)\}>\s*<PinButton/, "no Pin on the phone's row: it is on the thread's own screen");
-  assert.match(tsx, /const up = \(\): Place => \(\{ project: props\.project, screen: \{ kind: "none" \} \}\);\s*const back = \(\) => void goBack\(up\(\)\);/, "Back returns to where it was opened from, else the project");
-  assert.match(tsx, /backLabel=\{backTo\(\)\} deskBack=\{listBack\(\)\}/, "truthful words; on a desktop only with the sidebar folded (its title keeps the filters' edge)");
+  assert.match(tsx, /<Page title="Agent Activity" titleId="ags-h" trail=\{<ScreenTrail \/>\}/, "its trail alone says where it lives");
+  assert.doesNotMatch(tsx, /goBack|backLabel/, "no Back of its own");
   assert.match(tsx, /No Agent Activity yet/, "an empty state");
   assert.match(tsx, /useRowsLoaded\("role"/, "a project with no Hive role is known to have none, and is said empty");
   assert.match(tsx, /shortAgo\(at\(\), now\(\)\)/, "times move on while the page is open");

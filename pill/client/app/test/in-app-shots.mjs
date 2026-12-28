@@ -236,7 +236,7 @@ for (const d of DEVICES) {
         await shot(app, d, mode, "in-app", async (found) => {
           const s = await app.run(`({
             dock: !!document.querySelector('.u-dock:not([hidden])') && getComputedStyle(document.querySelector('.u-dock')).display !== 'none',
-            back: !!document.querySelector('.iac-h .iac-back[aria-label^="Back"]'),
+            back: !!document.querySelector('.iac-h > .u-cr'),
             taps: document.querySelectorAll('.iac-tap').length,
             emoji: /[\\u{1F300}-\\u{1FAFF}]/u.test(document.querySelector('.iac').innerText),
             cue: [...document.querySelectorAll('.iac-cue')].map((c) => c.textContent),
@@ -259,7 +259,7 @@ for (const d of DEVICES) {
           if (s.runGroups) found.push(`a run named as a group: ${s.runGroups}`);
           if (isPhone(d) && s.dock) found.push("the dock shows over the chat");
           // The phone: Back to Home in the bar. A tablet keeps the sidebar beside it, as the desktop does.
-          if (isPhone(d) && !s.back) found.push("no Back to Home");
+          if (isPhone(d) && !s.back) found.push("no trail to Home");
           if (s.taps !== 2) found.push(`tapbacks ${s.taps}`);
           // Beside the chat on a desktop or a tablet, Home's card is the open one (the phone's chat fills the screen).
           if (!isPhone(d)) {

@@ -130,8 +130,7 @@ test("wiring: the project's row is Other and opens it; every caller opens a loos
   assert.doesNotMatch(project, /kind: "board"/, "the row no longer opens the board");
 
   const outcome = source("outcome/Outcome.tsx");
-  assert.match(outcome, /: \{ project: project\(\), screen: \{ kind: "none" \} \}\);/, "with nothing behind it, the phone's Back goes up to the project");
-  assert.match(outcome, /const toUp = \(\) => void goBack\(upPlace\(\)\);/, "origin first, then up, through goBack");
+  assert.match(outcome, /<ScreenTrail shape=\{isOther\(\) \? "inline" : "stacked"\} \/>/, "its trail says what it stands under");
   assert.doesNotMatch(outcome, /setDrawer/, "no Back to a drawer");
   assert.match(outcome, /workersForOther\(/);
 
@@ -333,11 +332,9 @@ for (const surface of SURFACES) {
         await app.run(`${row}.click()`);
         await app.until(`location.hash === ${J(`#/p/${s.project}/o/other/i/${s.queued[0]}`)}`, 10_000);
         await app.until(`document.querySelector('.main .itm .itt')?.textContent === 'Rename the staging bucket'`, 15_000);
-        if (phone) assert.equal(await app.run(`document.querySelector('.main .pgh .ib')?.getAttribute('aria-label')`), "Back to Other");
+        if (phone) assert.equal(await app.run(`document.querySelector('.main .pgh .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim()`), "Other");
         else {
-          // Beside the sidebar's own Back (`.sh-back`), the task's header has none of its own (#38479).
-          assert.equal(await app.run(`!!document.querySelector('.main .mh .bk')`), false, "no second Back beside the sidebar's");
-          assert.equal(await app.run(`document.querySelector('.app.r27 > .sh > .sh-back')?.getAttribute('aria-label')`), "Back to Other");
+          assert.equal(await app.run(`document.querySelectorAll('.main .mh [aria-label^=Back], .app.r27 > .sh [aria-label^=Back]').length`), 0, "no Back in any header");
         }
         assert.equal(await app.run(`[...document.querySelectorAll('.main .cpi, .main .omc')].filter((e) => e.getClientRects().length && /outcome/i.test(e.getAttribute('aria-label') ?? '')).length`), 0, "no outcome copy beside the task");
         if (!phone) {
@@ -357,16 +354,16 @@ for (const surface of SURFACES) {
         }
         await shot(app, `${tag}-other-task`);
         // Closing the task goes back to Other.
-        if (phone) await app.run(`document.querySelector('.main .pgh .ib').click()`);
-        else await app.run(`document.querySelector('.app.r27 > .sh > .sh-back').click()`);
+        if (phone) await app.run(`document.querySelector('.main .pgh .u-cr-it[data-parent]>.u-cr-a').click()`);
+        else await app.run(`__pillRoute.back()`);
         await app.until(`location.hash === ${J(`#/p/${s.project}/o/other`)}`, 10_000);
 
-        // The phone's header Back from Other, deep-linked (nothing it was opened from): the project's own screen, which a
+        // The phone's trail from Other, deep-linked (nothing it was opened from): the project's own screen, which a
         // phone draws as its drawer. (Wider, Back is the system's and the edge swipe's: `parentOf`, above.)
         if (phone) {
           await at(app, surface, mode, `#/p/${s.project}/o/other`);
           await app.until(`${heading(phone)} === 'Other'`, 15_000);
-          await app.run(`document.querySelector('.main .pgh .ib[aria-label^="Back"]').click()`);
+          await app.run(`document.querySelector('.main .pgh .u-cr-it[data-parent]>.u-cr-a').click()`);
           await app.until(`location.hash === ${J(`#/p/${s.project}/`)} || location.hash === ${J(`#/p/${s.project}`)}`, 10_000);
           await app.until(`!!document.querySelector('.scr.side .col')`, 10_000);
         }

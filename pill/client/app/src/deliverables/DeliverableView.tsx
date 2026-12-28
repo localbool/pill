@@ -9,6 +9,7 @@
 
 import { Show, createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { fileTrail, fileTrailRoom } from "./fileTrail";
 import { link, read, status, the, useRow } from "../sync";
 import { useReveal } from "../files/reveal";
 import { desktopFilesAvailable, isLocalAbsolutePath, mintedStage, localNodeOr, openDefaultLocalFile } from "../files/desktopNative";
@@ -129,9 +130,8 @@ export interface DeliverableViewProps
   extends Pick<
     DeliverableSurfaceProps,
     | "onClose"
-    | "onBack"
+    | "trail"
     | "context"
-    | "backLabel"
     | "closeLabel"
     | "pinned"
     | "delivered"
@@ -1335,7 +1335,7 @@ export function DeliverableView(props: DeliverableViewProps) {
   /**
    * Stepped to from another of the thread's files: the bar stands while this one opens, or did not, so the way on is
    * never gone between two files, nor the keyboard's place in it. Once it failed the bar is the file's name and the way on
-   * alone: its Back is the reader's trouble's own, and the sidebar's way back the window's edge (`DlvViewPhase`).
+   * alone: its way up is the reader's trouble's own, and the sidebar's way back the window's edge (`DlvViewPhase`).
    */
   const steppedBar = () => (
     <div class="dlv-state-shell" data-placement={props.placement}>
@@ -1356,11 +1356,7 @@ export function DeliverableView(props: DeliverableViewProps) {
               </button>
             )}
           </Show>
-          <Show when={props.onClose && !failed()}>
-            <button type="button" class="dlv-icon-btn dlv-back" aria-label={props.backLabel ?? "Close"} title={props.backLabel ?? "Close"} onClick={() => props.onClose!()}>
-              <Ic i="i-back" />
-            </button>
-          </Show>
+          <Show when={!failed()}>{fileTrail(props, () => fileTrailRoom(props.placement))}</Show>
           <h2 class="dlv-title" dir="auto" title={stateName()}>
             {stateName()}
           </h2>
@@ -1378,18 +1374,15 @@ export function DeliverableView(props: DeliverableViewProps) {
       when={record() && view()}
       fallback={
         <Show when={steppedTo()} fallback={
-        // Until the surface mounts its own bar, a host that can close the file gets the same bar's way out: never a
+        // Until the surface mounts its own bar, a host that can close the file, or has a trail over it (a pinned one beside
+        // the sidebar has no other way up), gets the same bar's way out: never a
         // pane that is opening for ever, or failed, with nothing to press but Try again. A host with its own words for a
         // failure (`fallback`) gets it while the file's bytes come in.
-        <Show when={props.placement !== "inline" && props.onClose && (!props.fallback || comingIn())} fallback={stateBody()}>
+        <Show when={props.placement !== "inline" && (props.onClose || (props.trail && props.placement !== "panel")) && (!props.fallback || comingIn())} fallback={stateBody()}>
           <div class="dlv-state-shell" data-placement={props.placement}>
             <header class="dlv-bar">
               <div class="dlv-bar-slot" data-slot="left">
-                <Show when={props.placement !== "panel"}>
-                  <button type="button" class="dlv-icon-btn dlv-back" aria-label={props.backLabel ?? "Close"} title={props.backLabel ?? "Close"} onClick={() => (props.onBack ?? props.onClose!)()}>
-                    <Ic i="i-back" />
-                  </button>
-                </Show>
+                <Show when={props.placement !== "panel"}>{fileTrail(props, () => fileTrailRoom(props.placement))}</Show>
                 <h2 class="dlv-title" dir="auto" title={stateName()}>
                   {stateName()}
                 </h2>
@@ -1430,7 +1423,7 @@ export function DeliverableView(props: DeliverableViewProps) {
         compare={before()}
         canCompare={isDeliverable() && hasCompare(revisions(), proposedCount())}
         onClose={props.onClose}
-        onBack={props.onBack}
+        trail={props.trail}
         onSteer={thread() ? steer : undefined}
         onOpenThread={props.onOpenThread}
         remintFileUrl={remint}
@@ -1453,7 +1446,6 @@ export function DeliverableView(props: DeliverableViewProps) {
         note={props.note}
         notesOpen={props.notesOpen}
         context={props.context as SurfaceContext | undefined}
-        backLabel={props.backLabel}
         closeLabel={props.closeLabel}
         pinned={props.pinned}
         delivered={props.delivered}

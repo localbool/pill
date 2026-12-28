@@ -1,7 +1,7 @@
 // A project's wiki (UNIFIED_SPEC 7.9; slices Wiki 4 to 7 and 9): what is true now about the project, one doc a topic.
 // The same screen is a contact's wiki (the owner's `You` among them; `#/assistant/wiki/<contact>`): what the assistant
 // keeps about that person. A contact's wiki has no Hive Review, no Playbooks, no watched paths and no fixed Rules page
-// (its `rules` is a doc like any other); its bar starts with the way back to the contact's page, "← You" or "← Mara".
+// (its `rules` is a doc like any other); its trail goes through the contact's page.
 //
 // Desktop. The bar stands on the body's edges: its first part is as wide as the list's rows ("Wiki", "Hive Review" and
 // the "New doc" icon button, which ends where the rows end), then, for the open doc, "On this doc", "Edit" and "More",
@@ -15,9 +15,8 @@
 //
 // Phone (Wiki 6; rulings 9 and 51). The bar is the screen's one name and no screen says it again in a large title. The
 // list is a root: "Wiki", "Hive Review" and "New doc", over a 44px search field and the sub-wikis as sections. A doc
-// is a pushed screen that keeps the dock: Back, its title, "On this doc" and "More", where "Edit" is first; the body
-// opens with the summary and ends with "About this doc". Back goes one step, and from a screen opened by its address
-// to the place it sits in: the sub-wiki over it, or the list.
+// is a pushed screen that keeps the dock: its trail (the sub-wikis over it, or the list), its title, "On this doc" and
+// "More", where "Edit" is first; the body opens with the summary and ends with "About this doc".
 //
 // The list (Wiki 7; A19): the pages at the top first under no heading (Rules first), then one section a top-level
 // sub-wiki (Playbooks first); inside, sub-wikis first, then pages. Every sub-wiki, a section's heading and a nested
@@ -38,12 +37,11 @@ import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { Menu } from "../kit/Menu";
 import type { MenuLine } from "../kit/Menu";
 import { Sheet } from "../kit/Sheet";
-import { backName } from "../kit/Page";
 import { WikiBody } from "./WikiBody";
-import { closeTo, go, goBack, hashOf, phone, place, previousPlace } from "../route";
-import { shownPlace, shownPreviousPlace, shownScreen } from "../shell/shownPlace";
-import { liveNames, placeLabel } from "../shell/backLabel";
-import { wideBack } from "../shell/wideBack";
+import { go, hashOf, phone, place, previousPlace } from "../route";
+import { shownPlace, shownScreen } from "../shell/shownPlace";
+import { sayAbove } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import type { Place } from "../route";
 import { read, send, status, useRow, useRows, useRowsLoaded } from "../sync";
 import { Ic, ago, now, str } from "../ui";
@@ -96,10 +94,10 @@ import type { OutlineEntry } from "./wikiLinks";
 import type { Folder, FolderFacts, Freshness } from "./words";
 import { MarkdownField } from "./WikiEditor";
 import { hasFiles } from "./editing";
-import { FolderLink, Marks, PaneHead, SubWiki, Trail } from "./WikiFolder";
+import { FolderLink, Marks, PaneHead, SubWiki } from "./WikiFolder";
 import type { OnHead } from "./WikiFolder";
 import { land, openMove, wikiRows } from "./WikiMove";
-import { contactPagePlace, projectOnly, sameScope, scopeArgs, scopeKey, scopeOfPlace, wikiPlace } from "./scope";
+import { contactPagePlace, projectOnly, scopeArgs, scopeKey, wikiPlace } from "./scope";
 import type { WikiScope } from "./scope";
 import { useViews } from "../views/data";
 import { WikiFindBar, WikiFindOpen, useWikiFind } from "./WikiFindBar";
@@ -777,9 +775,8 @@ function Page(props: {
       >
         <article class="wk-doc" aria-labelledby="wk-dt">
           <header class="wk-dh">
-            {/* On the phone the bar holds the title (ruling 51) and Back says the trail. */}
+            {/* On the phone the bar holds the title (ruling 51). */}
             <Show when={!props.phone}>
-              <Trail scope={props.scope} path={slug()} />
               <PaneHead id="wk-dt" onHead={props.onHead}>
                 {str(p().title)}
               </PaneHead>
@@ -987,7 +984,7 @@ function Section(props: { folder: Folder<Row>; ctx: ListCtx }): JSX.Element {
 /**
  * A wiki's screen: a project's (`scope.kind === "project"`), or a contact's (`"contact"`), the same engine. What only a
  * project's wiki has (Hive Review, Playbooks, watched paths, the fixed Rules page) is left out of a contact's, which
- * opens with the way back to the contact's page in the Assistant.
+ * stands under the contact's page in the Assistant.
  */
 export function Wiki(props: { scope: WikiScope }): JSX.Element {
   // What only a project's wiki has: Hive Review, the Playbooks folder, watched paths and the fixed Rules page.
@@ -995,14 +992,14 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
   const hiveProject = () => (props.scope.kind === "project" ? props.scope.project : null);
   const contactId = () => (props.scope.kind === "contact" ? props.scope.contact : null);
   const contactRow = useRow("contact", contactId);
-  // The contact's own page in the Assistant, and its name as Back says it: "You" for the owner.
+  // The contact's own page in the Assistant, and its name as the trail says it: "You" for the owner.
   const owner = () => str((contactRow()?.access as Row | undefined)?.tier) === "owner";
   const contactName = () => (owner() ? t("wiki.w.you") : str(contactRow()?.name) || t("wiki.contact"));
   /**
    * The contact's page this wiki was opened from, kept while the wiki is walked (a doc, a link, a sub-wiki): theirs by
    * id, or (yours) the channel's page it came from (`you-<n>`). Read from the tab's Back stack, which a reload keeps
    * (`hydrate`, route.ts), so a doc opened straight from that page and reloaded still goes back to it. None for a wiki
-   * opened by its address (a new tab, a link from outside): Back then goes to the contact's own page.
+   * opened by its address (a new tab, a link from outside): the contact's own page then stands above it.
    */
   const origin = createMemo<{ key: string; place: Place } | null>((prev) => {
     const id = contactId();
@@ -1210,47 +1207,18 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
     setMaking("");
     go(wikiPlace(props.scope));
   };
-  /** Back on the phone: one step, and from a screen opened by its address to the place it sits in (ruling 51). */
-  const up = (): string | null => {
-    const s = slug();
-    if (s) return folderOf(s) || null;
-    const f = folder();
-    return f ? folderOf(f) || null : null;
-  };
-  const back = () => {
-    if (making()) return toList();
-    const u = up();
-    goBack(wikiPlace(props.scope, u ? { folder: u } : {}));
-  };
-  /** Back's name: where it really goes (M1): the screen this one was opened from, else the place it sits in. */
-  const backLabel = () => {
-    if (making()) return backName(t("wiki.name"));
-    const prev = shownPreviousPlace();
-    if (prev) {
-      const sc = prev.screen;
-      // Another screen (a thread whose link opened this doc, Search, another wiki): its own name.
-      if (!sameScope(scopeOfPlace(prev), props.scope) || sc.kind !== "wiki") return backName(placeLabel(prev, liveNames));
-      if (sc.slug && !isOverview(sc.slug)) return backName(str(all().find((p) => p.slug === sc.slug)?.title) || t("wiki.name"));
-      const f = sc.slug ? folderOf(sc.slug) : sc.folder;
-      return backName(f ? subName(f) : t("wiki.name"));
-    }
-    return backName(up() ? subName(up()!) : t("wiki.name"));
-  };
-  /**
-   * A project's wiki at its top, on a phone: Back to the screen it was opened from (the project's page, a thread), else
-   * the project's page, written over it. A desktop's or an iPad's wiki doc shows Back only while the
-   * sidebar's own is not on screen (`wideBack`); a contact's wiki has its own way back to the contact's page (`ContactBack`).
-   */
-  const projectHome = (at: Place = place()): Place => ({ project: hiveProject() ?? at.project, screen: { kind: "none" } });
-  const rootBack = () => void goBack(projectHome());
-  const rootBackLabel = () => backName(placeLabel(shownPreviousPlace() ?? projectHome(shownPlace()), liveNames));
-  // A doc or a sub-wiki's overview open (never the wiki's top, which the sidebar opens and stands beside).
-  const deskBack = () => isProject() && (!!slug() || folder() !== null) && wideBack();
-  const DeskBack = () => (
-    <Show when={deskBack()}>
-      <button type="button" class="wk-ib wk-back" aria-label={backLabel()} title={backLabel()} onClick={back}>
-        <Ic i="i-back" class="ic" />
-      </button>
+  // A contact's wiki stands under the contact's page it was opened from, which its address alone does not say (yours: `origin`).
+  createEffect(
+    () => (contactId() ? { at: wikiPlace(props.scope), up: contactPage(), name: contactName() } : null),
+    (x) => (x ? sayAbove(x.at, [{ to: x.up, label: x.name }]) : undefined),
+  );
+  /** The screens above: the list stands beside a doc while the pane has the room for it. A doc being written has no address. */
+  const Trail = (bar: { shape: "inline" | "stacked"; room?: "tight" }) => (
+    <Show
+      when={making()}
+      fallback={<ScreenTrail shape={bar.shape} room={bar.room} frame={() => ({ wiki: !phone() && !narrow() })} />}
+    >
+      <ScreenTrail shape={bar.shape} room={bar.room} at={() => wikiPlace(props.scope)} here={() => [{ to: wikiPlace(props.scope), run: () => (phone() ? toList() : setMaking("")) }]} />
     </Show>
   );
   const startNew = (kind: "page" | "playbook", target = "", inFolder = "") => {
@@ -1267,30 +1235,6 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
     return isProject() && f === PLAYBOOKS ? startNew("playbook") : startNew("page", "", f ?? "");
   };
   const newIn = (f: string) => (isProject() && f === PLAYBOOKS ? startNew("playbook") : startNew("page", "", f));
-  /**
-   * Back to the contact's page in the Assistant, wherever the wiki was walked to since: a step back when that page is
-   * the screen this one was opened from, else the page itself.
-   */
-  const toContact = (e?: MouseEvent) => {
-    if (e && (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0)) return;
-    e?.preventDefault();
-    // The contact's docs walked through are stepped back over at once when the contact's page is the screen before
-    // them (the app's one Back); else the page is written over this doc, so its Back never comes here again in a loop.
-    const to = contactPage();
-    const sc = props.scope;
-    closeTo(to, (p) => p.screen.kind === "wiki" && sc.kind === "contact" && p.screen.contact === sc.contact);
-  };
-  /** "← You", "← Mara Lind": a contact's wiki's way back, a link to the contact's page. */
-  const ContactBack = (back: { icon?: boolean }) => (
-    <a class={back.icon ? "wk-ib wk-back wk-cback" : "wk-cback"} href={hashOf(contactPage())} aria-label={backName(contactName())} title={backName(contactName())} onClick={toContact}>
-      <Ic i="i-back" class="ic" />
-      <Show when={!back.icon}>
-        <span class="wk-cbn" aria-hidden="true">
-          {contactName()}
-        </span>
-      </Show>
-    </a>
-  );
   /** A link to a page not made yet, followed: that page, made at the slug it names. */
   const createAt = (s: string) => startNew("page", s);
   const searchPages = () => {
@@ -1625,20 +1569,13 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
       when={pane()}
       fallback={
         <>
-          {/* A contact's wiki is opened from the contact's page: its root has the way back there. A project's is opened
-              from the project's page (its menu, a link): Back to where it was opened from, else the project. */}
-          <Show
-            when={!isProject()}
-            fallback={
-              <button type="button" class="wk-ib wk-back" aria-label={rootBackLabel()} title={rootBackLabel()} onClick={rootBack}>
-                <Ic i="i-back" class="ic" />
-              </button>
-            }
-          >
-            <ContactBack icon />
-          </Show>
-          {/* Pushed from the project's or the contact's page: its name in the bar's voice, between Back and its tools. */}
-          <h1 class="wk-pushn">{isProject() ? t("wiki.name") : wikiTitle()}</h1>
+          <Trail shape="inline" />
+          <h1 class="wk-pushn">
+            {t("wiki.name")}
+            <Show when={!isProject()}>
+              <span class="sr">, {wikiTitle()}</span>
+            </Show>
+          </h1>
           <span class="wk-grow" />
           <Show when={loaded() && !empty() && hiveProject()}>{(id) => <HiveReviewButton project={id()} class="wk-btn wk-hive wk-quiet" />}</Show>
           <button type="button" class="wk-ib wk-new" aria-label={t("wiki.newDoc")} title={t("wiki.newDoc")} disabled={!online()} onClick={newPage}>
@@ -1647,9 +1584,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
         </>
       }
     >
-      <button type="button" class="wk-ib wk-back" aria-label={backLabel()} title={backLabel()} onClick={back}>
-        <Ic i="i-back" class="ic" />
-      </button>
+      <Trail shape="inline" />
       <h1 class="wk-pushn" id={making() ? undefined : folder() !== null ? "wk-ovt" : "wk-dt"} tabindex="-1">
         {making() ? (making() === "playbook" ? t("wiki.newPlaybook") : t("wiki.newDoc")) : folder() !== null ? (folder() ? subName(folder()!) : t("wiki.allDocs")) : str(page()?.title)}
       </h1>
@@ -1680,7 +1615,7 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
         <div class={{ main: true, wk: true, "wk-ph": phone() }}>
           <header class="wk-bar">
             <div class="wk-barl">
-              <ContactBack icon={phone()} />
+              <Trail shape="inline" room="tight" />
               <h1 class={phone() ? "wk-pushn" : undefined}>{t("wiki.name")}</h1>
             </div>
           </header>
@@ -1705,9 +1640,9 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
             when={!narrow()}
             fallback={
               <div class="wk-barl">
-                <DeskBack />
-                <Show when={!isProject()}>
-                  <ContactBack icon />
+                {/* As beside the list: the first doc stands open at the wiki's own address, with no trail over its title. */}
+                <Show when={!slug() && folder() === null && !making()}>
+                  <Trail shape="inline" room="tight" />
                 </Show>
                 <h1 class="sr">{isProject() ? t("wiki.name") : wikiTitle()}</h1>
                 <button type="button" class="wk-ib wk-pages" aria-label={t("wiki.docs")} title={t("wiki.docs")} aria-haspopup="dialog" aria-expanded={pagesOpen() ? "true" : "false"} onClick={() => setPagesOpen(true)}>
@@ -1717,11 +1652,10 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
             }
           >
             <div class="wk-barl">
-              {/* While the sidebar's own Back is not on screen: Back to where it was opened from. */}
-              <DeskBack />
-              {/* A contact's wiki: "← You" or "← Mara Lind" back to the contact's page, then "Wiki". */}
-              <Show when={!isProject()}>
-                <ContactBack />
+              {/* What stands above the wiki, while no doc is open: a doc's trail is over its own title. A row of its own over
+                  the name: the list's column has no room for both on one. */}
+              <Show when={!slug() && folder() === null && !making()}>
+                <Trail shape="stacked" room="tight" />
               </Show>
               <h1>
                 {t("wiki.name")}
@@ -1773,6 +1707,9 @@ export function Wiki(props: { scope: WikiScope }): JSX.Element {
                 <WikiFindBar find={find} />
               </Show>
               <div class="wk-read">
+                <Show when={!phone() && (slug() || folder() !== null || making())}>
+                  <Trail shape="stacked" />
+                </Show>
                 <Show
                   when={!making()}
                   fallback={

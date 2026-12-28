@@ -34,11 +34,12 @@ import { Empty, Fail, Skeleton } from "../kit/States";
 import { ReaderTrouble } from "./ReaderTrouble";
 import { toast } from "../kit/Toast";
 import { placeIcon } from "../kit/permission";
-import { afterStep, beforeFlow, beforeLeave, closeTo, discussBrief, go, goBack, phone, place, previousPlace, replacePlace, setUpPlace, stepInFlight } from "../route";
-import { shownPlace, shownPreviousPlace, shownScreen } from "../shell/shownPlace";
+import { afterStep, beforeFlow, beforeLeave, closeTo, discussBrief, go, goBack, phone, place, previousPlace, replacePlace, stepInFlight } from "../route";
+import { shownPlace, shownScreen } from "../shell/shownPlace";
 import type { Place } from "../route";
-import { liveNames, placeLabel } from "../shell/backLabel";
-import { rootBack } from "../shell/wideBack";
+import { climb, isCrumbOf, sayAbove, type Above, type Crumb, type Room } from "../shell/breadcrumbs";
+import { Crumbs } from "../kit/Crumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { readFailureOf, the, useHealth, useRows, useRowsLoaded } from "../sync";
 import { terminalOffered } from "../terminal/offered";
 import { Ic, str } from "../ui";
@@ -68,7 +69,6 @@ import {
   emptyWords,
   factsLine,
   failureOf,
-  foldCrumbs,
   folderLine,
   folderRead,
   iconOf,
@@ -222,6 +222,8 @@ export function Files(): JSX.Element {
     else go(to);
   };
   const toRoot = () => open(nodeId(), null);
+  /** A folder's own address on this machine; null: the machine's page of locations. */
+  const folderAt = (path: string | null): Place => ({ project: null, screen: { kind: "files", node: nodeId(), ...(path ? { path } : {}) } });
   const choose = (node: string) => {
     keepValue(KEPT_NODE, node);
     open(node, null);
@@ -476,11 +478,9 @@ export function Files(): JSX.Element {
     }
     return out;
   });
-  const crumbsShown = createMemo(() => foldCrumbs(crumbsUnder(here(), location()?.path)));
-  const between = createMemo(() => {
-    const all = crumbsUnder(here(), location()?.path);
-    return all.length > 4 ? all.slice(1, -2) : [];
-  });
+  /** The path bar's folders, after the location button: those above the one shown as crumbs, and its own name last. */
+  const path = createMemo(() => crumbsUnder(here(), location()?.path));
+  const pathAbove = createMemo((): Crumb[] => path().slice(0, -1).map((c) => ({ key: c.path, to: folderAt(c.path), label: c.name, icon: { kind: "sprite", i: "i-folder" }, pending: false })));
   const locationItems = (): MenuLine[] => [
     ...vols().map((v) => ({ value: `v:${v.id}`, label: v.name, icon: placeIcon(v.kind), hint: stateWord(v), checked: location()?.id === v.id })),
     ...(vols().length ? (["-"] as MenuLine[]) : []),
@@ -875,20 +875,32 @@ export function Files(): JSX.Element {
   };
   /** The app's one Back: to the screen this one was opened from (a thread's file link, Search), else up a folder. */
   const back = () => void goBack(upPlace());
-  // Every Back with nothing behind it (the header's, a swipe, Android's, the keys) climbs as this one does: a location's
-  // own folder to the root, never to the folder its drive is mounted in.
-  createEffect(
-    () => ({ up: upPlace(), at: shownPlace() }),
-    ({ up, at }) => {
-      setUpPlace(up, at);
-      // Taken back with the screen (or before it says another): never left standing for an address no screen shows.
-      return () => setUpPlace(null, at);
+  // The folders above, by the names their drives have, up to the location's own and never to the folder it is mounted in,
+  // then the machine's own page: its trail, and every Back with nothing behind it (a swipe, Android's, the keys).
+  const steps = createMemo(
+    () => {
+      const at = shownPlace();
+      if (at.screen.kind !== "files" || !folder()) return null;
+      const folders = (fileAt() ? chain() : chain().slice(1)).map((c): Above => ({ to: folderAt(c.path), label: c.name, icon: { kind: "sprite", i: c.icon } }));
+      return { at, steps: [...folders, { to: folderAt(null) }] };
     },
+    { equals: (a, b) => JSON.stringify(a) === JSON.stringify(b) },
   );
-  /** Where that Back goes, by name: "Back to <thread>", "Back to Documents". */
-  const backWhere = () => {
-    const prev = shownPreviousPlace();
-    return prev ? placeLabel(prev, liveNames) : placeLabel(upPlace(), liveNames);
+  createEffect(steps, (s) => (s ? sayAbove(s.at, s.steps) : undefined));
+  /**
+   * A crumb pressed. The desktop's file Expanded or in Compare came from beside its folder's list: that folder is the same
+   * file back in its place, or its close steps and then the list. The phone's gives its row the keyboard again.
+   */
+  const goUp = async (c: Crumb) => {
+    const file = fileAt();
+    const own = isCrumbOf(c, folderAt(here()));
+    if (own && file && !phone() && fileView()) {
+      if (fileView() === "expanded") return showFileAs(null);
+      if (await readerLeaves()) closeReader();
+      return;
+    }
+    climb(c, { focus: !(own && file) });
+    if (own && file) focusRow(file);
   };
   const folderName = () => {
     const loc = location();
@@ -918,7 +930,7 @@ export function Files(): JSX.Element {
         {folderName()}
       </h2>
       <Show when={!phone()}>
-        <nav class="fx-path" aria-label="Path">
+        <div class="fx-path" data-trail-host>
           <Menu
             label={`Location: ${location()?.name ?? (mountName(here()) || "Locations")}`}
             triggerClass="u-btn fx-loc-b"
@@ -932,36 +944,10 @@ export function Files(): JSX.Element {
             items={locationItems()}
             onSelect={onLocation}
           />
-          <ol class="fx-crumbs">
-            <For each={crumbsShown()}>
-              {(c, i) => (
-                <li>
-                  <Ic i="i-chev" class="u-ic s" />
-                  <Show
-                    when={c}
-                    fallback={
-                      <Menu label="Folders in between" triggerClass="fx-crumb fx-crumb-more" trigger={<span aria-hidden="true">…</span>} items={between().map((b) => ({ value: b.path, label: b.name, icon: "i-folder" }))} onSelect={(p) => open(nodeId(), p)} />
-                    }
-                  >
-                    {(cr) => (
-                      <Show
-                        when={i() < crumbsShown().length - 1}
-                        fallback={
-                          <span class="fx-crumb" aria-current="page" title={cr().name}>
-                            {cr().name}
-                          </span>
-                        }
-                      >
-                        <button type="button" class="fx-crumb" title={cr().name} onClick={() => open(nodeId(), cr().path)}>
-                          {cr().name}
-                        </button>
-                      </Show>
-                    )}
-                  </Show>
-                </li>
-              )}
-            </For>
-          </ol>
+          <Show when={path().length > 0}>
+            <Ic i="i-chev" class="u-ic fx-loc-c" />
+          </Show>
+          <Crumbs trail={pathAbove()} leaf={path().at(-1)?.name} label="Path" shape="stacked" onGo={(c) => void goUp(c)} />
           <Show when={showsFolder()}>
             <button
               type="button"
@@ -975,7 +961,7 @@ export function Files(): JSX.Element {
               <span class="fx-reveal-w">{reveal.label()}</span>
             </button>
           </Show>
-        </nav>
+        </div>
       </Show>
       <p class="sr" role="status" aria-live="polite">
         {slow() && listing()?.loading && !listing()?.entries.length ? `Reading ${folderName()}` : ""}
@@ -1133,8 +1119,6 @@ export function Files(): JSX.Element {
     if (path && !phone()) focusReader(path);
   };
   /** The reader's way out, from its own bar or from what it says went wrong: out of Expanded / Compare, else the file closed. */
-  // The phone's file closes by the app's one Back (to where it was opened from); the desktop's to its folder.
-  const backLabel = () => (fileView() ? "Back to Files" : phone() ? `Back to ${backWhere()}` : `Back to ${folderName()}`);
   /** The desktop's file has the whole pane: Expanded or in Compare. */
   const whole = () => !phone() && !!fileAt() && !!fileView();
   /**
@@ -1149,7 +1133,8 @@ export function Files(): JSX.Element {
     setReaderMount((n) => n + 1);
   };
   /** The way back from what went wrong, where no surface was drawn and so no close step ran. */
-  const leaveTrouble = () => (fileView() ? showFileAs(null) : closeReader());
+  const leaveTrouble = () => (fileView() && !phone() ? showFileAs(null) : phone() ? climb(folderAt(here())) : closeReader());
+  const trail = (room: () => Room) => <ScreenTrail room={room()} onGo={(c) => void goUp(c)} />;
   /**
    * The deliverable the file in the reader is (11.3), by its machine and path, when there is one not archived: the
    * reader opens it as that deliverable, with its thread (Send, Open thread), never as a file no thread knows. Asked
@@ -1220,10 +1205,8 @@ export function Files(): JSX.Element {
       appSidebar={focus.appSidebar()}
       context="files"
       closeLabel="Close file"
-      backLabel={backLabel()}
+      trail={trail}
       onClose={closeReader}
-      // Back from Expanded: beside the list again, the same mount (`whole`).
-      onBack={fileView() === "expanded" ? () => showFileAs(null) : undefined}
       onCopyPath={() => void copyPath(s.path)}
       sidebarPin={{ pinned: !!filePin(views(), s.node, s.path, null) }}
       onToggleSidebarPin={(pinned) => void toggleFilePin(views, { node: s.node, path: s.path, name: s.name }, null, pinned)}
@@ -1236,7 +1219,7 @@ export function Files(): JSX.Element {
       onSaid={(w) => toast(w)}
       // What went wrong, in its own words: a file that is gone, a machine away, a read refused, a line that dropped (13).
       // With no surface drawn there is no bar, so it holds the way back too: on a phone the only one in the app.
-      fallback={(why, retry, file) => <ReaderTrouble why={why} machine={nameOfNode(s.node)} file={file} onRetry={retry} back={{ label: backLabel(), run: leaveTrouble }} />}
+      fallback={(why, retry, file) => <ReaderTrouble why={why} machine={nameOfNode(s.node)} file={file} onRetry={retry} back={{ label: `Back to ${folderName()}`, run: leaveTrouble }} />}
       closeCheck={(c) => (readerCheck = c)}
       saveCheck={(c) => (readerSave = c)}
     />
@@ -1274,12 +1257,8 @@ export function Files(): JSX.Element {
         {/* The root: Locations, Recent, From threads, Projects. */}
         <Match when={!folder()}>
           <section class="u-page fx-page" data-layout="wide">
-            <header class="u-bar" data-root={rootBack() ? "1" : undefined}>
-              <Show when={rootBack()}>
-                <button type="button" class="u-ib u-bar-back" aria-label={`Back to ${backWhere()}`} title={`Back to ${backWhere()}`} onClick={back}>
-                  <Ic i="i-back" class="u-ic" />
-                </button>
-              </Show>
+            <header class="u-bar">
+              <ScreenTrail />
               <div class="u-bar-who">
                 <h1 class="u-bar-t" tabindex={-1}>
                   Files
@@ -1311,7 +1290,7 @@ export function Files(): JSX.Element {
             </div>
           </section>
         </Match>
-        {/* The phone's file: its Full screen, Back to its folder (11.3). */}
+        {/* The phone's file: its Full screen, its folder the screen above it (11.3). */}
         <Match when={phone() && fileAt()}>
           <Show when={shown()} keyed>
             {(s) => reader(s, true)}
@@ -1335,9 +1314,7 @@ export function Files(): JSX.Element {
                     </div>
                   }
                 >
-                  <button type="button" class="u-ib u-bar-back" aria-label={`Back to ${backWhere()}`} title={`Back to ${backWhere()}`} onClick={back}>
-                    <Ic i="i-back" class="u-ic" />
-                  </button>
+                  <ScreenTrail onGo={(c) => void goUp(c)} onMore={() => setWhere(true)} />
                   <div class="u-bar-who fx-who">
                     <h1 class="u-bar-t">
                       <button type="button" class="fx-where-b" aria-haspopup="dialog" onClick={() => setWhere(true)}>

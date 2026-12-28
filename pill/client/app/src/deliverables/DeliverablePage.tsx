@@ -7,8 +7,10 @@
 
 import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import { go, goBack, leaveCheckInFlight, onLeave, parentOf, phone, place, previousPlace, replacePlace, setUpPlace, stepInFlight, type Place } from "../route";
-import { backLabelFor, liveNames } from "../shell/backLabel";
+import { go, goBack, leaveCheckInFlight, onLeave, parentOf, phone, place, previousPlace, replacePlace, stepInFlight, type Place } from "../route";
+import { climb, isCrumbOf, sayAbove, type Crumb, type Room } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { parentCrumb } from "../shell/useTrail";
 import { shownPlace, shownPreviousPlace } from "../shell/shownPlace";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
@@ -146,19 +148,25 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
     // An iPad has no room for it beside: it goes back into its card there, as a finger takes it (a phone's Back slides).
     else if (!(t && from === "fullpage" && behind(props.id) && pull?.land())) stepBack();
   };
-  // Every Back with nothing behind it (the header's, a swipe, Android's, the keys) climbs to the same thread.
+  // Its thread stands above it, which only its record knows: its trail and every Back with nothing behind it (a swipe,
+  // Android's, the keys) go there. A pop-out has no screen above it.
   createEffect(
-    () => ({ up: up(), at: shownPlace() }),
-    ({ up, at }) => {
-      // A pop-out has no screen above it: its Back climbs nowhere.
-      if (pop) return;
-      setUpPlace(up, at);
-      // Taken back with the screen (or before it says another): never left standing for an address no screen shows.
-      return () => setUpPlace(null, at);
-    },
+    () => ({ thread: pop ? null : thread(), at: shownPlace() }),
+    ({ thread, at }) => (thread ? sayAbove(at, [{ to: { project: at.project, screen: { kind: "thread", id: thread } } }]) : undefined),
   );
-  /** What Back says: the place it lands, by name ("Back to Files", "Back to <thread>"). */
-  const backLabel = () => backLabelFor(previousPlace() ?? up(), liveNames);
+  /** A crumb pressed. The one the file was opened from (or its thread, opened from outside) is Back's own way there. */
+  const goUp = async (c: Crumb) => {
+    if (check && !(await check())) return;
+    const from = previousPlace() ?? up();
+    if (from && isCrumbOf(c, from)) return back();
+    climb(c);
+  };
+  const trail = (room: () => Room) => <ScreenTrail room={room()} onGo={(c) => void goUp(c)} />;
+  /** Out of a file that could not be read: the screen above it, by name. */
+  const toParent = () => {
+    const c = parentCrumb();
+    return c ? { label: `Back to ${c.label}`, run: () => void goUp(c) } : undefined;
+  };
   // Expanded and Compare turned into each other replace the entry: Back never walks through views (2.2).
   const onPlacement = (p: DeliverablePlacement) => {
     if (p === "compare" || p === "fullpage") return replacePlace({ project: place().project, screen: { ...here(), ...(p === "compare" ? { view: "compare" as const } : { view: undefined }) } });
@@ -218,7 +226,7 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
         onClose={pop ? undefined : back}
         closeCheck={(c) => (check = c)}
         saveCheck={(c) => (save = c)}
-        backLabel={backLabel()}
+        trail={trail}
         context="page"
         note={props.note ?? null}
         notesOpen={!!props.note}
@@ -236,7 +244,7 @@ export function DeliverablePage(props: { id: string; page?: boolean; rev?: strin
         onUnpinSidebar={pin() ? () => void unpinRow(pin()!) : undefined}
         // What went wrong, in its own words, with Try again; a file that is gone says so, with Back (13). A reason only a
         // deliverable has (a revision read where the hub is reached directly, a snapshot) is said, not the connection.
-        fallback={(why, retry, file) => <ReaderTrouble why={why} reason={deliverableReason(why)} file={file} onRetry={retry} back={{ label: backLabel(), run: back }} />}
+        fallback={(why, retry, file) => <ReaderTrouble why={why} reason={deliverableReason(why)} file={file} onRetry={retry} back={toParent()} />}
       />
     </section>
   );

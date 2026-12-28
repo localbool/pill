@@ -30,7 +30,6 @@ const note = (view, mode, key, ok, data) => checks.push({ view, mode, key, ok, .
 /** Each attribute the wave added beside the `:has()` it stands for: on every surface, the same elements match both. */
 const EQUIV = [
   [":is(.ilb,.hlp):has(>.inf)", ":is(.ilb,.hlp)[data-has-inf]"],
-  [".sh:has(>.sh-back)", ".sh[data-sh-back]"],
   [".ccbar:has(.ccrn)", ".ccbar[data-renaming]"],
   [".tkfd:has(>dd>.cr)", ".tkfd[data-has-cr]"],
   [".tkd>.ih:has(>.tf-task)", ".tkd>.ih[data-has-find]"],
@@ -78,7 +77,7 @@ for (const v of VIEWS) {
 
     const surfaces = [
       { key: "thread-sidebar", screen: { kind: "thread", id: thread }, project, ready: `!!document.querySelector('.th .msgs')`,
-        check: `(() => { const h = document.querySelector('.sh'); return { sh: !!h, back: h?.hasAttribute('data-sh-back') ?? null, svg: h ? getComputedStyle(h.querySelector('.wmk > svg') ?? h).display : null }; })()` },
+        check: `(() => { const h = document.querySelector('.sh'); return { sh: !!h, svg: h ? getComputedStyle(h.querySelector('.wmk > svg') ?? h).display : null }; })()` },
       { key: "ask-attached", screen: { kind: "needs", ask: attached }, project, ready: `!!document.querySelector('.main.akv .akv-a')`,
         check: `(() => { const m = document.querySelector('.main.akv'), a = m?.querySelector(':scope > .akv-a'), dt = document.querySelector('.akl-r > dt.akl-atk'), docked = !!a?.querySelector(':scope > :is(.akb,.akn-foot)'); return { docked, main: m && getComputedStyle(m).display, kids: a ? [...a.children].map((k) => getComputedStyle(k).flex) : [], tabMb: m && getComputedStyle(m).getPropertyValue('--akv-tab-mb'), dtPad: dt && getComputedStyle(dt).paddingTop }; })()` },
       { key: "ask-options", screen: { kind: "needs", ask: choice }, project, ready: `!!document.querySelector('.main.akv .aop')`,

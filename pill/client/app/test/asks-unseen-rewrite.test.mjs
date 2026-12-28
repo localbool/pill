@@ -156,7 +156,7 @@ async function walk(app, width, mode, tag, both) {
   };
   // The ask's own Back (a phone's), else the sidebar's one Back beside which it draws none (#38479).
   const back = async (id) => {
-    await app.run(`(${view(id)}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+    await app.run(`((x) => (x ? x.click() : __pillRoute.back()))(${view(id)}.querySelector('.akv-x'))`);
     await app.until(`!!${li(id)} && !${view(id)}`, 10_000);
   };
   /**

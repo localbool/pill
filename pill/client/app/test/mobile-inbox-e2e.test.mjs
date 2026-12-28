@@ -107,12 +107,12 @@ test("the phone's Inbox: the pane on the screen's gutters, times on one edge, ta
     const rootBox = `(() => { const main = document.querySelector('.main'), dock = document.querySelector('.u-dock'), r = (e) => e.getBoundingClientRect(); return { title: Math.round(r(main.querySelector('h1')).left), gap: dock ? Math.round(r(dock).top - r(main).bottom) : null }; })()`;
     // A root (#62368): no Back, opened from outside (an address of its own) or with screens opened before it this session.
     await app.run(`(location.hash = "#/inbox", true)`);
-    await app.until(`!!document.querySelector('.main.mbi h1') && !document.querySelector('.main.mbi .u-bar-back')`, 10_000);
+    await app.until(`!!document.querySelector('.main.mbi h1') && !document.querySelector('.main.mbi .u-cr-it[data-parent]>.u-cr-a')`, 10_000);
     const inbox = await app.run(rootBox);
     await go(app, p, { kind: "none" });
     await go(app, null);
     await app.until(`location.hash === '#/inbox' && !!document.querySelector('.main.mbi h1')`, 10_000);
-    assert.equal(await app.run(`!!document.querySelector('.main.mbi .u-bar-back')`), false);
+    assert.equal(await app.run(`!!document.querySelector('.main.mbi .u-cr-it[data-parent]>.u-cr-a')`), false);
     await go(app, null, { kind: "usage" });
     await app.until(`!!document.querySelector('.main.uu-host h1')`, 10_000);
     const usage = await app.run(rootBox);
@@ -686,10 +686,10 @@ test("Back from an ask puts the keyboard on its row; J, K and A do nothing on th
     for (const key of ["j", "a", "k", "a", "j", "j", "a"]) await app.run(`(window.dispatchEvent(new KeyboardEvent('keydown', { key: ${J(key)}, bubbles: true })), true)`);
     await sleep(1000);
     assert.deepEqual([askState(app.hub, a), askState(app.hub, b)], ["open", "open"], "no key answered either ask");
-    step("open the ask from its row, then Back");
+    step("open the ask from its row, then up to the Inbox by its trail");
     await clickAt(app, await app.run(centre(face)));
     await app.until(`!!document.querySelector(${J(`.main.akv[data-ask="${a}"]`)})`, 10_000);
-    await app.run(`(document.querySelector('.main.akv .akv-bk').click(), true)`);
+    await app.run(`(document.querySelector('.main.akv .u-cr-it[data-parent]>.u-cr-a').click(), true)`);
     await app.until(`document.activeElement === ${face}`, 10_000);
   } finally {
     await app.close();

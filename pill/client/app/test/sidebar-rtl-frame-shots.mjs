@@ -243,7 +243,7 @@ for (const v of VIEWS) {
             await app.run(`(${SPLIT}?.blur(), true)`);
           } else {
             // The phone: its drawer, then a row in an open fold swiped toward its start.
-            const BACK = `document.querySelector('.main .pgh button[aria-label="Back"], .main .u-bar button[aria-label="Back"]')`;
+            const BACK = `document.querySelector('.main .u-cr .u-cr-it[data-parent]>.u-cr-a')`;
             await app.until(`!!document.querySelector('.app.side .col li.trw') || !!${BACK}`, 20_000);
             await app.run(`(document.querySelector('.app.side') || ${BACK}?.click(), true)`);
             await app.until(`document.querySelectorAll('.app.r27 > .col section:not(.tfl) li.trw').length >= 2`, 20_000);

@@ -3,11 +3,11 @@
    1 to 9 drawn on the options those keys pick, and the calm panel it leaves in the Inbox. The app's flat tokens alone:
    nothing new in colour. Moves by opacity and transform only, and not at all under reduced motion. */
 
-/* ---- The bar: beside Back (a desktop's Back row) or in the head's end (a phone's), never a row of its own ---- */
+/* ---- The bar: after the trail (a desktop's row over the ask) or in the head's end (a phone's), never a row of its own ---- */
 .bd .main.akv[data-review-queue]>:is(.akv-nav,.pgh){position:relative}
 .bd .rq-bar{display:flex;align-items:center;gap:8px;min-width:0}
-/* Back's word and the bar's name are both words: 16px between them (Close is an icon with room of its own). */
-.bd .akv-nav>.akv-bk~.rq-bar{margin-inline-start:8px}
+/* The trail ends in its own chevron, 8px of the row's own after it: 8 more before the queue's name. */
+.bd .akv-nav>.u-cr~.rq-bar{margin-inline-start:8px}
 .bd .rq-name{color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
 .bd .rq-pos{min-width:4ch;color:var(--u-text);font:var(--u-t-ui);font-variant-numeric:tabular-nums;text-align:center;white-space:nowrap}
 .bd .rq-step{display:inline-flex;align-items:center;gap:2px}

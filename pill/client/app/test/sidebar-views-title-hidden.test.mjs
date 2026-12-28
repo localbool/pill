@@ -122,9 +122,9 @@ test("Back to <View> says the shown title, and View for a title of hidden charac
     "../sync": "const the = () => globalThis.__titleCopy;",
   });
   assert.equal(L.liveNames.view("habits", "prj_1"), "Habits");
-  assert.equal(L.backLabelFor({ project: "prj_1", screen: { kind: "view", slug: "habits" } }, L.liveNames), "Back to Habits");
+  assert.equal(L.placeLabel({ project: "prj_1", screen: { kind: "view", slug: "habits" } }, L.liveNames), "Habits");
   assert.equal(L.liveNames.view("blank", null), "");
-  assert.equal(L.backLabelFor({ project: null, screen: { kind: "view", slug: "blank" } }, L.liveNames), "Back to View");
+  assert.equal(L.placeLabel({ project: null, screen: { kind: "view", slug: "blank" } }, L.liveNames), "View");
   delete globalThis.__titleCopy;
 });
 

@@ -18,6 +18,7 @@ import ts from "typescript";
 import {
   AUDIT_EXPR,
   COPY_FLOOR,
+  CRUMBS_EXPR,
   FLOORS_EXPR,
   GLOSSARY_FLOOR,
   SCROLLERS_EXPR,
@@ -977,6 +978,74 @@ test("the scraped AUDIT_EXPR and FLOORS_EXPR still run in a page and hold a plai
   }
 });
 
+// ------------------------------------------------------------------ the trails (CRUMBS_EXPR)
+test("crumb-target, crumb-line, crumb-edge, crumb-title, crumb-current, header-back: a good trail has none; each fault is caught, alone", BROWSER, async () => {
+  const p = await page(1440, 900);
+  // The trail as kit/crumbs.css lays it out, by hand: one crumb a box, its chevron in it, then the title's row and a tool.
+  const crumb = (word, { h = 24, w = "", x = "" } = {}) => `<li style="display:flex${x}"><a class="u-cr-a" href="#/" style="display:inline-flex;align-items:center;height:${h}px;min-width:${w || 0}px"><span class="u-cr-g"><span class="u-cr-l">${word}</span></span><svg width="16" height="16"></svg></a></li>`;
+  const head = ({ items = crumb("Pill") + crumb("Step 1"), list = "display:flex", nav = "", title = "0", tool = "", tag = "header" } = {}) =>
+    `<div class="app"><main class="main" style="position:absolute;inset:0;background:#fff;color:#000"><${tag} ${tag === "header" ? "" : "data-trail-host"} style="position:relative;padding:8px 16px;width:600px;box-sizing:border-box"><nav class="u-cr" data-shape="stacked" style="${nav}"><ol style="${list};margin:0;padding:0;list-style:none">${items}</ol></nav><h1 aria-current="page" style="margin:0;margin-left:${title}px;font:600 18px/26px sans-serif">The title</h1>${tool}</${tag}></main></div>`;
+  const found = async (html, finger = false) => {
+    await p.run(`(document.body.innerHTML = ${JSON.stringify(html)}, true)`);
+    return [...new Set((await p.run(CRUMBS_EXPR(finger))).map((f) => f.rule))];
+  };
+  const finger = { items: crumb("Pill", { h: 44, w: 44 }) + crumb("Step 1", { h: 44, w: 44 }) };
+  try {
+    assert.deepEqual(await found(head()), []);
+    assert.deepEqual(await found(head(finger), true), []);
+    assert.deepEqual(await found(head({ tag: "div" })), [], "a host that is no header");
+    assert.deepEqual(await found(`<div class="app"><main class="main"><header><h1>Home</h1></header></main></div>`), [], "no trail at all");
+    // Targets.
+    assert.deepEqual(await found(head({ items: crumb("Pill", { h: 20 }) })), ["crumb-target"]);
+    assert.deepEqual(await found(head(), true), ["crumb-target"], "a mouse's crumb under a finger");
+    assert.deepEqual(await found(head({ items: crumb("QA", { h: 44 }) }), true), ["crumb-target"], "a short name, not widened");
+    // Its line.
+    assert.deepEqual(await found(head({ items: crumb("Pill") + crumb("Step 1"), list: "display:block" })), ["crumb-line"], "two lines");
+    assert.deepEqual(await found(head({ items: crumb("Pill", { w: 700 }) })), ["crumb-line"], "past its header");
+    assert.deepEqual(await found(head({ tool: `<button style="position:absolute;left:30px;top:10px;width:32px;height:16px">More</button>` })), ["crumb-line"], "over a tool");
+    // A title's words for a screen reader alone are drawn nowhere: over the trail or not, only those drawn count.
+    const said = (words, cls) => `<div class="app"><main class="main" style="position:absolute;inset:0"><header style="position:relative;display:flex;gap:8px;padding:8px 16px;width:600px"><nav class="u-cr"><ol style="display:flex;margin:0;padding:0;list-style:none">${crumb("Pill")}</ol></nav><h1 aria-current="page" style="margin:0;font:600 18px/26px sans-serif">${words}<span class="${cls}" style="position:absolute;left:20px;top:12px">, Your wiki</span></h1></header></main></div>`;
+    assert.deepEqual(await found(said("Wiki", "sr")), []);
+    assert.deepEqual(await found(said("Wiki", "")), ["crumb-line"], "the same words, drawn");
+    // Its edge.
+    assert.deepEqual(await found(head({ title: "4" })), ["crumb-edge"], "the title off its line");
+    assert.deepEqual(await found(head({ nav: "margin-left:-8px", title: "-8" })), ["crumb-edge"], "the ground too near the pane's edge");
+    // Over an outcome's own head (`.mh`, no `<header>`): that head's edges and controls, never the whole pane's.
+    const over = (w, extra = "") => `<div class="app"><main class="main" style="position:absolute;inset:0;padding:8px 16px"><nav class="u-cr" data-shape="stacked"><ol style="display:flex;margin:0;padding:0;list-style:none">${crumb("Pill", { w })}</ol></nav><div class="mh" style="width:500px"><h1 aria-current="page" style="margin:0;font:600 18px/26px sans-serif">The title</h1></div>${extra}</main></div>`;
+    assert.deepEqual(await found(over(0, `<button style="position:absolute;left:16px;top:8px;width:20px;height:20px">In the list</button>`)), [], "a control of the pane, in no header");
+    assert.deepEqual(await found(over(700)), ["crumb-line"], "past the head it stands over");
+    // The title's room: whole where it is short, else 72px of it.
+    const beside = (words, w, inner = words) => `<div class="app"><main class="main" style="position:absolute;inset:0"><header style="display:flex;gap:8px;padding:8px 16px;width:600px"><nav class="u-cr" data-shape="inline"><ol style="display:flex;margin:0;padding:0;list-style:none">${crumb("Pill")}</ol></nav><h1 aria-current="page" style="margin:0;width:${w}px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font:600 18px/26px sans-serif">${inner}</h1></header></main></div>`;
+    assert.deepEqual(await found(beside("Wiki", 24)), ["crumb-title"], "a short name cut");
+    assert.deepEqual(await found(beside("Wiki", 60)), [], "the same, whole");
+    assert.deepEqual(await found(beside("Terminal", 1)), [], "a title for a screen reader alone");
+    assert.deepEqual(await found(beside("Pill Default copy", 0)), ["crumb-title"], "one squeezed to nothing");
+    assert.deepEqual(await found(beside("How a trail is worked out", 120)), [], "a long one cut past 72px");
+    const stem = `<span class="dlv-title-stem" style="display:inline-block;width:20px;overflow:hidden">Q4 budget</span><span>.xlsx</span>`;
+    assert.deepEqual(await found(beside("", 200, stem)), ["crumb-title"], "a file's name, by its stem");
+    // The title says it is the page its trail leads to; with no trail, none does.
+    const mute = (html) => html.replace(' aria-current="page"', "");
+    assert.deepEqual(await found(mute(head())), ["crumb-current"], "a title that does not say it");
+    assert.deepEqual(await found(mute(over(0))), ["crumb-current"], "one in the head under its trail");
+    const leaf = (say) => `<div class="app"><main class="main" style="position:absolute;inset:0;padding:8px 16px"><h1>Files</h1><div data-trail-host><nav class="u-cr"><ol style="display:flex;margin:0;padding:0;list-style:none">${crumb("Exports")}<li class="u-cr-leaf"><span${say}>Reviews</span></li></ol></nav></div></main></div>`;
+    assert.deepEqual(await found(leaf(` aria-current="page"`)), [], "a path's last item");
+    assert.deepEqual(await found(leaf("")), ["crumb-current"], "a path whose last item does not say it");
+    assert.deepEqual(await found(`<div class="app"><main class="main"><header><h1 aria-current="page">Home</h1></header></main></div>`), ["crumb-current"], "said with no trail");
+    // A back glyph.
+    const back = (at, glyph = "i-back", label = "Back") => `<button aria-label="${label}" style="width:32px;height:32px"><svg width="16" height="16"><use href="#${glyph}"></use></svg></button>${at}`;
+    assert.deepEqual(await found(`<div class="app"><main class="main"><header>${back("")}<h1>Home</h1></header></main></div>`), ["header-back"]);
+    assert.deepEqual(await found(`<div class="app"><main class="main"><div class="akv-nav">${back("")}</div></main></div>`), ["header-back"], "an ask's row");
+    const bar = (glyph, label) => `<div class="app"><main class="main"><header>${back("", glyph, label)}<h1>Home</h1></header></main></div>`;
+    assert.deepEqual(await found(bar("bi-back")), ["header-back"], "the boards' own");
+    assert.deepEqual(await found(bar("i-arrow-l")), ["header-back"], "a plain arrow");
+    assert.deepEqual(await found(bar("i-arrow-l", "Previous")), [], "a gallery's step");
+    assert.deepEqual(await found(`<div class="app"><main class="main"><header><span class="dlv-stepper">${back("")}</span></header><p>${back("")}</p></main></div>`), [], "a stepper, and one in no header");
+    assert.deepEqual(await found(`<div class="app"><header class="ofl-bar">${back("")}</header></div>`), [], "the setup guide's previous step");
+  } finally {
+    await p.close();
+  }
+});
+
 test("overlapping-controls: the sidebar's header is no modal, so .main and the sidebar's column are read; a sheet laid over is the one surface", BROWSER, async () => {
   const p = await page(1440, 900);
   const at = (x, y, w) => `position:absolute;left:${x}px;top:${y}px;width:${w}px;height:32px`;
@@ -1126,6 +1195,13 @@ test("overlapping-controls: an answer bar docked sticky over the questions scrol
     for (const bar of ["akb", "akn-foot", "um-secret-bar"]) {
       assert.deepEqual(await overlaps(ask(bar)), [], `a field scrolling under a sticky .${bar} is not said`);
     }
+    // A Settings page's bar, held at the top of a phone's pane: a row scrolled under it is cut at its foot; in the flow, met.
+    const under = (position) =>
+      `<div class="app"><main class="main" style="position:relative;height:300px;overflow:auto"><section class="us-page" style="position:relative">` +
+      `<header class="u-bar" style="position:${position};top:0;z-index:3;background:#fff;height:52px"><a class="u-cr-a" href="#/settings" style="position:absolute;left:16px;top:4px;width:80px;height:44px">Settings</a></header>` +
+      `<button style="position:absolute;left:20px;top:20px;width:120px;height:44px">Account</button></section></main></div>`;
+    assert.deepEqual(await overlaps(under("sticky")), [], "a row under Settings' bar is not said");
+    assert.equal((await overlaps(under("relative"))).length, 1, "one over a bar that does not stay is");
     // Two controls in the one bar still meet.
     const inBar = await overlaps(ask("akb", "sticky", `<button style="position:absolute;left:40px;top:14px;width:120px;height:32px">Skip</button>`));
     assert.equal(inBar.length, 1, `two controls in a sticky bar meeting are said: ${JSON.stringify(inBar)}`);
@@ -1228,6 +1304,8 @@ function fakeApp(got) {
     [FLOORS_EXPR(false), { issues: [], taps: { measured: [], cut: [] } }],
     [FLOORS_EXPR(true), { issues: [], taps: { measured: [], cut: [] } }],
     [UUX_EXPR, []],
+    [CRUMBS_EXPR(false), []],
+    [CRUMBS_EXPR(true), []],
     [COPY_FLOOR, []],
     [GLOSSARY_FLOOR, []],
   ]);
@@ -1521,6 +1599,7 @@ const standIn = ({ settle, moves = () => ({ n: 0, running: false }), audit = [],
     if (e === FLOORS_EXPR(false) || e === FLOORS_EXPR(true)) return { issues: [], taps: { measured: [], cut: nth(cut, floors++) } };
     if (e === SCROLLERS_EXPR) return scrollers;
     if (e === UUX_EXPR) return nth(uux, uuxes++);
+    if (e === CRUMBS_EXPR(false) || e === CRUMBS_EXPR(true)) return [];
     if (e === COPY_FLOOR) return copy;
     if (e === GLOSSARY_FLOOR) return glossary;
     // The walk reading where a scroller was left, and scrolling it.

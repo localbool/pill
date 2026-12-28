@@ -5,7 +5,9 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { openThread, phone } from "../route";
+import { openThread, phone, place } from "../route";
+import type { Above } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { useListLoaded, useRow, useRowsOf } from "../sync";
 import { Ic, iso, str } from "../ui";
 import { Btn, IconBtn } from "../kit/Button";
@@ -324,6 +326,9 @@ export function RunDetailView(props: { run: Row; r: Row; names: Names; thread: s
   );
 }
 
+/** What is drawn in place over a routine's page (a run, its form) has no address of its own: the way back to the page. */
+export const routineStep = (r: Row, run: () => void): Above => ({ to: { project: place().project, screen: { kind: "runs", id: str(r.id) } }, run, label: str(r.name) || "Routine" });
+
 /** One run as a screen of its own (the phone's step in from the ledger): how it went leads, then the facts, what to do. */
 export function RunScreen(props: { r: Row; run: string; names: Names; back: () => void; threadOf: ThreadOf; edit?: (part: string) => void; again: () => void }): JSX.Element {
   const run = useRow("run", () => props.run);
@@ -343,7 +348,7 @@ export function RunScreen(props: { r: Row; run: string; names: Names; back: () =
   // Back puts the focus on the run it came from.
   onCleanup(() => requestAnimationFrame(() => document.getElementById(`rt-run-${props.run}`)?.focus()));
   return (
-    <Page title={str(props.r.name) || "Run"} sub={run() ? at(run()!.started) : undefined} layout="reading" class="rt-pane rt-runpg" back={props.back} backLabel={str(props.r.name) || "Routine"} deskBack>
+    <Page title={run() ? `Run, ${at(run()!.started)}` : "Run"} layout="reading" class="rt-pane rt-runpg" trail={<ScreenTrail here={() => [routineStep(props.r, props.back)]} />}>
       <Show when={run() !== undefined} fallback={<Show when={!late()} fallback={<Fail text="This run did not load. Check the connection and try again." onRetry={() => setAttempt(attempt() + 1)} />}><Skeleton lines={4} /></Show>}>
         <Show when={o()} fallback={<Empty icon="i-rout" title="Run not found" text="Old runs are not kept for ever." />}>
           {(x) => (

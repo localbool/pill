@@ -16,6 +16,7 @@ import { Ic, str } from "../ui";
 import { Select } from "../Select";
 import { IconPicker } from "../shell/IconPicker";
 import { Page } from "../kit/Page";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { Confirm as KitConfirm, Sheet } from "../kit/Sheet";
 import { Field } from "../kit/Field";
 import { Btn } from "../kit/Button";
@@ -949,10 +950,10 @@ function PageLife(props: { project: Row; can: (setting: string) => boolean; onAr
  * stands at its name's end (A21). A row the record's list (`settings`) does not name is left out, and a row whose
  * command the hub does not take yet is left out too (`takes`, section 8.3): "Disable when inactive" where the hub's
  * commands take `skip_when_inactive` (G35), "Can notify you" where the record lists "Notices" (G38). Mounted at
- * `#/settings/projects/<project>` by the place (Settings 1); `back` is where its bar's Back goes on the phone (on the
- * desktop the list of areas stands beside it, so it has none); `onArchived` is called once it is archived.
+ * `#/settings/projects/<project>` by the place (Settings 1), its bar's trail leading to the list of areas on the
+ * phone (on the desktop that stands beside it); `onArchived` is called once it is archived.
  */
-export function ProjectPage(props: { project: Row; settings: Row[]; back?: string | (() => void); backLabel?: string; deskBack?: boolean; onArchived?: () => void }): JSX.Element {
+export function ProjectPage(props: { project: Row; settings: Row[]; onArchived?: () => void }): JSX.Element {
   const m = useModel();
   const id = () => str(props.project.id);
   const pname = () => str(props.project.name);
@@ -1024,7 +1025,7 @@ export function ProjectPage(props: { project: Row; settings: Row[]; back?: strin
     }),
   );
   return (
-    <Page title={pname()} layout="reading" back={props.back} backLabel={props.backLabel} deskBack={props.deskBack} titleRef={(el) => (title = el)} class="pjp">
+    <Page title={pname()} layout="reading" trail={<ScreenTrail />} titleRef={(el) => (title = el)} class="pjp">
       <div class="pjc">
         <Part id="pj-p" title="Project">
           <Show when={has("Name")}>

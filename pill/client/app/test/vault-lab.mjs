@@ -165,7 +165,6 @@ const STUBS = {
     export const parentOf = () => null;
     export const replaceAddress = () => {};
     export const settingsPageOf = () => null;
-    export const setUpPlace = () => {};
     export const taskRefPlace = () => null;`,
   model: `
     const w = () => globalThis.__vault;

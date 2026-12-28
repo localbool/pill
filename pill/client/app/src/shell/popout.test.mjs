@@ -249,21 +249,13 @@ test("the Deliverable Surface's menu reaches popout.ts through popoutDesktop.ts,
 test("a pop-out's Ask and Deliverable have no way out of themselves but back to where they were opened from there; their links and sheets name the right place", () => {
   const read = (p) => asEnglish(readFileSync(new URL(p, import.meta.url), "utf8"));
   const ask = read("../asks/AskView.tsx");
-  // The stepper through the Inbox and the queue are the main window's alone. Back is too, but for an ask opened over
-  // another screen of the same window (a popped-out thread's Read it all): nothing behind it, no Back, wide or narrow.
-  const pop = ask.match(/<Show\s+when=\{!isPopoutWindow\(\)\}\s+fallback=\{([\s\S]*?<\/header>\s*<\/Show>)\s*\}\s*>/)?.[1] ?? "";
-  const [wide, narrow] = pop.split(/<header class="pgh">/);
-  assert.match(wide, /<Show when=\{canGoBackHistory\(\)\} fallback=\{<SyncChromeStatus \/>\}>\s*<nav class="akv-nav" aria-label="Back">\s*\{backWords\(\)\}\s*<SyncChromeStatus \/>\s*<\/nav>\s*<\/Show>/, "wide");
-  assert.match(narrow, /^\s*<Show when=\{canGoBackHistory\(\)\}>\{backIcon\(\)\}<\/Show>\s*<h1 class="tt who one akv-t"/, "narrow, ahead of the title");
-  assert.doesNotMatch(pop, /stepper\(\)|queueBar\(\)|keys\(\)/, "never a stepper or the queue");
-  assert.equal((pop.match(/back(?:Words|Icon)\(\)/g) ?? []).length, 2, "no Back outside what canGoBackHistory shows");
-  assert.match(ask, /const backIcon = \(\) => \(\s*<button type="button" class="ib akv-bk" aria-label=\{backName\(\)\} title=\{backName\(\)\} onClick=\{back\}>\s*<Ic i="i-back" \/>/);
-  assert.match(ask, /const backWords = \(\) => \(\s*<button type="button" class="lk akv-bk" aria-label=\{backName\(\)\} title=\{backName\(\)\} onClick=\{back\}>/);
+  // The stepper through the Inbox, the queue and the keys are the main window's alone; its trail says where the ask is from.
+  assert.match(ask, /<Show when=\{!isPopoutWindow\(\)\}>\s*<Show when=\{!singleExpanded\(\)\} fallback=\{singleBar\(\)\}>\s*\{stepper\(\)\}\s*<\/Show>\s*\{queueBar\(\)\}\s*<\/Show>/);
   assert.match(ask, /<Show when=\{rqOn\(\) && !phone\(\) && !isPopoutWindow\(\)\}>/);
   const page = read("../deliverables/DeliverablePage.tsx");
   assert.match(page, /onClose=\{pop \? undefined : back\}/);
   assert.match(page, /canShowBeside=\{!pop && !phone\(\) && !!thread\(\)\}/);
-  assert.match(page, /if \(pop\) return;\n\s+setUpPlace\(up, at\);/);
+  assert.match(page, /thread: pop \? null : thread\(\), at: shownPlace\(\)/, "nothing said above it");
   assert.match(page, /copyText\(shareableHref\(location\.href\)\)/);
   assert.match(page, /url\.searchParams\.delete\("popout"\);/);
   // Every menu's Open in new window says its shortcut.

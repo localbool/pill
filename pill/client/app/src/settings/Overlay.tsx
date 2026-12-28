@@ -128,9 +128,9 @@ export function refocus(opener: HTMLElement | null, frames = 90): void {
   });
 }
 
-/** A drawer: its title, an optional Back, its body, and its foot. Closed by Escape, the scrim, Close or `onClose`. */
+/** A drawer: its title, its body, and its foot. Closed by Escape, the scrim, Close or `onClose`. */
 /** `bare`: the body draws its own scrolling part (`.pdb`) and foot (`.pdf`), as a wizard whose buttons follow its steps. */
-export function Drawer(props: { open: boolean; title: string; onClose: () => void; back?: () => void; foot?: JSX.Element; label?: string; bare?: boolean; children: JSX.Element }): JSX.Element {
+export function Drawer(props: { open: boolean; title: string; onClose: () => void; foot?: JSX.Element; label?: string; bare?: boolean; children: JSX.Element }): JSX.Element {
   const tid = uid("dr");
   // Opened by a button of the screen's own, not a trigger part: focus goes back to it on close.
   let opener: HTMLElement | null = null;
@@ -170,11 +170,6 @@ export function Drawer(props: { open: boolean; title: string; onClose: () => voi
           aria-label={props.label}
         >
           <div class="pdh">
-            <Show when={props.back}>
-              <button type="button" class="ib" aria-label="Back" onClick={() => props.back!()}>
-                <Ic i="i-back" />
-              </button>
-            </Show>
             <h2 id={tid}>{props.title}</h2>
             <button type="button" class="ib" aria-label="Close" onClick={() => closed()}>
               <Ic i="i-x" />

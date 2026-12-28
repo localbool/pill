@@ -18,6 +18,9 @@ import { DeliverableView } from "./DeliverableView";
 import type { DeliverablePlacement } from "./adapterContract";
 import type { DeliverableSaveCheck } from "./DeliverableSurface";
 import { guardInPlace } from "./inPlaceLeave";
+import { isCrumbOf, leaveInPlace, stayOver, type Crumb, type Room } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { shownScreenOf } from "../shell/useTrail";
 import { noteCount } from "./noteSinkBridge";
 import { closeDeliverableOverlay, overlayOpen, overlayShown, type OverlayOpen } from "./overlayStore";
 import { giveFocusBack } from "../shell/focusBack";
@@ -67,12 +70,13 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
   let left = false;
   let leaving = false;
   const leave = async (done: boolean) => {
+    stayOver(shownScreenOf());
     if (leaving) return;
     leaving = true;
     try {
       if (check && !(await check())) return;
     } catch {
-      // A close step that failed keeps the file open, as the surface's own Back does.
+      // A close step that failed keeps the file open, as every other way out of it does.
       return;
     } finally {
       leaving = false;
@@ -93,8 +97,15 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
       closeDeliverableOverlay(o, { landed: true });
     }),
   );
-  /** The surface's own Back ran its close steps already. */
+  /** The surface ran its close steps already. */
   const back = () => closeDeliverableOverlay(o);
+  /** A crumb pressed: the screen under it is what it was opened from; any other leaves that screen with the file. */
+  const goUp = (c: Crumb) => {
+    const self = shownScreenOf();
+    if (isCrumbOf(c, self)) return void leave(false);
+    void leaveInPlace(c, { check: () => check, close: () => closeDeliverableOverlay(o, { landed: true }), self });
+  };
+  const trail = (room: () => Room) => <ScreenTrail over={() => label} room={room()} onGo={goUp} />;
   const step = (by: number, from?: "Previous" | "Next") => {
     if (!nav) return;
     steppedWith = from ?? null;
@@ -219,7 +230,7 @@ function OverlayFrame(props: { open: OverlayOpen }): JSX.Element {
           onPickRevision={o.target.kind === "deliverable" ? (r, opts) => setPickedRev(opts?.latest && !namedRev ? null : r.id) : undefined}
           placement={placement()}
           context={o.context ?? "thread"}
-          backLabel={o.backLabel ?? "Back"}
+          trail={trail}
           onClose={back}
           closeCheck={(c) => (check = c)}
           saveCheck={(c) => (save = c)}

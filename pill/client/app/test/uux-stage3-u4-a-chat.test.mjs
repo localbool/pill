@@ -181,7 +181,7 @@ test("Assistant 4 an empty chat is one line where the first message will stand; 
   assert.equal(P.CHAT_WORDS.goApproved, "Go to Approved");
   assert.match(CHAT, /tierOf\(contact\(\)\) === "blocked"/);
   assert.match(CHAT, /title=\{CHAT_WORDS\.noChat\}/);
-  assert.match(CHAT, /<Btn onClick=\{back\}>\{CHAT_WORDS\.goApproved\}<\/Btn>/);
+  assert.match(CHAT, /<Btn onClick=\{\(\) => climb\(contactPlace\(\)\)\}>\{CHAT_WORDS\.goApproved\}<\/Btn>/);
   assert.match(CHAT, /emptyLine\(\{ group: group\(\), owner: owner\(\), name: name\(\), channel: channelName\(\) \}\)/);
   assert.doesNotMatch(CHAT, /No messages yet/);
   assert.equal(P.CHAT_WORDS.failed, "This chat did not load. Check the connection and try again.");
@@ -277,19 +277,12 @@ test("R4 the foot: read only, Full thread named with the contact; no field and n
   // The dock's room has one owner, the frame (design/sidebar-ux.css): the chat keeps none of its own, or the foot
   // would stand a second dock's height above it (Review 1, P2-1).
   assert.doesNotMatch(CSS, /\.cctr[^{]*\{[^}]*var\(--u-dock\)/, "the chat adds no dock room of its own");
-  // Back's outer box starts where the bar's padding puts it (8px off the pane's start on the desktop frame, the screen's
-  // edge on the phone; header alignment parity, #32652): no negative start margin pulls it out past that (P2-8).
-  assert.doesNotMatch(CSS, /\.ccback\{[^}]*margin-inline-start:calc\([^}]*-/, "Back does not hang out to the start");
+  assert.doesNotMatch(CSS, /\.ccback/, "no Back in the bar");
 });
 
-test("R4 the bar: Back to the contact's page on both frames, the name, On {channel}, the pencil and About this contact", () => {
-  // Named for where it goes (#31374): the screen the chat was opened from, else the contact's page.
-  assert.match(CHAT, /<IconBtn icon="i-back" label=\{`Back to \$\{backWhere\(\)\}`\} class="ccback" onClick=\{back\} \/>/);
-  assert.match(CHAT, /const back = \(\) => void goBack\(contactPlace\(\)\);/);
-  assert.doesNotMatch(CHAT, /<Show when=\{phone\(\)\}[^>]*>\s*<IconBtn icon="i-back"/, "Back on both frames");
-  // On a desktop or an iPad, none beside the sidebar's own Back (`.sh-back`): the phone, the sidebar folded away or
-  // nothing behind (#38479).
-  assert.match(CHAT, /<Show when=\{detailBack\(\)\}>\s*<IconBtn icon="i-back" label=\{`Back to \$\{backWhere\(\)\}`\} class="ccback"/);
+test("R4 the bar: its trail, the name, On {channel}, the pencil and About this contact", () => {
+  assert.match(CHAT, /<header class="ccbar"[^>]*>\s*<ScreenTrail \/>/);
+  assert.doesNotMatch(CHAT, /i-back|goBack\(/, "no Back of its own");
   assert.match(CHAT, /screen: \{ kind: "assistant", tab: "approved", sel: str\(c\.id\) \}/);
   assert.match(CHAT, /sel: `you-\$\{Math\.max\(0, at\)\}`/, "the owner's own page, by the line this chat is on");
   assert.match(CHAT, /chatSub\(channelName\(\), group\(\), members\(\)\.length\)/);

@@ -800,7 +800,7 @@ test("words that end in a filled block, and a sub-agent's follow-ups: each time 
       step(`(d) the run nested in it, ${mode}: its trace keeps no time, so none of its words says one`);
       await inMode(app, mode, id, null, "run_rt2");
       await app.until(`document.querySelectorAll('.th-run-flow > :is(.run-msg, .run-say)').length === 3`, 15_000);
-      assert.equal(await app.run(`document.querySelector('.th-run .bk').getAttribute('aria-label')`), "Back to Check the times", "a run nested under the card's");
+      assert.equal(await app.run(`document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a').textContent.trim()`), "Check the times", "a run nested under the card's");
       const nested = await app.run(runBlocks);
       console.log(`nested run blocks: ${J(nested)}`);
       assert.deepEqual(nested.map((b) => [b.cls, b.text]), [["run-say", "Two rows keep no time."], ["run-msg", "Which two?"], ["run-say", "The prompt and the last reply."]], J(nested));
@@ -811,30 +811,29 @@ test("words that end in a filled block, and a sub-agent's follow-ups: each time 
       await crop(app, `ts-run-${shade}-nested`, flow);
 
       if (mode === "ink") {
-        step("(d2) the nested run's Back, every way it is reached: by its address, from the run above it, from Home");
+        step("(d2) up from the nested run, every way it is reached: by its address, from the run above it, from Home");
         const shownAs = { run_rt1: `document.querySelector('#th-run-title')?.textContent.trim() === 'Check the times' && document.querySelectorAll('.th-run-flow > .run-msg').length === 2`, run_rt2: `document.querySelectorAll('.th-run-flow > :is(.run-msg, .run-say)').length === 3` };
         const runShown = (r) => `__pillRoute.place().screen.run === ${J(r)} && ${shownAs[r]}`;
-        const says = `document.querySelector('.th-run .bk').getAttribute('aria-label')`;
-        const where = async (what) => assert.fail(`${what}: ${J(await app.run(`({ place: __pillRoute.place(), back: ${says} })`))}`);
+        const says = `document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a').textContent.trim()`;
+        const where = async (what) => assert.fail(`${what}: ${J(await app.run(`({ place: __pillRoute.place(), up: ${says} })`))}`);
         const openNested = () => app.run(`__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)}, run: "run_rt2" } })`);
         // 1. By its address, nothing behind it: the keys' Back (as a swipe's, Android's) climbs to the run above it.
         assert.equal(await app.run(`__pillRoute.previousPlace()`), null, "opened by its address: nothing behind it");
         await keyBack(app);
         await app.until(runShown("run_rt1"), 10_000).catch(() => where("Cmd+[ from the nested run by its address goes to the run above it, not the thread"));
         assert.equal(await app.run(`__pillRoute.previousPlace()`), null, "written over the nested run's entry");
-        // 2. From the run above it: both Backs name it by its task, and the header's goes back to it.
+        // 2. From the run above it: the trail names it by its task and goes back to it.
         await openNested();
         await app.until(runShown("run_rt2"), 10_000);
-        assert.equal(await app.run(says), "Back to Check the times", "opened from the run above it: its task");
-        await app.until(`document.querySelector('.sh-back')?.getAttribute('aria-label') === 'Back to Check the times'`, 5_000).catch(async () => assert.fail(`the sidebar's Back names the run above it: ${await app.run(`document.querySelector('.sh-back')?.getAttribute('aria-label') ?? null`)}`));
-        await app.run(`document.querySelector('.th-run .bk').click()`);
-        await app.until(runShown("run_rt1"), 10_000).catch(() => where("the header's Back from the nested run returns to the run above it"));
-        // 3. From Home: Back says Home, where it goes.
+        assert.equal(await app.run(says), "Check the times", "opened from the run above it: its task");
+        await app.run(`document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a').click()`);
+        await app.until(runShown("run_rt1"), 10_000).catch(() => where("the trail from the nested run returns to the run above it"));
+        // 3. From Home: the trail still says where it stands, never where it was opened from.
         await app.run(`__pill.go({ project: null, screen: { kind: "none" } })`);
         await app.until(`__pillRoute.place().screen.kind === "none"`, 10_000);
         await openNested();
         await app.until(runShown("run_rt2"), 10_000);
-        assert.equal(await app.run(says), "Back to Home", "opened from Home: Back says where it goes");
+        assert.equal(await app.run(says), "Check the times", "opened from Home: under the run above it");
       }
     }
 

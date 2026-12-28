@@ -29,6 +29,9 @@ import { OWN_DRAFTS_MOST, ownDrafts } from "../deliverables/startFacts";
 import type { DeliverablePlacement } from "../deliverables/adapterContract";
 import { placementCloses } from "../deliverables/surfaceModel";
 import { guardInPlace } from "../deliverables/inPlaceLeave";
+import { isCrumbOf, leaveInPlace, stayOver, type Crumb, type Room } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { shownScreenOf } from "../shell/useTrail";
 import type { Actor, DeliverablePinRecord, DeliverableRevisionRecord, NoteBatchReplyArgs } from "../deliverables/types";
 import type { DeliverableSaveCheck } from "../deliverables/DeliverableSurface";
 import { PINS_SLOW_MS, SETTLE_PINS_MS, approvalCheck, askPinModel, askPinsWords, carryPlan, livePinOf, pinCarries, pinDraftIds, pinsHoldAnswers, pinsShown, pinsUnsaved, samePin, settlePins, type AskPinModel } from "./askPin";
@@ -743,10 +746,18 @@ function PinnedFile(props: {
   const collapse = () => props.onOpen("panel");
   const expanded = () => !placementCloses(shown(), "panel");
   const escape = async () => {
+    stayOver(shownScreenOf());
     if (expanded()) return collapse();
     if (check && !(await check())) return;
     back();
   };
+  /** A crumb pressed over the ask: the ask itself is where the file came from (as Escape); any other leaves both. */
+  const goUp = (c: Crumb) => {
+    const self = shownScreenOf();
+    if (isCrumbOf(c, self)) return void escape();
+    void leaveInPlace(c, { check: () => check, close: () => (expanded() ? collapse() : back()), self });
+  };
+  const trail = (room: () => Room) => <ScreenTrail over={() => props.pin.name ?? ""} room={room()} onGo={goUp} />;
   // Open over the ask, the file is left with it: its close steps run first, whichever way the ask is left.
   onCleanup(guardInPlace({ open: () => props.open !== "panel", save: () => save, check: () => check }));
   /** The placement the surface is given. */
@@ -783,10 +794,9 @@ function PinnedFile(props: {
               }}
               // The surface ran its close steps already (Back from Compare): in the column, mounted again.
               onClose={props.open !== "panel" ? back : undefined}
-              onBack={props.open !== "panel" && expanded() ? collapse : undefined}
+              trail={props.open !== "panel" ? trail : undefined}
               closeCheck={closeCheck}
               saveCheck={saveCheck}
-              backLabel={t("asks.pin.back")}
               // Expanded and Compare carry the ask's answers in one line; nothing when there are none to give.
               foot={props.open !== "panel" ? props.foot : undefined}
               onLoaded={props.onLoaded}

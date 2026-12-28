@@ -381,60 +381,27 @@ html[data-u-at="desk"] .fx-sec .u-list {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.fx-crumbs {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  list-style: none;
-  white-space: nowrap;
-}
-.fx-crumbs li {
-  display: flex;
-  align-items: center;
+/* The folders are the trail's own (kit/Crumbs.tsx), the one shown the last of them, in the voice of a name. */
+.fx-loc-c {
   flex: none;
-  min-width: 0;
-}
-.fx-crumbs li:last-child {
-  flex: 0 1 auto;
-}
-.fx-crumbs li > .u-ic {
-  flex: none;
+  width: var(--u-ic-s);
+  height: var(--u-ic-s);
   color: var(--u-text-2);
 }
-.fx-crumb {
-  display: inline-block;
-  max-width: 220px;
-  height: var(--u-row);
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--u-r-pill);
-  background: none;
-  color: var(--u-text-2);
-  font: var(--u-t-ui);
-  line-height: var(--u-row);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
+.fx-path > .u-cr {
+  flex: 1 1 auto;
 }
-button.fx-crumb:hover {
-  background: var(--u-step);
-  color: var(--u-text);
+/* The path starts after the location and its own separator, never on the gutter: a `…` first in it stands midway between
+   two separators, as one between two folders does (kit/crumbs.css). */
+.fx-path .u-cr-fold {
+  --u-cr-reach: 0px;
 }
-.fx-crumb:focus-visible {
-  outline: 2px solid var(--u-text);
-  outline-offset: -2px;
+.fx-path .u-cr-more > .u-cr-g {
+  flex: 1 0 auto;
+  justify-content: center;
 }
-.fx-crumb[aria-current] {
-  max-width: 100%;
-  color: var(--u-text);
+.fx-path .u-cr-leaf {
   font: var(--u-t-name);
-  line-height: var(--u-row);
-  cursor: default;
 }
 
 .fx-tools {
@@ -902,13 +869,13 @@ html[data-u-at="phone"] .fx-list > .u-sk {
 }
 html[data-u-at="phone"] .fx-who {
   display: grid;
-  justify-items: center;
+  justify-items: start;
   gap: 0;
 }
 html[data-u-at="phone"] .fx-where-b {
   display: inline-flex;
   align-items: start;
-  justify-content: center;
+  justify-content: start;
   max-width: 100%;
   min-width: var(--u-tap);
   /* 44 tall from the bar's top, over the folder's line under it, though it takes the name's one line: its words stay
@@ -969,14 +936,9 @@ html[data-u-at="phone"] .fx-where-sheet .fx-full {
     max-width: none;
     padding-inline-start: 4px;
   }
-  /* A crumb ("/", the folders in between, a short name) and a column's sort: 44 wide at least, its words centred, so
-     the chevron between crumbs and the next column never take its tap. */
-  .fx-crumb,
+  /* A column's sort: 44 wide at least, its words centred, so the next column never takes its tap. */
   .fx-t thead button {
     min-width: var(--u-tap);
-  }
-  .fx-crumb {
-    text-align: center;
   }
   .fx-t thead button {
     justify-content: center;

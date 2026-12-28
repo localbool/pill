@@ -8,7 +8,7 @@ import type { Actor, DeliverableRecord, DeliverableRevisionRecord } from "./type
 export const BAR_SLOTS = ["left", "center", "right"] as const;
 export type BarSlot = (typeof BAR_SLOTS)[number];
 
-export type LeftItem = "close" | "title" | "revision" | "save";
+export type LeftItem = "trail" | "title" | "revision" | "save";
 /**
  * The end slot's items (DELIVERABLES_UNIFIED_SPEC 5.6). `find` and `download`: Find in file and Download as icons of
  * their own, only where the bar has the room for them (Expanded, from 880px of surface); More keeps both everywhere.
@@ -38,11 +38,11 @@ export function barModel(placement: DeliverablePlacement, shortWide = false): Ba
     case "panel":
       return { bar: true, left: ["title", "revision", "save"], center: "tools", right: ["notes", "expand", "overflow", "close"] };
     case "fullpage":
-      return { bar: true, left: ["close", "title", "revision", "save"], center: "tools", right: ["find", "download", "compare", "notes", "placement", "overflow"] };
+      return { bar: true, left: ["trail", "title", "revision", "save"], center: "tools", right: ["find", "download", "compare", "notes", "placement", "overflow"] };
     case "compare":
-      return { bar: true, left: ["close", "title", "revision", "save"], center: "tools", right: ["compare"] };
+      return { bar: true, left: ["trail", "title", "revision", "save"], center: "tools", right: ["compare"] };
     case "mobile":
-      return { bar: true, left: ["close", "title", "revision", "save"], center: shortWide ? "tools" : "bottom", right: ["notes", "overflow"] };
+      return { bar: true, left: ["trail", "title", "revision", "save"], center: shortWide ? "tools" : "bottom", right: ["notes", "overflow"] };
   }
 }
 

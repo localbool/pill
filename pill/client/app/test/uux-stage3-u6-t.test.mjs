@@ -246,7 +246,7 @@ test("Task 1 (R15): the Outcome's More menu has no Add part, and nothing opens a
 
 test("Task 1: the eight shipped things stay", () => {
   const oc = source("outcome/Outcome.tsx");
-  // (1) the counts line, (2) Part of, (3) the find field, (4) the parts filter, (5) the groups and their defaults,
+  // (1) the counts line, (2) what it is part of, in its trail, (3) the find field, (4) the parts filter, (5) the groups and their defaults,
   // (6) the fallback words, (7) both grips, (8) what a row carries.
   for (const kept of [
     // Direction A: the counts line is the lane strip, Active, Queued, Waiting and Closed, each a filter; it stays while
@@ -255,7 +255,6 @@ test("Task 1: the eight shipped things stay", () => {
     '{ k: "moving", name: "In progress", n: tally().moving }',
     '{ k: "closed", name: "Closed", n: closed().length }',
     "openCount() === 0",
-    "Part of",
     // A project's "Other" (its tasks in no outcome) names itself; an outcome's find is as it was.
     'aria-label={isOther() ? "Find in Other" : "Find in outcome"}',
     "aria-label={`Part: ${partLabel()}`}",
@@ -283,6 +282,7 @@ test("Task 1: the eight shipped things stay", () => {
     assert.equal(englishWords().get(`outcomes.wait.${k}`), name);
   }
   // Ruling 15: "Show N more", N being what the press adds.
+  assert.match(oc, /<ScreenTrail shape="stacked" \/>/);
   assert.match(oc, /`Show \$\{props\.items\.length - SHOWN\} more`/);
   assert.match(oc, /`Show \$\{Math\.min\(props\.step!, left\(\)\)\} more`/);
 });

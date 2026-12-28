@@ -16,8 +16,10 @@ import { Empty } from "../kit/States";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { back, go, hashOf, phone } from "../route";
-import { backLabel, backTarget, liveNames, placeLabel } from "../shell/backLabel";
-import { paneBack, wideBack } from "../shell/wideBack";
+import type { Room } from "../shell/breadcrumbs";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { sidebarOff } from "../shell/SidebarResize";
+import { isPopoutWindow } from "../shell/popoutDesktop";
 import { SharedSurface } from "../deliverables/sharedSurface";
 import { deliverableReason, restoreDeliverable } from "../deliverables/hubBridge";
 import type { DeliverableRecord } from "../deliverables/types";
@@ -54,6 +56,7 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
     },
     { defer: true },
   );
+  const trail = (room: () => Room) => <ScreenTrail room={room()} />;
   const openThread = () => {
     const r = record();
     if (r?.thread) go({ project: r.project ?? v().project ?? null, screen: { kind: "thread", id: r.thread } });
@@ -90,10 +93,9 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
         onPickRevision={(r, opts) => setRev(opts?.latest ? null : String(r.seq))}
         placement={phone() ? "mobile" : "fullpage"}
         context="page"
-        // A pushed screen: its Back on a phone, and on a desktop or an iPad whenever there is somewhere to go back to.
-        onClose={paneBack() ? () => void back() : undefined}
-        // The surface says its own words as given: where Back lands ("Back to Home", "Back to Views").
-        backLabel={backLabel()}
+        // Escape goes back as it does from a file's own page, where no sidebar stands beside it.
+        onClose={phone() || sidebarOff() || isPopoutWindow() ? () => void back() : undefined}
+        trail={trail}
         canShowBeside={false}
         onCopyLink={() => void copyLink()}
         onSaid={(w) => toast(w)}
@@ -107,7 +109,7 @@ export function PinnedDeliverableScreen(props: { view: Accessor<ViewRow> }): JSX
         sidebarActions={PIN_ACTIONS}
         onSidebarAction={(a) => setSheet(a === "move" ? "move" : a === "rename" ? "rename" : null)}
         fallback={(why, retry, file) => (
-          <Page class="vw-unavail-page" layout="full" title={titleOf(v())} back={paneBack() ? () => void back() : undefined} deskBack backLabel={placeLabel(backTarget() ?? viewsPlace(v().project ?? null), liveNames)}>
+          <Page class="vw-unavail-page" layout="full" title={titleOf(v())} trail={<ScreenTrail />}>
           <div class="vw-unavail" role="alert">
             <Show
               when={tooLargeHere(why)}

@@ -155,9 +155,9 @@ function SbHome(props: { sample?: boolean; cur?: string; threads: string[]; who:
   );
 }
 
-const Head = (props: { title: string; tag?: string; back?: JSX.Element }) => (
+const Head = (props: { title: string; tag?: string; trail?: JSX.Element }) => (
   <div class="onb-mh">
-    {props.back}
+    {props.trail}
     <b>{props.title}</b>
     <Show when={props.tag}>
       <span class="onb-tag">{props.tag}</span>
@@ -464,10 +464,11 @@ function VNeeds(): JSX.Element {
           head={
             <Head
               title={disc()!.t}
-              back={
+              trail={
                 narrow() ? (
-                  <button type="button" class="onb-ib" aria-label={t("onboarding.mini.backToDiscussions")} onClick={() => act.b2("list")}>
-                    <I i="i-back" />
+                  <button type="button" class="onb-cr" onClick={() => act.b2("list")}>
+                    Harbor
+                    <I i="i-chev" s />
                   </button>
                 ) : undefined
               }

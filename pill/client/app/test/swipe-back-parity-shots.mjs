@@ -43,7 +43,7 @@ const MEASURE = `(() => {
   const r = (e) => { if (!e) return null; const b = e.getBoundingClientRect(); return [Math.round(b.left), Math.round(b.top), Math.round(b.width), Math.round(b.height)]; };
   const m = document.querySelector('.u-swb:not([data-out])');
   const col = a?.querySelector(':scope > .col');
-  const back = [...document.querySelectorAll('.app.r27 > .sh > .sh-back, .main .u-bar-back')].filter((b) => b.checkVisibility()).map((b) => ({ label: b.getAttribute('aria-label'), box: r(b) }));
+  const back = [...document.querySelectorAll('.app.r27 > .sh [aria-label^=Back], .main .u-bar > .u-cr')].filter((b) => b.checkVisibility()).map((b) => ({ label: b.getAttribute('aria-label'), box: r(b) }));
   return {
     hash: location.hash,
     swb: a?.dataset.swbActive ?? null,
@@ -52,9 +52,9 @@ const MEASURE = `(() => {
     mark: m ? { label: m.querySelector('.u-swb-l')?.textContent ?? null, armed: 'armed' in m.dataset, box: r(m) } : null,
     col: col ? { display: getComputedStyle(col).display, top: Math.round(col.scrollTop) } : null,
     back,
-    head: (() => { const h = document.querySelector('.app.r27 > .sh > .sh-back'); return h && h.checkVisibility() ? h.getAttribute('aria-label') : null; })(),
+    head: (() => { const h = document.querySelector('.app.r27 > .sh [aria-label^=Back]'); return h && h.checkVisibility() ? h.getAttribute('aria-label') : null; })(),
     // The list's head as drawn, in page order: what each child is and its box (Review 2 N5).
-    row: (() => { const h = document.querySelector('.app.r27 > .sh'); return h ? [...h.children].filter((c) => c.checkVisibility()).map((c) => ({ k: c.classList.contains('sh-back') ? 'back' : c.classList.contains('wmk') ? 'lockup' : (c.getAttribute('aria-label') || c.className || c.tagName).slice(0, 24), box: r(c) })) : null; })(),
+    row: (() => { const h = document.querySelector('.app.r27 > .sh'); return h ? [...h.children].filter((c) => c.checkVisibility()).map((c) => ({ k: c.classList.contains('wmk') ? 'lockup' : (c.getAttribute('aria-label') || c.className || c.tagName).slice(0, 24), box: r(c) })) : null; })(),
     overflowX: document.documentElement.scrollWidth > innerWidth + 1,
     mode: document.documentElement.dataset.mode,
   };

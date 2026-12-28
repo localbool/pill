@@ -685,6 +685,15 @@ export const the = () => { throw new Error("no line in this test"); };
   "route.ts": `export const phone = () => false;
 export const beforeLeave = () => () => {};
 `,
+  // The file's trail (its host's): what stands above the ask is no part of these cases.
+  "shell/breadcrumbs.ts": `export const isCrumbOf = () => false;
+export const leaveInPlace = async () => true;
+export const stayOver = () => {};
+`,
+  "shell/ScreenTrail.tsx": `export const ScreenTrail = () => null;
+`,
+  "shell/useTrail.ts": `export const shownScreenOf = () => ({ project: null, screen: { kind: "none" } });
+`,
   "kit/Toast.tsx": `export const TOAST_HOST = ".u-toasts";
 export function toast(t: any) { (window as any).__toasts.push(typeof t === "string" ? t : t.text); return "toast"; }
 `,

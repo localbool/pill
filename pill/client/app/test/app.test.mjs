@@ -9,6 +9,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp, openComposer } from "./browser.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
+import { aboveIn } from "./crumbs-up.mjs";
 import { load } from "./ts.mjs";
 import { bareControls, internals, surface } from "./controls.mjs";
 import { settle as comeToRest } from "./model-picker-ui.mjs";
@@ -162,8 +163,8 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     // Focus: the row opens the ask beside the list; its answer bar's filled button approves it.
     const AKV = `document.querySelector('.main.akv')`;
     const toList = async () => {
-      // Beside the list on a wide window (`shell/inboxSplit.ts`), an ask is closed; in its place, gone back from.
-      await app.run(`document.querySelector('.main.akv :is(.akv-bk, .akv-x)')?.click()`);
+      // Beside the list on a wide window (`shell/inboxSplit.ts`), an ask is closed; in its place, its trail leads up to it.
+      await app.run(`document.querySelector('.main.akv :is(.akv-x, nav.u-cr .u-cr-it[data-parent]>.u-cr-a)')?.click()`);
       await app.until(`!!document.querySelector('.main .akrl') && !document.querySelector('.main.akv')`, 15_000);
       await app.run(`(() => { for (const b of document.querySelectorAll('.main .gp h2 .fw[aria-expanded=false]')) b.click(); for (const b of document.querySelectorAll('.main .gp .sa')) b.click(); return true; })()`);
     };
@@ -377,7 +378,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     // A part: its own page, with the way back to the outcome it is part of.
     await app.run(`document.querySelector('.main .pfo').click()`);
     await app.until(`document.querySelector('.main h1')?.textContent === 'Dashboard ingress and client IP'`);
-    assert.equal(await app.run(`document.querySelector('.main .pto')?.textContent`), "Part of Companion app v1");
+    await app.until(`document.querySelector('.main nav.u-cr .u-cr-it[data-parent]>.u-cr-a')?.textContent.trim() === 'Companion app v1'`);
     // Given to you, a task that closes on its holder's word closes with a note, and shows under Closed with it.
     await app.run(`(async () => { for (const b of document.querySelectorAll('.main .gp .fw[aria-expanded=false]')) { b.click(); await new Promise((r) => setTimeout(r, 50)); } })()`);
     await app.until(`[...document.querySelectorAll('.main .ar')].some((r) => r.textContent.includes('Confirm the office address ranges'))`);
@@ -408,7 +409,7 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     });
     assert.equal(rows(app.hub, "item").find((i) => i.title === "Confirm the office address ranges")?.state ?? "closed", "closed");
     assert.equal(await app.run(`[...document.querySelectorAll('.itm .tkfd')].find((f) => f.firstElementChild.textContent === 'Proof')?.lastElementChild.textContent`), "Both office ranges");
-    await app.run(`document.querySelector('.main .pto .ln').click()`);
+    await app.run(`[...document.querySelectorAll('.main nav.u-cr .u-cr-a')].find((a) => a.textContent.trim() === 'Companion app v1').click()`);
     await app.until(`document.querySelector('.main h1')?.textContent === 'Companion app v1'`);
     // A task waiting on another project's task: its own group, that project named before the task (read from the
     // waited task's row), and from the task beside the list it opens there.
@@ -1155,8 +1156,8 @@ test("Files: every machine's files from the rail, one folder at a time, a file b
     const row = (name) => `[...document.querySelectorAll('.main .fx-t tbody tr')].find((r) => r.querySelector('.fx-n').textContent.trim() === ${J(name)})`;
     // A row clicked once it is there: one drawn again as a read lands is found again, never clicked while gone.
     const clickRow = (name) => app.until(`(() => { const r = ${row(name)}; if (!r) return false; r.querySelector('.fx-n').click(); return true; })()`, 15_000);
-    const crumbNow = `document.querySelector('.main .fx-crumbs [aria-current]')?.textContent`;
-    const crumb = (name) => `[...document.querySelectorAll('.main .fx-crumbs button.fx-crumb')].find((b) => b.textContent.trim() === ${J(name)})`;
+    const crumbNow = `document.querySelector('.main .fx-path .u-cr-leaf [aria-current]')?.textContent`;
+    const crumb = (name) => `[...document.querySelectorAll('.main .fx-path a.u-cr-a')].find((b) => b.textContent.trim() === ${J(name)})`;
     await app.until(`!!${projRow("/Film")} && !!${projRow("/Brand assets")}`, 20_000);
     const filmRow = await app.run(`(() => { const r = ${projRow("/Film")}; return { name: r.querySelector('.u-row-n')?.textContent.trim(), project: r.querySelector('.fx-where-n')?.textContent.trim(), label: r.getAttribute('aria-label') }; })()`);
     assert.equal(filmRow.name, "Film", "named by its folder");
@@ -1252,17 +1253,17 @@ test("Files: every machine's files from the rail, one folder at a time, a file b
     }
 
     step("files: on a phone, a file opens Full screen, and Start thread leaves nothing inert behind");
-    // The phone is a pushed stack (7.6, 11.3): a file is the surface's Full screen with "Back to <folder>", More (Copy
+    // The phone is a pushed stack (7.6, 11.3): a file is the surface's Full screen, its folder in its trail, More (Copy
     // path, Download, and "Start thread": with nothing waiting there is no foot, #38561): a new thread's composer with
     // the file's brief, Not sent, its draft left as it was (no words typed), and no thread made until Start.
     await app.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     try {
       const phoneRow = (name) => `[...document.querySelectorAll('.main .fx-rows li .fx-n')].find((b) => b.querySelector('.u-row-n')?.textContent.trim() === ${J(name)})`;
-      await app.until(`!!document.querySelector('.main .u-bar .u-bar-back') && !!${phoneRow("Shot list.txt")}`, 15_000);
+      await app.until(`!!document.querySelector('.main .u-bar .u-cr-it[data-parent]>.u-cr-a') && !!${phoneRow("Shot list.txt")}`, 15_000);
       const FP = "section.dlv[data-placement=mobile][data-context=files]";
       await app.run(`${phoneRow("Shot list.txt")}.click()`);
       await app.until(`document.querySelector(${J(`${FP} .dlv-title`)})?.textContent === 'Shot list.txt'`, 15_000);
-      assert.equal(await app.run(`document.querySelector(${J(`${FP} .dlv-back`)})?.getAttribute('aria-label')`), "Back to Film");
+      assert.equal(await aboveIn(app, `${FP} .dlv-bar`), "Film");
       const sheetLines = `[...(document.querySelector(${J(`${FP} .pz-c diffs-container`)})?.shadowRoot?.querySelectorAll('[data-line]') ?? [])]`;
       await app.until(`${sheetLines}.map((l) => l.textContent).join('\\n').startsWith('HARBOR, FILM CUT 3')`, 15_000);
       assert.equal(await app.run(`!!document.querySelector('.main .fx-read')`), false, "its own page, not beside the rows");

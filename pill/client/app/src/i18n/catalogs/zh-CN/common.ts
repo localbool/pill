@@ -123,7 +123,9 @@ export const common: Translated<typeof en> = {
   needsYourAnswer: "等你回答",
   didNotLoad: "{thing}未加载，请检查连接后重试。",
   // The kit's own controls, wherever they stand.
-  "kit.backTo": "返回{place}",
+  "kit.breadcrumb": "当前位置",
+  "kit.breadcrumbSecond": "当前位置，第二个窗格",
+  "kit.fullPath": "显示完整路径",
   "kit.pair": "{what}：{value}",
   "kit.comma": "，",
   "kit.listComma": "、",

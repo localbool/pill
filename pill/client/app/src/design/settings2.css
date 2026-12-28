@@ -947,14 +947,11 @@ html[data-u-at="phone"] {
   display: grid;
   gap: 8px;
 }
+/* The name starts where the rows' words do. */
 .us-side-name {
   display: flex;
   align-items: center;
-  gap: 4px;
   min-height: var(--u-bar);
-}
-/* With no Back of its own (the sidebar's header has it), the name starts where the rows' words do. */
-.us-side-name:not(:has(> .u-ib)) {
   padding-inline-start: 12px;
 }
 .us-side-name > h2 {

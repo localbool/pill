@@ -19,10 +19,10 @@
 import { For, Match, Show, Switch, createContext, createEffect, createMemo, createSignal, flush, onSettled, untrack, useContext } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { closeTo, go, goBack, isOtherOutcome, phone, place, setUpPlace, type Place } from "../route";
-import { shownPlace, shownPreviousPlace, shownScreen } from "../shell/shownPlace";
-import { backLabelFor, liveNames } from "../shell/backLabel";
-import { wideBack, wideDetailBack } from "../shell/wideBack";
+import { closeTo, go, isOtherOutcome, phone, place, type Place } from "../route";
+import { shownPlace, shownScreen } from "../shell/shownPlace";
+import { ScreenTrail } from "../shell/ScreenTrail";
+import { paneWidth } from "../shell/viewport";
 import { keepListScroll } from "../shell/listScroll";
 import { Menu, MenuContent, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { itemsPageNoOutcome, link, paging, status, the, useOtherItemCount, usePage, usePicks, useRow, useRows, useRowsLoaded, useRowsOf, workingSetActive } from "../sync";
@@ -679,26 +679,10 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
       <CopyIdButton id={props.id} kind="outcome" class={cls} />
     </Show>
   );
-  const toParent = () => parent() && go({ project: project(), screen: { kind: "outcome", id: str(parent()!.id) } });
-  /** The screen above this outcome, for a Back with nothing behind it: its parent outcome, else its project. */
-  const upPlace = (): Place => (parent() ? { project: project(), screen: { kind: "outcome", id: str(parent()!.id) } } : { project: project(), screen: { kind: "none" } });
-  /** The list this task is open on, for the task's Back with nothing behind it. */
+  /** The list this task is open on. */
   const listPlace = (): Place => ({ project: project(), screen: { kind: "outcome", id: props.id } });
-  // Back says where it goes: the screen behind this one in this session, else the one above.
-  const outcomeBack = () => backLabelFor(shownPreviousPlace() ?? upPlace(), liveNames);
-  const taskBack = () => backLabelFor(shownPreviousPlace() ?? listPlace(), liveNames);
-  const toUp = () => void goBack(upPlace());
-  const toList = () => void goBack(listPlace());
-  // Every Back with nothing behind it (the header's, a swipe, Android's, the keys) climbs where this one does: a
-  // sub-outcome to its parent outcome, which its address alone does not say.
-  createEffect(
-    () => ({ up: upPlace(), at: { project: project(), screen: { kind: "outcome" as const, id: props.id } } }),
-    ({ up, at }) => {
-      setUpPlace(up, at);
-      // Taken back with the screen (or before it says another): never left standing for an address no screen shows.
-      return () => setUpPlace(null, at);
-    },
-  );
+  /** Beside its list a task keeps the outcome's head and trail; under 600px of pane (copy-id.css) both are the task's. */
+  const besideList = () => paneWidth() === 0 || paneWidth() >= 600;
   // The strip: Active, Queued, Waiting (and how many of those are stuck) and Closed, four even cells; a tap narrows the
   // list to that lane, open, and a tap again shows every lane. No tasks at all (a parked outcome, a finished one): no
   // strip, not an empty one holding its row. Until the tasks have loaded its row is held, so an outcome with tasks
@@ -727,18 +711,6 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
           )}
         </For>
       </ul>
-    </Show>
-  );
-  const partOf = () => (
-    <Show when={!isOther() && parent()}>
-      {(p) => (
-        <p class="q num pto">
-          {t("outcomes.partOf")}{nameGap(t("outcomes.partOf"), str(p().title))}
-          <button type="button" class="ln" onClick={toParent}>
-            {str(p().title)}
-          </button>
-        </p>
-      )}
     </Show>
   );
   /** Narrowed by Find or a part, a group says its own count: the strip's is every task's. */
@@ -975,11 +947,6 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
       </div>
     </Show>
   );
-  const back = (label: string, onClick: () => void) => (
-    <button type="button" class="ib" aria-label={label} title={label} onClick={onClick}>
-      <Ic i="i-back" />
-    </button>
-  );
   const key = () => (isOther() ? `${project() ?? ""}:${props.id}` : props.id);
   // Back from a task or a thread opened here finds the list where it was scrolled.
   const kept = keepListScroll(`outcome ${untrack(key)}`);
@@ -989,7 +956,7 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         <Match when={phone() && opened()}>
           <div class="main s10e">
             <header class="pgh wrh">
-              {back(taskBack(), toList)}
+              <ScreenTrail />
               {/* The bar names the screen; the task's own title heads the task under it (7.10). */}
               <div class="who wr">
                 <h1>{t("outcomes.w.task")}</h1>
@@ -1011,11 +978,9 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         </Match>
         <Match when={phone()}>
           <div class="main nar s10e" ref={(el: HTMLDivElement) => kept(el)}>
-            <header class="pgh wrh">
-              {/* Back to the screen it was opened from; with none (opened by its address), up to its parent outcome or its
-                  project's page ("Other" included), written over its entry so the two never loop. */}
-              {back(outcomeBack(), toUp)}
-              <h1 class="tt who" tabindex="-1" title={title()}>
+            <header class="pgh wrh u-trail-h">
+              <ScreenTrail shape={isOther() ? "inline" : "stacked"} />
+              <h1 class="tt who u-trail-who" tabindex="-1" title={title()}>
                 {title()}
               </h1>
               <SyncChromeStatus />
@@ -1025,7 +990,6 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
             </header>
             {findDrawer()}
             <SyncOfflineBar />
-            {partOf()}
             {cnt()}
             {inlineForm()}
             {statement()}
@@ -1035,13 +999,8 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         </Match>
         <Match when={opened()}>
           <div class="main s10e tko">
+            <ScreenTrail shape="stacked" at={() => (besideList() ? listPlace() : null)} />
             <div class="mh lh omh">
-              {/* Beside the sidebar's own Back (`.sh-back`), none of its own (#38479). */}
-              <Show when={wideDetailBack()}>
-                <button type="button" class="ib bk" aria-label={taskBack()} title={taskBack()} onClick={toList}>
-                  <Ic i="i-back" />
-                </button>
-              </Show>
               {/* Under 600px of pane this title is the task's (its own head is hidden): it takes the focus when the task
                   opens, and Escape on it closes the task, as on the task's own head. */}
               <h1
@@ -1063,7 +1022,6 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
               <TaskMenu id={opened()!} class="omb tbm" />
               {outcomeMenu("tam")}
               <SyncChromeStatus />
-              {partOf()}
               {cnt()}
             </div>
             <SyncOfflineBar />
@@ -1088,13 +1046,8 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
         <Match when={true}>
           {/* The list alone fills the pane from gutter to gutter: a list beside a task has no measure of its own (ruling 25). */}
           <div class="main s10e ocl">
+            <ScreenTrail shape="stacked" />
             <div class="mh omh" ref={(el: HTMLDivElement) => kept(el)}>
-              {/* A desktop's or an iPad's Back, while the sidebar's own is not on screen (`wideBack`). */}
-              <Show when={wideBack()}>
-                <button type="button" class="ib bk" aria-label={outcomeBack()} title={outcomeBack()} onClick={toUp}>
-                  <Ic i="i-back" />
-                </button>
-              </Show>
               <h1 class="tt" tabindex="-1">
                 {title()}
               </h1>
@@ -1102,7 +1055,6 @@ export function Outcome(props: { id: string; project?: string | null }): JSX.Ele
               {outcomeId("ib omc")}
               {outcomeMenu()}
               <SyncChromeStatus />
-              {partOf()}
               {cnt()}
             </div>
             <SyncOfflineBar />

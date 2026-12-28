@@ -52,7 +52,7 @@ const GEO = `(() => {
   const colL = R(col).left + parseFloat(cs.paddingLeft);
   const colR = R(col).right - parseFloat(cs.paddingRight);
   const t = page.querySelector('#us-t');
-  const back = page.querySelector('.u-bar-back');
+  const back = page.querySelector('.u-bar > .u-cr');
   const ic = page.querySelector('.um-int-intro .um-int-ic');
   const btn = page.querySelector('.um-int-intro .um-int-connect');
   const lead = page.querySelector('.um-int-intro .um-int-lead');

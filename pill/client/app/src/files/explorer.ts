@@ -989,11 +989,6 @@ export function midParts(path: string): { head: string; tail: string } {
   return { head: p.slice(0, at), tail: p.slice(at) };
 }
 
-/** The crumbs shown of a folder under its location: all of them up to four, else the first, a fold, and the last two. */
-export function foldCrumbs<T>(parts: readonly T[], most = 4): Array<T | null> {
-  return parts.length > most ? [parts[0]!, null, ...parts.slice(-2)] : [...parts];
-}
-
 /**
  * The folders below a location's mount, as the path bar's crumbs after the location button: each a name and the path
  * it opens. A path on no listed location starts from the root.

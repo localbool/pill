@@ -151,24 +151,22 @@ test("Settings 1: the areas are made once, with the whole record; U5-C's areas f
   assert.doesNotMatch(settings, /SHIPPED_PAGE|leaveNot|<SystemPlaces|<GitPart|<UpdatesSection|<IntegrationsPart/);
   assert.match(slots, /up: modelsUp/);
   // The page and the list are each given the one object and the whole record (#10284 note 7).
-  assert.match(fn(settings, "SettingsPlace"), /<SettingsAt path=\{path\(\)\} go=\{goTo\} leave=\{leaveSettings\} areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\} routed \/>/);
+  assert.match(fn(settings, "SettingsPlace"), /<SettingsAt path=\{path\(\)\} go=\{goTo\} areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\} routed \/>/);
   assert.match(fn(settings, "SettingsSide"), /areas=\{settingsAreaSlots\(\)\} settings=\{list\(\) \?\? \[\]\}/);
   // An area no slot fills is not listed and is not searched.
   assert.match(fn(settings, "SettingsAreaList"), /SETTINGS_AREAS\.filter\(\(a\) => a\.group === group && shownArea\(defs\(\)\[a\.id\]\)\)/);
   assert.match(fn(settings, "settingsFinds"), /if \(!shownArea\(defs\[a\.id\]\)\) continue;/);
 });
 
-test("Settings 1: a project's page is a page of the place, New project's old address opens the sheet; Back goes where it was opened from, else the list", () => {
+test("Settings 1: a project's page is a page of the place, New project's old address opens the sheet; its trail says it is Settings'", () => {
   const place = fn(settings, "SettingsPlace");
   // The old page's address is kept as a way in: written over with Settings' own, then the sheet opens over it.
   assert.doesNotMatch(settings, /NewProjectPage/, "the page is gone");
   assert.match(place, /const adding = \(\) => path\(\)\[0\] === "projects" && path\(\)\[1\] === "add" && path\(\)\.length === 2;/);
-  // Back's words say where it goes (#31374); on a desktop only with the sidebar folded away (`wideBack`, #38479).
-  assert.match(place, /<ProjectPage project=\{r\(\)\} settings=\{projectSettings\(\)\} back=\{back\} backLabel=\{backWhere\(\)\} deskBack=\{wideBack\(\)\} onArchived=\{\(\) => go\(settingsAt\(\), \{ replace: true \}\)\} \/>/);
+  assert.match(place, /<ProjectPage project=\{r\(\)\} settings=\{projectSettings\(\)\} onArchived=\{\(\) => go\(settingsAt\(\), \{ replace: true \}\)\} \/>/);
   // Keyed on the project, never on its row: a row's update (a new object) never draws the page again.
   assert.match(place, /const row = createMemo\(\(\) => \(path\(\)\.length === 2 \? m\.projects\(\)\.find\(\(p\) => p\.id === id\) : undefined\)\);\s*return \(\s*<Show when=\{row\(\)\} fallback=\{<NotFoundPage \/>\}>/);
-  assert.match(place, /const back = \(\) => void goBack\(settingsAt\(\)\);/, "the app's one Back: where it was opened from, else the list");
-  assert.match(place, /const backWhere = \(\) => placeLabel\(shownPreviousPlace\(\) \?\? settingsAt\(\), liveNames\);/);
+  assert.match(source("settings/ProjectParts.tsx"), /<Page title=\{pname\(\)\} layout="reading" trail=\{<ScreenTrail \/>\}/);
   assert.match(place, /<Show when=\{!adding\(\)\}>\s*<NotFoundPage \/>\s*<\/Show>/);
   // The way out (#31374 Step 4): the Settings pages walked through stepped back over at once when the screen before them
   // is the last address outside Settings, else that address (or Home) written over the page: never a ping-pong.

@@ -468,7 +468,7 @@ test("on a phone: the first sync's screen with 44px targets, then one hairline u
     await syncing("Run", ".scr.app .th > .thh.th-run");
     await offline("Run", ".scr.app .th > .thh.th-run");
     await show(app, null);
-    await app.run(`document.querySelector('.th-run .bk').click()`);
+    await app.run(`document.querySelector('.th-run .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`!document.querySelector('.th-run')`, 10_000);
 
     step("a new thread: the words in its head; offline under it");
@@ -745,7 +745,7 @@ test("Set up Pill waits for the first whole catch-up: a newly paired device sync
 // the session's pill (an iPhone simulator in Dark, a cloud browser in Light; never a vault, #38702) sits in each bar
 // right after its name block and before its tools, snug against them, settled and syncing alike (then just before the
 // words): the chats (`.iac-who`, `.ccwho`), a kit page (Routines, `.u-bar-who` before `.u-bar-tools`, the words inside
-// those tools) and an ask's back row (`.akv-bk` before `.akv-end`, the words between) (#40600 N1); one pill on screen,
+// those tools) and an ask's trail row (`.u-cr` before `.akv-end`, the words between) (#40600 N1); one pill on screen,
 // its drawn capsule 6px clear of a 44px bar's edges under a mouse and a finger alike.
 /**
  * In the page: where the pill, the name block, the words and the tools stand among the bar's children (indexes), their
@@ -844,7 +844,7 @@ const PILL_AT = (head, after, before, line) => `(() => {
   };
 })()`;
 /**
- * In the page, a finger's first row in an outcome's head (#51430 Step 4): Back's and Copy ID's 44 squares with their
+ * In the page, a finger's first row in an outcome's head (#51430 Step 4): Copy ID's 44 square with its
  * edges (a clear 6px border, the background clipped inside it, so their hover is a 32 circle as More's is), More's
  * square and its own margins, and the icons' boxes.
  */
@@ -858,14 +858,14 @@ const ROW1 = (head) => `(() => {
   const margins = (e) => e && [parseFloat(getComputedStyle(e).marginInlineStart) || 0, parseFloat(getComputedStyle(e).marginInlineEnd) || 0];
   const omc = one(':scope > .omc'), omb = one(':scope > .omb');
   const ib = omb && (omb.matches('.ib') ? omb : omb.querySelector('.ib'));
-  return { bk: ring(one(':scope > .bk')), omc: ring(omc), omcM: margins(omc), omb: box(ib), ombM: margins(omb), omcIc: box(omc?.querySelector('svg')), ombIc: box(ib?.querySelector('svg')) };
+  return { omc: ring(omc), omcM: margins(omc), omb: box(ib), ombM: margins(omb), omcIc: box(omc?.querySelector('svg')), ombIc: box(ib?.querySelector('svg')) };
 })()`;
-/** Asserts a finger's first row (`ROW1`): Back and Copy ID 44 squares, each a clear 6px edge with its ground clipped
+/** Asserts a finger's first row (`ROW1`): Copy ID a 44 square, a clear 6px edge with its ground clipped
  * inside it; Copy ID and More edge to edge, More with no margin either side, neither over the other's press. */
 const row1Holds = (r, what) => {
   const J = JSON.stringify(r);
   assert.ok(r && r.omc && r.omb, `${what}: Copy ID and More drawn: ${J}`);
-  for (const k of ["bk", "omc"]) {
+  for (const k of ["omc"]) {
     const b = r[k];
     if (!b) continue;
     assert.deepEqual([b.width, b.height], [44, 44], `${what}: ${k} a 44 square: ${J}`);
@@ -1061,7 +1061,7 @@ for (const [label, width, height, coarse] of [
             ["#/in-app", "in-app", IAC, ".iac-who", ".iac-tools", { kind: "in-app" }, `${IAC} > .iac-who`],
             ["Noor's chat", "chat", CC, ".ccwho", ".cctools", { kind: "chat", channel: "iMessage", contact: noor.id }, `${CC} > .ccwho`],
             ["Routines", "page", ".scr.app .rt-listpg > .u-bar", ".u-bar-who", ".u-bar-tools", { kind: "runs" }, ".scr.app .rt-listpg > .u-bar > .u-bar-tools > *"],
-            ["an ask", "ask", `.scr.app .main.akv[data-ask="${ask}"] > .akv-nav`, ".akv-bk", ".akv-end", { kind: "needs", ask }, `.scr.app .main.akv[data-ask="${ask}"] > .akv-a`],
+            ["an ask", "ask", `.scr.app .main.akv[data-ask="${ask}"] > .akv-nav`, ".u-cr", ".akv-end", { kind: "needs", ask }, `.scr.app .main.akv[data-ask="${ask}"] > .akv-a`],
           ]) {
             step(`${tag} ${where}: the ${fixture} session's pill after the name, before the tools, settled and syncing`);
             await app.run(`__pill.go({ project: null, screen: ${JSON.stringify(screen)} })`);
@@ -1271,7 +1271,7 @@ for (const [label, width, height, coarse] of [
                   const m = document.querySelector('.scr.app.r27 > .main.ocl'), ms = getComputedStyle(m);
                   const b = (e) => { if (!e || !e.checkVisibility()) return null; const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width), height: Math.round(r.height) }; };
                   const cs = getComputedStyle(h), r = h.getBoundingClientRect();
-                  return { cw: Math.round(m.clientWidth - parseFloat(ms.paddingLeft) - parseFloat(ms.paddingRight)), pane: b(m), start: Math.round(r.left + parseFloat(cs.paddingLeft)), end: Math.round(r.right - parseFloat(cs.paddingRight)), over: h.scrollWidth - h.clientWidth, title: b(h.querySelector(':scope > h1.tt')), srch: b(h.querySelector(':scope > .srch')), omc: b(h.querySelector(':scope > .omc')), bk: b(h.querySelector(':scope > .bk')), bkIc: b(h.querySelector(':scope > .bk > svg')), more: b(h.querySelector(':scope > .ib.omb')), moreIc: b(h.querySelector(':scope > .ib.omb > svg')), words: b(h.querySelector(':scope > .sy-st')), name: b(h.querySelector(':scope > .scp-at .scp-b > .scp-n')), wordsCut: (() => { const w = h.querySelector(':scope > .sy-st'); return !!w && w.scrollWidth > w.clientWidth + 1; })(), breaks: ${TITLE_BREAKS(`${OMH} > h1.tt`)} };
+                  return { cw: Math.round(m.clientWidth - parseFloat(ms.paddingLeft) - parseFloat(ms.paddingRight)), pane: b(m), start: Math.round(r.left + parseFloat(cs.paddingLeft)), end: Math.round(r.right - parseFloat(cs.paddingRight)), over: h.scrollWidth - h.clientWidth, title: b(h.querySelector(':scope > h1.tt')), srch: b(h.querySelector(':scope > .srch')), omc: b(h.querySelector(':scope > .omc')), trail: b(m.querySelector(':scope > .u-cr')), more: b(h.querySelector(':scope > .ib.omb')), moreIc: b(h.querySelector(':scope > .ib.omb > svg')), words: b(h.querySelector(':scope > .sy-st')), name: b(h.querySelector(':scope > .scp-at .scp-b > .scp-n')), wordsCut: (() => { const w = h.querySelector(':scope > .sy-st'); return !!w && w.scrollWidth > w.clientWidth + 1; })(), breaks: ${TITLE_BREAKS(`${OMH} > h1.tt`)} };
                 })()`);
                 const J = JSON.stringify({ q, n });
                 const mid = (b) => (b.top + b.bottom) / 2;
@@ -1287,16 +1287,14 @@ for (const [label, width, height, coarse] of [
                 assert.deepEqual(q.edge, [0, 0], `${what}: no border on the pill (capsule, drawn; #51430): ${J}`);
                 if (coarse) {
                   // A finger's Find a 44 press, inline or on its own row (#51430 n-5); on a row of its own, under every
-                  // press of the rows above it (Back, Copy ID, More, the pill), never over them.
+                  // press of the rows above it (Copy ID, More, the pill), never over them.
                   assert.ok(n.srch && n.srch.height >= 44, `${what}: Find a finger's 44 (${n.srch && n.srch.height}px): ${J}`);
-                  if (n.cw < 800) assert.ok(n.srch.top >= Math.max(n.bk?.bottom ?? 0, n.omc.bottom, q.line.bottom, q.pill.bottom), `${what}: Find's press under the rows above, never over them (${n.srch.top - Math.max(n.bk?.bottom ?? 0, n.omc.bottom, q.line.bottom, q.pill.bottom)}px): ${J}`);
-                  // The first row's outer icons on the head's edges (#51171 backlog): Back's 44 square 12px past the
-                  // start, still inside the pane, its chevron by the start line; More's dots held 7px in from its end,
+                  if (n.cw < 800) assert.ok(n.srch.top >= Math.max(n.omc.bottom, q.line.bottom, q.pill.bottom), `${what}: Find's press under the rows above, never over them (${n.srch.top - Math.max(n.omc.bottom, q.line.bottom, q.pill.bottom)}px): ${J}`);
+                  // The trail over the head, on its start line, its press clear of the first row's; More's dots held 7px in from its end,
                   // its square inside the head.
-                  assert.ok(n.bk && Math.abs(n.bk.left - (n.start - 12)) <= 1 && n.bk.left >= n.pane.left, `${what}: Back 12px past the start, inside the pane: ${J}`);
-                  assert.ok(n.bkIc && Math.abs(mid(n.bkIc) - mid(n.bk)) <= 1 && n.bkIc.left - n.start <= 3, `${what}: Back's chevron on the start line: ${J}`);
+                  assert.ok(n.trail && Math.abs(n.trail.left - n.start) <= 1 && n.trail.bottom <= n.omc.top + 1, `${what}: the trail over the head, on its start line: ${J}`);
                   assert.ok(n.more && n.moreIc && Math.abs(n.more.right - n.moreIc.right - 7) <= 1 && n.more.right <= n.end + 1, `${what}: More's dots 7px in from its end, its square inside the head: ${J}`);
-                  // Back and Copy ID a 32 circle in their 44s, Copy ID and More edge to edge; Find on a row of its own
+                  // Copy ID a 32 circle in its 44, Copy ID and More edge to edge; Find on a row of its own
                   // 12px under the row above it (#51430 Fix 2, 3, 4).
                   row1Holds(await app.run(ROW1(OMH)), what);
                   if (n.cw < 800) {
@@ -1320,10 +1318,10 @@ for (const [label, width, height, coarse] of [
                   assert.ok(n.srch && n.srch.top >= q.drawn.bottom && Math.abs(n.srch.left - n.start) <= 1 && Math.abs(n.srch.right - n.end) <= 1, `${what}: Find on the row under the pill, edge to edge: ${J}`);
                   if (sync) assert.ok(Math.abs(n.words.right - n.end) <= 1 && Math.abs(mid(n.words) - mid(q.drawn)) <= 2 && n.words.left >= q.pill.right + 8, `${what}: the words at the pill's row's end, level with it, clear of it: ${J}`);
                   // Every press its own (#48732 m-1): the pill's 44px press (a finger's reaches 6px past its row) under
-                  // the first row's presses (Back, Copy ID, More, a finger's 6px past theirs too), never over them, and
+                  // the first row's presses (Copy ID, More, a finger's 6px past theirs too), never over them, and
                   // Find under the pill's. The row gap (12px under a finger) keeps them edge to edge at closest.
-                  assert.ok(n.bk, `${what}: Back drawn (the sidebar folded away): ${J}`);
-                  assert.ok(q.pill.top >= n.bk.bottom && q.pill.top >= n.omc.bottom && q.pill.top >= q.line.bottom, `${what}: the pill's press under Back's, Copy ID's and More's, never over them (${q.pill.top - Math.max(n.bk.bottom, n.omc.bottom, q.line.bottom)}px): ${J}`);
+                  assert.ok(n.trail, `${what}: the trail drawn (the sidebar folded away): ${J}`);
+                  assert.ok(q.pill.top >= n.omc.bottom && q.pill.top >= q.line.bottom, `${what}: the pill's press under Copy ID's and More's, never over them (${q.pill.top - Math.max(n.omc.bottom, q.line.bottom)}px): ${J}`);
                   assert.ok(n.srch.top >= q.pill.bottom, `${what}: Find under the pill's press, never over it (${n.srch.top - q.pill.bottom}px): ${J}`);
                 } else {
                   assert.ok(Math.abs(mid(q.drawn) - mid(q.line)) <= 2, `${what}: the pill level with More: ${J}`);
@@ -1347,7 +1345,7 @@ for (const [label, width, height, coarse] of [
             await app.run(`(() => { const m = document.querySelector('.scr.app.r27 > .main.ocl'); if (m) for (const k of ['width', 'maxWidth', 'justifySelf', 'flex']) m.style[k] = ''; return true; })()`);
           }
           // #51168 mi-2: the list beside a task (`.mh.lh.omh`) in a pane under 600px with a finger, where its head is the
-          // task's (Back, the task's title, its Copy ID and menu): the pill on a row of its own at its start, the sync's
+          // task's (the task's title, its Copy ID and menu): the pill on a row of its own at its start, the sync's
           // words at its end level with its capsule, every press its own (the pill's under the first row's, the list's
           // panes under the pill's), the title at its floor and never broken inside a word, nothing wider than the head.
           if (coarse) {
@@ -1372,7 +1370,7 @@ for (const [label, width, height, coarse] of [
                   const m = document.querySelector(${JSON.stringify(TKO)}), ms = getComputedStyle(m);
                   const b = (e) => { if (!e || !e.checkVisibility()) return null; const r = e.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width), height: Math.round(r.height) }; };
                   const cs = getComputedStyle(h), r = h.getBoundingClientRect();
-                  return { cw: Math.round(m.clientWidth - parseFloat(ms.paddingLeft) - parseFloat(ms.paddingRight)), pane: b(m), start: Math.round(r.left + parseFloat(cs.paddingLeft)), end: Math.round(r.right - parseFloat(cs.paddingRight)), over: h.scrollWidth - h.clientWidth, title: b(h.querySelector(':scope > .tt')), omc: b(h.querySelector(':scope > .omc.tbc')), bk: b(h.querySelector(':scope > .bk')), more: b(h.querySelector(':scope > .omb.tbm > .ib')), moreIc: b(h.querySelector(':scope > .omb.tbm > .ib > svg')), sp: b(m.querySelector(':scope > .sp')), words: b(h.querySelector(':scope > .sy-st')), name: b(h.querySelector(':scope > .scp-at .scp-b > .scp-n')), wordsCut: (() => { const w = h.querySelector(':scope > .sy-st'); return !!w && w.scrollWidth > w.clientWidth + 1; })(), breaks: ${TITLE_BREAKS(`${LH} > .tt`)} };
+                  return { cw: Math.round(m.clientWidth - parseFloat(ms.paddingLeft) - parseFloat(ms.paddingRight)), pane: b(m), start: Math.round(r.left + parseFloat(cs.paddingLeft)), end: Math.round(r.right - parseFloat(cs.paddingRight)), over: h.scrollWidth - h.clientWidth, title: b(h.querySelector(':scope > .tt')), omc: b(h.querySelector(':scope > .omc.tbc')), trail: b(m.querySelector(':scope > .u-cr')), more: b(h.querySelector(':scope > .omb.tbm > .ib')), moreIc: b(h.querySelector(':scope > .omb.tbm > .ib > svg')), sp: b(m.querySelector(':scope > .sp')), words: b(h.querySelector(':scope > .sy-st')), name: b(h.querySelector(':scope > .scp-at .scp-b > .scp-n')), wordsCut: (() => { const w = h.querySelector(':scope > .sy-st'); return !!w && w.scrollWidth > w.clientWidth + 1; })(), breaks: ${TITLE_BREAKS(`${LH} > .tt`)} };
                 })()`);
                 const J = JSON.stringify({ q, n });
                 const mid = (b) => (b.top + b.bottom) / 2;
@@ -1391,14 +1389,14 @@ for (const [label, width, height, coarse] of [
                   assert.equal(n.wordsCut, false, `${what}: the words whole, never cut: ${J}`);
                   assert.ok(Math.abs(n.words.right - n.end) <= 1 && Math.abs(mid(n.words) - mid(q.drawn)) <= 2 && n.words.left >= q.pill.right + 8, `${what}: the words at the pill's row's end, level with it, clear of it: ${J}`);
                 }
-                // Every press its own: the pill's 44 under Back's, Copy ID's and the menu's (each 6px past the first row),
+                // Every press its own: the pill's 44 under Copy ID's and the menu's (each 6px past the first row),
                 // and the list's panes under the pill's.
-                assert.ok(n.bk && n.omc && n.more, `${what}: Back, Copy ID and the menu drawn: ${J}`);
-                assert.ok(q.pill.top >= Math.max(n.bk.bottom, n.omc.bottom, n.more.bottom), `${what}: the pill's press under the first row's, never over them (${q.pill.top - Math.max(n.bk.bottom, n.omc.bottom, n.more.bottom)}px): ${J}`);
+                assert.ok(n.trail && n.omc && n.more, `${what}: the trail, Copy ID and the menu drawn: ${J}`);
+                assert.ok(q.pill.top >= Math.max(n.omc.bottom, n.more.bottom), `${what}: the pill's press under the first row's, never over them (${q.pill.top - Math.max(n.omc.bottom, n.more.bottom)}px): ${J}`);
                 assert.ok(n.sp && n.sp.top >= q.pill.bottom, `${what}: the panes under the pill's press (${n.sp && n.sp.top - q.pill.bottom}px): ${J}`);
-                // The first row's outer icons on the head's edges: Back 12px past the start inside the pane, the menu's
+                // The trail over the head, on its start line, its press clear of the first row's; the menu's
                 // dots 7px in from its end, its square inside the head.
-                assert.ok(Math.abs(n.bk.left - (n.start - 12)) <= 1 && n.bk.left >= n.pane.left, `${what}: Back 12px past the start, inside the pane: ${J}`);
+                assert.ok(Math.abs(n.trail.left - n.start) <= 1 && n.trail.bottom <= Math.min(n.omc.top, n.more.top) + 1, `${what}: the trail over the head, on its start line: ${J}`);
                 assert.ok(n.moreIc && Math.abs(n.more.right - n.moreIc.right - 7) <= 1 && n.more.right <= n.end + 1, `${what}: the menu's dots 7px in from its end, its square inside the head: ${J}`);
                 // The head's 16px end gutter (#51430 Fix 1): the menu (settled) or the words (syncing) end 16px inside
                 // the pane, never on its edge; Back and Copy ID a 32 circle in their 44s, Copy ID and the menu edge to

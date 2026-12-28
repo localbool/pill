@@ -124,7 +124,9 @@ export const common = english("common", {
   needsYourAnswer: "Needs your answer",
   didNotLoad: "{thing} did not load. Check the connection and try again.",
   // The kit's own controls, wherever they stand.
-  "kit.backTo": "Back to {place}",
+  "kit.breadcrumb": "Breadcrumb",
+  "kit.breadcrumbSecond": "Breadcrumb, second pane",
+  "kit.fullPath": "Show full path",
   "kit.pair": "{what}: {value}",
   "kit.comma": ", ",
   "kit.listComma": ", ",

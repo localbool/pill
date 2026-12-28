@@ -14,6 +14,7 @@
 
 import { For, Loading, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
 import { Portal, type JSX } from "@solidjs/web";
+import { fileTrail, fileTrailRoom, type FileTrail } from "./fileTrail";
 import { Menu, MenuCheckboxItem, MenuContent, MenuItem, MenuItemIndicator, MenuRadioGroup, MenuRadioItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Toggle } from "@ui-sdk/solid/toggle";
@@ -224,10 +225,11 @@ export interface DeliverableSurfaceProps {
   /** Closes the surface: run once every close step (Office saves first, R-5) said go on. */
   onClose?: () => void;
   /**
-   * Back from Expanded (or a phone's Full screen) to where this same mount stands in its host: nothing is closed, so no
-   * close step runs, and the file stays loaded as it is. Left out, Back closes (`onClose`).
+   * The screens above the file, drawn at the bar's start on Expanded, in Compare and on a phone (`shell/ScreenTrail.tsx`):
+   * the host's own, as it alone knows them and what a press on each does (the one it is open over: the same mount back in
+   * its place, or its close steps and then the way out). `room`: what the bar has for it.
    */
-  onBack?: () => void;
+  trail?: FileTrail;
   /**
    * Sends words to the file's thread, about the part picked: Ask again's line (a proposal's banner, Compare's decision).
    * Resolves when the thread took it. Without it, a send carries only what waits.
@@ -282,8 +284,6 @@ export interface DeliverableSurfaceProps {
 
   // ------------------------------------------------------------------------- where it is shown (11, 2.2)
   context?: SurfaceContext;
-  /** Back's words on Expanded, Compare and the phone ("Back to Files", "Back to the ask"); "Close" when left out. */
-  backLabel?: string;
   /** The end slot's Close: "Close file" in Files. */
   closeLabel?: string;
   /** Opened from an ask, the revision in view is the pinned one: the state word says Pinned. */
@@ -710,8 +710,6 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
    * never lies over the file nor takes a row from it. Compare keeps its own (its bar has the room, or its row).
    */
   const barFind = () => shortWide() && props.placement !== "compare";
-  /** Back, in the bar's start slot: to the same mount's own place where the host has one, else the file closes. */
-  const goBack = () => (props.onBack ? props.onBack() : void requestClose());
   /** Closes once every close step said go on: unsaved Office edits are saved first (R-5). */
   const requestClose = async () => {
     if (!(await closeSteps())) return;
@@ -2473,7 +2471,6 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
       return () => turn.removeAttribute("data-whole");
     },
   );
-  const backWords = () => props.backLabel ?? "Close";
 
   return (
     <DeliverableHostContext value={host}>
@@ -2514,11 +2511,7 @@ export function DeliverableSurface(props: DeliverableSurfaceProps) {
                   <Ic i="i-sidebar" />
                 </button>
               </Show>
-              <Show when={chrome().left.includes("close") && props.onClose}>
-                <button type="button" class="dlv-icon-btn dlv-back" aria-label={backWords()} title={backWords()} onClick={goBack}>
-                  <Ic i="i-back" />
-                </button>
-              </Show>
+              <Show when={chrome().left.includes("trail")}>{fileTrail(props, () => fileTrailRoom(props.placement, surfaceWidth()))}</Show>
               {/* The file itself, dragged out into Finder, Mail or the desktop (the desktop app, a mouse; Wave N4). Not a
                   stop for the keyboard or a reader: Download and Show in… in More say the same. */}
               <Show when={fileDrag.available && props.dragOut && !release() && props.placement !== "inline" && props.placement !== "mobile"}>

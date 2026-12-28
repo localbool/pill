@@ -64,9 +64,9 @@ const LATER = [
   "deliverables/boot.ts", "deliverables/sharedSurface.tsx", "files/GoTo.tsx", "home/GettingStartedCard.tsx", "home/SignIn.tsx", "kit/ContextMenuHost.tsx", "onboarding/Onboarding.tsx",
   "onboarding/live.ts", "project/NewProject.tsx", "review/Review.tsx", "roles/RolesScreen.tsx", "runs/Runs.tsx", "runs/words.ts", "search/Search.tsx", "settings/Auth.tsx", "settings/CaptureStatus.tsx",
   "settings/Devices.tsx", "settings/Form.tsx", "settings/Integrations.tsx", "settings/Places.tsx", "settings/Reach.tsx", "settings/Settings.tsx", "settings/VaultAdd.tsx", "settings/vaultParts.tsx", "settings/integrations/api.ts", "settings/integrations/icons.gen.ts",
-  "settings/integrations/roster.gen.ts", "shell/AppImagePrompt.tsx", "shell/appImageShell.ts", "shell/desktopAppImage.ts", "shell/whatsNewLogic.ts", "onboarding/data.ts", "onboarding/state.ts", "shell/MiniActivityPill.tsx", "shell/SplitWorkspace.tsx", "shell/WhatsNew.tsx", "thread/DeliverableCard.tsx", "thread/Thread.tsx",
+  "settings/integrations/roster.gen.ts", "shell/AppImagePrompt.tsx", "shell/appImageShell.ts", "shell/desktopAppImage.ts", "shell/whatsNewLogic.ts", "onboarding/data.ts", "onboarding/state.ts", "shell/MiniActivityPill.tsx", "shell/MoreSheet.tsx", "shell/SplitWorkspace.tsx", "shell/WhatsNew.tsx", "thread/DeliverableCard.tsx", "thread/Thread.tsx",
   "i18n/catalogs/en/onboarding.ts", "i18n/catalogs/en/panels.ts", "i18n/catalogs/en/secretForm.ts",
-  "runs/target.ts", "thread/CuaPreview.tsx", "thread/LiveSessionPreview.tsx", "thread/actionLanguage.ts", "thread/blocks.ts", "wiki/words.ts", "wiki/HiveReviewModal.tsx", "wiki/Wiki.tsx", "wiki/WikiMove.tsx",
+  "runs/target.ts", "thread/CuaPreview.tsx", "thread/LiveSessionPreview.tsx", "thread/slash/SnippetModal.tsx", "thread/actionLanguage.ts", "thread/blocks.ts", "wiki/words.ts", "wiki/HiveReviewModal.tsx", "wiki/Wiki.tsx", "wiki/WikiMove.tsx",
 ];
 
 test("nothing the first screen imports brings a later screen with it", () => {

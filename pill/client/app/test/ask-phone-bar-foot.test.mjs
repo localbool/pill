@@ -471,10 +471,10 @@ test("The phone's foot, every way: a secret-only ask, Notice Focus, a script app
           assert.ok(m.left <= 0.5 && Math.abs(m.right - m.vw) <= 0.5, `${w}: edge to edge`);
           assert.ok(m.clear >= 23.5, `${w}: the words at least the ask's 24px clear of the foot`);
           assert.ok(m.overTop && m.onBar, `${w}: the foot covers nothing above it`);
-          // Back is the page bar's icon, as an ask's: named for the ask just left, a finger's 44px each way.
-          const back = await app.run(`(() => { const b = document.querySelector(${J(`${npane} .pgh > .akv-bk`)}); const r = b?.getBoundingClientRect(); return b && { name: b.getAttribute('aria-label'), w: r.width, h: r.height }; })()`);
-          assert.equal(back?.name, `Back to Filed ${tag}`, `${tag} notice focus: Back names the ask: ${J(back)}`);
-          assert.ok(back.w >= 43.5 && back.h >= 43.5, `${tag} notice focus: Back a finger's 44px: ${J(back)}`);
+          // Its trail is the page bar's, as an ask's: the Inbox above it, whatever was open before, a finger's 44px each way.
+          const back = await app.run(`(() => { const b = document.querySelector(${J(`${npane} .pgh nav.u-cr .u-cr-it[data-parent]>.u-cr-a`)}); const r = b?.getBoundingClientRect(); return b && { name: b.textContent.trim(), w: r.width, h: r.height }; })()`);
+          assert.equal(back?.name, "Inbox", `${tag} notice focus: up to the Inbox: ${J(back)}`);
+          assert.ok(back.w >= 43.5 && back.h >= 43.5, `${tag} notice focus: a finger's 44px: ${J(back)}`);
           await lintHolds("notice focus");
         }
       });

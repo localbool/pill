@@ -357,10 +357,10 @@
 :root[data-kbd] .bd .app ul.al.akrl>li.akr.cur>.ar{outline:2px solid var(--u-text);outline-offset:-2px}
 
 /* ---- The open ask: header, stepper, where it comes from ---- */
-/* From its start: Back or Close, then the stepper or Quick review's bar, clear of a toast in the top right corner on a
+/* From its start: the trail or Close, then the stepper or Quick review's bar, clear of a toast in the top right corner on a
    desktop and an iPad on its side. The sessions' pill, the sync's words and the keys push themselves to its end. */
 .bd .akv-nav{gap:8px;justify-content:flex-start}
-/* Back gone beside the sidebar's own (#38479), the stepper or the queue's bar starts the row. A nav with nothing in it (one
+/* With no trail (a pop-out's first screen), the stepper or the queue's bar starts the row. A nav with nothing in it (one
    ask, no stepper, no sync words) takes no row above the ask. A sync slot, shown or not, keeps the row: its words are
    only picked into a drawn header (InitialSync.tsx). So does the offline bar's slot after it, which is put in the page's
    flow only under a drawn row. ask-view.css reads the same condition (`--akv-lead`). */
@@ -615,12 +615,11 @@
 .bd .phn .akv .akb-acts>.lk{margin-block:-4px}
 .bd .phn .app ul.al.akrl>li.akr>.apr,.bd .app.phn ul.al.akrl>li.akr>.apr{min-width:44px;min-height:44px}
 /* A finger beyond the phone (no `.phn`: a primary coarse pointer, as on a tablet; a touch laptop's mouse keeps the
-   desktop measure, as `--u-tap` does in unified.css) gets the phone's 44 targets: the open ask's Back, stepper,
+   desktop measure, as `--u-tap` does in unified.css) gets the phone's 44 targets: the open ask's Close, stepper,
    Open thread, Copy ID and More, an update's button, the bar's buttons, and a row's tick and More; and the bar's
-   read-back chips. A phone's buttons keep their own 64px floor (board9c.css). Back's class is said twice, to outrank its
-   own `min-width:0` (ask-view.css, loaded after this): a short name ("Ask") left it 42px wide. */
+   read-back chips. A phone's buttons keep their own 64px floor (board9c.css). */
 @media (any-hover:none),(pointer:coarse){
-  .bd .akv-nav>:is(.akv-bk.akv-bk,.akv-x),.bd .akv-acts>:is(.btn,.ib){min-width:44px;min-height:44px}
+  .bd .akv-nav>.akv-x,.bd .akv-acts>:is(.btn,.ib){min-width:44px;min-height:44px}
   .bd .akv-sp>.ib{min-width:44px;min-height:44px}
   .bd .akv-up>.btn{min-height:44px}
   .bd .akb-acts>:is(.btn,.lk){min-height:44px}

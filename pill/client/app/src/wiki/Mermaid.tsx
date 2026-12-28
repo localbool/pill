@@ -352,7 +352,7 @@ export function MermaidBlock(props: { source: string }): JSX.Element {
     // The drawn diagram's own SVG, held as a file on this device: the overlay draws it from a `data:` address of its
     // checked bytes, zoomed and panned as any picture.
     const blob = blobOfDataUrl(s.url);
-    if (blob) openDeliverableOverlay({ target: { kind: "local", blob, name: `${title() || t("wiki.dia.name")}.svg` }, context: "page", backLabel: t("wiki.w.back"), title: title() || t("wiki.dia.name") });
+    if (blob) openDeliverableOverlay({ target: { kind: "local", blob, name: `${title() || t("wiki.dia.name")}.svg` }, context: "page", title: title() || t("wiki.dia.name") });
   };
   // The frame scrolls sideways when the diagram is wider than the column, and only then takes a tab stop, named, so a
   // keyboard can read it (as a table's box does, `md/Words.tsx`).

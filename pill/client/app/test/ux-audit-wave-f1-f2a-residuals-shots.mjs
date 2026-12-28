@@ -387,7 +387,7 @@ export async function overlays(app, d, mode, thread, shot = null, project = null
       // More › Health as the member sees it on a phone (#37535 M1): measured and pictured while it is open, then its rows
       // copied for the sheet's CSS preview below.
       await settle(app);
-      between("more health", await app.run(MEASURE(".u-sheet.u-more", ".u-more-back, .u-more-hp .hl")));
+      between("more health", await app.run(MEASURE(".u-sheet.u-more", ".u-cr-a, .u-more-hp .hl")));
       await picture("more-health");
       rowsHtml = await app.run(`document.querySelector('.u-more-hp')?.innerHTML ?? null`);
       await escape(app);

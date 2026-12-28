@@ -28,10 +28,9 @@ import { Empty, Fail, Skeleton } from "../kit/States";
 import { toast } from "../kit/Toast";
 import { copyText } from "../clipboard";
 import { useModel } from "../model";
-import { back, discussBrief, go, hashOf, openThread, phone, place, replacePlace, taskPlace } from "../route";
+import { discussBrief, go, hashOf, openThread, phone, place, replacePlace, taskPlace } from "../route";
 import { shownScreen } from "../shell/shownPlace";
-import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
-import { paneBack, wideBack } from "../shell/wideBack";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { read, status, the, useRows } from "../sync";
 import { hasFeature } from "../features";
 import { mode } from "../theme";
@@ -705,10 +704,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
       title={titleOf(v())}
       // Its name drags as a reference to it, into a composer beside it or a project of the rail.
       titleRef={(el) => dragViewTitle(el, v)}
-      back={() => back()}
-      // A pushed screen: Back on a desktop or an iPad too whenever there is somewhere to go, named for where it lands.
-      deskBack={wideBack()}
-      backLabel={placeLabel(backTarget() ?? viewsPlace(v().project ?? null), liveNames)}
+      trail={<ScreenTrail />}
       titleEnd={
         <>
           <span class={viewBadges() ? "vw-bar-ic is-own" : "vw-bar-ic"} aria-hidden="true">
@@ -897,7 +893,7 @@ export function ViewScreen(props: { view: Accessor<ViewRow> }): JSX.Element {
 export function ViewMissing(props: { project: string | null }): JSX.Element {
   return (
     <div class="main vw-host">
-    <Page class="vw-screen" layout="reading" title="View not found" back={() => back()} deskBack={wideBack()} backLabel={placeLabel(backTarget() ?? viewsPlace(props.project), liveNames)}>
+    <Page class="vw-screen" layout="reading" title="View not found" trail={<ScreenTrail />}>
       <Empty icon="i-layers" title="This view is not here" text="It may have been deleted or moved to another sidebar." actions={<Btn onClick={() => go(viewsPlace(props.project))}>All views</Btn>} />
     </Page>
     </div>

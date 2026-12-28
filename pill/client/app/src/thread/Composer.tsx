@@ -147,7 +147,6 @@ import { onSlashRegistryChange, scoreSlash, slashCommands } from "./slash/regist
 import type { SlashCommand, SlashContext, SlashEffects } from "./slash/registry";
 import { linesWord, snippetScope, snippetsOf } from "./slash/snippets";
 import type { Snippet } from "./slash/snippets";
-import { SnippetModal } from "./slash/SnippetModal";
 import type { SnippetStart } from "./slash/SnippetModal";
 import { addPaste, changePaste, clearPastes, ensurePastesInDraft, expandInlinePastes, forgetPastes, heldDraft, holdDraft, holdSentPastes, isSmartPaste, makePaste, normalizeLines, pasteChipFor, pasteMetrics, pasteOf, pastesFor, pastesIn, pruneOrphanPastes, restorePastes, takePastes } from "./smartPaste";
 import type { SmartPaste } from "./smartPaste";
@@ -176,6 +175,8 @@ type SlashData = { type: "group"; label: string; items: SlashItem[] }[];
 
 /** The `/vault` list: fetched after the first screen (`App.tsx`), its marks and the vault's with it. */
 export const VaultPicker = later(() => import("./slash/VaultPicker"), "VaultPicker", nothing);
+/** The Snippets sheet, fetched as that list is. */
+export const SnippetModal = later(() => import("./slash/SnippetModal"), "SnippetModal", nothing);
 
 // A deliverable's notes that did not go to the thread Start made: they stay on the file, as drafts and queued replies.
 const NOTES_NOT_SENT = "Notes not sent. They're still on the file.";
@@ -1708,6 +1709,11 @@ export function Composer(props: {
   };
   // The snippets' modal: shut, or open on the list or on the draft saved as a new one.
   const [snippetsOpen, setSnippetsOpen] = createSignal<SnippetStart | null>(null, { ownedWrite: true });
+  /** Asked for on every press: a load that failed is tried again, though it stands open already. */
+  const showSnippets = (start: SnippetStart) => {
+    void SnippetModal.preload().catch(() => undefined);
+    setSnippetsOpen(start);
+  };
   // The vault's picker (`/vault`), over the composer.
   const [vaultOpen, setVaultOpen] = createSignal(false, { ownedWrite: true });
   // This composer, for what is opened over it and puts a chip back (`composerHold.ts`).
@@ -1750,7 +1756,7 @@ export function Composer(props: {
       ),
     // Never the thread shown, nor one with a draft waiting (as Search's Settle idle threads).
     settleIdle: (project) => void import("../shell/settle").then((s) => s.settleIdleSaid(project, [...(props.thread ? [props.thread] : []), ...draftedThreads()])),
-    openSnippets: (o) => setSnippetsOpen(o?.saveDraft ? "save-draft" : "list"),
+    openSnippets: (o) => showSnippets(o?.saveDraft ? "save-draft" : "list"),
     openVaultPicker: () => void (!editing() && setVaultOpen(true)),
     toast: (words) => void toast(words),
     focus: () => field?.focus(true),
@@ -1759,7 +1765,7 @@ export function Composer(props: {
   const runSlash = (key: string) => {
     // No stray space left where the `/query` was (what a command puts in spaces itself).
     field?.dropSpaceBeforeCaret();
-    if (key === SLASH_SNIPPETS || key === SLASH_SAVE_DRAFT) return setSnippetsOpen(key === SLASH_SAVE_DRAFT ? "save-draft" : "list");
+    if (key === SLASH_SNIPPETS || key === SLASH_SAVE_DRAFT) return showSnippets(key === SLASH_SAVE_DRAFT ? "save-draft" : "list");
     if (key.startsWith("snip:")) {
       const sn = snippets().find((x) => `snip:${x.id}` === key);
       if (sn) field?.insertBlock(sn.body);
@@ -3932,15 +3938,18 @@ export function Composer(props: {
           }}
         />
       </Show>
-      <SnippetModal
-        open={snippetsOpen() !== null}
-        scope={snippetsScope()}
-        scopeLabel={projectId() ? "Project" : "Home"}
-        draft={wordsExpanded(text())}
-        start={snippetsOpen() ?? "list"}
-        onInsert={insertSnippet}
-        onClose={() => setSnippetsOpen(null)}
-      />
+      {/* Mounted once it is asked for or in, so a composer drawn on the first screen fetches nothing for it. */}
+      <Show when={snippetsOpen() !== null || SnippetModal.here()}>
+        <SnippetModal
+          open={snippetsOpen() !== null}
+          scope={snippetsScope()}
+          scopeLabel={projectId() ? "Project" : "Home"}
+          draft={wordsExpanded(text())}
+          start={snippetsOpen() ?? "list"}
+          onInsert={insertSnippet}
+          onClose={() => setSnippetsOpen(null)}
+        />
+      </Show>
     </div>
   );
 }

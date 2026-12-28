@@ -664,8 +664,8 @@
 }
 
 /* ── The bar: one line, from the start ─────────────────────────────────────────────────────────────────────────
-   [Back] Inbox [scope v] … [History], as New discussion stands beside its place's pill: never the kit's centred name
-   with the pill stacked under it. The top inset (`--u-safe-t`) and the bar's height stay the kit's; the scope's pill
+   [Pill ›] Inbox [scope v] … [History], as New discussion stands beside its place's pill: never
+   the pill stacked under the name. The top inset (`--u-safe-t`) and the bar's height stay the kit's; the scope's pill
    gives way (its name cut) before the title, the sync's words or History do; it is drawn as New discussion's (`.ntp-pill`,
    design/in-app.css). A tab's own action is on the tabs' line. */
 html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar {
@@ -673,12 +673,6 @@ html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar {
   align-items: center;
   gap: 0;
   padding-inline: var(--u-gutter) 0;
-}
-html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar:has(> .u-bar-back) {
-  padding-inline-start: 0;
-}
-html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar > .u-bar-back {
-  flex: none;
 }
 html[data-u-at="phone"] .bd .mbi .mbi-page > .u-bar > .u-bar-who {
   display: flex;

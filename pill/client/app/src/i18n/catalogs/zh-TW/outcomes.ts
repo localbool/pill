@@ -17,7 +17,6 @@ export const outcomes: Translated<typeof en> = {
   "lane.flagged": "{name}{n}，{flag}",
   "lane.showAll": "{lane}。顯示所有分組",
   "lane.showOne": "{lane}。只顯示這些",
-  "partOf": "屬於",
   "today": "今天{time}",
   "proof.passed": "{name}已通過",
   "proof.passedOn": "{name}已在{version}上通過",

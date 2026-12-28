@@ -364,16 +364,16 @@ test("a group is one as the hub tells it: every address a group's id; one with a
   assert.deepEqual(L.memberWikis({ ...mixed, members: group.members }, [owner, mixed, group]), [], "a mixed contact is no group");
 });
 
-test("a contact's wiki: its full name in the bar, Back to the page it came from, and no wiki for a group, a blocked or an unknown contact (m3, m4, m6)", () => {
+test("a contact's wiki: its full name said, the page it came from above it, and no wiki for a group, a blocked or an unknown contact (m3, m4, m6)", () => {
   const wiki = source("wiki/Wiki.tsx");
   assert.match(wiki, /const wikiTitle = \(\) => \(owner\(\) \? "Your wiki" : `\$\{contactName\(\)\}’s wiki`\);/);
   assert.doesNotMatch(wiki, /contactName\(\)\.split\(/);
   // The page it was opened from is kept while the wiki is walked (Review 2, n2): theirs by id, or yours by `you-<n>`.
   assert.match(wiki, /if \(p && sel !== null && \(sel === id \|\| \(owner\(\) && \/\^you-\\d\+\$\/\.test\(sel\)\)\)\) return \{ key: id, place: p \};\s*return prev\?\.key === id \? prev : null;/);
   assert.match(wiki, /const contactPage = \(\) => origin\(\)\?\.place \?\? contactPagePlace\(contactId\(\) \?\? "", owner\(\)\);/);
-  // Back to the contact's page (#31374 Review 1 P2-2): the contact's docs walked through are stepped back over at once, or
-  // the page written over them, so the contact's Back and the doc's never send each other round.
-  assert.match(wiki, /closeTo\(to, \(p\) => p\.screen\.kind === "wiki" && sc\.kind === "contact" && p\.screen\.contact === sc\.contact\);/);
+  // That page stands above the wiki (#31374 Review 1 P2-2): going up steps back over the contact's docs walked through at
+  // once, or is written over them (`climb`), so the two never send each other round.
+  assert.match(wiki, /contactId\(\) \? \{ at: wikiPlace\(props\.scope\), up: contactPage\(\), name: contactName\(\) \} : null/);
   for (const why of ["No contact at this address", "Groups use their members’ wikis"]) assert.ok(wiki.includes(`"${why}"`), why);
   // A blocked contact's docs stay until Remove: unblocking opens them again (Review 2, n1).
   assert.ok(wiki.includes("return `Unblock ${contactName()} to open their wiki`;"), "blocked, with no period, as its siblings");
@@ -393,8 +393,4 @@ test("the bar reads the open doc's last row while it goes, and the Wiki row hold
   assert.match(wiki, /label=\{`More for \$\{str\(barPage\(\)\?\.title\)\}`\}/);
   assert.doesNotMatch(wiki, /page\(\)!\./);
   assert.match(source("design/r5a-assistant.css"), /\.ait\.awiki \.al2\{min-height:1lh\}/);
-});
-
-test("the back link's own props are not `bp`, the bar's page (S2 Polish nit)", () => {
-  assert.match(source("wiki/Wiki.tsx"), /const ContactBack = \(back: \{ icon\?: boolean \}\) =>/);
 });

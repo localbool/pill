@@ -29,7 +29,7 @@ const PAGE = String.raw`window.__f = {
     return {
       display: s.display, gap: s.rowGap, top: col.scrollTop, length: col.scrollHeight, width: col.clientWidth, height: col.clientHeight,
       col: at(col), head: at(__f.part('sh')), rail: at(__f.part('rail')),
-      tools: [...__f.part('sh').querySelectorAll(':scope > .tn:not(.sh-back)')].filter((e) => e.checkVisibility()).length,
+      tools: [...__f.part('sh').querySelectorAll(':scope > .tn')].filter((e) => e.checkVisibility()).length,
       dockClass: __f.app().classList.contains('dock'), dock: dock ? at(dock) : null, uDock: document.documentElement.dataset.uDock ?? null,
       foot: getComputedStyle(__f.app()).paddingBottom, tab: dock?.querySelector('[aria-current=page]')?.dataset.tab ?? null, rows,
     };

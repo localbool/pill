@@ -18,7 +18,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openApp } from "./browser.mjs";
 import { withHubEnv } from "./integrations-live-node.mjs";
-import { back, backLeavesModels } from "./settings-back.mjs";
+import { back, backLeavesModels, up } from "./settings-back.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
 const rows = (hub, kind) => JSON.parse(execFileSync(HUB, ["get", "rows", JSON.stringify({ kind }), "--data", hub]).toString()).result.map((r) => r.row);
@@ -334,7 +334,7 @@ test("Behavior: background auto-compact is on by default on Claude Code and Code
       window.__hold = true;
       return true;
     })()`);
-    await back(app, "Models");
+    await up(app, "Models");
     await app.until(`!!${hnRow("ChatGPT")}`, 15_000);
     await app.run(`${hnRow("ChatGPT")}.click()`);
     await app.until(`${title} === 'ChatGPT' && !!document.querySelector('.us-page .hx-ver')`, 15_000);

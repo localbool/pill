@@ -391,7 +391,7 @@ test("the standalone Terminal on a real PTY: shell, cd across routes, Ctrl+C, co
     const keys = await app.run(`[...document.querySelectorAll('.tm-keys .tm-key')].map((b) => ({ k: b.getAttribute('aria-label') || b.textContent.trim(), h: b.getBoundingClientRect().height, w: b.getBoundingClientRect().width }))`);
     assert.deepEqual(keys.map((k) => k.k), ["Esc", "Tab", "Ctrl", "Left", "Up", "Down", "Right", "Controls"]);
     for (const k of keys) assert.ok(k.h >= 44 && k.w >= 44, `${k.k} is a finger's target: ${J(k)}`);
-    const [back, pill, glass, right] = await boxes(app, ".tm-bar .u-bar-back", ".tm-sess", '.tm-tool[aria-label="Find"]', ".tm-key[data-k=right]");
+    const [back, pill, glass, right] = await boxes(app, ".tm-bar .u-cr-it[data-parent]>.u-cr-a", ".tm-sess", '.tm-tool[aria-label="Find"]', ".tm-key[data-k=right]");
     assert.ok(pill.l - back.r >= 8 && glass.l - pill.r >= 8, `the terminal's pill stands clear of Back and Find: ${J({ back, pill, glass })}`);
     const short = await cutWords(app);
     assert.ok(short.length <= 1 && /^pill-term-work-/.test(short[0]?.[0] ?? "pill-term-work-"), `the folder alone gives way to the bar's width: ${J(short)}`);

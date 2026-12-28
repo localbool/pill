@@ -94,7 +94,7 @@ try {
   const overlayFacts = () =>
     app.run(`(() => { const o = document.querySelector('.dlo'); if (!o) return null; return { title: (o.querySelector('.dlv-title')?.textContent ?? '').trim(), notesButton: !!o.querySelector('.dlv-notes-btn'), rail: !!o.querySelector('.dlv-notes'), count: (o.querySelector('.dlo-count')?.textContent ?? '').trim(), target: (o.querySelector('.dlv-target')?.textContent ?? '').trim(), places: [...o.querySelectorAll('.dlv-notes .dlv-note-head')].map((b) => b.textContent.trim().replace(/\\s+/g, ' ')).slice(0, 4) }; })()`);
   const closeOverlay = async () => {
-    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-back'))?.click()`);
+    await app.run(`(document.querySelector('.dlo .dlo-done') ?? document.querySelector('.dlo .dlv-bar .u-cr-it[data-parent]>.u-cr-a'))?.click()`);
     await wait(`!document.querySelector('.dlo')`, 5_000);
   };
 

@@ -498,27 +498,32 @@ html[data-u-at="phone"][data-u-kb-bar="native"] {
 }
 /* Every page's bar on the desktop frame (a desktop, an iPad) holds the pane's own edges, whatever the page's measure: a
    root page's name starts 16px in (the gutter), on a reading page as on a wide or a full one, so moving from one page
-   to the next never moves the name. Only the bar: the column under it stays centred on its measure (--u-edge). A
-   pushed page's Back stands 8px off the pane's edge (its glyph near the 16px edge), its box a real target (32, or 44
-   under a finger, whose box already leaves air round its glyph, so no gap is added there): under a mouse its name
-   starts at 8 + 32 + 4 = 44, as the sidebar's own `< Settings` head does (`.us-side`'s 8, Back's 32, a 4 gap), not on
-   a root page's 16. The bar keeps its own 8px gap (the name to its tools); only Back to the name closes to
-   --u-bar-back-gap. The phone keeps its own bar. */
+   to the next never moves the name. Only the bar: the column under it stays centred on its measure (--u-edge). With
+   screens above it, its trail starts on that same line and the name follows it. The phone keeps its own bar. */
 html[data-u-at="desk"] .u-bar {
   padding-inline: var(--u-gutter);
 }
-html[data-u-at="desk"] .u-bar:has(> .u-bar-back) {
-  --u-bar-back-gap: 4px;
-  padding-inline-start: 8px;
-  padding-inline-end: var(--u-gutter);
+/* The last crumb's own box ends 4px past its chevron: the name stands there, not the bar's gap further. */
+.u-bar > .u-cr {
+  margin-inline-end: -8px;
 }
-html[data-u-at="desk"] .u-bar:has(> .u-bar-back) > .u-bar-back {
-  margin-inline-end: calc(var(--u-bar-back-gap) - 8px);
+/* Beside its tools the row may be short of room: the trail gives way first, to the least it is read at, then the name. */
+.u-bar[data-trail="inline"] > .u-cr:not([data-firm]) {
+  flex-shrink: 1000;
+  /* (Beside a short name it has what the name leaves: half the row is for two long ones, and the shrinking sees to that.) */
+  max-width: none;
 }
-@media (pointer: coarse) {
-  html[data-u-at="desk"] .u-bar:has(> .u-bar-back) {
-    --u-bar-back-gap: 0px;
-  }
+.u-bar[data-trail="inline"] > .u-bar-who {
+  flex: 1 1 auto;
+}
+/* In a narrow column a crowded bar's chip is drawn while it fits beside the whole name. Beside a longer one it goes to a
+   second line, which is read out and not drawn: the row is the name's. (A phone has it on a line of its own.) */
+html[data-u-at="desk"] .u-bar[data-trail-room="one"] > .u-bar-who {
+  flex-wrap: wrap;
+  align-content: flex-start;
+  height: max(1lh, 24px);
+  overflow: clip;
+  font: var(--u-t-title);
 }
 .u-body {
   min-width: 0;
@@ -548,38 +553,23 @@ html[data-u-at="desk"] .u-bar:has(> .u-bar-back) > .u-bar-back {
 }
 
 html[data-u-at="phone"] {
-  /* The bar is the screen's one name. A pushed screen: Back, its name in the middle, its tools. A root screen: its
-     name on the page's edge, its tools.
+  /* The bar is the screen's one name, on the page's edge, after the screens above it where there are any, then its tools.
      An icon button here is a 44 box round a glyph with no face, so what is seen is the glyph's ink, and the ink is
-     what keeps the gutter: the bar runs from edge to edge, Back's chevron is set at the start of its box (its stroke
-     begins 0.3 of the glyph in, so it lands on the gutter, as the app's own does), and the last tool's box ends on
-     the edge (a glyph's ink ends 0.2 of it in: the gutter again). The two sides of a pushed bar are equal while there
-     is room, so its name is centred; a long name takes what the sides leave. */
+     what keeps the gutter: the last tool's box ends on the edge (a glyph's ink ends 0.2 of it in: the gutter again). */
   .u-bar {
-    display: grid;
-    grid-template-columns: minmax(min-content, 1fr) minmax(0, auto) minmax(min-content, 1fr);
     gap: 0;
     height: auto;
     min-height: calc(var(--u-bar) + var(--u-safe-t));
     padding: calc(4px + var(--u-safe-t)) 0 4px;
+    padding-inline-start: var(--u-gutter);
     border-bottom-color: transparent;
     transition: border-color var(--u-fast) linear;
   }
+  .u-bar > .u-cr {
+    margin-inline-end: 0;
+  }
   .u-bar[data-under="1"] {
     border-bottom-color: var(--u-rule);
-  }
-  .u-bar > .u-bar-back {
-    grid-column: 1;
-    justify-self: start;
-    justify-content: start;
-    padding-inline-start: calc(var(--u-gutter) - var(--u-ic) * 0.3);
-  }
-  .u-bar > .u-bar-who {
-    grid-column: 2;
-  }
-  .u-bar > .u-bar-tools {
-    grid-column: 3;
-    justify-self: end;
   }
   /* A button with a face ends on the gutter by its box, not by a glyph. */
   .u-bar-tools > .u-btn:last-child {
@@ -588,45 +578,20 @@ html[data-u-at="phone"] {
   .u-bar-who {
     display: grid;
     gap: 0;
-    justify-items: center;
-    text-align: center;
+    justify-items: start;
+    text-align: start;
   }
-  .u-bar:has(> .u-bar-back) .u-bar-t {
-    font: var(--u-t-bar);
-  }
-  /* Centred, it is as wide as its words, however long: held to its room, where it is cut. */
+  /* As wide as its words, however long: held to its room, where it is cut. */
   .u-bar-who > .u-bar-t {
     max-width: 100%;
   }
-  /* A root that has a Back all the same (`root`, kit/Page.tsx: a pop-out this narrow): its title as every root's, 4px
-     after Back's box, as Overview's and the Assistant's. */
-  .u-bar[data-root="1"]:has(> .u-bar-back) {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-  }
-  .u-bar[data-root="1"]:has(> .u-bar-back) > .u-bar-who {
-    justify-items: start;
-    margin-inline-start: 4px;
-    text-align: start;
-  }
-  .u-bar[data-root="1"]:has(> .u-bar-back) .u-bar-t {
-    font: var(--u-t-title);
+  .u-bar-t {
     letter-spacing: -0.01em;
   }
-  /* A root screen: no Back, and its name starts on the page's edge in the title's voice. */
-  .u-bar:not(:has(> .u-bar-back)) {
-    grid-template-columns: minmax(0, 1fr) auto;
-    padding-inline-start: var(--u-gutter);
-  }
-  .u-bar:not(:has(> .u-bar-back)) > .u-bar-who {
-    grid-column: 1;
-    justify-items: start;
-    text-align: start;
-  }
-  .u-bar:not(:has(> .u-bar-back)) .u-bar-t {
-    letter-spacing: -0.01em;
-  }
-  .u-bar:not(:has(> .u-bar-back)) > .u-bar-tools {
-    grid-column: 2;
+  /* After its trail the name is one word more of the same line. */
+  .u-bar[data-trail] .u-bar-t {
+    font: var(--u-t-bar);
+    letter-spacing: normal;
   }
   .u-bar-sub {
     max-width: 100%;
@@ -1953,18 +1918,9 @@ html:not([data-mode="paper"]):not([data-u-at="phone"]) .u-sheet-in {
   min-width: 0;
   font: var(--u-t-title);
 }
-/* The way back to the step before (`Sheet`'s `back`): its arrow over the body's own edge and close to the title, its
-   press reaching past both. */
-.u-sheet-h > .u-sheet-bk {
-  margin-inline: -12px -8px;
-}
-@media (pointer: coarse) {
-  .u-sheet-h > .u-sheet-bk {
-    margin-inline: -16px -12px;
-  }
-}
-html[data-u-at="phone"] .u-sheet-h > .u-sheet-bk {
-  margin-inline: -16px -12px;
+/* (As in a page's bar: the name stands where the last crumb's own box ends.) */
+.u-sheet-h > .u-cr {
+  margin-inline-end: -8px;
 }
 .u-sheet-b {
   flex: 1 1 auto;
@@ -2320,11 +2276,6 @@ a.u-row {
   width: var(--u-ic-s);
   height: var(--u-ic-s);
   color: var(--u-text-2);
-}
-
-/* K14: Back in the page bar is an icon; its name says where it goes ("Back to Settings"). */
-.u-bar-back {
-  text-decoration: none;
 }
 
 /* K11: a link in a line of text. The text colour, a 1px underline in the second colour, 3px under the words. */

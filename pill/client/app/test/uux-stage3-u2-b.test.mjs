@@ -187,12 +187,11 @@ test("T8: the inspector dialog is gone, and Open thread opens the run at …/in/
   assert.doesNotMatch(source("thread/SubagentCard.tsx"), /opensDialog\n/, "no card says a dialog opens");
 });
 
-test("T8: the run's screen: Back to what started it, its task as the title, Asked by first, no Try again, Stop or composer", () => {
+test("T8: the run's screen: under what started it, its task as the title, Asked by first, no Try again, Stop or composer", () => {
   const th = source("thread/Thread.tsx");
   const view = th.slice(th.indexOf("function RunView("), th.indexOf("export function ThreadPane("));
-  // Back says where it goes: the screen the run was opened from, else what started it (spec #31374).
-  assert.match(view, /aria-label=\{backSays\(\)\}/);
-  assert.match(view, /return !prev \|\| isParentRun\(prev\) \? `Back to \$\{parentName\(\)\}` : backLabelFor\(prev, liveNames\);/);
+  assert.match(view, /<ScreenTrail shape="stacked" frame=\{\(\) => \(\{ split: props\.split \}\)\} \/>/, "its trail, over its title");
+  assert.match(th, /return sayAbove\(at\(way\.run\), \[\.\.\.way\.up\.map\(\(r\) => \(\{ to: at\(r\.run\) \}\)\), \{ to: at\(\) \}\]\);/, "the runs above it, then its thread");
   assert.match(view, /\{run\(\)\.task \|\| "Sub-agent"\}/);
   assert.match(view, /`Asked by \$\{parentName\(\)\}`/);
   assert.match(view, /The start of this trace was not kept\./);
@@ -216,9 +215,9 @@ test("T8: the run an address names is found in the turns, the card's own or one 
 
 // ── T9: the phone's Lineage screen ───────────────────────────────────────────────────────────────────────────────────
 
-test("T9: one pushed screen, Lineage, its Back named Back to and the thread's title; a row inside steps back first", () => {
+test("T9: one pushed screen, Lineage, under the thread by its trail; a row inside steps back first", () => {
   const scr = source("thread/LineageScreen.tsx");
-  assert.match(scr, /aria-label=\{`Back to \$\{props\.title\}`\}/);
+  assert.match(scr, /<header class="lns-bar">\s*<ScreenTrail \/>/);
   assert.match(scr, />\s*Lineage\s*</);
   assert.match(scr, /onShow=\{props\.onShow\}/);
   assert.doesNotMatch(scr, /localStorage|PANEL_KEY/, "the phone saves no choice");
@@ -624,11 +623,8 @@ test("P1 (owner, #15422): the enlarged view never opens on a band measured while
   assert.match(pv, /const bigBox = \(\) => fitBand\(props\.band, slotLeft\(\) === undefined \? undefined : \{ slotLeft: slotLeft\(\)!, pane: props\.pane \}\);/);
 });
 
-test("P1-4: a run's screen draws its Back on both frames", () => {
-  // Where the sidebar's own Back is not beside it (`detailBack`'s `.bk-on`, #38479).
-  assert.match(css("design/app.css"), /\.th \.bk\.bk-on\{display:inline-grid\}/);
-  assert.doesNotMatch(css("thread/thread-lineage.css"), /\.th-run>\.bk/, "never forced on");
-  assert.match(css("design/app.css"), /\.th \.bk\{display:none\}/, "the rule it answers");
+test("P1-4: a run's screen draws its trail on both frames, and no sheet hides or forces a Back", () => {
+  for (const f of ["design/app.css", "thread/thread-lineage.css"]) assert.doesNotMatch(css(f), /\.th[^{},]*\.bk\b/, f);
 });
 
 test("P2-1: the head holds two tools; Copy thread ID, Terminal, Snooze and Settle are in More on both frames", () => {
@@ -679,31 +675,15 @@ test("Minors: memos for the T7 read, the inert pane and the run's interval; one 
   assert.match(lay, /c\?\.isConnected && c\.offsetParent !== null/);
   const th = source("thread/Thread.tsx");
   assert.match(th, /const running = createMemo\(live\);\s*createEffect\(running,/);
-  // Unified Back (#31374): a run's Back goes where it was opened from (origin first), else up to its parent, written
-  // over its entry; its words say which.
-  assert.match(th, /\(\{ project, screen: \{ kind: "thread", id: props\.thread, \.\.\.\(up \? \{ run: up \} : \{\}\) \} \}\);/);
-  // Off the phone the lineage panel is latched by its visit, so the header's Back goes straight up with it open (#36323 M2).
-  assert.match(th, /const back = \(\) => void goBack\(parentPlace\(\)\);/);
-  assert.doesNotMatch(th, /lineageOpen\(\) \? ownPlace\(\)/);
-  assert.match(th, /!prev \|\| isParentRun\(prev\) \? `Back to \$\{parentName\(\)\}` : backLabelFor\(prev, liveNames\)/);
+  // What stands above a run is its card's: the runs over it, named by their tasks, then the thread; said while shown, and
+  // again only when it changes.
+  assert.match(th, /const runWay = createMemo\(/);
+  assert.match(th, /\{ equals: \(a, b\) => JSON\.stringify\(a\) === JSON\.stringify\(b\) \},\s*\);\s*createEffect\(runWay, \(way\) => \{/);
+  assert.match(th, /for \(const r of \[\{ run: way\.run, task: way\.task \}, \.\.\.way\.up\]\) nameCrumb\(at\(r\.run\), r\.task\);/);
+  assert.doesNotMatch(th, /setUpPlace|backLabelFor/);
   assert.match(th, /<Show when=\{runNow\(\) && !\(phone\(\) && lineageAddr\(\)\) \? runParam\(\) : null\} keyed>/);
   assert.match(th, /control=\{lineageControl\(true\)\}/);
-  // RunView's up-place (#36323 M1): said again only when what it says changes, a memo kept by its four values.
-  assert.match(th, /\{ equals: \(a, b\) => a === b \|\| \(!!a && !!b && a\.project === b\.project && a\.lineage === b\.lineage && a\.run === b\.run && a\.name === b\.name\) \}/);
-  assert.match(th, /createEffect\(upSaid, \(up\) => \{/);
-  // Every Back with nothing behind it climbs straight up from the run's screen, `/lineage` in the address or not (#49607):
-  // said while shown, its parent run named by its task, both taken back on its way out.
-  assert.match(th, /createEffect\(upSaid, \(up\) => \{\s*if \(!up\) return;\s*const at: Place = [^\n]*;\s*setUpPlace\(parentIn\(up\.project, up\.run\), at\);\s*const unname = up\.run \? nameRun\(props\.thread, up\.run, up\.name\) : undefined;\s*return \(\) => \{\s*setUpPlace\(null, at\);\s*unname\?\.\(\);\s*\};\s*\}\);/);
-  assert.doesNotMatch(th, /if \(!up\.lineage\) setUpPlace/);
-  // A thread's `/lineage` off the phone (#49607): ThreadPane says its project (or Home) is above it, never from the
-  // second pane, and takes it back on its way out.
-  assert.match(th, /const threadLineageUp = createMemo\(\s*\(\) => \{\s*if \(secondPane\(\) \|\| phone\(\)\) return null;/);
-  // Its own thread's lineage with no run, kept by the project alone: dropping `!s.run` or the equality fails here (#49726 m-1).
-  assert.match(th, /if \(secondPane\(\) \|\| phone\(\)\) return null;\s*const \{ project, screen: s \} = shownPlace\(\);\s*return s\.kind === "thread" && s\.id === props\.id && !!s\.lineage && !s\.run \? \{ project \} : null;/);
-  assert.match(th, /\{ equals: \(a, b\) => a === b \|\| \(!!a && !!b && a\.project === b\.project\) \}/);
-  assert.match(th, /createEffect\(threadLineageUp, \(up\) => \{\s*if \(!up\) return;\s*const at: Place = \{ project: up\.project, screen: \{ kind: "thread", id: props\.id, lineage: true \} \};\s*setUpPlace\(\{ project: up\.project, screen: \{ kind: "none" \} \}, at\);\s*return \(\) => \{\s*setUpPlace\(null, at\);\s*\};\s*\}\);/);
   // Only this screen's own run (#36323 M3): the keyed Show's address, never any run of the thread.
-  assert.match(th, /s\.kind === "thread" && s\.id === props\.thread && s\.run === props\.address \? s : null/);
   assert.match(th, /\{\(address\) => <RunView thread=\{props\.id\} address=\{address\}/);
   assert.match(th, /str\(run\(\)\.state\) === "stopped"\) return \{ bad: false, text: "It was stopped\."/);
   // Slice 6B: the recovery card's rows are the shared access panel's (`cua/access.ts`, `cua/CuaAccessPanel.tsx`).

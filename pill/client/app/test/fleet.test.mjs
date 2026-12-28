@@ -98,7 +98,7 @@ const WN_VALUE = `((${row(SEC("Version"), "What's new")})?.querySelector('.us-ro
 /** Any row "Release notes" left on Updates, by the section it stands in: none since spec v2. */
 const NOTES_ROWS = `[...(${UPD}?.querySelectorAll('li') ?? [])].filter((li) => li.querySelector('.us-row-n')?.textContent.trim() === 'Release notes').map((li) => li.closest('section')?.className ?? '')`;
 /** Back: the page's own (opened cold, the sidebar folded), else the sidebar header's beside it (#38479). */
-const BACK = `(document.querySelector('.us-page .u-bar .u-bar-back') ?? document.querySelector('.app.r27 > .sh > .sh-back'))`;
+const BACK = `document.querySelector('.us-page > .u-bar .u-cr-it[data-parent]>.u-cr-a')`;
 /**
  * The hub's feed (`GET /whats-new.json`) stood in, read each time it is asked: what the hub runs (`current_version`,
  * moved by the test as the hub's update ends) and its releases, newest first. The demo hub's own feed is empty.

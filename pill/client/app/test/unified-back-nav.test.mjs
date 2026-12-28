@@ -1,6 +1,7 @@
 // Unified Back navigation (spec #31374): one in-session Back/Forward stack in `route.ts` (no silent rewind), Back
-// origin-first and up to `parentOf` with no loop, siblings stepped in place, the phone's ghost address gone, truthful
-// labels (`shell/backLabel.ts`), the sidebar's one Back, and the keyboard's (`shell/navKeys.ts`). Pure modules
+// origin-first and up to `parentOf` with no loop, siblings stepped in place, the phone's ghost address gone, the names it
+// goes by (`shell/backLabel.ts`), and the keyboard's (`shell/navKeys.ts`). No screen draws a Back: each says what stands
+// above it in its trail (breadcrumbs*.test.mjs, no-header-back.test.mjs). Pure modules
 // are run over a browser history stood in for; the wiring is read as source, as the app's other unit tests read it.
 
 import { test } from "node:test";
@@ -75,6 +76,19 @@ async function at_(hash, opts = {}) {
   return { R, L, K, A, Q, U };
 }
 const P = (project, screen) => ({ project, screen });
+/** Back's words for a place, by the name the app gives it. */
+const backTo = (L, p, names) => `Back to ${L.placeLabel(p, names)}`;
+/** With what stands above each screen read too (`shell/breadcrumbs.ts`), over the device's rows of `__rows`. */
+async function above_(hash, opts = {}) {
+  for (const k of Object.keys(listeners)) delete listeners[k];
+  phoneWide = !!opts.phone;
+  stack = [{ state: null, url: hash }];
+  at = 0;
+  globalThis.location.hash = hash;
+  const [R, B] = await loadMany(["route", "shell/breadcrumbs"], STUBS);
+  entries.length = 0;
+  return { R, B };
+}
 const H = (R, project, screen) => R.hashOf(P(project, screen));
 /** The app's Back (or goBack), then its step landed. */
 const backed = (R, how = "back") => {
@@ -160,7 +174,7 @@ test("an address typed into the bar (no stamp of this load) is a stack of one (s
   flush();
   assert.equal(R.previousPlace(), null);
   assert.equal(R.canGoBackHistory(), false);
-  assert.equal(L.backLabel(), "Back", "never a Back to the Inbox it could not step to");
+  assert.equal(R.backTarget(), null, "never a Back to the Inbox it could not step to");
   assert.equal(history.state.pillIdx > 0, true, "stamped as this load's own where it stands");
 });
 
@@ -350,7 +364,7 @@ test("phone: thread → Back → the list (its own address) → another thread �
   assert.deepEqual(entries, [["replace", "#/p/prj_1/"]]);
 });
 
-test("phone: no screen opens the drawer as its Back any more; Project Routines and Project Wiki have a Back", () => {
+test("phone: no screen opens the drawer as its way back; a project's Routines and Wiki have a trail", () => {
   const files = [];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
@@ -362,8 +376,8 @@ test("phone: no screen opens the drawer as its Back any more; Project Routines a
   walk(SRC);
   const trapped = files.filter((f) => /setDrawer\(true\)/.test(readFileSync(f, "utf8"))).map((f) => f.slice(SRC.length + 1));
   assert.deepEqual(trapped, [], "setDrawer(true) left a ghost address behind");
-  assert.match(source("runs/Runs.tsx"), /backLabel/, "Routines says where its Back goes");
-  assert.match(source("wiki/Wiki.tsx"), /backLabel/, "the Wiki says where its Back goes");
+  assert.match(source("runs/RoutineList.tsx"), /title="Routines"[\s\S]{0,200}trail=\{<ScreenTrail \/>\}/);
+  assert.match(source("wiki/Wiki.tsx"), /<Trail shape="inline" \/>\s*<h1 class="wk-pushn">/);
 });
 
 // ------------------------------------------------------------------ 6. the keyboard
@@ -414,11 +428,11 @@ test("keys: Cmd+[ / Cmd+] and Alt+Left / Alt+Right; never typing, under a sheet,
 
 // ------------------------------------------------------------------ 7. truthful labels and the sidebar's Back
 
-test("labels: Back and Forward say where they go, by name, never an id", async () => {
+test("names: a place by the app's own name for it, never an id", async () => {
   const { R, L } = await at_("#/");
   globalThis.__rows = { "thread:thr_1": { title: "Ship the router" }, "project:prj_1": { name: "Pill" }, "contact:con_1": { name: "Ada" } };
   try {
-    const say = (p) => L.backLabelFor(p, L.liveNames);
+    const say = (p) => backTo(L, p, L.liveNames);
     assert.equal(say(P(null, { kind: "needs" })), "Back to Inbox");
     assert.equal(say(P(null, { kind: "none" })), "Back to Home");
     assert.equal(say(P("prj_1", { kind: "none" })), "Back to Pill");
@@ -430,14 +444,6 @@ test("labels: Back and Forward say where they go, by name, never an id", async (
     assert.equal(say(R.settingsAt("projects", "prj_1")), "Back to Pill");
     assert.equal(say(P(null, { kind: "chat", channel: "iMessage", contact: "con_1" })), "Back to Ada");
     assert.equal(say(P(null, { kind: "files", node: "n", path: "/srv/app" })), "Back to app");
-    assert.equal(say(null), "Back");
-    assert.equal(L.forwardLabelFor(P(null, { kind: "usage" })), "Forward to Usage");
-    assert.equal(L.forwardLabelFor(null), "Forward");
-    // The live label follows the stack: what Back does is what it says.
-    R.go(P(null, { kind: "needs" }));
-    R.go(P("prj_1", { kind: "thread", id: "thr_1" }));
-    flush();
-    assert.equal(L.backLabel(), "Back to Inbox");
     // A page of Settings by the title its own bar draws, as Settings names its areas' pages (`nameSettingsPages`):
     // "Claude Code" and "pill-router", never the address's "Claude code" and "Router". An address its area does not
     // know ("Not found"), or a name not known yet, reads as its words; an area's own page keeps the area's name.
@@ -463,70 +469,30 @@ test("labels: Back and Forward say where they go, by name, never an id", async (
   }
 });
 
-test("sidebar: one Back in the header on a desktop and an iPad, never on a phone, drawn only with somewhere to go; no Forward button", () => {
+test("sidebar: the header is the lockup, Search and New: no Back, no Forward, and no width step of theirs", () => {
   const sb = source("shell/Sidebar.tsx");
-  // #53300 Part A: none left of the lockup on a phone; wider, one after the lockup, Search beside it.
-  assert.equal(sb.match(/<SidebarBack\b/g)?.length, 1, "drawn in one place");
-  assert.match(sb, /<header class="sh"[^\n]*>\s*<a ref=\{home\} class="wmk"/, "the lockup leads the header: nothing before it");
-  assert.match(sb, /<Show when=\{!phone\(\) && canGoBackHistory\(\)\}>\s*<SidebarBack focusTo=\{focusTo\} \/>\s*<\/Show>\s*<button ref=\{search\} type="button" class="ib tn" aria-label="Search"/);
-  assert.doesNotMatch(source("design/sidebar-ux.css"), /\.r27\.phn[^{},\n]*\.sh-back/, "no phone rule of its own");
-  assert.doesNotMatch(source("design/sidebar-ux.css"), /\.sh-back\{order:/, "never drawn out of its page order");
-  // Its focus, once it is out, goes to Search, or where the phone's dock hides Search, to the lockup beside it.
-  assert.match(sb, /const focusTo = \(\) => \(search && search\.getClientRects\(\)\.length > 0 \? search : home\);/);
-  assert.match(sb, /const to = \(\) => previousPlace\(\);/);
-  // The same button under a peek: only the lists below it are drawn otherwise there (`keptRow`, #82840).
-  const head = sb.match(/function SidebarBack\([\s\S]*?<\/header>/)?.[0];
-  assert.ok(head?.includes("export function Header()"), "Back and the header it stands in");
-  assert.doesNotMatch(head, /swipePeek|peeking|peekBehind/);
-  assert.match(sb, /<button ref=\{el\} type="button" class="ib tn sh-back" aria-label=\{backLabelFor\(to\(\), liveNames\)\} title=\{`\$\{backLabelFor\(to\(\), liveNames\)\} \(\$\{BACK_KEY\}\)`\} onFocus=\{\(\) => \(held = true\)\} onBlur=\{\(\) => \(\(held = false\), handOff\(\)\)\} onClick=\{\(\) => void goBack\(\)\}>\s*<Ic i="i-back" \/>/, "saying where it goes");
-  // #35548 M1: taken out while it holds the focus (its own press back to the first screen), the focus goes to Search.
-  assert.match(sb, /onCleanup\(\(\) => \{\s*if \(held\) handOff\(\);\s*\}\)/);
-  assert.match(sb, /if \(el && !el\.isConnected && \(!at \|\| at === document\.body\)\) props\.focusTo\(\)\?\.focus\(\);/);
-  assert.doesNotMatch(sb, /sh-nav|i-forward|FORWARD_KEY|goForward|canGoForwardHistory|forwardLabel/, "no Forward button, no muted pair");
-  assert.doesNotMatch(sb, /disabled=\{!canGoBackHistory\(\)\}/, "never drawn muted");
+  assert.match(sb, /<header class="sh">\s*<a class="wmk"/, "the lockup leads the header");
+  assert.match(sb, /<button type="button" class="ib tn" aria-label="Search"/);
+  assert.doesNotMatch(sb, /SidebarBack|goBack|canGoBackHistory|previousPlace|BACK_KEY|i-back|sh-nav|i-forward|goForward/);
+  // The glyphs stay in the sprite: steppers and menus draw them.
   const sprite = source("design/sprite.svg");
-  assert.match(sprite, /<symbol id="i-back" viewBox="0 0 24 24"><path d="M14\.5 5\.5 8 12l6\.5 6\.5"\/><\/symbol>/);
-  // #35548 M3: no Forward button in the sidebar, so no reactive Forward label (the pure one stays). The arrow stays in
-  // the sprite: other screens draw it (Quick review's Next ask, the palette's Move thread to…).
-  assert.match(sprite, /id="i-forward"/);
-  assert.doesNotMatch(source("shell/backLabel.ts"), /export function forwardLabel\(\)/);
+  for (const id of ["i-back", "i-forward"]) assert.match(sprite, new RegExp(`id="${id}"`));
   const css = source("design/sidebar-ux.css");
-  assert.doesNotMatch(css, /\.sh-nav/, "the pair's rules are gone");
-  assert.match(css, /\.sh>\.sh-back\{flex:none;margin-inline-end:4px\}/);
-  // Fine: the lockup gives way below 212, 252 with Back (a mouse's alone); Back at every width. No count beside search
-  // (#45478), so no step reads one. The steps read the head's width as tokens shell/viewport.ts `watchPane` writes
-  // (`data-pw`): beside a sidebar the head is no query container (WebKit restyles one whole on every frame of a drag,
-  // waves/active #30331).
+  // The lockup gives way to the buddy once, for a mouse and for a finger's wider buttons, by tokens of the head's width
+  // (`watchPane`): the head is no query container (WebKit restyles one whole on every frame of a drag, waves/active #30331).
   assert.doesNotMatch(css, /@container sh\b/, "no query reads the head");
-  const on = (...t) => t.map((x) => `\\[data-pw~="${x}"\\]`).join("");
-  const tok = (steps, has = "") => new RegExp(`\\.bd \\.app\\.r27:not\\(\\.phn\\)>\\.sh:where\\(${steps}\\)${has}>\\.wmk>svg\\{display:none\\}`);
-  // Coarse: 44px buttons need more room; Back at every width here too. The block is found and closed, and the
-  // fine steps stand outside it (a mouse's frame reads them).
+  const step = (t) => new RegExp(`\\.bd \\.app\\.r27:not\\(\\.phn\\)>\\.sh:where\\(\\[data-pw~="${t}"\\]\\)>\\.wmk>svg\\{display:none\\}`);
   const at = css.indexOf('@media (pointer:coarse){\n  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt236"])');
-  assert.ok(at >= 0, "coarse: 44px buttons need more room");
   const end = css.indexOf("\n}", at);
-  assert.ok(end > at, "the coarse block is closed");
-  const block = css.slice(at, end);
-  const fine = css.slice(0, at) + css.slice(end);
-  assert.match(fine, tok(on("lt212")));
-  // A mouse's step with Back alone, in its own block (#35548): under a finger the steps below say the rest.
-  const mouse = css.indexOf('@media not all and (pointer:coarse){\n  .bd .app.r27:not(.phn)>.sh:where([data-pw~="lt252"])');
-  assert.ok(mouse >= 0 && css.indexOf("\n}", mouse) > mouse, "a mouse's Back step in its own block");
-  assert.match(css.slice(mouse, css.indexOf("\n}", mouse)), tok(on("lt252"), "\\[data-sh-back\\]"));
-  for (const w of [212, 252]) assert.doesNotMatch(block, new RegExp(`lt${w}"`), `the fine ${w} step is no finger's`);
-  assert.match(block, tok(on("lt236")));
-  // The header says whether it holds Back, drawn on Back's own guard, for the lockup's steps below.
-  assert.match(sb, /<header class="sh" data-sh-back=\{!phone\(\) && canGoBackHistory\(\) \? "" : undefined\}>/);
-  // Without the count (#45478) the buddy, Back, search and New thread fit the narrowest row (204): no width hides Back.
-  assert.match(block, tok(on("lt288"), "\\[data-sh-back\\]"));
-  assert.doesNotMatch(css, /\.app\.r27:not\(\.phn\)>\.sh[^{}]*>\.sh-back\{[^}]*display:none/, "beside a sidebar no step hides Back");
-  // #45478: the header draws no count, so no step reads one, nor a token the count's steps alone read.
-  assert.doesNotMatch(css, /\.sh[^{]*:has\(>\.np\)/, "no header step reads a count");
-  assert.doesNotMatch(css, /data-sh-np/, "no header step reads the count's attribute");
+  assert.ok(at >= 0 && end > at, "coarse: 44px buttons need more room");
+  assert.match(css.slice(0, at) + css.slice(end), step("lt212"));
+  assert.match(css.slice(at, end), step("lt236"));
+  assert.doesNotMatch(css.slice(at, end), /lt212"/, "the fine step is no finger's");
+  for (const w of [252, 260, 284, 288, 300, 336]) assert.doesNotMatch(css + source("shell/viewport.ts"), new RegExp(`"lt${w}"`), `no lt${w} step`);
+  // #45478: the header draws no count, so no step reads one.
+  assert.doesNotMatch(css, /\.sh[^{]*:has\(>\.np\)|data-sh-np|data-sh-back/);
   const header = sb.slice(sb.indexOf("export function Header()"), sb.indexOf("\n}\n", sb.indexOf("export function Header()")));
   assert.ok(header.length > 0 && !/data-sh-np|class="np|useInbox/.test(header), "the header draws no count");
-  assert.doesNotMatch(sb, /data-sh-np/, "nothing says the header holds a count");
-  for (const w of [260, 284, 300, 336]) assert.doesNotMatch(css, new RegExp(`data-pw~="lt${w}"`), `no lt${w} step`);
 });
 
 // ------------------------------------------------------------------ #45371: mobile swipe-back and Back parity
@@ -567,7 +533,7 @@ test("#45371: the stack is kept for the tab across a reload (sessionStorage): Ba
     assert.equal(R2.currentEntryIsJump(), true, "its jump kept on its entry");
     assert.deepEqual(R2.backTarget(), A, "the one Back goes to A");
     assert.deepEqual(entries, [], "hydrated without writing over the browser's entry");
-    assert.equal(L2.backLabelFor(R2.previousPlace(), L2.liveNames), "Back to Thread");
+    assert.equal(L2.placeLabel(R2.previousPlace(), L2.liveNames), "Thread");
     truthful(R2, "hydrated");
     // Every step after it stays truthful, and a new move stamps past every index the kept stack used.
     for (const m of [-1, 1, 1, -1, "go", -1, -1, 1]) {
@@ -802,8 +768,9 @@ test("a push from the phone's list tells nothing that asks only about a swipe ba
   stop();
 });
 
-test("#62368: the phone's root screens draw no Back (phone-root-back.test.mjs); a pushed page's is drawn on a phone always", () => {
-  assert.match(source("kit/Page.tsx"), /const showBack = \(\) => props\.back !== undefined && \(phone\(\) \|\| !!props\.deskBack\);/, "the phone draws a page's Back; a desktop only its deskBack");
+test("a page's bar draws the trail it is given, before its name; a root screen is given none", () => {
+  assert.match(source("kit/Page.tsx"), /<header class="u-bar"[^>]*>\s*\{props\.trail\}\s*<div class="u-bar-who">/);
+  assert.doesNotMatch(source("kit/Page.tsx"), /Crumbs"|deskBack|backLabel/, "handed in drawn: the kit reads none of the app's structure");
   assert.match(source("design/sidebar-ux.css"), /\.bd \.app\.r27\.phn\.dock>\.sh>\.tn\{display:none\}/, "the dock hides Search and New");
 });
 
@@ -859,7 +826,7 @@ test("P2-2: Settings' Leave and a contact wiki's Back step back over their pages
   flush();
   assert.deepEqual(entries, [["replace", "#/"]]);
   assert.equal(cold.R.back(), false);
-  // A contact's page, two of its docs, then the wiki's "← Contact": back on the contact's own entry.
+  // A contact's page, two of its docs, then up to the contact by the wiki's trail: back on the contact's own entry.
   const w = await at_("#/assistant/approved/ctc_1");
   const contact = P(null, { kind: "assistant", tab: "approved", sel: "ctc_1" });
   w.R.go(P(null, { kind: "wiki", contact: "ctc_1" }));
@@ -878,7 +845,7 @@ test("P2-2: Settings' Leave and a contact wiki's Back step back over their pages
     seen.push(location.hash);
   }
   assert.match(source("settings/Settings.tsx"), /closeTo\(leaveTarget\(\), inSettings\)/);
-  assert.match(source("wiki/Wiki.tsx"), /closeTo\(to, \(p\) => p\.screen\.kind === "wiki"/);
+  assert.match(source("wiki/Wiki.tsx"), /sayAbove\(x\.at, \[\{ to: x\.up, label: x\.name \}\]\)/, "the contact's page stands above its wiki");
 });
 
 test("P2-3: an ask opened from a thread goes Back to the thread, and is not the Inbox list's", async () => {
@@ -912,7 +879,7 @@ test("P2-4a: the pairing link's cleanup keeps the first entry the app's own: no 
   assert.equal(backed(R), true);
   assert.equal(location.hash, "#/");
   assert.equal(R.canGoBackHistory(), false, "the first entry: nothing behind it");
-  assert.equal(L.backLabel(), "Back");
+  assert.equal(R.backTarget(), null);
   // An entry whose stamp something else wiped is read as from outside: a stack of one, never a Back it lacks.
   R.go(P(null, { kind: "needs" }));
   stack[at - 1].state = null;
@@ -959,7 +926,7 @@ test("P2-5 + M5: labels never an id, the locked glossary, titles from the device
   globalThis.__rows = { "wiki_page:wpg_1": { slug: "architecture/sync", title: "Sync architecture" }, "sidebar_page:spg_1": { slug: "week", project: "prj_1", title: "This week" } };
   globalThis.__lists = { wiki_page: ["wpg_1"], sidebar_page: ["spg_1"] };
   try {
-    const say = (p) => L.backLabelFor(p, L.liveNames);
+    const say = (p) => backTo(L, p, L.liveNames);
     assert.equal(say(P("prj_1", { kind: "board", channel: "bch_01M97JDN156SG6Y6BCW7BDJDYG" })), "Back to Board");
     assert.equal(say(P("prj_1", { kind: "board", channel: "waves/active" })), "Back to waves/active");
     assert.equal(say(P("prj_1", { kind: "agent-discussions" })), "Back to Agent Activity");
@@ -985,7 +952,7 @@ test("P2-5 + M5: labels never an id, the locked glossary, titles from the device
   }
 });
 
-test("P2-6: a jump across the app is kept on its entry, and brings no Back of its own to a desktop's pane (#38479)", async () => {
+test("P2-6: a jump across the app is kept on its entry", async () => {
   const { R } = await at_("#/");
   const thread = P("prj_1", { kind: "thread", id: "thr_1" });
   // Search (or a link in a thread) over a thread: the entry says it was a jump.
@@ -998,13 +965,6 @@ test("P2-6: a jump across the app is kept on its entry, and brings no Back of it
   assert.equal(R.currentEntryIsJump(), false, "a sidebar pick after it");
   backed(R);
   assert.equal(R.currentEntryIsJump(), true, "kept on its entry through Back");
-  // A jump no longer brings a desktop's in-pane Back beside the sidebar's (#38479): only the sidebar's not being drawn does.
-  const wide = source("shell/wideBack.ts");
-  // Read from the screen shown (`shell/shownPlace`): a screen still drawn while a move waits on its thread keeps its Back.
-  assert.match(wide, /const behind = \(\): boolean => !!shownPreviousPlace\(\);/);
-  assert.match(wide, /return !phone\(\) && somewhere\(\) && \(sidebarOff\(\) \|\| wentOn\(\)\);/);
-  assert.match(wide, /return !phone\(\) && somewhere\(\) && \(sidebarOff\(\) \|\| !behind\(\) \|\| isPopoutWindow\(\)\);/);
-  assert.doesNotMatch(wide, /currentEntryIsJump|shownEntryIsJump|crossJump/);
   assert.match(source("search/Search.tsx"), /asJump\(f\)/);
   assert.match(source("attach/entities.ts"), /go\(to, \{ via: "jump", under: null \}\)/);
   assert.match(source("wiki/WikiBody.tsx"), /\{ via: "jump" \}/);
@@ -1059,165 +1019,56 @@ test("#54540 M1: a close's screen has its own entry behind it from the start, be
 });
 
 
-test("#38479: a pane's own Back stands beside the sidebar's never: pushed screens folded only, details folded or cold", async () => {
-  // `route.ts`, the labels and `wideBack.ts` compiled together (one stack), the sidebar's fold stood in for.
-  const load = async (hash, phone) => {
-    for (const k of Object.keys(listeners)) delete listeners[k];
-    phoneWide = phone;
-    stack = [{ state: null, url: hash }];
-    at = 0;
-    globalThis.location.hash = hash;
-    const [R, W] = await loadMany(["route", "shell/wideBack"], { ...STUBS, "./SidebarResize": "const sidebarOff = () => !!globalThis.__sbOff;" });
-    return { R, W };
-  };
-  const ask = P(null, { kind: "needs", ask: "ask_1" });
-  const thread = P("prj_1", { kind: "thread", id: "thr_1" });
-  const says = (W) => ({ wide: W.wideBack(), detail: W.detailBack(), wideDetail: W.wideDetailBack(), pane: W.paneBack(), list: W.listBack() });
+test("a pop-out is known by its address, on a page with none too", async () => {
+  // Read once a window: each is a load of its own.
+  const fresh = async () => (await loadMany(["shell/popoutDesktop"]))[0];
+  const kept = globalThis.location;
   try {
-    // Desktop, the sidebar open, a screen behind (the sidebar's `.sh-back` is drawn): no Back of the pane's own.
-    for (const to of [thread, ask]) {
-      globalThis.__sbOff = false;
-      const { R, W } = await load("#/inbox", false);
-      R.go(to, { via: "jump" });
-      flush();
-      assert.equal(R.canGoBackHistory(), true);
-      assert.deepEqual(says(W), { wide: false, detail: false, wideDetail: false, pane: false, list: false }, `${R.hashOf(to)}: beside .sh-back`);
-      // The sidebar folded away (its Back gone with it): the pane's own Back, on every kind.
-      globalThis.__sbOff = true;
-      assert.deepEqual(says(W), { wide: true, detail: true, wideDetail: true, pane: true, list: true }, `${R.hashOf(to)}: .sb-off`);
+    for (const [search, pop] of [["?popout=1", true], ["", false], ["?popout=0", false]]) {
+      const D = await fresh();
+      globalThis.location.search = search;
+      assert.equal(D.isPopoutWindow(), pop, search);
     }
-    // Desktop, the sidebar open, a detail opened cold (a reload, a deep link: nothing behind, no `.sh-back`): the
-    // detail's own Back goes up to its list; a pushed screen's stays with the sidebar.
-    globalThis.__sbOff = false;
-    {
-      const { R, W } = await load("#/inbox/ask_1", false);
-      assert.equal(R.canGoBackHistory(), false);
-      assert.deepEqual(says(W), { wide: false, detail: true, wideDetail: true, pane: false, list: false }, "cold ask beside the sidebar");
-    }
-    // A screen still drawn while a move waits on its thread (`shell/shownPlace`): an ask opened cold keeps its own Back
-    // until it is swapped, though the live address has moved on and has the ask behind it.
-    {
-      const [R, W, S] = await (async () => {
-        for (const k of Object.keys(listeners)) delete listeners[k];
-        phoneWide = false;
-        stack = [{ state: null, url: "#/inbox/ask_1" }];
-        at = 0;
-        globalThis.location.hash = "#/inbox/ask_1";
-        return loadMany(["route", "shell/wideBack", "shell/shownPlace"], { ...STUBS, "./SidebarResize": "const sidebarOff = () => !!globalThis.__sbOff;" });
-      })();
-      const owner = {};
-      S.publishShownFrame(owner, () => ({ place: ask, previous: null, jump: false }));
-      flush();
-      R.go(thread);
-      flush();
-      assert.equal(R.canGoBackHistory(), true, "the live address has moved on");
-      assert.deepEqual([W.wideDetailBack(), W.wideBack()], [true, false], "the ask still drawn keeps its Back");
-      S.clearShownFrame(owner);
-      flush();
-      assert.deepEqual([W.wideDetailBack(), W.wideBack()], [false, false], "the thread drawn: the sidebar's alone");
-    }
-    // A pop-out window (`?popout=1`): no sidebar there, so no `.sh-back`, though the sidebar is not folded (Review 1 P2-1).
-    globalThis.__sbOff = false;
-    globalThis.location.search = "?popout=1";
-    {
-      const { R, W } = await load("#/p/prj_1/t/thr_1", false);
-      assert.equal(R.canGoBackHistory(), false);
-      assert.deepEqual([W.wideBack(), W.paneBack(), W.listBack()], [false, false, false], "a pop-out's own thread: no Back");
-      const own = { wide: true, detail: true, wideDetail: true, pane: true, list: true };
-      const run = P("prj_1", { kind: "thread", id: "thr_1", run: "run_1" });
-      for (const to of [run, P("prj_1", { kind: "thread", id: "thr_2" }), P(null, { kind: "views" })]) {
-        R.go(to);
-        flush();
-        assert.deepEqual(says(W), own, `${R.hashOf(to)}: gone on to in a pop-out`);
-        backed(R);
-        assert.deepEqual([R.place(), W.wideBack(), W.listBack()], [thread, false, false], `back from ${R.hashOf(to)}: none again`);
-      }
-    }
-    {
-      // An ask's pop-out, and the thread opened from it: Back returns to the ask.
-      const { R, W } = await load("#/inbox/ask_1", false);
-      R.go(thread, { via: "jump" });
-      flush();
-      assert.deepEqual([W.wideBack(), R.previousPlace()], [true, ask], "Open thread from an ask's pop-out");
-    }
-    // Any other window's address is no pop-out, nor is a page with no address at all (a server's).
-    for (const search of ["", "?popout=0", undefined]) {
-      if (search === undefined) delete globalThis.location.search;
-      else globalThis.location.search = search;
-      const { R, W } = await load("#/inbox", false);
-      R.go(thread);
-      flush();
-      assert.equal(W.wideBack(), false, `not a pop-out: ${search}`);
-    }
-    {
-      const [D] = await loadMany(["shell/popoutDesktop"]);
-      const kept = globalThis.location;
-      delete globalThis.location;
-      try {
-        assert.equal(D.isPopoutWindow(), false);
-      } finally {
-        globalThis.location = kept;
-      }
-    }
-    // The phone: every screen's own Back, always (no `.sh-back` there); the desktop-only helpers stay off.
-    {
-      const { R, W } = await load("#/inbox", true);
-      R.go(thread);
-      flush();
-      assert.deepEqual(says(W), { wide: false, detail: true, wideDetail: false, pane: true, list: false }, "phone");
-    }
+    const D = await fresh();
+    delete globalThis.location;
+    assert.equal(D.isPopoutWindow(), false);
   } finally {
+    globalThis.location = kept;
     delete globalThis.location.search;
-    delete globalThis.__sbOff;
   }
 });
 
-test("#54212: the sidebar's Back is drawn at every column width under a finger, so no pane's stands in for it", () => {
-  const css = source("design/sidebar-ux.css");
-  assert.doesNotMatch(css, /\.sh-back\{display:none\}/);
-  for (const f of ["shell/wideBack.ts", "shell/SidebarResize.tsx", "shell/sidebarResize.ts"]) assert.doesNotMatch(source(f), /squeezed|touchHeadWidth|TOUCH_BACK_MIN_W/i, f);
-});
-
-test("#53300 Parts B and C: the screens' own Backs ask the one rule; New discussion has none off a phone", () => {
-  const app = source("App.tsx");
-  assert.match(app, /<Show when=\{phone\(\)\}>\s*<button type="button" class=\{\{ ib: true, bk: true, "bk-on": true \}\} aria-label=\{backLabel\(\)\}/, "New discussion: a phone's Back alone");
-  assert.doesNotMatch(app, /paneBack|wideBack/);
-  assert.match(source("asks/InboxHistory.tsx"), /deskBack=\{wideDetailBack\(\)\}/);
-  assert.match(source("asks/AskView.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*\{backWords\(\)\}\s*<\/Show>/);
-  assert.match(source("asks/AskView.tsx"), /<header class="pgh">\s*\{backIcon\(\)\}/, "a phone's, always");
-  assert.equal(source("asks/AskView.tsx").match(/\{backWords\(\)\}/g)?.length, 2, "its words in two places: there, and a pop-out gone on to the ask");
-  assert.match(source("asks/NoticeView.tsx"), /<Show when=\{inboxBeside\(\) \|\| wideDetailBack\(\)\}>\s*<nav class="akv-nav"/, "beside the Inbox's list, its Close");
-  assert.match(source("asks/NoticeView.tsx"), /<Show when=\{phone\(\)\}>\s*<header class="pgh">\s*<button type="button" class="ib akv-bk"/, "a phone's, always");
-  assert.match(source("settings/integrations/AccessRequestCard.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*<nav class="akv-nav"/);
-  assert.equal(source("runs/Runs.tsx").match(/deskBack=\{wideDetailBack\(\)\}/g)?.length, 2, "a routine, loading and drawn");
-  assert.equal((source("runs/Runs.tsx") + source("runs/RunLedger.tsx")).match(/ deskBack(?:>| )/g)?.length, 3, "a run, the form and the review step the screen's own state: always");
-  assert.match(source("outcome/Outcome.tsx"), /<Show when=\{wideDetailBack\(\)\}>\s*<button type="button" class="ib bk" aria-label=\{taskBack\(\)\}/);
-  // An ask's empty nav takes no row, but for the offline bar's slot after it; with no row the ask leads by the pane's 12px.
+test("an ask's row over its title: none while it is empty; the Assistant's list takes the focus back only while it is lost", () => {
+  // An ask's empty row takes no room, but for the offline bar's slot after it; with no row the ask leads by the pane's 12px.
   assert.match(source("design/asks-focus.css"), /\.bd \.akv-nav:not\(:has\(>:not\(\.akv-end\),>\.akv-end>\*\)\):not\(:has\(\+\.sy-off\)\)\{display:none\}/);
   assert.match(source("asks/ask-view.css"), /\.bd \.app\.r27:not\(\.phn,\.popout\)>\.main\.akv\[data-ask\]:not\(:has\(>\.akv-nav>:not\(\.akv-end\),>\.akv-nav>\.akv-end>\*,>\.akv-nav\+\.sy-off\)\)\{--akv-lead:12px\}/);
-  // The Assistant's list takes the focus back only while it is lost (#40091 P2-2): never from a toast's Undo.
+  // #40091 P2-2: never from a toast's Undo.
   const as = source("assistant/Assistant.tsx");
-  assert.match(as, /if \(ifLost && at && at !== document\.body && !at\.matches\("\.sh-back"\)\) return;/);
+  assert.match(as, /if \(ifLost && at && at !== document\.body\) return;/);
   assert.match(as, /if \(!own && now && left\?\.sel && !now\.sel && now\.tab === left\.tab\) refocus\(left\.sel, true\);/);
 });
 
-test("M4: a screen's own up-place is every Back's when nothing is behind: header, swipe, Android and keys agree", async () => {
-  const { R, L } = await at_("#/p/prj_1/o/out_child");
+test("M4: what a screen says stands above it is every Back's when nothing is behind: swipe, Android and keys agree", async () => {
+  const child = P("prj_1", { kind: "outcome", id: "out_child" });
+  const { R, B } = await above_("#/p/prj_1/o/out_child");
   const parent = P("prj_1", { kind: "outcome", id: "out_parent" });
-  R.setUpPlace(parent);
+  const off = B.sayAbove(child, [{ to: parent }]);
+  flush();
   assert.deepEqual(R.upOf(R.place()), parent);
-  assert.equal(L.backLabel(), "Back to Outcome");
+  assert.deepEqual(R.backTarget(), parent);
   assert.equal(backed(R), true);
   assert.equal(location.hash, R.hashOf(parent));
   assert.deepEqual(R.upOf(R.place()), P("prj_1", { kind: "none" }), "said for its own address only");
-  // Each screen says it for its own address and takes it back with itself (Review 2 M-d).
-  for (const f of ["outcome/Outcome.tsx", "deliverables/DeliverablePage.tsx", "files/Files.tsx"]) assert.match(source(f), /setUpPlace\(up, at\);[\s\S]{0,160}return \(\) => setUpPlace\(null, at\);/, f);
-  // Taken back: the address's own parent again, and a clear for another address leaves this one's standing.
-  R.setUpPlace(parent, P("prj_1", { kind: "outcome", id: "out_child" }));
-  R.setUpPlace(null, P("prj_1", { kind: "outcome", id: "out_other" }));
-  assert.deepEqual(R.upOf(P("prj_1", { kind: "outcome", id: "out_child" })), parent);
-  R.setUpPlace(null, P("prj_1", { kind: "outcome", id: "out_child" }));
-  assert.deepEqual(R.upOf(P("prj_1", { kind: "outcome", id: "out_child" })), P("prj_1", { kind: "none" }));
+  // Said again, the newest stands, and the first's leaving keeps it; taken back, the address's own parent again.
+  const other = P("prj_1", { kind: "outcome", id: "out_other" });
+  const again = B.sayAbove(child, [{ to: other }]);
+  off();
+  flush();
+  assert.deepEqual(R.upOf(child), other);
+  again();
+  flush();
+  assert.deepEqual(R.upOf(child), P("prj_1", { kind: "none" }));
+  for (const f of ["deliverables/DeliverablePage.tsx", "files/Files.tsx", "wiki/Wiki.tsx", "chat/ChannelChat.tsx", "settings/Settings.tsx", "thread/Thread.tsx"]) assert.match(source(f), /sayAbove\(/, f);
 });
 
 test("M1 + M3 + M6: keys under IME, shadow fields and popovers; no muted arrow to hover; Assistant rows in place", async () => {
@@ -1321,7 +1172,7 @@ test("P2-1 (Probes A, A2): closing a flow opened from elsewhere leaves none of i
   assert.ok(!location.hash.includes("/wiki/"), `Back from the contact entered a doc again: ${location.hash}`);
 });
 
-test("M-a (Probe B): Settings' Back names and goes to the screen just before its pages, one place for both", async () => {
+test("M-a (Probe B): Settings is left for the screen just before its pages", async () => {
   const { R } = await at_("#/p/prj_1/t/thr_b");
   const inSettings = (p) => p.screen.kind === "settings-page" || p.screen.kind === "settings";
   R.go(P("prj_1", { kind: "thread", id: "thr_a" }));
@@ -1338,7 +1189,6 @@ test("M-a (Probe B): Settings' Back names and goes to the screen just before its
   const settings = source("settings/Settings.tsx");
   assert.match(settings, /const leaveTarget = \(\): Place => beforeFlow\(inSettings\) \?\? outside \?\? \{ project: null, screen: \{ kind: "none" \} \};/);
   assert.match(settings, /closeTo\(leaveTarget\(\), inSettings\)/);
-  assert.match(settings, /placeLabel\(leaveTarget\(\), liveNames\)/);
 });
 
 test("M-c (Probe E): a screen written over a jump's entry is a jump only if its own move is", async () => {
@@ -1358,17 +1208,17 @@ test("M-c (Probe E): a screen written over a jump's entry is a jump only if its 
 
 // ------------------------------------------------------------------ 10. rebase onto main 8a9d3eb: the In-app chat
 
-test("the In-app chat (#31450): named as its sidebar row; its phone Back is the app's one Back, never Home pushed", async () => {
+test("the In-app chat (#31450): named as its sidebar row; Back goes where it was opened from, and Home stands above it", async () => {
   const { R, L } = await at_("#/");
   globalThis.__rows = { "workspace:ws_1": { assistant_name: "Juno" } };
   globalThis.__lists = { workspace: ["ws_1"] };
   try {
-    assert.equal(L.backLabelFor(P(null, { kind: "in-app" }), L.liveNames), "Back to Juno");
+    assert.equal(backTo(L, P(null, { kind: "in-app" }), L.liveNames), "Back to Juno");
   } finally {
     delete globalThis.__rows;
     delete globalThis.__lists;
   }
-  assert.equal(L.backLabelFor(P(null, { kind: "in-app" })), "Back to Pill-E", "no name held: the assistant's default");
+  assert.equal(backTo(L, P(null, { kind: "in-app" })), "Back to Pill-E", "no name held: the assistant's default");
   assert.equal(R.parentOf(P(null, { kind: "in-app" })), null, "a top screen of its own");
   // Opened from a thread and Back: the thread; opened cold and Back: Home written over it, so Back from Home goes nowhere.
   R.go(P("prj_1", { kind: "thread", id: "thr_1" }));
@@ -1377,8 +1227,7 @@ test("the In-app chat (#31450): named as its sidebar row; its phone Back is the 
   assert.equal(backed(R, "goBack"), true);
   assert.equal(location.hash, "#/p/prj_1/t/thr_1");
   const chat = source("chat/InAppChat.tsx");
-  assert.match(chat, /const home = \(\) => void goBack\(homePlace\);/);
-  assert.match(chat, /label=\{backSays\(\)\} class="iac-back"/);
+  assert.match(chat, /<ScreenTrail \/>\s*<div class="iac-who mid">/);
   assert.doesNotMatch(chat, /go\(\{ project: null, screen: \{ kind: "none" \} \}, \{ replace: false \}\)/, "Home is never pushed as a Back");
   // The deep-link opener keeps In-app's own address, through the router.
   // Its code alone, comments dropped, so a reworded note never reads as a broken opener.
@@ -1403,137 +1252,54 @@ test("a nested run: every Back climbs to the run above it, named by its task, ne
   globalThis.__rows = { "thread:thr_1": { title: "Timestamps code" } };
   const top = P(null, { kind: "thread", id: "thr_1", run: "run_rt1" });
   const nested = P(null, { kind: "thread", id: "thr_1", run: "run_rt2" });
+  const thread = P(null, { kind: "thread", id: "thr_1" });
   try {
-    const say = (p) => L.backLabelFor(p, L.liveNames);
-    assert.equal(say(top), "Back to Timestamps code", "a run no screen has named: its thread's title, never an id");
-    assert.equal(L.backLabelFor(top, { run: () => "Check the times" }), "Back to Check the times");
-    assert.equal(L.backLabelFor(P(null, { kind: "thread", id: "thr_1", run: "run_rt1", lineage: true }), { run: () => "Check the times" }), "Back to Lineage");
-    // Named while the nested run is shown; a sibling shown after it names it again, and the first's leaving keeps that.
-    const off = L.nameRun("thr_1", "run_rt1", "Check the times");
+    assert.equal(backTo(L, top, L.liveNames), "Back to Timestamps code", "a run no screen has named: its thread's title, never an id");
+    assert.equal(backTo(L, top, { run: () => "Check the times" }), "Back to Check the times");
+    assert.equal(backTo(L, { ...top, screen: { ...top.screen, lineage: true } }, { run: () => "Check the times" }), "Back to Lineage");
+    // Opened by its address (nothing behind it): its address alone gives the thread; the screen's say gives the run.
+    const { R: X, B } = await above_(R.hashOf(nested));
+    assert.deepEqual(X.parentOf(nested), thread, "the address alone skips the run above");
+    B.nameCrumb(top, "Check the times");
+    const off = B.sayAbove(nested, [{ to: top }, { to: thread }]);
     flush();
-    assert.equal(say(top), "Back to Check the times");
-    const sibling = L.nameRun("thr_1", "run_rt1", "Check the times");
+    assert.deepEqual(X.backTarget(), top);
+    assert.deepEqual(B.trailOf(nested, null, B.liveRows).map((c) => c.label), ["Home", "Timestamps code", "Check the times"]);
+    assert.equal(backed(X), true);
+    assert.equal(location.hash, X.hashOf(top), "Cmd+[, a swipe and Android's Back: the run above, written over");
     off();
-    flush();
-    assert.equal(say(top), "Back to Check the times", "the sibling's name stands");
-    sibling();
-    flush();
-    assert.equal(say(top), "Back to Timestamps code", "taken back with the last screen that named it");
-
-    // Opened by its address (nothing behind it): its address alone gives the thread; the run screen's say gives the run.
-    R.go(nested, { replace: true });
-    flush();
-    assert.equal(R.previousPlace(), null);
-    assert.deepEqual(R.parentOf(nested), P(null, { kind: "thread", id: "thr_1" }), "the address alone skips the run above");
-    R.setUpPlace(top, nested);
-    const unname = L.nameRun("thr_1", "run_rt1", "Check the times");
-    flush();
-    assert.deepEqual(L.backTarget(), top);
-    assert.equal(L.backLabel(), "Back to Check the times", "the pane header's Back says the run it climbs to");
-    assert.equal(backed(R), true);
-    assert.equal(location.hash, R.hashOf(top), "Cmd+[, a swipe and Android's Back: the run above, written over");
-    unname();
-    R.setUpPlace(null, nested);
-    // Opened from the run above it: Back steps to it, saying its task.
-    R.go(nested);
-    const again = L.nameRun("thr_1", "run_rt1", "Check the times");
-    flush();
-    assert.deepEqual(R.previousPlace(), top);
-    assert.equal(L.backLabelFor(R.previousPlace(), L.liveNames), "Back to Check the times");
-    again();
   } finally {
     delete globalThis.__rows;
   }
+  // The thread's pane says the way up from the run's card, each run named by its task: again only when it changes, taken
+  // back with it, on a phone's Lineage over the run too.
   const run = source("thread/Thread.tsx");
-  assert.match(run, /\n {4}setUpPlace\(parentIn\(up\.project, up\.run\), at\);\s*const unname = up\.run \? nameRun\(props\.thread, up\.run, up\.name\) : undefined;\s*return \(\) => \{\s*setUpPlace\(null, at\);\s*unname\?\.\(\);/, "the run screen says its parent while shown, and takes it back");
-  assert.doesNotMatch(run, /if \(!up\.lineage\) setUpPlace/, "`/lineage` off the phone climbs straight up too (#49607)");
-  // Said again only when what it says changes (#36323 M1): a memo kept by its four values, never a fresh object a sync.
-  assert.match(run, /\{ equals: \(a, b\) => a === b \|\| \(!!a && !!b && a\.project === b\.project && a\.lineage === b\.lineage && a\.run === b\.run && a\.name === b\.name\) \}/);
-  assert.match(run, /createEffect\(upSaid, \(up\) => \{/);
-  // Only this screen's own run (#36323 M3): the keyed Show's address, never any run of the thread.
-  assert.match(run, /s\.kind === "thread" && s\.id === props\.thread && s\.run === props\.address \? s : null/);
+  assert.match(run, /const runWay = createMemo\([\s\S]{0,700}\{ equals: \(a, b\) => JSON\.stringify\(a\) === JSON\.stringify\(b\) \},\s*\);/);
+  assert.match(run, /return sayAbove\(at\(way\.run\), \[\.\.\.way\.up\.map\(\(r\) => \(\{ to: at\(r\.run\) \}\)\), \{ to: at\(\) \}\]\);/);
   assert.match(run, /\{\(address\) => <RunView thread=\{props\.id\} address=\{address\}/);
-  // The header's Back goes straight up, `/lineage` in the address or not: off the phone the panel is latched by its visit.
-  assert.match(run, /const back = \(\) => void goBack\(parentPlace\(\)\);/);
-  assert.match(run, /return !prev \|\| isParentRun\(prev\) \? `Back to \$\{parentName\(\)\}` : backLabelFor\(prev, liveNames\);/, "its header's Back names the run above it, else where it goes");
 });
 
 // ------------------------------------------------------------------ 12. a cold `/lineage` off the phone (waves/active #49607)
 
-test("a cold /lineage off the phone: every Back climbs straight up in one press; the phone's lineage screen keeps parentOf", async () => {
-  const { R, L } = await at_("#/");
-  globalThis.__rows = { "thread:thr_1": { title: "Timestamps code" }, "project:prj_1": { name: "Atlas" } };
+test("a cold /lineage off the phone: every Back climbs straight up in one press; the phone's lineage screen steps to what it is over", async () => {
+  globalThis.__rows = { "thread:thr_1": { title: "Timestamps code", project: "prj_1" }, "thread:thr_2": { title: "A helper", project: "prj_1", parent: { thread: "thr_1" } }, "project:prj_1": { name: "Atlas" } };
+  const T = (id, more) => P("prj_1", { kind: "thread", id, ...more });
   try {
-    // A run's lineage opened by its address (desktop, tablet): RunView says the run's parent for it, `/lineage` or not.
-    const runLin = P("prj_1", { kind: "thread", id: "thr_1", run: "run_rt2", lineage: true });
-    const runUp = P("prj_1", { kind: "thread", id: "thr_1", run: "run_rt1" });
-    R.go(runLin, { replace: true });
-    flush();
-    assert.equal(R.previousPlace(), null, "nothing behind it");
-    assert.deepEqual(R.parentOf(runLin), P("prj_1", { kind: "thread", id: "thr_1", run: "run_rt2" }), "the address alone strips `/lineage` first (the phone's LineageScreen)");
-    R.setUpPlace(runUp, runLin);
-    const unname = L.nameRun("thr_1", "run_rt1", "Check the times");
-    flush();
-    assert.deepEqual(L.backTarget(), runUp, "straight to the run above, never the same run without `/lineage`");
-    assert.equal(L.backLabel(), "Back to Check the times");
-    assert.equal(backed(R), true);
-    assert.equal(location.hash, R.hashOf(runUp), "one press: Cmd+[, a swipe, Android's Back and the header's");
-    unname();
-    R.setUpPlace(null, runLin);
-    // A top run's lineage: up to the thread itself.
-    const topLin = P("prj_1", { kind: "thread", id: "thr_1", run: "run_rt1", lineage: true });
-    const thread = P("prj_1", { kind: "thread", id: "thr_1" });
-    R.go(topLin, { replace: true });
-    R.setUpPlace(thread, topLin);
-    flush();
-    assert.deepEqual(L.backTarget(), thread);
-    assert.equal(backed(R), true);
-    assert.equal(location.hash, R.hashOf(thread));
-    R.setUpPlace(null, topLin);
-
-    // A project thread's lineage opened by its address: ThreadPane says its project for it.
-    const lin = P("prj_1", { kind: "thread", id: "thr_1", lineage: true });
-    const project = P("prj_1", { kind: "none" });
-    R.go(lin, { replace: true });
-    flush();
-    assert.equal(R.previousPlace(), null);
-    assert.deepEqual(R.parentOf(lin), thread, "the address alone steps to the thread first (the phone's LineageScreen)");
-    R.setUpPlace(project, lin);
-    flush();
-    assert.deepEqual(L.backTarget(), project, "straight to the project");
-    assert.equal(L.backLabel(), L.backLabelFor(project, L.liveNames), "named as the project it climbs to");
-    assert.notEqual(L.backLabel(), L.backLabelFor(thread, L.liveNames), "never the thread it already shows");
-    assert.equal(backed(R), true);
-    assert.equal(location.hash, R.hashOf(project), "one press, never a no-op step to the same thread");
-    R.setUpPlace(null, lin);
-
-    // A Home thread's lineage: straight to Home.
-    const homeLin = P(null, { kind: "thread", id: "thr_1", lineage: true });
-    const home = P(null, { kind: "none" });
-    R.go(homeLin, { replace: true });
-    R.setUpPlace(home, homeLin);
-    flush();
-    assert.deepEqual(L.backTarget(), home);
-    assert.equal(L.backLabel(), "Back to Home");
-    assert.equal(backed(R), true);
-    assert.equal(location.hash, R.hashOf(home));
-    R.setUpPlace(null, homeLin);
-
-    // Taken back (the phone, the second pane, Hide lineage): the address's own parent stands again.
-    R.go(lin, { replace: true });
-    R.setUpPlace(project, lin);
-    R.setUpPlace(null, lin);
-    flush();
-    assert.deepEqual(L.backTarget(), thread, "with nothing said, `/lineage` steps to the thread as before");
+    for (const [hash, want, why] of [
+      ["#/p/prj_1/t/thr_1/lineage", P("prj_1", { kind: "none" }), "a thread's: its project, never the thread it already shows"],
+      ["#/p/prj_1/t/thr_2/lineage", T("thr_1"), "a helper's: the thread that started it"],
+      ["#/p/prj_1/t/thr_1/in/run_rt1/lineage", T("thr_1"), "a run's: its thread, never the run it already shows"],
+    ]) {
+      const { R } = await above_(hash);
+      assert.deepEqual(R.backTarget(), want, why);
+      assert.equal(backed(R), true);
+      assert.equal(location.hash, R.hashOf(want), "one press");
+    }
+    const { R } = await above_("#/p/prj_1/t/thr_1/lineage", { phone: true });
+    assert.deepEqual(R.backTarget(), T("thr_1"), "the phone's is a screen of its own, over the thread");
   } finally {
     delete globalThis.__rows;
   }
-  // The wiring: ThreadPane says it only off the phone, for its own thread's lineage with no run, never from the second
-  // pane; kept by the project alone, so a sync never says it again; taken back on its way out.
-  const th = source("thread/Thread.tsx");
-  assert.match(th, /if \(secondPane\(\) \|\| phone\(\)\) return null;\s*const \{ project, screen: s \} = shownPlace\(\);\s*return s\.kind === "thread" && s\.id === props\.id && !!s\.lineage && !s\.run \? \{ project \} : null;/);
-  assert.match(th, /\{ equals: \(a, b\) => a === b \|\| \(!!a && !!b && a\.project === b\.project\) \}/);
-  assert.match(th, /createEffect\(threadLineageUp, \(up\) => \{\s*if \(!up\) return;\s*const at: Place = \{ project: up\.project, screen: \{ kind: "thread", id: props\.id, lineage: true \} \};\s*setUpPlace\(\{ project: up\.project, screen: \{ kind: "none" \} \}, at\);\s*return \(\) => \{\s*setUpPlace\(null, at\);\s*\};/);
 });
 
 // ------------------------------------------------------------------ zero-delay Back (RC3)
@@ -1815,6 +1581,43 @@ test("after a Back the browser dropped, a leave guard is asked of the screen sho
     R.go(TB);
     flush();
     assert.deepEqual([R.place(), location.hash, R.previousPlace()], [TB, R.hashOf(TB), TA]);
+  });
+});
+
+test("after a Back the browser dropped, a close over a flow stands under what the screen shown was opened under", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const out = (item) => P("prj_1", { kind: "outcome", id: "out_1", ...(item ? { item } : {}) });
+  const { R } = await at_("#/p/prj_1/t/thr_1");
+  const opened = nested(R);
+  for (const p of [out(), out("itm_1"), out("itm_2")]) R.go(p);
+  flush();
+  await slowly((asked, land) => {
+    dropped(t, R, asked);
+    assert.deepEqual([R.place(), location.hash], [out("itm_1"), R.hashOf(out("itm_2"))]);
+    opened.length = 0;
+    R.closeTo(P("prj_1", { kind: "none" }), (p) => p.screen.kind === "outcome");
+    flush();
+    land();
+    assert.deepEqual(opened, [[out("itm_1"), { at: out() }]], "from the task shown, never the one the address still says");
+    assert.deepEqual([location.hash, R.currentUnder()], ["#/p/prj_1/", { at: out("itm_1") }]);
+    assert.deepEqual(R.previousPlace(), P("prj_1", { kind: "thread", id: "thr_1" }), "none of the flow is left behind");
+  });
+});
+
+test("after a Back the browser dropped, an address typed and refused: the screen shown keeps what it was opened under", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const { R } = await at_("#/");
+  nested(R);
+  for (const p of [N, TA, TB]) R.go(p);
+  flush();
+  await slowly((asked) => {
+    dropped(t, R, asked);
+    const off = R.beforeLeave(() => false);
+    stack.splice(at + 1, Infinity, { state: null, url: "#/p/prj_1/t/thr_typed" });
+    moveTo(at + 1);
+    flush();
+    off();
+    assert.deepEqual([R.place(), location.hash, R.currentUnder()], [TA, R.hashOf(TA), { at: N }]);
   });
 });
 

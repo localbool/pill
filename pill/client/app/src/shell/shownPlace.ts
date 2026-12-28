@@ -13,7 +13,7 @@
 // the old screen during the wait never writes over the move under way.
 
 import { createSignal, type Accessor } from "solid-js";
-import { canGoBackHistory, currentEntryIsJump, currentUnder, hashOf, place, previousPlace, upOf, type Place, type Screen, type Under } from "../route";
+import { currentEntryIsJump, currentUnder, hashOf, place, previousPlace, type Place, type Screen, type Under } from "../route";
 
 /** What the main pane shows: its place, the entry behind it in this session, whether it was opened by a jump, and what under. */
 export interface ShownFrame {
@@ -76,15 +76,6 @@ export function shownEntryIsJump(): boolean {
 export function shownUnder(): Under | null {
   const h = held();
   return h ? (h.frame.under ?? null) : currentUnder();
-}
-
-/**
- * The screen above the one shown (`upOf`). A screen says its own (`setUpPlace`) once it is drawn, which only moves the
- * stack's tick: it is heard here (`canGoBackHistory` reads the tick) without the shown place moving with the live one.
- */
-export function shownUpOf(): Place | null {
-  canGoBackHistory();
-  return upOf(shownPlace(), shownUnder());
 }
 
 // For the tests only.

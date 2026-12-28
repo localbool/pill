@@ -131,12 +131,12 @@ test("Queue's phone bar: the sync word and All projects share one end, side by s
   const queue = code(source("queue/Queue.tsx"));
   assert.match(queue, /<span class="pgh-end">\s*<SyncChromeStatus \/>\s*\{everyProject\(\)\}\s*<\/span>\s*<\/header>/);
   const bar = source("design/mobile-bar-line.css");
-  assert.match(bar, /\.pgh:not\(\.wrh\)>:not\(\.ib:first-child,\.who\)\{grid-column:3;grid-row:1;justify-self:end\}/, "the end cell takes it");
-  assert.match(bar, /\.pgh:not\(\.wrh\)>\.pgh-end\{display:flex;align-items:center;gap:8px;min-width:0;margin-inline-end:10px\}/, "on the 16px gutter (6px bar padding, then 10)");
+  assert.match(bar, /\.pgh:not\(\.wrh\)>\.who\{flex:1 1 0;/, "the name takes the row, so the box ends it");
+  assert.match(bar, /\.pgh:not\(\.wrh\)>\.pgh-end\{display:flex;flex:none;align-items:center;gap:8px;min-width:0;margin-inline-end:10px\}/, "on the 16px gutter (6px bar padding, then 10)");
   assert.match(bar, /\.pgh:not\(\.wrh\)>\.pgh-end>:is\(\.sy-st,\.mhs\)\{margin:0\}/, "neither keeps the margins it takes as the bar's own child");
   // Those direct-child rules are what the box stands in for: still there for a bar with one thing at its end.
   assert.match(source("design/screens.css"), /:where\(\.s10h\) \.pgh>\.mhs,[^{]*\{margin-right:12px\}/);
   assert.match(source("shell/sync.css"), /\.phn :is\(\.thh,\.pgh\)>\.sy-st:last-child\{margin-inline-end:10px\}/);
-  // Only a phone's bar is a `.pgh`: a desktop's and an iPad's Queue head is `.mh`, untouched.
-  assert.match(queue, /<header class="mh">\s*<h1>Queue<\/h1>\s*<SyncChromeStatus \/>\s*\{everyProject\(\)\}\s*<\/header>/);
+  // Only a phone's bar is a `.pgh`: a desktop's and an iPad's Queue head is `.mh`.
+  assert.match(queue, /<header class="mh">\s*<ScreenTrail \/>\s*<h1>Queue<\/h1>\s*<SyncChromeStatus \/>\s*\{everyProject\(\)\}\s*<\/header>/);
 });

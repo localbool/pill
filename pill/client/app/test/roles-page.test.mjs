@@ -362,8 +362,8 @@ test("a role's page against a real hub: its group, its live threads, its fallbac
     assert.equal(roleOf(ids.Reviewer).asks_first, "everything");
     assert.ok(!copy().asks_first, `the copy asks at the workspace's level, not ${copy().asks_first}`);
 
-    step("Back: the ledger again, the keyboard on the row that was opened");
-    await app.run(`document.querySelector('.rlp .rp-mh .ib').click()`);
+    step("Up by its trail: the ledger again, the keyboard on the row that was opened");
+    await app.run(`document.querySelector('.rlp .rp-mh .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`location.hash === ${J(list)} && document.activeElement?.dataset?.role === ${J(ids.Reviewer)}`);
 
     step("a role with threads in it is not removed: what holds it, by name, and its auto start turned off instead");
@@ -405,9 +405,9 @@ test("a role's page against a real hub: its group, its live threads, its fallbac
     await app.run(`document.querySelector('.rlp .rp-now a').click()`);
     await app.until(`location.hash === ${J(at)}`);
 
-    step("an address of a role that is gone says so, with a way back");
+    step("an address of a role that is gone says so, with a way up");
     await app.run(`location.hash = ${J(`${list}/rol_01M9ZZZZZZZZZZZZZZZZZZZZZZ`)}`);
-    await app.until(`document.querySelector('.rlp .nil')?.textContent.trim() === 'This role is gone' && !!document.querySelector('.rlp .rp-mh .ib')`, 20_000);
+    await app.until(`document.querySelector('.rlp .nil')?.textContent.trim() === 'This role is gone' && !!document.querySelector('.rlp .rp-mh .u-cr-it[data-parent]>.u-cr-a')`, 20_000);
   } finally {
     await app.close();
     ids.done?.();
@@ -845,12 +845,12 @@ test("a role's settings while an answer is still out, and once the hub refuses: 
     await app.run(`[...${dialog}.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Close').click()`);
     await app.until(`!${dialog}`);
 
-    step("Back from an address no role ever had, quotes and brackets in it: the list, nothing thrown");
+    step("Up from an address no role ever had, quotes and brackets in it: the list, nothing thrown");
     await rig();
     await app.run(`(window.__thrown = [], window.addEventListener('error', (e) => window.__thrown.push(e.message)), true)`);
     await app.run(`location.hash = ${J(`${list}/${encodeURIComponent('foo"bar]\\')}`)}`);
     await app.until(`document.querySelector('.rlp .nil')?.textContent.trim() === 'This role is gone'`, 20_000);
-    await app.run(`document.querySelector('.rlp .rp-mh .ib').click()`);
+    await app.run(`document.querySelector('.rlp .rp-mh .u-cr-it[data-parent]>.u-cr-a').click()`);
     await app.until(`location.hash === ${J(list)} && document.querySelectorAll('.rlp .rxc').length === 8`, 20_000);
     await beat();
     assert.deepEqual(await app.run(`window.__thrown`), []);

@@ -1,21 +1,23 @@
-// Back on a page of Settings, as the browser tests drive it (harnesses, pill-router): the app's one Back (Unified Back
-// Navigation, #31374), named for the page it goes to by that page's own title ("Back to Claude Code", never the
-// address's words), and going there.
+// Back on a page of Settings, as the browser tests drive it (harnesses, pill-router): the app's one Back, the history's,
+// going to the page the shown one was opened from. No header draws one: a page's trail says what stands above it.
 
 import assert from "node:assert/strict";
 
 const J = JSON.stringify;
 /** A page of Settings is `.us-page`, its bar's name `#us-t`. */
 const title = `document.querySelector('.us-page #us-t')?.textContent.trim()`;
-/** The Back drawn: the page's bar's own (a phone, opened cold, the sidebar folded), else the sidebar header's beside it (#38479). */
-const backBtn = `(document.querySelector('.us-page .u-bar-back') ?? document.querySelector('.app.r27 > .sh > .sh-back'))`;
-/** Its name. */
-export const backName = `${backBtn}?.getAttribute('aria-label')`;
+/** The crumbs drawn in the page's bar, by name. */
+const crumbs = `[...document.querySelectorAll('.us-page > .u-bar .u-cr-a')].map((e) => e.textContent.trim())`;
 
-/** Checks Back's name exactly, presses it, and waits for the page it names. */
+/** Steps back as a browser, Android, an edge swipe and Cmd+[ do, and waits for the page it should land on. */
 export async function back(app, to) {
-  assert.equal(await app.run(backName), `Back to ${to}`, `Back goes to ${to}`);
-  await app.run(`${backBtn}.click()`);
+  await app.run(`history.back()`);
+  await app.until(`${title} === ${J(to)}`, 15_000);
+}
+
+/** Up to the page above by its trail, in the same document: after a reload, history's Back may load the page again. */
+export async function up(app, to) {
+  await app.until(`(() => { const a = [...document.querySelectorAll('.us-page > .u-bar .u-cr-a')].find((e) => e.textContent.trim() === ${J(to)}); a?.click(); return !!a; })()`, 15_000);
   await app.until(`${title} === ${J(to)}`, 15_000);
 }
 
@@ -26,8 +28,7 @@ export async function back(app, to) {
  */
 export async function backLeavesModels(app) {
   assert.equal(await app.run(title), "Models");
-  const named = await app.run(backName);
-  if (named) assert.doesNotMatch(named, /router/i, "Back names the page that went");
+  assert.doesNotMatch((await app.run(crumbs)).join(), /router/i, "no crumb names the page that went");
   await app.run(`history.back()`);
   await app.until(`!location.hash.startsWith('#/settings')`, 10_000);
   // Stays there: a gone page landed on would send it on to Models again.

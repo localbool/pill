@@ -127,26 +127,17 @@ export function ReviewQueueBar(props: {
 }
 
 /**
- * The way out of one ask expanded (`askExpand.ts`), in the same place: back beside the Inbox's list where it came from
- * there and there is room for both (`beside`), else Exit. What is done with the ask stays in its title's row. Nothing of
- * a queue: no name, no counter, no steps, no hairline.
+ * One ask expanded (`askExpand.ts`) from beside the Inbox's list, with room for both: the way back beside it, after its
+ * trail, which is the way out. What is done with the ask stays in its title's row. Nothing of a queue: no name, no
+ * counter, no steps, no hairline.
  */
-export function SingleAskFocusBar(props: { beside: boolean; onBeside: () => void; onExit: () => void }): JSX.Element {
+export function SingleAskFocusBar(props: { onBeside: () => void }): JSX.Element {
   return (
     <span class="rq-bar akv-one">
-      <Show
-        when={props.beside}
-        fallback={
-          <button type="button" class="btn rq-exit" title={t("asks.rq.exitKey")} onClick={() => props.onExit()}>
-            {t("asks.rq.exit")}
-          </button>
-        }
-      >
-        <button type="button" class="btn akv-col" aria-label={t("asks.rq.beside")} title={t("asks.rq.besideKey")} onClick={() => props.onBeside()}>
-          <Ic i="i-beside" class="ic s" />
-          <span class="akv-col-w">{t("asks.rq.beside")}</span>
-        </button>
-      </Show>
+      <button type="button" class="btn akv-col" aria-label={t("asks.rq.beside")} title={t("asks.rq.besideKey")} onClick={() => props.onBeside()}>
+        <Ic i="i-beside" class="ic s" />
+        <span class="akv-col-w">{t("asks.rq.beside")}</span>
+      </button>
     </span>
   );
 }

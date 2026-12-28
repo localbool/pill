@@ -15,10 +15,8 @@ import type { Row } from "@pill/sync";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { nameDir } from "../hive/provenance";
 import { useModel } from "../model";
-import { goBack, openThread, phone, type Place } from "../route";
-import { liveNames, placeLabel } from "../shell/backLabel";
-import { shownPreviousPlace } from "../shell/shownPlace";
-import { listBack } from "../shell/wideBack";
+import { openThread, phone } from "../route";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { send, status, useListLoaded, usePage, usePicks, useRow, useRowsLoaded } from "../sync";
 import { Ic, cap, now, str } from "../ui";
 import { shortAgo, lastTurnTitle } from "../shell/threadOrder";
@@ -267,13 +265,9 @@ export function AgentDiscussions(props: { project: string }): JSX.Element {
   const count = () => countWords(shown().length, filter());
   // "None running" and "No check-ins" are said, not drawn: the empty state shows the words.
   const countDrawn = () => shown().length > 0;
-  // Back to where Agent Activity was opened from; with nothing behind it in this session, the project's page.
-  const up = (): Place => ({ project: props.project, screen: { kind: "none" } });
-  const back = () => void goBack(up());
-  const backTo = () => placeLabel(shownPreviousPlace() ?? up(), liveNames);
   return (
     <div class="main ags" ref={(el) => (host = el)}>
-      <Page title="Agent Activity" titleId="ags-h" back={back} backLabel={backTo()} deskBack={listBack()} layout="wide" class="ags-page">
+      <Page title="Agent Activity" titleId="ags-h" trail={<ScreenTrail />} layout="wide" class="ags-page">
         <Show when={!failed()} fallback={<Fail text={AGENTS_FAILED} onRetry={() => setAttempt(attempt() + 1)} />}>
           <Show when={loaded() || rows().length > 0} fallback={<Skeleton lines={8} />}>
             <Show

@@ -16,10 +16,9 @@ import { Seg } from "../kit/Field";
 import { Search } from "../kit/Search";
 import { Empty, Skeleton } from "../kit/States";
 import { useModel } from "../model";
-import { back, go } from "../route";
-import { listBack } from "../shell/wideBack";
+import { go } from "../route";
 import { isForeground, onForegroundEvent } from "../platform/foreground";
-import { backTarget, liveNames, placeLabel } from "../shell/backLabel";
+import { ScreenTrail } from "../shell/ScreenTrail";
 import { captureOrigin } from "../shell/spatialTransition";
 import { shortAgo } from "../shell/threadOrder";
 import { fullTime } from "../times";
@@ -614,9 +613,7 @@ export function DeliverablesIndex(props: { project: string | null }): JSX.Elemen
         class="dlx"
         layout="wide"
         title="Deliverables"
-        back={() => back()}
-        deskBack={listBack()}
-        backLabel={placeLabel(backTarget() ?? { project: null, screen: { kind: "none" } }, liveNames)}
+        trail={<ScreenTrail />}
       >
         <Show when={whole() || failed()} fallback={<Skeleton lines={6} />}>
           <Show

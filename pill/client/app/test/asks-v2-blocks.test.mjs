@@ -467,7 +467,7 @@ for (const [width, height] of [
 
       step(`${width} back on its card, Choose: the choice, and the line's note in its comment`);
       // The ask's own Back (a phone's), else the sidebar's one Back, beside which it draws none (#38479).
-      await app.run(`(${pane}.querySelector('.akv-bk, .akv-x') ?? document.querySelector('.app.r27 > .sh > .sh-back')).click()`);
+      await app.run(`((x) => (x ? x.click() : __pillRoute.back()))(${pane}.querySelector('.akv-x'))`);
       await app.until(`!!${c}?.querySelector('.aop-o input[value="bold"]')`);
       await app.run(`${c}.querySelector('.aop-o input[value="bold"]').click()`);
       await app.until(`!${c}.querySelector('.acts .btn.pri')?.disabled`);

@@ -771,6 +771,7 @@ test("an open ask under a toast that stays: the ask starts clear of the deck, th
   assert.match(ruleOf(view, ".bd .main.akv[data-ask]"), /--akv-lead:calc\(12px \+ 32px \+ 16px\)/);
   assert.match(view, /@media \(any-hover:none\),\(pointer:coarse\)\{\.bd \.main\.akv\[data-ask\]\{--akv-lead:calc\(12px \+ 44px \+ 16px\)\}\}/);
   assert.match(ruleOf(view, 'html[data-u-at="phone"] .bd .main.akv[data-ask]'), /--akv-lead:calc\(50px \+ 16px\)/);
+  assert.match(view, /html\[data-u-at="phone"\] \.bd \.main\.akv\[data-ask\]>\.pgh\[data-trail=stacked\]~:is\(\.akv-a,\.akv-ld,\.akv-nf\)\{--akv-lead:calc\(78px \+ 16px\)\}/, "a phone's bar with a trail over its title: its own height");
   // No nav row over the ask on a desktop or an iPad (its own Back gone beside the sidebar's, #40091 P2-3): the pane's 12px.
   assert.match(view, /\.bd \.app\.r27:not\(\.phn,\.popout\)>\.main\.akv\[data-ask\]:not\(:has\([^)]*\.akv-end\),[^)]*\)\)\{--akv-lead:12px\}/);
   // The deck that stays keeps its place under the bar, with a dismissal's toast in front of it too: unified.css never

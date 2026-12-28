@@ -203,7 +203,7 @@ describe("the locked glossary", () => {
   test("the bar's end slot in the order of 5.6; a card has no bar", () => {
     assert.equal(surface.barModel("inline").bar, false);
     assert.deepEqual(surface.barModel("panel").right, ["notes", "expand", "overflow", "close"]);
-    assert.deepEqual(surface.barModel("mobile").left, ["close", "title", "revision", "save"]);
+    assert.deepEqual(surface.barModel("mobile").left, ["trail", "title", "revision", "save"]);
   });
 });
 
@@ -472,8 +472,8 @@ describe("an ask's pin and Notice Focus", () => {
     const view = code(read("asks/NoticeView.tsx"));
     assert.doesNotMatch(view, />\s*(Approve|Reject|Accept)\s*</, "zero Approve or Reject on a notice");
     assert.match(view, />\s*Dismiss\s*</);
-    // Back names where it lands: the screen the notice was opened from, else its Inbox ("Back to Inbox").
-    assert.match(view, /backLabelFor\(previousPlace\(\) \?\? inbox\(\), liveNames\)/);
+    // Its trail stands over its title, or in a phone's bar: the Inbox, or the thread it was opened under.
+    assert.equal(view.match(/<ScreenTrail shape="stacked" \/>/g)?.length, 2);
     // Beside the Inbox's list (a wide window) there is nothing to go back to: it closes.
     assert.match(view, /const toInbox = \(\) => void \(inboxBeside\(\) \? backToList\(\) : goBack\(inbox\(\)\)\);/);
     assert.match(view, /Notice not found/);
@@ -910,9 +910,13 @@ describe("Step 4 fix round", () => {
   test("P2-7: every move that unmounts the file runs the close steps; unsaved Office edits are saved first", () => {
     assert.match(surf, /if \(placementCloses\(props\.placement, p\) && !\(await closeSteps\(\)\)\) return;/);
     assert.match(surf, /props\.closeCheck\?\.\(closeSteps\);/);
-    // Back closes nothing where the host keeps the mount (#59658), and closes through the steps where it does not.
-    assert.match(surf, /const goBack = \(\) => \(props\.onBack \? props\.onBack\(\) : void requestClose\(\)\);/);
-    assert.match(surf, /class="dlv-icon-btn dlv-back"[^>]*onClick=\{goBack\}/);
+    // A crumb of the screen it is open over closes nothing where the host keeps the mount (#59658), and closes through the
+    // steps where it does not; one further up runs them before that screen is left (`leaveInPlace`).
+    for (const host of ["asks/AskPin.tsx", "asks/NoticeView.tsx"]) {
+      const s = code(read(host));
+      assert.match(s, /const escape = async \(\) => \{\s*stayOver\(shownScreenOf\(\)\);\s*if \(expanded\(\)\) return collapse\(\);\s*if \(check && !\(await check\(\)\)\) return;\s*back\(\);/, host);
+      assert.match(s, /if \(isCrumbOf\(c, self\)\) return void escape\(\);\s*void leaveInPlace\(c, \{ check: \(\) => check,/, host);
+    }
     assert.match(office, /const unguard = host\?\.guardClose\?\.\(guard\);/);
   });
 
