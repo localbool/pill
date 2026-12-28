@@ -8515,7 +8515,7 @@ commands! {
     // tool, which says its first paragraph alone, spends its 4 KB on the
     // parts and restraint (AB-3A); the refusal itself says what is missing.
     "ask.raise" => AskRaise(AskRaise), Anyone, None, "Ask in parts, one per question: `choice` for forks, `approve`/`spend` before gated acts. Not if settled, delegated or asked. Bundle setting/rule/project/role: `settings_propose`; goal: `outcome_propose`.\n\nOne lacking something is refused with what is missing and an example.";
-    "ask.answer" => AskAnswer(AskAnswer), Anyone, None, "Answer one part of an ask: the member, or the Hive thread an ask was raised to by a thread under it or another Hive thread of its project (never a draft, a spend or a standing approval).\n\nOf settings a thread asked to change, Hive answers only a sandbox `job_start` raised to it: its yes starts the job.";
+    "ask.answer" => AskAnswer(AskAnswer), Anyone, None, "Answer one part of an ask: the member, or the project's Hive if raised to it (never an `audience: member` row, a draft, a spend or a standing approval).\n\nOf settings a thread asked to change, Hive answers only a sandbox `job_start` raised to it: its yes starts the job.";
     "ask.answer_many" => AskAnswerMany(AskAnswerMany), Anyone, None, "Answer several parts of asks at once.";
     "ask.take_back" => AskTakeBack(AskTakeBack), Anyone, None, "Take an answer back. Refused once it has been used. The member, or the owner's own assistant thread.";
     "ask.update" => AskUpdate(AskUpdate), Anyone, None, "Change your open ask while it waits, saying why in `reason`: title, brief, blocks, or unanswered parts added, replaced or removed. Answered parts stay as they are; an ask for a gate is never changed.";

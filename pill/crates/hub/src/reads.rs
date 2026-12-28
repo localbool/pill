@@ -7979,6 +7979,11 @@ async fn record_rows_from(record: &Record, sight: Sight, asked: RecordRowsArgs, 
     }).collect();
     if agent {
         page.iter_mut().for_each(strip_nulls);
+        // Said on what a thread is told alone: the member's rows are the
+        // record's own.
+        if collection == RowCollection::Asks {
+            page.iter_mut().for_each(projection::tell_ask_audience);
+        }
     }
     page.iter_mut().for_each(|row| live.lay_over(row));
     // `fields` held to a row's keys: its type's, and those the page's rows

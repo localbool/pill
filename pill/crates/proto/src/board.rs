@@ -1465,7 +1465,7 @@ pub struct BoardPostArgs {
     /// JSON, at most 16 KiB.
     #[serde(default)]
     pub data: Option<Value>,
-    /// Checks `data`: `handoff@1`, `bench@1`, `test-run@1`, `pr@1`, `deploy@1` or a registered `name@version`.
+    /// Needs `data`: `handoff@1`, `bench@1`, `test-run@1`, `pr@1`, `deploy@1` or a registered `name@version`.
     #[serde(default)]
     pub schema: Option<String>,
     #[serde(default, deserialize_with = "null_as_default", skip_serializing_if = "Vec::is_empty")]
