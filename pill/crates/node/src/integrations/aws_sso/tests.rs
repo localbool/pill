@@ -913,7 +913,8 @@ async fn a_run_from_before_a_removal_mints_nothing() {
     assert_eq!(waiting.await.unwrap().unwrap_err(), owner_step::REMOVED_BEFORE);
     // Before it: told at once.
     let _turn = lock.clone().lock_owned().await;
-    assert_eq!(runner.aws_sso_ready(&run, 10_000, 0).await.unwrap_err(), owner_step::REMOVED_BEFORE);
+    let told = tokio::time::timeout(std::time::Duration::from_secs(5), runner.aws_sso_ready(&run, 10_000, 0)).await;
+    assert_eq!(told.expect("told without its turn").unwrap_err(), owner_step::REMOVED_BEFORE);
     let mock = mock.lock().unwrap();
     assert_eq!((mock.refreshes, mock.roles), (0, 0));
     assert_eq!(kept(&runner), before);

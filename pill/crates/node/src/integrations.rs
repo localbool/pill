@@ -1522,8 +1522,9 @@ impl Runner {
         for (name, value) in [("GH_PROMPT_DISABLED", "1"), ("GLAB_NO_PROMPT", "true"), ("GLAB_CHECK_UPDATE", "false"), ("GLAB_SEND_TELEMETRY", "false"), ("NO_COLOR", "1")] {
             prepared.env.insert(name.into(), value.into());
         }
-        // What it prints is the token itself, and `gh`'s is one its runs are
-        // scrubbed of: read as it is here, its errors scrubbed below.
+        // What it prints is the token itself, which the profile may keep
+        // under another name too (`GH_ENTERPRISE_TOKEN`), and so scrub: read
+        // as it is here, its errors scrubbed below.
         let scrubber = prepared.scrubber();
         prepared.secret_forms.clear();
         prepared.secret_longest_form = 0;
@@ -19249,20 +19250,28 @@ done
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// `gh`'s token kept in the profile's own `hosts.yml` is one its runs are
-    /// scrubbed of: handed over whole all the same, and never in a reason.
-    /// `glab` neither looks for updates nor reports its use.
+    /// A token the profile keeps under another name too, and so scrubs from
+    /// what its runs say, is handed over whole all the same, and never in a
+    /// reason, though nothing about it look like a token. `glab` neither looks
+    /// for updates nor reports its use.
     #[tokio::test]
     async fn a_token_the_cli_keeps_in_its_profile_is_handed_over_whole() {
         let dir = scratch("git-token-hosts");
-        let runner = runner(&dir, "gh", &format!("#!/bin/sh\n[ -e \"$GH_CONFIG_DIR/fails\" ] && {{ echo \"no: {GH_ACTIVE}\" >&2; exit 1; }}\necho {GH_ACTIVE}\n"));
+        let runner = runner(&dir, "gh", &format!("#!/bin/sh\n[ -e \"$GH_CONFIG_DIR/fails\" ] && {{ cat \"$GH_CONFIG_DIR/fails\" >&2; exit 1; }}\necho {GH_ACTIVE}\n"));
         let folder = runner.profile_dir("github", "work").unwrap();
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("hosts.yml"), gh_hosts("octocat")).unwrap();
-        assert_eq!(git_token(runner.answer(token_op("github", None)).await), GH_ACTIVE);
-        std::fs::write(folder.join("fails"), "").unwrap();
-        let IntegrationResult::Refused { reason } = runner.answer(token_op("github", None)).await else { panic!("no token") };
-        assert!(reason.contains("gave no token for github.com") && !reason.contains(GH_ACTIVE), "{reason}");
+        for (token, fails) in [(GH_ACTIVE, false), (GH_ACTIVE, true), ("octocats-own-words", true)] {
+            let secrets = SecretMap([("GH_ENTERPRISE_TOKEN".to_owned(), token.to_owned())].into());
+            assert!(matches!(runner.answer(IntegrationOp::ProfileSecretSet { integration_id: "github".into(), profile: "work".into(), secrets }).await, IntegrationResult::SecretsSaved { .. }));
+            if !fails {
+                assert_eq!(git_token(runner.answer(token_op("github", None)).await), token);
+                continue;
+            }
+            std::fs::write(folder.join("fails"), format!("not taken: {token}\n")).unwrap();
+            let IntegrationResult::Refused { reason } = runner.answer(token_op("github", None)).await else { panic!("no token") };
+            assert!(reason.contains("gave no token for github.com: not taken:") && !reason.contains(token), "{reason}");
+        }
         runner_with_program(&runner, "glab", "#!/bin/sh\n[ \"$GLAB_CHECK_UPDATE $GLAB_SEND_TELEMETRY\" = 'false false' ] && echo glpat-quiet0001\n");
         assert_eq!(git_token(runner.answer(token_op("gitlab", None)).await), "glpat-quiet0001");
         let _ = std::fs::remove_dir_all(dir);
