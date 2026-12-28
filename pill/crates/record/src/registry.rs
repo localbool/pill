@@ -197,18 +197,16 @@ fn time(arg: &Option<TimestampArg>, what: &str) -> R<Option<Millis>> {
 }
 
 /// Words as an FTS5 query: each word quoted, all of them wanted, the last
-/// one also as the start of a word.
+/// one also as the start of a word, unless it is short or a number
+/// ([`crate::wiki::prefixes`]): `"1"*` would read every word that starts
+/// with a 1.
 pub(crate) fn fts_query(words: &str) -> Option<String> {
-    let terms: Vec<String> = words
-        .split(|c: char| !c.is_alphanumeric() && c != '_')
-        .filter(|w| !w.is_empty())
-        .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
-        .collect();
-    if terms.is_empty() {
-        return None;
+    let words: Vec<&str> = words.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).collect();
+    let last = words.last()?;
+    let mut query = words.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(" ");
+    if crate::wiki::prefixes(last) {
+        query.push('*');
     }
-    let mut query = terms.join(" ");
-    query.push('*');
     Some(query)
 }
 
@@ -1124,9 +1122,19 @@ mod tests {
 
     #[test]
     fn words_become_a_quoted_query() {
-        assert_eq!(fts_query("gateway pick.rs").as_deref(), Some("\"gateway\" \"pick\" \"rs\"*"));
+        assert_eq!(fts_query("gateway pick.rs").as_deref(), Some("\"gateway\" \"pick\" \"rs\""));
         assert_eq!(fts_query("  ;; "), None);
-        assert_eq!(fts_query("say \"hi\"").as_deref(), Some("\"say\" \"hi\"*"));
+        assert_eq!(fts_query("say \"hi\"").as_deref(), Some("\"say\" \"hi\""));
+    }
+
+    #[test]
+    fn a_short_last_word_or_a_number_is_never_the_start_of_a_word() {
+        for whole in ["1", "42", "2026", "a", "go", "step_1"] {
+            assert_eq!(fts_query(&format!("phase {whole}")), Some(format!("\"phase\" \"{whole}\"")));
+        }
+        for start in ["queued", "api", "q3x", "job_start"] {
+            assert_eq!(fts_query(&format!("1 {start}")), Some(format!("\"1\" \"{start}\"*")));
+        }
     }
 
     #[test]

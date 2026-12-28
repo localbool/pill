@@ -1057,6 +1057,55 @@ fn hit_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<CuratedHit> {
     })
 }
 
+/// The documents a search's words find, best first, as `hits(fts, score)`:
+/// those of the kinds in `?2`, said within `[?3, ?4)`, that the caller may
+/// be given ([`reach_cond`]), at most `?11`. Two that score the same are in
+/// the order they were indexed. A statement reads the rest of a document,
+/// and what supersedes it, for these alone, never for all that match.
+///
+/// The words are matched once, whichever way round (`alike_sql` says what
+/// SQLite does unasked). Where board posts are asked for (`boards`), each
+/// match's row is read by its key. Where they are not, they are still nearly
+/// all of what common words match, so the documents that may be given are
+/// listed first, along `curated_doc_scope`, and a match that is none of them
+/// is passed over without its row being read; `+` keeps SQLite from matching
+/// the words again for each one listed. The list is made in two parts for
+/// the index alone: `reach_cond` lets in no other audience, and a project's
+/// only where `?7` names it.
+fn hits_sql(boards: bool) -> String {
+    let within = format!("d.kind IN (SELECT value FROM json_each(?2)) AND d.at >= ?3 AND d.at < ?4 AND {}", reach_cond("d"));
+    if boards {
+        return format!(
+            "hits(fts, score) AS MATERIALIZED (\
+               SELECT f.rowid, {RANK} AS score FROM curated_fts f CROSS JOIN curated_doc d ON d.fts = f.rowid \
+               WHERE curated_fts MATCH ?1 AND {within} ORDER BY score, f.rowid LIMIT ?11)"
+        );
+    }
+    format!(
+        "near(fts) AS MATERIALIZED (\
+           SELECT d.fts FROM curated_doc d WHERE d.audience IN ('workspace', 'member', 'owner') AND {within} \
+           UNION ALL \
+           SELECT d.fts FROM curated_doc d WHERE d.audience = 'project' \
+             AND d.project_id IN (SELECT json_extract(value, '$[0]') FROM json_each(?7)) AND {within}), \
+         hits(fts, score) AS MATERIALIZED (\
+           SELECT f.rowid, {RANK} AS score FROM curated_fts f \
+           WHERE curated_fts MATCH ?1 AND +f.rowid IN (SELECT fts FROM near) ORDER BY score, f.rowid LIMIT ?11)"
+    )
+}
+
+/// What [`search`] reads.
+fn search_sql(boards: bool) -> String {
+    format!(
+        "WITH {hits} SELECT {columns} \
+         FROM hits h CROSS JOIN curated_doc d ON d.fts = h.fts CROSS JOIN curated_fts f ON f.rowid = h.fts \
+         LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
+         ORDER BY h.score, h.fts",
+        hits = hits_sql(boards),
+        columns = hit_columns("h.score"),
+        reach_r = reach_cond("r"),
+    )
+}
+
 /// The curated documents of `kinds` that hold any of `terms`, that
 /// `reach` lets in (all in SQL: audience, project and its memory's start,
 /// role, and each board post's channel among those its board's gate lets
@@ -1070,21 +1119,10 @@ pub(crate) fn search(conn: &Connection, reach: &CuratedReach, terms: &[String], 
     if limit == 0 || reach.is_empty() || kinds.is_empty() {
         return Ok(Vec::new());
     }
-    let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
+    let boards = kinds.contains(&"board");
+    let reach_params = ReachParams::of(conn, reach, boards)?;
     let kinds = serde_json::to_string(kinds)?;
-    let sql = format!(
-        "SELECT {columns} \
-         FROM curated_fts f JOIN curated_doc d ON d.fts = f.rowid \
-         LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
-         WHERE curated_fts MATCH ?1 \
-           AND d.kind IN (SELECT value FROM json_each(?2)) \
-           AND d.at >= ?3 AND d.at < ?4 \
-           AND {reach_d} \
-         ORDER BY rank LIMIT ?11",
-        columns = hit_columns(RANK),
-        reach_r = reach_cond("r"),
-        reach_d = reach_cond("d"),
-    );
+    let sql = search_sql(boards);
     // The gate is held in SQL, so a post it keeps out never takes a place;
     // a little more is read only for the check after, which never differs.
     let fetch = (limit as i64).saturating_add(8).clamp(1, 600);
@@ -1202,6 +1240,20 @@ pub struct CatalogueEntry {
     pub thread: Option<ThreadId>,
 }
 
+/// The columns a [`CatalogueEntry`] is read from, and its path.
+const CATALOGUE_COLUMNS: &str = "d.doc_id, d.kind, d.row_id, d.title, d.at, r.doc_id, d.project_id, d.thread_id, d.path";
+
+/// What [`catalogue`] reads of the documents its words find.
+fn catalogue_matched_sql(boards: bool) -> String {
+    format!(
+        "WITH {hits} SELECT {CATALOGUE_COLUMNS} FROM hits h CROSS JOIN curated_doc d ON d.fts = h.fts \
+         LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
+         ORDER BY h.score, h.fts",
+        hits = hits_sql(boards),
+        reach_r = reach_cond("r"),
+    )
+}
+
 /// The catalogue a planner chooses from, of what `reach` lets in (held in
 /// SQL as [`search`] holds it): the newest `newest` documents of `kinds`
 /// other than board posts, then the `matched` that hold the most of
@@ -1212,7 +1264,7 @@ pub(crate) fn catalogue(conn: &Connection, reach: &CuratedReach, terms: &[String
     }
     let reach_params = ReachParams::of(conn, reach, kinds.contains(&"board"))?;
     let p = &reach_params;
-    let columns = "d.doc_id, d.kind, d.row_id, d.title, d.at, r.doc_id, d.project_id, d.thread_id, d.path";
+    let columns = CATALOGUE_COLUMNS;
     let entry = |row: &rusqlite::Row<'_>| -> rusqlite::Result<(CatalogueEntry, Option<String>)> {
         Ok((
             CatalogueEntry {
@@ -1255,17 +1307,10 @@ pub(crate) fn catalogue(conn: &Connection, reach: &CuratedReach, terms: &[String
         push(found, &mut out)?;
     }
     if let Some(query) = match_query(terms).filter(|_| matched > 0) {
-        let sql = format!(
-            "SELECT {columns} FROM curated_fts f JOIN curated_doc d ON d.fts = f.rowid \
-             LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
-             WHERE curated_fts MATCH ?1 AND d.kind IN (SELECT value FROM json_each(?2)) AND {reach_d} \
-             ORDER BY {RANK} LIMIT ?11",
-            reach_r = reach_cond("r"),
-            reach_d = reach_cond("d"),
-        );
+        let sql = catalogue_matched_sql(kinds.contains(&"board"));
         let mut stmt = conn.prepare_cached(&sql)?;
         let found = stmt
-            .query_map(params![query, serde_json::to_string(kinds)?, 0, 0, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, matched as i64 + 8, p.owner, p.circle, p.walled], entry)?
+            .query_map(params![query, serde_json::to_string(kinds)?, i64::MIN, i64::MAX, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, matched as i64 + 8, p.owner, p.circle, p.walled], entry)?
             .collect::<Result<Vec<_>, _>>()?;
         let before = out.len();
         push(found, &mut out)?;
@@ -2216,6 +2261,33 @@ pub(crate) fn stats(conn: &Connection) -> R<CuratedStats> {
     Ok(CuratedStats { kinds })
 }
 
+/// The one statement [`search`] and [`catalogue`] read before
+/// [`hits_sql`], every match's row, text and successor in place: for the
+/// tests to hold what they give now against.
+#[cfg(test)]
+fn in_place_sql(columns: &str) -> String {
+    format!(
+        "SELECT {columns} FROM curated_fts f JOIN curated_doc d ON d.fts = f.rowid \
+         LEFT JOIN curated_doc r ON r.doc_id = d.superseded_by AND {reach_r} \
+         WHERE curated_fts MATCH ?1 AND d.kind IN (SELECT value FROM json_each(?2)) AND d.at >= ?3 AND d.at < ?4 AND {reach_d} \
+         ORDER BY {RANK} LIMIT ?11",
+        reach_r = reach_cond("r"),
+        reach_d = reach_cond("d"),
+    )
+}
+
+/// How many documents a [`search`] by [`in_place_sql`] reads, for a
+/// measurement beside it.
+#[cfg(test)]
+pub(crate) fn found_in_place(conn: &Connection, reach: &CuratedReach, terms: &[String], kinds: &[&str], after: Option<Millis>, before: Option<Millis>, limit: u32) -> usize {
+    let p = ReachParams::of(conn, reach, kinds.contains(&"board")).unwrap();
+    let mut stmt = conn.prepare_cached(&in_place_sql(&hit_columns(RANK))).unwrap();
+    let kinds = serde_json::to_string(kinds).unwrap();
+    let (after, before, fetch) = (after.unwrap_or(i64::MIN), before.unwrap_or(i64::MAX), limit as i64 + 8);
+    let rows = stmt.query_map(params![match_query(terms), kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, fetch, p.owner, p.circle, p.walled], hit_of).unwrap();
+    rows.map(Result::unwrap).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2460,6 +2532,134 @@ mod tests {
         assert_eq!(match_query(&["\"x\" OR y".into()]).unwrap(), "\"x\" OR \"or\" OR \"y\"");
         assert_eq!(match_query(&["2".into(), "b".into(), "M4".into(), "deploy".into()]).unwrap(), "\"2\" OR \"b\" OR \"m4\" OR \"deploy\"*");
         assert!(match_query(&["--".into()]).is_none());
+    }
+
+    /// Every way a document is kept from a caller, drawn over many documents
+    /// and callers: [`search_sql`] and [`catalogue_matched_sql`] give row
+    /// for row (score, order and what supersedes each) what the one
+    /// statement that read everything in place gave.
+    #[test]
+    fn a_search_gives_what_reading_every_match_in_place_gave() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(CURATED).unwrap();
+        let mut seed = 20_261_228u64;
+        let mut draw = move |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % most
+        };
+        const DOCS: usize = 900;
+        let words = ["read", "only", "reader", "audit", "handoff", "discipline", "left", "1", "edge", "api", "plover", "heron", "ibis"];
+        for n in 0..DOCS {
+            let kind = KINDS[draw(KINDS.len())];
+            let audience = if kind == "board" { ["project", "project", "contact"][draw(3)] } else { ["workspace", "member", "owner", "owner", "project", "project", "contact"][draw(7)] };
+            // Some rows no command writes (a project's with none named): kept out all the same.
+            let project = if audience == "project" { [Some("prj_a"), Some("prj_b"), Some("prj_c"), None][draw(4)] } else { [None, Some("prj_a")][draw(2)] };
+            let contact = [None, Some("ctc_a"), Some("ctc_b"), Some("ctc_c")][draw(4)];
+            let role = [None, None, None, Some("rol_a"), Some("rol_b")][draw(5)];
+            let path = match kind {
+                "board" => Some(["dev/hub", "ops/keys"][draw(2)]),
+                "assistant_note" => Some(["with_owner", "trusted_circle", "private"][draw(3)]),
+                _ => None,
+            };
+            let answered = [None, Some("owner"), Some("ctc_a"), Some("ctc_c")][draw(4)];
+            let by = (draw(3) == 0).then(|| format!("d:{}", draw(DOCS)));
+            conn.execute(
+                "INSERT INTO curated_doc (fts, doc_id, kind, row_id, project_id, contact_id, role_id, audience, path, at, title, superseded_by, answered_by) \
+                 VALUES (?1, 'd:' || ?1, ?2, ?1, ?3, ?4, ?5, ?6, ?7, ?8, 'Title ' || ?1, ?9, ?10)",
+                params![n as i64, kind, project, contact, role, audience, path, draw(100) as i64, by, answered],
+            )
+            .unwrap();
+            // Few words of few: many documents score the same.
+            let said = |draw: &mut dyn FnMut(usize) -> usize| (0..1 + draw(5)).map(|_| words[draw(words.len())]).collect::<Vec<_>>().join(" ");
+            let (title, body) = (said(&mut draw), said(&mut draw));
+            conn.execute("INSERT INTO curated_fts (rowid, title, heading, body, alias) VALUES (?1, ?2, '', ?3, '')", params![n as i64, title, body]).unwrap();
+        }
+        let circle = serde_json::json!({ "me": "ctc_a", "wikis": ["ctc_a", "ctc_b"], "circle_notes": true, "circle": ["ctc_a", "ctc_b"] }).to_string();
+        let own_only = serde_json::json!({ "me": "ctc_a", "wikis": ["ctc_a"], "circle_notes": false, "circle": [] }).to_string();
+        let (mut given, mut told, mut untold) = (0, 0, 0);
+        for round in 0..600 {
+            let boards = round % 2 == 0;
+            let mut kinds: Vec<&str> = KINDS.iter().copied().filter(|k| *k != "board" && draw(2) == 0).collect();
+            if boards {
+                kinds.push("board");
+            }
+            let p = ReachParams {
+                workspace: draw(2) as i64,
+                member: draw(2) as i64,
+                owner: draw(2) as i64,
+                circle: [None, Some(circle.clone()), Some(own_only.clone())][draw(3)].clone(),
+                walled: [r#"[]"#, r#"["ctc_b"]"#][draw(2)].into(),
+                projects: [r#"[]"#, r#"[["prj_a",0]]"#, r#"[["prj_a",40],["prj_b",0]]"#][draw(3)].into(),
+                boards: if boards { [r#"[]"#, r#"[["prj_a",0,null]]"#, r#"[["prj_a",20,["dev/hub"]],["prj_c",0,[]]]"#][draw(3)].into() } else { "[]".into() },
+                any_role: draw(2) as i64,
+                role: [None, Some("rol_a".to_owned())][draw(2)].clone(),
+            };
+            let query = match_query(&["read-only audit handoff discipline", "1 left edge-api", "plover"][draw(3)].split(' ').map(str::to_owned).collect::<Vec<_>>()).unwrap();
+            let (after, before) = [(i64::MIN, i64::MAX), (30, i64::MAX), (i64::MIN, 70), (30, 70)][draw(4)];
+            let most = [3, 18, 600][draw(3)];
+            let kinds = serde_json::to_string(&kinds).unwrap();
+            let rows = |sql: &str| -> Vec<Vec<rusqlite::types::Value>> {
+                let mut stmt = conn.prepare_cached(sql).unwrap();
+                let wide = stmt.column_count();
+                stmt.query_map(params![query, kinds, after, before, p.workspace, p.member, p.projects, p.boards, p.any_role, p.role, most, p.owner, p.circle, p.walled], |row| (0..wide).map(|n| row.get(n)).collect())
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap()
+            };
+            let now = rows(&search_sql(boards));
+            assert_eq!(now, rows(&in_place_sql(&hit_columns(RANK))), "round {round}: {kinds} {query} {after}..{before}");
+            assert_eq!(rows(&catalogue_matched_sql(boards)), rows(&in_place_sql(CATALOGUE_COLUMNS)), "round {round}: the catalogue's");
+            given += now.len();
+            for row in &now {
+                let superseded: Option<String> = conn.query_row("SELECT superseded_by FROM curated_doc WHERE kind = ?1 AND row_id = ?2", params![row[0], row[1]], |r| r.get(0)).unwrap();
+                match (superseded, &row[14]) {
+                    (Some(_), rusqlite::types::Value::Null) => untold += 1,
+                    (Some(_), _) => told += 1,
+                    _ => {}
+                }
+            }
+        }
+        assert!(given > 5_000 && told > 500 && untold > 500, "the draw reaches every case: {given} given, {told} told what supersedes them, {untold} not");
+    }
+
+    /// The words of a search are matched once, and a document's text and
+    /// what supersedes it are read only for those given: before statistics
+    /// (as every live record is) and after `ANALYZE`.
+    #[test]
+    fn a_searchs_words_are_matched_once_and_only_what_it_gives_is_read_whole() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::schema::create(&conn).unwrap();
+        for n in 0..300 {
+            conn.execute("INSERT INTO curated_fts (rowid, title, heading, body, alias) VALUES (?1, 'deploy plan', '', 'we deploy from main', '')", [n]).unwrap();
+            conn.execute(
+                "INSERT INTO curated_doc (fts, doc_id, kind, row_id, project_id, audience, at, title) VALUES (?1, 'board:' || ?1, 'board', ?1, 'prj_1', 'project', ?1, 'deploy plan')",
+                [n],
+            )
+            .unwrap();
+        }
+        let the_plans = |when: &str| {
+            for (sql, boards, texts) in [(search_sql(true), true, 1), (search_sql(false), false, 1), (catalogue_matched_sql(true), true, 0), (catalogue_matched_sql(false), false, 0)] {
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                let nulls = vec![rusqlite::types::Null; stmt.parameter_count()];
+                let steps: Vec<String> = stmt.query_map(rusqlite::params_from_iter(nulls), |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+                let at = |what: &str| steps.iter().position(|step| step.starts_with(what)).unwrap_or_else(|| panic!("{when}: no {what}: {steps:?}"));
+                let count = |what: &str| steps.iter().filter(|step| step.contains(what)).count();
+                assert_eq!(count("SCAN f VIRTUAL TABLE INDEX 0:M"), 1, "{when}: matched once: {steps:?}");
+                // A text by its rowid (`0:=`), never a match by one (`0:=M`).
+                assert_eq!((count("INDEX 0:="), count("INDEX 0:=M")), (texts, 0), "{when}: {steps:?}");
+                let (matched, given, newer) = (at("SCAN f VIRTUAL TABLE INDEX 0:M"), at("SCAN h"), at("SEARCH r USING INDEX"));
+                assert!(matched < given && given < newer, "{when}: what supersedes a document is read for those given: {steps:?}");
+                // With statistics of documents all alike, a scan of these
+                // few is as good a way to list them.
+                if when == "before ANALYZE" {
+                    let listed = if boards { 0 } else { 2 };
+                    assert_eq!((count("SCAN d"), count("SEARCH d USING INDEX curated_doc_scope")), (0, listed), "{when}: listed along the index: {steps:?}");
+                }
+            }
+        };
+        the_plans("before ANALYZE");
+        conn.execute_batch("ANALYZE").unwrap();
+        the_plans("after ANALYZE");
     }
 
     /// An enrichment's candidates are matched once, then each read by its

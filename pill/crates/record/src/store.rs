@@ -3311,7 +3311,8 @@ impl SqliteStore {
 
     /// Words in a board's messages and labels, newest first, each word
     /// matched as the start of a word (`queued` finds `queued.`, `boat`
-    /// finds `boat.dev`): Memory's search of a board. As
+    /// finds `boat.dev`), a short one or a number whole
+    /// ([`board_prefix_query`]): Memory's search of a board. As
     /// [`Self::board_search`] otherwise: the scope is part of the query and
     /// `before` pages on. Gives at most `limit` messages and the `before` to
     /// read on from (none: no more rows). Read-only; what the caller may
@@ -3325,37 +3326,9 @@ impl SqliteStore {
         before: Option<u64>,
         limit: u32,
     ) -> Result<(Vec<BoardPost>, Option<u64>), StoreError> {
-        let terms: Vec<String> = words
-            .split_whitespace()
-            .map(|w| w.replace('"', ""))
-            .filter(|w| w.chars().any(char::is_alphanumeric))
-            .map(|w| format!("\"{}\"*", w.to_lowercase()))
-            .collect();
-        if terms.is_empty() {
-            return Ok((Vec::new(), None));
-        }
-        let mut cond = String::from("board_post_fts MATCH ? AND m.project = ?");
-        let mut values = vec![Sql::Text(terms.join(" ")), Sql::Text(project.to_string())];
-        match within {
-            BoardScope::All => {}
-            BoardScope::Channel(path) => {
-                cond.push_str(" AND m.path = ?");
-                values.push(Sql::Text(path.clone()));
-            }
-            BoardScope::Subtree(base) => {
-                let under = format!("{base}/");
-                cond.push_str(" AND (m.path = ? OR substr(m.path, 1, ?) = ?)");
-                values.push(Sql::Text(base.clone()));
-                values.push(Sql::Integer(under.chars().count() as i64));
-                values.push(Sql::Text(under));
-            }
-        }
-        if let Some(before) = before {
-            cond.push_str(" AND m.seq < ?");
-            values.push(Sql::Integer(before as i64));
-        }
+        let Some(query) = board_prefix_query(words) else { return Ok((Vec::new(), None)) };
         let limit = crate::board::read_limit(Some(limit));
-        let sql = format!("SELECT m.post, m.seq FROM board_post_fts f JOIN board_fts m ON m.fts = f.rowid WHERE {cond} ORDER BY m.seq DESC LIMIT {limit}");
+        let (sql, values) = board_prefix_read(query, project, within, before, limit);
         let mut stmt = self.conn.prepare_cached(&sql)?;
         let rows: Vec<(String, i64)> = stmt.query_map(params_from_iter(values.iter()), |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
         let next = if rows.len() as u32 == limit { rows.last().map(|(_, seq)| *seq as u64) } else { None };
@@ -5490,6 +5463,61 @@ fn recall_reader(conn: &Connection, actor: &Actor, filter: &RecallFilter) -> Res
     })
 }
 
+/// Words as [`SqliteStore::board_search_prefix`] asks the board's index for
+/// them, all of them wanted: each as the start of a word, but for one under
+/// three characters or one that ends in a number (`1`, `go`, `2026`,
+/// `v1.2`), whose `*` would read every timestamp, version and address on the
+/// board. Such a one is matched whole, or with the full stop of a sentence's
+/// end. That index keeps `-`, `.`, `/`, `_` and `=` in a word, so it is the
+/// whole word's length that counts (`check-in` finds `check-ins`), where
+/// [`crate::wiki::prefixes`] goes by its last part's.
+fn board_prefix_query(words: &str) -> Option<String> {
+    let starts = |word: &str| {
+        let last = word.rsplit(|c: char| !c.is_alphanumeric()).find(|part| !part.is_empty()).unwrap_or("");
+        word.chars().count() >= 3 && !last.chars().all(|c| c.is_ascii_digit())
+    };
+    let terms: Vec<String> = words
+        .split_whitespace()
+        .map(|w| w.replace('"', "").to_lowercase())
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .map(|w| if starts(&w) { format!("\"{w}\"*") } else { format!("(\"{w}\" OR \"{w}.\")") })
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" AND "))
+}
+
+/// What [`SqliteStore::board_search_prefix`] reads, and its parameters.
+/// `CROSS JOIN` is what keeps SQLite from turning the join round: it has no
+/// statistics here, and from the second page on (`before`) it takes
+/// `board_fts_project` for the shorter way in, then runs the whole `MATCH`
+/// again for each message of the project. A search held to a time range
+/// reads on past the newest messages, so on a large board it was one read of
+/// many seconds. `+` keeps SQLite from reading that index for each match
+/// instead. The words are matched once, and each match's row read by its key.
+fn board_prefix_read(query: String, project: &ProjectId, within: &BoardScope, before: Option<u64>, limit: u32) -> (String, Vec<Sql>) {
+    let mut cond = String::from("board_post_fts MATCH ? AND +m.project = ?");
+    let mut values = vec![Sql::Text(query), Sql::Text(project.to_string())];
+    match within {
+        BoardScope::All => {}
+        BoardScope::Channel(path) => {
+            cond.push_str(" AND m.path = ?");
+            values.push(Sql::Text(path.clone()));
+        }
+        BoardScope::Subtree(base) => {
+            let under = format!("{base}/");
+            cond.push_str(" AND (m.path = ? OR substr(m.path, 1, ?) = ?)");
+            values.push(Sql::Text(base.clone()));
+            values.push(Sql::Integer(under.chars().count() as i64));
+            values.push(Sql::Text(under));
+        }
+    }
+    if let Some(before) = before {
+        cond.push_str(" AND +m.seq < ?");
+        values.push(Sql::Integer(before as i64));
+    }
+    let sql = format!("SELECT m.post, m.seq FROM board_post_fts f CROSS JOIN board_fts m ON m.fts = f.rowid WHERE {cond} ORDER BY m.seq DESC LIMIT {limit}");
+    (sql, values)
+}
+
 /// A question's words as rules and roles are searched for them: lower
 /// case, split at anything but a letter or digit, never one of
 /// `wiki::RECALL_STOPWORDS` (how a question is put), a plural as its
@@ -5762,6 +5790,205 @@ fn is_rev_range(cond: &str) -> bool {
         let rest = cond[at + 3..].trim_start();
         word_start && (rest.starts_with('>') || rest.starts_with('<') || rest.starts_with("between"))
     })
+}
+
+/// A search of a board and of the curated tier on a record of the size that
+/// ran past the hub's 27 seconds, by the words that did.
+#[cfg(test)]
+mod recall_scale_tests {
+    use std::time::{Duration, Instant};
+
+    use pill_proto::*;
+    use rusqlite::params;
+
+    use super::{board_prefix_query, board_prefix_read, SqliteStore};
+    use crate::curated::CuratedReach;
+
+    const NUMBERED: &str = "1 check-in left edge-api";
+    const COMMON: &str = "read-only audit handoff discipline";
+    const KINDS: &[&str] = &["ask", "outcome"];
+
+    fn project(n: usize) -> ProjectId {
+        ProjectId::parse(&format!("prj_01M9KZ000000000000000000{n:02}")).unwrap()
+    }
+
+    /// A record with `posts` board messages over `projects` boards, each
+    /// message `n` said at `n`, and an answered ask or an outcome for every
+    /// fiftieth: most say the common words, all of them timestamps,
+    /// versions and addresses that start with a 1. No statistics, as in
+    /// every live record.
+    fn busy(posts: usize, projects: usize) -> SqliteStore {
+        let store = SqliteStore::in_memory().unwrap();
+        let common = ["read", "read-only", "audit", "handoff", "discipline", "audited", "handoffs", "reader", "left", "edge", "api", "edge-api", "check-in", "merge"];
+        let mut seed = 77_197u64;
+        let mut draw = move |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as usize % most
+        };
+        let mut said = move || {
+            let words = (0..40 + draw(80)).map(|_| match draw(10) {
+                0 | 1 => common[draw(common.len())].to_owned(),
+                2 => format!("{}", 1_798_000_000_000u64 + draw(1_000_000_000) as u64),
+                3 => format!("1.0.{}-r.{}", draw(9), draw(99)),
+                4 => ["1".to_owned(), format!("100.127.{}.{}", draw(255), draw(255)), format!("{}", draw(20_000))][draw(3)].clone(),
+                _ => format!("word{}", draw(3_000)),
+            });
+            words.collect::<Vec<_>>().join(" ")
+        };
+        let conn = store.test_conn();
+        conn.execute_batch("BEGIN").unwrap();
+        for n in 1..=posts {
+            let (id, project, body, at) = (format!("bpo_01MA{n:022}"), project(n % projects).to_string(), said(), n as i64);
+            let post = serde_json::json!({
+                "id": id, "seq": n, "channel": "bch_01M97JDN156SG6Y6BCW7BDJDYG", "project": project, "path": "waves/active",
+                "by": { "kind": "hub" }, "body": body, "at": at, "rev": 1, "created_rev": 1,
+            });
+            conn.prepare_cached("INSERT INTO r_board_post (id, rev, created_rev, gone, body, project, seq) VALUES (?1, 1, 1, 0, ?2, ?3, ?4)").unwrap().execute(params![id, post.to_string(), project, at]).unwrap();
+            conn.prepare_cached("INSERT INTO board_fts (fts, post, project, path, seq) VALUES (?1, ?2, ?3, 'waves/active', ?1)").unwrap().execute(params![at, id, project]).unwrap();
+            conn.prepare_cached("INSERT INTO board_post_fts (rowid, body, labels) VALUES (?1, ?2, '')").unwrap().execute(params![at, body]).unwrap();
+            let curate = |kind: &str, row: &str, body: &str| {
+                conn.prepare_cached("INSERT INTO curated_fts (title, heading, body, alias) VALUES (?1, '', ?2, '')").unwrap().execute(params![&body[..40], body]).unwrap();
+                conn.prepare_cached("INSERT INTO curated_doc (fts, doc_id, kind, row_id, project_id, audience, path, at, title) VALUES (last_insert_rowid(), ?1 || ':' || ?2, ?1, ?2, ?3, 'project', 'waves/active', ?4, ?5)")
+                    .unwrap()
+                    .execute(params![kind, row, project, at, &body[..40]])
+                    .unwrap();
+            };
+            curate("board", &id, &body);
+            if n % 50 < 2 {
+                curate(KINDS[n % 50], &format!("row_{n}"), &said());
+            }
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        store
+    }
+
+    fn reach_of(projects: usize) -> CuratedReach {
+        CuratedReach { workspace: true, projects: (0..projects).map(|n| (project(n), 0)).collect(), ..CuratedReach::default() }
+    }
+
+    /// The quickest of a few runs: what a read takes, not what else the
+    /// machine is doing.
+    fn quickest<T>(mut read: impl FnMut() -> T) -> (Duration, T) {
+        (0..5)
+            .map(|_| {
+                let began = Instant::now();
+                let found = read();
+                (began.elapsed(), found)
+            })
+            .min_by_key(|(took, _)| *took)
+            .unwrap()
+    }
+
+    #[test]
+    fn a_word_is_the_start_of_one_unless_it_is_short_or_a_number() {
+        let query = |words: &str| board_prefix_query(words);
+        for whole in ["1", "a", "go", "2026", "v1.2", "1.0.2", "CRP-13927"] {
+            let lower = whole.to_lowercase();
+            assert_eq!(query(whole), Some(format!("(\"{lower}\" OR \"{lower}.\")")));
+        }
+        for start in ["queued", "api", "edge-api", "check-in", "boat.dev"] {
+            assert_eq!(query(start), Some(format!("\"{start}\"*")));
+        }
+        assert_eq!(query(NUMBERED).unwrap(), "(\"1\" OR \"1.\") AND \"check-in\"* AND \"left\"* AND \"edge-api\"*");
+        assert_eq!(query(" -- \" "), None);
+    }
+
+    #[test]
+    fn a_board_search_finds_a_number_whole_and_a_word_by_its_start() {
+        let store = busy(1, 1);
+        let conn = store.test_conn();
+        let mut at = 1i64;
+        let mut say = |body: &str| {
+            at += 1;
+            conn.execute("INSERT INTO r_board_post (id, rev, created_rev, gone, body, project, seq) SELECT ?1, 1, 1, 0, json_set(body, '$.id', ?1, '$.seq', ?2, '$.body', ?3), project, ?2 FROM r_board_post WHERE seq = 1", params![format!("bpo_01MA{at:022}"), at, body]).unwrap();
+            conn.execute("INSERT INTO board_fts (fts, post, project, path, seq) VALUES (?1, ?2, ?3, 'waves/active', ?1)", params![at, format!("bpo_01MA{at:022}"), project(0).to_string()]).unwrap();
+            conn.execute("INSERT INTO board_post_fts (rowid, body, labels) VALUES (?1, ?2, '')", params![at, body]).unwrap();
+        };
+        say("The merge is Queued. It runs on boat.dev");
+        say("Landed as PR 467.");
+        say("PR 467 is next, then 4671");
+        say("Only 4671 here");
+        let found = |words: &str| -> Vec<u64> { store.board_search_prefix(&project(0), words, &BoardScope::All, None, 20).unwrap().0.iter().map(|p| p.seq).collect() };
+        assert_eq!(found("queued boat"), [2]);
+        assert_eq!(found("467"), [4, 3], "whole, at a sentence's end too, newest first");
+        assert_eq!(found("pr 46"), Vec::<u64>::new());
+    }
+
+    /// The words once, then each match's row by its key, never the whole
+    /// `MATCH` again for each message of the project (`0:=M`): before
+    /// statistics (as every live record is) and after `ANALYZE`.
+    #[test]
+    fn a_board_searchs_words_are_matched_once() {
+        let store = busy(300, 1);
+        let conn = store.test_conn();
+        for when in ["before ANALYZE", "after ANALYZE"] {
+            let scopes = [BoardScope::All, BoardScope::Channel("waves/active".into()), BoardScope::Subtree("waves".into())];
+            for (within, before) in scopes.iter().flat_map(|within| [(within, None), (within, Some(200))]) {
+                let (sql, values) = board_prefix_read(board_prefix_query(COMMON).unwrap(), &project(0), within, before, 20);
+                let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+                let steps: Vec<String> = stmt.query_map(rusqlite::params_from_iter(values), |row| row.get(3)).unwrap().collect::<Result<_, _>>().unwrap();
+                assert!(steps[0].starts_with("SCAN f VIRTUAL TABLE INDEX 0:M"), "{when}: the words first: {steps:?}");
+                assert!(steps[1].starts_with("SEARCH m USING INTEGER PRIMARY KEY"), "{when}: then each row by its key: {steps:?}");
+            }
+            conn.execute_batch("ANALYZE").unwrap();
+        }
+    }
+
+    #[test]
+    fn a_busy_record_is_searched_well_inside_the_hubs_time() {
+        const POSTS: usize = 20_000;
+        const MOST: Duration = Duration::from_millis(200);
+        let store = busy(POSTS, 2);
+        let reach = reach_of(2);
+        for (words, after, before, limit) in [(NUMBERED, Some(POSTS as i64 / 2), None, 10), (COMMON, None, Some(POSTS as i64), 4)] {
+            // The newest page, and one read on from it.
+            for older in [None, Some(POSTS as u64 - 1_000)] {
+                let (took, (posts, next)) = quickest(|| store.board_search_prefix(&project(0), words, &BoardScope::All, older, 20).unwrap());
+                assert!(posts.len() == 20 && next.is_some(), "{words}: {} found", posts.len());
+                assert!(posts.iter().all(|p| older.is_none_or(|older| p.seq < older)) && posts.is_sorted_by(|a, b| a.seq > b.seq), "{words}: newest first");
+                assert!(took < MOST, "a board, `{words}`, before {older:?}: {took:?}");
+            }
+            let (took, hits) = quickest(|| store.curated_search(&reach, words, KINDS, after, before, limit).unwrap());
+            assert!(hits.len() == limit as usize && hits.iter().all(|h| KINDS.contains(&h.kind.as_str())), "{words}: {hits:?}");
+            assert!(took < MOST, "the curated tier, `{words}`: {took:?}");
+            let (took, _) = quickest(|| store.curated_catalogue(&reach, words, KINDS, 40, 10).unwrap());
+            assert!(took < MOST, "the catalogue, `{words}`: {took:?}");
+        }
+    }
+
+    /// What a board's search took before its join was pinned and its short
+    /// words matched whole, and the curated tier's before it read its hits
+    /// first, beside what they take now. Minutes, so only when
+    /// asked for: `cargo test -p pill-record --lib recall_scale -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn how_long_a_search_took_and_takes() {
+        const POSTS: usize = 50_000;
+        let store = busy(POSTS, 9);
+        let conn = store.test_conn();
+        let reach = reach_of(9);
+        for (words, after, before, limit) in [(NUMBERED, Some(POSTS as i64 / 2), None, 10), (COMMON, None, Some(POSTS as i64), 4)] {
+            let every_start = words.split(' ').map(|w| format!("\"{w}\"*")).collect::<Vec<_>>().join(" ");
+            let guarded = board_prefix_query(words).unwrap();
+            for (page, older) in [("the newest page", None), ("the page after", Some(POSTS as u64 - 1_000))] {
+                let run = |pinned: bool, query: &str| {
+                    let (mut sql, values) = board_prefix_read(query.to_owned(), &project(0), &BoardScope::All, older, 20);
+                    if !pinned {
+                        sql = sql.replace("CROSS JOIN", "JOIN").replace('+', "");
+                    }
+                    let began = Instant::now();
+                    let found: Vec<i64> = conn.prepare(&sql).unwrap().query_map(rusqlite::params_from_iter(values), |row| row.get(1)).unwrap().collect::<Result<_, _>>().unwrap();
+                    (began.elapsed(), found.len())
+                };
+                println!("board `{words}`, {page}: before {:?}", run(false, &every_start));
+                println!("board `{words}`, {page}: only the short words whole {:?}", run(false, &guarded));
+                println!("board `{words}`, {page}: only the join pinned {:?}", run(true, &every_start));
+                println!("board `{words}`, {page}: now {:?}", run(true, &guarded));
+            }
+            println!("curated `{words}`: before {:?}", quickest(|| crate::curated::found_in_place(conn, &reach, &super::recall_terms(words), KINDS, after, before, limit)));
+            println!("curated `{words}`: now {:?}", quickest(|| store.curated_search(&reach, words, KINDS, after, before, limit).unwrap().len()));
+        }
+    }
 }
 
 #[cfg(test)]
