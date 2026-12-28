@@ -2429,8 +2429,7 @@ fn a_plugins_device_sign_in_says_every_address_it_calls() {
 }
 
 /// A hosted server's address that a choice fills in says every value the
-/// manifest gives it; and one at a company's own subdomain says where else
-/// its sign-in may go. All of it is the manifest's text: nothing in it is
+/// manifest gives it; and its sign-in says where else it may go. All of it is the manifest's text: nothing in it is
 /// hidden, or drawn as the hub's.
 #[test]
 fn a_hosted_plugins_ask_says_what_fills_its_address_in_and_where_else_it_signs_in() {
@@ -2454,13 +2453,17 @@ fn a_hosted_plugins_ask_says_what_fills_its_address_in_and_where_else_it_signs_i
         let (address, ..) = said(hosted(books, vec![value("region\u{200B}.tld", true, &["com"]), value("sub\ndomain", false, &["acme"])], Vec::new()));
         assert_eq!(address, "  https://books.example.{region.tld}/mcp\n{region\\u{200b}.tld} is one of:\n  com\n{sub\\u{a}domain} starts as:\n  acme");
 
-        let tenant = |provider: Option<&str>, hosts: &[&str]| PluginSignIn { provider: provider.map(Into::into), hosted: true, tenant_sign_in_hosts: words_of(hosts), ..PluginSignIn::default() };
+        let signs = |provider: Option<&str>, hosts: &[&str]| PluginSignIn { provider: provider.map(Into::into), hosted: true, sign_in_hosts: words_of(hosts), ..PluginSignIn::default() };
         let staff = "https://{subdomain}.example.com/mcp";
-        let (address, sign_in, after) = said(hosted(staff, Vec::new(), vec![tenant(None, &["login.example.net", "id\u{2060}.example.org"])]));
+        let (address, sign_in, after) = said(hosted(staff, Vec::new(), vec![signs(None, &["login.example.net", "id\u{2060}.example.org"])]));
         assert_eq!((address.as_str(), sign_in.as_deref()), ("  https://{subdomain}.example.com/mcp", Some("Besides the server's own:\n  login.example.net id\\u{2060}.example.org")));
         assert!(after.contains("; Sign in addresses: Besides the server's own:\n  login.example.net id\\u{2060}.example.org; "), "{after}");
-        let (_, sign_in, _) = said(hosted(staff, Vec::new(), vec![tenant(Some("work"), &["login.example.net"]), tenant(Some("home"), &[])]));
+        let (_, sign_in, _) = said(hosted(staff, Vec::new(), vec![signs(Some("work"), &["login.example.net"]), signs(Some("home"), &[])]));
         assert_eq!(sign_in.as_deref(), Some("Besides the server's own · work:\n  login.example.net"));
+        // Beside a region's address too, a wildcard as it is written.
+        let (address, sign_in, _) = said(hosted(books, vec![value("region.tld", true, &["com"])], vec![signs(None, &["accounts.example.org", "*.example.net"])]));
+        assert!(address.ends_with("{region.tld} is one of:\n  com"), "{address}");
+        assert_eq!(sign_in.as_deref(), Some("Besides the server's own:\n  accounts.example.org *.example.net"));
     }
 }
 

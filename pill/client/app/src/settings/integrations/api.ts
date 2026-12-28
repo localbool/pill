@@ -409,7 +409,7 @@ function readSignIn(s: Record<string, unknown>): PluginSignIn {
     ...text("read_only_enforcement"),
     require_granted_scope: s.require_granted_scope === true,
     token_audiences: words(s.token_audiences),
-    ...(words(s.tenant_sign_in_hosts).length ? { tenant_sign_in_hosts: words(s.tenant_sign_in_hosts) } : {}),
+    ...(words(s.sign_in_hosts).length ? { sign_in_hosts: words(s.sign_in_hosts) } : {}),
   };
 }
 

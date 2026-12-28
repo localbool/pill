@@ -1214,12 +1214,12 @@ pub struct PluginSignIn {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub token_audiences: Vec<String>,
     /// The hosts a hosted server's sign-in may use besides the server's own,
-    /// where its address is one company's typed subdomain: those
-    /// `permissions.network` writes out whole
-    /// (`IntegrationManifest::tenant_sign_in_hosts`). Left out for any other
-    /// address, and by a hub from before it was said.
+    /// from `permissions.network` (`IntegrationManifest::sign_in_hosts`): at
+    /// one company's typed subdomain those written out whole, else each, a
+    /// `*.` as it is written. Left out where there are none, and by a hub
+    /// from before it was said.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tenant_sign_in_hosts: Vec<String>,
+    pub sign_in_hosts: Vec<String>,
 }
 
 /// What a manifest gives one setup field that a hosted server's address, or
@@ -2820,17 +2820,17 @@ mod tests {
     fn a_hosted_plugins_address_values_and_sign_in_hosts_are_left_out_when_none_and_read_back() {
         let bare = PluginExecution { mode: "remote_mcp".into(), sign_ins: vec![PluginSignIn { hosted: true, ..PluginSignIn::default() }], ..PluginExecution::default() };
         let said = serde_json::to_value(&bare).unwrap();
-        assert!(said.get("remote_mcp_values").is_none() && said["sign_ins"][0].get("tenant_sign_in_hosts").is_none(), "{said}");
+        assert!(said.get("remote_mcp_values").is_none() && said["sign_ins"][0].get("sign_in_hosts").is_none(), "{said}");
         assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), bare);
 
         let run = PluginExecution {
             remote_mcp_values: vec![PluginSetupValue { name: "region.tld".into(), chosen: true, values: vec!["com".into(), "eu".into()] }],
-            sign_ins: vec![PluginSignIn { hosted: true, tenant_sign_in_hosts: vec!["login.example.com".into()], ..PluginSignIn::default() }],
+            sign_ins: vec![PluginSignIn { hosted: true, sign_in_hosts: vec!["login.example.com".into()], ..PluginSignIn::default() }],
             ..bare
         };
         let said = serde_json::to_value(&run).unwrap();
         assert_eq!(said["remote_mcp_values"], serde_json::json!([{ "name": "region.tld", "chosen": true, "values": ["com", "eu"] }]));
-        assert_eq!(said["sign_ins"][0]["tenant_sign_in_hosts"], serde_json::json!(["login.example.com"]));
+        assert_eq!(said["sign_ins"][0]["sign_in_hosts"], serde_json::json!(["login.example.com"]));
         assert_eq!(serde_json::from_value::<PluginExecution>(said).unwrap(), run);
     }
 

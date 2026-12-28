@@ -254,6 +254,43 @@ fn a_companys_sign_in_hosts_are_only_those_written_out_whole() {
     assert_eq!(shipped("splunk").tenant_sign_in_hosts(), None, "the member's own server");
 }
 
+/// Where a sign-in may go besides the server's own hosts, as the owner is
+/// shown it: every host `permissions.network` names but those the address
+/// itself leads to.
+#[test]
+fn a_sign_ins_other_hosts_leave_out_only_those_the_address_leads_to() {
+    let on = |mut manifest: Value, url: &str, network: Value| {
+        manifest["runtime"]["remote_mcp_url"] = json!(url);
+        manifest["permissions"]["network"] = network;
+        parse(manifest).sign_in_hosts()
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(parse(remote()).sign_in_hosts(), none, "its own alone");
+    assert_eq!(on(remote(), "https://MCP.example.com/mcp", json!(["mcp.example.com", "login.example.net", "*.example.org"])), ["login.example.net", "*.example.org"]);
+    // Every region's host is the server's own; a wildcard is said as written.
+    let books = "https://books.zohomcp.{region.tld}/mcp/message";
+    let network = json!(["books.zohomcp.com", "books.zohomcp.eu", "accounts.example.net", "books.zohomcp.com.au", "*.example.org", "books.zohomcp.jp"]);
+    assert_eq!(on(regional(), books, network), ["accounts.example.net", "*.example.org", "books.zohomcp.jp"]);
+    assert_eq!(on(regional(), "https://{region}.mcp.example.com/mcp", json!(["*.mcp.example.com", "us.mcp.example.com"])), ["*.mcp.example.com"], "a wildcard is wider than its regions");
+    // Two parts of one choice are one option's: a mix no choice leads to is
+    // another host, and is said.
+    let mut pair = regional();
+    pair["auth"]["fields"][0]["options"] = json!([{ "value": "us", "label": "US", "vars": { "sub": "one", "tld": "com" } }, { "value": "eu", "label": "EU", "vars": { "sub": "two", "tld": "eu" } }]);
+    assert_eq!(on(pair, "https://{region.sub}.example.{region.tld}/mcp", json!(["one.example.com", "two.example.eu", "one.example.eu"])), ["one.example.eu"]);
+    // A bundle's every server is its own.
+    let mut bundle = remote();
+    bundle["runtime"].as_object_mut().unwrap().remove("remote_mcp_url");
+    bundle["runtime"]["remote_mcp_servers"] = json!([{ "id": "one", "url": "https://one.example.com/mcp" }, { "id": "two", "url": "https://two.example.com/mcp" }]);
+    bundle["permissions"]["network"] = json!(["one.example.com", "two.example.com", "login.example.com"]);
+    assert_eq!(parse(bundle).sign_in_hosts(), ["login.example.com"]);
+    // A company's own subdomain: those its sign-in is held to, no wildcard.
+    let mut own = tenant();
+    own["permissions"]["network"] = json!(["*.example.com", "login.example.com"]);
+    let own = parse(own);
+    assert_eq!(own.sign_in_hosts(), ["login.example.com"]);
+    assert_eq!(Some(own.sign_in_hosts()), own.tenant_sign_in_hosts());
+}
+
 #[test]
 fn bamboohr_signs_in_at_the_companys_own_address_and_holds_read_only_by_scopes() {
     let bamboo = shipped("bamboohr");

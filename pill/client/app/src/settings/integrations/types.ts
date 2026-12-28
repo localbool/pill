@@ -553,8 +553,8 @@ export interface PluginSignIn {
   /** Read-only is refused where the server does not say what it granted. */
   require_granted_scope: boolean;
   token_audiences: string[];
-  /** The hosts it may use besides the server's own, where that is a company's typed subdomain; none from a hub that does not say it. */
-  tenant_sign_in_hosts?: string[];
+  /** The hosts a hosted one may use besides the server's own (a `*.` as written); none from a hub that does not say it. */
+  sign_in_hosts?: string[];
 }
 
 /** A member's own plugin, as the area lists it. */

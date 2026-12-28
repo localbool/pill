@@ -114,17 +114,20 @@ const RELAYNOTES = "com.example.relaynotes";
 const MAILROOM = "com.example.mailroom";
 const REGIONDESK = "com.example.regiondesk";
 const LONGFORM = "com.example.longform";
-/** Hosted, at an address a region fills in; and at each company's own, whose sign-in goes elsewhere too (itm_01MAS6EYAC467GECEYCXX9KKEQ). */
+/** Hosted, at an address a region fills in; and at each company's own. Both sign in elsewhere too (itm_01MAS6EYAC467GECEYCXX9KKEQ). */
 const REGIONBOOKS = "com.example.regionbooks";
 const STAFFDESK = "com.example.staffdesk";
+/** Hosted on the member's own server, whose port is given; signed in to with a key, so it has no sign-in facts. */
+const LOGHOUSE = "com.example.loghouse";
 /** Signed in with a device code by its machine: it opens no address of the manifest's, and calls three. */
 const DEVICEDECK = "com.example.devicedeck";
 const graph = (...names) => names.map((n) => (n === "offline_access" ? n : `https://graph.microsoft.com/${n}`));
 const cliWith = (command, sign_ins) => ({ ...EXECUTION, command, setup: [{ step: "test", args: ["auth", "status", "--json"] }], triggers: [], seed_files: [], extra_envs: ["EXAMPLE_CONFIG_DIR"], sign_ins });
 const IN_TEST = [
   [RELAYNOTES, "Relay Notes", "Team notes, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://mcp.relaynotes.example/mcp", sign_ins: [{ ...HOSTED_MCP.sign_ins[0], scopes: [...HOSTED_MCP.sign_ins[0].scopes, { level: "admin", scopes: [] }] }] }],
-  [REGIONBOOKS, "Region Books", "Books in your region, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://books.example.{region.tld}/mcp", remote_mcp_values: [{ name: "region.tld", chosen: true, values: ["com", "eu", "com.au", "co.in", "co.jp"] }] }],
-  [STAFFDESK, "Staffdesk", "Your company's people, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://{subdomain}.staffdesk.example/mcp", sign_ins: [{ ...HOSTED_MCP.sign_ins[0], tenant_sign_in_hosts: ["login.staffdesk.example", "accounts.identity.example"] }] }],
+  [REGIONBOOKS, "Region Books", "Books in your region, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://books.example.{region.tld}/mcp", remote_mcp_values: [{ name: "region.tld", chosen: true, values: ["com", "eu", "com.au", "co.in", "co.jp"] }], sign_ins: [{ ...HOSTED_MCP.sign_ins[0], sign_in_hosts: ["accounts.example.org", "*.example.net"] }] }],
+  [LOGHOUSE, "Loghouse", "Your own server's logs, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://{host}:{port}/services/mcp", remote_mcp_values: [{ name: "port", chosen: false, values: ["8089"] }], secret_envs: ["LOGHOUSE_MCP_TOKEN"], sign_ins: [] }],
+  [STAFFDESK, "Staffdesk", "Your company's people, for agents.", "mcp", { ...HOSTED_MCP, remote_mcp_url: "https://{subdomain}.staffdesk.example/mcp", sign_ins: [{ ...HOSTED_MCP.sign_ins[0], sign_in_hosts: ["login.staffdesk.example", "accounts.identity.example"] }] }],
   [
     MAILROOM,
     "Mailroom",
@@ -689,8 +692,9 @@ async function signIns(app, tag) {
     await unfold(app, PAGE, `i-${slug}-open`, tag);
     if (execution.remote_mcp_values) {
       await scrollTo(app, `${PAGE} .um-int-tech`);
-      await shot(app, `i-${slug}-address`, `document.querySelector('${PAGE} .um-int-tech').textContent.includes('is one of')`, tag);
+      await shot(app, `i-${slug}-address`, `document.querySelector('${PAGE} .um-int-tech').textContent.includes(${J(execution.remote_mcp_values[0].chosen ? "is one of" : "starts as")})`, tag);
     }
+    if (hosted && !execution.sign_ins.length) continue;
     if (!(await factAt(app, hosted ? "Parameters" : "Addresses"))) missed.push(`i-${slug}-${tag}: no sign-in facts`);
     await scrollTo(app, `${PAGE} .um-int-tech-g[aria-label="Sign-in"]`);
     await shot(app, `i-${slug}-sign-in`, null, tag);

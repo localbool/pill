@@ -1811,7 +1811,7 @@ fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, &'static str, &'stat
         read_only_enforcement,
         require_granted_scope,
         token_audiences,
-        tenant_sign_in_hosts,
+        sign_in_hosts,
     } = sign_in;
     let way = provider.as_deref().map(visible);
     let way = way.as_deref();
@@ -1827,9 +1827,10 @@ fn sign_in_lines(sign_in: &PluginSignIn) -> [(&'static str, &'static str, &'stat
         .flatten()
         .collect();
     addresses.extend(fills(&[authorize_url.as_deref(), token_url.as_deref()]));
-    // A company's own subdomain: where else its sign-in may go.
-    if !tenant_sign_in_hosts.is_empty() {
-        addresses.extend(under([Some("Besides the server's own"), way], vec![words_line(tenant_sign_in_hosts)]));
+    // A hosted server's: where else its sign-in may go. Its Network is not
+    // said, so this is the one place it is read.
+    if !sign_in_hosts.is_empty() {
+        addresses.extend(under([Some("Besides the server's own"), way], vec![words_line(sign_in_hosts)]));
     }
     let unnamed = if *hosted { "whatever the server lists" } else { "server default" };
     let asked = scopes.iter().flat_map(|PluginSignInScopes { level, scopes }| {

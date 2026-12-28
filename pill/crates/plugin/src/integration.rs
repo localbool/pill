@@ -7779,6 +7779,49 @@ impl IntegrationManifest {
         url.map(|_| self.permissions.network.iter().filter(|host| !host.starts_with("*.")).map(|host| host.to_ascii_lowercase()).collect())
     }
 
+    /// The hosts a hosted server's `remote_mcp_oauth` sign-in may use besides
+    /// the server's own, as the owner is shown them: just what the hub holds
+    /// it to. At a company's typed subdomain, [`Self::tenant_sign_in_hosts`];
+    /// at any other address, what `permissions.network` names, a `*.` as it
+    /// is written, less each host the address itself leads to.
+    pub fn sign_in_hosts(&self) -> Vec<String> {
+        self.tenant_sign_in_hosts().unwrap_or_else(|| {
+            let own = self.server_hosts();
+            self.permissions.network.iter().map(|host| host.to_ascii_lowercase()).filter(|host| !own.contains(host)).collect()
+        })
+    }
+
+    /// Every host the manifest's own words put a hosted server at: its
+    /// address's, read once for each option of each `select` it names. Parts
+    /// of one select are one option's, never mixed: a host no choice leads to
+    /// is not the server's.
+    fn server_hosts(&self) -> BTreeSet<String> {
+        let runtime = &self.runtime;
+        let mut hosts = BTreeSet::new();
+        for url in runtime.remote_mcp_url.iter().chain(runtime.remote_mcp_servers.iter().map(|server| &server.url)) {
+            let found = &placeholders(url);
+            let inputs: BTreeSet<&str> = found.iter().map(|(input, _)| input.as_str()).collect();
+            let ways = self.auth.ways();
+            let mut read = vec![url.clone()];
+            for input in inputs {
+                let options: &Vec<&FieldOption> = &ways.iter().flat_map(|way| way.fields).filter(|field| field.name == input && field.field_type == FieldType::Select).flat_map(|field| &field.options).collect();
+                read = read
+                    .iter()
+                    .flat_map(|url| {
+                        options.iter().filter_map(move |option| {
+                            found.iter().filter(|(name, _)| name == input).try_fold(url.clone(), |url, (_, part)| match part {
+                                Some(part) => option.vars.get(part).map(|value| url.replace(&format!("{{{input}.{part}}}"), value)),
+                                None => Some(url.replace(&format!("{{{input}}}"), &option.value)),
+                            })
+                        })
+                    })
+                    .collect();
+            }
+            hosts.extend(read.iter().map(|url| url_host(url)));
+        }
+        hosts
+    }
+
     /// Whether the hosted server is the member's own
     /// ([`RemoteMcpApiKeySpec::allow_custom_host`]): a `remote_mcp`
     /// integration one of whose ways in says so. The check holds every way

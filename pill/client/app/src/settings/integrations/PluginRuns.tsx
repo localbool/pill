@@ -364,8 +364,8 @@ function signInFacts(signIns: readonly PluginSignIn[]): Fact[] {
       s.setup_values.filter((f) => urls.some((u) => u?.includes(`{${f.name}}`))),
       way(s),
     );
-  // A company's own subdomain: where else its sign-in may go.
-  const elsewhere = (s: PluginSignIn): Line[] => (s.tenant_sign_in_hosts?.length ? [...named("Besides the server's own", way(s)), listed(s.tenant_sign_in_hosts)] : []);
+  // A hosted server's: where else its sign-in may go. Its Network is not said, so this is the one place it is read.
+  const elsewhere = (s: PluginSignIn): Line[] => (s.sign_in_hosts?.length ? [...named("Besides the server's own", way(s)), listed(s.sign_in_hosts)] : []);
   const at = (s: PluginSignIn, k: string, url: string | undefined): Line[] => (url ? [...named(k, way(s)), slashed(url)] : []);
   put(
     "Addresses",
