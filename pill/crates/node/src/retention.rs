@@ -4010,8 +4010,9 @@ pub fn remove_thread(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow
 /// Remove the pictures the engine stored for `thread`'s chats: its own, each
 /// of its slots' (a draining slot, NH-3, runs in one of its own) and those
 /// it has left since ([`Store::chats_of_thread`]). Under [`gate`] (its
-/// caller's), before the thread's rows go. See [`take_images`].
-fn purge_thread_images(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow>, check_busy: bool, swept: &mut Swept) {
+/// caller's), before the thread's rows go. `busy` and the rest: see
+/// [`take_images`].
+fn purge_thread_images(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow>, busy: BusyChat, swept: &mut Swept) {
     let store = host.store();
     let mut chats: BTreeSet<String> = row.map(|row| row.chat.clone()).into_iter().collect();
     match store.harness_sessions(thread) {
@@ -4035,27 +4036,50 @@ fn purge_thread_images(host: &impl Host, thread: &ThreadId, row: Option<&ThreadR
         }
     }
     let wanted = chats.into_iter().filter(|chat| !chat.is_empty()).map(|chat| (thread.clone(), chat)).collect();
-    take_images(host, wanted, check_busy, swept);
+    take_images(host, wanted, busy, swept);
+}
+
+/// What [`take_images`] does with the pictures of a chat still at work. They
+/// are owed either way: it may store more.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BusyChat {
+    /// Leaves them all until it is done: its thread goes on.
+    Leave,
+    /// Takes those there are now: its thread is removed, and its processes
+    /// were to have ended before.
+    Take,
 }
 
 /// Remove the pictures of each chat of `wanted`, for the thread beside it,
 /// with one look through the engine's folder. Never those of a chat another
-/// thread here runs or ran in. One that cannot be told apart from that, whose
-/// pictures could not all be removed, or (with `check_busy`) that is still at
-/// work is noted as owed, for [`retry_owed_images`]. Under [`gate`].
-fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String)>, check_busy: bool, swept: &mut Swept) {
+/// thread here runs or ran in: at work or not, `thread` owes nothing of it
+/// any more, and they go with the other's. One that cannot be told apart from
+/// that, whose pictures could not all be removed, or that is still at work
+/// (`busy`) is noted as owed, for [`retry_owed_images`]. Under [`gate`].
+fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String)>, busy: BusyChat, swept: &mut Swept) {
     let store = host.store();
     let mut free: BTreeMap<String, Vec<ThreadId>> = BTreeMap::new();
+    let mut at_work: BTreeSet<String> = BTreeSet::new();
+    let mut shared: Vec<(ThreadId, String)> = Vec::new();
     let mut owed: Vec<(ThreadId, String)> = Vec::new();
     for (thread, chat) in wanted {
-        if check_busy && host.busy(&chat) {
-            tracing::info!(%thread, %chat, "a thread's chat is at work: its pictures go once it is not");
-            owed.push((thread, chat));
-            continue;
-        }
         match store.other_thread_uses_chat(&thread, &chat) {
-            Ok(false) => free.entry(chat).or_default().push(thread),
-            Ok(true) => tracing::info!(%thread, %chat, "another thread runs in a thread's chat: its pictures are left"),
+            Ok(false) => {
+                // Asked before they are taken: one done by then stores no more.
+                if host.busy(&chat) {
+                    tracing::info!(%thread, %chat, "a thread's chat is at work: its pictures go once it is not");
+                    if busy == BusyChat::Leave {
+                        owed.push((thread, chat));
+                        continue;
+                    }
+                    at_work.insert(chat.clone());
+                }
+                free.entry(chat).or_default().push(thread);
+            }
+            Ok(true) => {
+                tracing::info!(%thread, %chat, "another thread runs in a thread's chat: its pictures are left");
+                shared.push((thread, chat));
+            }
             Err(err) => {
                 tracing::warn!(%thread, %chat, error = %err, "whether another thread runs in a chat could not be read: its pictures are left for now");
                 swept.errors += 1;
@@ -4070,12 +4094,21 @@ fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String)>, check_busy: bo
         swept.bytes += went.bytes;
         swept.errors += went.errors;
         for thread in threads {
-            if went.errors > 0 {
+            if went.errors > 0 || at_work.contains(&chat) {
                 owed.push((thread, chat.clone()));
             } else if let Err(err) = store.images_purged(&thread, &chat) {
                 tracing::warn!(%thread, %chat, error = %err, "a chat's pictures are gone, which could not be noted");
                 swept.errors += 1;
             }
+        }
+    }
+    // Only once all were looked at: a thread that owes a chat's pictures has
+    // no claim to them, but has one again as soon as it owes them no longer,
+    // which would keep them from another thread that owes them too.
+    for (thread, chat) in &shared {
+        if let Err(err) = store.images_purged(thread, chat) {
+            tracing::warn!(%thread, %chat, error = %err, "that a shared chat's pictures are not a thread's to take could not be noted");
+            swept.errors += 1;
         }
     }
     for (thread, chat) in &owed {
@@ -4089,8 +4122,9 @@ fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String)>, check_busy: bo
 
 /// Try again at the pictures a purge or a removal could not take
 /// ([`Store::images_owed`]): `thread`'s, or every thread's. Those of a chat
-/// at work, or that fail again, stay owed; so do those of a chat another
-/// thread runs in, untouched. Takes the [`gate`], only when any are owed.
+/// at work, or that fail again, stay owed; those of a chat another thread
+/// runs in are left to it, owed no longer. Takes the [`gate`], only when any
+/// are owed.
 pub fn retry_owed_images(host: &impl Host, thread: Option<&ThreadId>, swept: &mut Swept) {
     let owed = || host.store().images_owed(thread);
     let looked = match owed() {
@@ -4098,7 +4132,7 @@ pub fn retry_owed_images(host: &impl Host, thread: Option<&ThreadId>, swept: &mu
         Ok(_) => {
             let _gate = gate();
             // Again under it: a purge may have taken them meanwhile.
-            owed().map(|owed| take_images(host, owed, true, swept))
+            owed().map(|owed| take_images(host, owed, BusyChat::Leave, swept))
         }
         Err(err) => Err(err),
     };
@@ -4121,7 +4155,7 @@ pub fn retry_owed_images_on(node: &Arc<Node>, thread: Option<&ThreadId>) -> Swep
 
 /// The chats still owed their pictures' removal, for a log line: none said
 /// when there are none.
-fn owed_if_any(swept: &Swept) -> Option<usize> {
+pub(crate) fn owed_if_any(swept: &Swept) -> Option<usize> {
     (swept.images_owed > 0).then_some(swept.images_owed)
 }
 
@@ -4223,8 +4257,9 @@ fn finish_removal(host: &impl Host, thread: &ThreadId, row: Option<&ThreadRow>, 
     }
     {
         // Whose chats they are is looked at, and they are taken, in one hold.
+        // One still at work (its stop failed) is owed what it stores yet.
         let _gate = gate();
-        purge_thread_images(host, thread, row, false, &mut swept);
+        purge_thread_images(host, thread, row, BusyChat::Take, &mut swept);
     }
     remove_packs(host.data(), thread, &mut swept);
     if tree_gone && let Some(threads) = real_dir(host.data(), THREADS_DIR) {
@@ -4490,7 +4525,7 @@ fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept
         }
     }
     host.purge_chat_doc(&row.chat);
-    purge_thread_images(host, thread, Some(row), true, &mut swept);
+    purge_thread_images(host, thread, Some(row), BusyChat::Leave, &mut swept);
     purge_harness_logs(host.data(), Config::from_env().active_grace, SystemTime::now(), &mut swept, &process_running);
     let pieces = store.forget_retained(thread).unwrap_or_else(|err| {
         tracing::warn!(%thread, error = %err, "the pieces kept to send again could not be let go of for a retention purge");

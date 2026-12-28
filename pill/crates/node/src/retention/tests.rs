@@ -1920,6 +1920,55 @@ fn a_chat_another_thread_runs_in_keeps_its_pictures() {
     assert!(!fake.has_pictures(&other.chat) && !fake.has_pictures(&slotted));
 }
 
+/// A chat another thread is at work in is that thread's: one purged beside it
+/// owes nothing of it, and one that owed it before (it was its alone then)
+/// owes it no longer once tried again. They go as the last of them does.
+#[test]
+fn a_chat_another_thread_is_at_work_in_is_not_owed() {
+    let mut fake = Fake::new("shared-at-work");
+    let mut ids = IdGen::new();
+    let (row, other) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    let chat = uuid::Uuid::new_v4().to_string();
+    slot(&fake, &row.thread, "a", &chat, "draining");
+    fake.pictures(&chat, 1, 1);
+    fake.busy.insert(chat.clone());
+    assert_eq!(taken(&fake, &row).images_owed, 1, "its alone, and at work");
+    assert_eq!(fake.store.images_owed(None).unwrap(), [(row.thread.clone(), chat.clone())]);
+
+    slot(&fake, &other.thread, "a", &chat, "foreground");
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!(swept, Swept::default());
+    assert!(fake.store.images_owed(None).unwrap().is_empty(), "the other thread's now");
+    let swept = taken(&fake, &row);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (0, 0, 0), "purged again with the other at work in it");
+    assert!(fake.store.images_owed(None).unwrap().is_empty() && fake.has_pictures(&chat));
+
+    let swept = remove_thread(&fake, &row.thread, Some(&row), true);
+    assert_eq!((swept.images, swept.images_owed), (0, 0));
+    assert!(fake.store.images_owed(None).unwrap().is_empty() && fake.has_pictures(&chat));
+    fake.busy.clear();
+    assert_eq!(remove_thread(&fake, &other.thread, Some(&other), true).images, 1);
+    assert!(!fake.has_pictures(&chat));
+}
+
+/// Two threads owe a chat one of them still runs in: the other's debt, let go
+/// in the same look, does not keep the pictures from going.
+#[test]
+fn a_debt_let_go_does_not_hold_anothers_back() {
+    let fake = Fake::new("owed-by-both");
+    let mut ids = IdGen::new();
+    let (a, b) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    fake.pictures(&b.chat, 1, 1);
+    for thread in [&a.thread, &b.thread] {
+        fake.store.owe_images(thread, &b.chat).unwrap();
+    }
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (1, 0, 0));
+    assert!(fake.store.images_owed(None).unwrap().is_empty());
+}
+
 /// Whether another thread runs in a chat cannot be read: its pictures stay,
 /// and the purge says it failed at them.
 #[test]
@@ -1934,7 +1983,7 @@ fn pictures_stay_when_whose_chat_it_is_cannot_be_read() {
     let mut swept = Swept::default();
     {
         let _gate = gate();
-        purge_thread_images(&fake, &row.thread, Some(&row), true, &mut swept);
+        purge_thread_images(&fake, &row.thread, Some(&row), BusyChat::Leave, &mut swept);
     }
     assert_eq!((swept.images, swept.errors, swept.images_owed), (0, 2, 1), "neither its slots nor its chat's other threads");
     assert!(fake.image_calls().is_empty() && fake.has_pictures(&row.chat));
@@ -2077,9 +2126,9 @@ fn a_held_purge_leaves_pictures_and_a_rotation_takes_them() {
     assert!(!fake.has_pictures(&row.chat) && !fake.has_pictures(&idle));
 }
 
-/// A removed thread's pictures go with it, its slots' with no row too, and
-/// a slot's process still named busy holds none back: its processes ended
-/// before.
+/// A removed thread's pictures go with it, its slots' with no row too. A
+/// slot's process still at work (its stop failed) holds none back, and what
+/// it stores yet is owed past the removal until it is done.
 #[test]
 fn a_removed_threads_pictures_go_with_it() {
     let mut fake = Fake::new("remove-pictures");
@@ -2091,13 +2140,88 @@ fn a_removed_threads_pictures_go_with_it() {
     fake.pictures(&row.chat, 2, 7);
     fake.pictures(&drained, 1, 3);
     let swept = remove_thread(&fake, &row.thread, Some(&row), true);
-    assert_eq!((swept.images, swept.bytes, swept.errors), (3, 10, 0));
+    assert_eq!((swept.images, swept.bytes, swept.errors, swept.images_owed), (3, 10, 0, 1));
+    assert_eq!(fake.store.images_owed(None).unwrap(), [(row.thread.clone(), drained.clone())], "at work still, its own chat done");
+    fake.pictures(&drained, 1, 5);
+    let swept = sweep(&fake, &config(), SystemTime::now());
+    assert_eq!((swept.images, swept.images_owed), (0, 1));
+    fake.busy.clear();
+    let swept = sweep(&fake, &config(), SystemTime::now());
+    assert_eq!((swept.images, swept.bytes, swept.images_owed), (1, 5, 0), "stored since the removal, gone with its end");
+    assert!(fake.store.images_owed(None).unwrap().is_empty() && fake.store.chats_of_thread(&row.thread).unwrap().is_empty());
     assert_eq!(remove_thread(&fake, &row.thread, Some(&row), true), Swept::default(), "again: nothing left");
 
     let rowless: ThreadId = ids.id(1);
     slot(&fake, &rowless, "drain-1", &drained, "idle");
     fake.pictures(&drained, 1, 3);
     assert_eq!(remove_thread(&fake, &rowless, None, true).images, 1);
+}
+
+/// A node of its own at `data`, with no hub to dial.
+async fn node_at(data: &Path) -> Arc<Node> {
+    let config = crate::node::Config {
+        data: data.to_path_buf(),
+        hub: "ws://127.0.0.1:9".into(),
+        key: "a-key".into(),
+        node: None,
+        engine_port: Some(0),
+        engine_feed: "http://127.0.0.1:9".into(),
+        heartbeat_ms: 15_000,
+        key_file: None,
+        stop_grace: Duration::from_secs(1),
+        run_taken: Duration::from_secs(5),
+        join: None,
+    };
+    let store = Store::open(&data.join("node.sqlite3")).unwrap();
+    let shared = Arc::new(crate::node::Shared::open(config, store, pill_proto::wire::Settings::default()).unwrap());
+    let options = crate::engine::Options { data_dir: data.join("engine"), port: Some(0), feed: "http://127.0.0.1:9".into(), forget: Vec::new() };
+    let engine = crate::engine::Engine::start(options, shared.clone(), shared.clone()).await.unwrap();
+    Arc::new(Node::new(shared, engine, crate::sessions::Sessions::open(data).unwrap()))
+}
+
+/// Pictures a session's rotation, or a thread's removal, could not take are
+/// tried again by a watcher it starts; none is started when all went.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rotation_and_a_removal_that_leave_pictures_start_a_watcher() {
+    use pill_proto::wire::{ArchiveThread, HubFrame};
+    let fake = Fake::new("watched-pictures");
+    let data = fake.data.join("node");
+    std::fs::create_dir_all(&data).unwrap();
+    let node = node_at(&data).await;
+    let mut ids = IdGen::new();
+    let mut thread = || {
+        let row = fake.thread(&mut ids, "mock");
+        node.store().add_thread(&row).unwrap();
+        row
+    };
+    let (rotated, removed, rotated_whole, removed_whole) = (thread(), thread(), thread(), thread());
+    let watched = |row: &ThreadRow| images_deferred().contains_key(&row.thread);
+    let rotate = |row: &ThreadRow| {
+        defer_entry(&row.thread).expect("a purge is deferred");
+        assert_eq!(purge_before_rotation_on(&node, row), Some(RotationPurge::Done { journal_owed: false }));
+    };
+    let remove = async |row: &ThreadRow| {
+        let frame = HubFrame::ArchiveThread(ArchiveThread { id: format!("remove-{}", row.thread), thread: row.thread.clone(), remove: true });
+        let raw = serde_json::to_string(&frame).unwrap();
+        crate::drive::apply(&node, frame, raw).await;
+        assert!(node.store().thread(&row.thread).unwrap().is_none(), "removed");
+    };
+
+    rotate(&rotated_whole);
+    remove(&removed_whole).await;
+    assert!(!watched(&rotated_whole) && !watched(&removed_whole), "nothing owed: nothing to watch");
+
+    // The engine's folder of pictures is no folder: none can be looked for.
+    let uploads = node.engine.journals_dir().parent().unwrap().join("uploads");
+    let _ = std::fs::remove_dir_all(&uploads);
+    std::fs::write(&uploads, "no folder").unwrap();
+    rotate(&rotated);
+    remove(&removed).await;
+    let owed = node.store().images_owed(None).unwrap();
+    for row in [&rotated, &removed] {
+        assert!(owed.contains(&(row.thread.clone(), row.chat.clone())), "{owed:?}");
+        assert!(watched(row));
+    }
 }
 
 /// A deferred purge's tries that failed wait longer each time, up to five

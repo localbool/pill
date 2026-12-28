@@ -5232,6 +5232,7 @@ async fn archive(node: &Arc<Node>, order: ArchiveThread) -> anyhow::Result<()> {
             sessions = swept.sessions,
             thread_dirs = swept.thread_dirs,
             images = swept.images,
+            images_owed = crate::retention::owed_if_any(&swept),
             bytes = swept.bytes,
             errors = swept.errors,
             "a thread is removed: what it left on disk was taken"

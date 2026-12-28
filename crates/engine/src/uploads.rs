@@ -1557,19 +1557,22 @@ fn open_generated_file(
 #[cfg(windows)]
 const FILE_SHARE_READ: u32 = 1;
 #[cfg(windows)]
+const FILE_SHARE_WRITE: u32 = 2;
+#[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x00200000;
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// A directory held open, so that nothing removes, renames or replaces it
-/// meanwhile: never a link or other reparse point.
+/// meanwhile: never a link or other reparse point. Writing is shared, as a
+/// file renamed into it needs (a picture being stored, say); deleting is not.
 #[cfg(windows)]
 fn pin_directory(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
     let file = std::fs::OpenOptions::new()
         .read(true)
-        .share_mode(FILE_SHARE_READ)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)?;
     let metadata = file.metadata()?;
@@ -2109,6 +2112,25 @@ mod generated_image_tests {
             assert_eq!(std::fs::read_dir(store.path()).unwrap().count(), 0);
         }
     }
+    /// Another chat's picture is stored while a purge holds the folder: the
+    /// rename into it goes through, and the folder still stays in its place.
+    #[cfg(windows)]
+    #[test]
+    fn a_pinned_folder_takes_files_and_stays_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("uploads");
+        std::fs::create_dir(&dir).unwrap();
+        let uploads = Uploads::from_root(&dir);
+        let pinned = pin_directory(&dir).unwrap();
+        let stored = uploads.store_shown_image("an-id", "1.png", PNG).unwrap();
+        assert_eq!(std::fs::read(&stored.path).unwrap(), PNG);
+        assert!(std::fs::rename(&dir, root.path().join("moved")).is_err());
+        std::fs::remove_file(&stored.path).unwrap();
+        assert!(std::fs::remove_dir(&dir).is_err());
+        drop(pinned);
+        std::fs::rename(&dir, root.path().join("moved")).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn generated_image_copy_locks_source_and_parent_against_mutation() {
