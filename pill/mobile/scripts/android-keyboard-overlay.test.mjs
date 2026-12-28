@@ -13,14 +13,14 @@
 //   - `@capacitor/android` stays pinned to the release whose SystemBars this relies on, and nothing in the Capacitor
 //     config turns its insets handling off or asks for `Keyboard.resizeOnFullScreen`.
 //
-// Kotlin is read with comments and string text blanked out (`swiftCode` covers both), so a commented-out line never
+// Kotlin is read with comments and string text blanked out (`kotlinCode`), so a commented-out line never
 // passes.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { swiftCode } from "./swift-source.mjs";
+import { kotlinCode } from "./kotlin-source.mjs";
 
 const MOBILE = resolve(import.meta.dirname, "..");
 const read = (rel) => readFileSync(join(MOBILE, rel), "utf8");
@@ -62,7 +62,7 @@ test("the manifest: MainActivity's keyboard overlays the web view (adjustNothing
 });
 
 test("MainActivity: adjustResize kept before Android 11, set before super.onCreate (SystemBars reads it there)", () => {
-  const c = swiftCode(read(`${KOTLIN}/MainActivity.kt`));
+  const c = kotlinCode(read(`${KOTLIN}/MainActivity.kt`));
   // Expression bodies: read from the `=` on.
   const overlaysLine = /\binternal\s+fun\s+keyboardOverlaysWebView\s*\(\s*sdk\s*:\s*Int\s*\)\s*:\s*Boolean\s*=\s*([^\n]+)/.exec(c);
   assert.ok(overlaysLine, "keyboardOverlaysWebView(sdk)");
@@ -80,7 +80,7 @@ test("MainActivity: adjustResize kept before Android 11, set before super.onCrea
 });
 
 test("the plugin follows WindowInsetsAnimationCompat through the latch, telling the length at onStart and 0 at onEnd", () => {
-  const c = swiftCode(read(`${KOTLIN}/PillNativePlugin.kt`));
+  const c = kotlinCode(read(`${KOTLIN}/PillNativePlugin.kt`));
   const watch = bodyAfter(c, /\bprivate\s+fun\s+watchKeyboard\s*\(\s*\)/);
   assert.ok(watch, "watchKeyboard()");
   assert.match(watch, /\bViewCompat\s*\.\s*setWindowInsetsAnimationCallback\s*\(/);
@@ -98,7 +98,7 @@ test("the plugin follows WindowInsetsAnimationCompat through the latch, telling 
 });
 
 test("ImeAnimationLatch: one fallback runnable, taken off at prepare, start and end", () => {
-  const c = swiftCode(read(`${KOTLIN}/PillNativePlugin.kt`));
+  const c = kotlinCode(read(`${KOTLIN}/PillNativePlugin.kt`));
   // The constructor's parameters hold no brace: the first one after it opens the class body.
   const latch = bodyAfter(c, /\binternal\s+class\s+ImeAnimationLatch\s*\(/);
   assert.ok(latch, "internal class ImeAnimationLatch");
@@ -114,7 +114,7 @@ test("ImeAnimationLatch: one fallback runnable, taken off at prepare, start and 
 });
 
 test("the JVM tests cover every step of the latch and the release split", () => {
-  const t = swiftCode(read("android/app/src/test/kotlin/dev/pill/app/AppearanceAndKeyboardTest.kt"));
+  const t = kotlinCode(read("android/app/src/test/kotlin/dev/pill/app/AppearanceAndKeyboardTest.kt"));
   for (const name of [
     "aShowStartsWithItsLengthAndSettlesAtItsEnd",
     "aHideRightAfterAShowKeepsItsOwnLength",

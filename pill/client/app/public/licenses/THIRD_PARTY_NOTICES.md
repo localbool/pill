@@ -1460,7 +1460,7 @@ and Kotlin's Parcelize and Android extensions runtimes.
 
 All are Copyright JetBrains s.r.o. and contributors and licensed under the Apache
 License, Version 2.0 (`licenses/LICENSE-Apache-2.0.txt` in the app). The published
-libraries carry no `NOTICE` file; those in the repositories of three of them read,
+libraries carry no `NOTICE` file; those in the repositories of four of them read,
 for kotlinx.coroutines at the tag `1.11.0`:
 
 ~~~~text
@@ -1487,7 +1487,7 @@ for Kotlin at the tag `v2.2.21`:
    Copyright 2010-2024 JetBrains s.r.o and respective authors and developers
 ~~~~
 
-and for kotlinx.serialization at the tag `v1.7.3`:
+for kotlinx.serialization at the tag `v1.7.3`:
 
 ~~~~text
    =========================================================================
@@ -1498,6 +1498,19 @@ and for kotlinx.serialization at the tag `v1.7.3`:
 
    kotlinx.serialization library.
    Copyright 2017-2019 JetBrains s.r.o and respective authors and developers
+~~~~
+
+and for atomicfu at the tag `0.28.0`:
+
+~~~~text
+   =========================================================================
+   ==  NOTICE file corresponding to the section 4 d of                    ==
+   ==  the Apache License, Version 2.0,                                   ==
+   ==  in this case for the kotlix.atomicfu library.                      ==
+   =========================================================================
+
+   kotlinx.atoimcfu library.
+   Copyright 2017 JetBrains s.r.o and respective authors and developers
 ~~~~
 
 ## OkHttp in the pill.dev Android app

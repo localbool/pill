@@ -354,7 +354,10 @@ export function setAppearanceProblems(src) {
   const problems = [];
   const guarded = /\bif\s*\(\s*act\s*!=\s*null\s*&&\s*!\s*act\s*\.\s*isDestroyed\s*&&\s*!\s*act\s*\.\s*isFinishing\s*\)\s*\{\s*paintChrome\s*\(\s*act\s*,[^{}]*\}/;
   if (!guarded.test(posted) || /\bpaintChrome\b/.test(body.replace(guarded, ""))) problems.push("setAppearance paints an activity that is going away");
-  if (/\breturn\b/.test(posted) || !/^\s*call\s*\.\s*resolve\s*\(/m.test(posted.replace(guarded, ""))) problems.push("setAppearance does not always resolve");
+  // What runs whichever way the guard goes: without what any parentheses or braces hold.
+  let always = posted.replace(guarded, ";");
+  for (const [held, left] of [[/\([^()]*\)/g, ""], [/\{[^{}]*\}/g, ";"]]) while (always.search(held) !== -1) always = always.replace(held, left);
+  if (/\breturn\b/.test(posted) || !/(?:^|[\n;])\s*(?<!\b(?:else|if)\s*)call\s*\.\s*resolve\b/.test(always)) problems.push("setAppearance does not always resolve");
   return problems;
 }
 
@@ -368,6 +371,20 @@ test("setAppearance paints no activity that is going away, and resolves all the 
   };
   for (const line of ["if (act != null) {", "if (act != null && !act.isDestroyed) {", "if (act != null && !act.isFinishing) {", "if (act != null) { // && !act.isDestroyed && !act.isFinishing"]) assert.deepEqual(as(line), ["setAppearance paints an activity that is going away"], line);
   assert.deepEqual(as(`if (act == null || act.isDestroyed) return@executeOnMainThread\n            ${guard}`), ["setAppearance does not always resolve"]);
+  // Only when it did not paint, only when it did, or only on some other condition.
+  const end = "\n            }\n            call.resolve(JSObject())\n";
+  const at = src.indexOf(end, src.indexOf(guard));
+  assert.equal(at, src.indexOf("\n            }\n", src.indexOf(guard)), "the resolve comes right after the guard");
+  for (const tail of [
+    "\n            } else {\n                call.resolve(JSObject())\n            }\n",
+    "\n            } else call.resolve(JSObject())\n",
+    "\n            } else\n                call.resolve(JSObject())\n",
+    "\n                call.resolve(JSObject())\n            }\n",
+    "\n            }\n            if (act == null)\n                call.resolve(JSObject())\n",
+    "\n            }\n            if (act == null) {\n                call.resolve(JSObject())\n            }\n",
+  ]) assert.deepEqual(setAppearanceProblems(src.slice(0, at) + tail + src.slice(at + end.length)), ["setAppearance does not always resolve"], tail);
+  // An `else` of its own takes nothing from a resolve after it.
+  assert.deepEqual(setAppearanceProblems(src.replace(guard + src.slice(src.indexOf(guard) + guard.length, at) + end, (whole) => whole.replace(end, `\n            } else {\n                skipped()\n            }${end.slice(end.indexOf("}") + 1)}`))), []);
 });
 
 test("iOS asks for no speech recognition and dictates through the microphone only", () => {

@@ -12,13 +12,14 @@
 //     keeps it, and it applies the orientation lock.
 //   - `pill://intent/*` and `pill://share` are never notification links, on any side.
 //
-// Swift and Kotlin are read with comments and string text blanked out (`swiftCode`) where code is checked, so a
-// commented-out line never passes; constants are read from the raw source.
+// Swift (`swiftCode`) and Kotlin (`kotlinCode`) are read with comments and string text blanked out where code is
+// checked, so a commented-out line never passes; constants are read from the raw source.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { kotlinCode } from "./kotlin-source.mjs";
 import { swiftCode } from "./swift-source.mjs";
 import { ICONS, MARKS, glyphs, plan } from "./gen-share-assets.mjs";
 
@@ -46,7 +47,7 @@ function swiftUnder(rel) {
 test("the web calls each share and Shortcut method the apps register, under the same names", () => {
   const native = readApp("platform/native.ts");
   const swift = swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift"));
-  const kotlin = swiftCode(read(`${KOTLIN}/PillNativePlugin.kt`));
+  const kotlin = kotlinCode(read(`${KOTLIN}/PillNativePlugin.kt`));
   const readme = read("README.md");
   for (const m of METHODS) {
     match(native, new RegExp(`"${m}"`), `native.ts calls ${m}`);
@@ -188,7 +189,7 @@ test("Android: ShareTargetActivity alone takes shares, is kept by R8 and applies
   for (const mime of ["text/plain", "image/*", "application/pdf", "audio/*"]) match(share, new RegExp(`android:mimeType="${mime.replace("*", "\\*").replace("/", "\\/")}"`), mime);
   const rules = read("android/app/proguard-rules.pro").split("\n").filter((l) => !l.trim().startsWith("#")).join("\n");
   match(rules, /-keep[^\n]*\bdev\.pill\.app\.share\.ShareTargetActivity\b/);
-  const code = swiftCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
+  const code = kotlinCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
   match(code, /\boverride\s+fun\s+onCreate\s*\([^)]*\)\s*\{[\s\S]*?\bapplyOrientationLock\s*\(\s*\)/);
   // After super, on fresh resources; skipped on Android 8.0 alone, which refuses an orientation from a translucent window.
   match(code, /\boverride\s+fun\s+onConfigurationChanged\s*\(\s*\w+\s*:\s*Configuration\s*\)\s*\{\s*super\s*\.\s*onConfigurationChanged\s*\([^)]*\)\s*(if\s*\(\s*Build\s*\.\s*VERSION\s*\.\s*SDK_INT\s*!=\s*Build\s*\.\s*VERSION_CODES\s*\.\s*O\s*\)\s*)?applyOrientationLock\s*\(\s*\)/);
@@ -232,7 +233,7 @@ test("Android: getPendingIntent takes the widget's Dictate handoff (share.intent
   const vault = read(`${KOTLIN}/KeystoreVault.kt`);
   match(vault, /const val SHARE_INTENT = "share\.intent"/);
   match(vault, /NATIVE_PREFIXES = listOf\("push\.", "qa\.", "share\."\)/);
-  const plugin = swiftCode(read(`${KOTLIN}/PillNativePlugin.kt`));
+  const plugin = kotlinCode(read(`${KOTLIN}/PillNativePlugin.kt`));
   match(plugin, /@PluginMethod\s+fun\s+getPendingIntent\s*\(\s*call\s*:\s*PluginCall\s*\)\s*\{[\s\S]{0,200}IntentHandoff\.take\(vault\)/);
   const raw = read(`${KOTLIN}/PillNativePlugin.kt`);
   match(raw, /if \(key == HUB_TOKEN_KEY\) \{[\s\S]{0,400}vault\.delete\(KeystoreVault\.SHARE_INTENT\)/, "signed out");
@@ -274,7 +275,7 @@ test("the share sheet's visual preview exists only in debug builds, and the page
   match(project, /Release:\s*\n\s*SWIFT_ACTIVE_COMPILATION_CONDITIONS: ""/, "the app's Release defines no DEBUG");
   // Android: every reference behind `BuildConfig.DEBUG`.
   for (const f of ["MainActivity.kt", "share/ShareTargetActivity.kt"]) {
-    const code = swiftCode(read(`${KOTLIN}/${f}`));
+    const code = kotlinCode(read(`${KOTLIN}/${f}`));
     for (const m of code.matchAll(/\b(openDebugSharePreview|openDebugPreview|debugSharePreviewTheme|debugPreviewTheme)\s*\(/g)) {
       const before = code.slice(Math.max(0, m.index - 140), m.index);
       const isDecl = /\bfun\s+$/.test(before);
@@ -367,7 +368,7 @@ test("round 2: no SF Symbols, Material icons, borders, mid-dots, capitals for ki
   const sources = [...SHEET_SWIFT, ...SHEET_KOTLIN, "ios/PillCore/Sources/PillCore/ShareInbox.swift"].map((f) => [f, read(f)]);
   sources.push(["SceneDelegate.swift (preview)", previewSwift()]);
   for (const [f, src] of sources) {
-    const code = swiftCode(src);
+    const code = f.endsWith(".kt") ? kotlinCode(src) : swiftCode(src);
     noMatch(code, /systemName\s*:|Image\(systemName/, `${f}: an SF Symbol`);
     noMatch(src, /android\.R\.drawable|R\.drawable\.ic_|Icons\.(Filled|Outlined|Rounded)|material-icons/, `${f}: a Material icon`);
     noMatch(code, /\.stroke\(|\.strokeBorder\(|\.border\(|setStroke\(/, `${f}: a border`);
@@ -454,9 +455,9 @@ test("round 2 (#43189): at most three rows, then All projects; recents are nativ
   match(read("ios/PillCore/Sources/PillCore/AppGroupKeychain.swift"), /public static let shareRecents = "share\.recents"/);
   match(read(`${KOTLIN}/KeystoreVault.kt`), /const val SHARE_RECENTS = "share\.recents"/);
   match(swiftCode(read("ios/PillShareExtension/ShareViewController.swift")), /try\? ShareRecents\.record\(destination, in: AppGroupKeychain\.shared\)/);
-  match(swiftCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`)), /if \(chosen is SharePayloadStore\.Destination\.Project\) \{\s*runCatching \{ vault\.set\(KeystoreVault\.SHARE_RECENTS/);
+  match(kotlinCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`)), /if \(chosen is SharePayloadStore\.Destination\.Project\) \{\s*runCatching \{ vault\.set\(KeystoreVault\.SHARE_RECENTS/);
   match(swiftCode(read("ios/PillNativePlugin/PillNativePlugin.swift")), /ShareTargets\.clear\(from: store\)\s*try\? ShareRecents\.clear\(from: store\)/, "iOS sign-out");
-  const plugin = swiftCode(read(`${KOTLIN}/PillNativePlugin.kt`));
+  const plugin = kotlinCode(read(`${KOTLIN}/PillNativePlugin.kt`));
   assert.equal((plugin.match(/vault\.delete\(KeystoreVault\.SHARE_RECENTS\)/g) ?? []).length, 2, "Android: both sign-out paths");
   noMatch(readApp("platform/native.ts") + readApp("shell/BridgeRuntime.tsx"), /share\.recents|recents/i, "the web never touches recents");
   // The glyph lists and drawings it needs.
@@ -488,7 +489,7 @@ test("round 2 (#43189): the All projects cell and the list, with the same words 
   match(sheet, /LazyVStack\(spacing: 0\)/);
   noMatch(sheet, /ViewThatFits/);
   // Android: a third state, Back and the scrim return to the sheet, actionSearch.
-  const code = swiftCode(android);
+  const code = kotlinCode(android);
   match(code, /object AllProjects : Shown\(\)/);
   match(code, /handleOnBackPressed\(\) = if \(shown == Shown\.AllProjects\) closeList\(\) else cancel\(\)/);
   match(code, /setOnClickListener \{ if \(shown == Shown\.AllProjects\) closeList\(\) else cancel\(\) \}/);
@@ -523,7 +524,7 @@ test("round 2 rev 4: the iPhone sheet takes the whole screen and draws Pill's sc
 });
 
 test("round 2: Android's bars, scrim and sheet as the spec draws them", () => {
-  const code = swiftCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
+  const code = kotlinCode(read(`${KOTLIN}/share/ShareTargetActivity.kt`));
   const raw = read(`${KOTLIN}/share/ShareTargetActivity.kt`);
   match(raw, /0x99000000/, "Dark scrim, black 60%");
   match(raw, /0x66000000/, "Light scrim, black 40%");
