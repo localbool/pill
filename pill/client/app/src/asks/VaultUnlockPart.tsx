@@ -26,6 +26,7 @@ import { AskItem } from "../settings/vaultItem";
 import { unlockForAsk, vaultLockOn } from "../settings/vaultLock";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import { onPark, useParked } from "../thread/parked";
+import { answering } from "./askRow";
 import { expectRev } from "./expect";
 import { release } from "./held";
 import { Facts, answerOnce } from "./PreflightApprovalPart";
@@ -103,7 +104,8 @@ export function VaultAnswer(props: VaultAnswerProps): JSX.Element {
       if (no) say(no, "acts");
       return;
     }
-    const did = await unlockForAsk(ask, part, typed ?? { deny: true }, expectRev(ask, part));
+    // As `ask.answer` goes: a screen showing the hub's record, the copy never having held the ask, reads it again.
+    const did = await answering([ask], { answer: unlockForAsk(ask, part, typed ?? { deny: true }, expectRev(ask, part)) }).answer;
     if (did.ok) release(ask, part);
     if (gone) return;
     setBusy("");

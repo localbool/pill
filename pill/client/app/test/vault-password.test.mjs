@@ -932,7 +932,7 @@ test("no password, recovery key or token is stored, logged or put in a signal as
   // Emptied as the press is taken, before anything is awaited.
   for (const [f, wipe, sent] of [
     ["settings/VaultLockParts.tsx", "proof?.wipe();", "await unlockVault("],
-    ["asks/VaultUnlockPart.tsx", "proof?.wipe();\n    setWhy", "await unlockForAsk("],
+    ["asks/VaultUnlockPart.tsx", "proof?.wipe();\n    setWhy", "unlockForAsk(ask, part"],
     ["secret-form/VaultUnlockForm.tsx", "proof?.wipe();\n    setWhy", "await props.send("],
     ["secret-form/VaultPasswordSetupForm.tsx", "fields?.wipe();\n    setWhy", "await props.send("],
   ]) {

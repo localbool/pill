@@ -322,6 +322,25 @@ test("set, locked, unlocked, changed and turned off in Settings; asks and links 
       await app.until("document.querySelector('.akv [data-kind=vault_unlock]')?.dataset.state === 'denied'", 10_000);
     });
 
+    await t.test("answered before the device's copy ever held the ask: the page reads how it ended", async () => {
+      // What a line behind the hub leaves the page with: the hub's record alone, the copy never saying a word of the ask.
+      await app.run("(() => { const p = __pill.the(); const real = p.watchRow.bind(p); p.watchRow = (kind, key, fn) => { if (kind !== 'ask') return real(kind, key, fn); queueMicrotask(() => fn(null, false)); return () => {}; }; return true; })()");
+      try {
+        for (const [word, state] of [["Deny", "denied"], ["Unlock & Allow", "allowed"]]) {
+          const ask = askUnlock(app, thread, `Download them unseen, ${state}`);
+          await openAsk(app, ask);
+          const part = `.main.akv[data-ask="${ask}"] [data-kind=vault_unlock]`;
+          await app.until(`!!document.querySelector(${J(`${part} .vpf-in`)})`, 20_000);
+          if (state === "allowed") await app.run(type(`${part} .vpf-in`, PASSWORD));
+          await sleep(50);
+          await app.run(press(part, word));
+          await app.until(`document.querySelector(${J(part)})?.dataset.state === ${J(state)}`, 10_000);
+        }
+      } finally {
+        await app.run("delete __pill.the().watchRow");
+      }
+    });
+
     await t.test("on the ask's card in its thread, and no row of Inbox ticks one", async () => {
       const ask = askUnlock(app, thread, "One more download");
       await openInbox(app);
