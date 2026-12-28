@@ -147,8 +147,10 @@ test("the third-party notices: each fenced text is told from the words, and ever
   // A fence of another kind inside one is its text (`~~~~` holding ```): @pierre's notices hold Markdown.
   const pierre = parts.find((p) => p.fenced && p.text.startsWith("# Bundled theme licenses"));
   assert.match(pierre.text, /```text[\s\S]*```/);
-  // Pierre's four are Markdown and read as it; a licence is not.
-  assert.equal(parts.filter((p) => p.fenced && S.isMarkdown(p.text)).length, 4);
+  // Pierre's four and Jakarta Inject's NOTICE.md are Markdown and read as it; a licence is not.
+  const markdown = parts.filter((p) => p.fenced && S.isMarkdown(p.text)).map((p) => p.text);
+  assert.equal(markdown.length, 5);
+  assert.equal(markdown.filter((s) => s.startsWith("# Notices for Eclipse Jakarta Dependency Injection\n")).length, 1);
   for (const t of C.LICENSE_TEXTS) if (t.file.endsWith(".txt")) assert.equal(S.isMarkdown(text(t.file)), false, t.file);
   // A licence given in full is fenced, so its copyright lines never run into one paragraph of Markdown.
   for (const p of parts) if (!p.fenced) for (const said of p.text.split(/\n\s*\n/)) assert.doesNotMatch(said, /^(?:copyright .*\n){2}|^permission is hereby granted|^\s+Apache License\n/im, "a licence text with no fence");
