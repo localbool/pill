@@ -536,10 +536,14 @@ impl Hub {
         let _ = std::fs::set_permissions(&config.data, std::fs::Permissions::from_mode(0o700));
         #[cfg(windows)]
         let _ = pill_platform::storage::PrivateStorage::make_dir_private(&pill_platform::storage::OsStorage, &config.data);
+        // First: a database a rollback did not put back may be the record,
+        // which the next look then takes for none ever made.
+        let left = rollback::say_left(&config.data);
         // Only a look, before anything is opened or made: the record is
         // opened, and brought up to this build, once, below.
         if !record::is_made(&config.record_path()).map_err(|err| err.to_string())? {
-            return Err(format!("{}: no workspace has been made here yet", config.data.display()));
+            let why = left.map(|left| format!(", or it was lost to a failed update: {}", left.detail())).unwrap_or_default();
+            return Err(format!("{}: no workspace has been made here yet{why}", config.data.display()));
         }
         let config = Arc::new(config);
         let (tx, rx) = mpsc::unbounded_channel::<Msg>();

@@ -915,6 +915,62 @@ pub fn rollback_detail(last: &Value) -> Option<String> {
     (!says.is_empty()).then(|| format!("/healthz said {}{end}", says.join(", ")))
 }
 
+/// What `<data>/upgrade/last.json` says: null where there is none, and an
+/// error, naming the file, where one is there that cannot be read.
+pub fn last_said(data: &Path) -> Result<Value, String> {
+    said_in(data, "last.json")
+}
+
+/// What a rollback did not put back, as `last.json` says it until an update
+/// goes through ([`rollback_left`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RollbackLeft {
+    /// What went wrong in the rollback `last.json` is of, with its paths and
+    /// OS errors: for the log. None where it was an earlier one that did.
+    pub problems: Vec<String>,
+    /// The snapshots kept for it: each maybe the only whole copy of the
+    /// databases from before an update. None from a watchdog that named none.
+    pub snapshots: Vec<PathBuf>,
+}
+
+/// What `last` (a `last.json`) says a rollback did not put back, by its
+/// `problems` or by the `snapshots` still needed, which the words of a later
+/// update that was not made name on ([`rollback_last`]). None where all was,
+/// or an update has gone through since.
+pub fn rollback_left(last: &Value) -> Option<RollbackLeft> {
+    if last["result"] == "done" {
+        return None;
+    }
+    let problems: Vec<String> = last["problems"].as_array().into_iter().flatten().filter_map(|said| said.as_str().map(str::to_owned)).collect();
+    let snapshots = folders_in(&last["snapshots"]);
+    (!problems.is_empty() || !snapshots.is_empty()).then_some(RollbackLeft { problems, snapshots })
+}
+
+impl RollbackLeft {
+    /// It in a line fit to be shown: fixed words, and each snapshot by its
+    /// name in `backups` alone. Never a problem's own words, which hold paths
+    /// and OS errors.
+    pub fn detail(&self) -> String {
+        let what = if self.problems.iter().any(|said| said.starts_with(DATABASES_PROBLEM)) {
+            "not every database was put back"
+        } else if self.problems.is_empty() {
+            "an earlier rollback did not finish cleanly"
+        } else {
+            "the rollback did not finish cleanly"
+        };
+        let plain = |name: &&str| name.starts_with("pre-") && name.len() <= 80 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+_".contains(&b));
+        let kept: Vec<String> = self.snapshots.iter().filter_map(|dir| dir.file_name()?.to_str()).filter(plain).take(3).map(|name| format!("backups/{name}")).collect();
+        if kept.is_empty() {
+            return what.to_owned();
+        }
+        format!("{what}; the databases from before the update are kept in {}", kept.join(", "))
+    }
+}
+
+/// How a rollback's problem with the databases begins; what follows is an OS
+/// error.
+const DATABASES_PROBLEM: &str = "the databases: ";
+
 /// Where a restore of the databases is said to the hub
 /// (`<data>/upgrade/restored.json`, [`restored_marker`]): the hub reads it
 /// as it starts and names it in node welcomes while it is recent (within
@@ -1532,8 +1588,10 @@ pub struct SnapshotReport {
 /// `<data>/backups` for this version is passed over, never failing the
 /// swap), and without deleting old snapshots, which
 /// [`prune_in_background`] does once `pending.json` protects this one: but
-/// for those whose room the copy needs ([`room_for_copy`]).
+/// for those whose room the copy needs ([`room_for_copy`]). What a restore
+/// left half copied goes first, for its room.
 pub fn snapshot_for_swap(data: &Path, version: &str, warm: Option<&Path>) -> std::io::Result<SnapshotReport> {
+    sweep_restoring(data);
     snapshot_with(data, version, warm, reflink_allowed())
 }
 
@@ -2095,7 +2153,8 @@ fn restore_with(data: &Path, snapshot: &Path, kept: &Path, allow_reflink: bool) 
 const RESTORING: &str = ".restoring";
 
 /// Deletes the half-copied databases a restore cut short left in `data`. The
-/// caller is the rollback about to copy them back anew.
+/// caller is the rollback about to copy them back anew, or a swap about to
+/// copy the databases, neither with a restore under way.
 fn sweep_restoring(data: &Path) {
     for entry in fs::read_dir(data).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().ends_with(RESTORING) && entry.file_type().is_ok_and(|kind| kind.is_file()) {
@@ -3882,11 +3941,16 @@ impl Watchdog {
     /// ([`rollback_last`]) are named on, until an update went through: one
     /// not made, or rolled back, leaves the databases as they were, still
     /// without what a restore before it failed to put back. But for
-    /// `put_back`, the one a rollback has now put back whole.
+    /// `put_back`, the one a rollback has now put back whole. Where the one
+    /// before it cannot be read, what it named is not known: said.
     fn last(&self, mut value: Value, put_back: Option<&Path>) {
         if value["result"] != "done" {
             let mut needed = folders_in(&value["snapshots"]);
-            for before in said_in(&self.options.data, "last.json").map(|last| folders_in(&last["snapshots"])).unwrap_or_default() {
+            let before = last_said(&self.options.data).unwrap_or_else(|err| {
+                eprintln!("pill-watchdog: a snapshot a rollback did not put back may no longer be kept, as the last.json that would name it cannot be read: {err}");
+                Value::Null
+            });
+            for before in folders_in(&before["snapshots"]) {
                 if put_back != Some(before.as_path()) && !needed.contains(&before) {
                     needed.push(before);
                 }
@@ -4166,7 +4230,7 @@ impl Watchdog {
                     eprintln!("pill-watchdog: restored.json: {err}");
                 }
             }
-            Err(err) => problems.push(format!("the databases: {err}")),
+            Err(err) => problems.push(format!("{DATABASES_PROBLEM}{err}")),
         }
         // `last.json` first: a stop between the two (or a `pending.json`
         // that will not go) leaves a marker the next start sees is finished
@@ -6483,6 +6547,66 @@ mod tests {
         assert!(last["problems"][0].as_str().unwrap().starts_with("the databases: "), "what failed is what is said: {last}");
         assert_eq!(last["snapshots"], json!([snap]), "{last}");
         drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// What was not put back is read from `last.json` for as long as its
+    /// snapshot is kept, and shown with no path or OS error in it.
+    #[test]
+    fn what_a_rollback_did_not_put_back_is_said_until_an_update_goes_through() {
+        let (dir, watchdog) = after_a_failed_restore("left");
+        let clean = dir.join("backups/pre-0.2.0");
+        let left = || rollback_left(&last_said(&dir).unwrap());
+        let first = left().unwrap();
+        assert!(first.problems[0].starts_with(DATABASES_PROBLEM), "{first:?}");
+        assert_eq!(first.snapshots, [clean.clone()]);
+        assert_eq!(first.detail(), "not every database was put back; the databases from before the update are kept in backups/pre-0.2.0");
+        // An update that was not made leaves it as it was.
+        watchdog.last(json!({ "result": "refused", "to": "0.3.0", "problems": [] }), None);
+        let later = left().unwrap();
+        assert_eq!(later, RollbackLeft { problems: Vec::new(), snapshots: vec![clean] });
+        assert_eq!(later.detail(), "an earlier rollback did not finish cleanly; the databases from before the update are kept in backups/pre-0.2.0");
+        watchdog.last(json!({ "result": "done", "to": "0.3.0" }), None);
+        assert_eq!(left(), None);
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_rollback_left_is_shown_in_fixed_words_alone() {
+        let left = |problems: Value, snapshots: Value| rollback_left(&json!({ "result": "rolled_back", "problems": problems, "snapshots": snapshots })).map(|left| left.detail());
+        assert_eq!(left(json!([]), Value::Null), None, "a clean one");
+        assert_eq!(left(Value::Null, Value::Null), None, "one that does not say");
+        // As a watchdog before `snapshots` said it.
+        assert_eq!(left(json!(["the databases: /home/ada/record.db: No space left on device (os error 28)"]), Value::Null).unwrap(), "not every database was put back");
+        assert_eq!(left(json!(["the binaries: /opt/pill: denied"]), json!(["/home/ada/backups/pre-1.0.0_2"])).unwrap(), "the rollback did not finish cleanly; the databases from before the update are kept in backups/pre-1.0.0_2");
+        for odd in ["/home/ada", "/x/pre-a b", "/x/pre-<b>", "/"] {
+            assert_eq!(left(json!(["the binaries: x"]), json!([odd])).unwrap(), "the rollback did not finish cleanly", "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_last_json_that_cannot_be_read_is_never_taken_for_none() {
+        let dir = backups_of("last-unread", &[1], &[]);
+        assert_eq!(last_said(&dir), Ok(Value::Null), "none there");
+        fs::create_dir_all(upgrade_dir(&dir)).unwrap();
+        fs::write(upgrade_dir(&dir).join("last.json"), "{\"result\": ").unwrap();
+        assert!(last_said(&dir).unwrap_err().contains("last.json"));
+        // The next is written over it all the same.
+        let watchdog = watchdog_on(&dir);
+        watchdog.last(json!({ "result": "refused", "to": "2" }), None);
+        assert_eq!(last_said(&dir), Ok(json!({ "result": "refused", "to": "2" })));
+        drop(watchdog);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_swaps_snapshot_is_made_once_what_a_restore_half_copied_is_gone() {
+        let dir = backups_of("swap-half", &[1], &[]);
+        let half = dir.join(format!("record.db{RESTORING}"));
+        fs::write(&half, "half").unwrap();
+        let made = snapshot_for_swap(&dir, "2", None).unwrap();
+        assert!(!half.exists() && made.dir.join("record.db").exists());
         let _ = fs::remove_dir_all(&dir);
     }
 

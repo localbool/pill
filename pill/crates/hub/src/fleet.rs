@@ -444,8 +444,18 @@ pub struct HubEntry {
     /// Why it was rolled back, in the watchdog's own fixed words
     /// ([`pill_watchdog::rollback_detail`]): never a path or an OS error.
     /// None when it was not, or the reason given is only fit for the log.
+    /// With it, what the rollback did not put back and the snapshot kept for
+    /// that, if any ([`pill_watchdog::RollbackLeft::detail`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+}
+
+/// [`HubEntry::detail`] of an update `last` (a `last.json`) says was rolled
+/// back: why, and what was not put back, each where there is one to show.
+fn rolled_back_detail(last: &Value) -> Option<String> {
+    let left = pill_watchdog::rollback_left(last).map(|left| left.detail());
+    let said: Vec<String> = pill_watchdog::rollback_detail(last).into_iter().chain(left).collect();
+    (!said.is_empty()).then(|| said.join("; "))
 }
 
 /// The release a rollout is of, pinned when the rollout first had it: its
@@ -2992,7 +3002,7 @@ impl Fleet {
         } else {
             match result {
                 "done" => HubEntry { state: NodeUpdateState::Done, code: None, at: now, halted: false, progress: None, detail: None },
-                "rolled_back" => HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: now, halted: false, progress: None, detail: pill_watchdog::rollback_detail(&last) },
+                "rolled_back" => HubEntry { state: NodeUpdateState::RolledBack, code: Some(FailureCode::StartFailed), at: now, halted: false, progress: None, detail: rolled_back_detail(&last) },
                 _ => HubEntry { state: NodeUpdateState::Failed, code: Some(FailureCode::SwapFailed), at: now, halted: false, progress: None, detail: None },
             }
         };
@@ -4724,6 +4734,29 @@ pub(crate) mod tests {
             let why = detail.unwrap_or("its new version did not start, or did not stay healthy");
             assert_eq!(progress.halted, Some(format!("The hub's update was rolled back: {why}")));
             assert_eq!(book.hub.detail.as_deref(), detail, "still said once the rollout has halted");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// A rollback that did not put every database back says so where the
+    /// rollout halts, with the snapshot kept, whether or not its reason can
+    /// be shown; never the OS error.
+    #[test]
+    fn a_hub_rolled_back_in_part_says_so_and_names_the_snapshot_kept() {
+        let left = "not every database was put back; the databases from before the update are kept in backups/pre-0.2.0";
+        for (reason, detail) in [("/healthz said nothing", format!("/healthz said nothing; {left}")), ("the swap: /home/ada/x: denied", left.to_owned())] {
+            let dir = scratch("rolled-back-in-part");
+            let fleet = Fleet::new(&dir, FROM);
+            swapping(&fleet, TO);
+            let last = json!({ "from": FROM, "to": TO, "result": "rolled_back", "reason": reason, "problems": ["the databases: No space left on device (os error 28)"], "snapshots": [dir.join("backups/pre-0.2.0")] });
+            std::fs::write(dir.join("upgrade/last.json"), last.to_string()).unwrap();
+            fleet.settle_hub();
+            let hub = fleet.lock().hub.clone();
+            assert_eq!((hub.state, hub.detail.as_deref()), (NodeUpdateState::RolledBack, Some(detail.as_str())));
+            let (rollout, mut book) = hub_turn();
+            book.hub = hub;
+            let (_, progress) = hub_step(&mut book, &rollout, crate::now_ms());
+            assert_eq!(progress.halted, Some(format!("The hub's update was rolled back: {detail}")));
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

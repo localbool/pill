@@ -81,6 +81,39 @@ impl Unread {
     }
 }
 
+/// Says in the log what a rollback did not put back, and which snapshots are
+/// kept for it, by `<data>/upgrade/last.json`: at every start until an update
+/// goes through, as the watchdog may delete them from then on. A
+/// `last.json` that cannot be read is said too, never taken for a clean one.
+/// Answers what was left. Only a look, so it may come before anything is
+/// opened: a database not put back may be the record itself.
+pub(crate) fn say_left(data: &Path) -> Option<pill_watchdog::RollbackLeft> {
+    let (left, said) = match pill_watchdog::last_said(data) {
+        Ok(last) => {
+            let left = pill_watchdog::rollback_left(&last)?;
+            let said = left_words(&left, last["to"].as_str().unwrap_or_default());
+            (Some(left), said)
+        }
+        Err(err) => (None, format!("whether the last rollback put every database back is not known: {err}")),
+    };
+    eprintln!("pill-hub: warning: {said}");
+    left
+}
+
+/// What [`say_left`] says of `left`, the last update having been to `to`.
+fn left_words(left: &pill_watchdog::RollbackLeft, to: &str) -> String {
+    let mut said = if left.problems.is_empty() {
+        "an earlier rollback did not put everything back".to_owned()
+    } else {
+        format!("the rollback of the update to {to} did not put everything back: {}", left.problems.join("; "))
+    };
+    if !left.snapshots.is_empty() {
+        let kept: Vec<String> = left.snapshots.iter().map(|dir| format!("{}{}", dir.display(), if dir.is_dir() { "" } else { " (not there any more)" })).collect();
+        said += &format!(". The databases from before the update are in {}: copy them somewhere safe before the next update, which may delete them", kept.join(", "));
+    }
+    said
+}
+
 /// The folders the rollback `rollback_id` moved the failed run's databases
 /// to, oldest first, as `<data>/upgrade/last.json` names them
 /// ([`pill_watchdog::rollback_last`]): several where it was cut short and
@@ -2343,6 +2376,46 @@ mod tests {
                 assert_eq!(told, i64::from(!shadow), "shadow: {shadow}, {id}");
             }
         }
+    }
+
+    /// A rollback whose copy back of the record failed: the hub that starts
+    /// after it finds no workspace, and says why and where its copy is.
+    #[tokio::test]
+    async fn a_hub_whose_record_was_not_put_back_says_so_as_it_refuses_to_start() {
+        let mut w = World::new("left").await;
+        w.record = Record::stopped();
+        let (copy, copy_at) = w.copied();
+        let aside = pill_watchdog::failed_folder(&w.dir, "0.2.0", copy_at + 1);
+        let pending: pill_watchdog::Pending = serde_json::from_value(json!({ "from": "0.1.0", "to": "0.2.0", "swapped": [], "snapshot": copy, "at": copy_at })).unwrap();
+        let marked = pill_watchdog::rollback_marker(&pending, "/healthz said nothing", &aside, || "r0".into());
+        std::fs::create_dir_all(&aside).unwrap();
+        std::fs::rename(w.dir.join("record.db"), aside.join("record.db")).unwrap();
+        let last = pill_watchdog::rollback_last(&marked, "/healthz said nothing", &["the databases: No space left on device (os error 28)".into()], copy_at + 2);
+        std::fs::create_dir_all(w.dir.join("upgrade")).unwrap();
+        std::fs::write(w.last(), last.to_string()).unwrap();
+
+        let left = say_left(&w.dir).unwrap();
+        let said = left_words(&left, "0.2.0");
+        assert!(said.starts_with("the rollback of the update to 0.2.0 did not put everything back: the databases: No space left"), "{said}");
+        assert!(said.contains(&copy.display().to_string()) && !said.contains("not there any more"), "{said}");
+        let Err(why) = crate::Hub::start(crate::Config::at(&w.dir), w.clock.clone()).await else { panic!("it started") };
+        assert!(why.contains("no workspace has been made here yet, or it was lost to a failed update: not every database was put back"), "{why}");
+        let name = copy.file_name().unwrap().to_str().unwrap();
+        assert!(why.ends_with(&format!("backups/{name}")), "{why}");
+
+        // Named on by a later update that was not made, and gone by hand.
+        std::fs::remove_dir_all(&copy).unwrap();
+        std::fs::write(w.last(), json!({ "result": "refused", "to": "0.3.0", "problems": [], "snapshots": [copy] }).to_string()).unwrap();
+        let said = left_words(&say_left(&w.dir).unwrap(), "0.3.0");
+        assert!(said.starts_with("an earlier rollback") && !said.contains("0.3.0") && said.contains("not there any more"), "{said}");
+        // Nothing left where an update went through, none was made, or the
+        // file cannot be read (said in the log).
+        for clean in [json!({ "result": "done", "to": "0.3.0" }).to_string(), "{".into()] {
+            std::fs::write(w.last(), clean).unwrap();
+            assert_eq!(say_left(&w.dir), None);
+        }
+        std::fs::remove_file(w.last()).unwrap();
+        assert_eq!(say_left(&w.dir), None);
     }
 
     /// The failed run's databases are read with what is only in their log,
