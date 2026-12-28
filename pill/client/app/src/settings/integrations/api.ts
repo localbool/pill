@@ -382,7 +382,7 @@ function readEgressPort(p: Record<string, unknown>): PluginEgressPort[] {
 const setupValues = (raw: unknown): PluginSetupValue[] =>
   arr(raw)
     .map(obj)
-    .map((x) => ({ ...(str(x.provider) ? { provider: str(x.provider) } : {}), name: str(x.name), chosen: x.chosen === true, values: arr(x.values).map(str).filter(Boolean) }))
+    .map((x) => ({ name: str(x.name), chosen: x.chosen === true, values: arr(x.values).map(str).filter(Boolean) }))
     .filter((x) => x.name && x.values.length > 0);
 
 /** One browser sign-in's settings, as the hub says them (`PluginSignIn`). */

@@ -211,8 +211,7 @@ fn said(manifest: &IntegrationManifest) -> Vec<(&'static str, Vec<String>)> {
     // leads to another host changes the server as another address does.
     let mut server: Vec<String> = servers(manifest).into_iter().map(|(id, url)| if id.is_empty() { url.to_owned() } else { format!("{id} {url}") }).collect();
     server.extend(remote_mcp_values.iter().map(|value| {
-        let way = value.provider.as_ref().map(|way| format!(" ({way})")).unwrap_or_default();
-        format!("{{{}}}{way} {}: {}", value.name, if value.chosen { "is one of" } else { "starts as" }, line_of(&value.values))
+        format!("{{{}}} {}: {}", value.name, if value.chosen { "is one of" } else { "starts as" }, line_of(&value.values))
     }));
     let set = |vars: &BTreeMap<String, String>| vars.iter().map(|(name, value)| line_of([&format!("{name}={value}")])).collect::<Vec<_>>();
     let program: Vec<&String> = command.iter().chain(&args).collect();

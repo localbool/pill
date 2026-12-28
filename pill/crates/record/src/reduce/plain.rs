@@ -1777,7 +1777,7 @@ fn from_field(value: &str) -> bool {
 /// What the manifest gives one setup field an address or a client names in
 /// braces, which says none of its own there: a choice's every value, or what
 /// fills it in, under its way in where `way` names one.
-fn filled_lines(PluginSetupValue { provider: _, name, chosen, values }: &PluginSetupValue, way: Option<&str>) -> Vec<PluginLine> {
+fn filled_lines(PluginSetupValue { name, chosen, values }: &PluginSetupValue, way: Option<&str>) -> Vec<PluginLine> {
     let head = format!("{{{}}} {}", visible(name), if *chosen { "is one of" } else { "starts as" });
     under([Some(head.as_str()), way], vec![words_line(values)])
 }
@@ -2000,7 +2000,7 @@ fn plugin_runs(p: &PluginAskPreview, machine: &str, approving: bool) -> Vec<Plug
     if hosted {
         // A bundle's every server, each sent the sign-in; else the one.
         let servers = if remote_mcp_servers.is_empty() { remote_mcp_url.as_slice() } else { remote_mcp_servers.as_slice() };
-        let filled = remote_mcp_values.iter().flat_map(|value| filled_lines(value, value.provider.as_deref().map(visible).as_deref()));
+        let filled = remote_mcp_values.iter().flat_map(|value| filled_lines(value, None));
         facts.push(PluginFact::new(G::Runs, "Address", servers.iter().map(|url| Code(visible(url))).chain(filled).collect()));
     } else {
         let program: Vec<&String> = command.iter().chain(args).collect();

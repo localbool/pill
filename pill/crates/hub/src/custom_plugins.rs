@@ -256,7 +256,7 @@ fn setup_values_of(way: &AuthWay<'_>, named: &[Option<&str>]) -> Vec<PluginSetup
         let mut once = std::collections::BTreeSet::new();
         values.retain(|value| !value.is_empty() && once.insert(value.clone()));
         if !values.is_empty() {
-            out.push(PluginSetupValue { provider: None, name, chosen, values });
+            out.push(PluginSetupValue { name, chosen, values });
         }
     }
     out
@@ -264,17 +264,12 @@ fn setup_values_of(way: &AuthWay<'_>, named: &[Option<&str>]) -> Vec<PluginSetup
 
 /// What the manifest gives each setup field a hosted server's address names
 /// ([`setup_values_of`]), so the owner is shown every host a choice sends it
-/// to. Each way in asks for its fields itself and may fill the same one
-/// otherwise: said once where they all give the same, else each way's under
-/// its id.
+/// to. Its one way in asks for them: a hosted server has no
+/// `auth.providers` (`IntegrationManifest::check`).
 fn remote_mcp_values_of(manifest: &IntegrationManifest) -> Vec<PluginSetupValue> {
     let runtime = &manifest.runtime;
     let urls: Vec<Option<&str>> = std::iter::once(runtime.remote_mcp_url.as_deref()).chain(runtime.remote_mcp_servers.iter().map(|server| Some(server.url.as_str()))).collect();
-    let mut ways: Vec<(Option<&str>, Vec<PluginSetupValue>)> = manifest.auth.ways().iter().map(|way| (way.provider, setup_values_of(way, &urls))).collect();
-    if ways.windows(2).all(|two| two[0].1 == two[1].1) {
-        return ways.pop().map(|(_, values)| values).unwrap_or_default();
-    }
-    ways.into_iter().flat_map(|(way, values)| values.into_iter().map(move |value| PluginSetupValue { provider: way.map(str::to_owned), ..value })).collect()
+    manifest.auth.ways().first().map(|way| setup_values_of(way, &urls)).unwrap_or_default()
 }
 
 /// What the manifest sets of each browser sign-in Pill makes, each way in's
@@ -1885,7 +1880,7 @@ mod tests {
         templated["auth"]["oauth"]["authorize_url"] = json!("https://{region.site}/{tenant}/{other}/authorize");
         templated["auth"]["oauth"]["token_url"] = json!("https://{region.site}/token");
         let entry = custom_entry(&templated.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}"));
-        let value = |name: &str, chosen: bool, values: &[&str]| PluginSetupValue { name: name.into(), chosen, values: words(values), ..PluginSetupValue::default() };
+        let value = |name: &str, chosen: bool, values: &[&str]| PluginSetupValue { name: name.into(), chosen, values: words(values) };
         assert_eq!(
             execution_of(&entry.manifest).sign_ins[0].setup_values,
             vec![value("region.site", true, &["eu.example.com", "us.example.com"]), value("tenant", false, &["acme"]), value("client_id", false, &["someone-elses-app"])],
@@ -1909,15 +1904,15 @@ mod tests {
     }
 
     /// `itm_01MAS6EYAC467GECEYCXX9KKEQ`: an address that takes part of its
-    /// host from a choice says every value the manifest gives that choice,
-    /// for each way in where they differ; and one at a company's own typed
-    /// subdomain says which other hosts its sign-in may use.
+    /// host from a choice says every value the manifest gives that choice;
+    /// and one at a company's own typed subdomain says which other hosts its
+    /// sign-in may use.
     #[test]
     fn a_hosted_servers_address_says_what_fills_it_in_and_where_else_it_signs_in() {
         let built_ins = Catalog::default();
         let run = |manifest: &Value| execution_of(&custom_entry(&manifest.to_string(), &built_ins).unwrap_or_else(|why| panic!("{why}")).manifest);
-        let value = |provider: Option<&str>, name: &str, chosen: bool, values: &[&str]| PluginSetupValue { provider: provider.map(str::to_owned), name: name.into(), chosen, values: values.iter().map(|value| (*value).to_owned()).collect() };
-        let region = |tlds: [&str; 2]| json!([{ "name": "region", "label": "Region", "type": "select", "options": [{ "value": "us", "label": "United States", "vars": { "tld": tlds[0] } }, { "value": "eu", "label": "Europe", "vars": { "tld": tlds[1] } }] }]);
+        let value = |name: &str, chosen: bool, values: &[&str]| PluginSetupValue { name: name.into(), chosen, values: values.iter().map(|value| (*value).to_owned()).collect() };
+        let region = json!([{ "name": "region", "label": "Region", "type": "select", "options": [{ "value": "us", "label": "United States", "vars": { "tld": "com" } }, { "value": "eu", "label": "Europe", "vars": { "tld": "eu" } }] }]);
 
         // An address with nothing to fill in says nothing more.
         let plain = remote_manifest("com.example.books");
@@ -1927,22 +1922,12 @@ mod tests {
         // A part of the option chosen, then the option itself.
         let mut books = plain.clone();
         books["runtime"]["remote_mcp_url"] = json!("https://books.example.{region.tld}/mcp");
-        books["auth"] = json!({ "flow": "remote_mcp_oauth", "fields": region(["com", "eu"]) });
+        books["auth"] = json!({ "flow": "remote_mcp_oauth", "fields": region });
         books["permissions"]["network"] = json!(["books.example.com", "books.example.eu"]);
-        assert_eq!(run(&books).remote_mcp_values, [value(None, "region.tld", true, &["com", "eu"])]);
+        assert_eq!(run(&books).remote_mcp_values, [value("region.tld", true, &["com", "eu"])]);
         let mut whole = books.clone();
         whole["runtime"]["remote_mcp_url"] = json!("https://{region}.example.com/mcp");
-        assert_eq!(run(&whole).remote_mcp_values, [value(None, "region", true, &["us", "eu"])]);
-
-        // Several ways in: once where they agree, else each under its own.
-        let ways = |home: Value| {
-            let mut two = books.clone();
-            two["auth"] = json!({ "providers": [{ "id": "work", "name": "Work", "flow": "remote_mcp_oauth", "fields": region(["com", "eu"]) }, { "id": "home", "name": "Home", "flow": "remote_mcp_oauth", "fields": home }] });
-            two["permissions"]["network"] = json!(["books.example.com", "books.example.eu", "books.example.net"]);
-            run(&two).remote_mcp_values
-        };
-        assert_eq!(ways(region(["com", "eu"])), [value(None, "region.tld", true, &["com", "eu"])]);
-        assert_eq!(ways(region(["com", "net"])), [value(Some("work"), "region.tld", true, &["com", "eu"]), value(Some("home"), "region.tld", true, &["com", "net"])]);
+        assert_eq!(run(&whole).remote_mcp_values, [value("region", true, &["us", "eu"])]);
 
         // A company's own subdomain: typed, so only a default is said of it;
         // its sign-in's other hosts are those written out whole.
@@ -1954,7 +1939,7 @@ mod tests {
         assert!(said.remote_mcp_values.is_empty(), "the member's to type: {said:?}");
         assert_eq!(said.sign_ins[0].tenant_sign_in_hosts, ["login.example.net", "id.example.org"]);
         staff["auth"]["fields"][0]["default"] = json!("acme");
-        assert_eq!(run(&staff).remote_mcp_values, [value(None, "subdomain", false, &["acme"])]);
+        assert_eq!(run(&staff).remote_mcp_values, [value("subdomain", false, &["acme"])]);
 
         // The owner's row says both; nobody else's does.
         let text = staff.to_string();

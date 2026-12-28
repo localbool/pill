@@ -516,8 +516,6 @@ export interface PluginEgressPort {
 
 /** What a manifest gives one setup field an address or a client names in braces: the only choices (`chosen`), or what fills it in. */
 export interface PluginSetupValue {
-  /** The way in whose field it is, where several fill a hosted server's address in otherwise. */
-  provider?: string;
   name: string;
   chosen: boolean;
   values: string[];

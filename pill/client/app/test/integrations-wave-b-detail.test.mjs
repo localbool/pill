@@ -1286,7 +1286,7 @@ test("itm_01MAS6EYAC467GECEYCXX9KKEQ: a hosted server's address says what a setu
   const address = (remote_mcp_url, remote_mcp_values) => said({ remote_mcp_url, remote_mcp_values }, "What it runs", "Address");
   const books = "https://books.example.{region.tld}/mcp";
   assert.deepEqual(address(books, [{ name: "region.tld", chosen: true, values: ["com", "e\u202eu"] }]), [books, "{region.tld} is one of", "com e\\u{202e}u"], "every value, none of it hidden");
-  assert.deepEqual(address(books, [{ provider: "wo\u200brk", name: "region.tld", chosen: true, values: ["com"] }, { provider: "home", name: "region.tld", chosen: false, values: ["net"] }]), [books, "{region.tld} is one of \u00b7 wo\\u{200b}rk", "com", "{region.tld} starts as \u00b7 home", "net"]);
+  assert.deepEqual(address(books, [{ name: "region\u200b.tld", chosen: true, values: ["com"] }, { name: "sub", chosen: false, values: ["acme"] }]), [books, "{region\\u{200b}.tld} is one of", "com", "{sub} starts as", "acme"]);
   assert.deepEqual(address(books, undefined), [books], "a hub that does not say it");
   const signIn = { hosted: true, setup_values: [], extra_params: {}, scopes: [], require_granted_scope: false, token_audiences: [] };
   const addresses = (...sign_ins) => said({ remote_mcp_url: "https://{subdomain}.example.com/mcp", sign_ins }, "Sign-in", "Addresses");
@@ -1697,8 +1697,8 @@ test("a hub's own plugins: listed even when there are none, each with its kind a
   });
   assert.equal(API.readRuns({}).sign_ins, undefined, "a hub from before it says none");
   // What fills a hosted server's address in, and where else its sign-in may go: malformed ones dropped, none where none is said.
-  const books = API.readRuns({ mode: "remote_mcp", remote_mcp_values: [{ provider: "work", name: "region.tld", chosen: true, values: ["com", "", "eu"] }, { name: "", values: ["x"] }, { name: "z", values: [] }, "odd"], remote_mcp_headers: { "x-region": "eu" }, sign_ins: [{ hosted: true, tenant_sign_in_hosts: ["login.example.net", ""] }, { hosted: true, tenant_sign_in_hosts: [] }] });
-  assert.deepEqual(books.remote_mcp_values, [{ provider: "work", name: "region.tld", chosen: true, values: ["com", "eu"] }]);
+  const books = API.readRuns({ mode: "remote_mcp", remote_mcp_values: [{ name: "region.tld", chosen: true, values: ["com", "", "eu"] }, { name: "", values: ["x"] }, { name: "z", values: [] }, "odd"], remote_mcp_headers: { "x-region": "eu" }, sign_ins: [{ hosted: true, tenant_sign_in_hosts: ["login.example.net", ""] }, { hosted: true, tenant_sign_in_hosts: [] }] });
+  assert.deepEqual(books.remote_mcp_values, [{ name: "region.tld", chosen: true, values: ["com", "eu"] }]);
   assert.deepEqual(books.sign_ins.map((s) => s.tenant_sign_in_hosts), [["login.example.net"], undefined]);
   assert.ok(!("remote_mcp_headers" in books) && !("remote_mcp_values" in API.readRuns({ mode: "remote_mcp", remote_mcp_values: [{ name: "z" }] })));
   // A way in's own variables, with their values; an empty one, or anything else said there, is none.

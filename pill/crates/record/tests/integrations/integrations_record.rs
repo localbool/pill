@@ -2199,7 +2199,7 @@ fn everything() -> PluginExecution {
             provider: Some("browser".into()),
             authorize_url: Some("https://{host}/authorize".into()),
             token_url: Some("https://weather.example/token".into()),
-            setup_values: vec![PluginSetupValue { name: "host".into(), chosen: true, values: words_of(&["eu.weather.example"]), ..PluginSetupValue::default() }],
+            setup_values: vec![PluginSetupValue { name: "host".into(), chosen: true, values: words_of(&["eu.weather.example"]) }],
             extra_params: vars(&[("prompt", "consent")]),
             scopes: vec![PluginSignInScopes { level: Some("read_only".into()), scopes: words_of(&["read"]) }, PluginSignInScopes { level: Some("admin".into()), scopes: Vec::new() }],
             client_id: Some("weather-cli".into()),
@@ -2421,7 +2421,7 @@ fn a_plugins_device_sign_in_says_every_address_it_calls() {
     let from_setup = PluginSignIn {
         client_id: Some("{client_id}".into()),
         redirect_uri: Some("{redirect}".into()),
-        setup_values: vec![PluginSetupValue { name: "client_id".into(), chosen: false, values: words_of(&["weather-cli"]), ..PluginSetupValue::default() }],
+        setup_values: vec![PluginSetupValue { name: "client_id".into(), chosen: false, values: words_of(&["weather-cli"]) }],
         ..PluginSignIn::default()
     };
     let (_, _, blocks, _) = asked(&mut w, &home, plugin_approve(preview(&studio, PluginExecution { sign_ins: vec![from_setup], ..everything() })));
@@ -2429,15 +2429,15 @@ fn a_plugins_device_sign_in_says_every_address_it_calls() {
 }
 
 /// A hosted server's address that a choice fills in says every value the
-/// manifest gives it, under its way in where they differ; and one at a
-/// company's own subdomain says where else its sign-in may go. All of it is
-/// the manifest's text: nothing in it is hidden, or drawn as the hub's.
+/// manifest gives it; and one at a company's own subdomain says where else
+/// its sign-in may go. All of it is the manifest's text: nothing in it is
+/// hidden, or drawn as the hub's.
 #[test]
 fn a_hosted_plugins_ask_says_what_fills_its_address_in_and_where_else_it_signs_in() {
     let mut w = World::new();
     let studio = node(&mut w, "Studio", 1);
     let home = w.thread(None, "Set Weatherdesk up");
-    let value = |provider: Option<&str>, name: &str, chosen: bool, values: &[&str]| PluginSetupValue { provider: provider.map(Into::into), name: name.into(), chosen, values: words_of(values) };
+    let value = |name: &str, chosen: bool, values: &[&str]| PluginSetupValue { name: name.into(), chosen, values: words_of(values) };
     let hosted = |url: &str, remote_mcp_values: Vec<PluginSetupValue>, sign_ins: Vec<PluginSignIn>| PluginExecution { mode: "remote_mcp".into(), remote_mcp_url: Some(url.into()), remote_mcp_values, sign_ins, ..PluginExecution::default() };
     let approve: fn(&NodeId, Option<Box<PluginAskPreview>>) -> Command = |_, shown| plugin_approve(shown);
     for command in [plugin_add, approve] {
@@ -2447,12 +2447,12 @@ fn a_hosted_plugins_ask_says_what_fills_its_address_in_and_where_else_it_signs_i
             (of("What it runs", "Address").unwrap(), of("Sign-in", "Addresses"), after)
         };
         let books = "https://books.example.{region.tld}/mcp";
-        let (address, sign_in, after) = said(hosted(books, vec![value(None, "region.tld", true, &["com", "e\u{202E}u"])], Vec::new()));
+        let (address, sign_in, after) = said(hosted(books, vec![value("region.tld", true, &["com", "e\u{202E}u"])], Vec::new()));
         assert_eq!((address.as_str(), sign_in), ("  https://books.example.{region.tld}/mcp\n{region.tld} is one of:\n  com e\\u{202e}u", None));
         assert!(after.contains(&format!("; Address: {address}; ")), "{after}");
         // A name that would read as the hub's own line stays on the head's.
-        let (address, ..) = said(hosted(books, vec![value(Some("wo\u{200B}rk"), "region.tld", true, &["com"]), value(Some("home"), "sub\ndomain", false, &["acme"])], Vec::new()));
-        assert_eq!(address, "  https://books.example.{region.tld}/mcp\n{region.tld} is one of · wo\\u{200b}rk:\n  com\n{sub\\u{a}domain} starts as · home:\n  acme");
+        let (address, ..) = said(hosted(books, vec![value("region\u{200B}.tld", true, &["com"]), value("sub\ndomain", false, &["acme"])], Vec::new()));
+        assert_eq!(address, "  https://books.example.{region.tld}/mcp\n{region\\u{200b}.tld} is one of:\n  com\n{sub\\u{a}domain} starts as:\n  acme");
 
         let tenant = |provider: Option<&str>, hosts: &[&str]| PluginSignIn { provider: provider.map(Into::into), hosted: true, tenant_sign_in_hosts: words_of(hosts), ..PluginSignIn::default() };
         let staff = "https://{subdomain}.example.com/mcp";

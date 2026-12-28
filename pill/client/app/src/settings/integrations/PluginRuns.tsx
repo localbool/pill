@@ -339,10 +339,10 @@ const listed = (list: readonly string[]): Line => spaced(list, slashed);
 
 /**
  * What the manifest gives each setup field an address or a client names in braces, which says none of its own there: a
- * choice's every value, or what fills it in, under its way in where there are several.
+ * choice's every value, or what fills it in, under its way in (`way`) where there are several.
  */
 export const filled = (values: readonly PluginSetupValue[], way?: string): Line[] =>
-  values.flatMap((f) => [...named(`{${visible(f.name)}} ${f.chosen ? "is one of" : "starts as"}`, way ?? (f.provider ? visible(f.provider) : undefined)), listed(f.values)]);
+  values.flatMap((f) => [...named(`{${visible(f.name)}} ${f.chosen ? "is one of" : "starts as"}`, way), listed(f.values)]);
 
 /** The facts of its browser sign-ins, those the manifest sets: each group of lines under its way in where there are several. */
 function signInFacts(signIns: readonly PluginSignIn[]): Fact[] {
