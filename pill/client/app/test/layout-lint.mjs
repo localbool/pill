@@ -1307,7 +1307,7 @@ const FLOORS_EXPR = (phone) => `(() => {
     }
   }
 
-  // 6. The lockup: one drawing shown, the one for the mode (Ink's first, Paper's last), at least the brand's 120px, and
+  // 6. The lockup: one drawing shown, the one for the ground's own tone (Ink's first, Paper's last), at least the brand's 120px, and
   // every gradient it paints with resolving inside that same drawing. Both drawings sit in the DOM at once, so a
   // shared or repeated id would paint the shown one with the hidden one's defs (or none). A sidebar header too narrow for
   // the lockup shows neither drawing and draws the buddy alone (its ::before, the brand's small cut), at least 16px; never
@@ -1316,7 +1316,7 @@ const FLOORS_EXPR = (phone) => `(() => {
     if (!vis(w)) continue;
     const svgs = [...w.querySelectorAll(':scope > svg')];
     const shownSvgs = svgs.filter((s) => getComputedStyle(s).display !== 'none');
-    const mode = w.closest('.pd')?.getAttribute('data-mode') === 'paper' ? 'paper' : 'ink';
+    const mode = document.documentElement.dataset.ground === 'paper' ? 'paper' : 'ink';
     const buddy = getComputedStyle(w, '::before');
     if (buddy.content !== 'none' && shownSvgs.length > 0) { say('lockup', labelOf(w) + ' shows the buddy and a lockup drawing'); continue; }
     if (svgs.length === 2 && shownSvgs.length === 0 && buddy.content !== 'none') {

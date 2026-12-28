@@ -353,10 +353,13 @@ test("the wordmark follows the system's dark or light in High Contrast, over Pil
   }
   const mine = weight(swaps(side).dark[0][0]);
   assert.ok(over(mine, weight(".pd[data-mode=paper] .wmk svg:first-child")), "over the boards' swap by mode");
+  const byGround = weight('html[data-ground="paper"] .wmk.wmk > svg:first-child');
+  assert.ok(side.includes('html[data-ground="paper"] .wmk.wmk > svg:first-child') && over(mine, byGround), "over the swap by the ground");
+  assert.ok(over(byGround, weight(".pd[data-mode=paper] .wmk svg:first-child")), "itself over the boards'");
   const buddy = [...side.matchAll(/([^{}]+)\{display:none\}/g)].map((m) => m[1].trim()).filter((s) => /\.wmk>svg$/.test(s));
   assert.ok(buddy.length >= 2, "the narrow steps are read");
   for (const s of buddy) assert.ok(over(weight(s), mine), `under ${s}`);
-  assert.ok(over(weight(swaps(vault).dark[0][0]), weight('.vf-page[data-mode="paper"] .vf-foot .vf-wmk svg:last-child')), "the form's, over its own");
+  assert.ok(over(weight(swaps(vault).dark[0][0]), weight('html[data-ground="paper"] .vf-page .vf-foot .vf-wmk svg:last-child')), "the form's, over its own");
 });
 
 test("the sidebar's + has no ring under a finger: its clear border is the page's own colour, and only there", () => {

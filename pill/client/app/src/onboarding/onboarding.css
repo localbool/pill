@@ -65,11 +65,11 @@
 /* ---------- top bar ---------- */
 .onb .onb-bar{display:flex;align-items:center;gap:24px;width:100%;height:56px;max-width:1208px;margin:0 auto;padding:0 24px}
 .onb .onb-logo{display:block;flex:none;padding:8px 8px 8px 0;border:0;border-radius:8px;background:none}
-/* The lockup in the app's own `.wmk`: one drawing for Dark, one for Light, at the brand's 120px. */
+/* The lockup in the app's own `.wmk`: one drawing for a dark ground, one for a light one, at the brand's 120px. */
 .onb .onb-logo .wmk{display:block;margin:0;padding:0;border-radius:0}
 .onb .onb-logo .wmk>svg{display:block;width:120px;height:auto;pointer-events:none}
-.onb .onb-logo .wmk>svg:last-child,.scr[data-mode="paper"] .onb .onb-logo .wmk>svg:first-child{display:none}
-.scr[data-mode="paper"] .onb .onb-logo .wmk>svg:last-child{display:block}
+.onb .onb-logo .wmk>svg:last-child,html[data-ground="paper"] .onb .onb-logo .wmk>svg:first-child{display:none}
+html[data-ground="paper"] .onb .onb-logo .wmk>svg:last-child{display:block}
 .onb .onb-steps{display:flex;align-items:center;gap:4px;min-width:0}
 .onb .onb-st{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 12px;border:0;border-radius:999px;background:none;color:var(--text-2);font:var(--t-ui);white-space:nowrap;text-decoration:none}
 .onb .onb-st:hover{color:var(--text)}

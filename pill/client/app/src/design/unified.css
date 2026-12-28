@@ -2628,8 +2628,9 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
    apart, with Clear all under them. Every card is the same crisp 1px edge all round: no timer is drawn, no bar, no
    ring, no stripe; the time runs in the model alone (`kit/toastModel.ts`). `kit/Toast.tsx` sets each card's place. */
 .u-toasts {
-  /* Base 1 only: the Dark surface is a step between the panel and a control (#222320), Light's is the page's own. */
-  --u-toast-bg: color-mix(in srgb, var(--u-ink-2) 60%, var(--u-ink-3) 40%);
+  /* The surfaces' roles, never Base 1's own names, so the deck is the palette's: the Dark surface is a step between the
+     panel and what floats (#222320 on Pill Default), Light's is the page's own. */
+  --u-toast-bg: color-mix(in srgb, var(--u-panel) 60%, var(--u-float) 40%);
   --u-toast-edge: color-mix(in srgb, var(--u-text) 10%, transparent);
   --u-toast-well: color-mix(in srgb, var(--u-text) 7%, transparent);
   --u-toast-btn: color-mix(in srgb, var(--u-text) 10%, transparent);
@@ -2642,13 +2643,13 @@ html[data-u-at="phone"] .u-search:not(.fx-find, .mvt-find, .dlx-q) > .u-search-i
   /* Before the deck comes back from behind a menu: the press that closes one menu to open the next takes about 100ms. */
   --u-toast-wait: 120ms;
   /* The deck at rest: each card behind the front one a step further into the ground. */
-  --u-toast-bg-1: var(--u-ink-2);
-  --u-toast-bg-2: color-mix(in srgb, var(--u-ink) 45%, var(--u-ink-2) 55%);
+  --u-toast-bg-1: var(--u-panel);
+  --u-toast-bg-2: color-mix(in srgb, var(--u-ground) 45%, var(--u-panel) 55%);
 }
 html[data-mode="paper"] .u-toasts {
   --u-toast-bg: var(--u-ground);
-  --u-toast-bg-1: color-mix(in srgb, var(--u-paper) 50%, var(--u-paper-2) 50%);
-  --u-toast-bg-2: var(--u-paper-2);
+  --u-toast-bg-1: color-mix(in srgb, var(--u-ground) 50%, var(--u-panel) 50%);
+  --u-toast-bg-2: var(--u-panel);
   /* Paper on paper: a firmer edge and an ink shadow, so a card stands off the page. */
   --u-toast-edge: color-mix(in srgb, var(--u-text) 16%, transparent);
   --u-toast-shadow: 0 1px 2px var(--u-shade), 0 12px 28px -8px color-mix(in srgb, var(--u-ink) 18%, transparent);

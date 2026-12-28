@@ -49,7 +49,6 @@ export function paletteVars(p: Palette, shade: Shade): Record<string, string> {
     "--u-scrim": withAlpha(m.shade, dark ? 0.56 : 0.32),
     "--u-switch-mix": `${m.switch_mix}%`,
     "--u-switch-mix-hover": `${m.switch_mix + 6}%`,
-    "--u-toast-bg": dark ? mix(m.panel, m.float, 0.4) : m.float,
     "--u-key": m.key,
     "--u-string": m.string,
     "--u-number": m.number,
