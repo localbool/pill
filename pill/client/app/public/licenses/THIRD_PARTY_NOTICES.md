@@ -425,7 +425,7 @@ own (`@mermaid-js/*`, MIT). Some of its code is ported from or modelled on
 other projects: d3-sankey, d3-array, d3-shape and fmin (BSD-3-Clause),
 d3-hierarchy and d3-format (ISC), and venn.js, ZenUML Core,
 @braintree/sanitize-url and mermaid-ascii (MIT). Their copyright notices and
-license texts are at the end of the bundle, as Mermaid publishes it, and the
+license texts are at the start of the bundle, as Mermaid publishes it, and the
 app's Mermaid chunk keeps them.
 
 ## libheif in the pill.dev web client

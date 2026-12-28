@@ -76,14 +76,16 @@ test("THIRD_PARTY_NOTICES.md has the NOTICE of every Apache-2.0 package shipped,
   for (const name of ["@pierre/highlights", "@pierre/theme", "@pierre/trees", "@pierre/words"]) assert.ok(seen.includes(name), `${name} has its NOTICE`);
 });
 
-test("THIRD_PARTY_NOTICES.md says Mermaid's bundle is as published, and names each project whose notice the bundle ends with", { skip: existsSync(join(APP, "node_modules")) ? false : "no node_modules (npm ci)" }, () => {
+test("THIRD_PARTY_NOTICES.md says Mermaid's bundle is as published, and names each project whose notice the bundle starts with", { skip: existsSync(join(APP, "node_modules")) ? false : "no node_modules (npm ci)" }, () => {
   const section = /\n## Mermaid in the pill\.dev web client\n([^]*?)\n## /.exec(text("THIRD_PARTY_NOTICES.md"))?.[1].replace(/\s+/g, " ") ?? "";
   assert.match(section, /\(`mermaid\/dist\/mermaid\.min\.js`\), unmodified,/);
   const { version } = JSON.parse(readFileSync(join(APP, "node_modules/mermaid/package.json"), "utf8"));
   assert.ok(section.includes(` ${version} (MIT)`), `the version shipped, ${version}`);
-  // The bundle's own list, at its end: a heading is a name over a line of dashes.
+  // The bundle's own list, its first comment: a heading is a name over a line of dashes.
   const bundle = readFileSync(join(APP, "node_modules/mermaid/dist/mermaid.min.js"), "utf8");
-  const named = [...bundle.slice(bundle.indexOf("Third-party notices for mermaid")).matchAll(/\n([^\n]+)\n-{3,}\n/g)].map((m) => m[1]);
+  assert.match(bundle, /^\/\*!\s*Third-party notices for mermaid\n/);
+  assert.match(section, /license texts are at the start of the bundle,/);
+  const named = [...bundle.slice(0, bundle.indexOf("*/")).matchAll(/\n([^\n]+)\n-{3,}\n/g)].map((m) => m[1]);
   assert.ok(named.length >= 10, `read: ${named.join(", ")}`);
   assert.deepEqual(named.filter((name) => !section.includes(name)), []);
   // No package of anyone else's comes with it.
