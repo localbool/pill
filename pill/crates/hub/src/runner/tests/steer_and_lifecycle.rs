@@ -3495,6 +3495,10 @@ fn steers_missed_in_an_archived_thread_tell_of_all_but_the_hubs_own() {
     let told = told_ids(&steers);
     assert_eq!(told, ["member", "line", "agent"], "all but the hub's own");
     assert!(told_ids(&steers[1..2]).is_empty(), "the hub's own alone: no notice");
+    // The word that a file was opened is the hub's own where it is posted
+    // as a member's: he sent nothing that was lost. A contact's is theirs.
+    let opened = [late("his-file", owner(), opened_steer()), late("their-file", outside("Dana"), opened_steer())];
+    assert_eq!(told_ids(&opened), ["their-file"]);
     assert_eq!(archived_notice(&thread, 1, "the thread"), format!("A message sent into a turn of thread {thread} did not reach it before the thread was archived; it was not delivered."));
     assert_eq!(archived_notice(&thread, 2, "the thread"), format!("Messages sent into a turn of thread {thread} did not reach it before the thread was archived; they were not delivered."));
     assert_eq!(archived_unanswered_notice(&thread, 1, "the thread"), format!("A message sent into a turn of thread {thread} may not have reached it before the thread was archived."));
@@ -4631,6 +4635,27 @@ fn an_opened_files_word_folds_apart_and_marked() {
     assert_eq!(told, [one("s0", false, owner()), one("s1", true, Actor::Hub), one("s2", true, Actor::Hub), one("s3", false, owner())]);
     let message = runs[1].channel.message("folded", "[opened: a.png]", &runs[1].by, 0, Vec::new());
     assert!(message.opened_file && message.word().is_hub(), "{message:?}");
+    // Nobody else's word: a carry-on of the hub's it goes into says no
+    // queued message is in it. A contact's file is theirs to answer for.
+    assert_eq!(runs.iter().map(|run| run.others).collect::<Vec<_>>(), [true, false, false, true]);
+    assert!(fold_runs(vec![late("s4", "[opened: c.png]", outside("Sara"), opened_steer())], 0)[0].others);
+}
+
+/// Taken up again, the word that a member's file was opened holds nobody
+/// else's words until his join it; a contact's file is theirs.
+#[test]
+fn an_opened_files_word_taken_up_again_holds_nobody_elses_until_his_join_it() {
+    let thread: ThreadId = IdGen::new().id(1);
+    let mut steered = SteeredIds::new();
+    let word = QueuedMessage { opened_file: true, ..queued("opened:r:t1:0", owner(), Some("telegram")) };
+    assert!(!others_held(&steered, &thread, &word), "the hub's own word, posted as his");
+    assert!(others_held(&steered, &thread, &QueuedMessage { by: outside("Sara"), ..word.clone() }));
+    assert!(others_held(&steered, &thread, &queued("m1", owner(), None)));
+    assert!(!others_held(&steered, &thread, &queued("again-1", Actor::Hub, None)));
+    // His words joined it: said by what is noted for it, whatever its id.
+    let joined = QueuedMessage { opened_file: false, ..word };
+    note_restored(&mut steered, &thread, &joined);
+    assert!(others_held(&steered, &thread, &joined));
 }
 
 /// Words the record would not queue go into a carry-on: the word that the

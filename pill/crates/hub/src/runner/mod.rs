@@ -3741,8 +3741,13 @@ impl Runner {
         // A contact's message on the owner's own assistant
         // leaves the thread answering him, as the record keeps
         // its reply his: the turn is not said to answer their
-        // line.
-        channel.keeps_reply = on_assistant && matches!(by, Actor::Outside { .. });
+        // line. Nor does the word that a file of the member's was
+        // opened move it to that file's line: he wrote nothing there.
+        channel.keeps_reply = match &by {
+            Actor::Outside { .. } => on_assistant,
+            Actor::Member { .. } => channel.opened_file,
+            _ => false,
+        };
         let context = join_context(said.as_deref(), tagged);
         // A person steering in (in the app, or on a line, a
         // promoted channel steer included) is told of the

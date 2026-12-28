@@ -4394,6 +4394,39 @@ fn a_parked_threads_unread_message_on_disk_is_taken_only_for_its_own_turn() {
     assert!(parked_unread(Some(&read), Some("trn_1")).is_none(), "its harness had read it");
 }
 
+/// The word that a file was opened, kept on disk under its own id, is taken
+/// up after a restart as it was marked: the hub's while nothing of the
+/// member's joined it; once his words did, his, and noted as holding them,
+/// as it was before the restart, though its id reads as the hub's word.
+#[test]
+fn an_opened_files_word_kept_on_disk_is_taken_up_as_it_was_marked() {
+    let me: ThreadId = pill_proto::IdGen::new().id(1);
+    let word = QueuedMessage { opened_file: true, ..queued("opened:r:t1:0", owner(), Some("iMessage")) };
+    let taken_up = |unread: &QueuedMessage| {
+        let on_disk = serde_json::to_value(KeptRetry { turn: "trn_1".into(), unread: Some(unread.clone()), ..KeptRetry::default() }).unwrap();
+        let kept: KeptRetry = serde_json::from_value(on_disk).unwrap();
+        let message = parked_unread(Some(&kept), Some("trn_1")).expect("its own turn").message;
+        let mut steered = SteeredIds::new();
+        note_restored(&mut steered, &me, &message);
+        (message.opened_file, steered_noted(&steered, &me, &message.id).cloned())
+    };
+    assert_eq!(taken_up(&word), (true, None));
+
+    let again = QueuedMessage { id: format!("{AGAIN}retry-t-1-1"), text: "[opened: a.png]\n\nMore".into(), opened_file: false, ..word.clone() };
+    let mut steered = SteeredIds::new();
+    let noted = Steered { summary: Some(RESUMED_WITH_QUEUED), folded: Folded::of([&Actor::Hub, &owner()]) };
+    steered_put(&mut steered, &me, &again.id, noted.clone());
+    let mut unread = word.clone();
+    unread_with_run_again(&mut steered, &me, &mut unread, &again);
+    assert_eq!(steered_noted(&steered, &me, &unread.id), Some(&noted), "before the restart");
+    assert_eq!(taken_up(&unread), (false, Some(noted)));
+
+    // Any other message is told by its sender alone.
+    assert_eq!(taken_up(&queued("m1", owner(), None)), (false, None));
+    let theirs = QueuedMessage { by: outside("Sara"), ..word };
+    assert_eq!(taken_up(&theirs), (true, None), "a contact's file is theirs");
+}
+
 /// itm_01MA9VZ5H518FJAC5P9WB2ZFE4: a parked thread keeps what its put-back
 /// heads were tried (the held message put back as it parks, a `failed-`
 /// head waiting), for when it is taken up again; an archived one forgets

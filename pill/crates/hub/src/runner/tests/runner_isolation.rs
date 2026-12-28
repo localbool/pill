@@ -861,6 +861,17 @@ impl StandIn {
         }).collect()
     }
 
+    /// The steer it was sent into `thread`'s turn, once it is: the last.
+    async fn steered(&self, thread: &ThreadId) -> wire::Steer {
+        within("it is steered in", || async {
+            self.frames.lock().unwrap().iter().rev().find_map(|frame| match frame {
+                HubFrame::Steer(steer) if steer.thread == *thread => Some(steer.clone()),
+                _ => None,
+            })
+        })
+        .await
+    }
+
     async fn started(&self, thread: &ThreadId, count: usize) -> String {
         within(&format!("start {count} of {thread}"), || async { self.starts(thread).get(count - 1).cloned() }).await
     }
@@ -2195,6 +2206,64 @@ async fn a_steer_then_a_stop_as_a_turn_is_prepared_starts_nothing_until_someone_
     stopped(hub, dir).await;
 }
 
+/// The word that a file of [`his_file`]'s was opened.
+const HIS_FILE_OPENED: &str = "[A file you sent before this handle was yours has been opened: list.png]";
+
+/// The message `id`, with a picture, from a `handle` that is not the
+/// owner's yet: held, by the request answered.
+async fn held_from(hub: &crate::Hub, handle: &str, id: &str) -> pill_proto::RequestId {
+    let mut from_before = pill_proto::command::ChannelReceived::text("iMessage", pill_proto::ChannelAddress { kind: "phone".into(), address: handle.into() }, "look at this", 1);
+    from_before.id = Some(id.into());
+    from_before.parts = serde_json::from_value(serde_json::json!([{ "kind": "image", "media_ref": "file/1", "mime": "image/png", "name": "list.png", "size": 3 }])).unwrap();
+    hub.record.hub(format!("received-{id}"), Command::HubChannelReceived(from_before)).await.unwrap();
+    let requests = hub.record.read(|store| store.all::<pill_proto::AssistantRequest>()).await.unwrap();
+    requests.into_iter().find(|request| request.held.iter().any(|held| held.id == id)).expect("held").id
+}
+
+/// `handle` made the owner's: what it sent before is released to him.
+async fn made_his(hub: &crate::Hub, owner: &Actor, handle: &str) {
+    owner_does(hub, owner, "assistant.contact.add_owner_line", serde_json::json!({ "line": "iMessage", "handle": handle })).await;
+}
+
+/// The owner's assistant thread, at rest (its pieces 1 and 2 written) once
+/// a turn read the message `t1` he sent from a handle before it was his, its
+/// picture not opened yet; and the request that held it.
+async fn his_file(hub: &crate::Hub, owner: &Actor, node: &StandIn) -> (ThreadId, pill_proto::RequestId) {
+    owner_does(hub, owner, "channel.add", serde_json::json!({ "name": "iMessage", "kind": "imessage", "assistant": true })).await;
+    let request = held_from(hub, "+15550142", "t1").await;
+    made_his(hub, owner, "+15550142").await;
+    let mine = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().assistant_thread.expect("his assistant thread");
+    let first = node.started(&mine, 1).await;
+    let made = node.frames.lock().unwrap().iter().find_map(|frame| match frame {
+        HubFrame::CreateThread(create) if create.thread == mine => Some(create.id.clone()),
+        _ => None,
+    });
+    node.answers(hub, &made.expect("made on its node first"), None);
+    node.answers(hub, &first, None);
+    marks(hub, node, &mine, 1, begun()).await;
+    marks(hub, node, &mine, 2, done()).await;
+    within("its first turn is over", || async { row_of(hub, &mine).await.last_turn }).await;
+    node.caught_up(hub).await;
+    assert!(row_of(hub, &mine).await.queued.is_empty(), "the premise: its message was taken");
+    (mine, request)
+}
+
+/// The picture of the message `id`, fetched and opened.
+async fn his_file_opens(hub: &crate::Hub, request: &pill_proto::RequestId, id: &str) {
+    let attachment = serde_json::from_value(serde_json::json!({ "id": "att_01ARZ3NDEKTSV4RRFFQ69G5FAY", "sha256": "00", "size": 3, "mime": "image/png", "name": "list.png", "class": "image", "path": "uploads/list.png" })).unwrap();
+    hub.record.hub(format!("attached-{id}"), Command::HubAssistantAttached(pill_proto::AssistantAttached { request: request.clone(), message: id.into(), part: 0, attachment })).await.unwrap();
+}
+
+/// A turn's end its node cut under its harness.
+fn cut_short() -> TurnMark {
+    TurnMark::Ended { outcome: TurnOutcome::Interrupted, error: None, how: Some(wire::TurnEnd::Cut), grant: None, prompt_persisted: false }
+}
+
+/// A turn that failed so.
+fn failed_on(error: &str) -> TurnMark {
+    TurnMark::Ended { outcome: TurnOutcome::Failed, error: Some(error.into()), how: None, grant: None, prompt_persisted: false }
+}
+
 /// Words a stop kept wait for someone to act: a file of a message the
 /// owner sent before a handle was his, fetched since, is nobody acting,
 /// though its word is posted as his. It waits with them, and all of it runs
@@ -2203,20 +2272,7 @@ async fn a_steer_then_a_stop_as_a_turn_is_prepared_starts_nothing_until_someone_
 async fn a_file_opened_after_a_stop_never_runs_the_words_it_kept() {
     let (hub, owner, dir) = hub_that_runs("file-after-stop").await;
     let node = StandIn::connect(&hub, &owner, 1).await;
-    owner_does(&hub, &owner, "channel.add", serde_json::json!({ "name": "iMessage", "kind": "imessage", "assistant": true })).await;
-    // From a handle not his yet, held; made his, it is read by a turn.
-    let mut from_before = pill_proto::command::ChannelReceived::text("iMessage", pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550142".into() }, "look at this", 1);
-    from_before.id = Some("t1".into());
-    from_before.parts = serde_json::from_value(serde_json::json!([{ "kind": "image", "media_ref": "file/1", "mime": "image/png", "name": "list.png", "size": 3 }])).unwrap();
-    hub.record.hub("received-t1".to_owned(), Command::HubChannelReceived(from_before)).await.unwrap();
-    let request = hub.record.read(|store| store.all::<pill_proto::AssistantRequest>()).await.unwrap().remove(0).id;
-    owner_does(&hub, &owner, "assistant.contact.add_owner_line", serde_json::json!({ "line": "iMessage", "handle": "+15550142" })).await;
-    let mine = hub.record.read(|store| store.find::<Workspace>(WORKSPACE_KEY)).await.unwrap().unwrap().assistant_thread.expect("his assistant thread");
-    node.started(&mine, 1).await;
-    node.caught_up(&hub).await;
-    end_turn(&hub, &mine, HowEnded::Completed).await;
-    node.caught_up(&hub).await;
-    assert!(row_of(&hub, &mine).await.queued.is_empty(), "the premise: its message was taken");
+    let (mine, request) = his_file(&hub, &owner, &node).await;
 
     // Stopped as a turn is prepared: the words steered into it are kept.
     let gate = dispatch::prep_gate::hold(&mine);
@@ -2232,15 +2288,13 @@ async fn a_file_opened_after_a_stop_never_runs_the_words_it_kept() {
     assert_eq!(heads(&row_of(&hub, &mine).await), ["and this"]);
     assert!(kept(), "the premise: held until someone acts");
 
-    let word = "[A file you sent before this handle was yours has been opened: list.png]";
-    let attachment = serde_json::from_value(serde_json::json!({ "id": "att_01ARZ3NDEKTSV4RRFFQ69G5FAY", "sha256": "00", "size": 3, "mime": "image/png", "name": "list.png", "class": "image", "path": "uploads/list.png" })).unwrap();
-    hub.record.hub("attached-t1".to_owned(), Command::HubAssistantAttached(pill_proto::AssistantAttached { request, message: "t1".into(), part: 0, attachment })).await.unwrap();
+    his_file_opens(&hub, &request, "t1").await;
     node.caught_up(&hub).await;
     tell(&hub, Msg::Reconcile { node: None, conn: None });
     tell(&hub, Msg::StaleSweep);
     node.caught_up(&hub).await;
     let row = row_of(&hub, &mine).await;
-    assert_eq!(heads(&row), ["and this", word]);
+    assert_eq!(heads(&row), ["and this", HIS_FILE_OPENED]);
     assert!(kept() && row.turn.is_none(), "still held: {:?}", row.state);
     assert_eq!(node.starts(&mine).len(), began, "nothing runs");
 
@@ -2249,6 +2303,189 @@ async fn a_file_opened_after_a_stop_never_runs_the_words_it_kept() {
     assert!(!kept(), "he acted");
     assert_eq!(node.told(&mine).last().map(String::as_str), Some("start and this"));
     stopped(hub, dir).await;
+}
+
+/// So is a file that joins its message, itself still waiting behind the
+/// words a stop kept: the message is the owner's, its file coming is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_joining_its_waiting_message_after_a_stop_never_runs_the_words_it_kept() {
+    let (hub, owner, dir) = hub_that_runs("file-joins-after-stop").await;
+    let node = StandIn::connect(&hub, &owner, 1).await;
+    let (mine, _) = his_file(&hub, &owner, &node).await;
+
+    // Behind one that waits for the turn that runs, a message from another
+    // handle made his waits too.
+    say(&hub, &owner, &mine, "begin").await;
+    let begin = node.started(&mine, 2).await;
+    node.answers(&hub, &begin, None);
+    marks(&hub, &node, &mine, 3, begun()).await;
+    node.caught_up(&hub).await;
+    say(&hub, &owner, &mine, "next").await;
+    let request = held_from(&hub, "+15550143", "t2").await;
+    made_his(&hub, &owner, "+15550143").await;
+    let row = row_of(&hub, &mine).await;
+    assert_eq!(row.queued.len(), 2, "the premise: it waits: {:?}", heads(&row));
+    let unopened = row.queued[1].clone();
+    assert!(unopened.attachments.is_empty() && !unopened.opened_file, "{unopened:?}");
+
+    // The turn cut before it took the words steered into it: its node hands
+    // them back, into the carry-on. Stopped as that is prepared, they are
+    // kept, held, ahead of all that waits.
+    steer(&hub, &owner, &mine, "and this").await;
+    let steered = node.steered(&mine).await;
+    let gate = dispatch::prep_gate::hold(&mine);
+    marks(&hub, &node, &mine, 4, cut_short()).await;
+    reading(&gate, 1).await;
+    node.answers(&hub, &steered.id, Some("its turn is over"));
+    preps(&hub).await;
+    stop(&hub, &owner, &mine).await;
+    preps(&hub).await;
+    gate.release();
+    node.caught_up(&hub).await;
+    let began = node.starts(&mine).len();
+    let kept = || hub.transcripts.view(&mine).and_then(|view| view.pending_recovery).is_some_and(|pending| pending.kept);
+    assert_eq!(heads(&row_of(&hub, &mine).await), ["and this", "next", unopened.text.as_str()]);
+    assert!(kept(), "the premise: held until someone acts");
+
+    his_file_opens(&hub, &request, "t2").await;
+    node.caught_up(&hub).await;
+    tell(&hub, Msg::Reconcile { node: None, conn: None });
+    tell(&hub, Msg::StaleSweep);
+    node.caught_up(&hub).await;
+    let row = row_of(&hub, &mine).await;
+    assert_eq!(row.queued.len(), 3, "{:?}", heads(&row));
+    let joined = &row.queued[2];
+    assert!(joined.id == unopened.id && joined.attachments.len() == 1 && joined.text != unopened.text, "its file joined it: {joined:?}");
+    assert!(kept() && row.turn.is_none(), "still held: {:?}", row.state);
+    assert_eq!(node.starts(&mine).len(), began, "nothing runs");
+
+    say(&hub, &owner, &mine, "go on").await;
+    node.started(&mine, began + 1).await;
+    assert!(!kept(), "he acted");
+    assert_eq!(node.told(&mine).last().map(String::as_str), Some("start and this"));
+    stopped(hub, dir).await;
+}
+
+/// A turn on the word that a file of the owner's was opened, held at a limit
+/// with that word unread, and run again: words he steers in meanwhile join
+/// it, and it is his message from then on, also for a hub restarted before
+/// that run ends (it is kept on disk under the word's own id). Put back, it
+/// carries his direct instruction. With none of his it stays the hub's word.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opened_files_word_held_at_a_limit_is_his_after_a_restart_only_where_his_words_joined_it() {
+    for joined in [true, false] {
+        let clock = Arc::new(crate::ManualClock::at(1_900_000_000_000));
+        // Run again only as the test says.
+        let slow = |config: &mut crate::Config| (config.retry_ms, config.retry_least_ms, config.retry_most_ms) = (600_000, 600_000, 600_000);
+        let (hub, owner, dir) = hub_that_runs_with(&format!("file-held-{joined}"), "a-harness", clock.clone(), slow).await;
+        let node = StandIn::connect(&hub, &owner, 1).await;
+        let (mine, request) = his_file(&hub, &owner, &node).await;
+        his_file_opens(&hub, &request, "t1").await;
+        let word = node.started(&mine, 2).await;
+        node.answers(&hub, &word, None);
+        marks(&hub, &node, &mine, 3, begun()).await;
+        marks(&hub, &node, &mine, 4, failed_on("429 Too Many Requests")).await;
+        let unread = |hub: &crate::Hub| hub.transcripts.view(&mine).and_then(|view| view.retry).and_then(|kept| kept.unread);
+        let held = within("it is held, its word unread", || async { unread(&hub) }).await;
+        assert!(held.id.starts_with(pill_proto::OPENED_FILE) && held.opened_file && held.by == owner, "{held:?}");
+
+        // Its file goes with it, described after its words.
+        let mut words = HIS_FILE_OPENED.to_owned();
+        if joined {
+            steer(&hub, &owner, &mine, "also the logs").await;
+            words.push_str("\n\nalso the logs");
+        }
+        node.caught_up(&hub).await;
+        tell(&hub, Msg::Retry { thread: mine.clone(), seq: 4 });
+        let again = node.started(&mine, 3).await;
+        let told = node.last_start(&mine).expect("started").message.text;
+        assert!(told.starts_with(&format!("{words}\n\n[Attachment ")), "{told}");
+        node.answers(&hub, &again, None);
+        marks(&hub, &node, &mine, 5, begun()).await;
+        node.caught_up(&hub).await;
+        hub.transcripts.flush().await;
+        let kept = unread(&hub).expect("kept until that run ends");
+        assert!(kept.id == held.id && kept.text == words && kept.opened_file != joined, "{kept:?}");
+
+        // The hub restarts, and that run fails unread too, for good.
+        let config = (*hub.config).clone();
+        hub.stop().await;
+        let hub = crate::Hub::start(config, clock).await.unwrap();
+        hub.settle().await;
+        marks(&hub, &node, &mine, 6, failed_on("it broke")).await;
+        let back = within("it is put back", || async { row_of(&hub, &mine).await.queued.first().cloned() }).await;
+        assert!(back.id.starts_with("failed-") && back.text == words && back.by == owner, "{back:?}");
+        assert_eq!((back.opened_file, back.directed_by.is_some()), (!joined, joined), "his only where his words joined it: {back:?}");
+        assert_eq!(back.word().is_hub(), !joined);
+        stopped(hub, dir).await;
+    }
+}
+
+/// The word that a file of the owner's was opened, steered into a turn he
+/// started in the app: he wrote nothing on that file's line, so the turn
+/// taken up again after a cut does not answer there. Not taken by its node
+/// before the cut, it waits behind the carry-on, still the hub's word. A
+/// message he sends from the line does move the turn there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_opened_files_word_steered_into_a_turn_never_moves_its_carry_on_to_the_files_line() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Came {
+        Word,
+        WordNotTaken,
+        HisMessage,
+    }
+    for came in [Came::Word, Came::WordNotTaken, Came::HisMessage] {
+        let (hub, owner, dir) = hub_that_runs(&format!("file-cut-{came:?}")).await;
+        let node = StandIn::connect(&hub, &owner, 1).await;
+        let (mine, request) = his_file(&hub, &owner, &node).await;
+        say(&hub, &owner, &mine, "begin").await;
+        let begin = node.started(&mine, 2).await;
+        node.answers(&hub, &begin, None);
+        marks(&hub, &node, &mine, 3, begun()).await;
+        node.caught_up(&hub).await;
+
+        match came {
+            Came::HisMessage => {
+                let mut wrote = pill_proto::command::ChannelReceived::text("iMessage", pill_proto::ChannelAddress { kind: "phone".into(), address: "+15550142".into() }, "and the logs", 2);
+                wrote.id = Some("t9".into());
+                hub.record.hub("received-t9".to_owned(), Command::HubChannelReceived(wrote)).await.unwrap();
+            }
+            _ => his_file_opens(&hub, &request, "t1").await,
+        }
+        let steered = node.steered(&mine).await;
+        assert!(steered.message.text.starts_with(if came == Came::HisMessage { "and the logs" } else { HIS_FILE_OPENED }), "{came:?}: {}", steered.message.text);
+        if came != Came::WordNotTaken {
+            node.answers(&hub, &steered.id, None);
+        }
+        node.caught_up(&hub).await;
+
+        // Handed back by its node, where it was not taken, as the carry-on
+        // is prepared.
+        let gate = dispatch::prep_gate::hold(&mine);
+        marks(&hub, &node, &mine, 4, cut_short()).await;
+        reading(&gate, 1).await;
+        if came == Came::WordNotTaken {
+            node.answers(&hub, &steered.id, Some("its turn is over"));
+            preps(&hub).await;
+        }
+        gate.release();
+        node.started(&mine, 3).await;
+        let carry_on = node.last_start(&mine).expect("started").message;
+        assert_eq!(carry_on.text, hub.config.carry_on, "{came:?}: the hub's own words alone");
+        let on_the_line = carry_on.context.as_deref().unwrap_or_default().contains("iMessage");
+        assert_eq!(on_the_line, came == Came::HisMessage, "{came:?}: {:?}", carry_on.context);
+        node.caught_up(&hub).await;
+        let row = row_of(&hub, &mine).await;
+        match came {
+            Came::WordNotTaken => {
+                assert_eq!(heads(&row), [HIS_FILE_OPENED]);
+                let word = &row.queued[0];
+                assert!(word.opened_file && word.by == owner && word.directed_by.is_none() && word.attachments.len() == 1, "{word:?}");
+            }
+            _ => assert!(row.queued.is_empty(), "{:?}", heads(&row)),
+        }
+        stopped(hub, dir).await;
+    }
 }
 
 /// A turn prepared, and then not to be sent yet (its node closing): what

@@ -931,10 +931,26 @@ pub(super) fn parked_again(id: &str) -> ParkedAgain {
 /// it from memory (a restart before it was held again,
 /// [`Runner::restore_unread`]): only where the turn it was kept for is the
 /// one the park ended (`last_turn`, the row's last turn now). Else none.
+/// Marked as it was kept ([`note_restored`]).
 pub(super) fn parked_unread(kept: Option<&KeptRetry>, last_turn: Option<&str>) -> Option<InFlight> {
     let kept = kept?;
-    let message = kept.unread.clone()?.taken();
+    let message = kept.unread.clone()?;
     (last_turn == Some(kept.turn.as_str())).then_some(InFlight { turn: None, message, requeued: None, held: true, requeues: kept.requeues })
+}
+
+/// A held turn's unread message (`message`) taken up again from disk after
+/// a restart ([`KeptRetry::unread`]). It was marked as it left the queue
+/// ([`QueuedMessage::taken`]), so `opened_file` alone says what it is: the
+/// word that a file was opened keeps its id once the member's own words
+/// joined it, and is his message then, never the hub's by that id. That his
+/// words are in it was noted in memory alone, so it is noted again here
+/// (`steered`), or what reads whose words it holds ([`Runner::folded_in`],
+/// [`Runner::holds_others`]) would go by the id.
+pub(super) fn note_restored(steered: &mut SteeredIds, thread: &ThreadId, message: &QueuedMessage) {
+    if !message.opened_file && *message.word() != message.by {
+        let folded = Folded::of([&Actor::Hub, &message.by]);
+        steered_put(steered, thread, &message.id, Steered { summary: Some(RESUMED_WITH_QUEUED), folded });
+    }
 }
 
 /// A held turn's run again (`gone`, `retry-`) made with no unread message
@@ -3506,11 +3522,12 @@ impl Runner {
             return;
         }
         let Some(kept) = self.transcripts.view(thread).and_then(|view| view.retry) else { return };
-        let Some(message) = kept.unread.clone().map(QueuedMessage::taken) else { return };
+        let Some(message) = kept.unread.clone() else { return };
         let Some(turn) = self.thread(thread).await.filter(|row| row.state == ThreadState::Running).and_then(|row| row.turn) else { return };
         if turn.to_string() != kept.turn || self.ended_run_wrote(thread, seq, None).await {
             return;
         }
+        note_restored(&mut self.again_steered, thread, &message);
         self.in_flight.insert(thread.clone(), InFlight { turn: Some(turn), message, requeued: None, held: true, requeues: kept.requeues });
     }
 
@@ -3569,6 +3586,9 @@ impl Runner {
         if flight.is_none() && unread_kept && detail["was"].as_str() == Some("running") {
             let last = self.thread(thread).await.and_then(|row| row.last_turn).map(|last| last.turn.to_string());
             flight = parked_unread(view.as_ref().and_then(|view| view.retry.as_ref()), last.as_deref());
+            if let Some(flight) = &flight {
+                note_restored(&mut self.again_steered, thread, &flight.message);
+            }
         }
         // What its run again carried, not handed to its node or not
         // answered by it yet.

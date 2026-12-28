@@ -69,7 +69,8 @@ pub struct ChannelSteer {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<pill_proto::AttachmentMeta>,
     /// It is a contact's, on the owner's own assistant thread, which still
-    /// answers him: the turn's channel (`turn_via`) stays his.
+    /// answers him, or only tells that a file of a member's was opened
+    /// (`opened_file`): the turn's channel (`turn_via`) stays as it is.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keeps_reply: bool,
     /// The message it answers there, and a preview of what that said
@@ -265,9 +266,9 @@ pub(super) struct FoldRun {
     pub(super) members: usize,
     /// No line brought them and nobody outside sent them.
     pub(super) plain: bool,
-    /// Someone other than the hub sent one of them: folded into the hub's
-    /// own words, its summary says a queued message is in it
-    /// ([`Runner::again_steered`]).
+    /// One of them is the word of someone other than the hub
+    /// ([`Late::word`]): folded into the hub's own words, its summary says a
+    /// queued message is in it ([`Runner::again_steered`]).
     pub(super) others: bool,
     /// Whose words they are: a stretch told as one sender's ([`plain_by`])
     /// may hold several's, and its agent is told so.
@@ -326,10 +327,11 @@ pub(super) fn answered_after_archive(sent: Option<&NodeId>, runner: Option<&Node
 }
 
 /// The ids of the steers of `steers` the member is told of when nothing
-/// takes them in an archived thread: all but the hub's own, whoever else
-/// sent them (a member, a line, an agent, a routine).
+/// takes them in an archived thread: all but the hub's own word
+/// ([`Late::word`]), whoever else sent them (a member, a line, an agent, a
+/// routine).
 pub(super) fn told_ids(steers: &[Late]) -> Vec<&str> {
-    steers.iter().filter(|late| !matches!(late.by, Actor::Hub)).map(|late| late.id.as_str()).collect()
+    steers.iter().filter(|late| !late.word().is_hub()).map(|late| late.id.as_str()).collect()
 }
 
 /// What was archived of a thread let go of, as a notice names it: the
@@ -403,6 +405,7 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
             run.parts = pill_proto::joined_parts(std::mem::take(&mut run.parts), own);
         }
         run.folded.join(late.word());
+        run.others |= !late.word().is_hub();
         if !late.text.trim().is_empty() {
             if !run.text.is_empty() {
                 run.text.push_str("\n\n");
@@ -418,7 +421,6 @@ pub(super) fn fold_runs(steers: Vec<Late>, at: Millis) -> Vec<FoldRun> {
             }
             run.by = plain_by(&run.by, &late.by);
         }
-        run.others |= !matches!(late.by, Actor::Hub);
         // The newest message's id stands for them; a message among them
         // makes them one, else they are what the last one was.
         if late.channel.via_id.is_some() {
@@ -618,6 +620,11 @@ pub(crate) type SteeredIds = HashMap<ThreadId, HashMap<String, Steered>>;
 /// The summary noted for the message `id` of `thread`'s.
 pub(super) fn steered_of(steered: &SteeredIds, thread: &ThreadId, id: &str) -> Option<&'static str> {
     steered.get(thread).and_then(|ids| ids.get(id)).and_then(|noted| noted.summary)
+}
+
+/// [`Runner::holds_others`], of what is noted in `steered`.
+pub(super) fn others_held(steered: &SteeredIds, thread: &ThreadId, message: &QueuedMessage) -> bool {
+    !message.word().is_hub() || steered_of(steered, thread, &message.id).is_some()
 }
 
 /// All that is noted for the message `id` of `thread`'s.
@@ -1832,10 +1839,10 @@ impl Runner {
     }
 
     /// Whether `message`, taken up again for `thread`, holds the words of
-    /// someone other than the hub: theirs alone, or folded into the hub's
-    /// ([`Runner::again_steered`]).
+    /// someone other than the hub: theirs alone ([`QueuedMessage::word`]),
+    /// or folded into the hub's ([`Runner::again_steered`]).
     pub(super) fn holds_others(&self, thread: &ThreadId, message: &QueuedMessage) -> bool {
-        !matches!(message.by, Actor::Hub) || self.steered_summary(thread, &message.id).is_some()
+        others_held(&self.again_steered, thread, message)
     }
 
     /// The summary noted for the message `id` of `thread`'s that holds
