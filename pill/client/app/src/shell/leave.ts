@@ -3,6 +3,7 @@
 
 import { forgetAppearance } from "../appearance/store";
 import { clearAllDrafts } from "../drafts";
+import { forgetLocale } from "../i18n/store";
 import { forgetPictures } from "../pictures";
 import { getPlatform } from "../platform";
 import { clearAllFrecency } from "../search/frecency";
@@ -25,7 +26,7 @@ export function selfDevice(): string {
 /**
  * Signs this device out: the hub asked to revoke it (best effort; `told`: it has said so already), then everything
  * kept here of it let go of (`signOutHere`): its token, its copy and outbox, the drafts, the pictures, the palette's
- * Recent and the member's Appearance choices, so a pairing after starts from nothing. Then `reload` (told whether another tab signed this device in elsewhere
+ * Recent, the member's Appearance choices and their language, so a pairing after starts from nothing. Then `reload` (told whether another tab signed this device in elsewhere
  * meanwhile), or the page again.
  */
 export function signOutThisDevice(opts: { told?: boolean; reload?: (another: boolean) => void } = {}): Promise<void> {
@@ -41,7 +42,10 @@ export function signOutThisDevice(opts: { told?: boolean; reload?: (another: boo
     clearDrafts: clearAllDrafts,
     clearCaches: forgetPictures,
     clearFrecency: clearAllFrecency,
-    clearLook: forgetAppearance,
+    clearLook: () => {
+      forgetAppearance();
+      forgetLocale();
+    },
     ...(opts.reload ? { reload: opts.reload } : {}),
   });
 }

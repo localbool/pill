@@ -10,6 +10,7 @@ import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Listbox, ListboxItem, createListboxController } from "@ui-sdk/solid/listbox";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
+import { isImeComposing } from "../kit/ime";
 import { Select } from "../Select";
 import { Btn, IconBtn } from "../kit/Button";
 import { Sheet } from "../kit/Sheet";
@@ -122,7 +123,7 @@ export function AddModelsModal(props: {
 
   // Heard before the list's own keys: there Enter would tick, and Ctrl+A would take only the rows drawn.
   const keys = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (isImeComposing(e)) return;
     const inField = e.target === field;
     const option = (e.target as Element | null)?.closest?.<HTMLElement>('[role="option"]') ?? null;
     if (!inField && !option) return;

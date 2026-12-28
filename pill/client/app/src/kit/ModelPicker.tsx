@@ -25,6 +25,7 @@
 // worked out once for every picker on the screen): its rows, their lookups (`index`), the stars and the pictures.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
+import { isImeComposing } from "./ime";
 import type { JSX } from "@solidjs/web";
 import { Popover, PopoverClose, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { favoriteModelKey, resolveMemberUiPrefs, toggleFavoriteModel } from "@pill/sync";
@@ -658,6 +659,7 @@ export function PickPanel(props: PanelProps): JSX.Element {
     }
   };
   const fieldKeys = (e: KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       // Enter takes the first match once something is typed, and the picker is done.

@@ -12,6 +12,7 @@
 // the blue send. Enter sends with a keyboard and a mouse; on a phone Enter is a new line and the send button sends.
 
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import mascot from "../design/pill-dev-mascot-small.svg?url";
 import { go, goBack, openThread, phone, previousPlace } from "../route";
@@ -353,7 +354,7 @@ export function InAppChat(): JSX.Element {
     return true;
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+    if (e.key !== "Enter" || e.shiftKey || isImeComposing(e)) return;
     if (phone() || !finePointer()) return;
     e.preventDefault();
     void submit();
@@ -723,6 +724,7 @@ export function InAppChat(): JSX.Element {
             value={query()}
             onInput={(e) => setQuery(e.currentTarget.value)}
             onKeyDown={(e) => {
+              if (isImeComposing(e)) return;
               if (e.key === "Enter") (e.preventDefault(), step(e.shiftKey ? -1 : 1));
               if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), closeFind());
             }}

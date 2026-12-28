@@ -174,7 +174,7 @@ test("a finger's select: its own words unpainted, a 36px pill in a 44px box, the
 
 test("Select draws the choice's words beside its native select, hidden from a screen reader", () => {
   const tsx = read("Select.tsx");
-  assert.match(tsx, /<span class="sel-v" aria-hidden="true" data-disabled=\{props\.disabled \? "" : undefined\}>\s*\{selectedLabel\(props\)\}\s*<\/span>/);
+  assert.match(tsx, /<span class="sel-v" lang=\{shown\(\)\?\.lang\} aria-hidden="true" data-disabled=\{props\.disabled \? "" : undefined\}>\s*\{selectedLabel\(props\)\}\s*<\/span>/);
   // Dimmed words say they wait, as the select does by :disabled, so a contrast check reads them as a disabled control's.
   assert.match(read("settings/Form.tsx"), /<span class="us-row-e" data-disabled=\{props\.disabled \? "" : undefined\}>/, "LChoice's row end");
   assert.match(read("settings/Updates.tsx"), /<span class="us-row-e" data-disabled=\{live\(rollout\(\)\) \? "" : undefined\}>/, "Release track's row end");

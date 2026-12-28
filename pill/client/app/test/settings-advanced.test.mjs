@@ -172,7 +172,7 @@ test("a find opens its Advanced part and looks for its row only as the move is m
   const settings = source("settings/Settings.tsx");
   const find = settings.slice(settings.indexOf("const openFind ="), settings.indexOf("const search = ("));
   const taken = find.slice(find.indexOf("open(area, f.path, () => {"), find.indexOf("    });\n"));
-  for (const w of ["openAdvanced(f.adv ?? null);", "f.run?.();", "reveal(f.name, "]) {
+  for (const w of ["openAdvanced(f.adv ?? null);", "f.run?.();", "reveal(key, "]) {
     assert.ok(taken.includes(w), w);
     assert.equal(find.split(w).length, 2, `${w} once`);
   }

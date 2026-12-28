@@ -371,7 +371,7 @@ async function loadTsx(rel, real = {}, h = () => null, patch = (s) => s) {
     compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React, jsxFactory: "__h", jsxFragmentFactory: "__F" },
   }).outputText;
   const deps = `__rmo_${Math.random().toString(36).slice(2)}`;
-  globalThis[deps] = { real, stub, h };
+  globalThis[deps] = { real: { "../../kit/ime": await load("kit/ime"), ...real }, stub, h };
   const body = js
     .replace(/^import\s+["'][^"']+["'];?\s*$/gm, "")
     .replace(/^import\s+\{([^}]*)\}\s+from\s+["']([^"']+)["'];?\s*$/gm, (_, names, spec) => {

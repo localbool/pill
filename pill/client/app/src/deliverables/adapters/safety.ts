@@ -89,7 +89,7 @@ const PAGE_START = `(() => {
   });
   addEventListener("keydown", (e) => {
     const at = e.target;
-    if (e.key !== "Enter" || e.defaultPrevented || e.isComposing || !(at instanceof HTMLInputElement) || !at.form || at.matches("[type=button i],[type=reset i],[type=submit i],[type=image i]")) return;
+    if (e.key !== "Enter" || e.defaultPrevented || e.isComposing || e.keyCode === 229 || !(at instanceof HTMLInputElement) || !at.form || at.matches("[type=button i],[type=reset i],[type=submit i],[type=image i]")) return;
     if (![...at.form.elements].some((x) => x.matches(SENDS))) submit(at.form, null);
   });
   HTMLFormElement.prototype.requestSubmit = function (by) { submit(this, by); };

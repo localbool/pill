@@ -10,6 +10,7 @@ import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-
 import { Switch as Toggle } from "@ui-sdk/solid/switch";
 import { NumberInput, NumberInputControl, NumberInputDecrement, NumberInputGroup, NumberInputIncrement } from "@ui-sdk/solid/number-input";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { hasFeature } from "../features";
 import type { Row } from "@pill/sync";
 import { isMachine, reachOf } from "@pill/sync";
@@ -286,6 +287,7 @@ function AtOnceRow(props: { place: Row; name: string }): JSX.Element {
                 onInput={() => ((editFrom ??= place()), (typed = true), (refused = false), ao.setWhy(""))}
                 onFocusOut={(e) => setTyped(e.currentTarget)}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
                   if (e.key === "Enter") e.currentTarget.blur();
                   // Home and End move the caret, as in any text field (Shift selects), never At once.
                   if ((e.key === "Home" || e.key === "End") && !e.altKey && !e.ctrlKey && !e.metaKey) {

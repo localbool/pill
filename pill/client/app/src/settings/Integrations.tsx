@@ -14,6 +14,7 @@
 import { Show, createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { useRows, useRowsLoaded } from "../sync";
 import { str } from "../ui";
 import { Help, Why, uid, useAct } from "./Form";
@@ -196,7 +197,7 @@ function UseWhenSection(props: { row: Row }): JSX.Element {
             onCompositionEnd={(e) => input(e.currentTarget)}
             onKeyDown={(e) => {
               // One line: Enter never breaks it; with Cmd or Ctrl it saves.
-              if (e.key !== "Enter" || e.isComposing) return;
+              if (e.key !== "Enter" || isImeComposing(e)) return;
               e.preventDefault();
               if ((e.metaKey || e.ctrlKey) && dirty() && can() && !busy()) void save();
             }}

@@ -14,11 +14,20 @@ const named = (list: Row[], name: string) => list.some((s) => str(s.scope) !== "
 /** One find of a page: its row's name, the words a member might type instead, its page, and the Advanced part it is in.
  *  `run`: a find that acts as its page opens, not one row of it. */
 export interface PageFind extends Partial<Pick<AdvancedFind, "adv" | "or">> {
+  /** Its row's name as the page draws it, in the language the app speaks. */
   name: string;
+  /** What its row is found by (`data-find`), the same in every language: its English name, and left out where `name` is that. */
+  key?: string;
   words: string;
   path: string[];
   run?: () => void;
 }
+
+/**
+ * What Settings' search finds a row or a section by (`reveal.ts`, `data-find`): `find`, or its name while that is the
+ * English one. One whose name is translated gives `find`, the key its find has.
+ */
+export const findOf = (props: { find?: string; name?: unknown }): string | undefined => props.find ?? (typeof props.name === "string" ? props.name : undefined);
 
 /** Which of General's rows the page draws: each one the hub's record names, on whichever tab the hub files it. */
 export function generalDrawn(list: Row[]) {
@@ -34,6 +43,9 @@ export function generalDrawn(list: Row[]) {
 
 /** The section that adds Pill's AppImage to a Linux desktop's menu (`DesktopIntegrationSection.tsx`): by this name wherever it is opened from. */
 export const APPLICATIONS = "Applications";
+
+/** General's Language row, by what the search finds it by. */
+export const LANGUAGE = "Language";
 
 /** Which of Agents' rows the page draws, as `generalDrawn` says General's. */
 export function agentsDrawn(list: Row[]) {

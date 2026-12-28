@@ -501,8 +501,10 @@ mod budget {
         // by a hub that offers it (`Catalog::without_appearance`). Was 3072
         // (3043). Since the Discussions redesign
         // (itm_01MAN74PGXM2KX29RNV06MJ1VA) also `answers_only`. Was 5888
-        // (5835).
-        ("member_set_ui_prefs", 6080), // 6011
+        // (5835). Since the app's languages (itm_01MAW64BC0D31BR20DYTS27WKZ)
+        // also `locale`, sent only by a hub that offers it
+        // (`Catalog::without_locale`). Was 6080 (6011).
+        ("member_set_ui_prefs", 6400), // 6326
         // Routines S1 (2026-12-09, Boat): a routine's programs (a watcher,
         // a gate, a script action, where each runs and an event's filter)
         // are its new shape, said flat (`RoutineScript`, `RoutineRunsOn`).
@@ -1697,8 +1699,11 @@ mod ceilings {
     // main `1fcb3d2c` (`job_01MAWWZ6HP1D23PHJFEPYNR72D`): home 543_949 B,
     // owner 619_662 B, each ceiling to the next 500 B (542_500 -> 544_000,
     // 618_500 -> 620_000).
+    // `member_set_ui_prefs`'s `locale` (+315 B, the Hive's, home's and the
+    // owner's, as measured by job_01MAWNX810K2XC968T8BF6TNSB) over those:
+    // home to the next 500 B (544_000 -> 544_500), Hive and owner within theirs.
     pub const HOME_TOOLS: usize = 526;
-    pub const HOME_BYTES: usize = 544_000;
+    pub const HOME_BYTES: usize = 544_500;
     pub const OWNER_TOOLS: usize = 607;
     pub const OWNER_BYTES: usize = 620_000;
 }

@@ -15,6 +15,7 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { ModelContext, makeModel, useModel } from "../model";
 import { status, the, useRow, useRows } from "../sync";
 import { hashOf, settingsAt } from "../route";
@@ -167,7 +168,7 @@ export function TrayPopover(): JSX.Element {
     }
   };
   const onComposerKey = (e: KeyboardEvent) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    if (e.key === "Enter" && !e.shiftKey && !isImeComposing(e)) {
       e.preventDefault();
       void capture();
     }

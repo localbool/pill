@@ -1,6 +1,6 @@
 // What the build does to the app's own stylesheets for the Appearance choices (wiki design/appearance-and-theming), so
 // the sheets stay written as they are drawn at the defaults, and a rule written tomorrow follows every choice with
-// nothing to remember. Two passes over each sheet of `src/`:
+// nothing to remember. Three passes over each sheet of `src/`:
 //
 // Text size (`scaleType`). A size of type said in px (`font:500 13px/20px …`, `font-size:12px`, a `--t-…` or `--u-t-…`
 // shorthand, the px line under one) is read as a token of the type scale (`src/appearance/typeScale.ts`), its px left as
@@ -14,10 +14,14 @@
 // a pseudo-element: the cascade is as it was. Done here and not by rewriting `document.styleSheets` as the page runs:
 // a sheet that comes late, a shadow root or a web view's own scheme cannot be missed.
 //
+// Tracking (`trackType`). The space between letters is Latin's: Chinese has none. A `letter-spacing` that is not nothing is
+// drawn times `--u-track`, 1 unless the text is Chinese (`design/cjk.css`), so in English each is its own number. A code
+// read digit by digit is spaced in every language (UNTRACKED).
+//
 // A sheet read as text (`?raw`: a Page's kit, whose frame has a root of its own) is not a stylesheet to the build and is
 // left alone.
 
-import { CHANNELS, LINES, SIZES, floorOf, lineFloorOf, nameOf, typeScaleDecls } from "../src/appearance/typeScale.ts";
+import { CHANNELS, LINES, SIZES, chineseScaleDecls, floorOf, lineFloorOf, nameOf, typeScaleDecls } from "../src/appearance/typeScale.ts";
 
 // ------------------------------------------------------------------------------------------------------ text size
 
@@ -50,6 +54,7 @@ export const FIXED = [
   // A file in the Library is one, drawn as wide as its tile: its words are as large as the tile has room for.
   ["deliverables/library/showcase.css", /^\.sp-/],
   ["design/canvas.css", /^\.viz text|^\.rvn$|^\.rvln$/],
+  ["design/cjk.css", /\.oo-lead \.pic$/],
   ["design/files-native.css", /-drag-handle$/],
   ["wiki/wiki.css", /\.wk-swa$/],
 ];
@@ -155,8 +160,36 @@ function typeScale(root, helpers) {
     const decls = (rounded) => Object.keys(CHANNELS).flatMap((ch) => typeScaleDecls(ch, rounded).map(([prop, value]) => helpers.decl({ prop, value })));
     const supports = helpers.atRule({ name: "supports", params: "(width: round(nearest, 1px, 1px))" });
     supports.append(helpers.rule({ selector: rule.selector, nodes: decls(true) }));
+    // Chinese's floor, on the root that says it is: more weight than either, so it holds wherever it stands.
+    const chinese = (rounded) => helpers.rule({ selector: `${rule.selector}:lang(zh)`, nodes: Object.keys(CHANNELS).flatMap((ch) => chineseScaleDecls(ch, rounded).map(([prop, value]) => helpers.decl({ prop, value }))) });
+    supports.append(chinese(true));
     rule.after(supports);
+    rule.after(chinese(false));
     at.replaceWith(decls(false));
+  });
+}
+
+// ------------------------------------------------------------------------------------------------------ tracking
+
+/**
+ * Spacing that is not the type's own, by its sheet and its selector: a code's or a secret's characters, apart to be read
+ * one by one, and a covered password's dots, set close.
+ */
+export const UNTRACKED = [
+  ["design/r5b-accounts-usage.css", /\.acx-code$/],
+  ["design/integrations.css", /^\.um-int-tg \.u-input\.u-input\[inputmode="numeric"\]$/],
+  ["design/vault.css", /^\.vf-in\.mono$/],
+  ["design/vault-password.css", /^\.vpf-box > input\.vpf-in\[data-covered\]$/],
+];
+
+/** A length, not nothing: `-.01em`, `0.5px`. `normal`, `inherit`, a `var()` and any `0` are left as they are. */
+const SPACED = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:r?em|px|ch|ex)$/i;
+
+function trackType(root, file) {
+  root.walkDecls(/^letter-spacing$/i, (d) => {
+    if (!SPACED.test(d.value) || Number.parseFloat(d.value) === 0) return;
+    if (UNTRACKED.some(([sheet, sel]) => sheet === file && d.parent?.selectors?.some((s) => sel.test(flat(s))))) return;
+    d.value = `calc(${d.value} * var(--u-track,1))`;
   });
 }
 
@@ -275,6 +308,7 @@ export function pillAppearance() {
         if (file === null) return;
         typeScale(part, helpers);
         scaleType(part, file);
+        trackType(part, file);
         motionChoice(part);
       };
       if (parts.length < 2) return read(root, parts[0]?.from ?? whole);

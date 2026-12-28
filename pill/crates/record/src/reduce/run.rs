@@ -4792,7 +4792,8 @@ pub(crate) fn whats_new_seen(ctx: &mut Ctx, a: &MemberWhatsNewSeen) -> R<Output>
 /// `hide_settled_threads`, `hide_settled_discussions`, the sidebar section
 /// ones, `show_waiting_section`, `hide_working_section`,
 /// `hide_snoozed_threads`, and a thread's `answers_only`) is kept only when
-/// on.
+/// on. The app's language (`locale`) is kept whatever this hub offers, and
+/// System (`null` or `auto`) as none.
 /// Nothing changed, nothing is written; with nothing else kept, turning the
 /// last switch off leaves no `ui_prefs`.
 pub(crate) fn set_ui_prefs(ctx: &mut Ctx, a: &pill_proto::ui_prefs::MemberSetUiPrefs) -> R<Output> {

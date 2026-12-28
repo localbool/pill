@@ -97,7 +97,7 @@ test("source: one shared takeover, the bar's own Escape, no mic on a secret", ()
   // A notice's comment: its window Escape is never the recording's; a spoken comment goes signed, and an emptied draft
   // (sent, another notice, the sheet closed) is no longer spoken.
   const nc = SRC("asks/NoticeCommentBox.tsx");
-  assert.match(nc, /if \(e\.key !== "Escape" \|\| e\.isComposing \|\| voice\.on\(\)/);
+  assert.match(nc, /if \(e\.key !== "Escape" \|\| isImeComposing\(e\) \|\| voice\.on\(\)/);
   // Sent at once (main's optimistic send): signed as it was when sent, and refused words come back still spoken.
   assert.match(nc, /const spoken = c\.dictated\(\);/);
   assert.match(nc, /signedIf\(formatNoticeComment\([^]*?\), spoken\)/);

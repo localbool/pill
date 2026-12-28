@@ -187,6 +187,23 @@ test("the typefaces a picker draws are the ones the page takes", () => {
   assert.doesNotThrow(() => F.loadFaces(F.UI_FACES, { load: async () => Promise.reject(new Error("offline")) }));
 });
 
+test("each typeface ends in its language's own faces: never system-ui in Chinese, and a specimen in each script", () => {
+  const css = src("appearance/appearance.css");
+  const tail = (selector, name, sheet = css) => new RegExp(`(?:^|\\n)${selector.replace(/[()]/g, "\\$&")} \\{[^}]*${name}: ([^;]+);`).exec(sheet)?.[1];
+  // The English ones stand with the two typefaces that end in them, so a page with that sheet alone has them.
+  assert.deepEqual(["--u-tail", "--u-tail-serif", "--u-tail-mono"].map((n) => tail(":root", n, src("design/unified.css"))), ["ui-sans-serif, system-ui, sans-serif", "ui-serif, Georgia, serif", "ui-monospace, monospace"]);
+  assert.equal(tail(":root:lang(zh-Hans)", "--u-tail"), 'ui-sans-serif, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif');
+  assert.equal(tail(":root:lang(zh-Hans)", "--u-tail-serif"), 'ui-serif, Georgia, "Songti SC", "Noto Serif SC", serif');
+  assert.equal(tail(":root:lang(zh-Hans)", "--u-tail-mono"), 'ui-monospace, "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", monospace');
+  assert.equal(tail(":root:lang(zh-Hant)", "--u-tail"), 'ui-sans-serif, "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", sans-serif');
+  assert.equal(tail(":root:lang(zh-Hant)", "--u-tail-serif"), 'ui-serif, Georgia, "Songti TC", "Noto Serif TC", serif');
+  assert.equal(tail(":root:lang(zh-Hant)", "--u-tail-mono"), 'ui-monospace, "PingFang TC", "Microsoft JhengHei UI", "Microsoft JhengHei", monospace');
+  assert.equal(tail(":root:lang(zh)", "--u-system"), '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, var(--u-tail)');
+  for (const [, body] of css.matchAll(/:lang\(zh[^)]*\) \{([^}]*)\}/g)) assert.doesNotMatch(body, /system-ui/);
+  assert.deepEqual(Object.values(F.SPECIMEN).map((s) => s.ui), ["Aa Bb 0123", "天地玄黄 Aa Bb 0123", "天地玄黃 Aa Bb 0123"]);
+  assert.equal(new Set(Object.values(F.SPECIMEN).map((s) => s.code)).size, 1, "code is Latin in every language");
+});
+
 test("the arrows over a grid of radios", () => {
   // Fourteen in fours: the last row has two.
   assert.deepEqual([radioStep("ArrowRight", 13, 14, 4), radioStep("ArrowLeft", 0, 14, 4), radioStep("ArrowDown", 1, 14, 4), radioStep("ArrowDown", 13, 14, 4), radioStep("ArrowUp", 1, 14, 4), radioStep("ArrowUp", 3, 14, 4), radioStep("ArrowDown", 11, 14, 4)], [0, 13, 5, 1, 13, 11, 3]);

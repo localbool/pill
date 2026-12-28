@@ -5,7 +5,7 @@
 
 import type { Row } from "@pill/sync";
 import { PROJECT_TABS, SYSTEM_TABS } from "./tabs";
-import { APPLICATIONS, agentsDrawn, generalDrawn, wordsFound } from "./find";
+import { APPLICATIONS, LANGUAGE, agentsDrawn, generalDrawn, wordsFound } from "./find";
 import type { PageFind } from "./find";
 import { AGENTS_ADVANCED_FINDS, CHECK_IN_ADVANCED_FINDS, REVIEW_ADVANCED_FINDS } from "./advancedWords";
 import { CATEGORIES, buildCatalog, withoutStaged } from "./integrations/catalog";
@@ -54,12 +54,14 @@ export const MOVED: ReadonlySet<string> = new Set(["Channels", "Plugins", "Conta
  * `companion`: whether it draws "Menu bar & shortcut" (a desktop shell with the companion alone). `connected`: its
  * Connected to row, where it draws one (`connectedToDrawn`: the desktop app alone). `appearance`: whether it draws the
  * mode's row: not where the hub has an Appearance area. `appimage`: whether it draws "Applications"
- * (Pill's own AppImage alone).
+ * (Pill's own AppImage alone). `language`: the Language row's name as it is drawn, null where it is not.
  */
-export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; appearance?: boolean; appimage?: boolean } = {}): PageFind[] {
+export function generalFinds(list: Row[], opts: { signOutHere?: boolean; companion?: boolean; connected?: PageFind | null; appearance?: boolean; appimage?: boolean; language?: string | null } = {}): PageFind[] {
   const d = generalDrawn(list);
   const out: PageFind[] = [];
   if (d.yourName) out.push({ name: "Your name", words: "name member profile", path: [] });
+  // In every language it may be looked for in: someone who cannot read this page looks in their own.
+  if (opts.language) out.push({ name: opts.language, key: LANGUAGE, words: "language locale 语言 語言 english chinese 中文 简体 繁體 简体中文 繁體中文 yuyan", path: [] });
   out.push({ name: "Assistant name", words: "assistant name", path: [] });
   if (d.assistantPicture) out.push({ name: "Assistant picture", words: "assistant picture photo avatar profile image", path: [] });
   if (d.mergeDrafts) out.push({ name: "Merge drafts", words: "merge drafts to send one ask", path: [] });

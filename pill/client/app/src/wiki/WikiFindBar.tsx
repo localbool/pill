@@ -6,6 +6,7 @@
 
 import { createEffect, createMemo, createSignal, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { announce } from "../shell/Announcer";
 import { paint, rangesIn, revealRange, unpaint } from "../thread/search/highlight";
@@ -247,7 +248,7 @@ export function WikiFindBar(props: { find: WikiFind }): JSX.Element {
   // On the whole bar: Escape closes from any of its controls; Enter steps only from the field (on Previous, Next or ✕
   // it is the button's own click, never a second step).
   const onKey = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (isImeComposing(e)) return;
     if (e.key === "Enter") {
       if (e.target !== field) return;
       e.preventDefault();

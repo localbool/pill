@@ -89,6 +89,7 @@ export const PRODUCT_FEATURE_IDS = [
   "integration_remote_browser_calls",
   "device_last_active",
   "cross_project_settings_propose",
+  "i18n_chinese",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

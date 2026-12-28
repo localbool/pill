@@ -103,9 +103,9 @@ test("Machines: one flat ledger section; its head the name and help, Add machine
   // LSection's own last row (DetailParts.tsx), word for word: the plus, then the name, on the rows' start edge.
   assert.match(sec.slice(row - 30), /<button type="button" class="us-row us-add" onClick=\{\(\) => props\.go\("places", \["add"\]\)\}>\s*<Ic i="i-plus" class="ic s" \/>\s*<span class="us-row-n">Add machine<\/span>\s*<\/button>/);
   const kit = source("settings/DetailParts.tsx");
-  // The kit draws its plus only for an action that adds (`showPlus`: "Add …", "New …"), as Add machine is.
+  // The kit draws its plus only for an action that adds (`showPlus`: `add`), as Add machine is.
   assert.match(kit, /<button type="button" class="us-row us-add"[\s\S]{0,400}?<Show when=\{showPlus\(a\(\)\)\}>\s*<Ic i="i-plus" class="ic s" \/>\s*<\/Show>\s*<span class="us-row-n">/, "the kit's own last row is still this");
-  assert.match(kit, /const showPlus = \(a: LAction\) => a\.add \?\? \/\^\(Add\|New\)\\b\/i\.test\(a\.label\);/, "Add machine is an action that adds");
+  assert.match(kit, /const showPlus = \(a: LAction\) => a\.add === true;/, "by what the action says, never its words");
   assert.doesNotMatch(sec, /class="btn |class="plh"|class="ilb hlp"|class="q"/, "no legacy pills or heads left");
 });
 

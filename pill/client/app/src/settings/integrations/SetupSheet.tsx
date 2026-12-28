@@ -19,6 +19,7 @@
 // takes back what it made: its secrets forgotten on the machine, then its rows, even those a call still in flight
 // makes after the close.
 
+import { isImeComposing } from "../../kit/ime";
 import { REVIEW, plays } from "../../kit/pieces";
 import { Seal } from "../../kit/Seal";
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, onSettled, untrack } from "solid-js";
@@ -2380,7 +2381,7 @@ function Frame(props: FrameProps): JSX.Element {
               el.setAttribute("maxlength", "40");
               el.addEventListener("keydown", (ev) => {
                 const k = ev as KeyboardEvent;
-                if (k.key === "Enter" && !k.isComposing) {
+                if (k.key === "Enter" && !isImeComposing(k)) {
                   k.preventDefault();
                   void save(false);
                 }

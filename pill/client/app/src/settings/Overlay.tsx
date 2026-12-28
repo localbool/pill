@@ -11,6 +11,7 @@ import type { JSX } from "@solidjs/web";
 import { AlertDialog, AlertDialogBackdrop, AlertDialogContent } from "@ui-sdk/solid/alert-dialog";
 import { Dialog, DialogBackdrop, DialogContent } from "@ui-sdk/solid/dialog";
 import { Pagination, PaginationEllipsis, PaginationItem, PaginationLink, PaginationList, PaginationNext, PaginationPrevious } from "@ui-sdk/solid/pagination";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { AFTER_MS } from "../kit/say";
 import { useLeaving } from "../kit/leaving";
@@ -357,7 +358,7 @@ export function Confirm(props: { open: boolean; title: string; lead: string; ok:
                 autocorrect="off"
                 spellcheck="false"
                 onInput={(e) => setTyped(e.currentTarget.value)}
-                onKeyDown={(e) => e.key === "Enter" && ready() && !props.busy && (e.preventDefault(), props.onOk())}
+                onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && ready() && !props.busy && (e.preventDefault(), props.onOk())}
               />
             </label>
           </Show>

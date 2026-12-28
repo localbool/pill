@@ -1,0 +1,72 @@
+/* Chinese type (wiki architecture/i18n-chinese-localization/ux-and-typography, 4): stands after every other sheet
+   (chunks.ts, `cjk`). The faces and the 11px floor are appearance/appearance.css's; tracking is the build's
+   (tools/postcss-appearance.mjs), which `--u-track` here turns off.
+
+   What people and agents write carries its own `lang` (i18n/detect.ts, `scriptLangForText`): Chinese by its script, `""`
+   for anything else. So Chinese reads as Chinese in an English app, and English as English in a Chinese one. */
+
+/* Reading: a line of Chinese has no ascenders to part it from the next. `--t-read` is set on .pd (board9a.css), so it is
+   set again there. */
+:root:lang(zh),
+[lang|="zh"] {
+  --u-t-read: 400 15px/26px var(--u-sans);
+}
+:root:lang(zh) .pd,
+.pd [lang|="zh"] {
+  --t-read: 400 15px/26px var(--pd-sans);
+}
+/* Text that is not Chinese, inside a Chinese app: as in English. */
+:root:lang(zh) .pd :is([lang="en"], [lang=""]) {
+  --u-t-read: 400 15px/24px var(--u-sans);
+  --t-read: 400 15px/24px var(--pd-sans);
+}
+
+:lang(zh) {
+  line-break: strict;
+  font-synthesis-style: none;
+  --u-track: 0;
+}
+:is(code, pre, kbd, [lang="en"], [lang=""]) {
+  --u-track: 1;
+}
+
+/* What was written, never the app's own words, whose spaces are typed or put in by `t()`: the gap beside a Latin word is
+   drawn, not copied, and never doubles a typed one. Chinese has no italic: stress is weight. */
+body [lang|="zh"] {
+  text-autospace: normal;
+}
+body [lang|="zh"] em {
+  font-style: normal;
+  font-weight: 600;
+}
+
+/* A label never breaks into a column of single characters. */
+:lang(zh) :is(.u-btn, .btn, .chip, .u-seg > button, .u-dock-b, .us-row-n, .us-row-v, .us-side-t, .dps, [role="tab"], th, dt) {
+  word-break: keep-all;
+  overflow-wrap: break-word; /* not `anywhere`: it brings the one-character column back */
+}
+
+/* A name's first character in a small tile: the two drawn under 11px. */
+:root:lang(zh) .popout > .pob .pob-pi.ltr {
+  font-size: 11px;
+}
+:root:lang(zh) .oo-lead .pic {
+  font-size: 11px;
+}
+
+/* The section name: the same list as settings-lineless.css, so it outweighs it. Capitals and tracking are Latin's. */
+html[data-u-at="desk"]:lang(zh)
+  :is(
+    :is(.us-page, .pjp) .us-sec-h > h2,
+    .us-page .plc2 .pls-nodes > .us-sec-h h2,
+    .pjs2 > h2,
+    .pjc .ppl > h2,
+    .us-page .sec.dsx > .dsh > h3,
+    .us-page .um-int-part-h,
+    .us-page .u-set-col > .u-set-sec > h2,
+    .us-page .upnb > .pfn-h
+  ) {
+  font: 600 12px/16px var(--u-sans);
+  letter-spacing: 0;
+  text-transform: none;
+}

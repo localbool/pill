@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import postcss from "postcss";
 import { APP, SRC, load } from "./appearance-lib.mjs";
 
-const { pillAppearance, FIXED, fixedBy, guarded, branches, scaledFont } = await import("../tools/postcss-appearance.mjs");
+const { pillAppearance, FIXED, UNTRACKED, fixedBy, guarded, branches, scaledFont } = await import("../tools/postcss-appearance.mjs");
 const T = await load("appearance/typeScale.ts");
 const D = await load("appearance/device.ts");
 
@@ -130,6 +130,42 @@ test("the scale's tokens are said once on the root, and again with round() where
   const named = new Set();
   for (const c of built.values()) for (const m of c.matchAll(/var\((--u-[fl][srm]-[\d_]+)[,)]/g)) named.add(m[1]);
   for (const n of named) assert.ok(css.includes(`${n}:`), `${n} is read and never said`);
+});
+
+test("tracking is Latin's: each is its own number times --u-track, 1 where nothing says otherwise; none, inherited or a code's is left", () => {
+  for (const [was, is] of [["-.01em", "calc(-.01em * var(--u-track,1))"], ["0.5px", "calc(0.5px * var(--u-track,1))"]]) assert.equal(run(`.a{letter-spacing:${was}}`), `.a{letter-spacing:${is}}`);
+  assert.equal(run(".a{letter-spacing:.02em !important}"), ".a{letter-spacing:calc(.02em * var(--u-track,1)) !important}");
+  for (const same of ["0", "0em", "0px", "normal", "inherit", "var(--x,.1em)"]) assert.equal(run(`.a{letter-spacing:${same}}`), `.a{letter-spacing:${same}}`);
+  // Over the real sheets: every one of them, but the codes', and a sheet with the factor taken out is as it was written.
+  const used = new Set();
+  let tracked = 0;
+  for (const [f, css] of built) {
+    if (f === "sidebar-pages/kit.css") continue;
+    postcss.parse(css).walkDecls("letter-spacing", (d) => {
+      const i = UNTRACKED.findIndex(([sheet, sel]) => sheet === f && d.parent.selectors.some((s) => sel.test(s.replace(/\s+/g, " ").trim())));
+      if (i >= 0) return void (used.add(i), assert.doesNotMatch(d.value, /--u-track/, f));
+      if (/--u-track/.test(d.value)) return void tracked++;
+      assert.match(d.value, /^(?:-?0(?:\.0+)?(?:em|px)?|normal|inherit)$/, `${f}: ${d.parent.selector} { letter-spacing: ${d.value} }`);
+    });
+  }
+  assert.ok(tracked > 75, `${tracked}`);
+  assert.equal(used.size, UNTRACKED.length, "every code left out still names a rule");
+});
+
+test("in Chinese no small size of the interface or of what is read goes under 11px, and English keeps its floors", () => {
+  const css = postcss.parse(built.get("appearance/appearance.css"));
+  const said = [];
+  css.walkRules(":root:lang(zh)", (r) => r.walkDecls(/^--u-f[rsm]-/, (d) => said.push(`${d.parent.parent.type === "atrule" ? "round " : ""}${d.prop}: ${d.value}`)));
+  const names = ["--u-fs-11", "--u-fs-11_5", "--u-fs-12", "--u-fs-12_5", "--u-fr-11", "--u-fr-11_5", "--u-fr-12", "--u-fr-12_5"];
+  assert.deepEqual(said.filter((s) => s.startsWith("round ")).map((s) => /--[\w-]+/.exec(s)[0]), names);
+  assert.deepEqual(said.filter((s) => !s.startsWith("round ")).map((s) => /--[\w-]+/.exec(s)[0]), names);
+  for (const s of said) assert.match(s, /: max\(11px, /);
+  for (const s of D.TEXT_STEPS) for (const n of [11, 11.5, 12, 12.5]) {
+    assert.ok(T.fontPx(n, s / 100, true) >= 11, `${n} at ${s}`);
+    assert.equal(T.fontPx(n, s / 100, true), Math.max(11, T.fontPx(n, s / 100)));
+  }
+  assert.equal(T.fontPx(10, 0.85, true), 10, "a count's figures keep their size");
+  assert.equal(T.fontPx(12, 0.85), 10.5);
 });
 
 test("a rule for less motion is said for the member's choice too, on its own subject and at no more weight", () => {

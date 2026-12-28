@@ -5,6 +5,7 @@
 
 import { Show, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../../kit/ime";
 import { Ic } from "../../ui";
 import type { ThreadSearch } from "./useThreadSearch";
 import "./search.css";
@@ -87,7 +88,7 @@ export function FindBar(props: FindBarProps): JSX.Element {
   const what = () => props.what ?? "thread";
   const none = () => f.count() === "0 / 0";
   const onKey = (e: KeyboardEvent) => {
-    if (e.isComposing) return;
+    if (isImeComposing(e)) return;
     if (e.key === "Enter") {
       e.preventDefault();
       f.step(e.shiftKey);

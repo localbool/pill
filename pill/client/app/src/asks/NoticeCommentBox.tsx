@@ -10,6 +10,7 @@
 
 import { Show, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { sendToThread } from "../deliverables/hubBridge";
 import { toast } from "../kit/Toast";
 import { go } from "../route";
@@ -184,7 +185,7 @@ export function NoticeCommentBox(props: {
     });
   };
   const onKey = (e: KeyboardEvent) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing) {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !isImeComposing(e)) {
       e.preventDefault();
       submit();
     }
@@ -195,7 +196,7 @@ export function NoticeCommentBox(props: {
   if (typeof window !== "undefined") {
     const onEscape = (e: KeyboardEvent) => {
       // While the mic records or writes down, Escape is the recording's (dropped, the words kept); the next one folds.
-      if (e.key !== "Escape" || e.isComposing || voice.on() || !box || !(document.activeElement instanceof Node) || !box.contains(document.activeElement)) return;
+      if (e.key !== "Escape" || isImeComposing(e) || voice.on() || !box || !(document.activeElement instanceof Node) || !box.contains(document.activeElement)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
       fold();

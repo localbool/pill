@@ -12,6 +12,12 @@ import { fileURLToPath } from "node:url";
 const APP = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DIST = join(APP, "dist-secrets");
 
+/** The custom properties `css` reads with no fallback and neither it nor `js` ever says. */
+function unsaid(css, js) {
+  const said = new Set([...css.matchAll(/(?<![\w-])(--[\w-]+)\s*:/g), ...js.matchAll(/(--[a-z][\w-]*)["'`]?\s*[:,]/g)].map((m) => m[1]));
+  return [...new Set([...css.matchAll(/var\(\s*(--[\w-]+)\s*\)/g)].map((m) => m[1]))].filter((name) => !said.has(name)).sort();
+}
+
 test("the secret form builds into a bundle of its own, holding nothing of the app", () => {
   execFileSync(process.execPath, [join(APP, "node_modules/vite/bin/vite.js"), "build", "-c", "vite.secrets.config.ts", "--logLevel", "error"], { cwd: APP, stdio: "inherit" });
   assert.ok(existsSync(join(DIST, "index.html")), "index.html, which Pages serves for /<hub_id>");
@@ -33,6 +39,13 @@ test("the secret form builds into a bundle of its own, holding nothing of the ap
   const drawn = [...js.matchAll(/<symbol id=\\?"([^"\\]+)/g)].map((m) => m[1]);
   assert.ok(drawn.length > 5 && new Set(drawn).size === drawn.length, `${drawn.length} icons, each once`);
   assert.deepEqual(drawn.toSorted(), [...new Set(named)].toSorted(), "the icons the form names are the ones it brings");
+  // Its type and its colors are whole: every custom property its sheets read with nothing to fall back to is said in them
+  // or by its script. One that is not makes the whole declaration void, and the page falls to the browser's own face.
+  const css = assets.filter((f) => f.endsWith(".css")).map((f) => readFileSync(join(DIST, "assets", f), "utf8")).join("\n");
+  // (`--u-toast-cap` is the app's toasts' own, set on each by kit/Toast.tsx: the form has none.)
+  assert.ok(!js.includes("u-toast"), "the form draws no toast");
+  assert.deepEqual(unsaid(css, js), ["--u-toast-cap"]);
+  assert.deepEqual(unsaid(":root{--a:var(--b),x;--c:var(--d,1px)}p{color:var(--a)}", ""), ["--b"], "the check sees one");
   // Its own strict policy beside it.
   const headers = readFileSync(join(DIST, "_headers"), "utf8");
   for (const rule of ["default-src 'none'", "script-src 'self'", "worker-src 'none'", "form-action 'none'", "frame-ancestors 'none'", "Referrer-Policy: no-referrer", "Cache-Control: no-store"]) assert.ok(headers.includes(rule), rule);
@@ -43,8 +56,9 @@ test("the form's modules take the sync package's modules one by one, never the w
   for (const f of readdirSync(dir).filter((f) => /\.tsx?$/.test(f))) {
     const text = readFileSync(join(dir, f), "utf8");
     assert.ok(!/from "@pill\/sync"/.test(text), `${f} imports the whole sync package`);
-    for (const m of text.matchAll(/from "(\.\.\/[^"]+)"/g)) assert.ok(["../home/relayLink", "../asks/currency", "../design/sprite.svg?raw", "../design/unified.css", "../design/vault.css", "../design/vault-password.css", "../design/card-share.css", "../design/no-focus-outline.css", "../design/pill-dev-lockup-on-dark.svg?raw", "../design/pill-dev-lockup-on-light.svg?raw"].includes(m[1]), `${f} imports ${m[1]} from the app`);
+    for (const m of text.matchAll(/from "(\.\.\/[^"]+)"/g)) assert.ok(["../home/relayLink", "../asks/currency", "../kit/ime", "../i18n/standalone", "../design/sprite.svg?raw", "../design/unified.css", "../design/vault.css", "../design/vault-password.css", "../design/card-share.css", "../design/no-focus-outline.css", "../design/pill-dev-lockup-on-dark.svg?raw", "../design/pill-dev-lockup-on-light.svg?raw"].includes(m[1]), `${f} imports ${m[1]} from the app`);
   }
   // The amount's decimals are the hub's own table, taken from the app's one copy: it brings nothing else with it.
-  assert.ok(!/^\s*(import|export .* from)\b|\bimport\(/m.test(readFileSync(join(APP, "src/asks/currency.ts"), "utf8")), "asks/currency.ts imports nothing");
+  // The input method's keys are told as the app tells them, by one function that needs nothing.
+  for (const f of ["asks/currency.ts", "kit/ime.ts"]) assert.ok(!/^\s*(import|export .* from)\b|\bimport\(/m.test(readFileSync(join(APP, "src", f), "utf8")), `${f} imports nothing`);
 });

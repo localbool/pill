@@ -11,6 +11,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { Diff } from "../md/Code";
 import { Words } from "../md/Words";
 import { Ic, cap, str } from "../ui";
@@ -886,7 +887,7 @@ export function AnswerBar(props: {
           };
           /** Escape anywhere in the row (the field, Cancel, the send, the mic) closes the prompt, never the ask behind. */
           const promptKey = (e: KeyboardEvent) => {
-            if (!prompting() || e.isComposing || e.defaultPrevented) return;
+            if (!prompting() || isImeComposing(e) || e.defaultPrevented) return;
             if (e.key === "Escape") {
               e.preventDefault();
               e.stopPropagation();
@@ -1051,7 +1052,7 @@ export function RequestComposer(props: RequestComposerProps): JSX.Element {
   const openedAt = performance.now();
   /** Escape anywhere in it (the field, Cancel, the send, the mic) closes it, never the overlay or the ask behind. */
   const onKey = (e: KeyboardEvent) => {
-    if (e.isComposing || voice.on()) return;
+    if (isImeComposing(e) || voice.on()) return;
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();

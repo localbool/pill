@@ -4,6 +4,7 @@
 // under a row that says what it comes to.
 
 import { For, Show, createEffect, createSignal } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import type { JSX } from "@solidjs/web";
 import { domainFromInput } from "@pill/sync";
 import { Ic } from "../ui";
@@ -129,6 +130,7 @@ export function TokenField(props: { id: string; name: string; value: readonly st
           aria-describedby={why() ? `${props.id}-h` : undefined}
           onInput={(e) => (setTyped(e.currentTarget.value), setOwn(""))}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === "Enter" || (e.key === "," && props.domains)) (e.preventDefault(), void add());
             // One press, one entry: a key held to clear what was typed never goes on into what is kept.
             else if (e.key === "Backspace" && !e.repeat && !e.currentTarget.value && props.value.length) drop(props.value[props.value.length - 1]!);

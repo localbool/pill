@@ -9,6 +9,7 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup, onSettled
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { isImeComposing } from "../kit/ime";
 import { go, phone } from "../route";
 import { useModel } from "../model";
 import { Ic, ProjectIcon } from "../ui";
@@ -111,6 +112,7 @@ export function InboxScopePicker(props: { project: string | null; away?: boolean
     requestAnimationFrame(() => reveal(at()));
   };
   const onKey = (e: KeyboardEvent) => {
+    if (isImeComposing(e)) return;
     if (e.key === "ArrowDown") (e.preventDefault(), step(1));
     else if (e.key === "ArrowUp") (e.preventDefault(), step(-1));
     else if (e.key === "Enter") (e.preventDefault(), pick(options()[at()]));

@@ -13,6 +13,7 @@
 
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../../kit/ime";
 import { Btn, Chip, Facts, Field, IconBtn, Note, Seg, Spin, StateWord, phone, toast } from "../../kit";
 import { CopyButton } from "../../kit/Code";
 import { PLACE_WORDS } from "../../kit/permission";
@@ -722,7 +723,7 @@ function PasteKind(p: { x: Setup }): JSX.Element {
           {/* Enter finishes, as the primary does. Never a form: a browser offers to keep what one submits. */}
           <div
             onKeyDown={(ev: KeyboardEvent) => {
-              if (ev.key !== "Enter" || ev.isComposing) return;
+              if (ev.key !== "Enter" || isImeComposing(ev)) return;
               ev.preventDefault();
               void finish();
             }}
@@ -821,7 +822,7 @@ function usePastedCode(x: Setup, url: () => string | undefined) {
             {/* Enter finishes, as the primary does. Never a form: a browser offers to keep what one submits. */}
             <div
               onKeyDown={(ev: KeyboardEvent) => {
-                if (ev.key !== "Enter" || ev.isComposing) return;
+                if (ev.key !== "Enter" || isImeComposing(ev)) return;
                 ev.preventDefault();
                 void finish();
               }}
@@ -2030,7 +2031,7 @@ export function RemoteKind(p: { x: Setup; cli?: boolean }): JSX.Element {
       <div
         ref={(el: HTMLElement) => (field = el)}
         onKeyDown={(ev: KeyboardEvent) => {
-          if (ev.key !== "Enter" || ev.isComposing) return;
+          if (ev.key !== "Enter" || isImeComposing(ev)) return;
           ev.preventDefault();
           if (auto()) void paste();
           else next();
@@ -2703,7 +2704,7 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
           if (o.inputmode) el.setAttribute("inputmode", o.inputmode);
           el.addEventListener("keydown", (ev) => {
             const k = ev as KeyboardEvent;
-            if (k.key !== "Enter" || k.isComposing) return;
+            if (k.key !== "Enter" || isImeComposing(k)) return;
             k.preventDefault();
             if (prompt()) submit();
             else if (!working(x)) start();
@@ -2799,7 +2800,7 @@ function TelegramKind(p: { x: Setup }): JSX.Element {
             // One line: Enter does what the primary does.
             el.addEventListener("keydown", (ev) => {
               const k = ev as KeyboardEvent;
-              if (k.key !== "Enter" || k.isComposing || (k.target as HTMLElement).tagName !== "TEXTAREA") return;
+              if (k.key !== "Enter" || isImeComposing(k) || (k.target as HTMLElement).tagName !== "TEXTAREA") return;
               k.preventDefault();
               submit();
             })

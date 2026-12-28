@@ -5,6 +5,7 @@
 
 import { Show } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { Btn, Chip } from "../kit/Button";
 import { Field } from "../kit/Field";
 import { chipOf } from "./oauthCapture";
@@ -84,7 +85,7 @@ export function PasteHelp(props: {
           <div
             ref={(el: HTMLElement) => props.field?.(el)}
             onKeyDown={(ev: KeyboardEvent) => {
-              if (ev.key !== "Enter" || ev.isComposing) return;
+              if (ev.key !== "Enter" || isImeComposing(ev)) return;
               ev.preventDefault();
               props.onFinish();
             }}

@@ -270,7 +270,7 @@ export function ProjectFolders(props: { project: Row }): JSX.Element {
     if (await write(s, foldersAfter(s.folders, s.at, null))) close();
   };
   return (
-    <LSection name="Folders" id="pj-fo" class="pjfo" action={{ label: "Add folder", onPress: () => start(-1) }}>
+    <LSection name="Folders" id="pj-fo" class="pjfo" action={{ label: "Add folder", add: true, onPress: () => start(-1) }}>
       <Show when={hasFeature("folder_access_policy")}>
         <ProjectFolderAccess project={props.project} />
       </Show>
@@ -373,7 +373,7 @@ export function ProjectIntegrations(props: { project: Row }): JSX.Element {
   });
   const none = () => !mineInt().length && !mineGit().length && !mineCon().length;
   return (
-    <LSection name="Integrations" id="ps-int" class="pji" action={{ label: "Add integration with agent", onPress: () => discussBrief(newIntegration({ id: id(), name: str(props.project.name) })) }}>
+    <LSection name="Integrations" id="ps-int" class="pji" action={{ label: "Add integration with agent", add: true, onPress: () => discussBrief(newIntegration({ id: id(), name: str(props.project.name) })) }}>
       <LRows>
         {/* Each integration's row: its access here. Which account a project uses belongs in its wiki and rules. */}
         <For each={shownInt()} keyed={(x) => x.e.id}>

@@ -37,6 +37,9 @@ const GROUPS = [
   { name: "thread", test: oneOf("shell/SplitWorkspace.tsx", "deliverables/boot.ts") },
   // Pill's AppImage followed: a few KB its own shell alone asks for as the app starts, never all of the frame for them.
   { name: "appimage", test: oneOf("shell/appImageShell.ts") },
+  // Each Chinese, whole, by a name `i18n/catalogs.ts` knows a failure of it by: fetched when it is first wanted.
+  { name: "i18n-zh-CN", test: /[\\/]i18n[\\/]catalogs[\\/]zh-CN[\\/]/ },
+  { name: "i18n-zh-TW", test: /[\\/]i18n[\\/]catalogs[\\/]zh-TW[\\/]/ },
   // What the frame mounts over any screen, and the screens a press on the sidebar opens, Settings among them.
   {
     name: "frame",
@@ -215,6 +218,8 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
     ],
   },
   { name: "last", sheets: ["design/app-lock.css", "shell/swipe-back.css", "design/new-start.css"] },
+  // Chinese type, over all of them: i18n/hub.ts brings it, with the first screen.
+  { name: "cjk", sheets: ["design/cjk.css"] },
 ];
 
 const NAMED = new Set(RUNS.flatMap((run) => (Array.isArray(run.sheets) ? (run.sheets as readonly string[]) : [])));

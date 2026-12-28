@@ -17,6 +17,7 @@ import { capGrant, capText, entryTitle, loginPolicyFor, majorText, ownerProject,
 // Read as this module loads (`ACCESS`), and a project's page loads it: from its own module, as the secret form's names.
 import { ACCESS_WORDS } from "@pill/sync/vault";
 import type { PolicyGrant, PolicyMode, Row, VaultEntry, VaultPolicy, VaultSource } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { useModel } from "../model";
 import { Ic, str } from "../ui";
 import { Select } from "../Select";
@@ -181,7 +182,7 @@ function Cap(props: { id: string; name: string; grant: PolicyGrant; onChange: (c
         aria-describedby={why() ? `${props.id}-cap-h` : undefined}
         onInput={(e) => (setMajor(e.currentTarget.value), setWhy(""))}
         onBlur={() => commit()}
-        onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), commit())}
+        onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && (e.preventDefault(), commit())}
       />
       {/* A new currency keeps the amount as it reads (5,000 stays 5,000), scaled by the new one's exponent. */}
       <Select

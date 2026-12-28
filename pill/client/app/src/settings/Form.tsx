@@ -4,6 +4,7 @@
 // and edit forms from these, so they read and behave as one.
 
 import { For, Show, createEffect, createSignal, onCleanup, onSettled } from "solid-js";
+import { isImeComposing } from "../kit/ime";
 import { Switch } from "@ui-sdk/solid/switch";
 import {
   Combobox,
@@ -28,7 +29,7 @@ import { Ic, iso, str } from "../ui";
 import { plainWords } from "../shell/refusals";
 import { createPressModel } from "../kit/pressModel";
 import type { PressState } from "../kit/pressModel";
-import { optionsFound, wordsFound } from "./find";
+import { findOf, optionsFound, wordsFound } from "./find";
 // The kit's frame on the root (html[data-u-at]): the phone's measures of the switch and the rows hang on it.
 import "../kit/frame";
 import { Sheet as KitSheet } from "../kit/Sheet";
@@ -525,6 +526,8 @@ const said = (w: Wrote, fallback: string) => (w === true ? "" : typeof w === "st
  */
 export function LText(props: {
   name: string;
+  /** What the search of Settings finds it by, where its name is translated. */
+  find?: string;
   value: string;
   onSave: (v: string) => Promise<Wrote> | Wrote;
   kind?: "text" | "key" | "sentence";
@@ -575,7 +578,7 @@ export function LText(props: {
     }
   };
   const keyed = (e: KeyboardEvent) => {
-    if (e.key !== "Enter" || e.isComposing) return;
+    if (e.key !== "Enter" || isImeComposing(e)) return;
     if (area() && !(e.metaKey || e.ctrlKey)) return;
     e.preventDefault();
     void save();
@@ -599,7 +602,7 @@ export function LText(props: {
     "data-bwignore": key() ? "true" : undefined,
   });
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <Show
         when={props.help}
         fallback={
@@ -664,6 +667,8 @@ export function LText(props: {
 export interface LOption {
   value: string;
   name: string;
+  /** The language its name is in, where that is not the page's: a language named in its own script. */
+  lang?: string;
   hint?: string;
   /** What else a long choice's search finds it by, never drawn. */
   keywords?: string;
@@ -701,6 +706,12 @@ function rowWrite(fallback: string) {
  */
 export function LChoice(props: {
   name: string;
+  /** What the search of Settings finds it by, where its name is translated. */
+  find?: string;
+  /** Its `li`, for one that keeps its place while the page changes round it. */
+  ref?: (el: HTMLLIElement) => void;
+  /** A pointer, a finger or the keyboard has come to it: what a choice needs is fetched ahead. */
+  onNear?: () => void;
   value: string;
   options: readonly LOption[];
   onChange: (v: string) => Promise<Wrote> | Wrote;
@@ -726,10 +737,11 @@ export function LChoice(props: {
     setChosen(v);
     void run(() => props.onChange(v)).finally(() => setChosen(null));
   };
-  const shown = () => props.options.find((o) => o.value === value())?.name ?? props.none ?? "";
+  const at = () => props.options.find((o) => o.value === value());
+  const shown = () => at()?.name ?? props.none ?? "";
   if (props.seg)
     return (
-      <li>
+      <li data-find={findOf(props)}>
         <div class="us-row us-segrow" aria-busy={busy() ? "true" : undefined}>
           <LWords name={props.name} nameId={id} line={props.line} help={props.help} />
           <span class="us-row-e" data-disabled={props.disabled ? "" : undefined}>
@@ -739,13 +751,13 @@ export function LChoice(props: {
       </li>
     );
   return (
-    <li>
+    <li ref={(el) => props.ref?.(el)} data-find={findOf(props)} onPointerOver={() => props.onNear?.()} onFocusIn={() => props.onNear?.()}>
       <div class="us-row us-pick" aria-busy={busy() ? "true" : undefined}>
         <LWords name={props.name} nameId={id} line={props.line} help={props.help} />
         {/* Dimmed while the choice cannot be changed (#19458): said so, as its select says it by `:disabled`. */}
         <span class="us-row-e" data-disabled={props.disabled ? "" : undefined}>
           {/* On the phone the whole row is the control: the choice in words, and the native select over the row. */}
-          <span class={props.fault && !props.options.some((o) => o.value === value()) ? "us-row-v us-pick-v fault" : "us-row-v us-pick-v"} aria-hidden="true">
+          <span class={props.fault && !props.options.some((o) => o.value === value()) ? "us-row-v us-pick-v fault" : "us-row-v us-pick-v"} lang={at()?.lang} aria-hidden="true">
             {iso(shown())}
           </span>
           <Ic i="i-down" class="ic s us-pick-c" />
@@ -765,6 +777,7 @@ export function LChoice(props: {
  */
 export function LLongChoice(props: {
   name: string;
+  find?: string;
   value: string;
   options: readonly LOption[];
   onChange: (v: string) => Promise<Wrote> | Wrote;
@@ -804,7 +817,7 @@ export function LLongChoice(props: {
     if (!props.pinTop) requestAnimationFrame(() => list?.querySelector<HTMLElement>('[aria-checked="true"]')?.scrollIntoView({ block: "center" }));
   };
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <button type="button" class="us-row us-long" aria-haspopup="dialog" disabled={props.disabled} aria-disabled={busy() ? "true" : undefined} aria-busy={busy() ? "true" : undefined} onClick={opened}>
         <LWords name={props.name} line={props.line} lineFault={props.lineFault} />
         <span class="us-row-e">
@@ -847,7 +860,7 @@ export function LLongChoice(props: {
  * A switch: on or off, applied at once. The switch is named by the row's name and described by its second line; a
  * press anywhere on the row but its help mark is the switch's, and the mark never moves it.
  */
-export function LSwitch(props: { name: string; checked: boolean; onChange: (on: boolean) => Promise<Wrote> | Wrote; line?: string; help?: string; label?: string; disabled?: boolean; refused?: string; /** What else describes it (a section's note). */ describedBy?: string }): JSX.Element {
+export function LSwitch(props: { name: string; find?: string; checked: boolean; onChange: (on: boolean) => Promise<Wrote> | Wrote; line?: string; help?: string; label?: string; disabled?: boolean; refused?: string; /** What else describes it (a section's note). */ describedBy?: string }): JSX.Element {
   const id = uid("us-w");
   const { busy, run } = rowWrite(props.refused ?? "Not saved");
   const [chosen, setChosen] = createSignal<boolean | null>(null);
@@ -857,7 +870,7 @@ export function LSwitch(props: { name: string; checked: boolean; onChange: (on: 
     void run(() => props.onChange(v)).finally(() => setChosen(null));
   };
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <div class="us-row us-tog" onClick={(e) => !(e.target as Element).closest("button, a, .inf, [role=switch]") && !props.disabled && !busy() && flip(!on())}>
         <LWords name={props.name} nameId={id} line={props.line} lineId={props.line ? `${id}-s` : undefined} help={props.help} />
         <span class="us-row-e">
@@ -873,7 +886,7 @@ export function LSwitch(props: { name: string; checked: boolean; onChange: (on: 
  * stepper alone, for a row of another kit's end, named by `name` as its label; `unit`: its unit beside it, quiet, for
  * the number shown ("1 word", "40 words"), never read aloud twice.
  */
-export function LCount(props: { name: string; value: number; min: number; max: number; onChange: (n: number) => void; line?: string; disabled?: boolean; bare?: boolean; unit?: (n: number) => string }): JSX.Element {
+export function LCount(props: { name: string; find?: string; value: number; min: number; max: number; onChange: (n: number) => void; line?: string; disabled?: boolean; bare?: boolean; unit?: (n: number) => string }): JSX.Element {
   const id = uid("us-n");
   // At a bound its button cannot be pressed; nothing here waits, so the native `disabled` is right for it.
   const atMin = () => !!props.disabled || props.value <= props.min;
@@ -921,7 +934,7 @@ export function LCount(props: { name: string; value: number; min: number; max: n
   };
   if (props.bare) return unit ? [step, unit] : step;
   return (
-    <li>
+    <li data-find={findOf(props)}>
       <div class="us-row">
         <LWords name={props.name} nameId={id} line={props.line} />
         <span class="us-row-e">{step}</span>

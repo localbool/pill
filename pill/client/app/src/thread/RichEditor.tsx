@@ -10,6 +10,7 @@
 // caret stood (`insertQuote`): a press on it shows the whole passage and its
 // comment, to change or take off.
 
+import { isImeComposing } from "../kit/ime";
 import { lateSheets } from "../kit/lateSheets";
 import { Show, createEffect, createMemo, createSignal, getOwner, onCleanup, onSettled, runWithOwner, untrack } from "solid-js";
 import { Portal } from "@solidjs/web";
@@ -1338,7 +1339,7 @@ export function RichEditor(props: {
     // composer's, to act on.
     if (e.defaultPrevented) return;
     // A chip selected alone opens on Enter or Space, before the composer would send or the field type over it.
-    if ((e.key === "Enter" || e.key === " ") && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing) {
+    if ((e.key === "Enter" || e.key === " ") && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !isImeComposing(e)) {
       const chip = selectedChip();
       if (chip) {
         e.preventDefault();
@@ -1353,7 +1354,7 @@ export function RichEditor(props: {
     if (e.defaultPrevented) return void e.stopImmediatePropagation();
     if (e.key === "Escape" && props.onEscape) return props.onEscape();
     if (atFloor && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "z") return void refuseUndo(e);
-    if (e.key === "Backspace" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.isComposing) revertPasted(e);
+    if (e.key === "Backspace" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !isImeComposing(e)) revertPasted(e);
   };
   const refuseUndo = (e: Event) => {
     e.preventDefault();

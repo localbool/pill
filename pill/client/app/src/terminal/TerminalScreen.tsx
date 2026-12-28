@@ -22,6 +22,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush
 import type { JSX } from "@solidjs/web";
 import { isMachine } from "@pill/sync";
 import type { Row, TerminalSessionInfo } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { Confirm, Sheet } from "../kit/Sheet";
 import { Empty } from "../kit/States";
 import { Menu } from "../kit/Menu";
@@ -515,6 +516,7 @@ export function TerminalScreen(): JSX.Element {
             findGo(false, { q });
           }}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === "Escape") (e.preventDefault(), closeFind());
             else if (e.key === "Enter") (e.preventDefault(), findGo(e.shiftKey));
           }}

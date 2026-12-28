@@ -9,6 +9,7 @@
 import { Show, createSignal } from "solid-js";
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../kit/ime";
 import { Ic } from "../ui";
 import { ensureFieldVisible } from "../shell/scrollWithin";
 import { GROUP_MEMBER_NAME_MOST } from "./group";
@@ -202,7 +203,7 @@ export function SenderName(props: { naming: SenderNaming; at: string; keys?: rea
           onInput={(e) => n().type(e.currentTarget.value)}
           onKeyDown={(e) => {
             // A key that ends a composition (an IME's Enter, its Escape) is the keyboard's own.
-            if (e.isComposing) return;
+            if (isImeComposing(e)) return;
             if (e.key === "Enter") (e.preventDefault(), void commit());
             else if (e.key === "Escape") (e.preventDefault(), e.stopPropagation(), cancel());
           }}

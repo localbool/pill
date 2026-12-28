@@ -16,6 +16,7 @@
 
 import { For, Show, createMemo, createSignal, onCleanup, onSettled } from "solid-js";
 import type { JSX } from "@solidjs/web";
+import { isImeComposing } from "../../kit/ime";
 import { Field, Fold, Facts, Seg, Select, SetupWait, Spin } from "../../kit";
 import { Ic } from "../../ui";
 import { LRow, LRows } from "../DetailParts";
@@ -335,7 +336,7 @@ export function Inputs(props: InputsProps): JSX.Element {
   const keyDown = (el: HTMLElement) =>
     el.addEventListener("keydown", (e) => {
       const k = e as KeyboardEvent;
-      if (k.key === "Enter" && !k.shiftKey && !k.isComposing && el.tagName === "INPUT") {
+      if (k.key === "Enter" && !k.shiftKey && !isImeComposing(k) && el.tagName === "INPUT") {
         k.preventDefault();
         props.onEnter?.();
       }

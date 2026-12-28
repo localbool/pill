@@ -3,6 +3,7 @@
 // tool places it where the person drags (or taps) on the page.
 
 import { For, Show, createSignal, onCleanup, onSettled } from "solid-js";
+import { isImeComposing } from "../../kit/ime";
 import { nameDir } from "../../hive/provenance";
 import type { PdfEditController, PendingSignature } from "./pdfEditController";
 import { addInkPoint, inkPath } from "./pdfEditModel";
@@ -142,7 +143,7 @@ export function PdfSignaturePad(props: { ctl: PdfEditController }) {
             <div class="pdfe-type">
               <label class="pdfe-type-field">
                 <span class="dla-vh">Your name</span>
-                <input type="text" placeholder="Your name" autocomplete="name" value={name()} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && ready() && use()} />
+                <input type="text" placeholder="Your name" autocomplete="name" value={name()} onInput={(e) => setName(e.currentTarget.value)} onKeyDown={(e) => e.key === "Enter" && !isImeComposing(e) && ready() && use()} />
               </label>
               <div class="pdfe-seg" role="radiogroup" aria-label="Style">
                 <For each={SCRIPT_FACES}>

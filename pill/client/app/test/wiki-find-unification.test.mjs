@@ -462,7 +462,7 @@ describe("Step 4: the focus back from anywhere in the bar (P2-1), Escape anywher
       const said = [];
       const f = { step: (d) => said.push(`step ${d}`), close: () => said.push("close") };
       const e = { key, shiftKey, target, isComposing: false, preventDefault: () => said.push("prevent"), stopPropagation: () => said.push("stop") };
-      new Function("f", "field", "e", `${body}\nonKey(e);`)(f, "FIELD", e);
+      new Function("f", "field", "e", "isImeComposing", `${body}\nonKey(e);`)(f, "FIELD", e, (k) => k.isComposing);
       return said;
     };
     assert.deepEqual(run("FIELD", "Enter"), ["prevent", "step 1"]);

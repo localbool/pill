@@ -335,6 +335,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // still holds from a newer one, nor moves a time on.
     redpill("device_last_active", "Live Active now and Last active timestamps in Settings > Devices and Notifications"),
     redpill("cross_project_settings_propose", "Bundled settings proposals spanning multiple projects and workspace settings (up to 32 changes) with grouped review and one-click approval"),
+    // The hub takes and keeps `member.set_ui_prefs`'s `locale` whatever is
+    // said here; the app offers it, and speaks anything but English, and a
+    // thread's tool names it, only where this is said
+    // (`ui_prefs::I18N_CHINESE_FEATURE`).
+    hidden("i18n_chinese", "Chinese localization (zh-CN & zh-TW) and multi-language UI foundation"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -677,6 +682,20 @@ mod tests {
         let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:appearance_customization");
         assert!(says(Redpill, None) && !says(Redpill, Some("-appearance_customization")));
         assert!(!says(Stable, None) && says(Stable, Some("appearance_customization")) && says(Stable, Some("redpill")));
+    }
+
+    /// Merged before every screen is translated: on neither track until its
+    /// wave is whole, and only where a hub is told to by name.
+    #[test]
+    fn chinese_is_hidden_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == crate::ui_prefs::I18N_CHINESE_FEATURE).expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:i18n_chinese");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
+            assert!(says(channel, Some("i18n_chinese")) && says(channel, Some("feat:i18n_chinese")), "{channel:?}");
+            assert!(!says(channel, Some("all,-i18n_chinese")), "{channel:?}");
+        }
     }
 
     /// Until it has been lived with on Redpill, a public build draws a

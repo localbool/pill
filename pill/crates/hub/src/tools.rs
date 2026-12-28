@@ -7243,6 +7243,20 @@ impl Catalog {
         self
     }
 
+    /// The tools as a hub that does not offer the app's languages
+    /// (`ui_prefs::I18N_CHINESE_FEATURE`) lists them: `member_set_ui_prefs`
+    /// says nothing of `locale`, so no agent sets what no screen speaks. What
+    /// a call's arguments are read against is as it was.
+    pub fn without_locale(mut self) -> Catalog {
+        for spec in self.list.iter_mut().filter(|spec| spec.name == "member_set_ui_prefs") {
+            without_properties(&mut spec.input, &["locale"]);
+            // The definition it alone used goes with it.
+            spec.input = compact_schema(std::mem::take(&mut spec.input));
+        }
+        self.digest = digest_of(&self.list);
+        self
+    }
+
     /// The tools of a hub that does not offer Views' badges and icons of
     /// their own ([`crate::sidebar_pages::VIEW_BADGES_FEATURE`]):
     /// `sidebar_page_badge_set` is neither listed, found nor run, and the
@@ -9990,6 +10004,32 @@ pub(crate) mod tests {
         assert_eq!(differ, ["member_set_ui_prefs"]);
         let said = serde_json::to_string(off.list.iter().find(|tool| tool.name == "member_set_ui_prefs").unwrap()).unwrap();
         for word in ["appearance", "theme", "Palette", "$defs"] {
+            assert!(!said.contains(word), "it says `{word}`: {said}");
+        }
+    }
+
+    /// As the appearance: a hub that does not offer the app's languages
+    /// lists `member_set_ui_prefs` with nothing of them, and no other tool
+    /// differs.
+    #[test]
+    fn a_locale_is_in_no_tool_until_it_is_offered() {
+        let (on, off) = (Catalog::build(None), Catalog::build(None).without_locale());
+        assert_eq!(on.schemas, off.schemas);
+        assert_ne!(on.digest, off.digest);
+        assert_eq!(on.list.len(), off.list.len());
+        let mut differ = Vec::new();
+        for (with, without) in on.list.iter().zip(&off.list) {
+            assert_eq!((&with.name, &with.description), (&without.name, &without.description));
+            if with.input != without.input {
+                let mut less = with.input.clone();
+                assert!(less["properties"].as_object_mut().unwrap().remove("locale").is_some());
+                assert_eq!(less["properties"], without.input["properties"], "{}", with.name);
+                differ.push(with.name.as_str());
+            }
+        }
+        assert_eq!(differ, ["member_set_ui_prefs"]);
+        let said = serde_json::to_string(off.list.iter().find(|tool| tool.name == "member_set_ui_prefs").unwrap()).unwrap();
+        for word in ["locale", "Locale", "zh-", "language"] {
             assert!(!said.contains(word), "it says `{word}`: {said}");
         }
     }

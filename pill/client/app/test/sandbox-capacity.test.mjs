@@ -196,7 +196,7 @@ test("the screens: the grip beside the row's press, both lists put in order alik
   const order = source("settings/SandboxOrder.tsx");
   assert.match(order, /aria-keyshortcuts="ArrowUp ArrowDown Alt\+ArrowUp Alt\+ArrowDown"/);
   assert.match(order, /aria-label=\{`Reorder \$\{name\(\)\}`\}/);
-  assert.match(source("settings/DetailParts.tsx"), /<li \{\.\.\.\(props\.data \?\? \{\}\)\} class=\{cls\(\)\}>\s*\{props\.grip\}/, "never inside the row's button");
+  assert.match(source("settings/DetailParts.tsx"), /<li \{\.\.\.\(props\.data \?\? \{\}\)\} class=\{cls\(\)\}[^>]*>\s*\{props\.grip\}/, "never inside the row's button");
   const S = source("settings/Sandboxes.tsx");
   assert.equal((S.match(/const grip = order\.grip\(id, \(\) => str\(p\(\)\.name\)\);/g) ?? []).length, 2, "made once, with the row");
   assert.equal((S.match(/grip=\{grip\}/g) ?? []).length, 2);

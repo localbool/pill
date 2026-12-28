@@ -11,6 +11,7 @@
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
+import { isImeComposing } from "../kit/ime";
 import { send } from "../sync";
 import { Btn, Chip } from "../kit";
 import { Ic, str } from "../ui";
@@ -93,6 +94,7 @@ function Recipients(props: { id: string; label: string; list: string[]; edit: bo
                   } else props.onTyped(v);
                 }}
                 onKeyDown={(e) => {
+                  if (isImeComposing(e)) return;
                   if (e.key === "Enter") {
                     e.preventDefault();
                     commit();
