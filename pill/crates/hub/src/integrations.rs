@@ -7256,8 +7256,12 @@ pub fn catalog_entry(entry: &Entry) -> Value {
     // hub would refuse ([`seeded_profile_update_ok`]).
     let mut profiles = at("profiles");
     let account = account_fields_by_way(manifest);
-    if let (false, Some(profiles)) = (account.is_empty(), profiles.as_object_mut()) {
-        profiles.insert("account_fields".into(), json!(account));
+    if let Some(profiles) = profiles.as_object_mut() {
+        // How its runs are held is Pill's own, and nothing a screen shows.
+        profiles.remove("isolate_home");
+        if !account.is_empty() {
+            profiles.insert("account_fields".into(), json!(account));
+        }
     }
     json!({
         "id": entry.id,
@@ -13834,9 +13838,6 @@ pub(crate) mod tests {
         // out for a pasted session, whose server is held the same.
         assert_eq!(served["install"]["with"], json!(["python-socks==3.2.2"]));
         served["install"].as_object_mut().unwrap().remove("with");
-        // The home of its own it has been run with since, on macOS too:
-        // where its server keeps its lock, and nothing of the way in.
-        assert_eq!(served["profiles"].as_object_mut().unwrap().remove("isolate_home"), Some(json!(true)));
         // The one word of its form said better since.
         let hint = served.pointer_mut("/auth/secrets/1/hint").unwrap();
         *hint = json!(format!("{}.", hint.as_str().unwrap().strip_suffix(SAME_APP).unwrap()));
@@ -15194,6 +15195,55 @@ pub(crate) mod tests {
         }
         // A program's runs are gated as orders, never as a server's calls.
         assert!(!mcp_needs_isolate_home(catalog.get("contabo").unwrap()));
+    }
+
+    /// `itm_01MAZ1Q8VZZYX54BRZ61JFESC8`: a Mac from before a profile's own
+    /// `HOME` can still sign out of Telegram, which runs nothing in one. Its
+    /// sign-in and its check, and another integration's sign-out, are still
+    /// told to update.
+    #[test]
+    fn an_isolate_home_telegram_sign_out_goes_to_an_older_mac() {
+        let catalog = bundled();
+        let row = |id: &str, provider: &str| with_values(1, id, Some(provider), &[]);
+        let step = |id: &str, provider: &str, step: OwnerStep| {
+            let run = plan_owner_step_for(catalog.get(id).unwrap(), Some(&row(id, provider)), step).unwrap();
+            assert!(run.isolate_home, "{id}");
+            IntegrationOp::OwnerStep { run, step, timeout_ms: 1, code: None }
+        };
+        let gate = |op: &IntegrationOp| crate::files::isolate_home_gate(op, false, "Mac");
+        assert_eq!(gate(&step("telegram", "telegram_login", OwnerStep::Logout)), Ok(()));
+        let probe = plan_probe(catalog.get("telegram").unwrap(), Some(&row("telegram", "telegram_login")), 1_000).unwrap();
+        for op in [probe, step("telegram", "telegram_login", OwnerStep::Login), step("railway", "browser", OwnerStep::Logout)] {
+            assert!(gate(&op).unwrap_err().contains("update Pill on that machine"), "{op:?}");
+        }
+    }
+
+    /// `itm_01MAZ1Q8VZZYX54BRZ61JFESC8`: `profiles.isolate_home` is how
+    /// Pill holds a run, so no `integration.catalog` entry says it; all else a
+    /// manifest's `profiles` says is served as it is, with its account fields.
+    #[test]
+    fn a_catalog_entry_never_says_isolate_home() {
+        let catalog = bundled();
+        for id in ["telegram", "whoop", "contabo", "openbao"] {
+            assert!(catalog.get(id).unwrap_or_else(|| panic!("{id} is bundled")).manifest.profile_spec().isolate_home, "{id}");
+        }
+        for entry in catalog.iter() {
+            let served = catalog_entry(entry);
+            assert!(served["profiles"].get("isolate_home").is_none(), "{}", entry.id);
+            let mut expected = entry.raw.read()["profiles"].clone();
+            if let Some(profiles) = expected.as_object_mut() {
+                profiles.remove("isolate_home");
+                let account = account_fields_by_way(&entry.manifest);
+                if !account.is_empty() {
+                    profiles.insert("account_fields".into(), json!(account));
+                }
+            }
+            assert_eq!(served["profiles"], expected, "{}", entry.id);
+        }
+        // The premise: there is something of each to serve.
+        for kept in ["multi_profile", "account_fields"] {
+            assert!(catalog.iter().any(|entry| catalog_entry(entry)["profiles"].get(kept).is_some()), "{kept}");
+        }
     }
 
     /// `itm_01M9WFBJET4S81Z8PMY4NYWDV1`: Stripe Link as the hub plans it. A

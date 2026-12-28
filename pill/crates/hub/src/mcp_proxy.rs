@@ -1299,6 +1299,10 @@ pub struct McpHub {
     /// DocuSign envelopes sent under a pre-flight approval (NI-W6),
     /// followed by the hub once sent.
     envelopes: OnceLock<Weak<crate::integrations::docusign_envelopes::DocusignEnvelopes>>,
+    /// Tests only: what an integration's server needs of its host, whatever
+    /// its manifest says ([`McpHub::host_needs`]).
+    #[cfg(test)]
+    needs_instead: Mutex<HashMap<String, HostNeeds>>,
 }
 
 /// What each thread may use where it runs, by thread and runtime: when it
@@ -1504,6 +1508,8 @@ impl McpHub {
             sessions: OnceLock::new(),
             sound,
             envelopes: OnceLock::new(),
+            #[cfg(test)]
+            needs_instead: Mutex::default(),
         });
         let _ = hub.me.set(Arc::downgrade(&hub));
         let elicits = hub.elicits.clone();
@@ -2023,6 +2029,10 @@ impl McpHub {
     /// What `integration`'s `stdio_mcp` server needs of its host. One not in
     /// the catalog counts as held in its host's own sandbox.
     fn host_needs(&self, integration: &str) -> HostNeeds {
+        #[cfg(test)]
+        if let Some(needs) = self.needs_instead.lock().unwrap().get(integration) {
+            return *needs;
+        }
         let catalog = self.plugins.get().map_or(Known::BuiltIn, |plugins| plugins.for_agents());
         let entry = catalog.get(integration);
         HostNeeds {
@@ -17398,6 +17408,66 @@ mod tests {
             let sent = frames(&mut at.at_host);
             assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{how}: {sent:?}");
             assert!(at.mail.state().pending.is_empty(), "{how}");
+        }
+    }
+
+    /// `itm_01MAZ1Q8VZZYX54BRZ61JFESC8`: a machine that could hold the server
+    /// as the yes was spent, and is back on a newer connection that says it
+    /// cannot, is never sent the approved call there: it is said not sent, and
+    /// its caller told why. No server that sends approved email needs a `HOME`
+    /// of its own or address ranges yet, so what it needs is said here; a
+    /// machine that holds no server at all is refused one as it ships.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_outward_call_is_never_sent_to_a_host_back_unable_to_hold_it_as_its_yes_is_spent() {
+        use pill_proto::integrations_exec::{
+            INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE, INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE, INTEGRATION_SANDBOX_FEATURE,
+        };
+        use serde_json::json;
+        let shipped = HostNeeds { sandbox: true, ..HostNeeds::default() };
+        let cases = [
+            ("home", HostNeeds { isolate_home: true, ..shipped }, vec![INTEGRATION_EGRESS_CIDRS_FEATURE], HOST_NEEDS_ISOLATE_HOME),
+            ("cidrs", HostNeeds { egress_cidrs: true, ..shipped }, vec![INTEGRATION_ISOLATE_HOME_FEATURE], HOST_NEEDS_CIDRS),
+            ("windows", shipped, vec![INTEGRATION_EGRESS_APPCONTAINER_FEATURE, INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE], HOST_CANNOT_HOLD),
+        ];
+        let saying = |more: &[&str]| -> Vec<String> { [HUB_MCP_PROXY_FEATURE, INTEGRATION_SANDBOX_FEATURE, INTEGRATION_EGRESS_CONFINEMENT_FEATURE].iter().chain(more).map(|&said| said.to_owned()).collect() };
+        for (how, needs, back_saying, why) in cases {
+            let mut at = Outlook::new(&format!("m365-back-{how}")).await;
+            if how != "windows" {
+                at.mail.needs_instead.lock().unwrap().insert("microsoft-365".into(), needs);
+            }
+            at.mail.link_up(&at.host, 1, &saying(&[INTEGRATION_EGRESS_CIDRS_FEATURE, INTEGRATION_ISOLATE_HOME_FEATURE]), false).await;
+            assert!(at.mail.reaches(&at.host, Some("microsoft-365")), "{how}");
+            let ask = at.approve(json!({})).await;
+            let (reached, go) = at.mail.outbox.pause_at(OUTWARD_CLAIMED);
+            at.send("c-1", &ask);
+            let ping = at.asked("ping").await;
+            at.answer(&ping, json!({}));
+            tokio::time::timeout(Duration::from_secs(10), reached.notified()).await.expect("its yes spent");
+            assert!(at.stands(&ask).await.0, "{how}");
+            assert_eq!(at.mail.state().pending.len(), 1, "{how}: under way");
+
+            // Back on a newer connection, welcomed there: it hosts servers,
+            // only not this one.
+            let (line, mut back) = at.mail.outbox.line();
+            assert!(at.mail.outbox.put(&at.host, 2, line).installed());
+            at.mail.link_up(&at.host, 2, &saying(&back_saying), false).await;
+            let on = at.mail.hosts_on(&at.host).expect("there, and ready");
+            assert_eq!((on.conn, at.mail.host_needs("microsoft-365").refused_by(on)), (2, Some(why)), "{how}");
+            assert_eq!(at.mail.state().pending.len(), 1, "{how}: still under way");
+            go.notify_one();
+
+            let told = reply_to(&mut at.at_caller, "c-1").await;
+            assert_eq!(told.error.as_deref(), Some(why), "{how}");
+            assert_eq!(told.message.unwrap()["error"]["code"], json!(MCP_ACCESS_DENIED), "{how}");
+            let (used, status, summary) = at.settled(&ask).await;
+            assert!(used && status == "cancelled" && summary.starts_with("Not sent: "), "{how}: {summary}");
+            let sent = frames(&mut back);
+            assert!(!sent.iter().any(|frame| matches!(frame, HubFrame::McpProxyReq(_))), "{how}: {sent:?}");
+            at.never_asked();
+            let state = at.mail.state();
+            assert_eq!((state.pending.len(), state.internal.len(), state.waiting_host.len()), (0, 0, 0), "{how}: nothing left behind");
+            // Opened before the call, never by it: its thread's still.
+            assert_eq!(state.sessions.keys().collect::<Vec<_>>(), [&at.key()], "{how}");
         }
     }
 
