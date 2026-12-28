@@ -36,3 +36,9 @@ export function onPark(parked: Accessor<boolean>, fn: () => void): void {
 export function onUnpark(parked: Accessor<boolean>, fn: () => (() => void) | void): void {
   createEffect(parked, (away, was) => (!away && was === true ? fn() || undefined : undefined));
 }
+
+/** What has the page's focus, or null where only a pane out of sight still holds it: it lets go in a moment (Thread.tsx). */
+export function pageFocus(): Element | null {
+  const at = document.activeElement;
+  return at?.closest("[data-parked]") ? null : at;
+}

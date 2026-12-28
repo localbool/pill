@@ -58,7 +58,7 @@ import { createdOn, effectiveEffort, effectiveSpeed, handoffOf, shownChoice, una
 import { speedsOf } from "./pickRows";
 import { usePickerData } from "./pickerData";
 import { useSharedRows } from "./sharedRows";
-import { onPark, onUnpark, useParked, whileShown } from "./parked";
+import { onPark, onUnpark, pageFocus, useParked, whileShown } from "./parked";
 import { shownHarness } from "../kit/modelPick";
 import { Bolts } from "../kit/ModelPicker";
 import { fallbacksOf } from "../settings/effortPick";
@@ -1100,7 +1100,7 @@ export function Composer(props: {
   // able to take it yet (the page inert while it first syncs, the editor not yet attached).
   const autoFocus = (tries: number) => {
     if (autoFocused || untrack(parked)) return;
-    if (keysTaken?.taken() || focusGivenBack(document.activeElement)) {
+    if (keysTaken?.taken() || focusGivenBack(pageFocus())) {
       settle();
       return;
     }
@@ -1113,7 +1113,7 @@ export function Composer(props: {
       settle();
       return;
     }
-    if (!mayAutoFocusPointer() || !mayTakeFocus(document.activeElement)) {
+    if (!mayAutoFocusPointer() || !mayTakeFocus(pageFocus())) {
       settle();
       return;
     }

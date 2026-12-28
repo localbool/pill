@@ -124,6 +124,23 @@ test("everything of a pane that hears the whole page lets go of it out of sight"
   assert.match(composer, /if \(autoFocused \|\| untrack\(parked\)\) return;/);
 });
 
+test("the focus a pane out of sight still holds for a moment is no one's: the thread opened in its place may take it", async () => {
+  const { pageFocus } = await load("thread/parked");
+  const was = globalThis.document;
+  const at = (parked) => ({ closest: (sel) => (sel === "[data-parked]" && parked ? {} : null) });
+  try {
+    for (const [active, free] of [[null, true], [at(true), true], [at(false), false]]) {
+      globalThis.document = { activeElement: active };
+      assert.equal(pageFocus(), free ? null : active);
+    }
+  } finally {
+    globalThis.document = was;
+  }
+  const composer = source("thread/Composer.tsx");
+  assert.match(composer, /focusGivenBack\(pageFocus\(\)\)/);
+  assert.match(composer, /mayTakeFocus\(pageFocus\(\)\)/);
+});
+
 test("a pane out of sight keeps its classes, is inert and hidden, and is never drawn", () => {
   const thread = source("thread/Thread.tsx");
   assert.match(thread, /class="th pane"\s*data-parked=\{parked\(\) \? "" : undefined\}\s*aria-hidden=\{parked\(\) \? "true" : undefined\}\s*inert=\{parked\(\) \? true : undefined\}/);
@@ -408,7 +425,7 @@ test("what a pane says, holds or was typed a secret goes with it as it goes out 
   const takes = readdirSync(resolve(import.meta.dirname, "../src/asks")).filter((f) => f.endsWith(".tsx") && /type="password"|\? "text" : "password"|<ProofField|<TypedSecretFields|<SealedSecretField|<CoveredLine/.test(source(`asks/${f}`)));
   assert.deepEqual(takes.sort(), ["CardApprovalPart.tsx", "SecretLeasePart.tsx", "SecretPart.tsx", "VaultUnlockPart.tsx"]);
   assert.match(source("thread/Tray.tsx"), /\(\) => \[parked\(\) \? "" : props\.thread, !parked\(\) && props\.ready !== false,/, "the background group counts unsaid");
-  assert.match(source("thread/Thread.tsx"), /\(\) => \[parked\(\) \? null : props\.id, window\(\) as Window \| undefined\] as const,\s*\(\[id, w\]\) => news\.see\(id, w\),/, "a turn that failed meanwhile is history");
+  assert.match(source("thread/Thread.tsx"), /\(\) => \[parked\(\) \? null : props\.id, windowFresh\(\) \? \(window\(\) as Window \| undefined\) : undefined\] as const,\s*\(\[id, w\]\) => news\.see\(id, w\),/, "a turn that failed meanwhile is history");
   assert.match(source("thread/Composer.tsx"), /onUnpark\(parked, \(\) => \{\s*if \(untrack\(editing\) \|\| field\?\.serialized\(\)\.pending\) return;\s*untrack\(\(\) => openDraft\(shownKey\)\);\s*\}\);/, "the draft, as opened again");
 });
 

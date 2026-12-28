@@ -59,6 +59,9 @@ test("desktop: a thread gone back to is the same pane where it was left, and out
     await app.run(`${PANE}.querySelector('#msg').focus()`);
 
     await t.test("left for another, it is hidden, inert and no thread on screen; the focus is not in it", async () => {
+      // By the next task, so before any key: it lets go once the switch is written, not in the middle of it.
+      const held = await app.run(`new Promise((done) => { const p = ${PANE}; __pill.go({ project: __pill.the().row('thread', ${J(b)})?.project ?? null, screen: { kind: "thread", id: ${J(b)} } }); const look = () => p.hasAttribute('data-parked') ? done(p.contains(document.activeElement)) : setTimeout(look, 0); setTimeout(look, 0); })`);
+      assert.equal(held, false, "a pane put out of sight has let go of the focus before a key can come");
       await goThread(app, b);
       await atEnd(app);
       await mark(app, "b");

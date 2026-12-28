@@ -4784,12 +4784,13 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
   });
   // ── Kept out of sight, and back (shell/keptPanes.ts) ──────────────────────────────────────────────────────────────
   // Where the scroll stands is read before the pane goes (an effect's first half runs before the page is written): a box
-  // not laid out has none to read, and not every engine gives a box laid out again the scroll it had.
+  // not laid out has none to read, and not every engine gives a box laid out again the scroll it had. Held at its end it
+  // is put there again whatever it was, so nothing is read: a read here has the page styled and laid out in mid-switch.
   let stoodAt: number | null = null;
   createEffect(
     () => {
       const away = parked();
-      if (away) stoodAt = scroller && scroller.clientHeight > 0 ? scroller.scrollTop : null;
+      if (away) stoodAt = !follow.stuck && scroller && scroller.clientHeight > 0 ? scroller.scrollTop : null;
       return away;
     },
     (away, was) => {
@@ -4799,10 +4800,15 @@ function Pane(props: { id: string; split?: SplitPaneContext; parked: () => boole
     },
   );
   const putAway = () => {
-    // The words lose the focus while they are still this thread's: nothing out of sight ever has it, and the thread opened
-    // in its place finds the page's focus free.
-    const at = document.activeElement;
-    if (at instanceof HTMLElement && sectionEl?.contains(at)) at.blur();
+    // Nothing out of sight keeps the focus. The browser styles the whole page as it is let go of, so that is once, after
+    // everything this switch writes and after the thread opened in its place took it if it does (`pageFocus`, parked.ts,
+    // says it is free until then); still before the next key.
+    queueMicrotask(() =>
+      queueMicrotask(() => {
+        const at = document.activeElement;
+        if (untrack(parked) && at instanceof HTMLElement && sectionEl?.contains(at)) at.blur();
+      }),
+    );
     unfollow?.();
     unfollow = undefined;
     endJump();
