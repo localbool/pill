@@ -428,8 +428,9 @@ export interface OutgoingInput {
    */
   waitsFor?: () => Promise<string | null> | null;
   /** Keeps its words (`text` as `dispatch` is given it) on the device from when it first waits so until it goes or is let
-   *  go (`waitingWords.ts`): the page may be closed before the handoff is answered. */
-  kept?: { put: (text: string) => void; drop: () => void };
+   *  go (`waitingWords.ts`): the page may be closed before the handoff is answered. `dictated`: whether they are spoken,
+   *  as typed or by its dictation written down since. */
+  kept?: { put: (text: string, dictated: boolean) => void; drop: () => void };
 }
 
 export interface OutgoingSend extends OutgoingInput {
@@ -558,7 +559,9 @@ function keepWords(st: Inner): void {
     const r = by.get(seg.value)?.resolved();
     return r ? [attChip(r.id, r.name, r.mime)] : [];
   });
-  st.item.kept.put(serialize(now).text);
+  // Spoken where its dictation wrote some of them while it waited, as they are sent (`editOutgoing`).
+  const d = st.item.dictation?.handle;
+  st.item.kept.put(serialize(now).text, st.item.dictated || (d?.state() === "done" && !!d.text()));
 }
 
 /** Its hold on a reload, its listeners and its place in the store let go. */

@@ -70,9 +70,10 @@ function versionOf(name: string): [Accessor<number>, Setter<number>] {
 /** Read in a tracked scope, wakes it when `name` changes (or the whole store is read again). */
 const track = (name: string) => (all(), versionOf(name)[0]());
 const bump = (name: string) => versionOf(name)[1]((v) => v + 1);
-/** Every kept key read again from the store: another tab may have written while this page was away. Where the store is
- *  behind what this page knows, that stands, before any reader wakes: a composer never follows an older copy. */
-function reread(): void {
+/** Every kept key read again from the store: another tab may have written while this page was away, or just now, its
+ *  `storage` event still to come. Where the store is behind what this page knows, that stands, before any reader wakes:
+ *  a composer never follows an older copy. */
+export function rereadDrafts(): void {
   // `parsed` stays: a list read again unchanged keeps its array, so what draws it is not drawn again.
   cache.clear();
   holdKnown(Math.min(owedGen ?? Infinity, readGen()));
@@ -804,7 +805,7 @@ if (typeof window !== "undefined") {
     if (e.key === null) {
       known.clear();
       behind.clear();
-      return reread();
+      return rereadDrafts();
     }
     if (e.key === UNREAD_KEY) {
       const said = parseUnread(e.newValue);
@@ -835,7 +836,7 @@ if (typeof window !== "undefined") {
     bump(e.key);
   });
   const back = () => {
-    reread();
+    rereadDrafts();
     void reconcile();
   };
   // A page kept whole by the back-forward cache, or a tab shown again, may have missed another tab's writes.
@@ -963,6 +964,9 @@ export function threwAway(key: string, words: string): boolean {
   const r = known.get(WORDS + key);
   return !!words && !!r?.cleared?.slice(pastIn(r)).includes(fingerprint(words));
 }
+
+/** Whether the words kept under `key` are these very ones, or were until they were thrown away, as this page knows. */
+export const wasKept = (key: string, words: string): boolean => (!!words && known.get(WORDS + key)?.value === words) || threwAway(key, words);
 
 /** The keys of every draft this device holds anything of, or knows it threw away. */
 export function draftKeys(): string[] {

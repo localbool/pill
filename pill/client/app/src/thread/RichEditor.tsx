@@ -115,6 +115,11 @@ export interface EditorApi {
    */
   restore(value: Value, handles: UploadHandle[]): void;
   /**
+   * Words put in before what the field holds, a blank line between: what it holds stays as it is (its caret, its chips,
+   * those still uploading). Not counted as typing.
+   */
+  prepend(words: string): void;
+  /**
    * The space typed before the caret taken out when nothing but space or the end follows it: a `/query` taken out of
    * `Note this /pin` leaves `Note this`, never a stray space.
    */
@@ -1281,6 +1286,24 @@ export function RichEditor(props: {
         );
       }
       sayPending();
+      markSoon();
+    },
+    prepend(words: string) {
+      const cur = value();
+      const at = insertionPoint();
+      const focused = !!el && el.contains(document.activeElement);
+      const before = [...(codec.parse(words) as unknown as Value), ...(serialize(cur).text.trim() || cur.some(isChip) ? ["\n\n"] : [])] as Value;
+      loading = true;
+      try {
+        ctl.setValue([...before, ...cur] as unknown as TokenInputValue);
+      } finally {
+        loading = false;
+      }
+      atFloor = false;
+      const by = flat(before).length;
+      lastSel = at && { start: at.start + by, end: at.end + by };
+      // The editor moves its caret only while it has the focus.
+      if (focused && lastSel) ctl.insert("", { at: lastSel });
       markSoon();
     },
     clearSent() {

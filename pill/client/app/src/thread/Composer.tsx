@@ -53,8 +53,8 @@ import { hiveSeed } from "../board/pillPal/traits";
 import { Picker } from "./Picker";
 import { CONNECT_HARNESS, NoModel, connectWords, noModelWords } from "./NoModel";
 import { rememberModel, useStartModel } from "./startModel";
-import { handOff, handingOff, onceHandedOff } from "./handingOff";
-import { waitingWords } from "./waitingWords";
+import { handOff, handingOff, headedTo, onceHandedOff } from "./handingOff";
+import { givenBefore, waitingWords } from "./waitingWords";
 import { announce } from "../shell/Announcer";
 import type { Choice } from "./Picker";
 import { createdOn, effectiveEffort, effectiveSpeed, handoffOf, shownChoice, unaskedSpeed } from "./effortChoice";
@@ -1369,11 +1369,13 @@ export function Composer(props: {
     if (props.thread && !props.row) return true;
     if (inProject() && !runsAs() && !rolesRead.loaded()) return true;
     const as = runsAs();
+    // Picked, and on its way there: what is sent waits for it (`handingOff.ts`), and runs there.
+    const at = (props.thread && headedTo(props.thread)) || threadTarget();
     return sendRuns(how, {
       running: steers(),
       staged: staged(),
-      thread: threadTarget(),
-      tail: queueTail(),
+      thread: at,
+      tail: tailTarget(at, allQueued()),
       by: {
         role: as ? { model: str(as.model) || null, harness: str(as.harness) || null } : null,
         assistant: props.row?.follows_assistant === true ? start.assistant(str(props.row.model)) : null,
@@ -1585,6 +1587,27 @@ export function Composer(props: {
   // store saying anything else since was told so elsewhere: Discard, another tab, an older copy put right (`drafts.ts`).
   let lastStored = "";
   const noteStored = () => void (lastStored = untrack(() => draftOf(shownKey)));
+  // Words given back to the shown draft while the member was in the middle of theirs (`waitingWords.ts`), and whether they
+  // were spoken: kept in the store before what the field holds, whatever is typed there, and drawn once they pause.
+  let returned = "";
+  let returnedSpoken = false;
+  /** The draft whole, the field holding `words`. */
+  const withReturned = (words: string) => [returned, words].filter((w) => w.trim()).join("\n\n");
+  /** Takes in what was given back to the shown draft since this composer last kept it. */
+  const takeReturned = () => {
+    const stored = untrack(() => draftOf(shownKey));
+    if (stored === lastStored) return;
+    const more = givenBefore(shownKey, lastStored, stored);
+    if (more) {
+      returned = withReturned("") ? `${more}\n\n${returned}` : more;
+      returnedSpoken ||= !dictated() && untrack(() => dictatedOf(shownKey));
+      lastStored = stored;
+    } else if (!stored.trim()) letGoReturned();
+  };
+  const letGoReturned = () => {
+    returned = "";
+    returnedSpoken = false;
+  };
   // How many times the shown draft had been moved away when it was given back (`draftMoves`): moved since (a new
   // thread's place switched), the field's words are never written back to where it was (m5).
   let movesAt = draftMoves(shownKey);
@@ -1599,7 +1622,9 @@ export function Composer(props: {
   const secretLooking = (words: string) => !!props.thread && !!openSecretAsk() && looksSecret(withoutVaultChips(wordsExpanded(words, shownKey)));
   /** Words with each long paste's in place of its chip, as they would go (a snippet saved from them, a command's draft). */
   const wordsExpanded = (words: string, key = draftKey()) => (words.includes("[[pill:paste:") ? expandInlinePastes(words, pastesIn(key, words)).text : words);
-  const keepTyped = (words: string) => {
+  const keepTyped = (typed: string) => {
+    takeReturned();
+    const words = returned ? withReturned(typed) : typed;
     const held = secretLooking(words);
     const wasHeld = heldDraft(shownKey);
     const spoken = wasHeld?.dictated ?? untrack(() => dictatedOf(shownKey));
@@ -1615,14 +1640,15 @@ export function Composer(props: {
     holdDraft(shownKey, held ? words : "", spoken);
     if (!held && wasHeld?.dictated && words.trim()) keepDictated(shownKey, true);
     noteStored();
-    lastKept = words;
+    lastKept = typed;
     // Emptied: the words are gone, and the mark that they were spoken with them (`keepDraft` drops it as kept).
-    if (!words.trim()) setDictatedSig(false);
+    if (!typed.trim()) setDictatedSig(false);
   };
   /** The words are marked as spoken, or the mark taken off: kept with the draft unless a queued message is edited. */
-  const setDictated = (on: boolean) => {
-    setDictatedSig(on);
+  const setDictated = (spoken: boolean) => {
+    setDictatedSig(spoken);
     if (editing()) return;
+    const on = spoken || returnedSpoken;
     // A held draft's mark is held with its words: on the device it would say one was there, and outlive a reload.
     const held = heldDraft(shownKey);
     if (held) holdDraft(shownKey, held.words, on);
@@ -1639,6 +1665,7 @@ export function Composer(props: {
   const givenDictated = (key: string) => !!heldDraft(key)?.dictated || dictatedOf(key);
   /** Notes the shown draft as given back with `words`; held words joined with the store's are kept as one again. */
   const noteGiven = (words: string) => {
+    letGoReturned();
     lastKept = words;
     noteStored();
     if (heldDraft(shownKey) && lastStored.trim()) untrack(() => keepTyped(words));
@@ -2032,17 +2059,46 @@ export function Composer(props: {
     followTimer = setTimeout(() => setFollowTick((n) => n + 1), TYPING_MS / 3);
   };
   onCleanup(() => clearTimeout(followTimer));
+  // The words the secret guard holds as they stood when it did: nothing is drawn beside them while it asks what becomes of
+  // them, or moving them would take that too.
+  let guarded: string | null = null;
+  const guardedNow = () => guarded !== null && field?.value === guarded;
+  /** The words given back put before what the field holds (or the draft stashed under a past message shown), and the whole
+   *  of it the draft from here on. */
+  const drawReturned = () => {
+    if (!field) return;
+    const [words, spoken] = [returned, returnedSpoken];
+    pastesFor(shownKey);
+    if (browsing(hist)) {
+      const text = withReturned(hist.stash?.text ?? "");
+      letGoReturned();
+      setHist({ ...hist, stash: { text, tagPicks: hist.stash?.tagPicks ?? [] } });
+      keepTyped(text);
+    } else {
+      letGoReturned();
+      histGen++;
+      field.prepend(words);
+      keepTyped(field.value);
+      setText(field.value);
+    }
+    if (spoken) setDictated(true);
+  };
   // The draft on screen changed elsewhere: the field follows, so words thrown away are not kept again from here. Never
   // over what the member has here that the store does not hold (typed since, held as a secret, a file still uploading), nor
   // under a queued message being edited (its draft is read again after, `clear`) or a paste open in its editor (read
-  // again as it closes), nor for a draft moved away.
+  // again as it closes), nor for a draft moved away. Words given back to it (`waitingWords.ts`) go before what the member
+  // has here instead, once they pause: neither is lost.
   createEffect(
     () => ({ key: draftKey(), words: draftOf(draftKey()), paste: pasteOpen(), again: followTick() }),
     ({ key, words, paste }) => {
-      if (key !== shownKey || words === lastStored || editing() || paste || draftMoves(key) !== movesAt) return;
+      if (key !== shownKey || (words === lastStored && !returned) || editing() || paste || draftMoves(key) !== movesAt) return;
+      takeReturned();
+      if (returned && lastStored === untrack(() => draftOf(key))) return inTheWords() || guardedNow() ? followSoon() : drawReturned();
       // Another device's words (taken in by another tab, say) wait for the word being composed, and for a pause.
       if (hasFeature("synced_drafts") && inTheWords()) return followSoon();
-      if (draftNow() !== lastKept || (lastKept.trim() && lastKept !== lastStored) || field?.serialized().pending) return;
+      const kept = returned ? withReturned(lastKept) : lastKept;
+      if (draftNow() !== lastKept || (kept.trim() && kept !== lastStored) || field?.serialized().pending) return;
+      letGoReturned();
       lastKept = lastStored = words;
       // Its pastes read before its words are drawn, as a draft opened. One these words name and the draft no longer holds
       // (let go with an older copy's words, `pruneOrphanPastes`, before the journal gave these back) is held again.
@@ -2206,9 +2262,11 @@ export function Composer(props: {
     clearAttached(draftKey());
     // Let go first, or its own words would keep this page's copy of the pastes sent with them (`forget`).
     holdDraft(draftKey(), "");
+    // Given back and not drawn yet, words were no part of it: they stay, and the pastes they name.
+    takeReturned();
     // A send waiting on its files keeps this page's copy of its pastes: an Edit back brings their chips back with them.
-    clearPastes(draftKey(), { forget: !keepPasteCopies });
-    if (!keepPasteCopies) forgetPastes(was);
+    pruneOrphanPastes(draftKey(), returned, { forget: !keepPasteCopies });
+    if (!keepPasteCopies) forgetPastes(was, returned);
     keepPasteCopies = false;
     keepTyped("");
     setText("");
@@ -2437,10 +2495,10 @@ export function Composer(props: {
     const behind = words && {
       waitsFor: () => onceHandedOff(thread!),
       kept: {
-        put: (text: string) =>
+        put: (text: string, dictated: boolean) =>
           looksSecret(withoutVaultChips(expandInlinePastes(text, pasted).text)) && untrack(m.asks).some((a) => str(a.thread) === thread && hasOpenSecret(a))
             ? words.drop()
-            : words.put({ words: text, dictated: spoken, cites: citedNow, notes: x.notes, refs: x.refs, pastes: pasted }),
+            : words.put({ words: text, dictated, cites: citedNow, notes: x.notes, refs: x.refs, pastes: pasted }),
         drop: words.drop,
       },
     };
@@ -2560,15 +2618,18 @@ export function Composer(props: {
     const marked = editing() && !editPastes ? typed : pastesToSend(editing() ? typed : vaultsAsLinks(typed), pastesIn(draftKey(), typed)).text;
     const sure = pastGuard;
     pastGuard = false;
+    // Read before the guard empties the store: words given back and not drawn yet are held with the rest.
+    if (!sure && !editing()) takeReturned();
     if (!sure && !editing() && guardSecretWords(props.thread, going, !!openSecretAsk())) {
       // Held: whatever was kept of it as a draft goes (from before the secret was asked for, say); its chips stay whole here.
       keepDraft(shownKey, "");
       clearPastes(shownKey);
+      guarded = field?.value ?? null;
       noteStored();
       // A past message shown was never the draft: the draft stashed under it is kept as it was (`keepTyped` holds back
       // one that looks like a secret itself), so Escape or Down, a reload or a close, give it back.
       if (browsing(hist)) keepTyped(hist.stash?.text ?? "");
-      else holdDraft(shownKey, field?.value ?? text(), dictated());
+      else holdDraft(shownKey, withReturned(field?.value ?? text()), dictated() || returnedSpoken);
       return;
     }
     // What the words carry in place (entities, uploads, files on a node): sent beside them, each once.
@@ -3141,6 +3202,22 @@ export function Composer(props: {
     setWhyHandoff(why);
     return true;
   };
+  /** Where a pick takes the thread. */
+  const targetPicked = (c: Choice): Target => ({ harness: c.harness ?? null, model: c.model ?? null, effort: c.effort ?? null, speed: c.speed ?? null, ...(c.source ? { source: c.source } : {}) });
+  /**
+   * The handoff `c` asks of a thread that runs at `from`. With one on its way (`headedTo`), it is a change of where that
+   * takes the thread: picked back to where it runs, it is sent back. Whether that one is taken is not known yet, so what
+   * differs from either is said.
+   */
+  const handoffNow = (thread: string, c: Choice, from: Choice): ReturnType<typeof handoffOf> => {
+    const kept = handoffOf(thread, c, from, inProject());
+    const going = inProject() ? null : headedTo(thread);
+    if (!going) return kept;
+    const moved = handoffOf(thread, c, { ...from, ...going, source: going.source ?? null }, false);
+    if (!moved) return null;
+    // None picked where that one names an effort: said, or the hub would carry it over to the model picked.
+    return { ...kept, ...moved, ...(!c.effort && going.effort ? { effort: "" } : {}) };
+  };
   const change = (c: Choice) => {
     if (!props.thread) {
       // The default's speed shown until a model is picked is never carried onto the new thread unasked: a pick that
@@ -3158,7 +3235,7 @@ export function Composer(props: {
     // new model, harness or effort is staged for what is sent next, never handed off under the turn: picked back to
     // where the thread and its queue run, nothing is staged.
     if (props.running && !inProject()) {
-      const pick: Target = { harness: c.harness ?? null, model: c.model ?? null, effort: c.effort ?? null, speed: c.speed ?? null, ...(c.source ? { source: c.source } : {}) };
+      const pick = targetPicked(c);
       if (!sameTarget(pick, { harness: was.harness, model: was.model, effort: was.effort, speed: was.speed ?? null, source: was.source ?? null })) {
         // A queued message names no source (`ExecutionTarget`): the pick's takes hold after them, and is said to.
         setWhyHandoff(sourceWaits(pick, threadTarget()) ? "Source changes after this turn and its queue" : "");
@@ -3172,29 +3249,26 @@ export function Composer(props: {
     const from: Choice = { ...was, model: own.model, harness: own.harness, effort: own.effort, speed: own.speed ?? null, source: own.source ?? null };
     setStaged(null);
     // An effort alone is a handoff too; none goes back to the model's own default.
-    const handoff = handoffOf(props.thread, c, from, inProject());
+    const handoff = handoffNow(props.thread, c, from);
     if (handoff) {
       const remembers = !inProject();
       const thread = props.thread;
       const sent = ++handoffs;
       setWhyHandoff("");
       const fallback = "Model did not change";
-      const refused = (why: string) => {
-        if (sayHandoff(thread, sent, why)) setHandoffsRefused((n) => n + 1);
-        return why;
-      };
-      handOff(
-        thread,
-        send("thread.handoff", handoff).answer.then(
-          (a) => {
-            if (!a.ok) return refused(cap(str((a as { reason?: unknown }).reason)) || fallback);
-            // What new work starts on (`startModel.ts`): only a model the hub took.
-            if (remembers) rememberModel(c);
-            return null;
-          },
-          () => refused(fallback),
-        ),
+      const answer = send("thread.handoff", handoff).answer.then(
+        (a) => {
+          if (!a.ok) return cap(str((a as { reason?: unknown }).reason)) || fallback;
+          // What new work starts on (`startModel.ts`): only a model the hub took.
+          if (remembers) rememberModel(c);
+          return null;
+        },
+        () => fallback,
       );
+      const same = (a: Target, b: Target) => handoff.place === undefined && sameTarget(a, b);
+      void handOff(thread, answer, remembers ? { from: own, to: targetPicked(c), same } : null).then((why) => {
+        if (why !== null && sayHandoff(thread, sent, why)) setHandoffsRefused((n) => n + 1);
+      });
     }
     setTarget(c, was);
   };
@@ -3365,8 +3439,8 @@ export function Composer(props: {
             setTagPicks(back.tagPicks);
             keepTyped(back.text);
             // The long pastes were moved with the words (the guard read them as one message): those no chip names go.
-            pruneOrphanPastes(draftKey(), back.text, { forget: true });
-            forgetPastes(was, back.text);
+            pruneOrphanPastes(draftKey(), withReturned(back.text), { forget: true });
+            forgetPastes(was, withReturned(back.text));
           };
           if (props.thread && fillSecretInThread(props.thread, words)) return empty();
           const a = openSecretAsk();
@@ -3526,6 +3600,7 @@ export function Composer(props: {
               setHist(IDLE);
               histGen++;
               typedAt = performance.now();
+              guarded = null;
               setText(words);
               clearSaid(mic);
               if (!words.trim() && dictated()) setDictated(false);
@@ -3780,6 +3855,7 @@ export function Composer(props: {
             <div class={dictated() && !voiceOn() && !browsingNow() ? "comp-r has-vcd" : "comp-r"}>
               <Picker
                 value={current()}
+                heading={props.thread && !props.running ? headedTo(props.thread) : null}
                 revert={handoffsRefused()}
                 onChange={change}
                 allowSource={sourcesOn()}

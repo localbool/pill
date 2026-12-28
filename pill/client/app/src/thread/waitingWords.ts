@@ -4,7 +4,7 @@
 // signs out, never told to the hub nor drawn as a draft), under this page's mark; a page gone without sending them has them
 // given back to the thread's own draft, before what it holds. From the moment it is sent, the message is the outbox's.
 
-import { draftKeys, draftOf, draftsPutRight, hasDraft, keepDictated, keepDraft, keepPart, keptDraft, partOf, putDraft } from "../drafts";
+import { draftKeys, draftOf, draftsPutRight, hasDraft, keepDictated, keepDraft, keepPart, keptDraft, partOf, putDraft, rereadDrafts, wasKept } from "../drafts";
 import type { KeptDraft } from "../drafts";
 
 const HEAD = "waiting:";
@@ -28,7 +28,8 @@ let made = 0;
 export function waitingWords(thread: string): { put: (d: KeptDraft) => void; drop: () => void } {
   const key = `${HEAD}${page}:${String(++made).padStart(6, "0")}:${thread}`;
   return {
-    put: (d) => (mark(), putDraft(key, d)),
+    // Its words as they are given back, so they are known again there (`givenBefore`).
+    put: (d) => (mark(), putDraft(key, { ...d, words: d.words.trim() })),
     drop: () => putDraft(key, null),
   };
 }
@@ -40,6 +41,8 @@ const kept = (key: string) => {
 
 /** Gives back what the page `of` left waiting, each message to its thread's draft in the order it was sent. */
 function giveBack(of: string): void {
+  // What that page sent just before it went is gone from the store already; that it is may not be heard of here yet.
+  rereadDrafts();
   const left = draftKeys()
     .filter((key) => key.startsWith(HEAD))
     .map(kept)
@@ -57,6 +60,32 @@ function giveBack(of: string): void {
     }
     putDraft(key, null);
   }
+}
+
+/** Whether `words` are messages to `thread` that waited, one after another. */
+function wereWaiting(thread: string, words: string): boolean {
+  const keys = draftKeys().filter((key) => key.startsWith(HEAD) && kept(key).thread === thread);
+  let rest = words;
+  while (keys.length && rest) {
+    // The longest first: a message may hold a blank line of its own.
+    let end = rest.length;
+    while (end > 0 && !keys.some((key) => wasKept(key, rest.slice(0, end)))) end = rest.lastIndexOf("\n\n", end - 1);
+    if (end <= 0) return false;
+    if (end === rest.length) return true;
+    rest = rest.slice(end + 2);
+  }
+  return false;
+}
+
+/**
+ * What was given back to `thread`'s draft (by this tab or another) since it held `was`, now that it holds `now`: the words
+ * put before `was`; "" for none, or where the draft was changed in any other way.
+ */
+export function givenBefore(thread: string, was: string, now: string): string {
+  if (now === was) return "";
+  if (was.trim()) return now.endsWith(`\n\n${was}`) ? now.slice(0, -was.length - 2) : "";
+  // A draft of nothing says nothing of where the words came from: another tab may be writing them.
+  return wereWaiting(thread, now) ? now : "";
 }
 
 /** Gives back what each page gone left waiting: at once, or as soon as one still running (another tab, which will send
