@@ -68,9 +68,12 @@
 # out (macos-sign.sh --node-app: ad hoc, or the Developer ID in
 # PILL_MACOS_SIGN_IDENTITY) and checked (check-macos-app.sh). The Isolated
 # VM's helpers outside it are signed with that Developer ID too
-# (macos-sign.sh --vm-helpers; PILL_VM_SIGN_IDENTITY names another), and each
-# tarball packed is read back: with a Developer ID, every program and library
-# in it must carry PillNode.app's (check-macos-signatures.sh).
+# (macos-sign.sh --vm-helpers), and each tarball packed is read back: with a
+# Developer ID, every program and library in it, inside PillNode.app and out,
+# must carry PillNode.app's (check-macos-signatures.sh). So one identity signs
+# it all: a PILL_VM_SIGN_IDENTITY that is not PILL_MACOS_SIGN_IDENTITY, word
+# for word, is refused before anything is built, and so is
+# PILL_VM_SIGN_TIMESTAMP=none beside PILL_MACOS_SIGN_TIMESTAMP=1.
 #
 # Determinism: the toolchain is RUSTUP_TOOLCHAIN (pinned by the workflow),
 # Cargo.lock is --locked, SOURCE_DATE_EPOCH is the commit's time, the
@@ -220,6 +223,19 @@ fi
 if [ -n "$mac_part" ]; then
   [ "$os" = macos ] || { echo "build-release.sh: PILL_MACOS_PART=$mac_part is for macos builds alone, not $os" >&2; exit 2; }
   [ "$mode" = reproducible ] && [ "$mac_arches" = all ] || { echo "build-release.sh: PILL_MACOS_PART=$mac_part is one part of a reproducible release of every arch: not with PILL_RELEASE_MODE=$mode PILL_MACOS_ARCHES=$mac_arches" >&2; exit 2; }
+fi
+# One identity signs a macOS release: check-macos-signatures.sh refuses a
+# tarball whose helpers are another's, or lack the app's timestamp. Said here,
+# before anything is compiled or notarized, not after.
+if [ "$os" = macos ]; then
+  mac_identity="${PILL_MACOS_SIGN_IDENTITY:--}"
+  [ "${PILL_VM_SIGN_IDENTITY:-$mac_identity}" = "$mac_identity" ] || { echo "build-release.sh: PILL_VM_SIGN_IDENTITY ($PILL_VM_SIGN_IDENTITY) is not PILL_MACOS_SIGN_IDENTITY ($mac_identity; - is ad hoc): one identity signs the whole release. Unset PILL_VM_SIGN_IDENTITY: the Isolated VM's helpers are signed with PILL_MACOS_SIGN_IDENTITY" >&2; exit 2; }
+  if [ "$mac_identity" != - ] && [ "${PILL_MACOS_SIGN_TIMESTAMP:-0}" = 1 ] && [ "${PILL_VM_SIGN_TIMESTAMP:-}" = none ]; then
+    echo "build-release.sh: PILL_VM_SIGN_TIMESTAMP=none leaves the Isolated VM's helpers without the secure timestamp PILL_MACOS_SIGN_TIMESTAMP=1 gives the rest: unset one of them" >&2; exit 2
+  fi
+  # The helpers' own builds sign ad hoc; macos-sign.sh --vm-helpers then signs
+  # them as the rest, asking for a timestamp only when the rest has one.
+  unset PILL_VM_SIGN_IDENTITY
 fi
 # The libkrun cache: a fast (so Redpill) build's alone. Asked for by any
 # other, it is not read, and the plan says so.

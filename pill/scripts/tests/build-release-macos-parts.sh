@@ -18,7 +18,9 @@
 #     signed with it in all three tarballs, the Isolated VM's helpers and
 #     libkrun too, hardened, timestamped, with their own entitlements; and
 #     check-macos-signatures.sh stops a build whose packed tarball holds one
-#     that is not;
+#     that is not, inside PillNode.app or out;
+#   - an identity or a timestamp for the VM's helpers that the check would
+#     refuse stops the build before anything is compiled;
 #   - the values and knobs that are refused.
 #
 #   bash pill/scripts/tests/build-release-macos-parts.sh
@@ -165,11 +167,13 @@ FAKE
 echo libkrun >>"$CALLS"; mkdir -p "$2"
 FAKE
   cat >"$p/crates/node/vm/krun/build.sh" <<'FAKE'
+echo "PILL_VM_SIGN_IDENTITY ${PILL_VM_SIGN_IDENTITY-unset}" >>"$2/built-with"
 macho "$2/pill-vm-krun" "krun $6"; macho "$2/lib/libkrun.1.dylib" "libkrun $6"
 for f in "$2/pill-vm-krun" "$2/lib/libkrun.1.dylib"; do codesign --sign - "$f"; done
 echo licence >"$2/lib/LICENSE-libkrun"; echo notice >"$2/lib/NOTICE-libkrun"
 FAKE
   cat >"$p/crates/node/vm/darwin/build.sh" <<'FAKE'
+echo "PILL_VM_SIGN_IDENTITY ${PILL_VM_SIGN_IDENTITY-unset}" >>"$2/built-with"
 macho "$2/pill-vm-darwin" "darwin $PILL_VM_DARWIN_ARCH"; codesign --sign - "$2/pill-vm-darwin"
 FAKE
   cat >"$p/crates/node/vm/net/build.sh" <<'FAKE'
@@ -190,7 +194,7 @@ br() { # <checkout> [VAR=value...] -- <arguments>: build-release.sh, no secret b
   : >"$CALLS"
   env -u PILL_RELEASE_MODE -u PILL_MACOS_ARCHES -u PILL_MACOS_PART -u PILL_BUILD_VERSION -u PILL_PACKAGE_ALLOW_MISSING -u PILL_ALLOW_MISSING_PROVIDER_SECRETS \
     -u PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET -u PILL_TELEGRAM_API_ID -u PILL_TELEGRAM_API_HASH -u PILL_PREBUILT_APP_DIST -u PILL_LIBKRUN_CACHE_DIR \
-    -u PILL_MACOS_SIGN_IDENTITY -u PILL_VM_SIGN_IDENTITY -u PILL_MACOS_NOTARY_PROFILE -u APPLE_API_KEY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER \
+    -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP -u PILL_MACOS_NOTARY_PROFILE -u APPLE_API_KEY -u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER \
     PATH="$fake:$PATH" ${vars[@]+"${vars[@]}"} "$BASH" "$tmp/$c/pill/scripts/build-release.sh" "$@"
 }
 secrets=(PILL_HUB_GOOGLE_ANTIGRAVITY_CLIENT_SECRET=$ag PILL_TELEGRAM_API_ID=$tg_id PILL_TELEGRAM_API_HASH=$tg_hash)
@@ -260,13 +264,52 @@ for a in aarch64 x86_64 universal; do
     is "  ... $a: $f, loose" "$(sig_of "$tmp/un-devid/$t/$f")" "$want identity=$devid"
   done
 done
-exits "  ... PILL_VM_SIGN_TIMESTAMP=none leaves the timestamp out" 0 env PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$devid" PILL_VM_SIGN_TIMESTAMP=none "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/x86_64"
-is "  ... and that alone" "$(sig_of "$tmp/o-devid/bin/x86_64/pill-vm-net")" "id=dev.pill.vm-net runtime=1 stamp=0 ents= identity=$devid"
-exits "  ... PILL_VM_SIGN_IDENTITY names another" 0 env PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$devid" PILL_VM_SIGN_IDENTITY="Developer ID Application: Other (OTHERTEAM9)" "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/x86_64"
-is "  ... taken" "$(sig_of "$tmp/o-devid/bin/x86_64/pill-vm-net")" "id=dev.pill.vm-net runtime=1 stamp=1 ents= identity=Developer ID Application: Other (OTHERTEAM9)"
-exits "  ... never PILL_MACOS_SIGN_ENTITLEMENTS' plist" 0 env PATH="$fake:$PATH" PILL_MACOS_SIGN_IDENTITY="$devid" PILL_MACOS_SIGN_ENTITLEMENTS=none "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/x86_64"
-is "  ... but its own" "$(sig_of "$tmp/o-devid/bin/x86_64/pill-vm-darwin")" "id=dev.pill.vm-darwin runtime=1 stamp=1 ents=<key>com.apple.security.virtualization</key> identity=$devid"
-exits "the VM's helpers left ad hoc beside a Developer ID stop the build" 1 br whole "${secrets[@]}" "${signed[@]}" PILL_VM_SIGN_IDENTITY=- -- "$version" macos "$tmp/app" "$tmp/o-loose"
+# --vm-helpers alone, given these variables and no other of its own.
+other="Developer ID Application: Other (OTHERTEAM9)"
+vm_sign() { env -u PILL_MACOS_SIGN_IDENTITY -u PILL_MACOS_SIGN_TIMESTAMP -u PILL_VM_SIGN_IDENTITY -u PILL_VM_SIGN_TIMESTAMP PATH="$fake:$PATH" "$@" "$BASH" "$here/macos-sign.sh" --vm-helpers "$tmp/o-devid/bin/aarch64"; }
+stamps() { for f in "${vm[@]}"; do sig_of "$tmp/o-devid/bin/aarch64/$f" | sed 's/.* \(stamp=[01]\) .*/\1/'; done | sort -u | tr '\n' ' '; }
+while IFS='|' read -r all own want; do
+  given=(PILL_MACOS_SIGN_IDENTITY="$devid")
+  [ "$all" = unset ] || given+=(PILL_MACOS_SIGN_TIMESTAMP="$all")
+  [ "$own" = unset ] || given+=(PILL_VM_SIGN_TIMESTAMP="$own")
+  exits "--vm-helpers: PILL_MACOS_SIGN_TIMESTAMP $all, PILL_VM_SIGN_TIMESTAMP $own" 0 vm_sign "${given[@]}"
+  is "  ... each program and libkrun" "$(stamps)" "stamp=$want "
+done <<'STAMPS'
+unset|unset|0
+0|unset|0
+1|unset|1
+1|none|0
+unset|none|0
+unset|1|1
+0|1|1
+STAMPS
+exits "  ... PILL_VM_SIGN_IDENTITY names another" 0 vm_sign PILL_MACOS_SIGN_IDENTITY="$devid" PILL_MACOS_SIGN_TIMESTAMP=1 PILL_VM_SIGN_IDENTITY="$other"
+is "  ... taken" "$(sig_of "$tmp/o-devid/bin/aarch64/pill-vm-net")" "id=dev.pill.vm-net runtime=1 stamp=1 ents= identity=$other"
+exits "  ... never PILL_MACOS_SIGN_ENTITLEMENTS' plist" 0 vm_sign PILL_MACOS_SIGN_IDENTITY="$devid" PILL_MACOS_SIGN_TIMESTAMP=1 PILL_MACOS_SIGN_ENTITLEMENTS=none
+is "  ... but its own" "$(sig_of "$tmp/o-devid/bin/aarch64/pill-vm-darwin")" "id=dev.pill.vm-darwin runtime=1 stamp=1 ents=<key>com.apple.security.virtualization</key> identity=$devid"
+
+# What the check would refuse at the end stops the build at the start.
+early() { # <name> <text> [VAR=value...]
+  local name="$1" text="$2"; shift 2
+  rm -rf "$tmp/o-early"
+  exits "$name" 2 br whole "${secrets[@]}" "$@" -- "$version" macos "$tmp/app" "$tmp/o-early"
+  has "  ... saying why" "$tmp/err" "$text"
+  if [ -s "$CALLS" ] || [ -e "$tmp/o-early/bin" ]; then bad "  ... before anything is built: $(cat "$CALLS")"; else ok "  ... before anything is built"; fi
+}
+early "another identity for the VM's helpers" "PILL_VM_SIGN_IDENTITY ($other) is not PILL_MACOS_SIGN_IDENTITY ($devid;" "${signed[@]}" PILL_VM_SIGN_IDENTITY="$other"
+early "the VM's helpers ad hoc beside a Developer ID" "PILL_VM_SIGN_IDENTITY (-) is not PILL_MACOS_SIGN_IDENTITY ($devid;" "${signed[@]}" PILL_VM_SIGN_IDENTITY=-
+early "a Developer ID for the VM's helpers alone" "PILL_VM_SIGN_IDENTITY ($devid) is not PILL_MACOS_SIGN_IDENTITY (-;" PILL_VM_SIGN_IDENTITY="$devid"
+early "no timestamp for the VM's helpers alone" "PILL_VM_SIGN_TIMESTAMP=none leaves" "${signed[@]}" PILL_VM_SIGN_TIMESTAMP=none
+exits "PILL_VM_SIGN_IDENTITY is not read for another os" 0 br whole PILL_RELEASE_PLAN_ONLY=1 PILL_VM_SIGN_IDENTITY="$other" -- "$version-redpill.1" windows "$tmp/app" "$tmp/o-early"
+exits "the same identity in both, and no timestamp (offline)" 0 br whole "${secrets[@]}" PILL_MACOS_SIGN_IDENTITY="$devid" PILL_VM_SIGN_IDENTITY="$devid" -- "$version" macos "$tmp/app" "$tmp/o-offline"
+is "  ... none asked for, of any helper, nor by its own build" "$(for f in "${vm[@]}"; do sig_of "$tmp/o-offline/bin/aarch64/$f"; done | sed 's/^id=[^ ]* //;s/ents=[^ ]* //' | sort -u); $(sort -u "$tmp/o-offline/bin/aarch64/built-with")" "runtime=1 stamp=0 identity=$devid; PILL_VM_SIGN_IDENTITY unset"
+
+# A build whose helpers were not signed, whatever the reason, is stopped by
+# the check of what it packed.
+checkout "$tmp/loose"
+sed -e '2i\
+[ "$1" != --vm-helpers ] || exit 0' "$here/macos-sign.sh" >"$tmp/loose/pill/scripts/macos-sign.sh"
+exits "the VM's helpers left ad hoc beside a Developer ID stop the build" 1 br loose "${secrets[@]}" "${signed[@]}" -- "$version" macos "$tmp/app" "$tmp/o-loose"
 for f in "${vm[@]}"; do has "  ... naming $f" "$tmp/err" "pill-v$version-macos-aarch64: $f is ad hoc signed, and PillNode.app is not"; done
 
 # The check alone, on a tarball with one program changed.
@@ -282,12 +325,20 @@ checked() { # <name> <arch> <text> <command given the tarball's folder>...
 ent="$here/../crates/node/vm/krun/pill-vm-krun.entitlements"
 checked "ad hoc" x86_64 "pill-vm-net is ad hoc signed" codesign --sign - pill-vm-net
 checked "ad hoc in a universal one, each arch" universal "pill-vm-darwin (arm64) is ad hoc signed" codesign --sign - pill-vm-darwin
-checked "another team's" aarch64 "lib/libkrun.1.dylib is not signed as PillNode.app is" codesign --options runtime --timestamp --sign "Developer ID Application: Other (OTHERTEAM9)" lib/libkrun.1.dylib
+checked "another team's" aarch64 "lib/libkrun.1.dylib is not signed as PillNode.app is" codesign --options runtime --timestamp --sign "$other" lib/libkrun.1.dylib
 checked "no hardened runtime" aarch64 "pill-vm-krun has no hardened runtime" codesign --timestamp --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no secure timestamp" aarch64 "pill-vm-krun has no secure timestamp" codesign --options runtime --entitlements "$ent" --sign "$devid" pill-vm-krun
 checked "no entitlement" aarch64 "pill-vm-krun is missing the entitlement com.apple.security.hypervisor" codesign --options runtime --timestamp --sign "$devid" pill-vm-krun
 checked "changed since it was signed" aarch64 "pill-vm-net does not verify" sh -c 'printf "x\n" >>pill-vm-net'
 checked "a program of no name it knows" aarch64 "plugins/new-helper does not verify" macho plugins/new-helper "a new helper"
+# Inside PillNode.app: the app itself still verifies.
+in_app=PillNode.app/Contents
+checked "ad hoc in PillNode.app" aarch64 "$in_app/MacOS/pill-vm-net is ad hoc signed" codesign --sign - "$in_app/MacOS/pill-vm-net"
+checked "ad hoc in a universal one's PillNode.app, each arch" universal "$in_app/MacOS/pill-vm-darwin (x86_64) is ad hoc signed" codesign --sign - "$in_app/MacOS/pill-vm-darwin"
+checked "another team's in PillNode.app" aarch64 "$in_app/Frameworks/libkrun.1.dylib is not signed as PillNode.app is" codesign --options runtime --timestamp --sign "$other" "$in_app/Frameworks/libkrun.1.dylib"
+checked "no secure timestamp in PillNode.app" x86_64 "$in_app/Helpers/cua-driver has no secure timestamp" codesign --options runtime --sign "$devid" "$in_app/Helpers/cua-driver"
+checked "no entitlement in PillNode.app" aarch64 "$in_app/MacOS/pill-vm-krun is missing the entitlement com.apple.security.hypervisor" codesign --options runtime --timestamp --sign "$devid" "$in_app/MacOS/pill-vm-krun"
+checked "a helper added to PillNode.app, never signed" aarch64 "$in_app/Helpers/new-helper does not verify" macho "$in_app/Helpers/new-helper" "a new helper"
 checked "no PillNode.app" aarch64 "has no PillNode.app" rm -rf PillNode.app
 exits "check-macos-signatures.sh: an ad hoc build's tarball" 1 env PATH="$fake:$PATH" "$BASH" "$here/check-macos-signatures.sh" "$tmp/o-whole/dist/pill-v$version-macos-aarch64.tar.gz"
 has "  ... saying why" "$tmp/err" "PillNode.app is not signed with a Developer ID"

@@ -2326,6 +2326,9 @@ macos_leg() {
     # Ad hoc, and no timestamp: the same bytes on every rebuild.
     unset PILL_MACOS_SIGN_IDENTITY PILL_MACOS_SIGN_TIMESTAMP
   fi
+  # Never the operator's shell's own for the Isolated VM's helpers: they are
+  # signed as the rest, so ad hoc when it is.
+  unset PILL_VM_SIGN_IDENTITY PILL_VM_SIGN_TIMESTAMP
   # Never one inherited from the operator's shell: a build that leaves out
   # the VM's helpers or libkrun is an --allow-missing dry run's alone.
   if [ "$allow_missing" = 1 ]; then export PILL_PACKAGE_ALLOW_MISSING=1; else unset PILL_PACKAGE_ALLOW_MISSING; fi

@@ -1463,7 +1463,7 @@ EOF
 cat >"$bin/build-release" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-echo "build-release $* mode=${PILL_RELEASE_MODE-unset} arches=${PILL_MACOS_ARCHES-unset} build_version=${PILL_BUILD_VERSION-unset} libkrun_cache=${PILL_LIBKRUN_CACHE_DIR-unset} sign_identity=${PILL_MACOS_SIGN_IDENTITY-unset} sign_timestamp=${PILL_MACOS_SIGN_TIMESTAMP-unset} package_allow_missing=${PILL_PACKAGE_ALLOW_MISSING-unset}" >>"$CALLS"
+echo "build-release $* mode=${PILL_RELEASE_MODE-unset} arches=${PILL_MACOS_ARCHES-unset} build_version=${PILL_BUILD_VERSION-unset} libkrun_cache=${PILL_LIBKRUN_CACHE_DIR-unset} sign_identity=${PILL_MACOS_SIGN_IDENTITY-unset} sign_timestamp=${PILL_MACOS_SIGN_TIMESTAMP-unset} vm_sign=${PILL_VM_SIGN_IDENTITY-unset}|${PILL_VM_SIGN_TIMESTAMP-unset} package_allow_missing=${PILL_PACKAGE_ALLOW_MISSING-unset}" >>"$CALLS"
 echo "build-release telegram=${PILL_TELEGRAM_API_ID-unset}|${PILL_TELEGRAM_API_HASH-unset}|${TELEGRAM_APP_CREDS_IN-unset} optout=${PILL_ALLOW_MISSING_PROVIDER_SECRETS-unset}" >>"$CALLS"
 app=""
 [ "$1" != --app-dist ] || { app="$2"; shift 2; }
@@ -1687,6 +1687,18 @@ says "  ... and says so" "$tmp/err" "with a Developer ID (PILL_MACOS_SIGN_IDENTI
 : >"$log"
 exits "--include-macos, fast, PILL_MACOS_SIGN_IDENTITY=-: ad hoc" 0 runmac FAKE_UNAME_M=arm64 FAKE_ARM64=1 PILL_MACOS_SIGN_IDENTITY=- -- "${macargs[@]}" --include-macos
 says "  ... no identity, no timestamp" "$log" "sign_identity=unset sign_timestamp=unset"
+: >"$log"
+# The helpers' own variables, left in the operator's shell, reach no build.
+for how in "ad hoc|-|unset sign_timestamp=unset" "a Developer ID|Developer ID Application: Pill Test (TEAMAAAAAA)|Developer ID Application: Pill Test (TEAMAAAAAA) sign_timestamp=1"; do
+  IFS='|' read -r name identity want <<<"$how"
+  : >"$log"
+  exits "PILL_VM_SIGN_IDENTITY and PILL_VM_SIGN_TIMESTAMP inherited: $name" 0 runmac FAKE_UNAME_M=arm64 FAKE_ARM64=1 "PILL_MACOS_SIGN_IDENTITY=$identity" \
+    "PILL_VM_SIGN_IDENTITY=Developer ID Application: Other (TEAMBBBBBB)" PILL_VM_SIGN_TIMESTAMP=none -- "${macargs[@]}" --include-macos
+  says "  ... neither given to build-release.sh" "$log" "sign_identity=$want vm_sign=unset|unset"
+done
+: >"$log"
+exits "--reproducible, both inherited" 0 runmac FAKE_UNAME_M=arm64 FAKE_ARM64=1 "PILL_VM_SIGN_IDENTITY=Developer ID Application: Other (TEAMBBBBBB)" PILL_VM_SIGN_TIMESTAMP=none -- "${macargs[@]}" --include-macos --reproducible
+says "  ... ad hoc throughout" "$log" "sign_identity=unset sign_timestamp=unset vm_sign=unset|unset"
 : >"$log"
 exits "--sign-macos takes the keychain's one Developer ID" 0 runmac FAKE_UNAME_M=arm64 FAKE_ARM64=1 "FAKE_IDENTITIES=$devid_a" -- "${macargs[@]}" --include-macos --sign-macos
 says "  ... by its SHA-1, timestamped" "$log" "sign_identity=0123456789ABCDEF0123456789ABCDEF01234567 sign_timestamp=1"

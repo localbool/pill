@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Checks that a macOS tarball signed with a Developer ID is signed with it
-# throughout: every program and library outside PillNode.app (pill, pill-hub,
+# throughout: every program and library, outside PillNode.app (pill, pill-hub,
 # cua/cua-driver, the Isolated VM's pill-vm-net, pill-vm-darwin, pill-vm-krun
-# and lib/libkrun.1.dylib, and any added since) as PillNode.app itself is.
+# and lib/libkrun.1.dylib, and any added since) and inside it (its own copies
+# of those, and any helper added since), as PillNode.app itself is.
 #
 #   pill/scripts/check-macos-signatures.sh <pill-v…-macos-….tar.gz>...
 #
 # Read back from the packed tarball with codesign, never taken from having
-# signed it. PillNode.app must verify and not be ad hoc; then each Mach-O file
-# outside it, in every arch a universal one holds, must verify, be signed by
-# the same authority and team, have the hardened runtime, and a secure
-# timestamp when PillNode.app has one. pill-vm-krun and pill-vm-darwin must
-# also hold their own entitlements, without which macOS starts them no VM.
+# signed it. PillNode.app must verify and not be ad hoc; then each Mach-O file,
+# the app's own too, in every arch a universal one holds, must verify, be
+# signed by the same authority and team, have the hardened runtime, and a
+# secure timestamp when PillNode.app has one. pill-vm-krun and pill-vm-darwin
+# must also hold their own entitlements, without which macOS starts them no VM.
 # Every file that fails is named; one is enough to fail the check.
 #
 # build-release.sh runs it on what it packs with a Developer ID. A stable
@@ -30,9 +31,9 @@ trap 'rm -rf "$work"' EXIT
 failed=0
 bad() { echo "check-macos-signatures.sh: $top: $*" >&2; failed=1; }
 
-# The Mach-O files outside PillNode.app, one a line, by their first bytes
+# Every Mach-O file, PillNode.app's too, one a line, by their first bytes
 # (cafebabe is a Java class's too: there the next four are its version).
-loose_code() { # folder
+code_in() { # folder
   python3 -I - "$1" <<'PY'
 import os, sys
 root = sys.argv[1]
@@ -46,9 +47,7 @@ def macho(path):
 def stop(err):
     raise err
 found = []
-for folder, dirs, names in os.walk(root, onerror=stop):
-    if folder == root:
-        dirs[:] = [d for d in dirs if d != "PillNode.app"]
+for folder, _, names in os.walk(root, onerror=stop):
     for name in names:
         path = os.path.join(folder, name)
         if not os.path.islink(path) and macho(path):
@@ -74,7 +73,7 @@ check_signature() { # name entitlement codesign's-arguments...
 }
 
 check_tarball() { # tarball
-  local dir root app info rel ent archs slice n=0
+  local dir root app info rel ent archs slice n=0 inside=0
   top="$(basename "$1" .tar.gz)"
   dir="$(mktemp -d "$work/tarball.XXXXXX")"
   tar -xzf "$1" -C "$dir" || { bad "not a readable tarball"; return 0; }
@@ -85,14 +84,14 @@ check_tarball() { # tarball
   if grep -q '^Signature=adhoc' <<<"$info" || ! grep -q '^Authority=' <<<"$info"; then bad "PillNode.app is not signed with a Developer ID"; return 0; fi
   want="$(signer "$info")" stamped=0
   ! grep -q '^Timestamp=' <<<"$info" || stamped=1
-  loose_code "$root" >"$dir/code"
+  code_in "$root" >"$dir/code"
   # fd 3, so no program in the loop reads the list for its own input.
   while IFS= read -r rel <&3; do
     [ -n "$rel" ] || continue
-    n=$((n + 1))
-    case "$rel" in
-      pill-vm-krun) ent=com.apple.security.hypervisor ;;
-      pill-vm-darwin) ent=com.apple.security.virtualization ;;
+    case "$rel" in PillNode.app/*) inside=$((inside + 1)) ;; *) n=$((n + 1)) ;; esac
+    case "/$rel" in
+      */pill-vm-krun) ent=com.apple.security.hypervisor ;;
+      */pill-vm-darwin) ent=com.apple.security.virtualization ;;
       *) ent="" ;;
     esac
     codesign --verify --strict "$root/$rel" || { bad "$rel does not verify"; continue; }
@@ -104,7 +103,8 @@ check_tarball() { # tarball
     esac
   done 3<"$dir/code"
   [ "$n" -gt 0 ] || bad "holds no program outside PillNode.app"
-  [ "$failed" = 1 ] || echo "check-macos-signatures.sh: $top: $n programs and libraries outside PillNode.app, each signed as it is ($(tr '\n' ' ' <<<"$want" | sed 's/^Authority=//;s/ $//'))"
+  [ "$inside" -gt 0 ] || bad "holds no program in PillNode.app"
+  [ "$failed" = 1 ] || echo "check-macos-signatures.sh: $top: $n programs and libraries outside PillNode.app and $inside in it, each signed as it is ($(tr '\n' ' ' <<<"$want" | sed 's/^Authority=//;s/ $//'))"
   rm -rf "$dir"
 }
 

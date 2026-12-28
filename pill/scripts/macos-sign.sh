@@ -72,9 +72,10 @@
 # loads, <folder>/lib/libkrun.1.dylib; one that is not there is passed over),
 # each program with its own entitlements. The identity is
 # PILL_VM_SIGN_IDENTITY, else PILL_MACOS_SIGN_IDENTITY, with the hardened
-# runtime and a secure timestamp (PILL_VM_SIGN_TIMESTAMP=none leaves it out,
-# offline). Ad hoc, each keeps what its build gave it, the same bytes on
-# every build.
+# runtime. A secure timestamp is asked for as for every other program, by
+# PILL_MACOS_SIGN_TIMESTAMP=1, unless PILL_VM_SIGN_TIMESTAMP says otherwise for
+# these alone (none: no timestamp; anything else: one). Ad hoc, each keeps what
+# its build gave it, the same bytes on every build.
 set -euo pipefail
 
 [ "$#" -ge 1 ] || { echo "usage: macos-sign.sh <program>... | --cua-in <app> | --node-app <PillNode.app> | --vm-helpers <folder>" >&2; exit 2; }
@@ -151,8 +152,11 @@ if [ "$1" = --vm-helpers ]; then
     echo "kept the signatures of $dir's VM helpers (ad hoc builds leave them as built)"
     exit 0
   fi
-  export PILL_MACOS_SIGN_TIMESTAMP=1
-  [ "${PILL_VM_SIGN_TIMESTAMP:-}" != none ] || PILL_MACOS_SIGN_TIMESTAMP=0
+  case "${PILL_VM_SIGN_TIMESTAMP:-}" in
+    '') export PILL_MACOS_SIGN_TIMESTAMP="${PILL_MACOS_SIGN_TIMESTAMP:-0}" ;;
+    none) export PILL_MACOS_SIGN_TIMESTAMP=0 ;;
+    *) export PILL_MACOS_SIGN_TIMESTAMP=1 ;;
+  esac
   # Their own entitlements, never another plist: without them they start no VM.
   unset PILL_MACOS_SIGN_ENTITLEMENTS
   # libkrun first, by the same team: the hardened runtime loads no other's.
