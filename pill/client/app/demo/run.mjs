@@ -868,7 +868,10 @@ async function tell(t, roles) {
     // A new project's Project setup discussion (`project.create`): the hub's opening, as a node says it, then its Hive
     // greets the member and asks what it needs.
     if (/^Project setup started for /.test(String(turn.text ?? ""))) {
-      await ask("say", { thread: t.id, entries: setupReply(turn.text), every_ms: 70, chunk: 6 });
+      // `PILL_DEMO_SETUP_HOLD_MS`: said whole, its turn held open that long after, for a picture of the setup running.
+      const hold = Number(process.env.PILL_DEMO_SETUP_HOLD_MS) || 0;
+      if (hold) await ask("play", { thread: t.id, steps: setupReply(turn.text).map((entry, i) => ({ block: `s${i}`, entry })), hold_ms: hold });
+      else await ask("say", { thread: t.id, entries: setupReply(turn.text), every_ms: 70, chunk: 6 });
       return;
     }
     if (/^What happened:[\s\S]*so the project .+ was made/.test(String(turn.text ?? ""))) {

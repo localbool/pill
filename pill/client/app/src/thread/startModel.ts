@@ -7,7 +7,7 @@ import type { Model } from "../model";
 import { status, the, useRows } from "../sync";
 import { usePickerData } from "./pickerData";
 import { modelState } from "./modelHarnesses";
-import { assistantFor, runsAlone, runsNow, startFrom, startOn, usedModels } from "./startOn";
+import { assistantFor, runsAlone, runsNow, standingDefault, startFrom, startOn, usedModels } from "./startOn";
 import type { StartOn } from "./startOn";
 
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
@@ -101,8 +101,8 @@ export function useStartModel(m: Model, on: () => boolean = () => true): StartMo
   const walled = createMemo(() => new Set(m.projects().filter((p) => !!p.compartment).map((p) => str(p.id))));
   const model = createMemo((): StartOn | null => {
     if (!on()) return null;
-    if (!looks()) return set();
     const index = data.index();
+    if (!looks()) return standingDefault(index, set(), hub());
     return startOn({ set: null, used: usedModels(threads(), walled()), hint: hinted(), hub: hub() ?? null, runs: (v) => runsNow(index, v) });
   });
   const assistant = (named: string) => assistantFor(startFrom(m.workspace()?.assistant_model), named, assistantRuns(), assistantOwnRuns());

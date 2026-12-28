@@ -51,7 +51,7 @@ import { Ic, Pg, ProjectIcon, cap, str } from "../ui";
 import { StaticAvatar } from "../board/RoleBotAvatar";
 import { hiveSeed } from "../board/pillPal/traits";
 import { Picker } from "./Picker";
-import { NoModel, noModelWords } from "./NoModel";
+import { CONNECT_HARNESS, NoModel, connectWords, noModelWords } from "./NoModel";
 import { rememberModel, useStartModel } from "./startModel";
 import { announce } from "../shell/Announcer";
 import type { Choice } from "./Picker";
@@ -1353,6 +1353,8 @@ export function Composer(props: {
   // no model to offer and runs it on a harness of its own), any other once Send found nothing to run it on.
   const noModel = (): boolean => {
     if (!inProject()) return false;
+    // A project's setup starts by itself on what new work runs on: once there is some, nothing is missing.
+    if (unpicked() === null && props.row?.project_setup === true && start.model()) return false;
     const as = runsAs();
     return unpicked() !== null || (!!as && str(as.project_role) === "hive" && !str(as.model) && !(start.bare() && !start.model()));
   };
@@ -2485,6 +2487,8 @@ export function Composer(props: {
   /** Nothing to run on: what to do about it, in reach of the words, which stay. Nothing is sent. */
   const askForModel = (how: SendHow) => {
     setWhySent("");
+    // Said over the composer already, with what to connect: said again for whoever cannot see it.
+    if (!m.models().length && noModel()) return void announce(noModelWords(runsAs()));
     // No model to pick from yet: what to connect first.
     if (!m.models().length) return void setSetup({ reason: "Connect a harness and a provider or account to run this", needs: hub.setup().needs });
     setUnpicked(how);
@@ -3273,18 +3277,18 @@ export function Composer(props: {
           }}
         />
       </Show>
-      <Show when={setup()}>
+      <Show when={!noModel() && setup()}>
         {(n) => (
           <div class="sub-setup">
             <span>{n().reason}</span>
             <button type="button" class="btn pri" onClick={() => openSystem("Harnesses", null, true)}>
-              {n().needs[0] === "account" ? "Connect" : "Set up a harness"}
+              {connectWords(n().needs) || CONNECT_HARNESS}
             </button>
           </div>
         )}
       </Show>
-      <Show when={noModel() && !setup()}>
-        <NoModel role={runsAs()} thread={props.thread ?? null} start={start.model()} />
+      <Show when={noModel()}>
+        <NoModel role={runsAs()} thread={props.thread ?? null} start={start.model()} setup={hub.setup()} />
       </Show>
       <Show when={unpicked() !== null && !inProject() && !setup()}>
         <div class="cmp-model u-kit u-on-panel" role="group" aria-label="Model">

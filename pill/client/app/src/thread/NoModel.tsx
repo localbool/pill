@@ -3,6 +3,9 @@
 // then go on, or on the thread itself where it runs as none. That role is Hive (made before a model could be picked, or
 // its model removed) but in an older record, where a member's thread may hold a workspace role: a project's other roles
 // run its tasks, which take no messages (`messageable.ts`).
+//
+// With no model to pick from yet, what to connect first stands in the picker's place. A new project's setup discussion
+// waits here for either, and starts by itself (the runner's `setup_waits_for_a_model`).
 
 import { Show, createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
@@ -10,6 +13,8 @@ import type { Row } from "@pill/sync";
 import { useModel } from "../model";
 import { send } from "../sync";
 import { ModelPicker } from "../kit/ModelPicker";
+import { openSystem } from "../settings/state";
+import type { HubSetup } from "../shell/hub";
 import { rowIn } from "../kit/modelPick";
 import { cap, str } from "../ui";
 import { usePickerData } from "./pickerData";
@@ -19,8 +24,13 @@ import "../design/composer-model.css";
 /** What is missing, in words: the role with no model, else that none is picked. */
 export const noModelWords = (role: Row | null): string => (role ? `${cap(str(role.name)) || "Role"} has no model` : "No model picked");
 
-/** `start`: what new work starts on, offered in one press. */
-export function NoModel(props: { role: Row | null; thread: string | null; start: StartOn | null }): JSX.Element {
+export const CONNECT_HARNESS = "Connect a harness";
+
+/** What is still to be connected (`hub.status`'s `setup.needs`), as the button that opens it says it; "" for nothing. */
+export const connectWords = (needs: readonly string[]): string => (needs.includes("harness") ? CONNECT_HARNESS : needs.includes("account") ? "Connect an account" : "");
+
+/** `start`: what new work starts on, offered in one press. `setup`: what the hub says is still to be connected. */
+export function NoModel(props: { role: Row | null; thread: string | null; start: StartOn | null; setup: HubSetup }): JSX.Element {
   const data = usePickerData(useModel());
   const [fault, setFault] = createSignal("");
   const pick = (v: { model: string | null; harness: string | null; effort: string | null }) => {
@@ -35,19 +45,33 @@ export function NoModel(props: { role: Row | null; thread: string | null; start:
   };
   const offered = () => (props.start ? (rowIn(data.index(), props.start)?.name ?? props.start.model) : "");
   const whose = () => (props.role ? `${cap(str(props.role.name)) || "Role"}'s model` : "Model");
+  const some = () => data.baseRows().length > 0;
+  // With nothing to pick from: what to connect; all connected and still nothing, where its models are.
+  const connects = () => (some() ? "" : connectWords(props.setup.needs) || (props.start ? "" : "Set up a model"));
+  // Drawn whole or not at all: until the hub has said what is missing, there is no way out to offer.
+  const known = () => some() || !!props.start || props.setup.ready !== undefined || props.setup.needs.length > 0;
   return (
-    <div class="cmp-model u-kit u-on-panel" role="group" aria-label={whose()}>
-      <span class="cmp-model-w">{fault() || noModelWords(props.role)}</span>
-      <div class="cmp-model-a">
-        <Show when={props.start}>
-          {(s) => (
-            <button type="button" class="u-btn pri" onClick={() => pick(s())}>
-              Use {offered()}
+    <Show when={known()}>
+      <div class="cmp-model u-kit u-on-panel" role="group" aria-label={whose()}>
+        <span class="cmp-model-w">{fault() || noModelWords(props.role)}</span>
+        <div class="cmp-model-a">
+          <Show when={!connects() && props.start}>
+            {(s) => (
+              <button type="button" class="u-btn pri" onClick={() => pick(s())}>
+                Use {offered()}
+              </button>
+            )}
+          </Show>
+          <Show when={connects()}>
+            <button type="button" class="u-btn pri" onClick={() => openSystem("Harnesses", null, true)}>
+              {connects()}
             </button>
-          )}
-        </Show>
-        <ModelPicker rows={data.baseRows} ready={data.ready} index={data.index} favs={data.favs} iconOf={data.iconOf} value={{ model: null, harness: null, effort: null }} none="Pick a model" label={`${whose()}: Pick a model`} allowSpeed={false} onChange={pick} />
+          </Show>
+          <Show when={some()}>
+            <ModelPicker rows={data.baseRows} ready={data.ready} index={data.index} favs={data.favs} iconOf={data.iconOf} value={{ model: null, harness: null, effort: null }} none="Pick a model" label={`${whose()}: Pick a model`} allowSpeed={false} onChange={pick} />
+          </Show>
+        </div>
       </div>
-    </div>
+    </Show>
   );
 }

@@ -3064,8 +3064,14 @@ impl Runner {
     /// revision whose events the runner took in (`seen_rev`) is left to
     /// those events ([`classify_idle_queued`]). One thread of the sweep's
     /// second part, its row read fresh for it.
+    ///
+    /// A setup discussion held with nothing to run on is looked at again by
+    /// every sweep, never counted as asked for: whatever may give it a model
+    /// wakes it at once ([`Runner::wake_setups_held`]), and this is behind
+    /// that.
     pub(super) async fn sweep_idle_thread(&mut self, row: Thread) {
         let now = self.clock.now();
+        let setup_held = self.setups_held.contains_key(&row.id);
         let holds = IdleHolds {
             rested: self.sweep_rested.contains_key(&row.id),
             want_held: self.want_held.contains_key(&row.id),
@@ -3079,7 +3085,7 @@ impl Runner {
             runs_refused: self.runs_refused.get(&row.id).map(|runs| runs.head.as_str()),
             cut_recovery: self.awaits_cut_recovery(&row),
             limit_parked: self.limit_watch.is_watching(&row.id) || self.limit_watch.is_outage_parked(&row.id),
-            swept: self.swept_idle.get(&row.id).map(String::as_str),
+            swept: self.swept_idle.get(&row.id).filter(|_| !setup_held).map(String::as_str),
             gathering: self.gathering.get(&row.id),
         };
         let verdict = classify_idle_queued(&row, self.seen_rev, &holds, now, self.config.gather_ms);
@@ -3089,6 +3095,10 @@ impl Runner {
         // Nor one whose project is archived, or stopped and does not keep
         // it, as a reconcile leaves it ([`Runner::project_shut`]).
         if self.project_shut(&row).await {
+            return;
+        }
+        if setup_held {
+            Box::pin(self.want_as_read(&row.id, Some(row.rev))).await;
             return;
         }
         // The head this sweep counts as asked for, if it rescues one.
@@ -4172,7 +4182,7 @@ impl Runner {
     /// Whether `row`'s project keeps a turn from being asked for it
     /// (`SqliteStore::project_shut`). A record that does not answer keeps
     /// nothing back: what is asked for is still the record's to refuse.
-    async fn project_shut(&self, row: &Thread) -> bool {
+    pub(super) async fn project_shut(&self, row: &Thread) -> bool {
         if row.project.is_none() {
             return false;
         }
@@ -4207,6 +4217,7 @@ impl Runner {
             self.watch_forget(&thread, "its project was archived");
             self.want_held.remove(&thread);
             self.unrefuse(&thread);
+            self.setups_held.remove(&thread);
             self.gathering.remove(&thread);
             self.swept_idle.remove(&thread);
             if !running {
@@ -4840,6 +4851,8 @@ pub struct ChunkedProbe {
     pub handoffs_swept: std::collections::HashSet<ThreadId>,
     /// The threads watched as handed over (`STALE` among them).
     pub handed_over: Vec<ThreadId>,
+    /// The setup discussions held with nothing to run on.
+    pub setups_held: std::collections::HashSet<ThreadId>,
     pub seen_rev: pill_proto::Revision,
 }
 
@@ -5313,6 +5326,7 @@ impl Runner {
             orphan_sweeps: self.chunked.orphan_sweeps.iter().map(|(node, sweep)| (node.clone(), sweep.conn)).collect(),
             handoffs_swept: self.handoffs_swept.clone(),
             handed_over: self.handed_over.keys().cloned().collect(),
+            setups_held: self.setups_held.keys().cloned().collect(),
             seen_rev: self.seen_rev,
         }
     }

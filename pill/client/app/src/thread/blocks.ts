@@ -1811,6 +1811,7 @@ export const STATE: Readonly<Record<string, string>> = {
   withdrawn: "Withdrawn",
   dismissed: "Dismissed",
   idle: "Idle",
+  no_model: "Waiting for a model",
   settled: "Settled",
 };
 
@@ -2069,8 +2070,11 @@ export interface HeadFacts {
   stuck: boolean;
   queued: boolean;
   running: boolean;
-  /** A message of the member's no turn has taken yet, at rest (`pending.ts::sentWait`). */
-  waits?: "sending" | "unsent" | "starting" | "queued" | "rests" | null;
+  /**
+   * A message of the member's no turn has taken yet, at rest (`pending.ts::sentWait`); "model": a new project's setup with
+   * nothing to run on yet (`setupWaits.ts`).
+   */
+  waits?: "sending" | "unsent" | "starting" | "queued" | "rests" | "model" | null;
   /** How its last turn ended (`last_turn.how`). */
   lastHow: string | null;
   settled: boolean;
@@ -2079,7 +2083,7 @@ export interface HeadFacts {
 /**
  * A thread's head word, the first that fits (ruling 33, B15, B8): "Stopping"; a sub-agent's run's word; "Waiting on
  * you" only while a question for the member holds the turn; "Stuck"; "Queued"; "Running"; "Sending", "Waiting to send",
- * "Starting", or "Queued", with a message sent that no turn has taken yet; "Settled" (an archived thread, even one whose
+ * "Starting", or "Queued", with a message sent that no turn has taken yet; "Waiting for a model"; "Settled" (an archived thread, even one whose
  * last turn failed, until the owner says otherwise); "Failed"; "Queued" with a message resting in its queue; else "Idle".
  * "Stopped" comes before "Settled".
  */
@@ -2092,6 +2096,7 @@ export function headWord(f: HeadFacts): string {
   if (f.running) return STATE.running!;
   if (f.waits === "sending" || f.waits === "unsent" || f.waits === "starting") return STATE[f.waits]!;
   if (f.waits === "queued") return STATE.queued!;
+  if (f.waits === "model") return STATE.no_model!;
   // Ruling 33: "Stopped" comes before "Settled"; B8 makes the one exception, an archived thread whose last turn
   // failed, which reads "Settled" until the owner says otherwise.
   if (f.lastHow === "interrupted") return STATE.stopped!;

@@ -4402,6 +4402,15 @@ impl SqliteStore {
         self.reading(wall_clock(), |ctx| hub::no_model_resolves(ctx, thread))
     }
 
+    /// Whether `thread`'s next turn would have neither a model nor a harness
+    /// to start in: its own, its role's, the workspace's default and the
+    /// hub's pick all name none. Narrower than
+    /// [`SqliteStore::no_model_resolves`], which a model that is named and
+    /// cannot run counts for too.
+    pub fn nothing_to_run_on(&self, thread: &ThreadId) -> Result<bool, StoreError> {
+        self.reading(wall_clock(), |ctx| hub::nothing_to_run_on(ctx, thread))
+    }
+
     /// A reducer's view of the record as it is, for reads only: nothing
     /// can be written through a `&Ctx`, and ids it would make are thrown
     /// away.

@@ -22,6 +22,9 @@ pub const PROJECT_SETUP_TITLE: &str = "Project setup";
 /// transcript's summary show it as "Project setup started".
 pub const PROJECT_SETUP_STARTED: &str = "Project setup started for ";
 
+/// What the id of that opening, as a queued message, starts with.
+pub const PROJECT_SETUP_OPENING: &str = "setup:";
+
 /// The deepest a new project's setup `metadata` nests.
 pub const PROJECT_SETUP_METADATA_DEPTH: usize = 8;
 
@@ -500,7 +503,7 @@ pub(crate) fn stop_untouched_setup(ctx: &mut Ctx, project: &Project) -> R<Option
 fn queue_setup_opening(ctx: &mut Ctx, thread: &ThreadId, text: String) -> R<()> {
     let mut row: Thread = ctx.need(thread.as_str())?;
     let message = QueuedMessage {
-        id: format!("setup:{}", ctx.ids.ulid(ctx.now)),
+        id: format!("{PROJECT_SETUP_OPENING}{}", ctx.ids.ulid(ctx.now)),
         text,
         by: Actor::Hub,
         at: ctx.now,

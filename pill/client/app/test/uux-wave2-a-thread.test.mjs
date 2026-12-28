@@ -373,6 +373,8 @@ test("T3: the head's one word, by ruling 33's order; Waiting on you only while a
   assert.equal(w({ waits: "rests", lastHow: "failed" }), "Failed");
   assert.equal(w({ waits: "rests" }), "Queued");
   assert.equal(w({ waits: "starting", running: true }), "Running");
+  assert.equal(w({ waits: "model" }), "Waiting for a model", "a new project's setup with nothing to run on");
+  assert.equal(w({ waits: "model", running: true }), "Running");
   assert.equal(w({ waits: "starting", askHolds: true }), "Waiting on you");
   assert.equal(B.askHolds({ state: "open", blocking: true }, {}, false), true, "at rest, a blocking ask holds the thread");
   assert.equal(B.askHolds({ state: "open", blocking: false }, {}, false), false);
@@ -583,7 +585,7 @@ test("T5: the message lines join the activity family, and the thread's first suc
   assert.match(thread, /import \{ sysHeading \} from "\.\/systemMessage";/);
   assert.match(thread, /<h3 class="sr">\{heading\(\)\}<\/h3>/);
   // Icon first, chevron last; the agent's name before its tag; "Open thread" for a sender with no name.
-  assert.match(thread, /<Ic i="i-pulse" class="ic s act-i" \/>\s*<span class="sys-sum">/);
+  assert.match(thread, /<Ic i=\{props\.icon \?\? "i-pulse"\} class="ic s act-i" \/>\s*<span class="sys-sum">/);
   assert.match(thread, /<Ic i="i-users" class="ic s act-i" \/>\s*<span class="sys-who">\{name\(\)\}<\/span>\s*<Show when=\{shownRole\(\)\}>\s*<span class="sys-tag">/);
   assert.match(thread, /"Open thread"/);
   // "Open thread", as an ask, a notice and a toast say it (Film 2 Layer 3 craft): never "Open the thread" beside them.

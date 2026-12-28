@@ -10305,6 +10305,17 @@ pub(crate) fn no_model_resolves(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
     Ok(!crate::reduce::setup::default_runs(ctx, &auth, &natives, &model, harness.as_deref())?)
 }
 
+/// Whether nothing names what `thread`'s next turn would run on, neither a
+/// model nor a harness ([`crate::SqliteStore::nothing_to_run_on`]).
+pub(crate) fn nothing_to_run_on(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
+    let Some(row) = ctx.get::<Thread>(thread.as_str())? else { return Ok(false) };
+    let role = match &row.role {
+        Some(role) => ctx.get::<Role>(role.as_str())?,
+        None => None,
+    };
+    Ok(matches!(model_for(ctx, &row, role.as_ref())?, Ok(Runs { model: None, harness: None, .. })))
+}
+
 /// A new discussion with the project's Hive, opened by the hub and named
 /// by what happened.
 pub(crate) fn open_discussion(ctx: &mut Ctx, project: &Project, why: &str) -> R<ThreadId> {

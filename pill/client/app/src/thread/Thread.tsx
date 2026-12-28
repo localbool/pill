@@ -36,6 +36,7 @@ import { dayClock, known as knownAt } from "../times";
 import { PromptCacheItems } from "./PromptCacheItems";
 import { CACHE_HARNESS, pickOf, runsOnHarness, setPromptCacheSaid } from "./promptCache";
 import { usePickerData } from "./pickerData";
+import { SETUP_WAITING, isSetupOpening, setupUnbegun, setupWaits } from "./setupWaits";
 import { useStartModel } from "./startModel";
 import { hasFeature } from "../features";
 import "../design/advanced.css";
@@ -1659,7 +1660,7 @@ function RemoveQueued(props: { onRemove?: () => void }): JSX.Element {
  * or one the thread sent itself ("Sent by this thread"): a quiet row inline where it came, folded to its one line, its
  * words, tags and files a tap away. Never the member's bubble, never edited.
  */
-function SystemMessage(props: { turn: Extract<Turn, { kind: "sys" }>; thread: string; messageable: boolean; open: boolean; onToggle: () => void; onRemove?: () => void; queued?: boolean; waiting?: boolean }): JSX.Element {
+function SystemMessage(props: { turn: Extract<Turn, { kind: "sys" }>; thread: string; messageable: boolean; open: boolean; onToggle: () => void; onRemove?: () => void; queued?: boolean; waiting?: boolean; icon?: string }): JSX.Element {
   const body = () => sysBodyId(props.thread, props.turn.key);
   const opens = () => hasBody(props.turn);
   // The row's heading says the line (T5): "System message: Scheduled wake fired", or no more than "System message";
@@ -1673,14 +1674,14 @@ function SystemMessage(props: { turn: Extract<Turn, { kind: "sys" }>; thread: st
           when={opens()}
           fallback={
             <span class="sys-btn sys-still">
-              <Ic i="i-pulse" class="ic s act-i" />
+              <Ic i={props.icon ?? "i-pulse"} class="ic s act-i" />
               <span class="sys-sum">{props.turn.summary}</span>
               <Stamp at={props.turn.at} class="sys-ts" />
             </span>
           }
         >
           <button type="button" class="fold sys-btn" aria-label={heading()} aria-describedby={`${body()}-at`} aria-expanded={props.open ? "true" : "false"} aria-controls={props.open ? body() : undefined} onClick={() => props.onToggle()}>
-            <Ic i="i-pulse" class="ic s act-i" />
+            <Ic i={props.icon ?? "i-pulse"} class="ic s act-i" />
             <span class="sys-sum">{props.turn.summary}</span>
             <span class="sys-at" id={`${body()}-at`}>
               <Stamp at={props.turn.at} class="sys-ts" />
@@ -3078,15 +3079,19 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   const inlineRow = (t: () => InlineTurn) => {
     const remove = () => {
       const qid = t().qid;
+      // Nor the opening of a project's setup: taken off, the setup never starts, whatever is connected after.
+      if (row()?.project_setup === true && isSetupOpening(qid)) return undefined;
       // Not on a thread with no composer (a worker's, a helper's, a routine's): the reader cannot cancel its queue.
       return qid && !settled() && messageable() ? () => removeQueued(qid) : undefined;
     };
+    // The same row once it can start, its words and mark changed in place.
+    const held = () => setupHeld() && isSetupOpening(t().qid);
     return (
       <Show
         when={t().kind === "sys"}
         fallback={<AgentMessage turn={t() as Extract<Turn, { kind: "agent" }>} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key, "data-q")} onRemove={remove()} queued waiting={!!t().qid} />}
       >
-        <SystemMessage turn={t() as Extract<Turn, { kind: "sys" }>} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key, "data-q")} onRemove={remove()} queued waiting={!!t().qid} />
+        <SystemMessage turn={(held() ? { ...t(), summary: SETUP_WAITING } : t()) as Extract<Turn, { kind: "sys" }>} icon={held() ? "i-clock" : undefined} thread={props.id} messageable={messageable()} open={sysOpen(t().key)} onToggle={() => toggleSys(t().key, "data-q")} onRemove={remove()} queued waiting={!!t().qid} />
       </Show>
     );
   };
@@ -3627,7 +3632,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
       stuck: !!(row()?.quiet as Row | null | undefined)?.stuck_at,
       queued: queued(),
       running: running(),
-      waits: sentStage().waits,
+      waits: setupHeld() ? "model" : sentStage().waits,
       lastHow: str((row()?.last_turn as Row | null | undefined)?.how) || null,
       settled: settled(),
     });
@@ -3742,7 +3747,9 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // own harness, its role's, or what new work starts on.
   const cacheOffered = () => hasFeature("token_efficiency_settings_ui") && !settled();
   const pickerData = usePickerData(m);
-  const starts = useStartModel(m, () => cacheOffered() && !!row() && ![row(), role()].some((r) => !!str(r?.harness) || !!str(r?.model)));
+  const starts = useStartModel(m, () => (cacheOffered() || setupUnbegun(row())) && !!row() && ![row(), role()].some((r) => !!str(r?.harness) || !!str(r?.model)));
+  // A new project's setup with nothing to run on yet (`setupWaits.ts`): said in its row and in the head.
+  const setupHeld = createMemo(() => setupWaits(row(), role(), { model: starts.model(), bare: starts.bare() }));
   const caches = createMemo(() => cacheOffered() && !!row() && runsOnHarness(pickerData.index(), pickOf(row()), pickOf(role()), starts.model()) === CACHE_HARNESS);
   // ── The lineage (T6, T7, T9), a run opened as a thread (T8), and computer use (C3 to C8) ──────────────────────────
   // The address inside this thread: a run it started (`…/in/<run>`), and the lineage open for this visit (`…/lineage`).

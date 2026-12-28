@@ -77,7 +77,7 @@ pub use migrate::{
     migrate_to, migrate_with, report_progress, user_version, Progress, Create, MigrateError, Migration, CURRENT_SCHEMA_VERSION,
     MIGRATIONS,
 };
-pub use reduce::{built, NOT_YET};
+pub use reduce::{built, NOT_YET, PROJECT_SETUP_OPENING};
 pub use reduce::assistant::{HiveSibling, HiveView};
 pub use reduce::ask::{members_own as ask_answer_members_own, VAULT_PASSWORD_NEEDED};
 pub use reduce::remote::odd_char;
