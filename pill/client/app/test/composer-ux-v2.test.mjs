@@ -169,11 +169,11 @@ test("a drop is said by the composer's tone alone: no words, no ring", () => {
   ]);
 });
 
-test("a model's chip with room for its mark alone hides every other part of it", () => {
+test("a model's chip with room for its mark alone hides every other part of it but its speed", () => {
   const parts = new Set(source("kit/ModelPicker.tsx").match(/\bu-mp-chip-[a-z]+\b/g));
   assert.ok(parts.has("u-mp-chip-n") && parts.has("u-mp-chip-src"), J([...parts]));
   const hidden = source("design/composer-next.css").match(/>\[data-pk-mark\]>\.u-mp-chip:has\(>\.u-mp-mk\)>:is\(([^)]*)\)\{display:none\}/)?.[1].split(",") ?? [];
-  assert.deepEqual([...parts].filter((p) => !hidden.includes(`.${p}`)), []);
+  assert.deepEqual([...parts].filter((p) => !hidden.includes(`.${p}`)), ["u-mp-chip-s"]);
 });
 
 // ------------------------------------------------------------------ in the app

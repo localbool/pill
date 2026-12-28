@@ -35,10 +35,22 @@
 .bd .phn form.comp>.comp-bar>[data-pk-fit="3"]>.u-btn.u-mp-chip{padding-inline:12px}
 /* And with no room to say the model's name, never a stub of it: its mark alone, in a pill as the place's is, or with none
    picked the one word, "Model". Its full name is what it is called either way (`aria-label`). */
-.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-mk)>:is(.u-mp-chip-n,.u-mp-chip-e,.u-mp-chip-s,.u-mp-chip-src,.u-ic){display:none}
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-mk)>:is(.u-mp-chip-n,.u-mp-chip-e,.u-mp-chip-src,.u-ic){display:none}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk){flex:none;justify-content:center;width:40px;min-width:40px;padding-inline:0}
 @media (pointer:coarse){.bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk){width:44px;min-width:44px}}
 .bd .phn form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk){width:44px;min-width:44px}
+/* Its speed stays beside the mark, as a place's count does beside its own: one bolt Fast, two Ultra Fast. */
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk):has(>.u-mp-chip-s){gap:2px;width:auto;padding-inline:8px 6px}
+.bd .phn form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk):has(>.u-mp-chip-s){padding-inline:12px 10px}
+/* A place that keeps its count beside those bolts gives up its arrow, as the model's has. */
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-chip-s)~.u-mp-place:has(>.u-mp-place-b)>.u-ic{display:none}
+.bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-chip-s)~.u-btn.u-mp-place:has(>.u-mp-place-b){padding-inline:8px}
+.bd .phn form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip:has(>.u-mp-chip-s)~.u-btn.u-mp-place:has(>.u-mp-place-b){padding-inline:12px 10px}
+/* A spoken draft has no room for them on the narrowest panes, or on any phone while a turn runs: the mark alone. */
+.bd .phn form.comp.comp-run>.comp-bar>.has-vcd[data-pk-mark]>.u-mp-chip:has(>.u-mp-mk)>.u-mp-chip-s,.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp>.comp-bar>.has-vcd[data-pk-mark]>.u-mp-chip:has(>.u-mp-mk)>.u-mp-chip-s{display:none}
+.bd .phn form.comp.comp-run>.comp-bar>.has-vcd[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk):has(>.u-mp-chip-s),.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp>.comp-bar>.has-vcd[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-mk):has(>.u-mp-chip-s){padding-inline:0}
+/* The narrowest panes: no @ button beside a speed or a count (typing @ opens the list all the same). */
+.bd .app.r27>.th[data-pw~="le359.98"]>.cmp>form.comp:has(>.comp-bar>.comp-r>.u-mp-chip>.u-mp-chip-s,>.comp-bar>.comp-r>.u-mp-chip~.u-mp-place>.u-mp-place-b)>.comp-bar>.tools>.comp-at{display:none}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-btn.u-mp-chip:has(>.u-mp-chip-n[data-short]){flex:none;padding-inline:12px}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip>.u-mp-chip-n[data-short]{display:flex;font-size:0}
 .bd form.comp>.comp-bar>[data-pk-mark]>.u-mp-chip>.u-mp-chip-n[data-short]::after{content:attr(data-short);font:var(--t-ui)}

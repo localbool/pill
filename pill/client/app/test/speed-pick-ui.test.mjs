@@ -6,11 +6,13 @@
 // starts at Standard; a harness twin clamps down, never up); a saved speed the model is no longer offered is neither
 // shown nor sent again; the arrows move the choice; under a finger each choice is itself 44px; a crowded 7- or 8-stop
 // ladder names its stops without overlap, above the control; built-in jobs (Naming threads and its fallbacks, Memory)
-// and Dictation's cleanup show no control; and a new project's roles never start at the default model's speed.
+// and Dictation's cleanup show no control; and a new project's roles never start at the default model's speed. A chip too
+// narrow for its model's name keeps its bolts beside the mark, whatever place stands beside it (composer-next.css).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { openApp } from "./browser.mjs";
+import { openApp, openAppWithRoom, openComposer } from "./browser.mjs";
+import { addChain } from "./failover-world.mjs";
 import { MP, closePicker, isOpen, openPicker, pickRow, pickWithEffort, rowOf, rowWords, search } from "./model-picker-ui.mjs";
 import { EIGHT, HARNESS, SEVEN, cmd, routeSpeeds, rows, stageModels } from "./speed-seed.mjs";
 
@@ -216,6 +218,160 @@ test("Option A: Standard-only +0px, the tiers by harness, the chip, a speed per 
     assert.ok(Math.abs(twoW[0][3] - twoW[1][3]) <= 1, `two choices half and half: ${J(twoW)}`);
   } finally {
     router?.close();
+    await app.close();
+  }
+});
+
+/**
+ * The composer's choice line as drawn: its model chip (whether its name gave way to its mark, its box, its speed's word
+ * and each bolt that is drawn, whole inside the chip or not), its place chip, the @ button, and how far it runs over.
+ */
+const LINE = `(() => {
+  const form = document.querySelector('.cmp > form.comp'), r = form.querySelector('.comp-bar > .comp-r'), c = r.querySelector(':scope > .u-mp-chip'), p = r.querySelector(':scope > .u-mp-place');
+  const drawn = (e) => !!e && e.getClientRects().length > 0 && e.getBoundingClientRect().width > 0;
+  const box = (e) => { if (!drawn(e)) return null; const b = e.getBoundingClientRect(); return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: Math.round(b.width * 10) / 10, h: Math.round(b.height * 10) / 10 }; };
+  const [row, chip, place] = [r, c, p].map(box);
+  // Two bolts are one <i> with two pictures in it: every picture under the speed, however deep.
+  const bolts = [...c.querySelectorAll('.u-mp-chip-s svg')].map(box).filter(Boolean);
+  const word = c.querySelector('.u-mp-chip-s > span');
+  return {
+    marked: r.dataset.pkMark !== undefined, fitted: r.dataset.pkFit !== undefined, name: drawn(c.querySelector('.u-mp-chip-n')), mark: drawn(c.querySelector('.u-mp-mk')),
+    chip: [chip.w, chip.h], place: place && [place.w, place.h], arrow: drawn(p?.querySelector(':scope > .u-ic')), count: drawn(p?.querySelector('.u-mp-place-b')),
+    bolts: bolts.length, whole: bolts.every((b) => b.w >= 14 && b.h >= 14 && b.l >= chip.l && b.r <= chip.r && b.t >= chip.t && b.b <= chip.b), word: word && getComputedStyle(word).display,
+    at: drawn(form.querySelector('.comp-at')), run: form.classList.contains('comp-run'), spoken: r.classList.contains('has-vcd'), label: c.getAttribute('aria-label'),
+    over: Math.max(r.scrollWidth - r.clientWidth, Math.ceil(chip.r - row.r), place ? Math.ceil(place.r - row.r) : 0),
+  };
+})()`;
+
+test("a chip with no room for its model's name keeps its speed: a bolt Fast, two Ultra Fast, beside a place, a count of failovers and a lock; a spoken draft puts them away", { timeout: 600_000 }, async (t) => {
+  // Room for the turn it runs, beside the demo's own.
+  const app = await openAppWithRoom({ signal: t.signal });
+  let router = null;
+  let chain = null;
+  try {
+    const m = await stageModels(app.hub);
+    router = m.router;
+    chain = addChain(app.hub);
+    const make = (speed) => {
+      const a = cmd(app.hub, "thread.create", { project: null, title: `Said at ${speed}`, model: m.three, harness: "codex", effort: "high", ...(speed === "standard" ? {} : { speed }) });
+      assert.ok(a.result?.output?.row?.id, J(a));
+      return a.result.output.row.id;
+    };
+    const made = Object.fromEntries(["standard", "fast", "ultrafast"].map((speed) => [speed, make(speed)]));
+    const target = (id, to) => {
+      const a = cmd(app.hub, "thread.set_target", { thread: id, target: to });
+      assert.ok(a.ok, J(a));
+    };
+    /** The app at a size, a finger's or a mouse's, on a thread with its row of controls out. */
+    const open = async (width, height, finger, id) => {
+      await at(app, width, height, { finger });
+      await app.run(`(__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
+      await app.until(`location.hash.includes(${J(id)}) && !!document.querySelector('.th > .cmp > form.comp .u-mp-chip')`, 20_000);
+      await openComposer(app);
+    };
+    /** The line once `ok` holds of it and it has stopped moving; as it last stood when it never does. */
+    const line = async (what, ok = "true") => {
+      await app.until(`(() => { const l = ${LINE}; return ${ok}; })()`, 15_000).catch(async (e) => {
+        throw new Error(`${what}: not ${ok}: ${J(await app.run(LINE))}`, { cause: e });
+      });
+      let was = "";
+      for (let i = 0; i < 40; i++) {
+        const now = J(await app.run(LINE));
+        if (now === was) break;
+        was = now;
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const l = JSON.parse(was);
+      step(`${what}: ${J({ chip: l.chip, place: l.place, bolts: l.bolts, marked: l.marked, at: l.at, over: l.over })}`);
+      return l;
+    };
+    const SPEEDS = [["fast", 1, ", Fast"], ["ultrafast", 2, ", Ultra Fast"]];
+    /** Collapsed to its mark and `n` bolts, `width` wide and `height` tall, nothing past the row's end. */
+    const holds = (l, what, n, said, width, height) => {
+      assert.ok(l.marked && l.mark && !l.name, `${what}: its mark stands for its name: ${J(l)}`);
+      assert.deepEqual([l.bolts, l.whole, l.word], [n, true, "none"], `${what}: ${n} whole, never the word: ${J(l)}`);
+      assert.deepEqual(l.chip, [width, height], `${what}: its box`);
+      assert.ok(l.over <= 0, `${what}: nothing runs past the row: ${J(l)}`);
+      assert.ok(l.label.endsWith(said), `${what}: its name says it too: ${l.label}`);
+    };
+
+    step("a phone at 320, 360 and 390: beside a plain place, and one with a count of failovers, whose arrow goes");
+    for (const [place, to] of [["plain", null], ["count", "sandbox:auto"]]) {
+      for (const id of Object.values(made)) target(id, to);
+      for (const width of [320, 360, 390]) {
+        for (const [speed, n, said] of SPEEDS) {
+          const what = `${width} ${place} ${speed}`;
+          await open(width, 844, true, made[speed]);
+          const l = await line(what, `l.marked && l.count === ${place === "count"}`);
+          holds(l, what, n, said, n === 1 ? 58 : 66, 44);
+          assert.equal(l.place[1], 44, `${what}: the place is a finger's too`);
+          assert.equal(l.arrow, false, `${what}: no arrow`);
+          assert.equal(l.at, width >= 360, `${what}: @ steps out on a pane under 360 alone`);
+        }
+      }
+      await open(320, 844, true, made.standard);
+      const l = await line(`320 ${place} standard`, `l.marked && l.count === ${place === "count"}`);
+      assert.deepEqual([l.chip, l.bolts, l.word], [[44, 44], 0, null], `Standard is its mark alone: ${J(l)}`);
+      assert.ok(l.over <= 0, `Standard, ${place}: ${J(l)}`);
+      assert.deepEqual([l.at, l.arrow], place === "count" ? [false, true] : [true, false], `Standard, ${place}: @ goes for a count alone, whose arrow stays: ${J(l)}`);
+    }
+
+    step("a mouse in a narrow window: the same, 32 tall");
+    for (const [speed, n, said] of SPEEDS) {
+      await open(620, 900, false, made[speed]);
+      holds(await line(`620 mouse count ${speed}`, "l.marked && l.count"), `620 mouse ${speed}`, n, said, n === 1 ? 48 : 56, 32);
+    }
+    await open(620, 900, false, made.standard);
+    assert.deepEqual((await line("620 mouse count standard", "l.marked && l.count")).chip, [40, 32], "Standard, a mouse");
+
+    step("a phone beside a locked place (an Isolated VM's thread): the bolts before the last letters of its machine's name");
+    const studio = rows(app.hub, "node").find((n) => n.name === "Studio server");
+    for (let i = 0; i < 300 && rows(app.hub, "node").find((n) => n.id === studio.id)?.microvm?.available !== true; i++) await new Promise((r) => setTimeout(r, 100));
+    for (const [speed] of SPEEDS) target(made[speed], `vm:${studio.id}`);
+    for (const width of [320, 360, 390]) {
+      for (const [speed, n, said] of SPEEDS) {
+        await open(width, 844, true, made[speed]);
+        await app.until(`!!document.querySelector('.cmp .u-mp-place[data-locked=vm]')`, 15_000);
+        const l = await line(`${width} locked ${speed}`);
+        // A row with a lock in it is stepped only once itm_01MAVE81A4AVMD8XB48DD1YZV1 is in: held to the same from then on.
+        if (!l.fitted) step(`${width} locked ${speed}: this build never fits a locked row, so there is nothing to hold it to`);
+        else holds(l, `${width} locked ${speed}`, n, said, n === 1 ? 58 : 66, 44);
+      }
+    }
+
+    step("a spoken draft: the bolts step aside at 320, and at 390 only while a turn runs; back once it is cleared");
+    // Kept on the device as dictation leaves it, then read as the page loads: a new hash alone reads nothing again.
+    const speak = async (id) => {
+      await app.run(`(window.__stale = true, localStorage.setItem(${J(`pill:draft:${id}`)}, 'Read the ledger back to me'), localStorage.setItem(${J(`pill:dictated:${id}`)}, '1'), true)`);
+      await app.send("Page.reload", {});
+      await app.until(`!window.__stale && typeof __pill !== 'undefined' && !!document.querySelector('.col, .main')`, 30_000);
+    };
+    const clear = `(() => { const e = document.querySelector('.cmp #msg'); e.focus(); e.value = ''; e.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
+    target(made.ultrafast, null);
+    await speak(made.ultrafast);
+    await open(320, 844, true, made.ultrafast);
+    let l = await line("320 spoken", "l.spoken && l.marked");
+    assert.deepEqual([l.bolts, l.chip], [0, [44, 44]], `320: the mark alone: ${J(l)}`);
+    await app.run(clear);
+    l = await line("320 cleared", "!l.spoken && l.bolts > 0");
+    assert.equal(l.bolts, 2, J(l));
+    // A thread of its own: a draft thrown away does not come back under its thread, the same words least of all (`drafts.ts`).
+    const other = make("ultrafast");
+    await speak(other);
+    await open(390, 844, true, other);
+    l = await line("390 spoken", "l.spoken && l.marked");
+    assert.deepEqual([l.bolts, l.whole], [2, true], `390 at rest: they stay: ${J(l)}`);
+    // demo/seed.mjs: a turn of live work held open for some twenty seconds.
+    const sent = cmd(app.hub, "thread.send", { thread: other, text: "show me live work" });
+    assert.ok(sent.ok, J(sent));
+    l = await line("390 spoken, a turn runs", "l.run && l.spoken && l.marked");
+    assert.deepEqual([l.bolts, l.chip], [0, [44, 44]], `390, a turn runs: the mark alone: ${J(l)}`);
+    await app.run(clear);
+    l = await line("390 cleared, a turn runs", "!l.spoken && l.bolts > 0");
+    assert.equal(l.bolts, 2, J(l));
+  } finally {
+    router?.close();
+    chain?.done();
     await app.close();
   }
 });
