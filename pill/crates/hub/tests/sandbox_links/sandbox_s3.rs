@@ -1173,6 +1173,49 @@ async fn a_warm_base_that_cannot_be_given_a_pill_node_is_put_aside_and_its_stagi
     assert_eq!(text(&s.here.join("exec-log")).matches("uname -s").count(), 1, "asked what it is, then nothing sent");
 }
 
+/// The provider's network fails while the hub's own staging installs the
+/// harnesses: the hollow base is not saved, its staging sandbox is
+/// destroyed, the provider waits out the failure, and the older base there
+/// before is kept. Once the network is back, the base is made and the older
+/// one is retired.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hollow_warm_base_is_not_saved_and_the_one_before_it_is_kept() {
+    let s = setup_with("s3-warm-hollow", |config| {
+        config.sandbox_warm_staging = None;
+        config.sandbox_warm_backoff_ms = 1_500;
+    })
+    .await;
+    tools_only(&s.here);
+    let offline = s.here.join("offline");
+    std::fs::write(&offline, "").unwrap();
+    let version = pill_hub::config::VERSION;
+    write_program(&s.here.join("bin").join("pill-node"), &format!("#!/bin/sh\ncase \"$1\" in\n--version) echo \"pill-node {version}\" ;;\ninstall-harness) [ ! -f '{}' ] || exit 124 ;;\nesac\nexit 0\n", offline.display()));
+    // Named as hubs named them before staging was in the name, of an older
+    // release: retired once this release's own is ready.
+    let older = s.here.join("bases").join("pill-sandbox-base-v0-0-1");
+    std::fs::create_dir_all(&older).unwrap();
+    let warm = s.hub.sandbox_links.warm().clone();
+    assert_eq!(s.base_ready_once().await, None);
+    wait_for("the hollow base to be refused", || warm.cooling(&s.provider.id)).await;
+    wait_for("its staging sandbox to be destroyed", || lines(&s.here.join("destroyed")).len() == 1 && warm.staging_noted().is_empty()).await;
+    assert_eq!(text(&s.here.join("exec-log")).matches("ARGS sh -c").count(), 1 + 2 * 7, "readied, then each harness tried and cleaned up after");
+    assert!(lines(&s.here.join("saves")).is_empty(), "never saved");
+    assert!(older.is_dir() && !warm.retired_at(&s.provider.id), "the base before it is kept");
+
+    std::fs::remove_file(&offline).unwrap();
+    // Asked for until it has waited out the failure and is made.
+    let mut ready = None;
+    for _ in 0..6 {
+        ready = s.base_ready().await;
+        if ready.is_some() {
+            break;
+        }
+    }
+    assert_eq!(ready.as_deref(), Some(warm.base()));
+    assert_eq!(lines(&s.here.join("saves")).len(), 1);
+    wait_for("the older base to be retired", || !older.exists()).await;
+}
+
 /// A thread that already ran, given a fresh sandbox from the warm base whose
 /// `pill-node` is too old to go on with it (here, even put in place anew):
 /// let go, the base put aside, and the cold one let go too; none left.
