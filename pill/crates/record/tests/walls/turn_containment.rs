@@ -327,6 +327,28 @@ impl Lab {
         assert_eq!(self.row(helper).helper_of_turn, None, "the premise: its turn its own to tell of");
     }
 
+    /// `thread`'s turn on the machine, over with an ask of its own open: kept out
+    /// of any turn until that is answered or withdrawn.
+    fn blocks_itself(&mut self, thread: &ThreadId) -> AskId {
+        self.wanted(thread);
+        self.on_mac(thread, false);
+        let mut part = PartKind::Text.example();
+        part["id"] = "p1".into();
+        let raise = serde_json::from_value(serde_json::json!({ "thread": thread, "title": "Which quotes?", "blocking": true, "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." })).expect("an ask");
+        let said = self.w.ok(World::agent(thread), Command::AskRaise(raise));
+        self.ends(thread);
+        match said.output {
+            Output::Raised { ask } => ask.id,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The member withdraws `ask`.
+    fn withdraws(&mut self, ask: &AskId) {
+        let withdraw = serde_json::from_value(serde_json::json!({ "ask": ask, "note": "" })).expect("a withdrawal");
+        self.w.ok(self.w.member(), Command::AskWithdraw(withdraw));
+    }
+
     /// `node`'s Isolated VM, there to run a turn in.
     fn vm_on(&mut self, node: &NodeId) -> ExecTarget {
         let report = pill_proto::vm::VmReport { available: true, reason: None, driver: pill_proto::vm::VmDriverKind::VirtualizationFramework, settings: pill_proto::vm::VmSettings::default(), active: Vec::new() };
@@ -3003,6 +3025,156 @@ fn a_helper_of_one_just_made_stays_on_its_vms_machine() {
     }
 }
 
+/// An idle helper with work of its own at work yet in one machine's VM, given a
+/// task from another's: begun next by the harness there, it is in that VM, and
+/// so is what it asked for in the turn before, whatever that work's machine; on
+/// no machine known, neither is its own known. So is what one with no such work
+/// asked for, as the hub says its next began in the VM on its own machine.
+#[test]
+fn a_helper_with_work_in_a_vm_of_its_own_is_in_the_one_it_was_given_its_task_from() {
+    for case in ["begun there", "its VM's machine not known", "no work of its own"] {
+        let (mut lab, path) = lab_on_disk(&format!("work-of-its-own-{}", case.replace([' ', '\''], "-")));
+        let (mac, studio) = (lab.mac.clone(), lab.studio());
+        let (top, line) = lab.bare_line(2);
+        let (helps, under) = (&line[0], &line[1]);
+        let works = case != "no work of its own";
+        if works {
+            lab.in_vm_of(helps, &studio);
+            lab.works(helps, true, None);
+            lab.ends(helps);
+        } else {
+            lab.lives_on(helps, &studio);
+        }
+        lab.in_the_vm(&top);
+        lab.asks_again(&top, helps);
+        lab.asks_on_mac(helps, under);
+        lab.ends(helps);
+        if case == "its VM's machine not known" {
+            patch(&path, helps, serde_json::json!({ "turn_vm_host": PlacedVmHost::Unknown }));
+        }
+        let host = if case == "its VM's machine not known" { PlacedVmHost::Unknown } else { PlacedVmHost::On(mac.clone()) };
+        let row = lab.row(helps);
+        assert_eq!((row.holds_work, row.turn_in_vm, row.node.as_ref(), &row.turn_vm_host), (works, works, Some(&studio), &Some(host)), "{case}, the premise: {row:?}");
+        assert!(row.turn_placed_in_vm.is_some() && row.turn_placed_in_vm == lab.row(under).helper_of_turn && lab.row(under).turn_placed_in_vm.is_none(), "{case}, the premise: held by that turn alone");
+
+        begins_on(&mut lab, helps, if works { &mac } else { &studio }, !works);
+        lab.marked_itself(under, &format!("{case}: asked for in the turn before"));
+        match case {
+            "begun there" => {
+                assert_eq!(lab.row(helps).turn_vm_host, None, "{case}: its row names that machine");
+                lab.runs_in_vm_on(under, &mac, &format!("{case}: asked for in the turn before"));
+                held_as_its_parent_leaves(&mut lab, &top, helps, &mac, case);
+                lab.let_go_by_its_next(helps, case);
+                lab.runs_in_vm_on(under, &mac, &format!("{case}: running yet as whom it helps is on the machine"));
+            }
+            "its VM's machine not known" => {
+                for (of, what) in [(helps, "itself"), (under, "asked for in the turn before")] {
+                    assert_eq!((&lab.row(of).turn_vm_host, lab.kept(of), lab.runtime(of)), (&Some(PlacedVmHost::Unknown), Some(Kept::Vm), None), "{case}: {what}");
+                }
+            }
+            _ => {
+                lab.runs_in_vm_on(helps, &studio, case);
+                lab.runs_in_vm_on(under, &mac, &format!("{case}: asked for in the turn before"));
+            }
+        }
+    }
+}
+
+/// The hub's word come late leaves a helper marked by its task alone on its own
+/// VM's machine too as its parent, there, is in a VM on no machine known: that
+/// one's is never taken for its own, nor is it let go of by it.
+#[test]
+fn a_late_word_leaves_a_helper_in_its_own_vm_as_its_parents_is_not_known() {
+    for on_mac in [true, false] {
+        let what = |when: &str| format!("said to be on its VM's machine {on_mac}: {when}");
+        let (mut lab, path) = lab_on_disk(&format!("late-line-not-known-{on_mac}"));
+        let (mac, studio) = (lab.mac.clone(), lab.studio());
+        let (top, line) = lab.bare_line(1);
+        let helps = &line[0];
+        lab.in_the_vm(&top);
+        lab.asks_again(&top, helps);
+        patch(&path, &top, serde_json::json!({ "node": null, "place": null, "target": null }));
+        let (row, up) = (lab.row(helps), lab.row(&top));
+        assert!(up.state == ThreadState::Running && up.turn_in_vm && lab.runtime(&top).is_none(), "{}: {up:?}", what("the premise, its parent in a VM not known"));
+        assert!(row.turn_placed_in_vm == row.turn && !row.turn_vm_marked, "{}: {row:?}", what("the premise, marked by its task alone"));
+        assert_eq!(lab.helps_in(helps), pill_record::HelpsInVm::Unknown, "{}", what("the premise"));
+        lab.runs_in_vm_on(helps, &mac, &what("the premise"));
+
+        lab.on_node(helps, if on_mac { &mac } else { &studio }, false);
+        assert_eq!(lab.helps_in(helps), pill_record::HelpsInVm::Unknown, "{}", what("its line as before"));
+        lab.marked_itself(helps, &what("the word come late"));
+        held_as_its_parent_leaves(&mut lab, &top, helps, &mac, &what("the word come late"));
+        lab.let_go_by_its_next(helps, &what("its next turn"));
+    }
+}
+
+/// Two that may be on the machine after all are held for the one turn the hub
+/// says so of, and let go of by their next: nothing says for certain that they are
+/// not in the VM. One kept out as it was given its task, its parent on to its
+/// next turn in the VM meanwhile; and one of a parent on the machine, only set to
+/// run in a VM as it gave the task, that gave another from another machine's.
+#[test]
+fn a_helper_that_may_be_in_a_vm_is_held_for_the_one_turn_said_to_be_outside() {
+    for case in ["an ask of its own open", "no room for it", "its parent only set to run in one"] {
+        let mut lab = lab();
+        let (mac, studio) = (lab.mac.clone(), lab.studio());
+        let (top, line) = lab.bare_line(1);
+        let helps = &line[0];
+        let place = place_of(&lab, &mac);
+        let room = |lab: &mut Lab, at_once: u32| {
+            let update = serde_json::from_value(serde_json::json!({ "place": place, "at_once": at_once })).expect("a place's room");
+            lab.w.ok(lab.w.member(), Command::PlaceUpdate(update));
+        };
+        match case {
+            "an ask of its own open" => {
+                let ask = lab.blocks_itself(helps);
+                lab.in_the_vm(&top);
+                lab.asks_again(&top, helps);
+                let row = lab.row(helps);
+                assert!(row.turn.is_none() && row.turn_placed_in_vm.is_some() && !row.turn_vm_marked, "{case}, the premise: kept out: {row:?}");
+                lab.ends(&top);
+                lab.in_the_vm(&top);
+                lab.withdraws(&ask);
+                lab.wanted(helps);
+                let row = lab.row(helps);
+                assert!(row.turn_vm_marked && row.turn_placed_in_vm == row.helper_of_turn && row.turn_placed_in_vm != row.turn, "{case}, the premise: marked by its parent's turn: {row:?}");
+            }
+            "no room for it" => {
+                let other = lab.thread(Some(lab.on()));
+                lab.wanted(&other);
+                lab.on_mac(&other, false);
+                lab.in_the_vm(&top);
+                room(&mut lab, 1);
+                lab.asks_again(&top, helps);
+                lab.ends(&top);
+                assert_eq!(lab.row(helps).state, ThreadState::Queued, "{case}, the premise");
+                lab.w.hub(Command::HubTurnWanted(TurnWanted { thread: top.clone(), person_waiting: true, move_up_only_if_queued: false })).unwrap();
+                room(&mut lab, 2);
+                assert_eq!((lab.row(&top).state, lab.row(helps).state), (ThreadState::Running, ThreadState::Queued), "{case}, the premise: its parent goes first");
+                lab.on_mac(&top, true);
+                room(&mut lab, 9);
+                let row = lab.row(helps);
+                assert!(row.state == ThreadState::Running && row.turn_vm_marked && row.turn_placed_in_vm == row.turn, "{case}, the premise: marked as it waited: {row:?}");
+            }
+            _ => {
+                lab.wanted(&top);
+                lab.on_mac(&top, false);
+                lab.set(&top, Some(lab.vm()));
+                lab.asks_again(&top, helps);
+                lab.ends(&top);
+                lab.in_vm_of(&top, &studio);
+                lab.asks_again(&top, helps);
+                let row = lab.row(helps);
+                assert!(row.turn_placed_in_vm == row.turn && !row.turn_vm_marked, "{case}, the premise: marked by its task alone: {row:?}");
+            }
+        }
+        lab.on_mac(helps, false);
+        lab.marked_itself(helps, case);
+        held_as_its_parent_leaves(&mut lab, &top, helps, &mac, case);
+        lab.let_go_by_its_next(helps, case);
+    }
+}
+
 /// One left in its own machine's VM is in that one, whatever VM it is set to run
 /// in since: what it starts is put there.
 #[test]
@@ -3075,27 +3247,14 @@ fn a_helpers_helper_is_held_past_a_later_turn_the_hub_never_placed() {
             let top = lab.w.thread(Some(&web), "Print quotes");
             let line = lab.bare_line_under(&top, 2);
             let (middle, last) = (&line[0], &line[1]);
-            let ask = blocked.then(|| {
-                lab.wanted(middle);
-                lab.on_mac(middle, false);
-                let mut part = PartKind::Text.example();
-                part["id"] = "p1".into();
-                let raise = serde_json::from_value(serde_json::json!({ "thread": middle, "title": "Which quotes?", "blocking": true, "parts": [part], "context": "A thread asks so its work can go on: this ask is a test fixture." })).expect("an ask");
-                let said = lab.w.ok(World::agent(middle), Command::AskRaise(raise));
-                lab.ends(middle);
-                match said.output {
-                    Output::Raised { ask } => ask.id,
-                    other => panic!("{other:?}"),
-                }
-            });
+            let ask = blocked.then(|| lab.blocks_itself(middle));
             lab.in_the_vm(&top);
             lab.asks_again(&top, middle);
             let mut older = None;
             if let Some(ask) = ask {
                 let row = lab.row(middle);
                 assert!(row.turn.is_none() && row.last_turn.is_some() && row.turn_placed_in_vm == lab.row(&top).turn, "{}: {row:?}", what("the premise, kept out"));
-                let withdraw = serde_json::from_value(serde_json::json!({ "ask": ask, "note": "" })).expect("a withdrawal");
-                lab.w.ok(lab.w.member(), Command::AskWithdraw(withdraw));
+                lab.withdraws(&ask);
             } else {
                 let helps = lab.helper_of(middle);
                 lab.set(&helps, Some(lab.on()));

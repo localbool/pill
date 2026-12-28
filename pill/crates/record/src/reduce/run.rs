@@ -6592,8 +6592,14 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     row.running_since = Some(ctx.now);
     row.sandbox_status = None;
     row.lease_wait = None;
+    // Whether the harness that begins it is the one its work in a VM is held by.
+    let works_there = row.turn_in_vm && (begun.node.is_some() || begun.sandbox_provider.is_none()) && (begun.node.is_none() || begun.node == row.node.as_ref());
     // Which turn it was marked with as in a VM, whether for certain, and on which
-    // machine, as the turn before left it.
+    // machine, as the turn before left it. Work it holds in a VM of its own on
+    // another machine than the one that begins it says nothing of that: read
+    // before the hub's word of this turn, and past that work, or
+    // `Thread::turn_vm_host` would go unread (`Thread::placed_vm_host`).
+    row.turn_in_vm = works_there;
     let was_certain = row.turn_vm_marked;
     let marked = row.turn_placed_in_vm.clone();
     let was_in = match (&marked, &row.turn_vm_host, &row.node) {
@@ -6602,7 +6608,6 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
         (Some(_), None, None) => Some(begun.node.cloned().map_or(PlacedVmHost::Unknown, PlacedVmHost::On)),
         _ => Some(current_placed_vm_host(ctx, row)?),
     };
-    let works_there = row.turn_in_vm && (begun.node.is_some() || begun.sandbox_provider.is_none()) && (begun.node.is_none() || begun.node == row.node.as_ref());
     row.turn_in_vm = begun.in_vm || works_there;
     // A helper marked as in the VM of the parent that gave it its last task
     // ([`helper_wanted`], [`helper_again`]), and placed by the hub nowhere
@@ -9921,6 +9926,22 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // marked again where it was, while its parent is in one yet, or, if that was
     // certain, whatever its parent says: it may say so now and no more after. One
     // that parent was only set to run in holds nothing.
+    //
+    // Two are held so for one turn that may be on the machine after all, let go
+    // of by the next the hub places there. Nothing the record is told says for
+    // certain that either is not in the VM, so both stay held:
+    // - One kept out as it was given its task, its parent on to another turn in
+    //   the VM since. Waiting for room, it is marked for certain by the turn it
+    //   waited with, as one that ran all along is; and its parent's harness runs
+    //   it, in the VM, if it is let in while that one still asks. With an ask of
+    //   its own open, it is marked by its parent's turn, as one just made is,
+    //   which runs there: that it ran before (`Thread::last_turn`) hints at which
+    //   it is, but is no word of where it runs.
+    // - One given its task by a parent on the machine, only set to run in a VM
+    //   then, that gave it another from another machine's VM before this word:
+    //   its mark is by its task alone, on the VM that parent was set to, as is
+    //   that of one asked for from within it (`targets::caller_in_vm` holds
+    //   both).
     let by_its_task = marked.is_some() && (marked.as_ref() == Some(&a.turn) || marked == row.helper_of_turn);
     let late = !a.in_vm && a.node.is_some() && by_its_task && !super::containment::runs_off_machines(&row);
     let same_host = late
