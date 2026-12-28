@@ -6,7 +6,8 @@
 # said at once, and nothing is left to publish otherwise. And what the
 # uninstaller removes folders with (pill/desktop/windows/installer-hooks.nsh)
 # starts no other program; where makensis is, it compiles, and where Wine is
-# too, it takes a folder away whole and leaves what a link in it leads to.
+# too, it takes a folder away whole and (Wine 10 or so) leaves what a junction
+# or a symbolic link in it leads to.
 #
 #   bash pill/scripts/tests/build-windows-desktop.sh
 set -uo pipefail
@@ -204,19 +205,32 @@ SectionEnd
 NSI
   if (cd "$n" && makensis -V2 remove.nsi) >"$tmp/out" 2>&1; then ok "makensis compiles them"; else bad "makensis: $(cat "$tmp/out")"; fi
   if command -v wine >/dev/null 2>&1 && [ -f "$n/remove.exe" ]; then
-    remove() { (cd "$n" && PILL_REMOVE="Z:$(printf '%s' "$1" | tr / '\\')" LC_ALL=C.UTF-8 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" timeout 120 wine remove.exe >/dev/null 2>&1); }
+    export LC_ALL=C.UTF-8 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+    win() { printf 'Z:%s' "$1" | tr / '\\'; }
+    remove() { (cd "$n" && PILL_REMOVE="$(win "$1")" timeout 120 wine remove.exe >/dev/null 2>&1); }
+    # Windows' own links, which Wine makes from 10 or so on: a Unix one is no
+    # link to it (a file's reads as the file it leads to).
+    link() { timeout 60 wine cmd /d /c mklink "$@" >/dev/null 2>&1; }
     old="$n/app/.Pill Ünï.pill-old"
     mkdir -p "$old/a/b/c" "$old/empty" "$old/z" "$n/kept/deep"
     echo x | tee "$old/1" "$old/a/2" "$old/a/b/c/3.txt" "$old/a/b/c/.hidden" "$old/z/4 \$INSTDIR" "$n/kept/deep/file" "$n/app/beside" >/dev/null
     chmod a-w "$old/a/2" "$old/a/b/c/3.txt"
-    ln -s "$n/kept" "$old/a/link"; ln -s "$n/kept/deep/file" "$old/a/b/link"; ln -s "$n/kept" "$old/zz-link"
+    links=1
+    link /J "$(win "$old/a/junction")" "$(win "$n/kept")" && link /D "$(win "$old/zz-link")" "$(win "$n/kept")" \
+      && link "$(win "$old/a/b/link")" "$(win "$n/kept/deep/file")" && link /J "$(win "$n/app/link")" "$(win "$n/kept")" || links=0
+    # Said to be made is not made: each is there, by whatever name Wine gives it.
+    [ -n "$(compgen -G "$old/a/junction*")" ] && [ -n "$(compgen -G "$old/zz-link*")" ] && [ -n "$(compgen -G "$old/a/b/link*")" ] && [ -n "$(compgen -G "$n/app/link*")" ] || links=0
     holds "a folder is removed, its registers put back" remove "$old"
     holds "  ... with all in it" test ! -e "$old"
-    holds "  ... and nothing a link in it leads to" test -f "$n/kept/deep/file"
-    holds "  ... nor what is beside it" test -f "$n/app/beside"
-    ln -s "$n/kept" "$n/app/link"
-    holds "a link to a folder is left alone" remove "$n/app/link"
-    holds "  ... it and what it leads to" test -L "$n/app/link" -a -f "$n/kept/deep/file"
+    holds "  ... nothing beside it" test -f "$n/app/beside"
+    if [ "$links" = 1 ]; then
+      holds "  ... and nothing the links in it lead to" test -f "$n/kept/deep/file"
+      holds "a link to a folder is left alone" remove "$n/app/link"
+      holds "  ... it" test -n "$(compgen -G "$n/app/link*")"
+      holds "  ... and what it leads to" test -f "$n/kept/deep/file"
+    else
+      echo "skip links in it: this Wine makes none"
+    fi
     holds "a folder that is not there" remove "$n/app/none"
   else
     echo "skip what the hooks remove: no Wine here"
