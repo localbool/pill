@@ -4751,6 +4751,11 @@ impl Files {
         // An older node would drop the ask without a word, and on macOS the
         // tool would read and write its owner's own home.
         isolate_home_gate(op, self.isolates_integration_home(node), &self.name_of(node))?;
+        // One that does not say it holds a browser for a call from elsewhere
+        // is never sent a call for one, however it was planned: a machine may
+        // have come back since as an older pill.dev, or on a kernel that
+        // cannot. Not known is no.
+        crate::integrations::held_browser_gate(op, || self.way.get().and_then(std::sync::Weak::upgrade).is_some_and(|way| way.places.nodes.get().is_some_and(|nodes| nodes.says(node, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE))), &self.name_of(node))?;
         // An older node would drop the folder without a word, and delete
         // what the tool made with its throwaway one.
         if op.needs_run_folder_feature() && !self.starts_integrations_in_a_folder(node) {
@@ -9694,6 +9699,30 @@ mod integration_gate_tests {
         }
         let bare = IntegrationOp::Exec { run: plain, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
         assert!(isolate_home_gate(&bare, false, "Studio").is_ok(), "a run that asks for none needs nothing new");
+    }
+
+    /// A call for a browser held for elsewhere goes only to a machine that says
+    /// it holds them, however late it is sent; nothing else asks.
+    #[test]
+    fn a_held_browsers_run_is_never_sent_to_a_node_that_holds_none() {
+        use crate::integrations::held_browser_gate;
+        let plain = IntegrationRunSpec { integration_id: "agent-browser".into(), profile: "default".into(), program: "agent-browser".into(), proxied: true, ..IntegrationRunSpec::default() };
+        let op = |run: IntegrationRunSpec| IntegrationOp::Exec { run, timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        let held = op(IntegrationRunSpec { remote_browser: true, ..plain.clone() });
+        let why = held_browser_gate(&held, || false, "Studio").unwrap_err();
+        assert!(why.starts_with("Studio cannot open a browser for another machine or a sandbox") && why.contains("Linux 6.12"), "{why}");
+        assert_eq!(held_browser_gate(&held, || true, "Studio"), Ok(()));
+        // Nor with files, in the order or staged for it, wherever it goes.
+        let file = pill_proto::integrations_exec::ExecInputFile { path: "a.txt".into(), ..Default::default() };
+        for (files, spool) in [(vec![file], None), (Vec::new(), Some("a".repeat(32)))] {
+            let mut given = held.clone();
+            let IntegrationOp::Exec { input_files, input_spool, .. } = &mut given else { unreachable!() };
+            (*input_files, *input_spool) = (files, spool);
+            assert!(held_browser_gate(&given, || true, "Studio").unwrap_err().contains("takes no `input_files`"));
+        }
+        for other in [op(plain.clone()), op(IntegrationRunSpec { remote_browser: true, proxied: false, ..plain })] {
+            assert_eq!(held_browser_gate(&other, || unreachable!("not asked"), "Studio"), Ok(()));
+        }
     }
 
     /// `itm_01MASTNR3NB76FK9M3RH3V4EF9`: a sign-in its program reads from the

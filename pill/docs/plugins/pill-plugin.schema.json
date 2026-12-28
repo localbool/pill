@@ -1860,6 +1860,7 @@
           "tier_subcommands",
           "allow_read_only_stdin",
           "run_folder",
+          "remote_browser",
           "allow_input_files",
           "blocked_input_files",
           "tier_runtime",
@@ -2442,6 +2443,11 @@
           ],
           "description": "For `mode: cli` alone, and only for an audited built-in Pill ships (`built_in`, not `custom`): an agent's run starts in the calling thread's own folder on the thread's own machine, or in the one inside it the call names (`integration_exec`'s `folder`), in place of an empty folder made for the run and removed as it ends. `thread_or_profile`: a call from another machine or a sandbox starts in a folder the profile keeps from one such call to the next, for a tool whose own store is where it starts (MLflow's `mlflow.db`); under `thread` such a call starts in an empty folder as ever. A program reads what it finds where it starts (a `.env`, a config file, a plugin), so only one whose AUDIT.md shows it runs nothing and sends nothing on such a file's word names it. The node follows the folder's links and holds it inside the thread's own; never on Windows, never on an owner's setup step, never on an MCP server."
         },
+        "remote_browser": {
+          "type": "boolean",
+          "default": false,
+          "description": "For `mode: cli` alone, and only for an audited built-in Pill ships (`built_in`, not `custom`): a call from another machine or a sandbox drives a browser held on the hosting node in a sandbox made for one. It is kept between calls, reaches the public web alone (80 and 443, by name, never a private, loopback, link-local or tailnet address, nor one of the machine's own networks) whatever `permissions.network` names, and reads and writes none of the machine's files but its own. The node holds only the integrations it knows, and says `integration_remote_browser` only on macOS and on Linux 6.12 or later with unprivileged user namespaces. Never beside triggers, `config_dir_scope` `per_machine`, `isolation` `keychain_namespace`, `os_permissions`, `run_folder`, `allow_input_files` or `network_cidrs`. Nothing on the machine's own runs."
+        },
         "allow_read_only_stdin": {
           "type": "boolean",
           "default": false,
@@ -2673,6 +2679,7 @@
                   "output_redaction": false,
                   "allow_read_only_stdin": false,
                   "run_folder": false,
+                  "remote_browser": false,
                   "allow_input_files": false,
                   "blocked_input_files": false
                 }
@@ -2767,6 +2774,7 @@
               "non_path_positionals": false,
               "allow_read_only_stdin": false,
               "run_folder": false,
+              "remote_browser": false,
               "allow_input_files": false,
               "blocked_input_files": false
             }
@@ -2811,7 +2819,10 @@
           "then": {
             "type": "object",
             "properties": {
-              "run_folder": false
+              "run_folder": false,
+              "remote_browser": {
+                "const": false
+              }
             }
           }
         },
@@ -7918,7 +7929,8 @@
               "runtime": {
                 "type": "object",
                 "properties": {
-                  "run_folder": false
+                  "run_folder": false,
+                  "remote_browser": false
                 }
               }
             }

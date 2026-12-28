@@ -10477,6 +10477,54 @@ fn a_run_folder_is_an_audited_built_in_clis_alone() {
     }
 }
 
+/// `runtime.remote_browser` opens a sandbox no other call from elsewhere has,
+/// so it is an audited built-in CLI's alone, and beside nothing that would open
+/// it further. Agent Browser alone says it, and its AUDIT.md says what holds.
+#[test]
+fn a_remote_browser_is_an_audited_built_in_clis_alone() {
+    use integ::REMOTE_BROWSER_BUILT_IN_ONLY;
+    let shipped_one = || {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/agent-browser/pill-plugin.json");
+        serde_json::from_str::<Value>(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let on = parse(shipped_one());
+    assert!(on.runtime.remote_browser);
+    assert_eq!(on.check(None, true), Ok(()));
+    // The same package, read as one Pill does not ship.
+    says(&on.check(None, false).unwrap_err(), REMOTE_BROWSER_BUILT_IN_ONLY);
+    let changed = |at: &[&str], value: Value| {
+        let mut raw = shipped_one();
+        set(&mut raw, at, value);
+        parse(raw).check(None, true).unwrap_err()
+    };
+    says(&changed(&["tier"], json!("custom")), REMOTE_BROWSER_BUILT_IN_ONLY);
+    says(&changed(&["built_in"], json!(false)), REMOTE_BROWSER_BUILT_IN_ONLY);
+    says(&changed(&["runtime", "mode"], json!("stdio_mcp")), "runtime.remote_browser is for runtime.mode cli alone");
+    says(&changed(&["profiles", "config_dir_scope"], json!("per_machine")), "runtime.remote_browser and profiles.config_dir_scope per_machine");
+    says(&changed(&["profiles", "isolation"], json!("keychain_namespace")), "runtime.remote_browser and profiles.isolation keychain_namespace");
+    says(&changed(&["permissions", "os_permissions"], json!(["calendars"])), "runtime.remote_browser and os_permissions");
+    says(&changed(&["permissions", "network_cidrs"], json!(["149.154.160.0/20"])), "runtime.remote_browser and permissions.network_cidrs");
+    says(&changed(&["runtime", "run_folder"], json!("thread")), "runtime.remote_browser and runtime.run_folder");
+    says(&changed(&["runtime", "allow_input_files"], json!(true)), "runtime.remote_browser and runtime.allow_input_files");
+    // Said to take none, it says no more than left out does.
+    let mut takes_none = shipped_one();
+    set(&mut takes_none, &["runtime", "allow_input_files"], json!(false));
+    assert_eq!(parse(takes_none).check(None, true), Ok(()));
+    let mut watched = shipped_one();
+    remove(&mut watched, &["triggers_policy"]);
+    remove(&mut watched, &["triggers_none_reason"]);
+    says(&parse(watched).check(None, true).unwrap_err(), "runtime.remote_browser and triggers_policy");
+    let mut remote = remote_manifest();
+    set(&mut remote, &["runtime", "remote_browser"], json!(true));
+    says(&wrong(remote), "runtime.remote_browser is for a local program");
+
+    assert!(serde_json::to_value(parse(cli_manifest())).unwrap()["runtime"].get("remote_browser").is_none(), "left out stays out");
+    let opted: Vec<String> = shipped().into_iter().filter(|(_, manifest)| manifest.runtime.remote_browser).map(|(folder, _)| folder).collect();
+    assert_eq!(opted, ["agent-browser"], "each one more is held by the node only once it knows it");
+    let audit = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/agent-browser/AUDIT.md")).unwrap();
+    assert!(audit.contains("runtime.remote_browser"));
+}
+
 /// `runtime.allow_input_files` (`itm_01MAV1TTW6DE80AX90GWEYV67J`, P1-1) is
 /// a CLI's own word that its runs may be given files: left out it is
 /// `false`; an MCP server never says it, either way; `true` needs a level

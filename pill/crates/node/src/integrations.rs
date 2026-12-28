@@ -126,7 +126,12 @@ mod owner_step;
 mod output_spool;
 pub use output_spool::sweep_orphaned_outputs;
 pub(crate) use owner_step::callback_for;
+/// Whether this machine holds a browser for a call from elsewhere.
+pub(crate) use remote_browser::held as browser_held;
+/// Ends every browser held for other machines, as the node stops.
+pub use remote_browser::end_all as end_held_browsers;
 mod prereqs;
+mod remote_browser;
 mod run_folder;
 mod short_dirs;
 mod telegram_auth;
@@ -368,10 +373,10 @@ const REFUSED: &[&str] = &[
 /// and release installs a crash left behind is swept
 /// ([`sweep_orphaned_runs`], [`sweep_orphaned_installs`]), the large outputs
 /// no hub came back for and the files staged for no run too
-/// ([`sweep_orphaned_outputs`], [`sweep_orphaned_inputs`]), the short
-/// temporary folders whose profile is gone ([`short_dirs::sweep`]), and a new
-/// host proof made ([`renew_host_proof`]). Never fatal: each is logged, never its
-/// proof.
+/// ([`sweep_orphaned_outputs`], [`sweep_orphaned_inputs`]), the browsers held
+/// for other machines ([`remote_browser::sweep`]), the short temporary folders
+/// whose profile is gone ([`short_dirs::sweep`]), and a new host proof made
+/// ([`renew_host_proof`]). Never fatal: each is logged, never its proof.
 pub fn start(data: &Path) {
     let swept = sweep_orphaned_runs(data);
     if swept > 0 {
@@ -388,6 +393,11 @@ pub fn start(data: &Path) {
     let swept = sweep_orphaned_inputs(data);
     if swept > 0 {
         tracing::info!(swept, "files staged for integration runs left behind were removed");
+    }
+    // Before the folders it may still run in are looked at.
+    let swept = remote_browser::sweep(data);
+    if swept > 0 {
+        tracing::info!(swept, "browsers held for other machines, left by a node that did not stop, were ended");
     }
     let swept = short_dirs::sweep(data);
     if swept > 0 {
@@ -855,6 +865,9 @@ struct Prepared {
     /// The run's own folder (its `cwd`), removed when this is dropped: every
     /// integration run has one; an install's steps alone run elsewhere.
     _scratch: Option<Scratch>,
+    /// Its place in the room its profile's browser is held in, for a call
+    /// from elsewhere that drives one ([`remote_browser`]).
+    _browser: Option<remote_browser::Entered>,
     /// An owner's sign-in run at a terminal ([`IntegrationRunSpec::terminal`]):
     /// its standard input and output on a pseudo-terminal. Never an agent's
     /// run, never a confined one.
@@ -893,6 +906,19 @@ impl Prepared {
         for secret in self.secrets.iter_mut().chain(self.secret_forms.iter_mut()) {
             secret.zeroize();
         }
+    }
+}
+
+impl Prepared {
+    /// Starts it: `command`, made of it. One that drives a browser only while
+    /// that browser's room is not ending ([`remote_browser::Entered::start`]).
+    fn start(&self, command: &mut tokio::process::Command) -> Result<tokio::process::Child, String> {
+        let mut start = || crate::process::with_spawn_lock(|| command.spawn());
+        let started = match &self._browser {
+            Some(held) => held.start(start)?,
+            None => start(),
+        };
+        started.map_err(|err| format!("{} could not start: {err}", self.program.display()))
     }
 }
 
@@ -944,6 +970,10 @@ impl McpRun {
     /// ([`crate::mcp_host::THREAD_ID_ENV`], over any its profile sets; unset
     /// when none is).
     pub(crate) fn command(&self, owner: Option<&pill_proto::ThreadId>) -> Result<tokio::process::Command, String> {
+        // A browser is driven a call at a time, each let in by its room.
+        if self.prepared._browser.is_some() {
+            return Err("a browser held for another machine is driven by no server: it is never run so".into());
+        }
         let mut command = confined_command(&self.prepared, None)?;
         command.env_clear().envs(&self.prepared.env);
         match owner {
@@ -1223,6 +1253,9 @@ impl Runner {
             }
         }
         let dir = self.profile_dir(integration, profile)?;
+        // Its browser held for other machines first: one that does not end
+        // leaves the rest as it is, for the removal to be asked for again.
+        remote_browser::end_profile(&self.data, integration, profile, &dir)?;
         let profiles = self.data.join(DIR).join(PROFILES).join(integration_ok(integration)?);
         let mut aside = None;
         let removed_profile_dir = match std::fs::symlink_metadata(&dir) {
@@ -1811,7 +1844,7 @@ impl Runner {
         }
         let program = self.installer(first).ok_or_else(|| format!("{first} is not on this machine: install it, then try again"))?;
         let args: Vec<String> = rest.iter().map(|word| word.replace(INSTALL_DIR, dir_text)).collect();
-        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false, enter_on: None };
+        let prepared = Prepared { umask: None, program, args, env: self.install_env(env, dir)?, cwd: dir.to_path_buf(), secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, _browser: None, terminal: false, enter_on: None };
         bounded(&prepared, wait, 16 * 1024, false).await
     }
 
@@ -1879,7 +1912,7 @@ impl Runner {
         let scratch = own_scratch(&self.data.join(DIR)).ok()?;
         let env = start_check_env(&self.path, &scratch.0, |name| std::env::var(name).ok());
         let cwd = scratch.0.clone();
-        let prepared = Prepared { umask: None, program: at.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: Some(scratch), terminal: false, enter_on: None };
+        let prepared = Prepared { umask: None, program: at.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: Some(scratch), _browser: None, terminal: false, enter_on: None };
         let said = library_missing_said(at);
         bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await.err().filter(|why| *why == said)
     }
@@ -1917,7 +1950,7 @@ impl Runner {
         let bare = expected.strip_prefix('v').unwrap_or(expected);
         let env = self.install_env(&BTreeMap::new(), program.parent().unwrap_or(program))?;
         let cwd = std::env::temp_dir();
-        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, terminal: false, enter_on: None };
+        let prepared = Prepared { umask: None, program: program.to_path_buf(), args: vec!["--version".into()], env, cwd, secrets: Vec::new(), secret_forms: Vec::new(), secret_longest_form: 0, link: None, redact: None, confine: None, egress: None, _secret_files: None, _scratch: None, _browser: None, terminal: false, enter_on: None };
         let ended = bounded(&prepared, VERSION_WAIT, 8 * 1024, false).await?;
         let said = format!("{}\n{}", ended.stdout, ended.stderr);
         let found = said.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '/' | '@')).any(|word| word.trim_start_matches('v') == bare);
@@ -2443,7 +2476,7 @@ impl Runner {
         command.env_clear().envs(&prepared.env).current_dir(&prepared.cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         #[cfg(unix)]
         command.process_group(0);
-        let child = crate::process::with_spawn_lock(|| command.spawn()).map_err(|err| format!("{} could not start: {err}", prepared.program.display()))?;
+        let child = prepared.start(&mut command)?;
         // Its proxy, once it runs: a proxy that cannot start drops (kills) it.
         if let Some(egress) = &prepared.egress {
             egress.started()?;
@@ -2979,6 +3012,12 @@ impl Runner {
                 return Err(format!("this integration's own arguments pass `{}`, the flag its config file is given with", config.flag.trim_end_matches('=')));
             }
         }
+        // A browser is held for a call from elsewhere alone: on this
+        // machine's own runs the word says nothing.
+        let drives_browser = proxied && run.remote_browser;
+        if drives_browser {
+            remote_browser::check(run, argv)?;
+        }
         let link = match run.pair_link_regex.as_deref() {
             Some(pattern) => Some(link_pattern(Some(pattern))?),
             None => None,
@@ -3330,7 +3369,18 @@ impl Runner {
         // The caller's own files, before the folder is granted to the run
         // in the OS's sandbox: written by the node alone.
         given.put_in(&scratch.0)?;
-        let cwd = run_folder.unwrap_or_else(|| scratch.0.clone());
+        // The browser it drives, and that browser's room.
+        let browser = if drives_browser {
+            let homes: Vec<PathBuf> = home_of(isolates_home(), run, &dir, std::env::var(ISOLATED_HOME.0).ok()).map(PathBuf::from).into_iter().collect();
+            let browser = remote_browser::find_browser(&homes).ok_or("this machine has no browser for it: install one in Settings -> Integrations -> Web Browser on that machine, or Google Chrome")?;
+            Some((remote_browser::enter(&self.data, run, argv, &short)?, browser))
+        } else {
+            None
+        };
+        let cwd = match &browser {
+            Some((room, _)) => room.cwd(),
+            None => run_folder.unwrap_or_else(|| scratch.0.clone()),
+        };
         // Git looks for a repository in the run's folder alone, never one
         // above it, nor above pill's data from a folder below it (the
         // profile's `home`) ([`git_ceiling`]): local runs and calls from
@@ -3350,10 +3400,26 @@ impl Runner {
         // neither, whose every connection is refused): set after every other
         // variable, never overridden (`env_reserved` holds the hub's to none
         // of them).
-        let egress = if proxied { Some(crate::integration_egress::Egress::plan(&run.allowed_hosts, &run.allowed_cidrs, &run.egress_ports, &self.data)?) } else { None };
+        let egress = match &browser {
+            Some((room, _)) => Some(room.egress()?),
+            None if proxied => Some(crate::integration_egress::Egress::plan(&run.allowed_hosts, &run.allowed_cidrs, &run.egress_ports, &self.data)?),
+            None => None,
+        };
         if let Some(egress) = &egress {
             crate::integration_egress::set_proxy_env(&mut env, egress, &run.integration_id, &run.program);
         }
+        // An empty folder its view of this machine is made on.
+        let browser_stage = scratch.0.join("view");
+        // Any other call of the browser's tool from elsewhere is kept from the
+        // folders the browser is in ([`remote_browser::keep_apart`]).
+        let kept_apart = match &browser {
+            Some((room, browser)) => {
+                private_dir(&browser_stage)?;
+                room.set_env(&mut env, &run.secret_envs, browser)?;
+                false
+            }
+            None => proxied && remote_browser::keep_apart(run, &mut env, &scratch.0)?,
+        };
         // AppDrop's CLI is never pointed at another server, handed a key or
         // bound to a conversation by anything a run carries
         // ([`appdrop::strip_env`]).
@@ -3373,6 +3439,9 @@ impl Runner {
             // (off Unix).
             let mut write = vec![scratch.0.clone(), dir.clone()];
             write.extend([&short.tmp, &short.sockets].into_iter().filter(|own| !own.starts_with(&dir)).cloned());
+            if kept_apart {
+                write = vec![scratch.0.clone()];
+            }
             if names_shared {
                 write.push(shared.clone());
             }
@@ -3435,7 +3504,16 @@ impl Runner {
             let exec = crate::integration_egress::exec_allow(&program, &helpers, &self.path, &self.data, home.as_deref(), &write);
             (program_chain, helper_chains) = (exec.program_chain, exec.helper_chains);
             let no_read = crate::integration_egress::shared_bin_dirs(&self.data, &self.path, home.as_deref());
-            Some(Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone() })
+            let mut confine = Confine { write, read, read_files, private, exec_files: exec.files, exec_dirs: exec.dirs, no_read, proxy_port: egress.as_ref().and_then(crate::integration_egress::Egress::port), install: self.data.clone(), browser: None };
+            if let Some((room, browser)) = &browser {
+                // Never the profile's own folder, which this machine's own
+                // runs keep their browser and sign-ins in, nor any secret's.
+                confine.write = room.folders();
+                confine.read = vec![browser.dir.clone(), room.settings()?];
+                confine.exec_dirs.push(browser.dir.clone());
+                confine.browser = Some(room.hold(browser_stage.clone(), browser));
+            }
+            Some(confine)
         } else {
             None
         };
@@ -3473,7 +3551,7 @@ impl Runner {
             }
             pill_proto::integrations_exec::terminal_enter_on_check(words).map_err(|why| format!("what {} prints before it waits for a key {why}", run.program))?;
         }
-        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), terminal, enter_on })
+        Ok(Prepared { umask: None, program, args, env, cwd, secrets, secret_forms, secret_longest_form, link, redact, confine, egress, _secret_files: secret_files, _scratch: Some(scratch), _browser: browser.map(|(room, _)| room), terminal, enter_on })
     }
 
     /// One of the manifest's own setup commands for the owner on this
@@ -3621,7 +3699,7 @@ impl Runner {
         if run.disallow_stdin && stdin.is_some() {
             return refused(&format!("{} takes no `stdin` at read-only: its manifest lets no read-only call pipe input (`runtime.allow_read_only_stdin`)", run.integration_id));
         }
-        if let Err(why) = vault_lease::ephemeral_check(run, leased) {
+        if let Err(why) = remote_browser::check_input(run, stdin).and_then(|()| vault_lease::ephemeral_check(run, leased)) {
             return refused(&why);
         }
         // An IAM Identity Center profile's role credentials, fresh, before
@@ -7078,7 +7156,7 @@ async fn bounded_in(prepared: &Prepared, wait: Duration, cap: usize, keep_group:
         }
     }
     let started = std::time::Instant::now();
-    let mut child = crate::process::with_spawn_lock(|| command.spawn()).map_err(|err| format!("{} could not start: {err}", prepared.program.display()))?;
+    let mut child = prepared.start(&mut command)?;
     // The terminal's far end is the step's alone from here: its end reads
     // as the end once the step (and what it left holding it) is gone.
     drop(command);
@@ -7846,6 +7924,10 @@ pub(crate) struct Confine {
     /// are named under it, [`crate::integration_egress::w0`]).
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) install: PathBuf,
+    /// A browser's run alone: the sockets, ports and namespaces it has that no
+    /// other call from elsewhere does ([`remote_browser`]).
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
+    pub(crate) browser: Option<remote_browser::Hold>,
 }
 
 /// Seatbelt's `/usr/bin/sandbox-exec`.
@@ -7882,6 +7964,11 @@ fn both_names(paths: &[PathBuf]) -> Vec<PathBuf> {
 /// `confine.private` denies the person's real home either way.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn seatbelt_profile(confine: &Confine) -> String {
+    // A browser's is another altogether.
+    #[cfg(target_os = "macos")]
+    if let Some(browser) = &confine.browser {
+        return browser.seatbelt(confine);
+    }
     let q = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\""));
     let subpaths = |paths: &[PathBuf]| both_names(paths).iter().map(|p| format!("(subpath {})", q(p))).collect::<Vec<_>>().join(" ");
     let own: Vec<PathBuf> = confine.write.iter().chain(&confine.read).cloned().collect();
@@ -9886,6 +9973,12 @@ mod tests {
         let runner = runner(&dir, "ex-tool", "#!/bin/sh\nfor f in .cloudflare/output/v1/* .cloudflare/output/v1/worker/* site/* *; do [ -f \"$f\" ] && echo \"$f\"; done\nexit 0\n");
         let off = IntegrationRunSpec { disallow_input_files: true, ..held_spec("ex-tool", &[]) };
         assert!(ran_given(&runner, off, vec![input("a.txt", b"account")], None).await.unwrap_err().contains("runtime.allow_input_files"));
+        // Nor one that drives a held browser, though its hub says it may be.
+        let browser = IntegrationRunSpec { remote_browser: true, ..held_spec("ex-tool", &[]) };
+        assert!(ran_given(&runner, browser.clone(), vec![input("a.txt", b"x")], None).await.unwrap_err().contains("drives a browser held"));
+        let (token, _) = staged_piece(&runner, None, "a.txt", 0, b"x", Some(b"x")).await.unwrap();
+        assert!(ran_given(&runner, browser, Vec::new(), Some(&token)).await.unwrap_err().contains("drives a browser held"));
+        assert!(staged_inputs(&runner).is_empty(), "used up all the same");
         // As Cloudflare's own manifest blocks them.
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/integrations/cloudflare/pill-plugin.json");
         let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -19356,6 +19449,7 @@ mod windows_tests {
             egress: Some(Egress::plan_with(&[], &[], &[], Net::AppContainer).unwrap()),
             _secret_files: None,
             _scratch: None,
+            _browser: None,
             terminal: false,
             enter_on: None,
         };
@@ -19415,6 +19509,7 @@ mod windows_tests {
             egress: Some(egress),
             _secret_files: None,
             _scratch: None,
+            _browser: None,
             terminal: false,
             enter_on: None,
         };

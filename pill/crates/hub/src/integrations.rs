@@ -1525,9 +1525,13 @@ fn input_files_check(entry: &Entry, run: &IntegrationRunSpec, inputs: &[InputEnt
     if !entry.manifest.runtime.allow_input_files() {
         return Err(format!("{} takes no `input_files`: its manifest does not allow them (`runtime.allow_input_files`)", entry.name()));
     }
-    // No manifest says both ([`IntegrationManifest::check`]): held here too.
+    // No manifest says either beside it ([`IntegrationManifest::check`]):
+    // held here too.
     if entry.manifest.runtime.run_folder.is_some() {
         return Err(format!("{} takes no `input_files`: it starts in a folder its manifest names (`runtime.run_folder`), not the one they are put in", entry.name()));
+    }
+    if entry.manifest.runtime.remote_browser {
+        return Err(format!("{} takes no `input_files`: it drives a browser held for other machines (`runtime.remote_browser`), which is given none", entry.name()));
     }
     if run.disallow_input_files {
         return Err(format!("{} takes no `input_files` at read-only: run it without them, or at a higher level", entry.name()));
@@ -2914,11 +2918,59 @@ pub(crate) fn run_folder_update(machine: &str) -> String {
     format!("{machine} runs a pill.dev from before integrations start in a thread's folder: update pill.dev on that machine")
 }
 
-/// What a call from elsewhere whose browser did not start is told, beside
-/// its own output (Fix Wave L7-A): its host's sandbox runs no program but
-/// Agent Browser's own and opens it no Unix socket, on macOS and Linux alike,
+/// What a call from elsewhere whose browser did not start is told on a hub that
+/// offers no browser for one ([`REMOTE_BROWSER_PRODUCT_FEATURE`]): it is held
+/// as any other is, with no program but Agent Browser's own and no Unix socket,
 /// so its service never starts and says little of why.
-pub(crate) const AGENT_BROWSER_ELSEWHERE_HINT: &str = "Web Browser opens a browser only for threads on its own machine: a call from another machine or a sandbox is held where none can start. Run it from a thread on that machine, use a browser in your own sandbox, or a hosted one (Browser Use Cloud).";
+///
+/// [`REMOTE_BROWSER_PRODUCT_FEATURE`]: pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE
+pub(crate) const AGENT_BROWSER_HERE_ALONE_HINT: &str = "Web Browser opens a browser only for threads on its own machine: a call from another machine or a sandbox is held where none can start. Run it from a thread on that machine, use a browser in your own sandbox, or a hosted one (Browser Use Cloud).";
+
+/// What a call from elsewhere whose browser did not start is told, beside
+/// its own output: its host holds one for such a call
+/// (`runtime.remote_browser`), and it did not come up there.
+pub(crate) const AGENT_BROWSER_ELSEWHERE_HINT: &str = "Web Browser could not start its browser for a call from another machine or a sandbox. Run `close`, then `open` again. If it still does not start, run it from a thread on that machine, or use a browser in your own sandbox.";
+
+/// The same of a cloud browser's: its host's sandbox reaches no browser but
+/// the one held on it.
+pub(crate) const AGENT_BROWSER_CLOUD_ELSEWHERE_HINT: &str = "Web Browser drives a cloud browser only for threads on its own machine. Leave the provider (`-p`) out to use a browser held on that machine, or run it from a thread there.";
+
+/// Whether a call from elsewhere, of the integration `entry` is, drives a
+/// browser its host holds for it: an audited built-in's that says so
+/// (`runtime.remote_browser`), and not one that names a cloud browser, itself
+/// or in its profile, which runs as any other call does.
+fn drives_held_browser(entry: &Entry, profile: Option<&IntegrationProfileRow>, argv: &[String]) -> bool {
+    let manifest = &entry.manifest;
+    if !manifest.runtime.remote_browser || !manifest.built_in || manifest.tier == IntegrationTier::Custom {
+        return false;
+    }
+    let call = pill_proto::AgentBrowserCall::read(argv);
+    let kept = || profile.and_then(|row| row.fields.iter().find(|(name, _)| name.eq_ignore_ascii_case("agent_browser_provider"))).map(|(_, value)| value.as_str());
+    call.provider.or_else(kept).is_none_or(|provider| provider.trim().is_empty())
+}
+
+/// Whether `machine` may be sent `op`: one that drives a browser held for a
+/// call from elsewhere goes only to one that says it holds them (`holds`,
+/// asked of no other order), and never with files: no manifest that drives one
+/// takes any ([`IntegrationManifest::check`]), and none is sent all the same.
+pub(crate) fn held_browser_gate(op: &IntegrationOp, holds: impl FnOnce() -> bool, machine: &str) -> Result<(), String> {
+    if !op.needs_remote_browser_feature() {
+        return Ok(());
+    }
+    if op.needs_exec_input_files_feature() {
+        return Err("a call that drives a browser held for another machine or a sandbox takes no `input_files`".into());
+    }
+    if !holds() {
+        return Err(no_held_browser(machine));
+    }
+    Ok(())
+}
+
+/// Why `machine`, which does not say it holds a browser for a call from
+/// elsewhere, is not sent one.
+fn no_held_browser(machine: &str) -> String {
+    format!("{machine} cannot open a browser for another machine or a sandbox: it needs an up to date pill.dev on macOS, or on Linux 6.12 or later with unprivileged user namespaces turned on. Update it, use Web Browser from a thread on {machine} itself, or use a browser in your own sandbox")
+}
 
 /// Whether a run of Agent Browser ended for want of its service or its
 /// browser, by what it said.
@@ -3782,6 +3834,9 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // again), saying why a call from elsewhere ran at read-only.
     stdin_check(&entry, &run, stdin.as_deref()).map_err(|why| proxy_clamp_said(&entry, access.capability_tier, granted, why))?;
     run.proxied = confined;
+    let holds_browsers = way.offers_feature(pill_proto::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE);
+    run.remote_browser = proxied && holds_browsers && drives_held_browser(&entry, profile.as_ref(), &argv);
+    let held_browser = run.remote_browser;
     // The machine itself, paired and not revoked: never left to a runtime
     // scope of `All` to turn a revoked one away.
     // Read again where the run then waits on its files.
@@ -3849,6 +3904,15 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
         oauth_pkce::ensure_fresh(way, &entry, row, &host).await?;
     }
     let files = way.files().ok_or("the hub is still starting: retry")?;
+    // Sent to a machine that says it holds one, and to no other: one from
+    // before would run it where no browser starts. (One that is away is said
+    // to be, below.)
+    if run.needs_remote_browser_feature() && way.outbox.connected(&host) {
+        let nodes = way.places.nodes.get().ok_or("the hub is still starting: retry")?;
+        if !nodes.says(&host, pill_proto::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE) {
+            return Err(no_held_browser(&files.name_of(&host)));
+        }
+    }
     // A cloud browser whose live view the hub wants: its machine looks it
     // up after the run.
     let mut grace = ANSWER_GRACE;
@@ -4069,7 +4133,11 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
                 answer["hint"] = json!(GITHUB_GIT_BLOCKED_HINT);
             }
             if proxied && integration == sessions::AGENT_BROWSER && out.exit_code != Some(0) && browser_not_started(&out.stderr) {
-                answer["hint"] = json!(AGENT_BROWSER_ELSEWHERE_HINT);
+                answer["hint"] = json!(match (holds_browsers, held_browser) {
+                    (false, _) => AGENT_BROWSER_HERE_ALONE_HINT,
+                    (true, true) => AGENT_BROWSER_ELSEWHERE_HINT,
+                    (true, false) => AGENT_BROWSER_CLOUD_ELSEWHERE_HINT,
+                });
             }
             // It worked on none of the thread's files, and kept none it made:
             // said where nothing more to the point is.
@@ -8897,9 +8965,10 @@ pub struct WipeTarget {
     /// The profile's slug, by which its machine knows it.
     pub profile: String,
     pub node: NodeId,
-    id: pill_proto::IntegrationProfileId,
-    /// Where it stood as this was read.
-    at: pill_proto::IntegrationCheckedAt,
+    /// The profile's id, or its connection's for what that ran with none.
+    id: String,
+    /// Where the profile stood as this was read; none for a connection's own.
+    at: Option<pill_proto::IntegrationCheckedAt>,
     /// Whether the owner's assistant may be told of it: read while it is
     /// still there, and never of one kept for sealed work alone.
     alert_assistant: bool,
@@ -8907,21 +8976,66 @@ pub struct WipeTarget {
 
 /// What of the record a removed profile or connection leaves on its
 /// machines (`integration.profile_remove`, `integration.disconnect`), read
-/// before the command is applied.
+/// before the command is applied: each profile's, and, disconnected, what the
+/// connection ran with no profile ([`own_wipe_target`]).
 pub fn wipe_targets(store: &SqliteStore, command: &Command) -> Result<Vec<WipeTarget>, pill_record::StoreError> {
-    let profiles: Vec<IntegrationProfileRow> = match command {
-        Command::IntegrationProfileRemove(remove) => store.find::<IntegrationProfileRow>(remove.profile.as_str())?.into_iter().collect(),
+    let (connection, profiles): (Option<IntegrationConnectionRow>, Vec<IntegrationProfileRow>) = match command {
+        Command::IntegrationProfileRemove(remove) => (None, store.find::<IntegrationProfileRow>(remove.profile.as_str())?.into_iter().collect()),
         Command::IntegrationDisconnect(disconnect) => match store.find::<IntegrationConnectionRow>(disconnect.connection.as_str())? {
-            Some(connection) => store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == connection.integration_id).collect(),
-            None => Vec::new(),
+            Some(connection) => {
+                let profiles = store.all::<IntegrationProfileRow>()?.into_iter().filter(|p| p.integration_id == connection.integration_id).collect();
+                (Some(connection), profiles)
+            }
+            None => return Ok(Vec::new()),
         },
         _ => return Ok(Vec::new()),
     };
     let mut targets = Vec::new();
-    for profile in profiles {
-        targets.extend(wipe_target(store, &profile)?);
+    for profile in &profiles {
+        targets.extend(wipe_target(store, profile)?);
+    }
+    if let Some(own) = connection.and_then(|connection| own_wipe_target(store, &connection, !profiles.is_empty())) {
+        if !targets.iter().any(|target| target.key() == own.key()) {
+            targets.push(own);
+        }
     }
     Ok(targets)
+}
+
+/// What `connection` may have left on its machine under [`DEFAULT_PROFILE`]:
+/// its own use, while it has no profile, a browser still open among it. None:
+/// it names no machine.
+///
+/// One that `has_profiles` is used through them alone: anything there is from
+/// before the first was added. That is wiped all the same, but one that fails
+/// is only logged, or each disconnect with its machine away would tell of a
+/// sign-in there most likely never was.
+fn own_wipe_target(store: &SqliteStore, connection: &IntegrationConnectionRow, has_profiles: bool) -> Option<WipeTarget> {
+    let node = pair_node(Some(connection), None)?;
+    let alert_assistant = !has_profiles
+        && assistant_sees_integration(store, &connection.integration_id).unwrap_or_else(|err| {
+            eprintln!("pill-hub: whether the owner's assistant may be told of {} could not be read, so it is not: {err}", connection.integration_id);
+            false
+        });
+    Some(WipeTarget { integration_id: connection.integration_id.clone(), profile: DEFAULT_PROFILE.into(), node, id: connection.id.to_string(), at: None, alert_assistant })
+}
+
+/// Whether the owner's assistant may be told of an integration used with no
+/// profile, as [`SqliteStore::assistant_sees_integration_profile`] says of a
+/// profile: one of the places given it is one the assistant is told of, or
+/// none is given it. Never of one given to sealed work alone.
+fn assistant_sees_integration(store: &SqliteStore, integration: &str) -> Result<bool, pill_record::StoreError> {
+    let mut places = store.all::<pill_proto::IntegrationAccessPolicy>()?.into_iter().filter(|policy| policy.integration_id == integration).map(|policy| policy.place).peekable();
+    if places.peek().is_none() {
+        return store.assistant_sees_reach(&pill_proto::Reach::nowhere());
+    }
+    for place in places {
+        let projects = place.project().map_or(pill_proto::ProjectReach::None, |project| pill_proto::ProjectReach::Only { projects: vec![project.clone()] });
+        if store.assistant_sees_reach(&pill_proto::Reach { projects, ..pill_proto::Reach::nowhere() })? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The one machine `profile` may have left its secrets and folder on: its
@@ -8935,7 +9049,7 @@ pub fn wipe_target(store: &SqliteStore, profile: &IntegrationProfileRow) -> Resu
         false
     });
     let at = pill_proto::IntegrationCheckedAt::of(connection.as_ref(), profile);
-    Ok(Some(WipeTarget { integration_id: profile.integration_id.clone(), profile: profile.slug.clone(), node, id: profile.id.clone(), at, alert_assistant }))
+    Ok(Some(WipeTarget { integration_id: profile.integration_id.clone(), profile: profile.slug.clone(), node, id: profile.id.to_string(), at: Some(at), alert_assistant }))
 }
 
 /// Whether an order for that slug on that machine may still go there, by the
@@ -8975,7 +9089,7 @@ impl WipeTarget {
         let Some(row) = store.all::<IntegrationProfileRow>()?.into_iter().find(|row| row.integration_id == self.integration_id && row.slug == self.profile) else { return Ok(false) };
         let connection = store.all::<IntegrationConnectionRow>()?.into_iter().find(|c| c.integration_id == row.integration_id);
         let here = pair_node(connection.as_ref(), Some(&row)).as_ref() == Some(&self.node);
-        Ok(here && (row.id != self.id || pill_proto::IntegrationCheckedAt::of(connection.as_ref(), &row) != self.at))
+        Ok(here && (row.id.as_str() != self.id || Some(pill_proto::IntegrationCheckedAt::of(connection.as_ref(), &row)) != self.at))
     }
 }
 
@@ -9060,7 +9174,7 @@ fn wipe_of(way: &WayIn, files: &crate::files::Files, target: WipeTarget) -> Wipe
     Wipe {
         name: way.custom_plugins.for_owner().get(&target.integration_id).map_or_else(|| target.integration_id.clone(), display_name),
         machine: files.node_name(&target.node),
-        alert_id: way.command_id("integration-wipe-failed", target.id.as_str()),
+        alert_id: way.command_id("integration-wipe-failed", &target.id),
         target,
     }
 }
@@ -10826,6 +10940,11 @@ pub(crate) mod tests {
             assert!(input_files_check(&both, &run, &given(&["site"]), None, &pass, false).unwrap_err().contains("`runtime.run_folder`"), "{rule:?}");
             assert_eq!(input_files_check(&both, &run, &[], None, &pass, false), Ok(()));
         }
+        // Nor one that drives a held browser, whatever else its manifest says.
+        let mut browser = cloudflare.clone();
+        browser.manifest.runtime.remote_browser = true;
+        assert!(input_files_check(&browser, &run, &given(&["site"]), None, &pass, false).unwrap_err().contains("`runtime.remote_browser`"));
+        assert_eq!(input_files_check(&browser, &run, &[], None, &pass, false), Ok(()));
     }
 
     /// A folder is named to its caller as the call names it.
@@ -15600,6 +15719,13 @@ pub(crate) mod tests {
 
     /// The same, its profile under `slug`.
     async fn wiped_hub_of(name: &str, slug: &str) -> (PathBuf, crate::Hub, Actor, NodeId, IntegrationProfileRow) {
+        let (dir, hub, actor, node) = connected_hub(name).await;
+        let row = add_slugged(&hub, &actor, "add", slug).await;
+        (dir, hub, actor, node, row)
+    }
+
+    /// The same, with no profile.
+    async fn connected_hub(name: &str) -> (PathBuf, crate::Hub, Actor, NodeId) {
         let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub(name, None).await;
         let pair = Command::NodePair(pill_proto::command::NodePair { id: None, name: "Studio".into(), public_key: format!("sha256:{}", "1a".repeat(32)) });
         let node: NodeId = match hub.record.apply(pill_proto::Envelope::new("pair", actor.clone(), pair)).await.unwrap().output {
@@ -15607,8 +15733,7 @@ pub(crate) mod tests {
             other => panic!("{other:?}"),
         };
         send_wiped(&hub, &actor, "connect", json!({ "name": "integration.connect", "args": { "integration_id": "github", "default_node": node } })).await;
-        let row = add_slugged(&hub, &actor, "add", slug).await;
-        (dir, hub, actor, node, row)
+        (dir, hub, actor, node)
     }
 
     async fn send_wiped(hub: &crate::Hub, actor: &Actor, id: &str, command: Value) -> pill_proto::Output {
@@ -15630,7 +15755,7 @@ pub(crate) mod tests {
         let command: Command = serde_json::from_value(remove.clone()).unwrap();
         let target = hub.record.read(move |store| wipe_targets(store, &command)).await.unwrap().remove(0);
         send_wiped(hub, actor, "remove", remove).await;
-        Wipe { name: "GitHub".into(), machine: "Studio".into(), alert_id: hub.way.command_id("integration-wipe-failed", target.id.as_str()), target }
+        Wipe { name: "GitHub".into(), machine: "Studio".into(), alert_id: hub.way.command_id("integration-wipe-failed", &target.id), target }
     }
 
     /// Its first turn, as a removal takes it.
@@ -15716,7 +15841,7 @@ pub(crate) mod tests {
         let told = told_wiped(&hub).await;
         assert!(told.len() == 1 && told[0].contains(aside), "{told:?}");
         // Nor is it lost where the machine is then away.
-        let wipe = Wipe { alert_id: hub.way.command_id("integration-wipe-failed", wipe.target.id.as_str()), ..wipe };
+        let wipe = Wipe { alert_id: hub.way.command_id("integration-wipe-failed", &wipe.target.id), ..wipe };
         assert_eq!(wipe_answered(&hub, &wipe, vec![wipe_refused(aside), Err("Studio is away".into()), Err("Studio is away".into())]).await, 3);
         let told = told_wiped(&hub).await;
         assert!(told.len() == 2 && told.iter().all(|text| text.contains(aside)), "{told:?}");
@@ -16174,6 +16299,18 @@ pub(crate) mod tests {
         assert!(matches!(applied.output, pill_proto::Output::Done), "{:?}", applied.output);
     }
 
+    /// GitHub's connection's `integration.disconnect`.
+    async fn disconnecting(hub: &crate::Hub) -> Command {
+        let connection = hub.record.read(|store| store.all::<IntegrationConnectionRow>()).await.unwrap().into_iter().find(|c| c.integration_id == "github").unwrap();
+        serde_json::from_value(json!({ "name": "integration.disconnect", "args": { "connection": connection.id } })).unwrap()
+    }
+
+    /// What disconnecting GitHub would leave to wipe.
+    async fn disconnect_targets(hub: &crate::Hub) -> Vec<WipeTarget> {
+        let command = disconnecting(hub).await;
+        hub.record.read(move |store| wipe_targets(store, &command)).await.unwrap()
+    }
+
     fn work_on(node: &NodeId) -> crate::files::ProfileOnNode {
         (node.clone(), "github".into(), "work".into())
     }
@@ -16487,6 +16624,106 @@ pub(crate) mod tests {
         assert!(!wipe.target.alert_assistant);
         assert_eq!(wipe_answered(&hub, &wipe, vec![wipe_refused("busy"), wipe_refused("busy"), wipe_refused("busy")]).await, 3);
         assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A connection used with no profile leaves what it ran under
+    /// [`DEFAULT_PROFILE`] (a browser still open among it): disconnected, that
+    /// is wiped off its machine, once, and connected again finds none of it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connection_with_no_profile_is_wiped_as_it_is_disconnected() {
+        let (dir, hub, actor, node) = connected_hub("wipe-own").await;
+        let machine = Machine::connect(&hub, &node, 1);
+        signs_in_as(&hub, &node, DEFAULT_PROFILE, None, "secret-own").await.unwrap();
+        assert_eq!(runs_as(&hub, &node, DEFAULT_PROFILE, None).await.as_deref(), Ok("secret-own"));
+        let disconnect = pill_proto::Envelope::new("disconnect", actor.clone(), disconnecting(&hub).await);
+        let applied = hub.way.apply(disconnect.clone()).await.unwrap();
+        assert!(matches!(applied.output, pill_proto::Output::Done), "{:?}", applied.output);
+        until_so("the wipe", || machine.kept("github", DEFAULT_PROFILE).is_none()).await;
+        until_so("its end", || !hub.way.files().unwrap().wipes_pending_of(&node, "github")).await;
+        // Said again, it removes nothing more.
+        assert!(hub.way.apply(disconnect).await.unwrap().replayed);
+        send_wiped(&hub, &actor, "connect-again", json!({ "name": "integration.connect", "args": { "integration_id": "github", "default_node": node } })).await;
+        assert_eq!(runs_as(&hub, &node, DEFAULT_PROFILE, None).await.as_deref(), Ok("nothing"));
+        assert_eq!(machine.seen().iter().filter(|seen| seen.starts_with("wipe ")).collect::<Vec<_>>(), ["wipe default: Does"]);
+        assert_eq!(told_wiped(&hub).await, Vec::<String>::new());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Each profile is wiped, and the connection's own use from before them,
+    /// once each: a profile of that slug on that machine is that one, and one
+    /// on another machine is not. A connection that names no machine leaves
+    /// none of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_disconnect_wipes_each_profile_and_the_connections_own_use_once() {
+        let of = |targets: Vec<WipeTarget>| targets.into_iter().map(|t| (t.node, t.profile, t.alert_assistant)).collect::<Vec<_>>();
+        let (dir, hub, _, node, row) = wiped_hub("wipe-each").await;
+        assert_eq!(of(disconnect_targets(&hub).await), [(node.clone(), "work".to_owned(), true), (node.clone(), DEFAULT_PROFILE.to_owned(), false)], "each of its profiles is told of, and what was before them is not");
+        let remove: Command = serde_json::from_value(json!({ "name": "integration.profile_remove", "args": { "profile": row.id } })).unwrap();
+        assert_eq!(of(hub.record.read(move |store| wipe_targets(store, &remove)).await.unwrap()), [(node, "work".to_owned(), true)], "a profile removed is that one alone");
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (dir, hub, actor, node, row) = wiped_hub_of("wipe-same", DEFAULT_PROFILE).await;
+        let targets = disconnect_targets(&hub).await;
+        assert!(targets.len() == 1 && targets[0].id == row.id.as_str() && targets[0].alert_assistant, "{targets:?}");
+        let pair = Command::NodePair(pill_proto::command::NodePair { id: None, name: "Laptop".into(), public_key: format!("sha256:{}", "2b".repeat(32)) });
+        let laptop: NodeId = match hub.record.apply(pill_proto::Envelope::new("pair-laptop", actor.clone(), pair)).await.unwrap().output {
+            pill_proto::Output::Created { row } => row.id.parse().unwrap(),
+            other => panic!("{other:?}"),
+        };
+        send_wiped(&hub, &actor, "move", json!({ "name": "integration.profile_update", "args": { "profile": row.id, "node": laptop } })).await;
+        assert_eq!(of(disconnect_targets(&hub).await), [(laptop, DEFAULT_PROFILE.to_owned(), true), (node, DEFAULT_PROFILE.to_owned(), false)]);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (dir, hub, actor) = crate::remote_mcp_oauth::tests::a_hub("wipe-nowhere", None).await;
+        send_wiped(&hub, &actor, "connect", json!({ "name": "integration.connect", "args": { "integration_id": "github" } })).await;
+        assert!(disconnect_targets(&hub).await.is_empty());
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A connection's own use that its machine would not wipe is told to the
+    /// owner's assistant, but never of one given to sealed work alone.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_connections_own_wipe_refused_is_told_but_never_of_sealed_work() {
+        let (dir, hub, actor, _) = connected_hub("wipe-own-told").await;
+        // Its machine is named as the hub's keys name it.
+        crate::mirror(&hub.record, &hub.keys).await.unwrap();
+        let alerts = || async { disconnect_targets(&hub).await.iter().map(|target| target.alert_assistant).collect::<Vec<_>>() };
+        let made = |output: pill_proto::Output| match output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let gives = |place: Value| json!({ "name": "integration.set_access", "args": { "place": place, "integration_id": "github", "all_profiles": true, "max_capability_tier": "standard" } });
+        assert_eq!(alerts().await, [true], "given to nobody");
+        let client = made(send_wiped(&hub, &actor, "project", json!({ "name": "project.create", "args": { "name": "Client Zephyr" } })).await);
+        send_wiped(&hub, &actor, "access", gives(json!({ "kind": "project", "project": client }))).await;
+        assert_eq!(alerts().await, [true], "given to open work");
+        let sealed = made(send_wiped(&hub, &actor, "compartment", json!({ "name": "compartment.create", "args": { "name": "Clients", "sealed": true } })).await);
+        send_wiped(&hub, &actor, "seal", json!({ "name": "project.set_compartment", "args": { "project": client, "compartment": sealed } })).await;
+        assert_eq!(alerts().await, [false], "given to sealed work alone");
+        let quiet = disconnect_targets(&hub).await.remove(0);
+        send_wiped(&hub, &actor, "access-home", gives(json!({ "kind": "home" }))).await;
+        assert_eq!(alerts().await, [true], "given to open work too");
+        let told = disconnect_targets(&hub).await.remove(0);
+
+        send_wiped(&hub, &actor, "disconnect", serde_json::to_value(disconnecting(&hub).await).unwrap()).await;
+        for (target, said) in [(quiet, 0), (told, 1)] {
+            let wipe = wipe_of(&hub.way, hub.way.files().unwrap(), target);
+            let removal = removal_of(&hub, &wipe).await;
+            wipe_or_tell(hub.way.files().unwrap(), &hub.record, &wipe, removal, &[], |op| async move {
+                assert_eq!(op, IntegrationOp::ProfileWipe { integration_id: "github".into(), profile: DEFAULT_PROFILE.into() });
+                wipe_refused("a browser would not end")
+            })
+            .await;
+            assert_eq!(told_wiped(&hub).await.len(), said);
+        }
+        let told = told_wiped(&hub).await;
+        assert!(told[0].contains("default from Studio") && told[0].contains("a browser would not end"), "{told:?}");
         hub.stop().await;
         let _ = std::fs::remove_dir_all(dir);
     }

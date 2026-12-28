@@ -147,6 +147,26 @@ pub const INTEGRATION_EGRESS_CIDRS_FEATURE: &str = "integration_egress_cidrs";
 /// every connection to them, so the hub says to update it.
 pub const INTEGRATION_EGRESS_PORTS_FEATURE: &str = "integration_egress_ports";
 
+/// The feature that says a node holds a browser for a call from elsewhere
+/// ([`IntegrationRunSpec::remote_browser`], an audited built-in's
+/// `runtime.remote_browser`): Agent Browser's service and its Chrome kept
+/// between calls, with files, sockets and a network of their own that reaches
+/// the public web alone. Said only beside
+/// [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`], by macOS and by a Linux machine
+/// that can make namespaces and holds a sandbox's signals (Landlock's ABI 6,
+/// Linux 6.12) ([`crate::wire::HOST_FEATURES`]); never by Windows, nor by Linux
+/// held by Landlock's TCP rules alone. A node without it would
+/// drop the ask without a word and run the program where no browser starts:
+/// the hub says so, and never sends it the call
+/// ([`IntegrationRunSpec::needs_remote_browser_feature`]).
+pub const INTEGRATION_REMOTE_BROWSER_FEATURE: &str = "integration_remote_browser";
+
+/// The product feature a hub sends such a call under
+/// ([`crate::features::PRODUCT_FEATURES`]): where it is not offered, none is
+/// marked [`IntegrationRunSpec::remote_browser`]. Apart from what a machine can
+/// hold ([`INTEGRATION_REMOTE_BROWSER_FEATURE`]).
+pub const REMOTE_BROWSER_PRODUCT_FEATURE: &str = "integration_remote_browser_calls";
+
 /// The confinement tier a node holds a call from elsewhere's network in,
 /// one of these four, said beside [`INTEGRATION_EGRESS_CONFINEMENT_FEATURE`]
 /// ([`crate::wire::HOST_FEATURES`]): read by the hub alone, to show which
@@ -1791,6 +1811,14 @@ pub struct IntegrationRunSpec {
     /// [`INTEGRATION_ISOLATE_HOME_FEATURE`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolate_home: bool,
+    /// It drives a browser this machine holds for a call from elsewhere
+    /// (`runtime.remote_browser`, an audited built-in's alone): it reaches the
+    /// public web and not [`IntegrationRunSpec::allowed_hosts`]. Said of a
+    /// [`IntegrationRunSpec::proxied`] run alone, and nothing on any other.
+    /// Only to a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`], which holds
+    /// it to the one integration it knows, whatever the hub says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remote_browser: bool,
     /// Those of [`Self::secret_envs`] the node writes to a `0600` file under
     /// the profile's own [`ISOLATED_HOME`] (variable, path from there,
     /// [`home_secret_files_check`]), kept out of the program's environment:
@@ -2433,6 +2461,13 @@ impl IntegrationRunSpec {
     /// every system.
     pub fn needs_isolate_home_feature(&self) -> bool {
         self.isolate_home
+    }
+
+    /// Whether only a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`] may run
+    /// it: a call from elsewhere that drives a browser. This machine's own runs
+    /// open one as they always did, so they need nothing new.
+    pub fn needs_remote_browser_feature(&self) -> bool {
+        self.proxied && self.remote_browser
     }
 
     /// Whether only a node with [`INTEGRATION_RUN_FOLDER_FEATURE`] may run
@@ -3631,6 +3666,12 @@ impl IntegrationOp {
     /// know to move it.
     pub fn needs_isolate_home_feature(&self) -> bool {
         self.run().is_some_and(IntegrationRunSpec::needs_isolate_home_feature)
+    }
+
+    /// Whether only a node with [`INTEGRATION_REMOTE_BROWSER_FEATURE`] may be
+    /// sent it: any run of a call from elsewhere that drives a browser.
+    pub fn needs_remote_browser_feature(&self) -> bool {
+        self.run().is_some_and(IntegrationRunSpec::needs_remote_browser_feature)
     }
 
     /// Whether only a node with [`INTEGRATION_RUN_FOLDER_FEATURE`] may be
@@ -16796,6 +16837,25 @@ mod tests {
             assert!(why.contains(says), "{bad:?}: {why}");
         }
         assert!(run_folder_within_check(&"a".repeat(RUN_FOLDER_WITHIN_MOST + 1)).is_err());
+    }
+
+    /// A call from elsewhere that drives a browser goes only to a node that
+    /// says `integration_remote_browser`; a machine's own run needs nothing
+    /// new. Left out of the wire when off, and off when left out.
+    #[test]
+    fn an_integration_exec_remote_browser_run_needs_its_own_feature() {
+        assert!(crate::wire::HOST_FEATURES.contains(&INTEGRATION_REMOTE_BROWSER_FEATURE) && !crate::wire::WIRE_FEATURES.contains(&INTEGRATION_REMOTE_BROWSER_FEATURE));
+        let plain = IntegrationRunSpec { integration_id: "agent-browser".into(), profile: DEFAULT_PROFILE.into(), program: "agent-browser".into(), proxied: true, ..IntegrationRunSpec::default() };
+        let held = IntegrationRunSpec { remote_browser: true, ..plain.clone() };
+        let own = IntegrationRunSpec { proxied: false, ..held.clone() };
+        assert!(held.needs_remote_browser_feature() && !plain.needs_remote_browser_feature() && !own.needs_remote_browser_feature());
+        let op = |run: &IntegrationRunSpec| IntegrationOp::Exec { run: run.clone(), timeout_ms: 1, max_output_bytes: 1, stdin: None, raw_stdout: false, ephemeral_secrets: Default::default(), input_files: Vec::new(), input_spool: None };
+        assert!(op(&held).needs_remote_browser_feature() && !op(&plain).needs_remote_browser_feature() && !op(&own).needs_remote_browser_feature());
+        assert!(!IntegrationOp::OwnerStepCancel { session_id: "ostep_01".into() }.needs_remote_browser_feature());
+        assert_eq!(serde_json::to_value(&held).unwrap()["remote_browser"], json!(true));
+        let wire = serde_json::to_value(&plain).unwrap();
+        assert!(wire.get("remote_browser").is_none());
+        assert!(!serde_json::from_value::<IntegrationRunSpec>(wire).unwrap().remote_browser);
     }
 
     /// `itm_01MA17E4M7D0DXKKTVH85CTSAS`: a run whose `HOME` is the profile's

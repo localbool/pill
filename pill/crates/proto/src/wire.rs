@@ -726,6 +726,8 @@ pub const OAUTH_CALLBACK_ACK_FEATURE: &str = "oauth_callback_ack";
 /// Windows that tier alone until its administrator setup is made, then
 /// [`crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE`]
 /// with the rest), and
+/// [`crate::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE`] where it can
+/// hold a browser for such a call, and
 /// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_FEATURE`] and
 /// [`crate::integrations_exec::INTEGRATION_OWNER_STEP_TERMINAL_ENTER_FEATURE`]
 /// where it can open a terminal for an owner's sign-in, and
@@ -760,6 +762,7 @@ pub const HOST_FEATURES: &[&str] = &[
     crate::integrations_exec::INTEGRATION_EGRESS_SEATBELT_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_FEATURE,
     crate::integrations_exec::INTEGRATION_EGRESS_APPCONTAINER_PROXIED_FEATURE,
+    crate::integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE,
     crate::vault::VAULT_CARD_FILL_FEATURE,
     crate::vault::VAULT_SYNC_FEATURE,
     crate::vault::VAULT_LOGIN_FILL_FEATURE,

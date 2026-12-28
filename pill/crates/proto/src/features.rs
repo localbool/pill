@@ -323,6 +323,12 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // so the app draws and sends them only where this is said, and agents are
     // offered them only there (`tools::Catalog::without_view_badges`).
     redpill("sidebar_view_badges", "Views: status badges on the sidebar, icons that lead their rows, and brand, picture and SVG icons"),
+    // The hub acts on it by itself, and the app draws nothing of it: unsaid, a
+    // call of Web Browser's from another machine or a sandbox is held as any
+    // other is, where no browser starts. A machine says whether it can hold one
+    // (`integrations_exec::INTEGRATION_REMOTE_BROWSER_FEATURE`) whatever is
+    // said here.
+    redpill("integration_remote_browser_calls", "Web Browser for threads on other machines and in sandboxes, in a browser held on the machine that keeps it"),
     // The hub keeps when each device was last seen, and tells its screens
     // which are connected, whatever is said here. Unsaid, the app reads
     // neither: a hub from before them never takes back a `connected` an app
@@ -719,6 +725,19 @@ mod tests {
         assert!(!cards(Stable, None));
         assert!(cards(Stable, Some("pill_link_cards")));
         assert!(!cards(Redpill, Some("-pill_link_cards")));
+    }
+
+    /// Being lived with on Redpill: a public build opens no browser for
+    /// another machine or a sandbox unless it is told to.
+    #[test]
+    fn a_browser_for_other_machines_is_a_redpill_hubs_alone() {
+        let id = crate::integrations_exec::REMOTE_BROWSER_PRODUCT_FEATURE;
+        assert_eq!(PRODUCT_FEATURES.iter().find(|feature| feature.id == id).map(|feature| feature.stage), Some(FeatureStage::Redpill));
+        let says = |version: &str, told: Option<&str>| resolve_features(ReleaseChannel::for_hub(version, false), told).tokens.contains(&format!("{FEATURE_PREFIX}{id}"));
+        assert!(says("1.0.2-redpill.1", None) && !says("1.0.2-redpill.1", Some("-integration_remote_browser_calls")));
+        for public in ["0.1.1", "1.0.0", "1.0.2", "0.1.0-0123456789ab"] {
+            assert!(!says(public, None) && says(public, Some(id)), "{public}");
+        }
     }
 
     /// Being lived with: a Redpill hub says it, a Stable one only when told.

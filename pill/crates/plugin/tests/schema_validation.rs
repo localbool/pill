@@ -1505,6 +1505,22 @@ fn a_run_folder_is_an_audited_built_in_clis_word() {
     cases.refused("a run_folder of its own making", pandoc(), |m| m["runtime"]["run_folder"] = json!("/tmp"), "/runtime/run_folder", "enum");
 }
 
+/// `runtime.remote_browser` is an audited built-in CLI's switch, never a
+/// custom plugin's, an MCP server's or a remote one's.
+#[test]
+fn a_remote_browser_is_an_audited_built_in_clis_switch() {
+    let schema = schema();
+    let cases = Cases { validator: Validator::new(&schema) };
+    let browser = || read_json(&pill_dir().join("plugins/integrations/agent-browser/pill-plugin.json"));
+    cases.valid("the one Pill ships", browser(), |m| assert_eq!(m["runtime"]["remote_browser"], json!(true)));
+    cases.valid("left out", browser(), |m| drop(m["runtime"].as_object_mut().unwrap().remove("remote_browser")));
+    cases.refused("a word", browser(), |m| m["runtime"]["remote_browser"] = json!("yes"), "/runtime/remote_browser", "type");
+    cases.refused("a custom plugin", template(), |m| m["runtime"]["remote_browser"] = json!(true), "/runtime/remote_browser", "false");
+    cases.refused("a remote MCP", remote(), |m| m["runtime"]["remote_browser"] = json!(true), "/runtime/remote_browser", "false");
+    cases.refused("given files", browser(), |m| m["runtime"]["allow_input_files"] = json!(true), "/runtime/remote_browser", "const");
+    cases.valid("given none", browser(), |m| m["runtime"]["allow_input_files"] = json!(false));
+}
+
 /// A run given files starts where they are put: `runtime.run_folder` is
 /// never beside `runtime.allow_input_files: true`, which the schema and
 /// `IntegrationManifest::check` refuse alike.

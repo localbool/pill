@@ -1744,6 +1744,14 @@ pub struct IntegrationRuntime {
     /// its own, removed as it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_folder: Option<RunFolderRule>,
+    /// A call from another machine or a sandbox drives a browser on the
+    /// hosting node, in a sandbox made for one: it reaches the whole public
+    /// web and keeps its service between calls, where every other such call
+    /// reaches the hosts its manifest names and ends with its program. For a
+    /// `cli` alone, an audited built-in Pill ships
+    /// ([`REMOTE_BROWSER_BUILT_IN_ONLY`]); a node holds the ones it knows.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub remote_browser: bool,
     /// A call may give its run files (`integration_exec`'s `input_files`),
     /// put in the folder it starts in: for a `cli` alone, offering a level
     /// above `read_only` when it names its levels (none is given any at
@@ -1752,7 +1760,8 @@ pub struct IntegrationRuntime {
     /// run starts where its files are put. Only for a CLI whose work is
     /// files (a build deployed), once what it reads from its working folder
     /// by itself was looked at: a configuration it runs, or an argument it
-    /// expands (`@file`), undoes what the lists above block. See
+    /// expands (`@file`), undoes what the lists above block. Never with
+    /// [`Self::remote_browser`]. See
     /// [`Self::allow_input_files`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allow_input_files: Option<bool>,
@@ -4432,6 +4441,10 @@ pub struct AgentManagedNodeHint {
 /// Why a manifest that is no audited built-in may not name where it starts.
 pub const RUN_FOLDER_BUILT_IN_ONLY: &str = "runtime.run_folder is only for audited built-in packages Pill ships: a custom manifest's program starts in an empty folder, and is given full paths";
 
+/// Why a manifest that is no audited built-in may not say
+/// `runtime.remote_browser`.
+pub const REMOTE_BROWSER_BUILT_IN_ONLY: &str = "runtime.remote_browser is only for audited built-in packages Pill ships: a custom manifest's program, called from another machine or a sandbox, reaches only the hosts it names";
+
 /// Why a manifest that is no audited built-in may not name address ranges.
 pub const NETWORK_CIDRS_BUILT_IN_ONLY: &str = "permissions.network_cidrs is only for audited built-in packages Pill ships: a custom manifest names its hosts in permissions.network";
 
@@ -6029,6 +6042,9 @@ impl IntegrationManifest {
         if self.runtime.run_folder.is_some() && !(allow_built_in && self.built_in && self.tier != IntegrationTier::Custom) {
             wrong.push(RUN_FOLDER_BUILT_IN_ONLY.into());
         }
+        if self.runtime.remote_browser {
+            self.check_remote_browser(allow_built_in, &mut wrong);
+        }
         check_cidrs(&self.permissions.network_cidrs, &mut wrong);
         unique("permissions.os_permissions", &self.permissions.os_permissions, &mut wrong);
         check_public_webhook(self.permissions.public_webhook, &mut wrong);
@@ -6215,6 +6231,7 @@ impl IntegrationManifest {
                     ("block_coder_paths", runtime.block_coder_paths.is_some()),
                     ("output_redaction", runtime.output_redaction.is_some()),
                     ("run_folder", runtime.run_folder.is_some()),
+                    ("remote_browser", runtime.remote_browser),
                 ] {
                     if present {
                         wrong.push(format!("runtime.{field} is for a local program: a remote_mcp integration runs none"));
@@ -6683,6 +6700,45 @@ impl IntegrationManifest {
         }
         if profiles.isolate_home {
             self.check_isolate_home(profiles, wrong);
+        }
+    }
+
+    /// `runtime.remote_browser`: an audited built-in `cli`'s alone, and beside
+    /// nothing its sandbox would have to be opened further for. It runs no
+    /// trigger (none of its calls is a watcher's), shares no folder with the
+    /// machine's own profiles, needs nothing of the person's Keychain or of
+    /// macOS's permissions, starts in no thread's folder, is given none of a
+    /// call's files, and reaches no range of addresses: only names of the
+    /// public web.
+    fn check_remote_browser(&self, allow_built_in: bool, wrong: &mut Vec<String>) {
+        let here = "runtime.remote_browser";
+        if !(allow_built_in && self.built_in && self.tier != IntegrationTier::Custom) {
+            wrong.push(REMOTE_BROWSER_BUILT_IN_ONLY.into());
+        }
+        if self.runtime.mode != RuntimeMode::Cli {
+            wrong.push(format!("{here} is for runtime.mode cli alone: an MCP server drives no browser held for a call"));
+        }
+        if self.triggers_policy != Some(TriggersPolicy::NoTriggers) {
+            wrong.push(format!("{here} and triggers_policy: a trigger never drives a browser held for a call from elsewhere"));
+        }
+        let profiles = self.profile_spec();
+        if profiles.config_dir_scope == ConfigDirScope::PerMachine {
+            wrong.push(format!("{here} and profiles.config_dir_scope per_machine: a held browser shares no folder with the machine's own"));
+        }
+        if profiles.isolation == ProfileIsolationStrategy::KeychainNamespace {
+            wrong.push(format!("{here} and profiles.isolation keychain_namespace: a held browser never reads the Keychain"));
+        }
+        if !self.permissions.os_permissions.is_empty() || self.auth.ways().iter().any(|way| !way.os_permissions.is_empty()) {
+            wrong.push(format!("{here} and os_permissions: a held browser is given none of what macOS permits"));
+        }
+        if self.runtime.run_folder.is_some() {
+            wrong.push(format!("{here} and runtime.run_folder: a held browser starts in no thread's folder"));
+        }
+        if self.runtime.allow_input_files() {
+            wrong.push(format!("{here} and runtime.allow_input_files: a call that drives a held browser is given no files"));
+        }
+        if !self.permissions.network_cidrs.is_empty() {
+            wrong.push(format!("{here} and permissions.network_cidrs: a held browser reaches names of the public web, never an address"));
         }
     }
 

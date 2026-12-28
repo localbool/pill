@@ -548,7 +548,7 @@ keeps the defaults.
   calls the hosted server itself and never runs a program for it. So it has
   no `command`, `args`, `env_overrides`, `blocked_subcommands`,
   `blocked_flags`, `blocked_arg_prefixes`, `blocked_arg_substrings`, `blocked_flag_value_suffixes`, `block_dotted_flags`, `normalize_blocked_flags`, `block_bare_env_vars`, `block_coder_paths`, `non_path_flags`, `non_path_positionals`, `requires_socket_gate`,
-  `output_redaction`, `allow_read_only_stdin`, `run_folder`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
+  `output_redaction`, `allow_read_only_stdin`, `run_folder`, `remote_browser`, `allow_input_files`, `blocked_input_files`, program `install` or `triggers`, and it signs in with `remote_mcp_oauth`,
   with an API key (`api_key_guided`, sent as `auth.remote_mcp_api_key`
   says) or not at all (`none`). Its `remote_mcp_url` may name a `select`
   field of the way in, whole or by a `vars` part, for a vendor that runs
@@ -642,6 +642,21 @@ keeps the defaults.
   that says `integration_run_folder`; to an older one the run is sent
   without a folder, and a call that names one is told to update it. Never
   with `allow_input_files`.
+- `remote_browser` (a `cli` only, and only an audited built-in Pill ships):
+  a call from another machine or a sandbox drives a browser held on the
+  hosting node, in a sandbox made for one. Every other such call opens no
+  socket of its own, runs no program but its own and ends with it; a browser
+  needs each of those, so this one is kept between calls, ends when it is
+  closed or left alone, and is held to its own files, its own sockets and the
+  public web: 80 and 443, by name, never a private, loopback, link-local or
+  tailnet address, nor one of the machine's own networks, whatever
+  `permissions.network` names. Never beside triggers, `config_dir_scope`
+  `per_machine`, `isolation` `keychain_namespace`, `os_permissions`,
+  `run_folder`, `allow_input_files` or `network_cidrs`: a call that drives a
+  held browser is given no files. It needs a node that says
+  `integration_remote_browser` (macOS, or Linux 6.12 or later with
+  unprivileged user namespaces), which holds only the integrations it knows; the hub sends such
+  a call to no other. It says nothing of the machine's own runs.
 - `allow_input_files` (a `cli` only): a call may give its run files
   (`integration_exec`'s `input_files`), put in the folder it starts in.
   Left out (`false`), a call given any is refused on the hub before one is
@@ -662,6 +677,7 @@ keeps the defaults.
   since both are given for its words. Never with `run_folder`: a run given
   files starts in the folder they are put in, so a call that names a
   `folder` too is refused, and the hosting node refuses a run sent both.
+  Never with `remote_browser`, which the hub and the hosting node hold too.
   Never on a `stdio_mcp` or `remote_mcp`.
 - `blocked_input_files` (with `allow_input_files: true`): files no call may
   give its run, at most 64, any letters' case and never a wildcard. A bare
