@@ -158,5 +158,9 @@ class MainActivity : BridgeActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         applyOrientationLock()
+        // Capacitor's SystemBars dresses the bars and the window by the phone's own scheme on each change (a rotation, the
+        // phone going Light at sunrise), in a task it posts on this view during the call above: this one, posted after it,
+        // puts back the page's theme, which the page gives again only when it changes.
+        window.decorView.post { paintChrome(this, getBridge()?.webView, savedAppearanceIsLight()) }
     }
 }

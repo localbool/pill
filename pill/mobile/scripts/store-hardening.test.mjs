@@ -4,7 +4,8 @@
 //     message handler before the page loads, and the guard asks `BridgeFrameGuard.allows` (main frame, app origin)
 //     before passing anything on. The installed `@capacitor/ios` must still register that handler once, under
 //     "bridge", on the delegation handler's content controller, and expose the handler publicly: if a later Capacitor
-//     registers it anywhere else, the guard would no longer stand in front of it, and this test fails.
+//     registers it anywhere else, the guard would no longer stand in front of it, and this test fails. Capacitor's own
+//     check behind it (9.2.0, GHSA-7h4g-wwcm-g79w) must be there too, and its replies must quote what the page sent.
 //   - iOS permissions (A11, B2): no speech recognition, local networking only (never arbitrary loads), and the usage
 //     strings App Review reads.
 //   - iOS share extension and store declarations (A3, A4, A5): no responder-chain `openURL:`, a saved-or-not card, Safari
@@ -43,6 +44,7 @@ const STAMP = '{"commit":null,"dirty":null,"app_version":"1.0.1-redpill.4+012345
 /** A release channel's root, as a play build's code holds it. */
 const otaRoot = (channel) => readFileSync(OTA_ROOTS[channel], "utf8");
 const CAPACITOR_IOS = join(MOBILE, "node_modules/@capacitor/ios");
+const CAPACITOR_ANDROID = join(MOBILE, "node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor");
 
 /** The `{ … }` body after the first match of `decl` in blanked code (from just after `{` to its `}`), or null. */
 export function bodyAfter(code, decl) {
@@ -222,6 +224,60 @@ test("@capacitor/ios still registers its one bridge handler where the guard repl
   assert.deepEqual(capacitorHandlerProblems(capacitorSources()), []);
 });
 
+/** What is wrong with Capacitor's own fix for GHSA-7h4g-wwcm-g79w: empty when its handler drops a message from any frame but
+ *  a trusted main one before it reads it, and no reply puts what the page sent between quotes of its own. */
+export function capacitorBridgeFixProblems(files) {
+  const problems = [];
+  const source = (name) => files.find((f) => f.name === name)?.src ?? "";
+  const receive = bodyAfter(swiftCode(source("WebViewDelegationHandler.swift")), /\bfunc\s+userContentController\s*\([^)]*didReceive\b[^)]*\)/);
+  const check = receive?.search(/\bguard\s+message\s*\.\s*frameInfo\s*\.\s*isMainFrame\s*,\s*isTrusted\s*\(\s*message\s*\.\s*frameInfo\s*\.\s*securityOrigin\s*\)\s*else\s*\{[^}]*\breturn\b/) ?? -1;
+  const body = receive?.search(/\bmessage\s*\.\s*body\b/) ?? -1;
+  if (check === -1) problems.push("Capacitor's handler does not check the frame and its origin");
+  else if (body !== -1 && body < check) problems.push("Capacitor's handler reads the message before it checks the frame");
+  const replies = source("CapacitorBridge.swift").match(/\b(?:callbackId|pluginId|methodName): [^\n,]+/g) ?? [];
+  const sent = replies.filter((r) => /\\\(/.test(r));
+  if (sent.length < 6) problems.push(`expected the two replies' six fields, found ${sent.length}`);
+  for (const r of sent) if (!/: \\\(Self\.jsStringLiteral\(/.test(r)) problems.push(`a reply quotes a value itself: ${r}`);
+  return problems;
+}
+
+test("@capacitor/ios holds the fix for GHSA-7h4g-wwcm-g79w behind Pill's own guard", () => {
+  assert.deepEqual(capacitorBridgeFixProblems(capacitorSources()), []);
+  // As 9.1.1 had it: no check, and the values between quotes.
+  const old = [
+    { name: "WebViewDelegationHandler.swift", src: "func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {\n    let body = message.body\n}" },
+    { name: "CapacitorBridge.swift", src: "callbackId: '\\(r.callbackID)',\npluginId: '\\(r.pluginID)',\nmethodName: '\\(r.methodName)',\n".repeat(2) },
+  ];
+  const problems = capacitorBridgeFixProblems(old);
+  assert.match(problems[0], /does not check the frame/);
+  assert.equal(problems.length, 7, problems.join("\n"));
+});
+
+test("Capacitor's fold polyfill stays off in both apps", () => {
+  // On (its default), it adds a JavaScript interface to every frame on Android and a script to every frame on iOS.
+  const off = (config) => JSON.parse(config).displayFeatures?.polyfill === false;
+  assert.match(read("capacitor.config.ts").replace(/^\s*\/\/.*$/gm, ""), /^ {2}displayFeatures: \{ polyfill: false \},$/m);
+  for (const path of ["ios/App/App/capacitor.config.json", "android/app/src/main/assets/capacitor.config.json"]) {
+    if (existsSync(join(MOBILE, path))) assert.ok(off(read(path)), path);
+  }
+  // Each still reads that key, and makes the polyfill only when it is on.
+  const ios = (name) => capacitorSources().find((f) => f.name === name)?.src ?? "";
+  assert.match(ios("CAPInstanceDescriptor.swift"), /config\[keyPath: "displayFeatures\.polyfill"\] as\? Bool/);
+  assert.match(ios("CapacitorBridge.swift"), /if configuration\.displayFeaturesPolyfillEnabled, /);
+  assert.match(readFileSync(join(CAPACITOR_ANDROID, "CapConfig.java"), "utf8"), /getBoolean\(configJSON, "displayFeatures\.polyfill", /);
+  assert.match(readFileSync(join(CAPACITOR_ANDROID, "Bridge.java"), "utf8"), /if \(config\.isDisplayFeaturesPolyfillEnabled\(\)\) \{\s*installDisplayFeatures\(/);
+});
+
+test("Android puts the page's theme back on the bars after Capacitor's SystemBars dresses them on a configuration change", () => {
+  const changed = bodyAfter(swiftCode(read("android/app/src/main/java/dev/pill/app/MainActivity.kt")), /\boverride\s+fun\s+onConfigurationChanged\s*\([^)]*\)/);
+  const sup = changed.search(/\bsuper\s*\.\s*onConfigurationChanged\s*\(/);
+  const paint = changed.search(/\bwindow\s*\.\s*decorView\s*\.\s*post\s*\{\s*paintChrome\s*\(\s*this\s*,[^\n]*\bsavedAppearanceIsLight\s*\(\s*\)\s*\)\s*\}/);
+  assert.ok(sup !== -1 && paint > sup, "posted on the decor view, after super");
+  // SystemBars posts on that same view, inside super: tasks on one view run in the order they were posted.
+  const bars = readFileSync(join(CAPACITOR_ANDROID, "plugin/SystemBars.java"), "utf8");
+  assert.match(bars, /void handleOnConfigurationChanged\(Configuration newConfig\) \{\s*super\.handleOnConfigurationChanged\(newConfig\);\s*getActivity\(\)\s*\.getWindow\(\)\s*\.getDecorView\(\)\s*\.post\(\(\) -> \{\s*setStyle\(/);
+});
+
 test("iOS asks for no speech recognition and dictates through the microphone only", () => {
   const plist = read("ios/App/App/Info.plist");
   assert.equal(plistValue(plist, "NSSpeechRecognitionUsageDescription"), undefined);
@@ -391,7 +447,7 @@ test("Android takes shares in its own sheet, reads only content another app gran
 });
 
 test("Android keeps Capacitor's main-frame, origin-checked bridge (no legacy JavaScript interface)", () => {
-  // Capacitor Android 9.1.1 gates androidBridge on isMainFrame and the allowed origins through addWebMessageListener;
+  // Capacitor Android 9.2.1 gates androidBridge on isMainFrame and the allowed origins through addWebMessageListener;
   // useLegacyBridge falls back to addJavascriptInterface, which every frame (a sandboxed HtmlView too) can call.
   const config = read("capacitor.config.ts")
     .split("\n")

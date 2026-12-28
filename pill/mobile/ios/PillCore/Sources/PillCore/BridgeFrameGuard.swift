@@ -1,8 +1,9 @@
 // Which script messages may reach the Capacitor bridge, kept free of WebKit so it is tested on any platform.
 //
 // WebKit exposes every `window.webkit.messageHandlers.*` handler to every frame of the page, iframes included, and
-// Capacitor's own handler (`WebViewDelegationHandler`, registered as "bridge") checks neither the frame nor its origin.
-// Pill renders untrusted HTML in sandboxed iframes (`HtmlView`), so without this check such a frame could post a call
+// before 9.2.0 Capacitor's own handler (`WebViewDelegationHandler`, registered as "bridge") checked neither the frame nor
+// its origin (GHSA-7h4g-wwcm-g79w). It does now, and this check stays in front of it, whatever Capacitor is pinned.
+// Pill renders untrusted HTML in sandboxed iframes (`HtmlView`): with neither check such a frame could post a call
 // to `PillNative` (the vault, push registration, lock-screen answers) straight past the page. The app
 // (`MainViewController`) puts a guard in front of Capacitor's handler that asks this predicate first.
 
