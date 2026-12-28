@@ -17,8 +17,9 @@
 //! hub that exits in the gateway's stage is rolled back, its gateway
 //! stopped; a reload or a restart of the watchdog once the new gateway is
 //! started keeps checking it rather than pass it unseen. A hub whose
-//! `/healthz` fails for a moment in the gateway's stage is not rolled back;
-//! one whose goes on failing is.
+//! `/healthz` fails for a moment, in the gateway's stage or at the end of its
+//! own, is not rolled back; one whose goes on failing is, and one that exits
+//! while it fails is at once.
 
 // A stand-in hub handed the clients' socket and status pipe as descriptors
 // (`PILL_HUB_CLIENTS_FD`, `PILL_HUB_STATUS_FD`) and run as a script: Unix's.
@@ -106,6 +107,9 @@ def gateway():
     return FINAL[GW]
 last = 0
 said_draining = False
+# How often `/healthz` failed at the end of the hub's own probation, the
+# only time it is asked before the gateway's stage.
+failed = 0
 while True:
     g = gateway()
     if reload[0] and drain_at[0] is None:
@@ -116,6 +120,8 @@ while True:
         if time.time() - drain_at[0] > 1.0:
             sys.exit(75)
     if MODE == "crash" and time.time() - started > 0.3:
+        sys.exit(3)
+    if MODE == "hub_exits" and failed:
         sys.exit(3)
     if MODE == "exit_gateway" and g == "starting":
         sys.exit(3)
@@ -148,9 +154,12 @@ while True:
             if g is not None:
                 said["gateway_upgrade"] = g
             status = "200 OK"
-            # The runner stalled in the gateway's stage: for a moment, or
-            # for good.
-            if go[0] is not None and (MODE == "stalled" or MODE == "grazed" and time.time() - go[0] < 1.0):
+            # The runner stalled at the end of the hub's own stage, for two
+            # answers or for good, or in the gateway's: for a moment, or for
+            # good.
+            own = MODE in ("hub_stalled", "hub_exits") or MODE == "hub_grazed" and failed < 2
+            if own or go[0] is not None and (MODE == "stalled" or MODE == "grazed" and time.time() - go[0] < 1.0):
+                failed += 1
                 said.update(ok=False, runner="stalled", runner_lag_ms=60186); status = "503 Service Unavailable"
                 open(os.path.join(data, "said-503"), "a").write("x")
             body = json.dumps(said)
@@ -443,6 +452,50 @@ fn a_hub_whose_healthz_keeps_failing_in_the_gateways_stage_is_rolled_back() {
     let detail = pill_watchdog::rollback_detail(&lane.last(Duration::ZERO)).unwrap_or_default();
     assert!(detail.starts_with("/healthz said status 503, phase healthy, gateway_upgrade draining, runner stalled, runner_lag_ms 60186 for "), "{detail}");
     assert_eq!(lane.read("gateway-stopped"), "0.1.0\n");
+}
+
+/// (b''') `/healthz` fails twice at the end of the hub's own probation, then
+/// answers: no rollback. The update goes on to the gateway's stage, or is
+/// through with no gateway to replace.
+#[test]
+fn a_hub_whose_healthz_fails_for_a_moment_at_the_end_of_its_probation_is_not_rolled_back() {
+    for (gw, stages) in [("slow", &["hub", "gateway", "None"][..]), ("absent", &[])] {
+        // The grace is as long as the probation: ample for two answers.
+        let lane = Lane::start(&format!("hub-grazed-{gw}"), "hub_grazed", gw, 0.3, &[("PILL_WATCHDOG_PROBATION_MS", "4000")]);
+        lane.ask_swap();
+        let last = lane.last(Duration::from_secs(30));
+        assert_eq!(last["result"], "done", "{gw}: {last}\n{}", lane.log());
+        assert_eq!(lane.read("said-503"), "xx", "{gw}\n{}", lane.log());
+        lane.until("the stand-in to see the probation over", Duration::from_secs(5), || lane.stages_seen() == stages);
+        assert_eq!(lane.read("gateway-stopped"), "", "{gw}");
+        lane.wait_for("the new hub", Duration::from_secs(5), |body| body == "hub 0.2.0");
+    }
+}
+
+/// (b''') One whose `/healthz` goes on failing there is rolled back, asked
+/// more than once, its gateway never touched, and `last.json` says what it
+/// said in words an older hub can show.
+#[test]
+fn a_hub_whose_healthz_keeps_failing_at_the_end_of_its_probation_is_rolled_back() {
+    let lane = Lane::start("hub-stalled", "hub_stalled", "slow", 0.3, &[("PILL_WATCHDOG_PROBATION_MS", "1500")]);
+    lane.ask_swap();
+    lane.rolled_back("/healthz said {");
+    let detail = pill_watchdog::rollback_detail(&lane.last(Duration::ZERO));
+    assert_eq!(detail.as_deref(), Some("/healthz said status 503, phase healthy, gateway_upgrade waiting, runner stalled, runner_lag_ms 60186"));
+    assert!(lane.read("said-503").len() > 1, "asked once only\n{}", lane.log());
+    assert_eq!(lane.stages_seen(), ["hub"], "{}", lane.log());
+    assert_eq!((lane.read("gateway-recycled"), lane.read("gateway-stopped")), (String::new(), String::new()));
+}
+
+/// (b''') One that exits while its `/healthz` fails there is rolled back for
+/// that, without the rest of the grace.
+#[test]
+fn a_hub_that_exits_while_its_healthz_fails_is_rolled_back_at_once() {
+    let lane = Lane::start("hub-exits", "hub_exits", "slow", 0.3, &[("PILL_WATCHDOG_PROBATION_MS", "4000")]);
+    lane.ask_swap();
+    lane.rolled_back("it exited (3) before it was healthy");
+    assert_eq!(lane.read("said-503"), "x", "{}", lane.log());
+    assert_eq!(lane.read("gateway-stopped"), "");
 }
 
 /// (c) A hub that fails its own probation never moves it on: its gateway is

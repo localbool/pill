@@ -444,15 +444,17 @@ pub const DEFAULT_GATEWAY_START_MS: u64 = 60_000;
 /// the gateway's stage is through: one that says hello and then falls over
 /// at once (on its first request, say) is caught here.
 pub const DEFAULT_GATEWAY_SETTLE_MS: u64 = 3_000;
-/// How often the gateway's stage asks `/healthz`.
+/// How often the gateway's stage asks `/healthz`, and the end of the hub's
+/// own while it fails.
 const GATEWAY_POLL: Duration = Duration::from_millis(250);
-/// `/healthz` not answering this many times in a row during the gateway's
-/// stage fails it: one a busy box drops is not.
+/// `/healthz` not answering this many times in a row fails either stage of a
+/// probation: one a busy box drops is not.
 const GATEWAY_UNANSWERED: u32 = 3;
 /// How long `/healthz` may fail (not 200, or not `ok`) without a break
 /// during the gateway's stage before it fails the stage. A hub whose runner
 /// is just past its stall limit says 503 for a poll or two and moves again:
-/// a rollback for that costs the restore of every database.
+/// a rollback for that costs the restore of every database. The end of the
+/// hub's own stage waits as long, or its probation if shorter ([`HubProbe`]).
 pub const GATEWAY_UNHEALTHY_GRACE: Duration = Duration::from_secs(10);
 
 /// The programs a swap puts in the install folder. Anything else in a
@@ -1001,6 +1003,49 @@ impl GatewayUpgrade {
 /// trouble.
 fn degraded_said() -> String {
     "gateway_upgrade degraded: the new pill-gateway did not come up (it never said hello on the hub's link, or kept exiting)".into()
+}
+
+/// The end of the hub's own stage of a probation: `/healthz` asked once the
+/// hub has been healthy for all of it ([`through_probation`]), and again
+/// while it fails. The first healthy answer ends it. Judged by the
+/// [`Instant`]s it is given, as [`GatewayProbe`].
+pub struct HubProbe {
+    /// How long `/healthz` may fail: [`GATEWAY_UNHEALTHY_GRACE`], never
+    /// longer than the probation itself.
+    grace: Duration,
+    /// Since when it has failed, or not answered.
+    failing_since: Option<Instant>,
+    unanswered: u32,
+    next: Instant,
+}
+
+impl HubProbe {
+    /// Begun at `now`, for a hub through its whole `probation`.
+    pub fn new_at(probation: Duration, now: Instant) -> HubProbe {
+        HubProbe { grace: GATEWAY_UNHEALTHY_GRACE.min(probation), failing_since: None, unanswered: 0, next: now }
+    }
+
+    /// Takes what `/healthz` said (none: it did not answer) at `now`:
+    /// `Some(Ok)` with where the gateway's replacement is once the hub is
+    /// healthy, or at once when that is `degraded`, healthy or not;
+    /// `Some(Err)` with what it said once it has failed for the whole grace,
+    /// or not answered [`GATEWAY_UNANSWERED`] times in a row; None while it
+    /// is asked again. What failed is said with no more words than before
+    /// there was a grace: the hub that reads it ([`rollback_detail`]) is the
+    /// older one put back.
+    pub fn hear(&mut self, health: Option<&Value>, now: Instant) -> Option<Result<GatewayUpgrade, String>> {
+        if let Some(h) = health {
+            self.unanswered = 0;
+            let gateway = GatewayUpgrade::of(h);
+            if h["status"] == 200 && h["ok"] == true || gateway == GatewayUpgrade::Degraded {
+                return Some(Ok(gateway));
+            }
+        } else {
+            self.unanswered += 1;
+        }
+        let failing = now.saturating_duration_since(*self.failing_since.get_or_insert(now));
+        (failing >= self.grace || self.unanswered >= GATEWAY_UNANSWERED).then(|| Err(health.map_or_else(|| "nothing".into(), Value::to_string)))
+    }
 }
 
 /// The waits of the gateway's stage ([`Options`]).
@@ -3132,7 +3177,8 @@ impl Watchdog {
 
     /// Runs the hub until it ends. `on_passed` is called once, when the
     /// hub is healthy; on probation, only once it has been healthy for the
-    /// probation and `/healthz` agrees. With no `pending.json` to move on,
+    /// probation and `/healthz` agrees, asked again for a while if it does
+    /// not ([`HubProbe`]). With no `pending.json` to move on,
     /// a gateway the hub is still to replace is not waited for.
     pub fn run_once(&self, probation: bool, mut on_passed: impl FnMut()) -> Ended {
         self.run_once_for(probation, &program_id(&self.hub_program()), || false, |_| on_passed())
@@ -3186,6 +3232,9 @@ impl Watchdog {
             }
         });
         let mut passed = false;
+        // The end of the hub's own stage of the probation, once it has been
+        // healthy for all of it.
+        let mut hub: Option<HubProbe> = None;
         // The gateway's stage of the probation, once the hub is through its
         // own.
         let mut gate: Option<GatewayProbe> = None;
@@ -3296,44 +3345,64 @@ impl Watchdog {
                             }
                         }
                     }
-                } else if now.healthy_since.is_some() {
-                    if !probation {
+                } else if !probation {
+                    if now.healthy_since.is_some() {
                         passed = true;
                         on_passed(same);
-                    } else if through_probation(&now, Instant::now(), self.options.probation) {
-                        match healthz(&self.address()) {
-                            Some(h) if h["status"] == 200 && h["ok"] == true => match GatewayUpgrade::of(&h) {
-                                GatewayUpgrade::Settled => {
+                    }
+                } else if !through_probation(&now, Instant::now(), self.options.probation) {
+                    // Not healthy for all of it, or not any more: what
+                    // `/healthz` said before counts for nothing.
+                    hub = None;
+                } else {
+                    let probe = hub.get_or_insert_with(|| HubProbe::new_at(self.options.probation, Instant::now()));
+                    // A hub told to stop is not judged, as in the gateway's
+                    // stage.
+                    if !stopping() && Instant::now() >= probe.next {
+                        let said = healthz(&self.address());
+                        let heard = Instant::now();
+                        probe.next = heard + GATEWAY_POLL;
+                        let first = probe.failing_since.is_none();
+                        match probe.hear(said.as_ref(), heard) {
+                            None => {
+                                if first {
+                                    eprintln!("pill-watchdog: the hub is healthy on its pipe, but not on /healthz at the end of its probation; asking again for up to {} ms", probe.grace.as_millis());
+                                }
+                            }
+                            Some(Ok(GatewayUpgrade::Settled)) => {
+                                passed = true;
+                                on_passed(same);
+                            }
+                            Some(Ok(GatewayUpgrade::Degraded)) => {
+                                // A replacement started before the hub was
+                                // through (no `pending.json` stage held it)
+                                // and is in trouble.
+                                self.gateway_replaced.store(true, Ordering::SeqCst);
+                                let _ = child.kill();
+                                let _ = child.wait();
+                                break Ended::Unhealthy { said: degraded_said() };
+                            }
+                            Some(Ok(waiting)) => {
+                                if to_gateway() {
+                                    eprintln!("pill-watchdog: the hub is through its probation; its gateway is {}, and is replaced on probation now", waiting.word());
+                                    if waiting == GatewayUpgrade::Starting {
+                                        self.gateway_replaced.store(true, Ordering::SeqCst);
+                                    }
+                                    gate = Some(GatewayProbe::new(waiting));
+                                } else {
+                                    eprintln!("pill-watchdog: the hub is through its probation; its gateway ({}) is replaced with no probation of its own", waiting.word());
                                     passed = true;
                                     on_passed(same);
                                 }
-                                GatewayUpgrade::Degraded => {
-                                    // A replacement started before the hub
-                                    // was through (no `pending.json` stage
-                                    // held it) and is in trouble.
-                                    self.gateway_replaced.store(true, Ordering::SeqCst);
-                                    let _ = child.kill();
-                                    let _ = child.wait();
-                                    break Ended::Unhealthy { said: degraded_said() };
-                                }
-                                waiting => {
-                                    if to_gateway() {
-                                        eprintln!("pill-watchdog: the hub is through its probation; its gateway is {}, and is replaced on probation now", waiting.word());
-                                        if waiting == GatewayUpgrade::Starting {
-                                            self.gateway_replaced.store(true, Ordering::SeqCst);
-                                        }
-                                        gate = Some(GatewayProbe::new(waiting));
-                                    } else {
-                                        eprintln!("pill-watchdog: the hub is through its probation; its gateway ({}) is replaced with no probation of its own", waiting.word());
-                                        passed = true;
-                                        on_passed(same);
-                                    }
-                                }
-                            },
-                            other => {
+                            }
+                            // It left `healthy` on its pipe while it was
+                            // asked (a drain): no verdict.
+                            Some(Err(_)) if self.said.lock().unwrap_or_else(std::sync::PoisonError::into_inner).phase != "healthy" => {}
+                            Some(Err(said)) => {
+                                eprintln!("pill-watchdog: the hub's probation failed: /healthz said {said}");
                                 let _ = child.kill();
                                 let _ = child.wait();
-                                break Ended::Unhealthy { said: other.map(|h| h.to_string()).unwrap_or_else(|| "nothing".into()) };
+                                break Ended::Unhealthy { said };
                             }
                         }
                     }
@@ -5194,6 +5263,67 @@ mod tests {
         assert_eq!(probe.hear(not_ok(), at(0), PROBE_BUDGETS), None);
         assert_eq!(probe.last, GatewayUpgrade::Starting, "it named no stage: not taken for ready");
         assert!(probe.hear(not_ok(), at(10_000), PROBE_BUDGETS).unwrap().is_err());
+    }
+
+    /// At the end of the hub's own stage too: a `/healthz` that fails for a
+    /// moment is asked again, and the first healthy answer ends it; one that
+    /// fails for the whole grace fails the stage, and never later than that.
+    #[test]
+    fn a_healthz_that_fails_for_a_moment_at_the_end_of_the_hubs_stage_is_asked_again() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        let probation = Duration::from_millis(DEFAULT_PROBATION_MS);
+        let stalled = |word| runner_said("stalled", word).unwrap();
+        let healthy = |word| runner_said("healthy", word).unwrap();
+
+        // Healthy at once, wherever its gateway is.
+        for (word, gateway) in [("none", GatewayUpgrade::Settled), ("ready", GatewayUpgrade::Settled), ("waiting", GatewayUpgrade::Waiting), ("starting", GatewayUpgrade::Starting)] {
+            assert_eq!(HubProbe::new_at(probation, t0).hear(Some(&healthy(word)), t0), Some(Ok(gateway)), "{word}");
+        }
+
+        // Failing for just under the grace, then healthy.
+        let mut probe = HubProbe::new_at(probation, t0);
+        for ms in (0..10_000).step_by(250) {
+            assert_eq!(probe.hear(Some(&stalled("waiting")), at(ms)), None, "{ms} ms");
+        }
+        assert_eq!(probe.hear(Some(&healthy("waiting")), at(9_999)), Some(Ok(GatewayUpgrade::Waiting)));
+
+        // The whole grace: failed, with what it said and nothing added.
+        let mut probe = HubProbe::new_at(probation, t0);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(500)), None);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(10_499)), None);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(10_500)), Some(Err(stalled("waiting").to_string())));
+
+        // 200 with `ok` false, or a failure that names no gateway, is no
+        // healthy hub.
+        for said in [json!({ "status": 200, "ok": false }), json!({ "status": 503, "ok": true })] {
+            assert_eq!(HubProbe::new_at(probation, t0).hear(Some(&said), t0), None, "{said}");
+        }
+
+        // Not answering: three times in a row, and no answer in between
+        // makes the grace longer.
+        let mut probe = HubProbe::new_at(probation, t0);
+        assert_eq!(probe.hear(None, at(0)), None);
+        assert_eq!(probe.hear(None, at(250)), None);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(500)), None, "it answered: counted anew");
+        assert_eq!(probe.hear(None, at(750)), None);
+        assert_eq!(probe.hear(None, at(1_000)), None);
+        assert_eq!(probe.hear(None, at(1_250)), Some(Err("nothing".into())));
+        let mut probe = HubProbe::new_at(probation, t0);
+        assert_eq!(probe.hear(None, at(0)), None);
+        assert_eq!(probe.hear(None, at(10_000)), Some(Err("nothing".into())));
+
+        // A gateway in trouble is not waited for, healthy or not.
+        for said in [stalled("degraded"), healthy("degraded")] {
+            assert_eq!(HubProbe::new_at(probation, t0).hear(Some(&said), t0), Some(Ok(GatewayUpgrade::Degraded)));
+        }
+
+        // Never longer than the probation itself: none, for one of 0.
+        let mut probe = HubProbe::new_at(Duration::from_millis(600), t0);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(0)), None);
+        assert_eq!(probe.hear(Some(&stalled("waiting")), at(599)), None);
+        assert!(probe.hear(Some(&stalled("waiting")), at(600)).unwrap().is_err());
+        assert!(HubProbe::new_at(Duration::ZERO, t0).hear(Some(&stalled("waiting")), t0).unwrap().is_err());
     }
 
     /// What does not wait for the grace: a gateway said to be in trouble,
