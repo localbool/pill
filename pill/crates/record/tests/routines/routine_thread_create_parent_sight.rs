@@ -20,7 +20,12 @@
 //!   assistant routine under his conversation and open work, a contact's
 //!   routine with no parent.
 //!
-//! `itm_01M9T291BED456CE16V1MECD16` (`#12204` Lead 3, `#12555`).
+//! - One that names an item to claim (`claim_item`) is refused as a routine
+//!   that takes no item, whoever holds it: its holder is never read, nor
+//!   named.
+//!
+//! `itm_01M9T291BED456CE16V1MECD16` (`#12204` Lead 3, `#12555`);
+//! `itm_01MAVRJ4BPJ79JVDS1M4F72A4E` (`#80981` Minor 3).
 //!
 //! Run with `cargo test -p pill-record --test routines routine_thread_create_parent_sight::`.
 
@@ -557,4 +562,48 @@ fn a_contacts_routine_starts_no_thread_under_another() {
     assert_eq!(thread_count(&w), before + 1);
     let opened = row(&w, &opened);
     assert_eq!(opened.parent, None, "her own top-level conversation");
+}
+
+/// `#80981` Minor 3: a routine's run that starts a thread with `claim_item`
+/// is refused in the same words whether nobody holds the item, a thread it
+/// sees does, or one it does not (moved behind a sealed wall, or the owner's
+/// assistant). None names the holder, no thread is made and the claim is
+/// left as it was.
+#[test]
+fn a_routine_starting_a_thread_on_an_item_is_never_told_who_holds_it() {
+    let Story { mut w, walls, lines, launch: worker, .. } = story();
+    let launch = walls.launch.clone();
+    let shelf = w.outcome(&launch, "Print");
+    // In a workspace role: a project's own role stays in its project.
+    let editor = w.role("Editor", |_| {});
+    let moved = w.thread_in(&launch, &editor, "Visiting writer");
+    let mut items = Vec::new();
+    for (what, holder) in [("nobody", None), ("a thread it sees", Some(&worker)), ("a sealed thread", Some(&moved)), ("the owner's assistant", Some(&lines.owner))] {
+        let mut file = item_under(&shelf, &format!("Print for {what}"));
+        file.holder = Some(Holder::Agent { role: None });
+        let (item, _) = w.file(w.member(), file);
+        if let Some(holder) = holder {
+            w.ok(World::agent(holder), Command::ItemClaim(ItemClaim { item: item.clone(), thread: None, lease: 3_600_000 }));
+        }
+        items.push((what, holder.cloned(), item));
+    }
+    w.ok(w.member(), Command::ThreadMove(ThreadMove { thread: moved.clone(), project: Some(walls.client_a.clone()) }));
+    let routines = [
+        ("workspace routine", routine(&mut w, Scope::Workspace, "Nightly", false)),
+        ("Launch routine", project_routine(&mut w, &launch, "Launch nightly", false)),
+    ];
+    for (who, by) in &routines {
+        for (held_by, holder, item) in &items {
+            let what = format!("{who}, held by {held_by}");
+            let claim = w.item(item).claim;
+            assert_eq!(claim.as_ref().map(|claim| &claim.thread), holder.as_ref(), "{what}: the premise");
+            let before = thread_count(&w);
+            let mut create = new_thread(Some(&launch), "Take it");
+            create.claim_item = Some(item.clone());
+            let refused = w.refused(by.clone(), Command::ThreadCreate(create));
+            not_allowed_for(&refused, "a routine does not claim items when creating a thread", &what);
+            assert_eq!(thread_count(&w), before, "{what}: a thread was made");
+            assert_eq!(w.item(item).claim, claim, "{what}: the claim is untouched");
+        }
+    }
 }

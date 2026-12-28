@@ -11249,9 +11249,11 @@ fn last_claimer_seen(ctx: &Ctx, work: &Viewer, item: &Item) -> R<Option<LastClai
 }
 
 /// One item where it stands, for a worker reacting to it: its state, its
-/// outcome, who it is held for with that role's free room, its claim (or,
-/// open and unclaimed, the thread that last held it this round, when the
-/// project's work sees it: [`last_claimer_words`]), the note it was handed
+/// outcome, who it is held for with that role's free room, its claim (whose
+/// it is only when the project's work sees that thread,
+/// [`Viewer::sees_other`]: else, or gone, only that another thread holds
+/// it; or, open and unclaimed, the thread that last held it this round,
+/// seen alike: [`last_claimer_words`]), the note it was handed
 /// on with when Hive places it ([`held_note_preview`]), why it is stuck,
 /// its open waits, its round, and the things and board message it points
 /// at.
@@ -11270,7 +11272,13 @@ fn item_focus(ctx: &Ctx, id: &ItemId) -> R<Option<String>> {
     // What this focus is told to see: the project's work, read once.
     let work = Viewer::work(ctx, item.project.as_ref())?;
     match &item.claim {
-        Some(claim) => said.push(format!("claimed by `{}`", claim.thread)),
+        Some(claim) => {
+            let seen = match ctx.get::<Thread>(claim.thread.as_str())? {
+                Some(holder) => work.sees_other(ctx, &holder)?,
+                None => false,
+            };
+            said.push(if seen { format!("claimed by `{}`", claim.thread) } else { format!("claimed by {}", crate::reduce::item::ANOTHER_THREAD) });
+        }
         None => {
             said.push("unclaimed".to_owned());
             if let Some(last) = last_claimer_words(ctx, &work, &item)? {
@@ -19610,12 +19618,13 @@ mod last_claimer_focus {
     //! is warm in a fresh hand-off window. Otherwise named with its state.
     //! Never named: archived (a stale `holds_work` aside), from an earlier
     //! round, gone, behind a sealed wall from the project's work, or for an
-    //! item not open. `unclaimed`, and a claimed item's `claimed by`, stay.
+    //! item not open. `unclaimed`, and a claimed item's `claimed by`, stay:
+    //! who holds the claim is named only where the project's work sees it.
 
     use pill_proto::*;
     use serde_json::{json, Value};
 
-    use super::{auto_skip_item, current_held_note, handoff_text, item_claimed, item_focus, ready_note, reopen_item, WorkerStart};
+    use super::{auto_skip_item, current_held_note, handoff_text, item_claimed, item_focus, ready_note, reopen_item, scope_focus, tell_owner, Folded, WorkerStart};
     use crate::ctx::{Ctx, R};
     use crate::{RecordStore, SqliteStore};
 
@@ -19795,6 +19804,61 @@ mod last_claimer_focus {
                 Ok(())
             })
             .unwrap();
+    }
+
+    /// `itm_01MAVRJ4BPJ79JVDS1M4F72A4E`: a claimed item names its holder
+    /// only when the project's work sees it. One behind a sealed wall, the
+    /// owner's assistant and one gone are each only another thread, in the
+    /// focus itself, in a fresh worker's opening and in what is folded into
+    /// the Hive thread that owns the item. A thread it sees is named.
+    #[test]
+    fn a_claimed_item_names_its_holder_only_when_the_projects_work_sees_it() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        let member = store.init("A workspace", "The owner", NOW).unwrap();
+        let mut s = Scene { store, member: Actor::Member { member }, sent: 0 };
+        let vault = s.made("project.create", json!({ "name": "Vault" }));
+        let launch: ProjectId = s.made("project.create", json!({ "name": "Spring launch" })).parse().unwrap();
+        let a = s.made("compartment.create", json!({ "name": "A", "sealed": true }));
+        s.send("project.set_compartment", json!({ "project": vault, "compartment": a }));
+        let hive: ThreadId = s.made("thread.create", json!({ "project": launch, "title": "Hive" })).parse().unwrap();
+        let peer: ThreadId = s.made("thread.create", json!({ "project": launch, "title": "Deployer" })).parse().unwrap();
+        let home: ThreadId = s.made("thread.create", json!({ "title": "Setting up" })).parse().unwrap();
+        let sealed: ThreadId = s.made("thread.create", json!({ "project": vault, "title": "Client audit" })).parse().unwrap();
+        let assistant: ThreadId = s.made("thread.create", json!({ "title": "Ada" })).parse().unwrap();
+        let gone: ThreadId = "thr_01JD00000000000000000000ZZ".parse().unwrap();
+        let item: ItemId = s.made("item.file", json!({ "project": launch, "title": "Deploy the router" })).parse().unwrap();
+        for (what, holder, named) in [
+            ("a peer", &peer, true),
+            ("a thread outside projects", &home, true),
+            ("behind a sealed wall", &sealed, false),
+            ("the owner's assistant", &assistant, false),
+            ("gone", &gone, false),
+        ] {
+            s.store
+                .with_ctx(Actor::Hub, NOW, |ctx| {
+                    let mut workspace: Workspace = ctx.need(WORKSPACE_KEY)?;
+                    workspace.assistant_thread = Some(assistant.clone());
+                    ctx.put(&mut workspace)?;
+                    let mut row: Item = ctx.need(item.as_str())?;
+                    row.claim = Some(Claim::new(holder.clone(), NOW + 60_000, 1, NOW));
+                    ctx.put_item(&mut row)?;
+
+                    let focus = item_focus(ctx, &item)?.expect("the item is there");
+                    let opening = scope_focus(ctx, &launch, &ReactionScope::Item { item: item.clone() }, None)?.expect("the item is there");
+                    let owner: Thread = ctx.need(hive.as_str())?;
+                    assert!(matches!(tell_owner(ctx, &owner, &item, &["Its wait is over"])?, Folded::Added { .. }), "{what}");
+                    let folded = ctx.need::<Thread>(hive.as_str())?.queued.last().expect("told").text.clone();
+                    assert!(folded.contains(&focus), "{what}: the premise, it is told where the item stands: {folded}");
+                    let said = if named { format!("; claimed by `{holder}`") } else { "; claimed by another thread".to_owned() };
+                    for text in [&focus, &opening, &folded] {
+                        assert!(text.contains(&said), "{what}: `{said}` not in {text}");
+                        assert_eq!(text.contains(holder.as_str()), named, "{what}: {text}");
+                        assert!(!text.contains("unclaimed"), "{what}: {text}");
+                    }
+                    Ok(())
+                })
+                .unwrap();
+        }
     }
 
     /// `itm_01MA9HP5AJ2N2E898CPYQ4BV63` (`waves/active #42293`): an open,

@@ -1782,7 +1782,9 @@ pub(crate) fn placing_blocker_named(ctx: &Ctx, item: &Item) -> R<Option<String>>
 /// Whether a refusal may name `thread` to the caller: one it sees
 /// ([`Sight::sees_thread_row`]), as its reads of an item's row name one.
 /// The member and the hub are told every one; a thread or a routine, none
-/// across a sealed wall, held by the assistant from it, or gone.
+/// across a sealed wall, held by the assistant from it, or gone. The one
+/// exception: a helper is told its parent's id, seen or not
+/// ([`covered_by_parent`], [`renew`]), as it renews the claim by naming it.
 fn caller_sees_thread(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
     let sight = Sight::of(ctx, &ctx.actor)?;
     match ctx.get::<Thread>(thread.as_str())? {
@@ -1798,8 +1800,9 @@ fn claim_holder_named(ctx: &Ctx, claim: &Claim) -> R<String> {
     Ok(if caller_sees_thread(ctx, &claim.thread)? { claim.thread.to_string() } else { ANOTHER_THREAD.to_owned() })
 }
 
-/// What a refusal calls a claim's holder the caller does not see.
-const ANOTHER_THREAD: &str = "another thread";
+/// What a refusal, or an item's focus (`hub::item_focus`), calls a claim's
+/// holder its reader does not see.
+pub(crate) const ANOTHER_THREAD: &str = "another thread";
 
 /// The Hive thread placing an item mid-turn ([`hub::placing_active`]) that
 /// holds the acting thread back, if one does: never the acting thread
@@ -2109,12 +2112,13 @@ pub(crate) fn renew(ctx: &mut Ctx, a: &ItemClaim) -> R<Output> {
     };
     if claim.thread != renewed {
         // A helper that left `thread` out renews its own claim, which it
-        // has not: it names its parent, the claim's holder.
-        let who = claim_holder_named(ctx, claim)?;
+        // has not: it names its parent, the claim's holder. Told its id
+        // whether it sees it or not, as [`covered_by_parent`] tells it: it
+        // cannot name it otherwise.
         if a.thread.is_none() && helps(ctx, &renewed, &claim.thread)? {
-            return conflict(format!("{who} holds the claim; a helper renews it by naming it in `thread`"));
+            return conflict(format!("{} holds the claim; a helper renews it by naming it in `thread`", claim.thread));
         }
-        return conflict(format!("{who} holds the claim"));
+        return conflict(format!("{} holds the claim", claim_holder_named(ctx, claim)?));
     }
     if claim.lease_until <= ctx.now {
         return conflict(format!(
@@ -4782,8 +4786,9 @@ mod tests {
 
     /// A claim's holder is named in a refusal by what its caller sees: a
     /// thread, one it sees, itself too, and never one across a sealed wall
-    /// or gone; the member and the hub, every one. The words of a close by
-    /// hand, which `fence` answers before today, go by it too.
+    /// or gone; a routine's run, by its scope's work; the member and the hub,
+    /// every one. The words of a close by hand, which `fence` answers before
+    /// today, go by it too.
     #[test]
     fn a_claims_holder_is_named_by_what_its_caller_sees() {
         use crate::RecordStore;
@@ -4806,10 +4811,21 @@ mod tests {
         let mut thread = |project: &str, title: &str| -> ThreadId { send("thread.create", serde_json::json!({ "project": project, "title": title })).parse().unwrap() };
         let (me, peer, unseen) = (thread(&open, "Writer"), thread(&open, "Proofs"), thread(&vault, "Term sheet"));
         let item: ItemId = send("item.file", serde_json::json!({ "project": open, "title": "Merge the kit", "holder": { "kind": "system", "name": "ci" } })).parse().unwrap();
+        let routine: RoutineId = send(
+            "routine.create",
+            serde_json::json!({ "scope": { "kind": "project", "project": open }, "name": "Sweep", "when": { "kind": "manual" }, "does": { "kind": "turn", "text": "Sum up" } }),
+        )
+        .parse()
+        .unwrap();
         let gone: ThreadId = "thr_01JD0000000000000000000099".parse().unwrap();
 
         for (holder, seen) in [(&me, true), (&peer, true), (&unseen, false), (&gone, false)] {
-            for (actor, named) in [(Actor::Thread { thread: me.clone() }, seen), (member.clone(), true), (Actor::Hub, true)] {
+            for (actor, named) in [
+                (Actor::Thread { thread: me.clone() }, seen),
+                (Actor::Routine { routine: routine.clone() }, seen),
+                (member.clone(), true),
+                (Actor::Hub, true),
+            ] {
                 store
                     .in_test_ctx(actor.clone(), |ctx| {
                         let claim = Claim::new(holder.clone(), 9_000, 7, 1_000);
