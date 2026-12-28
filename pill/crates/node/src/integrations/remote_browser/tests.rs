@@ -397,7 +397,7 @@ fn its_seatbelt_profile_lets_through_what_it_names_and_nothing_else() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("pill-browser-{name}-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&dir).unwrap();
