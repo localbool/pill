@@ -7530,6 +7530,62 @@ fn not_them_is_refused_at_an_address_someone_has() {
     says(&mut s, &maya, &pre, "moved");
 }
 
+/// Not them, refused where someone is reached, names them only while the
+/// owner's assistant reaches them: sent by it, it is said as the owner, and
+/// someone kept for a sealed project is never named to it. Told alike to the
+/// owner, whether their SMS was let in as no one or as them.
+#[test]
+fn not_them_refused_names_no_one_kept_for_a_sealed_project() {
+    let as_no_one = || {
+        let mut s = setup();
+        let place = s.place.clone();
+        let maya = contact(&mut s, "Maya", "+15550111", Tier::Trusted);
+        s.w.ok(s.w.member(), add_address(&maya, "imessage", "+15550120"));
+        s.w.ok(s.w.member(), preapprove("imessage", None, Some("Sara"), &place));
+        let pre = preapproval_named(&s.w, "Sara").id;
+        s.w.ok(Actor::Hub, by_sara(Transport::Basic, "+15550120", "by SMS"));
+        assert_eq!(waiting_from(&s.w, "+15550120").contact, None, "the premise, let in as no one");
+        (s, maya, pre)
+    };
+    let as_them = || {
+        let (s, pre, _, left, someone) = sara_let_in_but_for_her_sms(false);
+        assert_eq!(left.contact.as_ref(), Some(&someone), "the premise, let in as them");
+        (s, someone, pre)
+    };
+    for (which, (mut s, who, pre)) in [("let in as no one", as_no_one()), ("let in as them", as_them())] {
+        let mine = owners_assistant(&mut s);
+        let name = s.w.store.find::<Contact>(who.as_str()).unwrap().unwrap().name;
+        let launch = s.w.project("Launch");
+        s.w.ok(s.w.member(), Command::ContactUpdate(ContactUpdate { contact: who.clone(), name: None, addresses: None, place: None, projects: Some(vec![launch.clone()]), cards_public_links: None }));
+        let was = waiting_from(&s.w, "+15550120");
+        assert_eq!(was.maybe.as_ref(), Some(&pre), "{which}: the premise, still named");
+        let told = |s: &mut Setup| -> Vec<String> {
+            let mut said = Vec::new();
+            for actor in [World::agent(&mine), s.w.member()] {
+                for shown in [None, Some(&pre)] {
+                    let refused = s.w.refused(actor.clone(), no(&was.id, shown));
+                    assert!(matches!(refused, Rejected::Conflict { .. }), "{which}: {refused:?}");
+                    said.push(refused.to_string());
+                }
+            }
+            assert_eq!(waiting_from(&s.w, "+15550120"), was, "{which}: left alone");
+            said
+        };
+        // Kept for an open project: named.
+        let said = told(&mut s);
+        assert!(said.iter().all(|m| m.contains(&format!("+15550120 is {name}'s on iMessage"))), "{which}, open: {said:?}");
+        // Sealed since: taken, by no one it may know of.
+        let sealed: CompartmentId = made(&s.w.ok(s.w.member(), Command::CompartmentCreate(CompartmentCreate { id: None, name: "Sealed".into(), sealed: true })));
+        s.w.ok(s.w.member(), Command::ProjectSetCompartment(ProjectSetCompartment { project: launch, compartment: Some(sealed) }));
+        let said = told(&mut s);
+        assert!(said.iter().all(|m| m.contains("+15550120 is already taken on iMessage") && !m.contains(&name)), "{which}, sealed: {said:?}");
+        // Off them, the assistant's word is taken as the owner's.
+        s.w.ok(s.w.member(), handle_taken_off(&who, "+15550120"));
+        s.w.ok(World::agent(&mine), no(&was.id, Some(&pre)));
+        assert_eq!(waiting_from(&s.w, "+15550120").not_them, vec![pre.clone()], "{which}: said");
+    }
+}
+
 /// One such Not them kept in Changes from before it was refused is undone as
 /// itself, never as a match a pre-approval's change took: what it took is put
 /// back, and the approval before it can be undone after, never over it.

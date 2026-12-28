@@ -1932,9 +1932,14 @@ fn taken(ctx: &Ctx, handle: &ChannelAddress, other: &Contact, line: &str) -> R<O
 /// does not reach ([`open_contact_on`]) is never named: the handle is told
 /// as taken, by no one it may know of.
 fn whose(ctx: &Ctx, handle: &ChannelAddress, other: &Contact, line: &str) -> R<String> {
-    let on = line_label(line);
     let named = !matches!(ctx.actor, Actor::Thread { .. }) || open_contact_on(ctx.conn, other)?;
-    Ok(if other.tier() == Tier::Owner {
+    Ok(whose_words(handle, other, line, named))
+}
+
+/// [`whose`]'s words, with a contact's name said only where `named`.
+fn whose_words(handle: &ChannelAddress, other: &Contact, line: &str, named: bool) -> String {
+    let on = line_label(line);
+    if other.tier() == Tier::Owner {
         format!("{} is yours on {on}", handle.address)
     } else if !named {
         if handle.kind == "group_id" {
@@ -1946,7 +1951,7 @@ fn whose(ctx: &Ctx, handle: &ChannelAddress, other: &Contact, line: &str) -> R<S
         format!("That group is already saved as {} on {on}", other.name)
     } else {
         format!("{} is {}'s on {on}", handle.address, other.name)
-    })
+    }
 }
 
 /// One contact per handle on a line, for the address book's own
@@ -3744,7 +3749,9 @@ pub(crate) fn revealed(ctx: &mut Ctx, a: &RequestRevealed) -> R<Output> {
 /// Never where any contact is reached at their address already ([`holder`]),
 /// as none is suggested there ([`standing_match`]): what the request still
 /// names is only kept, and his word on it would have to be undone before an
-/// approval that left it ([`dismissed_since`]).
+/// approval that left it ([`dismissed_since`]). That contact is named only
+/// where the owner's assistant reaches them ([`open_contact_on`]), whoever
+/// asks: it says this as the owner, so the actor does not tell the two apart.
 pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output> {
     ctx.member("assistant.request.dismiss_match")?;
     let mut request: AssistantRequest = ctx.need(a.request.as_str())?;
@@ -3760,7 +3767,8 @@ pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output>
         return Ok(Output::Skipped { reason: "no pre-approval is suggested for them".into() });
     };
     if let Some(contact) = holder(ctx.conn, &request.line, &request_address(&request), None)? {
-        return conflict(whose(ctx, &request_address(&request), &contact, &request.line)?);
+        let named = open_contact_on(ctx.conn, &contact)?;
+        return conflict(whose_words(&request_address(&request), &contact, &request.line, named));
     }
     let first = !request.not_them.contains(&pre);
     // Kept now: what they wrote goes in time, his word does not.
