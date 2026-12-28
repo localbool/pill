@@ -422,6 +422,16 @@ test("the pane's rows meet, and the composer is as wide as the pane: a 604px win
   assert.match(rule("\n.iac-field textarea"), /\n {2}flex: 1;[^}]*\n {2}width: 0;\n {2}min-width: 0;/, "a textarea asks for its 20 columns unless told its width");
 });
 
+test("a reply's quote is never wider than its message, and a long draft scrolls with no bar in the composer", () => {
+  const css = source("design/in-app.css");
+  const rule = (name) => css.slice(css.indexOf(`${name} {`), css.indexOf("}", css.indexOf(`${name} {`)));
+  // 320px alone ran a quote under the log's scrollbar (past its start, on the member's side) in a 604px window.
+  assert.match(rule("\n.iac-q"), /\n {2}max-width: min\(100%, 320px\);/);
+  assert.match(rule("\n.iac-field textarea"), /\n {2}scrollbar-width: none;/);
+  assert.match(rule("\n.iac-field textarea::-webkit-scrollbar"), /\n {2}display: none;/);
+  assert.doesNotMatch(rule("\n.iac-field textarea"), /\n {2}overflow(-y)?: (hidden|clip)/, "it still scrolls");
+});
+
 test("P2-2: a link to the assistant's own thread opens the In-app chat while In-app is on; anything else as before", async () => {
   const { inAppLinkHash } = await load("chat/inApp", { "../times": "const hm = () => '';" });
   const A = "thr_assistant";

@@ -401,7 +401,8 @@ html[data-mode="paper"] {
   display: flex;
   align-items: center;
   gap: 6px;
-  max-width: 320px;
+  /* Never wider than its message may be: in a narrow pane that is under 320. */
+  max-width: min(100%, 320px);
   margin: 0 0 3px;
   padding: 5px 11px;
   border: 0;
@@ -897,6 +898,11 @@ html[data-u-kb] .phn .iac-foot {
   color: var(--u-text);
   font: var(--u-t-read);
   caret-color: var(--iac-blue);
+  /* A long draft scrolls with no bar between its words and the mic (as the thread's, app.css). */
+  scrollbar-width: none;
+}
+.iac-field textarea::-webkit-scrollbar {
+  display: none;
 }
 .iac-field textarea::placeholder {
   color: var(--u-text-2);

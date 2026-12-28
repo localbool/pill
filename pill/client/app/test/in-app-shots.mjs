@@ -11,12 +11,15 @@
 //   home-rtl         Desktop and phone, right to left: the card mirrored, its chevron turned.
 //   home-narrow      Desktop: a 180px sidebar and a long name, cut with an ellipsis inside the card.
 //   in-app           The chat (beside it on a desktop or a tablet, Home's card open, `aria-current`): stamps, runs, a photo, tapbacks, a reply's quote, Read and Delivered, the three dots.
+//   in-app-long      A longer conversation scrolled up: its messages pass right under the head, no strip between.
 //   in-app-offline   The same offline: the bar's row flush under the chat's head, the transcript flush under it.
 //   in-app-find      Beside the sidebar: its search open, flush under the head.
 //   fit-*            The narrowest computer's window (`narrow`, 604x900 with a mouse), each left to right and right to
 //                    left (`-rtl`): the chat (`chat`), a reply with files and long words (`busy`), paused, recording,
 //                    offline, its search open. Send stays inside the pane by the composer's edge, nothing in the foot
 //                    runs past its sides, and the pane's rows meet (no strip under the head); 640 and 700 wide measured too.
+//                    A reply's quote, on each side, stays inside its message; a long draft (`draft`) scrolls by the
+//                    wheel and by the caret, with no bar drawn.
 //   in-app-react     The desktop's tapback bar over a bubble (a finger: the sheet of the assistant's message the member liked).
 //   in-app-sheet-keys  A finger with a keyboard (an iPad's, a phone's): the sheet's tapbacks walked by Tab and an arrow,
 //                    the focus tinted on a tapback not in force (#37162 P2-B, m-c).
@@ -72,6 +75,42 @@ function longFeed() {
   return { rev: 8, thread: "thr_stand_in", typing: false, messages, reactions: {} };
 }
 
+/** A longer conversation, for the pictures scrolled up (`in-app-long`): its messages reach the head. */
+function dayFeed() {
+  const said = [
+    ["out", "What does Thursday look like?"],
+    ["in", "Two things: the dentist at 10:00 and Tariq at 15:00. The evening is free."],
+    ["out", "Can you find a table for four around 19:30, somewhere quiet?"],
+    ["in", "Three places have one: the courtyard in Alserkal, the grill by the marina and the noodle bar in Satwa."],
+    ["out", "The courtyard. Sam liked it last time"],
+    ["in", "Booked for four at 19:30, inside by the window. They hold it for fifteen minutes."],
+    ["out", "Perfect. Tell Sam and Lena"],
+    ["in", "Sent to both. Lena is in, and Sam asks whether to bring the prints from the last shoot."],
+    ["out", "Yes please, all of them"],
+    ["in", "Told Sam. I also moved your gym slot to Friday morning so Thursday is not a rush."],
+    ["out", "Good thinking. Anything I should prepare for Tariq?"],
+    ["in", "Tariq asked for the budget and the March dates. Both are in your notes, with a short summary at the top."],
+    ["out", "Read it, looks right"],
+    ["in", "Then you are set. I will remind you at 14:30 with the address."],
+    ["out", "Is the car back from the garage?"],
+    ["in", "Not yet. They fitted the new tyres this morning and finish the wash at five."],
+    ["out", "Can someone drop it at home?"],
+    ["in", "Yes, a driver brings it between 17:30 and 18:00. The keys go to the desk downstairs."],
+    ["out", "Great, thank you"],
+    ["in", "Done. One more thing: the library book is due on Friday. Shall I renew it?"],
+    ["out", "Renew it, I am only halfway"],
+    ["in", "Renewed until the end of January."],
+    ["out", "And the plants?"],
+    ["in", "Watered on Monday, next on Thursday. The one by the kitchen window has a new leaf."],
+    ["out", "Lovely. What is left for today?"],
+    ["in", "Only the call with Lena at 18:15. I will put her notes on your screen before it."],
+    ["out", "Move it to 18:30 please"],
+    ["in", "Moved to 18:30, and Lena said yes."],
+  ];
+  const at = (i) => Date.now() - (said.length - i) * 4 * 60_000;
+  return { rev: 9, thread: "thr_stand_in", in_app_read_at: Date.now() + 60_000, typing: false, reactions: {}, messages: said.map(([side, text], i) => ({ message_id: `d${i}`, side, text, at: at(i), ...(side === "out" ? { read_at: at(i) + 20_000 } : {}) })) };
+}
+
 /** The stand-in conversation, its times from now. */
 function feed(zero = false) {
   const now = Date.now();
@@ -90,7 +129,8 @@ function feed(zero = false) {
       { message_id: "m5", side: "in", text: "Saved to your Dubai spots note with the photo. Want me to text Sam your afternoon slots too?", at: at(5), reply_to: "m4" },
       // #41843 R-3: whitespace alone, nothing attached: no bubble, no empty group the keyboard stops on.
       { message_id: "mw", side: "in", text: "  \n ", at: at(3) },
-      { message_id: "m6", side: "out", text: "Yes, send him 16:00 or 17:00", at: at(1) },
+      // A reply from each side, both to more words than a quote holds: neither quote may run past its message.
+      { message_id: "m6", side: "out", text: "Yes, send him 16:00 or 17:00", at: at(1), reply_to: "m5" },
     ],
     reactions: {
       m2: [{ emoji: "like", by: "member", at: at(7.5) }],
@@ -187,30 +227,73 @@ function entryFound(d, e, found, { count, current = null, rtl = false } = {}) {
   if (rtl !== flipped) found.push(`chevron ${e.chev}`);
 }
 
-/** The In-app chat's pane, measured: its last button's room to the pane's end, what in its foot runs past the foot's
- *  sides, and the room between its rows (the head, the offline bar, the search, the transcript, the foot). */
+/** The In-app chat's pane, measured: Send's room to the pane's end (while it records, the recording bar's Done, which
+ *  stands in Send's place), what in its foot runs past the foot's sides, the room between its rows (the head, the
+ *  offline bar, the search, the transcript, the foot), and each reply's quote against its message and the log's column. */
 const FIT = `(() => {
   const pane = document.querySelector('.main.iac'), foot = pane.querySelector('.iac-foot'), pr = pane.getBoundingClientRect(), cs = getComputedStyle(foot);
   const shown = (e) => !!e && e.getClientRects().length > 0 && e.checkVisibility({ visibilityProperty: true });
   const rtl = getComputedStyle(pane).direction === 'rtl', r1 = (x) => Math.round(x * 10) / 10;
-  const last = [...foot.querySelectorAll('.iac-field button')].filter(shown).at(-1), lr = last.getBoundingClientRect();
+  const recording = !!foot.querySelector('.iac-field.vcb-rec'), end = [...foot.querySelectorAll(recording ? '.iac-field > .vcb .vcb-done' : '.iac-field > .iac-send')].find(shown) ?? null;
+  const last = [...foot.querySelectorAll('.iac-field button')].filter(shown).at(-1) ?? null, lr = (end ?? foot).getBoundingClientRect();
+  const log = pane.querySelector('.iac-log'), gs = getComputedStyle(log), g0 = log.getBoundingClientRect().left + log.clientLeft + parseFloat(gs.paddingLeft), g1 = log.getBoundingClientRect().left + log.clientLeft + log.clientWidth - parseFloat(gs.paddingRight);
+  const quotes = [...log.querySelectorAll('.iac-b > .iac-q')].filter(shown).map((q) => { const r = q.getBoundingClientRect(), m = q.parentElement.getBoundingClientRect(), w = q.querySelector('span'); return { side: q.closest('.iac-run').classList.contains('out') ? 'out' : 'in', width: r1(r.width), cut: w.scrollWidth > w.clientWidth, inside: r.left >= Math.max(m.left, g0) - 0.5 && r.right <= Math.min(m.right, g1) + 0.5, at: [r1(r.left), r1(r.right)], message: [r1(m.left), r1(m.right)], column: [r1(g0), r1(g1)] }; });
   const from = pr.left + parseFloat(cs.paddingLeft), to = pr.right - parseFloat(cs.paddingRight);
   const past = [...foot.querySelectorAll('*')].filter((e) => shown(e) && !e.matches('.sr, .u-sr')).flatMap((e) => { const r = e.getBoundingClientRect(); return r.left < from - 0.5 || r.right > to + 0.5 ? [(e.className?.baseVal ?? e.className ?? e.tagName) + ' ' + r1(r.left) + '..' + r1(r.right) + ' in ' + r1(from) + '..' + r1(to)] : []; });
   const rows = [':scope > .iac-h', ':scope > .sy-off:not([hidden])', ':scope > .iac-find', ':scope > .iac-log', ':scope > .iac-foot'].map((q) => [q.slice(9), pane.querySelector(q)]).filter(([, e]) => shown(e)).map(([q, e]) => [q, e.getBoundingClientRect()]);
-  return { rtl, pane: [r1(pr.left), r1(pr.right)], last: last.className, lastAt: [r1(lr.left), r1(lr.right)], room: r1(rtl ? lr.left - pr.left : pr.right - lr.right), edge: parseFloat(cs.paddingInlineEnd), past, rows: rows.map(([q]) => q), gaps: rows.slice(1).map(([q, r], i) => [rows[i][0] + ' to ' + q, r1(r.top - rows[i][1].bottom)]) };
+  return { rtl, pane: [r1(pr.left), r1(pr.right)], recording, end: end?.className ?? null, endSays: end?.getAttribute('aria-label') ?? null, endLast: !!end && end === last, endAt: [r1(lr.left), r1(lr.right)], room: r1(rtl ? lr.left - pr.left : pr.right - lr.right), edge: parseFloat(cs.paddingInlineEnd), past, quotes, rows: rows.map(([q]) => q), gaps: rows.slice(1).map(([q, r], i) => [rows[i][0] + ' to ' + q, r1(r.top - rows[i][1].bottom)]) };
 })()`;
-/** What the pane must be on every frame. `rows`: those that must be on screen besides the head, transcript and foot. */
-function fitFound(s, found, { rtl = false, rows = [] } = {}) {
+/** What the pane must be on every frame. `rows`: those that must be on screen besides the head, transcript and foot.
+ *  `quotes`: the sides that must show a reply's quote. */
+function fitFound(s, found, { rtl = false, rows = [], recording = false, quotes = ["in", "out"] } = {}) {
   if (s.rtl !== rtl) found.push(`the pane reads ${s.rtl ? "right to left" : "left to right"}`);
-  // The field ends on the foot's edge, its last button 5px in.
-  if (s.room < s.edge + 4.5) found.push(`${s.last} ${s.room}px from the pane's end, wanted ${s.edge + 5}: ${J(s.lastAt)} in ${J(s.pane)}`);
+  // What is measured is Send (the recording bar's Done while it records), the field's last button: never the mic, with
+  // Send gone from the screen.
+  const [end, says] = recording ? ["Done", "Stop and transcribe"] : ["Send", "Send"];
+  if (s.recording !== recording) found.push(`recording: ${s.recording}, wanted ${recording}`);
+  if (!s.end || s.endSays !== says) found.push(`no ${end} on screen: ${J([s.end, s.endSays])}`);
+  else if (!s.endLast) found.push(`${end} is not the field's last button`);
+  // The field ends on the foot's edge, Send 5px in.
+  if (s.room < s.edge + 4.5) found.push(`${end} ${s.room}px from the pane's end, wanted ${s.edge + 5}: ${J(s.endAt)} in ${J(s.pane)}`);
   if (s.past.length) found.push(`past the foot's sides: ${J(s.past.slice(0, 4))}`);
+  for (const side of quotes) if (!s.quotes.some((q) => q.side === side)) found.push(`no quote on the ${side} side`);
+  for (const q of s.quotes) if (!q.inside || q.width > 320.5) found.push(`the ${q.side} side's quote runs past its message: ${J(q)}`);
   for (const want of ["iac-h", ...rows, "iac-log", "iac-foot"]) if (!s.rows.some((q) => q.startsWith(`.${want}`))) found.push(`no ${want} on screen: ${J(s.rows)}`);
   for (const [between, gap] of s.gaps) if (Math.abs(gap) > 0.5) found.push(`${gap}px from ${between}`);
 }
 const offline = (app, on) => app.run(`__pill.showSync(${on ? J({ phase: "offline", initial: false }) : "null"}).then(() => true)`);
 const OFF_BAR = `!!document.querySelector('.main.iac > .sy-off:not([hidden])')`;
 const FIND = `document.querySelector('.iac-h [aria-label="Search messages"]')`;
+
+/** A long draft in the message box, by a real wheel and real keys: it scrolls both ways, and no bar takes its room. */
+async function draftScrolls(app, found) {
+  const BOX = `document.querySelector('#iac-msg')`;
+  // `spare`: what may stay scrolled away past the caret's line: the box's padding, and the line's room over its letters.
+  const read = () => app.run(`(() => { const t = ${BOX}, r = t.getBoundingClientRect(), cs = getComputedStyle(t); return { spare: parseFloat(cs.paddingBottom) + (parseFloat(cs.lineHeight) - parseFloat(cs.fontSize)) / 2, top: Math.round(t.scrollTop), most: t.scrollHeight - t.clientHeight, bar: t.offsetWidth - t.clientWidth, caret: t.selectionStart, x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+  const key = async (k, vk, times = 1) => {
+    for (let n = times; n--; ) for (const type of ["rawKeyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: k, code: k, windowsVirtualKeyCode: vk });
+    await wait(250);
+  };
+  const wheel = async (at, deltaY) => (await app.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: at.x, y: at.y, deltaX: 0, deltaY }), await wait(500));
+  await app.run(`(() => { const t = ${BOX}; t.focus(); t.setSelectionRange(0, 0); t.scrollTop = 0; return true; })()`);
+  await wait(250);
+  const start = await read();
+  await wheel(start, 90);
+  const down = await read();
+  await wheel(down, -400);
+  const up = await read();
+  await key("ArrowDown", 40, 40);
+  const last = await read();
+  await key("ArrowUp", 38, 40);
+  const first = await read();
+  if (start.most < 40) found.push(`the draft is too short to scroll: ${J(start)}`);
+  if (start.bar) found.push(`a bar takes ${start.bar}px of the message box`);
+  if (!(down.top > start.top)) found.push(`the wheel did not scroll the draft down: ${start.top} to ${down.top}`);
+  if (up.top !== 0) found.push(`the wheel did not scroll the draft back up: ${up.top}`);
+  if (last.top < last.most - last.spare) found.push(`the caret at the end is not in view: ${J(last)}`);
+  if (first.top > first.spare) found.push(`the caret at the start is not in view: ${J(first)}`);
+  return { most: start.most, bar: start.bar, wheelDown: down.top, wheelUp: up.top, caretEnd: last.top, caretStart: first.top };
+}
 
 /** The narrowest computer's window: the chat's foot and rows in each state, both ways the words read (`fit-*`). */
 async function fitScenes(app, d, mode) {
@@ -232,6 +315,12 @@ async function fitScenes(app, d, mode) {
       },
     },
     {
+      name: "draft",
+      on: () => type(Array.from({ length: 12 }, (_, i) => `${i + 1}. A line for Sam about Thursday`).join("\n")),
+      check: draftScrolls,
+      off: async () => (await type(""), await app.run(`document.querySelector('#iac-msg').blur(); true`)),
+    },
+    {
       name: "paused",
       on: async () => {
         await app.run(`__pill.inApp.standIn(${J({ channel: { line: { paused: true } }, feed: feed() })})`);
@@ -241,6 +330,7 @@ async function fitScenes(app, d, mode) {
     },
     {
       name: "recording",
+      recording: true,
       on: async () => {
         await app.run(`__pill.dictation.stage('recording', { who: ${MIC}, since: Date.now() - 42000, levels: 'demo' }).then(() => true)`);
         await app.until(`!!document.querySelector('.iac-field.vcb-rec > .vcb')`, 5_000);
@@ -259,8 +349,8 @@ async function fitScenes(app, d, mode) {
       await app.run(`(() => { const l = document.querySelector('.iac-log'); l.scrollTop = l.scrollHeight; return true; })()`);
       await shot(app, d, mode, `fit-${s.name}${rtl ? "-rtl" : ""}`, async (found) => {
         const fit = await app.run(FIT);
-        fitFound(fit, found, { rtl, rows: s.rows });
-        return { fit };
+        fitFound(fit, found, { rtl, rows: s.rows, recording: !!s.recording });
+        return { fit, ...(s.check ? { draft: await s.check(app, found) } : {}) };
       });
       // The widths between it and a full window: measured, no pictures.
       for (const width of [640, 700]) {
@@ -268,7 +358,7 @@ async function fitScenes(app, d, mode) {
         await wait(150);
         const found = [];
         const fit = await app.run(FIT);
-        fitFound(fit, found, { rtl, rows: s.rows });
+        fitFound(fit, found, { rtl, rows: s.rows, recording: !!s.recording });
         screens.push({ file: `${width}-${mode}-fit-${s.name}${rtl ? "-rtl" : ""}`, fit, found });
         if (found.length) notes.push(`${width} ${mode} fit-${s.name}${rtl ? "-rtl" : ""}: ${found.join("; ")}`);
       }
@@ -399,6 +489,22 @@ for (const d of DEVICES) {
           await app.run(`${FIND}.click(); true`);
           await app.until(`!document.querySelector('.iac-find')`, 5_000);
         }
+        // A longer conversation scrolled up: a message is cut by the log's top edge, which is the head's bottom one.
+        await app.run(`__pill.inApp.standIn(${J({ feed: dayFeed() })})`);
+        await app.until(`!!document.querySelector('[data-mid="d27"]')`, 10_000);
+        await wait(500);
+        await app.run(`(() => { const l = document.querySelector('.iac-log'), b = [...l.querySelectorAll('.iac-bub')].find((x) => x.getBoundingClientRect().bottom - l.getBoundingClientRect().top + l.scrollTop > 140); l.scrollTop += b.getBoundingClientRect().top - l.getBoundingClientRect().top + 14; return true; })()`);
+        await shot(app, d, mode, "in-app-long", async (found) => {
+          const fit = await app.run(FIT);
+          fitFound(fit, found, { quotes: [] });
+          const cut = await app.run(`(() => { const l = document.querySelector('.iac-log'), top = l.getBoundingClientRect().top, head = document.querySelector('.iac-h').getBoundingClientRect().bottom; return { scrolls: l.scrollHeight - l.clientHeight, top: Math.round(l.scrollTop), underHead: [...l.querySelectorAll('.iac-bub')].some((b) => { const r = b.getBoundingClientRect(); return r.top < top - 1 && r.bottom > top + 1; }), strip: top - head }; })()`);
+          if (!cut.underHead) found.push(`no message passes under the head, so the picture shows nothing: ${J(cut)}`);
+          return { fit, cut };
+        });
+        await app.run(`__pill.inApp.standIn(${J({ feed: feed() })})`);
+        await app.until(`!!document.querySelector('[data-mid="m6"]')`, 10_000);
+        await app.run(`(() => { const l = document.querySelector('.iac-log'); l.scrollTop = l.scrollHeight; return true; })()`);
+        await wait(300);
 
         // A bubble's tapbacks: the desktop's bar, a finger's sheet.
         if (d.finger) {
