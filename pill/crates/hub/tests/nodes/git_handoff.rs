@@ -1376,7 +1376,8 @@ async fn a_handoffs_thread_and_item_are_named_only_while_the_caller_sees_them() 
 /// across a sealed wall is refused in the very words of one there is none
 /// of, before anything is said of its machine (one from before handoffs is
 /// told to update only for an item it sees); left out, it is linked and
-/// never said. One it sees is published for.
+/// never said, unless the thread claims one of its own: that one, when it
+/// sees it, else none. One it sees is published for.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_publish_for_an_item_its_starter_holds_is_refused_as_for_none_unless_the_caller_sees_it() {
     for (hands_over, features) in [(false, &["thread_entry"][..]), (true, &["thread_entry", GIT_HANDOFF_FEATURE][..])] {
@@ -1443,8 +1444,33 @@ async fn a_publish_for_an_item_its_starter_holds_is_refused_as_for_none_unless_t
         let left_out = ok(&left_out);
         assert_eq!(left_out["item"], Value::Null, "{left_out}");
         let store = pill_hub::git_handoff::Store::open(&hub.data).unwrap();
-        let kept = pill_hub::git_handoff::resolve(&store, &project, left_out["handoff"].as_str(), None, None, now_ms()).unwrap();
-        assert_eq!(kept.item.as_ref(), Some(&hidden), "kept for it");
+        let kept_for = |published: &Value| pill_hub::git_handoff::resolve(&store, &project, published["handoff"].as_str(), None, None, now_ms()).unwrap().item;
+        assert_eq!(kept_for(&left_out).as_ref(), Some(&hidden), "kept for it");
+
+        // Its own claim, which it sees, comes before the one its starter
+        // holds, which is not said.
+        let filed = client.done("item.file", json!({ "project": project, "thread": child, "title": "Owed by the child", "holder": { "kind": "agent" }, "auto_dispatch": false, "claim": { "thread": child, "lease": 3_600_000 } }));
+        let own = filed["output"]["item"].as_str().unwrap().to_owned();
+        let left_out = node.call(&child, "branch_publish", json!({})).await;
+        assert!(!left_out.content.contains(&hidden), "{}", left_out.content);
+        let left_out = ok(&left_out);
+        assert_eq!((&left_out["item"], kept_for(&left_out)), (&json!(own), Some(own.clone())), "{left_out}");
+
+        // Its one claim an item it sees no more, walled off since it claimed
+        // it: for none, its starter's no more than its own.
+        client.done("item.release", json!({ "item": own }));
+        let vault = client.created("project.create", json!({ "name": "Client B" }));
+        let vault_hive = client.created("thread.create", json!({ "project": vault, "title": "Client B's Hive", "harness": "claude-code" }));
+        let walled = thread_id(&client.created("thread.create", json!({ "project": project, "title": "From Client B", "harness": "claude-code", "parent": { "thread": vault_hive, "as": "helper" } })));
+        let filed = client.done("item.file", json!({ "project": project, "thread": walled, "title": "Owed from Client B", "holder": { "kind": "agent" }, "auto_dispatch": false }));
+        let unseen = filed["output"]["item"].as_str().unwrap().to_owned();
+        client.done("item.claim", json!({ "item": unseen, "thread": child, "lease": 3_600_000 }));
+        let compartment = client.created("compartment.create", json!({ "name": "Client B work", "sealed": true }));
+        client.done("project.set_compartment", json!({ "project": vault, "compartment": compartment }));
+        let left_out = node.call(&child, "branch_publish", json!({})).await;
+        assert!(!left_out.content.contains("itm_"), "{}", left_out.content);
+        let left_out = ok(&left_out);
+        assert_eq!((&left_out["item"], kept_for(&left_out)), (&Value::Null, None), "{left_out}");
 
         // Another its starter holds, on this side of the wall.
         let filed = client.done("item.file", json!({ "project": project, "thread": starter, "title": "Owed by the starter", "holder": { "kind": "agent" }, "auto_dispatch": false, "claim": { "thread": starter, "lease": 3_600_000 } }));

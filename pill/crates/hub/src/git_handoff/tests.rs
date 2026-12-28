@@ -1142,6 +1142,52 @@ async fn a_publish_names_an_item_its_starter_holds_only_when_it_sees_it() {
     assert_eq!(w.store.get(w.project.as_str(), "gho_1", 2).unwrap().unwrap().item, Some(held.clone()));
 }
 
+/// A publish that names no item: its thread's own claims, its starter's, and
+/// what the thread sees; the item it is kept for, whether the answer names
+/// it, and each read of what the thread sees.
+type LeftOut<'a> = (&'a str, &'a [&'a String], &'a [&'a String], Option<&'a Named>, Option<&'a String>, bool, &'a [&'a Named]);
+
+/// A publish that names no item, when its thread and its starter hold
+/// several between them, is for the one the thread itself claims, asked of
+/// alone and only when seen: not seen, or its sight not read, for none,
+/// never its starter's instead, though that one is seen. Claiming several
+/// itself, for none. Claiming none, for the one its starter holds, as ever:
+/// kept for it, and named only when seen.
+#[tokio::test]
+async fn a_publish_left_out_is_for_the_callers_own_one_claim_it_sees_before_its_starters() {
+    let (own, also, starters, another) = (item_id(1).to_string(), item_id(2).to_string(), item_id(3).to_string(), item_id(4).to_string());
+    let (none, only_own, only_starters, both) = (asked_for(&[], &[]), asked_for(&[], &[&own]), asked_for(&[], &[&starters]), asked_for(&[], &[&own, &starters]));
+    let all = asked_for(&[], &[&own, &also, &starters, &another]);
+    let cases: [LeftOut; 12] = [
+        ("its own seen, its starter's not", &[&own], &[&starters], Some(&only_own), Some(&own), true, &[&only_own, &only_own]),
+        ("its own seen, two of its starter's not", &[&own], &[&starters, &another], Some(&only_own), Some(&own), true, &[&only_own, &only_own]),
+        ("both seen", &[&own], &[&starters], Some(&both), Some(&own), true, &[&only_own, &only_own]),
+        ("its own not seen, its starter's seen", &[&own], &[&starters], Some(&only_starters), None, false, &[&only_own]),
+        ("neither seen", &[&own], &[&starters], Some(&none), None, false, &[&only_own]),
+        ("sight not read", &[&own], &[&starters], None, None, false, &[&only_own]),
+        ("two of its own", &[&own, &also], &[], Some(&all), None, false, &[]),
+        ("two of its own and its starter's", &[&own, &also], &[&starters], Some(&all), None, false, &[]),
+        ("its starter's alone, seen", &[], &[&starters], Some(&only_starters), Some(&starters), true, &[&only_starters]),
+        ("its starter's alone, not seen", &[], &[&starters], Some(&none), Some(&starters), false, &[&only_starters]),
+        ("two of its starter's", &[], &[&starters, &another], Some(&all), None, false, &[]),
+        ("its own alone, not seen", &[&own], &[], Some(&none), Some(&own), false, &[&only_own]),
+    ];
+    for (what, owns, its_starters, sees, kept, named, asked) in cases {
+        let w = StackWorld::new();
+        commit(&w.a, "1.txt", "x\n", "C1");
+        let node = w.engine(&w.a);
+        let eyes = Eyes::seeing(&w.bare, sees.cloned());
+        let own_claimed_items: Vec<String> = owns.iter().copied().cloned().collect();
+        let claimed_items = own_claimed_items.iter().chain(its_starters.iter().copied()).cloned().collect();
+        let flow = Flow { parent: Some(thread_n(71)), claimed_items, own_claimed_items, ..project_flow(&w.store, &w.project, &eyes, &node, &thread_n(70), false, 1) };
+        let published = publish_with(&flow, &json!({ "base": w.b0 }), "gho_1".into()).await.unwrap();
+        assert_eq!(w.store.get(w.project.as_str(), "gho_1", 2).unwrap().unwrap().item.as_ref(), kept, "{what}: kept for");
+        assert_eq!(published["item"], json!(kept.filter(|_| named)), "{what}: {published}");
+        assert!(named || !published.to_string().contains("itm_"), "{what}: {published}");
+        assert_eq!(eyes.asked().iter().collect::<Vec<_>>(), asked, "{what}: asked of");
+    }
+}
+
 /// A push, a replace or a deletion of a branch another thread of its line
 /// pushed asks nothing of the record on who that was, one branch or a
 /// batch, and goes through though it could not be read. So does one that
@@ -1804,6 +1850,7 @@ async fn a_capped_hive_is_told_it_is_capped_in_every_refusal_past_the_gate() {
         policy,
         parent: None,
         claimed_items: Vec::new(),
+        own_claimed_items: Vec::new(),
         lineage: Lineage::default(),
         capped,
         now,
@@ -1955,6 +2002,7 @@ async fn a_bare_branch_is_pushed_as_named_never_as_a_wip_slug() {
         policy,
         parent: None,
         claimed_items: Vec::new(),
+        own_claimed_items: Vec::new(),
         lineage: Lineage::default(),
         capped,
         now,
@@ -2491,7 +2539,7 @@ impl Remotes for StrictOrigin {
 
 fn flow_of<'a>(store: &Arc<Store>, project: &ProjectId, origin: &'a LocalOrigin, node: &'a EngineNode, thread: &ThreadId, hive: bool, now: i64) -> Flow<'a> {
     let policy = if hive { PushPolicy::AnyBranch } else { PushPolicy::WipOnly };
-    Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node, remotes: origin }
+    Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node, remotes: origin }
 }
 
 fn thread_n(n: u8) -> ThreadId {
@@ -2741,6 +2789,7 @@ async fn a_worker_pushes_its_own_wip_branch_and_no_other_line_of_work_moves_it()
         policy: PushPolicy::WipOnly,
         parent,
         claimed_items: claimed.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage: Lineage::default(),
         capped: None,
         now,
@@ -2862,6 +2911,7 @@ async fn a_repository_that_set_no_ai_attribution_takes_no_ai_commits_and_others_
         policy: if hive { PushPolicy::AnyBranch } else { PushPolicy::WipOnly },
         parent: None,
         claimed_items: Vec::new(),
+        own_claimed_items: Vec::new(),
         lineage: Lineage::default(),
         capped: None,
         now,
@@ -2915,7 +2965,7 @@ impl Remotes for NotedOrigin {
 }
 
 fn noted_flow<'a>(store: &Arc<Store>, project: &ProjectId, node: &'a EngineNode, thread: &ThreadId, remotes: &'a NotedOrigin, now: i64) -> Flow<'a> {
-    Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node, remotes }
+    Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node, remotes }
 }
 
 #[test]
@@ -3522,6 +3572,7 @@ async fn a_closed_items_follow_up_moves_its_wip_branch_on_only_with_a_commit_bui
         policy: PushPolicy::WipOnly,
         parent,
         claimed_items: claimed.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage,
         capped: None,
         now,
@@ -3662,6 +3713,7 @@ async fn a_relay_holding_no_claim_keeps_its_branchs_item_so_a_takeover_under_its
         policy: PushPolicy::WipOnly,
         parent: None,
         claimed_items: claimed.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage: lineage_of(&items, &project, claimed, Vec::new()),
         capped: None,
         now,
@@ -3737,6 +3789,7 @@ async fn a_relay_keeps_its_branchs_item_only_while_it_moves_that_branch_on_and_n
         policy: if *thread == hive { PushPolicy::AnyBranch } else { PushPolicy::WipOnly },
         parent: None,
         claimed_items: claimed.to_vec(),
+        own_claimed_items: Vec::new(),
         // Item 1 closed, under the outcome of the takeover's item 6.
         lineage: Lineage { closed_kin: if *thread == takeover { vec![id(1)] } else { Vec::new() }, ..Lineage::default() },
         capped: None,
@@ -3987,12 +4040,15 @@ fn a_callers_claims_read_through_the_index_are_what_a_scan_of_every_item_finds()
             let caller = caller_of(&w, thread, with_lineage);
             assert_eq!(caller.parent.as_ref(), parent, "the premise: {thread}'s starter");
             assert_eq!(caller.claimed_items, claimed_items(&all, &project, thread, parent, w.now), "{thread}, lineage {with_lineage}: the index and a scan of every item disagree");
+            assert_eq!(caller.own_claimed_items, claimed_items(&all, &project, thread, None, w.now), "{thread}, lineage {with_lineage}: its own alone");
         }
     }
     let sorted = |mut ids: Vec<String>| {
         ids.sort();
         ids
     };
+    assert_eq!(caller_of(&w, &step4, false).own_claimed_items, sorted(vec![mine.clone(), also.clone()]), "its own, never its starter's");
+    assert_eq!(caller_of(&w, &child, false).own_claimed_items, std::slice::from_ref(&childs), "its own, never its starter's");
     assert_eq!(caller_of(&w, &step4, false).claimed_items, sorted(vec![mine.clone(), also.clone(), hives.clone()]), "its own open, live claims and its starter's");
     assert_eq!(caller_of(&w, &child, false).claimed_items, sorted(vec![mine, also, childs]), "its own and its starter's, never its starter's starter's");
     assert_eq!(caller_of(&w, &hive, false).claimed_items, [hives], "its own alone");
@@ -4214,6 +4270,7 @@ async fn a_worker_replaces_and_deletes_its_own_wip_branch_leased_and_no_one_else
         policy,
         parent,
         claimed_items: claimed.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage: Lineage::default(),
         capped: None,
         now,
@@ -4413,6 +4470,7 @@ async fn a_step_four_or_a_closed_items_follow_up_replaces_or_deletes_step_ones_w
         policy: PushPolicy::WipOnly,
         parent: None,
         claimed_items: claimed.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage,
         capped: None,
         now,
@@ -4504,6 +4562,7 @@ async fn a_worker_replaces_or_deletes_only_what_stands_on_its_own_last_push() {
         policy: PushPolicy::WipOnly,
         parent: None,
         claimed_items: item.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage: Lineage::default(),
         capped: None,
         now,
@@ -4581,6 +4640,7 @@ async fn a_branch_pill_sees_gone_from_origin_is_kept_as_deleted_so_its_old_line_
         policy: PushPolicy::WipOnly,
         parent: None,
         claimed_items: item.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage: Lineage::default(),
         capped: None,
         now,
@@ -4696,6 +4756,7 @@ impl GoneWorld {
             policy: PushPolicy::WipOnly,
             parent: None,
             claimed_items: self.item.to_vec(),
+            own_claimed_items: Vec::new(),
             lineage: Lineage::default(),
             capped: None,
             now,
@@ -4962,7 +5023,7 @@ async fn a_worker_pushes_unprotected_branches_it_makes_or_owns_and_never_one_fro
     let origin = LocalOrigin(bare.clone());
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
     let none: &[String] = &[];
-    let as_of = |thread: &ThreadId, policy: PushPolicy, now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: none.to_vec(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let as_of = |thread: &ThreadId, policy: PushPolicy, now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: none.to_vec(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
     let w = |now: i64| as_of(&worker, PushPolicy::WipOnly, now);
     let s = |now: i64| as_of(&stranger, PushPolicy::WipOnly, now);
     let h = |now: i64| as_of(&hive, PushPolicy::AnyBranch, now);
@@ -5046,7 +5107,7 @@ async fn a_hive_started_worker_never_inherits_a_branch_the_hive_pushed_but_its_o
     let held = vec![item.clone()];
     // The Hive holds the item; the threads it started inherit the claim
     // (the record's `claimed_items`) and their parent's lineage.
-    let h = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: hive.clone(), policy: PushPolicy::AnyBranch, parent: None, claimed_items: held.clone(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let h = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: hive.clone(), policy: PushPolicy::AnyBranch, parent: None, claimed_items: held.clone(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
     let started = |thread: &ThreadId, now: i64| Flow {
         takes_bridge_multipack: true,
         store: store.clone(),
@@ -5055,13 +5116,14 @@ async fn a_hive_started_worker_never_inherits_a_branch_the_hive_pushed_but_its_o
         policy: PushPolicy::WipOnly,
         parent: Some(hive.clone()),
         claimed_items: held.clone(),
+        own_claimed_items: Vec::new(),
         lineage: Lineage { parents: vec![hive.to_string()], ..Lineage::default() },
         capped: None,
         now,
         node: &node,
         remotes: &origin,
     };
-    let s = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: stranger.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let s = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: stranger.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
 
     // The Hive replaces a person's fix/ext (its ledger row is the Hive's,
     // for the item it holds).
@@ -5141,7 +5203,7 @@ async fn a_batch_deletion_is_checked_whole_before_any_branch_goes_and_kept_in_th
     let origin = LocalOrigin(bare.clone());
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
     let none: &[String] = &[];
-    let as_of = |thread: &ThreadId, policy: PushPolicy, now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: none.to_vec(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let as_of = |thread: &ThreadId, policy: PushPolicy, now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: none.to_vec(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
     let w = |now: i64| as_of(&worker, PushPolicy::WipOnly, now);
     let h = |now: i64| as_of(&hive, PushPolicy::AnyBranch, now);
     publish_with(&w(1), &json!({}), "gho_1".into()).await.unwrap();
@@ -5210,7 +5272,7 @@ async fn origins_refs_are_read_and_its_branches_and_tags_fetched_into_a_shallow_
     let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
     let origin = LocalOrigin(bare.clone());
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
-    let w = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: worker.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let w = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: worker.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
 
     // Origin's refs: its default branch, tips and peeled tags.
     let refs = remote_refs_with(&w(1), &json!({}), "ghd_r").await.unwrap();
@@ -5298,7 +5360,7 @@ async fn tags_are_listed_by_a_projects_threads_and_pushed_or_deleted_by_the_hive
     let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
     let origin = LocalOrigin(bare.clone());
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
-    let as_of = |thread: &ThreadId, policy: PushPolicy, now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let as_of = |thread: &ThreadId, policy: PushPolicy, now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
     let w = |now: i64| as_of(&worker, PushPolicy::WipOnly, now);
     let h = |now: i64| as_of(&hive, PushPolicy::AnyBranch, now);
 
@@ -5388,7 +5450,7 @@ async fn a_repository_with_no_ai_attribution_takes_no_tag_at_an_ai_commit_or_wit
     let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
     let strict = StrictOrigin(bare.clone());
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
-    let h = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: hive.clone(), policy: PushPolicy::AnyBranch, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &strict };
+    let h = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: hive.clone(), policy: PushPolicy::AnyBranch, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &strict };
     publish_with(&h(1), &json!({}), "gho_ai".into()).await.unwrap();
     let why = tag_with(&h(2), &json!({ "action": "push", "tag": "snap-9", "handoff_id": "gho_ai" })).await.unwrap_err();
     assert!(why.contains(&ai[..12]) && why.contains("`no_ai_attribution` enabled"), "{why}");
@@ -6236,6 +6298,7 @@ impl RefsWorld {
             policy: PushPolicy::WipOnly,
             parent: None,
             claimed_items: Vec::new(),
+            own_claimed_items: Vec::new(),
             lineage: Lineage::default(),
             capped: None,
             now: 1,
@@ -6375,7 +6438,7 @@ async fn away_world(tmp: &Tmp, each: usize, gone: bool) -> AwayWorld {
 async fn fetch_into(w: &AwayWorld, tmp: &Tmp, repo: &Path, remotes: &WarmOrigin, n: u8) -> Result<Value, String> {
     let thread = thread_n(n);
     let node = EngineNode { repos: HashMap::from([(thread.clone(), repo.to_path_buf())]), dir: tmp.0.join("node"), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
-    let flow = Flow { takes_bridge_multipack: true, store: w.store.clone(), project: w.project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node: &node, remotes };
+    let flow = Flow { takes_bridge_multipack: true, store: w.store.clone(), project: w.project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node: &node, remotes };
     fetch_with(&flow, &json!({ "branch": "feat/x" })).await
 }
 
@@ -6509,7 +6572,7 @@ async fn git_fetch_serves_a_cached_branch_while_origin_is_away_and_never_a_tag()
         async move {
             let thread = thread_n(50 + n as u8);
             let node = EngineNode { repos: HashMap::from([(thread.clone(), repo)]), dir, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
-            let flow = Flow { takes_bridge_multipack: true, store, project, thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node: &node, remotes: &remotes };
+            let flow = Flow { takes_bridge_multipack: true, store, project, thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node: &node, remotes: &remotes };
             git_fetch_with(&flow, &args, false, true).await
         }
     };
@@ -6797,7 +6860,7 @@ impl NodeLink for RecordingNode<'_> {
 
 fn project_flow<'a>(store: &Arc<Store>, project: &ProjectId, remotes: &'a dyn Remotes, node: &'a dyn NodeLink, thread: &ThreadId, hive: bool, now: i64) -> Flow<'a> {
     let policy = if hive { PushPolicy::AnyBranch } else { PushPolicy::WipOnly };
-    Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node, remotes }
+    Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node, remotes }
 }
 
 /// Keeps a copy of the handoff `id` (its very bundle) as `as_id`, saying
@@ -7141,7 +7204,7 @@ async fn git_fetch_unshallows_a_shallow_checkout_even_at_its_tip_and_leaves_a_fu
     let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
     let origin = LocalOrigin(bare.clone());
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
-    let at = |n: usize, now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: threads[n].clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let at = |n: usize, now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: threads[n].clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
 
     // At origin's tip: B2's parent held, only B0 below the boundary.
     let got = git_fetch_with(&at(0, 1), &json!({ "unshallow": true }), false, true).await.unwrap();
@@ -7228,7 +7291,7 @@ async fn git_fetch_unshallows_past_the_most_shallow_roots_in_two_fetches() {
     let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
     let origin = LocalOrigin(bare.clone());
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
-    let at = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let at = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
 
     let got = git_fetch_with(&at(1), &json!({ "unshallow": true }), false, true).await.unwrap();
     assert_eq!((got.get("unshallowed"), got["bridged"].as_bool(), got["commit"].as_str()), (None, Some(true), Some(top.as_str())), "{got}");
@@ -7279,7 +7342,7 @@ async fn git_fetch_unshallows_from_the_cache_while_origin_is_away_only_when_it_h
         async move {
             let thread = thread_n(n);
             let node = EngineNode { repos: HashMap::from([(thread.clone(), repo)]), dir, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
-            let flow = Flow { takes_bridge_multipack: true, store, project, thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node: &node, remotes: &remotes };
+            let flow = Flow { takes_bridge_multipack: true, store, project, thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node: &node, remotes: &remotes };
             git_fetch_with(&flow, &args, false, true).await
         }
     };
@@ -7356,7 +7419,7 @@ async fn git_fetch_unshallows_a_history_past_one_bridge_a_window_at_a_time() {
     let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
     let origin = LocalOrigin(bare.clone());
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
-    let at = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let at = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
 
     let mut depth = 1;
     let mut calls = 0;
@@ -7435,7 +7498,7 @@ async fn a_legacy_node_is_unshallowed_from_a_warm_cache_without_a_sync() {
     let node = EngineNode { repos: HashMap::from([(warm_thread.clone(), warmer), (thread.clone(), repo.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
     // Origin there: the hub's cache holds main at M.
     let public = WarmOrigin::public(&url);
-    let warmed = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: warm_thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 1, node: &node, remotes: &public }, &json!({ "branch": "main" }), false, true).await.unwrap();
+    let warmed = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: warm_thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 1, node: &node, remotes: &public }, &json!({ "branch": "main" }), false, true).await.unwrap();
     assert_eq!(warmed["commit"].as_str(), Some(m.as_str()), "{warmed}");
     // Then origin fails for a while, its CLI away.
     let failing = tmp.0.join("failing");
@@ -7444,11 +7507,11 @@ async fn a_legacy_node_is_unshallowed_from_a_warm_cache_without_a_sync() {
     let legacy = LegacyNode(&node);
     let away = WarmOrigin::cli_offline(&url);
     // What a fetch of main alone asks of origin while it fails.
-    let alone = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread_n(98), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 2, node: &node, remotes: &away }, &json!({ "branch": "main" }), false, true).await.unwrap();
+    let alone = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread_n(98), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 2, node: &node, remotes: &away }, &json!({ "branch": "main" }), false, true).await.unwrap();
     assert_eq!(alone["stale_cache"].as_bool(), Some(true), "{alone}");
     let asked = tries(&failing);
     assert!(asked > 0);
-    let got = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 3, node: &legacy, remotes: &away }, &json!({ "branch": "main", "unshallow": true }), false, true).await.unwrap();
+    let got = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 3, node: &legacy, remotes: &away }, &json!({ "branch": "main", "unshallow": true }), false, true).await.unwrap();
     assert_eq!((got["unshallowed"].as_bool(), got["bridged"].as_bool(), got["stale_cache"].as_bool(), got["commit"].as_str()), (Some(true), Some(true), Some(true), Some(m.as_str())), "{got}");
     assert_eq!(tries(&failing), asked * 2, "origin asked for the branch alone, never synced: {got}");
     assert!(!is_shallow_repo(&repo) && !repo.join(".git/shallow").exists());
@@ -7481,7 +7544,7 @@ async fn a_legacy_node_is_unshallowed_after_a_cold_cache_is_synced() {
     let cache = store.cache_path(project.as_str(), &url);
     assert!(!cache.join("HEAD").exists(), "cold");
 
-    let got = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 1, node: &legacy, remotes: &origin }, &json!({ "branch": "main", "unshallow": true }), false, true).await.unwrap();
+    let got = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 1, node: &legacy, remotes: &origin }, &json!({ "branch": "main", "unshallow": true }), false, true).await.unwrap();
     assert_eq!((got["unshallowed"].as_bool(), got["bridged"].as_bool(), got["commit"].as_str()), (Some(true), Some(true), Some(m.as_str())), "{got}");
     assert!(got.get("warning").is_none(), "{got}");
     // Synced: the cache holds `other` too, which fetching main never brings.
@@ -7562,11 +7625,11 @@ async fn a_window_at_a_time_from_a_stale_cache_says_both() {
     let (warm_thread, thread) = (thread_n(98), thread_n(99));
     let node = EngineNode { repos: HashMap::from([(warm_thread.clone(), warmer), (thread.clone(), repo.clone())]), dir: scratch, exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
     let public = WarmOrigin::public(&url);
-    git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: warm_thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 1, node: &node, remotes: &public }, &json!({ "branch": "main" }), false, true).await.unwrap();
+    git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: warm_thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 1, node: &node, remotes: &public }, &json!({ "branch": "main" }), false, true).await.unwrap();
     origin_failing(&url, &tmp.0.join("failing"), "fatal: unable to access 'https://forge.invalid/a.git/': The requested URL returned error: 502");
 
     let away = WarmOrigin::cli_offline(&url);
-    let got = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 2, node: &node, remotes: &away }, &json!({ "branch": "main", "unshallow": true }), false, true).await.unwrap();
+    let got = git_fetch_with(&Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 2, node: &node, remotes: &away }, &json!({ "branch": "main", "unshallow": true }), false, true).await.unwrap();
     assert_eq!((got.get("unshallowed"), got["stale_cache"].as_bool(), got["bridged_commits"].as_u64()), (None, Some(true), Some(2)), "{got}");
     let warning = got["warning"].as_str().unwrap_or_default();
     let (stale, partial) = warning.split_once("; deepened the shallow history by 2 commits").unwrap_or_else(|| panic!("both, joined by \"; \": {got}"));
@@ -7666,7 +7729,7 @@ impl FarWorld {
     async fn fetch(&self, repo: &Path, remotes: &dyn Remotes, git: bool, args: Value) -> Result<Value, String> {
         let thread = thread_n(71);
         let node = self.node(&thread, repo);
-        let flow = Flow { takes_bridge_multipack: true, store: self.store.clone(), project: self.project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node: &node, remotes };
+        let flow = Flow { takes_bridge_multipack: true, store: self.store.clone(), project: self.project.clone(), thread, policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now: 10, node: &node, remotes };
         if git {
             git_fetch_with(&flow, &args, false, true).await
         } else {
@@ -8358,6 +8421,7 @@ fn a_follow_up_moves_a_workers_branch_on_by_its_line_or_its_pull_request_and_nev
         policy: PushPolicy::WipOnly,
         parent: parent.cloned(),
         claimed_items: claimed.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage,
         capped,
         now: 1,
@@ -8539,6 +8603,7 @@ fn a_routine_capped_hive_never_gains_a_workers_branch_for_starting_it_and_its_ow
         policy: PushPolicy::WipOnly,
         parent: parent.cloned(),
         claimed_items: claimed.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage,
         capped,
         now: 1,
@@ -8866,6 +8931,7 @@ async fn a_fix_round_tied_to_step_ones_pull_request_moves_its_branch_on_built_on
         policy: PushPolicy::WipOnly,
         parent: None,
         claimed_items: claimed.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage,
         capped: None,
         now,
@@ -9032,13 +9098,14 @@ async fn a_pr_tie_never_opens_a_branch_the_hive_pushed_one_from_before_the_ledge
         policy: PushPolicy::WipOnly,
         parent: Some(hive.clone()),
         claimed_items: s4.to_vec(),
+        own_claimed_items: Vec::new(),
         lineage: every(branch),
         capped,
         now,
         node: &node,
         remotes: &origin,
     };
-    let h = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: hive.clone(), policy: PushPolicy::AnyBranch, parent: None, claimed_items: vec![i1.clone()], lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let h = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: hive.clone(), policy: PushPolicy::AnyBranch, parent: None, claimed_items: vec![i1.clone()], own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
 
     // The Hive pushes feat/hive for Step 1's item.
     publish_with(&h(1), &json!({}), "gho_1".into()).await.unwrap();
@@ -9281,7 +9348,7 @@ async fn git_fetch_brings_a_large_new_root_into_a_checkout_of_the_replaced_histo
     let store = Arc::new(Store::open(&tmp.0.join("hub")).unwrap());
     let origin = LocalOrigin(bare.clone());
     let project: ProjectId = "prj_01JD0000000000000000000001".parse().unwrap();
-    let w = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
+    let w = |now: i64| Flow { takes_bridge_multipack: true, store: store.clone(), project: project.clone(), thread: thread.clone(), policy: PushPolicy::WipOnly, parent: None, claimed_items: Vec::new(), own_claimed_items: Vec::new(), lineage: Lineage::default(), capped: None, now, node: &node, remotes: &origin };
 
     let got = git_fetch_with(&w(1), &json!({}), false, true).await.unwrap();
     assert_eq!((got["target_ref"].as_str(), got["commit"].as_str(), got["bridged"].as_bool()), (Some("refs/remotes/origin/main"), Some(new0.as_str()), Some(false)), "{got}");
@@ -9806,7 +9873,7 @@ fn stands(w: &World, thread: &ThreadId, branch: &str, by: &ThreadId, item: &str)
     let node = EngineNode { repos: HashMap::new(), dir: tmp.0.join("node"), exports: Mutex::new(HashMap::new()), staged: Mutex::new(HashMap::new()) };
     let origin = LocalOrigin(tmp.0.join("origin.git"));
     let who = caller_of(w, thread, true);
-    let flow = Flow { takes_bridge_multipack: true, store, project: who.project, thread: thread.clone(), policy: who.policy, parent: who.parent, claimed_items: who.claimed_items, lineage: who.lineage, capped: who.capped, now: w.now, node: &node, remotes: &origin };
+    let flow = Flow { takes_bridge_multipack: true, store, project: who.project, thread: thread.clone(), policy: who.policy, parent: who.parent, claimed_items: who.claimed_items, own_claimed_items: who.own_claimed_items, lineage: who.lineage, capped: who.capped, now: w.now, node: &node, remotes: &origin };
     let prior = PushRecord { thread: by.to_string(), parent: Some(w.hive.to_string()), item: Some(item.to_owned()), remote_ref: format!("refs/heads/{branch}"), ..push_for(1) };
     line_of(&flow, "https://github.com/acme/site", &push_target(PushPolicy::WipOnly, branch).unwrap(), &prior)
 }
@@ -9899,7 +9966,7 @@ async fn a_fix_rounds_push_moves_a_waiting_step_ones_branch_on_built_on_it_or_le
     let origin = LocalOrigin(bare.clone());
     let flow = |t: &TiedWorld, thread: &ThreadId, now: i64| {
         let who = caller_of(&t.w, thread, true);
-        Flow { takes_bridge_multipack: true, store: store.clone(), project: who.project, thread: thread.clone(), policy: who.policy, parent: None, claimed_items: who.claimed_items, lineage: who.lineage, capped: None, now, node: &node, remotes: &origin }
+        Flow { takes_bridge_multipack: true, store: store.clone(), project: who.project, thread: thread.clone(), policy: who.policy, parent: None, claimed_items: who.claimed_items, own_claimed_items: who.own_claimed_items, lineage: who.lineage, capped: None, now, node: &node, remotes: &origin }
     };
     let to = |handoff: &str| json!({ "handoff": handoff, "remote_branch": "feat/pr-1" });
     let leased = |handoff: &str, lease: &str| json!({ "handoff": handoff, "remote_branch": "feat/pr-1", "force_with_lease": lease });

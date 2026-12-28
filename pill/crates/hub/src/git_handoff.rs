@@ -2482,7 +2482,8 @@ fn arg<'a>(args: &'a Value, name: &str) -> Option<&'a str> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RequestedItem<'a> {
     /// Left out: the one item the thread (or the thread that started it)
-    /// holds, when it holds exactly one.
+    /// holds, when it holds exactly one; of several, the thread's own, when
+    /// it claims exactly one and sees it ([`inherited_item`]).
     Inherited,
     /// `null` (or an empty string): no item, whatever the thread holds.
     Unlinked,
@@ -2523,6 +2524,9 @@ pub(crate) struct Caller {
     /// The open items of its project that it, or the thread that started
     /// it, holds the claim of now: what it may say it works on.
     claimed_items: Vec<String>,
+    /// Those of [`Caller::claimed_items`] whose claim is its own, not that
+    /// of the thread that started it.
+    own_claimed_items: Vec<String>,
     /// What else ties it to earlier work: never what it may say it works on.
     lineage: Lineage,
     /// Its role only reads: a fetch is made for it, never checked out.
@@ -2656,8 +2660,9 @@ fn item_standing(store: &pill_record::SqliteStore, caller: &ThreadId, project: &
     })
 }
 
-/// The refusal of a publish for an `item` the thread does not hold: where
-/// it stands, when known, and the way on. The claim is never taken for it.
+/// The refusal of a publish for an `item` the thread does not hold, or does
+/// not see (held or not, it is [`ItemStanding::Unknown`]): where it stands,
+/// when known, and the way on. The claim is never taken for it.
 pub(crate) fn unheld_item(item: &str, standing: Option<&ItemStanding>) -> String {
     let item = item.chars().filter(|c| !c.is_control()).take(64).collect::<String>();
     let without = "or pass `item: null` to publish without linking an item";
@@ -2703,6 +2708,7 @@ pub(crate) fn caller_from_store(store: &pill_record::SqliteStore, thread: &Threa
         held.extend(store.open_items_claimed_by(parent)?);
     }
     let claimed = claimed_items(&held, &project, thread, parent.as_ref(), now);
+    let own = claimed_items(&held, &project, thread, None, now);
     let lineage = if with_lineage {
         // Started by a thread, or a helper or handoff of one: either. A
         // fork is a thread of its own.
@@ -2713,11 +2719,10 @@ pub(crate) fn caller_from_store(store: &pill_record::SqliteStore, thread: &Threa
             }
         }
         if policy == PushPolicy::WipOnly {
-            // Its own claims alone: never the waits or the outcomes of the
-            // work the thread that started it holds.
-            let own = claimed_items(&held, &project, thread, None, now);
             // What ties it to earlier work weighs the project's other
-            // items, closed ones too: read whole on this path alone.
+            // items, closed ones too: read whole on this path alone. By its
+            // own claims: never the waits or the outcomes of the work the
+            // thread that started it holds.
             let items = store.all::<pill_proto::Item>()?;
             let mut lineage = lineage_of(&items, &project, &own, parents);
             (lineage.owed_other_items, lineage.active_other_threads) = other_work(&items, &project, thread, &claimed, now);
@@ -2774,7 +2779,7 @@ pub(crate) fn caller_from_store(store: &pill_record::SqliteStore, thread: &Threa
         Lineage::default()
     };
     let reads_only = crate::runner::reads_only_of(store, &row)?;
-    Ok(Ok(Caller { project, policy, denied, capped, parent, claimed_items: claimed, lineage, reads_only }))
+    Ok(Ok(Caller { project, policy, denied, capped, parent, claimed_items: claimed, own_claimed_items: own, lineage, reads_only }))
 }
 
 /// The machine a thread runs on, if it takes handoffs. An Agent-Managed
@@ -3225,6 +3230,9 @@ pub(crate) struct Flow<'a> {
     pub parent: Option<ThreadId>,
     /// The items the record says it (or the thread that started it) holds.
     pub claimed_items: Vec<String>,
+    /// Those of them whose claim is its own: what a publish that names no
+    /// item is for, before one the thread that started it holds.
+    pub own_claimed_items: Vec<String>,
     /// What else the record ties it to (a push's gate alone reads it).
     pub lineage: Lineage,
     /// Why a Hive's seat is held to wip and its own branches as a worker
@@ -3358,8 +3366,9 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
     // A publish's `item` that is neither an id nor `null`, or names an item
     // it does not hold, is refused before a machine is asked, saying where
     // the item stands: unclaimed, another thread's, or not open. One it does
-    // not see is refused as one there is none of, though the thread that
-    // started it holds it (`publish_with` refuses all three too).
+    // not see is refused as one there is none of, though the thread itself,
+    // or the thread that started it, holds it (`publish_with` refuses all
+    // three too).
     if tool == PUBLISH {
         if let RequestedItem::Named(item) = parse_publish_item(args)? {
             let (caller, project, named, now) = (thread.clone(), who.project.clone(), item.to_owned(), now_of(way));
@@ -3393,6 +3402,7 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
         policy: who.policy,
         parent: who.parent,
         claimed_items: who.claimed_items,
+        own_claimed_items: who.own_claimed_items,
         lineage: who.lineage,
         capped: who.capped,
         now: now_of(way),
@@ -3428,7 +3438,8 @@ async fn flow_call(way: &WayIn, thread: &ThreadId, tool: &str, args: &Value) -> 
                     if again.project != flow.project {
                         return Err("this thread moved to another project as it pushed: publish the branch there".into());
                     }
-                    (flow.policy, flow.parent, flow.claimed_items, flow.lineage, flow.capped) = (again.policy, again.parent, again.claimed_items, again.lineage, again.capped);
+                    (flow.policy, flow.parent, flow.lineage, flow.capped) = (again.policy, again.parent, again.lineage, again.capped);
+                    (flow.claimed_items, flow.own_claimed_items) = (again.claimed_items, again.own_claimed_items);
                 }
             }
             push_with(&flow, args, id).await
@@ -3527,6 +3538,21 @@ fn bundle_fits(path: &Path, branch: &str, commit: &str, base: &str) -> Result<()
     Ok(())
 }
 
+/// The item a publish that names none is for. The one item the thread and
+/// the thread that started it hold between them, seen or not (an answer
+/// names it only when seen). Of several, the one the thread itself claims,
+/// when it sees it: its starter's never hide it, nor stand in for it. None
+/// when it claims several, or none, or its one is not seen (or its sight
+/// could not be read).
+async fn inherited_item(flow: &Flow<'_>) -> Option<String> {
+    if let [only] = flow.claimed_items.as_slice() {
+        return Some(only.clone());
+    }
+    let [own] = flow.own_claimed_items.as_slice() else { return None };
+    let seen = flow.claimed_items.contains(own) && Seen::of(flow.remotes, &flow.thread, [], [own.as_str()]).await.has_item(own);
+    seen.then(|| own.clone())
+}
+
 pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> Result<Value, String> {
     let branch = arg(args, "branch").map(str::to_owned);
     let base = arg(args, "base").map(str::to_owned);
@@ -3539,7 +3565,8 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
     // The item a handoff is for is one the record says the thread (or the
     // thread that started it) holds: named, it must be, and be one the
     // thread sees, else it is refused as one there is none of; left out, the
-    // one it holds, when it holds one; `null`, none.
+    // one the two of them hold, or, of several, the one the thread itself
+    // claims and sees, before any its starter holds; `null`, none.
     let item = match parse_publish_item(args)? {
         RequestedItem::Named(item) => {
             if !Seen::of(flow.remotes, &flow.thread, [], [item]).await.has_item(item) {
@@ -3550,8 +3577,8 @@ pub(crate) async fn publish_with(flow: &Flow<'_>, args: &Value, id: String) -> R
             }
             Some(item.to_owned())
         }
-        RequestedItem::Inherited if flow.claimed_items.len() == 1 => flow.claimed_items.first().cloned(),
-        RequestedItem::Inherited | RequestedItem::Unlinked => None,
+        RequestedItem::Inherited => inherited_item(flow).await,
+        RequestedItem::Unlinked => None,
     };
     let note = arg(args, "note").map(|n| n.chars().filter(|c| !c.is_control()).take(500).collect::<String>());
     let explicit_repo = arg(args, "repo");
