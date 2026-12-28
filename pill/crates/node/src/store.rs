@@ -305,6 +305,31 @@ pub(crate) const THREAD_ID_OF_CHAT_SQL: &str = "SELECT thread FROM threads WHERE
 /// `tools`, so the row's list of tools is never read.
 pub(crate) const THREAD_PARENT_SQL: &str = "SELECT parent FROM threads WHERE thread = ?1";
 
+/// A folder a removed thread's checkpoints were left in
+/// ([`Store::defer_sweeps`]).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeferredSweep {
+    pub folder: String,
+    /// The last thread whose removal left some there.
+    pub thread: ThreadId,
+}
+
+/// Every thread's folder and parent, for [`Store::thread_folders_and_parents`].
+/// Each column read is stored before `tools`.
+pub(crate) const THREAD_LINES_SQL: &str = "SELECT thread, folder, parent FROM threads";
+
+/// Where a thread works and which is above it
+/// ([`Store::thread_folders_and_parents`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadLine {
+    pub thread: ThreadId,
+    pub folder: String,
+    /// The thread above it, if any. An error, in words, where what is stored
+    /// is no thread's id, as [`Store::thread_parent`]'s: of this thread alone,
+    /// so one such row leaves the others told.
+    pub parent: Result<Option<ThreadId>, String>,
+}
+
 /// What the retention sweep goes by for a thread's own folder: where it
 /// works, when it was archived (none: open), whether it is followed, and
 /// when it last had a turn (when it was made, if it never had one).
@@ -1898,6 +1923,54 @@ impl Store {
             .optional()?)
     }
 
+    /// The folders kept by [`Store::defer_sweeps`], oldest first.
+    pub fn deferred_sweeps(&self) -> anyhow::Result<Vec<DeferredSweep>> {
+        Ok(self.meta(DEFERRED_SWEEPS_KEY)?.map(|kept| serde_json::from_str(&kept)).transpose()?.unwrap_or_default())
+    }
+
+    /// Keeps `folders`, where the checkpoints of `thread`, being removed, could
+    /// not be let go ([`crate::checkpoints::forget_for_removal`]), for a later
+    /// sweep: each once, as the newest, [`DEFERRED_SWEEPS_MOST`] in all.
+    pub fn defer_sweeps(&self, thread: &ThreadId, folders: &[String]) -> anyhow::Result<()> {
+        self.change_deferred_sweeps(|kept| {
+            for folder in folders {
+                kept.retain(|other| other.folder != *folder);
+                kept.push(DeferredSweep { folder: folder.clone(), thread: thread.clone() });
+            }
+            let over = kept.len().saturating_sub(DEFERRED_SWEEPS_MOST);
+            if over > 0 {
+                tracing::warn!(folders = ?&kept[..over], "too many folders wait to be swept of removed threads' checkpoints: the oldest are left as they are");
+                kept.drain(..over);
+            }
+        })
+    }
+
+    /// `swept` waits for no sweep any more, unless another thread's removal left
+    /// some in its folder since it was read.
+    pub fn settle_deferred_sweep(&self, swept: &DeferredSweep) -> anyhow::Result<()> {
+        self.change_deferred_sweeps(|kept| kept.retain(|other| other != swept))
+    }
+
+    /// Reads, changes and writes them back in one step. What does not read is
+    /// taken as none, and written over.
+    fn change_deferred_sweeps(&self, change: impl FnOnce(&mut Vec<DeferredSweep>)) -> anyhow::Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let said: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [DEFERRED_SWEEPS_KEY], |row| row.get(0)).optional()?;
+        let mut kept: Vec<DeferredSweep> = said.as_deref().and_then(|said| serde_json::from_str(said).ok()).unwrap_or_default();
+        change(&mut kept);
+        if kept.is_empty() {
+            tx.execute("DELETE FROM meta WHERE key = ?1", [DEFERRED_SWEEPS_KEY])?;
+        } else {
+            tx.execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
+                [DEFERRED_SWEEPS_KEY, &serde_json::to_string(&kept)?],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     pub fn set_meta(&self, key: &str, value: &str) -> anyhow::Result<()> {
         self.db().execute(
             "INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2",
@@ -2233,6 +2306,35 @@ impl Store {
     /// [`Store::thread_chats`], without reading the lists of tools.
     pub fn thread_folders(&self) -> anyhow::Result<Vec<(ThreadId, String)>> {
         self.thread_pairs("SELECT thread, folder FROM threads")
+    }
+
+    /// Every thread here with the folder it works in and the thread above it,
+    /// in no order, in one read: as [`Store::thread_folders`], without
+    /// reading the lists of tools.
+    pub fn thread_folders_and_parents(&self) -> anyhow::Result<Vec<ThreadLine>> {
+        let db = self.scan();
+        let mut statement = db.prepare(THREAD_LINES_SQL)?;
+        let rows = statement
+            .query_map([], |row| {
+                let parent = match row.get::<_, Option<String>>(2) {
+                    Ok(None) => Ok(None),
+                    Ok(Some(_)) => Self::read_thread_id(row, 2).map(Some),
+                    Err(err) => Err(err),
+                };
+                Ok(ThreadLine { thread: Self::read_thread_id(row, 0)?, folder: row.get(1)?, parent: parent.map_err(|err| err.to_string()) })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// A number that is another once anything was written to the file since it
+    /// was last read: while it is the same, a walk over the threads finds
+    /// what it did. None where the walks have no connection of their own
+    /// ([`Store::scan`]): SQLite does not count a connection's own writes.
+    pub fn walks_version(&self) -> anyhow::Result<Option<i64>> {
+        let Some(scan) = &self.scan_db else { return Ok(None) };
+        let scan = scan.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(Some(scan.query_row("PRAGMA data_version", [], |row| row.get(0))?))
     }
 
     fn thread_pairs(&self, sql: &str) -> anyhow::Result<Vec<(ThreadId, String)>> {
@@ -4633,6 +4735,13 @@ fn checkpoint_now(db: &Connection) {
 /// ([`crate::node::Shared::api_models`]): let go with the thread.
 pub const API_MODELS_META: &str = "api_models:";
 
+/// The `meta` key the folders still to be swept of removed threads'
+/// checkpoints are kept under ([`Store::defer_sweeps`]).
+const DEFERRED_SWEEPS_KEY: &str = "deferred_checkpoint_sweeps";
+
+/// The most folders [`Store::defer_sweeps`] keeps: past it the oldest go.
+pub const DEFERRED_SWEEPS_MOST: usize = 128;
+
 /// Where the store keeps, by thread, what its next turn is owed of ended
 /// background work ([`Store::note_ended_work`]).
 const ENDED_WORK_META: &str = "ended_work:";
@@ -6945,6 +7054,94 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Every thread is read with its folder and the thread above it; one whose
+    /// parent is no thread's id says so for itself alone.
+    #[test]
+    fn every_threads_folder_and_parent_are_read_at_once() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let top = ThreadRow { folder: "/work/top".into(), ..row(&mut ids) };
+        let helper = ThreadRow { folder: "/work/helper".into(), parent: Some(top.thread.clone()), ..row(&mut ids) };
+        let bad = ThreadRow { folder: "/work/bad".into(), ..row(&mut ids) };
+        for row in [&top, &helper, &bad] {
+            store.add_thread(row).unwrap();
+        }
+        store.db().execute("UPDATE threads SET parent = 'not-a-thread' WHERE thread = ?1", [bad.thread.as_str()]).unwrap();
+        let lines = store.thread_folders_and_parents().unwrap();
+        assert_eq!(lines.len(), 3);
+        let of = |row: &ThreadRow| lines.iter().find(|line| line.thread == row.thread).unwrap();
+        assert_eq!(*of(&top), ThreadLine { thread: top.thread.clone(), folder: "/work/top".into(), parent: Ok(None) });
+        assert_eq!(*of(&helper), ThreadLine { thread: helper.thread.clone(), folder: "/work/helper".into(), parent: Ok(Some(top.thread.clone())) });
+        assert_eq!(of(&bad).folder, "/work/bad");
+        assert!(of(&bad).parent.as_ref().unwrap_err().contains("not a thread id: not-a-thread"), "{:?}", of(&bad));
+        store.db().execute("UPDATE threads SET thread = 'nor-this' WHERE thread = ?1", [bad.thread.as_str()]).unwrap();
+        assert!(store.thread_folders_and_parents().is_err(), "a row whose thread cannot be told");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The walks' version stays while nothing is written, and is another once
+    /// something was; with no connection of their own there is none to go by.
+    #[test]
+    fn the_walks_version_changes_with_every_write() {
+        let (mut store, dir) = store();
+        let mut ids = IdGen::new();
+        let at = |store: &Store| store.walks_version().unwrap().expect("the walks have a connection");
+        let first = at(&store);
+        store.thread_folders().unwrap();
+        assert_eq!(at(&store), first);
+        let a = row(&mut ids);
+        store.add_thread(&a).unwrap();
+        let added = at(&store);
+        assert_ne!(added, first);
+        assert_eq!(at(&store), added);
+        store.forget_thread(&a.thread).unwrap();
+        assert_ne!(at(&store), added);
+        store.scan_db = None;
+        assert_eq!(store.walks_version().unwrap(), None);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The folders a later sweep is owed: each once, as the newest, the oldest
+    /// let go past the most kept, and there after the node starts again.
+    #[test]
+    fn the_folders_owed_a_sweep_are_kept_once_and_bounded() {
+        let (store, dir) = store();
+        let path = store.path.clone();
+        let mut ids = IdGen::new();
+        let [first, second]: [ThreadId; 2] = [ids.id(1), ids.id(2)];
+        let named = |range: std::ops::Range<usize>| range.map(|n| format!("/work/{n}")).collect::<Vec<_>>();
+        let of = |thread: &ThreadId, folder: &str| DeferredSweep { folder: folder.into(), thread: thread.clone() };
+        assert!(store.deferred_sweeps().unwrap().is_empty());
+        store.defer_sweeps(&first, &named(0..3)).unwrap();
+        store.defer_sweeps(&second, &named(0..1)).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/1"), of(&first, "/work/2"), of(&second, "/work/0")]);
+        store.settle_deferred_sweep(&of(&first, "/work/2")).unwrap();
+        store.settle_deferred_sweep(&of(&first, "/work/not-kept")).unwrap();
+        // Read before the second's removal left some there too.
+        store.settle_deferred_sweep(&of(&first, "/work/0")).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/1"), of(&second, "/work/0")]);
+
+        store.defer_sweeps(&first, &named(10..10 + DEFERRED_SWEEPS_MOST - 1)).unwrap();
+        let kept = store.deferred_sweeps().unwrap();
+        assert_eq!(kept.len(), DEFERRED_SWEEPS_MOST);
+        assert_eq!(kept[..2], [of(&second, "/work/0"), of(&first, "/work/10")], "the oldest went");
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), kept);
+
+        // What does not read is said, and written over by the next.
+        store.set_meta(DEFERRED_SWEEPS_KEY, "not a list").unwrap();
+        assert!(store.deferred_sweeps().is_err());
+        store.defer_sweeps(&first, &named(5..6)).unwrap();
+        assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/5")]);
+        store.settle_deferred_sweep(&of(&first, "/work/5")).unwrap();
+        assert_eq!(store.meta(DEFERRED_SWEEPS_KEY).unwrap(), None, "nothing is left of none");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Whatever is written through the node's own connection is read at
     /// once by the walks on the other: added, changed and forgotten.
     #[test]
@@ -7451,7 +7648,7 @@ mod tests {
     fn the_startup_walks_read_no_column_at_or_past_the_list_of_tools() {
         let check = |db: &Connection| {
             let tools = tools_at(db);
-            for sql in [STARTUP_THREADS_SQL, LIVE_THREAD_IDS_SQL] {
+            for sql in [STARTUP_THREADS_SQL, LIVE_THREAD_IDS_SQL, THREAD_LINES_SQL] {
                 let columns = threads_columns_read(db, sql);
                 assert!(columns.iter().all(|&at| at < tools), "{sql} reads columns {columns:?}, the list of tools is at {tools}");
             }
