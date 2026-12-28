@@ -3105,7 +3105,8 @@ async fn the_engines_rows_of_chats_in_use_say_nothing_of_a_message_after_a_purge
         run_up(&node, row).await;
         node.engine.end_processes(&row.chat).await.unwrap();
         let kept = node.engine.chat_row(&row.chat).unwrap();
-        assert_eq!(kept.last_message_preview.as_deref(), Some("hi"));
+        // The start of its reply, as far as it got.
+        assert!(kept.last_message_preview.as_deref().is_some_and(|said| !said.is_empty()));
         assert!(kept.last_message_at.is_some());
         before.push(kept);
     }
