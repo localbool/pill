@@ -1583,8 +1583,9 @@ class PillNativePlugin : Plugin() {
             .putBoolean(APPEARANCE_FOLLOWS_SYSTEM, call.getBoolean("followsSystem", false) == true)
             .apply()
         bridge.executeOnMainThread {
+            // Capacitor still answers with an activity that is going away; the page's promise resolves all the same.
             val act = activity
-            if (act != null) {
+            if (act != null && !act.isDestroyed && !act.isFinishing) {
                 paintChrome(act, bridge.webView, mode == "paper")
             }
             call.resolve(JSObject())

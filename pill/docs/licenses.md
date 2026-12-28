@@ -202,6 +202,7 @@ Still to do:
    license fields don't name the C code they bundle.
 2. The license texts of the web client's other npm packages (MIT, ISC and BSD-3-Clause ones not in
    `THIRD_PARTY_NOTICES.md`), of the Rust crates in the WebAssembly it bundles (IronCalc's are in its
-   package's `THIRD-PARTY-NOTICES.md`), and of the Android app's other libraries, among its bundled
-   licenses.
+   package's `THIRD-PARTY-NOTICES.md`), and, for the Android app's `play` build, the whole of the
+   `third_party_licenses.txt` in Google Play services' libraries (`THIRD_PARTY_NOTICES.md` has only
+   the parts it names), among its bundled licenses.
 3. `cargo deny check licenses` in CI, so a crate under an unlisted license fails the build.

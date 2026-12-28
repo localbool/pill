@@ -1239,6 +1239,108 @@ authorization of the copyright holder.
 SPDX-License-Identifier: Unicode-3.0
 ~~~~
 
+## Capacitor in the pill.dev iOS and Android apps
+
+The iOS and Android apps (`pill/mobile`) are built on
+[Capacitor](https://github.com/ionic-team/capacitor): the iOS app bundles
+`@capacitor/ios` 9.2.1, and the Android app (both its `play` and `foss` builds)
+`@capacitor/android` 9.2.1, unmodified, as pinned in
+`pill/mobile/package-lock.json`. The Apache Cordova sources in those packages are
+not built into either app.
+Capacitor is licensed under the MIT License:
+
+~~~~text
+MIT License
+
+Copyright (c) 2017-present Drifty Co.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+
+Three files of `@capacitor/android` say they come from elsewhere:
+
+- `UriMatcher.java`, Copyright (C) 2006 The Android Open Source Project, and
+  `WebViewLocalServer.java`, Copyright 2015 Google Inc., both licensed under the
+  Apache License, Version 2.0 (`licenses/LICENSE-Apache-2.0.txt` in the app);
+- `AndroidProtocolHandler.java`, Copyright 2012 The Chromium Authors, under
+  Chromium's BSD 3-Clause License:
+
+~~~~text
+Copyright 2015 The Chromium Authors
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * Neither the name of Google LLC nor the names of its
+contributors may be used to endorse or promote products derived from
+this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+~~~~
+
+Its `FileUtils.java` has portions of
+[react-native-image-crop-picker](https://github.com/ivpusic/react-native-image-crop-picker),
+under the MIT License:
+
+~~~~text
+Portions adopted from react-native-image-crop-picker
+
+MIT License
+
+Copyright (c) 2017 Ivan Pusic
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+~~~~
+
 ## AndroidX in the pill.dev Android app
 
 The Android app (`pill/mobile/android`, both its `play` and `foss` builds)
@@ -1370,6 +1472,274 @@ NOTICES FOR JCOMMANDER
 --------------------------------------------------------------------------------
 
 Copyright 2010 Cedric Beust cedric@beust.com
+~~~~
+
+## Tink in the pill.dev Android app
+
+The Android app (both its `play` and `foss` builds) bundles, unmodified,
+[Tink](https://github.com/tink-crypto/tink-java)
+`com.google.crypto.tink:tink-android` 1.24.0, pinned in
+`pill/mobile/android/variables.gradle`, to open sealed push messages and, in the
+`play` build, to check a release's signature. It is Copyright Google LLC and
+licensed under the Apache License, Version 2.0 (`licenses/LICENSE-Apache-2.0.txt`
+in the app). Neither the library nor its repository has a `NOTICE` file.
+
+Tink holds a copy of Protocol Buffers' Java runtime under a package name of its
+own (`com.google.crypto.tink.shaded.protobuf`), under the BSD 3-Clause License
+given in full under "AndroidX in the pill.dev Android app" above.
+
+## Kotlin and its libraries in the pill.dev Android app
+
+The Android app (both its `play` and `foss` builds) bundles, unmodified,
+[kotlinx.coroutines](https://github.com/Kotlin/kotlinx.coroutines)
+`org.jetbrains.kotlinx:kotlinx-coroutines-android` 1.11.0, pinned in
+`pill/mobile/android/variables.gradle`, with the coroutines core, and Kotlin's
+[standard library](https://github.com/JetBrains/kotlin). AndroidX brings in
+[kotlinx.serialization](https://github.com/Kotlin/kotlinx.serialization)'s core
+and [atomicfu](https://github.com/Kotlin/kotlinx.atomicfu), and the standard
+library [JetBrains' annotations](https://github.com/JetBrains/java-annotations).
+The `play` build also has `org.jetbrains.kotlinx:kotlinx-coroutines-play-services`
+and Kotlin's Parcelize and Android extensions runtimes.
+
+All are Copyright JetBrains s.r.o. and contributors and licensed under the Apache
+License, Version 2.0 (`licenses/LICENSE-Apache-2.0.txt` in the app). The published
+libraries carry no `NOTICE` file; those in the repositories of three of them read,
+for kotlinx.coroutines at the tag `1.11.0`:
+
+~~~~text
+=========================================================================
+==  NOTICE file corresponding to the section 4 d of                    ==
+==  the Apache License, Version 2.0,                                   ==
+==  in this case for the kotlinx.coroutines library.                   ==
+=========================================================================
+
+kotlinx.coroutines library.
+Copyright 2016-2025 JetBrains s.r.o and contributors
+~~~~
+
+for Kotlin at the tag `v2.2.21`:
+
+~~~~text
+   =========================================================================
+   ==  NOTICE file corresponding to the section 4 d of                    ==
+   ==  the Apache License, Version 2.0,                                   ==
+   ==  in this case for the Kotlin Compiler distribution.                 ==
+   =========================================================================
+
+   Kotlin Compiler
+   Copyright 2010-2024 JetBrains s.r.o and respective authors and developers
+~~~~
+
+and for kotlinx.serialization at the tag `v1.7.3`:
+
+~~~~text
+   =========================================================================
+   ==  NOTICE file corresponding to the section 4 d of                    ==
+   ==  the Apache License, Version 2.0,                                   ==
+   ==  in this case for the kotlix.serialization library.                 ==
+   =========================================================================
+
+   kotlinx.serialization library.
+   Copyright 2017-2019 JetBrains s.r.o and respective authors and developers
+~~~~
+
+## OkHttp in the pill.dev Android app
+
+The Android app's `play` build bundles, unmodified,
+[OkHttp](https://github.com/lysine-dev/okhttp) `com.squareup.okhttp3:okhttp`
+5.5.1, pinned in `pill/mobile/android/variables.gradle`, to fetch in-app updates,
+and [Okio](https://github.com/lysine-dev/okio), which OkHttp and AndroidX's
+DataStore use. The `foss` build has neither. Both are licensed under the Apache
+License, Version 2.0 (`licenses/LICENSE-Apache-2.0.txt` in the app), and neither
+library carries a `NOTICE` file.
+
+OkHttp's `PublicSuffixDatabase.list` is compiled from the
+[Public Suffix List](https://publicsuffix.org/), licensed under the
+[Mozilla Public License, version 2.0](https://mozilla.org/MPL/2.0/). Its source
+form is available at <https://publicsuffix.org/list/public_suffix_list.dat>.
+
+## Firebase and Google Play services in the pill.dev Android app
+
+The Android app's `play` build bundles, unmodified, Firebase Cloud Messaging, for
+push: `com.google.firebase:firebase-messaging` at the version
+`com.google.firebase:firebase-bom` 35.3.0 gives, which is pinned in
+`pill/mobile/android/variables.gradle`. The `foss` build has none of what this
+section names.
+
+- The [Firebase Android SDK](https://github.com/firebase/firebase-android-sdk)'s
+  libraries that Messaging brings in (`com.google.firebase:firebase-*`), but for
+  the two below, and Google's data transport
+  (`com.google.android.datatransport:transport-*`) are Copyright Google LLC and
+  licensed under the Apache License, Version 2.0
+  (`licenses/LICENSE-Apache-2.0.txt` in the app). None carries a `NOTICE` file.
+- Google Play services' client libraries
+  (`com.google.android.gms:play-services-base`, `play-services-basement`,
+  `play-services-cloud-messaging`, `play-services-stats` and
+  `play-services-tasks`), `com.google.firebase:firebase-iid-interop` and
+  `com.google.firebase:firebase-measurement-connector` are Google's, not open
+  source, under the
+  [Android Software Development Kit License](https://developer.android.com/studio/terms.html).
+
+The libraries of that second group name the open source in them in a
+`third_party_licenses.txt` of their own, inside each library as
+[Google's Maven repository](https://maven.google.com/) has it. Most of it is
+under the Apache License, Version 2.0. Protocol Buffers is under the BSD
+3-Clause License given in full under "AndroidX in the pill.dev Android app"
+above, and the Checker Framework's annotations under the MIT License given in
+full in the next section. The entries for Kotlin and J2ObjC also hold the
+licenses of what those projects carry. Animal Sniffer is under the MIT License:
+
+~~~~text
+The MIT License
+
+Copyright (c) 2008 Kohsuke Kawaguchi and codehaus.org.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+~~~~
+
+and JSR 305's annotations under the BSD 3-Clause License:
+
+~~~~text
+Copyright (c) 2007-2009, JSR305 expert group
+All rights reserved.
+
+http://www.opensource.org/licenses/bsd-license.php
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+    * Redistributions of source code must retain the above copyright notice,
+      this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+    * Neither the name of the JSR305 expert group nor the names of its
+      contributors may be used to endorse or promote products derived from
+      this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+~~~~
+
+## Other libraries in the pill.dev Android app
+
+The libraries above bring these into the Android app (both its `play` and `foss`
+builds), unmodified:
+
+- [Gson](https://github.com/google/gson) (`com.google.code.gson:gson`), for Tink;
+- [Guava](https://github.com/google/guava) (`com.google.guava:guava`, with
+  `failureaccess` and `listenablefuture`), for CameraX;
+- [Dagger](https://github.com/google/dagger) (`com.google.dagger:dagger`), with
+  `javax.inject:javax.inject` and `jakarta.inject:jakarta.inject-api`, for
+  CameraX;
+- annotations alone: `com.google.auto.value:auto-value-annotations`,
+  `com.google.code.findbugs:jsr305`,
+  `com.google.errorprone:error_prone_annotations`,
+  `com.google.j2objc:j2objc-annotations`, `org.jspecify:jspecify` and
+  `org.checkerframework:checker-qual`.
+
+All but the last are licensed under the Apache License, Version 2.0
+(`licenses/LICENSE-Apache-2.0.txt` in the app). Guava also holds data compiled
+from the [Public Suffix List](https://publicsuffix.org/), licensed under the
+[Mozilla Public License, version 2.0](https://mozilla.org/MPL/2.0/); its source
+form is available at <https://publicsuffix.org/list/public_suffix_list.dat>.
+
+`jakarta.inject:jakarta.inject-api` alone carries a `NOTICE` file:
+
+~~~~text
+# Notices for Eclipse Jakarta Dependency Injection
+
+This content is produced and maintained by the Eclipse Jakarta Dependency Injection project.
+
+* Project home: https://projects.eclipse.org/projects/cdi.batch
+
+## Trademarks
+
+Jakarta Dependency Injection is a trademark of the Eclipse Foundation.
+
+## Copyright
+
+All content is the property of the respective authors or their employers. For
+more information regarding authorship of content, please consult the listed
+source code repository logs.
+
+## Declared Project Licenses
+
+This program and the accompanying materials are made available under the terms
+of the Apache License, Version 2.0 which is available at
+https://www.apache.org/licenses/LICENSE-2.0.
+
+SPDX-License-Identifier: Apache-2.0
+
+## Source Code
+
+The project maintains the following source code repositories:
+
+https://github.com/eclipse-ee4j/injection-api
+https://github.com/eclipse-ee4j/injection-spec
+https://github.com/eclipse-ee4j/injection-tck
+
+## Third-party Content
+
+This project leverages the following third party content.
+
+None
+
+## Cryptography
+
+None
+~~~~
+
+`org.checkerframework:checker-qual` is under the MIT License:
+
+~~~~text
+Checker Framework qualifiers
+Copyright 2004-present by the Checker Framework developers
+
+MIT License:
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 ~~~~
 
 ## libkrun and the Isolated VM's guest image

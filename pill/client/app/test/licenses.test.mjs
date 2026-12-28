@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { missingNotices, shippedLibraries } from "../../../mobile/scripts/gradle-libraries.mjs";
 import { STANDARD_TEXTS, copies, problems } from "../../../scripts/client-licenses.mjs";
 
 const APP = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -99,7 +100,7 @@ test("THIRD_PARTY_NOTICES.md has IronCalc's Unicode notice as its package gives 
   assert.ok(text("THIRD_PARTY_NOTICES.md").includes(`\n~~~~text\n${notice}\n~~~~\n`));
 });
 
-test("THIRD_PARTY_NOTICES.md names each of Pierre's packages, the Android app's AndroidX libraries and ZXing at the version shipped", () => {
+test("THIRD_PARTY_NOTICES.md names each of Pierre's packages at the version shipped", () => {
   const notices = text("THIRD_PARTY_NOTICES.md").replace(/\s+/g, " ");
   const { packages } = JSON.parse(readFileSync(join(APP, "package-lock.json"), "utf8"));
   const pierre = Object.entries(packages).filter(([at]) => /(^|\/)node_modules\/@pierre\/[^/]+$/.test(at));
@@ -108,19 +109,44 @@ test("THIRD_PARTY_NOTICES.md names each of Pierre's packages, the Android app's 
     const name = at.replace(/^.*node_modules\//, "");
     assert.match(notices, new RegExp(`\`${name}\` (?:[\\d.]+ and )?${version.replaceAll(".", "\\.")}(?![\\d.]*\\d)`), `${name} ${version}`);
   }
-  const gradle = readFileSync(join(REPO, "pill/mobile/android/variables.gradle"), "utf8");
-  // Every one the app's own build asks for, and the two more Capacitor's does, so one added there is named here too.
-  const build = readFileSync(join(REPO, "pill/mobile/android/app/build.gradle.kts"), "utf8");
-  const asked = [...build.matchAll(/^\s*implementation\("(androidx\.[\w.-]+:[\w-]+):(?:\$\{libVersion\("(\w+)"\)\}|([\d.]+))"\)/gm)];
-  assert.equal(asked.length, build.match(/^\s*implementation\("androidx\./gm).length, "one whose version is not read here");
-  const androidx = [...asked, [, "androidx.webkit:webkit", "androidxWebkitVersion"], [, "androidx.window:window", "androidxWindowVersion"], [, "androidx.window:window-java", "androidxWindowVersion"]];
-  assert.ok(androidx.length >= 15);
-  for (const [, name, key, exact] of androidx) {
-    const version = exact ?? new RegExp(`\\b${key} = '([\\d.]+)'`).exec(gradle)[1];
-    assert.match(notices, new RegExp(`\`${name}\` ${version.replaceAll(".", "\\.")}(?![\\d.]*\\d)`), `${name} ${version}`);
+});
+
+test("THIRD_PARTY_NOTICES.md names Capacitor and every library the Android app's build asks for, in either flavor, at the version shipped", () => {
+  const notices = text("THIRD_PARTY_NOTICES.md");
+  const flat = notices.replace(/\s+/g, " ");
+  const { packages } = JSON.parse(readFileSync(join(REPO, "pill/mobile/package-lock.json"), "utf8"));
+  for (const name of ["@capacitor/android", "@capacitor/ios"]) {
+    const { version } = packages[`node_modules/${name}`];
+    assert.match(flat, new RegExp(`\`${name}\` ${version.replaceAll(".", "\\.")}(?![\\d.]*\\d)`), `${name} ${version}`);
   }
-  // What is in them under another licence, whose terms ask for its copyright line and text.
-  for (const holder of ["Copyright 2011 The LibYuv Project Authors. All rights reserved.", "Copyright 2008 Google Inc. All rights reserved."]) assert.ok(notices.includes(`~~~~text ${holder} Redistribution and use in source and binary forms`), holder);
-  const zxing = /zxingCoreVersion = '([\d.]+)'/.exec(gradle)[1];
-  assert.ok(notices.includes(`\`com.google.zxing:core\` ${zxing},`), `zxing ${zxing}`);
+  // The libraries Capacitor's own build adds are held to the installed package by pill/mobile's store-hardening test.
+  const android = join(REPO, "pill/mobile/android");
+  const build = readFileSync(join(android, "app/build.gradle.kts"), "utf8");
+  const variables = readFileSync(join(android, "variables.gradle"), "utf8");
+  const shipped = shippedLibraries(build).map((l) => l.name);
+  for (const name of ["androidx.core:core", "com.google.crypto.tink:tink-android", "com.google.firebase:firebase-messaging", "com.squareup.okhttp3:okhttp"]) assert.ok(shipped.includes(name), name);
+  assert.ok(!shipped.includes("junit:junit"), "a test's own library is not shipped");
+  assert.deepEqual(missingNotices(notices, build, variables), []);
+  // What is in them under another licence, or with a NOTICE, whose terms ask for its words.
+  for (const words of [
+    "Copyright 2011 The LibYuv Project Authors. All rights reserved. Redistribution and use in source and binary forms",
+    "Copyright 2008 Google Inc. All rights reserved. Redistribution and use in source and binary forms",
+    "MIT License Copyright (c) 2017-present Drifty Co. Permission is hereby granted",
+    "Copyright 2015 The Chromium Authors Redistribution and use in source and binary forms",
+    "Checker Framework qualifiers Copyright 2004-present by the Checker Framework developers MIT License: Permission is hereby granted",
+    "# Notices for Eclipse Jakarta Dependency Injection",
+  ]) assert.ok(flat.includes(`~~~~text ${words}`), words);
+  assert.match(flat, /kotlinx\.coroutines library\. Copyright 2016-2025 JetBrains s\.r\.o and contributors ~~~~/);
+});
+
+test("a library asked for by one flavor, a platform or another version is not passed over", () => {
+  const block = (...lines) => `dependencies {\n${lines.map((l) => `    ${l}\n`).join("")}}\n`;
+  const variables = "ext {\n    aVersion = '1.2.0'\n}\n";
+  const notices = "`androidx.a:a` 1.2.0, `androidx.b:b`\n2.0.";
+  const missing = (...lines) => missingNotices(notices, block(...lines), variables);
+  assert.deepEqual(missing('implementation("androidx.a:a:${libVersion("aVersion")}")', "implementation \"androidx.a:a:$aVersion\"", "api 'androidx.b:b:2.0' // why", '"playImplementation"(platform("androidx.b:b:2.0"))', 'implementation(project(":capacitor-android"))'), []);
+  assert.deepEqual(missing('"playImplementation"("androidx.c:c:1.0")', 'fossImplementation("androidx.d:d")', 'releaseRuntimeOnly("androidx.a:a:1.2")'), ["androidx.c:c 1.0", "androidx.d:d", "androidx.a:a 1.2"]);
+  assert.deepEqual(missing('implementation("androidx.a:a:${libVersion("gone")}")'), ["androidx.a:a: no gone in variables.gradle"]);
+  assert.deepEqual(missing('testImplementation("junit:junit:4")', 'androidTestImplementation("androidx.e:e:1")', 'compileOnly("androidx.f:f:1")', '// implementation("androidx.g:g:1")'), []);
+  for (const line of ['add("playImplementation", "androidx.c:c:1.0")', "implementation(libs.androidx.c)", 'implementation(group = "androidx.c", name = "c", version = "1.0")']) assert.throws(() => missing(line), /not read here/, line);
 });
