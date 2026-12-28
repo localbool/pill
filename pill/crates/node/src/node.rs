@@ -1961,44 +1961,13 @@ impl Shared {
     /// Which of `threads` (all of the store's, read at once) run in an Isolated
     /// VM or under a thread that does, or cannot be told to
     /// ([`Shared::isolated_or_under_isolated`], an error taken as isolated):
-    /// what is above each is looked at once for all, and the store not asked.
-    /// A thread above one that is not among them is one not here, as
-    /// [`Shared::isolated_ancestor`] finds it: what is under it cannot be told.
-    pub(crate) fn isolated_among(&self, threads: &[ThreadLine]) -> HashSet<ThreadId> {
-        let lines: HashMap<&ThreadId, &ThreadLine> = threads.iter().map(|line| (&line.thread, line)).collect();
-        // How many threads are above each; none for one isolated or untold.
-        let mut above: HashMap<&ThreadId, Option<usize>> = HashMap::with_capacity(threads.len());
-        for line in threads {
-            let mut at = &line.thread;
-            // Those passed on the way up, each untold until the way is told: one
-            // met again is above itself, and all of them stay so.
-            let mut passed = Vec::new();
-            let mut count = loop {
-                if let Some(told) = above.get(at) {
-                    break *told;
-                }
-                above.insert(at, None);
-                if self.is_vm_isolated(at) {
-                    break None;
-                }
-                match lines.get(at).map(|line| &line.parent) {
-                    Some(Ok(None)) => {
-                        above.insert(at, Some(0));
-                        break Some(0);
-                    }
-                    Some(Ok(Some(parent))) => {
-                        passed.push(at);
-                        at = parent;
-                    }
-                    None | Some(Err(_)) => break None,
-                }
-            };
-            for under in passed.into_iter().rev() {
-                count = count.map(|count| count + 1).filter(|count| *count <= MOST_ABOVE);
-                above.insert(under, count);
-            }
-        }
-        threads.iter().map(|line| &line.thread).filter(|thread| above[thread].is_none()).cloned().collect()
+    /// what is kept of the VMs is read once for all, and the store not asked. An
+    /// error where which threads are kept in one does not read.
+    pub(crate) fn isolated_among(&self, threads: &[ThreadLine]) -> std::io::Result<HashSet<ThreadId>> {
+        // (In this order: a thread is kept in before it has a VM.)
+        let mut direct = crate::vm::isolated_keys_at(&self.config.data)?;
+        direct.extend(self.vm.live_keys());
+        Ok(isolated_among_with(threads, &direct))
     }
 
     /// Why no run that `asker`'s agent starts in another thread may start, if
@@ -2050,6 +2019,50 @@ impl Shared {
 /// The most threads above one that [`Shared::isolated_ancestor`] and
 /// [`Shared::isolated_or_under_isolated_cached`] look at.
 const MOST_ABOVE: usize = 64;
+
+/// Which of `threads` (all of the store's) are among `direct`, the ids of those
+/// that run in an Isolated VM themselves, or are under one of those, or may be
+/// for all that can be told: one above itself, one whose parent does not read, one with
+/// more than [`MOST_ABOVE`] above it, and any under such a one. A thread above
+/// one that is not among them is one not here, as [`Shared::isolated_ancestor`]
+/// finds it: what is under it cannot be told. What is above each is looked at
+/// once for all.
+pub(crate) fn isolated_among_with(threads: &[ThreadLine], direct: &HashSet<String>) -> HashSet<ThreadId> {
+    let lines: HashMap<&ThreadId, &ThreadLine> = threads.iter().map(|line| (&line.thread, line)).collect();
+    // How many threads are above each; none for one isolated or untold.
+    let mut above: HashMap<&ThreadId, Option<usize>> = HashMap::with_capacity(threads.len());
+    for line in threads {
+        let mut at = &line.thread;
+        // Those passed on the way up, each untold until the way is told: one
+        // met again is above itself, and all of them stay so.
+        let mut passed = Vec::new();
+        let mut count = loop {
+            if let Some(told) = above.get(at) {
+                break *told;
+            }
+            above.insert(at, None);
+            if direct.contains(at.as_str()) {
+                break None;
+            }
+            match lines.get(at).map(|line| &line.parent) {
+                Some(Ok(None)) => {
+                    above.insert(at, Some(0));
+                    break Some(0);
+                }
+                Some(Ok(Some(parent))) => {
+                    passed.push(at);
+                    at = parent;
+                }
+                None | Some(Err(_)) => break None,
+            }
+        };
+        for under in passed.into_iter().rev() {
+            count = count.map(|count| count + 1).filter(|count| *count <= MOST_ABOVE);
+            above.insert(under, count);
+        }
+    }
+    threads.iter().map(|line| &line.thread).filter(|thread| above[thread].is_none()).cloned().collect()
+}
 
 /// Why a thread may not drive this machine's own desktop from a cloud
 /// sandbox: there is none of the person's there. Another machine's it may,
@@ -4103,7 +4116,7 @@ mod tests {
             let mut lines = shared.store.thread_folders_and_parents().unwrap();
             assert_eq!(lines.len(), kept.len() + free.len());
             for order in ["as read", "turned round"] {
-                let among = shared.isolated_among(&lines);
+                let among = shared.isolated_among(&lines).unwrap();
                 for (rows, isolated) in [(kept, true), (free, false)] {
                     for row in rows {
                         assert_eq!(among.contains(&row.thread), isolated, "{when}, {order}: {}", row.title);
@@ -4119,6 +4132,29 @@ mod tests {
         shared.vm.keep_in(inside.thread.as_str()).unwrap();
         shared.vm.keep_in(gone_in.thread.as_str()).unwrap();
         check(&[kept, in_one.to_vec()].concat(), &free, "with two");
+    }
+
+    /// Told at once, a thread with a VM here is isolated though nothing is kept
+    /// of it, and none is told where what is kept does not read.
+    #[test]
+    fn all_threads_at_once_are_told_by_the_vms_here_too_or_not_at_all() {
+        let place = test_node::Place::new("among-live");
+        let shared = place.shared();
+        let [with_vm, beside] = ["with-vm", "beside"].map(|name| place.thread(&shared.store, name, None));
+        let helper = place.thread(&shared.store, "helper", Some(&with_vm));
+        drop(shared);
+        place.vm_left_for(&with_vm.thread, "vm-1");
+        let shared = place.shared();
+        let kept = place.data().join("vm").join("isolated");
+        std::fs::remove_file(kept.join(with_vm.thread.as_str())).unwrap();
+        assert_eq!(shared.vm.live_keys(), HashSet::from([with_vm.thread.as_str().to_owned()]));
+        let lines = shared.store.thread_folders_and_parents().unwrap();
+        let among = shared.isolated_among(&lines).unwrap();
+        assert_eq!(among, HashSet::from([with_vm.thread, helper.thread]), "{}", beside.thread);
+
+        std::fs::remove_dir_all(&kept).unwrap();
+        std::fs::write(&kept, "").unwrap();
+        assert!(shared.isolated_among(&lines).is_err());
     }
 
     /// The engine's door is let past at once only where the thread asked for

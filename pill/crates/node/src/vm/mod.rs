@@ -72,7 +72,7 @@ pub mod reaper;
 pub mod sessions;
 mod translate;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock, Weak};
@@ -1060,6 +1060,23 @@ fn quoted(path: &Path) -> String {
     format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"))
 }
 
+/// What is kept in `<data>/vm/` of the threads that run in an Isolated VM: a
+/// file for each, named by its id ([`VmManager::keep_in`]).
+const KEPT_IN: &str = "isolated";
+
+/// The threads kept in an Isolated VM on the node whose folder is `data`, read
+/// at once and with no node running: as [`VmManager::is_kept_in`] says of each.
+/// None where none ever was. An error where that cannot be told, of any of
+/// them: whoever asks takes every thread to be.
+pub(crate) fn isolated_keys_at(data: &Path) -> std::io::Result<HashSet<String>> {
+    let entries = match std::fs::read_dir(data.join("vm").join(KEPT_IN)) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashSet::new()),
+        entries => entries?,
+    };
+    // (A name that is no text is no thread's id.)
+    entries.filter_map(|entry| entry.map(|entry| entry.file_name().to_str().map(str::to_owned)).transpose()).collect()
+}
+
 impl VmManager {
     pub fn new(data: &Path, driver: Arc<dyn MicroVmDriver>, clock: Arc<dyn Clock>, program: PathBuf) -> Arc<Self> {
         Self::new_with_capacity(data, driver, clock, program, None)
@@ -1812,7 +1829,7 @@ impl VmManager {
     /// Where it is kept that thread `key` runs in an Isolated VM: a file of
     /// its own, there while it does.
     fn isolated_at(&self, key: &str) -> std::io::Result<PathBuf> {
-        self.of_thread("isolated", key)
+        self.of_thread(KEPT_IN, key)
     }
 
     /// The shell of isolated thread `key`: runs what it is given in the
@@ -2014,6 +2031,11 @@ impl VmManager {
             None if self.is_kept_in(key) => Err(VM_GONE.to_owned()),
             None => Ok(None),
         }
+    }
+
+    /// The threads that have a VM here now, asleep or awake.
+    pub(crate) fn live_keys(&self) -> HashSet<String> {
+        self.vms.lock().unwrap_or_else(std::sync::PoisonError::into_inner).values().map(|vm| vm.meta.read().unwrap_or_else(std::sync::PoisonError::into_inner).key.clone()).collect()
     }
 
     fn by_key(&self, key: &str) -> Option<Arc<Vm>> {
@@ -3694,6 +3716,34 @@ mod share_tests {
             assert!(!node.is_kept_in(odd));
             node.let_out(odd).unwrap();
         }
+    }
+
+    /// The threads kept in a VM are told at once from the node's folder as each
+    /// is: none where none ever was, and an error, never none, where that does
+    /// not read.
+    #[test]
+    fn the_threads_kept_in_vms_are_told_at_once_or_not_at_all() {
+        let w = World::new();
+        assert_eq!(isolated_keys_at(&w.data).unwrap(), HashSet::new(), "none was ever kept");
+        assert_eq!(isolated_keys_at(&w.data.join("not-there")).unwrap(), HashSet::new());
+        let node = manager(&w);
+        let keys = ["thr_01JD0000000000000000000001", "thr_01JD0000000000000000000002"];
+        for key in keys {
+            node.keep_in(key).unwrap();
+        }
+        assert_eq!(isolated_keys_at(&w.data).unwrap(), HashSet::from(keys.map(str::to_owned)));
+        node.let_out(keys[0]).unwrap();
+        assert_eq!(isolated_keys_at(&w.data).unwrap(), HashSet::from([keys[1].to_owned()]));
+        let kept = w.data.join("vm").join(KEPT_IN);
+        // A link that leads nowhere keeps its thread in all the same.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("nowhere", kept.join(keys[0])).unwrap();
+            assert!(node.is_kept_in(keys[0]) && isolated_keys_at(&w.data).unwrap().contains(keys[0]));
+        }
+        std::fs::remove_dir_all(&kept).unwrap();
+        std::fs::write(&kept, "").unwrap();
+        assert!(isolated_keys_at(&w.data).is_err(), "what does not read was taken for none");
     }
 
     /// A stopped VM's folder that will not go whole is no VM's all the same,
