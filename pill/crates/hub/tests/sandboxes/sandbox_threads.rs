@@ -2221,7 +2221,7 @@ async fn a_sandbox_too_old_to_number_on_is_refused_for_a_thread_that_already_ran
     std::fs::write(&older, "").unwrap();
     let new = thread_at(&mut m, "Never ran", &at);
     let (_, conn) = ensure_at(&mut m, &new, &[0], EnsureOpts::default(), 0).await;
-    assert!(conn.have.iter().all(|a| a.thread != new));
+    assert_eq!(conn.have.iter().find(|a| a.thread == new).map(|a| a.seq), Some(0), "named, with nothing to number on from: {:?}", conn.have);
     let new_box = conn.sandbox.clone();
     drop(conn);
     std::fs::remove_file(&older).unwrap();

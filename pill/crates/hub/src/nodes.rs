@@ -4030,9 +4030,14 @@ impl Inner {
         // It takes lists of tools by hash.
         let catalogs = features.iter().any(|f| f == TOOL_CATALOG_FEATURE);
         // What the hub holds of its thread (and of any other the link runs),
-        // so it sends only what the hub lacks.
+        // so it sends only what the hub lacks. Its thread is named at 0 too
+        // where the sandbox may have run it (never `fresh`, or the hub was
+        // put back lately): one that acknowledged pieces the hub lost sends
+        // them again from the first, else it would number on past them and
+        // every later piece be a gap. For one that never ran it, 0 says
+        // nothing. A dropped thread has no view, so is never named.
         let mut have: Vec<Ack> = self.transcripts.have(&link);
-        if let Some(view) = self.transcripts.view(&thread).filter(|v| v.last_seq > 0) {
+        if let Some(view) = self.transcripts.view(&thread).filter(|v| v.last_seq > 0 || !fresh || self.transcripts.reclaims()) {
             if !have.iter().any(|a| a.thread == thread) {
                 have.push(Ack { thread: thread.clone(), seq: view.last_seq });
             }

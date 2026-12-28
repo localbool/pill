@@ -3201,8 +3201,9 @@ impl Transcripts {
     }
 
     /// Whether a thread the hub holds nothing of is taken up out of order
-    /// now ([`Transcripts::restored`]).
-    fn reclaims(&self) -> bool {
+    /// now, and a sandbox's link named its threads at 0
+    /// ([`Transcripts::restored`]).
+    pub(crate) fn reclaims(&self) -> bool {
         crate::now_ms() < self.inner.reclaim_until.load(Ordering::Relaxed)
     }
 
@@ -4092,12 +4093,16 @@ impl Transcripts {
     /// dropped across a restart, [`forgotten_path`]), so a 0 here is never
     /// said of a thread the hub forgot. A sandbox's link is told only
     /// of the threads the hub holds pieces of: one that never ran there is
-    /// for any image to take up.
+    /// for any image to take up. While a restore is recent it is told of
+    /// every thread it runs, its helpers' too, at 0 where the hub holds
+    /// nothing: the sandbox outlived the restore, and sends again what it
+    /// had acknowledged.
     pub fn have(&self, node: &NodeId) -> Vec<Ack> {
+        let reclaims = self.reclaims();
         let threads = self.inner.shared.threads();
         let mut have: Vec<Ack> = threads
             .iter()
-            .filter(|(_, mem)| mem.view.held_by(node) && (mem.view.last_seq > 0 || mem.view.node.as_ref() == Some(node)))
+            .filter(|(_, mem)| mem.view.held_by(node) && (mem.view.last_seq > 0 || reclaims || mem.view.node.as_ref() == Some(node)))
             .map(|(thread, mem)| Ack { thread: thread.clone(), seq: mem.view.last_seq })
             .collect();
         have.sort_by(|a, b| a.thread.cmp(&b.thread));
@@ -14444,6 +14449,51 @@ mod tests {
         store.restored(pill_proto::wire::HubRestored { id: "r0".into(), at: crate::now_ms() - RESTORE_RECLAIM_MS - 1, copy_at: 0 });
         assert_eq!(store.take(&node, &text(&old, 7, 1, false, "seven")), Taken::Gap { have: 0, times: 1 });
         assert_eq!(store.view(&old).unwrap().node, None, "no node's long after a restore");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sandbox's link is named the threads it runs that the hub holds
+    /// nothing of, its own and its helpers', at 0 only while a restore is
+    /// recent: the sandbox outlived it and sends again what it keeps, taken
+    /// from the first piece on. Before a restore, and long past one, they
+    /// are not named; another link's never are, nor one dropped.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sandbox_link_is_named_its_threads_at_0_only_after_a_restore() {
+        let dir = scratch("have-link-restored");
+        let mut ids = IdGen::new();
+        let node: NodeId = ids.id(1);
+        let (link, other): (NodeId, NodeId) = (ids.id(1), ids.id(1));
+        let (own, helper, held, elsewhere, dropped): (ThreadId, ThreadId, ThreadId, ThreadId, ThreadId) = (ids.id(1), ids.id(1), ids.id(1), ids.id(1), ids.id(1));
+        let (store, _out, _marks) = store(&dir, &node);
+        for thread in [&own, &helper, &held, &dropped] {
+            store.set(thread, Meta::Link(Some(link.clone())));
+        }
+        store.set(&elsewhere, Meta::Link(Some(other.clone())));
+        let piece = text(&held, 1, 1, false, "one");
+        assert_eq!(store.take_from(&link, &piece, true), Taken::Next);
+        store.write(&link, piece).await;
+        store.forget(&dropped);
+        store.flush().await;
+        let only_held = [Ack { thread: held.clone(), seq: 1 }];
+        assert_eq!(store.have(&link), only_held, "no restore: only what the hub holds pieces of");
+
+        let restore = |ago: Millis| pill_proto::wire::HubRestored { id: "r1".into(), at: crate::now_ms() - ago, copy_at: 0 };
+        store.restored(restore(60_000));
+        let mut want = vec![Ack { thread: own.clone(), seq: 0 }, Ack { thread: helper.clone(), seq: 0 }, Ack { thread: held.clone(), seq: 1 }];
+        want.sort_by(|a, b| a.thread.cmp(&b.thread));
+        assert_eq!(store.have(&link), want, "its own and its helper's at 0, none dropped nor another link's");
+        assert_eq!(store.have(&other), [Ack { thread: elsewhere.clone(), seq: 0 }]);
+
+        store.restored(restore(RESTORE_RECLAIM_MS + 1));
+        assert_eq!(store.have(&link), only_held, "a restore long past names none at 0");
+        assert!(store.have(&other).is_empty());
+
+        // What it sends again is taken as its link's, from the first.
+        for thread in [&own, &helper] {
+            for seq in 1..=3 {
+                assert_eq!(store.take_from(&link, &text(thread, seq, seq, false, "again"), true), Taken::Next);
+            }
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
