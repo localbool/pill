@@ -6828,8 +6828,9 @@ pub struct Thread {
     /// `node` does not say it: a helper its parent's harness runs in that
     /// parent's VM, on another machine than the one its own row names, or on
     /// none known. None where `node` is that machine, and on a row written before
-    /// it was kept.
-    /// Read with that mark alone, past `turn_in_vm`, and gone with it
+    /// it was kept. Read before `node`, whatever `turn_in_vm` says: work it holds
+    /// in a VM of its own (`holds_work`) keeps that as it is given a task from
+    /// another's, and this names the one that task runs in. Gone with that mark
     /// ([`Thread::placed_vm_host`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_vm_host: Option<PlacedVmHost>,
@@ -7051,13 +7052,15 @@ impl ThreadVersion {
 impl Thread {
     /// The machine of the Isolated VM it is in, of one whose running turn, or
     /// its last, was placed in one (`turn_in_vm`, `turn_placed_in_vm`): what
-    /// `turn_vm_host` says past `turn_in_vm`, none where that is not known;
-    /// else the one it is on, or `set`, the one it is set to run in.
+    /// `turn_vm_host` says, none where that is not known; else the one it is on,
+    /// or `set`, the one it is set to run in. Each turn placed or begun in a VM
+    /// writes `turn_vm_host` anew, so one said beside `turn_in_vm` is of a task
+    /// given since, never of that turn.
     pub fn placed_vm_host(&self, set: Option<NodeId>) -> Option<NodeId> {
         match &self.turn_vm_host {
-            Some(PlacedVmHost::On(host)) if !self.turn_in_vm => Some(host.clone()),
-            Some(PlacedVmHost::Unknown) if !self.turn_in_vm => None,
-            _ => self.node.clone().or(set),
+            Some(PlacedVmHost::On(host)) => Some(host.clone()),
+            Some(PlacedVmHost::Unknown) => None,
+            None => self.node.clone().or(set),
         }
     }
 

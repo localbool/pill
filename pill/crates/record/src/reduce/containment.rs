@@ -144,13 +144,20 @@ pub(crate) fn left_off_machines(row: &Thread) -> bool {
 /// hub said nowhere it placed it (`run::unplaced_vm_turn_over`).
 ///
 /// Or whether it was held by a turn of its parent's in one ([`runs_in_vm_of`])
-/// that says so no more while it runs on: that parent, in the VM still, is
-/// marked with another turn, by any of those or as the hub places its next there
-/// (`run::marked_anew`); or waits on it by name (`run::thread_wait_helpers`); or,
-/// placed by the hub on the VM's host and so in it by whom it helps alone, is
-/// over itself: ended, archived or parked as its project is stopped
-/// (`run::unmarked_running_in_vm`). That parent is not marked: it is on the
-/// machine from there.
+/// that says so no more while it runs on: that parent is marked with another
+/// turn, by any of those or as the hub places its next there, or with none, its
+/// next placed or begun outside the VM, or a task given it, idle, by its own
+/// parent on the machine (`run::marked_anew`, `run::helper_again`); or gives it
+/// another task from a turn after that one; or waits on it by name
+/// (`run::thread_wait_helpers`); or, placed by the hub on the VM's host and so in
+/// it by whom it helps alone, is over itself: ended, archived or parked as its
+/// project is stopped (`run::unmarked_running_in_vm`). That parent is not marked:
+/// it is on the machine from there.
+///
+/// So a helper started from a VM is in it to the end of its own turn at least,
+/// wherever its parent goes meanwhile, onto that same machine too: a parent
+/// leaving takes no running helper out with it. What lets go of one is its own
+/// next turn, placed outside, or, idle, a task from a parent on the machine.
 pub fn left_in_vm(row: &Thread) -> bool {
     row.turn_placed_in_vm.is_some()
 }
