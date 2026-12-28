@@ -16,7 +16,7 @@ import type { LineOptions } from "../src/line.js";
 import { NoDisk } from "../src/disk.js";
 import { Engine } from "../src/engine.js";
 import type { EngineOptions } from "../src/engine.js";
-import { CUA_FRAME_DEFERRAL, FEATURES, LIVE_SCREEN_THREADS_MOST, SLOW_LINK_TUNING, VERSION } from "../src/frames.js";
+import { CUA_FRAME_DEFERRAL, FEATURES, LIVE_SCREENS_RECEIVED_MOST, LIVE_SCREEN_THREADS_MOST, SLOW_LINK_TUNING, VERSION } from "../src/frames.js";
 import { MultiLine } from "../src/multiline.js";
 import type { MultiLineOptions } from "../src/multiline.js";
 import type { Port } from "../src/client.js";
@@ -27,7 +27,7 @@ import { RELAY_DIAL_MOST } from "../src/relay.js";
 import { directRoute, relayRoute } from "../src/routes.js";
 import type { LastRoute } from "../src/routes.js";
 
-type Said = { t: string; n?: number; low_bandwidth?: boolean; defer_live_screens?: boolean; live_screen_threads?: string[]; thread?: string; features?: string[] };
+type Said = { t: string; n?: number; low_bandwidth?: boolean; defer_live_screens?: boolean; live_screen_threads?: string[]; live_screens_received?: object[]; thread?: string; features?: string[] };
 
 interface Fake {
   url: string;
@@ -674,6 +674,53 @@ test("a new line is told right after its hello, ahead of the threads it opens; o
   assert.equal(last().liveScreensDeferred, undefined);
   await redial(1_000, [SLOW_LINK_TUNING]);
   assert.deepEqual(said(), []);
+});
+
+test("a new line is told which pictures came, of the threads asked for: one that never did is sent again", async (t) => {
+  const { engine, made, redial, hear, said, hides, show } = await screensOn(t);
+  const browser = (seq: number) => ({ t: "integration_pip", session_id: SESSION, thread_id: ONE, kind: "browser_use_cloud", seq, timestamp_ms: 7, mime_type: "image/png", width: 1, height: 1, data_base64: "AA==" });
+  const back = async () => {
+    await redial(1_000, BOTH);
+    assert.equal(said().length, 1, "said once, ahead of the threads it opens");
+    assert.deepEqual(made.at(-1)!.sent.slice(0, 2).map((f) => f.t), ["hello", "pace"]);
+    return said()[0]!.live_screens_received;
+  };
+  engine.setDeferLiveScreens(true);
+  await hear(held(ONE, 1));
+  engine.allowLiveScreen(ONE, true);
+  assert.equal(await back(), undefined, "asked for, and lost on its way");
+
+  const before = said().length;
+  await hear(picture(ONE, 1));
+  await hear(picture(ONE, 2));
+  await hear(browser(9));
+  await hear(picture(TWO, 5));
+  await hear(picture("thr_01JD0000000000000000000009", 1));
+  assert.equal(said().length, before, "a picture that comes is no reason to say anything");
+  const [desktop, session] = [{ thread_id: ONE, seq: 2, timestamp_ms: 1 }, { thread_id: ONE, session_id: SESSION, seq: 9, timestamp_ms: 7 }];
+  assert.deepEqual(await back(), [desktop, session], "the newest of each screen, of the thread asked for alone");
+  assert.deepEqual(await back(), [desktop, session], "still so on the line after");
+
+  // A screen that is no more, one asked for anew, and a thread closed.
+  await hear({ t: "live_screen_held", thread_id: ONE, session_id: SESSION, seq: 0, timestamp_ms: 0, ended: true });
+  assert.deepEqual(await back(), [desktop]);
+  engine.allowLiveScreen(ONE, false);
+  engine.allowLiveScreen(ONE, true);
+  assert.equal(said().at(-1)!.live_screens_received, undefined);
+  assert.equal(await back(), undefined, "the page asked for it again: it may draw it no more");
+  await hear(picture(ONE, 3));
+  hides[ONE]!();
+  show(ONE);
+  engine.allowLiveScreen(ONE, true);
+  assert.equal(await back(), undefined);
+
+  // No more than a hub reads: the latest.
+  for (let n = 0; n <= LIVE_SCREENS_RECEIVED_MOST; n++) await hear({ ...browser(n + 1), session_id: `ise_01JD00000000000000000001${String(n).padStart(2, "0")}` });
+  const all = (await back()) as { seq: number }[];
+  assert.deepEqual([all.length, all[0]!.seq, all.at(-1)!.seq], [LIVE_SCREENS_RECEIVED_MOST, 2, LIVE_SCREENS_RECEIVED_MOST + 1]);
+  // Nothing is held back: nothing is said of them.
+  engine.setDeferLiveScreens(false);
+  assert.deepEqual(said().at(-1), { low_bandwidth: true });
 });
 
 test("what a held screen shows stands until its picture comes, each screen's its own", async (t) => {

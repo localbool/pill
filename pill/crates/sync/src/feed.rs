@@ -866,14 +866,17 @@ impl Feed {
     /// its thread open; or the words, to one it is held back from.
     fn screen(&self, slot: &str, words: LiveScreenHeld, size: usize, frame: impl FnOnce() -> FeedFrame) -> usize {
         let thread = words.thread_id.clone();
-        let conns = self.inner.open_conns(&thread);
-        if conns.is_empty() && !self.inner.screens.has(&thread, slot) {
+        let open = self.inner.open_conns(&thread);
+        if open.is_empty() && !self.inner.screens.has(&thread, slot) {
             return 0;
         }
         let picture = ScreenPicture { frame: Arc::new(frame()), size, seq: words.seq };
         let words = Arc::new(ScreenWords { bytes: self.inner.frame(&FeedFrame::LiveScreenHeld(words.clone())), words });
-        let wanted = conns.iter().any(|conn| conn.defers_screens());
+        let wanted = open.iter().any(|conn| conn.defers_screens());
         self.inner.screens.put(&thread, slot, &words, &picture, wanted, Instant::now());
+        // Looked at again once it is kept: a line that opened the thread
+        // meanwhile is among these, or finds this one kept, not the last.
+        let conns = self.inner.open_conns(&thread);
         // Packed once, and only if a line takes it.
         let mut packed: Option<Bytes> = None;
         let mut went = 0;
@@ -2291,13 +2294,6 @@ async fn write<S>(
                 born.extend(entry.born);
             }
         }
-        let pictures: Vec<(ThreadId, String, u64)> = entries
-            .iter()
-            .filter_map(|entry| match &entry.kind {
-                Kind::Pip { thread, slot, picture: Some(seq) } => Some((thread.clone(), slot.clone(), *seq)),
-                _ => None,
-            })
-            .collect();
         let ends_catch_up = entries.iter().filter(|entry| matches!(entry.kind, Kind::CaughtUp)).count() as u32;
         let sending = async {
             let mut last = false;
@@ -2336,9 +2332,6 @@ async fn write<S>(
         }
         if ends_catch_up > 0 {
             conn.catch_up_written(ends_catch_up);
-        }
-        for (thread, slot, seq) in &pictures {
-            inner.screens.written(thread, slot, *seq, &conn.member, conn.device.as_deref());
         }
         if !born.is_empty() {
             let now = Instant::now();
@@ -2893,8 +2886,7 @@ fn answer_unread(inner: &Inner, conn: &Conn, unread: Unread) {
 fn resume_screens(inner: &Inner, conn: &Conn, thread: &ThreadId) -> Vec<Released> {
     let mut released = Vec::new();
     inner.screens.each(thread, |kept| {
-        let had = kept.had_by(&conn.member, conn.device.as_deref());
-        released.extend(conn.resume_screen(thread, &kept.slot, &kept.picture, &kept.words, had));
+        released.extend(conn.resume_screen(thread, &kept.slot, &kept.picture, &kept.words));
     });
     released.reverse();
     released
@@ -2967,6 +2959,7 @@ async fn handle(
             // asked for it: any other is sent them as ever.
             let deferring = said.low_bandwidth && said.defer_live_screens && conn.has_feature(CUA_FRAME_DEFERRAL_FEATURE);
             let begins = deferring && !conn.defers_screens();
+            conn.screens_received(said.live_screens_received);
             let mut released = conn.set_screens(deferring, said.live_screen_threads);
             pace(inner, conn, session, tasks, said.low_bandwidth);
             // A page loaded again says it after the threads it opened.

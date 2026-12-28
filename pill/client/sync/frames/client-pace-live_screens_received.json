@@ -1,0 +1,1 @@
+{"t":"pace","low_bandwidth":true,"defer_live_screens":true,"live_screen_threads":["thr_01JD0000000000000000000001"],"live_screens_received":[{"thread_id":"thr_01JD0000000000000000000001","seq":3,"timestamp_ms":1796083200000},{"thread_id":"thr_01JD0000000000000000000001","session_id":"ise_01JD0000000000000000000001","seq":9,"timestamp_ms":1796083200000}]}

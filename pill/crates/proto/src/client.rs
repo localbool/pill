@@ -247,6 +247,10 @@ pub const CUA_FRAME_DEFERRAL_FEATURE: &str = "cua_frame_deferral";
 /// count, the rest are not read.
 pub const LIVE_SCREEN_THREADS_MOST: usize = 16;
 
+/// The most pictures one line may say its client has
+/// ([`Pace::live_screens_received`]): the first of a longer list count.
+pub const LIVE_SCREENS_RECEIVED_MOST: usize = 32;
+
 /// The longest `query` a page of [`Wanted::ThreadsPage`] is narrowed by,
 /// in characters, once trimmed: a longer one is answered `failed`.
 pub const THREADS_PAGE_QUERY_MAX: usize = 500;
@@ -492,6 +496,33 @@ pub struct Pace {
     /// has the thread open, and until it closes it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub live_screen_threads: Vec<ThreadId>,
+    /// The newest picture the client has of each screen of those threads
+    /// ([`LIVE_SCREENS_RECEIVED_MOST`]): as one of them is opened, a picture
+    /// kept from the line before is sent unless it is said here. The hub
+    /// cannot tell by itself: what it wrote to a line that dropped may never
+    /// have come. A client that says none is sent it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub live_screens_received: Vec<LiveScreenReceived>,
+}
+
+/// A live picture a client has ([`Pace::live_screens_received`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveScreenReceived {
+    pub thread_id: ThreadId,
+    /// The integration session it is of; none: the thread's desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<crate::IntegrationSessionId>,
+    pub seq: u64,
+    /// With its number, as a desktop's begin again at 1 each time a thread
+    /// takes one.
+    pub timestamp_ms: crate::Millis,
+}
+
+impl LiveScreenReceived {
+    /// Whether it is the picture `words` are said of.
+    pub fn is_of(&self, words: &LiveScreenHeld) -> bool {
+        self.thread_id == words.thread_id && self.session_id == words.session_id && self.seq == words.seq && self.timestamp_ms == words.timestamp_ms
+    }
 }
 
 /// A live screen whose pictures are held back from this line
@@ -3046,7 +3077,7 @@ mod tests {
                 low_bandwidth: true,
             }),
             ClientFrame::Pace(Pace { low_bandwidth: true, ..Pace::default() }),
-            ClientFrame::Pace(Pace { low_bandwidth: true, defer_live_screens: true, live_screen_threads: vec![thread()] }),
+            ClientFrame::Pace(Pace { low_bandwidth: true, defer_live_screens: true, live_screen_threads: vec![thread()], live_screens_received: Vec::new() }),
             ClientFrame::View(View { project: None }),
             ClientFrame::Open(OpenThread { thread: thread(), have: 4 }),
             ClientFrame::Close(CloseThread { thread: thread() }),
@@ -3529,6 +3560,9 @@ mod tests {
             ("client-ping", json!({"t": "ping", "n": 5})),
             ("client-pace", json!({"t": "pace", "low_bandwidth": true})),
             ("client-pace-live_screens", json!({"t": "pace", "low_bandwidth": true, "defer_live_screens": true, "live_screen_threads": [THR]})),
+            ("client-pace-live_screens_received", json!({"t": "pace", "low_bandwidth": true, "defer_live_screens": true, "live_screen_threads": [THR],
+                "live_screens_received": [{"thread_id": THR, "seq": 3, "timestamp_ms": 1796083200000i64},
+                    {"thread_id": THR, "session_id": "ise_01JD0000000000000000000001", "seq": 9, "timestamp_ms": 1796083200000i64}]})),
             ("client-hello-low_bandwidth", json!({"t": "hello", "token": "a-token", "have": {"core": 1, "open": 2, "threads": 3}, "project": null,
                 "parts": true, "version": 1, "min_version": 1, "max_version": 1, "features": ["slow_link_tuning"], "low_bandwidth": true})),
             ("client-board", json!({"t": "board", "project": PRJ, "scope": "dev/", "after": 48100u64, "rev": 4821u64})),
@@ -3954,9 +3988,10 @@ mod tests {
             assert_eq!(CLIENT_FEATURES.iter().filter(|said| **said == feature).count(), 1, "{feature}");
         }
         let ClientFrame::Pace(before) = serde_json::from_str(r#"{"t":"pace","low_bandwidth":true}"#).unwrap() else { panic!("a pace") };
-        assert!(before.low_bandwidth && !before.defer_live_screens && before.live_screen_threads.is_empty());
+        assert!(before.low_bandwidth && !before.defer_live_screens && before.live_screen_threads.is_empty() && before.live_screens_received.is_empty());
         let text = r#"{"t":"pace","low_bandwidth":true,"defer_live_screens":true,"live_screen_threads":["thr_01JD0000000000000000000001"]}"#;
-        let said = ClientFrame::Pace(Pace { low_bandwidth: true, defer_live_screens: true, live_screen_threads: vec![ThreadId::parse("thr_01JD0000000000000000000001").unwrap()] });
+        let threads = vec![ThreadId::parse("thr_01JD0000000000000000000001").unwrap()];
+        let said = ClientFrame::Pace(Pace { low_bandwidth: true, defer_live_screens: true, live_screen_threads: threads, live_screens_received: Vec::new() });
         assert_eq!(serde_json::from_str::<ClientFrame>(text).unwrap(), said);
         assert_eq!(serde_json::to_string(&said).unwrap(), text);
     }
@@ -3995,6 +4030,19 @@ mod tests {
         let long = format!("https://example.com/{}", "a".repeat(LIVE_SCREEN_URL_MOST));
         assert_eq!(at(long[..LIVE_SCREEN_URL_MOST].to_owned()).map(|url| url.len()), Some(LIVE_SCREEN_URL_MOST));
         assert_eq!(at(long), None);
+
+        // The picture a client has is known by its number and its time: a
+        // desktop taken again numbers its pictures from 1 again.
+        let words = LiveScreenHeld::from(&frame);
+        let has = LiveScreenReceived { thread_id: thread(), session_id: None, seq: words.seq, timestamp_ms: words.timestamp_ms };
+        assert!(has.is_of(&words));
+        for other in [
+            LiveScreenReceived { seq: words.seq + 1, ..has.clone() },
+            LiveScreenReceived { timestamp_ms: words.timestamp_ms + 1, ..has.clone() },
+            LiveScreenReceived { session_id: Some("ise_01JD0000000000000000000001".parse().unwrap()), ..has.clone() },
+        ] {
+            assert!(!other.is_of(&words), "{other:?}");
+        }
 
         // One that is no more says nothing else.
         let ended = serde_json::to_value(FeedFrame::LiveScreenHeld(LiveScreenHeld::ended(thread(), None))).unwrap();

@@ -16,7 +16,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use pill_proto::{MemberId, ThreadId};
+use pill_proto::ThreadId;
 
 use crate::conn::{ScreenPicture, ScreenWords};
 
@@ -33,17 +33,8 @@ pub(crate) struct KeptScreen {
     pub slot: String,
     pub words: Arc<ScreenWords>,
     pub picture: ScreenPicture,
-    /// The devices it was written to: a client that asks for the thread's
-    /// pictures and is back on a new line is not sent it twice.
-    had: Vec<(MemberId, Option<String>)>,
     /// When a line that holds pictures back last had the thread open.
     wanted: Instant,
-}
-
-impl KeptScreen {
-    pub(crate) fn had_by(&self, member: &MemberId, device: Option<&str>) -> bool {
-        self.had.iter().any(|(of, on)| of == member && on.as_deref() == device)
-    }
 }
 
 #[derive(Default)]
@@ -67,7 +58,7 @@ impl KeptScreens {
         let mut kept = self.lock();
         let was = kept.iter().position(|kept| &kept.thread == thread && kept.slot == slot).and_then(|at| kept.remove(at));
         let Some(wanted) = (if wanted { Some(now) } else { was.map(|was| was.wanted) }) else { return };
-        kept.push_back(KeptScreen { thread: thread.clone(), slot: slot.to_owned(), words: words.clone(), picture: picture.clone(), had: Vec::new(), wanted });
+        kept.push_back(KeptScreen { thread: thread.clone(), slot: slot.to_owned(), words: words.clone(), picture: picture.clone(), wanted });
         let mut bytes: usize = kept.iter().map(|kept| kept.picture.size).sum();
         while kept.len() > KEPT_MOST || bytes > KEPT_BYTES_MOST {
             let Some(gone) = kept.pop_front() else { break };
@@ -79,15 +70,6 @@ impl KeptScreens {
     /// meanwhile. Only a line's own state is locked in it.
     pub(crate) fn each(&self, thread: &ThreadId, look: impl FnMut(&KeptScreen)) {
         self.lock().iter().filter(|kept| &kept.thread == thread).for_each(look);
-    }
-
-    /// Picture `seq` of a screen was written to a device.
-    pub(crate) fn written(&self, thread: &ThreadId, slot: &str, seq: u64, member: &MemberId, device: Option<&str>) {
-        if let Some(kept) = self.lock().iter_mut().find(|kept| &kept.thread == thread && kept.slot == slot && kept.picture.seq == seq) {
-            if !kept.had_by(member, device) {
-                kept.had.push((member.clone(), device.map(str::to_owned)));
-            }
-        }
     }
 
     /// The screen `slot` (of `thread`, or of whichever it is) is no more.
@@ -170,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_kept_is_bounded_and_known_by_who_had_it() {
+    fn what_is_kept_is_bounded() {
         let kept = KeptScreens::default();
         let (a, now) = (thread(1), Instant::now());
         for n in 0..200 {
@@ -181,19 +163,6 @@ mod tests {
             put(&kept, &a, &format!("large {n}"), 1, KEPT_BYTES_MOST / 2, true, now);
         }
         assert_eq!(all(&kept, &a).iter().map(|(slot, _)| slot.as_str()).collect::<Vec<_>>(), ["large 1", "large 2"]);
-
-        let me = MemberId::parse("mem_01JD0000000000000000000011").unwrap();
-        let had = |device: Option<&str>| {
-            let mut had = false;
-            kept.each(&a, |kept| had |= kept.slot == "large 1" && kept.had_by(&me, device));
-            had
-        };
-        kept.written(&a, "large 1", 9, &me, Some("phone"));
-        assert!(!had(Some("phone")), "another picture's number");
-        kept.written(&a, "large 1", 1, &me, Some("phone"));
-        assert!(had(Some("phone")) && !had(Some("laptop")) && !had(None));
-        put(&kept, &a, "large 1", 2, 10, true, now);
-        assert!(!had(Some("phone")), "a newer one nobody had");
         kept.forget(&a);
         assert!(kept.threads().is_empty());
     }

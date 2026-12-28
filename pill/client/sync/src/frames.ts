@@ -155,6 +155,8 @@ export const VIEW_REF = "view_ref";
 export const CUA_FRAME_DEFERRAL = "cua_frame_deferral";
 /** The most threads a line may ask the live pictures of while the rest are held back (`Pace.live_screen_threads`). */
 export const LIVE_SCREEN_THREADS_MOST = 16;
+/** The most pictures a line may say its client has (`Pace.live_screens_received`). */
+export const LIVE_SCREENS_RECEIVED_MOST = 32;
 export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING, VIEW_REF, CUA_FRAME_DEFERRAL];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
@@ -612,7 +614,11 @@ export interface Pace {
   defer_live_screens?: boolean;
   /** The open threads whose pictures are sent all the same: all of them, each time. Only with `defer_live_screens`. */
   live_screen_threads?: string[];
+  /** The newest picture this client has of each screen of those threads: one kept from a line before is sent again unless said here. */
+  live_screens_received?: LiveScreenReceived[];
 }
+/** A live picture this client has: by its number and its time, as a desktop's numbers begin again at 1 each time a thread takes one. */
+export interface LiveScreenReceived { thread_id: string; session_id?: string; seq: number; timestamp_ms: Millis }
 /**
  * The board on screen (`board.sub`), or none: while it is, the hub pushes the messages that change in `scope`
  * (`*`, `dev/`, `dev/hub`) as `board_frame`s, resuming after the seq `after` and, with `rev` (the revision of the
@@ -1153,7 +1159,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "no_outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url"],
   cmd: ["id", "name", "args", "expect"],
   ping: ["n"],
-  pace: ["low_bandwidth", "defer_live_screens", "live_screen_threads"],
+  pace: ["low_bandwidth", "defer_live_screens", "live_screen_threads", "live_screens_received"],
   board: ["project", "scope", "after", "rev"],
   deliverables: ["watch", "project"],
   focus: ["focused", "surface"],

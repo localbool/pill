@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use pill_proto::client::{FeedFrame, LiveScreenHeld, LIVE_SCREEN_THREADS_MOST};
+use pill_proto::client::{FeedFrame, LiveScreenHeld, LiveScreenReceived, LIVE_SCREENS_RECEIVED_MOST, LIVE_SCREEN_THREADS_MOST};
 use pill_proto::{MemberId, Revision, ThreadId};
 use tokio::sync::Notify;
 
@@ -155,6 +155,9 @@ struct Screens {
     /// The threads whose pictures the client asked for all the same: at most
     /// [`LIVE_SCREEN_THREADS_MOST`], each let go as the client closes it.
     shown: Vec<ThreadId>,
+    /// The pictures of those the client said it has
+    /// ([`Conn::screens_received`]).
+    received: Vec<LiveScreenReceived>,
     /// Of threads the client has open alone, the source heard of longest ago
     /// first. Those whose pictures are held back ([`Screens::holds`]), and
     /// those *owed*: held back until the client asked, and not written to it
@@ -377,6 +380,7 @@ impl State {
     /// goes, what waits of them in the queue too, and its asking for them.
     pub(crate) fn forget_screens(&mut self, thread: &ThreadId) {
         self.screens.shown.retain(|shown| shown != thread);
+        self.screens.received.retain(|received| &received.thread_id != thread);
         self.screens.held.retain(|held| &held.thread != thread);
         self.unqueue(|kind| matches!(kind, Kind::ScreenHeld { thread: of, .. } | Kind::Pip { thread: of, picture: Some(_), .. } if of == thread));
     }
@@ -1233,10 +1237,11 @@ impl Conn {
     /// The newest picture of a screen from before this line had its thread
     /// open ([`crate::screens::KeptScreens`]), for a line that has them held
     /// back: held back from it too, or, when the client asks for the thread's
-    /// (it did on the line before) and was not sent it (`had`), given back to
-    /// be packed and sent ([`Conn::push_released`]). Nothing when the line has
-    /// one of that screen already.
-    pub(crate) fn resume_screen(&self, thread: &ThreadId, slot: &str, picture: &ScreenPicture, words: &Arc<ScreenWords>, had: bool) -> Option<Released> {
+    /// (it did on the line before), given back to be packed and sent
+    /// ([`Conn::push_released`]), unless it said it has it
+    /// ([`Conn::screens_received`]). Nothing when the line has one of that
+    /// screen already.
+    pub(crate) fn resume_screen(&self, thread: &ThreadId, slot: &str, picture: &ScreenPicture, words: &Arc<ScreenWords>) -> Option<Released> {
         let mut state = self.lock();
         let open = state.threads.get(thread).is_some_and(|cursor| cursor.open);
         if state.closed || state.ending || !state.screens.deferring || !open || state.screens.held.iter().any(|held| &held.thread == thread && held.slot == slot) {
@@ -1251,13 +1256,21 @@ impl Conn {
             }
             return None;
         }
-        if had || picture.size > most {
+        if picture.size > most || state.screens.received.iter().any(|received| received.is_of(&words.words)) {
             return None;
         }
         held.picture = Some(picture.clone());
         state.screens.held.push_back(held);
         state.screens.bound(most);
         Some(Released { thread: thread.clone(), slot: slot.to_owned(), picture: picture.clone() })
+    }
+
+    /// The live pictures the client says it has, in place of what it said
+    /// before: those are not sent again as it opens their threads
+    /// ([`Conn::resume_screen`]).
+    pub(crate) fn screens_received(&self, mut received: Vec<LiveScreenReceived>) {
+        received.truncate(LIVE_SCREENS_RECEIVED_MOST);
+        self.lock().screens.received = received;
     }
 
     /// Whether the line has live pictures held back.
@@ -2201,6 +2214,40 @@ mod pip_bound {
         hold();
         conn.lock().forget_screens(&b);
         assert_eq!(words_queued(&conn), 1, "closed");
+    }
+
+    /// What the client says it has is what it said last, bounded, and of the
+    /// threads it has open.
+    #[test]
+    fn what_a_client_says_it_has_is_not_given_back() {
+        let limits = Limits { frames: 64, bytes: 1 << 10, held: 16, low: 2 };
+        let (a, b) = (thread(1), thread(2));
+        let conn = line(limits, &[&a, &b]);
+        let has = |thread: &ThreadId, seq: u64| LiveScreenReceived { thread_id: thread.clone(), session_id: None, seq, timestamp_ms: 0 };
+        // The picture its words are said of is numbered 1.
+        let back = |thread: &ThreadId| {
+            let back = conn.resume_screen(thread, "", &screen(10), &words(thread, "Safari")).is_some();
+            conn.lock().screens.held.clear();
+            back
+        };
+        conn.set_screens(true, vec![a.clone(), b.clone()]);
+        assert!(back(&a), "it said nothing");
+        conn.screens_received(vec![has(&a, 1), has(&b, 2)]);
+        assert!(!back(&a) && back(&b), "it has one, and another picture of the other");
+        conn.lock().forget_screens(&a);
+        assert_eq!(conn.lock().screens.received, [has(&b, 2)], "closed");
+        conn.set_screens(true, vec![a.clone(), b.clone()]);
+        assert!(back(&a));
+        conn.screens_received((0..100).map(|_| has(&b, 2)).chain([has(&a, 1)]).collect());
+        assert_eq!(conn.lock().screens.received.len(), LIVE_SCREENS_RECEIVED_MOST);
+        assert!(back(&a), "past the most it may say");
+        conn.screens_received(Vec::new());
+        assert!(conn.lock().screens.received.is_empty());
+        // Held back, it is told in words all the same: it may ask for it.
+        conn.screens_received(vec![has(&a, 1)]);
+        conn.set_screens(true, Vec::new());
+        assert!(!back(&a));
+        assert_eq!(words_queued(&conn), 1);
     }
 
     #[test]

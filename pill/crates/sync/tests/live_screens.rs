@@ -9,7 +9,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use pill_proto::client::{ClientFrame, FeedFrame, Hello, LiveScreenHeld, Pace, CLIENT_FEATURES, CUA_FRAME_DEFERRAL_FEATURE, SLOW_LINK_TUNING_FEATURE};
+use pill_proto::client::{ClientFrame, FeedFrame, Hello, LiveScreenHeld, LiveScreenReceived, Pace, CLIENT_FEATURES, CUA_FRAME_DEFERRAL_FEATURE, SLOW_LINK_TUNING_FEATURE};
 use pill_proto::cua::CuaPipFrameEvent;
 use pill_proto::*;
 
@@ -26,7 +26,15 @@ fn able() -> Hello {
 }
 
 fn pace(low_bandwidth: bool, defer_live_screens: bool, shown: &[&ThreadId]) -> ClientFrame {
-    ClientFrame::Pace(Pace { low_bandwidth, defer_live_screens, live_screen_threads: shown.iter().map(|thread| (*thread).clone()).collect() })
+    ClientFrame::Pace(Pace { low_bandwidth, defer_live_screens, live_screen_threads: shown.iter().map(|thread| (*thread).clone()).collect(), live_screens_received: Vec::new() })
+}
+
+/// A slow line's that asks for a thread's pictures, and says it has those
+/// numbered so of its desktop and of its session ([`desktop`], [`browser`]).
+fn pace_having(shown: &ThreadId, of_desktop: Option<u64>, of_session: Option<u64>) -> ClientFrame {
+    let has = |session_id, seq: u64| LiveScreenReceived { thread_id: shown.clone(), session_id, seq, timestamp_ms: 1_000 + seq as i64 };
+    let live_screens_received = of_desktop.map(|seq| has(None, seq)).into_iter().chain(of_session.map(|seq| has(Some(SESSION.parse().unwrap()), seq))).collect();
+    ClientFrame::Pace(Pace { low_bandwidth: true, defer_live_screens: true, live_screen_threads: vec![shown.clone()], live_screens_received })
 }
 
 /// Base64 that does not deflate to nothing.
@@ -396,10 +404,10 @@ async fn a_client_back_on_a_new_line_can_have_what_was_held_back() {
         old = Some(back);
     }
 
-    // It asked for the thread's and has them: a line after that one is not
-    // sent the same twice, but is sent one taken while it was away.
+    // It asked for the thread's and says it has them: a line after that one
+    // is not sent the same twice, but is sent one taken while it was away.
     old.take();
-    let (back, again) = back_with(&hub, Some(pace(true, true, &[one])), &[one], |_| true).await;
+    let (back, again) = back_with(&hub, Some(pace_having(one, Some(2), Some(2))), &[one], |_| true).await;
     assert!(again.nothing(), "{again:?}");
     drop(back);
     for _ in 0..500 {
@@ -409,7 +417,7 @@ async fn a_client_back_on_a_new_line_can_have_what_was_held_back() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(hub.feed.cua_pip(&desktop(one, 3, "Clicked", 4_000)), 0, "nobody is there");
-    let (mut back, now) = back_with(&hub, Some(pace(true, true, &[one])), &[one], |seen| !seen.desktop.is_empty()).await;
+    let (mut back, now) = back_with(&hub, Some(pace_having(one, Some(2), Some(2))), &[one], |seen| !seen.desktop.is_empty()).await;
     assert_eq!((now.desktop, now.sessions.len()), (vec![(one.clone(), 3)], 0));
 
     // Closed by the last that had it, nothing of it is left.
@@ -417,6 +425,50 @@ async fn a_client_back_on_a_new_line_can_have_what_was_held_back() {
     back.settle().await;
     let (_, now) = back_with(&hub, Some(pace(true, true, &[])), &[one], |_| true).await;
     assert!(now.nothing(), "{now:?}");
+}
+
+/// A picture written to a line that then dropped may never have come: the
+/// client that asked for it, and says nothing of having it, is sent it on the
+/// next line, though the hub was done with it on the last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_picture_lost_on_its_way_comes_on_the_next_line() {
+    let (hub, threads) = hub_with(&["One"]).await;
+    let one = &threads[0];
+    let mut old = watching(&hub, able(), Some(pace(true, true, &[])), &[one]).await;
+    hub.feed.cua_pip(&desktop(one, 1, "Clicked", 150_000));
+    hub.feed.integration_pip(&browser(one, 1, "https://example.com/"));
+    assert_eq!(seen(&mut old, 1).await.held.len(), 2);
+    let before = hub.feed.stats().other_bytes;
+    old.send(pace(true, true, &[one])).await;
+    // Both are taken for the socket, whose buffers hold them; none is read.
+    for _ in 0..500 {
+        if hub.feed.stats().other_bytes > before + 100_000 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(hub.feed.stats().other_bytes > before + 100_000, "it was never written");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(old);
+
+    // Neither came; then the desktop's alone did, and another line dropped.
+    let (back, now) = back_with(&hub, Some(pace(true, true, &[one])), &[one], |seen| seen.desktop.len() + seen.sessions.len() >= 2).await;
+    assert_eq!((now.desktop, now.sessions), (vec![(one.clone(), 1)], vec![(one.clone(), 1)]), "each once");
+    drop(back);
+    let (back, now) = back_with(&hub, Some(pace_having(one, Some(1), None)), &[one], |seen| !seen.sessions.is_empty()).await;
+    assert_eq!((now.desktop, now.sessions), (vec![], vec![(one.clone(), 1)]));
+    drop(back);
+
+    // A desktop taken again numbers its pictures from 1 again: the one the
+    // client has of the time before is another.
+    hub.feed.cua_ended(one);
+    let mut again = desktop(one, 1, "Clicked", 4_000);
+    again.timestamp_ms += 60_000;
+    let mut watcher = watching(&hub, able(), Some(pace(true, true, &[])), &[one]).await;
+    hub.feed.cua_pip(&again);
+    assert!(!seen(&mut watcher, 2).await.held.is_empty());
+    let (_, now) = back_with(&hub, Some(pace_having(one, Some(1), Some(1))), &[one], |seen| !seen.desktop.is_empty()).await;
+    assert_eq!((now.desktop, now.sessions.len()), (vec![(one.clone(), 1)], 0));
 }
 
 /// The one picture asked for, of a screen at rest, comes though the line
