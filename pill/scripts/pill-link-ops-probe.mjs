@@ -422,9 +422,26 @@ function cfAnswered(message) {
   }
 }
 
+/**
+ * Runs `cf` calls one behind another: `cf` renews its sign-in with no lock and a refresh token that works once, so calls at
+ * the same moment can end it. None starts once the run is out of time.
+ */
+function oneAtATime(deadline) {
+  let last = Promise.resolve();
+  return (call) => {
+    const turn = last.then(() => {
+      if (deadline.aborted) throw new Error("cf not run: out of time");
+      return call();
+    });
+    last = turn.catch(() => {});
+    return turn;
+  };
+}
+
 /** Lists from Cloudflare: over its API with a token and account, and by the CLI without them or where the API lists nothing. */
 function cloudflare(ctx) {
   const { token, account } = ctx;
+  const inTurn = oneAtATime(ctx.deadline);
   const byApi = async (path) => {
     const answer = await ask(ctx, `${ctx.origins.cloudflare}/client/v4/accounts/${encodeURIComponent(account)}${path}`, { headers: { Authorization: `Bearer ${token}` } });
     if (answer.error || answer.status !== 200) throw new Error(`Cloudflare's API: ${answer.error ?? answer.status}`);
@@ -436,7 +453,7 @@ function cloudflare(ctx) {
     const answered = () => ctx.tries.push({ host: new URL(ctx.origins.cloudflare).hostname, error: null });
     let said;
     try {
-      said = await ctx.runCf(["--profile", ctx.cfProfile, ...args], { timeout: ctx.timeoutMs, signal: ctx.deadline });
+      said = await inTurn(() => ctx.runCf(["--profile", ctx.cfProfile, ...args], { timeout: ctx.timeoutMs, signal: ctx.deadline }));
     } catch (e) {
       if (cfAnswered(e.message)) answered();
       throw e;

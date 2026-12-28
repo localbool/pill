@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { BUDGETS, ORIGINS, PROBE_ID, PROBE_TOKEN, clean, entryScript, exitFor, gate, loadState, parseCsp, run, saveState, table } from "../pill-link-ops-probe.mjs";
 
 const TOOL = resolve(import.meta.dirname, "../pill-link-ops-probe.mjs");
@@ -97,11 +98,13 @@ const servers = [];
 
 before(async () => {
   for (const name of Object.keys(ORIGINS)) {
-    const server = createServer((req, res) => {
+    const server = createServer(async (req, res) => {
+      // A cloud sandbox's port detector asks every new listener for `/`, as localhost. That is not the probe asking.
+      if (!req.headers.host?.startsWith("127.0.0.1:")) return res.end();
       const path = req.url.split("?")[0];
       asked.push({ host: name, method: req.method, path, url: req.url, headers: req.headers });
       const found = hosts[name][`${req.method} ${path}`];
-      const answer = (typeof found === "function" ? found() : found) ?? { status: 404, headers: {}, body: "nothing here" };
+      const answer = (typeof found === "function" ? await found() : found) ?? { status: 404, headers: {}, body: "nothing here" };
       if (answer.hangUp) return req.socket.destroy();
       if (answer.silent) return;
       res.writeHead(answer.status, answer.headers);
@@ -750,6 +753,77 @@ test("usage by cf: an answer with no rows is not usage read, so it neither alert
   assert.equal((await step({})).alert.kind, "recovered");
 });
 
+// ------------------------------------------------------ cf, one at a time
+
+/** `runCf`, taking a moment over each call, and the most calls it ever had at once. */
+function counted(runCf) {
+  const seen = { calls: 0, most: 0 };
+  let now = 0;
+  seen.runCf = async (...call) => {
+    seen.calls++;
+    seen.most = Math.max(seen.most, ++now);
+    try {
+      await sleep(5);
+      return await runCf(...call);
+    } finally {
+      now--;
+    }
+  };
+  return seen;
+}
+
+test("cf is never run twice at once, whether its calls answer or fail", async () => {
+  let seen = counted(cfWith());
+  let r = await probe({ cf: true, runCf: seen.runCf });
+  assert.deepEqual([found(r), r.skipped], [[], []]);
+  assert.deepEqual([seen.calls, seen.most], [6, 1]);
+
+  // Each call after one that failed is still made.
+  seen = counted(async () => { throw new Error("cf exited 1"); });
+  r = await probe({ cf: true, runCf: seen.runCf });
+  assert.deepEqual(found(r), ["P2 cloudflare.access:unavailable"]);
+  assert.deepEqual([seen.calls, seen.most], [4, 1]);
+
+  // Nor where cf is asked for what the API refused.
+  refuseLists(REFUSED);
+  seen = counted(cfWith());
+  assert.deepEqual(found(await probeCf({ runCf: seen.runCf })), []);
+  assert.deepEqual([seen.calls, seen.most], [3, 1]);
+});
+
+test("Cloudflare's API is still asked everything at once", async () => {
+  // No answer is given until all four are asked for.
+  let waiting = 0;
+  let open;
+  const all = new Promise((done) => (open = done));
+  for (const [key, answer] of Object.entries(hosts.cloudflare)) {
+    hosts.cloudflare[key] = async () => {
+      if (++waiting === 4) open();
+      await all;
+      return answer;
+    };
+  }
+  const r = await probeCf({ timeoutMs: 5000 });
+  assert.deepEqual([found(r), r.skipped], [[], []]);
+  assert.equal(waiting, 4);
+});
+
+test("the deadline ends the cf call under way, and none behind it is started", async () => {
+  let calls = 0;
+  const hangs = (args, { signal }) => {
+    calls++;
+    return new Promise((_, failed) => signal.addEventListener("abort", () => failed(new Error("cf timed out"))));
+  };
+  const started = performance.now();
+  const r = await probe({ cf: true, runCf: hangs, timeoutMs: 60_000, deadlineMs: 1000 });
+  assert.ok(performance.now() - started < 5000);
+  assert.equal(calls, 1);
+  assert.deepEqual(found(r), ["P2 cloudflare.access:unavailable"]);
+  assert.match(r.anomalies[0].detail, /pill-app-deploy: cf timed out/);
+  assert.match(r.anomalies[0].detail, /relay-worker: cf not run: out of time/);
+  assert.match(r.skipped.find((s) => s.check === "cloudflare.usage").reason, /cf not run: out of time/);
+});
+
 test("Cloudflare not answering is one P2 and the checks skipped, never a crash", async () => {
   const r = await probe({ cf: true, runCf: async () => { throw new Error("cf exited 1: not signed in as someone@example.com"); } });
   assert.deepEqual(found(r), ["P2 cloudflare.access:unavailable"]);
@@ -1138,7 +1212,11 @@ test("CLI --cf with no token: usage comes from cf sql query, the query one whole
     const log = join(dir, "argv");
     writeFileSync(join(dir, "cf"), `#!${process.execPath}
 const args = process.argv.slice(2);
-require("node:fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
+const { appendFileSync, rmSync, writeFileSync } = require("node:fs");
+const running = ${JSON.stringify(join(dir, "running"))};
+writeFileSync(running, "", { flag: "wx" }); // Fails while another cf runs.
+process.on("exit", () => rmSync(running));
+appendFileSync(${JSON.stringify(log)}, JSON.stringify(args) + "\\n");
 if (args.includes("sql") && !args.includes("--scope-account")) throw new Error("422: query must specify an account");
 const list = args.includes("accounts") ? ${JSON.stringify([{ id: ACCOUNT }])} : args.includes("workers") ? ${JSON.stringify([relayWorker()])} : ${JSON.stringify([deployment(COMMIT)])};
 console.log(JSON.stringify(args.includes("sql") ? { data: ${JSON.stringify([row("pill-link", "success", 8, 2)])} } : list));
