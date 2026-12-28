@@ -2467,6 +2467,7 @@ async fn cleanups_against_commands(world: &str, behind_another: bool) {
             let observed = pill_proto::command::JobObserved {
                 job: pill_proto::JobId::parse("job_01JD0000000000000000000001").unwrap(),
                 thread: ThreadId::parse("thr_01JD0000000000000000000001").unwrap(),
+                turn: None,
             };
             w.hub.record.hub_detached(format!("unrelated-{n}"), pill_proto::Command::HubJobObserved(observed), "a read could not be noted");
             assert!(w.hub.record.write_queue_depth() > 0, "{what}: another write waits already");

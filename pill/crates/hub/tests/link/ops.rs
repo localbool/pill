@@ -48,19 +48,43 @@
 //! 18. Read from the asker's transcript, the hub keeping its outcome no
 //!     more, such an answer marks the turn the same, to `op_wait` and to
 //!     `op_cancel`.
+//! 19. M4: such a queued answer this hub no longer keeps (it restarted, or
+//!     let it go past its most kept), read back from the asker's
+//!     transcript, still has its queued message let go by the `op_wait`
+//!     (or `op_cancel`) that answers it first; asked again, delivered.
+//!     One as long as a transcript's entry keeps may be cut there: its
+//!     queued message, which has it whole, stays.
+//! 20. `op_cancel`'s race: the answer lands after the cancel attached the
+//!     open question, before its withdrawal reached the record; the cancel
+//!     loses, says the answer as nobody's yet and lets its message go.
+//! 21. #35748 Minor 2: an `op_cancel` made between turns reads its turn as
+//!     `Between` (never `Unknown`): a later turn's end never gives it up.
+//! 22. #35748 Minor 3: a thread's own `job_start` names its job's handle.
+//! 23. An `op_wait` that began (called directly, or through `tool_run`) is
+//!     let finish when its node cancels it, never aborted: it writes as it
+//!     answers.
+//! 24. A routine's answer that the transcript may have cut is not said to a
+//!     clean turn at all while its message waits: nothing would mark that
+//!     turn.
 //!
 //! Run with `cargo test -p pill-hub --test link ops::`.
 
 use crate::common;
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::*;
-use pill_hub::peer_entries::answer_key;
-use pill_proto::wire::{Applied, CancelToolCall, HubFrame, JobOut, JobOutKind, JobStream, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome, THREAD_ENTRY_FEATURE};
+use pill_hub::ops::CANCEL_SETTLES;
+use pill_hub::peer_entries::{answer_key, ENTRY_TEXT_MOST};
+use pill_proto::transcript::{EntryBody, PeerArrival};
+use pill_proto::wire::{Applied, CancelToolCall, EntryFrame, HubFrame, JobOut, JobOutKind, JobStream, NodeFrame, StartTurn, ToolCallFrame, ToolResult, TurnOutcome, THREAD_ENTRY_FEATURE};
 use pill_proto::{JobId, ThreadId};
 use serde_json::{json, Value};
+
+/// The key the in-process hub's node is paired with.
+const NODE_KEY: &str = "the-key-this-node-was-given";
 
 const QUICK: Duration = Duration::from_secs(30);
 
@@ -136,10 +160,17 @@ fn peer_answer(row: &Value) -> Option<Value> {
     row["queued"].as_array()?.iter().find(|m| m["id"].as_str().is_some_and(|id| id.starts_with("peer-answer:"))).cloned()
 }
 
+/// The hub an [`Ops`] runs on: its own process, or one in this test's
+/// process, whose parts a test reaches.
+enum Backing {
+    Process(#[allow(dead_code)] HubProcess),
+    InProcess(Box<pill_hub::Hub>),
+}
+
 /// A hub, its member's client, and one node running `asker` and `peer`.
 struct Ops {
     _scratch: Scratch,
-    _hub: HubProcess,
+    hub: Backing,
     client: Client,
     node: Node,
     asker: ThreadId,
@@ -171,7 +202,47 @@ impl Ops {
         };
         let asker = thread_id(&client.created("thread.create", json!({ "title": "Asker", "harness": "a-harness" })));
         let peer = thread_id(&client.created("thread.create", json!({ "title": "Peer", "harness": "a-harness" })));
-        Ops { _scratch: scratch, _hub: hub, client, node: Node { stand, held: Vec::new() }, asker, peer, seqs: HashMap::new(), calls: 0 }
+        Ops { _scratch: scratch, hub: Backing::Process(hub), client, node: Node { stand, held: Vec::new() }, asker, peer, seqs: HashMap::new(), calls: 0 }
+    }
+
+    /// As [`Ops::open`], the hub in this process, so a test reaches its
+    /// record and its peer questions' waits.
+    async fn open_in_process(name: &str) -> Ops {
+        use pill_hub::{Config, Hub, SystemClock};
+        use pill_proto::{IdGen, NodeId};
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock: Arc<dyn pill_hub::Clock> = Arc::new(SystemClock);
+        let config = Config::at(&data);
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
+        let hub = Hub::start(config, clock).await.unwrap();
+        let node_id: NodeId = IdGen::new().id(1);
+        let mut client = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
+        client.done("node.pair", json!({ "id": node_id, "name": "the laptop", "public_key": pill_hub::keys::digest(NODE_KEY) }));
+        client.harness("a-harness");
+        let (stand, _) = StandIn::welcomed(&format!("ws://{}", hub.node_address()), node_id.as_str(), NODE_KEY).await;
+        let asker = thread_id(&client.created("thread.create", json!({ "title": "Asker", "harness": "a-harness" })));
+        let peer = thread_id(&client.created("thread.create", json!({ "title": "Peer", "harness": "a-harness" })));
+        Ops { _scratch: scratch, hub: Backing::InProcess(Box::new(hub)), client, node: Node { stand, held: Vec::new() }, asker, peer, seqs: HashMap::new(), calls: 0 }
+    }
+
+    /// The hub in this process ([`Ops::open_in_process`]).
+    fn hub(&self) -> &pill_hub::Hub {
+        match &self.hub {
+            Backing::InProcess(hub) => hub,
+            Backing::Process(_) => panic!("the hub runs in its own process"),
+        }
+    }
+
+    /// Stops a hub in this process, its node and client first.
+    async fn stop(self) {
+        let Ops { hub, client, node, .. } = self;
+        node.stand.close().await;
+        drop(client);
+        if let Backing::InProcess(hub) = hub {
+            (*hub).stop().await;
+        }
     }
 
     async fn run(&mut self, thread: &ThreadId, text: &str) -> StartTurn {
@@ -500,10 +571,8 @@ async fn another_threads_job_or_question_is_no_operation_of_this_thread() {
 /// call's give-up is let go once the call is done.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_job_wait_given_up_counts_nothing_told_and_the_end_still_wakes_its_thread() {
-    use std::sync::Arc;
     use pill_hub::{Config, Hub, ManualClock};
     use pill_proto::{IdGen, NodeId};
-    const NODE_KEY: &str = "the-key-this-node-was-given";
     let scratch = Scratch::new("ops-job-wait-given-up");
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
@@ -777,12 +846,9 @@ async fn a_wait_on_several_says_nothing_of_a_told_job_that_ended_before_the_wall
     t.close().await;
 }
 
-/// How long `op_cancel` waits for what it stopped to settle
-/// (`ops::CANCEL_SETTLES`): a call let go answers well before it.
-const CANCEL_SETTLES: Duration = Duration::from_secs(5);
-
 /// An `op_cancel` of a job the node never ends, past its start (the stop
-/// reached the node): it waits for the end, up to [`CANCEL_SETTLES`].
+/// reached the node): it waits for the end, up to [`CANCEL_SETTLES`]
+/// (`pill_hub::ops::CANCEL_SETTLES`): a call let go answers well before it.
 async fn cancel_held(o: &mut Ops) -> (ThreadId, JobId, String) {
     let asker = o.asker.clone();
     o.run(&asker, "Build it").await;
@@ -1115,4 +1181,292 @@ async fn a_routines_answer_read_from_the_transcript_marks_the_turn() {
         assert_eq!(o.said(&call).await["already_delivered"], true, "{tool}");
         o.close().await;
     }
+}
+
+/// The whole text of the `peer-answer:` message the record holds queued for
+/// the asker, if any.
+async fn queued_answer(o: &Ops) -> Option<String> {
+    let asker = o.asker.clone();
+    let row = o.hub().record.read(move |store| store.find::<pill_proto::Thread>(asker.as_str())).await.unwrap().expect("the asker");
+    row.queued.into_iter().find(|m| m.id.starts_with("peer-answer:")).map(|m| m.text)
+}
+
+/// A question the asker asked in a turn now over, answered while a later
+/// turn runs (its answer queued for the asker as a message), which this
+/// hub no longer keeps (as after a restart, or 512 answers after it): what
+/// came back is read from the asker's transcript, as its node keeps it
+/// (cut to [`ENTRY_TEXT_MOST`], as the hub says it).
+async fn queued_then_forgotten(o: &mut Ops, text: &str, answer: &str) -> (String, String) {
+    o.both_running().await;
+    let (asker, peer) = (o.asker.clone(), o.peer.clone());
+    let (op, question) = o.ask(text).await;
+    o.end(&asker).await;
+    o.run(&asker, "Draft the release notes").await;
+    o.answer(&question, answer).await;
+    wait("the answer, queued for the asker", QUICK, || peer_answer(&o.client.thread(asker.as_str()).0));
+    assert!(queued_answer(o).await.is_some_and(|said| said.contains(answer) && said.contains(&question)), "queued whole");
+    // Kept by the runner first (it hears of the answer after the record has
+    // it queued), so nothing is kept again once it is forgotten.
+    wait("the answer, kept by this hub", QUICK, || (o.hub().tools.peer_waits().ops_watched() == (0, 1)).then_some(()));
+    o.hub().tools.peer_waits().clear_settled_for_tests();
+    assert_eq!(o.hub().tools.peer_waits().ops_watched(), (0, 0), "nothing kept of it here");
+    let seq = o.next_seq(&asker);
+    let entry = EntryBody::PeerAnswer { ask_id: question.clone(), peer_thread: peer, peer_label: "Peer".into(), arrival: PeerArrival::Late, answer: answer.chars().take(ENTRY_TEXT_MOST).collect() };
+    o.node.stand.send(&NodeFrame::Entry(EntryFrame { thread: asker.clone(), seq, at: now_ms(), block: seq, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false })).await;
+    o.node.take("the answer's entry, acknowledged", QUICK, |frame| acked(frame, &asker, seq)).await;
+    let transcripts = o.hub().transcripts.clone();
+    wait("the answer's entry, kept", QUICK, || {
+        transcripts.peer_answers_of(&asker).ok()?.into_iter().any(|entry| matches!(entry, EntryBody::PeerAnswer { ref ask_id, .. } if *ask_id == question)).then_some(())
+    });
+    (op, question)
+}
+
+/// The asker's turn ends: at rest, and no turn is woken for `what`.
+async fn ends_unwoken(o: &mut Ops, what: &str) {
+    let asker = o.asker.clone();
+    o.end(&asker).await;
+    o.node
+        .none(what, Duration::from_secs(2), |frame| match frame {
+            HubFrame::StartTurn(turn) if turn.thread == asker => Some(turn.id.clone()),
+            _ => None,
+        })
+        .await;
+}
+
+/// 19. M4: a queued answer this hub no longer keeps, read back from the
+/// asker's transcript, has its queued message let go by the `op_wait` that
+/// answers it first (`already_delivered: false`): the turn ends at rest,
+/// never woken for it. Asked again, it is delivered already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_answer_this_hub_forgot_is_let_go_by_the_op_wait_that_answers_it() {
+    let mut o = Ops::open_in_process("ops-peer-forgotten-wait").await;
+    let asker = o.asker.clone();
+    let (op, _) = queued_then_forgotten(&mut o, "Which port does it use?", "8443").await;
+    let taking = o.call(&asker, "op_wait", json!({ "id": op, "wait_ms": 60_000 })).await;
+    let said = o.answer_of(&taking, QUICK).await;
+    assert_eq!((said["status"].as_str(), said["answer"].as_str(), said["already_delivered"].as_bool()), (Some("answered"), Some("8443"), Some(false)), "the wait is the first to tell it: {said}");
+    assert_eq!(peer_answer(&o.client.thread(asker.as_str()).0), None, "its queued message let go");
+    o.never_steered("8443").await;
+
+    // Asked again in the same turn: none of its messages wait any more.
+    let again = o.call(&asker, "op_wait", json!({ "id": op })).await;
+    let said = o.answer_of(&again, QUICK).await;
+    assert_eq!((said["status"].as_str(), said["already_delivered"].as_bool()), (Some("answered"), Some(true)), "{said}");
+    ends_unwoken(&mut o, "a turn woken for the answer again").await;
+    o.stop().await;
+}
+
+/// 19. M4, R1 P2-1: an answer as long as a transcript's entry keeps, or
+/// longer, is cut there, and only its queued message has it whole. Read
+/// back by an `op_wait` or an `op_cancel` once this hub forgot it, it is
+/// said as far as the transcript has it (`already_delivered: true`), and
+/// its queued message stays, whole, to wake the asker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_long_answer_this_hub_forgot_keeps_its_queued_message() {
+    let mut o = Ops::open_in_process("ops-peer-forgotten-long").await;
+    let asker = o.asker.clone();
+    let long = format!("{}the-tail", "é".repeat(ENTRY_TEXT_MOST + 10));
+    let (op, _) = queued_then_forgotten(&mut o, "What does the log say?", &long).await;
+    let queued = queued_answer(&o).await;
+    for tool in ["op_wait", "op_cancel"] {
+        let call = o.call(&asker, tool, json!({ "id": op })).await;
+        let said = o.answer_of(&call, QUICK).await;
+        assert_eq!((said["status"].as_str(), said["already_delivered"].as_bool()), (Some("answered"), Some(true)), "{tool}");
+        assert_eq!(said["answer"].as_str().map(|answer| answer.chars().count()), Some(ENTRY_TEXT_MOST), "{tool}: as the transcript has it");
+        let kept = queued_answer(&o).await;
+        assert!(kept.as_ref().is_some_and(|text| text.contains(&long)), "{tool}: its message stays, whole");
+        assert!(kept == queued, "{tool}: untouched");
+    }
+    o.stop().await;
+}
+
+/// 19. M4, `op_cancel`: a queued answer this hub no longer keeps is said as
+/// it ended, nobody's yet, and its queued message let go; cancelled again,
+/// it is delivered already.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_answer_this_hub_forgot_is_let_go_by_the_op_cancel_that_answers_it() {
+    let mut o = Ops::open_in_process("ops-peer-forgotten-cancel").await;
+    let asker = o.asker.clone();
+    let (op, _) = queued_then_forgotten(&mut o, "Which region is it in?", "eu-west").await;
+    let cancel = o.call(&asker, "op_cancel", json!({ "id": op })).await;
+    let said = o.answer_of(&cancel, QUICK).await;
+    assert_eq!(
+        (said["status"].as_str(), said["cancelled"].as_bool(), said["already_settled"].as_bool(), said["already_delivered"].as_bool()),
+        (Some("answered"), Some(false), Some(true), Some(false)),
+        "said as it ended, the first to tell it: {said}"
+    );
+    assert_eq!(said["answer"].as_str(), Some("eu-west"), "{said}");
+    assert_eq!(peer_answer(&o.client.thread(asker.as_str()).0), None, "its queued message let go");
+    o.never_steered("eu-west").await;
+
+    // Cancelled again in the same turn: none of its messages wait any more.
+    let again = o.call(&asker, "op_cancel", json!({ "id": op })).await;
+    let said = o.answer_of(&again, QUICK).await;
+    assert_eq!((said["cancelled"].as_bool(), said["already_settled"].as_bool(), said["already_delivered"].as_bool()), (Some(false), Some(true), Some(true)), "{said}");
+    ends_unwoken(&mut o, "a turn woken for the answer").await;
+    o.stop().await;
+}
+
+/// 20. `op_cancel`'s race (Review 2 Note): it attached the question while
+/// still open, and its withdrawal reached the record only after the answer
+/// did (queued for the asker, its asking turn over). The withdrawal loses
+/// (`withdrawn == false`); the cancel says the answer as it ended, nobody's
+/// yet, and lets its queued message go. Cancelled again, delivered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_op_cancel_that_loses_to_the_answer_says_it_and_lets_its_message_go() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut o = Ops::open_in_process("ops-peer-cancel-race").await;
+    o.both_running().await;
+    let (asker, peer) = (o.asker.clone(), o.peer.clone());
+    let (op, question) = o.ask("Which region is it in?").await;
+    o.end(&asker).await;
+    o.run(&asker, "Write the changelog").await;
+
+    // The record's writer held: what is sent now waits, in the order sent.
+    let record = o.hub().record.clone();
+    let (held, inside) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+    let blocker = {
+        let (record, held, inside) = (record.clone(), held.clone(), inside.clone());
+        tokio::spawn(async move {
+            record
+                .maintain(move |_| {
+                    inside.store(true, Ordering::SeqCst);
+                    while held.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Ok(())
+                })
+                .await
+        })
+    };
+    wait("the writer held", QUICK, || inside.load(Ordering::SeqCst).then_some(()));
+    let base = record.write_queue_depth();
+    let answering = o.call(&peer, "thread_answer_peer", json!({ "question": question, "text": "eu-west" })).await;
+    wait("the answer, waiting for the writer", QUICK, || (record.write_queue_depth() > base).then_some(()));
+    let cancel = o.call(&asker, "op_cancel", json!({ "id": op })).await;
+    wait("the withdrawal, behind it", QUICK, || (record.write_queue_depth() > base + 1).then_some(()));
+    held.store(false, Ordering::SeqCst);
+    blocker.await.unwrap().unwrap();
+
+    let answered = o.answer_of(&answering, QUICK).await;
+    assert_eq!(answered["output"]["kind"], "done", "the answer came first: {answered}");
+    let said = o.answer_of(&cancel, QUICK).await;
+    assert_eq!(
+        (said["status"].as_str(), said["cancelled"].as_bool(), said["already_settled"].as_bool(), said["already_delivered"].as_bool()),
+        (Some("answered"), Some(false), Some(true), Some(false)),
+        "the withdrawal lost; said as it ended, the first to tell it: {said}"
+    );
+    assert_eq!(said["answer"].as_str(), Some("eu-west"), "{said}");
+    assert_eq!(peer_answer(&o.client.thread(asker.as_str()).0), None, "its queued message let go");
+    o.never_steered("eu-west").await;
+
+    // Cancelled again in the same turn: none of its messages wait any more.
+    let again = o.call(&asker, "op_cancel", json!({ "id": op })).await;
+    let said = o.answer_of(&again, QUICK).await;
+    assert_eq!((said["cancelled"].as_bool(), said["already_settled"].as_bool(), said["already_delivered"].as_bool()), (Some(false), Some(true), Some(true)), "{said}");
+    ends_unwoken(&mut o, "a turn woken for the answer").await;
+    o.stop().await;
+}
+
+/// 21. #35748 Minor 2: an `op_cancel` made between turns (after T1 ended)
+/// reads its turn from the real record as `Between`, never `Unknown`: T2
+/// running and ending gives nothing up, so it waits on for the job it
+/// stopped, and says it stopped once it ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_op_cancel_made_between_turns_outlives_a_later_turns_end() {
+    let mut o = Ops::open("ops-cancel-between-turns").await;
+    let asker = o.asker.clone();
+    o.run(&asker, "Build it").await;
+    let job = o.job(&asker, "sleep 1000").await;
+    o.says(&job, vec![JobOutKind::Started]).await;
+    o.end(&asker).await;
+    let asked = Instant::now();
+    let cancel = o.call(&asker, "op_cancel", json!({ "id": job, "reason": "not needed" })).await;
+    o.node.take("the stop, sent to the node", QUICK, |frame| matches!(frame, HubFrame::StopJob(stop) if stop.job == job).then_some(())).await;
+    o.run(&asker, "Something else").await;
+    o.end(&asker).await;
+    o.node
+        .none("the cancel answered as T2 ended", Duration::from_millis(250), |frame| match frame {
+            HubFrame::ToolResult(result) if result.call == cancel => Some(result.content.clone()),
+            _ => None,
+        })
+        .await;
+    assert!(asked.elapsed() < CANCEL_SETTLES, "the premise: still within its settle time ({:?})", asked.elapsed());
+    o.says(&job, vec![JobOutKind::Ended { exit_code: None, stopped: true }]).await;
+    let said = o.answer_of(&cancel, QUICK).await;
+    assert_eq!((said["status"].as_str(), said["cancelled"].as_bool(), said["op"].as_str()), (Some("stopped"), Some(true), Some(job.as_str())), "{said}");
+}
+
+/// 22. #35748 Minor 3: a thread's own `job_start` names its job's handle
+/// (`op`), the job's id, to wait on or stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_threads_own_job_start_names_its_handle() {
+    let mut o = Ops::open("ops-job-start-op").await;
+    let asker = o.asker.clone();
+    o.run(&asker, "Run the suite").await;
+    let call = o.call(&asker, "job_start", json!({ "thread": asker, "command": "cargo test" })).await;
+    let started = o.answer_of(&call, QUICK).await;
+    assert_eq!(started["output"]["kind"], "created", "{started}");
+    let job = started["output"]["row"]["id"].as_str().unwrap_or_else(|| panic!("the job's id: {started}"));
+    assert!(job.starts_with("job_"), "{started}");
+    assert_eq!(started["op"].as_str(), Some(job), "its handle, the job's id: {started}");
+}
+
+/// 23. R1 P2-2: an `op_wait` that began is a command to its node's cancel,
+/// never a read stopped where it stands: as it answers it writes
+/// (`hub.job_observed`, `hub.peer_observed`), so it is given up and let
+/// finish, answering how things stand. Called directly or through
+/// `tool_run`, which is the call it names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_op_wait_that_began_is_let_finish_when_its_node_cancels_it() {
+    let mut o = Ops::open_in_process("ops-wait-let-finish").await;
+    let asker = o.asker.clone();
+    o.run(&asker, "Build it").await;
+    let job = o.job(&asker, "sleep 1000").await;
+    o.says(&job, vec![JobOutKind::Started]).await;
+    let waits = json!({ "id": job, "wait_ms": 120_000 });
+    for (tool, arguments) in [("op_wait", waits.clone()), ("tool_run", json!({ "name": "op_wait", "args": waits }))] {
+        let call = o.call(&asker, tool, arguments).await;
+        wait("the wait, begun", QUICK, || (o.hub().tools.started_for_tests(&asker, &call) == Some(true)).then_some(()));
+        let asked = Instant::now();
+        o.node.stand.send(&NodeFrame::CancelToolCall(CancelToolCall { call: call.clone(), thread: asker.clone() })).await;
+        let let_finish = format!("call {call} is no longer waited for by its node: a command, it is let finish (tool=op_wait");
+        wait("the cancel, logged as let finish", QUICK, || o.hub().tools.call_log_for_tests().iter().any(|line| line.contains(&let_finish)).then_some(()));
+        let said = o.answer_of(&call, QUICK).await;
+        assert!(asked.elapsed() < Duration::from_secs(60), "{tool}: given up, not waited out: {:?}", asked.elapsed());
+        assert_eq!((said["status"].as_str(), said["op"].as_str()), (Some("still_running"), Some(job.as_str())), "{tool}: {said}");
+    }
+    o.says(&job, vec![JobOutKind::Ended { exit_code: Some(0), stopped: false }]).await;
+    o.stop().await;
+}
+
+/// 24. As 18, the answer as long as a transcript's entry keeps: its message
+/// has it whole, so no wait lets it go (19), and with it left there nothing
+/// marks the turn that reads. So `op_wait` says the question still open and
+/// `op_cancel` that it settles, neither with a word of the answer, and the
+/// turn stays nobody's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_routines_long_answer_read_from_the_transcript_is_never_said_unmarked() {
+    let mut o = Asked::open("ops-routine-transcript-long").await;
+    let long = "é".repeat(ENTRY_TEXT_MOST + 10);
+    let question = o.ask("What does the log say?").await;
+    o.answers(&question, &long).await;
+    o.waits_marked().await;
+    let waits = o.hub.tools.peer_waits().clone();
+    wait("the answer, kept by this hub", QUICK, || (waits.ops_watched() == (0, 1)).then_some(()));
+    waits.clear_settled_for_tests();
+    o.seq += 1;
+    let (asker, seq) = (o.asker.clone(), o.seq);
+    let entry = EntryBody::PeerAnswer { ask_id: question.clone(), peer_thread: o.run.clone(), peer_label: "Morning post".into(), arrival: PeerArrival::Async, answer: long.chars().take(ENTRY_TEXT_MOST).collect() };
+    let piece = EntryFrame { thread: asker.clone(), seq, at: now_ms(), block: 900, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
+    o.node.stand.send(&NodeFrame::Entry(piece)).await;
+    o.node.take("the answer's entry, acknowledged", QUICK, |frame| acked(frame, &asker, seq)).await;
+    for (tool, status) in [("op_wait", "still_running"), ("op_cancel", "settling")] {
+        let call = o.call(tool, json!({ "id": format!("pa_{question}") })).await;
+        let said = o.said(&call).await;
+        assert_eq!((said["status"].as_str(), said.get("answer")), (Some(status), None), "{tool}");
+        assert!(!said.to_string().contains('é'), "{tool}: not a word of it");
+        o.waits_marked().await;
+    }
+    o.close().await;
 }

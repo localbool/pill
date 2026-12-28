@@ -4913,9 +4913,13 @@ pub(crate) fn suppress_job_ended_for_thread(ctx: &mut Ctx, job: &Job, thread: &T
 /// taking it (`Thread::may_take`), so the thread is told once and never
 /// woken for it again. `Skipped` when none waits: a turn took it already,
 /// it was never queued (steered into the asking turn), or the asker is gone.
-/// `Skipped` too when the asker could not have made the call: neither a
-/// turn of it runs nor its harness holds work (`Thread::holds_work`), so a
-/// late or stray command never takes away what would wake it.
+/// `Skipped` too when the call that answered it can no longer be the
+/// asker's: with the calling turn named (`turn`), once that turn no longer
+/// runs (it ended, even while its harness holds work between turns, or a
+/// later turn took its place), so a wait its node let go never takes away
+/// what would wake the thread; with none named (an older hub, or a call
+/// made between turns), once the asker is at rest with no work held
+/// (`Thread::holds_work`).
 ///
 /// The wait puts the answer into what the asker does now (its turn, or the
 /// work its harness holds between turns), so on a routine's run's doing
@@ -4925,9 +4929,10 @@ pub(crate) fn suppress_job_ended_for_thread(ctx: &mut Ctx, job: &Job, thread: &T
 /// (`read_by_wait`), for the history to judge by
 /// (`routine::turn_tainted_since`). Refused (`Conflict`) where a marked
 /// answer waits and there is nothing to mark: a thread that waits for a
-/// turn is that turn's, whose the head of its queue says, and one at rest
-/// does nothing. It stays queued for a turn of its own, and the hub answers
-/// no wait with it (`HubOps::observe_peer`).
+/// turn is that turn's, whose the head of its queue says, one at rest does
+/// nothing, and where the calling turn is over (`turn`) the mark would fall
+/// on what another turn does, or on nothing. It stays queued for a turn of
+/// its own, and the hub answers no wait with it (`HubOps::observe_peer`).
 pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> R<Output> {
     let Some(mut row) = ctx.get::<Thread>(a.asker.as_str())? else {
         return Ok(Output::Skipped { reason: "no such thread".into() });
@@ -4939,13 +4944,19 @@ pub(crate) fn peer_answer_observed(ctx: &mut Ctx, a: &command::PeerObserved) -> 
             waits(&row, message) && message.id.starts_with(&stem) && matches!(message.by, Actor::Thread { .. })
         })
         .collect();
-    let works = row.state == ThreadState::Running || row.holds_work;
+    // The call can no longer be the asker's: why, if so.
+    let runs = row.state == ThreadState::Running;
+    let over = match &a.turn {
+        Some(turn) if !runs || row.turn.as_ref() != Some(turn) => Some("calling turn is no longer running"),
+        None if !runs && !row.holds_work => Some("asker is not running"),
+        _ => None,
+    };
     let marked = holding.iter().any(|&at| row.queued[at].from_routine.is_some() || row.queued[at].local_key);
-    if marked && (!works || row.state == ThreadState::Queued) {
+    if marked && (over.is_some() || row.state == ThreadState::Queued) {
         return crate::ctx::conflict("the answer waits in its asker's queue for a turn of its own: no turn of it runs now to read it");
     }
-    if !works {
-        return Ok(Output::Skipped { reason: "asker is not running".into() });
+    if let Some(why) = over {
+        return Ok(Output::Skipped { reason: why.into() });
     }
     if holding.is_empty() {
         return Ok(Output::Skipped { reason: "no message of it waits".into() });

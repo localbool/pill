@@ -740,13 +740,20 @@ struct Queued {
     /// When it was handed to the writer: how long it waited, said when a
     /// batch is slow ([`slow_apply`]).
     at: Instant,
+    /// For a command its caller may give up while it waits
+    /// ([`Record::hub_while`]): true once given up, read as the writer
+    /// takes it. None for every other command.
+    cancelled: Option<watch::Receiver<bool>>,
 }
 
 /// Who is told how an applied command came out: a caller waiting for it
-/// ([`Record::apply`]), or nobody, its failure only logged under the words
-/// it was sent with ([`Record::hub_detached`]).
+/// ([`Record::apply`]); one waiting for it that may give it up before the
+/// writer takes it, told `None` then ([`Record::hub_while`]); or nobody,
+/// its failure only logged under the words it was sent with
+/// ([`Record::hub_detached`]).
 enum Reply {
     Wait(oneshot::Sender<Result<Applied, Rejected>>),
+    WaitCancellable(oneshot::Sender<Option<Result<Applied, Rejected>>>),
     Detached(String),
 }
 
@@ -756,11 +763,25 @@ impl Reply {
             Reply::Wait(done) => {
                 let _ = done.send(result);
             }
+            Reply::WaitCancellable(done) => {
+                let _ = done.send(Some(result));
+            }
             Reply::Detached(on_err) => {
                 if let Err(err) = result {
                     eprintln!("pill-hub: {on_err}: {err:?}");
                 }
             }
+        }
+    }
+
+    /// Its command was given up before the writer took it: never applied.
+    fn skipped(self) {
+        match self {
+            Reply::WaitCancellable(done) => {
+                let _ = done.send(None);
+            }
+            // Only a cancellable command is ever skipped.
+            other => other.send(Err(Rejected::Failed { error: "the command was given up before it was applied".into() })),
         }
     }
 }
@@ -1282,7 +1303,7 @@ impl Record {
         // caller stops waiting is still done; only its timing is let go.
         let op = current_timing().map(|timing| StoreOp::new(timing, OpKind::Write));
         let _held = OpHeld(op.clone());
-        let queued = Queued { op, _depth: Depth::enter(&self.write_depth), at: Instant::now() };
+        let queued = Queued { op, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: None };
         if self.queue_apply(command, Reply::Wait(done), queued, priority).is_err() {
             return Err(Rejected::Failed { error: "the record's writer has stopped".into() });
         }
@@ -1379,6 +1400,35 @@ impl Record {
         self.apply_with_priority(Envelope::new(id, Actor::Hub, command), true).await
     }
 
+    /// Applies one of the commands only the hub may send for a call that
+    /// may be given up while it waits (`cancelled` turning true): `None`
+    /// where it was given up before the writer took it, at once when it
+    /// was given up already. Skipped so, it is never applied: no row
+    /// changes, nothing is let go, and its id is not kept as done, so it
+    /// is no retry of anything. Once the writer took it, it is applied and
+    /// answered as [`Record::hub`] would. Never for a demotion.
+    pub async fn hub_while(&self, id: impl Into<String>, command: Command, cancelled: watch::Receiver<bool>) -> Result<Option<Applied>, Rejected> {
+        debug_assert!(!matches!(command, Command::HubDemoted(_)), "a demotion is applied and waited on");
+        if *cancelled.borrow() {
+            return Ok(None);
+        }
+        if self.frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command) {
+            return Err(frozen_out());
+        }
+        let (done, wait) = oneshot::channel();
+        let op = current_timing().map(|timing| StoreOp::new(timing, OpKind::Write));
+        let _held = OpHeld(op.clone());
+        let queued = Queued { op, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: Some(cancelled) };
+        if self.queue_apply(Envelope::new(id, Actor::Hub, command), Reply::WaitCancellable(done), queued, false).is_err() {
+            return Err(Rejected::Failed { error: "the record's writer has stopped".into() });
+        }
+        match wait.await {
+            Ok(Some(applied)) => applied.map(Some),
+            Ok(None) => Ok(None),
+            Err(_) => Err(Rejected::Failed { error: "the record's writer has stopped".into() }),
+        }
+    }
+
     /// Hands one of the commands only the hub may send to the writer and
     /// returns at once, waiting for nothing: for a write whose outcome
     /// nobody acts on (a read noting it was made), kept off the calling
@@ -1396,7 +1446,7 @@ impl Record {
             return;
         }
         // Counted in the writer's queue, but in no call's timing.
-        let queued = Queued { op: None, _depth: Depth::enter(&self.write_depth), at: Instant::now() };
+        let queued = Queued { op: None, _depth: Depth::enter(&self.write_depth), at: Instant::now(), cancelled: None };
         if let Err(std_mpsc::SendError(Job::Apply(_, Reply::Detached(on_err), ..))) = self.queue_apply(Envelope::new(id, Actor::Hub, command), Reply::Detached(on_err), queued, false) {
             eprintln!("pill-hub: {on_err}: the record's writer has stopped");
         }
@@ -2274,13 +2324,20 @@ fn apply_batch(
     let began = Instant::now();
     let mut waited = Duration::ZERO;
     for (command, done, queued) in batch {
-        let Queued { op, _depth: depth, at } = queued;
+        let Queued { op, _depth: depth, at, cancelled } = queued;
         drop(depth);
         waited = waited.max(began.saturating_duration_since(at));
         if let Some(op) = &op {
             op.begin(began);
         }
-        if frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command.command) {
+        if cancelled.as_ref().is_some_and(|given_up| *given_up.borrow()) {
+            // Given up while it waited: never applied, nothing kept of it,
+            // and no refusal of a freeze that came meanwhile.
+            if let Some(op) = &op {
+                op.finish(Duration::ZERO);
+            }
+            done.skipped();
+        } else if frozen.load(std::sync::atomic::Ordering::SeqCst) && !thaws(&command.command) {
             if let Some(op) = &op {
                 op.finish(Duration::ZERO);
             }
@@ -2504,6 +2561,7 @@ mod tests {
             Command::HubJobObserved(pill_proto::command::JobObserved {
                 job: pill_proto::JobId::parse("job_01JD0000000000000000000001").unwrap(),
                 thread: pill_proto::ThreadId::parse("thr_01JD0000000000000000000001").unwrap(),
+                turn: None,
             })
         };
         record.hub_detached("job-observed:stopped", observed(), "a read could not be noted");
@@ -2970,7 +3028,7 @@ mod tests {
 
     fn job_of(command: Envelope, priority: bool, depth: &Arc<AtomicUsize>) -> (Job, oneshot::Receiver<Result<Applied, Rejected>>) {
         let (done, wait) = oneshot::channel();
-        let queued = Queued { op: None, _depth: Depth::enter(depth), at: Instant::now() };
+        let queued = Queued { op: None, _depth: Depth::enter(depth), at: Instant::now(), cancelled: None };
         (Job::Apply(Box::new(command), Reply::Wait(done), queued, priority), wait)
     }
 
@@ -3532,6 +3590,141 @@ mod tests {
             read.await.unwrap().unwrap();
         }
         assert!(!ran.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 3a P2-1b: a command sent with `hub_while` whose call is given
+    /// up while it waits in the writer's queue, behind an earlier write, is
+    /// never applied (`Ok(None)`): the store is as the earlier write left
+    /// it, and its id is not kept as done, so the same id sent again is
+    /// applied afresh. Given up before it is sent, it is never queued.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_given_up_while_queued_is_never_applied() {
+        let dir = std::env::temp_dir().join(format!("pill-hub-hub-while-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clock = Arc::new(crate::clock::ManualClock::at(1_800_000_000_000));
+        let path = dir.join("record.db");
+        let owner = init(&path, "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let record = open_at(&dir, &path, clock);
+        let me = Actor::Member { member: owner };
+        let send = |id: &str, name: &str, args: serde_json::Value| {
+            let command: Command = serde_json::from_value(serde_json::json!({ "name": name, "args": args })).unwrap();
+            let (record, me, id) = (record.clone(), me.clone(), id.to_owned());
+            async move { record.apply(Envelope::new(id, me, command)).await.unwrap() }
+        };
+        let made = |applied: Applied| match applied.output {
+            pill_proto::Output::Created { row } => row.id,
+            other => panic!("{other:?}"),
+        };
+        let project = made(send("p", "project.create", serde_json::json!({ "name": "Ops" })).await);
+        let thread: pill_proto::ThreadId = made(send("t", "thread.create", serde_json::json!({ "project": project, "title": "Worker" })).await).parse().unwrap();
+        let holds = |holds_work: bool| Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread: thread.clone(), holds_work, drains: false, sandbox_provider: None, sandbox_workspace: None });
+        let holds_work = |record: Record, thread: pill_proto::ThreadId| async move { record.read(move |s| s.find::<pill_proto::Thread>(thread.as_str())).await.unwrap().unwrap().holds_work };
+
+        // Given up before it is sent: answered at once, never queued.
+        let (give_up, given_up) = watch::channel(true);
+        assert_eq!(record.hub_while("while-0", holds(true), given_up).await.map(|a| a.is_some()), Ok(false));
+        assert!(!holds_work(record.clone(), thread.clone()).await);
+
+        // The writer held busy; an earlier write queued; then this one.
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let inside = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (h, i) = (held.clone(), inside.clone());
+        let blocker = {
+            let record = record.clone();
+            tokio::spawn(async move {
+                record
+                    .maintain(move |_| {
+                        i.store(true, Ordering::SeqCst);
+                        while h.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Ok(())
+                    })
+                    .await
+            })
+        };
+        until("the writer held", || inside.load(Ordering::SeqCst)).await;
+        let earlier = {
+            let (record, command) = (record.clone(), holds(true));
+            tokio::spawn(async move { record.hub("earlier", command).await })
+        };
+        until("the earlier write queued", || record.write_queue_depth() == 1).await;
+        drop(give_up);
+        let (give_up, given_up) = watch::channel(false);
+        let skipped = {
+            let (record, command) = (record.clone(), holds(false));
+            tokio::spawn(async move { record.hub_while("while-1", command, given_up).await })
+        };
+        until("queued behind it", || record.write_queue_depth() == 2).await;
+        give_up.send_replace(true);
+        held.store(false, Ordering::SeqCst);
+        blocker.await.unwrap().unwrap();
+        assert!(matches!(earlier.await.unwrap().map(|a| a.output), Ok(pill_proto::Output::Done)), "the earlier write applied");
+        assert_eq!(skipped.await.unwrap().map(|a| a.is_some()), Ok(false), "given up while queued: never applied");
+        assert_eq!(record.write_queue_depth(), 0);
+        assert!(holds_work(record.clone(), thread.clone()).await, "the store as the earlier write left it");
+
+        // Its id was not kept as done: the same id again is applied afresh.
+        let again = record.hub("while-1", holds(false)).await.unwrap();
+        assert!(!again.replayed && matches!(again.output, pill_proto::Output::Done), "{again:?}");
+        assert!(!holds_work(record.clone(), thread.clone()).await);
+        // Not given up: applied and answered as `hub` would.
+        let (_keep, open) = watch::channel(false);
+        let applied = record.hub_while("while-2", holds(true), open).await.unwrap().expect("applied");
+        assert!(matches!(applied.output, pill_proto::Output::Done), "{applied:?}");
+        assert!(holds_work(record.clone(), thread).await);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Phase 3a blind audit m4: a `hub_while` command queued before a freeze
+    /// began, taken after it: given up meanwhile it is skipped (`Ok(None)`),
+    /// never refused as frozen out; not given up, it is refused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_command_given_up_behind_a_freeze_is_skipped_not_refused() {
+        let (record, dir) = a_record("hub-while-frozen");
+        let held = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let inside = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let blocker = {
+            let (record, held, inside) = (record.clone(), held.clone(), inside.clone());
+            tokio::spawn(async move {
+                record
+                    .maintain(move |_| {
+                        inside.store(true, Ordering::SeqCst);
+                        while held.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(5));
+                        }
+                        Ok(())
+                    })
+                    .await
+            })
+        };
+        until("the writer held", || inside.load(Ordering::SeqCst)).await;
+        let send = |id: &'static str, given_up: watch::Receiver<bool>| {
+            let record = record.clone();
+            let thread = pill_proto::ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+            let command = Command::HubThreadHoldsWork(pill_proto::command::ThreadHoldsWork { thread, holds_work: true, drains: false, sandbox_provider: None, sandbox_workspace: None });
+            tokio::spawn(async move { record.hub_while(id, command, given_up).await })
+        };
+        let (give_up, given_up) = watch::channel(false);
+        let (_keep, waited_for) = watch::channel(false);
+        let skipped = send("given-up", given_up);
+        let refused = send("waited-for", waited_for);
+        until("both queued", || record.write_queue_depth() == 2).await;
+        let freeze = {
+            let record = record.clone();
+            tokio::spawn(async move { record.freeze(true).await })
+        };
+        until("frozen", || record.is_frozen()).await;
+        give_up.send_replace(true);
+        held.store(false, Ordering::SeqCst);
+        blocker.await.unwrap().unwrap();
+        freeze.await.unwrap();
+        assert_eq!(skipped.await.unwrap().map(|applied| applied.is_some()), Ok(false), "given up: skipped");
+        let refused = refused.await.unwrap();
+        assert!(refused.as_ref().is_err_and(is_frozen_out), "{refused:?}");
+        assert_eq!(record.write_queue_depth(), 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -25,11 +25,21 @@
 //! which steers it as it would have. A peer's answer the record queued as
 //! a message for its asker (its asking turn was over) that an `op_wait` or
 //! `op_cancel` answers first has that message let go (`hub.peer_observed`)
-//! as the call's last await, so the thread is never woken for it again.
-//! One narrow window stays, shared with `hub.job_observed`: a node that
-//! gives the call up after the record accepted the command, before the
-//! call answers, leaves the thread told by neither
-//! (`itm_01MA9JJHZ33TDWGEY2SABJDS5B`).
+//! as the call's last await, so the thread is never woken for it again:
+//! also one this hub no longer keeps (it restarted, or let it go), read
+//! back from the asker's transcript ([`Handle::SaidPeer`]).
+//!
+//! Neither write is ever cut midway: a call that began is given up, never
+//! aborted (`Tools::stoppable`), and each write is sent with the call's
+//! give-up (`Record::hub_while`), so one given up while it waits in the
+//! record's queue is never applied. Each names the turn the call was made
+//! in, and the record skips it once that turn no longer runs. One window
+//! stays: from when the record's writer takes the write (its last look at
+//! the give-up, `record::apply_batch`), through its commit, the writes of
+//! the call's other handles after it (one each, up to [`IDS_MOST`]) and the
+//! answer's way over the wire, until the node has the `ToolResult`. A node
+//! that gives the call up anywhere in it drops the answer when it comes, so
+//! the thread is told by neither (`itm_01MAFZH4TKBQAEKHW64RPSKK0G`).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,7 +48,7 @@ use std::time::Duration;
 
 use pill_proto::transcript::{EntryBody, PeerAskState, PeerDirection};
 use pill_proto::wire::ToolSpec;
-use pill_proto::{Actor, HowEnded, Job, JobId, JobState, Output, Rejected, Thread, ThreadId};
+use pill_proto::{Actor, HowEnded, Job, JobId, JobState, Output, Rejected, Thread, ThreadId, TurnId};
 use serde_json::{json, Value};
 use tokio::sync::watch;
 
@@ -293,8 +303,10 @@ pub fn parse_cancel_closing(arguments: &Value) -> Result<(String, Option<String>
     Ok((id, reason, close))
 }
 
-/// How long `op_cancel` waits for what it stopped to settle.
-const CANCEL_SETTLES: Duration = Duration::from_secs(5);
+/// How long `op_cancel` waits for what it stopped to settle. Public for
+/// tests alone.
+#[doc(hidden)]
+pub const CANCEL_SETTLES: Duration = Duration::from_secs(5);
 
 /// How long a wait gives a question the record no longer holds open, and
 /// this hub has not settled, to settle here: what came back is on its way
@@ -384,6 +396,9 @@ struct SaidPeer {
     by: ThreadId,
     /// What a wait answers of it.
     said: Value,
+    /// Not had whole, maybe: long enough to have been cut
+    /// ([`may_be_clipped`]).
+    clipped: bool,
 }
 
 /// Why a question still open has not been started on: the asked thread's
@@ -420,11 +435,12 @@ impl PeerTrouble {
 enum Handle {
     /// A consult running, or settled lately on this hub.
     Consult(Waiter),
-    /// One settled before, as its thread's transcript says it.
+    /// One settled before, as its thread's transcript says it (a consult,
+    /// or a peer question said open there: what came back is not had).
     Said(Value),
     /// A peer question that came back before, in the words its thread's
     /// transcript keeps: this hub keeps its outcome no more. The record may
-    /// hold the message that tells it all the same ([`HubOps::let_go`]).
+    /// hold the message that tells it all the same ([`HubOps::said_again`]).
     SaidPeer(Box<SaidPeer>),
     /// A job, running or ended.
     Job(Box<JobOp>),
@@ -473,6 +489,17 @@ impl Handle {
     }
 }
 
+/// A peer's answer a wait took ([`HubOps::answers`]): where it is
+/// answered, what was taken, whether its thread had it already, and
+/// whether this call let its queued message go (`now`).
+struct Observed {
+    at: usize,
+    question: String,
+    taken: TakenPeer,
+    already: bool,
+    now: bool,
+}
+
 /// How a question settled before, as its asker's transcript says it.
 enum Earlier {
     Answered { by: ThreadId, answer: String },
@@ -497,7 +524,7 @@ enum CallTurn {
     /// thread parked or stopped gives it up, never a turn it was not in.
     Between,
     /// This turn ran.
-    In(String),
+    In(TurnId),
 }
 
 /// One call of `HubOps` kept while it is in flight.
@@ -517,20 +544,31 @@ impl Call {
         match (turn, &self.turn) {
             (None, _) | (_, CallTurn::Unknown) => true,
             (Some(_), CallTurn::Between) => false,
-            (Some(ended), CallTurn::In(made)) => made == ended,
+            (Some(ended), CallTurn::In(made)) => made.as_str() == ended,
         }
     }
 }
 
 /// One call of `HubOps` held while it runs ([`HubOps::held`]): whether it
-/// was given up. Let go with the call.
+/// was given up, and the turn it was made in. Let go with the call.
 struct Held<'a> {
     ops: &'a HubOps,
     key: (ThreadId, String),
     rx: watch::Receiver<bool>,
+    turn: CallTurn,
 }
 
 impl Held<'_> {
+    /// The turn the call was made in, for the record to check it still
+    /// runs as the call writes (`hub.job_observed`, `hub.peer_observed`):
+    /// None for one made between turns, or whose turn was not read.
+    fn calling_turn(&self) -> Option<TurnId> {
+        match &self.turn {
+            CallTurn::In(turn) => Some(turn.clone()),
+            CallTurn::Between | CallTurn::Unknown => None,
+        }
+    }
+
     /// Its node no longer waits for it: it commits nothing more.
     fn given_up(&self) -> bool {
         *self.rx.borrow()
@@ -605,11 +643,12 @@ impl HubOps {
     /// before (its node gave it up as it came in), it starts given up. Kept
     /// before the read, so a turn's end while it reads gives it up still.
     async fn held(&self, thread: &ThreadId, call: &str) -> Held<'_> {
-        let held = self.hold(thread, call);
+        let mut held = self.hold(thread, call);
         let turn = self.turn_of(thread).await;
         if let Some(kept) = self.calls().get_mut(&held.key) {
-            kept.turn = turn;
+            kept.turn = turn.clone();
         }
+        held.turn = turn;
         held
     }
 
@@ -617,7 +656,7 @@ impl HubOps {
     fn hold(&self, thread: &ThreadId, call: &str) -> Held<'_> {
         let key = (thread.clone(), call.to_owned());
         let rx = self.calls().entry(key.clone()).or_insert_with(Call::new).given_up.subscribe();
-        Held { ops: self, key, rx }
+        Held { ops: self, key, rx, turn: CallTurn::Unknown }
     }
 
     /// The turn `thread` runs now, as its row says.
@@ -626,7 +665,7 @@ impl HubOps {
         let id = thread.clone();
         match way.record.read(move |store| store.find::<pill_proto::Thread>(id.as_str())).await {
             Ok(Some(row)) => match row.turn.filter(|_| row.state == pill_proto::ThreadState::Running) {
-                Some(turn) => CallTurn::In(turn.to_string()),
+                Some(turn) => CallTurn::In(turn),
                 None => CallTurn::Between,
             },
             Ok(None) | Err(_) => CallTurn::Unknown,
@@ -726,9 +765,9 @@ impl HubOps {
     /// only then): its own, or one whose end is told to it, of a thread it
     /// sees. `Err` where the record could not be read just now: that says nothing of whose it is.
     pub async fn may_wait(&self, thread: &ThreadId, job: &str) -> Result<bool, String> {
-        match JobId::parse(job) {
-            Ok(job) => Ok(self.read_job_checked(thread, &job).await?.is_some()),
-            Err(_) => Ok(false),
+        match &self.way {
+            Some(way) => may_wait_in(&way.record, thread, job).await,
+            None => Ok(false),
         }
     }
 
@@ -744,18 +783,7 @@ impl HubOps {
     /// [`HubOps::read_job`], a record that could not be read said apart.
     async fn read_job_checked(&self, thread: &ThreadId, job: &JobId) -> Result<Option<(Job, bool)>, String> {
         let Some(way) = self.way.as_ref() else { return Ok(None) };
-        let (of, id) = (thread.clone(), job.clone());
-        way.record
-            .read(move |store| {
-                let Some(row) = store.find::<Job>(id.as_str())? else { return Ok(None) };
-                if row.thread != of && (row.notify_thread.as_ref() != Some(&of) || !store.thread_sees(&of, &row.thread)?) {
-                    return Ok(None);
-                }
-                let undelivered = row.state.ended() && store.job_end_waits(&row, &of)?;
-                Ok(Some((row, undelivered)))
-            })
-            .await
-            .map_err(|err| format!("{err}"))
+        read_job_in(&way.record, thread, job).await
     }
 
     /// Reads a job again: one that runs once the hub heard it ended; and
@@ -837,12 +865,19 @@ impl HubOps {
     /// message no turn took, a wake of its own) is let go in the same step,
     /// so it is told once. Whether it was told already. Done last of all a
     /// call does, and never for a call given up: a duplicate is better than
-    /// a loss.
-    async fn observe(&self, thread: &ThreadId, job: &JobOp) -> bool {
+    /// a loss. Sent with the call's give-up (`Record::hub_while`), so a
+    /// give-up while it waits in the record's queue keeps it from being
+    /// applied at all, and naming the call's turn, so the record skips it
+    /// once that turn no longer runs. A give-up after the writer took it is
+    /// too late, until the node has the answer (the window the module's own
+    /// words say, the call's later writes in it too).
+    async fn observe(&self, thread: &ThreadId, job: &JobOp, held: &Held<'_>) -> bool {
         let Some(way) = &self.way else { return !job.undelivered };
-        let command = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: thread.clone() });
-        match way.record.hub(self.send_id("op-observed", job.id.as_str(), thread), command).await {
-            Ok(applied) => !matches!(applied.output, Output::Done),
+        let command = pill_proto::Command::HubJobObserved(pill_proto::command::JobObserved { job: job.id.clone(), thread: thread.clone(), turn: held.calling_turn() });
+        match way.record.hub_while(self.send_id("op-observed", job.id.as_str(), thread), command, held.rx.clone()).await {
+            Ok(Some(applied)) => !matches!(applied.output, Output::Done),
+            // Given up before the record took it: nothing was let go.
+            Ok(None) => !job.undelivered,
             Err(err) => {
                 eprintln!("pill-hub: job {}'s end, answered to a wait, could not be noted: {err:?}", job.id);
                 !job.undelivered
@@ -855,7 +890,7 @@ impl HubOps {
     /// given up (the call still waited for).
     async fn job_answer(&self, thread: &ThreadId, job: &JobOp, held: &Held<'_>) -> Value {
         let said = self.job_ended(job).await;
-        let already = if held.given_up() { !job.undelivered } else { self.observe(thread, job).await };
+        let already = if held.given_up() { !job.undelivered } else { self.observe(thread, job, held).await };
         with_delivered(said, already)
     }
 
@@ -971,10 +1006,10 @@ impl HubOps {
             said
         };
         // Its own words, with the message that may still wait to tell them.
-        let came_back = |status: &str, by: ThreadId, more: Value| Ok(Handle::SaidPeer(Box::new(SaidPeer { question: question.clone(), said: said(status, &by, more), by })));
+        let came_back = |status: &str, by: ThreadId, clipped: bool, more: Value| Ok(Handle::SaidPeer(Box::new(SaidPeer { question: question.clone(), said: said(status, &by, more), by, clipped })));
         match earlier {
-            Some(Earlier::Answered { by, answer }) => came_back("answered", by, json!({ "answer": answer })),
-            Some(Earlier::Unanswered { by, why }) => came_back("unanswered", by, json!({ "why": why })),
+            Some(Earlier::Answered { by, answer }) => came_back("answered", by, may_be_clipped(&answer), json!({ "answer": answer })),
+            Some(Earlier::Unanswered { by, why }) => came_back("unanswered", by, may_be_clipped(&why), json!({ "why": why })),
             // None of what came back is said, so nothing is let go for it.
             Some(Earlier::Open { by }) => Ok(Handle::Said(said("unanswered", &by, json!({ "why": PEER_SETTLED_BEFORE })))),
             None => Err(no_such(id)),
@@ -1071,49 +1106,86 @@ impl HubOps {
 
     /// What came back for `question`, taken by a call of `thread` that
     /// answers with it: one the record queued as a message for the thread
-    /// has that message let go
-    /// (`hub.peer_observed`), so it is told once. Whether the thread had it
-    /// already: a turn took the message first, or it reached the thread
-    /// another way. It is the call's last await, and never sent for a call
-    /// given up: a duplicate is better than a loss. One narrow window
-    /// stays, as with `hub.job_observed`: should the node give the call up
-    /// after the record accepted the command, before the call answers, the
-    /// message is gone and the answer unsaid
-    /// (`itm_01MA9JJHZ33TDWGEY2SABJDS5B`). Once the record let it go
-    /// (`Done`), the kept outcome is no longer marked queued, so a later
-    /// call never sends the command again.
+    /// has that message let go ([`HubOps::let_go`]), so it is told once.
+    /// `(already, now)`: whether the thread had it already, and whether
+    /// this call let its message go.
     ///
     /// None when the call must not answer with it ([`HubOps::let_go`]).
-    async fn observe_peer(&self, thread: &ThreadId, question: &str, taken: &TakenPeer, held: &Held<'_>) -> Option<bool> {
-        if !taken.queued || held.given_up() {
-            return Some(taken.already);
+    async fn observe_peer(&self, thread: &ThreadId, question: &str, taken: &TakenPeer, held: &Held<'_>) -> Option<(bool, bool)> {
+        if !taken.queued || held.given_up() || self.way.is_none() {
+            return Some((taken.already, false));
         }
-        if self.way.is_none() {
-            return Some(taken.already);
-        }
-        self.let_go(thread, question).await
+        // Not had already: this call let its message go.
+        self.let_go(thread, question, held).await.map(|already| (already, !already))
     }
 
     /// Has the record let go the message it queued to tell `thread` what
-    /// came back for `question`, if it holds one, as a call answers with it:
-    /// whether the thread had it already (a turn took the message, or none
-    /// was queued). With no record to tell, it had.
+    /// came back for `question` (`hub.peer_observed`), if it holds one, as a
+    /// call answers with it: whether the thread had it already (a turn took
+    /// the message first, it reached the thread another way, or none was
+    /// queued). With no record to tell, it had.
+    ///
+    /// It is the call's last await, and never sent for a call given up: a
+    /// duplicate is better than a loss. Sent with the call's give-up
+    /// (`Record::hub_while`): a give-up while it waits in the record's queue
+    /// keeps it from being applied at all. It names the call's turn, which
+    /// the record checks still runs (a call made between turns, naming none,
+    /// needs its thread running or holding work). A give-up after the
+    /// writer took it is too late, until the node has the answer (the window
+    /// the module's own words say, the call's later writes in it too): the
+    /// answer is left unsaid (`itm_01MAFZH4TKBQAEKHW64RPSKK0G`). Once the
+    /// record let it go (`Done`), the kept outcome is no longer marked
+    /// queued, so a later call never sends the command again.
     ///
     /// None when the call must not answer with it. The record marks what
     /// reads it as the routine's run whose doing the answer is (invariant
     /// 9), so one it could not write down, or refused (no turn runs to
-    /// read it), stays in the queue, for a turn of its own or a later wait.
-    async fn let_go(&self, thread: &ThreadId, question: &str) -> Option<bool> {
+    /// read it, or the call's own is over), stays in the queue, for a turn
+    /// of its own or a later wait; so does one whose call was given up
+    /// before the record took it.
+    async fn let_go(&self, thread: &ThreadId, question: &str, held: &Held<'_>) -> Option<bool> {
+        if held.given_up() {
+            return None;
+        }
         let Some(way) = &self.way else { return Some(true) };
-        let command = pill_proto::Command::HubPeerObserved(pill_proto::command::PeerObserved { asker: thread.clone(), question: question.to_owned() });
-        match way.record.hub(self.send_id("op-peer-observed", question, thread), command).await {
-            Ok(applied) if matches!(applied.output, Output::Done) => {
+        let command = pill_proto::Command::HubPeerObserved(pill_proto::command::PeerObserved { asker: thread.clone(), question: question.to_owned(), turn: held.calling_turn() });
+        match way.record.hub_while(self.send_id("op-peer-observed", question, thread), command, held.rx.clone()).await {
+            Ok(Some(applied)) if matches!(applied.output, Output::Done) => {
                 self.peer_waits.mark_queued_observed(thread, question);
                 Some(false)
             }
-            Ok(_) => Some(true),
+            Ok(Some(_)) => Some(true),
+            Ok(None) => None,
             Err(err) => {
                 eprintln!("pill-hub: the answer to question {question}, for a wait of thread {thread}, could not be noted, so it stays queued: {err:?}");
+                None
+            }
+        }
+    }
+
+    /// Whether `thread` had what `back` says already, as a call answers with
+    /// it; None when the call must not ([`HubOps::let_go`]).
+    ///
+    /// One that may have been cut is said as far as the transcript has it,
+    /// and its message, which has it whole, is never let go: the thread is
+    /// still told all of it. While that message waits on a routine's run's
+    /// doing, or on a word that goes back to a local key, not even that much
+    /// is said: with the message left where it is nothing would mark the
+    /// turn that read it (invariant 9), so it waits for a turn of its own.
+    async fn said_again(&self, thread: &ThreadId, back: &SaidPeer, held: &Held<'_>) -> Option<bool> {
+        if !back.clipped {
+            return self.let_go(thread, &back.question, held).await;
+        }
+        if held.given_up() {
+            return None;
+        }
+        let Some(way) = &self.way else { return Some(true) };
+        let (asker, stem) = (thread.clone(), format!("{}{}:", pill_record::PEER_ANSWER_MSG, back.question));
+        let marked = way.record.read(move |store| Ok(store.find::<Thread>(asker.as_str())?.is_some_and(|row| row.queued.iter().any(|message| message.id.starts_with(&stem) && (message.from_routine.is_some() || message.local_key))))).await;
+        match marked {
+            Ok(marked) => (!marked).then_some(true),
+            Err(err) => {
+                eprintln!("pill-hub: what waits to tell thread {thread} of question {} could not be read, so it is not said: {err}", back.question);
                 None
             }
         }
@@ -1138,8 +1210,7 @@ impl HubOps {
         let peer = match self.attach_peer(thread, id).await? {
             Handle::Said(said) => return Ok(settled(with_delivered(said, true), false)),
             Handle::SaidPeer(back) => {
-                let already = if held.given_up() { None } else { self.let_go(thread, &back.question).await };
-                return Ok(match already {
+                return Ok(match self.said_again(thread, &back, held).await {
                     Some(already) => settled(with_delivered(back.said, already), false),
                     None => json!({ "status": "settling", "op": id, "question": back.question, "kind": "peer_ask", "cancelled": false }),
                 });
@@ -1151,7 +1222,7 @@ impl HubOps {
         let settling = json!({ "status": "settling", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": false });
         if !held.given_up() {
             if let Some(taken) = peer.watch.take() {
-                let Some(already) = self.observe_peer(thread, &peer.question, &taken, held).await else { return Ok(settling) };
+                let Some((already, _)) = self.observe_peer(thread, &peer.question, &taken, held).await else { return Ok(settling) };
                 let (outcome, _) = taken.delivered();
                 return Ok(settled(Self::peer_settled(&peer.question, outcome, already), false));
             }
@@ -1181,7 +1252,7 @@ impl HubOps {
                 Ok(json!({ "status": "cancelled", "op": id, "question": peer.question, "kind": "peer_ask", "cancelled": true }))
             }
             Some(taken) => {
-                let Some(already) = self.observe_peer(thread, &peer.question, &taken, held).await else { return Ok(settling) };
+                let Some((already, _)) = self.observe_peer(thread, &peer.question, &taken, held).await else { return Ok(settling) };
                 let (outcome, _) = taken.delivered();
                 Ok(settled(Self::peer_settled(&peer.question, outcome, already), false))
             }
@@ -1263,7 +1334,9 @@ impl HubOps {
     /// as it would have been (a duplicate is better than a loss). So does
     /// one a job of which, read again, is none of the thread's any more: it
     /// is refused whole, as a wait that names it now is; and one a job told
-    /// to the thread of which could not be read again.
+    /// to the thread of which could not be read again. One given up after a
+    /// peer's queued message was let go still answers with it: that message
+    /// is gone, and nothing else would tell it.
     async fn answers(&self, thread: &ThreadId, handles: &mut [Handle], held: &Held<'_>) -> Result<Vec<Value>, String> {
         for handle in handles.iter_mut() {
             self.refresh(thread, handle, true).await?;
@@ -1292,13 +1365,13 @@ impl HubOps {
         }
         for (at, said) in ended {
             let Handle::Job(job) = &handles[at] else { continue };
-            let already = if held.given_up() { !job.undelivered } else { self.observe(thread, job).await };
+            let already = if held.given_up() { !job.undelivered } else { self.observe(thread, job, held).await };
             answers[at] = with_delivered(said, already);
         }
         let mut observed = Vec::with_capacity(peers.len());
         for (at, question, taken) in peers {
             match self.observe_peer(thread, &question, &taken, held).await {
-                Some(already) => observed.push((at, question, taken, already)),
+                Some((already, now)) => observed.push(Observed { at, question, taken, already, now }),
                 None => {
                     if let Handle::Peer(peer) = &handles[at] {
                         answers[at] = self.peer_still_open(peer);
@@ -1308,8 +1381,7 @@ impl HubOps {
         }
         for (at, handle) in handles.iter().enumerate() {
             if let Handle::SaidPeer(back) = handle {
-                let already = if held.given_up() { None } else { self.let_go(thread, &back.question).await };
-                answers[at] = match already {
+                answers[at] = match self.said_again(thread, back, held).await {
                     Some(already) => with_delivered(back.said.clone(), already),
                     None => self.peer_open_said(&back.question, Some(&back.by), None, None),
                 };
@@ -1337,9 +1409,12 @@ impl HubOps {
     /// meanwhile (during the awaits after they were taken): then what was
     /// taken goes back to the runner as it is dropped, and each question is
     /// said as it stands, still open, never left as nothing (#25899 Minor 1).
-    fn answer_peers(&self, handles: &[Handle], answers: &mut [Value], observed: Vec<(usize, String, TakenPeer, bool)>, given_up: bool) {
-        for (at, question, taken, already) in observed {
-            if given_up {
+    /// One whose queued message this call let go (`now`) is answered all
+    /// the same: that message is gone and nothing goes back to the runner,
+    /// so the call's answer is all that is left of it.
+    fn answer_peers(&self, handles: &[Handle], answers: &mut [Value], observed: Vec<Observed>, given_up: bool) {
+        for Observed { at, question, taken, already, now } in observed {
+            if given_up && !now {
                 drop(taken);
                 if let Handle::Peer(peer) = &handles[at] {
                     answers[at] = self.peer_still_open(peer);
@@ -1369,6 +1444,43 @@ fn none_gone(handles: &[Handle]) -> Result<(), String> {
         Some(id) => Err(no_such(id.as_str())),
         None => Ok(()),
     }
+}
+
+
+/// Job `job` as `record` has it, where `thread` may wait on it (its own, or
+/// one whose end is told to it, of a thread it sees), and whether its end
+/// (once ended) still waits to reach `thread`. `Err` where the record could
+/// not be read.
+async fn read_job_in(record: &crate::record::Record, thread: &ThreadId, job: &JobId) -> Result<Option<(Job, bool)>, String> {
+    let (of, id) = (thread.clone(), job.clone());
+    record
+        .read(move |store| {
+            let Some(row) = store.find::<Job>(id.as_str())? else { return Ok(None) };
+            if row.thread != of && (row.notify_thread.as_ref() != Some(&of) || !store.thread_sees(&of, &row.thread)?) {
+                return Ok(None);
+            }
+            let undelivered = row.state.ended() && store.job_end_waits(&row, &of)?;
+            Ok(Some((row, undelivered)))
+        })
+        .await
+        .map_err(|err| format!("{err}"))
+}
+
+/// [`HubOps::may_wait`] as `record` has it: `Ok(false)` for a handle that
+/// names no job, `Err` where the record could not be read.
+async fn may_wait_in(record: &crate::record::Record, thread: &ThreadId, job: &str) -> Result<bool, String> {
+    match JobId::parse(job) {
+        Ok(job) => Ok(read_job_in(record, thread, &job).await?.is_some()),
+        Err(_) => Ok(false),
+    }
+}
+
+/// Whether what a transcript keeps of what came back may be cut: an entry
+/// keeps at most [`crate::peer_entries::ENTRY_TEXT_MOST`] characters, so one
+/// that long may be the start of a longer one. The record's `peer-answer:`
+/// message has it whole.
+fn may_be_clipped(text: &str) -> bool {
+    text.chars().count() >= crate::peer_entries::ENTRY_TEXT_MOST
 }
 
 /// How long a `job_start` waits on its job's end: `wait`, held to what an
@@ -1649,6 +1761,22 @@ mod tests {
         assert_eq!(ops.calls_kept(), 0);
     }
 
+    /// #35748 Minor 3: whether a thread may wait on a job, where the record
+    /// cannot be read (`Record::stopped`), is `Err`, never said as another
+    /// thread's (`Ok(false)`); a handle that names no job is `Ok(false)`
+    /// without a read; with no record at all, nothing is waited on.
+    #[tokio::test]
+    async fn may_wait_says_a_record_that_could_not_be_read_apart() {
+        let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
+        let stopped = crate::record::Record::stopped();
+        let read = may_wait_in(&stopped, &thread, "job_01ARZ3NDEKTSV4RRFFQ69G5FAV").await;
+        assert!(read.is_err(), "{read:?}");
+        assert_eq!(crate::tools::job_wait_error(&read), crate::tools::JOB_NOT_CHECKED);
+        assert_eq!(may_wait_in(&stopped, &thread, "job_not-an-id").await, Ok(false), "no job named: no read");
+        assert_eq!(crate::tools::job_wait_error(&Ok(false)), crate::tools::JOB_NOT_WAITED);
+        assert_eq!(HubOps::new(Arc::default()).may_wait(&thread, "job_01ARZ3NDEKTSV4RRFFQ69G5FAV").await, Ok(false), "no record: none");
+    }
+
     /// #25677 P1-2: a `job_start`'s wait is held to what the thread's node
     /// waits on the call: a node that does not say `job_wait` (Phase 2's,
     /// which says `consult_detach`) is held to [`crate::consult::OLDER_NODE_MOST`].
@@ -1802,7 +1930,16 @@ mod tests {
             answered_at: None,
         };
         let answer = EntryBody::PeerAnswer { ask_id: "q1".into(), peer_thread: peer.clone(), peer_label: "Peer".into(), arrival: PeerArrival::Async, answer: "release/2.4".into() };
-        for (seq, block, entry) in [(1, 20, ask("q1", PeerAskState::Sent)), (2, 21, answer), (3, 22, ask("q2", PeerAskState::TimedOut))] {
+        let ended = |id: &str, why: String| {
+            let mut entry = ask(id, PeerAskState::Ended);
+            if let EntryBody::PeerAsk { answer, .. } = &mut entry {
+                *answer = Some(why);
+            }
+            entry
+        };
+        let most = crate::peer_entries::ENTRY_TEXT_MOST;
+        let entries = [ask("q1", PeerAskState::Sent), answer, ask("q2", PeerAskState::TimedOut), ended("q3", "é".repeat(most - 1)), ended("q4", "é".repeat(most))];
+        for (seq, block, entry) in (1u64..).zip(20u64..).zip(entries).map(|((seq, block), entry)| (seq, block, entry)) {
             let piece = EntryFrame { thread: asker.clone(), seq, at: 1_000 + seq as i64, block, open: false, entry: Some(entry), detail: None, turn: None, ask: None, retract: false };
             transcripts.take(&node, &piece);
             transcripts.write(&node, piece).await;
@@ -1824,6 +1961,13 @@ mod tests {
             let said: Value = serde_json::from_str(&said).unwrap();
             assert_eq!((said["cancelled"].as_bool(), said["already_settled"].as_bool()), (Some(false), Some(true)), "{id}: {said}");
         }
+        // Phase 3a R1 P2-1: only one had whole may have its queued message
+        // let go; one that may have been clipped (as long as an entry
+        // keeps) never, though it came back unanswered.
+        assert!(matches!(ops.attach_peer(&asker, "pa_q1").await, Ok(Handle::SaidPeer(back)) if !back.clipped), "answered, whole");
+        assert!(matches!(ops.attach_peer(&asker, "pa_q2").await, Ok(Handle::Said(_))), "said open");
+        assert!(matches!(ops.attach_peer(&asker, "pa_q3").await, Ok(Handle::SaidPeer(back)) if !back.clipped), "unanswered, whole");
+        assert!(matches!(ops.attach_peer(&asker, "pa_q4").await, Ok(Handle::SaidPeer(back)) if back.clipped), "unanswered, maybe clipped");
         let (_, error) = ops.call(&peer, "c3", WAIT, &AssistantCaller::Work, &json!({ "id": "pa_q1" })).await;
         assert_eq!(error.as_deref(), Some("there is no operation pa_q1 of this thread"), "the asker's alone");
         let (_, error) = ops.call(&asker, "c4", WAIT, &AssistantCaller::Work, &json!({ "id": "pa_q9" })).await;
@@ -1921,7 +2065,7 @@ mod tests {
         // As `observe_peer` says it with no record to tell: as taken.
         let already = taken.already;
         let mut answers = vec![Value::Null];
-        ops.answer_peers(&handles, &mut answers, vec![(0, "q1".into(), taken, already)], true);
+        ops.answer_peers(&handles, &mut answers, vec![Observed { at: 0, question: "q1".into(), taken, already, now: false }], true);
         assert_eq!((answers[0]["status"].as_str(), answers[0]["op"].as_str(), answers[0]["kind"].as_str()), (Some("still_running"), Some("pa_q1"), Some("peer_ask")), "{}", answers[0]);
         assert_eq!(*handed.lock().unwrap(), vec![fallback], "what it took goes back to the runner at once");
 
@@ -1934,8 +2078,24 @@ mod tests {
         let taken = peer.watch.take().expect("settled: taken");
         // As `observe_peer` says it with no record to tell: as taken.
         let already = taken.already;
-        ops.answer_peers(&handles, &mut answers, vec![(0, "q2".into(), taken, already)], false);
+        ops.answer_peers(&handles, &mut answers, vec![Observed { at: 0, question: "q2".into(), taken, already, now: false }], false);
         assert_eq!((answers[0]["status"].as_str(), answers[0]["answer"].as_str(), answers[0]["already_delivered"].as_bool()), (Some("answered"), Some("no"), Some(true)), "{}", answers[0]);
+
+        // Phase 3a P2-1b: given up only after this call let its queued
+        // message go (`now`): answered all the same, never said still open,
+        // and nothing handed back (that message is gone, nothing else tells
+        // it).
+        let before = handed.lock().unwrap().len();
+        let watch = ops.peer_waits.watch_op(&thread, "q3");
+        let fallback = crate::peer_waits::PeerFallback { asker: thread.clone(), question: "q3".into(), by: "thr_peer".into(), answered: true, text: "maybe".into(), seq: 3, at: 5, turn: None, routine: None };
+        assert!(ops.peer_waits.settle_op(&thread, "q3", PeerOutcome::Answered { by: "thr_peer".into(), text: "maybe".into() }, Some(fallback)));
+        let handles = vec![Handle::Peer(Box::new(PeerOp { question: "q3".into(), watch, peer: None, asked_at: None, trouble: None }))];
+        let Handle::Peer(peer) = &handles[0] else { unreachable!() };
+        let taken = peer.watch.take().expect("settled: taken");
+        ops.answer_peers(&handles, &mut answers, vec![Observed { at: 0, question: "q3".into(), taken, already: false, now: true }], true);
+        assert_eq!((answers[0]["status"].as_str(), answers[0]["answer"].as_str(), answers[0]["already_delivered"].as_bool()), (Some("answered"), Some("maybe"), Some(false)), "{}", answers[0]);
+        drop(handles);
+        assert_eq!(handed.lock().unwrap().len(), before, "delivered by the call: nothing handed back");
     }
 
     /// #25899 Minor 2: a turn's end gives up only the calls made in that
@@ -1948,21 +2108,24 @@ mod tests {
         let thread = ThreadId::parse("thr_01JD0000000000000000000041").unwrap();
         let other = ThreadId::parse("thr_01JD0000000000000000000042").unwrap();
         fn in_turn<'a>(ops: &'a HubOps, thread: &ThreadId, call: &str, turn: CallTurn) -> Held<'a> {
-            let held = ops.hold(thread, call);
-            ops.calls().get_mut(&held.key).expect("kept").turn = turn;
+            let mut held = ops.hold(thread, call);
+            ops.calls().get_mut(&held.key).expect("kept").turn = turn.clone();
+            held.turn = turn;
             held
         }
-        let first = in_turn(&ops, &thread, "c1", CallTurn::In("turn-1".into()));
-        let ran_ahead = in_turn(&ops, &thread, "c2", CallTurn::In("turn-2".into()));
+        let (turn_1, turn_2) = (TurnId::parse("trn_01JD0000000000000000000001").unwrap(), TurnId::parse("trn_01JD0000000000000000000002").unwrap());
+        let first = in_turn(&ops, &thread, "c1", CallTurn::In(turn_1.clone()));
+        let ran_ahead = in_turn(&ops, &thread, "c2", CallTurn::In(turn_2.clone()));
         let between = in_turn(&ops, &thread, "c3", CallTurn::Between);
         let unread = in_turn(&ops, &thread, "c4", CallTurn::Unknown);
-        let theirs = in_turn(&ops, &other, "c1", CallTurn::In("turn-1".into()));
-        ops.turn_ended(&thread, Some("turn-1"));
+        let theirs = in_turn(&ops, &other, "c1", CallTurn::In(turn_1.clone()));
+        assert_eq!((first.calling_turn(), between.calling_turn(), unread.calling_turn()), (Some(turn_1.clone()), None, None), "the calling turn named only where it was read");
+        ops.turn_ended(&thread, Some(turn_1.as_str()));
         assert!(first.given_up() && unread.given_up(), "that turn's, and one not read yet");
         assert!(!ran_ahead.given_up(), "a late end of the turn before never ends the next turn's call");
         assert!(!between.given_up(), "one made between turns outlives a turn it was not in");
         assert!(!theirs.given_up(), "another thread's never");
-        ops.turn_ended(&thread, Some("turn-2"));
+        ops.turn_ended(&thread, Some(turn_2.as_str()));
         assert!(ran_ahead.given_up() && !between.given_up());
         ops.turn_ended(&thread, None);
         assert!(between.given_up(), "parked or stopped: every call of the thread");

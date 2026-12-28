@@ -1915,6 +1915,17 @@ pub const JOB_NOT_WAITED: &str = "not waited on: the job is another thread's and
 /// thread may wait on the job could not be read just now (#25899 Minor 3).
 pub const JOB_NOT_CHECKED: &str = "not waited on: the record could not be read just now; wait for it with op_wait or read it with job_output";
 
+/// Why a `job_start` that asked to wait was not waited on, by whether this
+/// thread may wait on its job ([`crate::ops::HubOps::may_wait`]): a read
+/// that failed said as such, never as another thread's job.
+pub(crate) fn job_wait_error(waitable: &Result<bool, String>) -> &'static str {
+    if waitable.is_err() {
+        JOB_NOT_CHECKED
+    } else {
+        JOB_NOT_WAITED
+    }
+}
+
 /// The thread job `job` was started for, as the `job.asked` among a
 /// command's `events` says it: who may wait on it, no read needed.
 fn job_asked_for<'a>(events: &'a [pill_proto::Event], job: &str) -> Option<&'a str> {
@@ -7045,9 +7056,8 @@ async fn begun(start: &CallStart) {
 /// Whether `tool` is one of the hub's own (none of the record's reads) that
 /// may be stopped where it stands ([`Tools::stoppable`]).
 fn stoppable_hub_tool(tool: &str) -> bool {
-    // An `op_wait` given up lets go of what it waited on, never stops it.
+    // `op_wait` is none of them: it writes as it answers.
     tool == TOOL_FIND
-        || tool == crate::ops::WAIT
         // The handoffs listed from the hub's own store, and origin's refs:
         // given up, the git asking origin is ended.
         || matches!(tool, crate::git_handoff::LIST | crate::git_handoff::REMOTE_REFS)
@@ -8338,8 +8348,11 @@ impl Tools {
     /// `tool` is the tool a call runs: a `tool_run` call's is the tool it
     /// names ([`unwrapped`]), so cancelling one that runs a read stops it as
     /// a direct call of the read would be, and one that runs a command lets
-    /// it finish. The hub's own reads that change nothing ([`stoppable_hub_tool`])
-    /// may be stopped too.
+    /// it finish. The hub's own reads that change nothing
+    /// ([`stoppable_hub_tool`]) may be stopped too. `op_wait` is no such read: as it answers it writes
+    /// (`hub.job_observed`, `hub.peer_observed`), so once begun it is given
+    /// up ([`crate::ops::HubOps::give_up`]), never stopped midway, as
+    /// `op_cancel` and a `job_start` that waits are.
     fn stoppable(&self, tool: &str) -> bool {
         stoppable_hub_tool(tool) || self.catalog().reads.get(tool).is_some_and(|read| !pill_proto::reads::READS_THAT_WRITE.contains(read))
     }
@@ -8350,8 +8363,8 @@ impl Tools {
     /// job is stopped on the node running it (`asker`'s `CancelAsk`). So is
     /// any call that has not started its work ([`CallStart`]): a command
     /// still waiting for its turn or being checked is never sent. A command
-    /// that started is let finish as it would have, its answer kept (and
-    /// sent, for nobody to read). A cancel from a node that does not hold the
+    /// that started (an `op_wait` too) is let finish as it would have, its
+    /// answer kept (and sent, for nobody to read). A cancel from a node that does not hold the
     /// thread, or for a call answered already or never had, changes nothing.
     pub fn cancel(&self, node: &NodeId, cancel: &CancelToolCall) {
         if !self.holds(node, &cancel.thread) {
@@ -8393,9 +8406,11 @@ impl Tools {
                 self.peer_waits.give_up(&cancel.thread, &cancel.call);
                 // A blocking consult stops, and is said as cancelled.
                 self.consults.give_up(&cancel.thread, &cancel.call);
-                // A `job_start` waiting on its job, or an `op_cancel`, stops
-                // waiting and commits nothing more: a job's end it would
-                // have answered is told to the thread as it would have been.
+                // An `op_wait`, an `op_cancel` or a `job_start` waiting on
+                // its job stops waiting and commits nothing more: a job's
+                // end or a peer's answer it would have answered is told to
+                // the thread as it would have been, and a write of it still
+                // in the record's queue is skipped (`Record::hub_while`).
                 self.ops.give_up(&cancel.thread, &cancel.call);
                 drop(kept);
                 self.log_call(format!("pill-hub: thread {}'s call {} is no longer waited for by its node: a command, it is let finish ({stood})", cancel.thread, cancel.call));
@@ -9190,7 +9205,7 @@ impl Tools {
                             }
                         }
                         pill_proto::Output::Created { .. } if frame.tool == "job_start" && job_wait.is_some() => {
-                            answer["wait_error"] = json!(if waitable.is_err() { JOB_NOT_CHECKED } else { JOB_NOT_WAITED });
+                            answer["wait_error"] = json!(job_wait_error(&waitable));
                         }
                         // A new project's setup discussion, said by its own
                         // `project.created`: where the member is handed.
@@ -11111,10 +11126,10 @@ pub(crate) mod tests {
             assert_eq!(stops_on_cancel(stoppable_hub_tool(tool), &started), reads, "{tool} started");
             assert_eq!(long_poll(tool, &json!({})), tool != git::LIST, "{tool}");
         }
-        for tool in [TOOL_FIND, crate::ops::WAIT, crate::deliverables::INSPECT, crate::deliverables::DIFF] {
+        for tool in [TOOL_FIND, crate::deliverables::INSPECT, crate::deliverables::DIFF] {
             assert!(stoppable_hub_tool(tool), "{tool}");
         }
-        for tool in ["consult_model", "render_image", "job_start", "no_such_tool"] {
+        for tool in [crate::ops::WAIT, crate::ops::CANCEL, "consult_model", "render_image", "job_start", "no_such_tool"] {
             assert!(!stoppable_hub_tool(tool), "{tool}");
         }
     }
@@ -17546,5 +17561,35 @@ pub(crate) mod tests {
         }
         hub.stop().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #35748 Minor 3: the thread a job was started for is read from its
+    /// own `job.asked` alone: that job's, never another job's, nor any
+    /// other event's, nor one that names no thread.
+    #[test]
+    fn job_asked_for_reads_the_jobs_own_asked_event() {
+        use pill_proto::{Event, EventKind, Revision, RowKind, RowRef};
+        let (job, other, thread) = ("job_01ARZ3NDEKTSV4RRFFQ69G5FA1", "job_01ARZ3NDEKTSV4RRFFQ69G5FA2", "thr_01ARZ3NDEKTSV4RRFFQ69G5FA1");
+        let event = |kind: EventKind, row: &str, detail: Value| Event { seq: 1, rev: Revision(1), at: 1, actor: pill_proto::Actor::Hub, cause: pill_proto::Cause::Tick, kind, row: RowRef::new(RowKind::Job, row), detail };
+        let asked = event(EventKind::JobAsked, job, json!({ "thread": thread }));
+        assert_eq!(job_asked_for(std::slice::from_ref(&asked), job), Some(thread), "its own");
+        assert_eq!(job_asked_for(std::slice::from_ref(&asked), other), None, "another job's");
+        assert_eq!(job_asked_for(&[], job), None, "no events");
+        assert_eq!(job_asked_for(&[event(EventKind::JobEnded, job, json!({ "thread": thread }))], job), None, "not a `job.asked`");
+        assert_eq!(job_asked_for(&[event(EventKind::JobAsked, job, json!({}))], job), None, "names no thread");
+        assert_eq!(job_asked_for(&[event(EventKind::JobAsked, job, Value::Null)], job), None);
+        // Among others, its own is found.
+        let many = [event(EventKind::JobEnded, job, json!({ "thread": "thr_x" })), event(EventKind::JobAsked, other, json!({ "thread": "thr_y" })), asked];
+        assert_eq!(job_asked_for(&many, job), Some(thread));
+    }
+
+    /// #35748 Minor 3: a `job_start` that asked to wait and was not waited
+    /// on says why: a record that could not be read (`Err`) as such, never
+    /// as another thread's job (`Ok(false)`).
+    #[test]
+    fn a_job_not_waited_on_says_whether_the_record_could_be_read() {
+        assert_eq!(job_wait_error(&Err("the record has stopped".into())), JOB_NOT_CHECKED);
+        assert_eq!(job_wait_error(&Ok(false)), JOB_NOT_WAITED);
+        assert_ne!(JOB_NOT_CHECKED, JOB_NOT_WAITED);
     }
 }
