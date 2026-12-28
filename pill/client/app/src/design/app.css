@@ -233,7 +233,7 @@ html:is([data-u-kb],[data-u-kb-bar]) [popover]:not([data-keyboard]):has(>.u-menu
    below. Phone sheets never read it. Never inherited, as ui-sdk's own room is not: a popover opened inside another's
    box measures at its own full height until it is placed, never at the room its parent was left. The padding a
    status bar or a home indicator is measured past is the popover's own collision padding (`--u-pop-pad`, 8 unless its
-   rule says otherwise: an entity's card keeps 12, entity-hover.css). One opened beside its trigger (a submenu, `left`
+   rule says otherwise: an entity's card keeps 12, entity-card.css). One opened beside its trigger (a submenu, `left`
    or `right`) has the window's height for its room, so it is held to what lies between the status bar and the home
    indicator: never taller than that, wherever ui-sdk then places it along its trigger. */
 @property --u-pop-room{syntax:"*";inherits:false}

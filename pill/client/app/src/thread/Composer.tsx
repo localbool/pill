@@ -39,6 +39,8 @@ import type { CarriedFile } from "./turnInput";
 import { hasFeature } from "../features";
 import { useModel } from "../model";
 import { plainNoticeChips } from "../attach/noticeRef";
+import { plainViewChips, viewRefOffered } from "../attach/viewRef";
+import { RefIcon } from "../attach/RefMark";
 import { briefHead, dropKeptTail, keepBriefTail, mayCarryBrief, stripBriefContext, withBrief, withKeptTail } from "./brief";
 import { keptRows, peek } from "./keptRows";
 import { queuedParts, resigned } from "./spoken";
@@ -1465,9 +1467,9 @@ export function Composer(props: {
   const listing = () => menu.isOpen() || listingSig();
   const draftKey = () => props.thread ?? newDraftKey(props.project ?? null);
   // Whether this hub offers what the redesigned composer is lived with first (`feat:composer_ux_v2`): the @ list's
-  // threads, outcomes and tasks with a finger's button for it, and a long draft expanded. Followed as each welcome says it.
+  // threads, outcomes, tasks and Views with a finger's button for it, and a long draft expanded. Followed as each welcome says it.
   const uxV2 = createMemo(() => hasFeature("composer_ux_v2"));
-  // What the @ list can put in the words beside a tag: a thread, an outcome or a task, as the chip a drag makes. Read
+  // What the @ list can put in the words beside a tag: a thread, an outcome, a task or a View, as the chip a drag makes. Read
   // only while the list is up, and offered only where the hub lets this thread carry it (`refScope`), as
   // Attach reference is (`attach/Chips.tsx`).
   // For the @ list alone: a `/` list cites nothing. Which list it is, the menu says (read again as words are typed: one
@@ -1480,13 +1482,21 @@ export function Composer(props: {
   // may all be older than sixty of the others'. `citeGroupsOf` keeps the most offered, once it knows which may be.
   const citeItems = usePicksLoaded(() => (citing() ? { kind: "item", where: { state: "open" }, order: [{ field: "created_rev", desc: true }] } : null), ["title", "project", "state"]);
   usePage("items", () => (citing() ? {} : null));
+  // The Views, on a hub that takes a reference to one: never offered to another, and never waited for there.
+  const citeViews = useRowsLoaded("sidebar_page", () => (citing() && viewRefOffered() ? { kind: "sidebar_page" } : null));
   // Nothing before the sealed compartments, the threads and the thread written to are known (one offered across a seal,
   // then taken back); then ready until the list shuts, so a row that comes in meanwhile never empties it.
   let citeLatched = false;
   const citeReady = createMemo(() => (citeLatched = citing() && (citeLatched || (compartmentsLoaded() && citeThreads.loaded() && (!props.thread || !!props.row)))));
   // Every kind read, and from then on until the list shuts: what matches nothing by now matches nothing.
+  // Taken with the Views or without them: a hub that starts to offer them (or stops) while the list is up is read anew.
   let readLatched = false;
-  const citeRead = createMemo(() => (readLatched = citeReady() && (readLatched || (citeOutcomes.loaded() && citeItems.loaded()))));
+  let readWithViews = false;
+  const citeRead = createMemo(() => {
+    const views = viewRefOffered();
+    if (views !== readWithViews) [readWithViews, readLatched] = [views, false];
+    return (readLatched = citeReady() && (readLatched || (citeOutcomes.loaded() && citeItems.loaded() && (!views || citeViews.loaded()))));
+  });
   // Those last offered, for the one chosen (`onSelect`, as the list shuts).
   let citeShown: Cite[] = [];
   const citeGroups = createMemo((was?: CiteGroup[]): CiteGroup[] => {
@@ -1495,7 +1505,7 @@ export function Composer(props: {
     if (!citeReady()) return (citeShown = []);
     const groups = citeGroupsOf(
       { project: projectId(), row: props.row ?? null, self: props.thread },
-      { threads: citeThreads.rows(), outcomes: whole("Outcomes", citeOutcomes), items: whole("Tasks", citeItems), projects: m.projects(), compartments: compartments(), ownAssistant: str(m.workspace()?.assistant_thread) || null },
+      { threads: citeThreads.rows(), outcomes: whole("Outcomes", citeOutcomes), items: whole("Tasks", citeItems), views: viewRefOffered() ? whole("Views", citeViews) : [], projects: m.projects(), compartments: compartments(), ownAssistant: str(m.workspace()?.assistant_thread) || null },
     );
     // In the order the list opened with.
     const held = heldOrder(was ?? [], groups);
@@ -2926,7 +2936,7 @@ export function Composer(props: {
       // One that may carry no brief (`mayCarryBrief`) was edited whole: nothing went unseen.
       const q = ((props.row?.queued as Row[] | undefined) ?? []).find((q) => str(q.id) === was);
       const tail = q && mayCarryBrief(q) ? stripBriefContext(str(q.text)).tail : "";
-      sendSaid("thread.queued_edit", { thread: props.thread, message: was, text: plainNoticeChips(`${words}${tail}`), ...(readable ? { mentions: mentions() as unknown as Json } : {}) }, "Edit not saved");
+      sendSaid("thread.queued_edit", { thread: props.thread, message: was, text: plainViewChips(plainNoticeChips(`${words}${tail}`)), ...(readable ? { mentions: mentions() as unknown as Json } : {}) }, "Edit not saved");
     }
     else if (x.notes.length + x.refs.length + inPlace) {
       const key = draftKey();
@@ -3184,7 +3194,7 @@ export function Composer(props: {
       }
     },
   );
-  // A reference dragged onto the box (a thread, a project, an outcome, a task): a chip in the words. Never this thread
+  // A reference dragged onto the box (a thread, a project, an outcome, a task, a View): a chip in the words. Never this thread
   // itself, and never while a queued message is edited (its edit carries words only).
   const takesRef = (r: PendingRef) => r.id !== props.thread && !editing();
   const takeRef = (r: PendingRef) => {
@@ -3580,7 +3590,7 @@ export function Composer(props: {
                 sideOffset={8}
                 collisionPadding={8}
               >
-                <TriggerMenuList class="mnli" aria-label={slashListing() ? "Commands and snippets" : `${inProject() ? "Roles" : "Models"}${uxV2() ? ", projects, threads, outcomes and tasks" : " and projects"}`}>
+                <TriggerMenuList class="mnli" aria-label={slashListing() ? "Commands and snippets" : `${inProject() ? "Roles" : "Models"}${uxV2() ? (viewRefOffered() ? ", projects, threads, outcomes, tasks and views" : ", projects, threads, outcomes and tasks") : " and projects"}`}>
                   {(st: { trigger: string | null; query: string; items: unknown }) => {
                     // Which list is open, for the list's name: the menu's own state, followed.
                     createEffect(
@@ -3616,10 +3626,13 @@ export function Composer(props: {
                           {(c, at) => (
                             <TriggerMenuItem class={citeWaits(at(), st.query) ? "mni mni-ref mni-more" : "mni mni-ref"} value={c().key} label={c().ref.title} disabled={citeWaits(at(), st.query)}>
                               <span class="mnm" aria-hidden="true">
-                                <Ic i={c().icon} class="ic s" />
+                                <RefIcon symbol={c().icon} own={c().own} />
                               </span>
                               <span class="pkn">{c().ref.title}</span>
                               <span class="pka">{c().where}</span>
+                              <Show when={c().mark}>
+                                <span class="pkm">{c().mark}</span>
+                              </Show>
                             </TriggerMenuItem>
                           )}
                         </For>

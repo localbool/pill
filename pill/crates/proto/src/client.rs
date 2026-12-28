@@ -112,6 +112,8 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 ///
 /// `notice_ref`: see [`NOTICE_REF_FEATURE`].
 ///
+/// `view_ref`: see [`VIEW_REF_FEATURE`].
+///
 /// `integration_owner_step_input`: the hub takes the code an integration's
 /// sign-in page shows (`integration.owner_step_input`, and `owner_step`'s
 /// `login_complete`). A client offers a way in that needs one only on a hub
@@ -138,7 +140,7 @@ pub const CLIENT_VERSION: u32 = FEED_VERSION as u32;
 /// `deliverables_watch`: see [`DELIVERABLES_WATCH_FEATURE`].
 ///
 /// `slow_link_tuning`: see [`SLOW_LINK_TUNING_FEATURE`].
-pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE];
+pub const CLIENT_FEATURES: &[&str] = &["catch_up_parts", "app_version", crate::notifications::NOTIFICATIONS_FEATURE, PAGE_WINDOW_FEATURE, SIDEBAR_PAGE_MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, PIPELINED_UPLOAD_FEATURE, BINARY_BYTES_FEATURE, BINARY_FILES_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, crate::terminal::TERMINAL_PTY_CLIENT_FEATURE, PROJECT_PROPOSE_TEAM_FEATURE, crate::integrations_exec::INTEGRATION_OWNER_STEP_INPUT_FEATURE, REMOTE_COMMANDS_THREADS_FEATURE, INTEGRATION_PR_CARD_FEATURE, DICTATION_CHUNKED_AUDIO_FEATURE, WEB_DEPLOY_ACTIONS_FEATURE, DELIVERABLES_PAGED_FEATURE, NOTICE_REF_FEATURE, EXTENSION_PAIR_NODE_FEATURE, crate::terminal::TERMINAL_CLIPBOARD_FEATURE, INTEGRATION_CONNECTED_REDIRECT_FEATURE, OTHER_ITEM_COUNTS_FEATURE, ITEMS_PAGE_NO_OUTCOME_FEATURE, DELIVERABLES_WATCH_FEATURE, SLOW_LINK_TUNING_FEATURE, VIEW_REF_FEATURE];
 
 /// The feature that says a hub takes a recording of any length in pieces:
 /// [`Wanted::DictationBegin`] as PCM (what
@@ -279,6 +281,14 @@ pub const REMOTE_COMMANDS_THREADS_FEATURE: &str = "remote_commands_threads";
 /// neither the kind (it refuses the whole command) nor the chip, so a client
 /// sends one a notice's id as plain words.
 pub const NOTICE_REF_FEATURE: &str = "notice_ref";
+
+/// The feature a hub says when a reference may name a View
+/// ([`crate::attach::RefKind::View`], a Sidebar Page's `spg_` id): in
+/// `thread.send_attached`'s `refs`, as an inline chip and in
+/// `entities.resolve`. A hub from before it reads neither the kind (it
+/// refuses the whole command) nor the chip, so a client offers no View to
+/// one, and sends one's id as plain words.
+pub const VIEW_REF_FEATURE: &str = "view_ref";
 
 /// The feature that says a hub answers [`PageRequest::after`] and
 /// [`PageRequest::around`].
@@ -2881,6 +2891,8 @@ mod tests {
         assert_eq!(WEB_DEPLOY_ACTIONS_FEATURE, "web_deploy_actions");
         assert_eq!(CLIENT_FEATURES.iter().filter(|f| **f == WEB_DEPLOY_ACTIONS_FEATURE).count(), 1);
         assert!(CLIENT_FEATURES.contains(&NOTICE_REF_FEATURE));
+        assert_eq!(VIEW_REF_FEATURE, "view_ref");
+        assert_eq!(CLIENT_FEATURES.iter().filter(|f| **f == VIEW_REF_FEATURE).count(), 1);
         let bundle = PageAuthBundle {
             kind: PageAuthKind::OAuth,
             access_token: Some("tok_access_9f8e7d".into()),

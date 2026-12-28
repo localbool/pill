@@ -42,6 +42,7 @@ import {
   heldFiles,
   heldRefs,
   noteSlot,
+  noteToSend,
   seedNote,
   sendWord,
   storedOf,
@@ -359,7 +360,9 @@ export function NotesOverlay(props: NotesOverlayProps) {
     return false;
   };
   /** What a field sends of its attachments now; none where none can go. */
-  const carriedNow = (slot: string): NoteCarried | undefined => (attachOn() ? carriedFrom(attachedNow(slot)) : undefined);
+  const carriedOn = (h: NoteHeld | null): NoteCarried | undefined => (h ? carriedFrom(h) : undefined);
+  /** A field's words and attachments as its note goes with them (`noteToSend`); as they are, where none can go. */
+  const goesAs = (body: string, h: NoteHeld | null): { body: string; held: NoteHeld | null } => (h ? noteToSend(body, h) : { body, held: null });
   /** A field's send is on: words or an attachment, no file still going up, its mic not recording. */
   const canSend = (words: string, a: AttachKit, host: DeliverableVoiceHost) =>
     !host.on() && canSendNote(words, attachOn() ? attachedOf(a.slot()) : null, attachOn() ? goingOf(a.slot()) : 0, attachOn() ? failedOf(a.slot()) : 0);
@@ -420,18 +423,19 @@ export function NotesOverlay(props: NotesOverlayProps) {
     // While the mic records or writes down, its bar has the keys: nothing is added from under it.
     const slot = slotOf("add");
     if (addVoice.on() || (attachOn() && goingNow(slot) > 0) || !noFailed(addAtt, slot)) return;
-    const carried = carriedNow(slot);
-    const err = noteBodyError(body(), carriesAny(carried));
+    const held = attachOn() ? attachedNow(slot) : null;
+    const said = goesAs(body(), held);
+    const carried = carriedOn(said.held);
+    const err = noteBodyError(said.body, carriesAny(carried));
     if (err) return void setError({ why: err });
     if (!props.onAdd) return;
     const spoken = addSpoken();
-    const held = attachOn() ? attachedNow(slot) : null;
     const sending = body();
     moved("add");
     setError(null);
-    const going = props.onAdd(sending, spoken, carried, shownOf(held));
-    // What went with it is taken off the field; the field is empty for the next note.
-    if (carried) dropSent(slot, carried);
+    const going = props.onAdd(said.body, spoken, carried, shownOf(said.held));
+    // What went with it, in its words or beside them, is taken off the field; the field is empty for the next note.
+    if (held && carried) dropSent(slot, { files: carried.files, refs: held.refs });
     addAtt.setSaid("");
     setBody("");
     setAddSpoken(false);
@@ -482,19 +486,20 @@ export function NotesOverlay(props: NotesOverlayProps) {
   const save = (n: DeliverableNoteRecord) => {
     const slot = slotOf(`edit:${n.id}`);
     if (editVoice.on() || (attachOn() && goingNow(slot) > 0) || !noFailed(editAtt, slot)) return;
-    const carried = carriedNow(slot);
-    const err = noteBodyError(editBody(), carriesAny(carried ?? carriedOf(n)));
+    const held = attachOn() ? attachedNow(slot) : null;
+    const said = goesAs(editBody(), held);
+    const carried = carriedOn(said.held);
+    const err = noteBodyError(said.body, carriesAny(carried ?? carriedOf(n)));
     if (err) return void setError({ why: err });
     if (!props.onEdit) return;
     // Saved at once (Wave E2): the draft shows the new words, and the edit closes. Refused, the draft is as it was, why
     // is said, and its edit opens again on what the member wrote. An edit open by then stays as it is: this draft's own
     // was opened on those words, another's keeps its field (these wait for this draft's next Edit).
-    const held = attachOn() ? attachedNow(slot) : null;
     const spoken = editSpoken();
     const saving = editBody();
     moved("edit");
     setError(null);
-    const going = props.onEdit(n, saving, spoken, carried, shownOf(held));
+    const going = props.onEdit(n, said.body, spoken, carried, shownOf(said.held));
     closeEdit(n);
     void going.catch((e: unknown) => {
       if (gone) return;

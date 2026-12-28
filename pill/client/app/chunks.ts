@@ -184,7 +184,7 @@ const RUNS: ReadonlyArray<{ name: string; sheets: readonly string[] | "BASE" | {
   { name: "parts", sheets: { from: ["design/copy-id.css", "design/entity-hover.css"] } },
   { name: "whatsnew", sheets: ["design/whats-new.css"] },
   { name: "hover", sheets: { from: ["design/entity-hover.css", "design/views.css"] } },
-  { name: "vault", sheets: ["design/vault.css", "design/vault-password.css", "design/card-share.css", "design/vault-list.css", "design/vault-item.css"] },
+  { name: "vault", sheets: ["design/entity-card.css", "design/vault.css", "design/vault-password.css", "design/card-share.css", "design/vault-list.css", "design/vault-item.css"] },
   { name: "views", sheets: { from: ["design/views.css", "design/context-menu.css"] } },
   { name: "cards", sheets: ["design/cards.css"] },
   { name: "top", sheets: { from: ["design/context-menu.css"] } },

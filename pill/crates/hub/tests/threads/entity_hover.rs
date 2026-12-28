@@ -26,12 +26,18 @@ fn as_thread(hub: &Hub, thread: &str) -> Client {
 }
 
 async fn start(name: &str) -> (Scratch, Hub, Client, String) {
+    start_told(name, None).await
+}
+
+/// [`start`], the hub told which parts to offer (`PILL_HUB_FEATURES`).
+async fn start_told(name: &str, features: Option<&str>) -> (Scratch, Hub, Client, String) {
     let scratch = Scratch::new(name);
     let data = scratch.dir.join("hub");
     std::fs::create_dir_all(&data).unwrap();
     let clock = Arc::new(ManualClock::at(T0));
     let mut config = Config::at(&data);
     config.tick_ms = 50;
+    config.features_override = features.map(str::to_owned);
     let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap().to_string();
     let hub = Hub::start(config, clock.clone()).await.unwrap();
     let member = Client::connect(&hub.config.socket, json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() }));
@@ -522,4 +528,104 @@ async fn a_notice_resolves_only_where_record_rows_lists_it() {
     check(&mut member, "the member, posters gone", &all);
     check(&mut as_thread(&hub, &eng), "an open thread, posters gone", &[&workspace, &about_home, &owners_home, &owners_open]);
     check(&mut as_thread(&hub, &inside), "a sealed thread, posters gone", &[&about_sealed]);
+}
+
+/// A View carries its facts: where it stands, its icon and version, what
+/// fills it and where it opens. A thread is told of it as its sidebar is
+/// seen: across no sealed wall, and Home's where work outside projects is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_view_carries_its_facts_and_crosses_no_sealed_wall() {
+    let (_scratch, hub, mut member, _owner) = start("entity-hover-view").await;
+    member.harness("a-harness");
+    let project = member.created("project.create", json!({ "name": "Engineering" }));
+    let vault = member.created("project.create", json!({ "name": "Other client" }));
+    let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+    member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
+    let published = |member: &mut Client, mut args: Value| -> String {
+        args["html"] = json!("<!doctype html><html><head><style>.u-page{padding:16px;color:var(--u-text)}</style></head><body><main class=\"u-page\"><h2>Board</h2></main><script>pill.ready();</script></body></html>");
+        let said = member.done("sidebar_page.upsert", args).to_string();
+        let at = said.find("spg_").unwrap_or_else(|| panic!("no View: {said}"));
+        said[at..at + 30].to_owned()
+    };
+    let board = published(&mut member, json!({ "project": project, "slug": "release-board", "title": "Release board", "icon": "kanban" }));
+    let theirs = published(&mut member, json!({ "project": vault, "slug": "numbers", "title": "Their numbers" }));
+    let errands = published(&mut member, json!({ "home": true, "slug": "errands", "title": "Errands", "status": "draft" }));
+
+    let all = resolved(&mut member, &[&board, &theirs, &errands]);
+    let one = &all[&board];
+    assert_eq!((one["kind"].as_str(), one["title"].as_str(), one["state"].as_str()), (Some("view"), Some("Release board"), Some("pinned")), "{one}");
+    assert_eq!((one["project"].as_str(), one["project_name"].as_str()), (Some(project.as_str()), Some("Engineering")), "{one}");
+    assert_eq!((one["slug"].as_str(), one["icon"].as_str(), one["version"].as_u64()), (Some("release-board"), Some("kanban"), Some(1)), "{one}");
+    assert!(one["updated_at"].as_i64().is_some_and(|at| at >= T0), "{one}");
+    for absent in ["deliverable", "wiki_page", "actions_count", "datasets_count"] {
+        assert!(one.get(absent).is_none(), "nothing to say of {absent}: {one}");
+    }
+    assert_eq!((all[&errands].get("project"), all[&errands]["title"].as_str()), (None, Some("Errands")), "Home's names no project: {all}");
+    assert_eq!(all[&theirs]["project_name"], "Other client");
+
+    let open = member.created("thread.create", json!({ "project": project, "title": "Plan the week" }));
+    let inside = member.created("thread.create", json!({ "project": vault, "title": "Their plans" }));
+    let ids = [board.as_str(), &theirs, &errands];
+    for (thread, seen) in [(&open, [true, false, true]), (&inside, [false, true, false])] {
+        let told = resolved(&mut as_thread(&hub, thread), &ids);
+        for (id, seen) in ids.into_iter().zip(seen) {
+            assert_eq!(told.get(id).is_some(), seen, "{id} to {thread}: {told}");
+        }
+    }
+    member.done("sidebar_page.archive", json!({ "page": board }));
+    assert_eq!(resolved(&mut member, &[&board])[&board]["state"], "archived");
+    // Deleted, it is no chip.
+    member.done("sidebar_page.delete", json!({ "page": board }));
+    assert!(resolved(&mut member, &[&board]).get(&board).is_none());
+}
+
+/// A View's own icon is told with its card only by a hub that offers those,
+/// to whoever sees the View and nobody else; a thread is told an SVG is one,
+/// never its text. One with none says nothing of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_views_own_icon_is_told_where_the_hub_offers_it_to_who_sees_the_view() {
+    const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"2\" width=\"20\" height=\"20\" fill=\"#0F766E\"/></svg>";
+    for offered in [true, false] {
+        let features = if offered { "sidebar_view_badges" } else { "-sidebar_view_badges" };
+        let (_scratch, hub, mut member, _owner) = start_told(&format!("entity-hover-own-icon-{offered}"), Some(features)).await;
+        member.harness("a-harness");
+        let project = member.created("project.create", json!({ "name": "Engineering" }));
+        let vault = member.created("project.create", json!({ "name": "Other client" }));
+        let sealed = member.created("compartment.create", json!({ "name": "A", "sealed": true }));
+        member.done("project.set_compartment", json!({ "project": vault, "compartment": sealed }));
+        let published = |member: &mut Client, project: &str, slug: &str, own: Option<Value>| -> String {
+            let html = "<!doctype html><html><head><style>.u-page{padding:16px;color:var(--u-text)}</style></head><body><main class=\"u-page\"><h2>Board</h2></main><script>pill.ready();</script></body></html>";
+            let mut args = json!({ "project": project, "slug": slug, "title": slug, "icon": "kanban", "html": html });
+            if let Some(own) = own {
+                args["custom_icon"] = own;
+            }
+            let said = member.done("sidebar_page.upsert", args).to_string();
+            let at = said.find("spg_").unwrap_or_else(|| panic!("no View: {said}"));
+            said[at..at + 30].to_owned()
+        };
+        let brand = published(&mut member, &project, "pull-requests", Some(json!({ "kind": "brand", "brand": "github" })));
+        let drawn = published(&mut member, &project, "growth", Some(json!({ "kind": "svg", "svg": SVG })));
+        let plain = published(&mut member, &project, "budget", None);
+        let theirs = published(&mut member, &vault, "numbers", Some(json!({ "kind": "brand", "brand": "x" })));
+        let ids = [brand.as_str(), &drawn, &plain, &theirs];
+
+        let all = resolved(&mut member, &ids);
+        let worker = member.created("thread.create", json!({ "project": project, "title": "Plan the week" }));
+        let told = resolved(&mut as_thread(&hub, &worker), &ids);
+        for said in [&all, &told] {
+            assert_eq!(said[&brand]["icon"], "kanban", "the kit's stays beside it: {said}");
+            assert!(said[&plain].get("icon_custom").is_none(), "none of its own: {said}");
+            if !offered {
+                assert!(!said.to_string().contains("icon_custom"), "never by a hub that does not offer them: {said}");
+            }
+        }
+        assert!(told.get(&theirs).is_none(), "a sealed View is no chip, its icon neither: {told}");
+        if offered {
+            assert_eq!(all[&brand]["icon_custom"], json!({ "kind": "brand", "brand": "github" }));
+            assert_eq!(told[&brand]["icon_custom"], all[&brand]["icon_custom"]);
+            assert_eq!(all[&theirs]["icon_custom"], json!({ "kind": "brand", "brand": "x" }));
+            assert!(all[&drawn]["icon_custom"]["svg"].as_str().is_some_and(|svg| svg.contains("#0F766E")), "the app draws it: {all}");
+            assert_eq!(told[&drawn]["icon_custom"], json!({ "kind": "svg" }), "a thread is told no SVG's text");
+        }
+    }
 }

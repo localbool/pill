@@ -4767,6 +4767,13 @@ impl SqliteStore {
         refusable(crate::sidebar_page::read(&self.conn, actor, args, now))
     }
 
+    /// Whether a chip may name a sidebar page to `actor`, past the projects
+    /// and walls its caller weighs: as a message's reference to it is held
+    /// (`reduce::attach`).
+    pub fn sidebar_page_named_to(&self, actor: &Actor, page: &SidebarPage) -> Result<bool, StoreError> {
+        refusable(crate::sidebar_page::named_to_actor(&self.conn, actor, page))
+    }
+
     /// What went wrong when a sidebar page ran (`sidebar_page.diagnostics`).
     pub fn sidebar_page_diagnostics(&self, actor: &Actor, page: &SidebarPageId, now: Millis) -> Result<serde_json::Value, StoreError> {
         refusable(crate::sidebar_page::diagnostics(&self.conn, actor, page, now))

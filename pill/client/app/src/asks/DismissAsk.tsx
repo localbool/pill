@@ -42,7 +42,7 @@ import { heldNow, heldOf, settled as letGo } from "./held";
 import { clearNoteUploads } from "./fileUploads";
 import { DISMISS_NOTE, carriedRow, closeNote, dropSent, openNote, sendNote, spokenNote, typedNote } from "./dismissNote";
 import { NoteChips, NoteClip, NotePicker, SavedCarried, noteZone } from "./NoteAttach";
-import { NOTE_UPLOADING, carriesNote, noteCarried, noteGoing, savedNoteFiles, savedRefs } from "./noteWords";
+import { NOTE_UPLOADING, carriesNote, noteCarried, noteGoing, noteSaid, savedNoteFiles, savedRefs } from "./noteWords";
 import { showToast } from "./focusQueue";
 import { sayFault } from "./UndoToast";
 import type { About } from "./askToast";
@@ -356,7 +356,7 @@ function dismiss(): void {
   }
   const held = sendNote(d.ask);
   // Spoken words go signed, the signature their last paragraph.
-  const words = signedIf(noteToSend(held.note ?? ""), held.dictated);
+  const words = signedIf(noteToSend(noteSaid(held.note, held)), held.dictated);
   // Written before the send: a card kept by id reads it as the copy lets the ask go, and repaints as dismissed.
   here.set(d.ask, { note: words, at: Date.now(), done: true, carried: carriedRow(held) });
   flying.add(d.ask);

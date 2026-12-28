@@ -574,6 +574,14 @@ impl SidebarPage {
         self.is_deliverable() || self.is_wiki_doc()
     }
 
+    /// What it is called: its title, else (a row kept with none) its slug.
+    pub fn shown_title(&self) -> &str {
+        match self.title.trim() {
+            "" => &self.slug,
+            title => title,
+        }
+    }
+
     /// Where it sits, as a column: its project's id, or `home`.
     pub fn scope(&self) -> String {
         sidebar_page_scope(self.project.as_ref())

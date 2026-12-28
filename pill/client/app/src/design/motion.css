@@ -302,7 +302,7 @@ li.trw > .row[data-u-marked="plate"] ~ .ra {
   /* ── What floats ─────────────────────────────────────────────────────────────────────────────────────────────── */
 
   /* Every menu, list and panel beside its button: from the button, and back toward it. The phone's sheets rise and go
-     by their own rules; the mention list and the entity card have their own (mentions.css, entity-hover.css). */
+     by their own rules; the mention list and the entity card have their own (mentions.css, entity-card.css). */
   :root:not([data-u-still]) .bd :is(.upop:not(.pksh, .mnp, .ehc), .u-menu:not(.u-menu-sheet, [data-presentation="sheet"]), .u-mp:not(.u-mp-sheet, [data-presentation="sheet"])) {
     --_from: -4px;
     transform-origin: var(--transform-origin, 50% 0);

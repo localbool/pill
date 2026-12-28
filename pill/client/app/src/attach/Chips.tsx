@@ -15,16 +15,20 @@ import { Ic, str } from "../ui";
 import { hubCheckIn } from "../thread/messageable";
 import { NoteEditCard, flushNoteEdits } from "../thread/NoteEditCard";
 import { addRef, changeNote, dropNote, dropRef, notesFor, refsFor } from "./batch";
-import { notePlace, refIcon } from "./format";
+import { notePlace } from "./format";
 import type { PendingNote, PendingRef } from "./format";
 import { stableOrder } from "./refOrder";
 import { refScope } from "./refScope";
+import { RefIcon, RefMark } from "./RefMark";
+import { viewRefOffered } from "./viewRef";
 import { openEntity, rememberTitle } from "./entities";
 import { filesOf, pastedFiles } from "./pastedFiles";
 import { captureGhostFilePaste, settledFiles } from "./webkitImagePaste";
 import { SheetGrab } from "../kit/Sheet";
 import { raisesKeyboard } from "../shell/focusBack";
 import { outcomeWhere, pickableOutcomes } from "../outcome/pickable";
+import { ICON_NAMES, ICON_SYMBOLS } from "../sidebar-pages/icons";
+import { citableViews, iconOf, titleOf, viewMark, viewWhere, type ViewOwnIcon } from "../views/model";
 
 /** A new discussion in a project (a new thread from Home) that starts with a reference. */
 export function startWith(project: string | null, ref: PendingRef): void {
@@ -117,7 +121,7 @@ function RefChip(props: { draft: string; item: PendingRef }): JSX.Element {
   return (
     <li class="ach chr">
       <button type="button" class="acb" title={title()} onClick={() => void openEntity(props.item.kind, props.item.id)}>
-        <Ic i={refIcon(props.item.kind)} class="ic s" />
+        <RefMark kind={props.item.kind} id={props.item.id} />
         <span class="acw">{title()}</span>
       </button>
       <button type="button" class="ib" aria-label={`Remove the reference to ${title()}`} onClick={() => dropRef(props.draft, props.item)}>
@@ -138,6 +142,7 @@ const KIND_WORDS: Record<PendingRef["kind"], string> = {
   routine: "A routine",
   board_post: "A board post",
   notice: "A notice",
+  view: "A view",
 };
 
 /** Whether a draft carries chips (`AttachedChips` draws them). */
@@ -168,10 +173,10 @@ const REF_TASKS = 50;
 const REF_WAIT_MS = 600;
 
 /** One row of the picker: what it attaches, the line it reads as and where it is. */
-type RefHit = { value: string; ref: PendingRef; icon: string; where?: string };
+type RefHit = { value: string; ref: PendingRef; icon: string; own?: ViewOwnIcon | null; where?: string; mark?: string };
 
 /**
- * Attach: a file or a picture, or a thread, a discussion, a project, an outcome or a task, found by its name.
+ * Attach: a file or a picture, or a thread, a discussion, a project, an outcome, a task or a View, found by its name.
  * `onPick`: where a reference goes (the composer puts it in place at the caret); left out, onto the draft's list.
  * `onFiles`: where chosen, dropped or pasted files go; left out, the picker offers none.
  *
@@ -202,6 +207,8 @@ export function RefPicker(props: {
   // On a working set (Wave S3b) every project's open tasks are read a page at a time as the picker opens, so another
   // project's task can be referenced too.
   usePage("items", () => (props.open ? {} : null));
+  // The Views, on a hub that takes a reference to one.
+  const views = useRowsLoaded("sidebar_page", () => (props.open && viewRefOffered() ? { kind: "sidebar_page" } : null));
   // Which compartments are sealed: nothing is offered across one.
   const compartments = useRowsLoaded("compartment", () => (props.open ? { kind: "compartment" } : null));
   const [query, setQuery] = createSignal("");
@@ -218,22 +225,26 @@ export function RefPicker(props: {
   );
   // Ready once, ready until it closes: a list that grows a row (loaded again only when its rows are in) or a line that
   // drops for a moment never empties the window under the pointer.
+  // Ready with the Views or without them: a hub that starts to offer them (or stops) while it is open is waited for anew.
   let latched = false;
+  let withViews = false;
   const ready = createMemo(() => {
+    const offered = viewRefOffered();
+    if (offered !== withViews) [withViews, latched] = [offered, false];
     if (!props.open) return (latched = false);
     if (latched) return true;
     // Never before the sealed compartments are known: a row offered across one would go from under the pointer.
     if (!compartments.loaded()) return false;
-    return (latched = waited() || (threads.loaded() && outcomes.loaded() && items.loaded()));
+    return (latched = waited() || (threads.loaded() && outcomes.loaded() && items.loaded() && (!offered || views.loaded())));
   });
   // While it is open, rows keep the place they first had, in every group: a thread whose last message lands, or a task
   // filed meanwhile, does not push the rows under the pointer. The order is taken once every list is in, and afresh
   // each time it opens.
-  let frozen = { threads: new Map<string, number>(), projects: new Map<string, number>(), outcomes: new Map<string, number>(), tasks: new Map<string, number>() };
+  let frozen = { threads: new Map<string, number>(), projects: new Map<string, number>(), outcomes: new Map<string, number>(), tasks: new Map<string, number>(), views: new Map<string, number>() };
   const id = (r: Row) => str(r.id);
   const hits = createMemo((): RefHit[][] => {
-    if (!props.open) frozen = { threads: new Map(), projects: new Map(), outcomes: new Map(), tasks: new Map() };
-    if (!ready()) return [[], [], [], []];
+    if (!props.open) frozen = { threads: new Map(), projects: new Map(), outcomes: new Map(), tasks: new Map(), views: new Map() };
+    if (!ready()) return [[], [], [], [], []];
     const q = query().trim().toLowerCase();
     const has = (s: string) => !q || s.toLowerCase().includes(q);
     const projectName = new Map(m.projects().map((p) => [str(p.id), str(p.name)]));
@@ -259,7 +270,12 @@ export function RefPicker(props: {
       .filter((i) => !["closed", "dropped"].includes(str(i.state)) && scope.item(i) && has(str(i.title)))
       .slice(0, 12)
       .map((i) => ({ value: `item:${str(i.id)}`, ref: { kind: "item", id: str(i.id), title: str(i.title) }, icon: "i-allow", where: projectName.get(str(i.project)) ?? "Home" }));
-    return [list, projects, goals, tasks];
+    // This project's own first (Home's from Home), each place's pinned before its suggested; never a pin nor one hidden.
+    const boards: RefHit[] = (viewRefOffered() ? stableOrder(citableViews(views.rows(), props.project || str(props.threadRow?.project) || null, scope.view), (v) => v.id, frozen.views) : [])
+      .filter((v) => has(titleOf(v)))
+      .slice(0, 12)
+      .map((v) => ({ value: `view:${v.id}`, ref: { kind: "view", id: v.id, title: titleOf(v) }, icon: ICON_SYMBOLS[iconOf(v, ICON_NAMES)] ?? "i-layers", own: v.own, where: viewWhere(v, projectName), mark: viewMark(v) }));
+    return [list, projects, goals, tasks, boards];
   });
   const close = () => (props.onOpenChange(false), setQuery(""));
   const pick = (value: string) => {
@@ -321,7 +337,7 @@ export function RefPicker(props: {
           <Command class="pcm" query={query()} onQueryChange={(q: string) => setQuery(q)} filter={() => true} onAction={pick}>
             <div class="pf">
               <Ic i="i-link" class="ic s" />
-              <CommandInput aria-label="Attach reference" placeholder="Thread, project, outcome or task" autocomplete="off" autocorrect="off" spellcheck="false" />
+              <CommandInput aria-label="Attach reference" placeholder={viewRefOffered() ? "Thread, project, outcome, task or view" : "Thread, project, outcome or task"} autocomplete="off" autocorrect="off" spellcheck="false" />
             </div>
             <Show when={props.onFiles}>
               <FileInput
@@ -351,10 +367,13 @@ export function RefPicker(props: {
                       <For each={hits()[i()]} keyed={(h) => h.value}>
                         {(h) => (
                           <CommandItem class={h().where === undefined ? "rr" : "rr r2"} value={h().value} label={h().ref.title}>
-                            <Ic i={h().icon} class="ic s" />
+                            <RefIcon symbol={h().icon} own={h().own} />
                             <span class="rn one">{h().ref.title}</span>
                             <Show when={h().where !== undefined}>
                               <span class="rw one">{h().where}</span>
+                            </Show>
+                            <Show when={h().mark}>
+                              <span class="rwm">{h().mark}</span>
                             </Show>
                           </CommandItem>
                         )}
@@ -375,4 +394,4 @@ export function RefPicker(props: {
 }
 
 /** The picker's groups, in the order they stand: the order `hits` gives them in. */
-const GROUPS = ["Threads", "Projects", "Outcomes", "Tasks"] as const;
+const GROUPS = ["Threads", "Projects", "Outcomes", "Tasks", "Views"] as const;

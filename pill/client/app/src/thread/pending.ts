@@ -212,6 +212,12 @@ function provenanceOf(q: Row): Provenance {
     ...(typeof q.attached === "boolean" ? { attached: q.attached } : carriedCopy(q) ? { attached: true } : {}),
   };
 }
+/**
+ * Who sent a message drawn here, as what its words may carry is asked (`mayCarryInline`, `mayCarryBrief`, …): never the
+ * message itself, whose `from` is a time (when it was last held), which they would read as a sender that is none and
+ * draw its chips as the tokens they are written as.
+ */
+export const saidBy = (p: Provenance): Provenance & { kind: "me" } => ({ via: p.via, by: p.by, attached: p.attached, kind: "me" });
 /** Each thread's queue as last drawn: its messages by id, with when each was first seen. */
 const seen = new Map<string, Map<string, Seen>>();
 /** Queued messages taken back here (removed, edited back into the composer, or refused): not handed to any turn. */

@@ -213,9 +213,12 @@ const stands = (def, grounds) => paintsOf(def).some((c) => c === "text" || groun
 
 test("every brand's mark stands off the page and a step up from it, 3:1 at least, in every theme, Dark and Light", () => {
   for (const p of T.PALETTES) for (const shade of ["dark", "light"]) {
-    const grounds = [p[shade].ground, p[shade].panel];
-    const lost = Object.entries(MARKS).filter(([, def]) => !stands(K.markOn(def, grounds), grounds)).map(([slug]) => slug);
-    assert.deepEqual(lost, [], `${p.id} ${shade}`);
+    const { ground, panel, float, float_step, text } = p[shade];
+    // Where a View's row stands, and where a reference to one does (a chip, its card, a list that floats, a dragged chip).
+    for (const grounds of [[ground, panel], [ground, panel, float, float_step, C.mix(panel, text, 0.18)]]) {
+      const lost = Object.entries(MARKS).filter(([, def]) => !stands(K.markOn(def, grounds), grounds)).map(([slug]) => slug);
+      assert.deepEqual(lost, [], `${p.id} ${shade} on ${grounds.length}`);
+    }
   }
 });
 
@@ -242,7 +245,7 @@ test("a mark that reads is its brand's own to the letter; one that does not move
   assert.equal(kept.attrs.fill, "none");
   // The text's own colour is the page's to say, and a View's own SVG is its member's: neither is ever moved.
   assert.equal(K.markOn({ attrs: {}, nodes: [["path", { fill: "currentColor", d: "M0 0h1" }], ["path", { fill: "#FFCC00", d: "M0 0h1" }]] }, paper).nodes[1][1].fill, "#FFCC00");
-  assert.match(code(read("../src/views/ViewIcon.tsx")), /if \(o\?\.kind === "svg"\) return parsePluginIcon\(o\.svg\);[\s\S]*return markOn\(brand, \[ground, panel\]\);/);
+  assert.match(code(read("../src/views/ViewIcon.tsx")), /return raised \? \[ground, panel, float, float_step, mix\(panel, text, 0\.18\)\] : \[ground, panel\];[\s\S]*if \(o\.kind === "svg"\) return loaded\.parsePluginIcon\(o\.svg\);[\s\S]*return brand && loaded\.markOn\(brand, groundsNow\(raised\)\);/);
 });
 
 // ------------------------------------------------------------------------------------------------- an SVG of one's own

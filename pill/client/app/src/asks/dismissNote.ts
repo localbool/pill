@@ -6,6 +6,7 @@
 // is ever read as an answer or sent with one.
 
 import type { Row } from "@pill/sync";
+import { withoutViewRefs } from "../attach/viewRef";
 import { carriesNote } from "./noteWords";
 import { heldNow, hold, release } from "./held";
 import type { Held } from "./held";
@@ -55,7 +56,8 @@ export function dropSent(ask: string): void {
 /** What a dismissal carries besides its words, as the hub will keep it on the ask (`Withdrawn`): drawn ahead of it. */
 export function carriedRow(h: Held): Row {
   const files = h.noteFiles ?? [];
-  const refs = h.noteRefs ?? [];
+  // As it is sent (`noteCarried`): never a View on a hub that takes no reference to one.
+  const refs = withoutViewRefs("", h.noteRefs ?? []).refs;
   return {
     ...(files.length ? { note_files: files.map((f) => f.id), note_stored: files.map((f) => ({ id: f.id, name: f.name, mime: f.media_type, size: f.size })) } : {}),
     ...(refs.length ? { note_refs: refs.map((r) => ({ kind: r.kind === "item" ? "task" : r.kind, id: r.id, title: r.title })) } : {}),

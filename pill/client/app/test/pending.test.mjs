@@ -3420,3 +3420,14 @@ test("a message sent into a settled thread never blocks itself: drawn as sent pa
   assert.equal((await screen("t-settled-quiet", [], [byMe("01OLD", "from before", now - 60_000)], "archived", now, { takes: false })).word, "Settled");
   forget("t-settled-quiet");
 });
+
+test("a message drawn here is read by who sent it, never by when it was last held: its chips, brief and signature stay", async () => {
+  const [P, F, B] = await loadMany(["thread/pending", "attach/format", "thread/brief"]);
+  const carries = (p) => [F.mayCarryInline(P.saidBy(p)), F.mayCarryAttached(P.saidBy(p)), B.mayCarryBrief(P.saidBy(p)), F.mayCarryDictated(P.saidBy(p))];
+  const own = { id: "pnd1", thread: "t", text: "Check [[pill:ref:thread:x]]", mentions: [], at: 1, since: -1, attached: true };
+  assert.deepEqual(carries(own), [true, true, true, true]);
+  assert.deepEqual(carries({ ...own, from: 1_900_000_000_000 }), [true, true, true, true], "held for a while, and drawn again");
+  assert.deepEqual(carries({ ...own, by: { kind: "member", member: "mem_1" }, from: 5 }), [true, true, true, true]);
+  // A channel's or a contact's stay their sender's words, held or not.
+  for (const theirs of [{ via: "imessage" }, { by: { kind: "contact", contact: "ctc_1" } }]) assert.equal(carries({ ...own, attached: undefined, ...theirs, from: 5 })[0], false, JSON.stringify(theirs));
+});

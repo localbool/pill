@@ -9,19 +9,22 @@ import { Show, createEffect, createMemo } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { status, useRow } from "../sync";
 import { Ic, str } from "../ui";
-import { chipEntity, entityIcon, entityLeft, entityOf, leftUnasked, openEntity, remoteOf, resolveIds, sawEntity, titleNow } from "./entities";
+import { chipEntity, entityIcon, entityLeft, entityOf, leftUnasked, namedByRow, openEntity, refOwn, refSymbol, remoteOf, resolveIds, sawEntity, titleNow } from "./entities";
 import { entityOfRow } from "./entities";
+import { RefIcon } from "./RefMark";
+import { rowKindOf } from "./entityIds";
 import type { Entity, EntityKind } from "./entityIds";
 import { chipLabel, chipState } from "./entityMeta";
 import type { ChipState } from "./entityMeta";
+import { viewRefOffered } from "./viewRef";
 import { KIND_WORDS } from "../thread/composerModel";
 import { fileIcon, fileKind } from "./fileIcon";
 import type { NativeFileDrag, DragOut } from "../files/desktopNative";
 
-/** A chip's first mark: the ring of something running now, else its state's icon, else its kind's. */
-export function ChipLead(props: { kind: string; state: ChipState | null }): JSX.Element {
+/** A chip's first mark: the ring of something running now, else its state's icon, else its own (`id`, a View's) or its kind's. */
+export function ChipLead(props: { kind: string; id?: string; state: ChipState | null }): JSX.Element {
   return (
-    <Show when={props.state && props.state.look.icon === null} fallback={<Ic i={props.state?.look.icon ?? entityIcon(props.kind)} class="ic s" />}>
+    <Show when={props.state && props.state.look.icon === null} fallback={<RefIcon symbol={props.state?.look.icon ?? (props.id ? refSymbol(props.kind, props.id) : entityIcon(props.kind))} own={props.id ? refOwn(props.kind, props.id) : null} />}>
       <span class="run mv" aria-hidden="true">
         <i />
       </span>
@@ -30,14 +33,21 @@ export function ChipLead(props: { kind: string; state: ChipState | null }): JSX.
 }
 
 /** The kinds the device's own copy keeps rows of: their titles follow the row as it changes. */
-const LOCAL: ReadonlySet<string> = new Set(["thread", "project", "outcome", "item", "ask", "page", "routine", "wiki", "notice"]);
+const LOCAL: ReadonlySet<string> = new Set(["thread", "project", "outcome", "item", "ask", "page", "routine", "wiki", "notice", "view"]);
 
 /**
  * `label`: what the message called it (a link's words), shown until its live title is known. `fallback`: what is
  * drawn while it does not resolve; a chip named by a link of the hub's (`sure`) is drawn either way.
  */
 export function EntityChip(props: { kind: EntityKind | string; id: string; label?: string; sure?: boolean; fallback?: JSX.Element }): JSX.Element {
-  const row = useRow(props.kind, () => (LOCAL.has(props.kind) ? props.id : null));
+  // On a hub that takes no reference to a View, one is never a chip: nothing of it is read or asked for, whatever names it.
+  const offered = () => props.kind !== "view" || viewRefOffered();
+  const watched = useRow(rowKindOf(props.kind), () => (LOCAL.has(props.kind) && offered() ? props.id : null));
+  // A row that says nothing a chip may (a contact's wiki doc) is as one the copy does not hold.
+  const row = () => {
+    const r = watched();
+    return r && !namedByRow(props.kind, r) ? null : r;
+  };
   // Asked of the hub when the copy has no row of it: when drawn (unless already known), and when its row leaves the copy
   // (an ask answered or withdrawn, the answer drawn ahead of the hub included; a task closed or dropped; a thread
   // removed, or out of the member's sight). Leaving, what the hub said before, or a read sent before, is no longer what
@@ -49,9 +59,10 @@ export function EntityChip(props: { kind: EntityKind | string; id: string; label
     // `gone`: the copy says it has no row (not just not answered yet). Read here, never in the effect below.
     () => {
       const r = row();
-      return [props.id, r == null, r === null] as const;
+      return [props.id, r == null, r === null, offered()] as const;
     },
-    ([id, none, gone]) => {
+    ([id, none, gone, asks]) => {
+      if (!asks) return;
       if (id !== prevId) {
         prevId = id;
         had = false;
@@ -75,12 +86,13 @@ export function EntityChip(props: { kind: EntityKind | string; id: string; label
   // it, a card's or the resolver's, whichever was asked later: a newer `null` hides it for good, never a card's older
   // title past the resolver's minute. Worked out once per change, not once per read of it.
   const known = createMemo((): Entity | null | undefined => {
+    if (!offered()) return null;
     const r = row();
     if (r) return sawEntity(entityOfRow(props.kind as EntityKind, r));
     return chipEntity(props.id);
   });
   const title = () => known()?.title || str(props.label) || titleNow(props.id) || KIND_WORDS[props.kind] || "Reference";
-  const shown = () => !!known() || (!!props.sure && known() !== null) || (!!props.sure && !!props.label);
+  const shown = () => offered() && (!!known() || (!!props.sure && known() !== null) || (!!props.sure && !!props.label));
   const state = createMemo(() => chipState(props.kind, row(), row() ? null : remoteOf(props.id), status()?.member ?? null));
   const kindWord = () => (KIND_WORDS[props.kind] ?? "reference").toLowerCase();
   return (
@@ -98,7 +110,7 @@ export function EntityChip(props: { kind: EntityKind | string; id: string; label
           void openEntity(props.kind, props.id);
         }}
       >
-        <ChipLead kind={props.kind} state={state()} />
+        <ChipLead kind={props.kind} id={props.id} state={state()} />
         <span class="echt">{title()}</span>
         <Show when={state()?.labelled}>
           <span class="echs">{state()!.look.label}</span>

@@ -34,6 +34,11 @@
   -webkit-user-drag: none;
   user-select: none;
 }
+/* In a chip its box is the 14px a stroke has there, its own 1px past it. */
+:is(.ech, .acb, .ich, .ref-ghost) > .vw-emblem {
+  margin: -1px;
+  color: var(--u-text-2);
+}
 /* Its paints stay its own in High Contrast, so it stands on the page's own ground there, on a chosen row too. */
 @media (forced-colors: active) {
   .vw-emblem {
@@ -99,7 +104,12 @@
 }
 /* A row lifted while dragged: quieter, and a hairline where it lands. Never a shadow. */
 .col li.vw-li[data-lifted] > .vw-row {
-  opacity: 0.55;
+  opacity: 0.4;
+  background: none;
+}
+/* Over a phone's own pressed row (transitions.css), which outranks the rule above. */
+.bd .app.r27.phn .col li.vw-li[data-lifted] > .vw-row {
+  background: none;
 }
 .col li.vw-li[data-drop] {
   position: relative;

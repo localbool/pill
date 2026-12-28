@@ -361,6 +361,7 @@ const marks = await load("attach/entityMarks", {
   "../sync": `const status = () => ({ member: ${JSON.stringify(ME)} }), the = () => ({ row: (kind, id) => (kind === "member" && id === ${JSON.stringify(ME)} ? { name: "Mara Lind" } : null) });`,
   "../thread/composerModel": "const KIND_WORDS = { item: 'Task', thread: 'Thread' };",
   "../route": "const go = (to) => (globalThis.__wentTo ??= []).push(to);",
+  "../views/ViewIcon": "const onOwnIcons = () => {}, ownIconNode = () => null;",
 });
 
 test("Wiki 3: the kind person is read from a hub link (person or member, a member's id); tasks and threads as before", () => {

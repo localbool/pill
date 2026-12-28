@@ -13,6 +13,7 @@ import { inTurn, uploadFile } from "../../attach/transfer";
 import { RefPicker } from "../../attach/Chips";
 import { carriesOurs, carriesRef, clearOwnDrag, readRef } from "../../attach/drag";
 import { openEntity, rememberTitle, titleNow } from "../../attach/entities";
+import { RefMark } from "../../attach/RefMark";
 import { useKeptPicture } from "../../asks/askMedia";
 import { readKept } from "../../files/threadFile";
 import { saveFileData } from "../../files/download";
@@ -58,6 +59,7 @@ export function makeNoteAttachHost(over: Partial<NoteAttachHost> = {}): NoteAtta
     Picker,
     open: (kind, id) => void openEntity(kind, id),
     title: (id) => titleNow(id),
+    Mark: RefMark,
     remember: (id, title) => rememberTitle(id, title),
     picture: (id: Accessor<string>, mime: Accessor<string>, size: Accessor<number | null>) => useKeptPicture(id, mime, size),
     download: async (id, name) => {

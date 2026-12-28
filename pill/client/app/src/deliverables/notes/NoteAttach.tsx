@@ -13,6 +13,7 @@ import type { JSX } from "@solidjs/web";
 import { Ic } from "../../ui";
 import { refIcon } from "../../attach/format";
 import { filesOf, pastedFiles } from "../../attach/pastedFiles";
+import { viewRefOffered } from "../../attach/viewRef";
 import { captureGhostFilePaste, settledFiles } from "../../attach/webkitImagePaste";
 import { sizeWords } from "../../asks/fileWords";
 import { openKind } from "../../asks/noteWords";
@@ -44,10 +45,17 @@ const KIND_WORDS: Record<string, string> = {
   wiki: "A wiki doc",
   board_post: "A board post",
   notice: "A notice",
+  view: "A view",
 };
 
 /** A reference's title: its own, the app's, else its kind's words. */
 export const refTitle = (r: { kind: string; id: string; title?: string }) => r.title || noteAttachHost()?.title(r.id) || KIND_WORDS[r.kind] || "A reference";
+
+/** Its icon: the app's own drawing of it where the app hands one, else its kind's. */
+function RefMark(props: { kind: string; id: string }): JSX.Element {
+  const Mark = noteAttachHost()?.Mark;
+  return Mark ? <Mark kind={props.kind} id={props.id} class="ic dlv-att-k" /> : <Ic i={refIcon(props.kind)} class="ic dlv-att-k" />;
+}
 
 
 /**
@@ -294,7 +302,7 @@ export function NoteChips(props: { slot: string; disabled?: boolean; said?: stri
               {(r) => (
                 <li class="dlv-att-f dlv-att-ref" data-state="ref" data-ref={r().id}>
                   <button type="button" class="dlv-att-o" title={refTitle(r())} onClick={() => noteAttachHost()?.open(openKind(r().kind), r().id)}>
-                    <Ic i={refIcon(r().kind)} class="ic dlv-att-k" />
+                    <RefMark kind={r().kind} id={r().id} />
                     <span class="dlv-att-nm">{refTitle(r())}</span>
                   </button>
                   <button
@@ -380,12 +388,15 @@ export function NoteSaved(props: { files?: readonly string[]; stored?: readonly 
           </For>
           <For each={refs()} keyed={(r) => `${r.kind}:${r.id}`}>
             {(r) => (
-              <li class="dlv-att-f dlv-att-ref" data-state="ref" data-ref={r().id}>
-                <button type="button" class="dlv-att-o" title={refTitle(r())} onClick={() => noteAttachHost()?.open(openKind(r().kind), r().id)}>
-                  <Ic i={refIcon(r().kind)} class="ic dlv-att-k" />
-                  <span class="dlv-att-nm">{refTitle(r())}</span>
-                </button>
-              </li>
+              // A View on a hub that offers no reference to one: its name, as words.
+              <Show when={r().kind !== "view" || viewRefOffered()} fallback={<li class="dlv-att-said">{refTitle(r())}</li>}>
+                <li class="dlv-att-f dlv-att-ref" data-state="ref" data-ref={r().id}>
+                  <button type="button" class="dlv-att-o" title={refTitle(r())} onClick={() => noteAttachHost()?.open(openKind(r().kind), r().id)}>
+                    <RefMark kind={r().kind} id={r().id} />
+                    <span class="dlv-att-nm">{refTitle(r())}</span>
+                  </button>
+                </li>
+              </Show>
             )}
           </For>
         </ul>

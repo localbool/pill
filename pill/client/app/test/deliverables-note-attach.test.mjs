@@ -439,7 +439,7 @@ test("source: Notes stays free of the hub's line, the router and the recorder; t
   has("deliverables/notes/NotesOverlay.tsx", "onCleanup(() => { gone = true; const e = editing(); const r = replying(); if (e) clearNote(slotOf(`edit:${e}`)); if (r) clearNote(slotOf(`reply:${r}`)); });");
   // Saved, the edit closes at once (Wave E2: the draft drawn with its new words before the hub answers); gone, a late
   // refusal says nothing in a Notes torn down.
-  has("deliverables/notes/NotesOverlay.tsx", "const going = props.onEdit(n, saving, spoken, carried, shownOf(held)); closeEdit(n);");
+  has("deliverables/notes/NotesOverlay.tsx", "const going = props.onEdit(n, said.body, spoken, carried, shownOf(said.held)); closeEdit(n);");
   has("deliverables/notes/NotesOverlay.tsx", 'void going.catch((e: unknown) => { if (gone) return; setError({ what: "Edit not saved", why: words(e) });');
   // Nothing locks the chips while a note goes (Wave E2): the field is empty and ready for the next one at once.
   has("deliverables/notes/NotesOverlay.tsx", "<NoteChips slot={a.slot()} said={saidOf(a)} back={back} />");

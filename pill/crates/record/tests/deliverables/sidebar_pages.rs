@@ -4113,3 +4113,74 @@ fn a_page_wears_an_icon_of_its_own_beside_its_standard_one() {
     w.ok(me, Command::SidebarPageUpdateMeta(SidebarPageUpdateMeta { custom_icon: Some(Input::None), ..meta(&pinned) }));
     assert_eq!(page(&w, &pinned).icon_custom, None);
 }
+
+/// A pin is named in a message only to a thread that sees what it pins, as
+/// it is read; and no View at all to a contact's conversation. Each refused
+/// as one that is not there, so its title is told to nobody it is kept from.
+#[test]
+fn a_reference_names_a_pin_only_to_who_sees_it_and_nothing_to_a_contact() {
+    use pill_proto::attach::{RefKind, Reference, SendAttached};
+    let (mut w, path) = on_disk("view-refs");
+    let shop = w.project("Shop");
+    let other = w.project("Ops");
+    let worker = w.thread(Some(&shop), "Builds the shop");
+    let elsewhere = w.thread(Some(&other), "Runs the servers");
+    let contact = w.thread(None, "Maya on iMessage");
+    rewrite_thread(&w, &path, &contact, |row| row.assistant = Some(session("Maya")));
+    let mut registered = |project: Option<&ProjectId>, name: &str| -> DeliverableId {
+        let args = DeliverableRegister {
+            project: project.cloned(),
+            name: Some(name.into()),
+            media_type: Some("text/markdown".into()),
+            source: Some(DeliverableSource::Artifact { attachment: AttachmentId::from_ulid(ulid::Ulid::new()) }),
+            ..Default::default()
+        };
+        match w.ok(w.member(), Command::DeliverableRegister(args)).output {
+            Output::Deliverable { deliverable: DeliverableOut::Registered { deliverable, .. } } => deliverable,
+            other => panic!("not a registration: {other:?}"),
+        }
+    };
+    let plan = registered(Some(&shop), "Shop plan.md");
+    let private = registered(None, "Owner's private plan.md");
+    let mut pinned = |project: Option<&ProjectId>, deliverable: &DeliverableId| page_of(&w.ok(w.member(), Command::SidebarPageUpsert(SidebarPageUpsert { deliverable: Some(deliverable.clone()), project: project.cloned(), home: project.is_none(), ..Default::default() }))).0;
+    let plan_pin = pinned(Some(&shop), &plan);
+    let private_pin = pinned(None, &private);
+    let errands = page_of(&w.ok(w.member(), Command::SidebarPageUpsert(publish(None, "errands", 4)))).0;
+    let spec = wiki_doc(&mut w, &shop, "spec", "Spec");
+    let spec_pin = page_of(&w.ok(w.member(), Command::SidebarPageUpsert(wiki_pin(&spec)))).0;
+    let named = |w: &mut World, to: &ThreadId, id: &SidebarPageId| -> bool {
+        let send = SendAttached {
+            thread: to.clone(),
+            text: "See".into(),
+            notes: Vec::new(),
+            refs: vec![Reference { kind: RefKind::View, id: id.to_string() }],
+            events: Vec::new(),
+            steer: false,
+            mentions: Vec::new(),
+            attachments: Vec::new(),
+            files: Vec::new(),
+            stored: Vec::new(),
+            promoted_files: Vec::new(),
+            execution_target: None,
+            draft: None,
+        };
+        match w.send(w.member(), Command::ThreadSendAttached(send)) {
+            Ok(_) => true,
+            Err(refused) => {
+                assert!(not_found(&refused, RowKind::SidebarPage), "{refused:?}");
+                false
+            }
+        }
+    };
+    for (to, want, whose) in [(&worker, [true, false, true, true], "the project's own"), (&elsewhere, [false, false, true, false], "another project's"), (&contact, [false; 4], "a contact's")] {
+        for (id, want) in [&plan_pin, &private_pin, &errands, &spec_pin].into_iter().zip(want) {
+            assert_eq!(named(&mut w, to, id), want, "{} to {whose} thread", page(&w, id).title);
+            // The hub resolves a chip of it for that thread by the same word.
+            assert_eq!(w.store.sidebar_page_named_to(&World::agent(to), &page(&w, id)).unwrap(), want, "{} as {whose} thread", page(&w, id).title);
+        }
+    }
+    for id in [&plan_pin, &private_pin, &errands, &spec_pin] {
+        assert!(w.store.sidebar_page_named_to(&w.member(), &page(&w, id)).unwrap(), "the member is told of every page");
+        assert!(!w.store.sidebar_page_named_to(&Actor::Outside { name: "ci".into() }, &page(&w, id)).unwrap());
+    }
+}

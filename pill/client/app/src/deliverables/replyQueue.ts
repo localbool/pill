@@ -11,6 +11,7 @@ import { createSignal } from "solid-js";
 import { carriesAny, isOptimisticNote, type QueuedReplies, type ReopenReplies, type SpokenReplies } from "./notes/notesModel";
 import { noteBodyError, type NoteBatchReplyArgs, type NoteRefArg, type NoteStoredFile } from "./types";
 import { setReplyWrittenHook } from "./holdCompat";
+import { withoutViewRefs } from "../attach/viewRef";
 
 /** What a waiting reply carries besides its words: its files (ids, and what each is, to draw it) and its references. */
 export interface ReplyAttached {
@@ -195,13 +196,13 @@ export function clearReplies(deliverable: string): void {
   });
 }
 
-/** What a waiting reply sends of its attachments. */
+/** What a waiting reply carries of its attachments. */
 const carriedOf = (a: ReplyAttached | undefined) => ({ files: a?.files ?? [], refs: (a?.refs ?? []).map((r) => ({ kind: r.kind, id: r.id })) });
-/** A reply as it went (its words, and what it carries): told apart from the same reply written again since. */
-const sigOf = (reply: string, c: { files: readonly string[]; refs: readonly { kind: string; id: string }[] }) =>
-  c.files.length || c.refs.length ? `${reply}\u0000${JSON.stringify({ files: c.files, refs: c.refs.map((r) => ({ kind: r.kind, id: r.id })) })}` : reply;
-const sig = (reply: string, a: ReplyAttached | undefined) => sigOf(reply, carriedOf(a));
-const argsSig = (r: NoteBatchReplyArgs) => sigOf(r.body, { files: r.files ?? [], refs: r.refs ?? [] });
+/** A reply as it is queued (its words, and what it carries): told apart from the same reply written again since. */
+const sig = (reply: string, a: ReplyAttached | undefined) => {
+  const c = carriedOf(a);
+  return c.files.length || c.refs.length ? `${reply}\u0000${JSON.stringify(c)}` : reply;
+};
 /** The reply waiting on `note` is still the one that went (`said`), not written again since. */
 const stillQueued = (deliverable: string, note: string, said: string) => {
   const body = queuedReplies(deliverable).get(note);
@@ -225,9 +226,12 @@ export function batchReplies(deliverable: string): NoteBatchReplyArgs[] {
   const spoken = spokenReplies(deliverable);
   const reopen = reopenReplies(deliverable);
   const attached = queuedAttached(deliverable);
-  for (const [note, body] of queuedReplies(deliverable)) {
+  for (const [note, words] of queuedReplies(deliverable)) {
     if (isOptimisticNote(note)) continue;
-    const carried = carriedOf(attached.get(note));
+    const kept = carriedOf(attached.get(note));
+    // A View queued while another hub was on the line: by its ID in the words, on one that takes no reference to it.
+    const { text: body, refs } = withoutViewRefs(words, kept.refs);
+    const carried = { files: kept.files, refs };
     if (noteBodyError(body, carriesAny(carried)) || sending.has(sendingKey(deliverable, note))) continue;
     out.push({
       note,
@@ -261,11 +265,13 @@ export interface ReservedReplies {
 
 export function reserveBatchReplies(deliverable: string): ReservedReplies {
   const replies = batchReplies(deliverable);
-  /** The replies this send still holds, note id to the reply as it went. */
+  /** The replies this send still holds, note id to the reply as it was queued. */
   const held = new Map<string, string>();
+  const [words, attached] = [queuedReplies(deliverable), queuedAttached(deliverable)];
   for (const r of replies) {
     sending.add(sendingKey(deliverable, r.note));
-    held.set(r.note, argsSig(r));
+    // As it is queued, not as it goes (a View may go by its ID in the words, `batchReplies`): told apart the same way later.
+    held.set(r.note, sig(words.get(r.note) ?? r.body, attached.get(r.note)));
   }
   const finish = (note: string, ok: boolean) => {
     const said = held.get(note);

@@ -8,6 +8,7 @@
 import { historyOfferedBy } from "./asks/historyOffered";
 import { outwardDraftsOfferedBy } from "./asks/outwardDraftOffered";
 import { noticeRefOfferedBy } from "./attach/noticeRef";
+import { viewRefOfferedBy } from "./attach/viewRef";
 import { capsulesSaidBy } from "./craft/which";
 import { archivesOfferedBy } from "./deliverables/archive/offered";
 import { REMOTE_THREADS_FEATURE, remoteThreadsSaidBy } from "./settings/remoteCommands";
@@ -90,6 +91,7 @@ export const PRODUCT_FEATURE_IDS = [
   "device_last_active",
   "cross_project_settings_propose",
   "i18n_chinese",
+  "view_references",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];
@@ -120,3 +122,11 @@ terminalOfferedBy(() => hasFeature("terminal"));
 // And whether a message may name a notice: a feature of the frames, not a part of the app (`@pill/sync` `NOTICE_REF`).
 export const NOTICE_REF_FEATURE = "notice_ref";
 noticeRefOfferedBy(() => status()?.features?.includes(NOTICE_REF_FEATURE) === true);
+
+/**
+ * The hub takes a View (`spg_…`) as a reference: listed, as an inline chip and in `entities.resolve` (`view_ref`). A hub
+ * from before it refuses a message that names one, so there no View is offered or dragged as one (`attach/viewRef.ts`).
+ * That it can is not yet that it is offered: both this and the part itself (`view_references`) must be said.
+ */
+export const VIEW_REF_FEATURE = "view_ref";
+viewRefOfferedBy(() => status()?.features?.includes(VIEW_REF_FEATURE) === true && hasFeature("view_references"));

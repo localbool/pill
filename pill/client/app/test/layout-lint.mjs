@@ -4818,9 +4818,9 @@ async function main() {
     return report(findings, await waveBWalk(findings), { partial: true });
   }
   // The demo's hub is told to offer Inbox History, a project's folders by machine, folder access, Routines' new parts,
-  // the redesigned Roles, Appearance, Views' badges and icons and when devices were last active by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
+  // the redesigned Roles, Appearance, Views' badges and icons, Views as references and when devices were last active by name (`features.ts`), at whatever stage each is, beside any hub settings given. A hub linted
   // by its address offers it or not, and is walked as it is.
-  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges,device_last_active", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
+  if (!externalUrl) process.env.PILL_DEMO_HUB_ENV = JSON.stringify({ PILL_HUB_FEATURES: "inbox_history,sent_folder_machines,folder_access_policy,routines_ux_v2,roles_ux_v2,appearance_customization,sidebar_view_badges,device_last_active,view_references", ...JSON.parse(process.env.PILL_DEMO_HUB_ENV || "{}") });
   // --mobile-ota-only: the iOS / Android app's own update alone (mobileOtaWalk).
   if (args.includes("--mobile-ota-only")) {
     const findings = [];

@@ -1,7 +1,8 @@
 // All views (Sidebar Pages S4, Surface 2), at `#/views` (Home's) and `#/p/<project>/views`: every View, pinned
 // Deliverable and pinned Wiki doc of one sidebar as a flat ledger, each row opening it, with its actions in its own menu.
 // Its groups say what the sidebar draws: the rows on it, the ones pinned past its fold, suggested by an agent, hidden. A
-// pinned row moves by its menu or Alt+Arrow (a finger has no drag here), and one off the sidebar is pinned by one press.
+// pinned row moves by its menu or Alt+Arrow, and one off the sidebar is pinned by one press. A row dragged is a reference
+// (`viewDrag.ts`): dropped on a composer, a project or Home it is attached there; it is never put in order here.
 // Past a handful of rows there is a field to find one and a switch by kind. New view offers a few shapes to start from;
 // each opens an unsent brief, never a send.
 
@@ -27,6 +28,8 @@ import { ViewBadge, ViewIcon, viewBadges } from "./ViewIcon";
 import { RenameSheet } from "./RenameSheet";
 import { MoveSheet } from "./MoveSheet";
 import { newViewBrief } from "./briefs";
+import { onAction, pointerRefDrag } from "../attach/drag";
+import { endViewDrag, refOfView, startViewDrag } from "./viewDrag";
 import { NewViewSheet, Starters } from "./NewViewSheet";
 import { announce } from "../shell/Announcer";
 import { deleteView, hideView, pinView, reorderView, unpinDeliverable } from "./commands";
@@ -253,7 +256,20 @@ export function ViewsIndex(props: { project: string | null }): JSX.Element {
                   <ul class="u-list vw-ledger">
                     <For each={g().rows} keyed={(v) => v.id}>
                       {(v) => (
-                        <li class="vw-lrow vw-irow">
+                        <li
+                          class="vw-lrow vw-irow"
+                          draggable={!phone() && refOfView(v()) ? "true" : "false"}
+                          ref={(li: HTMLLIElement) => {
+                            // Where the press began: `dragstart` names the row itself, so its own actions are told apart here.
+                            const onItsActions = (e: Event) => onAction(e.target) && !(e.target as Element).closest(".vw-open");
+                            let fromActions = false;
+                            li.addEventListener("pointerdown", (e) => void (fromActions = onItsActions(e)), true);
+                            li.addEventListener("dragstart", (e) => (fromActions ? e.preventDefault() : startViewDrag(e, v())));
+                            li.addEventListener("dragend", endViewDrag);
+                            // Never on a phone: this list is all its screen shows, with nowhere to drop a row.
+                            pointerRefDrag(li, { ref: () => refOfView(v()), off: (e) => phone() || onItsActions(e) });
+                          }}
+                        >
                           <button type="button" class="vw-open" data-row={v().id} aria-keyshortcuts={v().status === "pinned" ? "Alt+ArrowUp Alt+ArrowDown" : undefined} onClick={() => open(v())} onKeyDown={(e) => onKey(e, v())}>
                             <span class="vw-lead" aria-hidden="true">
                               <ViewIcon name={iconOf(v(), ICON_NAMES)} own={v().own} />

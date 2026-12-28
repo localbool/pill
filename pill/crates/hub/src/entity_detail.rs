@@ -1,8 +1,8 @@
 //! What a chip's hover card says of an entity, past its title: a task's
 //! status, who has it and what it waits on; a thread's kind, when it last
 //! spoke and what; an outcome's tasks by where they stand; a project's,
-//! an ask's, a wiki page's, a page's, a routine's, a board post's and a
-//! notice's few facts. `entities.resolve` adds them to each entity it gives, each field
+//! an ask's, a wiki page's, a page's, a routine's, a board post's, a
+//! notice's and a View's few facts. `entities.resolve` adds them to each entity it gives, each field
 //! left out when there is nothing to say.
 //!
 //! Nothing here is told past the caller's sight: a waited task, an
@@ -13,8 +13,9 @@
 use std::collections::HashMap;
 
 use pill_proto::{
-    Actor, Ask, AskState, Hold, Holder, Item, ItemId, ItemState, Member, Notice, Outcome, OutcomeId, Page, ProjectId, ProjectRole, ProofOf, Role, Routine, RoutineWhen, Scope, Thread, ThreadId,
-    ThreadOrigin, ThreadState, WaitOn, WikiPage,
+    Actor, Ask, AskState, Hold, Holder, Item, ItemId, ItemState, Member, Notice, Outcome, OutcomeId, Page, ProjectId, ProjectRole, ProofOf, Role, Routine, RoutineWhen, Scope, SidebarPage,
+    SidebarPageCustomIcon, Thread,
+    ThreadId, ThreadOrigin, ThreadState, WaitOn, WikiPage,
 };
 use pill_record::{SqliteStore, StoreError};
 use serde_json::{json, Map, Value};
@@ -437,6 +438,47 @@ pub(crate) fn page(row: &Page) -> Map<String, Value> {
         out.insert("version".into(), json!(last.number));
         out.insert("updated_at".into(), json!(last.at));
     }
+    out
+}
+
+/// A View's few facts: where it opens (its slug, and what a pin points at),
+/// its icon, its live version (none for a pin, which keeps none), what fills
+/// it, and when it last changed. Only of the row the caller already sees:
+/// its actions by how many, never their scripts or machines.
+///
+/// `own`: whether its own icon is told too, only where the hub offers those
+/// ([`crate::sidebar_pages::VIEW_BADGES_FEATURE`]). `drawn`: whether the
+/// reader draws it (the app); a thread is told an SVG is one, never its text,
+/// as `sidebar_page.list` tells it.
+pub(crate) fn view(row: &SidebarPage, own: bool, drawn: bool) -> Map<String, Value> {
+    let mut out = Map::new();
+    out.insert("slug".into(), json!(row.slug));
+    out.insert("icon".into(), json!(row.icon));
+    match row.icon_custom.as_ref().filter(|_| own) {
+        Some(SidebarPageCustomIcon::Svg { .. }) if !drawn => {
+            out.insert("icon_custom".into(), json!({ "kind": "svg" }));
+        }
+        Some(icon) => {
+            out.insert("icon_custom".into(), json!(icon));
+        }
+        None => {}
+    }
+    if let Some(pinned) = &row.deliverable {
+        out.insert("deliverable".into(), json!(pinned));
+    }
+    if let Some(doc) = &row.wiki_page {
+        out.insert("wiki_page".into(), json!(doc));
+    }
+    if !row.is_pin() {
+        out.insert("version".into(), json!(row.version));
+        let datasets = row.actions.iter().filter_map(|a| a.dataset.as_deref()).collect::<std::collections::BTreeSet<_>>().len();
+        for (key, count) in [("actions_count", row.actions.len()), ("datasets_count", datasets)] {
+            if count > 0 {
+                out.insert(key.into(), json!(count));
+            }
+        }
+    }
+    out.insert("updated_at".into(), json!(row.updated_at));
     out
 }
 

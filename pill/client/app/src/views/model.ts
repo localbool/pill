@@ -8,6 +8,7 @@
 // `archived` is "Hidden" on screen, `draft` is a suggestion the member has not pinned yet. Spec: wiki
 // `architecture/sidebar-pages` (sections 3 and 4).
 
+import type { Row } from "@pill/sync";
 import { ICON_NAMES } from "../sidebar-pages/icons";
 
 /** The icons a View's row may wear: the kit's 24 strokes (`sidebar-pages/icons.ts`), the record's allowlist. */
@@ -597,6 +598,23 @@ export function whenWords(at: number, now: number): string {
 /** A row's state as the `All views` ledger says it: nothing for one on the sidebar, `Hidden`, `Suggested`. */
 export function stateWord(v: Pick<ViewRow, "status">): string {
   return v.status === "archived" ? "Hidden" : v.status === "draft" ? "Suggested" : "";
+}
+
+/** Where a View a picker offers is, said beside it: its project's name, or Home. */
+export const viewWhere = (v: Pick<ViewRow, "project">, projectName: ReadonlyMap<string, string>): string => (v.project ? (projectName.get(v.project) ?? "") : "Home");
+
+/** What a picker says of a View not pinned yet, apart from where it is, so a long project's name never hides it. */
+export const viewMark = (v: Pick<ViewRow, "status">): string | undefined => (v.status === "draft" ? "Suggested" : undefined);
+
+/**
+ * The Views a reference may name, of the synced rows given: never a pin (its Deliverable or Wiki doc is named itself) nor
+ * one hidden; the sidebar's own first, in its order, then those suggested. `near` puts one place's before the rest.
+ */
+export function citableViews(rows: readonly Row[], near: string | null, fits: (row: Row) => boolean = () => true): ViewRow[] {
+  const at = (v: ViewRow) => (scopeOf(v) === (near ?? null) ? 0 : 2) + (v.status === "pinned" ? 0 : 1);
+  return viewsOf(rows.filter(fits))
+    .filter((v) => !isPin(v) && v.status !== "archived")
+    .sort((a, b) => at(a) - at(b) || byRank(a, b));
 }
 
 /** Its kind as the ledger says it, apart from its title. */

@@ -19,7 +19,7 @@ import { isDismissingAsk } from "../asks/DismissAsk";
 import { ShownOnce } from "../asks/ShownOnce";
 import { stripAskContext } from "../asks/context";
 import { useModel } from "../model";
-import { openEntity } from "../attach/entities";
+import { entityOf, openEntity, titleNow } from "../attach/entities";
 import { back as goBackOne, go, go as goPlace, goBack, marks, onLeave, phone, place, previousPlace, replacePlace, settingsAt, setUpPlace } from "../route";
 import { seedPane } from "../shell/viewport";
 import { backLabel, backLabelFor, liveNames, nameRun } from "../shell/backLabel";
@@ -140,6 +140,7 @@ import { readInterleavedCitations, withoutCitations } from "../dictation/cite";
 import type { InterleavedPart } from "../dictation/cite";
 import { useClamp } from "./useClamp";
 import { hidePastes, pastesAsLabels } from "./sentPaste";
+import { createPromptReader } from "./promptWords";
 import { dictatedMessage, withoutSpoken } from "./spoken";
 import {
   agentsDiscussion,
@@ -223,7 +224,7 @@ import { markLast } from "./paneMarks";
 import { failureNews } from "./failureNews";
 import { RETRY_MS } from "./stopping";
 import { autoMore, newPager, resetPager } from "./autoMore";
-import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, hubHolds, idPart, inlinePendingFor, pendingFor, projectArchivedOf, sentWait, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
+import { aheadOfQueue, awayOf, blockedByAsk, droppedHere, firstInlineKey, forget, hubHolds, idPart, inlinePendingFor, pendingFor, projectArchivedOf, saidBy, sentWait, takesNow, transcriptRead, turnFailedAt, turnSince, turnTakes, turnUnsaid, waitCancelledAt } from "./pending";
 import type { InlineTurn, PendingFeedback } from "./pending";
 import { isStopping, requestStop, settleStop } from "./stopping";
 import { liveEndOf, openTurnStart } from "./ranAhead";
@@ -5089,23 +5090,8 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
   // ── Long-thread ergonomics (Wave N13, waves/active #38323) ────────────────────────────────────────────────────────
   // The Turn Scrubber's landmarks (turnScrubberModel.ts): the member's prompts as they read (no ask, brief, dictation or
   // list they carry), the asks raised here and the files made here, in the thread's order.
-  const promptCache = new Map<string, { text: string; ask: string | null; words: string; carried: number }>();
-  const promptOf = (t: Extract<Turn, { kind: "me" }>): { words: string; files: number } => {
-    const aid = attachedAsk();
-    let got = promptCache.get(t.key);
-    if (!got || got.text !== t.text || got.ask !== aid) {
-      // As its bubble reads it: a brief, a block and a dictation signature only where it may carry each (`mayCarryBrief`,
-      // `mayCarryAttached`, `mayCarryDictated`); else they are its sender's words, and so its landmark's.
-      const asked = aid ? stripAskContext(t.text, aid) : t.text;
-      const cut = mayCarryBrief(t) ? stripBriefContext(asked).shown : asked;
-      const attached = mayCarryAttached(t) ? readAttached(cut) : null;
-      const said = attached?.words ?? cut;
-      const own = withoutCitations(mayCarryDictated(t) ? withoutSpoken(said) : said);
-      got = { text: t.text, ask: aid, words: mayCarryInline(t) ? pastesAsLabels(own) : own, carried: (attached?.attachments.length ?? 0) + (attached?.files.length ?? 0) };
-      promptCache.set(t.key, got);
-    }
-    return { words: got.words, files: got.carried + (t.files?.length ?? 0) };
-  };
+  // A chip in one by its live title (`entityOf` followed), as the sidebar and its own chip call it.
+  const prompts = createPromptReader((id) => entityOf(id)?.title || titleNow(id));
   const markAskIds = createMemo(
     () => {
       const out = new Set<string>();
@@ -5127,7 +5113,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
         (list ?? []).filter((x) => x.mode === "live").map((x) => ({ id: x.deliverable.id, name: x.deliverable.name, revision_count: threadRevisionSeq(x.deliverable) }));
       const scrub: ScrubTurn[] = turns().map((t) => {
         if (t.kind === "me") {
-          const w = promptOf(t);
+          const w = prompts.read(t, attachedAsk());
           return { kind: "me", key: t.key, text: w.words, files: w.files };
         }
         if (t.kind === "ag") return { kind: "ag", key: t.key, asks: t.blocks.flatMap((b) => (b.kind === "ask" ? [b.ask] : [])), deliverables: live(p.at.get(t.key)) };
@@ -5155,7 +5141,7 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
     () => props.id,
     (_, was) => {
       if (was === undefined) return;
-      promptCache.clear();
+      prompts.clear();
       assetCache.clear();
     },
   );
@@ -6195,10 +6181,10 @@ export function ThreadPane(props: { id: string; split?: SplitPaneContext }): JSX
             // As its copy will read (#44299 P1-2): a brief, a block, inline chips and a dictation signature only where the
             // message it stands for may carry each, by who sent it (`via`, `by`) and whether the hub wrote its block
             // (`attached`). A contact's or a channel's words handed to a turn are drawn as written, never as the member's.
-            const pBriefable = () => mayCarryBrief(p());
-            const pAttachable = () => mayCarryAttached({ ...p(), kind: "me" });
-            const pInline = () => mayCarryInline({ ...p(), kind: "me" });
-            const pDictatable = () => mayCarryDictated(p());
+            const pBriefable = () => mayCarryBrief(saidBy(p()));
+            const pAttachable = () => mayCarryAttached(saidBy(p()));
+            const pInline = () => mayCarryInline(saidBy(p()));
+            const pDictatable = () => mayCarryDictated(saidBy(p()));
             // The discussion's first message (`pendingBriefId`): its brief drawn as its copy's will be (`BriefedWords`).
             const briefed = () => p().id === pendingBriefId() && pBriefable();
             const sentDictated = () => dictatedMessage(raw(), briefed(), pAttachable(), pDictatable());

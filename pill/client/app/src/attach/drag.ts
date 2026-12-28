@@ -1,12 +1,13 @@
-// Drag a thread, a discussion, a project, an outcome or a task anywhere a reference can go: a
+// Drag a thread, a discussion, a project, an outcome, a task or a View anywhere a reference can go: a
 // composer attaches it, a project in the sidebar starts a discussion there
 // with it, Home starts a thread with it. Nothing is ever moved. The same
 // payload travels as plain words too, so a drop elsewhere reads sensibly.
 
-import { PILL_MIME_PREFIX, REF_MIME, readRefPayload, refIcon, refPayload } from "./format";
+import { PILL_MIME_PREFIX, REF_MIME, readRefPayload, refPayload } from "./format";
 import type { PendingRef } from "./format";
-import { rememberTitle } from "./entities";
+import { refOwn, refSymbol, rememberTitle } from "./entities";
 import { turns } from "../turns";
+import { ownIconNode } from "../views/ViewIcon";
 
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -83,6 +84,8 @@ export function armedDragProps(ref: () => PendingRef) {
       el.draggable = e.button === 0 && !e.altKey && e.detail < 2 && !onAction(e.target) && !getSelection()?.toString();
     },
     onPointerUp: disarm,
+    // The press was taken away (a scroll, a menu): armed for no later one.
+    onPointerCancel: disarm,
     onDragStart: (e: DragEvent) => {
       if (!(e.currentTarget as HTMLElement).draggable) return;
       drag.onDragStart(e);
@@ -228,7 +231,7 @@ export interface PointerReorder {
   scroller?: () => HTMLElement | null;
 }
 
-let pointerDrag: { ref: PendingRef; ghost: HTMLElement; over: RefDropTarget | null; order: PointerReorder | null; ordering: boolean } | null = null;
+let pointerDrag: { ref: PendingRef | null; ghost: HTMLElement | null; over: RefDropTarget | null; order: PointerReorder | null; ordering: boolean } | null = null;
 
 /**
  * Sent on the window as a drag on the pointer starts (`detail.pointerId`): a held finger's context menu (Wave N9c) lets
@@ -286,21 +289,56 @@ function ghostOf(ref: PendingRef): HTMLElement {
   g.dataset.kind = ref.kind;
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("class", "ic");
-  const turn = turns(refIcon(ref.kind));
+  const mark = refSymbol(ref.kind, ref.id);
+  const turn = turns(mark);
   if (turn !== undefined) svg.setAttribute("data-turns", turn);
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  use.setAttribute("href", `#${refIcon(ref.kind)}`);
+  use.setAttribute("href", `#${mark}`);
   svg.append(use);
   const name = document.createElement("span");
   name.textContent = ref.title || ref.id;
-  g.append(svg, name);
+  // A View's own icon, as its row wears it.
+  g.append(ownIconNode(refOwn(ref.kind, ref.id)) ?? svg, name);
   return g;
+}
+
+/**
+ * What the browser draws under a mouse's own drag: the chip a finger drags, by the pointer (`CHIP_AT`), never a copy of
+ * the row it was lifted from. With no reference (a row only put in order) nothing at all: its line says where it lands.
+ * Set as the drag starts; the element the picture is taken of is off the page and gone a frame later.
+ */
+export function setDragChip(e: DragEvent, ref: PendingRef | null): void {
+  if (!e.dataTransfer?.setDragImage) return;
+  const at = document.createElement("div");
+  at.className = "ref-drag-at";
+  at.setAttribute("aria-hidden", "true");
+  if (ref) {
+    // Held off the pointer by clear room round it (not every browser takes an offset outside the picture), and room for its
+    // shadow on the far sides.
+    at.style.padding = `${CHIP_AT.y}px 24px 36px ${CHIP_AT.x}px`;
+    at.append(ghostOf(ref));
+  }
+  document.body.append(at);
+  e.dataTransfer.setDragImage(at, 0, 0);
+  requestAnimationFrame(() => at.remove());
+}
+
+/** Where a dragged chip stands off the pointer: right of it and below. */
+const CHIP_AT = { x: 12, y: 14 };
+/** The least room between a chip and the window's edges. */
+const CHIP_EDGE = 8;
+
+/** Where the chip a pointer drags stands: beside it, and whole in the window, so a long name is never cut at its edge. */
+export function chipAt(at: { x: number; y: number }, chip: { w: number; h: number }, win: { w: number; h: number }): { x: number; y: number } {
+  const within = (v: number, most: number) => Math.max(CHIP_EDGE, Math.min(v, most - CHIP_EDGE));
+  return { x: within(at.x + CHIP_AT.x, win.w - chip.w), y: within(at.y + CHIP_AT.y, win.h - chip.h) };
 }
 
 /**
  * A sidebar row (`el`) that drags its reference on the pointer when the browser starts no drag of its own. `off`: a
  * press that is not the row's to drag (on one of its actions, while it is renamed, mid-sweep). `reorder`: the row's
- * place among its list's, read as the drag starts (none: a reference only).
+ * place among its list's, read as the drag starts (none: a reference only). A row with an order and no reference (a View
+ * on a hub that takes none) is only put in order: no chip follows the pointer, and nothing off the list is marked.
  */
 export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | null; off?: (e: PointerEvent) => boolean; reorder?: () => PointerReorder | null | undefined }): void {
   keepNoPan(el);
@@ -321,6 +359,8 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
     let nowY = y0;
     let restAt: { x: number; y: number } | null = null;
     let scrolling = 0;
+    // The chip's size, read once as it is drawn: its words do not change under a drag.
+    let chip = { w: 0, h: 0 };
     // The edge's scroll, armed once the pointer has left the edge band after the lift or gone `EDGE_ARM_PX` towards
     // that edge: a row lifted where it sits by the list's foot (a phone's thumb) and let go there never scrolls the
     // list under it (and so is never put somewhere else). `edgeAt`: where the drag was as it engaged; `edgeTs`: the
@@ -342,11 +382,14 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
       const ordering = d.order?.move(x, y) ?? false;
       if (ordering !== d.ordering) {
         d.ordering = ordering;
-        if (ordering) d.ghost.dataset.mode = "reorder";
-        else delete d.ghost.dataset.mode;
+        if (ordering && d.ghost) d.ghost.dataset.mode = "reorder";
+        else delete d.ghost?.dataset.mode;
       }
-      d.ghost.style.transform = `translate3d(${Math.round(x + 12)}px, ${Math.round(y + 14)}px, 0)`;
-      const t = ordering ? null : targetAt(x, y, d.ref);
+      if (d.ghost) {
+        const to = chipAt({ x, y }, chip, { w: window.innerWidth, h: window.innerHeight });
+        d.ghost.style.transform = `translate3d(${Math.round(to.x)}px, ${Math.round(to.y)}px, 0)`;
+      }
+      const t = ordering || !d.ref ? null : targetAt(x, y, d.ref);
       if (t !== d.over) {
         d.over?.over(false);
         d.over = t;
@@ -387,7 +430,8 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
     };
     const engage = (x: number, y: number) => {
       const ref = opts.ref();
-      if (!ref || sweeping()) return void stop();
+      const order = opts.reorder?.() ?? null;
+      if ((!ref && !order) || sweeping()) return void stop();
       engaged = true;
       // Its moves and its release kept in this document, also over a preview's frame of its own.
       try {
@@ -395,10 +439,12 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
       } catch {
         // A pointer the browser no longer knows: the window's listeners still hear it.
       }
-      rememberTitle(ref.id, ref.title);
-      const ghost = ghostOf(ref);
-      document.body.append(ghost);
-      const order = opts.reorder?.() ?? null;
+      const ghost = ref ? ghostOf(ref) : null;
+      if (ref) rememberTitle(ref.id, ref.title);
+      if (ghost) {
+        document.body.append(ghost);
+        chip = { w: ghost.offsetWidth, h: ghost.offsetHeight };
+      }
       edgeArmed = false;
       edgeAt = { x, y };
       edgeTs = 0;
@@ -461,9 +507,9 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
         swallowClick(touch);
         // Let go over its own list: put in order there, never also a reference.
         const ordered = d.order?.drop(e.clientX, e.clientY) ?? false;
-        const t = ordered ? null : targetAt(e.clientX, e.clientY, d.ref);
+        const t = ordered || !d.ref ? null : targetAt(e.clientX, e.clientY, d.ref);
         stop(e.timeStamp);
-        t?.drop(d.ref);
+        if (d.ref) t?.drop(d.ref);
         return;
       }
       stop();
@@ -527,7 +573,7 @@ export function pointerRefDrag(el: HTMLElement, opts: { ref: () => PendingRef | 
       pointerDrag = null;
       d.over?.over(false);
       d.order?.cancel();
-      d.ghost.remove();
+      d.ghost?.remove();
       delete document.documentElement.dataset.dragging;
     }
     // A finger held still lifts the row: from then on its moves drag it, never the list under it.
