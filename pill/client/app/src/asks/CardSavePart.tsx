@@ -43,7 +43,7 @@ export function CardSavePart(props: VaultUnlockPartProps): JSX.Element {
         fallback={
           <>
             <p class="nip-done">
-              <Chip icon={done().state === "allowed" ? "i-check" : undefined}>{done().word}</Chip>
+              <Chip icon={done().state === "allowed" ? "i-check" : undefined} class={done().state === "allowed" ? "nip-ok" : undefined}>{done().word}</Chip>
               <Show when={done().state === "allowed" && vaultLockOn()}>
                 <Chip icon="i-lock">{t("asks.lease.locked")}</Chip>
               </Show>
