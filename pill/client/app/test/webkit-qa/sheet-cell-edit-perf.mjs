@@ -2921,7 +2921,9 @@ async function panesHold(p, panes, z, engine, merges = [], aside = 0, far = [7, 
     // Read past the other panes, where no merge crosses or covers the edge.
     const [list, past] = axis === "y" ? [h.cols, h.cols.find((e) => e.i === panes.cols - 1)?.b ?? 0] : [h.rows, h.rows.find((e) => e.i === panes.rows - 1)?.b ?? 0];
     const clearOf = (e) => (e.i < (axis === "y" ? panes.cols : panes.rows) || e.a >= past - 1) && !spans.some((m) => (axis === "y" ? e.i >= m.c0 && e.i <= m.c1 && m.r0 < n && m.r1 >= n - 1 : e.i >= m.r0 && e.i <= m.r1 && m.c0 < n && m.c1 >= n - 1));
-    const free = list.find((e) => e.i >= 1 && clearOf(e) && e.b < (axis === "y" ? port.right : port.bottom)) ?? list.find(clearOf);
+    // In sight, or through the heads, which the rule crosses too: on a phone a wide title leaves no column clear of it there.
+    const seen = axis === "y" ? port.right : port.bottom;
+    const free = list.find((e) => e.i >= 1 && clearOf(e) && e.b < seen) ?? list.find((e) => clearOf(e) && e.a + 5 * z < seen) ?? { a: axis === "y" ? h.corner.left : h.corner.top };
     const [edge, across] = [(axis === "y" ? h.rows : h.cols).find((e) => e.i === n - 1).b, free.a + 2.5 * z];
     // The rows or columns left out, a line more on each side: the border of a merge that scrolls lies on its neighbours'.
     const out = loose.map((m) => {
