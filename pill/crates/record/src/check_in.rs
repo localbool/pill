@@ -68,6 +68,10 @@ pub const ASKS_TO_REFRESH_LABEL: &str = "Asks to refresh (12h+ old: confirm not 
 /// with no ask: held for a member, an item sits in On you and tells them
 /// nothing.
 pub const UNASKED_ON_MEMBER_LABEL: &str = "On you with no ask (the owner is not told: raise one with `ask_raise`, or re-place it)";
+/// The label of the digest's line of items held outside, or parked, with
+/// nothing to wake them ([`unscheduled_outside`]): nobody hears the reply,
+/// the release or the review they were left for.
+pub const UNSCHEDULED_OUTSIDE_LABEL: &str = "Outside or parked with nothing to wake it (recheck now, then `item_park` with `until` or `wake_set`; if not parked, a watcher routine and a hold also do)";
 /// The most stale items it names.
 const STALE_MOST: usize = 8;
 /// The most rows of each kind of change it names since the last check-in.
@@ -384,6 +388,15 @@ pub struct OpenAsk {
 /// ledger: Hive raises one (`ask_raise`) or places it elsewhere.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UnaskedOnMember {
+    pub item: ItemId,
+    pub title: String,
+}
+
+/// An open item held by someone outside, or a parked one, that nothing will
+/// ever bring back: no open wait, no pending wake and no hold in the
+/// ledger. Hive gives it a time to be checked again, or a watcher.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UnscheduledOutside {
     pub item: ItemId,
     pub title: String,
 }
@@ -722,6 +735,12 @@ pub struct CheckInDigest {
     pub unasked_on_member: Vec<UnaskedOnMember>,
     #[serde(skip_serializing_if = "is_zero")]
     pub unasked_on_member_count: usize,
+    /// Items held outside, or parked, with nothing to wake them (at most
+    /// [`ASKS_MOST`]): left out while there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unscheduled_outside: Vec<UnscheduledOutside>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unscheduled_outside_count: usize,
     pub due: Vec<String>,
     pub due_count: usize,
     pub stale: Vec<StaleItem>,
@@ -1876,6 +1895,49 @@ fn unasked_on_member(
     Ok(items.into_iter().map(|item| UnaskedOnMember { title: cut(&item.title, TITLE_CHARS), item: item.id }).collect())
 }
 
+/// The project's items left for something outside with nothing to bring them
+/// back, by id: open ones held outside that no open ask the digest sees is
+/// about (`open`, [`project_open_asks`]: the owner's or Hive's, either is
+/// heard when it is answered), and parked ones, whose park's wake was
+/// cancelled. Neither waits on anything open nor has a wake pending, on a
+/// time or on an event alone (a park on `job.ended:<job>` is due at no
+/// time: `wake_due` does not tell of it). An open one the ledger holds now
+/// is Hive's known, as in [`unasked_on_member`]; a parked one cannot be held
+/// ([`still_held`]), so only a wake or a wait quiets it. A routine that names the item
+/// is no wake: a run leaves a task still owed as it is
+/// (`reduce::routine`). Only items the digest sees (`behind_seen`), with the
+/// ledger's seen holds, and an ask it does not see quiets nothing, so what
+/// it names, or leaves out, hints at nothing hidden.
+fn unscheduled_outside(
+    ctx: &Ctx,
+    project: &ProjectId,
+    ledger: &CheckInLedger,
+    open: &[Ask],
+    seen: &mut AskSight<'_>,
+    behind_seen: &mut BehindSight<'_>,
+) -> R<Vec<UnscheduledOutside>> {
+    let mut items: Vec<Item> = Vec::new();
+    for which in ["state = 'open' AND holder_kind = 'outside'", "state = 'later'"] {
+        for item in ctx.list::<Item>(&format!("project = ? AND {which} AND IFNULL(waits_open, 0) = 0 AND wake_due IS NULL"), &[Sql::Text(project.to_string())])? {
+            let held = ledger.holds.iter().any(|hold| hold.item == item.id && hold.remaining_check_ins > 0);
+            if !held && item.open_waits().next().is_none() && behind_seen.sees(ctx, &item)? && !hub::has_pending_wake(ctx, &item.id)? {
+                items.push(item);
+            }
+        }
+    }
+    if items.iter().any(|item| item.state == ItemState::Open) {
+        let mut asked: HashSet<&ItemId> = HashSet::new();
+        for ask in open {
+            if seen.sees(ctx, ask)? {
+                asked.extend(setting::ask_items(ask));
+            }
+        }
+        items.retain(|item| item.state != ItemState::Open || !asked.contains(&item.id));
+    }
+    items.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(items.into_iter().map(|item| UnscheduledOutside { title: cut(&item.title, TITLE_CHARS), item: item.id }).collect())
+}
+
 /// The revision an ask was last answered at: its newest `AskAnswered`,
 /// this command's own included. None when none is on record.
 fn answered_rev(ctx: &Ctx, ask: &AskId) -> R<Option<Revision>> {
@@ -2987,8 +3049,8 @@ fn digest_inner(
     // reason or recheck condition is told. The project's own row keeps
     // them all (the member's too), for `open_periodic` to count down and
     // prune. The lists below that a hold keeps an item out of
-    // (`needs_recovery`, `unasked_on_member`) read these seen holds: they
-    // name only seen items, and a hold is seen exactly when its item is
+    // (`needs_recovery`, `unasked_on_member`, `unscheduled_outside`) read
+    // these seen holds: they name only seen items, and a hold is seen exactly when its item is
     // (one cache), so hiding a hold never puts its item there.
     // A kept hold names the item whose close ends it (`release_item`) only
     // when that item is seen the same way: one held from the work or the
@@ -3020,6 +3082,7 @@ fn digest_inner(
     let (asks_for_hive, member_asks, asked_items) = open_asks(ctx, &open, &mut seen)?;
     let asks_to_refresh = asks_to_refresh(ctx, project, &open, &mut seen)?;
     let unasked_on_member = unasked_on_member(ctx, id, &ledger, &asked_items, &mut seen, &mut behind_seen)?;
+    let unscheduled_outside = unscheduled_outside(ctx, id, &ledger, &open, &mut seen, &mut behind_seen)?;
     laps.end("asks");
     let mut stalled = stalled(ctx, id, &mut seen, &mut behind_seen)?;
     if let Some(counted) = counted {
@@ -3161,6 +3224,8 @@ fn digest_inner(
         asks_to_refresh: asks_to_refresh.into_iter().take(ASKS_MOST).collect(),
         unasked_on_member_count: unasked_on_member.len(),
         unasked_on_member: unasked_on_member.into_iter().take(ASKS_MOST).collect(),
+        unscheduled_outside_count: unscheduled_outside.len(),
+        unscheduled_outside: unscheduled_outside.into_iter().take(ASKS_MOST).collect(),
         due_count: due.len(),
         due: due.into_iter().take(ASKS_MOST).collect(),
         stale_count: stale.len(),
@@ -4193,6 +4258,7 @@ const PROTECTED_LAST: &[&str] = &[
     ASKS_FOR_HIVE_LABEL,
     ASKS_TO_REFRESH_LABEL,
     UNASKED_ON_MEMBER_LABEL,
+    UNSCHEDULED_OUTSIDE_LABEL,
     DUE_LABEL,
     READY_LINE,
     FAILED_ROUTINES_LABEL,
@@ -4377,6 +4443,11 @@ fn render_lines(digest: &CheckInDigest, last: Option<&str>, most: usize, protect
     if digest.unasked_on_member_count > 0 {
         let items = digest.unasked_on_member.iter().map(|u| format!("{} `{}`", u.title, u.item)).collect();
         lines.push(Line::of(UNASKED_ON_MEMBER_LABEL, items, digest.unasked_on_member_count));
+    }
+    // Likewise: 0 B while every such item has something to wake it.
+    if digest.unscheduled_outside_count > 0 {
+        let items = digest.unscheduled_outside.iter().map(|u| format!("{} `{}`", u.title, u.item)).collect();
+        lines.push(Line::of(UNSCHEDULED_OUTSIDE_LABEL, items, digest.unscheduled_outside_count));
     }
     if digest.due_count > 0 {
         lines.push(Line::of(DUE_LABEL, digest.due.clone(), digest.due_count));
@@ -5711,7 +5782,7 @@ mod tests {
     #[test]
     fn a_tight_digest_names_every_actionable_section_before_an_informational_one() {
         use super::{fit_lines_keeping, Line, PROTECTED_LAST};
-        assert_eq!(PROTECTED_LAST.len(), 12);
+        assert_eq!(PROTECTED_LAST.len(), 13);
         let informs = ["Last check-ins, newest first", "Playbooks", "Recent board posts", "Active outcomes", "Commitments"];
         let lines = || {
             let acted = PROTECTED_LAST.iter().map(|label| Line::of(*label, vec![format!("act {}", "x".repeat(120)), "act too".to_owned()], 2));

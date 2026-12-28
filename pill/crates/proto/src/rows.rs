@@ -2646,20 +2646,23 @@ pub struct Counts {
 
 // --------------------------------------------------------------------- item
 
-/// Who holds an item. Exactly one at any revision.
+/// Who holds an item.
+//
+// Exactly one at any revision.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Holder {
-    /// Silent (On you), never notified: ask them with `ask_raise` instead.
+    /// On you, never notified: `ask_raise` instead.
     Member {
         member: MemberId,
     },
-    /// A person or body outside the workspace.
+    /// A person or body outside Pill.
     Outside {
         who: String,
     },
-    /// An agent. The role the item is for, or none for any. The thread
-    /// that takes it is in the item's `claim`.
+    /// An agent: its role (none: any).
+    //
+    // The thread that takes it is in the item's `claim`.
     Agent {
         #[serde(default)]
         role: Option<RoleId>,

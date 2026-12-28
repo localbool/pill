@@ -109,6 +109,13 @@ pub(crate) fn wake_due_of(ctx: &Ctx, item: &ItemId) -> R<Option<Millis>> {
     Ok(stmt.query_row([item.as_str()], |row| row.get(0))?)
 }
 
+/// Whether an item has a wake pending at all, on a time or on an event
+/// alone, which [`wake_due_of`] does not tell of.
+pub(crate) fn has_pending_wake(ctx: &Ctx, item: &ItemId) -> R<bool> {
+    let mut stmt = ctx.conn.prepare_cached("SELECT 1 FROM r_wake WHERE gone = 0 AND target_id = ? AND state = 'pending' LIMIT 1")?;
+    Ok(stmt.exists([item.as_str()])?)
+}
+
 /// Cancels every pending wake of an item.
 pub(crate) fn cancel_item_wakes(ctx: &mut Ctx, item: &ItemId) -> R<()> {
     let wakes = ctx.list::<Wake>(
@@ -10384,7 +10391,8 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// settled named discussion's member messages read, its last reply and the
 /// items it closed trusted rather than audited in the repository, one at
 /// work left);
-/// recover stuck work, healthy claims left alone, a nudge never repeated,
+/// recover stuck work, a wait nothing wakes given a recheck date or a
+/// watcher, healthy claims left alone, a nudge never repeated,
 /// a stalled or split outcome settled on one keeper that is moving; fill
 /// free role capacity in one batch, small fixes to the same files as one
 /// item, nothing new started in a full lane; fix failing routines and
@@ -10394,13 +10402,14 @@ pub const CHECK_IN: &str = HIVE_CHECK_IN;
 /// lowering quality, skipping required checks, or changing models or
 /// priorities, every missing workflow step or process gap recorded as a
 /// rule (`rule_add`) now, even while asking; and on a Horizon check, a
-/// sweep for obligations nothing tracks yet), to dispatch deep work
+/// sweep for upstream waits and obligations nothing tracks yet), to
+/// dispatch deep work
 /// rather than do it, to name a reason and a recheck condition for
 /// capacity left idle beside ready work, and to record what it did, held
 /// and asked. It ends the turn when nothing needs it, so a check-in that
 /// finds nothing costs little. Said as a condition: under "What
 /// happened:" a bare statement would read as the hub's finding.
-pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. Read further only to settle a specific decision. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), refreshing each ask under Asks to refresh against project and outside state (a helper if deep): leave a valid one, `ask_withdraw` a stale one and tell its thread if it waits on it, `ask_update` changed facts or options (if gated, withdraw and re-raise; one the record raised or a card share is only left or withdrawn), raising an ask for every owner decision or action, never parked on them, in plain words with options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (no commitment for work already running); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled: trust `last_reply` and closed items, no shell, git or repo audit; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, stop or redirect off-course threads; leave healthy claims within their timer, never nudging one twice; when coordination stalls or splits, settle one keeper that is moving (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); start nothing new in a full lane; (5) failed routines: fix and re-enable, turn off, or ask; unhealthy connections: repair, disable, or ask when a sign-in or credential is needed; (6) close outcomes once verified done, else file what's missing; (7) prune stale or duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, code review): dispatch it. Idle capacity beside ready work needs a named reason and a recheck condition; caution alone is not one. End by recording what you did, held (why, until what) and asked. If nothing needs you, end the turn.";
+pub const CHECK_IN_LINE: &str = "Check-in: as this project's manager, move work; don't audit it. (1) answer or route what waits on Hive (asks `for_hive`, peer questions), refreshing each ask under Asks to refresh against project and outside state (a helper if deep): leave a valid one, `ask_withdraw` a stale one and tell its thread if it waits on it, `ask_update` changed facts or options (if gated, withdraw and re-raise; one the record raised or a card share is only left or withdrawn), raising an ask for every owner decision or action, never parked on them, in plain words with options, tradeoffs and a recommendation; (2) ship what's ready within the rules, else hand it to its role (whatever the rules' cadences make due, commitments and member discussions), capturing unfiled or recurring needs as items, routines or commitments (no commitment for running work); read member messages (`thread_member_messages`) only for a discussion named here and not marked `at work` (unmarked ones have settled: trust `last_reply` and closed items, no shell, git or repo audit; a marked one only if stuck or overdue) or on a Horizon check; (3) recover stuck work (Failed/Needs recovery/Stuck): nudge or reclaim stalled and warm claims, unblock items whose blocker cleared, give waits nothing wakes a recheck date (`item_park`, `wake_set`) or watcher (`routine_propose`), stop or redirect off-course threads; leave healthy claims within their timer, never nudging twice; when coordination stalls or splits, settle one moving keeper (`outcome_hand_over`); (4) fill free role capacity (`at_once`) with ready items by priority in one batch, small fixes to the same files as one item, skipping only conflicts and items a rule holds; route every item held for Hive (to a role, a spec or audit item, an owner ask, or closed); start nothing new in a full lane; (5) failed routines: fix and re-enable, turn off, or ask; unhealthy connections: repair, disable, or ask for a sign-in; (6) close outcomes verified done, else file what's missing; (7) prune stale or duplicate items; (8) if Friction or repeated cycles show a systemic speed, throughput or token bottleneck no efficiency mark covers: mark it, dispatch a diagnosis thread for a >=20% win or a cleared stall, and ask with concrete tasks (declined if refused), never lowering quality, skipping required checks, or changing models or priorities; record every missing workflow step or process gap via `rule_add` now, even while asking; (9) on a Horizon check, sweep outcomes, rules, wiki, member discussions and Memory for untracked upstream waits, overdue or unprepared obligations, filing or asking. Never do deep work here (specs, audits, reviews): dispatch it. Idle capacity beside ready work needs a named reason and recheck condition, never just caution. End by recording what you did, held (why, until what), asked. If nothing needs you, end the turn.";
 
 /// How every check-in's line starts, whatever its wording.
 const CHECK_IN_HEAD: &str = "Check-in: ";

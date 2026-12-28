@@ -1898,6 +1898,7 @@ fn every_tool_the_opening_names_is_one_the_hub_offers() {
         PROJECT_AUTONOMY_RULE, PROACTIVE_SUGGESTIONS_RULE, HOME_AUTONOMY_RULE, HOME_ROUTINES_RULE, HOME_PROJECTS_RULE, REPLY_FORMATS_RULE, DISCUSSION_OUTCOME_RULE, RECALL_INSTRUCTION,
         OWNER_ASSISTANT_RULE, HANDOVER_RULE, WHERE_THINGS_GO_RULE, HIVE_OUTCOMES_RULE, WORKER_OUTCOMES_RULE, RULES_PAGE_RULE, prompt::RULES_PAGE_INLINED_RULE, prompt::INTEGRATIONS_NONE_RULE, PLAYBOOKS_RULE, NODE_FILES_RULE,
         prompt::ASK_CONTEXT_RULE, OWNER_CROSS_PROJECT_RULE, prompt::OUTWARD_ACTION_RULE, prompt::CHECKS_RULE, prompt::ANTIGRAVITY_SCHEDULE_RULE,
+        prompt::OUTSIDE_WAITS_RULE, prompt::WORKER_OUTSIDE_WAITS_RULE, prompt::HOME_OUTSIDE_WAITS_RULE,
     ];
     // What the hub refuses every thread is never named (listing plugins
     // to attach), nor is moving a thread into a project: the record
@@ -2536,6 +2537,41 @@ fn every_owner_seat_is_told_to_offer_a_sidebar_view_under_either_surface() {
             assert!(!prompt.contains("evidence is a page"), "{surface:?} {kind}: {prompt}");
             if *kind != "contact" {
                 assert!(prompt.contains("Ask evidence is a document (`page_create`)."), "{surface:?} {kind}: {prompt}");
+            }
+        }
+    }
+}
+
+/// The owner's directive on upstream waits (itm_01MAWA5ZQSKR08NHZBJ3BSC14Y):
+/// every kind of thread that answers for asks and items (the Hive, a
+/// workhorse, Home and the owner's assistant) is told, once and whole under
+/// either surface, never to leave work waiting on something outside with
+/// nothing to bring it back; a worker asks its Hive for the watcher, and one
+/// outside projects wakes itself. A reader
+/// and a contact's conversation are told nothing of it.
+#[test]
+fn work_waiting_on_something_outside_is_never_left_unscheduled_by_who_holds_it() {
+    use crate::config::{ToolSurface, ToolSurfaces};
+    let mut w = HiveWorld::new();
+    let kinds = every_kind(&mut w);
+    for surface in [ToolSurface::Full, ToolSurface::Tiered] {
+        let offered = prompt::Offered { names: catalog().clone(), surfaces: ToolSurfaces::all(surface), cards_enabled: false, vault_password: false, vault_in_use: false, login_anywhere: false };
+        for (kind, row) in &kinds {
+            let prompt = prompt_of(&w, row, &offered);
+            let told = match *kind {
+                "hive" => Some(prompt::OUTSIDE_WAITS_RULE),
+                "workhorse" => Some(prompt::WORKER_OUTSIDE_WAITS_RULE),
+                "home" | "owner-assistant" => Some(prompt::HOME_OUTSIDE_WAITS_RULE),
+                _ => None,
+            };
+            for rule in [prompt::OUTSIDE_WAITS_RULE, prompt::WORKER_OUTSIDE_WAITS_RULE, prompt::HOME_OUTSIDE_WAITS_RULE] {
+                assert_eq!(prompt.matches(rule).count(), usize::from(told == Some(rule)), "{surface:?} {kind}: {prompt}");
+            }
+            assert_eq!(prompt.matches("external wait").count(), usize::from(told.is_some()), "{surface:?} {kind}: {prompt}");
+            // Outside projects a parked item's date tells no one
+            // (`threads::thread_wakes` in pill-record): never offered there.
+            if matches!(*kind, "home" | "owner-assistant") {
+                assert!(!prompt.contains("`item_park`"), "{surface:?} {kind}: {prompt}");
             }
         }
     }

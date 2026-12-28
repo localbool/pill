@@ -509,6 +509,9 @@ pub(super) fn opening_held(store: &SqliteStore, row: &Thread, role: Option<&Role
         texts.push(prompt::fit_reachable(HOME_AUTONOMY_RULE, tools));
         texts.push(fit(PROACTIVE_SUGGESTIONS_RULE, tools));
         texts.push(prompt::fit_reachable(HOME_ROUTINES_RULE, tools));
+        // Work left waiting on something outside is watched, or the thread
+        // wakes itself: a date on an item in no project tells no one.
+        texts.push(prompt::fit_reachable(prompt::HOME_OUTSIDE_WAITS_RULE, tools));
         texts.push(fit(HOME_PROJECTS_RULE, tools));
         // How it hands work off (a sentence naming no tool, so said under
         // any tool list) and, where it may start a job, how it runs and
