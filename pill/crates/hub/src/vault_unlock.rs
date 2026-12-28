@@ -1686,7 +1686,7 @@ impl WayIn {
     /// raise). `ws`: whose sources say which locked logins are fetched live,
     /// so may have a TOTP key nothing here tells of.
     async fn vault_unlock_item(&self, thread: Option<&ThreadId>, secret: &str, action: VaultUnlockAction, hidden: Option<bool>, ws: Option<&Workspace>) -> Result<(VaultUnlockAction, SecretKind), Rejected> {
-        let typed = self.keys.secret_typed(secret).ok_or_else(|| not_kept(secret))?;
+        let typed = self.keys.try_secret_typed(secret).map_err(failed)?.ok_or_else(|| not_kept(secret))?;
         if hidden == Some(true) || !self.vault_unlock_known(thread, secret).await? {
             return Err(not_kept(secret));
         }

@@ -1034,6 +1034,53 @@ async fn an_open_purchase_link_shows_its_card_only_to_whom_may_know_of_it() {
     h.hub.stop().await;
 }
 
+/// An item `keys.db` could not read just then is not said to be gone: no
+/// link is made of it, one made before asks to be tried again, and neither
+/// the app's unlock nor a new ask says nothing is kept. No try is counted,
+/// and the link is as good as it was once the item is read again. One truly
+/// let go is still told as not kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unlock_whose_item_could_not_be_read_is_tried_again() {
+    let h = start_hub("va-link-unread").await;
+    let (project, thread) = h.project_and_thread();
+    h.stocked(&project).await;
+    let (_, token) = h.enable().await;
+    let mut agent = h.thread(&thread);
+    let ask = raise(&mut agent, unlock_part("DEPLOY_KEY", "secret_env")).expect("raised");
+    let link = link_for(&mut agent, &ask, "u").expect("a link");
+    let was = link_shows(&h, &link).await;
+    // A kind that is no text fails the read of the one item, as a fault of
+    // the disk would.
+    let set_kind = |kind: &dyn rusqlite::ToSql| {
+        let db = rusqlite::Connection::open(h.hub.config.keys_path()).unwrap();
+        db.busy_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(db.execute("UPDATE secret_meta SET kind = ?1 WHERE name = 'DEPLOY_KEY'", [kind]).unwrap(), 1);
+    };
+
+    set_kind(&vec![0xffu8]);
+    assert_eq!(link_refused(&h, &link).await, "the hub could not read this request: try again");
+    let unlock = json!({ "ask": ask, "part": "u", "password": PASSWORD });
+    let unread = [
+        link_for(&mut agent, &ask, "u").expect_err("none is made"),
+        raise(&mut agent, over(unlock_part("DEPLOY_KEY", "secret_env"), json!({ "reason": "Another use" }))).expect_err("not raised"),
+        format!("{:?}", h.send("vault.unlock_for_ask", unlock).await.expect_err("not unlocked")),
+    ];
+    for why in unread {
+        assert!(why.contains("keys.db") && !why.contains("nothing is kept") && !why.contains("DEPLOY_KEY"), "{why}");
+    }
+
+    set_kind(&"api_key");
+    assert_eq!(link_shows(&h, &link).await, was, "as good as it was");
+    let wrong = h.answer(submit(&link, "a wrong password")).await.spec.expect("good for its other tries");
+    assert_eq!(wrong.attempts_remaining, Some(2), "no try was counted before");
+    let other = unlock_link(&mut agent, "DEPLOY_KEY", "use");
+    assert!(h.answer(submit(&link, PASSWORD)).await.kept.is_some_and(|kept| kept.unlocked_until.is_some()), "unlocked");
+
+    h.send("secret.delete", json!({ "name": "DEPLOY_KEY", "settings_token": token })).await.expect("let go");
+    assert_eq!(link_refused(&h, &other).await, NOT_TOLD);
+    h.hub.stop().await;
+}
+
 /// A hidden card's purchase, its project sealed since: the assistant's link
 /// is refused as any is, and the owner's tells no more of the card than the
 /// asker's own does. Listed, the owner's shows it.

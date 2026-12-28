@@ -2836,7 +2836,11 @@ impl WayIn {
         let found = row.part(part);
         let target = self.vault_unlock_target(ask, part, found.map(pill_proto::ask::Part::changed_rev), false).await;
         let typed = match found.and_then(crate::vault_unlock::unlocks_item) {
-            Some((secret, _)) => self.vault_unlock_for_link(&row, part, secret, self.keys.secret_typed(secret), caller.thread.is_none() || caller.assistant).await?,
+            Some((secret, _)) => {
+                // One that could not be read is not one that is not kept.
+                let typed = self.keys.try_secret_typed(secret).map_err(|error| Rejected::Failed { error })?;
+                self.vault_unlock_for_link(&row, part, secret, typed, caller.thread.is_none() || caller.assistant).await?
+            }
             None => Typed::default(),
         };
         let target = target?;
@@ -2880,7 +2884,7 @@ impl WayIn {
         let row = row.ok_or_else(gone)?;
         // Read before any wall is looked at: what is shown is never of an
         // item saved behind one put up meanwhile.
-        let typed = self.keys.secret_typed(&ticket.name);
+        let typed = self.keys.try_secret_typed(&ticket.name);
         // The member's own link, or the asking thread's: any other thread's
         // is outside the ask's walls.
         let members = pill_proto::MemberId::parse(minter).is_ok();
@@ -2888,6 +2892,8 @@ impl WayIn {
         if !own && crate::cards::approve_link::walled(self, &row).await.map_err(|error| Rejected::Failed { error })? {
             return Err(Rejected::not_allowed("a sealed compartment's ask is answered in the app: no unlock link is taken for it"));
         }
+        // Not read is not "not kept": asked for again, the link as good as it was.
+        let typed = typed.map_err(|error| Rejected::Failed { error })?;
         // His assistant by the workspace's own word, as `vault_caller` reads
         // it: any other thread outside projects is not.
         let assistants = ws.as_ref().and_then(|ws| ws.assistant_thread.as_ref()).is_some_and(|thread| thread.as_str() == minter);
