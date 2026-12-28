@@ -28,6 +28,8 @@ export interface Fixture {
   rows: Record<string, Row[]>;
   /** The machines and places not read yet, though the workspace is. */
   placesUnread?: boolean;
+  /** How long the hub takes to answer a command, in ms. */
+  slow?: number;
   threads: Record<string, ThreadPage>;
   apply(name: string, args: Record<string, unknown>): { ok: true; output?: Record<string, unknown> } | { ok: false; reason: string };
   /** A held attachment, once revealed; throws for one that is not. */
@@ -198,6 +200,7 @@ export async function act(name: string, args: Record<string, unknown>): Promise<
   const f = fixture();
   if (f) {
     sent.push({ name, args: JSON.parse(JSON.stringify(args)) });
+    if (f.slow) await new Promise((done) => setTimeout(done, f.slow));
     const out = f.apply(name, args);
     setTick((x) => x + 1);
     return out.ok ? { ok: true, output: out.output ?? {} } : { ok: false, reason: humanError(out.reason) };

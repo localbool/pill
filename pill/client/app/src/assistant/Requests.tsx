@@ -194,6 +194,18 @@ interface Draft {
   runs: string | null;
 }
 
+/** A button is off while the hub is asked, which drops the focus it had: back to it if it is still there, else to the
+ * page's heading. Never from what took the focus meanwhile. */
+function focusBack(pressed: HTMLElement | null): void {
+  if (!pressed || pressed === document.body) return;
+  requestAnimationFrame(() =>
+    requestAnimationFrame(() => {
+      if (!pressed.isConnected) return refocus(null, true);
+      if (!document.activeElement || document.activeElement === document.body) pressed.focus({ preventScroll: true });
+    }),
+  );
+}
+
 function Request(props: { r: Row }): JSX.Element {
   const ctx = useAs();
   const holder = createMemo(() => holderOf(ctx.d.contacts(), props.r));
@@ -220,16 +232,21 @@ function Request(props: { r: Row }): JSX.Element {
   const [replying, setReplying] = createSignal(false);
   const [reply, setReply] = createSignal("");
   const [sending, setSending] = createSignal(false);
-  /** The match Not them was just said of, on this request: another found since is shown. */
-  const [notThem, setNotThem] = createSignal("", { ownedWrite: true });
+  /** The match Not them was just said of, on this request: another found since is shown. `heard`: the hub took it. Until
+   * then the match stays, so one refused never took the button pressed, and the focus on it, away. */
+  const NO_ONE = { of: "", heard: false };
+  const [notThem, setNotThem] = createSignal(NO_ONE, { ownedWrite: true });
   const matchKey = () => `${id()} ${str(claim()?.id)}`;
-  const shown = () => !!claim() && notThem() !== matchKey();
+  const shown = () => !!claim() && !(notThem().heard && notThem().of === matchKey());
   // Once it is gone the hub's word is what counts: offered again (they wrote from the handle itself), it is shown.
   createEffect(
     () => !claim(),
-    (gone) => void (gone && setNotThem("")),
+    (gone) => void (gone && setNotThem(NO_ONE)),
   );
-  const [why, setWhy] = createSignal("");
+  /** Why it was refused, said by what was pressed: in Could be for its Yes and Not them, else at the foot. */
+  const [fault, setFault] = createSignal({ text: "", flag: false });
+  const setWhy = (text: string, flag = false) => void setFault({ text, flag });
+  const why = (flag: boolean) => ((fault().flag && shown()) === flag ? fault().text : "");
   const [busy, setBusy] = createSignal(false);
   const id = () => str(props.r.id);
   const name = () => who(props.r);
@@ -284,7 +301,8 @@ function Request(props: { r: Row }): JSX.Element {
     const pre = confirm ? claim() : undefined;
     if (!ready() || (confirm && (!pre || claimUnread()))) return;
     const to = pre && claimLost() ? movedTo() : "";
-    if (pre ? claimLost() && !to : !dr.runs) return void setWhy(PLACES_WORDS.unset);
+    if (pre ? claimLost() && !to : !dr.runs) return setWhy(PLACES_WORDS.unset, confirm);
+    const pressed = document.activeElement as HTMLElement | null;
     setBusy(true);
     setWhy("");
     const request = id();
@@ -296,11 +314,11 @@ function Request(props: { r: Row }): JSX.Element {
     // moved first, and confirmed where it runs now.
     if (pre && to && !hasFeature("preapproval_new_place")) {
       const put = await act("assistant.contact.update_preapproval", { preapproval: str(pre.id), runs_at: to });
-      if (!put.ok) return setBusy(false), void setWhy(put.reason);
+      if (!put.ok) return setBusy(false), setWhy(put.reason, true), focusBack(pressed);
     }
     const out = await act("assistant.contact.approve", { request, access: accessArg(dr.tier, dr.caps), ...((pre ? to : dr.runs) ? { runs_at: pre ? to : dr.runs } : {}), ...(named ? { name: named } : {}), ...(pre ? { confirm_preapproval: true, preapproval: str(pre.id) } : {}), ...(messages.length ? { messages } : {}) });
     setBusy(false);
-    if (!out.ok) return void setWhy(out.reason);
+    if (!out.ok) return setWhy(out.reason, confirm), focusBack(pressed);
     leave(`${whom} approved as ${TIER_NAME[tier]}`, auditOf(out));
   };
   /** Several of a person's, some by SMS: each may be someone else's, so each is added by itself, or all shown. */
@@ -332,14 +350,20 @@ function Request(props: { r: Row }): JSX.Element {
     if (!out.ok) return void setWhy(out.reason);
     leave(`Blocked ${whom}`, auditOf(out));
   };
+  /** Said of the one shown: the hub refuses it if the match is another by then, which is shown with why. */
   const dismiss = async () => {
+    const pre = claim();
+    if (!pre || busy()) return;
     const no = matchKey();
-    setNotThem(no);
-    const out = await act("assistant.request.dismiss_match", { request: id() });
-    if (!out.ok) {
-      setNotThem((was) => (was === no ? "" : was));
-      setWhy(out.reason);
-    }
+    const pressed = document.activeElement as HTMLElement | null;
+    setNotThem({ of: no, heard: false });
+    setBusy(true);
+    setWhy("");
+    const out = await act("assistant.request.dismiss_match", { request: id(), preapproval: str(pre.id) });
+    setNotThem((was) => (was.of !== no ? was : out.ok ? { of: no, heard: true } : NO_ONE));
+    setBusy(false);
+    if (!out.ok) setWhy(out.reason, true);
+    focusBack(pressed);
   };
   const sendOnce = async () => {
     const text = reply().trim();
@@ -488,10 +512,15 @@ function Request(props: { r: Row }): JSX.Element {
                 <button type="button" class="btn" disabled={busy() || !ready() || claimUnread() || (claimLost() && !movedTo())} onClick={() => void approve(true)}>
                   Yes, it's {preName(matched()!)}
                 </button>
-                <button type="button" class="btn" onClick={() => void dismiss()}>
+                <button type="button" class="btn" disabled={busy()} onClick={() => void dismiss()}>
                   Not them
                 </button>
               </div>
+              <Show when={why(true)}>
+                <p class="aerr" role="alert">
+                  {why(true)}
+                </p>
+              </Show>
             </div>
           </div>
         </div>
@@ -636,9 +665,9 @@ function Request(props: { r: Row }): JSX.Element {
             </form>
           </Sheet>
         </Show>
-        <Show when={why()}>
+        <Show when={why(false)}>
           <p class="aerr" role="alert">
-            {why()}
+            {why(false)}
           </p>
         </Show>
       </div>

@@ -2873,6 +2873,9 @@ pub struct AssistantFlush {}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RequestDismissMatch {
     pub request: RequestId,
+    /// The `maybe` shown: refused if it is another now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preapproval: Option<PreapprovalId>,
 }
 
 /// The default for unknown senders.
@@ -3319,6 +3322,20 @@ mod tests {
             created_rev: Revision::ZERO,
             cards_public_links: None,
         }
+    }
+
+    /// An older app's Not them names no pre-approval, and one that names none
+    /// is sent as it was before there was one to name.
+    #[test]
+    fn not_them_names_the_match_shown_where_it_is_said() {
+        let request = "arq_01JDAS00000000000000000004";
+        let old = serde_json::json!({ "request": request });
+        let read: RequestDismissMatch = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(read.preapproval, None);
+        assert_eq!(serde_json::to_value(&read).unwrap(), old);
+        let named = serde_json::json!({ "request": request, "preapproval": "apv_01JDAS00000000000000000001" });
+        let read: RequestDismissMatch = serde_json::from_value(named.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&read).unwrap(), named);
     }
 
     fn family() -> Contact {

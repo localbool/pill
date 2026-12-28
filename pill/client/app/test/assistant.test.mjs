@@ -68,10 +68,32 @@ test("the stand-in's clock: every row's time in the past and in the order it rea
 test("a place that is gone is told as the hub tells it: removed, or on a machine that was; never one only switched off", () => {
   const nodes = [{ id: "n1", name: "Mac", microvm: { available: true } }, { id: "n2", name: "Old", revoked: true }, { id: "n3", name: "Plain" }, { id: "n4", name: "Box", sandbox: "sbx_1" }, { id: "n5", name: "Theirs", agent_managed: { project: "p" } }];
   const places = [{ id: "p1", kind: "node", node: "n1", state: "off" }, { id: "p2", kind: "node", node: "n2", state: "off" }, { id: "p3", kind: "hub" }, { id: "p4", kind: "node" }, { id: "p5", kind: "node", node: "nx" }, { id: "p6", kind: "node", node: "n5" }];
-  const groups = L.targetGroups([{ id: "sbx_1", name: "E2B" }], nodes);
+  const providers = [{ id: "sbx_1", name: "E2B", kind: "integrated", plugin: "e2b.dev" }, { id: "sbx_3", name: "Jobs", kind: "custom" }];
+  const groups = L.targetGroups(providers, nodes);
   const gone = (v) => L.targetGone(v, groups, places, nodes);
+  assert.equal(gone("sandbox:sbx_3"), true, "one that only runs jobs answers no one, as the hub has it");
   for (const v of [null, "", "sandbox:sbx_1", "node:n1", "vm:n1", "node:n3", "vm:n3", "node:n4", "place:p1", "place:p4"]) assert.equal(gone(v), false, String(v));
   for (const v of ["sandbox:sbx_2", "node:n2", "vm:n2", "node:n5", "vm:n5", "node:nx", "place:p2", "place:p3", "place:p5", "place:p6", "place:px"]) assert.equal(gone(v), true, v);
+});
+
+test("where a contact runs: only a sandbox provider the hub takes for it is offered, never one that only runs jobs", () => {
+  const offered = (p, places) => L.targetGroups([{ id: "sbx_1", name: "Pool", ...p }], [], null, places).flatMap((g) => g.items.map((t) => t.value)).length === 1;
+  const custom = (capabilities) => ({ kind: "custom", plugin: "pill-sandbox-pool", ...(capabilities ? { capabilities } : {}) });
+  assert.equal(offered(custom({ endpoint: true, isolated: true })), true);
+  assert.equal(offered(custom()), false, "one that said nothing is for jobs alone");
+  assert.equal(offered(custom({ endpoint: false, isolated: true })), false);
+  assert.equal(offered(custom({ endpoint: true, isolated: false })), false, "the owner's own threads, never a contact's");
+  // An integrated one is what pill.dev knows of it, whatever its row says; in lockstep with the hub's own table.
+  const rust = readFileSync(resolve(HERE, "../../../crates/proto/src/places.rs"), "utf8");
+  const body = rust.slice(rust.indexOf("pub fn integrated_capabilities"), rust.indexOf("pub fn integrated_binds_all"));
+  const known = [...body.matchAll(/^\s*((?:"[a-z0-9.]+"\s*\|?\s*)+)=>[^\n]*caps\((true|false), (?:true|false), (true|false)\)/gm)].flatMap((m) => [...m[1].matchAll(/"([a-z0-9.]+)"/g)].map((id) => [id[1], m[2] === "true" && m[3] === "true"]));
+  assert.ok(known.length >= 9 && known.some(([, takes]) => takes) && known.some(([, takes]) => !takes), J(known));
+  for (const [plugin, takes] of [...known, ["unknown.dev", false]]) assert.equal(offered({ kind: "integrated", plugin, capabilities: { endpoint: !takes, isolated: !takes } }), takes, plugin);
+  // One with a place of its own from before is taken while that place is on.
+  const place = { id: "plc_1", kind: "node", provider: "sbx_1", state: "on" };
+  assert.equal(offered(custom(), [place]), true);
+  for (const p of [{ ...place, state: "off" }, { ...place, kind: "hub" }, { ...place, provider: "sbx_2" }, { ...place, provider: "" }]) assert.equal(offered(custom(), [p]), false, J(p));
+  assert.equal(L.defaultTarget(L.targetGroups([{ id: "sbx_1", ...custom() }, { id: "sbx_2", kind: "integrated", plugin: "boat.dev" }], [])), "sandbox:sbx_2", "nor is it the safest");
 });
 
 test("access: two presets, Fine-tune seeded from the one it came from, and what a command takes", () => {
@@ -197,7 +219,7 @@ test("a line's handle: the field it asks for, and what it takes", () => {
 });
 
 test("where it runs: Places' three classes by name, the safest first, and never a raw target", () => {
-  const providers = [{ id: "sbx_01JDAS00000000000000000001", name: "boat.dev", kind: "boat" }];
+  const providers = [{ id: "sbx_01JDAS00000000000000000001", name: "boat.dev", kind: "integrated", plugin: "boat.dev" }];
   // A node offers a VM by its Isolated VM report (`microvm`) or what it carries (`carries.isolation`); nothing else counts.
   const nodes = [
     { id: "nod_01JDAS00000000000000000001", name: "Alex's Mac", carries: { isolation: ["vm"] } },
@@ -1014,8 +1036,70 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     await fresh(app, { opts: { claim: true }, tab: "requests", sel: asId("arq", 4) });
     await app.until(`!!document.querySelector('.asx .adp .aflag')`);
     assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
-    assert.deepEqual(await lastSent(app), { name: "assistant.request.dismiss_match", args: { request: asId("arq", 4) } });
+    assert.deepEqual(await lastSent(app), { name: "assistant.request.dismiss_match", args: { request: asId("arq", 4), preapproval: asId("apv", 1) } });
     await app.until(`!document.querySelector('.asx .adp .aflag') && !document.querySelector('.asx .alp [data-id="${asId("arq", 4)}"] .atb.k-claim')`);
+
+    step("another match took its place since the page read it: Not them is refused, and the other is shown with why");
+    // The reason is under what was pressed, in sight without scrolling: the page's foot is out of it here.
+    const SAID = `(() => { const e = document.querySelectorAll('.asx .adp .aerr'); const r = e[0]?.getBoundingClientRect(); return e.length ? { n: e.length, said: e[0].textContent.trim(), flag: !!e[0].closest('.aflag'), seen: !!r && e[0].contains(document.elementFromPoint(r.left + 8, r.top + r.height / 2)) } : null; })()`;
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await fresh(app, { width, height, opts: { claim: true, claimMoves: true }, tab: "requests", sel: asId("arq", 4) });
+      await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara.')`);
+      assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
+      await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.') && !!document.querySelector('.asx .adp .aerr')`);
+      assert.deepEqual(J(await app.run(SAID)), J({ n: 1, said: "Who this may be has changed. Look again.", flag: true, seen: true }), `at ${width}`);
+      assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
+      await app.until(`!document.querySelector('.asx .adp .aflag') && !document.querySelector('.asx .adp .aerr')`);
+      assert.equal((await lastSent(app)).args.preapproval, asId("apv", 3));
+    }
+
+    step("while the hub is asked, neither Not them nor Yes can be pressed again; refused, the focus is back on Not them, and taken, on the heading");
+    const FLAG = `[...document.querySelectorAll('.asx .adp .aflag .aacts button')]`;
+    const enterOn = async (words) => {
+      assert.equal(await app.run(`(() => { const b = ${FLAG}.find((b) => b.textContent.trim() === ${J(words)}); b?.focus(); return !!b && document.activeElement === b; })()`), true, words);
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: "\r" });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Enter", code: "Enter", windowsVirtualKeyCode: 13 });
+    };
+    await fresh(app, { opts: { claim: true, claimMoves: true, slow: 1500 }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    await enterOn("Not them");
+    await app.until(`__pill.assistant.sent().at(-1)?.name === 'assistant.request.dismiss_match' && ${FLAG}.length === 2 && ${FLAG}.every((b) => b.disabled)`, 1_400);
+    await app.until(`!!document.querySelector('.asx .adp .aflag .aerr') && ${FLAG}.every((b) => !b.disabled)`);
+    await app.until(`${FOCUSED} === 'button:Not them'`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
+    await enterOn("Not them");
+    await app.until(`!document.querySelector('.asx .adp .aflag')`);
+    await app.until(`${FOCUSED}.startsWith('h2:')`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
+    await fresh(app, { opts: { claim: true, claimMoves: true, slow: 300 }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    await enterOn("Yes, it's Sara");
+    await app.until(`!!document.querySelector('.asx .adp .aflag .aerr')`);
+    await app.until(`${FOCUSED} === "button:Yes, it's Sara B"`, 5_000).catch(async () => assert.fail(`focus is on ${await app.run(FOCUSED)}`));
+    await fresh(app, { opts: { claim: true, slow: 1500 }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    assert.ok(await press(app, ".asx .adp .aflag", "Yes, it's Sara"));
+    await app.until(`${FLAG}.length === 2 && ${FLAG}.every((b) => b.disabled)`, 1_400);
+    assert.equal(await press(app, ".asx .adp .aflag", "Not them"), false, "never against a Yes on its way");
+    await app.until(`document.querySelector('.u-toast-item[data-toast="assistant-status"]:not([data-leaving]) .u-toast-t')?.textContent.trim() === 'Sara approved as Trusted'`);
+    assert.equal((await lastSent(app)).name, "assistant.contact.approve");
+
+    step("Yes refused says why there too; Approve, below, says it at the foot");
+    await fresh(app, { opts: { claim: true, claimMoves: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    assert.ok(await press(app, ".asx .adp .aflag", "Yes, it's Sara"));
+    await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.') && !!document.querySelector('.asx .adp .aerr')`);
+    assert.deepEqual(J(await app.run(SAID)), J({ n: 1, said: "Who this may be has changed. Look again.", flag: true, seen: true }));
+    await fresh(app, { opts: { claim: true, noProviders: true, noVm: true }, tab: "requests", sel: asId("arq", 4) });
+    await app.until(`!!document.querySelector('.asx .adp .aflag')`);
+    await app.run(`document.querySelector('.asx .adp [data-act="approve"]').click()`);
+    await app.until(`document.querySelector('.asx .adp [data-sec="answer"] .aerr')?.textContent === 'Choose where it runs.' && !document.querySelector('.asx .adp .aflag .aerr')`);
+
+    step("a sandbox provider that only runs jobs is offered nowhere: not to a stranger, a pre-approval or a contact");
+    for (const [tab, sel, opts] of [["requests", asId("arq", 4), { claim: "exact", lostPlace: true }], ["requests", asId("apv", 1), {}], ["approved", asId("ctc", 2), {}]]) {
+      await fresh(app, { opts, tab, sel });
+      await app.until(`[...document.querySelectorAll('.asx .adp select option')].some((o) => o.value.startsWith('sandbox:'))`);
+      const names = await app.run(`[...document.querySelectorAll('.asx .adp select option')].map((o) => o.textContent.trim())`);
+      assert.ok(names.includes("Home Offbox") && !names.includes("Job pool"), J(names));
+    }
 
     step("matched by a plain handle: two senders have it, each told apart by what they write from");
     for (const [n, kind] of [[4, "username"], [5, "account ID"]]) {

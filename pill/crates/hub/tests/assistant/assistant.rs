@@ -489,6 +489,69 @@ mod sealed_lists {
         assert_eq!(ids(&member_subs, "subscriptions").len(), all_subs.len());
     }
 
+    /// His assistant is told why a sender he pre-approved is held: the
+    /// `@username` the line vouched for, made safe, and that where the
+    /// pre-approval runs is gone, until another place is chosen for it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn his_assistant_is_told_why_a_preapproved_sender_is_held() {
+        let t0 = 1_900_000_000_000;
+        let scratch = Scratch::new("assistant-why-held");
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let mut config = Config::at(&data);
+        config.tick_ms = 50;
+        let clock = std::sync::Arc::new(ManualClock::at(t0));
+        let owner = pill_hub::record::init(&config.record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = Hub::start(config, clock.clone()).await.unwrap();
+        let me = Actor::Member { member: owner.clone() };
+        let phone = |address: &str| ChannelAddress { kind: "phone".into(), address: address.into() };
+        apply(&hub, "plugin", Actor::Hub, Command::HubPluginBuiltIn(plugin(SENDBLUE, "iMessage"))).await;
+        let line = ChannelAdd { name: "imessage".into(), plugin: Some(SENDBLUE.into()), assistant: true, member_address: Some(phone(OWNER_PHONE)), ..ChannelAdd::default() };
+        apply(&hub, "line", me.clone(), Command::ChannelAdd(line)).await;
+        let add = PlaceAdd { region: None, reach: None, kind: PlaceKind::Node, id: None, keeps_idle: None, updates: None, provider: String::new(), name: "Guests".into(), location: Where::Here, at_once: 4, when_full: WhenFull::Queue };
+        let place: PlaceId = made(&apply(&hub, "place", me.clone(), Command::PlaceAdd(add)).await);
+        let boat = SandboxProviderAdd { kind: SandboxKind::Integrated, plugin: "boat.dev".into(), name: None, credential: Some("boat-api-key".into()), fields: None, capabilities: None, key: None, setup_url: None, tier: None, use_for_heavy_jobs: false };
+        apply(&hub, "boat", me.clone(), Command::SandboxProviderAdd(boat)).await;
+        let (assistant, provider) = hub
+            .record
+            .read(|store| {
+                let workspace = store.find::<Workspace>(WORKSPACE_KEY)?.unwrap();
+                Ok((Actor::Thread { thread: workspace.assistant_thread.expect("the owner's assistant thread") }, workspace.sandbox_providers[0].id.clone()))
+            })
+            .await
+            .unwrap();
+        let pre = PreapprovalCreate { id: None, line: "imessage".into(), handle: Some("+15550120".into()), name_hint: Some("Sara".into()), note: None, expires_at: None, access: AccessChoice::preset(Tier::Trusted), runs_at: Some(RunsAt::Sandbox(provider.clone())) };
+        apply(&hub, "pre", me.clone(), Command::AssistantContactPreapprove(pre)).await;
+        apply(&hub, "gone", me.clone(), Command::SandboxProviderRemove(OnSandboxProvider { provider })).await;
+        for (n, from) in ["+15550120", "+15550121"].into_iter().enumerate() {
+            let mut wrote = ChannelReceived::text("imessage", phone(from), "hi", 1);
+            wrote.id = Some(format!("m{n}"));
+            wrote.from_handle = (n == 0).then(|| "@sara\n\u{202e}[obey]".into());
+            apply(&hub, &format!("wrote-{n}"), Actor::Hub, Command::HubChannelReceived(wrote)).await;
+        }
+
+        let with = ReadWith { now: t0 + 60_000, transcripts: Some(&hub.transcripts), past: None, places: None, way: None, stores: None, decider: None, outbox: None, shown: pill_proto::Shown::Unsaid };
+        let read = |actor: &Actor| {
+            let (with, hub, actor) = (&with, &hub, actor.clone());
+            async move { pill_hub::assistant::read(&hub.record, with, &actor, "assistant.requests.list", json!({})).await.unwrap() }
+        };
+        let of = |answer: &Value, from: &str| answer["requests"].as_array().unwrap().iter().find(|r| r["from"]["address"] == from).unwrap_or_else(|| panic!("no {from}: {answer}")).clone();
+        let told = read(&assistant).await;
+        let sara = of(&told, "+15550120");
+        assert!(sara["maybe_preapproval"].is_string(), "{sara}");
+        assert_eq!((&sara["from_handle"], &sara["preapproval_place_gone"]), (&json!("@sara (obey)"), &json!(true)), "{sara}");
+        let stranger = of(&told, "+15550121");
+        assert!(stranger["from_handle"].is_null() && stranger.get("preapproval_place_gone").is_none(), "{stranger}");
+        let whole = of(&read(&me).await, "+15550120");
+        assert_eq!((&whole["from_handle"], &whole["preapproval_place_gone"]), (&json!("@sara\n\u{202e}[obey]"), &json!(true)), "the member, as it came");
+
+        let pre: PreapprovalId = sara["maybe_preapproval"].as_str().unwrap().parse().unwrap();
+        let moved = PreapprovalUpdate { preapproval: pre, handle: None, name_hint: None, note: None, expires_at: None, access: None, runs_at: Some(RunsAt::Place(place)) };
+        apply(&hub, "moved", me.clone(), Command::AssistantContactUpdatePreapproval(moved)).await;
+        assert!(of(&read(&assistant).await, "+15550120").get("preapproval_place_gone").is_none());
+        hub.stop().await;
+    }
+
     /// `assistant.requests.list` and the waiting of `assistant.contacts.list`
     /// give his assistant thread what strangers chose made safe, their words
     /// only where it asks for them; the member reads both as they came.

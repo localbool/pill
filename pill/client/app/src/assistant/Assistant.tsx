@@ -93,7 +93,7 @@ export function Assistant(): JSX.Element {
   const screen = () => shownScreen() as { kind: string; tab?: AssistantTab; sel?: string; add?: boolean };
   const tab = () => (ASSISTANT_TABS.includes(screen().tab as AssistantTab) ? (screen().tab as AssistantTab) : "approved");
   const localNode = () => str(d.workspace()?.local_node) || null;
-  const groups = createMemo(() => targetGroups(((d.workspace()?.sandbox_providers as Row[] | undefined) ?? []) as Row[], d.nodes(), localNode()));
+  const groups = createMemo(() => targetGroups(((d.workspace()?.sandbox_providers as Row[] | undefined) ?? []) as Row[], d.nodes(), localNode(), d.places()));
   const safe = createMemo(() => defaultTarget(groups(), localNode()));
   const owner = createMemo(() => d.contacts().find((c) => tierOf(c) === "owner"));
   const channelNames = createMemo(() => d.channels().map((c) => str(c.name)));

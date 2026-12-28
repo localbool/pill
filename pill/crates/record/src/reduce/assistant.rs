@@ -1203,9 +1203,9 @@ pub(crate) fn place_of(ctx: &Ctx, target: &RunsAt) -> R<Option<PlaceId>> {
 }
 
 /// Whether a target is one Places offers, or a place that takes threads.
-fn offered(ctx: &Ctx, target: &RunsAt) -> R<bool> {
-    Ok(targets(ctx)?.into_iter().any(|o| &o.target == target)
-        || matches!(target, RunsAt::Place(id) if ctx.get::<Place>(id.as_str())?.is_some_and(|p| p.kind.takes_threads())))
+fn offered(conn: &rusqlite::Connection, target: &RunsAt) -> R<bool> {
+    Ok(targets_in(conn)?.into_iter().any(|o| &o.target == target)
+        || matches!(target, RunsAt::Place(id) if ctx::get::<Place>(conn, id.as_str())?.is_some_and(|p| p.kind.takes_threads())))
 }
 
 /// Whether where a pre-approval runs is no longer there: its sandbox
@@ -1214,22 +1214,39 @@ fn offered(ctx: &Ctx, target: &RunsAt) -> R<bool> {
 /// off (`pairing::revoke`), and runs nothing again: gone too. A place only
 /// switched off is not, nor an Isolated VM its machine cannot run for now:
 /// what waits there runs once it can.
-fn target_gone(ctx: &Ctx, target: &RunsAt) -> R<bool> {
+fn target_gone(conn: &rusqlite::Connection, target: &RunsAt) -> R<bool> {
     let node = match target {
-        RunsAt::Sandbox(_) => return Ok(!offered(ctx, target)?),
+        RunsAt::Sandbox(_) => return Ok(!offered(conn, target)?),
         RunsAt::Node(id) | RunsAt::Vm(id) => id.clone(),
-        RunsAt::Place(id) => match ctx.get::<Place>(id.as_str())?.filter(|p| p.kind.takes_threads()) {
+        RunsAt::Place(id) => match ctx::get::<Place>(conn, id.as_str())?.filter(|p| p.kind.takes_threads()) {
             None => return Ok(true),
             Some(Place { node: None, .. }) => return Ok(false),
             Some(Place { node: Some(node), .. }) => node,
         },
     };
-    Ok(ctx.get::<Node>(node.as_str())?.is_none_or(|n| n.revoked || n.agent_managed.is_some()))
+    Ok(ctx::get::<Node>(conn, node.as_str())?.is_none_or(|n| n.revoked || n.agent_managed.is_some()))
+}
+
+/// Whether the pre-approval a request may be is live, but where it runs is
+/// gone: it is confirmed only with another place chosen (`approve`). Never
+/// one given another handle since: it is not confirmed for them at all.
+pub(crate) fn match_place_gone(conn: &rusqlite::Connection, request: &AssistantRequest, now: Millis) -> R<bool> {
+    let Some(maybe) = &request.maybe else { return Ok(false) };
+    match ctx::get::<Preapproval>(conn, maybe.as_str())?.filter(|p| p.live(now) && !for_another(p, request)) {
+        Some(pre) => target_gone(conn, &pre.runs_at),
+        None => Ok(false),
+    }
+}
+
+/// Whether a pre-approval has a handle and a request's sender is not shown to
+/// have it: it is for whoever does, never for someone who only shares the name.
+fn for_another(pre: &Preapproval, request: &AssistantRequest) -> bool {
+    pre.handle.as_ref().is_some_and(|h| !written_as_theirs(h, &request.from) && !same_handle(h, &request.from) && !same_username(h, request.from_handle.as_deref()))
 }
 
 /// Refuses a target that is not one Places offers, or that is gone.
 fn check_target(ctx: &Ctx, target: &RunsAt) -> R<()> {
-    if !offered(ctx, target)? || target_gone(ctx, target)? {
+    if !offered(ctx.conn, target)? || target_gone(ctx.conn, target)? {
         return invalid(match target {
             RunsAt::Vm(_) => "that node offers no isolated VM: choose a target from Places".to_string(),
             _ => "that is not a target in Places: choose a sandbox provider, an isolated VM or a node".to_string(),
@@ -1383,6 +1400,22 @@ fn policy_fields(kind: RowKind) -> Option<&'static [&'static str]> {
     }
 }
 
+/// What the owner said a sender is not, apart from the rest of a request.
+const NOT_THEM: [&str; 2] = ["not_them", "not_them_proven"];
+
+/// The [`policy_fields`] an undo of this row compares and puts back. Of a
+/// request, Not them stands apart from what its sender writes and how it is
+/// answered: a change of the one alone (another handle for a pre-approval,
+/// which lifts it from anyone it was said of) is undone whatever they wrote
+/// since, and leaves the other as it is now. A change of both, both.
+fn undo_fields(row: &UndoRow) -> Option<Vec<&'static str>> {
+    let fields = policy_fields(row.row.kind)?;
+    let (RowKind::AssistantRequest, Some(before), Some(after)) = (row.row.kind, &row.before, &row.after) else { return Some(fields.to_vec()) };
+    let (said, rest): (Vec<&str>, Vec<&str>) = fields.iter().copied().partition(|f| NOT_THEM.contains(f));
+    let changed = |part: &Vec<&str>| part.iter().any(|f| at_path(before, f) != at_path(after, f));
+    Some([said, rest].into_iter().filter(changed).flatten().collect())
+}
+
 fn at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
     path.split('.').try_fold(value, |v, key| v.get(key))
 }
@@ -1431,8 +1464,8 @@ fn contact_put_back(now: &Value, before: &Value) -> Value {
     row
 }
 
-/// What a change touched of a row, to compare.
-fn touched(kind: RowKind, row: &Value) -> Value {
+/// What a change touched of a row, to compare. (`fields`: [`undo_fields`].)
+fn touched(kind: RowKind, fields: Option<&[&str]>, row: &Value) -> Value {
     if kind == RowKind::Contact {
         let mut row = row.clone();
         if let Some(map) = row.as_object_mut() {
@@ -1443,7 +1476,7 @@ fn touched(kind: RowKind, row: &Value) -> Value {
         }
         return row;
     }
-    match policy_fields(kind) {
+    match fields {
         Some(fields) => Value::Array(fields.iter().map(|f| at_path(row, f).cloned().unwrap_or(Value::Null)).collect()),
         None => {
             let mut row = row.clone();
@@ -1456,15 +1489,15 @@ fn touched(kind: RowKind, row: &Value) -> Value {
     }
 }
 
-/// `before`'s policy fields laid onto the row as it is now.
-fn merged(kind: RowKind, now: Option<Value>, before: &Value) -> Value {
+/// `before`'s `fields` ([`undo_fields`]) laid onto the row as it is now.
+fn merged(kind: RowKind, fields: Option<&[&str]>, now: Option<Value>, before: &Value) -> Value {
     if kind == RowKind::Contact {
         return match now {
             Some(now) => contact_put_back(&now, before),
             None => before.clone(),
         };
     }
-    let (Some(fields), Some(mut now)) = (policy_fields(kind), now) else { return before.clone() };
+    let (Some(fields), Some(mut now)) = (fields, now) else { return before.clone() };
     for field in fields {
         let keys: Vec<&str> = field.split('.').collect();
         let Some((last, parents)) = keys.split_last() else { continue };
@@ -1483,13 +1516,37 @@ fn merged(kind: RowKind, now: Option<Value>, before: &Value) -> Value {
     now
 }
 
+/// Not them put back takes with it a match offered while it was lifted: as
+/// `hold_for`, one it was said of is offered only where it was said of an SMS
+/// alone, they have written by more since, and its handle is theirs as the
+/// gate finds it. Called once every row is back, the pre-approval's too.
+fn withdraw_stale_match(ctx: &mut Ctx, request: &str) -> R<()> {
+    let Some(mut request) = ctx.get::<AssistantRequest>(request)?.filter(|r| r.state == RequestState::Waiting) else { return Ok(()) };
+    let Some(maybe) = request.maybe.clone().filter(|id| request.not_them.contains(id)) else { return Ok(()) };
+    let since = request.held.iter().any(|m| m.transport != Some(Transport::Basic));
+    if since && !request.not_them_proven.contains(&maybe) {
+        let pre = ctx.get::<Preapproval>(maybe.as_str())?.filter(|p| p.live(ctx.now));
+        if let (Some(pre), Some(line)) = (pre, ctx.get::<Channel>(&request.line)?) {
+            let only = only_kind(super::channel::plugin_of(ctx, &line)?.as_ref());
+            let by_handle = pre.handle.as_ref().is_some_and(|h| same_handle(&of_only_kind(h, only.as_deref()), &request.from));
+            if by_handle || by_username(&[pre], request.from_handle.as_deref(), || blocked_request(ctx, &line.name, &request.from))?.is_some() {
+                return Ok(());
+            }
+        }
+    }
+    request.maybe = None;
+    ctx.put(&mut request)?;
+    Ok(())
+}
+
 /// Puts a row back as it was, or removes one a change made.
-fn put_back(ctx: &mut Ctx, row: &RowRef, before: &Option<Value>) -> R<()> {
-    let Some(before) = before else {
+fn put_back(ctx: &mut Ctx, undo: &UndoRow) -> R<()> {
+    let row = &undo.row;
+    let Some(before) = &undo.before else {
         ctx.remove(row.kind, &row.id)?;
         return Ok(());
     };
-    let before = merged(row.kind, row_json(ctx.conn, row)?, before);
+    let before = merged(row.kind, undo_fields(undo).as_deref(), row_json(ctx.conn, row)?, before);
     let any = AnyRow::from_json(row.kind, &before.to_string())?;
     macro_rules! back {
         ($($kind:ident),*) => {
@@ -1584,10 +1641,13 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
     // Each row must be as the change left it: a later change is undone
     // first, or not at all.
     for row in &undo.rows {
+        let kind = row.row.kind;
+        let fields = undo_fields(row);
+        let fields = fields.as_deref();
         let moved = match &row.after {
             Some(after) => match row_json(ctx.conn, &row.row)? {
-                Some(now) if row.row.kind == RowKind::Contact => touched(row.row.kind, &now) != touched(row.row.kind, &with_mended_kinds(ctx, after, &now)?),
-                Some(now) => touched(row.row.kind, &now) != touched(row.row.kind, after),
+                Some(now) if kind == RowKind::Contact => touched(kind, fields, &now) != touched(kind, fields, &with_mended_kinds(ctx, after, &now)?),
+                Some(now) => touched(kind, fields, &now) != touched(kind, fields, after),
                 None => true,
             },
             // Removed by the change: still removed, at the change's own
@@ -1620,7 +1680,10 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
     // target (an upsert by id, or a retarget, already makes a second), so
     // none is checked here; handles are (`still_one_per_handle`).
     for row in &undo.rows {
-        put_back(ctx, &row.row, &row.before)?;
+        put_back(ctx, row)?;
+    }
+    for row in undo.rows.iter().filter(|r| r.row.kind == RowKind::AssistantRequest) {
+        withdraw_stale_match(ctx, &row.row.id)?;
     }
     still_one_per_handle(ctx, &again)?;
     // Contact threads follow their contact's tier and place, and a contact
@@ -2335,11 +2398,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
     // have. Where they have several, a name someone picks could be another's
     // id, so they are held, with it offered for the owner to confirm (`hold`).
     let only = only_kind(super::channel::plugin_of(ctx, line)?.as_ref());
-    let given = |h: &ChannelAddress| match &only {
-        Some(kind) if h.kind == "handle" => ChannelAddress { kind: kind.clone(), address: h.address.clone() },
-        _ => h.clone(),
-    };
-    let mut found = preapprovals.iter().find(|p| p.handle.as_ref().is_some_and(|h| same_handle(&given(h), &a.from))).cloned();
+    let mut found = preapprovals.iter().find(|p| p.handle.as_ref().is_some_and(|h| same_handle(&of_only_kind(h, only.as_deref()), &a.from))).cloned();
     if found.is_none() {
         found = by_username(&preapprovals, a.from_handle.as_deref(), || blocked_request(ctx, &line.name, &a.from))?.cloned();
     }
@@ -2355,7 +2414,7 @@ pub(crate) fn gate(ctx: &mut Ctx, line: &mut Channel, from_member: bool, a: &Cha
         let unproven = a.transport == Some(Transport::Basic) && (pre.tier != Tier::ReadOnly || said_no.iter().any(|(id, _)| id == &pre.id));
         // So is anyone whose place is gone: let in, nothing would answer
         // them. The owner chooses another first (`approve`).
-        if unproven || target_gone(ctx, &pre.runs_at)? {
+        if unproven || target_gone(ctx.conn, &pre.runs_at)? {
             return hold_for(ctx, line, a, true, Some(&pre.id));
         }
         let contact = from_preapproval(ctx, pre, line, &a.from, a.from_name.clone())?;
@@ -2394,6 +2453,15 @@ fn only_kind(plugin: Option<&Plugin>) -> Option<String> {
     let mut kinds = plugin?.offers.addresses.iter().filter(|kind| *kind != "group_id");
     let only = kinds.next()?;
     kinds.next().is_none().then(|| only.clone())
+}
+
+/// A plain `handle` as the one kind the line's people have (`only_kind`),
+/// where they have only one; any other as it is.
+fn of_only_kind(handle: &ChannelAddress, only: Option<&str>) -> ChannelAddress {
+    match only {
+        Some(kind) if handle.kind == "handle" => ChannelAddress { kind: kind.to_owned(), address: handle.address.clone() },
+        _ => handle.clone(),
+    }
 }
 
 /// Whether a request is a 1:1 the owner blocked from this address, whatever
@@ -2821,9 +2889,8 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
         if !pre.live(ctx.now) {
             return conflict("that pre-approval has expired or was revoked");
         }
-        // Given a handle since it was suggested by its name: it is for
-        // whoever has that one, never for someone who only shares the name.
-        if pre.handle.as_ref().is_some_and(|h| !written_as_theirs(h, &request.from) && !same_handle(h, &request.from) && !same_username(h, request.from_handle.as_deref())) {
+        // Given a handle since it was suggested by its name.
+        if for_another(&pre, &request) {
             return conflict(format!("{} is pre-approved by another handle: this sender is not shown to be them", preapproval_name(&pre)));
         }
         changed.push(snap(&pre));
@@ -2852,7 +2919,7 @@ pub(crate) fn approve(ctx: &mut Ctx, a: &ContactApprove) -> R<Output> {
             Some(_) if a.preapproval.is_some() && a.runs_at.is_some() => chosen_or_default(ctx, &a.runs_at),
             // Never into a place that is gone, where nothing would answer
             // them, nor moved to another by itself.
-            Some((runs_at, whose)) if target_gone(ctx, runs_at)? => conflict(format!("where {whose} was to run is no longer available: choose another place for that pre-approval first")),
+            Some((runs_at, whose)) if target_gone(ctx.conn, runs_at)? => conflict(format!("where {whose} was to run is no longer available: choose another place for that pre-approval first")),
             Some((runs_at, _)) => Ok(runs_at.clone()),
             None => chosen_or_default(ctx, &a.runs_at),
         }
@@ -3520,12 +3587,18 @@ pub(crate) fn revealed(ctx: &mut Ctx, a: &RequestRevealed) -> R<Output> {
 /// The owner says a waiting sender is not the one a suggested
 /// pre-approval names: the match goes, and that pre-approval never lets
 /// them in by itself. Said of an SMS alone, that holds for the SMS alone:
-/// whoever writes from the handle itself may still be them (`gate`).
+/// whoever writes from the handle itself may still be them (`gate`). Given
+/// another handle, that pre-approval is not held to it (`update_preapproval`).
 pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output> {
     ctx.member("assistant.request.dismiss_match")?;
     let mut request: AssistantRequest = ctx.need(a.request.as_str())?;
     if request.state != RequestState::Waiting {
         return conflict("that sender isn't waiting any more");
+    }
+    // Said of the one shown, never of another found since, nor of one that
+    // is suggested no more; said of it already, it stands.
+    if a.preapproval.as_ref().is_some_and(|shown| request.maybe.as_ref() != Some(shown) && !(request.maybe.is_none() && request.not_them.contains(shown))) {
+        return conflict("who this may be has changed: look again");
     }
     let Some(pre) = request.maybe.clone() else {
         return Ok(Output::Skipped { reason: "no pre-approval is suggested for them".into() });
@@ -3790,6 +3863,7 @@ pub(crate) fn update_preapproval(ctx: &mut Ctx, a: &PreapprovalUpdate) -> R<Outp
         return conflict("that pre-approval was used or revoked");
     }
     let mut changed = vec![snap(&row)];
+    let mut lifted = false;
     let (had, was_live) = (row.handle.clone(), row.live(ctx.now));
     let line = line_named(ctx, &row.line)?;
     reaches_others(ctx, &line, "this pre-approval is never used there: revoke it instead")?;
@@ -3861,11 +3935,15 @@ pub(crate) fn update_preapproval(ctx: &mut Ctx, a: &PreapprovalUpdate) -> R<Outp
                 request.not_them.retain(|id| id != &row.id);
                 request.not_them_proven.retain(|id| id != &row.id);
                 ctx.put(&mut request)?;
+                lifted = true;
             }
         }
     }
     ctx.put(&mut row)?;
-    let summary = format!("Changed the pre-approval for {}", preapproval_name(&row));
+    let mut summary = format!("Changed the pre-approval for {}", preapproval_name(&row));
+    if lifted {
+        summary.push_str(", which lifts Not them");
+    }
     let audit_id = audit(ctx, summary, AuditSubject { kind: "preapproval".into(), id: row.id.to_string(), name: preapproval_name(&row) }, "assistant.contact.update_preapproval", changed)?;
     ctx.emit(EventKind::AssistantPreapprovalChanged, ctx::row_ref(&row), json!({ "preapproval": row.id }));
     Ok(Output::Audited { audit_id, row: None })

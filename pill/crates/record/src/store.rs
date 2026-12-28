@@ -3177,6 +3177,18 @@ impl SqliteStore {
         crate::reduce::assistant::targets_in(conn).map_err(Stop::into_rejected)
     }
 
+    /// Of these requests, the waiting ones whose pre-approval runs at a place
+    /// that is gone: held until the owner chooses another.
+    pub fn assistant_places_gone(&self, requests: &[AssistantRequest], now: Millis) -> Result<Vec<RequestId>, StoreError> {
+        let mut out = Vec::new();
+        for request in requests.iter().filter(|r| r.state == RequestState::Waiting) {
+            if reduce::assistant::match_place_gone(&self.conn, request, now)? {
+                out.push(request.id.clone());
+            }
+        }
+        Ok(out)
+    }
+
     /// A thread's work history as Memory gives it to `actor`.
     pub fn work_history(
         &self,

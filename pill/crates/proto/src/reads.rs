@@ -2778,12 +2778,12 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.lines.list",
-            description: "List the assistant's lines: each one's kind, whether it is paused, its traffic in and out, its debounce, its own unknown-sender policy, the handle kind it takes, and the owner's handles on it. The owner, or his own assistant thread.",
+            description: "List the assistant's lines: each one's kind, whether it is paused, its traffic in and out, its debounce, its own unknown-sender policy, the handle kind it takes, and the owner's handles on it. The owner or their assistant.",
             args: schema_of::<ReadAll>(),
         },
         ReadSpec {
             name: "assistant.policy.get",
-            description: "Read the default for unknown senders (hold them and text the owner a notice, hold in Requests, or ignore), the owner's chosen line, quiet hours, bundling and the daily digest, with each line's override. The owner, or his own assistant thread.",
+            description: "Read the default for unknown senders (hold them and text the owner a notice, hold in Requests, or ignore), the owner's chosen line, quiet hours, bundling and the daily digest, with each line's override. The owner or their assistant.",
             args: schema_of::<ReadAll>(),
         },
         ReadSpec {
@@ -2793,17 +2793,17 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.contact.get",
-            description: "Read one contact: tier, capabilities, where it runs, linked agent, lines and handles, a group's `members` (each by the name it is told apart by), their routines, and their recent changes. The owner, or his own assistant thread.",
+            description: "Read one contact: tier, capabilities, where it runs, linked agent, lines and handles, a group's `members` (each by the name it is told apart by), their routines, and their recent changes. The owner or their assistant.",
             args: schema_of::<crate::assistant::ContactGetArgs>(),
         },
         ReadSpec {
             name: "assistant.contact.thread",
-            description: "Read the message threads with an approved contact (`messages` or `agent`), newest last. Threads come newest first with `current` (where it goes on, one per line; none once all are settled or where that one is sealed), `origin` (`member`, `channel`, or `thread` for a helper; never `routine`), `more`, and `oldest_seq` (page back via `before`). The owner, or his own assistant thread.\n\nRead the full message thread with an approved contact, newest last: `messages` (with the person) or `agent` (with their linked agent). Each of their threads comes newest first (for the owner, his own assistant thread among them) with its title, state, whether it runs, `current` (the one the conversation goes on in, one per line; none once all are settled, or where that one is sealed from the caller), its line, `origin` (`member`, `channel`, or `thread` for a helper; a routine's runs are never listed), the `project` a rule routed it into and when it last moved; then its pieces, `more` when older ones are left, `oldest_seq` (the oldest piece read) and, in `messages`, what it sent on a channel. Page back with `before`, each thread's id to its `oldest_seq`: only the threads named are read, and one thread's numbers never stand for another's. `before_seq` reads every thread below one number. A thread sealed from the caller is left out. The owner, or his own assistant thread.",
+            description: "Read the message threads with an approved contact (`messages` or `agent`), newest last. Threads come newest first with `current` (where it goes on, one per line; none once all are settled or where that one is sealed), `origin` (`member`, `channel`, or `thread` for a helper; never `routine`), `more`, and `oldest_seq` (page back via `before`). The owner or their assistant.\n\nRead the full message thread with an approved contact, newest last: `messages` (with the person) or `agent` (with their linked agent). Each of their threads comes newest first (for the owner, his own assistant thread among them) with its title, state, whether it runs, `current` (the one the conversation goes on in, one per line; none once all are settled, or where that one is sealed from the caller), its line, `origin` (`member`, `channel`, or `thread` for a helper; a routine's runs are never listed), the `project` a rule routed it into and when it last moved; then its pieces, `more` when older ones are left, `oldest_seq` (the oldest piece read) and, in `messages`, what it sent on a channel. Page back with `before`, each thread's id to its `oldest_seq`: only the threads named are read, and one thread's numbers never stand for another's. `before_seq` reads every thread below one number. A thread sealed from the caller is left out. The owner or their assistant.",
             args: schema_of::<crate::assistant::ContactThreadArgs>(),
         },
         ReadSpec {
             name: "assistant.requests.list",
-            description: "List requests from unknown senders and groups: who, which line, their held messages, attachments named but never fetched (each says whether it was revealed), and a pre-approval they may match. A thread is given what they wrote only with `include_text`: ask for it only when the owner wants to know what they said. The owner, or his own assistant thread.",
+            description: "List requests from unknown senders and groups: who, which line, their held messages, attachments named but never fetched (each says whether it was revealed), and a pre-approval they may match (and if its place is gone). A thread is given what they wrote only with `include_text`: ask for it only when the owner wants to know what they said. The owner or their assistant.",
             args: schema_of::<crate::assistant::RequestsListArgs>(),
         },
         ReadSpec {
@@ -2813,7 +2813,7 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.routines.list",
-            description: "List Assistant routines, each with its one owner (You or a contact), line, schedule, whether it is on and its last run. The owner, or his own assistant thread.",
+            description: "List Assistant routines, each with its one owner (You or a contact), line, schedule, whether it is on and its last run. The owner or their assistant.",
             args: schema_of::<crate::assistant::RoutinesListArgs>(),
         },
         ReadSpec {
@@ -2823,22 +2823,22 @@ pub fn reads() -> Vec<ReadSpec> {
         },
         ReadSpec {
             name: "assistant.a2a.list",
-            description: "List agent-to-agent messages to and from the owner's assistant, newest first, with what it made of each (new, handled, replied, escalated). The owner's assistant thread, or the owner.",
+            description: "List agent-to-agent messages to and from the owner's assistant, newest first, with what it made of each (new, handled, replied, escalated). The owner or their assistant.",
             args: schema_of::<crate::assistant::A2aListArgs>(),
         },
         ReadSpec {
             name: "assistant.subscriptions.list",
-            description: "List what the owner's assistant watches: tasks, projects, threads, discussions, jobs and the Inbox, with what to watch for. The owner's assistant thread, or the owner.",
+            description: "List what the owner's assistant watches: tasks, projects, threads, discussions, jobs and the Inbox, with what to watch for. The owner or their assistant.",
             args: schema_of::<ReadAll>(),
         },
         ReadSpec {
             name: "assistant.audit.list",
-            description: "List changes to the assistant's people, lines and rules, newest first, in plain words, each with whether it can be undone (`assistant_audit_undo`). The owner, or his own assistant thread.",
+            description: "List changes to the assistant's people, lines and rules, newest first, in plain words, each with whether it can be undone (`assistant_audit_undo`). The owner or their assistant.",
             args: schema_of::<crate::assistant::AuditListArgs>(),
         },
         ReadSpec {
             name: "assistant.note.list",
-            description: "List the shared assistant notes you may read, newest first (active ones unless `status` says otherwise): by `scope`, `contact_id` and `limit`. Each says who wrote it and from which line. The owner, or his own assistant thread.",
+            description: "List the shared assistant notes you may read, newest first (active ones unless `status` says otherwise): by `scope`, `contact_id` and `limit`. Each says who wrote it and from which line. The owner or their assistant.",
             args: schema_of::<crate::assistant::AssistantNoteListArgs>(),
         },
         ReadSpec {
