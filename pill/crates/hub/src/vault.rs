@@ -1765,11 +1765,22 @@ impl WayIn {
         if crate::way_in::hub_keeps_name(&self.keys, &name) || self.hub_keeps(&name) {
             return Err(Rejected::invalid(format!("`{name}` is a secret the hub keeps for itself: it goes with what it was kept for")));
         }
-        // A synced item (VS-1): owed to its two-way source as a delete,
-        // refused on a pull-only one.
-        if let Some(done) = self.vault_synced_delete_on_heap(name.clone()).await {
-            return done.map(|output| self.vault_done(output));
-        }
+        let _names = loop {
+            // A synced item (VS-1): owed to its two-way source as a delete,
+            // refused on a pull-only one.
+            if let Some(done) = self.vault_synced_delete_on_heap(name.clone()).await {
+                return done.map(|output| self.vault_done(output));
+            }
+            // One a source let go of, under a name a pull may take again:
+            // held until its policy is gone too, so a new item is never kept
+            // with what was granted of this one.
+            let Some(provider) = v::VaultProvider::of_name(&name) else { break Vec::new() };
+            let names = crate::vault_sync::names_held([provider].into()).await;
+            if !self.is_a_sources_item(&name).await? {
+                break names;
+            }
+            // Taken by a pull as this waited: a synced item after all.
+        };
         let gone = {
             let _writing = self.vault_writing().await?;
             self.keys.drop_secret(&name).map_err(|error| Rejected::Failed { error })?
