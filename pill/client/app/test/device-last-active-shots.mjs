@@ -122,11 +122,13 @@ for (const frame of only) {
       const ends = await app.run(`[...document.querySelectorAll('[data-device]')].map((li) => { const e = li.querySelector('.u-set-v'); const v = document.createRange(); v.selectNodeContents(e.querySelector('[aria-hidden]') ?? e); return Math.round(v.getBoundingClientRect().right * 10) / 10; })`);
       assert.ok(Math.max(...ends) - Math.min(...ends) <= 0.5, `${frame} ${theme}: the values end at ${J(ends)}`);
 
-      for (const [n, key, text, second] of [[2, "mins", exactly("mins"), FULL], [3, "iphone", NOW, null], [4, "never", NEVER, null], [5, "self", NOW, null], [11, "weeks", exactly("weeks"), FULL]]) {
+      for (const [n, key, text, second] of [[2, "mins", exactly("mins"), FULL], [3, "iphone", NOW, null], [4, "never", NEVER, null], [5, "self", NOW, null], [11, "weeks", () => new RegExp(`^${dateOf(others.weeks.at).replace(/ \d{4}$/, "")} \\d{4}, \\d\\d:\\d\\d$`), null]]) {
         await go(`devices/${key === "self" ? self : others[key].id}`, `!!${value}`);
-        const row = await app.run(`(() => { const r = ${value}; return { text: r.querySelector('.u-set-v').textContent, second: r.querySelector('.u-row-s')?.textContent ?? null, title: r.querySelector('.u-set-v').title }; })()`);
+        const row = await app.run(`(() => { const r = ${value}; return { text: r.querySelector('.u-set-v').textContent, second: r.querySelector('.u-row-s')?.textContent ?? null, title: r.querySelector('.u-set-v').title, over: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, ...[r, r.querySelector('.u-row-n'), r.querySelector('.u-set-v')].map((e) => e.scrollWidth - e.clientWidth)) }; })()`);
         assert.match(row.text, text(), `${frame} ${theme} ${key}: ${J(row)}`);
-        second ? (assert.match(row.second, second), assert.equal(row.title, row.second)) : assert.equal(row.second, null, J(row));
+        // From a week on the moment in full is the value itself: no second line and no tooltip say the day again.
+        second ? (assert.match(row.second, second), assert.equal(row.title, row.second)) : assert.deepEqual([row.second, row.title], [null, ""], J(row));
+        assert.ok(row.over <= 0, `${frame} ${theme} ${key}: the row fits: ${J(row)}`);
         await app.shot(`${out}/${frame}-${theme}-${n}-device-${key}.png`);
       }
 
@@ -206,6 +208,9 @@ for (const frame of only) {
       const columns = Object.keys(theirs);
       db.prepare(`INSERT INTO r_member (${columns.map((c) => `"${c}"`).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`).run(...Object.values(theirs));
       db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`).run(J({ ...row, member }), others.weeks.id);
+      // The Mac mini runs what the first MacBook Air does: given its name too (below), nothing but time tells them apart.
+      const mini = JSON.parse(db.prepare(`SELECT body FROM ${table} WHERE id = ?`).get(others.days.id).body);
+      db.prepare(`UPDATE ${table} SET body = ? WHERE id = ?`).run(J({ ...mini, os: others.mins.os, client: others.mins.client }), others.days.id);
       db.close();
       await app.restartHub();
       cmd(app.hub, "member.rename", { member, name: "Robin Example Smith" });
@@ -226,6 +231,24 @@ for (const frame of only) {
         await app.shot(`${out}/${frame}-${theme}-8-pair.png`);
         joined.close();
       }
+      // Two that would be called the same: when each was last active is in its More's name as soon as it is, and an open
+      // menu stands as the clock moves on.
+      await go("devices", LIST_ANY);
+      const moreOf = (key) => `document.querySelector('[data-device="${others[key].id}"] [aria-label^="More for"]')`;
+      const LONG = "More for Studio MacBook Pro 16-inch by the window";
+      assert.equal(await app.run(`${moreOf("mins")}.getAttribute('aria-label')`), `${LONG} (macOS 26, Safari)`, "no other of its name");
+      cmd(app.hub, "device.rename", { device: others.days.id, name: "Studio MacBook Pro 16-inch by the window" });
+      await app.until(`${moreOf("days")}?.getAttribute('aria-label') === ${J(`${LONG} (macOS 26, Safari, last active 3 d ago)`)}`, 10_000);
+      assert.match(await app.run(`${moreOf("mins")}.getAttribute('aria-label')`), new RegExp(`^${LONG} \\(macOS 26, Safari, last active ${gone.mins()}\\)$`));
+      await app.run(`(${moreOf("days")}.click(), true)`);
+      const item = "[...document.querySelectorAll('[role=menuitem]')].find((i) => i.textContent.trim() === 'Sign out')";
+      await app.until(`!!${item}`, 10_000);
+      await app.run(`(window.__item = ${item}, true)`);
+      await wait(2_500);
+      assert.equal(await app.run(`window.__item.isConnected && window.__item === ${item}`), true, "the open menu is the same one two seconds on");
+      await app.shot(`${out}/${frame}-light-13-more-same-name.png`);
+      await app.send("Input.dispatchKeyEvent", { type: "keyDown", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
+      await app.send("Input.dispatchKeyEvent", { type: "keyUp", key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
     }
     // The hub replaced by one that does not say it keeps this (an older one, say) while this page holds the other
     // device as connected: nothing is said of any but this one, as before.

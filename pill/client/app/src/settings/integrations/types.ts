@@ -649,7 +649,7 @@ export type StatusWord = (typeof STATUS_WORD)[keyof typeof STATUS_WORD];
 export const RETIRED_WORD = "Retired";
 export const UNLISTED_WORD = "Unlisted";
 
-/** A labelled fact a page draws as a row of its own: "Last seen", "12 minutes ago". */
+/** A labelled fact a page draws as a row of its own: "Last seen", "12 min ago". */
 export interface Fact {
   name: string;
   value: string;

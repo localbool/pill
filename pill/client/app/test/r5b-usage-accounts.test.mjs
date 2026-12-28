@@ -384,6 +384,7 @@ test("a catalog lists models on first with where they came from and what they ca
   assert.equal(A.sourceWords({ source: "discovered" }, "", true), "Listed by provider");
   assert.equal(A.sourceWords({ source: "custom" }, "Claude", false), "Custom");
   assert.deepEqual(A.discoveryWords(cat.discovery, 1000 + 2 * 60_000), { words: "2 models found 2 min ago", bad: false });
+  assert.deepEqual(A.discoveryWords({ at: 0, ok: true, found: 1 }, 1000), { words: "1 model found", bad: false }, "a time not known is left out");
   assert.equal(A.discoveryWords({ at: 0, ok: false, cause: "it is not signed in yet", found: 0 }, 0).words, "It is not signed in yet");
   const old = A.catalogOf({ kind: "key", models: { "Lab Model 7": "lab-7" } });
   assert.deepEqual(old.models.map((m) => [m.name, m.id, m.source, m.enabled]), [["Lab Model 7", "lab-7", "custom", true]]);
@@ -451,6 +452,21 @@ test("the naming model's auto words: the mapped small model at low, or Default m
   assert.equal(A.autoWords({ set: "auto", is_auto: true, auto: { model: "claude-sonnet-5-5", effort: "low" } }, "claude-sonnet-5-5"), "Auto (Default model, low)");
   assert.equal(A.autoWords(null, null), "Auto");
   assert.ok(A.isAuto("auto") && A.isAuto("") && A.isAuto(null) && A.isAuto({ model: "Auto" }) && !A.isAuto("claude-haiku-5-5"));
+});
+
+test("how long ago a look or a test was: the kit's words inside a line, and the date from a week on", () => {
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  const [MIN, H, D] = [60_000, 3_600_000, 86_400_000];
+  for (const [gone, text] of [[-5_000, "just now"], [0, "just now"], [MIN - 1, "just now"], [MIN, "1 min ago"], [59 * MIN, "59 min ago"], [H, "1 h ago"], [D - 1, "23 h ago"], [3 * D, "3 d ago"], [7 * D - 1, "6 d ago"], [7 * D, "20 Dec"], [14 * D, "13 Dec"], [361 * D, "31 Dec 2025"]]) {
+    assert.equal(A.agoWords(now - gone, now), text, String(gone));
+    assert.equal(A.discoveryWords({ at: now - gone, ok: true, found: 2 }, now).words, `2 models found ${text}`);
+    assert.equal(A.testedWords({ at: now - gone, ok: true }, now).words, `Works, checked ${text}`);
+  }
+  for (const at of [0, -1, Number.NaN, undefined]) {
+    assert.equal(A.agoWords(at, now), "", String(at));
+    assert.equal(A.discoveryWords({ at, ok: true, found: 2 }, now).words, "2 models found", String(at));
+    assert.equal(A.testedWords({ at, ok: true }, now).words, "Works", String(at));
+  }
 });
 
 test("no mid-dot, em dash or en dash in the new words", () => {

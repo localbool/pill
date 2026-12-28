@@ -19,6 +19,7 @@ import { asked, read, send, status, useRows, useRowsLoaded } from "../sync";
 import { Ic, str } from "../ui";
 import { Why, uid, useAct } from "./Form";
 import { Cmd, clock, plural, useSecond } from "./Overlay";
+import { saysDate } from "./since";
 import { makerOf } from "./pairing";
 import { hubWords } from "./AttachPlugin";
 import { DeviceConnections, connectionWord } from "./DeviceConnections";
@@ -916,9 +917,19 @@ function HubSection(props: { go: SettingsGo; c: ReturnType<typeof connectionOf> 
   );
 }
 
-/** When a device was last active, as a row's value: a dash for one the hub has not seen since it began to keep it. */
-function LastActive(props: { d: Row; here: boolean; now: number }): JSX.Element {
-  const a = () => deviceActivityOf(props.d, props.here, props.now, activityKept());
+/**
+ * "Last active" on a device's own page: how long ago with the moment in full under it (`second`: a finger has no
+ * tooltip to read it from), until that is said as a date; then the moment in full alone, never the day twice.
+ */
+export function devicePageLastActive(d: Row, here: boolean, now: number, kept: boolean): { active: boolean; text: string; title?: string; second?: string } {
+  const { active, text, title } = deviceActivityOf(d, here, now, kept);
+  if (active || !title) return { active, text };
+  return saysDate(text) ? { active, text: title } : { active, text, title, second: title };
+}
+
+/** When a device was last active, as a row's value (`page`: its own page's): a dash for one the hub has not seen since it began to keep it. */
+function LastActive(props: { d: Row; here: boolean; now: number; page?: boolean }): JSX.Element {
+  const a = () => (props.page ? devicePageLastActive : deviceActivityOf)(props.d, props.here, props.now, activityKept());
   return (
     <span class={a().active ? "u-set-v is-live" : "u-set-v num"} title={a().title || undefined}>
       <Show when={!a().text && activityKept()} fallback={a().text}>
@@ -954,10 +965,20 @@ export function signOutWhich(d: Row, now: number, kept: boolean): string {
   return kept ? deviceLineOf(d, false, now, kept) : runsOf(d);
 }
 
-/** What a device's More is called: its name and what it runs, so two of one name are told apart by ear too. */
-export function deviceMoreLabel(d: Row): string {
-  const runs = runsOf(d);
-  return `More for ${str(d.name).trim() || "device"}${runs ? ` (${runs})` : ""}`;
+/**
+ * What a device's More is called: its name and what it runs, so two of one name are told apart by ear too. Only where
+ * another of `peers` (the devices with a More) would be called the same is when it was last active said as well, so a
+ * name that is its own never changes as time passes. `kept`: see `deviceState.ts`.
+ */
+export function deviceMoreLabel(d: Row, peers?: readonly Row[], now = Date.now(), kept = false): string {
+  const called = (x: Row, ...more: string[]) => {
+    const told = [runsOf(x), ...more].filter(Boolean).join(", ");
+    return `More for ${str(x.name).trim() || "device"}${told ? ` (${told})` : ""}`;
+  };
+  const own = called(d);
+  if (!kept || !peers?.some((p) => p !== d && str(p.id) !== str(d.id) && called(p) === own)) return own;
+  const a = deviceActivityOf(d, false, now, kept);
+  return called(d, a.active ? "active now" : a.text && `last active ${a.text === "Just now" ? "just now" : a.text}`);
 }
 
 /** Signing out one of the member's other devices, asked first: which one it is on a line of its own, then what it takes to undo. */
@@ -1021,9 +1042,17 @@ function DevicesPage(props: { go: SettingsGo }): JSX.Element {
   const [asking, setAsking] = createSignal<Row | null>(null);
   // As it stands now, not as it stood when More was pressed: it may come or go while the confirm is open.
   const asked = () => d.shown().find((x) => x.id === asking()?.id) ?? asking();
+  const signsOut = (x: Row) => d.mine(x) && x.id !== d.self();
   const moreOf = (x: Row): LMoreProps | undefined =>
-    phone() && d.mine(x) && x.id !== d.self()
-      ? { label: deviceMoreLabel(x), items: [{ value: "out", label: "Sign out", danger: true }], onSelect: () => (out.setWhy(""), setAsking(x)) }
+    phone() && signsOut(x)
+      ? {
+          // Read where it is drawn: the clock moves the name alone, never the menu under a finger.
+          get label() {
+            return deviceMoreLabel(x, d.shown().filter(signsOut), now(), activityKept());
+          },
+          items: [{ value: "out", label: "Sign out", danger: true }],
+          onSelect: () => (out.setWhy(""), setAsking(x)),
+        }
       : undefined;
   const signOut = () => {
     const x = asking();
@@ -1067,11 +1096,7 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
   const here = () => props.id === d.self();
   const own = () => !!x() && d.mine(x()!);
   const who = () => (x() && !own() ? d.person(str(x()!.member)) : null);
-  // The moment in full under the row's name while it is not active: a finger has no tooltip to read it from.
-  const lastAt = () => {
-    const a = x() ? deviceActivityOf(x()!, here(), now(), activityKept()) : null;
-    return a && !a.active && a.title ? a.title : undefined;
-  };
+  const lastAt = () => (x() ? devicePageLastActive(x()!, here(), now(), activityKept()).second : undefined);
   const rename = useAct("Not renamed");
   const out = useAct("Not revoked");
   const [naming, setNaming] = createSignal(false);
@@ -1131,7 +1156,7 @@ function DevicePage(props: { id: string; go: SettingsGo }): JSX.Element {
             </Show>
             <Show when={activityKept()}>
               <li>
-                <LRow name="Last active" second={lastAt()} trail={<LastActive d={x()!} here={here()} now={now()} />} />
+                <LRow name="Last active" second={lastAt()} trail={<LastActive page d={x()!} here={here()} now={now()} />} />
               </li>
             </Show>
           </ul>

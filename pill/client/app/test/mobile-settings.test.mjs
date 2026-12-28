@@ -281,7 +281,8 @@ test("a row's actions on the phone are behind a quiet More; the desktop keeps it
   assert.doesNotMatch(acts, /class="btn/);
   assert.equal((acts.match(/class="u-btn( pri)?"/g) ?? []).length, 6);
   const dev = read("settings/Devices.tsx");
-  assert.match(dev, /phone\(\) && d\.mine\(x\) && x\.id !== d\.self\(\)/, "only this member's other devices");
+  assert.match(dev, /const signsOut = \(x: Row\) => d\.mine\(x\) && x\.id !== d\.self\(\);/, "only this member's other devices");
+  assert.match(dev, /phone\(\) && signsOut\(x\)\s*\?/);
   assert.match(dev, /\{ value: "out", label: "Sign out", danger: true \}/);
   assert.match(dev, /<SignOutConfirm d=\{asked\(\)\} open=\{!!asking\(\)\}/, "through a confirm, as the device's page");
   const sbx = read("settings/Sandboxes.tsx");

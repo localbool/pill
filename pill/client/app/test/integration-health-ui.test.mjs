@@ -158,8 +158,13 @@ test("Last checked: the newest of a test and a passing check, or Not yet", () =>
   assert.equal(C.checkedAt({}), 0);
   assert.equal(C.checkedAt({ last_tested_at: 5, health_last_ok_at: 9 }), 9);
   assert.equal(C.checkedSays(0, now), "Not yet");
-  assert.equal(C.checkedSays(now - 4 * 60_000, now), "4 minutes ago");
-  assert.equal(D.lastCheckedOf("github-nothing-tested", conn({ last_tested_at: undefined }), [prof({ health_last_ok_at: now - 2 * 3_600_000 })], now), "2 hours ago");
+  assert.equal(C.checkedSays(now - 30_000, now), "Just now");
+  assert.equal(C.checkedSays(now - 4 * 60_000, now), "4 min ago");
+  assert.equal(C.checkedSays(now - 26 * 3_600_000, now), "1 d ago");
+  assert.equal(C.checkedSays(now - 7 * 86_400_000, now), "12 Dec", "from a week on, the date");
+  assert.equal(C.checkedSays(now - 365 * 86_400_000, now), "19 Dec 2025");
+  for (const at of [-1, Number.NaN, Infinity]) assert.equal(C.checkedSays(at, now), "Not yet", String(at));
+  assert.equal(D.lastCheckedOf("github-nothing-tested", conn({ last_tested_at: undefined }), [prof({ health_last_ok_at: now - 2 * 3_600_000 })], now), "2 h ago");
   assert.equal(D.lastCheckedOf("github-nothing-tested", conn({ last_tested_at: undefined }), [prof()], now), "Not yet");
 });
 

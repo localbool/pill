@@ -71,6 +71,13 @@ test("Places' words: the summary, a machine's one token, and a standing approval
   assert.deepEqual(rc.ruleUse(0, "2 h ago"), { runs: "Unused", ago: null }, "never used: no time");
   assert.deepEqual(rc.ruleUse(1), { runs: "1 run", ago: null });
   assert.deepEqual(rc.ruleUse(3, "2 h ago"), { runs: "3 runs", ago: "2 h ago" });
+  for (const said of ["Just now", "12 s ago", "14 min ago", "3 d ago"]) assert.equal(rc.ruleUse(3, said).ago, said, "how long ago stands as it is");
+  // A date beside the runs says it is the last of them, never the day all three ran; said so already, it stays.
+  assert.deepEqual(rc.ruleUse(3, "13 Dec"), { runs: "3 runs", ago: "last 13 Dec" });
+  assert.deepEqual(rc.ruleUse(3, "13 Dec 2025"), { runs: "3 runs", ago: "last 13 Dec 2025" });
+  assert.deepEqual(rc.ruleUse(3, "last 13 Dec"), { runs: "3 runs", ago: "last 13 Dec" });
+  assert.deepEqual(rc.ruleUse(3, ""), { runs: "3 runs", ago: null }, "a time not known");
+  assert.deepEqual(rc.ruleUse(0, "13 Dec"), { runs: "Unused", ago: null });
 
   // What Allow can still add: live projects without one, then threads outside a project.
   assert.deepEqual(rc.approvalOptions(projects, []).map((o) => o.name), ["Cobalt", "Harbor launch", "Outside projects"]);

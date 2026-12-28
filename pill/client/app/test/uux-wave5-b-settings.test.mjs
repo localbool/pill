@@ -317,7 +317,7 @@ test("behaviour: Back from a provider lands on Models; Pair a device counts only
 });
 
 /** `since` and the `ago` it hands over to from a minute on, as the app has them. */
-const [{ since }, { ago }] = await loadMany(["settings/since", "kit/say"]);
+const [{ since, saysDate }, { ago }] = await loadMany(["settings/since", "kit/say"]);
 
 /** `deviceState.ts`'s own words of when devices were last active, run as they are over the app's own `ago`. */
 const deviceSays = () => {
@@ -357,10 +357,20 @@ test("how long ago in Settings: the seconds of the first minute, then the words 
   for (const at of [undefined, null, 0, -1, Number.NaN, Infinity, "soon", String(now)]) assert.equal(since(at, now), "", String(at));
 });
 
-test("a device's More is called by its name and what it runs, so two of one name are told apart", () => {
-  const { runsOf } = deviceSays();
+test("a time said as a date is told from how long ago it was", () => {
+  for (const date of ["13 Dec", "1 Jan", "13 Dec 2025"]) assert.equal(saysDate(date), true, date);
+  for (const said of ["", "Just now", "0 s ago", "14 min ago", "3 h ago", "6 d ago"]) assert.equal(saysDate(said), false, said);
+});
+
+/** `Devices.tsx`'s own name for a device's More, run as it is. */
+const moreLabel = () => {
+  const { runsOf, deviceActivityOf } = deviceSays();
   const js = ts.transpileModule(tsx.Devices.match(/export function deviceMoreLabel[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
-  const label = new Function("runsOf", `${STR}\n${js}\nreturn deviceMoreLabel;`)(runsOf);
+  return new Function("runsOf", "deviceActivityOf", `${STR}\n${js}\nreturn deviceMoreLabel;`)(runsOf, deviceActivityOf);
+};
+
+test("a device's More is called by its name and what it runs, so two of one name are told apart", () => {
+  const label = moreLabel();
   const name = "MacBook Air";
   assert.equal(label({ name, os: "macOS 26", client: "Safari" }), "More for MacBook Air (macOS 26, Safari)");
   assert.equal(label({ name, os: "macOS 15", client: "Chrome" }), "More for MacBook Air (macOS 15, Chrome)");
@@ -371,7 +381,49 @@ test("a device's More is called by its name and what it runs, so two of one name
     assert.equal(label({ name: blank, os: "iOS 26", client: "pill.dev app" }), "More for device (iOS 26, pill.dev app)");
     assert.equal(label({ name: blank }), "More for device");
   }
-  assert.match(tsx.Devices, /\? \{ label: deviceMoreLabel\(x\), items: \[\{ value: "out", label: "Sign out", danger: true \}\]/);
+  assert.match(tsx.Devices, /get label\(\) \{\s*return deviceMoreLabel\(x, d\.shown\(\)\.filter\(signsOut\), now\(\), activityKept\(\)\);\s*\},\s*items: \[\{ value: "out", label: "Sign out", danger: true \}\]/);
+});
+
+test("two devices with a More that would be called the same: when each was last active is said too, and of no other", () => {
+  const label = moreLabel();
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  const air = { id: "a", name: "MacBook Air", os: "macOS 26", client: "Safari", last_seen: now - 14 * 60_000 };
+  const twin = { ...air, id: "b", last_seen: now - 14 * 86_400_000 };
+  const says = (d, peers, kept = true) => label(d, peers, now, kept);
+  assert.equal(says(air, [air, twin]), "More for MacBook Air (macOS 26, Safari, last active 14 min ago)");
+  assert.equal(says(twin, [air, twin]), "More for MacBook Air (macOS 26, Safari, last active 13 Dec)");
+  assert.equal(says({ ...air, connected: true }, [air, twin]), "More for MacBook Air (macOS 26, Safari, active now)");
+  assert.equal(says({ ...air, last_seen: now - 5_000 }, [air, twin]), "More for MacBook Air (macOS 26, Safari, last active just now)");
+  assert.equal(says({ ...air, last_seen: undefined }, [air, twin]), "More for MacBook Air (macOS 26, Safari)", "never seen: nothing is said of it");
+  // Nothing said of what they run; and a blank name, which is the same as another's.
+  assert.equal(says({ id: "c", name: "Phone", last_seen: twin.last_seen }, [{ id: "d", name: "Phone" }]), "More for Phone (last active 13 Dec)");
+  assert.equal(says({ id: "c", name: "Phone" }, [{ id: "d", name: "Phone" }]), "More for Phone");
+  assert.equal(says({ id: "c", name: " ", last_seen: twin.last_seen }, [{ id: "d" }]), "More for device (last active 13 Dec)");
+  // One of its own name, system or client is called as before, whenever it was active; so is one beside itself alone.
+  const own = "More for MacBook Air (macOS 26, Safari)";
+  for (const other of [{ ...twin, name: "MacBook Pro" }, { ...twin, os: "macOS 15" }, { ...twin, client: "Chrome" }]) assert.equal(says(air, [air, other]), own);
+  assert.equal(says(air, [air]), own);
+  assert.equal(says(air, [{ ...air }]), own, "its own row read again is no other device");
+  assert.equal(says(air, []), own);
+  assert.equal(label(air), own);
+  // A hub that does not keep it: what this screen still holds of it is not read.
+  assert.equal(says({ ...air, connected: true }, [air, twin], false), own);
+});
+
+test("a device's own page: how long ago over the moment in full, and from a week on that moment alone", () => {
+  const { deviceActivityOf } = deviceSays();
+  const js = ts.transpileModule(tsx.Devices.match(/export function devicePageLastActive[\s\S]*?\n\}/)[0].replace("export ", ""), { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const page = new Function("deviceActivityOf", "saysDate", `${js}\nreturn devicePageLastActive;`)(deviceActivityOf, saysDate);
+  const now = new Date(2026, 11, 27, 11, 34).getTime();
+  const [MIN, D] = [60_000, 86_400_000];
+  const gone = (ms) => page({ id: "a", last_seen: now - ms }, false, now, true);
+  for (const [ms, text, full] of [[5_000, "Just now", "27 Dec 2026, 11:33"], [14 * MIN, "14 min ago", "27 Dec 2026, 11:20"], [3 * 60 * MIN, "3 h ago", "27 Dec 2026, 08:34"], [7 * D - MIN, "6 d ago", "20 Dec 2026, 11:35"]])
+    assert.deepEqual(gone(ms), { active: false, text, title: full, second: full }, text);
+  for (const [ms, text] of [[7 * D, "20 Dec 2026, 11:34"], [14 * D, "13 Dec 2026, 11:34"], [361 * D, "31 Dec 2025, 11:34"]]) assert.deepEqual(gone(ms), { active: false, text }, "no second line and no tooltip that say the day again");
+  assert.deepEqual(page({ id: "a", last_seen: now }, true, now, true), { active: true, text: "Active now" });
+  assert.deepEqual(page({ id: "a", connected: true, last_seen: now - 14 * D }, false, now, true), { active: true, text: "Active now" });
+  assert.deepEqual(page({ id: "a" }, false, now, true), { active: false, text: "" }, "never seen: the row's dash");
+  assert.deepEqual(page({ id: "a", last_seen: now - 14 * D }, false, now, false), { active: false, text: "" }, "a hub that does not keep it");
 });
 
 test("signing out another device: the confirm says what it runs and when it was last active, so two of one name are told apart", () => {
@@ -434,7 +486,7 @@ test("when a device was last active: this one and any connected now, else how lo
   // Every list of devices says it by these, and a device's page has its row whatever is known.
   const D = tsx.Devices;
   assert.match(D, /sortDevices\(devices\(\)\.filter\(\(d\) => !d\.revoked\), self\(\), activityKept\(\)\)/);
-  assert.match(D, /<li>\s*<LRow name="Last active" second=\{lastAt\(\)\} trail=\{<LastActive d=\{x\(\)!\} here=\{here\(\)\} now=\{now\(\)\} \/>\} \/>\s*<\/li>/);
+  assert.match(D, /<li>\s*<LRow name="Last active" second=\{lastAt\(\)\} trail=\{<LastActive page d=\{x\(\)!\} here=\{here\(\)\} now=\{now\(\)\} \/>\} \/>\s*<\/li>/);
   // One never seen is a dash in the list as on its page, and said in words to a screen reader.
   assert.match(D, /<span aria-hidden="true">—<\/span>\s*<span class="sr">Not recorded<\/span>/);
 });

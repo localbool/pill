@@ -29,7 +29,7 @@ import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
 import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftAfter, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubIn, hubName, profileLevel, profileLocked } from "./catalog";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, hostedByHub, hubIn, hubName, profileLevel, profileLocked, seenFacts } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
 import { openIntegrations, openSetup } from "./launch";
@@ -168,7 +168,7 @@ export function machineFacts(e: Pick<Entry, "tier" | "auth"> & Partial<Pick<Entr
   const m = machines.find((x) => x.id === at);
   if (!m && !loaded) return [];
   const away = !!m && m.heard !== false && !m.connected;
-  return [{ name: "Machine", value: machineName(machines, at) }, ...(away && m.seen ? [{ name: "Last seen", value: cap(ago(m.seen, now)) }] : [])];
+  return [{ name: "Machine", value: machineName(machines, at) }, ...(away ? seenFacts(m.seen, now) : [])];
 }
 
 /**

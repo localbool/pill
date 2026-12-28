@@ -519,7 +519,7 @@ test("a profile's Sign-in: status, the machine under it, then when it was last c
     ["Account", "octo-work"],
     ["Status", "Connected"],
     ["Machine", "Studio"],
-    ["Last checked", "4 minutes ago"],
+    ["Last checked", "4 min ago"],
     ...(C.autoReauthEligible(byId("github")) ? [["Assistant auto re-sign-in", "Off"]] : []),
   ]);
   assert.equal(s.props.action, "Test connection");
@@ -539,6 +539,12 @@ test("Machine: the hub for a hosted server, the machine for any other, and never
   assert.deepEqual(facts4(byId("github"), conn("github", { default_node_id: undefined }), prof("github")), [["Machine", "No machine yet"]]);
   assert.deepEqual(facts4(byId("github"), conn("github"), prof("github"), [], false), [], "the machines have not come: nothing is said of it");
   assert.deepEqual(facts4(byId("github"), conn("github"), prof("github"), [], true), [["Machine", C.GONE]]);
+  // Away: when it was last seen too, from a week on by its date; no row where that is no moment.
+  const now = new Date(2026, 11, 27, 12).getTime();
+  const gone = (seen) => P.machineFacts(byId("github"), conn("github"), prof("github"), [mac({ connected: false, seen })], true, now).map((f) => [f.name, f.value]);
+  assert.deepEqual(gone(now - 5_000), [["Machine", "Studio"], ["Last seen", "Just now"]]);
+  assert.deepEqual(gone(now - 14 * 24 * HOUR), [["Machine", "Studio"], ["Last seen", "13 Dec"]]);
+  for (const seen of [undefined, 0, Number.NaN]) assert.deepEqual(gone(seen), [["Machine", "Studio"]], String(seen));
   // Every runtime a machine runs has the row, not a paired browser alone.
   for (const id of ["github", "docker", "imessage", "your-browser", "bitwarden"]) {
     set({ connections: [conn(id)], profiles: [prof(id)] });
@@ -570,7 +576,7 @@ test("Your Browser's page, Dia among its browsers: the same rows, naming the bro
   set({ ...both, machines: [mac({ connected: false, seen: Date.now() - 12 * 60_000 })] });
   const away = section(detailOf("your-browser"), "Health");
   assert.deepEqual(status(away), ["Needs attention", "Not answering"]);
-  assert.deepEqual(facts(away).slice(1, 3), [["Machine", "Studio"], ["Last seen", "12 minutes ago"]], "once, with both browsers on it");
+  assert.deepEqual(facts(away).slice(1, 3), [["Machine", "Studio"], ["Last seen", "12 min ago"]], "once, with both browsers on it");
 });
 
 test("a machine that is away: its rows, never a sentence under Status", () => {
@@ -580,7 +586,7 @@ test("a machine that is away: its rows, never a sentence under Status", () => {
     const s = section(page, name);
     assert.deepEqual(status(s), ["Needs attention", "Not answering"], name);
     assert.equal(fact(s, "Machine"), "Studio", name);
-    assert.equal(fact(s, "Last seen"), "12 minutes ago", name);
+    assert.equal(fact(s, "Last seen"), "12 min ago", name);
     const names = facts(s).map(([n]) => n);
     assert.deepEqual(names.slice(names.indexOf("Status"), names.indexOf("Status") + 4), ["Status", "Machine", "Last seen", "Last checked"], `${name}: the machine right under it`);
   }

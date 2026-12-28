@@ -265,7 +265,16 @@ test("states, the worst first, in three words: away hides the rest; signed out; 
   assert.equal(C.health(byId("ffmpeg"), K({ integration_id: "ffmpeg" }), [], [M()]).word, "Connected", "nothing to sign in to");
   const away = C.health(gh, K(), [P({ auth_state: "expired" })], [M({ connected: false, seen: 1000 })], 1000 + 12 * 60_000);
   assert.deepEqual([away.word, away.fault, away.status], ["Needs attention", true, "Not answering"]);
-  assert.equal(away.why, "Mac Studio is not connected. Last seen 12 minutes ago.");
+  assert.equal(away.why, "Mac Studio is not connected. Last seen 12 min ago.");
+  const now = new Date(2026, 11, 27, 12).getTime();
+  const seen = (at) => C.health(gh, K(), [P()], [M({ connected: false, seen: at })], now);
+  assert.equal(seen(now - 5_000).why, "Mac Studio is not connected. Last seen just now.");
+  assert.equal(seen(now - 14 * 86_400_000).why, "Mac Studio is not connected. Last seen 13 Dec.", "from a week on, the date");
+  assert.deepEqual(seen(now - 14 * 86_400_000).facts.at(-1), { name: "Last seen", value: "13 Dec" });
+  for (const none of [undefined, 0, Number.NaN]) {
+    assert.equal(seen(none).why, "Mac Studio is not connected.", String(none));
+    assert.ok(!seen(none).facts.some((f) => f.name === "Last seen"), String(none));
+  }
   const out = C.health(gh, K(), [P({ auth_state: "expired" })], [M()]);
   assert.deepEqual([out.word, out.fault, out.fix, out.status], ["Needs attention", true, "Sign in again", "Signed out"]);
   assert.equal(out.why, "Work is signed out.");
