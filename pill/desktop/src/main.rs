@@ -37,7 +37,7 @@ mod console_peers;
 mod device_token;
 mod downloads;
 mod files_native;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 mod frames;
 mod host_proof;
 mod hotkey;

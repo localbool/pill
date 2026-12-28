@@ -697,17 +697,25 @@ there is not Pill's. What holds them:
 - **Which sites.** The hub's content policy (`frame-src`) names them, and no other is loaded. Each frame
   is sandboxed and cannot move Pill's own window. On macOS and Linux the app also refuses a frame any
   plain `http` address but the hub's own, so a framed site cannot use its frame to reach what else
-  listens on your computer or your network.
+  answers plain `http` on your computer or your network. `https` is not refused this way. `frame-src`
+  holds Pill's own frames to the sites it names, but not what a framed site frames in turn: that could
+  be an `https` page on your network, if your computer trusts its certificate.
 - **Your browser and mail.** On macOS and Linux a framed site opens a link outside Pill only as you press
   something, and three at once at most, then one a second. Windows does not tell Pill whether you
   pressed, so there that limit alone holds a frame allowed to open windows (one you took over, or a
   Google document). Pill's own links are counted apart, so a framed site cannot use them up. On Linux a
-  link you press in a frame opens in your browser; on macOS it opens in the frame.
+  link you press in a frame opens in your browser; on macOS it opens in the frame. On macOS only the
+  mouse's press counts, so inside a frame a mail link, or one for a new window, does not open from the
+  keyboard or VoiceOver, nor when the site's own script clicks it after your press: the system's web view
+  does not tell those from a click nobody made.
 - **Pill's own commands.** The app's page may ask the desktop app for a few things (a notification, a
-  file shown in its folder, a link opened). Each takes a key made anew each time Pill starts, which the
-  web view hands to the page itself and never to a frame. On macOS and Windows the asking frame's own
-  address is checked besides. On Linux WebKitGTK does not say which frame asked, so there the key alone
-  keeps a framed site out.
+  file shown in its folder, a link opened). Each takes a key made anew each time Pill starts. On macOS
+  and Linux the web view hands it to the page itself and never to a frame. On macOS the asking frame's
+  own address is checked besides; on Linux WebKitGTK does not say which frame asked, so there the key
+  alone keeps a framed site out. On Windows WebView2 runs the script that carries the key in every
+  frame, so there the asking frame's address keeps a framed site out instead: the web view puts it on
+  each request (`Origin`), and only the hub's own is answered. The other way to ask, a message to the
+  app (`WebMessageReceived`), is heard from the page itself and from no frame.
 
 ## Folder access
 

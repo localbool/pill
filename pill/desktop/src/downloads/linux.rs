@@ -33,8 +33,8 @@ use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
 use tauri::Url;
 use webkit2gtk::{
-    DownloadExt, LoadEvent, NavigationAction, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, URIRequestExt,
-    WebContext, WebContextExt, WebView, WebViewExt,
+    DownloadExt, LoadEvent, NavigationAction, NavigationPolicyDecision, NavigationPolicyDecisionExt, NavigationType, NetworkError, PolicyDecisionExt, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt, SettingsExt,
+    URIRequestExt, WebContext, WebContextExt, WebView, WebViewExt,
 };
 
 use super::{begin, end, ACTIVE};
@@ -71,8 +71,11 @@ fn hold_opening(view: &WebView, window: &str, page: Option<(u16, PathBuf)>, load
             pages.retain(|p| p.view.upgrade().is_some());
             pages.push(Page { view: view.downgrade(), window: window.to_owned(), port, dir });
         });
-        // A page may ask for a window only as the person presses (`javascript-can-open-windows-automatically`, off as
-        // WebKitGTK has it): that would be every framed site's to use too. Pill's own links need it not (`outside`).
+        // A page may ask for a window only as the person presses: more would be every framed site's to use too. Pill's own
+        // links need it not (`outside`). Off as WebKitGTK has it, and said here so that it stays so whatever wry sets.
+        if let Some(settings) = WebViewExt::settings(view) {
+            settings.set_javascript_can_open_windows_automatically(false);
+        }
         take_navigation(view, port, loads, open);
     }
 }
@@ -522,7 +525,11 @@ mod tests {
             let _: tauri::webview::NewWindowResponse<tauri::Wry> = crate::answer_new_window(&url, port, record);
             None
         });
+        // As if wry had let pages open windows by themselves: holding the window takes it back.
+        let settings = WebViewExt::settings(&view).unwrap();
+        settings.set_javascript_can_open_windows_automatically(true);
         hold_opening(&view, "webkit-frames", Some((port, std::env::temp_dir())), loads, record);
+        assert!(!settings.is_javascript_can_open_windows_automatically());
         load(&view, port);
         (shown, view, asked)
     }

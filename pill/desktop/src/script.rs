@@ -537,7 +537,7 @@ const OUTSIDE: &str = r#"  try {
     };
     if (typeof viewOpen === "function") {
       window.open = function (address, target) {
-        var to = address && (!target || target === "_blank") ? outward(address) : null;
+        var to = address && (!target || /^_blank$/i.test(target)) ? outward(address) : null;
         if (to === null) return viewOpen.apply(window, arguments);
         sendOut(to);
         return null;
@@ -549,6 +549,8 @@ const OUTSIDE: &str = r#"  try {
         for (var i = 0; i < path.length; i++) {
           var a = path[i];
           if (!a || a.localName !== "a" || typeof a.href !== "string" || !a.href) continue;
+          // A link in text being written: the press puts the caret there, and is the web view's.
+          if (a.isContentEditable) return;
           var to = a.hasAttribute("download") || !/^(_blank|_self|_top|_parent)?$/i.test(a.target || "") ? null : outward(a.href);
           if (to !== null) {
             e.preventDefault();
@@ -1391,9 +1393,10 @@ const resolvesTo = async (w, want, what) => {
     w = opener();
     for (const url of ["https://accounts.example.com/auth?a=1#b", "http://example.com/", "mailto:someone@example.com"]) check(w.open(url, "_blank", "noopener,noreferrer") === null, "no window is given: " + url);
     check(w.open(new URL("https://example.com/x")) === null, "an address as an object");
-    check(sent(w) === out("https://accounts.example.com/auth?a=1#b", "http://example.com/", "mailto:someone@example.com", "https://example.com/x") && w.opened.length === 0, "window.open goes outside: " + sent(w));
+    check(w.open("https://example.com/y", "_BLANK") === null, "a new window however it is written");
+    check(sent(w) === out("https://accounts.example.com/auth?a=1#b", "http://example.com/", "mailto:someone@example.com", "https://example.com/x", "https://example.com/y") && w.opened.length === 0, "window.open goes outside: " + sent(w));
     w = opener();
-    const stay = [[ORIGIN + "/?popout=1#/t/a", "_blank"], ["/files/x"], ["#/inbox"], [], [""], ["about:blank"], ["javascript:1"], ["ssh://example.com"], ["blob:" + ORIGIN + "/a"], ["https://example.com/", "aframe"], ["https://"]];
+    const stay = [[ORIGIN + "/?popout=1#/t/a", "_blank"], ["/files/x"], ["#/inbox"], [], [""], ["about:blank"], ["javascript:1"], ["ssh://example.com"], ["blob:" + ORIGIN + "/a"], ["https://example.com/", "aframe"], ["https://example.com/", "a_blank"], ["https://"]];
     for (const args of stay) check(w.open(...args) === "a window", "the web view's: " + args);
     check(w.calls.length === 0 && JSON.stringify(w.opened) === JSON.stringify(stay), "each as it was asked for: " + JSON.stringify(w.opened));
     // Refused by the shell, or no shell to ask: the web view is asked, once.
@@ -1412,7 +1415,7 @@ const resolvesTo = async (w, want, what) => {
     };
     w = opener();
     check(w.heard.length === 1, "one listener");
-    check(press(w, link("https://example.com/a", { target: "_blank" })) && press(w, link("mailto:someone@example.com")) && press(w, link("https://example.com/b#c", { target: "_top" })), "links off the hub are taken");
+    check(press(w, link("https://example.com/a", { target: "_blank" })) && press(w, link("mailto:someone@example.com")) && press(w, link("https://example.com/b#c", { target: "_top", isContentEditable: false })), "links off the hub are taken");
     check(sent(w) === out("https://example.com/a", "mailto:someone@example.com", "https://example.com/b#c"), "and go outside: " + sent(w));
     w = opener();
     for (const [what, a, more] of [
@@ -1421,6 +1424,7 @@ const resolvesTo = async (w, want, what) => {
       ["one for a frame", link("https://example.com/a", { target: "aframe" })],
       ["a drawing's link", link({ baseVal: "https://example.com/a" })],
       ["no address", link("")],
+      ["one in text being written", link("https://example.com/a", { isContentEditable: true })],
       ["a script", link("javascript:1")],
       ["another button", link("https://example.com/a"), { button: 1 }],
       ["no link", { localName: "button" }],
