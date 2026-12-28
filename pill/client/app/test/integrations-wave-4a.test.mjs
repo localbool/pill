@@ -513,6 +513,10 @@ test("Machine: the hub for a hosted server, the machine for any other, and never
   assert.deepEqual(facts4(byId("notion"), conn("notion", { default_node_id: undefined }), prof("notion"), named), [["Sign-in kept on", "Home server"]], "by the name the integration's page gives it");
   assert.deepEqual(facts4(byId("notion"), conn("notion"), prof("notion"), []), [["Sign-in kept on", "This hub"]]);
   assert.deepEqual(facts4({ tier: "plugin", raw: { runtime: { mode: "remote_mcp" } } }, conn("x"), prof("x"), named), [["Sign-in kept on", "Home server"]], "a member's own hosted plugin too");
+  for (const id of ["coingecko", "kiwi"]) assert.deepEqual(facts4(byId(id), conn(id), prof(id), named), [], `${id} signs in to nothing: no sign-in is said to be kept`);
+  const mixed = { tier: "remote", auth: "providers", setup: { providers: [{ id: "open", flow: "none" }, { id: "key", flow: "api_key" }] } };
+  assert.deepEqual(facts4(mixed, conn("x"), prof("x", { provider: "open" }), named), [], "by the profile's own way");
+  assert.deepEqual(facts4(mixed, conn("x"), prof("x", { provider: "key" }), named), [["Sign-in kept on", "Home server"]]);
   assert.deepEqual(facts4(byId("docker"), conn("docker", { default_node_id: "other" }), prof("docker", { node_id: "n1" })), [["Machine", "Studio"]], "its own machine over the connection's");
   assert.deepEqual(facts4(byId("github"), conn("github", { default_node_id: undefined }), prof("github")), [["Machine", "No machine yet"]]);
   assert.deepEqual(facts4(byId("github"), conn("github"), prof("github"), [], false), [], "the machines have not come: nothing is said of it");

@@ -155,6 +155,15 @@ test("a machine that is away does not hold a removal up, and says something stay
   assert.deepEqual(await A.disconnectAll("quickbooks", "icn_4", [{ id: "ipf_4" }]), earlier, "disconnected: the same");
   assert.equal(A.leftSays({ left: true, away: true }, "Studio", true), " Its sign-in is still on Studio, which is not connected.");
   assert.equal(A.leftSays({ left: false, away: false }, "Studio", true), "");
+  // A hosted server: an OAuth sign-in goes from the hub with its profile, and one with none left nothing, whatever a
+  // machine said. Only an API key is cleared by the hub's own answer, which is said.
+  const off = { left: true, away: true };
+  const kept = { left: true, away: false };
+  for (const auth of ["none", "remote_mcp_oauth"]) for (const r of [off, kept]) assert.equal(A.leftAfter({ tier: "remote", auth }, undefined, [{}], r, "this hub"), "", auth);
+  assert.equal(A.leftAfter({ tier: "remote", auth: "api_key_guided" }, undefined, [{}], kept, "this hub"), " Pill could not confirm its sign-in was removed from this hub.");
+  assert.equal(A.leftAfter({ tier: "plugin", auth: "none", raw: { runtime: { mode: "remote_mcp" } } }, undefined, [{}], off, "this hub"), "", "a member's own hosted plugin too");
+  assert.equal(A.leftAfter({ tier: "cli", auth: "api_key_guided" }, undefined, [{}], off, "Studio"), A.leftSays(off, "Studio", true), "on a machine, as before");
+  assert.equal(A.leftAfter({ tier: "cli", auth: "api_key_guided" }, undefined, [{}, {}], off, "Studio"), A.leftSays(off, "Studio", false));
   for (const f of ["Profile.tsx", "Detail.tsx"]) assert.doesNotMatch(source(`settings/integrations/${f}`), /which is not connected|on a machine that is not connected/, `${f}: the reason comes from leftSays`);
 });
 

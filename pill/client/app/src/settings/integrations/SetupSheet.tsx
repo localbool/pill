@@ -8,7 +8,7 @@
 //     section.um-int-adopt     a sign-in already on the machine chosen, where one was found (LocalAdoptPanel.tsx)
 //     div.um-int-setup-top     the way in, where there are several, before anything waits
 //     div.um-int-setup-main    a fault's note, how it is set up (SetupGuide.tsx), then the kind's own body (or the last step)
-//     div.um-int-setup-on      "Runs on" (or "Sign-in kept on"), and Ruling 36's switch, while nothing waits
+//     div.um-int-setup-on      "Runs on" (or "Sign-in kept on", where it signs in), and Ruling 36's switch, while nothing waits
 //     div.um-int-setup-last    what a kind says under "Runs on", where it turns on the machine chosen
 //     p.u-sr[role=status]      what changed, for a screen reader
 //
@@ -75,7 +75,7 @@ import {
   useCatalog,
   useMachines,
 } from "./api";
-import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, namedEntry, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, settingsPathOf, signsInWith, slug, vendorOf, authStateOf, unifiedChildrenOf, unifiedParentOf } from "./catalog";
+import { CAN, cap, eachMachine, eligible, entryOf, firstHost, hubName, keptValues, levelWord, machineIn, machineName, mayPasteCode, namedEntry, needs, offeredLevels, pastesCode, defaultLevel, policyFor, raiseNeeded, rankOf, startLevel, profileMachine, profileSignsIn, settingsPathOf, signsInWith, slug, vendorOf, authStateOf, unifiedChildrenOf, unifiedParentOf } from "./catalog";
 import { BrowserChips } from "./BrowserChips";
 import type { BrowserPicking } from "./BrowserChips";
 import { fillWords } from "./ExtensionPairSetup";
@@ -2140,6 +2140,8 @@ function Frame(props: FrameProps): JSX.Element {
     if (e.local && !proxyMeant()) return "Only threads on that machine can use it.";
     return parts.kept?.() ?? "";
   };
+  /** A hosted server that signs in to nothing (CoinGecko, Kiwi): no sign-in to keep, so no row says where it is kept. */
+  const keepsNone = () => e.tier === "remote" && !profileSignsIn(e, { provider: provider() });
   const runsKid = `um-int-on-${++canSeq}`;
   const insteadKid = `um-int-instead-${++canSeq}`;
   const last = () => {
@@ -2620,7 +2622,7 @@ function Frame(props: FrameProps): JSX.Element {
             </div>
           </Show>
         </div>
-        <Show when={!nowhere() && !listing() && idle() && !gone() && !wayGone && host()}>
+        <Show when={!nowhere() && !listing() && idle() && !gone() && !wayGone && host() && !keepsNone()}>
           <div class="um-int-setup-on">{runsOn()}</div>
         </Show>
         <Show when={!nowhere() && !listing() && idle() && !gone() && !wayGone && last()}>

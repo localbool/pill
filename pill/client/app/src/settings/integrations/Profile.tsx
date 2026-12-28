@@ -1,9 +1,10 @@
 // Settings → Integrations: one profile's page (INTEGRATIONS_UNIFIED_SPEC 7.2; the preview's `int-4-profile.js`).
 //
-// - Sign-in ("Pairing" for a browser, "Permission" for a machine's own setting): the account, the way in it took, its
-//   server, what was typed that is not secret, then its state, the machine it is on, when it was last checked and
-//   what ends by itself, a fact a row; the fix as the section's action. Its level is Can do's alone. A password vault
-//   (Bitwarden, OpenBao) says `Locked` and `Unlocks per lease in Inbox` on a Vault row, with Lock now (NI-W4).
+// - Sign-in ("Pairing" for a browser, "Permission" for a machine's own setting, "Health" where it signs in to
+//   nothing): the account, the way in it took, its server, what was typed that is not secret, then its state, the
+//   machine it is on, when it was last checked and what ends by itself, a fact a row; the fix as the section's action.
+//   Its level is Can do's alone. A password vault (Bitwarden, OpenBao) says `Locked` and `Unlocks per lease in Inbox`
+//   on a Vault row, with Lock now (NI-W4).
 // - Can do: its level, offered only among the levels the integration offers (#11966). Raising it signs in again, at
 //   the level asked for, since the vendor must grant more: the choice goes back, and the level rises only once the
 //   sign-in has answered. Lowering it applies at once, but for a hosted MCP server's sign-in, which the hub lets go
@@ -27,8 +28,8 @@ import type { GoTo } from "../areaPage";
 import { gitLabel, gitRows } from "../Git";
 import { hasFeature } from "../../features";
 import { plainWords } from "../../shell/refusals";
-import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftSays, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
-import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubName, profileLevel, profileLocked } from "./catalog";
+import { browserAppOf, browserOnline, connectionOf, disconnectAll, integrationRows, lastTested, leftAfter, pairPoll, profileBySlug, profilesOf, profileUpdate, removeProfile, testProfiles, useCatalog, useMachines, useRules } from "./api";
+import { AUTH_STATE_WORD, CAN, LEVEL_WORD, VAULT_LOCKED, shownProfileName, isGitForge, isLeaseVault, accessOf, authStateOf, authTone, autoReauthEligible, autoReauthOf, backendName, cap, checkedAt, checkedSays, clampLevel, entryOf, flowOf, healthError, healthErrorDetails, hubSignIn, levelWord, lowLevel, machineIn, machineName, notYetWords, offeredLevels, policyFor, profileMachine, profileSignsIn, raisingNeedsSignIn, rankOf, said, signsIn, watchesProfile, STATUS_WORD, statusWith, errorSaysMore, LOCKED_SAYS, MUTE_SAYS, ago, hostedByHub, hubIn, hubName, profileLevel, profileLocked } from "./catalog";
 import type { ConnectionRow, Entry, GitProfileConfig, Level, Machine, ProfileRow, RawWay, StatusWord, Fact } from "./types";
 import { storeNamed } from "./browserPick";
 import { openIntegrations, openSetup } from "./launch";
@@ -113,8 +114,9 @@ export function fieldFacts(way: RawWay, kept: Readonly<Record<string, string>> |
     });
 }
 
-/** The section's name: a browser's pairing, a machine's permission, or a sign-in. */
-export const signInTitle = (e: Pick<Entry, "auth">): string => (e.auth === "extension_pair" ? "Pairing" : e.auth === "local_permission" ? "Permission" : "Sign-in");
+/** The section's name: a browser's pairing, a machine's permission, or a sign-in; "Health" where there is none of them. */
+export const signInTitle = (e: Pick<Entry, "auth"> & Partial<Pick<Entry, "setup">>, p: Pick<ProfileRow, "provider">, k?: Pick<ConnectionRow, "way">): string =>
+  e.auth === "extension_pair" ? "Pairing" : e.auth === "local_permission" ? "Permission" : profileSignsIn(e, p, k) ? "Sign-in" : "Health";
 
 /**
  * A profile's sign-in, in words: its state (Connected, Needs attention, Disconnected), why ("Signed out", with what the
@@ -155,11 +157,12 @@ export function signInState(e: Pick<Entry, "auth" | "tier"> & Partial<Pick<Entry
 }
 
 /**
- * The machine a profile is on, as rows, and when that was last seen where it is away. A hosted server's is the hub.
+ * The machine a profile is on, as rows, and when that was last seen where it is away. A hosted server's is the hub,
+ * which keeps its sign-in: one that signs in to nothing (CoinGecko) has no row.
  * Nothing is said of a machine not listed yet before the machines have come (`loaded`).
  */
-export function machineFacts(e: Pick<Entry, "tier"> & Partial<Pick<Entry, "raw">>, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], loaded: boolean, now = Date.now()): Fact[] {
-  if (hostedByHub(e)) return [{ name: "Sign-in kept on", value: hubName(machines) }];
+export function machineFacts(e: Pick<Entry, "tier" | "auth"> & Partial<Pick<Entry, "raw" | "setup">>, k: ConnectionRow | undefined, p: ProfileRow, machines: readonly Machine[], loaded: boolean, now = Date.now()): Fact[] {
+  if (hostedByHub(e)) return !profileSignsIn(e, p, k) ? [] : [{ name: "Sign-in kept on", value: hubName(machines) }];
   const at = profileMachine(k, p);
   if (!at) return [{ name: "Machine", value: "No machine yet" }];
   const m = machines.find((x) => x.id === at);
@@ -189,8 +192,11 @@ export function autoReauthSays(at: "integration" | "profile" | "off"): { value: 
   return { value: "Off" };
 }
 
-/** The confirm before a profile goes: the last one disconnects the integration; a browser's pairing is revoked. */
-export function removeSays(e: Pick<Entry, "auth" | "name">, p: Pick<ProfileRow, "name">, last: boolean, here: string): { title: string; lead: string; ok: string } {
+/**
+ * The confirm before a profile goes: the last one disconnects the integration; a browser's pairing is revoked. One that
+ * signs in to nothing has no sign-in to remove, so none is said.
+ */
+export function removeSays(e: Pick<Entry, "auth" | "name"> & Partial<Pick<Entry, "setup">>, k: Pick<ConnectionRow, "way"> | undefined, p: Pick<ProfileRow, "name" | "provider">, last: boolean, here: string): { title: string; lead: string; ok: string } {
   const stays = "The extension stays in the browser until you remove it there.";
   if (e.auth === "extension_pair")
     return {
@@ -198,8 +204,10 @@ export function removeSays(e: Pick<Entry, "auth" | "name">, p: Pick<ProfileRow, 
       lead: `${last ? `${p.name} is its only browser. ` : ""}Agents can no longer use ${p.name} on ${here}, and work they have open there stops. ${stays}`,
       ok: last ? "Disconnect" : "Revoke",
     };
-  if (last) return { title: `Disconnect ${e.name}?`, lead: `${p.name} is its only profile. Its sign-in is removed from ${here}.`, ok: "Disconnect" };
-  return { title: `Remove the ${p.name} profile?`, lead: `Its sign-in is removed from ${here}. Other ${e.name} profiles stay.`, ok: "Remove" };
+  const goes = profileSignsIn(e, p, k) ? `Its sign-in is removed from ${here}.` : "";
+  const lead = (...parts: string[]) => parts.filter(Boolean).join(" ");
+  if (last) return { title: `Disconnect ${e.name}?`, lead: lead(`${p.name} is its only profile.`, goes), ok: "Disconnect" };
+  return { title: `Remove the ${p.name} profile?`, lead: lead(goes, `Other ${e.name} profiles stay.`), ok: "Remove" };
 }
 
 /**
@@ -306,7 +314,8 @@ function Page(props: { entry: Entry; p: ProfileRow; go: GoTo }): JSX.Element {
   const e = () => props.entry;
   const p = () => props.p;
   const k = () => connectionOf(rows.connections(), e().id);
-  const here = () => machineIn(machines(), profileMachine(k(), p()));
+  // A hosted server's sign-in is the hub's, whatever machine its connection names.
+  const here = () => (hostedByHub(e()) ? hubIn(machines()) : machineIn(machines(), profileMachine(k(), p())));
   const git = () => isGitForge(e().id) || !!p().git_config;
   return (
     <LPage>
@@ -366,6 +375,7 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     if (pair()) return undefined;
     return { label: "Test connection", busy: testing() ? "Testing" : undefined, onPress: () => void test() };
   };
+  const title = () => signInTitle(props.entry, props.p, props.k);
   const where = () => machineFacts(props.entry, props.k, props.p, machines(), machines.loaded());
   const account = () => accountSays(props.entry, props.p, where().find((f) => f.name === "Machine")?.value, machines.loaded());
   const testToo = () => authStateOf(props.p) === "unchecked" && !!s().fix && !pair();
@@ -374,8 +384,8 @@ function SignIn(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
   const rules = useRules();
   const reauth = () => autoReauthSays(autoReauthOf(rules.rows(), props.entry.id, props.p.slug));
   return (
-    <LSection name={signInTitle(props.entry)} id="int-sign-in" action={action()}>
-      <LRows label={signInTitle(props.entry)}>
+    <LSection name={title()} id="int-sign-in" action={action()}>
+      <LRows label={title()}>
         <Show
           when={pair()}
           fallback={
@@ -671,7 +681,7 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
   const [why, setWhy] = createSignal("");
   const pair = () => props.entry.auth === "extension_pair";
   const last = () => profilesOf(rows.profiles(), props.entry.id).length <= 1;
-  const says = () => removeSays(props.entry, props.p, last(), props.here);
+  const says = () => removeSays(props.entry, props.k, props.p, last(), props.here);
   const uses = () =>
     props.places
       .filter((pl) => {
@@ -683,6 +693,7 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
   const go = async () => {
     // Read before the call: the profiles change under the page as soon as it is answered.
     const wasLast = last();
+    const [entry, k, p, at] = [props.entry, props.k, props.p, props.here];
     setBusy(true);
     const node = profileMachine(props.k, props.p);
     // The pairing revoked and the sign-in's secrets forgotten on its machine first, then the row (P1-2).
@@ -691,7 +702,8 @@ function Remove(props: { entry: Entry; k: ConnectionRow | undefined; p: ProfileR
     if (!a.ok) return void setWhy(plainWords(a.reason, "Not removed") || "Not removed");
     setAsking(false);
     const done = wasLast ? `${props.entry.name} disconnected` : pair() ? `${props.p.name}'s pairing revoked` : `${props.p.name} removed`;
-    toast(a.left ? `${done}.${leftSays(a, props.here, true)}` : done);
+    const left = leftAfter(entry, k, [p], a, at);
+    toast(left ? `${done}.${left}` : done);
     props.go("integrations", wasLast ? [] : [props.entry.id]);
   };
   return (

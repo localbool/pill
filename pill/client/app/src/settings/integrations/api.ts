@@ -31,7 +31,7 @@ import { shared } from "../shared";
 import { integrationRows } from "./rows";
 import { directOrigin } from "../../files/stream";
 import { BUNDLED_MANIFESTS } from "./roster.gen";
-import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged, STAGED_FEATURES } from "./catalog";
+import { autoReauthAdd, autoReauthRules, autoReauthState, buildCatalog, flowOf, hostedByHub, osWord, shippedIds, withoutCodeWays, withoutStaged, STAGED_FEATURES } from "./catalog";
 import { LEVELS } from "./types";
 import { bounceCallbackOrigin, oauthStateOf, onOauthBounceCallback } from "./oauthBounce";
 import { LINK_ID, readMethod, readWallet } from "./stripeLink";
@@ -1160,6 +1160,16 @@ export function leftSays(r: { left: boolean; away: boolean; earlier?: true }, ma
   if (r.away) return one ? ` Its sign-in is still on ${machine}, which is not connected.` : " A sign-in is still on a machine that is not connected.";
   if (one && r.earlier) return " Its sign-in is still on a machine it was on before.";
   return one ? ` Pill could not confirm its sign-in was removed from ${machine}.` : " Pill could not confirm every sign-in was removed from its machine.";
+}
+
+/**
+ * `leftSays` for the profiles that went. Of a hosted server's, only an API key is the hub's to answer for here: one that
+ * signs in to nothing (CoinGecko) left nothing, and an OAuth sign-in (Notion) goes from the hub with its profile, so what
+ * a machine answered, or that it was away, says nothing of either.
+ */
+export function leftAfter(e: Pick<Entry, "auth" | "tier"> & Partial<Pick<Entry, "raw" | "setup">>, k: Pick<ConnectionRow, "way"> | undefined, profiles: ReadonlyArray<Pick<ProfileRow, "provider">>, r: { left: boolean; away: boolean; earlier?: true }, machine: string): string {
+  if (hostedByHub(e) && !profiles.some((p) => flowOf(e, { way: p.provider || k?.way }) === "api_key_guided")) return "";
+  return leftSays(r, machine, profiles.length === 1);
 }
 
 // ------------------------------------------------------------------ a paired browser: which one, and whether it answers

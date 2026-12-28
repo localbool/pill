@@ -35,9 +35,9 @@ import { LActs, LDanger, LEmpty, LPage, LRow, LRows, LSection } from "../DetailP
 import type { GoTo } from "../areaPage";
 import { gitLabel, gitRows } from "../Git";
 import { plainWords } from "../../shell/refusals";
-import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftSays, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
+import { browserIdOf, browserOnline, connectionOf, disconnectAll, hostBlocked, hostConnected, integrationRows, lastTested, leftAfter, nodeCapabilities, noteTested, pairPoll, pairStep, profilesOf, sandboxesIntegrations, secretLeaseLock, setAutoReauth, testProfiles, triggerRuntime, updateConnection, useCatalog, useMachines, useRules } from "./api";
 import type { HostBlocked } from "./api";
-import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, howSays, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn } from "./catalog";
+import { AUTH_STATE_WORD, EACH_MACHINE as EACH, VAULT_LOCKED, VAULT_OPEN, isGitForge, isLeaseVault, listedTriggers, vaultAtRest, accessKey, accessSays, authStateOf, authTone, autoReauthEligible, autoReauthState, cap, checkedAt, checkedSays, count, eachMachine, eligible, entryOf, failingProfile, health, healthError, healthErrorDetails, hostedByHub, howSays, hubIn, hubName, levelWord, licenseSays, liveRoutine, machineIn, machineName, needs, policyFor, profileMachine, profileSignsIn, profilesSay, routinePlace, said, serverRow, signsInWith, triggerIn, vaultOpenUntil, versionSays, statusHint, STATUS_WORD, withReason, accessLevelSays, profileLocked, vaultShut, unifiedChildrenOf, browsersIn } from "./catalog";
 import type { ConnectionRow, Entry, Health, Machine, ProfileRow, Trigger, Fact, ThreadGrantRow } from "./types";
 import { openSetup } from "./launch";
 import { Apart, ErrorDetailsRow, FactRows, IntegrationIcon, ToolSays } from "./parts";
@@ -215,13 +215,20 @@ export function moveSays(e: Pick<Entry, "name">, from: string, to: string, signs
   return { title: `Move ${e.name} to ${to}?`, lead: [first, more].filter(Boolean).join(" ") };
 }
 
-/** The confirm's first sentence before it is disconnected (or removed, where there is no sign-in). */
-export function leaveSays(e: Pick<Entry, "auth" | "name">, n: number, host: string): { title: string; lead: string; ok: string } {
+/**
+ * The confirm before it is disconnected (or removed, where it has no profile), and its first sentence: the sign-ins that
+ * go, counting only the profiles that sign in. With none, that it goes from its machine; a hosted server is on no
+ * machine, so there the title and what stops say it all.
+ */
+export function leaveSays(e: Pick<Entry, "auth" | "name" | "tier"> & Partial<Pick<Entry, "raw" | "setup">>, k: Pick<ConnectionRow, "way"> | undefined, profiles: ReadonlyArray<Pick<ProfileRow, "provider">>, host: string): { title: string; lead: string; ok: string } {
+  const n = profiles.length;
+  const signed = profiles.filter((p) => profileSignsIn(e, p, k)).length;
   const verb = n ? "Disconnect" : "Remove";
   let lead: string;
   if (e.auth === "extension_pair" && n)
     lead = `${n === 1 ? `Its pairing is revoked on ${host}` : `Its ${n} pairings are revoked`}, and work agents have open there stops. The extension stays in ${n === 1 ? "the" : "each"} browser until you remove it there.`;
-  else lead = n ? `${n === 1 ? "Its sign-in is" : `Its ${n} sign-ins are`} removed from ${host}.` : `This removes it from ${host}.`;
+  else if (signed) lead = `${signed === 1 ? "Its sign-in is" : `Its ${signed} sign-ins are`} removed from ${host}.`;
+  else lead = hostedByHub(e) ? "" : `This removes it from ${host}.`;
   return { title: `${verb} ${e.name}?`, lead, ok: verb };
 }
 
@@ -368,9 +375,9 @@ export function useWakes(e: () => Pick<Entry, "id" | "manifestId" | "triggers">)
 
 /**
  * A section of rows of a plain fact each: "What runs". Connected, a hosted server's is the one its `profiles` reach (the
- * Connected list says the same), and where their sign-in is kept: the hub, never a paired machine.
+ * Connected list says the same), and where their sign-in is kept, if they sign in: the hub, never a paired machine.
  */
-export function WhatRuns(props: { entry: Entry; profiles?: readonly ProfileRow[]; go: GoTo; also?: readonly Entry[] }): JSX.Element {
+export function WhatRuns(props: { entry: Entry; k?: ConnectionRow; profiles?: readonly ProfileRow[]; go: GoTo; also?: readonly Entry[] }): JSX.Element {
   const catalog = useCatalog();
   const machines = useMachines();
   const e = () => props.entry;
@@ -391,7 +398,7 @@ export function WhatRuns(props: { entry: Entry; profiles?: readonly ProfileRow[]
             <Show when={server().address} fallback={<LRow name="Server" value={server().says} />}>
               <LRow name="Server" end={<code title={server().says}>{server().says}</code>} />
             </Show>
-            <Show when={props.profiles?.length}>
+            <Show when={props.profiles?.some((p) => profileSignsIn(e(), p, props.k))}>
               <LRow name="Sign-in kept on" value={hubName(machines())} />
             </Show>
             <LRow name="Source" value="Pill cannot inspect it" />
@@ -650,7 +657,7 @@ function Connected(props: { entry: Entry; k: ConnectionRow; go: GoTo }): JSX.Ele
           </LRows>
         </LSection>
       </Show>
-      <WhatRuns entry={e()} profiles={profiles()} go={props.go} />
+      <WhatRuns entry={e()} k={props.k} profiles={profiles()} go={props.go} />
       <Leave entry={e()} k={props.k} profiles={profiles()} along={along()} wakes={wokenNames(wakes())} go={props.go} />
       <Show when={place()}>
         {(pl) => <AccessSheet open={placeOpen()} onClose={() => setPlaceOpen(false)} integration={e().id} name={e().name} levels={e().levels} profiles={profiles()} place={pl()} returnTo={() => placeRow?.() ?? null} />}
@@ -1139,25 +1146,29 @@ function Leave(props: { entry: Entry; k: ConnectionRow; profiles: readonly Profi
   const [why, setWhy] = createSignal("");
   const [busy, setBusy] = createSignal(false);
   const host = () => {
+    // A hosted server's sign-in is the hub's, whatever machine its connection names.
+    if (hostedByHub(props.entry)) return hubIn(machines());
     const hosts = hostsOf(props.entry, props.k, props.profiles);
-    // None named at all (a vendor's server set up before a machine was asked for): its sign-in is Pill's to remove.
+    // None named at all: its sign-in is Pill's to remove.
     return said(hosts.map((id) => machineIn(machines(), id)), "machines") || (props.k.default_node_id ? machineIn(machines(), props.k.default_node_id) : "Pill");
   };
-  const says = () => leaveSays(props.entry, props.profiles.length, host());
+  const says = () => leaveSays(props.entry, props.k, props.profiles, host());
   const groups = () => [
     { name: "Integrations", items: props.along.map((x) => x.name) },
     ...stopsWith(placesUsing(places(), rows.policies(), props.entry.id, props.profiles).map((pl) => pl.name), [...props.wakes]),
   ];
   const go = async () => {
-    const signed = props.profiles.length > 0;
+    // Read before the call: the profiles change under the page as soon as it is answered.
+    const [entry, k, gone, at] = [props.entry, props.k, props.profiles, host()];
     setBusy(true);
     // Each profile's pairing revoked and its secrets forgotten on its machine, then the connection (P1-2).
     const a = await disconnectAll(props.entry.id, props.k.id, props.profiles, { pair: props.entry.auth === "extension_pair", node: props.k.default_node_id });
     setBusy(false);
     if (!a.ok) return void setWhy(plainWords(a.reason, "Not disconnected") || "Not disconnected");
     setAsking(false);
-    const done = `${props.entry.name} ${signed ? "disconnected" : "removed"}`;
-    toast(a.left ? `${done}.${leftSays(a, host(), props.profiles.length === 1)}` : done);
+    const done = `${entry.name} ${gone.length ? "disconnected" : "removed"}`;
+    const left = leftAfter(entry, k, gone, a, at);
+    toast(left ? `${done}.${left}` : done);
     props.go("integrations");
   };
   return (

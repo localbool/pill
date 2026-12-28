@@ -1579,7 +1579,10 @@ test("gone host (Layer-3 #22465, Review 1 P2-2): no Add on a machine that is gon
   assert.match(SHEET, /<Show when=\{fault\(\) && !gone\(\)\}>/);
   assert.match(SHEET, /ways && !listing\(\) && idle\(\) && !gone\(\) \? \(\s*linkScoped \?[\s\S]*?<LinkScopes[\s\S]*?<WaysChoice/);
   assert.match(SHEET, /<Show when=\{listing\(\) && !gone\(\)\}>\s*<WaysList/);
-  assert.match(SHEET, /<Show when=\{!nowhere\(\) && !listing\(\) && idle\(\) && !gone\(\) && !wayGone && host\(\)\}>\s*<div class="um-int-setup-on">/);
+  assert.match(SHEET, /<Show when=\{!nowhere\(\) && !listing\(\) && idle\(\) && !gone\(\) && !wayGone && host\(\) && !keepsNone\(\)\}>\s*<div class="um-int-setup-on">/);
+  // CoinGecko and Kiwi, hosted with nothing to sign in to: never "with no sign-in", then where the sign-in is kept.
+  assert.match(SHEET, /const keepsNone = \(\) => e\.tier === "remote" && !profileSignsIn\(e, \{ provider: provider\(\) \}\);/);
+  for (const id of ["coingecko", "kiwi"]) assert.deepEqual([byId(id).tier, byId(id).auth], ["remote", "none"], id);
   assert.match(SHEET, /<Show when=\{!nowhere\(\) && !listing\(\) && idle\(\) && !gone\(\) && !wayGone && last\(\)\}>/);
   // A profile whose way in this hub stopped offering: said the same way, with Close alone, and never for a new profile.
   assert.match(SHEET, /const wayGone = again\?\.provider && !ways \? `\$\{again\.name\} signed in a way this Pill does not offer now\./);
