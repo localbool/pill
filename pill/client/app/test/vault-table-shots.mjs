@@ -246,15 +246,18 @@ for (const finger of [false, true]) {
       if (LOCK) {
         // Shut, an ask still offers names; Settings is the gate till the password is typed, on this screen alone.
         await take("ask-shut", async () => (await ask(world.asks.find), await toFinder()));
-        // A job's variable, shut: a key or a login's password, each by its own mark and word, in Inbox and on its thread.
-        const drawn = async (within, icon, facts) => {
+        // A job's variable, shut: a key, a login's password or a plain secret, each by its own mark and word, in Inbox and on
+        // its thread; and a login asked for its code, a login still.
+        const drawn = async (within, icon, facts, use = "Give to a job") => {
           const said = await app.run(`(() => { const p = document.querySelector(${J(`${within} [data-kind=vault_unlock]`)}); return { icon: p.querySelector(".vt-mk use")?.getAttribute("href") ?? null, facts: [...p.querySelectorAll(".vi-s > *")].map((e) => e.textContent), text: p.innerText, field: !!p.querySelector("[data-vault=unlock] input") }; })()`);
-          if (!said.icon?.endsWith(`#${icon}`) || J(said.facts) !== J(facts) || !said.text.includes("Give to a job") || !said.field) throw new Error("the unlock is drawn as " + J(said));
+          if (!said.icon?.endsWith(`#${icon}`) || J(said.facts) !== J(facts) || !said.text.includes(use) || !said.field) throw new Error("the unlock is drawn as " + J(said));
         };
         await take("unlock-key", async () => (await ask(world.asks.unlockKey.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", "i-code", ["MAPBOX_TOKEN"])));
         if (ANYWHERE) {
           const LOGIN = ["i-key", ["Password", "SUPPLIER_PORTAL"]];
           await take("unlock-login", async () => (await ask(world.asks.unlockLogin.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", ...LOGIN)));
+          await take("unlock-secret", async () => (await ask(world.asks.unlockSecret.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", "i-lock", ["POSTGRES_STAGING_URL"])));
+          await take("unlock-code", async () => (await ask(world.asks.unlockCode.ask, "[data-kind=vault_unlock]"), await drawn(".main.akv", "i-key", ["Password", "MERCURY_LOGIN"], "One-time code")));
           await take("unlock-login-card", async () => {
             await goTo({ project: world.project, screen: { kind: "thread", id: world.asks.unlockLogin.thread } });
             await app.until("!!document.querySelector('.nip-inl[data-kind=vault_unlock]')", 20_000);
@@ -342,6 +345,20 @@ for (const finger of [false, true]) {
       // (On an iPad upright the open item stands in the table's place, the bar with it.)
       if (/^(desk|land)$/.test(f.name)) await take("bulk-split", async () => (await open(), await vault(), await vault("SOFTWARE_CARD"), await pickMixed(), await sleep(300)));
       await take("bulk-delete", async () => (await open(), await vault(), await pickMixed(), await pressWords(".vt-bulk", "Delete"), await app.until("!!document.querySelector('.u-confirm')", 5000)));
+      // A synced login with its own access, kept to one website: what a reset lets go, its website limits among it.
+      if (SYNC) await take("reset", async () => {
+        await open();
+        await vault();
+        await vault("1p/vercel");
+        await app.until("!!document.querySelector('[data-vault=access] #vt-ad-in')", 10_000);
+        const at = await app.run(`({ sites: document.querySelector("#vt-ad-in").closest(".vt-tf").textContent, home: !!document.querySelector("[data-grant=home]") })`);
+        if (!at.sites.includes("vercel.com")) throw new Error("no website is listed: " + J(at));
+        await pressWords("[data-vault=access]", "Reset to source default");
+        await app.until("!!document.querySelector('.u-confirm')", 5000);
+        const said = await app.run("document.querySelector('.u-confirm').innerText");
+        const lead = at.home ? "Also clears Home access, project access and website limits." : "Also clears project access and website limits.";
+        if (!said.includes("Reset to source default?") || !said.includes(lead)) throw new Error("the reset asks " + J(said));
+      });
       await open();
       if (SYNC) await take("sources", async () => (await open(), await vault("sources").catch(() => null), await app.until("!!document.querySelector('.vt-table-src, .vt-rows')", 10_000)));
       await open();

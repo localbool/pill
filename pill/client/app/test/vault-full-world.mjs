@@ -56,9 +56,10 @@ const CODES = [
   ["NPM_CODE", "npm", { secret: SEED, issuer: "npm", account: "studio-bot" }],
   ["GOOGLE_ADMIN_CODE", "Google Workspace admin", { secret: SEED, issuer: "Google", account: "admin@example.com" }],
 ];
+/** Logins typed in by hand: [name, label, username, address, a one-time code of its own]. */
 const LOGINS = [
   ["SUPPLIER_PORTAL", "Supplier portal", "accounts@example.com", "https://portal.supplier.example"],
-  ["MERCURY_LOGIN", "Mercury", "finance@example.com", "https://app.mercury.com"],
+  ["MERCURY_LOGIN", "Mercury", "finance@example.com", "https://app.mercury.com", true],
   ["PERMITS_LOGIN", "City permits and licensing portal", "studio.example.permits@example.com", "https://permits.city.example"],
 ];
 /** What each manager holds: [title, username, address, a one-time code of its own]. */
@@ -131,7 +132,7 @@ export async function fill(app, { sync = true, anywhere = false } = {}) {
   for (const [name, kind, label] of KEYS) save(name, kind, label, fake(name.toLowerCase()));
   for (const [name, label, value] of CARDS) save(name, "card", label, value);
   for (const [name, label, value] of CODES) save(name, "totp", label, value);
-  for (const [name, label, username, url] of LOGINS) save(name, "password", label, { username, password: fake(name), urls: [url] });
+  for (const [name, label, username, url, code] of LOGINS) save(name, "password", label, { username, password: fake(name), urls: [url], ...(code ? { totp_uri: `otpauth://totp/${encodeURIComponent(label)}?secret=${SEED}&issuer=${encodeURIComponent(label)}` } : {}) });
   // What the demo's own channels keep is no part of a person's vault.
   for (const s of JSON.parse(execFileSync(HUB, ["read", "secrets.list", "{}", "--data", hub]).toString())?.result?.secrets ?? []) if (/^(demo|stripe-test-key)/.test(s.name)) cmd(hub, "secret.delete", { name: s.name });
   const projects = rows(hub, "project").filter((p) => p.state !== "archived");
@@ -159,7 +160,8 @@ export async function fill(app, { sync = true, anywhere = false } = {}) {
   policy("SUPPLIER_PORTAL", { projects: { [project]: always() } });
   policy("PERMITS_LOGIN", { allow_projects_list: false });
   policy(sync ? "1p/github-release-bot" : "GITHUB_RELEASE_BOT_LOGIN", { assistant: always(), projects: { [project]: always() } });
-  policy(sync ? "1p/vercel" : "VERCEL_LOGIN", { projects: { [project]: always() } });
+  // Its own access over its manager's default, kept to one website: what a reset of it asks about first.
+  policy(sync ? "1p/vercel" : "VERCEL_LOGIN", { projects: { [project]: always() }, allow_domains: ["vercel.com"] });
 
   const thread = (title) => madeId(say(cmd(hub, "thread.create", { project, title, harness: "claude-code" }), title));
   const payouts = thread("Reconcile the November payouts");
@@ -184,16 +186,20 @@ export async function fill(app, { sync = true, anywhere = false } = {}) {
 
   asks.spend = raise("Renew the hosting", "The hosting plan renews on the first unless it is paid before then.", [{ id: "s", kind: "spend", vendor: "Example Hosting", item: "Hosting, 12 months", amount: 14_900, currency: "USD", how_often: "once", card: "TRAVEL_CARD" }], thread("Pay the monthly bills"));
 
-  /** Sets a Vault password, and raises the asks to unlock one item with it: a login to sign in, a key for a job, and (`anywhere`) a login for one. */
+  /** Sets a Vault password, and raises the asks to unlock one item with it: a login to sign in, a key for a job, and (`anywhere`) a login and a plain secret for one, and a login for its code. */
   const lock = (password) => {
     say(cmd(hub, "vault.password_enable", { password }), "the Vault password");
     asks.unlock = raise("Download the supplier invoices", context, [{ id: "u", kind: "vault_unlock", secret: "SUPPLIER_PORTAL", action: "login_fill", reason: "Sign in to download the December invoices", target: "portal.supplier.example" }]);
-    const job = (title, context, secret, reason, target) => {
+    const job = (title, context, secret, reason, target, action = "secret_env") => {
       const by = thread(title);
-      return { ask: raise(title, context, [{ id: "u", kind: "vault_unlock", secret, action: "secret_env", reason, target }], by), thread: by };
+      return { ask: raise(title, context, [{ id: "u", kind: "vault_unlock", secret, action, reason, target }], by), thread: by };
     };
     asks.unlockKey = job("Redraw the delivery map", "Two addresses moved this week, and the map on the store page still shows the old ones. Redrawing it takes one job.", "MAPBOX_TOKEN", "The nightly job redraws the delivery map with it", "delivery-map");
     if (anywhere) asks.unlockLogin = job("Fetch the supplier invoices", "December invoices are posted on the supplier portal and the first is due on Friday. One job signs in and saves them all.", "SUPPLIER_PORTAL", "The invoice job signs in with it", "fetch-invoices");
+    if (anywhere) {
+      asks.unlockSecret = job("Check the staging tables", "The next release adds two columns. One job reads the staging tables first, so nothing is lost when they change.", "POSTGRES_STAGING_URL", "The check reads the staging tables with it", "check-staging");
+      asks.unlockCode = job("Match the November transfers", "Two transfers are missing from the books. The bank asks for a one-time code before it shows them.", "MERCURY_LOGIN", "The bank asks for it at sign-in", "app.mercury.com", "totp");
+    }
   };
   return { project, thread: payouts, plain: thread("Quarterly summary"), asks, raise, lock };
 }

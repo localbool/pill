@@ -339,7 +339,7 @@ export function AccessSection(props: { entry: VaultEntry; source: VaultSource | 
       <Confirm
         open={unsetting()}
         title="Reset to source default?"
-        lead={agentWritesOn() ? "Also clears Home access, project access and allowed websites." : "This login's project access and allowed websites go too."}
+        lead={agentWritesOn() ? "Also clears Home access, project access and website limits." : "Also clears project access and website limits."}
         ok="Reset"
         onOk={() => (setUnsetting(false), void clear())}
         onCancel={() => setUnsetting(false)}

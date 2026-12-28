@@ -281,6 +281,8 @@ test("VS-1R2: Reset to source default sends `clear` alone, and no later change c
   assert.ok(!/clear: true/.test(v), "`clear` is the command's word alone");
   // More than the Assistant's grant going with it is asked about first.
   assert.match(v, /more\(\) \? setUnsetting\(true\) : void clear\(\)/);
+  // Its website limits go too: said as limits let go, never as websites it could be used on taken away.
+  assert.match(v, /lead=\{agentWritesOn\(\) \? "Also clears Home access, project access and website limits\." : "Also clears project access and website limits\."\}/);
 });
 
 test("audit #6: on a phone an action that adds nothing is a pill, never a bare line of words", () => {

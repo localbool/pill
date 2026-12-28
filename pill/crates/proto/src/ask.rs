@@ -1992,6 +1992,20 @@ impl PartSpec {
         }
     }
 
+    /// Whether it holds what the hub alone fills in as it is raised: a
+    /// `vault_unlock` part's `secret_kind`. Left out of the command as its
+    /// caller sent it ([`crate::command::Command::as_sent`]).
+    pub fn hub_filled(&self) -> bool {
+        matches!(self, PartSpec::VaultUnlock { secret_kind: Some(_), .. })
+    }
+
+    /// Lets go of what [`PartSpec::hub_filled`] tells of.
+    pub fn clear_hub_filled(&mut self) {
+        if let PartSpec::VaultUnlock { secret_kind, .. } = self {
+            *secret_kind = None;
+        }
+    }
+
     /// The outward action's `kind` a yes records, for a part that records
     /// one: an outward draft always (its own word, else its channel's), a
     /// pre-flight when it names one.

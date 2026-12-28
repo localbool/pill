@@ -280,7 +280,8 @@ export const vaultLabel = (name: string): string => (vaultEntries() ?? []).find(
 
 /**
  * An item an ask names, as it is to be drawn there (`VaultItem`): as the vault has it, where this screen has it open;
- * shut, or gone from it, its name as a title, of the kind its use says it is. Never read of a vault that is shut.
+ * shut, or gone from it, its name as a title, of the kind the hub stamped, else what its use says it is. Never read of a
+ * vault that is shut.
  */
 export function namedEntry(name: string, kind: SecretKind, label = ""): VaultEntry {
   const known = vaultShut() ? null : vaultEntry(name);

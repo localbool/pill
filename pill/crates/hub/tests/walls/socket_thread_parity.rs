@@ -168,6 +168,15 @@ async fn a_threads_socket_calls_are_held_to_its_tools() {
     assert_eq!(refused["ok"], false, "on a thread alone: {refused}");
     let raised = hub_seat.ask(json!({ "do": "command", "name": "ask.raise", "args": { "thread": worker_id, "title": "Pay Example Shop", "parts": [spend.clone()], "blocking": false } }));
     assert_eq!(raised["ok"], true, "{raised}");
+    // Nor beside it an item to unlock, of a kind it says or none: that is
+    // checked and stamped on the way in, which this seat goes past.
+    for kind in [json!({ "secret_kind": "api_key" }), json!({})] {
+        let mut unlock = json!({ "id": "u", "kind": "vault_unlock", "secret": "GH_LOGIN", "action": "secret_env", "reason": "Sign in" });
+        unlock.as_object_mut().unwrap().extend(kind.as_object().unwrap().clone());
+        let refused = hub_seat.ask(json!({ "do": "command", "name": "ask.raise", "args": { "thread": worker_id, "title": "Pay Example Shop", "parts": [spend.clone(), unlock], "blocking": false } }));
+        assert_eq!(refused["rejected"]["why"], "not_allowed", "{refused}");
+        assert!(refused.to_string().contains("never raises a `vault_unlock` part"), "{refused}");
+    }
     // The same ask from the thread's own seat names a request it may not.
     let refused = seat.ask(json!({ "do": "command", "name": "ask.raise", "args": { "title": "Pay", "context": "A payment for the shop's order; yes pays it, no stops it.", "parts": [spend] } }));
     assert_eq!(refused["ok"], false, "{refused}");

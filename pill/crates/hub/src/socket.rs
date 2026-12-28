@@ -1487,6 +1487,12 @@ impl Socket {
                 if let Some(field) = raise.parts.iter().find_map(|p| p.spec.names_hub_only()) {
                     return Err(Rejected::not_allowed(format!("the hub's seat never names `{field}`: the hub's alone")));
                 }
+                // Nor an item to unlock: whether the vault has it and its use,
+                // and what kind it is, are the way in's to check and stamp
+                // (`WayIn::check_vault_unlock_parts`), which this goes past.
+                if raise.parts.iter().any(|p| matches!(p.spec, pill_proto::PartSpec::VaultUnlock { .. })) {
+                    return Err(Rejected::not_allowed("the hub's seat never raises a `vault_unlock` part: a thread's own ask does"));
+                }
             }
             _ => return Err(Rejected::not_allowed(format!("the hub's seat raises a payment provider's ask or says what a profile's check found, never `{name}`"))),
         }
