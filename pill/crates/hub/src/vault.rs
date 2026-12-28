@@ -1740,10 +1740,15 @@ impl WayIn {
         // A login's notes and TOTP key are never shown to the owner's client:
         // left out (or blank), the kept ones stay, as a synced login's do
         // (VS-1R4). Only a login's: another kind's fields are none of them.
-        if let Some(prior) = prior.as_deref().filter(|_| changes_login && self.keys.secret_typed(&name).is_some_and(|typed| typed.kind == SecretKind::Password)) {
-            if let Some((value, meta)) = crate::vault_sync::login_with_unshown_kept(&parsed.value, prior).map_err(Rejected::invalid)? {
-                parsed.value = value;
-                parsed.typed.meta = Some(meta);
+        if let Some(prior) = prior.as_deref().filter(|_| changes_login) {
+            // One whose kind could not be read is not one that is no login:
+            // nothing is written, or what is kept of it would be lost.
+            let typed = self.keys.try_secret_typed(&name).map_err(|error| Rejected::Failed { error })?;
+            if typed.is_some_and(|typed| typed.kind == SecretKind::Password) {
+                if let Some((value, meta)) = crate::vault_sync::login_with_unshown_kept(&parsed.value, prior).map_err(Rejected::invalid)? {
+                    parsed.value = value;
+                    parsed.typed.meta = Some(meta);
+                }
             }
         }
         drop(prior);
