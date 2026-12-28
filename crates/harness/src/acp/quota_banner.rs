@@ -45,8 +45,9 @@
 //! ([`asks_to_verify`]). Its link
 //! holds a one-time sign-in token (`plt=`), so what the gate keeps of it —
 //! the turn's error, the hub's and the broker's reason — never holds a
-//! link's query or fragment ([`strip_url_queries`]), and none of it is ever
-//! emitted as text.
+//! link's query or fragment ([`strip_url_queries`]), and that is never
+//! emitted as text: a banner let go of once the turn's Done is out
+//! ([`QuotaBannerGate::flush_release`]) goes out cut of it.
 //!
 //! The same link can reach the transcript other ways: quoted mid-line or
 //! split across chunks after earlier output (no anchored banner), in an
@@ -1135,7 +1136,7 @@ impl QuotaBannerGate {
                     self.calls.insert(id.clone());
                 }
                 let mut out = self.release_suspect();
-                out.extend(self.flush_banner());
+                out.extend(self.flush_banner(true));
                 // Its Google sign-in links are cut on the run's stream
                 // ([`redact_stream_google_accounts`]).
                 out.push(other);
@@ -1167,7 +1168,7 @@ impl QuotaBannerGate {
                 // Text after the tool events that followed it: the agent
                 // went on, and this text starts a segment of its own.
                 out = self.release_suspect();
-                out.extend(self.flush_banner());
+                out.extend(self.flush_banner(true));
             }
         }
         out.extend(self.segment_text(text));
@@ -1412,11 +1413,13 @@ impl QuotaBannerGate {
             self.catch_banner(&suspect);
         }
         out.extend(self.release_suspect());
-        out.extend(self.flush_banner());
+        // Once the turn's Done is out nothing reads a banner any more.
+        let done = !read && !catch_mcp;
+        out.extend(self.flush_banner(!done));
         // The turn fails on a verification banner: its host is told where
         // the account is verified ahead of the errored `Done`, which never
         // says it. Not once the turn's Done is out, nor on a stop.
-        if read || catch_mcp {
+        if !done {
             out.extend(self.take_verification());
         }
         out
@@ -1434,8 +1437,10 @@ impl QuotaBannerGate {
     }
 
     /// The turn closes without its banner being read, its Done already out:
-    /// held text goes out, a glued banner held so far included, as the prose
-    /// it may have been, never dropped unseen; the rest as [`Self::flush`].
+    /// held text goes out, a glued banner held so far and a verification
+    /// banner whose link ends here included, as the prose it may have been
+    /// (the link's query cut), never dropped unseen; the rest as
+    /// [`Self::flush`]. A banner caught before, as it streamed, stays caught.
     /// A turn the member stopped or interrupted closes on
     /// [`Self::flush_stopped`] instead.
     pub(crate) fn flush_release(&mut self) -> Vec<AgentEvent> {
@@ -1528,15 +1533,17 @@ impl QuotaBannerGate {
         self.stop_aborted_mcp
     }
 
-    /// The text segment ends: what is held goes out, but for a verification
-    /// banner whose link ran to its end ([`is_streamed_validation_banner`]),
-    /// which is caught.
-    fn flush_banner(&mut self) -> Vec<AgentEvent> {
+    /// The text segment ends: what is held goes out, any Google sign-in link
+    /// in it cut of its query, but for a verification banner whose link ran
+    /// to its end ([`is_streamed_validation_banner`]), which is caught where
+    /// `catch`: anywhere but once the turn's Done is out, when no one reads
+    /// it ([`Self::flush_release`]).
+    fn flush_banner(&mut self, catch: bool) -> Vec<AgentEvent> {
         self.segment = Segment::Open;
         self.at_line_start = true;
         self.last_char = None;
         let mut held = std::mem::take(&mut *self.held);
-        if self.banner.is_none() && is_streamed_validation_banner(&held) {
+        if catch && self.banner.is_none() && is_streamed_validation_banner(&held) {
             self.catch_banner(&held);
             // The link was read as it ends here: nothing said later in the
             // turn is more of it.
@@ -2174,7 +2181,9 @@ mod tests {
         };
         let mut stopped = caught(&live);
         assert!(stopped.flush_stopped().is_empty() && stopped.flush().is_empty());
-        assert!(caught(&live).flush_release().is_empty(), "its Done is out");
+        let mut done = caught(&live);
+        assert_eq!(texts(&done.flush_release()), VERIFY_SAID, "its Done is out");
+        assert!(done.flush().is_empty() && done.banner().is_none());
         let mut next = caught(&live);
         next.new_turn();
         assert!(next.flush().is_empty());
@@ -2189,6 +2198,38 @@ mod tests {
         assert!(caught(LIVE).flush().is_empty(), "the usage limit asks for nothing");
         // What follows the link is no part of it.
         assert_eq!(asked(&caught(&format!("{live}\n\nThen try again?")).flush()), vec![link]);
+    }
+
+    /// Its Done already out, no one reads a banner: one held as its link
+    /// ends goes out as text, however it streamed and whatever came before
+    /// it, its token cut and no one asked to verify. One caught as it
+    /// streamed (its link's end was in) stays caught.
+    #[test]
+    fn a_verification_held_once_the_done_is_out_is_text_with_its_link_cut() {
+        let live = verify_live();
+        for before in ["", "On it.\n"] {
+            for size in [1, 7, 64, live.len()] {
+                let mut gate = QuotaBannerGate::new(true);
+                let chunks: Vec<String> = live.as_bytes().chunks(size).map(|c| String::from_utf8(c.to_vec()).unwrap()).collect();
+                let mut out = feed(&mut gate, &[before]);
+                out.extend(feed(&mut gate, &chunks.iter().map(String::as_str).collect::<Vec<_>>()));
+                out.extend(gate.flush_release());
+                assert_eq!(texts(&out), format!("{before}{VERIFY_SAID}"), "{size}");
+                assert!(!out.iter().any(AgentEvent::is_verification), "{size}");
+                assert!(gate.flush().is_empty() && gate.banner().is_none(), "{size}");
+                assert_no_query(&gate);
+            }
+        }
+        let mut gate = QuotaBannerGate::new(true);
+        assert!(feed(&mut gate, &[&live, "\n"]).is_empty());
+        assert!(gate.flush_release().is_empty());
+        assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID));
+        assert_no_query(&gate);
+        // Past the preempt deadline the banner is read still: caught, and asked.
+        let mut gate = QuotaBannerGate::new(true);
+        assert!(feed(&mut gate, &[&live]).is_empty());
+        assert_eq!(asked(&gate.flush_release_catching_mcp_init()).len(), 1);
+        assert_eq!(gate.banner().as_deref(), Some(VERIFY_SAID));
     }
 
     /// Split anywhere, in two chunks or in many, it is caught and cut the

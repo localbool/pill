@@ -1699,8 +1699,8 @@ export function safeGoogleVerificationHref(url: unknown): string {
 
 /** The one path of it a person is offered to open: where Google goes on with the check it asked for. */
 const VERIFY_PATH = "/v3/signin/continue";
-/** Where that may send them on once verified: Google's own pages, none anyone may write or that send on. */
-const VERIFY_FINISH = new Set(["developers.google.com", "cloud.google.com", "gemini.google.com", "codeassist.google.com", "antigravity.google.com", "antigravity.google"]);
+/** Where that may send them on once verified: Google's own pages, none anyone may write (`gemini.google.com` serves shared chats) or that send on. */
+const VERIFY_FINISH = new Set(["developers.google.com", "cloud.google.com", "codeassist.google.com", "antigravity.google.com", "antigravity.google"]);
 
 /** `text` with its `%xx` read, once; null where one is broken or it says anything but visible ASCII with no backslash. */
 function percentDecoded(text: string): string | null {
@@ -1712,7 +1712,7 @@ function percentDecoded(text: string): string | null {
   }
 }
 
-/** Whether `url` (a `continue=`, decoded) is a page Google may send a verified person on to. */
+/** Whether `url` (a `continue=` or `followup=`, decoded) is a page Google may send a verified person on to. */
 function finishesAtGoogle(url: string): boolean {
   const host = /^https:\/\/([^/?#]*)/i.exec(url)?.[1];
   return host !== undefined && VERIFY_FINISH.has(host.replace(/:443$/, "").toLowerCase());
@@ -1739,7 +1739,7 @@ export function safeGoogleVerificationActionHref(url: unknown): string {
     if (name === "plt") {
       if (!value) return "";
       token = true;
-    } else if (name.toLowerCase() === "continue") {
+    } else if (/^(continue|followup)$/i.test(name)) {
       const to = percentDecoded(value);
       if (to === null || !finishesAtGoogle(to)) return "";
     }
