@@ -75,7 +75,7 @@ fn a_thread_publishes_its_projects_page_and_publishes_it_again() {
     assert_eq!((version, created), (1, true));
     let made = page(&w, &id);
     assert_eq!(made.project.as_ref(), Some(&launch));
-    assert_eq!((made.status, made.layout, made.kit_version), (SidebarPageStatus::Pinned, SidebarPageLayout::Wide, SIDEBAR_PAGE_KIT_VERSION));
+    assert_eq!((made.status, made.layout, made.kit_version), (SidebarPageStatus::Pinned, SidebarPageLayout::Wide, SIDEBAR_PAGE_KIT_LEAST));
     assert_eq!(made.created_by_thread.as_ref(), Some(&worker));
     assert_eq!(made.versions.len(), 1);
     assert!(events_of(&first.events, EventKind::SidebarPagePublished).len() == 1);
@@ -129,6 +129,83 @@ fn a_thread_publishes_its_projects_page_and_publishes_it_again() {
     ] {
         assert!(matches!(w.refused(me.clone(), Command::SidebarPageUpsert(bad.clone())), Rejected::Invalid { .. }), "{bad:?}");
     }
+}
+
+/// A View is stamped with the kit it needs, never the newest: each version
+/// keeps its own, and a revert takes the version's back.
+#[test]
+fn a_sidebar_page_version_keeps_the_kit_it_needs_and_a_revert_takes_its_own() {
+    let mut w = World::new();
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Builds the board");
+    let me = World::agent(&worker);
+    let up = |bundle: u64, kit: Option<u32>| Command::SidebarPageUpsert(SidebarPageUpsert { kit, ..publish(Some(&launch), "board", bundle) });
+    let id = page_of(&w.ok(me.clone(), up(1, None))).0;
+    let kits = |w: &World| {
+        let now = page(w, &id);
+        (now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>())
+    };
+    assert_eq!(kits(&w), (2, vec![Some(2)]), "nobody said: the least");
+    w.ok(me.clone(), up(2, Some(3)));
+    assert_eq!(kits(&w), (3, vec![Some(2), Some(3)]));
+    w.ok(me.clone(), up(3, Some(2)));
+    assert_eq!(kits(&w), (2, vec![Some(2), Some(3), Some(2)]));
+    // Back to each: its own kit, whatever the live one's.
+    let back = |version: u32| Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(version) });
+    w.ok(me.clone(), back(2));
+    assert_eq!(kits(&w), (3, vec![Some(2), Some(3), Some(2), Some(3)]));
+    w.ok(me.clone(), back(1));
+    assert_eq!(kits(&w), (2, vec![Some(2), Some(3), Some(2), Some(3), Some(2)]));
+    // The bundle it has, with other slots: a kit read before the live
+    // version was published never lowers the live one's.
+    w.ok(me.clone(), back(2));
+    let slot = ViewContractSlot { slot: "rows".into(), contract: "finance.transactions@1".into(), mode: Default::default(), optional: false, fallback: None };
+    w.ok(me.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { kit: Some(2), bundle_sha256: String::new(), contracts: Some(vec![slot]), ..publish(Some(&launch), "board", 2) }));
+    let now = page(&w, &id);
+    assert_eq!((now.version, now.bundle_sha256.clone(), now.kit_version), (7, blob(2), 3));
+    // Told again under its id, with the kit the hub reads by then: the first
+    // answer, and nothing written.
+    let told = |kit| Envelope::new("told-again", me.clone(), up(8, kit));
+    let first = w.store.apply(&told(None), w.now).unwrap();
+    let again = w.store.apply(&told(Some(3)), w.now).unwrap();
+    assert_eq!((again.replayed, page_of(&again)), (true, page_of(&first)));
+    let now = page(&w, &id);
+    assert_eq!((now.version, now.kit_version), (8, 2));
+    // A kit this build does not know is no kit.
+    for bad in [0, 1, 4] {
+        let why = w.refused(me.clone(), up(9, Some(bad)));
+        assert!(matches!(&why, Rejected::Invalid { reason } if reason.contains("`kit` is 2 to 3")), "{why:?}");
+    }
+    assert_eq!(page(&w, &id), now);
+}
+
+/// A version kept before versions said their kit reads as it was, and
+/// brought back is kit 2's.
+#[test]
+fn a_sidebar_page_version_from_before_kits_were_kept_is_brought_back_at_the_least() {
+    let (mut w, path) = on_disk("page-kits");
+    let launch = w.project("Spring launch");
+    let worker = w.thread(Some(&launch), "Builds the board");
+    let me = World::agent(&worker);
+    let id = page_of(&w.ok(me.clone(), Command::SidebarPageUpsert(publish(Some(&launch), "board", 1)))).0;
+    w.ok(me.clone(), Command::SidebarPageUpsert(SidebarPageUpsert { kit: Some(3), ..publish(Some(&launch), "board", 2) }));
+    // The row as a build from before wrote it: kit 1, its versions saying none.
+    let mut row = serde_json::to_value(page(&w, &id)).unwrap();
+    row["kit_version"] = json!(1);
+    for version in row["versions"].as_array_mut().unwrap() {
+        version.as_object_mut().unwrap().remove("kit_version");
+    }
+    let before: SidebarPage = serde_json::from_value(row.clone()).unwrap();
+    assert_eq!((before.kit_version, before.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (1, vec![None, None]));
+    assert_eq!(serde_json::to_value(&before).unwrap(), row, "written again as it was");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute("UPDATE r_sidebar_page SET body = ?1 WHERE id = ?2", rusqlite::params![row.to_string(), id.as_str()]).unwrap();
+    drop(conn);
+    assert_eq!(page(&w, &id), before);
+
+    w.ok(me.clone(), Command::SidebarPageRevert(SidebarPageRevert { page: id.clone(), version: Some(1) }));
+    let now = page(&w, &id);
+    assert_eq!((now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (2, vec![None, None, Some(2)]));
 }
 
 /// `expected_version` is compared with the View `page` names, or the publish

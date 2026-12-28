@@ -151,9 +151,9 @@ pub fn csp_for(nonce: &str) -> String {
     format!("default-src 'none'; script-src 'nonce-{nonce}'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none';")
 }
 
-/// The kit version a check's frame says it runs (S3's `KIT_VERSION`, its
-/// `<html data-kit>` and `pill.kit`): the record's own, so the two never
-/// drift apart.
+/// The newest kit a check's frame runs (S3's `KIT_VERSION`): the record's
+/// own, so the two never drift apart. A page is checked under the kit it
+/// needs, its `<html data-kit>` and its `pill.kit` alike.
 pub const KIT: u32 = pill_proto::SIDEBAR_PAGE_KIT_VERSION;
 
 /// The second policy (S3's `CSP_INLINE_ONLY`): with the first, a script
@@ -319,18 +319,18 @@ fn strip_doctype(html: &str) -> &str {
 }
 
 /// The document a check's frame is given, built as S3's `assemble` builds
-/// it: our doctype, `<html>` (S3's `data-kit`, and `data-mode` light; the
-/// bootstrap adds `data-frame` and `data-pointer` for the width it runs at)
-/// and `<head>` first (the charset, both
+/// it: our doctype, `<html>` (S3's `data-kit`, the kit the page is stamped with, and
+/// `data-mode` light; the bootstrap adds `data-frame` and `data-pointer` for
+/// the width it runs at) and `<head>` first (the charset, both
 /// policies, no DNS prefetch, no referrer, the viewport, and the nonce'd
 /// bootstrap knowing the hello token), then the page with its inline
 /// scripts stamped. Not one byte of the page comes before the policies or
 /// the bootstrap, however it is written, and the frame always runs in
 /// standards mode.
-pub fn assemble(html: &str, nonce: &str, hello: &str) -> String {
+pub fn assemble(html: &str, kit: u32, nonce: &str, hello: &str) -> String {
     let page = stamp_scripts(strip_doctype(html), nonce);
     format!(
-        "<!doctype html><html lang=\"en\" data-kit=\"{KIT}\" data-mode=\"light\"><head><meta charset=\"utf-8\">\
+        "<!doctype html><html lang=\"en\" data-kit=\"{kit}\" data-mode=\"light\"><head><meta charset=\"utf-8\">\
 <meta http-equiv=\"Content-Security-Policy\" content=\"{csp}\">\
 <meta http-equiv=\"Content-Security-Policy\" content=\"{CSP_INLINE_ONLY}\">\
 <meta http-equiv=\"x-dns-prefetch-control\" content=\"off\">\
@@ -338,13 +338,16 @@ pub fn assemble(html: &str, nonce: &str, hello: &str) -> String {
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\
 <title>Page</title><script nonce=\"{nonce}\">{boot}</script></head>{page}",
         csp = csp_for(nonce),
-        boot = boot(hello),
+        boot = boot(hello, kit),
     )
 }
 
-/// The bootstrap for a frame whose hello token is `hello`.
-fn boot(hello: &str) -> String {
-    BOOT.replace("%HELLO%", hello).replace("%KIT%", &KIT.to_string())
+/// The bootstrap for a frame whose hello token is `hello`, with what `kit`
+/// has and no more: a page stamped 2 opens in an app that has kit 2 alone, so
+/// a helper or an icon of kit 3's it reaches only as it runs
+/// (`pill.ui[name]`, `ICON[state]`) fails here, not there.
+fn boot(hello: &str, kit: u32) -> String {
+    BOOT.replace("%HELLO%", hello).replace("%KIT%", &kit.min(KIT).to_string()).replace("%ICONS%", &pill_proto::SIDEBAR_PAGE_ICONS.len().to_string())
 }
 
 /// The bootstrap, first in the frame (S3's `bootFrame`, shaped for a check):
@@ -354,7 +357,7 @@ fn boot(hello: &str) -> String {
 /// `hello`, tells it every `error`, `unhandledrejection` and the page
 /// leaving for another document (`pagehide`, `beforeunload`, in capture),
 /// and gives the page S3's `window.pill`: the kit's `ui` and `charts` with
-/// their checks, handles and answers (nothing drawn), the 27 icons and
+/// their checks, handles and answers (nothing drawn), the 81 icons and
 /// `<pill-icon>`, and calls that answer as an empty page would be answered
 /// (`actions.cached` a dataset that never ran, `store.get` a key not set,
 /// `clipboard.write` copied). Every call's arguments are checked as S3's
@@ -379,7 +382,8 @@ fn boot(hello: &str) -> String {
 /// would throw `SecurityError` on any touch.
 const BOOT: &str = r#"(function(){"use strict";
 var me=document.currentScript;if(me&&me.parentNode)me.parentNode.removeChild(me);
-var win=window,doc=document,freeze=Object.freeze,define=Object.defineProperty,keys=Object.keys,isArr=Array.isArray,from=Array.from,Prom=Promise,Err=Error,Str=String,Num=Number,M=Math,fin=Number.isFinite,blank=Object.create;
+var win=window,doc=document,freeze=Object.freeze,define=Object.defineProperty,keys=Object.keys,isArr=Array.isArray,from=Array.from,Prom=Promise,Err=Error,Str=String,Num=Number,M=Math,fin=Number.isFinite,blank=Object.create,clock=Date.now,parseDate=Date.parse;
+var KIT=%KIT%;
 var ch=new MessageChannel(),port=ch.port1;
 var post=MessagePort.prototype.postMessage.bind(port);
 var make=doc.createElement.bind(doc);
@@ -453,7 +457,12 @@ var k2=function(name,needs,more){return function(el,o){if(!el||!o||typeof o.labe
 var filterBar=k2("filterBar",null),dataGrid=k2("dataGrid","columns"),timeline=k2("timeline","events");
 var splitPane=k2("splitPane",null,function(h){h.show=function(){};});
 var diffViewer=function(el,o){if(!o||!o.before||!o.after)uiFail("diffViewer(element, { label, before, after })");return k2("diffViewer",null,function(h){h.changes=function(){return 0;};})(el,o);};
-var ui=freeze({num:num,windowOf:windowOf,shownColumns:shownColumns,virtualTable:virtualTable,kanban:kanban,filterBar:filterBar,dataGrid:dataGrid,splitPane:splitPane,diffViewer:diffViewer,timeline:timeline});
+var groupedList=k2("groupedList","groups"),tabs=k2("tabs","tabs"),checksLedger=k2("checksLedger","checks"),agentActivity=k2("agentActivity",null),splitButton=k2("splitButton",null);
+var patchViewer=k2("patchViewer","files",function(h){h.goTo=function(){};});
+var ago=function(at,now){if(now===undefined)now=clock();var t=typeof at==="number"?at:parseDate(at);if(!fin(t)||typeof now!=="number"||!fin(now))return DASH;var s=M.max(0,(now-t)/1000);return s<60?"now":s<3600?M.floor(s/60)+"m":s<86400?M.floor(s/3600)+"h":s<604800?M.floor(s/86400)+"d":s<31536000?M.floor(s/604800)+"w":M.floor(s/31536000)+"y";};
+var ui={num:num,windowOf:windowOf,shownColumns:shownColumns,virtualTable:virtualTable,kanban:kanban,filterBar:filterBar,dataGrid:dataGrid,splitPane:splitPane,diffViewer:diffViewer,timeline:timeline};
+if(KIT>=3){ui.groupedList=groupedList;ui.tabs=tabs;ui.splitButton=splitButton;ui.checksLedger=checksLedger;ui.agentActivity=agentActivity;ui.patchViewer=patchViewer;ui.ago=ago;}
+freeze(ui);
 var cFail=function(w){throw new Err("pill.charts: "+w);};
 var MAX_SERIES=3,TYPES=["bar","stacked-bar","line","sparkline"],ROUND=/^(pie|donut|doughnut|gauge|area|radar|polar|radial|ring|funnel|treemap|sunburst)/i;
 var COLOUR_KEYS=["color","colors","colour","colours","fill","fills","stroke","strokes","palette","theme","background","backgroundColor","borderColor","style","gradient"];
@@ -501,12 +510,14 @@ render:function(el,s){return mount(el,s);},
 readout:function(s,at){return readout(check(s),typeof at==="number"&&Num.isInteger(at)?at:null);},
 format:function(v,d){return format(typeof v==="number"?v:null,typeof d==="number"&&d>=0&&d<=6?M.floor(d):null);},
 MAX_SERIES:MAX_SERIES});
-var ICONS=["layout-dashboard","bar-chart","table","kanban","inbox","bug","git-pull-request","wallet","calendar","check-square","terminal","activity","database","layers","sliders","compass","file-text","clock","tag","bookmark","search","folder","globe","users","book-open","shield","message"];
-var known=blank(null);ICONS.forEach(function(n){known[n]=true;});
+var ICONS=["layout-dashboard","bar-chart","table","kanban","inbox","bug","git-pull-request","wallet","calendar","check-square","terminal","activity","database","layers","sliders","compass","file-text","clock","tag","bookmark","search","folder","globe","users","book-open","shield","message","git-merge","git-pr-draft","git-pr-closed","git-branch","git-commit","git-fork","diff","check","check-circle","alert-circle","alert-triangle","minus-circle","info","loader","skip","pause","stop","x","plus","minus","more","chevron-down","chevron-up","chevron-right","chevron-left","arrow-up","arrow-down","arrow-right","external-link","expand","collapse","refresh","filter","edit","copy","link","pin","trash","download","upload","send","reply","play","eye","lock","star","user","agent","bell","bolt","flag","code","server","box"];
+var known=blank(null),newer=blank(null);
+if(KIT<3)ICONS.splice(%ICONS%).forEach(function(n){newer[n]=true;});
+ICONS.forEach(function(n){known[n]=true;});
 var ce=win.customElements,Base=win.HTMLElement;
 if(ce&&Base&&!ce.get("pill-icon")){
 var warned=blank(null);
-var draw=function(el){var name=el.getAttribute("name")||"";el.setAttribute("aria-hidden",el.hasAttribute("label")?"false":"true");if(el.hasAttribute("label")){el.setAttribute("role","img");el.setAttribute("aria-label",el.getAttribute("label")||"");}if(!known[name]){el.textContent="";if(!warned[name]){warned[name]=true;console.warn("pill-icon: no icon named \""+name+"\". Icons: "+ICONS.join(", "));}return;}el.innerHTML="<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" focusable=\"false\"></svg>";};
+var draw=function(el){var name=el.getAttribute("name")||"";el.setAttribute("aria-hidden",el.hasAttribute("label")?"false":"true");if(el.hasAttribute("label")){el.setAttribute("role","img");el.setAttribute("aria-label",el.getAttribute("label")||"");}if(!known[name]){el.textContent="";if(!warned[name]){warned[name]=true;if(newer[name])send({t:"error",kind:"error",message:"pill-icon: kit 2 has no icon named \""+name+"\", and nothing in the page is read as needing a newer kit: name the icon where it is drawn, as <pill-icon name=\""+name+"\"> or icon(\""+name+"\"), or use one of `icons` in sidebar_page_guide"});console.warn("pill-icon: no icon named \""+name+"\". Icons: "+ICONS.join(", "));}return;}el.innerHTML="<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" focusable=\"false\"></svg>";};
 class PillIcon extends Base{static get observedAttributes(){return ["name","label"];}connectedCallback(){draw(this);}attributeChangedCallback(){if(this.isConnected)draw(this);}}
 ce.define("pill-icon",PillIcon);}
 var gives=function(f){return function(){return Prom.resolve(f.apply(null,arguments));};};
@@ -542,7 +553,7 @@ var follow=function(m,cb){if(typeof cb!=="function")throw new TypeErr("pill: "+m
 var toast=checked("toast",function(a,bad){str(a[0],"a message",200,bad);if(a[1]!==undefined){if(!isObj(a[1]))bad("an action as { label }");str(a[1].label,"an action label",40,bad);}return null;});
 var datasetOf=function(a,bad){return {name:str(a[0],"an action name",128,bad),state:"never-ran"};};
 var dataFeed=checked("data.subscribe",function(a,bad){str(a[0],"a collection name",128,bad);query(none(a[1])?{}:a[1],bad);return null;});
-var pill=freeze({kit:%KIT%,
+var pill=freeze({kit:KIT,
 ready:function(){if(readied)return;readied=true;send({t:"ready"});},
 dirty:function(){},saved:function(){},
 call:checked("call",function(a,bad){var t=str(a[0],"a tool name",64,bad);if(!/^[a-z][a-z0-9_.]*$/.test(t))bad("a tool name (letters, digits, `_` and `.`)");objOr(none(a[1])?{}:a[1],bad);return null;}),
@@ -1605,10 +1616,10 @@ impl SandboxSmoke {
 }
 
 impl SmokeCheck for SandboxSmoke {
-    fn views(&self, html: String, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+    fn views(&self, html: String, kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
         let (exec, timing) = (self.exec.clone(), self.timing);
         Box::pin(async move {
-            let ran = run(exec, timing, html, widths).await;
+            let ran = run(exec, timing, html, kit, widths).await;
             // The publish keeps only that it fell back: why is said here.
             if let Err(why) = &ran {
                 eprintln!("pill-hub: the smoke check fell back to the static check: {why}");
@@ -1642,9 +1653,9 @@ fn out_of_time(timing: &SmokeTiming) -> String {
 /// How long past its own `within` a run's answer is waited for.
 const ANSWER_GRACE: Duration = Duration::from_secs(5);
 
-async fn run(exec: Arc<dyn SmokeExec>, timing: SmokeTiming, html: String, widths: Vec<u32>) -> Result<Vec<SmokeView>, String> {
+async fn run(exec: Arc<dyn SmokeExec>, timing: SmokeTiming, html: String, kit: u32, widths: Vec<u32>) -> Result<Vec<SmokeView>, String> {
     let (nonce, hello, sentinel, pre_sentinel) = (mint()?, mint()?, mint()?, mint()?);
-    let doc = assemble(&html, &nonce, &hello);
+    let doc = assemble(&html, kit, &nonce, &hello);
     // Sized before any sandbox is made: a run its provider would refuse
     // for its size is never started. The document goes in base64, so this
     // is the page's size, never how it escapes; a page over it is refused.
@@ -1806,7 +1817,7 @@ mod tests {
 <meta name=\"viewport\" content=\"width=device-width, initial-scale=1, viewport-fit=cover\">\
 <title>Page</title><script nonce=\"{NONCE}\">{}</script></head>",
             csp_for(NONCE),
-            boot(HELLO)
+            boot(HELLO, 2)
         )
     }
 
@@ -1839,7 +1850,7 @@ mod tests {
             ("<html><!doctype html><head></head>", "<html><!doctype html><head></head>".to_owned()),
             ("", String::new()),
         ] {
-            let doc = assemble(page, NONCE, HELLO);
+            let doc = assemble(page, 2, NONCE, HELLO);
             assert_eq!(doc, format!("{prefix}{after}"), "{page}");
         }
         assert!(prefix.contains(&format!("pill:\"{HELLO}\"")));
@@ -1871,13 +1882,21 @@ mod tests {
         ] {
             assert!(BOOT.contains(part), "{part}");
         }
-        let icons = ["layout-dashboard", "bar-chart", "table", "kanban", "inbox", "bug", "git-pull-request", "wallet", "calendar", "check-square", "terminal", "activity", "database", "layers", "sliders", "compass", "file-text", "clock", "tag", "bookmark", "search", "folder", "globe", "users", "book-open", "shield", "message"];
+        // Every icon the app's frame draws: the pages' 27, then the kit's 54.
+        let icons: Vec<&str> = pill_proto::SIDEBAR_PAGE_ICONS.iter().chain(pill_proto::SIDEBAR_PAGE_KIT_ICONS).copied().collect();
+        assert_eq!(icons.len(), 81);
         let list = format!("[{}]", icons.iter().map(|i| format!("\"{i}\"")).collect::<Vec<_>>().join(","));
         assert!(BOOT.contains(&format!("var ICONS={list};")));
         assert!(!BOOT.contains(".call(port") && !BOOT.contains(".call(doc"), "nothing the page can replace is called through");
-        let doc = assemble("<main></main>", NONCE, HELLO);
+        let doc = assemble("<main></main>", 2, NONCE, HELLO);
         assert!(doc.starts_with("<!doctype html><html lang=\"en\" data-kit=\"2\" data-mode=\"light\"><head>"), "{doc}");
-        assert!(doc.contains("var pill=freeze({kit:2,") && !doc.contains("%KIT%") && !doc.contains("%HELLO%"));
+        // `pill.kit` is the one the page is stamped with, as `data-kit`.
+        let newer = assemble("<main></main>", 3, NONCE, HELLO);
+        assert!(newer.starts_with("<!doctype html><html lang=\"en\" data-kit=\"3\" data-mode=\"light\"><head>"), "{newer}");
+        assert!(BOOT.contains("var pill=freeze({kit:KIT,") && doc.contains("var KIT=2;") && newer.contains("var KIT=3;"));
+        for doc in [&doc, &newer] {
+            assert!(!doc.contains("%KIT%") && !doc.contains("%ICONS%") && !doc.contains("%HELLO%"));
+        }
     }
 
     /// The storage the smoke frame gives a page is S5a's (`frame.ts`): the
@@ -1928,7 +1947,7 @@ mod tests {
         }
         // S3 marks `<html>` with the same four. Its `lang` follows the app's; a check always runs in English.
         let sandbox = std::fs::read_to_string(at.with_file_name("sandbox.ts")).unwrap();
-        assert!(sandbox.contains("<html lang=\"${htmlLangFor(activeLocale())}\" data-kit=\"${KIT_VERSION}\" data-mode=\"${theme.mode}\" data-frame=\"${theme.frame}\" data-pointer=\"${theme.pointer}\">"));
+        assert!(sandbox.contains("<html lang=\"${htmlLangFor(activeLocale())}\" data-kit=\"${kit}\" data-mode=\"${theme.mode}\" data-frame=\"${theme.frame}\" data-pointer=\"${theme.pointer}\">"));
         let types = std::fs::read_to_string(at.with_file_name("types.ts")).unwrap();
         assert!(types.contains(&format!("export const KIT_VERSION = {KIT};")), "the kit version is S3's");
     }
@@ -2598,26 +2617,26 @@ mod tests {
     #[tokio::test]
     async fn it_fails_over_past_providers_that_cannot_isolate_or_make_one() {
         let fake = Fake::new(&["!Open", "Home", "boat"], &["Home"], Mode::Fine, Mode::Fine);
-        let views = SandboxSmoke::new(fake.clone()).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
         assert!(views.iter().all(|v| v.ready && v.errors.is_empty()));
         assert_eq!(settled(&fake).await, vec!["create Home", "create boat", "preflight sb-boat", "check sb-boat", "destroy sb-boat"], "never a sandbox that holds the account");
         let fake = Fake::new(&["Home", "boat"], &[], Mode::Fine, Mode::Fine);
-        SandboxSmoke::new(fake.clone()).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+        SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
         assert_eq!(settled(&fake).await, vec!["create Home", "preflight sb-Home", "check sb-Home", "destroy sb-Home"]);
     }
 
     #[tokio::test]
     async fn no_isolated_sandbox_is_infra_and_falls_back() {
         let none = Fake::new(&[], &[], Mode::Fine, Mode::Fine);
-        assert!(SandboxSmoke::new(none).views(PAGE.into(), vec![390, 1280]).await.unwrap_err().contains("no sandbox provider"));
+        assert!(SandboxSmoke::new(none).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err().contains("no sandbox provider"));
         let open = Fake::new(&["!Open"], &[], Mode::Fine, Mode::Fine);
-        let why = SandboxSmoke::new(open.clone()).views(PAGE.into(), vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::new(open.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
         assert!(why.contains("Open: cannot isolate a sandbox from its account"), "{why}");
         assert!(open.log().is_empty(), "nothing made: {:?}", open.log());
         let full = Fake::new(&["Home", "boat"], &["Home", "boat"], Mode::Fine, Mode::Fine);
-        let why = SandboxSmoke::new(full.clone()).views(PAGE.into(), vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::new(full.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
         assert!(why.contains("Home: out of capacity") && why.contains("boat: out of capacity"), "{why}");
-        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::new(full), PAGE).await.unwrap();
+        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::new(full), PAGE, 2).await.unwrap();
         assert_eq!(out["smoke"], "static");
     }
 
@@ -2633,10 +2652,10 @@ mod tests {
             (Mode::Shell, "its browser (HeadlessChrome/160.0.8195.19) could not be kept off UDP"),
         ] {
             let fake = Fake::new(&["boat"], &[], mode, Mode::Fine);
-            let why = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), vec![390, 1280]).await.unwrap_err();
+            let why = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
             assert!(why.contains(said), "{mode:?}: {why}");
             assert_eq!(settled(&fake).await, vec!["create boat", "preflight sb-boat", "destroy sb-boat"], "{mode:?}: the page is never sent");
-            let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Fake::new(&["boat"], &[], mode, Mode::Fine), quick()), PAGE).await.unwrap();
+            let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Fake::new(&["boat"], &[], mode, Mode::Fine), quick()), PAGE, 2).await.unwrap();
             assert_eq!(out["smoke"], "static", "{mode:?}");
         }
     }
@@ -2652,10 +2671,10 @@ mod tests {
             (Mode::NoNode, "the sandbox could not run the smoke check: publish again".to_owned()),
         ] {
             let fake = Fake::new(&["boat"], &[], Mode::Fine, mode);
-            let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+            let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
             assert!(views.iter().all(|v| !v.ready && v.errors == vec![said.clone()]), "{mode:?}: {views:?}");
             assert_eq!(settled(&fake).await, vec!["create boat", "preflight sb-boat", "check sb-boat", "destroy sb-boat"], "{mode:?}");
-            let why = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Fake::new(&["boat"], &[], Mode::Fine, mode), quick()), PAGE).await.unwrap_err();
+            let why = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Fake::new(&["boat"], &[], Mode::Fine, mode), quick()), PAGE, 2).await.unwrap_err();
             assert!(why.contains("390px") && why.contains(&said), "{mode:?}: {why}");
         }
     }
@@ -2664,19 +2683,19 @@ mod tests {
     async fn a_page_too_large_to_send_is_refused_before_any_sandbox_is_made() {
         let fake = Fake::new(&["boat"], &[], Mode::Fine, Mode::Fine);
         let big = format!("<script>pill.ready()</script>{}", "x".repeat(STDIN_MOST * 3 / 4));
-        let views = SandboxSmoke::new(fake.clone()).views(big, vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::new(fake.clone()).views(big, 2, vec![390, 1280]).await.unwrap();
         assert!(views.iter().all(|v| !v.ready && v.errors[0].starts_with("the page is too large to smoke check")), "{views:?}");
         assert!(fake.log().is_empty());
         // The largest page the lint lets by (2 MiB) always fits.
         let fake = Fake::new(&["boat"], &[], Mode::Fine, Mode::Fine);
         let most = format!("<script>pill.ready()</script>{}", "\u{1}".repeat(pill_proto::SIDEBAR_PAGE_BUNDLE_MOST - 40));
-        assert!(SandboxSmoke::new(fake.clone()).views(most, vec![390, 1280]).await.unwrap().iter().all(|v| v.ready));
+        assert!(SandboxSmoke::new(fake.clone()).views(most, 2, vec![390, 1280]).await.unwrap().iter().all(|v| v.ready));
     }
 
     #[tokio::test]
     async fn the_sandbox_is_destroyed_when_the_check_is_dropped_or_panics() {
         let hangs = Fake::new(&["boat"], &[], Mode::Fine, Mode::Hangs);
-        let check = tokio::spawn(SandboxSmoke::new(hangs.clone()).views(PAGE.into(), vec![390, 1280]));
+        let check = tokio::spawn(SandboxSmoke::new(hangs.clone()).views(PAGE.into(), 2, vec![390, 1280]));
         for _ in 0..200 {
             if hangs.log().iter().any(|l| l.starts_with("check")) {
                 break;
@@ -2688,7 +2707,7 @@ mod tests {
         assert!(settled(&hangs).await.contains(&"destroy sb-boat".to_owned()), "{:?}", hangs.log());
 
         let panics = Fake::new(&["boat"], &[], Mode::Fine, Mode::Panics);
-        let check = tokio::spawn(SandboxSmoke::new(panics.clone()).views(PAGE.into(), vec![390, 1280]));
+        let check = tokio::spawn(SandboxSmoke::new(panics.clone()).views(PAGE.into(), 2, vec![390, 1280]));
         assert!(check.await.unwrap_err().is_panic());
         assert!(settled(&panics).await.contains(&"destroy sb-boat".to_owned()), "{:?}", panics.log());
     }
@@ -2715,7 +2734,7 @@ mod tests {
         // Home has no Chromium, boat hangs: the third runs the page, and the
         // two before it are destroyed with none of the page sent.
         let fake = Fake::mixed(&["Home", "boat", "third"], &[("Home", Mode::Infra), ("boat", Mode::Hangs)], &[]);
-        let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
         assert!(views.iter().all(|v| v.ready && v.errors.is_empty()), "{views:?}");
         let log = destroyed(&fake, 3).await;
         assert_eq!(without_destroys(&log), vec!["create Home", "preflight sb-Home", "create boat", "preflight sb-boat", "create third", "preflight sb-third", "check sb-third"], "{log:?}");
@@ -2725,7 +2744,7 @@ mod tests {
         // Each way a preflight fails gives way to the next provider.
         for mode in [Mode::Fails, Mode::Hangs, Mode::Infra, Mode::Provider, Mode::NoNode, Mode::Shell] {
             let fake = Fake::mixed(&["Home", "boat"], &[("Home", mode)], &[]);
-            let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+            let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
             assert!(views.iter().all(|v| v.ready), "{mode:?}: {views:?}");
             let log = destroyed(&fake, 2).await;
             assert_eq!(without_destroys(&log), vec!["create Home", "preflight sb-Home", "create boat", "preflight sb-boat", "check sb-boat"], "{mode:?}");
@@ -2736,14 +2755,14 @@ mod tests {
     async fn when_every_preflight_fails_it_falls_back_naming_each_provider() {
         tokio::time::pause();
         let fake = Fake::mixed(&["!Open", "Home", "boat"], &[("Home", Mode::NoNode), ("boat", Mode::Provider)], &[]);
-        let why = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
         assert!(why.starts_with("no isolated sandbox could run the smoke check: "), "{why}");
         assert!(why.contains("Open: cannot isolate") && why.contains("Home: the sandbox cannot run the smoke check: pill-smoke: the sandbox has no node") && why.contains("boat: the sandbox provider failed (unauthorized"), "{why}");
         let log = destroyed(&fake, 2).await;
         assert_eq!(without_destroys(&log), vec!["create Home", "preflight sb-Home", "create boat", "preflight sb-boat"], "the page is never sent: {log:?}");
         assert!(log.contains(&"destroy sb-Home".to_owned()) && log.contains(&"destroy sb-boat".to_owned()), "{log:?}");
         let fake = Fake::mixed(&["Home", "boat"], &[("Home", Mode::Infra), ("boat", Mode::Infra)], &[]);
-        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(fake, quick()), PAGE).await.unwrap();
+        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(fake, quick()), PAGE, 2).await.unwrap();
         assert_eq!(out["smoke"], "static");
     }
 
@@ -2751,7 +2770,7 @@ mod tests {
     async fn once_the_page_is_sent_no_other_provider_is_tried() {
         tokio::time::pause();
         let fake = Fake::new(&["Home", "boat"], &[], Mode::Fine, Mode::Fails);
-        let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::with_timing(fake.clone(), quick()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
         assert!(views.iter().all(|v| !v.ready && v.errors[0].contains("Home failed while the page ran")), "{views:?}");
         assert_eq!(settled(&fake).await, vec!["create Home", "preflight sb-Home", "check sb-Home", "destroy sb-Home"]);
     }
@@ -2762,7 +2781,7 @@ mod tests {
         let timing = SmokeTiming { create_wait: Duration::from_millis(50), ..quick() };
         // Home takes longer to make one than the check waits: boat runs it.
         let fake = Fake::mixed(&["Home", "boat"], &[], &[("Home", Duration::from_millis(400))]);
-        let views = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
         assert!(views.iter().all(|v| v.ready && v.errors.is_empty()), "{views:?}");
         let log = destroyed(&fake, 2).await;
         assert_eq!(without_destroys(&log), vec!["create Home", "create boat", "preflight sb-boat", "check sb-boat", "made sb-Home"], "never cut short: {log:?}");
@@ -2771,7 +2790,7 @@ mod tests {
         assert!(log[made..].contains(&"destroy sb-Home".to_owned()), "made late, destroyed at once: {log:?}");
         // No provider makes one in time: infra, and the late ones are destroyed.
         let fake = Fake::mixed(&["Home", "boat"], &[], &[("Home", Duration::from_millis(400)), ("boat", Duration::from_millis(400))]);
-        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
         assert!(why.contains("Home: no sandbox was made within 50 ms") && why.contains("boat: no sandbox was made within 50 ms"), "{why}");
         let log = destroyed(&fake, 2).await;
         assert!(log.contains(&"destroy sb-Home".to_owned()) && log.contains(&"destroy sb-boat".to_owned()) && !log.iter().any(|l| l.starts_with("preflight")), "{log:?}");
@@ -2807,7 +2826,7 @@ mod tests {
     #[tokio::test]
     async fn a_create_under_way_is_never_cut_short_and_what_it_made_is_destroyed() {
         let slow = Arc::new(SlowCreate(Mutex::default()));
-        let check = tokio::spawn(SandboxSmoke::new(slow.clone()).views(PAGE.into(), vec![390, 1280]));
+        let check = tokio::spawn(SandboxSmoke::new(slow.clone()).views(PAGE.into(), 2, vec![390, 1280]));
         tokio::time::sleep(Duration::from_millis(20)).await;
         check.abort();
         let _ = check.await;
@@ -2851,11 +2870,11 @@ mod tests {
         tokio::time::pause();
         let timing = SmokeTiming { failover_within: Duration::from_millis(500), ..quick() };
         let started = tokio::time::Instant::now();
-        let why = SandboxSmoke::with_timing(Arc::new(NoProviders), timing).views(PAGE.into(), vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(Arc::new(NoProviders), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
         assert!(near(started.elapsed(), timing.failover_within), "never longer than the failover: {:?}", started.elapsed());
         assert_eq!(why, "the smoke check's failover ran out of its 500 ms before the sandbox providers were read");
         // The publish goes through on the static check, saying why.
-        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Arc::new(NoProviders), timing), PAGE).await.unwrap();
+        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(Arc::new(NoProviders), timing), PAGE, 2).await.unwrap();
         assert_eq!(out["smoke"], "static", "{out}");
         assert!(out["why"].as_str().is_some_and(|why| why.contains("before the sandbox providers were read")), "{out}");
     }
@@ -2869,7 +2888,7 @@ mod tests {
         let timing = SmokeTiming { create_wait: Duration::from_millis(300), failover_within: Duration::from_millis(500), ..quick() };
         let fake = Fake::mixed(&["Home", "boat", "third"], &[], &[("Home", Duration::from_millis(400)), ("boat", Duration::from_millis(400)), ("third", Duration::from_millis(400))]);
         let started = tokio::time::Instant::now();
-        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
         // Tokio's timers fire on the millisecond after their deadline.
         assert!(near(started.elapsed(), timing.failover_within), "it falls back at the deadline, not 3 x 300 ms: {:?}", started.elapsed());
         assert!(why.contains("Home: no sandbox was made within 300 ms (one made later is destroyed)"), "{why}");
@@ -2894,7 +2913,7 @@ mod tests {
         let timing = SmokeTiming { failover_within: Duration::from_secs(8), ..quick() };
         let fake = Fake::mixed(&["Home", "boat", "third"], &[("Home", Mode::Hangs), ("boat", Mode::Hangs)], &[]);
         let started = tokio::time::Instant::now();
-        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), vec![390, 1280]).await.unwrap_err();
+        let why = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap_err();
         assert!(near(started.elapsed(), timing.failover_within), "{:?}: {why}", started.elapsed());
         assert!(why.contains("Home: its sandbox did not answer the smoke check's preflight"), "{why}");
         assert!(why.contains("boat: the smoke check's failover ran out of its 8000 ms before its preflight answered"), "{why}");
@@ -2908,7 +2927,7 @@ mod tests {
         assert_eq!(fake.log(), log, "no destroy twice, nothing after: {:?}", fake.log());
         // And the publish falls back to the static check.
         let fake = Fake::mixed(&["Home", "boat", "third"], &[("Home", Mode::Hangs), ("boat", Mode::Hangs)], &[]);
-        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(fake, timing), PAGE).await.unwrap();
+        let out = crate::sidebar_page_actions::smoke_check(&SandboxSmoke::with_timing(fake, timing), PAGE, 2).await.unwrap();
         assert_eq!(out["smoke"], "static");
     }
 
@@ -2924,7 +2943,7 @@ mod tests {
         fake.check_takes = Duration::from_millis(100);
         let fake = Arc::new(fake);
         let started = tokio::time::Instant::now();
-        let views = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+        let views = SandboxSmoke::with_timing(fake.clone(), timing).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
         assert!(views.iter().all(|v| v.ready && v.errors.is_empty()), "{views:?}");
         assert!(started.elapsed() >= Duration::from_millis(160), "the page ran past the failover's deadline: {:?}", started.elapsed());
         let log = destroyed(&fake, 2).await;
@@ -2938,13 +2957,13 @@ mod tests {
         // it on every run), and never decides again.
         for (mode, netns) in [(Mode::Fine, true), (Mode::Chrome, false)] {
             let fake = Fake::mixed(&["boat"], &[("boat", mode)], &[]);
-            let views = SandboxSmoke::new(fake.clone()).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+            let views = SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
             assert!(views.iter().all(|v| v.ready), "{mode:?}: {views:?}");
             assert_eq!(*fake.told.lock().unwrap(), vec![netns], "{mode:?}");
         }
         // After a provider whose shell had no namespace, the next is told its own.
         let fake = Fake::mixed(&["Home", "boat"], &[("Home", Mode::Shell), ("boat", Mode::Chrome)], &[]);
-        SandboxSmoke::new(fake.clone()).views(PAGE.into(), vec![390, 1280]).await.unwrap();
+        SandboxSmoke::new(fake.clone()).views(PAGE.into(), 2, vec![390, 1280]).await.unwrap();
         assert_eq!(*fake.told.lock().unwrap(), vec![false]);
         assert_eq!(without_destroys(&destroyed(&fake, 2).await), vec!["create Home", "preflight sb-Home", "create boat", "preflight sb-boat", "check sb-boat"]);
     }

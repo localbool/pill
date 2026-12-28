@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { buildSprite, builtSymbols, symbolMap } from "./build.mjs";
+import { buildKit, buildSprite, builtSymbols, symbolMap } from "./build.mjs";
 import { broken, FOLDERS } from "./check-icons.mjs";
 import { drawingsIn, hash, namesIn, plain, sortOut, uncommented } from "./drawings.mjs";
 import { iconClasses, weightsIn, weigh } from "./weights.mjs";
@@ -336,6 +336,27 @@ test("--check-coverage passes a clean app, and fails on each way out of the syst
   assert.equal(cover().code, 0, cover().out);
   w.put(PAGE, `const COPY = \`${home.replace('rx="2"', 'rx="1"')}\`;`);
   assert.match(cover().out, /page\.tsx:1 {2}symbol {2}i-home/);
+});
+
+// ---------------------------------------------------------------------------------------------------- a View's icons
+
+test("a View's icons are two lists: its row's own, and those drawn inside it alone", () => {
+  const w = world(), map = (views, views_kit) => w.put("assets/brand/icon-system/inventory/track1-map.json", JSON.stringify({ masters: {}, views, views_kit }));
+  const empty = ["ICON_SYMBOLS", "KIT_ICON_SYMBOLS", "ICONS", "ICON_BOXES"].map((n) => `export const ${n}: Record<string, string> = {\n};\n`).join("");
+  const table = (text, name) => [...text.split(`export const ${name}:`)[1].split("\n};")[0].matchAll(/^ {2}"?([a-z-]+)"?: /gm)].map((m) => m[1]);
+  map({ house: "i-home", hive: "h-hive" }, { "plus-sign": "i-plus" });
+  const text = buildKit(empty, builtSymbols(w.home));
+  assert.deepEqual(table(text, "ICON_SYMBOLS"), ["house", "hive"]);
+  assert.deepEqual(table(text, "KIT_ICON_SYMBOLS"), ["plus-sign"]);
+  assert.deepEqual(table(text, "ICONS"), ["house", "hive", "plus-sign"], "the row's first");
+  assert.deepEqual(table(text, "ICON_BOXES"), ["hive"], "Pill's own marks are on 48");
+  assert.match(text, /"plus-sign": "i-plus",/);
+  assert.equal(buildKit(text, builtSymbols(w.home)), text, "built again, the same");
+  // One name in both, or one no master draws, is told.
+  map({ house: "i-home" }, { house: "i-plus", ghost: "i-ghost" });
+  const { wrong } = builtSymbols(w.home);
+  assert.ok(wrong.some((said) => said.includes('house is in "views" and in "views_kit"')) && wrong.some((said) => said.includes("ghost is i-ghost")), wrong.join("; "));
+  assert.equal(w.tool("build.mjs", "--check").code, 1);
 });
 
 // ---------------------------------------------------------------------------------------------------- line weights

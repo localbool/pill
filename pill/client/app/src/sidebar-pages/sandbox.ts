@@ -30,7 +30,7 @@ import { htmlLangFor } from "../i18n/detect";
 import { activeLocale } from "../i18n/store";
 import { t } from "../i18n/t";
 import { safeValue, tokensCss, tokensFor } from "./tokens";
-import { KIT_VERSION, LS_BYTES_MOST, LS_KEYS_MOST, LS_PREFIX, LS_VALUE_MOST } from "./types";
+import { KIT_LEAST, KIT_VERSION, LS_BYTES_MOST, LS_KEYS_MOST, LS_PREFIX, LS_VALUE_MOST } from "./types";
 import type { Fault, HostApi, LsOp, PageError, Picked, ThemeState } from "./types";
 
 export { inScript };
@@ -191,6 +191,8 @@ export interface AssembleOpts {
   token: string;
   kitCss: string;
   theme: ThemeState;
+  /** The kit the Page needs, `<html data-kit>`: what holds an older Page to its own kit's look. `KIT_LEAST` when left out. */
+  kit?: number;
   /** `@font-face` rules with data: sources (the app's own Instrument Sans and JetBrains Mono). */
   fontCss?: string;
   scrollY?: number;
@@ -207,10 +209,12 @@ export function assemble(o: AssembleOpts): string {
   const theme = o.theme;
   const vars = tokensFor(theme);
   const boot = frameScript({ token: o.token, kit: KIT_VERSION, mode: theme.mode, frame: theme.frame, pointer: theme.pointer, scrollY: Math.max(0, Math.round(o.scrollY ?? 0)), ls: lsSnapshot(o.localStorage), words: frameWords() });
+  // `pill.kit` is what this app has; the attribute, what the Page was made with.
+  const kit = o.kit !== undefined && Number.isInteger(o.kit) && o.kit > 0 ? o.kit : KIT_LEAST;
   const page = stampScripts(o.html.replace(/^\uFEFF?\s*<!doctype[^>]*>/i, ""), o.nonce);
   const title = (o.title ?? t("views.fallbackTitle")).replace(/[<>&"]/g, "");
   return (
-    `<!doctype html><html lang="${htmlLangFor(activeLocale())}" data-kit="${KIT_VERSION}" data-mode="${theme.mode}" data-frame="${theme.frame}" data-pointer="${theme.pointer}"><head>` +
+    `<!doctype html><html lang="${htmlLangFor(activeLocale())}" data-kit="${kit}" data-mode="${theme.mode}" data-frame="${theme.frame}" data-pointer="${theme.pointer}"><head>` +
     `<meta charset="utf-8">` +
     `<meta http-equiv="Content-Security-Policy" content="${csp}">` +
     `<meta http-equiv="Content-Security-Policy" content="${CSP_INLINE_ONLY}">` +
@@ -244,6 +248,8 @@ export interface MountOpts {
   fontCss?: string;
   host: HostApi;
   theme: ThemeState;
+  /** The kit the version in `html` needs (`<html data-kit>`): `KIT_LEAST` when left out. */
+  kit?: number;
   title?: string;
   /** Where to scroll once the Page is ready (a clean reload keeps its place). */
   scrollY?: number;
@@ -296,9 +302,9 @@ export interface PageMount {
   pick(on: boolean): void;
   /**
    * A fresh copy of the Page (new nonce, token and frame) at the same place. While something typed in it is unsaved
-   * it does nothing and answers false, unless `force`. `html` replaces the Page (a new version).
+   * it does nothing and answers false, unless `force`. `html` replaces the Page (a new version), `kit` the kit it needs.
    */
-  reload(opts?: { force?: boolean; html?: string }): boolean;
+  reload(opts?: { force?: boolean; html?: string; kit?: number }): boolean;
   diagnostics(): { errors: PageError[]; console: PageError[] };
   /** Another device's changes to the View's `localStorage`: the View fires `storage` for each. */
   syncLocalStorage(ops: LsOp[]): void;
@@ -310,6 +316,7 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
   const clock = env.clock ?? realClock;
   let theme = o.theme;
   let html = o.html;
+  let kit = o.kit;
   let frame: HTMLIFrameElement | null = null;
   let bridge: Bridge | null = null;
   let dead = false;
@@ -442,7 +449,7 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
     frame = f;
     bridge = b;
     f.addEventListener("load", onLoad);
-    const doc = assemble({ html, nonce, token, kitCss: o.kitCss, fontCss: o.fontCss, theme, scrollY, title: o.title, localStorage: ls });
+    const doc = assemble({ html, nonce, token, kitCss: o.kitCss, fontCss: o.fontCss, theme, kit, scrollY, title: o.title, localStorage: ls });
     // Heard before the frame loads, so its host page's ready is never missed. The wait for `pill.ready()` starts once
     // the page is handed: the host page's own load (a network fetch) is never counted against the View.
     unhand = handDoc(f, channel, doc, env.win, () => {
@@ -494,6 +501,7 @@ export function mountPage(o: MountOpts, env: Env): PageMount {
       if (dead) return false;
       if (dirty && !opts.force) return false;
       if (typeof opts.html === "string") html = opts.html;
+      if (opts.kit !== undefined) kit = opts.kit;
       teardown();
       start();
       return true;

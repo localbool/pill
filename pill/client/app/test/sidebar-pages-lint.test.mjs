@@ -1,11 +1,11 @@
-// Sidebar Pages (S3): the publish-time lint (kit: 1). It has the spec's 25 rule ids in order (Kit 2's six last), finds every bad fixture
+// Sidebar Pages (S3): the publish-time lint. It has the spec's 25 rule ids in order (Kit 2's six last), finds every bad fixture
 // under its rule with words that say what to do, passes the good ones clean, closes the known ways round it, reports
 // at most a few findings per rule, and runs in time linear in the bundle (a 2 MiB adversarial bundle in well under a
 // second). The fixtures are written to be shared with the hub's lint.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { inTime } from "./in-time.mjs";
@@ -13,8 +13,8 @@ import { load } from "./ts.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = JSON.parse(readFileSync(resolve(HERE, "fixtures/sidebar-pages-lint.json"), "utf8"));
-const { lintPage, lintHtml, RULES, RULE_IDS, MOST_PER_RULE, MOST_FINDINGS } = await load("sidebar-pages/lint");
-const { KIT_VERSION } = await load("sidebar-pages/types");
+const { lintPage, lintHtml, kitNeeded, ruleSays, RULES, RULE_IDS, KIT3_CLASSES, KIT3_HELPERS, KIT3_TOKENS, MOST_PER_RULE, MOST_FINDINGS } = await load("sidebar-pages/lint");
+const { KIT_LEAST, KIT_VERSION } = await load("sidebar-pages/types");
 
 const CANON = ["raw-color", "shadow", "gradient", "radius", "font", "emoji", "h1", "position-fixed", "viewport-height", "inline-handler", "eval", "external-url", "empty", "size", "script-src", "stylesheet-link", "embed", "icon", "clipboard-api", "kit-api", "undeclared-port", "port-escape", "unlabelled-control", "status-dot", "drag-only"];
 const KIT2 = CANON.slice(19);
@@ -56,6 +56,67 @@ test("lint: Kit 2's rules find every shared fixture at exactly the hub's line, a
   }
   assert.ok(FIX.kit2.some((f) => f.declaredSlots) && FIX.kit2_ok.some((f) => f.declaredSlots), "declaredSlots cases both ways");
   assert.equal(lintHtml, lintPage, "lintHtml is the spec's name for lintPage");
+});
+
+// Kit 3's cases, the hub's linter's too (`kit3_fixtures_are_found_alike_under_either_kit`): found at the same line, passed
+// clean, held to kit 2 where a hub offers no more, and each said to need the same kit.
+test("lint: kit 3's cases are found, passed and held to kit 2 exactly as the hub does", () => {
+  const at = (html, kit) => lintPage(html, { kit }).map((x) => [x.rule, x.line]);
+  for (const f of FIX.kit3) {
+    const found = lintPage(f.html);
+    assert.deepEqual(found.map((x) => [x.rule, x.line]), [[f.rule, f.line]], `${f.name}: ${JSON.stringify(found)}`);
+    assert.deepEqual(at(f.html, 3), at(f.html), `${f.name}: this app's own kit when none is said`);
+    assert.deepEqual(at(f.html, 2), [[f.rule, f.line]], `${f.name}, under kit 2`);
+    assert.equal(kitNeeded(f.html), f.needs, f.name);
+  }
+  for (const f of FIX.kit3_ok) {
+    assert.deepEqual(lintPage(f.html), [], f.name);
+    assert.deepEqual(at(f.html, 2), f.kit2, `${f.name}, under kit 2`);
+    assert.equal(kitNeeded(f.html), f.needs, f.name);
+  }
+  // Every case from before kit 3 reads the same under either, and needs no newer one.
+  for (const f of [...FIX.ok, ...FIX.bad, ...FIX.kit2, ...FIX.kit2_ok]) {
+    const opts = f.declaredSlots ? { declaredSlots: f.declaredSlots } : {};
+    const said = (kit) => lintPage(f.html, { ...opts, kit }).map((x) => [x.rule, x.line, x.excerpt]);
+    assert.deepEqual(said(2), said(3), f.name);
+    assert.equal(kitNeeded(f.html), 2, f.name);
+  }
+});
+
+test("lint: a Page's kit is what it uses, in the hub's own words", () => {
+  for (const f of FIX.kits) {
+    assert.equal(kitNeeded(f.html), f.kit, f.name);
+    // Refused where kit 2 is offered only for what is surely kit 3's.
+    assert.equal(typeof f.sure, f.kit === 3 ? "boolean" : "undefined", f.name);
+    assert.equal(kitNeeded(f.html, 2), f.sure ? 3 : 2, `${f.name}, where kit 2 is offered`);
+  }
+  assert.deepEqual([kitNeeded(""), KIT_LEAST, KIT_VERSION], [2, 2, 3]);
+  assert.deepEqual([KIT3_CLASSES.size, KIT3_HELPERS.length, KIT3_TOKENS.length], [51, 7, 13]);
+  for (const c of KIT3_CLASSES) assert.equal(kitNeeded(`<p class="${c}"></p>`, 2), 3, c);
+  for (const h of KIT3_HELPERS) assert.equal(kitNeeded(`<script>pill.ui.${h}(el, {})</script>`, 2), 3, h);
+  for (const t of KIT3_TOKENS) assert.equal(kitNeeded(`<style>.a{color:var(${t})}</style>`, 2), 3, t);
+});
+
+test("lint: each rule's words name nothing the kit lacks", () => {
+  for (const r of CANON) assert.ok(ruleSays(r, 2).length > 20 && ruleSays(r, 3) === RULES[r], r);
+  for (const t of KIT3_TOKENS) {
+    assert.ok(RULES["raw-color"].includes(`var(${t})`), t);
+    assert.ok(!ruleSays("raw-color", 2).includes(`var(${t})`), t);
+  }
+  assert.ok(!ruleSays("icon", 2).includes("chevron-down") && RULES.icon.includes("chevron-down"));
+  const [ground] = lintPage("<main><p style=\"background: var(--u-merged)\">x</p></main>");
+  assert.ok(ground.message.endsWith("a ground takes its tint, var(--u-tint-merged)."), ground.message);
+});
+
+test("lint: every stock View needs kit 2 and passes under either kit", () => {
+  const root = resolve(HERE, "../../../crates/hub/stock_views");
+  const views = readdirSync(root, { recursive: true }).filter((f) => f.endsWith("index.html"));
+  assert.equal(views.length, 56);
+  for (const f of views) {
+    const html = readFileSync(resolve(root, f), "utf8");
+    assert.equal(kitNeeded(html), 2, f);
+    for (const kit of [2, 3]) assert.deepEqual(lintPage(html, { kit }), [], `${f} under kit ${kit}`);
+  }
 });
 
 test("lint: undeclared-port holds a literal slot to a slot's syntax, and to the declared slots when given", () => {
@@ -158,6 +219,23 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     "icon buttons": fill("<button><svg></svg></button>\n"),
     "pill.pill.pill": "<script>" + fill("pill."),
     "drags and dots": fill('<div draggable="true" class="d"></div><span data-dot></span>\n'),
+    // Kit 3's: tokens with no end, grounds with no start, icons with no name, SDKs taken apart.
+    "tokens": "<style>.a{b:" + fill("var(--u-merged"),
+    "grounds": "<style>.a{background:" + fill("var(--u-merged) "),
+    "nameless icons": "<script>'" + fill("<pill-icon name "),
+    "classes": '<p class="' + fill("u-bar-x u- "),
+    "taken apart": "<script>pill.ui;" + fill("{{}={ui}=pill ") + "</script>",
+    "helpers called on nothing": "<script>pill.ui;" + fill(". \n tabs ?. ") + "</script>",
+    "icons called for ever": "<script>" + fill("icon(") + "</script>",
+    "icons in values with no end": "<script>" + fill('icon="${') + "</script>",
+    "icons joined for ever": "<script>'" + fill("<pill-icon name=\"' + ") + "</script>",
+    "tones of tones": "<script>" + fill("data-tone=") + "</script>",
+    "icons made and toned": "<script>" + fill('i="pill-icon";i.setAttribute("data-tone",') + "</script>",
+    "braces with no end": "<script>" + fill("{ui") + "</script>",
+    // `ui` for ever, each a link of the one before; and as many names for it, each new.
+    "ui.1.ui.1": "<script>" + fill("ui.1.") + "</script>",
+    "ui aliases": "<script>" + Array.from({ length: Math.floor(near / 14) }, (_, n) => `a${n}=b.ui;`).join("") + "</script>",
+    "ui aliases and helpers": "<script>" + Array.from({ length: Math.floor(near / 22) }, (_, n) => `a${n}=b.ui;z.tabs;`).join("") + "</script>",
   };
   for (const [name, html] of Object.entries(cases)) {
     let found;
@@ -165,6 +243,7 @@ test("lint: a 2 MiB adversarial bundle is linted in well under a second", () => 
     const lint = () => {
       const t0 = performance.now();
       found = lintPage(html);
+      kitNeeded(html);
       ms = performance.now() - t0;
     };
     inTime(1500, lint, name);

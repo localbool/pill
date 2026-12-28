@@ -7577,6 +7577,10 @@ impl Command {
             // plugin changes. The hash a caller checked before an add stays.
             Command::IntegrationPluginApprove(a) if a.manifest_sha256.is_some() || a.node.is_some() || a.file.is_some() || a.preview.is_some() => self.clone(),
             Command::IntegrationPluginAdd(a) if a.canonical_file.is_some() || a.pinned_sha256.is_some() || a.preview.is_some() => self.clone(),
+            // The kit a View's bundle needs, as the hub read it: with no
+            // bundle sent, the one the View had then, which a replay may
+            // find another of.
+            Command::SidebarPageUpsert(a) if a.kit.is_some() => self.clone(),
             _ => return Cow::Borrowed(self),
         };
         match &mut sent {
@@ -7604,6 +7608,7 @@ impl Command {
                 a.id = None;
                 a.copied = None;
             }
+            Command::SidebarPageUpsert(a) => a.kit = None,
             Command::ChannelInAppSend(a) => a.stored.clear(),
             Command::AskAnswer(a) => {
                 a.value.clear_hub_filled();

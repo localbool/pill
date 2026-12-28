@@ -10,11 +10,12 @@
 
 import type { Row } from "@pill/sync";
 import { ICON_NAMES } from "../sidebar-pages/icons";
+import { KIT_LEAST } from "../sidebar-pages/types";
 import "../i18n/catalogs/en/viewRows";
 import { t } from "../i18n/t";
 import type { Say } from "../deliverables/inEnglish";
 
-/** The icons a View's row may wear: the kit's 24 strokes (`sidebar-pages/icons.ts`), the record's allowlist. */
+/** The icons a View's row may wear: the kit's 27 strokes (`sidebar-pages/icons.ts`), the record's allowlist. */
 export const VIEW_ICON_DEFAULT = "layout-dashboard";
 /** A pinned Deliverable's row icon when its View row names none of its own. */
 export const PIN_ICON_DEFAULT = "file-text";
@@ -53,6 +54,8 @@ export interface ViewVersion {
   slots: boolean;
   /** The datasets its actions filled, by name. */
   datasets: string[];
+  /** The kit it needs; null for one kept before versions said theirs. */
+  kit: number | null;
 }
 
 export interface ViewApproval {
@@ -202,7 +205,7 @@ export function viewOf(row: Loose): ViewRow | null {
     created_by_thread: sn(row.created_by_thread),
     created_at: n(row.created_at),
     updated_at: n(row.updated_at),
-    versions: arr(row.versions).map((v) => ({ version: n(v.version), at: n(v.at), by_thread: sn(v.by_thread), note: sn(v.note), reverted_from: nn(v.reverted_from), slots: arr(v.contracts).length > 0, datasets: filledBy(v.actions) })),
+    versions: arr(row.versions).map((v) => ({ version: n(v.version), at: n(v.at), by_thread: sn(v.by_thread), note: sn(v.note), reverted_from: nn(v.reverted_from), slots: arr(v.contracts).length > 0, datasets: filledBy(v.actions), kit: nn(v.kit_version) })),
     approved: arr(row.approved).map((a) => ({ closure_sha256: s(a.closure_sha256), node: s(a.node) })),
     contracts: arr(row.contracts)
       .filter((c) => s(c.slot) && s(c.contract))
@@ -219,6 +222,10 @@ export function viewOf(row: Loose): ViewRow | null {
     rev: n(row.rev),
   };
 }
+
+/** The kit one of a View's versions is drawn with: its own, else (kept before versions said theirs) the live row's for the live one, and kit 2 for any other. */
+export const kitAt = (v: Pick<ViewRow, "version" | "kit_version" | "versions">, version: number): number =>
+  v.versions.find((x) => x.version === version)?.kit ?? (version === v.version && v.kit_version > 0 ? v.kit_version : KIT_LEAST);
 
 /** A built-in View's newer version, as the hub says it: read at the View's `version`, from one template version to another. */
 export interface StockUpdate {

@@ -6,7 +6,8 @@
 //                                   the retired ones out. The other symbols (vendors' marks, demo art, any icon with no
 //                                   master yet) stay as they are, each where it stands; new ones go last, by name.
 //                                   Then the copies kept where the sprite cannot be read: a View's `<pill-icon>`
-//                                   (sidebar-pages/icons.ts, by the map's "views") and the releases site's few.
+//                                   (sidebar-pages/icons.ts, by the map's "views" and "views_kit") and the releases site's
+//                                   few.
 //   node tools/build.mjs --check    writes nothing; exits 1 when an edition or the sprite is not what it would write
 //
 // Which symbols a master draws: `inventory/symbol-map.json` alone where there is one, else the first 28 below with
@@ -14,8 +15,9 @@
 //
 //   { "masters": { "ui/home": ["i-home"], "glyphs/chev": ["i-chev"] }, "retired": { "i-new": "why it goes" } }
 //
-// It may also give a symbol another's drawing, "aliases": { "i-reset": "i-memory" }, and name a View's icons,
-// "views": { "folder": "i-folder" }. Whatever else it says ("sources", "board") is a note for people: nothing here reads it.
+// It may also give a symbol another's drawing, "aliases": { "i-reset": "i-memory" }, and name a View's icons, in two
+// lists: "views": { "folder": "i-folder" }, those its row on the sidebar, its picker and its badge may wear, and
+// "views_kit": { "check": "i-check" }, those `<pill-icon>` alone draws inside it. No name is in both. Whatever else it says ("sources", "board") is a note for people: nothing here reads it.
 // Hallmarks are not in a map: `hallmarks/pill-hive.svg` is always `h-hive`.
 //
 // tone: the body one step back (40%), the pill full: empty states and large quiet uses, in the app too.
@@ -60,7 +62,7 @@ const solid = (svg) => inner(svg)
  * maps get wrong. A track's map wins over the first 28; two tracks may not both draw one symbol.
  */
 export function symbolMap(home = HOME) {
-  const wrong = [], takes = new Map(), retired = new Map(), from = new Map(), aliases = [], views = new Map();
+  const wrong = [], takes = new Map(), retired = new Map(), from = new Map(), aliases = [], views = new Map(), viewsKit = new Map();
   const read = (n) => {
     const p = join(home, "inventory", n);
     if (!existsSync(p)) return null;
@@ -83,6 +85,7 @@ export function symbolMap(home = HOME) {
     }
     for (const [id, as] of Object.entries(m.aliases ?? {})) aliases.push([name, id, as]);
     for (const [view, id] of Object.entries(m.views ?? {})) views.set(view, id);
+    for (const [view, id] of Object.entries(m.views_kit ?? {})) viewsKit.set(view, id);
     for (const [id, why] of Object.entries(m.retired ?? {})) {
       if (!why) wrong.push(`${name}: ${id} is retired with no why`);
       retired.set(id, why);
@@ -99,12 +102,13 @@ export function symbolMap(home = HOME) {
     if (takes.has(id)) wrong.push(`${id} is retired, and drawn by ${takes.get(id)}`);
   }
   for (const [id, master] of takes) if (!existsSync(join(home, `${master}.svg`))) wrong.push(`${id}: there is no ${master}.svg`);
-  return { takes, retired, wrong, views };
+  for (const view of viewsKit.keys()) if (views.has(view)) wrong.push(`the View icon ${view} is in "views" and in "views_kit"`);
+  return { takes, retired, wrong, views, viewsKit };
 }
 
 /** Every symbol the masters draw, by id: its `box`, its `body`, the `master` it comes from. */
 export function builtSymbols(home = HOME) {
-  const { takes, retired, wrong, views } = symbolMap(home), symbols = new Map();
+  const { takes, retired, wrong, views, viewsKit } = symbolMap(home), symbols = new Map();
   for (const [id, master] of [...takes].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const p = join(home, `${master}.svg`);
     if (existsSync(p)) symbols.set(id, { box: "0 0 24 24", body: line(readFileSync(p, "utf8")), master });
@@ -112,8 +116,8 @@ export function builtSymbols(home = HOME) {
   for (const [n, svg] of mastersIn(home, "hallmarks")) symbols.set(n.replace("pill-", "h-"), { box: "0 0 48 48", body: solid(svg), master: `hallmarks/${n}` });
   const drawn = new Set(takes.values());
   const idle = LINE_FOLDERS.flatMap((d) => mastersIn(home, d).map(([n]) => `${d}/${n}`)).filter((m) => !drawn.has(m));
-  for (const [view, id] of views) if (!symbols.has(id)) wrong.push(`the View icon ${view} is ${id}, which no master draws`);
-  return { symbols, retired, wrong, idle, views };
+  for (const [view, id] of [...views, ...viewsKit]) if (!symbols.has(id)) wrong.push(`the View icon ${view} is ${id}, which no master draws`);
+  return { symbols, retired, wrong, idle, views, viewsKit };
 }
 
 /** The sprite with every mastered symbol in it and every retired one gone. Run on its own result it changes nothing. */
@@ -129,11 +133,16 @@ export function buildSprite(sprite, { symbols, retired }) {
   return s;
 }
 
-/** `sidebar-pages/icons.ts` with its three tables written from the map's `views`: each name's symbol, body at rest and grid. */
-export function buildKit(text, { symbols, views }) {
+/**
+ * `sidebar-pages/icons.ts` with its four tables written: each name's symbol, the map's `views` and its `views_kit` apart,
+ * then every one's body at rest and grid, the `views` first.
+ */
+export function buildKit(text, { symbols, views, viewsKit = new Map() }) {
   const table = (t, name, rows) => t.replace(new RegExp(`(export const ${name}: [^=]+ = \\{\\n)[\\s\\S]*?(\\};\\n)`), (_, open, shut) => open + rows.map(([k, v]) => `  ${/^[a-z]+$/.test(k) ? k : JSON.stringify(k)}: ${v},\n`).join("") + shut);
-  const at = [...views].map(([view, id]) => [view, id, symbols.get(id)]);
-  let t = table(text, "ICON_SYMBOLS", at.map(([view, id]) => [view, JSON.stringify(id)]));
+  const names = (map) => [...map].map(([view, id]) => [view, JSON.stringify(id)]);
+  const at = [...views, ...viewsKit].map(([view, id]) => [view, id, symbols.get(id)]);
+  let t = table(text, "ICON_SYMBOLS", names(views));
+  t = table(t, "KIT_ICON_SYMBOLS", names(viewsKit));
   t = table(t, "ICONS", at.map(([view, , s]) => [view, `'${still(s.body)}'`]));
   return table(t, "ICON_BOXES", at.filter(([, , s]) => s.box !== "0 0 24 24").map(([view, , s]) => [view, JSON.stringify(s.box)]));
 }

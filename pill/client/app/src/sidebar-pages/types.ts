@@ -2,10 +2,17 @@
 // Nothing here draws: the shell (S4) mounts a Page with `mountPage` (sandbox.ts) and answers its calls through a
 // `HostApi`. Spec: wiki `architecture/sidebar-pages`.
 
-/** The native kit's version (`kit`): 2 adds the Built-In Views helpers (filterBar, dataGrid, splitPane, diffViewer, timeline, inspector). A View made for a newer kit than this app has is not mounted (ViewScreen says to update). */
 import type { AccentFill, Palette } from "../appearance/types";
 
-export const KIT_VERSION = 2;
+/**
+ * The native kit's version (`kit`), the newest this app draws: 2 adds the Built-In Views helpers (filterBar, dataGrid,
+ * splitPane, diffViewer, timeline, inspector), 3 the workbench. A View that needs a newer kit than this app has is not
+ * mounted (ViewScreen says to update).
+ */
+export const KIT_VERSION = 3;
+
+/** The kit of a View that uses nothing newer, and of one whose kit nobody worked out. */
+export const KIT_LEAST = 2;
 
 export type Mode = "dark" | "light";
 export type Frame = "desk" | "phone";

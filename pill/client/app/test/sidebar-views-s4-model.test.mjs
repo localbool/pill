@@ -36,6 +36,15 @@ test("a synced row read as a View; anything else dropped", () => {
   assert.equal(M.isPin({ deliverable: null }), false);
 });
 
+test("the kit a version is drawn with: its own, else the live row's, else kit 2", () => {
+  const v = M.viewOf(row("spg_k", { version: 3, kit_version: 3, versions: [{ version: 1, at: 1 }, { version: 2, at: 2, kit_version: 2 }, { version: 3, at: 3, kit_version: 3 }] }));
+  assert.deepEqual([1, 2, 3].map((n) => M.kitAt(v, n)), [2, 2, 3]);
+  // From before versions said theirs: the live one's is the row's, an earlier one's kit 2; none kept at all, the same.
+  const old = M.viewOf(row("spg_o", { version: 2, kit_version: 1, versions: [{ version: 1, at: 1 }, { version: 2, at: 2 }] }));
+  assert.deepEqual([1, 2].map((n) => M.kitAt(old, n)), [2, 1]);
+  assert.equal(M.kitAt(M.viewOf(row("spg_n")), 1), 2);
+});
+
 test("a sidebar's own rows: pinned, its scope only, Views and Deliverables interleaved by rank", () => {
   const rows = M.viewsOf([
     row("spg_c", { rank: "000030" }),

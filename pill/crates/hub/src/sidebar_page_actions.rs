@@ -163,9 +163,10 @@ pub struct SmokeView {
 
 /// What checks a bundle at each width before it is published: what can be
 /// told of the bundle without running it ([`StaticSmoke`]) today; a
-/// sandboxed headless browser (S2b) later. Tests give their own.
+/// sandboxed headless browser (S2b) later. Tests give their own. `kit`: the
+/// one the bundle is stamped with, whose names alone it is run with.
 pub trait SmokeCheck: Send + Sync + 'static {
-    fn views(&self, html: String, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>>;
+    fn views(&self, html: String, kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>>;
 }
 
 /// Without a browser: a bundle that never names `pill.ready()` would never
@@ -173,7 +174,7 @@ pub trait SmokeCheck: Send + Sync + 'static {
 pub struct StaticSmoke;
 
 impl SmokeCheck for StaticSmoke {
-    fn views(&self, html: String, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+    fn views(&self, html: String, _kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
         let ready = calls_ready(&html);
         Box::pin(async move { Ok(widths.into_iter().map(|width| SmokeView { width, ready, errors: Vec::new() }).collect()) })
     }
@@ -201,11 +202,11 @@ pub fn default_smoke() -> Arc<dyn SmokeCheck> {
 /// why it is refused (what it threw at which width, or that it never said
 /// ready). A smoke runner that cannot run at all lets the publish through
 /// with the static check alone, and says so.
-pub async fn smoke_check(smoke: &dyn SmokeCheck, html: &str) -> Result<Value, String> {
+pub async fn smoke_check(smoke: &dyn SmokeCheck, html: &str, kit: u32) -> Result<Value, String> {
     if !calls_ready(html) {
         return Err("the page never calls `pill.ready()`: call it once its first view is drawn, or the host shows Roll back after 5 s".into());
     }
-    let views = match smoke.views(html.to_owned(), SMOKE_WIDTHS.to_vec()).await {
+    let views = match smoke.views(html.to_owned(), kit, SMOKE_WIDTHS.to_vec()).await {
         Ok(views) => views,
         Err(why) => return Ok(json!({ "smoke": "static", "why": why })),
     };
@@ -1319,7 +1320,8 @@ pub async fn before_publish(actions: Option<&Arc<Actions>>, record: &Record, act
     let Command::SidebarPageUpsert(up) = command else { return Ok(()) };
     if let Some(html) = staged.html() {
         let smoke = actions.map_or_else(default_smoke, |a| a.smoke());
-        smoke_check(smoke.as_ref(), html).await.map_err(|why| pill_proto::Rejected::invalid(format!("the smoke check refused it: {why}")))?;
+        let kit = up.kit.unwrap_or(pill_proto::SIDEBAR_PAGE_KIT_LEAST);
+        smoke_check(smoke.as_ref(), html, kit).await.map_err(|why| pill_proto::Rejected::invalid(format!("the smoke check refused it: {why}")))?;
     }
     let Some(new) = up.actions.as_ref().filter(|a| !a.is_empty()) else { return Ok(()) };
     // Only what changed: an action the page has as it is, under any name,
@@ -1433,7 +1435,7 @@ mod tests {
     struct Views(Vec<SmokeView>);
 
     impl SmokeCheck for Views {
-        fn views(&self, _html: String, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
             let views = self.0.clone();
             Box::pin(async move { Ok(views) })
         }
@@ -1442,7 +1444,7 @@ mod tests {
     struct Broken;
 
     impl SmokeCheck for Broken {
-        fn views(&self, _html: String, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        fn views(&self, _html: String, _kit: u32, _widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
             Box::pin(async { Err("no browser".to_owned()) })
         }
     }
@@ -1456,26 +1458,26 @@ mod tests {
     #[tokio::test]
     async fn a_bundle_is_smoke_checked_at_both_widths() {
         // Passes at both widths.
-        let passed = smoke_check(&Views(vec![fine(390), fine(1280)]), READY).await.unwrap();
+        let passed = smoke_check(&Views(vec![fine(390), fine(1280)]), READY, 2).await.unwrap();
         assert_eq!(passed["smoke"], "passed");
         // An uncaught error at either width refuses it, naming the width.
-        let threw = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: true, errors: vec!["TypeError: x is undefined".into()] }]), READY).await.unwrap_err();
+        let threw = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: true, errors: vec!["TypeError: x is undefined".into()] }]), READY, 2).await.unwrap_err();
         assert!(threw.contains("1280px") && threw.contains("TypeError"), "{threw}");
-        let phone = smoke_check(&Views(vec![SmokeView { width: 390, ready: true, errors: vec!["boom".into(), "again".into()] }, fine(1280)]), READY).await.unwrap_err();
+        let phone = smoke_check(&Views(vec![SmokeView { width: 390, ready: true, errors: vec!["boom".into(), "again".into()] }, fine(1280)]), READY, 2).await.unwrap_err();
         assert!(phone.contains("390px") && phone.contains("1 more"), "{phone}");
         // Never ready in time at a width.
-        let late = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: false, errors: Vec::new() }]), READY).await.unwrap_err();
+        let late = smoke_check(&Views(vec![fine(390), SmokeView { width: 1280, ready: false, errors: Vec::new() }]), READY, 2).await.unwrap_err();
         assert!(late.contains("did not call `pill.ready()`") && late.contains("1280px"), "{late}");
         // A width the runner never ran at is not taken as passed.
-        assert!(smoke_check(&Views(vec![fine(1280)]), READY).await.unwrap_err().contains("390px"));
+        assert!(smoke_check(&Views(vec![fine(1280)]), READY, 2).await.unwrap_err().contains("390px"));
         // A bundle that never names `pill.ready()` is refused before any run.
-        let never = smoke_check(&Views(vec![fine(390), fine(1280)]), "<main class=\"u-page\"></main>").await.unwrap_err();
+        let never = smoke_check(&Views(vec![fine(390), fine(1280)]), "<main class=\"u-page\"></main>", 2).await.unwrap_err();
         assert!(never.contains("never calls `pill.ready()`"), "{never}");
         // Without a browser: the static check alone, and a runner that
         // cannot start lets it through, saying so.
-        assert_eq!(smoke_check(&StaticSmoke, READY).await.unwrap()["smoke"], "passed");
-        assert!(smoke_check(&StaticSmoke, "<main></main>").await.is_err());
-        assert_eq!(smoke_check(&Broken, READY).await.unwrap()["smoke"], "static");
+        assert_eq!(smoke_check(&StaticSmoke, READY, 2).await.unwrap()["smoke"], "passed");
+        assert!(smoke_check(&StaticSmoke, "<main></main>", 2).await.is_err());
+        assert_eq!(smoke_check(&Broken, READY, 2).await.unwrap()["smoke"], "static");
     }
 
     #[test]
@@ -1867,7 +1869,7 @@ mod tests {
     struct Refuses;
 
     impl SmokeCheck for Refuses {
-        fn views(&self, _html: String, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
+        fn views(&self, _html: String, _kit: u32, widths: Vec<u32>) -> BoxFut<Result<Vec<SmokeView>, String>> {
             Box::pin(async move { Ok(widths.into_iter().map(|width| SmokeView { width, ready: true, errors: vec!["ReferenceError: x".into()] }).collect()) })
         }
     }

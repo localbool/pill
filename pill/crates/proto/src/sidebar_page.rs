@@ -56,8 +56,13 @@ pub const SIDEBAR_PAGE_SLOT_MOST: usize = 32;
 /// The longest stock template id or contract name, in characters.
 pub const SIDEBAR_PAGE_TEMPLATE_ID_MOST: usize = 96;
 /// The kit (`pill-kit.css`, `pill.charts`, `window.pill`) pages are built
-/// against.
-pub const SIDEBAR_PAGE_KIT_VERSION: u32 = 2;
+/// against, at its newest. What a page is stamped with is the kit it needs
+/// ([`SidebarPageUpsert::kit`]), never this by itself: an app one release
+/// behind opens every page that needs no newer kit than its own.
+pub const SIDEBAR_PAGE_KIT_VERSION: u32 = 3;
+/// The kit of a page that uses nothing newer, and of one whose kit nobody
+/// worked out.
+pub const SIDEBAR_PAGE_KIT_LEAST: u32 = 2;
 /// The most actions one page declares.
 pub const SIDEBAR_PAGE_ACTIONS_MOST: usize = 16;
 /// The most one action's script holds, in bytes.
@@ -201,6 +206,66 @@ pub const SIDEBAR_PAGE_ICONS: &[&str] = &[
     "book-open",
     "shield",
     "message",
+];
+
+/// The icons `<pill-icon>` draws inside a page beside [`SIDEBAR_PAGE_ICONS`]
+/// (kit 3): signs, states and actions. None is a page's own icon or its
+/// badge's: a chevron is no page's identity, so the two lists stay apart.
+pub const SIDEBAR_PAGE_KIT_ICONS: &[&str] = &[
+    "git-merge",
+    "git-pr-draft",
+    "git-pr-closed",
+    "git-branch",
+    "git-commit",
+    "git-fork",
+    "diff",
+    "check",
+    "check-circle",
+    "alert-circle",
+    "alert-triangle",
+    "minus-circle",
+    "info",
+    "loader",
+    "skip",
+    "pause",
+    "stop",
+    "x",
+    "plus",
+    "minus",
+    "more",
+    "chevron-down",
+    "chevron-up",
+    "chevron-right",
+    "chevron-left",
+    "arrow-up",
+    "arrow-down",
+    "arrow-right",
+    "external-link",
+    "expand",
+    "collapse",
+    "refresh",
+    "filter",
+    "edit",
+    "copy",
+    "link",
+    "pin",
+    "trash",
+    "download",
+    "upload",
+    "send",
+    "reply",
+    "play",
+    "eye",
+    "lock",
+    "star",
+    "user",
+    "agent",
+    "bell",
+    "bolt",
+    "flag",
+    "code",
+    "server",
+    "box",
 ];
 
 /// The icon a page wears when it names none.
@@ -474,6 +539,9 @@ pub struct SidebarPageVersion {
     /// A stock View's state at this version; none for a custom View's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_state: Option<SidebarPageOriginState>,
+    /// The kit its bundle needs; none on a version from before it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kit_version: Option<u32>,
 }
 
 /// A page: its manifest. Its bundle and datasets are the hub's, by hash.
@@ -524,6 +592,8 @@ pub struct SidebarPage {
     /// before pins reads a row only with it there.
     #[serde(default)]
     pub bundle_sha256: String,
+    /// The kit the live version needs: an app with an older one says so
+    /// rather than draw it broken.
     #[serde(default)]
     pub kit_version: u32,
     /// The live version's actions.
@@ -936,6 +1006,11 @@ pub struct SidebarPageUpsert {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub expected_version: Option<u32>,
+    /// The kit its bundle needs, as the hub read it: the hub's alone to
+    /// fill, refused from anyone else. Never offered to agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub kit: Option<u32>,
 }
 
 /// `sidebar_page.update_meta`: a page renamed, given another icon, layout
@@ -3484,9 +3559,12 @@ mod stock_lineage_tests {
             assert!(text.get(absent).is_none(), "{absent}: {text}");
         }
         assert!(text["versions"][0].get("origin_state").is_none() && text["versions"][0].get("contracts").is_none(), "{text}");
+        // Nor a version's kit: the page keeps its own, the version none.
+        assert_eq!((page.kit_version, page.versions[0].kit_version), (1, None));
+        assert!(text["versions"][0].get("kit_version").is_none(), "{text}");
         // A publish from before says nothing of either.
         let up: SidebarPageUpsert = serde_json::from_value(json!({ "slug": "board", "bundle_sha256": format!("sha256:{}", "a".repeat(64)) })).unwrap();
-        assert_eq!((up.contracts, up.origin), (None, None));
+        assert_eq!((up.contracts, up.origin, up.kit), (None, None, None));
         assert!(serde_json::to_value(SidebarPageUpsert::default()).unwrap().as_object().unwrap().is_empty());
     }
 
@@ -3587,6 +3665,7 @@ mod stock_lineage_tests {
             reverted_from: None,
             contracts,
             origin_state: state,
+            kit_version: None,
         };
         let (c1, c2) = (vec![slot("ledger", "finance.transactions@1")], vec![slot("ledger", "finance.transactions@2")]);
         let built_in = Some(SidebarPageOriginState::BuiltIn);
@@ -3624,5 +3703,38 @@ mod stock_lineage_tests {
         // Yet one sent is read, for the record to refuse.
         let up: SidebarPageUpsert = serde_json::from_value(json!({ "origin": origin() })).unwrap();
         assert_eq!(up.origin, Some(origin()));
+    }
+
+    /// The kit a publish needs is the hub's to say: no schema offers it, one
+    /// sent is read (for the hub to refuse), and a version writes it only
+    /// where it was kept.
+    #[test]
+    fn a_publishs_kit_is_never_offered_and_a_version_keeps_its_own() {
+        let schema = serde_json::to_value(schemars::schema_for!(SidebarPageUpsert)).unwrap();
+        assert!(schema["properties"].get("kit").is_none(), "the hub's alone: {schema}");
+        let up: SidebarPageUpsert = serde_json::from_value(json!({ "kit": 3 })).unwrap();
+        assert_eq!(up.kit, Some(3));
+        let version: SidebarPageVersion = serde_json::from_value(json!({ "version": 1, "bundle_sha256": "", "at": 1, "kit_version": 3 })).unwrap();
+        assert_eq!(version.kit_version, Some(3));
+        assert_eq!(serde_json::to_value(&version).unwrap()["kit_version"], 3);
+        assert_eq!((SIDEBAR_PAGE_KIT_LEAST, SIDEBAR_PAGE_KIT_VERSION), (2, 3));
+        // Told again, it is the same publish whatever kit the hub read then.
+        let publish = |kit| crate::Command::SidebarPageUpsert(SidebarPageUpsert { slug: Some("board".into()), kit, ..Default::default() });
+        assert_eq!(*publish(Some(3)).as_sent(), publish(None));
+        assert!(matches!(publish(None).as_sent(), std::borrow::Cow::Borrowed(_)));
+    }
+
+    /// The icons inside a page are a list of their own: none of the 54 is a
+    /// page's icon or a badge's, and the 27 stay as they were.
+    #[test]
+    fn the_kits_icons_are_no_pages_icon() {
+        assert_eq!((SIDEBAR_PAGE_ICONS.len(), SIDEBAR_PAGE_KIT_ICONS.len()), (27, 54));
+        let all: std::collections::HashSet<&str> = SIDEBAR_PAGE_ICONS.iter().chain(SIDEBAR_PAGE_KIT_ICONS).copied().collect();
+        assert_eq!(all.len(), 81, "each name once, over both");
+        for icon in SIDEBAR_PAGE_KIT_ICONS {
+            assert!(sidebar_page_icon(icon).is_err(), "{icon} is no page's icon");
+            let badge = SidebarPageBadge { icon: Some((*icon).to_owned()), ..Default::default() };
+            assert!(sidebar_page_badge(&badge).is_err(), "{icon} is no badge's icon");
+        }
     }
 }

@@ -113,7 +113,16 @@ CI's "Icon system" step (`.github/workflows/ci.yml`, the web job) runs all of th
 
 **To add an icon:** draw `ui/<name>.svg` (or `glyphs/`, `editor/`), name its symbol in the map, run `build.mjs --sprite`, then both phone generators.
 
-**The map** is `inventory/symbol-map.json`. Until there is one, it is `track1-map.json` and `track2-map.json` over the first 28, listed in `build.mjs`. Its `views` name the icons a View may use, and `build.mjs --sprite` writes their copies into `sidebar-pages/icons.ts`, as it does the releases site's:
+**The map** is `inventory/symbol-map.json`. Until there is one, it is `track1-map.json` and `track2-map.json` over the first 28, listed in `build.mjs`. It names a View's icons in two lists, and `build.mjs --sprite` writes a copy of each into `sidebar-pages/icons.ts`, as it does the releases site's:
+
+| List | Holds | Used by |
+| --- | --- | --- |
+| `views` | 27 | A View's row on the sidebar, its picker and its badge; `<pill-icon>` too |
+| `views_kit` | 54 more | `<pill-icon>` inside a View, alone |
+
+They stay two: a chevron is no View's identity. The record keeps the same two (`SIDEBAR_PAGE_ICONS` and `SIDEBAR_PAGE_KIT_ICONS`), so a name added here is added there.
+
+A map is written so:
 
 ```json
 { "masters": { "ui/bolt": ["i-bolt"], "glyphs/chev": ["i-chev"] }, "retired": { "i-new": "nothing uses it" } }

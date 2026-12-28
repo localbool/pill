@@ -44,7 +44,9 @@ const COLS = [
 ];
 
 test("kit 2: the helpers are on pill.ui beside kit 1's, each refusing a call with no label", () => {
-  assert.deepEqual(Object.keys(ui).sort(), ["dataGrid", "diffViewer", "filterBar", "kanban", "num", "shownColumns", "splitPane", "timeline", "virtualTable", "windowOf"]);
+  // Kit 3's are named after them (sidebar-views-sdk-parity.test.mjs holds the seven).
+  const kit3 = ["agentActivity", "ago", "checksLedger", "groupedList", "patchViewer", "splitButton", "tabs"];
+  assert.deepEqual(Object.keys(ui).filter((name) => !kit3.includes(name)).sort(), ["dataGrid", "diffViewer", "filterBar", "kanban", "num", "shownColumns", "splitPane", "timeline", "virtualTable", "windowOf"]);
   const { el } = host();
   for (const name of ["filterBar", "dataGrid", "splitPane", "diffViewer", "timeline"]) assert.throws(() => ui[name](el, {}), /pill\.ui: /, name);
 });

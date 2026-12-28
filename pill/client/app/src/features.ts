@@ -96,6 +96,7 @@ export const PRODUCT_FEATURE_IDS = [
   "view_references",
   "cards_ux_v2",
   "antigravity_verification",
+  "views_kit_3",
 ] as const;
 
 export type ProductFeatureId = (typeof PRODUCT_FEATURE_IDS)[number];

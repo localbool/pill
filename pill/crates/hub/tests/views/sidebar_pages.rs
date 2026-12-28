@@ -2245,3 +2245,69 @@ async fn a_contained_thread_badges_its_own_projects_view_alone() {
         assert!(why.contains("NotFound") && why.contains(&other) && badge_of(&other).await.is_none(), "{kind}: {why}");
     }
 }
+
+/// Kit 3, on a hub told to offer it: each version is stamped with the kit it
+/// needs, never the hub's newest, and a revert brings the version's own back.
+/// `kit` itself is refused from a thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sidebar_page_is_stamped_with_the_kit_it_needs_where_kit_3_is_offered() {
+    let Started { _scratch, hub, mut member, owner } = start_with("sidebar-page-kits", 1_900_000_000_000, Some("views_kit_3")).await;
+    let me = Actor::Member { member: owner.clone() };
+    let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
+    let worker: ThreadId = made(&apply(&hub, "worker", me, Command::ThreadCreate(thread_in(&launch, "Builds the board"))).await);
+    let mut client = as_thread(&hub, &worker, 1_900_000_000_000);
+    assert_eq!(read(&mut client, "sidebar_page.guide", json!({}))["kit"], 3);
+
+    let row = |page: SidebarPageId| async { hub.record.read(move |store| store.find::<SidebarPage>(page.as_str())).await.unwrap().unwrap() };
+    let published = command(&mut client, "sidebar_page.upsert", json!({ "slug": "board", "title": "Board", "html": PAGE }));
+    let page = SidebarPageId::parse(&id_in(&published, "spg_")).unwrap();
+    assert_eq!(row(page.clone()).await.kit_version, 2, "a kit 2 page on a kit 3 hub");
+    let refused = command_refused(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": PAGE, "kit": 3 }));
+    assert!(refused.contains("publish without `kit`"), "{refused}");
+
+    let workbench = PAGE.replace("class=\"u-page\"", "class=\"u-page u-wb\"");
+    assert_ne!(workbench, PAGE);
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": workbench }));
+    assert_eq!(row(page.clone()).await.kit_version, 3);
+    // Other slots on the bundle it has: that bundle's kit still.
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "contracts": [{ "slot": "rows", "contract": "work.items@1" }] }));
+    let now = row(page.clone()).await;
+    assert_eq!((now.version, now.kit_version), (3, 3));
+    command(&mut client, "sidebar_page.revert", json!({ "page": page, "version": 1 }));
+    let now = row(page).await;
+    assert_eq!((now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (2, vec![Some(2), Some(3), Some(3), Some(2)]));
+}
+
+/// Hidden until it is finished: a hub told nothing offers kit 2, says so in
+/// its guide, and publishes no page that surely needs kit 3. One that only
+/// may is a kit 2 page there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sidebar_page_that_needs_kit_3_is_refused_where_it_is_not_offered() {
+    let Started { _scratch, hub, mut member, owner } = start("sidebar-page-kit-2", 1_900_000_000_000).await;
+    let me = Actor::Member { member: owner.clone() };
+    let launch = ProjectId::parse(&member.created("project.create", json!({ "name": "Spring launch" }))).unwrap();
+    let worker: ThreadId = made(&apply(&hub, "worker", me, Command::ThreadCreate(thread_in(&launch, "Builds the board"))).await);
+    let mut client = as_thread(&hub, &worker, 1_900_000_000_000);
+    let guide = read(&mut client, "sidebar_page.guide", json!({}));
+    assert_eq!(guide["kit"], 2);
+    assert!(guide.get("kit_icons").is_none() && !guide["lint_rules"].to_string().contains("--u-tint-"), "{guide}");
+    let workbench = PAGE.replace("class=\"u-page\"", "class=\"u-page u-wb\"");
+    let refused = command_refused(&mut client, "sidebar_page.upsert", json!({ "slug": "board", "title": "Board", "html": workbench }));
+    assert!(refused.contains("this hub offers kit 2"), "{refused}");
+    assert!(hub.record.read(|store| store.all::<SidebarPage>()).await.unwrap().is_empty(), "nothing published");
+
+    // What may be the page's own is not: a chip it tones by its own CSS, as
+    // the Open PRs and Open Issues Views do, an icon it chooses and a form's
+    // field. Published, edited and given slots, each version kit 2's.
+    let own = PAGE.replace("</main>", "<style>.pr-pill-chip[data-tone=\"ok\"] { color: var(--u-ok); }</style><span class=\"pr-pill-chip\" data-tone=\"ok\">Ready</span></main>").replace(
+        "<script>",
+        "<script>const own = () => { li.append(icon(r.kind === \"user\" ? \"users\" : \"folder\")); input.setAttribute(\"name\", \"filter\"); const { tabs } = state; draw(tabs, fmt.ago(r.at)); };\n",
+    );
+    assert!(own.contains("data-tone=\"ok\"") && own.contains("const { tabs } = state"));
+    let published = command(&mut client, "sidebar_page.upsert", json!({ "slug": "open-prs", "title": "Open PRs", "html": own }));
+    let page = SidebarPageId::parse(&id_in(&published, "spg_")).unwrap();
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "html": format!("{own}\n") }));
+    command(&mut client, "sidebar_page.upsert", json!({ "page": page, "contracts": [{ "slot": "rows", "contract": "work.items@1" }] }));
+    let now = hub.record.read(move |store| store.find::<SidebarPage>(page.as_str())).await.unwrap().unwrap();
+    assert_eq!((now.kit_version, now.versions.iter().map(|v| v.kit_version).collect::<Vec<_>>()), (2, vec![Some(2); 3]));
+}

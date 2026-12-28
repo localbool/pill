@@ -13,7 +13,7 @@ import { Doc } from "./sidebar-pages-dom.mjs";
 const HERE = dirname(fileURLToPath(import.meta.url));
 const KIT = readFileSync(resolve(HERE, "../src/sidebar-pages/kit.css"), "utf8");
 const SPRITE = readFileSync(resolve(HERE, "../src/design/sprite.svg"), "utf8");
-const { ICONS, ICON_BOXES, ICON_NAMES, ICON_SYMBOLS, defineIcons } = await load("sidebar-pages/icons");
+const { ICONS, ICON_BOXES, ICON_NAMES, ICON_SYMBOLS, KIT_ICON_NAMES, KIT_ICON_SYMBOLS, defineIcons } = await load("sidebar-pages/icons");
 const { tokensFor, TOKEN_NAMES, PUSHED_TOKENS, PALETTES, tokensCss } = await load("sidebar-pages/tokens");
 const { KIT_VERSION } = await load("sidebar-pages/types");
 
@@ -99,17 +99,24 @@ test("tokens: the canonical 22 (wiki v2) all in the kit; every pushed one in eac
   assert.equal(phone["--u-kb"], "0px");
   assert.equal(phone["--u-ground"], "#F4F4F1");
   assert.equal(tokensCss({ "--u-a": "1px", "--u-b": "red;}", color: "red", "--u-c": "x/*" }), ":root{--u-a:1px}");
-  assert.equal(KIT_VERSION, 2);
+  assert.equal(KIT_VERSION, 3);
 });
 
-test("icons: exactly the curated 27 (wiki v2, book-open for a pinned Wiki doc, shield and message for Built-In Views), each the sprite's own symbol", () => {
+test("icons: exactly the curated 27 (wiki v2, book-open for a pinned Wiki doc, shield and message for Built-In Views), then kit 3's 54 for a View's inside alone, each the sprite's own symbol", () => {
   assert.deepEqual([...ICON_NAMES], ["layout-dashboard", "bar-chart", "table", "kanban", "inbox", "bug", "git-pull-request", "wallet", "calendar", "check-square", "terminal", "activity", "database", "layers", "sliders", "compass", "file-text", "clock", "tag", "bookmark", "search", "folder", "globe", "users", "book-open", "shield", "message"]);
+  assert.deepEqual(Object.keys(ICON_SYMBOLS), [...ICON_NAMES]);
+  const kit3 = "git-merge git-pr-draft git-pr-closed git-branch git-commit git-fork diff check check-circle alert-circle alert-triangle minus-circle info loader skip pause stop x plus minus more chevron-down chevron-up chevron-right chevron-left arrow-up arrow-down arrow-right external-link expand collapse refresh filter edit copy link pin trash download upload send reply play eye lock star user agent bell bolt flag code server box".split(" ");
+  assert.equal(kit3.length, 54);
+  assert.deepEqual(Object.keys(KIT_ICON_SYMBOLS), kit3);
+  assert.deepEqual([...KIT_ICON_NAMES], [...ICON_NAMES, ...kit3], "all 81, the 27 first");
+  assert.deepEqual(Object.keys(ICONS), [...KIT_ICON_NAMES]);
+  const symbols = { ...ICON_SYMBOLS, ...KIT_ICON_SYMBOLS };
   for (const [name, body] of Object.entries(ICONS)) {
     const tags = [...body.matchAll(/<([a-z]+)\b/g)].map((m) => m[1]);
     assert.ok(tags.length > 0 && tags.every((t) => ["path", "rect", "circle", "ellipse", "g"].includes(t)), name);
     assert.ok(!/style=|<script|on\w+=/.test(body), name);
     // The symbol the app draws for the same name, on that symbol's grid, at rest: without the app's own hooks.
-    const symbol = SPRITE.match(new RegExp(`<symbol id="${ICON_SYMBOLS[name]}" viewBox="${ICON_BOXES[name] ?? "0 0 24 24"}">(.*?)</symbol>`))?.[1];
+    const symbol = SPRITE.match(new RegExp(`<symbol id="${symbols[name]}" viewBox="${ICON_BOXES[name] ?? "0 0 24 24"}">(.*?)</symbol>`))?.[1];
     assert.equal(body, symbol?.replace(/ style="(?:fill:var\(--ic-body,none\)|opacity:var\(--ic-back,1\))"/g, "").replace(/ style="fill:var\(--ic-dose,none\)"/g, ' fill="none"'), name);
   }
   assert.match(KIT, /pill-icon > svg \{ width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2;/);

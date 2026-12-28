@@ -159,6 +159,14 @@ export interface Ui {
   splitPane(el: Element, opts: SplitPaneOpts): Kit2Handle<SplitPaneOpts> & { show(which: "list" | "detail"): void };
   diffViewer(el: Element, opts: DiffViewerOpts): Kit2Handle<DiffViewerOpts> & { changes(): number };
   timeline(el: Element, opts: TimelineOpts): Kit2Handle<TimelineOpts>;
+  /** Kit 3's, named here and in both linters before they are drawn: each throws `pill.ui: not in this build`. */
+  groupedList(...args: unknown[]): never;
+  tabs(...args: unknown[]): never;
+  splitButton(...args: unknown[]): never;
+  checksLedger(...args: unknown[]): never;
+  agentActivity(...args: unknown[]): never;
+  patchViewer(...args: unknown[]): never;
+  ago(...args: unknown[]): never;
 }
 
 /** What the kit says itself, where a Page gives no words of its own. */
@@ -1219,5 +1227,10 @@ export function makeUi(words?: Partial<UiWords> | null): Ui {
     };
   };
 
-  return Object.freeze({ num, windowOf, shownColumns, virtualTable, kanban, filterBar, dataGrid, splitPane, diffViewer, timeline });
+  const notYet = (): never => fail("not in this build");
+
+  return Object.freeze({
+    num, windowOf, shownColumns, virtualTable, kanban, filterBar, dataGrid, splitPane, diffViewer, timeline,
+    groupedList: notYet, tabs: notYet, splitButton: notYet, checksLedger: notYet, agentActivity: notYet, patchViewer: notYet, ago: notYet,
+  });
 }

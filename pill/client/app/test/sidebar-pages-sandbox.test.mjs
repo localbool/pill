@@ -91,6 +91,10 @@ test("the document: both policies first, then kit, tokens and the bootstrap, the
   assert.ok(doc.includes(`"token":"${T}"`), "the token is only in the bootstrap");
   assert.ok(doc.includes('"scrollY":120'));
   assert.ok(!/<\/script>[^]*"token"/.test(doc.slice(doc.indexOf("</head>"))), "nothing of the Page carries the token");
+  // The View's own kit on `<html>`, kit 2 where none is said; `pill.kit` is this app's, whatever the View's.
+  const root = (kit) => /<html [^>]*>/.exec(assemble({ html: "", nonce: N, token: T, kitCss: "", theme, kit }))[0];
+  for (const [kit, said] of [[1, 1], [2, 2], [3, 3], [undefined, 2], [0, 2], [2.5, 2], ['3" onload="x', 2]]) assert.match(root(kit), new RegExp(`data-kit="${said}" data-mode=`), String(kit));
+  assert.match(assemble({ html: "", nonce: N, token: T, kitCss: "", theme, kit: 2 }), /"kit":3/);
   assert.throws(() => assemble({ html: "", nonce: N, token: "x", kitCss: "", theme }));
   assert.throws(() => assemble({ html: "", nonce: N, token: T, kitCss: "</style><script>", theme }));
 });
@@ -162,6 +166,19 @@ function mounted(extra = {}) {
   };
   return { doc, win, clock, parent, m, frame, faults, said, token, from, boot, open };
 }
+
+test("a new version is drawn with its own kit, in the frame the last one had", () => {
+  const { m, open, boot } = mounted({ kit: 2 });
+  const kitOf = () => /<html [^>]*data-kit="(\d+)"/.exec(docOf(m.frame))[1];
+  assert.equal(kitOf(), "2");
+  open(), boot();
+  assert.equal(m.reload({ html: "<main class='u-page u-wb'></main>", kit: 3, force: true }), true);
+  assert.equal(kitOf(), "3");
+  assert.equal(m.reload({ force: true }), true);
+  assert.equal(kitOf(), "3", "the same version again keeps its kit");
+  assert.equal(m.reload({ html: "<main class=u-page></main>", kit: 2, force: true }), true);
+  assert.equal(kitOf(), "2", "a revert to a Kit 2 version is drawn as one");
+});
 
 test("the frame: scripts and forms only, no same-origin, no top navigation, no popups, no referrer", () => {
   const { m, parent, win } = mounted();

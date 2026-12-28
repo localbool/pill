@@ -356,6 +356,11 @@ pub const PRODUCT_FEATURES: &[ProductFeature] = &[
     // address, and the app offers no card over the composer and no button to
     // verify with. Said, the address is told to the workspace's owner alone.
     redpill("antigravity_verification", "Antigravity's account verification: a card over the composer to verify, reconnect and retry"),
+    // The app draws a View of either kit whatever is said here, and the
+    // record keeps the kit each needs. Unsaid, the hub publishes no View that
+    // needs kit 3, and its guide and its lint are kit 2's
+    // (`sidebar_pages::SidebarPages::with_kit`).
+    hidden("views_kit_3", "Views: the workbench kit, its colours and icons, and the Workbench shape"),
 ];
 
 /// The features a hub says, and what it was told that names none.
@@ -651,6 +656,19 @@ mod tests {
             assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
             assert!(says(channel, Some("i18n_chinese")) && says(channel, Some("feat:i18n_chinese")), "{channel:?}");
             assert!(!says(channel, Some("all,-i18n_chinese")), "{channel:?}");
+        }
+    }
+
+    /// Merged before the kit itself is: on neither track until the owner has
+    /// seen it, and only where a hub is told to by name.
+    #[test]
+    fn views_kit_3_is_a_hidden_feature_on_every_track_until_named() {
+        let at = PRODUCT_FEATURES.iter().find(|feature| feature.id == "views_kit_3").expect("in the table");
+        assert_eq!(at.stage, FeatureStage::Hidden);
+        let says = |channel, told| resolve_features(channel, told).tokens.iter().any(|said| said == "feat:views_kit_3");
+        for channel in [Stable, Redpill] {
+            assert!(!says(channel, None) && !says(channel, Some("redpill")) && !says(channel, Some("stable")), "{channel:?}");
+            assert!(says(channel, Some("views_kit_3")) && !says(channel, Some("all,-views_kit_3")), "{channel:?}");
         }
     }
 

@@ -840,7 +840,7 @@ impl Hub {
             pictures: pictures::Pictures::new(config.data.join("pictures")),
             wiki_assets: wiki_assets::WikiAssets::new(config.data.join("wiki_assets")),
             skill_blobs: skill_blobs::SkillBlobs::new(config.data.join("skill_blobs")),
-            sidebar_pages: sidebar_pages::SidebarPages::new(config.data.join("sidebar_pages")),
+            sidebar_pages: sidebar_pages::SidebarPages::new(config.data.join("sidebar_pages")).with_kit(&offered),
             page_actions: std::sync::OnceLock::new(),
             channels: std::sync::OnceLock::new(),
             stores: std::sync::OnceLock::new(),
