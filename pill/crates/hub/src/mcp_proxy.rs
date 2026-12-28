@@ -10816,6 +10816,48 @@ mod tests {
         }
     }
 
+    /// A hosted server's sign-in let go, and revoked, as it renews, and its
+    /// refresh token stays the same: what the renewal gave is let go too, and
+    /// that token, which both have, is revoked once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refresh_token_a_renewal_kept_is_revoked_once() {
+        const REVOKED_AT: &str = "https://auth.example.com/revoke";
+        let (dir, hub, _) = crate::remote_mcp_oauth::tests::a_hub("mcp-renew-one-token", None).await;
+        let servers = hub.way.mcp().expect("the hub's servers").clone();
+        let (mid, vendor) = (Arc::new(SignInMidRenewal::default()), Arc::new(Script::default()));
+        servers.set_remote_transport(mid.clone());
+        hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+        for _ in 0..4 {
+            vendor.on("POST", REVOKED_AT, 200, &[], String::new());
+        }
+        let (store, transport) = (RemoteMcpTokenStore::new(hub.keys.clone()), servers.transport().unwrap());
+        let key = crate::remote_mcp::token_key("better-stack", Some("ipf_01ARZ3NDEKTSV4RRFFQ69G5F05"));
+        let old = RemoteMcpTokens { revocation_endpoint: Some(REVOKED_AT.into()), ..running_out("at-old") };
+        store.save(&key, &old, now_ms()).unwrap();
+        mid.script.on("POST", TOKENS_AT, 200, &[("content-type", "application/json")], serde_json::json!({ "access_token": "at-new", "token_type": "Bearer", "expires_in": 3600 }).to_string());
+        mid.arm({
+            let (store, key, old, way) = (store.clone(), key.clone(), old.clone(), hub.way.clone());
+            move || {
+                assert!(store.remove(&key).unwrap());
+                crate::integrations::oauth_broker::spawn_revokes(&way, vec![old]);
+            }
+        });
+        let said = servers.renew_kept(&store, &transport, &key, &old, "better-stack").await;
+        assert_eq!(said, Err(Renewal::SignedOut(NOT_SIGNED_IN.into())));
+        for _ in 0..500 {
+            if vendor.seen().len() >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut sent: Vec<String> = vendor.seen().into_iter().map(|request| String::from_utf8(request.body).unwrap().split('&').next().unwrap().to_owned()).collect();
+        sent.sort();
+        assert_eq!(sent, ["token=at-new", "token=at-old", "token=rt-1"]);
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A renewal of [`running_out`]'s `at-old` to `at-new` during which
     /// `lands` is kept in its place and then the key store fails (every
     /// save after refused): what `renew` says, and what is kept after (the

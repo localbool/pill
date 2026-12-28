@@ -285,6 +285,12 @@ pub struct RemoteMcpOauthRegistry {
     starting: Mutex<HashMap<ThreadId, usize>>,
     /// One lock per sign-in key ([`RemoteMcpOauthRegistry::level_turn`]).
     levels: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The sign-ins lowerings have out of the key store for now, by key
+    /// ([`Aside`]): none for one that did not read. In memory alone.
+    aside: Mutex<HashMap<String, Option<RemoteMcpTokens>>>,
+    /// What is being revoked, and was lately
+    /// ([`crate::integrations::oauth_broker::revoke`]).
+    pub(crate) revocations: crate::integrations::oauth_broker::Revocations,
     /// What happens at a [`tests::Seam`], one a pass, in order (tests).
     #[cfg(test)]
     meanwhile: Mutex<Vec<(tests::Seam, tests::Meanwhile)>>,
@@ -572,6 +578,14 @@ impl RemoteMcpOauthRegistry {
             levels.retain(|_, lock| Arc::strong_count(lock) > 1);
         }
         levels.entry(key.to_owned()).or_default().clone()
+    }
+
+    /// The sign-ins lowerings have out of the key store for now ([`Aside`]).
+    /// Taken after any turn and before the key store alone, and held for the
+    /// key store alone, never over a wait: with it held, a sign-in is in one
+    /// of the two.
+    pub(crate) fn aside(&self) -> std::sync::MutexGuard<'_, HashMap<String, Option<RemoteMcpTokens>>> {
+        self.aside.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the flow `id`, a hosted server's or a program's own, still
@@ -2504,6 +2518,42 @@ fn take_kept(way: &WayIn, store: &RemoteMcpTokenStore, key: &str) -> Result<Opti
     Ok(None)
 }
 
+/// A sign-in a lowering let go and may keep again: out of the key store, and
+/// kept all the same to whoever asks what else is, for any profile
+/// ([`crate::integrations::oauth_broker::kept_to`]), which waits for no
+/// profile's turn. Until it is kept [again](Aside::back), or dropped: the
+/// lowering made, or cut short.
+struct Aside<'a> {
+    flows: &'a RemoteMcpOauthRegistry,
+    key: String,
+}
+
+impl Aside<'_> {
+    /// Kept again by `put`, and no longer aside, as one.
+    fn back<T>(self, put: impl FnOnce() -> T) -> T {
+        let mut aside = self.flows.aside();
+        let done = put();
+        aside.remove(&self.key);
+        done
+    }
+}
+
+impl Drop for Aside<'_> {
+    fn drop(&mut self) {
+        self.flows.aside().remove(&self.key);
+    }
+}
+
+/// [`take_kept`], what it took set [aside](Aside) as it goes.
+fn set_aside<'a>(way: &'a WayIn, store: &RemoteMcpTokenStore, key: &str) -> Result<Option<(Option<RemoteMcpTokens>, Aside<'a>)>, String> {
+    let flows = &way.remote_mcp_oauth;
+    let mut aside = flows.aside();
+    let Some(kept) = take_kept(way, store, key)? else { return Ok(None) };
+    aside.insert(key.to_owned(), kept.clone());
+    drop(aside);
+    Ok(Some((kept, Aside { flows, key: key.to_owned() })))
+}
+
 /// How a profile stands once a lowering that let its sign-in go is answered.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stands {
@@ -2525,13 +2575,19 @@ fn how_it_stands(before: Option<CapabilityTier>, now: &Result<Option<CapabilityT
     }
 }
 
-/// Keeps a sign-in again that a lowering let go and that was not made. Only
-/// where nothing was kept since: a newer one, at whatever level, is never
-/// written over. A profile's removal takes no turn, so one removed as this
-/// was put back is looked for after: what its removal did not find is let go
-/// and revoked here.
-async fn put_back(way: &WayIn, store: &RemoteMcpTokenStore, profile: &pill_proto::IntegrationProfileId, key: &str, kept: RemoteMcpTokens) {
-    let put = serde_json::to_string(&kept).map_err(|err| err.to_string()).and_then(|text| way.keys.put_hub_secret_if_absent(key, &text, way.clock.now()));
+/// Keeps a sign-in again that a lowering let go and that was not made, no
+/// longer `aside` as it is. Only where nothing was kept since: a newer one, at
+/// whatever level, is never written over. A profile's removal takes no turn,
+/// so one removed as this was put back is looked for after: what its removal
+/// did not find is let go and revoked here.
+async fn put_back(way: &WayIn, store: &RemoteMcpTokenStore, profile: &pill_proto::IntegrationProfileId, key: &str, kept: RemoteMcpTokens, aside: Option<Aside<'_>>) {
+    let put = serde_json::to_string(&kept).map_err(|err| err.to_string()).and_then(|text| {
+        let put = || way.keys.put_hub_secret_if_absent(key, &text, way.clock.now());
+        match aside {
+            Some(aside) => aside.back(put),
+            None => put(),
+        }
+    });
     let version = match put {
         Ok(Some(version)) => version,
         Ok(None) => return,
@@ -2585,11 +2641,12 @@ pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile:
     let first = lowers && made_as_sent(way, &envelope).await;
     // Where its machine keeps it, before a change that may move it as well.
     let held = if lowers { crate::integrations::oauth_pkce::held_at(way, &profile).await } else { None };
-    let mut taken = if first {
-        take_kept(way, &store, &key).map_err(|err| Rejected::Failed { error: format!("the profile's sign-in could not be let go, so its level was not lowered: {err}") })?
+    let out = if first {
+        set_aside(way, &store, &key).map_err(|err| Rejected::Failed { error: format!("the profile's sign-in could not be let go, so its level was not lowered: {err}") })?
     } else {
         None
     };
+    let (mut taken, aside) = out.unzip();
     #[cfg(test)]
     let owner = envelope.actor.member().cloned().or_else(|| tests::OWNER.parse().ok());
     #[cfg(test)]
@@ -2625,10 +2682,12 @@ pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile:
             tests::meanwhile(way, member, tests::Seam::PutBack).await;
         }
         if let Some(kept) = kept {
-            put_back(way, &store, &profile, &key, kept).await;
+            put_back(way, &store, &profile, &key, kept, aside).await;
         }
         return applied;
     }
+    // Let go for good: it keeps no other from being revoked, nor itself.
+    drop(aside);
     let now = now.ok().flatten();
     sessions_ended(way, &key);
     // Revoked at its vendor as one removed is, unless a sign-in of this
@@ -4175,6 +4234,39 @@ pub(crate) mod tests {
         /// Between a program's sign-in found out for a moment and it read
         /// again.
         Again,
+        /// Between a program's sign-in asked for in its level's turn, while
+        /// that is another's, and the turn come: in line for it by then
+        /// ([`in_line`]).
+        InLine,
+    }
+
+    /// `turn`, waited for; where it is another's still, `waiting` happens once
+    /// this is in line for it, ahead of whoever asks after.
+    pub(crate) async fn in_line<T>(turn: impl std::future::Future<Output = T>, waiting: impl std::future::Future<Output = ()>) -> T {
+        // Never held back for how much its task did already: asked for here.
+        let mut turn = std::pin::pin!(tokio::task::unconstrained(turn));
+        let asked = std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(turn.as_mut(), cx))).await;
+        if let std::task::Poll::Ready(turn) = asked {
+            return turn;
+        }
+        waiting.await;
+        turn.await
+    }
+
+    /// Told once whatever next asks for a level's turn that is another's is in
+    /// line for it ([`Seam::InLine`]).
+    pub(crate) fn told_in_line(way: &WayIn) -> tokio::sync::oneshot::Receiver<()> {
+        let (told, in_line) = tokio::sync::oneshot::channel();
+        at(way, Seam::InLine, Meanwhile::Do(Box::new(move |_| {
+            // Nobody may care, as for one that never comes.
+            let _ = told.send(());
+        })));
+        in_line
+    }
+
+    /// `what`, which comes within a while.
+    pub(crate) async fn soon<T>(what: impl std::future::Future<Output = T>, name: &str) -> T {
+        tokio::time::timeout(Duration::from_secs(30), what).await.unwrap_or_else(|_| panic!("{name}: never came"))
     }
 
     /// What happens there, past every lock: straight to the record or the
@@ -4995,11 +5087,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// What else is kept is told by version as well as by key, and never taken
+    /// What else is kept is told by its tokens as well as by key, and never taken
     /// as nothing where it does not read: neither the first try nor a later
     /// one is made then.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn what_else_is_kept_is_told_by_version_and_never_guessed() {
+    async fn what_else_is_kept_is_told_by_its_tokens_and_never_guessed() {
         use crate::integrations::oauth_broker::{kept_to, revoke};
         let keeping = Keeping::new("told", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
         let way = &keeping.hub.way;
@@ -5015,6 +5107,8 @@ pub(crate) mod tests {
         let second = kept_to(way, &old).unwrap();
         assert_eq!((first.len(), second.len()), (1, 1));
         assert!(!second.is_subset(&first), "the same key, signed in anew");
+        keeping.save(&revocable("second", AS_KEPT));
+        assert_eq!(kept_to(way, &old), Some(second), "the very same, as another version");
 
         // One that no longer opens could be anyone's.
         let raw = rusqlite::Connection::open(keeping.hub.config.keys_path()).unwrap();
@@ -5090,6 +5184,125 @@ pub(crate) mod tests {
             let expected = if put_back { vec![] } else { both("old") };
             assert_eq!(vendor.sent(expected.len()).await, expected, "kept again: {put_back}");
         }
+    }
+
+    /// A sign-in let go beside another profile's that a lowering has out for a
+    /// moment, by the same client at the same server: revoked as if that one
+    /// were kept, as it is again where the lowering is refused. Neither the
+    /// first look at what else is kept nor a later one takes it for gone. Once
+    /// the lowering is made, it keeps nothing from being revoked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_sign_in_out_for_a_moment_is_never_ended_by_another_profiles() {
+        use crate::integrations::oauth_broker::{kept_to, revoke};
+        for refused in [true, false] {
+            let keeping = Keeping::new(&format!("sibling-{refused}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let way = keeping.hub.way.clone();
+            let vendor = Arc::new(Revokes::default());
+            way.remote_mcp_oauth.set_transport(vendor.clone());
+            let old = revocable("old", AS_KEPT);
+            let none = kept_to(&way, &old);
+            assert_eq!(none, Some(Default::default()));
+            keeping.save(&revocable("kept", AS_KEPT));
+            let there = kept_to(&way, &old);
+            assert_eq!(there.as_ref().map(|there| there.len()), Some(1));
+
+            // Another profile's sign-in ends, with one let go left to it.
+            let another = Flow { profile_id: Some("ipf_01ARZ3NDEKTSV4RRFFQ69G5F05".into()), ..keeping.flow.clone() };
+            let ends = |name: &'static str| {
+                let (way, another) = (way.clone(), another.clone());
+                async move {
+                    let left = async { way.remote_mcp_oauth.cli.leave_to_finish(another.profile_id.as_deref().unwrap(), vec![revocable(name, AS_KEPT)]) };
+                    assert!(seen_through(&way, "rmo_other", &another, left).await.is_empty(), "left to it");
+                }
+            };
+            let rev = keeping.row().await.rev;
+            at(&way, Seam::Narrow, {
+                let (way, key, vendor, there, old, ends) = (way.clone(), keeping.key.clone(), vendor.clone(), there.clone(), old.clone(), ends("old"));
+                let renamed = update(keeping.profile(), json!({ "name": "Work again" }));
+                let me = Actor::Member { member: keeping.flow.member.clone() };
+                Meanwhile::Wait(Box::pin(async move {
+                    assert!(!RemoteMcpTokenStore::new(way.keys.clone()).holds(&key), "out for a moment");
+                    assert_eq!(kept_to(&way, &old), there, "kept all the same");
+                    // The first look, then a later one: known of none before.
+                    ends.await;
+                    assert!(revoke(&way, &old, none.as_ref(), &[Duration::ZERO; 2]).await.is_err());
+                    assert_eq!(vendor.sent(0).await, Vec::<String>::new(), "it could end the one kept again");
+                    if refused {
+                        way.record.apply(pill_proto::Envelope::new("rename", me, renamed)).await.unwrap();
+                    }
+                }))
+            });
+            let said = keeping.change("lower", json!({ "capability_tier": "read_only" }), Some(rev)).await;
+            assert_eq!(said.is_err(), refused, "{said:?}");
+            assert!(way.remote_mcp_oauth.aside().is_empty(), "nothing is out any more");
+            if refused {
+                assert_eq!(keeping.access().as_deref(), Some("at-kept"));
+                assert_eq!(kept_to(&way, &old), there, "the same one, kept again");
+                ends("later").await;
+                assert_eq!(vendor.sent(0).await, Vec::<String>::new());
+            } else {
+                assert_eq!(keeping.access(), None);
+                assert_eq!(vendor.sent(2).await, both("kept"), "nor does it keep itself");
+                ends("later").await;
+                assert_eq!(vendor.sent(4).await[2..], both("later"));
+            }
+        }
+    }
+
+    /// Let go and kept again over and over, a sign-in is never seen as not
+    /// kept in between by whoever asks what else is, in no turn of its own.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_set_aside_and_kept_again_is_never_out_of_sight() {
+        use crate::integrations::oauth_broker::kept_to;
+        let keeping = Keeping::new("in-sight", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+        keeping.save(&revocable("kept", AS_KEPT));
+        let (way, key, old) = (keeping.hub.way.clone(), keeping.key.clone(), revocable("old", AS_KEPT));
+        let there = kept_to(&way, &old);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let lowering = std::thread::spawn({
+            let (way, done) = (way.clone(), done.clone());
+            move || {
+                let store = RemoteMcpTokenStore::new(way.keys.clone());
+                for _ in 0..200 {
+                    let (kept, aside) = set_aside(&way, &store, &key).unwrap().unwrap();
+                    let text = serde_json::to_string(&kept.unwrap()).unwrap();
+                    assert!(aside.back(|| way.keys.put_hub_secret_if_absent(&key, &text, 1)).unwrap().is_some());
+                }
+                done.store(true, Ordering::SeqCst);
+            }
+        });
+        let looking = std::thread::spawn(move || {
+            let mut looks = 0;
+            while !done.load(Ordering::SeqCst) {
+                assert_eq!(kept_to(&way, &old), there);
+                looks += 1;
+            }
+            looks
+        });
+        let (lowering, looks) = tokio::task::spawn_blocking(move || (lowering.join(), looking.join())).await.unwrap();
+        assert!(lowering.is_ok() && looks.unwrap() > 0);
+        assert!(keeping.hub.way.remote_mcp_oauth.aside().is_empty());
+    }
+
+    /// Two sign-ins let go that share a refresh token, one renewed from the
+    /// other: that token is revoked once, and each access token once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refresh_token_two_hosted_sign_ins_share_is_revoked_once() {
+        let keeping = Keeping::new("shared-token", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+        let way = &keeping.hub.way;
+        let vendor = Arc::new(Revokes::default());
+        way.remote_mcp_oauth.set_transport(vendor.clone());
+        let old = revocable("old", AS_KEPT);
+        let renewed = RemoteMcpTokens { access_token: "at-renewed".into(), ..old.clone() };
+        let mut expected = both("old");
+        expected.push(revoking("at-renewed", "access_token"));
+        expected.sort();
+        for gone in [&old, &renewed, &renewed] {
+            crate::integrations::oauth_broker::spawn_revokes(way, vec![gone.clone()]);
+        }
+        let mut sent = vendor.sent(3).await;
+        sent.sort();
+        assert_eq!(sent, expected);
     }
 
     /// A thread's lowering taken to be asked of the member, his word reaching
