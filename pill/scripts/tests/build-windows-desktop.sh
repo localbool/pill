@@ -3,7 +3,10 @@
 # the Tauri CLI (which writes the bundle's kind into the Pill.exe it packs
 # unless told not to, as the real one does) and 7z: an installer passes only
 # holding every file as it was built and nothing else, all that is wrong is
-# said at once, and nothing is left to publish otherwise.
+# said at once, and nothing is left to publish otherwise. And what the
+# uninstaller removes folders with (pill/desktop/windows/installer-hooks.nsh)
+# starts no other program; where makensis is, it compiles, and where Wine is
+# too, it takes a folder away whole and leaves what a link in it leads to.
 #
 #   bash pill/scripts/tests/build-windows-desktop.sh
 set -uo pipefail
@@ -108,7 +111,7 @@ build "an installer holding what was built" 0
 holds "  ... under a release's name" test -s "$tmp/dist/pill-desktop-v1.2.3-windows-x86_64.exe"
 holds "  ... Tauri told to leave Pill.exe as built" grep -q -- '--no-binary-patching .*-- --locked$' "$tmp/args"
 says "  ... its notices named" "notices/LICENSE notices/LICENSE-cua-driver notices/LICENSE-libkrun notices/LICENSES-pill-vm-net.txt notices/NOTICE notices/NOTICE-libkrun notices/THIRD_PARTY_NOTICES-cua-driver.md notices/THIRD_PARTY_NOTICES.md notices/WRITTEN_OFFER.txt"
-holds "  ... the offer of source naming this release" grep -qxF '  Subject: OSS Source Request — Pill Isolated VM 1.2.3' "$tmp/held/notices/WRITTEN_OFFER.txt"
+holds "  ... the offer of source naming this release" grep -qxF '  Subject: OSS Source Request — Pill 1.2.3' "$tmp/held/notices/WRITTEN_OFFER.txt"
 holds "  ... in the words it was given in" cmp -s "$tmp/held/notices/WRITTEN_OFFER.txt" <(sed 's/<RELEASE_VERSION>/1.2.3/' "$pill/packaging/WRITTEN_OFFER.txt")
 holds "  ... nothing of an earlier build in it" test ! -e "$tmp/held/pill-old.exe" -a ! -e "$repo/pill/desktop/lib/old.dll"
 # The list the app updates itself by: every file but the first list, and how large.
@@ -159,6 +162,68 @@ mv "$tmp/kept" "$tmp/bin/pill-vm-krun.exe"
 sed -i.bak 's/ --no-binary-patching//' "$repo/pill/scripts/build-windows-desktop.sh"
 build "without the flag, Tauri's own patch is caught" 1
 says "  ... said" "holds another Pill.exe than the one built"
+
+# A hidden shell started by an installer is what Microsoft Defender looks for.
+hooks="$pill/desktop/windows/installer-hooks.nsh"
+holds "the installer's hooks start no other program" test -z "$(grep -niE 'cmd\.exe|powershell|ExecShell|ExecWait|nsExec|^[[:space:]]*Exec[[:space:]]|CreateProcess|WinExec|ShellExecute' "$hooks")"
+if command -v makensis >/dev/null 2>&1; then
+  n="$tmp/nsis"
+  mkdir -p "$n/windows" "$n/resources"
+  cp "$hooks" "$n/windows/"; echo '{}' >"$n/resources/pill-files.json"
+  # The folder to remove is $PILL_REMOVE.
+  cat >"$n/remove.nsi" <<'NSI'
+Unicode true
+!include MUI2.nsh
+!include FileFunc.nsh
+!include "windows\installer-hooks.nsh"
+Name remove
+OutFile remove.exe
+RequestExecutionLevel user
+SilentInstall silent
+Var UpdateMode
+Section
+  StrCpy $INSTDIR $EXEDIR
+  SetOutPath $INSTDIR
+  !insertmacro NSIS_HOOK_PREINSTALL
+  !insertmacro NSIS_HOOK_POSTINSTALL
+  ReadEnvStr $R0 PILL_REMOVE
+  StrCpy $0 zero
+  StrCpy $4 four
+  Push below
+  !insertmacro PILL_REMOVE_FOLDER "$R0"
+  Pop $R1
+  ; What was in the registers and on the stack is there after.
+  ${If} "$0 $4 $R1" != "zero four below"
+    SetErrorLevel 3
+  ${EndIf}
+SectionEnd
+Section un.x
+  !insertmacro NSIS_HOOK_PREUNINSTALL
+  !insertmacro NSIS_HOOK_POSTUNINSTALL
+SectionEnd
+NSI
+  if (cd "$n" && makensis -V2 remove.nsi) >"$tmp/out" 2>&1; then ok "makensis compiles them"; else bad "makensis: $(cat "$tmp/out")"; fi
+  if command -v wine >/dev/null 2>&1 && [ -f "$n/remove.exe" ]; then
+    remove() { (cd "$n" && PILL_REMOVE="Z:$(printf '%s' "$1" | tr / '\\')" LC_ALL=C.UTF-8 WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" timeout 120 wine remove.exe >/dev/null 2>&1); }
+    old="$n/app/.Pill Ünï.pill-old"
+    mkdir -p "$old/a/b/c" "$old/empty" "$old/z" "$n/kept/deep"
+    echo x | tee "$old/1" "$old/a/2" "$old/a/b/c/3.txt" "$old/a/b/c/.hidden" "$old/z/4 \$INSTDIR" "$n/kept/deep/file" "$n/app/beside" >/dev/null
+    chmod a-w "$old/a/2" "$old/a/b/c/3.txt"
+    ln -s "$n/kept" "$old/a/link"; ln -s "$n/kept/deep/file" "$old/a/b/link"; ln -s "$n/kept" "$old/zz-link"
+    holds "a folder is removed, its registers put back" remove "$old"
+    holds "  ... with all in it" test ! -e "$old"
+    holds "  ... and nothing a link in it leads to" test -f "$n/kept/deep/file"
+    holds "  ... nor what is beside it" test -f "$n/app/beside"
+    ln -s "$n/kept" "$n/app/link"
+    holds "a link to a folder is left alone" remove "$n/app/link"
+    holds "  ... it and what it leads to" test -L "$n/app/link" -a -f "$n/kept/deep/file"
+    holds "a folder that is not there" remove "$n/app/none"
+  else
+    echo "skip what the hooks remove: no Wine here"
+  fi
+else
+  echo "skip compiling the installer's hooks: no makensis here"
+fi
 
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

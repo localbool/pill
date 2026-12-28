@@ -32,17 +32,81 @@ AllowSkipFiles off
   Delete "$INSTDIR\pill-files.part.json"
 !macroend
 
+; The longest path NSIS holds whole, and a \* after it (its strings have
+; NSIS_MAX_STRLEN characters, the last a NUL).
+!define /math PILL_LONGEST_PATH ${NSIS_MAX_STRLEN} - 3
+
 ; Removes the folder PATH with all in it: a folder itself, never a link to one,
-; which no update of Pill's made. By cmd's rd, which takes a link within it away
-; as a link: RMDir /r goes through one, and empties the folder it leads to.
+; which no update of Pill's made. A link within it (a junction, a symbolic link)
+; is taken away as a link: RMDir /r goes through one, and empties the folder it
+; leads to. By Windows' own calls and in this process, no other started. What
+; cannot be removed stays, with the folders it is in.
+;
+; $1 is the folder being emptied, $2 its search and $3 what that found; $4 is
+; how many folders down it is, those above it on the stack with their searches.
 !macro PILL_REMOVE_FOLDER PATH
-  System::Call 'kernel32::GetFileAttributesW(w "${PATH}") i .r0'
-  ${If} $0 <> -1
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  StrCpy $1 "${PATH}"
+  StrCpy $4 0
+  System::Call 'kernel32::GetFileAttributesW(w r1) i .r0'
+  ${If} $0 <> -1 ; INVALID_FILE_ATTRIBUTES
     IntOp $0 $0 & 0x410 ; FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_DIRECTORY
     ${If} $0 = 0x10
-      ExecShellWait "open" "$SYSDIR\cmd.exe" '/d /c rd /s /q "${PATH}"' SW_HIDE
+      FindFirst $2 $3 "$1\*"
+      ${Do}
+        ${If} $3 == ""
+          ; All of it seen: the folder itself, then on with the one it is in.
+          FindClose $2
+          System::Call 'kernel32::SetFileAttributesW(w r1, i 0x80)' ; FILE_ATTRIBUTE_NORMAL
+          System::Call 'kernel32::RemoveDirectoryW(w r1)'
+          ${If} $4 = 0
+            ${ExitDo}
+          ${EndIf}
+          Pop $2
+          Pop $1
+          IntOp $4 $4 - 1
+        ${ElseIf} $3 != "."
+        ${AndIf} $3 != ".."
+          ; A path NSIS has no room for would be cut short, and name another.
+          StrLen $0 "$1\$3"
+          ${If} $0 < ${PILL_LONGEST_PATH}
+            Push $1
+            StrCpy $1 "$1\$3"
+            System::Call 'kernel32::GetFileAttributesW(w r1) i .r0'
+            ${If} $0 <> -1
+              IntOp $3 $0 & 0x1 ; FILE_ATTRIBUTE_READONLY
+              ${If} $3 <> 0
+                System::Call 'kernel32::SetFileAttributesW(w r1, i 0x80)'
+              ${EndIf}
+              IntOp $0 $0 & 0x410
+              ${If} $0 = 0x10
+                ; A folder: emptied before the rest of the one it is in.
+                Push $2
+                IntOp $4 $4 + 1
+                FindFirst $2 $3 "$1\*"
+                ${Continue}
+              ${ElseIf} $0 = 0x410
+                System::Call 'kernel32::RemoveDirectoryW(w r1)'
+              ${Else}
+                System::Call 'kernel32::DeleteFileW(w r1)'
+              ${EndIf}
+            ${EndIf}
+            Pop $1
+          ${EndIf}
+        ${EndIf}
+        FindNext $2 $3
+      ${Loop}
     ${EndIf}
   ${EndIf}
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
 !macroend
 
 ; What an update keeps beside the app (pill/desktop/src/swap_dir.rs): the

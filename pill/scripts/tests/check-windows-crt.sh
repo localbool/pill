@@ -3,7 +3,8 @@
 # here (fake-pe.py): a C runtime DLL in either import table fails, in a file, a
 # folder or a tarball, whatever its case; so does what cannot be read, what
 # names no DLL, a path with no program in it, and another reading by
-# llvm-readobj (stood in for; the real one where LLVM_READOBJ names it).
+# llvm-readobj (stood in for; the real one where LLVM_READOBJ names it). And
+# --check-versioninfo: a program of Pill's that does not say so fails.
 #
 #   bash pill/scripts/tests/check-windows-crt.sh
 set -uo pipefail
@@ -118,5 +119,51 @@ chmod +x "$tmp/readobj"
 exits "llvm-readobj reads the same" 0 --readobj "$tmp/readobj" "$tmp/good.exe"
 SAYS=other.dll exits "llvm-readobj reads another table" 1 --readobj "$tmp/readobj" "$tmp/good.exe"
 if [ -n "${LLVM_READOBJ:-}" ]; then exits "the real llvm-readobj" 0 --readobj "$LLVM_READOBJ" "$tmp/good.exe"; fi
+
+# What a program says of itself, asked for alone.
+made=(--says "CompanyName=Pill Technologies OÜ" --says ProductName=Pill)
+whole=("${made[@]}" --says FileVersion=1.2.3.0 --says "FileDescription=Pill Hub")
+v="$tmp/v"; mkdir -p "$v/cua" "$v/\$PLUGINSDIR"
+pe "$v/pill-hub.exe" "${whole[@]}" --says OriginalFilename=pill-hub.exe KERNEL32.dll
+exits "a program that says Pill made it" 0 --check-versioninfo "$v/pill-hub.exe"
+says "  ... counted" "1 programs say Pill made them"
+pe "$v/Pill.exe" "${whole[@]}" KERNEL32.dll
+for other in cua/cua-driver.exe uninstall.exe pill-desktop-v1.2.3-windows-x86_64.exe '$PLUGINSDIR/x.exe' krun.dll; do pe "$v/$other" KERNEL32.dll; done
+exits "a folder of them, with others' programs and a library" 0 --check-versioninfo "$v"
+says "  ... Pill's alone counted" "2 programs say Pill made them"
+tar -czf "$tmp/v.tar.gz" -C "$tmp" v
+exits "  ... and in a tarball" 0 --check-versioninfo "$tmp/v.tar.gz"
+pe "$tmp/both.exe" "${whole[@]}" KERNEL32.dll api-ms-win-core-synch-l1-2-0.dll --delay krun.dll
+exits "beside --readobj" 0 --check-versioninfo --readobj "$tmp/readobj" "$tmp/both.exe"
+exits "  ... either first" 0 --readobj "$tmp/readobj" --check-versioninfo "$tmp/both.exe"
+exits "another's program, named itself" 1 --check-versioninfo "$v/uninstall.exe"
+says "  ... said" "uninstall.exe: has no version resource"
+exits "a folder with no program of Pill's" 1 --check-versioninfo "$v/cua"
+says "  ... said" "holds no program of Pill's"
+lacks() { # name what-it-says args...
+  local name="$1" want="$2"
+  shift 2
+  pe "$v/pill-new.exe" "$@" KERNEL32.dll
+  exits "$name" 1 --check-versioninfo "$v"
+  says "  ... said" "pill-new.exe: $want"
+  exits "  ... and not asked for, passes" 0 "$v"
+}
+lacks "a program with no version resource" "has no version resource"
+lacks "one that says nothing" "says its CompanyName is None" --says ""
+lacks "one of another's" "says its CompanyName is 'pill', not 'Pill Technologies OÜ'" --says CompanyName=pill --says ProductName=Pill --says FileVersion=1 --says FileDescription=x
+lacks "one of another product" "says its ProductName is 'pill-new'" "${made[0]}" "${made[1]}" --says ProductName=pill-new --says FileVersion=1 --says FileDescription=x
+lacks "one with no version" "says no FileVersion" "${made[@]}" --says FileDescription=x
+lacks "one that does not say what it is" "says no FileDescription" "${made[@]}" --says FileVersion=1 --says FileDescription=
+lacks "one that says it is another" "says it is pill-hub.exe" "${whole[@]}" --says OriginalFilename=pill-hub.exe
+python3 -I - "$v/pill-hub.exe" "$v/pill-new.exe" <<'PY'
+import struct, sys
+b = bytearray(open(sys.argv[1], "rb").read())
+at = b.index("VS_VERSION_INFO".encode("utf-16-le")) - 6
+struct.pack_into("<H", b, at, 0xFFFF)
+open(sys.argv[2], "wb").write(b)
+PY
+exits "a version resource that goes on past its end" 1 --check-versioninfo "$v/pill-new.exe"
+says "  ... said" "a version resource cut short"
+
 echo "$passed passed, $failed failed"
 [ "$failed" = 0 ]

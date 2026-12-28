@@ -86,6 +86,7 @@ on:
       - "pill/crates/node/**"
       - "pill/desktop/**"
       - "pill/crates/build_version.rs"
+      - "pill/crates/win_versioninfo.rs"
       - ".github/workflows/upgrade-rollback.yml"
       - ".github/workflows/release.yml"
   push:
@@ -107,6 +108,7 @@ on:
       - "pill/crates/node/**"
       - "pill/desktop/**"
       - "pill/crates/build_version.rs"
+      - "pill/crates/win_versioninfo.rs"
       - ".github/workflows/upgrade-rollback.yml"
       - ".github/workflows/release.yml"
 

@@ -13,6 +13,10 @@
 # go.sum. The Go toolchain comes from go.mod's toolchain line (the local Go if
 # it is at least that new); set GOTOOLCHAIN=go1.27.4 to build with exactly
 # that release for byte-identical output across machines.
+#
+# For windows it carries its name, maker and version, as every program of
+# Pill's does there (internal/tools/winres): PILL_BUILD_VERSION when set, else
+# Pill's own, from pill/Cargo.toml.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -35,7 +39,7 @@ while [[ $# -gt 0 ]]; do
     --goos=*) goos="${1#--goos=}"; shift ;;
     --goarch) need_value "$@"; goarch="$2"; shift 2 ;;
     --goarch=*) goarch="${1#--goarch=}"; shift ;;
-    -h|--help) sed -n '2,16p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -64,10 +68,26 @@ goarch="${goarch:-$(go env GOARCH)}"
 binary="${out}/pill-vm-net"
 if [[ "${goos}" == windows ]]; then
   binary="${binary}.exe"
+  version="${PILL_BUILD_VERSION:-}"
+  version="${version#v}"
+  if [[ -z "${version}" ]]; then
+    version="$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version *= *"\(.*\)"$/\1/p' "${here}/../../../../Cargo.toml")"
+  fi
+  [[ -n "${version}" ]] || { echo "pill/Cargo.toml names no version for pill-vm-net.exe" >&2; exit 1; }
+  # go build takes a resource from a .syso file beside the program's source
+  # alone (-overlay does not reach one): so from a copy, and this folder stays
+  # as it is. -trimpath leaves no trace of where that was.
+  work="$(mktemp -d)"
+  trap 'rm -rf "${work}"' EXIT
+  cp -R "${here}/." "${work}/"
+  env -u GOOS -u GOARCH CGO_ENABLED=0 go run -trimpath ./internal/tools/winres \
+    -version "${version}" -goarch "${goarch}" -o "${work}/version_windows_${goarch}.syso"
+  cd "${work}"
 fi
 CGO_ENABLED=0 GOOS="${goos}" GOARCH="${goarch}" \
   go build -trimpath -buildvcs=false -ldflags "-s -w -buildid=" -o "${binary}" .
 
+cd "${here}"
 # The notice tool runs on this machine, whatever the target.
 env -u GOOS -u GOARCH CGO_ENABLED=0 go run -trimpath ./internal/tools/licenses \
   -binary "${binary}" \

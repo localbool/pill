@@ -14,4 +14,4 @@ To request Corresponding Source, contact:
   Attn: Open Source Compliance / Legal
   Harju maakond, Tallinn, Kesklinna linnaosa, Ahtri tn 12, 15551, Estonia
   Email: legal@pill.dev
-  Subject: OSS Source Request — Pill Isolated VM <RELEASE_VERSION>
+  Subject: OSS Source Request — Pill <RELEASE_VERSION>

@@ -1098,9 +1098,10 @@ if [ "$os" = macos ]; then
 fi
 
 # Nothing for Windows needs a C runtime DLL: what was built, and Cua Driver,
-# which was not.
+# which was not. And each program built says that Pill made it, what it is and
+# its version (pill/crates/win_versioninfo.rs).
 if [ "$os" = windows ]; then
-  python3 -I "$here/check-windows-crt.py" --readobj "$PILL_READOBJ" "$out/bin/x86_64" || exit 1
+  python3 -I "$here/check-windows-crt.py" --readobj "$PILL_READOBJ" --check-versioninfo "$out/bin/x86_64" || exit 1
 fi
 
 for a in "${arches[@]}"; do

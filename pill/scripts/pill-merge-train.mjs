@@ -1769,6 +1769,15 @@ export function planVerification(files, fs, plan = {}) {
   return steps;
 }
 
+/** The crates of the programs Pill ships for Windows: their build scripts share pill/crates/win_versioninfo.rs. */
+const WINDOWS_PROGRAM_CRATES = Object.freeze([
+  "pill/crates/gateway", "pill/crates/hub", "pill/crates/node", "pill/crates/node/vm/krun", "pill/crates/plugin",
+  "pill/crates/sandbox-blaxel", "pill/crates/sandbox-boat", "pill/crates/sandbox-boxd",
+  "pill/crates/sandbox-daytona", "pill/crates/sandbox-e2b", "pill/crates/sandbox-instabox",
+  "pill/crates/sandbox-modal", "pill/crates/sandbox-morph", "pill/crates/sandbox-sprites", "pill/crates/shim",
+  "pill/crates/watchdog",
+]);
+
 /**
  * Files a crate compiles in from outside its own folder (include_str!,
  * include_bytes!, include!, `#[path]` modules, its build.rs: the aws manifest
@@ -1819,7 +1828,10 @@ export const COMPILED_IN_ELSEWHERE = Object.freeze([
   ["pill/changelog/", ["pill/crates/release"]],
   ["pill/scripts/install.sh", ["pill/crates/release"]],
   ["pill/scripts/install.ps1", ["pill/crates/release"]],
-  ["pill/crates/build_version.rs", ["pill/crates/hub", "pill/crates/node", "pill/crates/plugin"]],
+  // Every program shipped for Windows carries its version (win_versioninfo.rs), by its crate's build.rs.
+  ["pill/crates/build_version.rs", WINDOWS_PROGRAM_CRATES],
+  ["pill/crates/win_versioninfo.rs", WINDOWS_PROGRAM_CRATES],
+  ["pill/desktop/tauri.windows.conf.json", ["pill/crates/shim"]],
   ["pill/vendor/pill-link/web/test/vectors.json", ["pill/vendor/pill-link/crates/crypto"]],
   ["pill/vendor/pill-link/web/test/vectors-v2.json", ["pill/vendor/pill-link/crates/crypto"]],
   // In another crate.
