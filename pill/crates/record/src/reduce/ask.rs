@@ -148,6 +148,16 @@ pub(crate) fn raise(ctx: &mut Ctx, a: &AskRaise) -> R<Output> {
     if provider && a.thread.is_none() {
         return invalid("a payment provider's spend ask is raised on the thread that made the request");
     }
+    // Asked about once: a second ask could be answered yes where the first
+    // was held or denied. Weighed as a new ask comes in alone: those kept
+    // from before this was refused read, and are answered, as they were.
+    if provider {
+        for request in a.parts.iter().filter_map(|part| spend_request_of(&part.spec)) {
+            if let Some(kept) = of_spend_request(ctx.conn, request)?.first() {
+                return conflict(format!("the payment provider's request {request} is asked about already, in {}", kept.id));
+            }
+        }
+    }
     // What the record stamps on a yes (an outward action's id) and what
     // the hub keeps of a lease (its vault's lock, the lease it minted) are
     // never a thread's, a view's or a member's to name: an ask naming them
@@ -169,6 +179,26 @@ pub(crate) fn raise(ctx: &mut Ctx, a: &AskRaise) -> R<Output> {
         _ => (AskFrom::Pill, Raising::Gate),
     };
     raise_as(ctx, a, from, raising, provider, a.project.clone())
+}
+
+/// The payment provider's request a spend part names.
+fn spend_request_of(spec: &PartSpec) -> Option<&str> {
+    match spec {
+        PartSpec::Spend { spend_request_id, .. } => spend_request_id.as_deref(),
+        _ => None,
+    }
+}
+
+/// The hub's asks ([`Ask::provider_spend`]) for a payment provider's
+/// `request`, the first raised first: open and answered ones, on whichever
+/// thread, never one withdrawn. The id is looked for in each row's words
+/// first (it holds nothing JSON would escape, `SpendLink::id_ok`), so no
+/// other ask is read whole.
+pub(crate) fn of_spend_request(conn: &rusqlite::Connection, request: &str) -> R<Vec<Ask>> {
+    let mut asks = ctx::list::<Ask>(conn, "state != 'withdrawn' AND instr(body, ?) > 0", &[Sql::Text(request.to_owned())])?;
+    asks.retain(|ask| ask.provider_spend() && ask.parts.iter().any(|part| spend_request_of(&part.spec) == Some(request)));
+    asks.sort_by(|a, b| (a.raised.at, a.id.as_str()).cmp(&(b.raised.at, b.id.as_str())));
+    Ok(asks)
 }
 
 /// An outward draft, a pre-flight or a lease as it is kept when raised:

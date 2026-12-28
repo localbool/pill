@@ -5764,6 +5764,215 @@ async fn link_calls_that_end_together_raise_one_ask() {
     assert!(other["pill_ask_id"].is_string() && other["pill_ask_id"] != ran[0]["pill_ask_id"], "{other}");
 }
 
+/// Link's answer to a run of the hub's it was sent before.
+async fn link_ran(w: &mut World, order: &IntegrationOrder, printed: &Value) {
+    let ran = IntegrationRunOutput { exit_code: Some(0), stdout: json!([printed]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Ran(ran) })).await;
+}
+
+/// Two calls on the world's thread for a request that has an ask open: one
+/// prints a yes too short to go by, so the hub looks for itself, and the
+/// other, from before that yes, waits its turn meanwhile. The two calls, and
+/// the look.
+async fn link_late_behind_a_look(w: &mut World, id: &str) -> (String, String, IntegrationOrder) {
+    let looking = link_retrieve(w, id).await;
+    w.studio_runs_for(&looking, &json!([{ "id": id, "status": "approved" }]).to_string()).await;
+    let look = tokio::time::timeout(QUICK, w.studio.until("the hub's own look", order_of)).await.expect("the hub looks");
+    assert_eq!(argv_of(&look), words(&["spend-request", "retrieve", id, "--format", "json"]));
+    let late = link_retrieve(w, id).await;
+    w.studio_runs_for(&late, &json!([link_pending(id, &json!(2_500), "usd")]).to_string()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    (looking, late, look)
+}
+
+/// Word that a request waits, come once Link's yes has settled its ask,
+/// having waited its turn behind the look that found that yes or simply
+/// late, on the thread that asked or another: it is of the one ask, asks
+/// nothing again, leaves the payment resolved, and nothing follows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_late_word_that_a_settled_link_request_waits_asks_and_reopens_nothing() {
+    let mut w = link_world("integrations-proxy-link-late").await;
+    let id = "lsrq_450";
+    let pending = link_pending(id, &json!(2_500), "usd");
+    let ran = link_call(&mut w, "retrieve", id, pending.clone()).await;
+    let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    let settled = |w: &mut World, told: &Value| {
+        assert_eq!(link_asks(w, id), 1, "asked once: {told}");
+        assert_eq!((&told["pill_ask_id"], &told["pill_outward_id"]), (&ask, &action), "{told}");
+        assert!(told.get("pill_auto_resume").is_none() && told.get("pill_hold").is_none(), "nothing to wait on: {told}");
+        let row = link_row(w, "ask", &ask);
+        assert_eq!((row["parts"][0]["answer"]["value"]["kind"].as_str(), row["parts"][0]["answer"]["through"].as_str()), (Some("yes"), Some("payment_provider")), "{row}");
+        assert_eq!(link_row(w, "outward_action", &action)["status"], "resolved");
+    };
+
+    let (looking, late, look) = link_late_behind_a_look(&mut w, id).await;
+    link_ran(&mut w, &look, &json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" })).await;
+    for told in link_results(&mut w, &mut HashMap::new(), &[&looking, &late]).await {
+        settled(&mut w, &told);
+    }
+    // With no call to overlap, and then on another thread.
+    let told = link_call(&mut w, "retrieve", id, pending.clone()).await;
+    settled(&mut w, &told);
+    link_second_thread(&mut w).await;
+    let told = link_call(&mut w, "retrieve", id, pending).await;
+    settled(&mut w, &told);
+    link_left_alone(&mut w, "nothing follows an answered request").await;
+}
+
+/// The member's no holds on every thread. Said while another thread's calls
+/// overlap, one of them waiting its turn, and with Link not taking the
+/// cancel: nobody is asked again, and the payment is never called resolved,
+/// whatever that thread's calls then print. Each has the request cancelled
+/// at Link once more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_no_in_inbox_holds_for_another_threads_overlapping_link_calls() {
+    let mut w = link_world("integrations-proxy-link-late-no").await;
+    let id = "lsrq_451";
+    let ran = link_call(&mut w, "retrieve", id, link_pending(id, &json!(2_500), "usd")).await;
+    let (ask, action) = (ran["pill_ask_id"].clone(), ran["pill_outward_id"].clone());
+    let approved = json!({ "id": id, "status": "approved", "amount": 2_500, "currency": "usd" });
+    link_second_thread(&mut w).await;
+    let (looking, late, look) = link_late_behind_a_look(&mut w, id).await;
+    link_deny(&mut w, &ask, id, &[Value::Null, approved.clone()]).await;
+    link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+    link_ran(&mut w, &look, &approved).await;
+    let ran = link_results(&mut w, &mut HashMap::new(), &[&looking, &late]).await;
+    assert_eq!(link_asks(&mut w, id), 1, "asked once: {ran:?}");
+    // Then the yes itself, which no look is needed for.
+    for told in [ran[1].clone(), Value::Null] {
+        let told = if told.is_null() { link_call(&mut w, "retrieve", id, approved.clone()).await } else { told };
+        assert_eq!((&told["pill_outward_id"], told.get("pill_ask_id"), told.get("pill_auto_resume")), (&action, None, None), "{told}");
+        for (said, call) in [(&Value::Null, "cancel"), (&approved, "retrieve")] {
+            assert_eq!(argv_of(&link_says(&mut w, said).await), words(&["spend-request", call, id, "--format", "json"]));
+        }
+        link_denied(&mut w, &ask, &action, Some("not_cancelled"), "open");
+    }
+    assert_eq!(link_asks(&mut w, id), 1, "asked once");
+}
+
+/// A hub in this process, with two threads of its owner's: a run of Link's
+/// that ended is handed to it as `integration_exec` does, and may be dropped
+/// midway.
+struct LinkHub {
+    hub: pill_hub::Hub,
+    threads: [ThreadId; 2],
+    record: PathBuf,
+    _scratch: Scratch,
+}
+
+impl LinkHub {
+    async fn start(name: &str) -> LinkHub {
+        let scratch = Scratch::new(name);
+        let data = scratch.dir.join("hub");
+        std::fs::create_dir_all(&data).unwrap();
+        let clock = std::sync::Arc::new(pill_hub::ManualClock::at(1_900_000_000_000));
+        let config = pill_hub::Config::at(&data);
+        let record = config.record_path();
+        let member = pill_proto::Actor::Member { member: pill_hub::record::init(&record, "A workspace", "Its owner", clock.as_ref()).unwrap() };
+        let hub = pill_hub::Hub::start(config, clock).await.unwrap();
+        hub.way.send(member.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+        let mut threads = Vec::new();
+        for title in ["Buy", "Buy again"] {
+            let made = hub.way.send(member.clone(), None, "thread.create", json!({ "title": title, "harness": "a-harness" }), vec![]).await.unwrap();
+            let pill_proto::Output::Created { row, .. } = made.output else { panic!("{:?}", made.output) };
+            threads.push(ThreadId::parse(&row.id).unwrap());
+        }
+        LinkHub { hub, threads: threads.try_into().unwrap(), record, _scratch: scratch }
+    }
+
+    /// `thread`'s retrieve of request `id`, which printed it as `status`.
+    fn says(&self, thread: usize, id: &str, status: &str) -> tokio::task::JoinHandle<serde_json::Map<String, Value>> {
+        let (way, thread) = (self.hub.way.clone(), self.threads[thread].clone());
+        let mut printed = link_pending(id, &json!(2_500), "usd");
+        printed["status"] = json!(status);
+        let argv = words(&["spend-request", "retrieve", id, "--format", "json"]);
+        let ran = IntegrationRunOutput { exit_code: Some(0), stdout: json!([printed]).to_string(), stdout_base64: None, stdout_spool: None, stdout_spool_error: None, stderr: String::new(), truncated: false, duration_ms: 9, live_view_url: None };
+        tokio::spawn(async move {
+            let node: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5FA1".parse().unwrap();
+            pill_hub::integrations::stripe_link::after_exec(&way, &thread, None, &pill_hub::integrations::Planned::Unconnected, &node, &argv, &ran).await
+        })
+    }
+
+    async fn asks(&self, id: &str) -> Vec<pill_proto::Ask> {
+        let id = id.to_owned();
+        self.hub.record.read(move |store| store.spend_request_asks(&id)).await.unwrap()
+    }
+
+    async fn payments(&self) -> Vec<pill_proto::OutwardAction> {
+        self.hub.record.read(|store| store.all()).await.unwrap()
+    }
+}
+
+/// A call dropped once its ask is with the record's writer, before it is
+/// kept: the next call for that request, on another thread, waits for that
+/// ask and is told of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_ask_a_dropped_link_call_left_with_the_record_is_the_next_calls() {
+    let h = LinkHub::start("integrations-link-dropped").await;
+    let db = rusqlite::Connection::open(&h.record).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let mut left = false;
+    // The writer may have been busy with something of its own as the file was
+    // taken, and the first call was then dropped with nothing sent: again.
+    for n in 0..5 {
+        let id = format!("lsrq_46{n}");
+        // Well within the 5 s the record waits for its file.
+        db.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let first = h.says(0, &id, "pending_approval");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled(), "its ask is not kept yet");
+        let next = h.says(1, &id, "pending_approval");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(!next.is_finished(), "it waits for the record");
+        db.execute_batch("COMMIT").unwrap();
+        let told = tokio::time::timeout(QUICK, next).await.expect("told in time").unwrap();
+        let asks = h.asks(&id).await;
+        assert_eq!(asks.len(), 1, "asked once: {told:?}");
+        assert_eq!(told.get("pill_ask_id"), Some(&json!(asks[0].id)), "{told:?}");
+        assert!(told["pill_outward_id"].is_string(), "{told:?}");
+        left = asks[0].thread.as_ref() == Some(&h.threads[0]);
+        if left {
+            assert_eq!(told["pill_auto_resume"], false, "it wakes the thread that asked: {told:?}");
+            break;
+        }
+    }
+    assert!(left, "the dropped call's ask was never the one kept");
+}
+
+/// A request's asks that cannot be read are no word that nobody was asked:
+/// nothing is raised, no payment is written, and the thread is told not to
+/// go by Link's word. Read again, the request has the one ask it had.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_link_request_whose_asks_cannot_be_read_is_left_alone() {
+    let h = LinkHub::start("integrations-link-unread").await;
+    let id = "lsrq_470";
+    let asked = h.says(0, id, "pending_approval").await.unwrap();
+    assert_eq!(asked["pill_auto_resume"], true, "{asked:?}");
+    h.says(0, id, "approved").await.unwrap();
+    let (asks, payments) = (h.asks(id).await, h.payments().await);
+    assert_eq!((asks.len(), asks[0].state), (1, pill_proto::AskState::Answered));
+    assert_eq!((payments.len(), payments[0].status), (1, pill_proto::OutwardActionStatus::Resolved));
+
+    let db = rusqlite::Connection::open(&h.record).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let ask = asks[0].id.as_str();
+    let kept: String = db.query_row("SELECT body FROM r_ask WHERE id = ?1", [ask], |row| row.get(0)).unwrap();
+    db.execute("UPDATE r_ask SET body = json_set(body, '$.title', 7) WHERE id = ?1", [ask]).unwrap();
+    for (thread, status) in [(0, "pending_approval"), (1, "pending_approval"), (0, "approved"), (0, "cancelled")] {
+        let told = h.says(thread, id, status).await.unwrap();
+        let hold = (status != "cancelled").then(|| json!("asks_unread"));
+        assert_eq!((told.get("pill_hold"), told.len()), (hold.as_ref(), usize::from(hold.is_some())), "{status}: {told:?}");
+    }
+    assert_eq!(h.payments().await, payments, "nothing is written of it");
+    db.execute("UPDATE r_ask SET body = ?2 WHERE id = ?1", [ask, &kept]).unwrap();
+    assert_eq!(h.asks(id).await, asks);
+
+    let told = h.says(1, id, "pending_approval").await.unwrap();
+    assert_eq!((told.get("pill_ask_id"), told.get("pill_hold"), told.get("pill_auto_resume")), (asked.get("pill_ask_id"), None, None), "{told:?}");
+    assert_eq!((h.asks(id).await, h.payments().await), (asks, payments));
+}
+
 /// A final status the record does not take is sent again until it does, on
 /// each way it is found: the thread's own call and the hub's poll, both with
 /// the request's lapse long past, and the member's check, which says so.

@@ -2179,6 +2179,13 @@ impl SqliteStore {
         Ok(ctx::list::<Ask>(&self.conn, "thread = ?", &[Sql::Text(thread.to_string())])?)
     }
 
+    /// The hub's asks for a payment provider's request, open or answered, on
+    /// whichever thread each is, the first raised first: more than one only
+    /// from before the record refused a second.
+    pub fn spend_request_asks(&self, request: &str) -> Result<Vec<Ask>, StoreError> {
+        Ok(reduce::ask::of_spend_request(&self.conn, request)?)
+    }
+
     /// The thread that asked `ask` and when it was last told an answer to
     /// it: none where it was told none (still open, withdrawn, an answer its
     /// own node hands it), or the ask is no thread's.
