@@ -4553,6 +4553,8 @@ pub(crate) mod tests {
         let dir = scratch("relay-revoked");
         let keys = Arc::new(crate::keys::Keys::open(&dir.join("keys.db"), &dir.join("local.key")).unwrap());
         let (record, owner, node, _transcripts) = with_a_node(&dir).await;
+        std::fs::create_dir_all(dir.join("fleet")).unwrap();
+        pill_release::keys::test::seed_trust(&dir.join("fleet")).unwrap();
         let fleet = Fleet::new(&dir.join("fleet"), "0.1.0");
 
         // Let in (read on the fetch, never read before): past the check,
@@ -4564,6 +4566,8 @@ pub(crate) mod tests {
         assert_eq!(fetched(&fleet, &keys, &record, None).await.0, 401);
         // What proves where a release it holds was built, for a paired node alone.
         let held = kept_release(&fleet.data, "9.9.9");
+        // As it was signed: `kept_release` names files in it after.
+        std::fs::write(held.join("manifest.json"), signed_redpill("9.9.9", 1, "9.9.9", u64::MAX / 2).0).unwrap();
         std::fs::write(held.join(pill_release::slsa::BUNDLE), b"the bundle").unwrap();
         fleet.releases.stored_release("9.9.9", "redpill").expect("held");
         let bundle = format!("v9.9.9/{}", pill_release::slsa::BUNDLE);
