@@ -183,7 +183,7 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
   const [sized, setSized] = createSignal(0);
   /** The thread's composer, whose place the cite box takes over the keys. */
   const composer = () => props.within()?.closest(".th")?.querySelector<HTMLElement>(":scope > .cmp > .comp") ?? null;
-  /** The height the message box folded away gave up (`folds`); 0 while it is there. */
+  /** The room the message box folded away had (`folds`); 0 while it is there. */
   let folded = 0;
   /** How far over the keys the cite box stands (`lift`), to clear what is dictated into at its pane's foot, whose controls
    *  are the recording's only way out: an ask's bar, where it is docked, or a thread's composer (its own words, or a file's
@@ -209,25 +209,29 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
     const px = (name: string) => parseFloat(css.getPropertyValue(name)) || 0;
     const most = pane.bottom - px("--vv-top") - px("--u-safe-t") - 2 * CITE_OFF - CITE_LEAST;
     const controls = cmp.querySelector(".vcb");
+    // What of it the pane has no room for: held to what is left there (app.css), it is no measure of what it needs.
+    const past = Math.max(0, cmp.scrollHeight - cmp.clientHeight);
     return {
       lift: Math.max(0, Math.round(Math.max(Math.min(over(cmp), most), controls ? over(controls) : 0))),
-      fold: "uKb" in document.documentElement.dataset && !dictatingIn(comp) && over(cmp) + folded > most,
+      fold: "uKb" in document.documentElement.dataset && !dictatingIn(comp) && over(cmp) + past + folded > most,
     };
   };
   const folds = createMemo(() => stand().fold);
   // In the next frame: a size changed while its observer is told is a loop to the browser.
   createEffect(folds, (on) => {
-    const cmp = on ? composer()?.parentElement : undefined;
+    const comp = on ? composer() : null;
+    const cmp = comp?.parentElement;
     const pane = cmp?.closest<HTMLElement>(".th");
-    if (!cmp || !pane) return;
+    if (!comp || !cmp || !pane) return;
     const frame = requestAnimationFrame(() => {
-      const was = cmp.offsetHeight;
+      const strip = cmp.querySelector(".vcb")?.closest<HTMLElement>(".acs");
+      // The foot's own padding, which differs folded (dictation.css).
+      const foot = () => [cmp, strip].reduce((n, el) => n + (el ? parseFloat(getComputedStyle(el).paddingBottom) || 0 : 0), 0);
+      // The message box itself, never how much less the foot is without it: a foot with less room than it needs is as tall
+      // either way, and none would seem given up. A pixel over: what is rounded never folds it in turns.
+      const was = comp.getBoundingClientRect().height + foot();
       pane.dataset.citeFold = "";
-      folded = was - cmp.offsetHeight;
-      // Still short of the comment's whole strip, which scrolls then: its bar kept in view, the file's place given up.
-      const bar = cmp.querySelector(".vcb");
-      const strip = bar?.closest<HTMLElement>(".acs");
-      if (bar && strip) strip.scrollTop += Math.max(0, bar.getBoundingClientRect().bottom + STRIP_FOOT - strip.getBoundingClientRect().bottom);
+      folded = Math.ceil(was - foot()) + 1;
       setSized((n) => n + 1);
     });
     return () => {
@@ -236,6 +240,22 @@ export function SelectionMenu(props: { onCite?: (excerpt: string, comment: strin
       delete pane.dataset.citeFold;
     };
   });
+  // Folded and still short of the comment's whole strip, which scrolls then: its bar kept in view, the file's place given
+  // up, never past the bar's own top. Again as the foot is sized: a strip that settles shorter would leave its bar under
+  // its edge.
+  createEffect(
+    () => (folds() ? sized() : null),
+    (on) => {
+      const cmp = on === null ? undefined : composer()?.parentElement;
+      if (cmp?.parentElement?.dataset.citeFold === undefined) return;
+      const bar = cmp.querySelector(".vcb");
+      const strip = bar?.closest<HTMLElement>(".acs");
+      if (!bar || !strip) return;
+      const at = bar.getBoundingClientRect();
+      const within = strip.getBoundingClientRect();
+      strip.scrollTop += Math.max(0, Math.min(at.bottom + STRIP_FOOT - within.bottom, at.top - within.top));
+    },
+  );
   // The comment measured again as its line gets another width: the keys coming or going (the box takes the composer's
   // width over them, and iOS says no window resize), the window turned or narrowed. A height alone is the comment's own
   // growing. In the next frame: a height set while its observer is told is a loop to the browser.
