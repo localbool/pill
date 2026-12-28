@@ -26,20 +26,20 @@
   "binary_name": "bsk",
   "install": {
     "strategy": "github_release",
-    "version": "0.6.0",
+    "version": "0.7.1",
     "download_urls": {
-      "darwin_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-aarch64-apple-darwin.tar.gz",
-      "darwin_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-apple-darwin.tar.gz",
-      "linux_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-x86_64-unknown-linux-musl.tar.gz",
-      "linux_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.6.0/bsk-v0.6.0-aarch64-unknown-linux-musl.tar.gz",
-      "windows_x86_64": "https://github.com/pill-tech/pill-browserskill/releases/download/cli-v0.6.0-pill.1/bsk-v0.6.0-x86_64-pc-windows-msvc.zip"
+      "darwin_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-aarch64-apple-darwin.tar.gz",
+      "darwin_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-x86_64-apple-darwin.tar.gz",
+      "linux_x86_64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-x86_64-unknown-linux-musl.tar.gz",
+      "linux_arm64": "https://github.com/Tencent/BrowserSkill/releases/download/cli-v0.7.1/bsk-v0.7.1-aarch64-unknown-linux-musl.tar.gz",
+      "windows_x86_64": "https://github.com/pill-tech/pill-browserskill/releases/download/cli-v0.7.1-pill.1/bsk-v0.7.1-x86_64-pc-windows-msvc.zip"
     },
     "sha256": {
-      "darwin_arm64": "e79ccbf61ba91bc430418938435026d6c18a27386b202d717a42084ddd5d8828",
-      "darwin_x86_64": "ffc4b1108a81048d8779900b7915e1235b495366babf2fe73c100eebd5b3201d",
-      "linux_x86_64": "59a4ead3ef8ec6e9239a71dd2afc5dd8c8f6a455e08881d78f28778be3ecedb7",
-      "linux_arm64": "4466b7f663fcb68309422d3f3b401e6e615108a2893558eb3b1deefb0435029d",
-      "windows_x86_64": "d6b19f520ecf8a14215767082fb339196be086ea31860c939222417860f0a725"
+      "darwin_arm64": "5b5a8232db2f60f32a19fee5c06d744869ee2ec336c77bb028ce4e14335b3fe2",
+      "darwin_x86_64": "be3a72a407d47af1eeaa1d8168ada10fba514ee1ddedc267ac0bd6fcb07b74b4",
+      "linux_x86_64": "79e1ef6d86752585430c9baf49abbc3dbce35a6a29b77254c6701be8e49540fe",
+      "linux_arm64": "cba170d571fed0cd468fa1e0694f88d659b52dc8d4eeabbb2107bc3bc4723e00",
+      "windows_x86_64": "73a129e255257a750624a3337562ae4ea88b07d45133b413c24fab00c64818e6"
     },
     "no_auto_update": true
   },
@@ -50,7 +50,7 @@
       "BSK_AUTO_UPDATE": "off",
       "BSK_UPDATE_MANIFEST_URL": ""
     },
-    "blocked_subcommands": [["update"], ["install-skill"], ["daemon", "start"], ["daemon", "restart"], ["daemon", "trust-local"], ["daemon", "pair"], ["daemon", "revoke"], ["daemon", "rotate"], ["session", "list"], ["mcp"]],
+    "blocked_subcommands": [["update"], ["install-skill"], ["daemon", "start"], ["daemon", "restart"], ["daemon", "trust-local"], ["daemon", "pair"], ["daemon", "revoke"], ["daemon", "rotate"], ["session", "list"], ["mcp"], ["browser"]],
     "blocked_flags": [{ "flag": "--browser" }, { "subcommand": ["session", "stop"], "flag": "--all" }],
     "os_support": ["macos", "linux", "windows"],
     "execution_locality": "local_host_only",

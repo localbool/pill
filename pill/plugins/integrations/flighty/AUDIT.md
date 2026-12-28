@@ -1,8 +1,12 @@
 # Flighty: audit
 
-Audited 2026-12-15 for the Flighty built-in at `0.1.0`, and re-audited 2026-12-23 for `0.1.1`. Live checks ran in clean cloud sandboxes.
+Audited 2026-12-15 for the Flighty built-in at `0.1.0`, re-audited 2026-12-23 for `0.1.1` and 2026-12-28 for `0.3.0`. Live checks ran in clean cloud sandboxes.
 
-**On `0.1.1`:** digests, provenance, the source diff, install, dependency matrix, OSV over the resolved set, settings, the endpoint layer, the MCP tool list, a write call over stdio, telemetry search, and the proxy and TLS checks.
+**On `0.3.0`:** provenance, the source diff, install, dependency matrix, OSV over the resolved set, settings, the endpoint layer, the MCP tool list, every write tool over stdio with and without a network, telemetry and host search (see "What 0.3.0 changed").
+
+**On `0.1.1`, not repeated:** the live proxy and TLS table. The mirror's proxy patch is line for line the same, and `tests/test_proxy.py` passes on `0.3.0`.
+
+**First done on `0.1.1`:** digests, provenance, the source diff, install, dependency matrix, OSV over the resolved set, settings, the endpoint layer, the MCP tool list, a write call over stdio, telemetry search, and the proxy and TLS checks.
 
 **On `0.1.0`, not repeated:** the argparse prefix table, the full 29-tool write sweeps, the `*_FILE` probe and the no-network stdio run. `0.1.1` changes one setting and the two places that read it (see Provenance), and none of the code those checks cover.
 
@@ -10,11 +14,11 @@ The repository gates' counts are under "Repository checks", at the end.
 
 | | |
 |---|---|
-| Upstream | https://github.com/swiftyspiffy/flighty-mcp @ `71e6c258e9485599c93b424d909f5642b1d7aee0` |
-| Mirror | https://github.com/pill-tech/pill-flighty-mcp, tag `v0.1.1` (`4e461ef57e`), commit `646b8dd8d3a4108c794e9e49c531414859d3fc70` |
+| Upstream | https://github.com/swiftyspiffy/flighty-mcp @ `9a013a393d3555d21d388ccb7a62bbae9e5d254e` (its `v0.3.0`) |
+| Mirror | https://github.com/pill-tech/pill-flighty-mcp, tag `v0.3.0`, commit `a140609b43c10254bb9e35f3c0b273b19d8d933f` |
 | License | `MIT` (Copyright © 2026 Cole Jelinek; `LICENSE` ships in the wheel) |
 | Program | `flighty-mcp` (open_source_mcp, runtime `stdio_mcp`) |
-| Pin | `uv` `pill-flighty-mcp` at exactly `0.1.1`, `no_auto_update: true`, wheels only (`--no-build`) |
+| Pin | `uv` `pill-flighty-mcp` at exactly `0.3.0`, `no_auto_update: true`, wheels only (`--no-build`) |
 | Auth | Two `api_key_guided` ways in, one secret each, the Flighty account token (`FLIGHTY_TOKEN`): `macos_app` (read by the Mac's own node from the Flighty app, `local_secret_import: flighty_macos_app`, macOS only) and `token` (pasted, macOS and Linux; `legacy_provider`). Both proved by a live read-only `sync_account` call |
 | Category | `everyday_personal` / `health_rides` (an expansion built-in: `CORE` is unchanged) |
 
@@ -30,7 +34,34 @@ Three open-source Flighty servers exist:
 
 None of them was on PyPI, npm or a tagged release when this one was picked, and the `uv` strategy refuses `git+https` by design. Pill uses a Pill-vetted PyPI mirror instead.
 
+## What 0.3.0 changed
+
+Upstream `71e6c258e9..9a013a393d` (`v0.2.0`, then `v0.3.0`), read in full on 2026-12-28. The mirror takes upstream's version from here on.
+
+- **Hosts, dependencies, processes:** none new. `dependencies` is unchanged, and the source still names `api.flightyapp.com` and `websockets.flightyapp.com` alone.
+- **Wi-Fi lookups, off by default.** `get_flight` and `search_flights` take `include_connectivity`. When true, that one request's capability header asks Flighty for its Wi-Fi record; nothing else is sent. `client.py` refuses it on any other operation.
+- **More in what is read.** `list_flights` and `list_friend_flights` add `arrival_forecast`, `arrival_forecast_expired` and `flight_connectivity` when Flighty supplies them, and `list_friends` adds `live_activity`. The triggers' watched fields are unchanged, so none of these fires one.
+- **One new write tool, `change_friend_setting`** (58 tools: 28 read, 30 write). It goes through `apply_changes`, whose first line refuses writes. All four of its actions answered "Writes are disabled".
+- **`get_static_assets`** reads promotion metadata; it downloads and shows none.
+- **App contract** `4.12.7 (4929)`, in the user agent and schema.
+
+Live on the installed `0.3.0`, with the manifest's six overrides and a synthetic token: 35 endpoints, 19 not read-only; those 19 and `apply_changes` were refused with 0 requests. All 30 write tools came back as errors over stdio, with a network and under `unshare -rn`, and none reported a network failure (24 "Writes are disabled", 6 at their own input checks first, the same six as below). The control `search_airports` answered 401 with a network and "network/TLS request failed" without. The server exited 0, wrote nothing to stderr and left no file.
+
 ## Provenance
+
+`0.3.0` first; the `0.1.1` record it builds on follows.
+
+- **Mirror `0.3.0`.** Commit `a140609b43c10254bb9e35f3c0b273b19d8d933f` merges upstream `9a013a393d` into the mirror's `main` (`dec45fd442`). Against upstream, `src/` differs by the `0.1.1` patch below and nothing else: `config.py`, `client.py` and `server.py`, 11 changed lines. Outside `src/`: `pyproject.toml`, `uv.lock`, `README.md`, the two workflows, `tests/test_proxy.py`, and one word in `tests/test_protocol.py` (the mirror's distribution name).
+- **Tests.** `ruff`, `mypy` and 411 tests pass on Python 3.11, 3.12, 3.13 and 3.14.
+- **PyPI `0.3.0`.** https://pypi.org/project/pill-flighty-mcp/0.3.0/, published 2026-12-28 by GitHub Actions ([run](https://github.com/pill-tech/pill-flighty-mcp/actions/runs/52247501689)) from tag `v0.3.0` at the commit above, after the `pypi` environment's approval. The provenance, read from PyPI's integrity API, names `pill-tech/pill-flighty-mcp`, `publish.yml` and environment `pypi`, with 1 attestation for each file. Both files were downloaded and hashed: both match PyPI's digests, and neither is yanked. The wheel's 14 `flighty_mcp/` files are byte-identical to `src/flighty_mcp` at the tag.
+
+| File | Size | SHA-256 |
+|---|---|---|
+| `pill_flighty_mcp-0.3.0-py3-none-any.whl` | 71,553 bytes | `6498a8b1cab212c5f7a48f59c718385bc833217e6a1df6e89e4799a76b4e012f` |
+| `pill_flighty_mcp-0.3.0.tar.gz` | 1,786,130 bytes | `a4eb71d3f50c6cb281793201e95b07285d7dea574eb29975e5d54ab9f105d830` |
+
+### The `0.1.1` record
+
 
 - **Mirror.** `pill-tech/pill-flighty-mcp` tag `v0.1.1` (annotated tag `4e461ef57ef016fff03857b280abcfaa086d35cf`, commit `646b8dd8d3a4108c794e9e49c531414859d3fc70`) is 5 commits ahead of upstream `71e6c258e`, the audited base. `0.1.0` was packaging only. `0.1.1` adds one small functional patch, `FLIGHTY_TRUST_ENV_PROXY`.
   - **The patch.** `git diff 71e6c258e v0.1.1 -- src` touches four files:
@@ -47,7 +78,7 @@ None of them was on PyPI, npm or a tagged release when this one was picked, and 
   - The tag ruleset `Protect release tags (v*)` (id `29571451`) is `active` on `refs/tags/v*`. It blocks `deletion`, `non_fast_forward` and `update`, with `bypass_actors: []`. Before it was switched on, the `v0.1.0` tag was moved twice while the publish workflow was being debugged: publish runs on `6656ad5` and `f510128` failed, and `82c3074` succeeded. It is now immutable.
   - `workflow_dispatch:` is removed from `.github/workflows/publish.yml` on `main` (`2237b81277afc3b0b5356561eb5d54751c6eee41`), so a publish starts only on `push: tags: ["v*"]`. The `v0.1.1` tag holds that workflow.
   - Residual: the `v0.1.0` tag's own tree still holds the old `publish.yml`, with `workflow_dispatch`. A manual run on that ref would still need the `pypi` environment's required approval.
-- **Install command.** Pill installs it with `uv tool install --no-cache --no-build pill-flighty-mcp==0.1.1`, exactly as `installer.rs` builds it.
+- **Install command.** Pill installs it with `uv tool install --no-cache --no-build pill-flighty-mcp==0.3.0`, exactly as `installer.rs` builds it.
 - **Console scripts.** `flighty-mcp = flighty_mcp.server:main` and `flighty-token = flighty_mcp.token:main`. Pill runs only `flighty-mcp`. `flighty-token` is a local helper that extracts a token from a file the user names. It is installed but never started, since `runtime.command` is `flighty-mcp`.
 
 | File | Size | SHA-256 |
@@ -57,17 +88,17 @@ None of them was on PyPI, npm or a tagged release when this one was picked, and 
 
 These are PyPI's published digests. Both files were downloaded in the sandbox and re-hashed: both match, and neither is yanked.
 
-The manifest pins the version (`0.1.1`), not these digests. The `uv` strategy has no per-file hash pin, and transitive dependencies resolve at install time (the residual noted at `installer.rs` `build_package_install_argv`). PyPI never lets an existing file be replaced. It does accept *new* filenames in a release, though, so a new wheel added to 0.1.1 would be installed. That path is closed by the publish hardening above: the release tag is immutable, publishing runs only from `v*` tags, and every publish needs the owner's review.
+The manifest pins the version (`0.3.0`), not these digests. The `uv` strategy has no per-file hash pin, and transitive dependencies resolve at install time (the residual noted at `installer.rs` `build_package_install_argv`). PyPI never lets an existing file be replaced. It does accept *new* filenames in a release, though, so a new wheel added to 0.3.0 would be installed. That path is closed by the publish hardening above: the release tag is immutable, publishing runs only from `v*` tags, and every publish needs the owner's review.
 
 ### Install and dependency gate (`--no-build`, no `orjson`)
 
 `requires_dist`: `httpx<1,>=0.28`, `mcp<3,>=2.3`, `protobuf<8,>=6.33`, `websockets<17,>=15`; `requires_python >=3.11`.
 
-A real `uv tool install --no-cache --no-build pill-flighty-mcp==0.1.1` (uv 0.12.0, Linux x86_64, Python 3.12.3) exited 0 in 0.7 s. It installed 34 packages, every one from a wheel, and **`orjson` is not installed**. Recorded versions:
+`uv tool install --no-cache --no-build` of `0.3.0` (Linux x86_64, Python 3.12) exited 0. It installed 34 packages, every one from a wheel, and **`orjson` is not installed**. Recorded versions:
 
 | Package | Version |
 |---|---|
-| `pill-flighty-mcp` | 0.1.1 |
+| `pill-flighty-mcp` | 0.3.0 |
 | `mcp` / `mcp-types` | 2.4.1 |
 | `httpx` | 0.29.0 |
 | `websockets` | 16.1.1 |
@@ -93,7 +124,7 @@ A real `uv tool install --no-cache --no-build pill-flighty-mcp==0.1.1` (uv 0.12.
 
 `service.py` turns every flight's times into local time with `ZoneInfo(timezone or "UTC")`. On `ZoneInfoNotFoundError` it falls back to `ZoneInfo("UTC")`, which needs the same database: PEP 615 does not special-case UTC.
 
-`list_flights`, `list_friend_flights` and `flighty://flights/*` build that summary for every record. Python on Windows has no system time zone database and reads the `tzdata` package instead, and 0.1.1 does not depend on `tzdata`; the Windows resolution above has none. So on Windows those tools would fail for any account with a scheduled flight.
+`list_flights`, `list_friend_flights` and `flighty://flights/*` build that summary for every record. Python on Windows has no system time zone database and reads the `tzdata` package instead, and 0.3.0 does not depend on `tzdata`; the Windows resolution above has none. So on Windows those tools would fail for any account with a scheduled flight.
 
 `os_support` therefore leaves Windows out. `POLICIES['dev.pill.flighty']` and the Rust test pin `["macos", "linux"]`.
 
@@ -103,17 +134,17 @@ macOS ships `/usr/share/zoneinfo`, and so does every desktop and server Linux. A
 
 ## Advisories
 
-- **OSV** (`PyPI`, `pill-flighty-mcp` `0.1.1`): `{}`.
+- **OSV** (`PyPI`, `pill-flighty-mcp` and `flighty-mcp` `0.3.0`): none.
 - **GitHub repository advisories** (`swiftyspiffy/flighty-mcp`): `[]`, none published.
-- **Dependencies:** an OSV `querybatch` over every package and version resolved across Linux, macOS and Windows (36 pairs) found nothing on macOS arm64 or either Linux. On Intel Macs alone, `cryptography` resolves to 48.0.1, which has three advisories (see Known gaps).
+- **Dependencies:** an OSV `querybatch` over every package and version resolved across Linux, macOS and Windows (37 pairs, on `0.3.0`) found nothing on macOS arm64 or either Linux. On Intel Macs alone, `cryptography` resolves to 48.0.1, which has three advisories (see Known gaps).
 - **Catalog audit.** `audit-integrations.mjs --only flighty` (online) runs the same lookups on every catalog audit and in the daily CVE workflow, with no failed lookups (see Repository checks, below).
-  - **OSV** is asked about both names at `0.1.1`: the mirror, `pill-flighty-mcp`, and upstream's own distribution, `flighty-mcp` (`OSV_PACKAGES['dev.pill.flighty']`). A record on either counts as Flighty's.
+  - **OSV** is asked about both names at `0.3.0`: the mirror, `pill-flighty-mcp`, and upstream's own distribution, `flighty-mcp` (`OSV_PACKAGES['dev.pill.flighty']`). A record on either counts as Flighty's.
   - **GitHub** reads the advisories of `upstream_repo`. They match in every pip spelling of either name (`flighty-mcp`, `flighty_mcp`, `pill-flighty-mcp`).
-  - **Drift.** The mirror's PyPI version never moves when upstream does. `MIRRORED_UPSTREAMS['dev.pill.flighty']` therefore compares the head of upstream's `main` with the audited commit `71e6c258e…`.
+  - **Drift.** The mirror's PyPI version never moves when upstream does. `MIRRORED_UPSTREAMS['dev.pill.flighty']` therefore compares the head of upstream's `main` with the audited commit `9a013a393…`.
     - Same commit: the audit reports it as current.
     - Upstream moved: it reports an update, linked to the GitHub compare from the audited commit.
     - Head unreadable: it reports `unknown`, never current.
-  - **Upstream has moved.** On 2026-12-23 its `main` was at `fb3123e11e54`, 8 commits past the audited one, with a first tag, `v0.2.0` (`ccba335`, 2026-12-19). That release follows Flighty 4.12.5, adds opt-in Wi-Fi lookups and adds a write tool, `change_friend_setting`. None of it is in `0.1.1`, and it needs an audit of its own before a new pin. The audit reports the update until then.
+  - **Upstream now.** On 2026-12-28 its `main` was at the audited commit, `9a013a393d35`, so the audit reports it as current.
   - `--self-test` covers all of these cases.
 
 ## Telemetry and updates
@@ -215,7 +246,7 @@ Every write tool reaches one of the two. The endpoint catalog is closed: callers
 
 ### Live results
 
-On `0.1.1`, with the six overrides:
+On `0.1.1`, with the six overrides (repeated on `0.3.0`: "What 0.3.0 changed"):
 
 - `Settings.from_env()` reads `allow_writes=False`, `allow_account_deletion=False`, `allow_telemetry=False`, `build_token=''` and `trust_env_proxy=True`.
 - All 19 non-read-only endpoints (of 35) and `apply_changes` raised `WritesDisabled`, with **0 requests**.
@@ -257,13 +288,13 @@ Live (`file_probe.py`):
 
 ## MCP surface (live, MCP `2025-06-18`)
 
-`initialize` answers with `serverInfo {"name": "flighty", "version": "0.1.1"}` and capabilities `prompts`, `resources` and `tools`. The server exited 0 when stdin closed, logged nothing to stderr, and never echoed the token. It wrote no file under `HOME`, the `XDG_*` folders or its working folder: it keeps its account cache in memory only.
+`initialize` answers with `serverInfo {"name": "flighty", "version": "0.3.0"}` and capabilities `prompts`, `resources` and `tools`. The server exited 0 when stdin closed, logged nothing to stderr, and never echoed the token. It wrote no file under `HOME`, the `XDG_*` folders or its working folder: it keeps its account cache in memory only.
 
 - **Read tools (28):**
   - Flights: `list_flights`, `get_flight`, `poll_flight`, `search_flights`, `list_friends`, `list_friend_flights`, `list_when_to_leave_plans`, `estimate_when_to_leave`, `get_when_to_leave_holidays`, `lookup_aircraft`
   - Airports and catalogs: `get_airport_status`, `get_airport_mini_status`, `get_airport_board`, `get_airports_home`, `get_airports_map`, `get_radar_layers`, `get_static_assets`, `search_airports`, `search_airlines`, `search_aircraft_types`, `search_metro_areas`
   - Account and local: `get_avatar`, `get_friend_invite`, `sync_account`, `get_account_records`, `wait_for_sync`, `get_schema`, `get_endpoint_catalog`
-- **Write tools (29, all refused):** `accept_friend_invite`, `apply_changes`, `change_when_to_leave_plan`, `create_friend_invite`, `create_share_link`, `delete_account`, `delete_flight`, `import_calendar`, `link_account`, `mark_year_in_review_viewed`, `record_passport_shared`, `redeem_promo_code`, `register_anonymous_user`, `register_device`, `remove_profile_avatar`, `request_bulk_import`, `request_export`, `save_when_to_leave_plan`, `set_flight_archived`, `set_flight_mine`, `set_flight_note`, `start_live_activity`, `submit_attribution`, `subscribe_flight`, `subscribe_random_flight`, `subscribe_shared_flights`, `update_ticket`, `upload_receipt`, `upsert_manual_flight`
+- **Write tools (30, all refused):** `accept_friend_invite`, `apply_changes`, `change_friend_setting`, `change_when_to_leave_plan`, `create_friend_invite`, `create_share_link`, `delete_account`, `delete_flight`, `import_calendar`, `link_account`, `mark_year_in_review_viewed`, `record_passport_shared`, `redeem_promo_code`, `register_anonymous_user`, `register_device`, `remove_profile_avatar`, `request_bulk_import`, `request_export`, `save_when_to_leave_plan`, `set_flight_archived`, `set_flight_mine`, `set_flight_note`, `start_live_activity`, `submit_attribution`, `subscribe_flight`, `subscribe_random_flight`, `subscribe_shared_flights`, `update_ticket`, `upload_receipt`, `upsert_manual_flight`
 - **Resource templates:** `flighty://flights/{when}`, `flighty://account/{kind}` and `flighty://schema/{name}`. There are no static resources and no prompts.
 
 Every tool named in `agent_hints.quick_examples` (`list_flights`, `get_flight`, `list_friend_flights`, `search_airlines`, `search_flights`) is in this live list.
@@ -279,7 +310,7 @@ Process, eval and file primitives in `flighty_mcp`:
 
 Both ways in replace the old `test_args: ["--help"]` (which proved only the install) with a live, read-only proof:
 
-- `test_mcp_tool: { "name": "sync_account", "arguments": { "refresh": false } }`. The hosting machine starts the server as any profile run, completes `initialize` and `tools/list`, and calls the tool only because the pinned `0.1.1` lists it `readOnlyHint: true`, `destructiveHint: false`.
+- `test_mcp_tool: { "name": "sync_account", "arguments": { "refresh": false } }`. The hosting machine starts the server as any profile run, completes `initialize` and `tools/list`, and calls the tool only because the pinned `0.3.0` lists it `readOnlyHint: true`, `destructiveHint: false`.
 - `sync_account(refresh: false)` runs the server's own read-only account sync once for its process: it loads the account's state from `api.flightyapp.com` with the token into the server's in-memory cache (never to disk) and reports it. `refresh: false` reuses a sync this process already made rather than forcing another, and a fresh probe process has none, so the call always reaches Flighty once. It succeeds with zero upcoming flights and fails at once on a 401 (revoked, replaced or mistyped token).
 - `test_json_match: { "writes_enabled": false }`. The answer must report writes off, live, so the proof also checks that the `FLIGHTY_ALLOW_WRITES=false` override reached the server.
 - It costs nothing (no metered API), so `test_metered` stays unset and background health checks run it too.
@@ -313,11 +344,11 @@ The `macos_app` way reads the token that the Flighty app for macOS already keeps
 
 ## Known gaps
 
-- **Unofficial API.** It speaks Flighty's private app protocol: protobuf, with app contract `4.12.4 (4909)`. Flighty can change or block it without notice. A break shows as tool errors, not wrong data, and the fix is a re-audited new pin. The safety note says so and asks agents not to poll, since rate limits are undocumented.
+- **Unofficial API.** It speaks Flighty's private app protocol: protobuf, with app contract `4.12.7 (4929)`. Flighty can change or block it without notice. A break shows as tool errors, not wrong data, and the fix is a re-audited new pin. The safety note says so and asks agents not to poll, since rate limits are undocumented.
 - **The token is the whole account.** The Flighty account token is a credential for the entire account, with no expiry date (upstream notes it can still be revoked). Pill keeps it sealed, as the profile's secret, and passes it only as `FLIGHTY_TOKEN`. The one-click import reads the same credential the Mac app holds, and never widens it. The server never takes it in a tool argument and never logs it (verified: absent from stderr). Read-only holds because upstream refuses writes. Flighty itself offers no scoped or read-only token.
 - **The token never expires on its own, but can be revoked.** A revoked or replaced token answers every call with "Flighty API rejected authentication/access (401)", as an ordinary MCP error result. The hub reads that answer (`mcp_proxy::auth_rejected`) and keeps the profile as signed out, with the reason "Flighty rejected this token — reconnect in Settings → Integrations → Flighty to refresh it." (at most once per 10 minutes per profile). The background health check classifies the same words as an ended sign-in (`health::AUTH_ENDED`, "rejected authentication"), never as an outage, since the message has no HTTP word beside its 401. Its 403 ("Flighty API rejected authentication/access (403)", upstream's hint "Check account and app build tokens") is treated as expired too, although a blocked app build token is Flighty's own and would not recover by reconnecting the account. Pill sets no build token (`FLIGHTY_BUILD_TOKEN_FILE` is emptied), so a 403 almost always means the account token, and the reconnect prompt stays the most useful step.
 - **Getting the token by hand (iPhone or Linux).** Flighty has no web sign-in, no token settings page and no official API.
-  - `setup_url` opens upstream's own guide, pinned to the audited commit: `README.md#1-get-your-flighty-token` at `71e6c258e…`.
+  - `setup_url` opens upstream's own guide, pinned to the audited commit: `README.md#1-get-your-flighty-token` at `9a013a393…`.
   - The `token` way's `create_note` keeps upstream's caveats and closes the Mail risk. Press and hold the standalone **Report Data Issue** button on a flight's page, not the item in the flight menu. That opens a Mail draft *addressed to Flighty support* with `CloudKit-Debug-Log.txt` attached. The note says to save the attachment to Files and discard the draft, and never to send it to Flighty support. Copy only the value after `Current token:`, without spaces or quotes.
   - The secret's `pattern` (`^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$`, a JWT's three base64url parts) catches paste errors before the live proof runs.
 - **Upstream's wording assumes writes.** Upstream's MCP `instructions` (`server.py:74`) still say "Writes are enabled by default and require explicit user intent". Each refusal says "Writes are disabled. Set FLIGHTY_ALLOW_WRITES=true to enable mutations."
@@ -354,11 +385,10 @@ Both call `list_flights` (`readOnlyHint: true`), which answers one object: `flig
 
 ## Repository checks
 
-Run for `0.1.1` in a clean cloud sandbox, from `pill/`:
+Run for `0.3.0` from `pill/`, all passing:
 
-| Gate | Result |
-|---|---|
-| `node scripts/audit-integrations.mjs --offline --require-icons` | 231 integrations, 0 invalid |
-| `node scripts/audit-integrations.mjs --self-test` | all checks passed |
-| `node scripts/audit-integrations.mjs --only flighty` (online) | `pinned=0.1.1 latest=fb3123e11e54 UPDATE advisories=none(OSV+GitHub)`. 1 with updates (upstream `main` is past the audited commit: see Advisories) and 0 failed lookups. |
-| `cargo test -p pill-plugin --test integration_manifest --test schema_validation` | `integration_manifest`: 213 passed, 0 failed (including `flighty_runs_vetted_mirror_over_stdio_read_only`); `schema_validation`: 52 passed, 0 failed |
+- `node scripts/audit-integrations.mjs --offline --require-icons`
+- `node scripts/audit-integrations.mjs --self-test`
+- `node scripts/audit-integrations.mjs --only flighty` (online): up to date with upstream, no advisories, no failed lookups.
+- `cargo test -p pill-plugin --test integration_manifest --test schema_validation`, including `flighty_runs_vetted_mirror_over_stdio_read_only`.
+- `e2e/scripts/release-connect-matrix-gate.sh --only flighty,your-browser`: installs the pinned release on Linux and opens every Connect sheet.
