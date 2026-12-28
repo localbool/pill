@@ -1436,9 +1436,11 @@ impl WayIn {
         Ok(applied)
     }
 
-    /// A policy let go with its item, as the owner (best effort).
+    /// A policy let go with its item, as the owner (best effort), by a command
+    /// of its own under `id`. That id is kept in the record's history, and
+    /// never says the item's name, which the Vault password may lock.
     async fn clear_policy_of(&self, actor: &Actor, id: &str, name: &str) {
-        let clear = Envelope::new(format!("{id}:policy:{name}"), actor.clone(), Command::SecretSetPolicy(v::VaultPolicy { secret: name.to_owned(), clear: true, ..Default::default() }));
+        let clear = Envelope::new(format!("{id}:policy:{}", self.fresh_ulid()), actor.clone(), Command::SecretSetPolicy(v::VaultPolicy { secret: name.to_owned(), clear: true, ..Default::default() }));
         if let Err(err) = self.apply_now(clear).await {
             eprintln!("pill-hub: `{name}` was let go, but its vault policy was not: {err:?}");
         }

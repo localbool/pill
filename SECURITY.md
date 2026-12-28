@@ -1188,7 +1188,9 @@ these from a caller that shows the local key alone, and takes them only from a s
   too:
   - connecting one, changing it or a profile of it, and choosing who gets it (`integration.connect`,
     `integration.update`, `integration.profile_add`, `integration.profile_update`, `integration.set_access`).
-    A profile's fields say where its server is, so a sign-in kept for it could be sent elsewhere;
+    A profile's fields say where its server is, so a sign-in kept for it could be sent elsewhere, and so could
+    what you type to unlock one (OpenBao's token, Bitwarden's master password). That holds for every integration,
+    not only a forge;
   - the same by way of a Git account, which is its forge's integration by another name: adding or changing one
     (`git_account.add`, `git_account.update`), choosing who uses one (`reach.set` on a Git account), and binding a
     project's repository to one it did not have (`project.set_repos`). Unbinding a repository is not held;
@@ -1289,7 +1291,7 @@ these from a caller that shows the local key alone, and takes them only from a s
     profile's token under the profile's slug, so whatever frees the slug is held as well: removing the profile
     (`integration.profile_remove`), disconnecting its forge (`integration.disconnect`), and removing the Git
     account a profile came from (`git_account.remove`). Removing or disconnecting an integration that is no forge
-    is not;
+    is not: the local key can end one, but adding another in its place, under the same slug or any, is held;
   - a cloud sandbox provider (`sandbox_provider.add`, `sandbox_provider.update`);
   - a connection with a credential: making one, or changing what it runs or where (`connection.make`,
     `connection.update`), on the hub's own machine too;
@@ -1355,9 +1357,14 @@ the local key can also do these, some of which reach another machine or somethin
   `integration.secret_lease_revoke`);
 - see which secrets are kept, by name, kind and earlier version, never a value (`secrets.list`, `secret.history`,
   and the socket's `secrets`). While a Vault password is on, the two lists leave out whatever it locks, and
-  `secret.history` tells nothing until Settings' Vault is unlocked. The name of a locked item you set a policy for
-  can still be read: the workspace's row lists its policies, and each change of one is an event. It can also see
-  whether a password is on (`vault.lock_status`), and lock Settings' Vault again (`vault.settings_lock`);
+  `secret.history` tells nothing until Settings' Vault is unlocked. Nor does the policy you set for a locked item
+  name it: the socket leaves that policy out of the workspace's row wherever it gives it (`row`, `rows`, `changes`,
+  `follow`, `record.rows`, `settings.list`, and a refusal that shows the row as it is now), and each change of one
+  is an event that says `locked` for its name and leaves out the id of the command that made it. The same goes for
+  an item no longer kept. A locked item's name can still be read where something else in the record says it, such as
+  a project's settings, which list the secrets sent with its work (`settings.sent.credentials`), an ask to use it, a
+  job or routine given it, or a thread's words. The local key can also see whether a password is on
+  (`vault.lock_status`), and lock Settings' Vault again (`vault.settings_lock`);
 - on a hub with no pill-router connected yet, connect one that runs on the hub's own machine, with no key
   (`pill_router.connect`), and have harnesses use it (`harness.set_auth`). The setup prompt in the app has an agent
   do that. Whatever answers at that address then sees and answers those harnesses' model calls, in threads you

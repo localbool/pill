@@ -104,6 +104,71 @@ pub(super) fn make_schema(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+// ----------------------------------------------------------------- names
+
+/// Which kept secrets' names are told where Settings' Vault is not unlocked
+/// ([`Keys::names_told`]): with a Vault password on, those the hub's socket
+/// lists (`secrets`), so never one it locks, nor one no longer kept, which it
+/// may have locked. With none on, every name.
+pub(crate) struct NamesTold(Option<HashSet<String>>);
+
+impl NamesTold {
+    /// Every name, for a reader who is told them all.
+    pub(crate) const EVERY: NamesTold = NamesTold(None);
+
+    /// No name at all, where which are locked cannot be asked.
+    pub(crate) fn none() -> NamesTold {
+        NamesTold(Some(HashSet::new()))
+    }
+
+    fn tells(&self, name: &str) -> bool {
+        self.0.as_ref().is_none_or(|told| told.contains(name))
+    }
+
+    /// Leaves out of the workspace's row the policy of each secret whose name
+    /// is not told: a policy says whose it is and what may use it besides.
+    pub(crate) fn hold_policies(&self, workspace: &mut pill_proto::Workspace) {
+        if self.0.is_none() {
+            return;
+        }
+        workspace.vault_policies.retain(|policy| self.tells(&policy.secret));
+    }
+
+    /// [`Self::hold_policies`], of the row as JSON: with none left, as one
+    /// that has none.
+    pub(crate) fn hold_policies_in(&self, workspace: &mut serde_json::Value) {
+        if self.0.is_none() {
+            return;
+        }
+        let Some(fields) = workspace.as_object_mut() else { return };
+        let Some(policies) = fields.get_mut("vault_policies").and_then(serde_json::Value::as_array_mut) else { return };
+        policies.retain(|policy| policy["secret"].as_str().is_some_and(|name| self.tells(name)));
+        if policies.is_empty() {
+            fields.remove("vault_policies");
+        }
+    }
+
+    /// Takes the name out of an event that a policy was set or let go, where
+    /// it is not told, and says that it did (`locked`). The id of the command
+    /// that did it goes too: whoever sent it chose it, and the hub's own once
+    /// had the name in them, as events kept from then still do.
+    pub(crate) fn hold_event(&self, event: &mut pill_proto::Event) {
+        if self.0.is_none() {
+            return;
+        }
+        if event.kind != pill_proto::EventKind::VaultPolicySet || event.detail["secret"].as_str().is_some_and(|name| self.tells(name)) {
+            return;
+        }
+        if let Some(detail) = event.detail.as_object_mut() {
+            detail.remove("secret");
+            detail.insert("locked".into(), serde_json::json!(true));
+        }
+        if let pill_proto::Cause::Command { id } = &mut event.cause {
+            *id = format!("locked:{}", event.seq);
+        }
+    }
+}
+
 // ------------------------------------------------------------------ keys
 
 /// The vault's secret key: opens every item sealed to it. In memory only
@@ -648,6 +713,21 @@ impl Keys {
         let Ok(mut stmt) = conn.prepare("SELECT name FROM secret WHERE vault_sealed != 0") else { return HashSet::new() };
         let rows = stmt.query_map([], |row| row.get::<_, String>(0));
         rows.map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// Which kept secrets' names are told to whoever has not unlocked
+    /// Settings' Vault.
+    pub(crate) fn names_told(&self) -> NamesTold {
+        // Whether one is on and which it locks, read as they are at one time.
+        let conn = self.conn();
+        if matches!(vpk_of(&conn), Ok(None)) {
+            return NamesTold::EVERY;
+        }
+        let told = || -> rusqlite::Result<HashSet<String>> { conn.prepare("SELECT name FROM secret WHERE vault_sealed = 0")?.query_map([], |row| row.get(0))?.collect() };
+        // Not read: none is told.
+        let mut told = told().unwrap_or_default();
+        told.retain(|name| !crate::way_in::never_listed(name) && !crate::way_in::staged_setup_secret(name));
+        NamesTold(Some(told))
     }
 
     /// Whether the secret kept under `name` is locked by the Vault password.
@@ -1353,6 +1433,64 @@ mod tests {
         assert_eq!(keys.vault_lock_strays(&["GIT_KEY".to_owned()].into(), 7).unwrap(), 0);
         assert_eq!(keys.vault_lock_strays(&HashSet::new(), 7).unwrap(), 1);
         assert!(keys.vault_sealed("GIT_KEY") && !keys.vault_sealed("NEW"));
+    }
+
+    /// Where Settings' Vault is not unlocked, every name is told until a
+    /// password is on; then only one kept outside the lock, and none the hub
+    /// keeps to itself, locked or no longer kept.
+    #[test]
+    fn a_locked_items_name_is_told_by_no_policy() {
+        let dir = scratch("names-told");
+        let keys = opened(&dir);
+        let staged = format!("{}held", pill_proto::INTEGRATION_SETUP_SECRET_PREFIX);
+        for name in ["GIT_KEY", "CARD", staged.as_str()] {
+            keys.put_secret(name, "synthetic-0123", 1).unwrap();
+        }
+        let asked = ["GIT_KEY", "CARD", staged.as_str(), "GONE"];
+        let tells = |told: &NamesTold| asked.map(|name| told.tells(name));
+        assert_eq!(tells(&keys.names_told()), [true; 4]);
+        // (The staged one is left outside the lock too, as the hub's own.)
+        lock(&keys, &["GIT_KEY"]);
+        let told = keys.names_told();
+        assert_eq!(tells(&told), [true, false, false, false]);
+
+        let mut row = serde_json::json!({ "name": "A workspace", "vault_policies": [{ "secret": "CARD" }, { "secret": "GIT_KEY" }, {}] });
+        told.hold_policies_in(&mut row);
+        assert_eq!(row, serde_json::json!({ "name": "A workspace", "vault_policies": [{ "secret": "GIT_KEY" }] }));
+        let mut row = serde_json::json!({ "vault_policies": [{ "secret": "CARD" }] });
+        told.hold_policies_in(&mut row);
+        assert_eq!(row, serde_json::json!({}), "as one with none");
+
+        // An event that one was set: neither its name nor the id of the
+        // command that set it, whatever that says. One told is as it was.
+        let set = |detail: serde_json::Value, cause: serde_json::Value| -> pill_proto::Event {
+            serde_json::from_value(serde_json::json!({ "seq": 7, "rev": 3, "at": 1, "actor": { "kind": "hub" }, "cause": cause, "kind": pill_proto::EventKind::VaultPolicySet.as_str(), "row": { "kind": "workspace", "id": pill_proto::WORKSPACE_KEY }, "detail": detail })).unwrap()
+        };
+        let by = |id: &str| serde_json::json!({ "kind": "command", "id": id });
+        let held = |told: &NamesTold, event: &pill_proto::Event| {
+            let mut event = event.clone();
+            told.hold_event(&mut event);
+            event
+        };
+        for id in ["vault-first:CARD:01JD0000000000000000000001", "01JD:policy:CARD", "mine"] {
+            let event = set(serde_json::json!({ "secret": "CARD", "cleared": false }), by(id));
+            assert_eq!(held(&told, &event), set(serde_json::json!({ "cleared": false, "locked": true }), by("locked:7")));
+        }
+        let ticked = set(serde_json::json!({ "secret": "CARD", "cleared": true }), serde_json::json!({ "kind": "tick" }));
+        assert_eq!(held(&told, &ticked), set(serde_json::json!({ "cleared": true, "locked": true }), serde_json::json!({ "kind": "tick" })));
+        let open = set(serde_json::json!({ "secret": "GIT_KEY", "cleared": false }), by("01JD:policy:GIT_KEY"));
+        assert_eq!(held(&told, &open), open);
+
+        // Told every name, nothing is changed, not even what names none; told
+        // none, not one policy is left.
+        let mut odd = serde_json::json!({ "vault_policies": [{}, { "secret": "CARD" }] });
+        let nameless = set(serde_json::json!({ "cleared": false }), by("01JD:policy:CARD"));
+        assert_eq!(held(&NamesTold::EVERY, &nameless), nameless);
+        NamesTold::EVERY.hold_policies_in(&mut odd);
+        assert_eq!(odd["vault_policies"].as_array().unwrap().len(), 2);
+        assert_eq!(tells(&NamesTold::none()), [false; 4]);
+        NamesTold::none().hold_policies_in(&mut odd);
+        assert_eq!(odd, serde_json::json!({}));
     }
 
     /// A secret the owner had named `lease:...` before the hub kept that name

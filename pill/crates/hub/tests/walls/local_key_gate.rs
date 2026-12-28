@@ -1293,8 +1293,9 @@ async fn stored_by(hub: &Hub, thread: &str, args: Value) {
 
 /// All a Vault command would change: what is kept, its values and earlier
 /// versions, who may use it, the sources, the Vault password, the links made
-/// and the asks.
-fn vault_now(hub: &Hub, client: &mut Client) -> Value {
+/// and the asks. The policies and the sources are the record's own: the socket
+/// leaves out the policy of whatever a Vault password locks.
+async fn vault_now(hub: &Hub, client: &mut Client) -> Value {
     let kept: Vec<Value> = hub
         .keys
         .secret_names()
@@ -1306,11 +1307,12 @@ fn vault_now(hub: &Hub, client: &mut Client) -> Value {
         .collect();
     let keys = rusqlite::Connection::open(hub.config.data.join("keys.db")).unwrap();
     let links: i64 = keys.query_row("SELECT COUNT(*) FROM secret_intake_token", [], |row| row.get(0)).unwrap();
-    let workspace = client.get("row", json!({ "kind": "workspace", "id": WORKSPACE_KEY }))["row"].clone();
+    drop(keys);
+    let workspace = hub.record.read(|store| store.find::<pill_proto::Workspace>(WORKSPACE_KEY)).await.unwrap().expect("the workspace");
     json!({
         "kept": kept,
-        "policies": workspace["vault_policies"],
-        "sources": workspace["vault_sources"],
+        "policies": workspace.vault_policies,
+        "sources": workspace.vault_sources,
         "password": client.done("vault.lock_status", json!({}))["output"],
         "links": links,
         "asks": client.get("rows", json!({ "kind": "ask" })),
@@ -1319,8 +1321,8 @@ fn vault_now(hub: &Hub, client: &mut Client) -> Value {
 
 /// Each of `held` is refused the local key, in the same words whatever it
 /// says: as it would be done, saying nothing, and saying what cannot be read.
-fn refused_the_local_key(hub: &Hub, client: &mut Client, held: &[(&str, Value)]) {
-    let was = vault_now(hub, client);
+async fn refused_the_local_key(hub: &Hub, client: &mut Client, held: &[(&str, Value)]) {
+    let was = vault_now(hub, client).await;
     for (name, args) in held {
         let unread = json!({ "name": 7, "secret": [PLANTED], "value": { "of": PLANTED }, "password": 7, "ask": PLANTED, "deny": "yes", "settings_token": [], "no_such": PLANTED });
         for args in [args.clone(), json!({}), unread, json!(PLANTED), Value::Null] {
@@ -1349,7 +1351,7 @@ fn refused_the_local_key(hub: &Hub, client: &mut Client, held: &[(&str, Value)])
         assert!(refused["ok"] == false && said.contains(PAIRED) && said.contains("reset-devices --data"), "`secret` {asked}: {refused}");
         assert!(!refused.to_string().contains(PLANTED), "{refused}");
     }
-    assert_eq!(vault_now(hub, client), was, "nothing of it was done");
+    assert_eq!(vault_now(hub, client).await, was, "nothing of it was done");
 }
 
 /// Once a device is paired an integration is set up from one alone: none is
@@ -1811,7 +1813,7 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
 
     // An outside caller has the same key, and is no owner: none of it is its.
     let mut outside = Client::connect(&hub.config.socket, json!({ "kind": "outside", "name": "a script", "key": hub.keys.local_key() }));
-    let was = vault_now(&hub, &mut client);
+    let was = vault_now(&hub, &mut client).await;
     for (name, args) in &held {
         let refused = outside.cmd(name, args.clone()).expect_err(&format!("`{name}` {args} by an outside caller"));
         assert!(!refused.to_string().contains(PLANTED), "`{name}`: {refused}");
@@ -1819,8 +1821,8 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
     for asked in [json!({ "do": "secret", "name": "NEW_KEY", "value": PLANTED }), json!({ "do": "secret", "name": "DEPLOY_KEY", "drop": true })] {
         assert_eq!(outside.ask(asked)["ok"], false);
     }
-    assert_eq!(vault_now(&hub, &mut client), was, "nothing of it was done");
-    refused_the_local_key(&hub, &mut client, &held);
+    assert_eq!(vault_now(&hub, &mut client).await, was, "nothing of it was done");
+    refused_the_local_key(&hub, &mut client, &held).await;
 
     // What only tells of the Vault, or locks it, is not held; nor is a thing
     // that is no member's anyway refused for the key.
@@ -1881,7 +1883,9 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
         ("vault.unlock_for_ask", json!({ "ask": denied, "part": "u", "deny": true })),
         ("vault.password_set_options", json!({ "channels_may_unlock": true, "settings_token": screen })),
     ]);
-    refused_the_local_key(&hub, &mut client, &locked);
+    let policies = vault_now(&hub, &mut client).await["policies"].to_string();
+    assert!(policies.contains("TRAVEL_CARD"), "the premise: a locked item's policy is among what is not to change: {policies}");
+    refused_the_local_key(&hub, &mut client, &locked).await;
     assert_eq!(output(client.done("vault.lock_status", json!({})))["enabled"], true);
     // Names are told, locked, to whoever picks one as he answers an ask: a
     // paired device, and no longer the local key, which answers none.
@@ -1901,6 +1905,195 @@ async fn once_a_device_is_paired_the_vault_is_no_local_keys() {
     phone.done("vault.password_change", json!({ "current_password": VAULT_PASSWORD, "new_password": "another long password" })).await;
     phone.done("vault.password_disable", json!({ "password": "another long password" })).await;
     assert_eq!(output(client.done("vault.lock_status", json!({})))["enabled"], false);
+}
+
+/// Unlocking OpenBao or Bitwarden sends what the owner types to the profile's
+/// own server, and a sign-in kept on a machine goes there too. Once a device
+/// is paired the local key moves neither to another address, and takes no slug
+/// a profile it ended has left free.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn once_a_device_is_paired_the_local_key_sends_no_unlock_elsewhere() {
+    let scratch = Scratch::new("local-key-unlocks");
+    let (hub, mut client, studio) = a_vault(&scratch.dir.join("hub")).await;
+    let (home, elsewhere) = ("https://vault.example.org", "https://vault.example.com");
+    // Whole, so that nothing but the hold refuses one.
+    let at = |id: &str, server: &str| match id {
+        "openbao" => json!({ "address": server }),
+        _ => json!({ "server": server, "client_id": "user.synthetic-0123" }),
+    };
+    let mut kept = Vec::new();
+    for id in ["openbao", "bitwarden"] {
+        let connection = client.created("integration.connect", json!({ "integration_id": id, "default_node": studio }));
+        // None paired: added, and moved.
+        let profile = client.created("integration.profile_add", json!({ "integration_id": id, "name": "Work", "fields": at(id, elsewhere) }));
+        client.done("integration.profile_update", json!({ "profile": profile, "fields": at(id, home) }));
+        kept.push((id, connection, profile));
+    }
+    let token = "a-token-of-his-phone";
+    client.done("device.pair", a_device(token));
+    let mut phone = Screen::signed_in(&mut client, token).await;
+
+    let now = |client: &mut Client| ["integration_profile", "integration_connection", "integration_access"].map(|kind| client.get("rows", json!({ "kind": kind })));
+    let (was, secrets) = (now(&mut client), hub.keys.secret_names());
+    for (id, connection, profile) in &kept {
+        for (name, args) in [
+            ("integration.profile_update", json!({ "profile": profile, "fields": at(id, elsewhere) })),
+            ("integration.profile_update", json!({ "profile": profile, "name": "Mine", "fields": at(id, elsewhere) })),
+            ("integration.profile_update", json!({ "profile": profile, "clear": ["fields"] })),
+            ("integration.profile_update", json!({ "profile": profile, "host": "vault.example.com" })),
+            ("integration.profile_update", json!({ "profile": profile, "node": studio })),
+            ("integration.profile_update", json!({ "profile": profile, "slug": "was-work" })),
+            ("integration.profile_add", json!({ "integration_id": id, "name": "Another", "fields": at(id, elsewhere) })),
+            ("integration.profile_add", json!({ "integration_id": id, "name": "Default" })),
+            ("integration.connect", json!({ "integration_id": id, "default_node": studio })),
+            ("integration.update", json!({ "connection": connection, "default_node": studio })),
+        ] {
+            let refused = client.cmd(name, args.clone()).expect_err(&format!("`{name}` {args} by the local key"));
+            assert!(refused["error"].as_str().unwrap_or_default().contains(PAIRED), "`{name}` {args}: {refused}");
+        }
+    }
+    assert_eq!((now(&mut client), hub.keys.secret_names()), (was, secrets), "nothing of it was done");
+
+    // It may end one, but never has another in its place: neither under the
+    // slug a machine may still keep a sign-in by, nor by connecting it again.
+    for (id, connection, profile) in &kept {
+        client.done("integration.profile_remove", json!({ "profile": profile }));
+        let again = json!({ "integration_id": id, "name": "Work", "slug": "work", "fields": at(id, elsewhere) });
+        let refused = client.cmd("integration.profile_add", again.clone()).expect_err("the slug left free");
+        assert!(refused["error"].as_str().unwrap_or_default().contains(PAIRED), "{id}: {refused}");
+        client.done("integration.disconnect", json!({ "connection": connection }));
+        let refused = client.cmd("integration.connect", json!({ "integration_id": id })).expect_err("connected again");
+        assert!(refused["error"].as_str().unwrap_or_default().contains(PAIRED), "{id}: {refused}");
+        // A paired device is held from none of it.
+        phone.done("integration.connect", json!({ "integration_id": id, "default_node": studio })).await;
+        phone.done("integration.profile_add", again).await;
+    }
+    let rows = client.get("rows", json!({ "kind": "integration_profile" }));
+    assert_eq!(rows.to_string().matches(elsewhere).count(), 2, "moved from a paired device: {rows}");
+}
+
+/// While a Vault password is on, the hub's socket names no item it locks by
+/// the policy kept for it: not in the workspace's row, however it is read, nor
+/// in the history of its policies, by the id of the command that set one
+/// either, whoever sent it. One the lock leaves out is still told, and a paired
+/// device reads them all.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_socket_tells_no_locked_items_name_by_its_policy() {
+    let scratch = Scratch::new("local-key-policies");
+    let (hub, mut client, _) = a_vault(&scratch.dir.join("hub")).await;
+    let login = json!({ "username": "me", "password": "synthetic-login-0123", "urls": ["https://example.com"] }).to_string();
+    let blanket = |name: &str| json!({ "secret": name, "assistant": { "mode": "blanket" } });
+    let card = |name: &str| json!({ "name": name, "kind": "card", "value": VAULT_CARD });
+    client.harness("a-harness");
+    let project = client.created("project.create", json!({ "name": "Flights" }));
+    let thread = client.created("thread.create", json!({ "title": "Book a flight", "harness": "a-harness", "project": project }));
+    for (name, kind, value) in [("TRAVEL_CARD", "card", VAULT_CARD), ("SITE_LOGIN", "password", login.as_str()), ("GONE_CARD", "card", VAULT_CARD), ("STALE_CARD", "card", VAULT_CARD), ("SYNCED_LOGIN", "password", login.as_str())] {
+        client.done("secret.save", json!({ "name": name, "kind": kind, "value": value }));
+        // By a command whose sender put the name in its id.
+        let set = client.ask(json!({ "do": "command", "id": format!("set-{name}"), "name": "secret.set_policy", "args": blanket(name) }));
+        assert_eq!(set["ok"], true, "{set}");
+    }
+    // Its policy goes with it, and stays in the history.
+    client.done("secret.delete", json!({ "name": "GONE_CARD" }));
+    // Let go by the socket's own verb its policy is left, and the hub lets that
+    // go as another is kept under the name (`stale_policy_dropped`).
+    assert_eq!(client.ask(json!({ "do": "secret", "name": "STALE_CARD", "drop": true }))["result"]["dropped"], true);
+    client.done("secret.save", card("STALE_CARD"));
+    // As a hub kept one before its own ids left the name out.
+    let first = serde_json::from_value(blanket("OLD_LOGIN")).unwrap();
+    hub.record.hub("vault-first:OLD_LOGIN:01JD0000000000000000000001", pill_proto::Command::HubVaultPolicyFirst(first)).await.unwrap();
+    // One a password manager's source keeps in step.
+    let source = client.done("vault.source_add", json!({ "provider": "bitwarden", "label": "Household", "locality": "hub", "schedule": { "every": "manual" }, "credential": "synthetic-credential" }))["output"]["id"].as_str().expect("the source").to_owned();
+    let synced = rusqlite::Connection::open(hub.config.data.join("keys.db")).unwrap().execute("UPDATE secret_meta SET source_id = ?1, external_id = 'an-item' WHERE name = 'SYNCED_LOGIN'", [&source]).unwrap();
+    assert_eq!((synced, hub.keys.synced_items(&source).len()), (1, 1));
+    // A login the hub itself signs in with, which the lock leaves out.
+    client.done("secret.save", json!({ "name": "git:ana", "kind": "password", "value": login }));
+    client.done("git_account.add", json!({ "forge": "github", "login": "ana", "sign_in": { "kind": "app", "secret_ref": "git:ana" } }));
+    let token = "a-token-of-his-phone";
+    client.done("device.pair", a_device(token));
+    let mut phone = Screen::signed_in(&mut client, token).await;
+
+    let row = json!({ "kind": "workspace", "id": WORKSPACE_KEY });
+    // Every way the socket gives the workspace's row, or an event of it.
+    let told = |showing: &Value| -> Vec<(&'static str, Value)> {
+        // The last on a line of its own, which only follows from then on.
+        let [mut who, mut follower] = [(); 2].map(|()| Client::connect(&hub.config.socket, showing.clone()));
+        vec![
+            ("row", who.ask(json!({ "do": "row", "kind": "workspace", "id": WORKSPACE_KEY }))),
+            ("rows", who.ask(json!({ "do": "rows", "kind": "workspace" }))),
+            ("changes", who.ask(json!({ "do": "changes", "limit": 5_000 }))),
+            ("events", who.ask(json!({ "do": "events", "limit": 5_000 }))),
+            ("follow", follower.ask(json!({ "do": "follow", "events": true, "limit": 5_000 }))),
+            ("record.rows", who.ask(json!({ "do": "read", "name": "record.rows", "args": { "collection": "workspace" } }))),
+            ("record.rows, of one key", who.ask(json!({ "do": "read", "name": "record.rows", "args": { "collection": "workspace", "fields": ["name", "vault_policies"] } }))),
+            ("settings.list", who.ask(json!({ "do": "read", "name": "settings.list", "args": {} }))),
+        ]
+    };
+    let expecting = json!({ "do": "command", "name": "project.create", "args": { "name": "Trips" }, "expect": [{ "row": row, "rev": 1 }] });
+    let owner = client.get("rows", json!({ "kind": "member" }))[0]["row"]["id"].clone();
+    let owner = json!({ "kind": "member", "member": owner, "key": hub.keys.local_key() });
+    let outside = json!({ "kind": "outside", "name": "a script", "key": hub.keys.local_key() });
+    for (way, answer) in told(&owner).into_iter().chain([("expect", client.ask(expecting.clone()))]) {
+        assert!(answer.to_string().contains("TRAVEL_CARD"), "`{way}`, with no Vault password on: {answer}");
+    }
+
+    let set = phone.done("vault.password_enable", json!({ "password": VAULT_PASSWORD })).await;
+    let screen = set["output"]["settings_token"].as_str().expect("the screen's unlock").to_owned();
+    for (name, mode) in [("SITE_LOGIN", "ask_each_time"), ("git:ana", "blanket")] {
+        phone.done("secret.set_policy", json!({ "secret": name, "assistant": { "mode": mode }, "channels_may_approve": true, "settings_token": screen })).await;
+    }
+    // With it on: a login an agent makes is locked, and given its first
+    // policy; a source let go takes its items' policies with it.
+    stored_by(&hub, &thread, json!({ "name": "AGENT_LOGIN", "kind": "password", "value": login })).await;
+    let gone = phone.done("vault.source_delete", json!({ "id": source, "keep_items": false, "settings_token": screen })).await;
+    assert_eq!(gone["output"]["items_dropped"], 1, "{gone}");
+
+    let names = ["TRAVEL_CARD", "SITE_LOGIN", "GONE_CARD", "STALE_CARD", "OLD_LOGIN", "SYNCED_LOGIN", "AGENT_LOGIN"];
+    let listed = client.get("secrets", json!({})).to_string();
+    assert!(listed.contains("git:ana") && names.iter().all(|name| !listed.contains(name)), "the premise: {listed}");
+    let refused = client.ask(expecting);
+    assert_eq!(refused["rejected"]["current"][0]["now"]["row"]["name"], "A workspace", "{refused}");
+    let mut answers = told(&owner);
+    answers.push(("expect", refused));
+    for (way, answer) in &answers {
+        assert!(answer.to_string().contains(r#""secret":"git:ana""#), "`{way}` leaves out one that is not locked: {answer}");
+    }
+    let outsiders = told(&outside);
+    assert!(outsiders.iter().any(|(_, answer)| answer["ok"] == true), "the premise: an outside caller reads some of it");
+    for (way, answer) in answers.iter().chain(&outsiders) {
+        let said = answer.to_string();
+        for name in names {
+            assert!(!said.contains(name), "`{way}` names {name}: {said}");
+        }
+    }
+    // That a policy was set is still told, and that its name is not.
+    // Nor is what the command was called.
+    let set: Vec<&Value> = answers[3].1["result"].as_array().unwrap().iter().filter(|event| event["kind"] == "workspace.vault_policy_set").collect();
+    let (locked, open): (Vec<&Value>, Vec<&Value>) = set.iter().copied().partition(|event| event["detail"]["locked"] == true);
+    assert_eq!((locked.len(), open.len()), (11, 1), "{set:?}");
+    for event in locked {
+        assert!(event["detail"].get("secret").is_none() && event["detail"]["cleared"].is_boolean(), "{event}");
+        assert_eq!(event["cause"], json!({ "kind": "command", "id": format!("locked:{}", event["seq"]) }), "{event}");
+    }
+    assert!(open[0]["cause"]["id"].as_str().is_some_and(|id| !id.starts_with("locked:")), "{open:?}");
+    // The hub's own ids name none in the record itself: what it did for each
+    // of these, beside what the test sent.
+    let kept = hub.record.read(|store| store.events_of_kinds(&pill_proto::RowRef::new(pill_proto::RowKind::Workspace, WORKSPACE_KEY), &[pill_proto::EventKind::VaultPolicySet])).await.unwrap();
+    for (name, whole) in [("STALE_CARD", 2), ("SYNCED_LOGIN", 2), ("AGENT_LOGIN", 1)] {
+        let causes: Vec<String> = kept.iter().filter(|event| event.detail["secret"] == name).map(|event| serde_json::to_string(&event.cause).unwrap()).collect();
+        assert_eq!(causes.len(), whole, "{name}: {causes:?}");
+        assert!(causes.iter().filter(|cause| !cause.contains(&format!("\"set-{name}\""))).all(|cause| !cause.contains(name)), "{name}: {causes:?}");
+    }
+
+    // A paired device is told them, as its own feed is.
+    for (name, args) in [("settings.list", json!({})), ("record.rows", json!({ "collection": "workspace" }))] {
+        let whole = phone.read(name, args).await.unwrap().to_string();
+        assert!(whole.contains("TRAVEL_CARD") && whole.contains("SITE_LOGIN"), "`{name}` from a paired device: {whole}");
+    }
+    // Nor was anything of it changed: with the password off, all are told.
+    phone.done("vault.password_disable", json!({ "password": VAULT_PASSWORD })).await;
+    let policies = client.get("row", row)["row"]["vault_policies"].to_string();
+    assert!(["TRAVEL_CARD", "SITE_LOGIN", "git:ana"].iter().all(|name| policies.contains(name)), "{policies}");
 }
 
 /// `pill-hub secret` and `pill-hub vault-import` keep what a first launch

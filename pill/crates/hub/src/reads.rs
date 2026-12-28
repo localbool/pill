@@ -26,6 +26,7 @@ use pill_record::{RecordStore, SqliteStore, Stored, StoreError};
 use serde_json::{json, Value};
 
 use crate::deliverables::OnHeap;
+use crate::keys::vault_lock::NamesTold;
 use crate::record::Record;
 use crate::registry::ReadWith;
 use crate::thread_search::NOT_SEEN;
@@ -1604,7 +1605,7 @@ async fn record_rows_read(record: &Record, with: &ReadWith<'_>, sight: Sight, na
         return Err(crate::tools::SNIPPETS_NOT_OFFERED.to_owned());
     }
     let job_by_id = asked.collection == RowCollection::Jobs && asked.id.is_some();
-    let live = HeldLive::of(asked.collection, with.way);
+    let live = HeldLive::of(asked.collection, with);
     let answer = built_on_heap(|| record_rows(record, sight, asked, with.now, with.transcripts, keyed, live)).await?;
     Ok(rows_answer_said(answer, inferred.is_some(), job_by_id))
 }
@@ -1642,14 +1643,17 @@ enum HeldLive {
     /// Devices: which are connected now, and when each was last seen, as
     /// clients are told them ([`crate::clients::Lines::current_device`]).
     Devices(crate::clients::Lines),
+    /// The workspace: which secrets' names its policies may tell the caller.
+    Names(NamesTold),
 }
 
 impl HeldLive {
     /// What is held of `collection`: nothing with no way in to ask.
-    fn of(collection: RowCollection, way: Option<&crate::way_in::WayIn>) -> HeldLive {
-        match (collection, way) {
+    fn of(collection: RowCollection, with: &ReadWith<'_>) -> HeldLive {
+        match (collection, with.way) {
             (RowCollection::Nodes, way) => HeldLive::Updates(node_updates(way)),
             (RowCollection::Devices, Some(way)) => HeldLive::Devices(way.lines.clone()),
+            (RowCollection::Workspace, _) => HeldLive::Names(names_told(with)),
             _ => HeldLive::Nothing,
         }
     }
@@ -1658,6 +1662,7 @@ impl HeldLive {
     fn lay_over(&self, row: &mut Value) {
         match self {
             HeldLive::Nothing => {}
+            HeldLive::Names(told) => told.hold_policies_in(row),
             HeldLive::Updates(updates) => {
                 // One let go of is updated no more, whatever it last said.
                 let update = row["id"].as_str().and_then(|id| pill_proto::NodeId::parse(id).ok()).and_then(|id| updates.get(&id));
@@ -1694,7 +1699,7 @@ fn read_seen_here<'a>(record: &'a Record, with: &'a ReadWith<'a>, sight: Box<Sig
         "usage.dashboard" => built_on_heap(|| answer_usage_dashboard(record, with, sight, name, args)),
         "usage.thread" => built_on_heap(|| answer_usage_thread(record, with, sight, name, args)),
         "usage.settings" => built_on_heap(|| answer_usage_settings(record, with, sight, actor, name, args)),
-        "settings.list" => built_on_heap(|| answer_settings_list(record, sight, name, args)),
+        "settings.list" => built_on_heap(|| answer_settings_list(record, with, sight, name, args)),
         "secrets.list" => built_on_heap(|| answer_secrets_list(record, with, sight, actor, name, args)),
         "hub.status" => built_on_heap(|| answer_hub_status(record, with, sight, name, args)),
         // The screens waiting at the pairing handshake (TP-3 Review 1
@@ -1775,9 +1780,23 @@ async fn answer_usage_settings(record: &Record, with: &ReadWith<'_>, sight: Box<
 }
 
 /// `settings.list`, for [`read_seen_here`].
-async fn answer_settings_list(record: &Record, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
+async fn answer_settings_list(record: &Record, with: &ReadWith<'_>, sight: Box<Sight>, name: &str, args: Value) -> Result<Value, String> {
     let asked: SettingsListArgs = crate::tool_args::from_args(args).map_err(shape(name))?;
-    built_on_heap(|| settings_list(record, &sight, asked)).await
+    let mut settings = built_on_heap(|| settings_list(record, &sight, asked)).await?;
+    names_told(with).hold_policies_in(&mut settings["workspace"]);
+    Ok(settings)
+}
+
+/// Which kept secrets' names the workspace's row may tell this read's
+/// caller, by the policies on it: to one who showed the hub's local key
+/// alone, none the Vault password locks, as `secrets.list` tells it none, and
+/// none at all where there is no way in to ask which those are.
+fn names_told(with: &ReadWith<'_>) -> NamesTold {
+    match (&with.shown, with.way) {
+        (pill_proto::Shown::LocalKey, Some(way)) => way.keys.names_told(),
+        (pill_proto::Shown::LocalKey, None) => NamesTold::none(),
+        _ => NamesTold::EVERY,
+    }
 }
 
 /// `secrets.list`, for [`read_seen_here`].

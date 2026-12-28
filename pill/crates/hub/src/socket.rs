@@ -82,6 +82,14 @@
 //! own: a page may hold fewer than `limit`, or none, and still say
 //! `has_more`, and a gap may show that something was held back, never what
 //! or whose.
+//!
+//! Nor is the name of an item the Vault password locks told here by the list
+//! of what is kept or by its policy: `secrets` lists none, the workspace's row
+//! leaves its policy out wherever it is read, and an event that one was set
+//! says `locked` for its name and nothing of the command that set it
+//! ([`NamesTold`]). Not every way to such a name is closed: a thread's own
+//! token still lists them with `secrets.list`, to ask for the one it needs,
+//! and another row may say one (a project's `sent.credentials`, an ask).
 
 use std::net::SocketAddr;
 #[cfg(unix)]
@@ -92,7 +100,7 @@ use std::time::{Duration, Instant};
 
 use pill_proto::command::{Expect, GitAccountAdd};
 use pill_proto::{
-    git_forge_of, registry, Actor, AnyRow, Applied, Change, Command, Device, GitSignIn, IntegrationConnectionRow,
+    git_forge_of, registry, Actor, AnyRow, Applied, Change, Command, Device, EventKind, GitSignIn, IntegrationConnectionRow,
     IntegrationProfileRow, Member, MemberId, NodeId, Rejected, Revision, Routine, RoutineDoes, RoutineGate, RoutineWhen, RowKind, RowRef, Shown,
     SyncCollection, ThreadId, Workspace, WORKSPACE_KEY,
 };
@@ -107,6 +115,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::way_in::WayIn;
 
 use crate::clock::Clock;
+use crate::keys::vault_lock::NamesTold;
 use crate::keys::Keys;
 use crate::nodes::Nodes;
 use crate::outbox::Outbox;
@@ -739,7 +748,7 @@ impl Socket {
             "command" => match Box::pin(self.command(actor.clone(), request)).await {
                 Ok(mut applied) => {
                     // A thread removed lets every member's draft in it go.
-                    applied.events.retain(|event| given_to(&actor, &event.row));
+                    self.hold_events(&actor, &mut applied.events);
                     ok(applied)
                 }
                 Err(rejected) => refused(&rejected),
@@ -812,7 +821,7 @@ impl Socket {
                 };
                 match self.page(FeedAt::from(rev), collections_of(request), false, limit).await {
                     Ok(page) => {
-                        let page = page.given_to(&actor);
+                        let page = self.held_for(&actor, page);
                         ok(json!({ "rev": page.changes_to, "changes": page.changes, "has_more": page.more_changes, "head_rev": page.head }))
                     }
                     Err(err) => no(err),
@@ -841,7 +850,7 @@ impl Socket {
                     Ok((mut events, more)) => {
                         // Where the page ended, whatever is held back of it.
                         let next = events.last().filter(|_| more).map(|last| (last.rev, last.seq));
-                        events.retain(|event| given_to(&actor, &event.row));
+                        self.hold_events(&actor, &mut events);
                         let mut answer = ok(events);
                         answer["has_more"] = json!(more);
                         if let Some((rev, seq)) = next {
@@ -1347,7 +1356,39 @@ impl Socket {
 
     /// A row as a reader is to see it.
     fn current(&self, row: AnyRow) -> AnyRow {
-        self.way.lines.current(self.transcripts.current(row))
+        match self.way.lines.current(self.transcripts.current(row)) {
+            AnyRow::Workspace(mut workspace) if !workspace.vault_policies.is_empty() => {
+                self.names_told().hold_policies(&mut workspace);
+                AnyRow::Workspace(workspace)
+            }
+            row => row,
+        }
+    }
+
+    /// Which kept secrets' names are told here: none the Vault password
+    /// locks, as `secrets` lists none. A paired device's screen, where
+    /// Settings is unlocked, reads by `clients`.
+    fn names_told(&self) -> NamesTold {
+        if seats_open() { NamesTold::EVERY } else { self.keys.names_told() }
+    }
+
+    /// `events` as `actor` is given them: none about a row that is not its to
+    /// be given ([`given_to`]), and no name the Vault password locks.
+    fn hold_events(&self, actor: &Actor, events: &mut Vec<pill_proto::Event>) {
+        events.retain(|event| given_to(actor, &event.row));
+        if events.iter().any(|event| event.kind == EventKind::VaultPolicySet) {
+            let told = self.names_told();
+            events.iter_mut().for_each(|event| told.hold_event(event));
+        }
+    }
+
+    /// `page` as `actor` is sent it. Where it ends ([`Page::next`],
+    /// [`Page::whole_to`]) is asked of it before: that is by all that was
+    /// read.
+    fn held_for(&self, actor: &Actor, mut page: Page) -> Page {
+        page.changes.retain(|change| given_to(actor, &change.row_ref()));
+        self.hold_events(actor, &mut page.events);
+        page
     }
 
     /// The machines `actor` may have asked or read here
@@ -1478,6 +1519,13 @@ impl Socket {
         // The record's own refusal, with the way back in for this hub.
         self.way.send_shown(shown, actor, id, name, args.clone(), expect).await.map_err(|refused| match refused {
             Rejected::NotAllowed { reason } if reason == DEVICE_ONLY => Rejected::not_allowed(paired_refused(&self.data)),
+            // The rows it expected, as they are now: read as any here is.
+            Rejected::Expect { mut current } => {
+                for row in &mut current {
+                    row.now = row.now.take().map(|now| self.current(now));
+                }
+                Rejected::Expect { current }
+            }
             other => other,
         })
     }
@@ -1571,7 +1619,7 @@ impl Socket {
                 let read_to = page.head;
                 if first || was_more || page.head != head {
                     let whole_to = page.whole_to();
-                    let page = page.given_to(actor);
+                    let page = self.held_for(actor, page);
                     let mut line = json!({ "ok": true, "rev": whole_to, "changes": page.changes, "has_more": more });
                     if events {
                         line["events"] = json!(page.events);
@@ -1651,15 +1699,6 @@ impl Page {
             Some(last) => self.changes_to.min(Revision(last.rev.0.saturating_sub(1))),
             None => self.changes_to,
         }
-    }
-
-    /// The page as `actor` is sent it ([`given_to`]). Where it ends
-    /// ([`Page::next`], [`Page::whole_to`]) is asked of it before: that is
-    /// by all that was read.
-    fn given_to(mut self, actor: &Actor) -> Page {
-        self.changes.retain(|change| given_to(actor, &change.row_ref()));
-        self.events.retain(|event| given_to(actor, &event.row));
-        self
     }
 }
 

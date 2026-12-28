@@ -279,9 +279,11 @@ impl WayIn {
     }
 
     /// Has the record keep the policy a new secret starts with, in place of
-    /// any under its name; with `clear`, none.
+    /// any under its name; with `clear`, none. The command's id is kept in
+    /// the record's history, and never says the name, which the Vault
+    /// password may lock.
     async fn first_policy(&self, policy: VaultPolicy) -> Result<(), Rejected> {
-        let id = format!("vault-first:{}:{}", policy.secret, self.fresh_ulid());
+        let id = format!("vault-first:{}", self.fresh_ulid());
         self.record.hub(id, Command::HubVaultPolicyFirst(policy)).await.map(drop)
     }
 
