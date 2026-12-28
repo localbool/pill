@@ -175,6 +175,8 @@ const markOf = (r: PickRow, iconOf: IconOf | undefined, small?: boolean): JSX.El
 export interface ModelPickerProps {
   /** The catalogue: one entry a row. A function is read as the picker opens, and watched while it is open with no rows. */
   rows: readonly PickRow[] | (() => readonly PickRow[]);
+  /** Whether `rows` is the whole catalogue: opened before it is, the picker has no rows until then. Left out, it is. */
+  ready?: () => boolean;
   value: Partial<PickValue> | null | undefined;
   /** Called once for every settled change, with a new value. A press on the row already chosen calls it with an equal one. */
   onChange: (v: PickValue) => void;
@@ -242,7 +244,7 @@ export function ModelPicker(props: ModelPickerProps): JSX.Element {
   };
   // The catalogue as it was when the picker opened (or as it first came, opened before it): the box is sized to it, and
   // a row never moves under the pointer.
-  const { rows, take } = openRows(open, rowsNow);
+  const { rows, take } = openRows(open, rowsNow, () => props.ready?.() ?? true);
   const speeds = () => props.allowSpeed !== false;
   const value = createMemo(() => {
     const v = readValue(props.value);

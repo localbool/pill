@@ -4,7 +4,8 @@
 // picked while a turn runs waits, and an effort picked after it does not lose it; `/model` opens the same picker; a role
 // on a source since switched off is still edited. A new project's roles take theirs as it is made, and the setup guide
 // (as it was, and the rebuilt one) puts pill-router beside OpenCode's own account, and moves from one API provider to
-// another. On a harness's page a model switched off stays where it is, off, until the page is left.
+// another. On a harness's page a model switched off stays where it is, off, until the page is left. A picker opened on a
+// fresh load whose accounts come last, after pill-router's models are there to list, waits for them and has every source.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -13,7 +14,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openAppWithRoom as openApp } from "./browser.mjs";
 import { LAYER, signedOpenCode } from "./account-layer.mjs";
-import { chipOf, closePicker, isOpen, openPicker, search, setEffort } from "./model-picker-ui.mjs";
+import { MP, chipOf, closePicker, isOpen, openPicker, search, setEffort, settle } from "./model-picker-ui.mjs";
 import { FULL, SONNET, seedSources, startRouter } from "./multi-source-seed.mjs";
 
 const HUB = resolve(dirname(fileURLToPath(import.meta.url)), "../../../target/release/pill-hub");
@@ -352,6 +353,88 @@ test("a model switched off on a harness's page stays in its place, off, and is o
       await app.until(`!window.__left && typeof __pill !== 'undefined' && __pill.the().status.caughtUp`, 30_000);
       await page(before.length - 1);
       assert.deepEqual(await list(), before.slice(1), "still off after a reload");
+    }
+  } finally {
+    await at.close();
+  }
+});
+
+/**
+ * On the page's next load, what its worker says of the accounts is held back until `__letGo()`: the list of them
+ * (`sessionStorage.held` "list"), or the rows alone, the list already there ("rows"). Everything else comes as it does.
+ */
+const HOLD_ACCOUNTS = `(() => {
+  const held = location.protocol === 'about:' ? null : sessionStorage.getItem('held');
+  if (!held) return;
+  const Real = window.Worker, subs = new Set(), kept = new Map(), hears = [];
+  let gone = false, last = 0;
+  const about = (w) => (held === 'list' ? w?.list?.kind === 'account' : w?.row?.kind === 'account');
+  const note = (m) => { for (const s of m?.op === 'sub' ? [m] : m?.op === 'subs' ? m.subs : []) if (about(s.what)) subs.add(s.sub); };
+  const hear = (fn) => (e) => {
+    const m = e.data;
+    if (gone || m?.op !== 'values') return fn(e);
+    last = m.rev;
+    const pass = m.values.filter((v) => !subs.has(v.sub) || (kept.set(v.sub, v), false));
+    fn(pass.length === m.values.length ? e : new MessageEvent('message', { data: { ...m, values: pass } }));
+  };
+  window.Worker = class extends Real {
+    postMessage(m, ...rest) { note(m); super.postMessage(m, ...rest); }
+    addEventListener(type, fn, ...rest) { const f = type === 'message' ? hear(fn) : fn; if (type === 'message') hears.push(f); super.addEventListener(type, f, ...rest); }
+    set onmessage(fn) { const f = hear(fn); hears.push(f); super.onmessage = f; }
+  };
+  window.__held = () => kept.size;
+  window.__letGo = () => { gone = true; const values = [...kept.values()]; for (const f of hears) f(new MessageEvent('message', { data: { op: 'values', values, rev: last } })); return values.length; };
+})()`;
+
+test("a picker opened before the accounts are in, the rest of the catalogue there, waits for them: every source in place, and no row moves after", async (t) => {
+  const at = await start(t, "multi_source_harnesses");
+  const { app, cmd } = at;
+  /** The sources OpenCode offers the model on, in the open picker. */
+  const sources = () => app.run(`[...document.querySelectorAll('${MP} .u-mp-row')].filter((r) => (r.querySelector('.u-mp-pick').getAttribute('aria-label') ?? '').includes('OpenCode')).map((r) => r.querySelector('.u-mp-src')?.textContent ?? '')`);
+  const count = `document.querySelectorAll('${MP} .u-mp-row').length`;
+  /** Every row of `kind` is on the page, by a list the pickers watch. */
+  const come = (kind, order) => `((keys) => !!keys?.length && keys.every((k) => !!__pill.the().row(${J(kind)}, k)))(__pill.the().list(${J({ kind, ...(order ? { order: [{ field: order }] } : {}) })}))`;
+  try {
+    cmd("workspace.set_default_model", { model: SONNET, harness: "opencode" });
+    await app.send("Page.addScriptToEvaluateOnNewDocument", { source: HOLD_ACCOUNTS });
+    for (const [name, hash, chip] of [
+      ["a new project's role", "#/settings/projects/add", `document.querySelector('.np-role[data-role=hive] .u-mp-chip')`],
+      ["a new thread", "#/", chipOf(".comp")],
+    ]) {
+      for (const held of ["list", "rows"]) {
+        step(`${name}, the accounts' ${held} held`);
+        await app.run(`(sessionStorage.setItem('held', ${J(held)}), window.__left = true)`);
+        await app.send("Page.navigate", { url: "about:blank" });
+        await app.send("Page.navigate", { url: `http://127.0.0.1:${app.port}/${hash}` });
+        await app.until(`typeof __pill !== 'undefined' && !!window.__letGo && __pill.the().status.caughtUp`, 30_000);
+        if (hash === "#/") await app.run(`(__pill.go({ project: null, screen: { kind: "new" } }), true)`);
+        await app.until(`!!${chip} && ${come("harness", "name")} && ${come("model", "name")} && ${come("workspace")} && __held() > 0`, 20_000);
+        await openPicker(app, chip);
+        await wait(300);
+        const early = await app.run(`[...document.querySelectorAll('${MP} .u-mp-row')].map((r) => r.innerText.replace(/\\s+/g, ' '))`);
+        assert.deepEqual(early, [], `${name}, ${held}: none of the rows while some are still to come`);
+        assert.ok((await app.run(`__letGo()`)) > 0, "the accounts were held");
+        await app.until(`${count} > 0`, 10_000);
+        await search(app, SONNET);
+        await settle(app, MP);
+        const all = await sources();
+        // Acme Router does not serve this model.
+        assert.deepEqual(all, ["pill-router", "OpenRouter"], `${name}, ${held}: every source that runs it, never opened again`);
+
+        // OpenRouter switched off for OpenCode: the open picker keeps its rows, the next one has none of it.
+        cmd("harness.set_sources", { ...FULL, providers: ["Acme Router"] });
+        await app.until(`((k) => { const s = __pill.the().row('workspace', k)?.routing?.harness_sources?.opencode?.providers; return !!s && !s.includes('OpenRouter'); })(__pill.the().list({ kind: 'workspace' })?.[0])`, 10_000);
+        await wait(300);
+        assert.deepEqual(await sources(), all, `${name}, ${held}: no row moves while it is open`);
+        await closePicker(app);
+        await openPicker(app, chip);
+        await search(app, SONNET);
+        await settle(app, MP);
+        const next = await sources();
+        assert.ok(next.length > 0 && !next.includes("OpenRouter"), `${name}, ${held}: the next open has the change: ${J(next)}`);
+        await closePicker(app);
+        cmd("harness.set_sources", FULL);
+      }
     }
   } finally {
     await at.close();

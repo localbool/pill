@@ -5,7 +5,7 @@ import { createContext, createEffect, createMemo, onCleanup, useContext } from "
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import { warmPicture } from "./pictures";
-import { status, useRow, useRows, useRowsOf } from "./sync";
+import { status, useRow, useRows, useRowsIn, useRowsOf } from "./sync";
 import { str } from "./ui";
 import { vaultLockFrom } from "./settings/vaultLock";
 import { snoozedUntil } from "./shell/grouping";
@@ -31,8 +31,12 @@ export interface Model {
   /** Threads with an open ask of the member's. */
   needsThread: Accessor<Set<string>>;
   models: Accessor<Row[]>;
+  /** Whether every model is in (`useRowsIn`): before that the list may be short. */
+  modelsLoaded: Accessor<boolean>;
   places: Accessor<Row[]>;
   workspace: Accessor<Row | undefined>;
+  /** Whether the workspace's row is in (`useRowsIn`). */
+  workspaceLoaded: Accessor<boolean>;
   /** What the member has seen of Needs you. */
   seen: Seen;
 }
@@ -90,9 +94,9 @@ export function makeModel(): Model {
     return by;
   });
   const needsThread = createMemo(() => new Set(asks().map((a) => str(a.thread))));
-  const models = useRows("model", () => ({ kind: "model", order: [{ field: "name" }] }));
+  const { rows: models, loaded: modelsLoaded } = useRowsIn("model", () => ({ kind: "model", order: [{ field: "name" }] }));
   const places = useRows("place", () => ({ kind: "place", order: [{ field: "name" }] }));
-  const ws = useRows("workspace", () => ({ kind: "workspace" }));
+  const { rows: ws, loaded: workspaceLoaded } = useRowsIn("workspace", () => ({ kind: "workspace" }));
   // Whether a Vault password is on, for what answers an ask and for Settings' Vault.
   onCleanup(vaultLockFrom(() => ws()[0]));
   // Whether the member may have the Terminal: the owner alone, as the hub holds it. Not until their row is read.
@@ -114,7 +118,7 @@ export function makeModel(): Model {
       syncReviewQueueRejoin(live ?? new Set());
     },
   );
-  return { projects, asks, asksAway, askThreads, needs, projectOf, needsThread, models, places, workspace: () => ws()[0], seen };
+  return { projects, asks, asksAway, askThreads, needs, projectOf, needsThread, models, modelsLoaded, places, workspace: () => ws()[0], workspaceLoaded, seen };
 }
 
 /** How a thread's claim on a task ended (gap G20): the hub's `ClaimEndReason`. */

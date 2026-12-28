@@ -126,7 +126,7 @@ test("the Terminal is the workspace's owner's alone, as the hub holds it: gone f
   globalThis.__me = { me, line, asked: [] };
   const [model, , { terminalAway, terminalOffered }, dock] = await loadMany(["model", "features", "terminal/offered", "shell/dock"], {
     ...MODEL_STUBS,
-    "./sync": "const status = () => globalThis.__me.line(), useRow = (kind, key) => (globalThis.__me.asked.push([kind, key]), globalThis.__me.me), useRows = () => () => [], useRowsOf = () => () => [];",
+    "./sync": "const status = () => globalThis.__me.line(), useRow = (kind, key) => (globalThis.__me.asked.push([kind, key]), globalThis.__me.me), useRows = () => () => [], useRowsIn = () => ({ rows: () => [], loaded: () => true }), useRowsOf = () => () => [];",
   });
   const at = { kind: "terminal" };
   const now = () => [terminalOffered(), !terminalAway(at), dock.morePlaces().some((p) => p.label === "Terminal")];
@@ -184,7 +184,7 @@ const twoModels = async () => {
   const [model, , { terminalOffered }, { vaultLockOn }] = await loadMany(["model", "features", "terminal/offered", "asks/vaultLocked"], {
     ...stubs,
     "solid-js": `import { createContext, createEffect, createMemo, createSignal, onCleanup, untrack, useContext } from ${JSON.stringify(solid)};`,
-    "./sync": `${status} const useRow = () => globalThis.__two.rows.me, useRows = (kind) => (kind === "workspace" ? globalThis.__two.rows.ws : () => []), useRowsOf = () => () => [];`,
+    "./sync": `${status} const useRow = () => globalThis.__two.rows.me, useRows = () => () => [], useRowsIn = (kind) => ({ rows: kind === "workspace" ? globalThis.__two.rows.ws : () => [], loaded: () => true }), useRowsOf = () => () => [];`,
     "../sync": `${status} const send = () => ({ answer: Promise.resolve({ ok: true }) }), read = () => Promise.resolve({});`,
   });
   const workspace = (enabled) => (enabled === undefined ? [] : [{ vault_lock: { enabled } }]);

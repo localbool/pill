@@ -14,7 +14,7 @@ import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from "s
 import type { Accessor } from "solid-js";
 import type { Row } from "@pill/sync";
 import type { Model } from "../model";
-import { useRows } from "../sync";
+import { useRows, useRowsIn } from "../sync";
 import { useAuthOf } from "../settings/accountsRead";
 import type { Auth } from "../settings/harnessAuth";
 import { routingRead } from "../settings/sourcesOn";
@@ -41,6 +41,12 @@ export interface PickerData {
   placing: () => void;
   /** Every model under every harness that runs it, in the kit picker's shape: worked out once for every picker. */
   baseRows: Accessor<readonly KitRow[]>;
+  /**
+   * Whether everything `baseRows` is worked out from is in: the accounts, the harnesses, the models and the workspace,
+   * each read on its own. Before that the rows may be some and not all (pill-router's, with no account's yet), so a
+   * picker opened then takes none of them (`openRows`).
+   */
+  ready: Accessor<boolean>;
   /** The lookups over `baseRows`, made with them. */
   index: Accessor<RowIndex>;
   /** How many times `baseRows` has been worked out: for the tests and the bench. */
@@ -58,8 +64,8 @@ interface Kept {
 const shared = new WeakMap<Model, Kept>();
 
 function make(m: Model): PickerData {
-  const accounts = useRows("account", () => ({ kind: "account" }));
-  const harnesses = useRows("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
+  const { rows: accounts, loaded: accountsLoaded } = useRowsIn("account", () => ({ kind: "account" }));
+  const { rows: harnesses, loaded: harnessesLoaded } = useRowsIn("harness", () => ({ kind: "harness", order: [{ field: "name" }] }));
   const added = createMemo(() => harnesses().filter((h) => h.state !== "available").map((h) => str(h.name)));
   const icons = createMemo(() => new Map(harnesses().map((h) => [str(h.name), str(h.icon) || null] as const)));
   // By what the catalogue reads of it (on or off, where it answers, and the models it routes): the workspace row changes for many
@@ -78,6 +84,8 @@ function make(m: Model): PickerData {
   const routing = createMemo(() => routingRead(m.workspace()?.routing) as unknown, { equals: (a, b) => a === b || harnessModelsOf(a) === harnessModelsOf(b) });
   // The catalogue, once for every picker (`pickRows.ts`).
   const cat = makeCatalogue({ models: m.models, added, accounts, authOf, pillRouter, routing });
+  // A model given by a test may not say (`Model.modelsLoaded`): its rows are all there.
+  const ready = createMemo(() => accountsLoaded() && harnessesLoaded() && (m.modelsLoaded?.() ?? true) && (m.workspaceLoaded?.() ?? true));
   return {
     accounts,
     added,
@@ -87,6 +95,7 @@ function make(m: Model): PickerData {
     running,
     placing: () => setPlaced(true),
     baseRows: cat.rows,
+    ready,
     index: cat.index,
     builds: cat.builds,
     favs: useMemberFavs(),

@@ -861,6 +861,30 @@ export function useRowsLoaded(kind: string, spec: () => ListSpec | null): { rows
 }
 
 /**
+ * Whether the copy holds every row of the kinds every screen reads (the accounts, the models, the harnesses, the
+ * workspace: the hub's core rows), so a list of them can be read as all there is. Caught up; or a copy kept from before
+ * and whole, drawn as it is with no network (at `rev` 0 a collection of it may have come in part); or one being sent
+ * again whose first screen is in, which the core rows come before. Never while a device just paired takes its first
+ * copy, while the device's own is still being read, nor while one emptied since it was drawn is sent again (`resent`).
+ */
+export function copyWhole(s: Status | null = status()): boolean {
+  if (!s) return false;
+  if (s.caughtUp) return true;
+  return s.whole && !s.resent && !s.sync?.initial && (s.rev > 0 || s.first);
+}
+
+/**
+ * Every row a list holds like `useRows`, and whether they are all in: the copy holds the hub's core rows (`copyWhole`),
+ * the worker has given the list, and it has said how each member stands. Unlike `useRowsLoaded`, true with no network
+ * over a copy kept from before, and a member deleted as the list comes holds nothing up. For the core kinds alone.
+ */
+export function useRowsIn(kind: string, spec: () => ListSpec | null): { rows: Accessor<Row[]>; loaded: Accessor<boolean> } {
+  const keys = useListLoaded(spec);
+  const { rows, settled } = useRowsSettled(kind, () => keys() ?? []);
+  return { rows, loaded: () => copyWhole() && keys() !== undefined && settled() };
+}
+
+/**
  * Holds a thread's row whole while the caller is on screen (`Pill.keepThreadWhole`): a thread never opened and never
  * filled while idle (a worker at rest) is otherwise held cut to what a list draws, with no `target` or `node`, so a
  * screen that says where it runs (a task's Working on it, its row's badge) would say nothing, or the wrong place.

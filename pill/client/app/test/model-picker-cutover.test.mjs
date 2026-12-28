@@ -154,7 +154,7 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
   const D = await load("thread/pickerData", {
     "solid-js": solidImports,
     // The page's reads, stood in: the rows a screen has, and each harness's sign-in.
-    "../sync": "const useRows = (kind) => () => (kind === 'account' ? globalThis.__pd.accounts : kind === 'harness' ? globalThis.__pd.harnesses : []);",
+    "../sync": "const useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => (kind === 'account' ? globalThis.__pd.accounts : globalThis.__pd.harnesses), loaded: () => true });",
     "../settings/accountsRead": "const useAuthOf = () => ({ authOf: (h) => globalThis.__pd.authOf(h) });",
     "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
     "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
@@ -190,6 +190,33 @@ test("every picker on a screen shares one catalogue (usePickerData): built only 
   createRoot((dispose) => ((next = D.usePickerData(m)), owners.push(dispose)));
   assert.notEqual(next, seen[0], "a new screen's own");
   owners.at(-1)();
+  delete globalThis.__pd;
+});
+
+test("the shared catalogue is ready once the accounts, the harnesses, the models and the workspace are all in, whichever comes last", async () => {
+  const D = await load("thread/pickerData", {
+    "solid-js": `import { createMemo, createRoot, createSignal, onCleanup, runWithOwner } from ${JSON.stringify(solidUrl)};`,
+    "../sync": "const useRows = () => () => [], useRowsIn = (kind) => ({ rows: () => [], loaded: () => globalThis.__pd.in[kind]() });",
+    "../settings/accountsRead": "const useAuthOf = () => ({ authOf: () => null });",
+    "../kit/ModelPicker": "const useMemberFavs = () => ({ has: () => false, toggle() {} });",
+    "../settings/sourcesOn": "const routingRead = (r) => r ?? null;",
+  });
+  const KINDS = ["account", "harness", "model", "workspace"];
+  for (const last of KINDS) {
+    const reads = Object.fromEntries(KINDS.map((kind) => [kind, createSignal(false)]));
+    globalThis.__pd = { in: Object.fromEntries(KINDS.map((kind) => [kind, reads[kind][0]])) };
+    const m = { models: () => [], modelsLoaded: reads.model[0], workspace: () => undefined, workspaceLoaded: reads.workspace[0] };
+    const { d, dispose } = createRoot((end) => ({ d: D.usePickerData(m), dispose: end }));
+    flush();
+    for (const kind of [...KINDS.filter((k) => k !== last), last]) {
+      assert.equal(d.ready(), false, `${kind} still out, ${last} last`);
+      reads[kind][1](true);
+      flush();
+    }
+    assert.equal(d.ready(), true, `all in, ${last} last`);
+    dispose();
+  }
+  await new Promise((r) => setTimeout(r, 5));
   delete globalThis.__pd;
 });
 
@@ -400,7 +427,7 @@ test("every screen's picker is the kit's: thread/Picker.tsx mounts ModelPicker a
   assert.match(picker, /import \{ ModelPicker \} from "\.\.\/kit\/ModelPicker";/);
   assert.doesNotMatch(picker, /@ui-sdk\/solid\/dialog|@ui-sdk\/solid\/segmented-control|<Dialog\b|<SegmentedControl\b/, "no legacy model modal");
   // What every screen gives the picker reaches it.
-  for (const prop of ["rows={rows}", "index={d.index}", "favs={d.favs}", "iconOf={d.iconOf}", "none={props.none}", "clear={props.clear}", "label={props.label}", "onClose={props.onClose}", "side={side()}"])
+  for (const prop of ["rows={rows}", "ready={d.ready}", "index={d.index}", "favs={d.favs}", "iconOf={d.iconOf}", "none={props.none}", "clear={props.clear}", "label={props.label}", "onClose={props.onClose}", "side={side()}"])
     assert.ok(picker.includes(prop), `ModelPicker is given ${prop}`);
   // Where it runs is its own chip beside it; with no model, only that chip.
   assert.match(picker, /<Show when=\{!props\.modelless\}>\s*<ModelPicker/);
@@ -421,8 +448,11 @@ test("New project's role pickers read the screen's shared catalogue (usePickerDa
   assert.match(np, /const data = usePickerData\(useModel\(\)\);/, "one shared catalogue for the sheet's pickers");
   // Every role's ModelPicker is given the shared rows, lookups, stars and icons.
   const site = /<ModelPicker\b([\s\S]*?)\/>/.exec(np)?.[1] ?? "";
-  for (const prop of ["rows={props.data.baseRows}", "index={props.data.index}", "favs={props.data.favs}", "iconOf={props.data.iconOf}"])
+  for (const prop of ["rows={props.data.baseRows}", "ready={props.data.ready}", "index={props.data.index}", "favs={props.data.favs}", "iconOf={props.data.iconOf}"])
     assert.ok(site.includes(prop), `New project's ModelPicker is given ${prop}`);
+  // So does every other screen that mounts the kit's picker itself: opened before the whole catalogue is in, it waits.
+  for (const [rel, ready] of [["asks/ModelPart.tsx", "data.ready"], ["asks/ProposalEditor.tsx", "props.data.ready"], ["thread/NoModel.tsx", "data.ready"]])
+    assert.ok((/<ModelPicker\b([\s\S]*?)\/>/.exec(read(rel))?.[1] ?? "").includes(`ready={${ready}}`), `${rel}: ModelPicker is given ready`);
   // No catalogue worked out locally: no walk of the models and harnesses, no catalogue of its own.
   assert.doesNotMatch(np, /\bfaceRows\(|\bpickerRows\(|\bmakeCatalogue\(/, "New project builds no catalogue of its own");
   assert.doesNotMatch(np, /from "\.\.\/thread\/(modelHarnesses|pickRows)"/, "nor imports the catalogue's builders");

@@ -66,6 +66,7 @@ export function ModelChoice(props: { ask: string; part: Row; id: string; disable
       <div class="aki-model-c">
         <ModelPicker
           rows={data.baseRows}
+          ready={data.ready}
           index={data.index}
           favs={data.favs}
           iconOf={data.iconOf}

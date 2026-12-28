@@ -265,6 +265,7 @@ function RoleLine(props: { role: (typeof ROLES)[number]; start: () => PickValue;
         <div class="np-role-c">
           <ModelPicker
             rows={props.data.baseRows}
+            ready={props.data.ready}
             index={props.data.index}
             favs={props.data.favs}
             iconOf={props.data.iconOf}
