@@ -1,9 +1,10 @@
 // The head of a project's Project setup discussion: its capsule, its name on it, where it came to rest as the project was
 // made. It stands over what its Hive asks first, and goes up with it.
 
-import { Show, createEffect, onCleanup, onSettled, untrack } from "solid-js";
+import { Show, createEffect, createMemo, onCleanup, onSettled, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { canDraw, reprint } from "./engine";
+import { drawnWhile } from "./drawnWhile";
 import { Stage } from "./stage";
 import { finishOf } from "./finishes";
 import { LIE } from "./ring";
@@ -44,8 +45,9 @@ export function SetupHead(props: { project: string; name: string; capsule: Capsu
     void document.fonts?.ready.then(() => (reprint(), stage?.wake()));
   });
   onCleanup(() => stage?.dispose());
+  // compared one by one: anything else written to the project's row leaves the capsule as it is
   createEffect(
-    () => [onItsWay(props.project), props.capsule, props.name] as const,
+    createMemo(() => [onItsWay(props.project), props.capsule, props.name] as const, { equals: (a, b) => a.every((x, i) => x === b[i]) }),
     ([coming]) => {
       if (coming) down.set(0);
       else if (less()) down.set(1);
@@ -63,9 +65,7 @@ export function SetupHead(props: { project: string; name: string; capsule: Capsu
 /** At the start of a setup discussion's messages: its project's capsule, when its icon is one. */
 export function SetupTop(props: { project: string }): JSX.Element {
   const row = useRow("project", () => props.project);
-  const capsule = () => {
-    const c = capsuleOf(row()?.icon);
-    return c && canDraw() ? c : null;
-  };
-  return <Show when={capsule()}>{(c) => <SetupHead project={props.project} name={str(row()?.name)} capsule={c()} />}</Show>;
+  const capsule = () => capsuleOf(row()?.icon);
+  const drawn = drawnWhile(() => !!capsule());
+  return <Show when={drawn() && capsule()}>{(c) => <SetupHead project={props.project} name={str(row()?.name)} capsule={c()} />}</Show>;
 }

@@ -7,7 +7,8 @@
 import { Show, createEffect, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { Row } from "@pill/sync";
-import { RingStage, canDraw } from "../craft/RingStage";
+import { RingStage } from "../craft/RingStage";
+import { drawnWhile } from "../craft/drawnWhile";
 import type { RingHandle } from "../craft/RingStage";
 import { capsuleIcon, capsuleOf } from "../craft/capsules";
 import type { CapsuleId } from "../craft/capsules";
@@ -86,7 +87,7 @@ export function capsuleLeaves(ask: string, part: string): ((why: string | null) 
 export function CapsuleHead(props: { ask: string; part: string; name: string; icon: Row | null; disabled?: boolean; onIcon: (icon: Row) => void }): JSX.Element {
   let ring: RingHandle | null = null;
   const chosen = () => capsuleOf(props.icon);
-  const on = () => !!chosen() && canDraw();
+  const on = drawnWhile(() => !!chosen());
   const k = untrack(() => key(props.ask, props.part));
   const me: Shown = { ring: () => ring, name: () => props.name };
   shown.set(k, me);

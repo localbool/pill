@@ -86,6 +86,10 @@ export class Ring {
     this.drift = 0;
     this.angle.to = Math.round(this.angle.to / GAP) * GAP;
   }
+  /** Going round by itself, it stops at the one in front. On its way to another, or in the hand, it goes on. */
+  rest(): void {
+    if (this.drift > 0 && !this.held && !less()) this.stop();
+  }
   step(by: number): void {
     this.drift = 0;
     this.angle.to = (Math.round(this.angle.to / GAP) - by) * GAP;
