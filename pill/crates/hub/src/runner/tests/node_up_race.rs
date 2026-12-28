@@ -11,7 +11,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_proto::transcript::EntryBody;
 use pill_proto::vm::{Isolation, VmDriverKind, VmNetwork, VmReport, VmSettings};
 use pill_proto::wire::{
-    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, STAGED_BY_PATH_FEATURE, PROJECT_MENTIONS_FEATURE, DRAINING_SLOTS_FEATURE, SESSION_ROTATION_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
+    Applied, EntryFrame, NodeFrame, PreviewMade, PreviewsMade, Steer, TurnMark, TurnOutcome, ATTACHMENT_NOTES_FEATURE, CROSS_HARNESS_HANDOFF_FEATURE, HUB_COMPACT_FEATURE, NATIVE_PDF_FEATURE, PREVIEWS_MADE_FEATURE, STAGED_BY_PATH_FEATURE, PROJECT_MENTIONS_FEATURE, DRAINING_SLOTS_FEATURE, HOLDS_BACKGROUND_FEATURE, SESSION_ROTATION_FEATURE, STEER_ONLY_RUNNING_FEATURE, THREAD_ENTRY_FEATURE, WIRE_VERSION,
 };
 use pill_proto::{Envelope, Output, TurnMention};
 use serde_json::json;
@@ -1860,7 +1860,10 @@ async fn a_turn_on_a_model_antigravity_cannot_run_fails_once_until_it_is_handed_
 impl World {
     async fn behind_a_handoff(name: &str) -> (World, Dialled) {
         let world = World::start_on(name, "b-harness").await;
-        let mut line = world.dialled().await;
+        // A node that says what its harness holds in the background: of one
+        // that cannot, a thread at rest may hold some, and never moves.
+        let (mut line, go) = world.dial_into_the_window(&[READS, &[HOLDS_BACKGROUND_FEATURE]].concat()).await;
+        world.up(&go).await;
         let handoff = EntryBody::Handoff {
             from: crate::handoff::end(Some("m-1"), Some("a-harness"), None),
             to: crate::handoff::end(Some("m-2"), Some("b-harness"), None),
