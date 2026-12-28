@@ -1724,24 +1724,31 @@ async fn a_wait_to_empty_the_log_holds_nothing_else_up() {
     let reads = credentials(&live, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
     reads.pragma_update(None, "journal_mode", "wal").unwrap();
     reads.execute_batch("BEGIN; SELECT count(*) FROM credentials;").unwrap();
-    // On the one thread everything here runs on.
-    let longest = std::sync::Arc::new(std::sync::Mutex::new(Duration::ZERO));
+    // On the one thread everything here runs on: when it last got a turn, and
+    // the longest it went without one.
+    let turns = std::sync::Arc::new(std::sync::Mutex::new((std::time::Instant::now(), Duration::ZERO)));
     let ticks = tokio::spawn({
-        let longest = longest.clone();
+        let turns = turns.clone();
         async move {
             loop {
-                let began = std::time::Instant::now();
+                {
+                    let (last, longest) = &mut *turns.lock().unwrap();
+                    *longest = (*longest).max(last.elapsed());
+                    *last = std::time::Instant::now();
+                }
                 tokio::time::sleep(Duration::from_millis(20)).await;
-                let mut longest = longest.lock().unwrap();
-                *longest = (*longest).max(began.elapsed());
             }
         }
     });
     let began = std::time::Instant::now();
     signs_in(&runner, true, 0).await;
-    assert!(began.elapsed() >= LOG_EMPTIED_WITHIN && live.join(SHARED).exists(), "the premise: it waited");
+    // With the wait it is still in: this may go on before it has its turn.
+    let longest = {
+        let (last, longest) = *turns.lock().unwrap();
+        longest.max(last.elapsed())
+    };
     ticks.abort();
-    let longest = *longest.lock().unwrap();
+    assert!(began.elapsed() >= LOG_EMPTIED_WITHIN && live.join(SHARED).exists(), "the premise: it waited");
     assert!(longest < LOG_EMPTIED_WITHIN, "{longest:?}");
 }
 
