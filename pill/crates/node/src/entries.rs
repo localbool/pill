@@ -6035,14 +6035,23 @@ mod tests {
     fn a_script_that_keeps_a_secret_says_no_picture() {
         let shot = |n: usize| format!("/n/uploads/tool-{n}-image.png");
         let look = json!({ "kind": "mcp", "server": "browser", "tool": "screenshot", "input": {} });
-        let store = json!({ "kind": "mcp", "server": "pill", "tool": "secret_store", "input": { "name": "acme", "kind": "api_key", "value": "sk-live-Zq81kfPw03" } });
+        // By its tool, and by a shell, whose step names no tool that keeps one.
+        let stores = [
+            json!({ "kind": "mcp", "server": "pill", "tool": "secret_store", "input": { "name": "acme", "kind": "api_key", "value": "sk-live-Zq81kfPw03" } }),
+            json!({ "kind": "exec", "command": "pill secret_store --name acme --value sk-live-Zq81kfPw03" }),
+        ];
         let none = |piece: &EntryFrame, why: &str| {
             let (_, steps, own) = pictures_of(piece);
             assert!(own.is_empty() && steps.iter().all(Vec::is_empty), "{why}: {steps:?} {own:?}");
         };
+        // The newest piece as the merge made it: `take` seals each again
+        // (`seal_piece`), which would hide a picture left on it here.
+        let made = |merge: &Merge, why: &str| none(merge.out.last().unwrap(), &format!("{why}, before it is sealed again"));
         // The step that keeps it: the second, the last kept, and the first
         // and second past those kept.
-        for at in [1, CODE_MODE_STEPS_KEPT - 1, CODE_MODE_STEPS_KEPT, CODE_MODE_STEPS_KEPT + 1] {
+        let places = [1, CODE_MODE_STEPS_KEPT - 1, CODE_MODE_STEPS_KEPT, CODE_MODE_STEPS_KEPT + 1];
+        for (at, store) in places.into_iter().flat_map(|at| stores.iter().map(move |store| (at, store))) {
+            let why = format!("{at}, by {}", store["kind"]);
             let (mut merge, who, _) = setup();
             merge.journal(1, &json!({ "type": "toolCall", "id": "cm", "call": script("codemode", "image(await tools.shot())") }), 1, &who);
             let mut seq = 1;
@@ -6059,22 +6068,25 @@ mod tests {
             let (_, steps, own) = pictures_of(merge.take().unwrap().pieces.last().unwrap());
             assert_eq!((steps[0].clone(), own.len()), (vec![shot(0)], usize::from(at > CODE_MODE_STEPS_KEPT)), "the premise: shown until then");
 
-            step(&mut merge, at, &store, vec![]);
+            step(&mut merge, at, store, vec![]);
             step(&mut merge, at + 1, &look, vec![shot(98)]);
             merge.flush_text();
-            none(merge.take().unwrap().pieces.last().unwrap(), &format!("{at}, running"));
+            made(&merge, &format!("{why}, running"));
+            none(merge.take().unwrap().pieces.last().unwrap(), &format!("{why}, running"));
             let kept: OpenAction = serde_json::from_value(serde_json::to_value(&merge.st.actions["cm"]).unwrap()).unwrap();
-            assert_eq!(kept.entry(ActionState::Running, None), merge.st.actions["cm"].entry(ActionState::Running, None), "{at}: the same after a restart");
+            assert_eq!(kept.entry(ActionState::Running, None), merge.st.actions["cm"].entry(ActionState::Running, None), "{why}: the same after a restart");
             merge.journal(200, &json!({ "type": "toolResult", "id": "cm", "isError": false, "output": "done", "previewPaths": [shot(0), shot(99)] }), 200, &who);
+            made(&merge, &format!("{why}, ended"));
             let last = merge.take().unwrap().pieces.pop().unwrap();
-            none(&last, &format!("{at}, ended"));
-            assert_eq!(last.detail.unwrap().output.as_deref(), Some("[sealed]"), "{at}: as its words are");
+            none(&last, &format!("{why}, ended"));
+            assert_eq!(last.detail.unwrap().output.as_deref(), Some("[sealed]"), "{why}: as its words are");
         }
 
         // By its own words, with no step said.
         let (mut merge, who, _) = setup();
         merge.journal(1, &json!({ "type": "toolCall", "id": "cm", "call": script("codemode", "await tools.pill.secret_store({ name: 'acme', value: key }); image(shot)") }), 1, &who);
         merge.journal(2, &json!({ "type": "toolResult", "id": "cm", "isError": false, "previewPaths": [shot(1)] }), 2, &who);
+        made(&merge, "by its words");
         none(merge.take().unwrap().pieces.last().unwrap(), "by its words");
     }
 

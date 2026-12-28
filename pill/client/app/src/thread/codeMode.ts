@@ -170,6 +170,12 @@ export const pictureSrc = (path: string): string =>
 /** What each picture of a line is called: the line's words when it is the only one, else its place among them. */
 export const pictureName = (words: string, at: number, of: number): string => (of > 1 ? `Picture ${at + 1} of ${of}` : words);
 
+/**
+ * What a line's pictures are called together: the line's words, which a place among them ("Picture 1 of 2") leaves out.
+ * One alone has those words itself, so it is no group.
+ */
+export const picturesName = (words: string, of: number): string | undefined => (of > 1 ? words : undefined);
+
 /** How many steps the script took past those its entry says (`inner_past`): a whole number, else 0. */
 export const readInnerPast = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0);
 

@@ -833,6 +833,8 @@ test("pictures are drawn under their line, keyed by file and called by the line'
   assert.match(pics, /<For each=\{props\.item\.images\} keyed=\{\(path\) => path\}>/);
   assert.match(pics, /<LocalImage thread=\{props\.thread\} src=\{pictureSrc\(path\(\)\)\} alt=\{called\(at\(\)\)\} title=\{called\(at\(\)\)\}/);
   assert.match(pics, /pictureName\(shownLabel\(props\.item\), at, props\.item\.images\?\.length \?\? 0\)/);
+  // Several are a group with a name; a bare span would keep its name to itself.
+  assert.match(pics, /<span class="al-pics".* role=\{n\(\) > 1 \? "group" : undefined\} aria-label=\{picturesName\(shownLabel\(props\.item\), n\(\)\)\}>/);
   // Its class is its own: `.alp` is the assistant's list panel, whose padding and ground it would take.
   assert.match(pics, /class="al-pics"/);
   assert.doesNotMatch(source("design/assistant.css"), /\.al-pics\b/);
@@ -905,4 +907,7 @@ test("M2: the pictures' line, opened while its script runs, reads its detail aga
 test("M4: pictures side by side are told apart by their place; one alone is called by its line's words", () => {
   assert.equal(C.pictureName("Took a screenshot", 0, 1), "Took a screenshot");
   assert.deepEqual([0, 1].map((at) => C.pictureName("Showed 2 pictures", at, 2)), ["Picture 1 of 2", "Picture 2 of 2"]);
+  // Together they are called by the line's words; one alone has them already, and is not said twice.
+  assert.equal(C.picturesName("Showed 2 pictures", 2), "Showed 2 pictures");
+  assert.equal(C.picturesName("Took a screenshot", 1), undefined);
 });

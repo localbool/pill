@@ -182,7 +182,7 @@ import {
   isLegacyChannelThread,
 } from "./blocks";
 import type { BgJob, TrayItem } from "./blocks";
-import { isCodeModeCall, pictureName, pictureSrc, readCodeModeCalls, scriptClip, stripScriptWrapper } from "./codeMode";
+import { isCodeModeCall, pictureName, picturesName, pictureSrc, readCodeModeCalls, scriptClip, stripScriptWrapper } from "./codeMode";
 import { MindCard } from "./MindCard";
 import { ThreadSuggestCard } from "../settings/integrations/ThreadSuggestCard";
 import { AccessRequestCard, isOpen as requestOpen, placeRequests } from "../settings/integrations/AccessRequestCard";
@@ -868,13 +868,14 @@ function Made(props: { thread: string; item: WorkItem }): JSX.Element {
  * The pictures a Code Mode script's call returned, or the script showed itself, under its line: each read where the
  * thread runs and opened whole on a tap, as a reply's picture is (`LocalImage`). It is called by its line's words, or
  * by its place where the line has several ("Picture 1 of 2"), on screen and off, never by the file's own name (a hash).
+ * Several are a group called by the line's words, for who hears them.
  */
 function LinePictures(props: { item: WorkItem; thread: string; messageable?: boolean }): JSX.Element {
   const called = (at: number) => pictureName(shownLabel(props.item), at, props.item.images?.length ?? 0);
   return (
     <Show when={props.item.images?.length}>
       {(n) => (
-        <span class="al-pics" data-many={n() > 1 ? "" : undefined}>
+        <span class="al-pics" data-many={n() > 1 ? "" : undefined} role={n() > 1 ? "group" : undefined} aria-label={picturesName(shownLabel(props.item), n())}>
           {/* Keyed by its file: a piece streamed in with the same pictures never draws one again. */}
           <For each={props.item.images} keyed={(path) => path}>
             {(path, at) => <LocalImage thread={props.thread} src={pictureSrc(path())} alt={called(at())} title={called(at())} messageable={props.messageable} />}
