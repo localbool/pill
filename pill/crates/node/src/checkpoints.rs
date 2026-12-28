@@ -2105,7 +2105,8 @@ async fn undo_rewind(node: &Arc<Node>, row: &ThreadRow, undo: &RewindUndo, base:
 /// Isolated VM or under one, or comes to be while this waits for its lock,
 /// nor for any thread where a VM writes ([`a_vm_writes`]). Where its refs were
 /// not let go, for that or for want of time, the place is kept for
-/// [`sweep_orphans`], which takes them once no VM writes there.
+/// [`sweep_orphans`], which takes them once no VM writes there; not one found
+/// to be gone, which holds none.
 pub async fn forget_for_removal(node: &Arc<Node>, thread: &ThreadId, row: Option<&ThreadRow>) {
     deactivate(thread.as_str());
     guard(&PENDING).remove(thread.as_str());
@@ -2114,8 +2115,10 @@ pub async fn forget_for_removal(node: &Arc<Node>, thread: &ThreadId, row: Option
         return;
     }
     let mut places: Vec<PathBuf> = row.and_then(folder_of).into_iter().collect();
-    if let Ok(Some(worktree)) = node.store().worktree(thread) {
-        places.push(expand(&worktree.repo_root));
+    match node.store().worktree(thread) {
+        Ok(Some(worktree)) => places.push(expand(&worktree.repo_root)),
+        Ok(None) => {}
+        Err(err) => tracing::warn!(%thread, error = %err, "where a removed thread's worktree was made from could not be read: its file checkpoints may stay there"),
     }
     if in_a_vm(node, thread) {
         open_turns().remove(thread.as_str());
@@ -2134,20 +2137,21 @@ pub async fn forget_for_removal(node: &Arc<Node>, thread: &ThreadId, row: Option
         }
         let mut looks = VmLooks::default();
         for place in places {
-            // Another thread's VM may write where this one worked.
-            if looks.writes(node, &place).await {
-                continue;
-            }
-            let gone = match Repo::probe(&place).await {
-                Opened::NotGit => true,
-                Opened::Failed(_) => false,
-                Opened::Repo(repo) => {
-                    let deadline = Instant::now() + CHECKPOINT_WAIT;
-                    match repo.refs_of(thread.as_str(), deadline).await {
-                        Ok(refs) => repo.drop_refs(&refs, deadline).await.is_ok(),
-                        Err(_) => false,
+            let gone = match looks.reach(node, &place).await {
+                // Another thread's VM may write where this one worked.
+                Reach::Protected => continue,
+                Reach::Missing => true,
+                Reach::Safe => match Repo::probe(&place).await {
+                    Opened::NotGit => true,
+                    Opened::Failed(_) => false,
+                    Opened::Repo(repo) => {
+                        let deadline = Instant::now() + CHECKPOINT_WAIT;
+                        match repo.refs_of(thread.as_str(), deadline).await {
+                            Ok(refs) => repo.drop_refs(&refs, deadline).await.is_ok(),
+                            Err(_) => false,
+                        }
                     }
-                }
+                },
             };
             if gone {
                 left.retain(|other| *other != place);
@@ -2198,9 +2202,37 @@ fn vm_looks() -> &'static Probes {
 }
 
 /// Whether an Isolated VM writes `place` or the repository it is in, as the
-/// threads stand now ([`VmLooks::writes`]).
+/// threads stand now ([`VmLooks::reach`]), or it is not there to be told of:
+/// it may be back by the time git is run in it.
 pub(crate) async fn a_vm_writes(node: &Node, place: &Path) -> bool {
-    VmLooks::default().writes(node, place).await
+    VmLooks::default().reach(node, place).await != Reach::Safe
+}
+
+/// Whether an Isolated VM writes `place`, or the repository it is in where it
+/// is there, as the threads stand now ([`VmLooks::reach`]). For what runs no
+/// git in it.
+pub(crate) async fn a_vm_writes_if_there(node: &Node, place: &Path) -> bool {
+    VmLooks::default().reach(node, place).await == Reach::Protected
+}
+
+/// Whether an Isolated VM writes in the folder `place` itself, whatever
+/// repository its `.git` names ([`overlaps`]), as the threads stand now. For what
+/// runs no git in it.
+pub(crate) async fn a_vm_writes_in(node: &Node, place: &Path) -> bool {
+    let mut looks = VmLooks::default();
+    !looks.look(node, place).await || looks.told(node, place, overlaps).await == Reach::Protected
+}
+
+/// How a place stands to the folders Isolated VMs write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// None writes it, or the repository it is in.
+    Safe,
+    /// One does, or that cannot be told: no git runs there.
+    Protected,
+    /// It is not there, and none writes where it was: there is nothing in it to
+    /// let go, and no git runs there.
+    Missing,
 }
 
 /// Where the Isolated VMs write, looked at anew for each place git is to run
@@ -2216,8 +2248,9 @@ struct VmLooks {
     here: Arc<HashSet<String>>,
     /// Those [`in_a_vm`] at the last look.
     kept: HashSet<ThreadId>,
-    /// The folders of those, as named, and where they really are.
-    really: Option<(Vec<PathBuf>, Arc<Vec<PathBuf>>)>,
+    /// The folders of those, as named, and where they really are, where all of
+    /// them were there: one that was not may be made since, elsewhere by a link.
+    really: Option<(BTreeSet<PathBuf>, Arc<Vec<PathBuf>>)>,
     /// What was warned of already.
     warned: HashSet<Untold>,
 }
@@ -2234,15 +2267,16 @@ enum Untold {
 }
 
 impl VmLooks {
-    /// Whether an Isolated VM writes `place` or the repository it is in, as the
-    /// threads stand now: either is in the folder of a thread [`in_a_vm`], or
-    /// that folder is in the repository's git folder. Links are followed. The
-    /// disk is read off Tokio and waited on at most [`VM_LOOK_WAIT`] a look, and
-    /// not at all where no thread is in a VM. True, and warned of, where any of
+    /// How `place` stands to the Isolated VMs, as the threads stand now:
+    /// protected where it or the repository it is in is in the folder of a thread
+    /// [`in_a_vm`], or that folder is in the repository's git folder. Links are
+    /// followed. The disk is read off Tokio and waited on at most
+    /// [`VM_LOOK_WAIT`] a look, and not at all where no thread is in a VM: any
+    /// place is safe then, there or not. Protected, and warned of, where any of
     /// it cannot be told: the threads cannot be read, or a look is held, refused
     /// or fails. No git is run.
-    async fn writes(&mut self, node: &Node, place: &Path) -> bool {
-        !self.look(node, place).await || self.leads_into_one(node, place).await
+    async fn reach(&mut self, node: &Node, place: &Path) -> Reach {
+        if self.look(node, place).await { self.told(node, place, leads_into).await } else { Reach::Protected }
     }
 
     /// Looks at the threads, and at which of them are [`in_a_vm`], as they stand
@@ -2279,11 +2313,12 @@ impl VmLooks {
         self.here.contains(thread.as_str()) && !self.kept.contains(thread)
     }
 
-    /// [`VmLooks::writes`], by the threads as last looked at.
-    async fn leads_into_one(&mut self, node: &Node, place: &Path) -> bool {
-        let named: Vec<PathBuf> = self.threads.iter().filter(|line| !line.folder.trim().is_empty() && self.kept.contains(&line.thread)).map(|line| expand(&line.folder)).collect();
+    /// What `tell` ([`leads_into`], [`overlaps`]) says of `place` and where the
+    /// threads [`in_a_vm`] at the last look write.
+    async fn told(&mut self, node: &Node, place: &Path, tell: fn(&Path, &[PathBuf]) -> Reach) -> Reach {
+        let named: BTreeSet<PathBuf> = self.threads.iter().filter(|line| !line.folder.trim().is_empty() && self.kept.contains(&line.thread)).map(|line| expand(&line.folder)).collect();
         if named.is_empty() {
-            return false;
+            return Reach::Safe;
         }
         let folders = match &self.really {
             Some((of, really)) if *of == named => really.clone(),
@@ -2291,28 +2326,28 @@ impl VmLooks {
                 // One look for all of them, under the node's own folder: where
                 // one is held, the next place finds it given up on and waits no
                 // more.
-                let at = named.clone();
-                let really = match vm_looks().probe_async(&node.shared.config.data, VM_LOOK_WAIT, move || really_at(&at)).await {
-                    Ok(Ok(really)) => Arc::new(really),
+                let at: Vec<PathBuf> = named.iter().cloned().collect();
+                let (really, all_there) = match vm_looks().probe_async(&node.shared.config.data, VM_LOOK_WAIT, move || really_at(&at)).await {
+                    Ok(Ok((really, all_there))) => (Arc::new(really), all_there),
                     Ok(Err((folder, err))) => {
                         self.untold(Untold::Folder, place, &format!("where the folder {} that one writes really is: {err}", folder.display()));
-                        return true;
+                        return Reach::Protected;
                     }
                     Err(held) => {
                         self.untold(Untold::Held, place, &held.to_string());
-                        return true;
+                        return Reach::Protected;
                     }
                 };
-                self.really = Some((named, really.clone()));
+                self.really = all_there.then(|| (named, really.clone()));
                 really
             }
         };
         let at = place.to_path_buf();
-        match vm_looks().probe_async(place, VM_LOOK_WAIT, move || leads_into(&at, &folders)).await {
-            Ok(leads) => leads,
+        match vm_looks().probe_async(place, VM_LOOK_WAIT, move || tell(&at, &folders)).await {
+            Ok(reach) => reach,
             Err(held) => {
                 self.untold(Untold::Held, place, &held.to_string());
-                true
+                Reach::Protected
             }
         }
     }
@@ -2329,32 +2364,78 @@ impl VmLooks {
 }
 
 /// Where each of `folders` really is, links followed; one that is not there,
-/// as it is named. Where one cannot be told, that one and why.
-fn really_at(folders: &[PathBuf]) -> Result<Vec<PathBuf>, (PathBuf, std::io::Error)> {
+/// as it is named; and whether all of them were there. Where one cannot be
+/// told, that one and why.
+fn really_at(folders: &[PathBuf]) -> Result<(Vec<PathBuf>, bool), (PathBuf, std::io::Error)> {
+    let mut all_there = true;
     let really = |folder: &PathBuf| match pill_files::canonical(folder) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(normalize(folder)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            all_there = false;
+            Ok(normalize(folder))
+        }
         found => found.map_err(|err| (folder.clone(), err)),
     };
-    folders.iter().map(really).collect()
+    let really = folders.iter().map(really).collect::<Result<_, _>>()?;
+    Ok((really, all_there))
 }
 
-/// Whether `place`, or the repository git would find from it, is in one of
-/// `folders` ([`really_at`]), or one of them is in that repository's git
-/// folder. True where that cannot be told, or its `.git` is not to be
-/// believed ([`pill_git_confine::find_repo`]).
-fn leads_into(place: &Path, folders: &[PathBuf]) -> bool {
-    let Ok(place) = pill_files::canonical(place) else { return true };
-    if folders.iter().any(|folder| place.starts_with(folder)) {
-        return true;
+/// `place` really, links followed, or how it stands to `folders`
+/// ([`really_at`]) where that is all there is to tell: it is in one of them,
+/// or is not there. One not there is where the last folder above it that is
+/// there leads; a link to nothing, there or above it, cannot be told.
+fn placed(place: &Path, folders: &[PathBuf]) -> Result<PathBuf, Reach> {
+    let is_gone = |err: &std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
+    let inside = |at: &Path| folders.iter().any(|folder| at.starts_with(folder));
+    match pill_files::canonical(place) {
+        Ok(at) if inside(&at) => return Err(Reach::Protected),
+        Ok(at) => return Ok(at),
+        Err(err) if !is_gone(&err) => return Err(Reach::Protected),
+        Err(_) => {}
     }
+    let named = normalize(place);
+    for above in named.ancestors() {
+        match above.symlink_metadata() {
+            Err(err) if is_gone(&err) => {}
+            Err(_) => break,
+            Ok(_) if above == named => break,
+            Ok(_) => {
+                let (Ok(above), Ok(rest)) = (pill_files::canonical(above), named.strip_prefix(above)) else { break };
+                return Err(if inside(&named) || inside(&above.join(rest)) { Reach::Protected } else { Reach::Missing });
+            }
+        }
+    }
+    Err(Reach::Protected)
+}
+
+/// How `place` stands to `folders` ([`really_at`]): protected where it, or the
+/// repository git would find from it, is in one of them, or one of them is in
+/// that repository's git folder; or where that cannot be told, or its `.git`
+/// is not to be believed ([`pill_git_confine::find_repo`]).
+fn leads_into(place: &Path, folders: &[PathBuf]) -> Reach {
+    let place = match placed(place, folders) {
+        Ok(place) => place,
+        Err(reach) => return reach,
+    };
     let repo = match pill_git_confine::find_repo(&place) {
         Ok(Some(repo)) => repo,
-        Ok(None) => return false,
-        Err(_) => return true,
+        Ok(None) => return Reach::Safe,
+        Err(_) => return Reach::Protected,
     };
     let kept = [repo.git_dir, repo.common_dir].map(pill_files::shown_path);
     let work_tree = repo.work_tree.map(pill_files::shown_path);
-    folders.iter().any(|folder| kept.iter().chain(&work_tree).any(|at| at.starts_with(folder)) || kept.iter().any(|at| folder.starts_with(at)))
+    let written = folders.iter().any(|folder| kept.iter().chain(&work_tree).any(|at| at.starts_with(folder)) || kept.iter().any(|at| folder.starts_with(at)));
+    if written { Reach::Protected } else { Reach::Safe }
+}
+
+/// How the folder `place` itself stands to `folders` ([`really_at`]),
+/// whatever its `.git` names: protected where it is in one of them or one of
+/// them is in it, or that cannot be told.
+fn overlaps(place: &Path, folders: &[PathBuf]) -> Reach {
+    match placed(place, folders) {
+        Ok(place) if folders.iter().any(|folder| folder.starts_with(&place)) => Reach::Protected,
+        Ok(_) => Reach::Safe,
+        Err(reach) => reach,
+    }
 }
 
 /// The checkpoints of threads no longer on this node, let go: those a
@@ -2363,10 +2444,12 @@ fn leads_into(place: &Path, folders: &[PathBuf]) -> bool {
 /// a shared checkout. Each repository a thread here works in is read, and
 /// then each a removal left some in ([`defer_sweeps`]), all of it bounded, but
 /// for one only threads in an Isolated VM (or under one) work in, or that a VM
-/// writes ([`VmLooks::writes`]): looked at just before git is run in each.
+/// writes ([`VmLooks::reach`]): looked at just before git is run in each. One
+/// that is gone is owed none.
 pub async fn sweep_orphans(node: &Arc<Node>) -> usize {
-    /// Of those threads work in, and as many again of those left by removals:
-    /// neither keeps the sweep from the other.
+    /// Of those threads work in, and as many again of those left by removals,
+    /// which come after them in the same time: what that leaves out waits for
+    /// the next sweep.
     const REPOS_MOST: usize = 64;
     const SWEEP_MOST: Duration = Duration::from_secs(30);
     tag_node(node);
@@ -2412,11 +2495,19 @@ pub async fn sweep_orphans(node: &Arc<Node>) -> usize {
                 continue;
             }
             let walled = places.get(place).is_some_and(|threads| !threads.iter().any(|thread| looks.outside(thread)));
-            if walled || looks.leads_into_one(node, place).await {
+            if walled {
                 continue;
             }
-            *looked += 1;
-            let swept_by = match Repo::probe(place).await {
+            let opened = match looks.told(node, place, leads_into).await {
+                Reach::Protected => continue,
+                // No git is run for it: it takes no other's turn.
+                Reach::Missing => Opened::NotGit,
+                Reach::Safe => {
+                    *looked += 1;
+                    Repo::probe(place).await
+                }
+            };
+            let swept_by = match opened {
                 Opened::NotGit => Some(looks.here.clone()),
                 Opened::Failed(_) => None,
                 Opened::Repo(repo) => match tops.get(&repo.top) {
@@ -2433,14 +2524,17 @@ pub async fn sweep_orphans(node: &Arc<Node>) -> usize {
                     }
                 },
             };
-            // One whose thread was here still as it was swept waits on: its
-            // checkpoints were not taken for a gone thread's.
+            // One a thread of which was here still as it was swept waits on for
+            // that one: its checkpoints were not taken for a gone thread's.
             if let Some(here) = swept_by
                 && let Some((_, left)) = deferred.iter().find(|(at, _)| at == place)
-                && !here.contains(left.thread.as_str())
-                && let Err(err) = node.store().settle_deferred_sweep(left)
             {
-                tracing::warn!(place = %place.display(), error = %err, "that a place was swept of removed threads' file checkpoints could not be kept: it is swept again");
+                let gone: Vec<ThreadId> = left.threads.iter().filter(|thread| !here.contains(thread.as_str())).cloned().collect();
+                if !gone.is_empty()
+                    && let Err(err) = node.store().settle_deferred_sweep(&left.folder, &gone)
+                {
+                    tracing::warn!(place = %place.display(), error = %err, "that a place was swept of removed threads' file checkpoints could not be kept: it is swept again");
+                }
             }
         }
     };
@@ -3724,7 +3818,8 @@ mod tests {
         std::os::unix::fs::symlink(real.join("there"), real.join("link")).unwrap();
         std::fs::write(real.join("file"), "").unwrap();
         let gone = real.join("gone/../gone/./inner");
-        assert_eq!(really_at(&[real.join("link"), gone]).unwrap(), [real.join("there"), real.join("gone/inner")]);
+        assert_eq!(really_at(&[real.join("link"), gone]).unwrap(), (vec![real.join("there"), real.join("gone/inner")], false));
+        assert_eq!(really_at(&[real.join("link")]).unwrap(), (vec![real.join("there")], true));
         // A folder in what is a file.
         let (folder, err) = really_at(&[real.join("there"), real.join("file/child"), real.join("link")]).unwrap_err();
         assert_eq!(folder, real.join("file/child"));
@@ -3737,10 +3832,44 @@ mod tests {
     fn a_place_whose_repository_cannot_be_told_is_taken_for_a_vms() {
         let (dir, vms) = (Dir::new("malformed"), Dir::new("unrelated"));
         let unrelated = [vms.0.canonicalize().unwrap()];
-        assert!(!leads_into(&dir.0, &unrelated), "with no `.git` it is no VM's");
+        assert_eq!(leads_into(&dir.0, &unrelated), Reach::Safe, "with no `.git` it is no VM's");
         std::fs::write(dir.0.join(".git"), "no word of a git folder\n").unwrap();
         assert!(pill_git_confine::find_repo(&dir.0).is_err());
-        assert!(leads_into(&dir.0, &unrelated));
+        assert_eq!(leads_into(&dir.0, &unrelated), Reach::Protected);
+    }
+
+    /// A place not there is told from one that cannot be told, and from one that
+    /// was where a VM writes, by its name or where a link above it leads.
+    #[cfg(unix)]
+    #[test]
+    fn a_place_gone_is_told_from_one_that_cannot_be_told() {
+        let dir = Dir::new("missing");
+        let real = dir.0.canonicalize().unwrap();
+        for name in ["vm", "plain/sub"] {
+            std::fs::create_dir_all(real.join(name)).unwrap();
+        }
+        std::fs::write(real.join("file"), "").unwrap();
+        std::os::unix::fs::symlink(real.join("vm"), real.join("to-vm")).unwrap();
+        std::os::unix::fs::symlink(real.join("nowhere"), real.join("to-nothing")).unwrap();
+        let folders = [real.join("vm"), real.join("vm-gone")];
+        for (name, reach) in [
+            ("plain", Reach::Safe),
+            ("gone", Reach::Missing),
+            ("plain/gone/inner", Reach::Missing),
+            ("vm/gone", Reach::Protected),
+            ("to-vm/gone/inner", Reach::Protected),
+            ("vm-gone", Reach::Protected),
+            ("vm-gone/inner", Reach::Protected),
+            ("to-nothing", Reach::Protected),
+            ("to-nothing/inner", Reach::Protected),
+            ("file/child", Reach::Protected),
+        ] {
+            assert_eq!(leads_into(&real.join(name), &folders), reach, "{name}");
+            assert_eq!(overlaps(&real.join(name), &folders), reach, "{name}");
+        }
+        // One of them in it: git there is none of that VM's, its folder is.
+        assert_eq!(leads_into(&real, &folders), Reach::Safe);
+        assert_eq!(overlaps(&real, &folders), Reach::Protected);
     }
 
     /// One [`VmLooks`] tells, at each look, a thread that has come to run in a
@@ -3763,24 +3892,36 @@ mod tests {
         };
         let one = thread("one", None);
         let mut looks = VmLooks::default();
-        assert!(!looks.writes(&node, &at("one")).await && !looks.writes(&node, &at("two")).await);
+        assert_eq!([looks.reach(&node, &at("one")).await, looks.reach(&node, &at("two")).await], [Reach::Safe; 2]);
         assert!(looks.outside(&one.thread));
 
         // Nothing is written to the store of it.
         let read = looks.threads.clone();
         node.shared.vm.keep_in(one.thread.as_str()).unwrap();
-        assert!(looks.writes(&node, &at("one")).await, "a VM that came since the last look was missed");
+        assert_eq!(looks.reach(&node, &at("one")).await, Reach::Protected, "a VM that came since the last look was missed");
         assert!(Arc::ptr_eq(&read, &looks.threads), "the threads were read again with nothing written");
         assert!(!looks.outside(&one.thread));
-        assert!(!looks.writes(&node, &at("two")).await);
+        assert_eq!(looks.reach(&node, &at("two")).await, Reach::Safe);
+        assert!(looks.really.is_some(), "where the VM's folder is was not kept");
 
         let helper = thread("two", Some(&one));
-        assert!(looks.writes(&node, &at("two")).await, "a thread made since the last look was missed");
+        assert_eq!(looks.reach(&node, &at("two")).await, Reach::Protected, "a thread made since the last look was missed");
         assert!(!Arc::ptr_eq(&read, &looks.threads));
 
         node.shared.vm.let_out(one.thread.as_str()).unwrap();
-        assert!(!looks.writes(&node, &at("one")).await && !looks.writes(&node, &at("two")).await);
+        assert_eq!([looks.reach(&node, &at("one")).await, looks.reach(&node, &at("two")).await], [Reach::Safe; 2]);
         assert!(looks.outside(&helper.thread));
+
+        // Its folder not there at one look, and there by a link at the next.
+        #[cfg(unix)]
+        {
+            let late = thread("late", None);
+            node.shared.vm.keep_in(late.thread.as_str()).unwrap();
+            assert_eq!(looks.reach(&node, &at("two")).await, Reach::Safe);
+            std::os::unix::fs::symlink(at("two"), at("late")).unwrap();
+            assert_eq!(looks.reach(&node, &at("two")).await, Reach::Protected, "where a folder not there was to be was kept");
+            node.shared.vm.let_out(late.thread.as_str()).unwrap();
+        }
         node.store().forget_thread(&helper.thread).unwrap();
         assert!(looks.look(&node, &at("two")).await);
         assert!(!looks.outside(&helper.thread), "a thread gone");
@@ -3947,6 +4088,83 @@ mod tests {
         assert_eq!(sweep_orphans(&node).await, 1);
         assert!(!kept_for_test(&last, &gone));
         assert!(node.store().deferred_sweeps().unwrap().is_empty());
+        node.engine.shutdown().await;
+    }
+
+    /// With another thread in a VM elsewhere too: a place gone waits for no sweep
+    /// once the thread that left it is gone, and one gone already as a thread is
+    /// removed is not kept at all.
+    #[tokio::test]
+    async fn a_place_gone_waits_for_no_sweep_though_a_vm_is_elsewhere() {
+        let place = crate::node::test_node::Place::new("gone-vm");
+        let node = place.node().await;
+        let dir = Dir::new("gone-vm");
+        let at = |name: &str| dir.0.join(name);
+        std::fs::create_dir(at("vm")).unwrap();
+        let template = place.thread(node.store(), "elsewhere", None);
+        let thread = |name: &str| {
+            let row = ThreadRow { thread: node.new_id(), chat: format!("chat-{name}"), title: name.into(), folder: at(name).to_string_lossy().into_owned(), ..template.clone() };
+            node.store().add_thread(&row).unwrap();
+            row
+        };
+        let walled = thread("vm");
+        node.shared.vm.keep_in(walled.thread.as_str()).unwrap();
+        let waiting = || node.store().deferred_sweeps().unwrap().len();
+
+        let left = thread("left");
+        defer_sweeps(&node, &left.thread, &[at("left"), at("vm/gone")]);
+        assert_eq!(sweep_orphans(&node).await, 0);
+        assert_eq!(waiting(), 2, "its thread is here still");
+        node.store().forget_thread(&left.thread).unwrap();
+        assert_eq!(sweep_orphans(&node).await, 0);
+        let kept = node.store().deferred_sweeps().unwrap();
+        assert_eq!(kept.iter().map(|left| Path::new(&left.folder)).collect::<Vec<_>>(), [at("vm/gone")], "one gone waits still, or one a VM writes does not");
+        node.store().settle_deferred_sweep(&kept[0].folder, &kept[0].threads).unwrap();
+
+        let plain = thread("never-there");
+        let worktree = crate::store::ThreadWorktree { source: String::new(), repo_root: at("no-repository").to_string_lossy().into_owned(), branch: None };
+        node.store().set_worktree(&plain.thread, &worktree).unwrap();
+        forget_for_removal(&node, &plain.thread, Some(&plain)).await;
+        assert_eq!(waiting(), 0, "a place gone was kept to be swept");
+        node.engine.shutdown().await;
+    }
+
+    /// Two threads removed that left some in one repository: swept while the
+    /// first is here still, it waits for that one, and what the first left goes
+    /// once it is gone too.
+    #[tokio::test]
+    async fn a_place_two_removals_left_waits_until_both_are_gone() {
+        if !has_git() {
+            return;
+        }
+        let place = crate::node::test_node::Place::new("left-by-two");
+        let node = place.node().await;
+        let dir = Dir::new("left-by-two");
+        checkout_at(&dir.0);
+        let template = place.thread(node.store(), "elsewhere", None);
+        let [first, second, walled] = ["first", "second", "walled"].map(|name| {
+            let row = ThreadRow { thread: node.new_id(), chat: format!("chat-{name}"), title: name.into(), folder: dir.0.to_string_lossy().into_owned(), ..template.clone() };
+            node.store().add_thread(&row).unwrap();
+            row
+        });
+        node.shared.vm.keep_in(walled.thread.as_str()).unwrap();
+        for row in [&first, &second] {
+            keep_for_test(&node, &dir.0, &row.thread);
+            forget_for_removal(&node, &row.thread, Some(row)).await;
+        }
+        node.store().forget_thread(&walled.thread).unwrap();
+        node.shared.vm.let_out(walled.thread.as_str()).unwrap();
+        let waits_for = || node.store().deferred_sweeps().unwrap().into_iter().map(|left| left.threads).collect::<Vec<_>>();
+        assert_eq!(waits_for(), [[first.thread.clone(), second.thread.clone()]]);
+
+        node.store().forget_thread(&second.thread).unwrap();
+        assert_eq!(sweep_orphans(&node).await, 1);
+        assert!(kept_for_test(&dir.0, &first.thread) && !kept_for_test(&dir.0, &second.thread));
+        assert_eq!(waits_for(), [[first.thread.clone()]], "it waits for the first still");
+        node.store().forget_thread(&first.thread).unwrap();
+        assert_eq!(sweep_orphans(&node).await, 1);
+        assert!(!kept_for_test(&dir.0, &first.thread), "what the first left stays");
+        assert!(waits_for().is_empty());
         node.engine.shutdown().await;
     }
 

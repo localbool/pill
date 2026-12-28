@@ -310,8 +310,25 @@ pub(crate) const THREAD_PARENT_SQL: &str = "SELECT parent FROM threads WHERE thr
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeferredSweep {
     pub folder: String,
-    /// The last thread whose removal left some there.
-    pub thread: ThreadId,
+    /// The threads whose removal left some there, each once: all are to be gone
+    /// from here as it is swept, or what one still here left stays. One alone
+    /// may be kept as `thread`.
+    #[serde(alias = "thread", deserialize_with = "one_or_more")]
+    pub threads: Vec<ThreadId>,
+}
+
+/// A list of threads, or one by itself.
+fn one_or_more<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<ThreadId>, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum Said {
+        One(ThreadId),
+        More(Vec<ThreadId>),
+    }
+    Ok(match <Said as serde::Deserialize>::deserialize(from)? {
+        Said::One(thread) => vec![thread],
+        Said::More(threads) => threads,
+    })
 }
 
 /// Every thread's folder and parent, for [`Store::thread_folders_and_parents`].
@@ -1930,35 +1947,63 @@ impl Store {
 
     /// Keeps `folders`, where the checkpoints of `thread`, being removed, could
     /// not be let go ([`crate::checkpoints::forget_for_removal`]), for a later
-    /// sweep: each once, as the newest, [`DEFERRED_SWEEPS_MOST`] in all.
+    /// sweep: each once, as the newest, [`DEFERRED_SWEEPS_MOST`] in all. One
+    /// kept already for other threads is kept for those too, but for those gone
+    /// from here since: whichever sweep `thread` waits for takes theirs with it.
     pub fn defer_sweeps(&self, thread: &ThreadId, folders: &[String]) -> anyhow::Result<()> {
-        self.change_deferred_sweeps(|kept| {
+        self.change_deferred_sweeps(|tx, kept| {
+            let mut is_here = tx.prepare(THREAD_EXISTS_SQL)?;
             for folder in folders {
-                kept.retain(|other| other.folder != *folder);
-                kept.push(DeferredSweep { folder: folder.clone(), thread: thread.clone() });
+                let before = match kept.iter().position(|other| other.folder == *folder) {
+                    Some(at) => kept.remove(at).threads,
+                    None => Vec::new(),
+                };
+                let mut waits = Vec::with_capacity(before.len() + 1);
+                for other in before {
+                    if other != *thread && is_here.exists([other.as_str()])? {
+                        waits.push(other);
+                    }
+                }
+                waits.push(thread.clone());
+                kept.push(DeferredSweep { folder: folder.clone(), threads: waits });
             }
             let over = kept.len().saturating_sub(DEFERRED_SWEEPS_MOST);
             if over > 0 {
                 tracing::warn!(folders = ?&kept[..over], "too many folders wait to be swept of removed threads' checkpoints: the oldest are left as they are");
                 kept.drain(..over);
             }
+            Ok(())
         })
     }
 
-    /// `swept` waits for no sweep any more, unless another thread's removal left
-    /// some in its folder since it was read.
-    pub fn settle_deferred_sweep(&self, swept: &DeferredSweep) -> anyhow::Result<()> {
-        self.change_deferred_sweeps(|kept| kept.retain(|other| other != swept))
+    /// `folder` was swept of what the threads `gone` left there: it waits for no
+    /// sweep any more, but for the other threads it is kept for.
+    pub fn settle_deferred_sweep(&self, folder: &str, gone: &[ThreadId]) -> anyhow::Result<()> {
+        self.change_deferred_sweeps(|_, kept| {
+            if let Some(at) = kept.iter().position(|other| other.folder == folder) {
+                kept[at].threads.retain(|thread| !gone.contains(thread));
+                if kept[at].threads.is_empty() {
+                    kept.remove(at);
+                }
+            }
+            Ok(())
+        })
     }
 
     /// Reads, changes and writes them back in one step. What does not read is
-    /// taken as none, and written over.
-    fn change_deferred_sweeps(&self, change: impl FnOnce(&mut Vec<DeferredSweep>)) -> anyhow::Result<()> {
+    /// taken as none, warned of, and written over.
+    fn change_deferred_sweeps(&self, change: impl FnOnce(&Connection, &mut Vec<DeferredSweep>) -> anyhow::Result<()>) -> anyhow::Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
         let said: Option<String> = tx.query_row("SELECT value FROM meta WHERE key = ?1", [DEFERRED_SWEEPS_KEY], |row| row.get(0)).optional()?;
-        let mut kept: Vec<DeferredSweep> = said.as_deref().and_then(|said| serde_json::from_str(said).ok()).unwrap_or_default();
-        change(&mut kept);
+        let mut kept: Vec<DeferredSweep> = match said.as_deref().map(serde_json::from_str).transpose() {
+            Ok(kept) => kept.unwrap_or_default(),
+            Err(err) => {
+                tracing::warn!(error = %err, "the folders waiting to be swept of removed threads' checkpoints do not read: they are forgotten, and what was left there may stay");
+                Vec::new()
+            }
+        };
+        change(&tx, &mut kept)?;
         if kept.is_empty() {
             tx.execute("DELETE FROM meta WHERE key = ?1", [DEFERRED_SWEEPS_KEY])?;
         } else {
@@ -7112,15 +7157,16 @@ mod tests {
         let mut ids = IdGen::new();
         let [first, second]: [ThreadId; 2] = [ids.id(1), ids.id(2)];
         let named = |range: std::ops::Range<usize>| range.map(|n| format!("/work/{n}")).collect::<Vec<_>>();
-        let of = |thread: &ThreadId, folder: &str| DeferredSweep { folder: folder.into(), thread: thread.clone() };
+        let of = |thread: &ThreadId, folder: &str| DeferredSweep { folder: folder.into(), threads: vec![thread.clone()] };
+        let settle = |thread: &ThreadId, folder: &str| store.settle_deferred_sweep(folder, std::slice::from_ref(thread)).unwrap();
         assert!(store.deferred_sweeps().unwrap().is_empty());
         store.defer_sweeps(&first, &named(0..3)).unwrap();
         store.defer_sweeps(&second, &named(0..1)).unwrap();
         assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/1"), of(&first, "/work/2"), of(&second, "/work/0")]);
-        store.settle_deferred_sweep(&of(&first, "/work/2")).unwrap();
-        store.settle_deferred_sweep(&of(&first, "/work/not-kept")).unwrap();
+        settle(&first, "/work/2");
+        settle(&first, "/work/not-kept");
         // Read before the second's removal left some there too.
-        store.settle_deferred_sweep(&of(&first, "/work/0")).unwrap();
+        settle(&first, "/work/0");
         assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/1"), of(&second, "/work/0")]);
 
         store.defer_sweeps(&first, &named(10..10 + DEFERRED_SWEEPS_MOST - 1)).unwrap();
@@ -7136,8 +7182,48 @@ mod tests {
         assert!(store.deferred_sweeps().is_err());
         store.defer_sweeps(&first, &named(5..6)).unwrap();
         assert_eq!(store.deferred_sweeps().unwrap(), [of(&first, "/work/5")]);
-        store.settle_deferred_sweep(&of(&first, "/work/5")).unwrap();
+        store.settle_deferred_sweep("/work/5", &[first]).unwrap();
         assert_eq!(store.meta(DEFERRED_SWEEPS_KEY).unwrap(), None, "nothing is left of none");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder is kept for each thread whose removal left some there, while it
+    /// is here: settled for one, it waits for the others. One gone from here is
+    /// dropped as the next comes, so the list grows with no thread long gone.
+    /// One kept for a thread by itself reads.
+    #[test]
+    fn a_folder_owed_a_sweep_waits_for_each_thread_that_left_some() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let [first, second, third] = [(); 3].map(|()| {
+            let row = row(&mut ids);
+            store.add_thread(&row).unwrap();
+            row.thread
+        });
+        let work = ["/work".to_owned()];
+        let waits_for = || store.deferred_sweeps().unwrap().into_iter().map(|left| (left.folder, left.threads)).collect::<Vec<_>>();
+        let kept = |folder: &str, threads: &[&ThreadId]| (folder.to_owned(), threads.iter().map(|thread| (*thread).clone()).collect::<Vec<_>>());
+        store.defer_sweeps(&first, &work).unwrap();
+        store.defer_sweeps(&first, &["/other".to_owned()]).unwrap();
+        store.defer_sweeps(&second, &work).unwrap();
+        store.defer_sweeps(&second, &work).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first]), kept("/work", &[&first, &second])], "each once, and the folder the newest");
+        store.settle_deferred_sweep("/work", std::slice::from_ref(&second)).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first]), kept("/work", &[&first])]);
+        store.settle_deferred_sweep("/work", &[second.clone(), first.clone()]).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first])]);
+
+        store.defer_sweeps(&first, &work).unwrap();
+        store.defer_sweeps(&second, &work).unwrap();
+        store.forget_thread(&first).unwrap();
+        store.defer_sweeps(&third, &work).unwrap();
+        assert_eq!(waits_for(), [kept("/other", &[&first]), kept("/work", &[&second, &third])]);
+
+        store.set_meta(DEFERRED_SWEEPS_KEY, &format!(r#"[{{"folder":"/work","thread":"{second}"}}]"#)).unwrap();
+        assert_eq!(waits_for(), [kept("/work", &[&second])]);
+        store.defer_sweeps(&third, &work).unwrap();
+        assert_eq!(waits_for(), [kept("/work", &[&second, &third])]);
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }

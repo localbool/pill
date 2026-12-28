@@ -688,6 +688,22 @@ pub async fn remove_worktree(at: &Path, branch: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What is left at `at` of a worktree whose repository is gone, taken away:
+/// a folder (not a link) whose `.git` file names a git folder that is not
+/// there. Whether it was one; anything else stays as it is. No git is run,
+/// not even where the repository is back by now (its volume mounted again).
+pub(crate) async fn remove_leftover_worktree(at: &Path) -> Result<bool, String> {
+    let at = at.to_path_buf();
+    blocking(move || {
+        let dot_git = at.join(".git");
+        let left = at.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            && dot_git.symlink_metadata().is_ok_and(|meta| meta.is_file())
+            && gitdir_of(&dot_git, &at).is_some_and(|admin| admin.symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound));
+        if left { remove_path(&at).map(|()| true) } else { Ok(false) }
+    })
+    .await?
+}
+
 // --- an archived thread's worktree, taken by the retention sweep -------------
 
 /// [`run_env_timeout`] for a caller off the async workers (the retention
@@ -2452,6 +2468,43 @@ exit $status
             gone
         });
         assert!(ended, "the command's child {pid} still runs after its wait");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A leftover worktree, whose `.git` file names a git folder that is not
+    /// there, goes; one whose repository is there, or that cannot be told, and a
+    /// link to a leftover stay as they are.
+    #[tokio::test]
+    async fn only_a_worktree_whose_repository_is_gone_is_a_leftover() {
+        let root = std::env::temp_dir().join(format!("pill-node-leftover-{}", uuid::Uuid::new_v4()));
+        let made = |name: &str, dot_git: &str| {
+            let at = root.join(name);
+            std::fs::create_dir_all(at.join("sub")).unwrap();
+            std::fs::write(at.join(".git"), dot_git).unwrap();
+            at
+        };
+        std::fs::create_dir_all(root.join("there")).unwrap();
+        std::fs::write(root.join("file"), "").unwrap();
+        for (name, dot_git) in [("whole", "gitdir: ../there\n"), ("malformed", "no word of one\n"), ("untold", "gitdir: ../file/inner\n")] {
+            let at = made(name, dot_git);
+            // (Windows says of a folder in a file that it is not there.)
+            if cfg!(unix) || name != "untold" {
+                assert_eq!(remove_leftover_worktree(&at).await, Ok(false), "{name}");
+                assert!(at.join("sub").is_dir(), "{name}");
+            }
+        }
+        std::fs::create_dir_all(root.join("checkout/.git")).unwrap();
+        assert_eq!(remove_leftover_worktree(&root.join("checkout")).await, Ok(false), "a checkout of its own");
+        assert_eq!(remove_leftover_worktree(&root.join("nothing")).await, Ok(false));
+        let left = made("left", "gitdir: ../gone/.git/worktrees/tree\n");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&left, root.join("link")).unwrap();
+            assert_eq!(remove_leftover_worktree(&root.join("link")).await, Ok(false), "a link");
+            assert!(left.join("sub").is_dir());
+        }
+        assert_eq!(remove_leftover_worktree(&left).await, Ok(true));
+        assert!(left.symlink_metadata().is_err());
         let _ = std::fs::remove_dir_all(&root);
     }
 
