@@ -1368,6 +1368,21 @@ fn script_tool(tool: &str) -> bool {
     tool != "exec" && pill_proto::transcript::is_code_mode_tool(tool)
 }
 
+/// What an action's entry ([`EntryBody::Action`]) says of what it called,
+/// for [`Writer::retention_hit`].
+struct SaidAction<'a> {
+    tool_id: &'a str,
+    integration: Option<&'a str>,
+    /// Whether it started a subagent.
+    subagent: bool,
+    /// A Code Mode run's: the tools its script called.
+    inner_tools: &'a [String],
+    /// Its steps, in short.
+    inner_calls: &'a [pill_proto::transcript::CodeModeStepSummary],
+    /// How many steps it took after those.
+    inner_past: u32,
+}
+
 /// What one redaction did, what it did to Memory's due long entries, and
 /// the threads whose last line it changed ([`Writer::redact_retention`]).
 type Redacted = (RetentionRedacted, said::Flushed, Vec<(ThreadId, SaidLine)>);
@@ -1889,7 +1904,10 @@ fn scrub_tool_id(id: &mut String) -> bool {
 /// A tool server's tool (`mcp:<server>:<tool>`, `mcp__<server>__<tool>`)
 /// without a title's words: as it is where its tool is one word of at most
 /// 128 bytes, however its server spells it (`mcp:aws:logs/tail`), else its
-/// server's `unknown`. None where it names no server by an identifier.
+/// server's `unknown`. Of a call written into it with no space
+/// (`mcp:aws:logs","args":{...}`), only the tool's name ([`before_call`]);
+/// one with a space may be a title (`mcp:aws:<word>'s notes`), its first
+/// word data. None where it names no server by an identifier.
 fn scrubbed_server_tool(id: &str) -> Option<String> {
     let (start, between, rest) = match id.strip_prefix("mcp:") {
         Some(rest) => ("mcp:", ":", rest),
@@ -1897,8 +1915,19 @@ fn scrubbed_server_tool(id: &str) -> Option<String> {
     };
     let (server, tool) = rest.split_once(between).unwrap_or((rest, ""));
     let server = name_id(server).filter(|name| *name == server)?;
-    let one_word = !tool.is_empty() && tool.len() <= 128 && !tool.chars().any(|c| c.is_whitespace() || c.is_control());
-    Some(if one_word { id.to_owned() } else { format!("{start}{server}{between}{UNKNOWN_TOOL}") })
+    let spaced = tool.chars().any(|c| c.is_whitespace() || c.is_control());
+    let tool = Some(before_call(tool)).filter(|tool| !spaced && !tool.is_empty() && tool.len() <= 128).unwrap_or(UNKNOWN_TOOL);
+    Some(format!("{start}{server}{between}{tool}"))
+}
+
+/// A tool's name without the call a model wrote into it after it
+/// (`item_file", "args": {...}`): what is before its first quote or bracket.
+/// One with neither is as it came, trimmed.
+fn before_call(name: &str) -> &str {
+    match name.split_once(['"', '\'', '{', '(', '[']) {
+        Some((head, _)) => head.trim().trim_end_matches([',', ':', ' ']),
+        None => name.trim(),
+    }
 }
 
 /// A subagent's run without its words: its task, and its latest call's
@@ -2122,11 +2151,13 @@ fn kept_called_name(text: &str) -> Option<String> {
 /// spelling of it, as [`kept_called_name`]; a name alone; a tool the hub
 /// serves ([`pill_proto::tool_run::served`]), its prefix taken off
 /// (`pill:item_file`); else a server's tool (`mcp:<server>:<tool>`) as a
-/// tool's id keeps it ([`scrubbed_server_tool`]), which that server's purge
-/// finds. Where the call was written into its name
-/// (`item_file", "args": {...}`), as [`pill_proto::tool_run::unwrap`] reads
-/// one, only what is before its first quote or bracket is read: the rest is
-/// what it was given. None of any other.
+/// tool's id keeps it ([`scrubbed_server_tool`]), Pill's prefix taken off
+/// too (`pill:mcp:aws:logs`), which that server's purge finds. Where the call
+/// was written into its name (`item_file", "args": {...}`), as
+/// [`pill_proto::tool_run::unwrap`] reads one, a tool the hub serves is read
+/// from what is before it ([`before_call`]): the rest is what it was given. A
+/// server's is given whole, to tell a title (`mcp:aws:<word>'s notes`) by its
+/// spaces: its first word is data. None of any other.
 fn kept_run_name(text: &str) -> Option<String> {
     use pill_proto::tool_run::{is_run, normalized_name, served, TOOL_RUN};
     if is_run(text) {
@@ -2135,11 +2166,14 @@ fn kept_run_name(text: &str) -> Option<String> {
     if let Some(name) = name_id(text) {
         return Some(name.to_owned());
     }
-    let head = match text.split_once(['"', '\'', '{', '(', '[']) {
-        Some((head, _)) => head.trim().trim_end_matches([',', ':', ' ']),
-        None => text.trim(),
-    };
-    Some(normalized_name(head, &served)).filter(|name| served(name)).or_else(|| scrubbed_server_tool(head))
+    let name = normalized_name(before_call(text), &served);
+    if served(&name) {
+        return Some(name);
+    }
+    // With no prefix to take off, as it was sent: its `.`s stay.
+    let raw = text.trim();
+    let unprefixed = Some(normalized_name(raw, &served)).filter(|name| *name != raw.replace('.', "_"));
+    unprefixed.and_then(|name| scrubbed_server_tool(&name)).or_else(|| scrubbed_server_tool(raw))
 }
 
 /// A tool's name where it is one alone: letters, digits, `_`, `-` and `.`
@@ -6768,17 +6802,18 @@ impl Writer {
         // Each thread's earliest matched action.
         let mut since: BTreeMap<i64, Millis> = BTreeMap::new();
         for (t, seq, block, at, body) in candidates {
-            let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, integration, inner_tools, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
+            let Ok(Body { entry: Some(EntryBody::Action { tool_id, label, output, subagent, integration, inner_tools, inner_calls, inner_past, .. }), .. }) = serde_json::from_str::<Body>(&body) else { continue };
             if matched.iter().any(|(mt, mb, ms)| *mt == t && *mb == block && (block != 0 || *ms == seq)) {
                 continue;
             }
             let tool_id = tool_id.unwrap_or_default();
+            let said = SaidAction { tool_id: &tool_id, integration: integration.as_deref(), subagent: subagent.is_some(), inner_tools: &inner_tools, inner_calls: &inner_calls, inner_past };
             // Done before: taken again only for what it left (a detail
             // written after it).
             let hit = if label == REDACTED_ACTION_LABEL && output.is_none() {
-                self.has_detail(t, block, seq)? && self.retention_hit(order, (&tool_id, &inner_tools, integration.as_deref()), subagent.is_some(), observed.get(&t), at, (t, block, seq))?
+                self.has_detail(t, block, seq)? && self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq))?
             } else {
-                self.retention_hit(order, (&tool_id, &inner_tools, integration.as_deref()), subagent.is_some(), observed.get(&t), at, (t, block, seq))?
+                self.retention_hit(order, &said, observed.get(&t), at, (t, block, seq))?
             };
             if hit {
                 matched.push((t, block, seq));
@@ -7214,11 +7249,13 @@ impl Writer {
 
     /// Whether one action is a call of `order`'s integration
     /// ([`Self::redact_retention`]): `seen`, the names its thread called it
-    /// by and since when; `inner_tools`, those its entry says a Code Mode
-    /// run's script called; `integration`, the one its entry says it used,
-    /// which tells where what it was given no longer does
-    /// ([`RetentionScope::takes_unread`]).
-    fn retention_hit(&self, order: &RetentionOrder, (tool_id, inner_tools, integration): (&str, &[String], Option<&str>), subagent: bool, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64)) -> rusqlite::Result<bool> {
+    /// by and since when; `said`, what its entry says of it, whose
+    /// integration tells where what it was given no longer does
+    /// ([`RetentionScope::takes_unread`]): a Code Mode run's, said from its
+    /// steps, only where not every one of them was kept whole to tell for
+    /// itself.
+    fn retention_hit(&self, order: &RetentionOrder, said: &SaidAction<'_>, seen: Option<&Seen>, at: Millis, (t, block, seq): (i64, i64, i64)) -> rusqlite::Result<bool> {
+        let SaidAction { tool_id, integration, subagent, inner_tools, inner_calls, inner_past } = *said;
         // A name the thread was seen calling it by, from when it was first
         // seen (a node's clock leads the hub's by a little): a tool's bare
         // name, never one that says what it is (Pill's own), which is
@@ -7258,7 +7295,22 @@ impl Writer {
         }
         let detail = self.action_detail_of(t, block, seq)?;
         let input = detail.as_ref().and_then(|detail| detail.input.as_ref());
-        if !tool_id.is_empty() && ((order.matcher)(tool_id, input) || order.scope.takes_unread(tool_id, input, integration)) {
+        // The steps its entry says that were not kept whole beside it: a node
+        // that restarted while the script ran kept only those after. What such
+        // a step was given is gone: its tool and integration tell.
+        let whole_steps = detail.as_ref().map(|detail| detail.code_mode_calls.as_slice()).unwrap_or_default();
+        let mut every_step = !whole_steps.is_empty() && inner_past == 0;
+        for step in inner_calls.iter().filter(|step| !whole_steps.iter().any(|call| call.id == step.id)) {
+            every_step = false;
+            if (order.matcher)(&step.tool_id, None) || order.scope.takes_unread(&step.tool_id, None, step.integration.as_deref()) || stepped(&step.tool_id)? {
+                return Ok(true);
+            }
+        }
+        // A Code Mode run's integration is its steps', a shell command's or
+        // an access request's too, which are no call of it: each step tells
+        // for itself, below, where every one was kept whole.
+        let steps_tell = script_tool(tool_id) && every_step;
+        if !tool_id.is_empty() && ((order.matcher)(tool_id, input) || (!steps_tell && order.scope.takes_unread(tool_id, input, integration))) {
             return Ok(true);
         }
         // For the whole integration: a Code Mode run (any harness's) in a
@@ -17177,7 +17229,23 @@ mod tests {
                 (run("mcp:gws:search({q:zephyrine_q3})"), run("mcp:gws:search")),
                 (run("mcp:gws:{q:zephyrine_q3}"), run("mcp:gws:unknown")),
                 (run("mcp:zephyrine_q3 notes:read"), run(r)),
+                // Behind Pill's prefix, it is the same tool.
+                (run("pill:mcp:gws:logs/tail\",\"args\":{\"q\":\"zephyrine_q3\"}"), run("mcp:gws:logs/tail")),
+                (run("pill: mcp:gws:logs.tail"), run("mcp:gws:logs_tail")),
+                (run("mcp__pill__mcp:gws:Read zephyrine_q3"), run("mcp:gws:unknown")),
+                (run("pill.mcp__gws__Read zephyrine_q3"), run("mcp__gws__unknown")),
+                (run("mcp__pill__Read zephyrine_q3"), run("mcp__pill__unknown")),
+                (run("pill:mcp:zephyrine_q3 notes:read"), run(r)),
             ];
+            // A title there, whatever its first word is cut from, and a call
+            // written in with spaces, which none can tell from one: the server
+            // alone, behind Pill's prefix or not.
+            for title in ["zephyrine's notes", "zephyrine (secret)", "zephyrine [draft]", "zephyrine {draft}", "zephyrine \"draft\"", "zephyrine, 'draft'", "search\", \"args\": {\"q\": \"zephyrine_q3\"}"] {
+                for prefix in ["", "pill:", "pill: ", "pill.", "mcp__pill__"] {
+                    cases.push((run(&format!("{prefix}mcp:gws:{title}")), run("mcp:gws:unknown")));
+                    cases.push((run(&format!("{prefix}mcp__gws__{title}")), run("mcp__gws__unknown")));
+                }
+            }
             // Words that end as `tool_run` does are no call of it: what is
             // under them is data, its `name` too.
             let given = |word: &str| j!({ "name": word, "args": { "name": word } });
@@ -17232,7 +17300,7 @@ mod tests {
                 let mut input = unknown(bare);
                 assert!(!scrub_input(&mut input, false), "a name alone stays: {bare}");
             }
-            for served in ["mcp:gws:search", "mcp:gws:logs/tail", "mcp__gws__logs/tail"] {
+            for served in ["mcp:gws:search", "mcp:gws:logs/tail", "mcp__gws__logs/tail", "mcp:gws:logs.tail", "mcp__pill_router__logs/tail"] {
                 let mut input = run(served);
                 assert!(!scrub_input(&mut input, false), "a server's tool stays, as a tool's id does: {served}");
             }
@@ -17341,6 +17409,14 @@ mod tests {
                 ("mcp:gws:Q3\tPayroll", "mcp:gws:unknown"),
                 (long.as_str(), "mcp:gws:unknown"),
                 ("mcp:gws:", "mcp:gws:unknown"),
+                // A call written into it goes, but for the tool's name; a
+                // title's first word is no name.
+                ("mcp:gws:logs/tail\",\"args\":{\"q\":\"zephyrine\"}", "mcp:gws:logs/tail"),
+                ("mcp__gws__search','args':{'q':'zephyrine'}", "mcp__gws__search"),
+                ("mcp:gws:search({q:zephyrine})", "mcp:gws:search"),
+                ("mcp:gws:{q:zephyrine}", "mcp:gws:unknown"),
+                ("mcp:gws:Zephyrine's notes", "mcp:gws:unknown"),
+                ("mcp:gws:search\", \"args\": {\"q\": \"zephyrine\"}", "mcp:gws:unknown"),
                 ("mcp:zephyrine secrets", "unknown"),
                 ("mcp:zephyrine secrets:read", "unknown"),
                 ("mcp__zephyrine secrets__read", "unknown"),
@@ -17376,13 +17452,31 @@ mod tests {
                 calls.push(("unknown", j!({ "kind": "unknown", "name": name, "input": exec() })));
                 calls.push(("unknown", j!({ "kind": "mcp", "server": "pill", "tool": name, "input": exec() })));
             }
-            for name in ["mcp:aws:logs", "mcp:aws:logs/tail", "mcp__aws__logs/tail", "mcp:aws:Tail the zephyrine logs"] {
+            let plain = ["mcp:aws:logs", "mcp:aws:logs/tail", "mcp__aws__logs/tail", "mcp:aws:Tail the zephyrine logs"];
+            let prefixed = ["pill:mcp:aws:logs", "pill: mcp:aws:logs/tail", "pill.mcp:aws:logs", "mcp__pill__mcp:aws:logs", "mcp__pill__mcp:aws:Tail the zephyrine logs"];
+            for name in plain.into_iter().chain(prefixed) {
                 let ran = j!({ "name": name, "args": { "q": "zephyrine" } });
                 calls.push(("unknown", j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": ran })));
                 calls.push(("tool_run", ran));
             }
-            for (id, input) in calls {
-                assert!(matcher(id, Some(&input)), "before: {id}: {input}");
+            // Or with the call written into its name, spaced or not, or a
+            // title's quote: refused, so found only once its name is alone.
+            let read = calls.len();
+            let written = [
+                "mcp:aws:logs/tail\",\"args\":{\"q\":\"zephyrine\"}",
+                "mcp:aws:logs\", \"args\": {\"q\": \"zephyrine\"}",
+                "mcp__aws__logs\", \"args\": {\"q\": \"zephyrine\"}",
+                "pill:mcp:aws:logs\", \"args\": {\"q\": \"zephyrine\"}",
+                "mcp__pill__mcp:aws:logs/tail\", \"args\": {\"q\": \"zephyrine\"}",
+                "mcp:aws:zephyrine's notes",
+                "pill: mcp:aws:zephyrine (secret)",
+            ];
+            for name in written {
+                calls.push(("tool_run", j!({ "name": name })));
+                calls.push(("unknown", j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": { "name": name } })));
+            }
+            for (at, (id, input)) in calls.into_iter().enumerate() {
+                assert!(at >= read || matcher(id, Some(&input)), "before: {id}: {input}");
                 let call = CodeModeCallDetail { id: "s1".into(), tool_id: id.into(), label: "zephyrine".into(), input: Some(input.clone()), ..Default::default() };
                 let mut detail = ActionDetail { code_mode_calls: vec![call], ..ActionDetail::default() };
                 assert!(scrub_action(&mut detail, "codemode"));
@@ -17436,8 +17530,10 @@ mod tests {
         /// integration's purge, keeps `integration_exec` and not which
         /// integration it ran: the whole integration's own purge still finds
         /// it by the one kept beside it, on an action, a subagent's step and
-        /// a Code Mode call's (its own arguments, no envelope); another
-        /// integration's never does.
+        /// a Code Mode call's; another integration's never does. An action
+        /// and a Code Mode step are kept as a node keeps them (by the tool
+        /// they ran, the `tool_run` that carried it in their input), and by
+        /// `tool_run` itself, a step's arguments with no envelope.
         #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
         async fn a_call_written_into_its_name_is_still_found_once_scrubbed() {
             use pill_proto::wire::CodeModeCallDetail;
@@ -17450,8 +17546,8 @@ mod tests {
             store.taint(&thread, "gws", None, None, 1_000);
             let ran = |id: &str| j!({ "name": format!("integration_exec\", \"args\": {{\"integration\": \"{id}\", \"args\": [\"zephyrine\"]}}") });
             let sent = |id: &str| j!({ "kind": "mcp", "server": "pill", "tool": "tool_run", "input": ran(id) });
-            let own = |seq: u64, id: &str| {
-                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, "tool_run", "Ran zephyrine", sent(id), "zephyrine") };
+            let own = |seq: u64, tool: &str, id: &str| {
+                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, tool, "Ran zephyrine", sent(id), "zephyrine") };
                 if let Some(EntryBody::Action { integration, .. }) = frame.entry.as_mut() {
                     *integration = Some(id.into());
                 }
@@ -17480,31 +17576,156 @@ mod tests {
                 frame.detail = Some(ActionDetail { subagent_trace: vec![step], ..frame.detail.take().unwrap_or_default() });
                 frame
             };
-            let code = |seq: u64, id: &str| {
+            let code = |seq: u64, tool: &str, input: serde_json::Value, id: &str| {
                 let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, "codemode", "Ran code", j!({ "kind": "unknown", "name": "codemode", "input": { "code": "x()" } }), "ok") };
-                let step = CodeModeCallDetail { id: "s1".into(), tool_id: "tool_run".into(), label: "Ran zephyrine".into(), input: Some(ran(id)), integration: Some(id.into()), ..Default::default() };
+                let step = CodeModeCallDetail { id: "s1".into(), tool_id: tool.into(), label: "Ran zephyrine".into(), input: Some(input), integration: Some(id.into()), ..Default::default() };
                 frame.detail = Some(ActionDetail { code_mode_calls: vec![step], ..frame.detail.take().unwrap_or_default() });
                 frame
             };
-            hand(&store, &node, vec![own(1, "aws"), agent(2, "aws"), code(3, "aws"), own(4, "github"), agent(5, "github"), code(6, "github")]).await;
+            let each = |from: u64, id: &str| {
+                vec![own(from, "integration_exec", id), own(from + 1, "tool_run", id), agent(from + 2, id), code(from + 3, "integration_exec", sent(id), id), code(from + 4, "tool_run", ran(id), id)]
+            };
+            hand(&store, &node, [each(1, "aws"), each(6, "github")].concat()).await;
             store.flush().await;
             // By a matcher that takes none of them, as another integration's
             // does: each only loses its words.
             let none: RetentionMatch = Arc::new(|_: &str, _: Option<&serde_json::Value>| false);
             let done = store.redact_retention(order(none.clone(), RetentionSpan::default())).await.unwrap();
-            assert_eq!((done.blocks, done.actions_scrubbed), (0, 6), "{done:?}");
-            for seq in 1..=6 {
+            assert_eq!((done.blocks, done.actions_scrubbed), (0, 10), "{done:?}");
+            for seq in 1..=10 {
                 let kept = serde_json::to_string(&store.action_detail(&thread, seq).unwrap().unwrap()).unwrap();
-                assert!(kept.contains("integration_exec") && !kept.contains("zephyrine"), "{kept}");
+                assert!(kept.contains("\"name\":\"integration_exec\"") && !kept.contains("zephyrine"), "{kept}");
             }
             let one = RetentionOrder { scope: RetentionScope { integration_id: "aws".into(), profile_id: Some("ipr_work".into()), include_bare: true }, ..order(none, RetentionSpan::default()) };
             assert_eq!(store.redact_retention(one).await.unwrap().blocks, 0, "it names no profile");
             let done = store.redact_retention(whole("aws")).await.unwrap();
-            assert_eq!(done.blocks, 3, "{done:?}");
-            for seq in 1..=6 {
-                assert_eq!(store.action_detail(&thread, seq).unwrap().is_some(), seq > 3, "only its own: {seq}");
+            assert_eq!(done.blocks, 5, "{done:?}");
+            for seq in 1..=10 {
+                assert_eq!(store.action_detail(&thread, seq).unwrap().is_some(), seq > 5, "only its own: {seq}");
             }
             assert_eq!(store.redact_retention(whole("aws")).await.unwrap().blocks, 0, "again: nothing");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// An action with nothing to read of what it was given is taken by
+        /// the integration its entry says, for the whole integration alone,
+        /// never where it only asked for access or ran a shell command. A
+        /// Code Mode run's entry says its steps': where they are kept, each
+        /// tells for itself, so a run that only did either stays.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn an_action_with_nothing_to_read_is_taken_by_its_entrys_integration() {
+            use pill_proto::wire::CodeModeCallDetail;
+            use serde_json::json as j;
+            let dir = scratch("retention-unread-action");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            let cut = || Some(j!("{\"kind\":\"mcp\",\"server\":\"pill\"\u{2026}"));
+            let step = |tool: &str, input: serde_json::Value| CodeModeCallDetail { id: tool.into(), tool_id: tool.into(), label: "Did it".into(), input: Some(input), integration: Some("aws".into()), ..Default::default() };
+            let shell = || step("exec", j!({ "kind": "exec", "command": "aws s3 ls" }));
+            let asked = || step("integration_request_access", j!({ "kind": "mcp", "server": "pill", "tool": "integration_request_access", "input": { "integration": "aws" } }));
+            let ran = || step("integration_exec", j!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "integration": "aws", "args": ["s3"] } }));
+            let cases = [
+                // (tool, given, steps, the entry's integration, taken)
+                ("integration_exec", None, vec![], "aws", true),
+                ("integration_exec", cut(), vec![], "aws", true),
+                ("tool_run", None, vec![], "aws", true),
+                ("integration_exec", None, vec![], "github", false),
+                ("integration_request_access", None, vec![], "aws", false),
+                ("exec", None, vec![], "aws", false),
+                ("codemode", None, vec![], "aws", true),
+                ("codemode", cut(), vec![], "aws", true),
+                ("codemode", None, vec![shell()], "aws", false),
+                ("codemode", cut(), vec![shell(), asked()], "aws", false),
+                ("codemode", None, vec![shell(), ran()], "aws", true),
+            ];
+            let frames = (1u64..).zip(&cases).map(|(seq, (tool, input, steps, id, _))| {
+                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, tool, "Did it", j!({}), "ok") };
+                if let Some(EntryBody::Action { integration, .. }) = frame.entry.as_mut() {
+                    *integration = Some((*id).into());
+                }
+                frame.detail = Some(ActionDetail { input: input.clone(), code_mode_calls: steps.clone(), ..frame.detail.take().unwrap_or_default() });
+                frame
+            });
+            hand(&store, &node, frames.collect()).await;
+            store.flush().await;
+            let none: RetentionMatch = Arc::new(|_: &str, _: Option<&serde_json::Value>| false);
+            let one = RetentionOrder { scope: RetentionScope { integration_id: "aws".into(), profile_id: Some("ipr_work".into()), include_bare: true }, ..order(none, RetentionSpan::default()) };
+            assert_eq!(store.redact_retention(one).await.unwrap().blocks, 0, "it names no profile");
+            store.redact_retention(whole("aws")).await.unwrap();
+            for (seq, (tool, input, steps, id, taken)) in (1u64..).zip(&cases) {
+                assert_eq!(store.action_detail(&thread, seq).unwrap().is_none(), *taken, "{seq}: {tool} of {id}: {input:?}, {steps:?}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A Code Mode run whose steps were not all kept whole beside it (its
+        /// node restarted while its script ran, or it took more than are kept)
+        /// is not told by those that were: by the short words its entry kept of
+        /// a step that is gone, whatever else the script used, else by the
+        /// integration the entry says. Never by another integration's purge.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_code_mode_run_missing_steps_is_not_told_by_those_kept() {
+            use pill_proto::transcript::CodeModeStepSummary;
+            use pill_proto::wire::CodeModeCallDetail;
+            use serde_json::json as j;
+            let dir = scratch("retention-missing-steps");
+            let mut ids = IdGen::new();
+            let node: NodeId = ids.id(1);
+            let thread: ThreadId = ids.id(1);
+            let (store, _out, _marks) = store(&dir, &node);
+            let cut = || Some(j!("{\"kind\":\"unknown\",\"name\":\"codemode\"\u{2026}"));
+            let code = || Some(j!({ "kind": "unknown", "name": "codemode", "input": { "code": "await go(ids[0])" } }));
+            // Its steps as (id, tool, integration): in short on its entry, and
+            // those of them kept whole.
+            let (exec, shell, asked) = (("s1", "integration_exec", "aws"), ("s2", "exec", "aws"), ("s3", "integration_request_access", "aws"));
+            let (theirs, gone_shell) = (("s4", "integration_exec", "github"), ("s5", "exec", "aws"));
+            let short = |(id, tool, of): (&str, &str, &str)| CodeModeStepSummary { id: id.into(), tool_id: tool.into(), label: "Did it".into(), integration: Some(of.into()), ..Default::default() };
+            let kept = |(id, tool, of): (&str, &str, &str)| {
+                let input = if tool == "exec" { j!({ "kind": "exec", "command": "aws s3 ls" }) } else { j!({ "kind": "mcp", "server": "pill", "tool": tool, "input": { "integration": of } }) };
+                CodeModeCallDetail { id: id.into(), tool_id: tool.into(), label: "Did it".into(), input: Some(input), integration: Some(of.into()), ..Default::default() }
+            };
+            let cases = [
+                // (given, steps said, kept whole, past them, the entry's integration, taken)
+                // Its call was lost to a restart, a shell step after it kept.
+                (None, vec![exec, shell], vec![shell], 0, Some("aws"), true),
+                (cut(), vec![exec, shell], vec![shell], 0, Some("aws"), true),
+                (code(), vec![exec, shell], vec![shell], 0, Some("aws"), true),
+                // The script used two, so its entry says neither.
+                (None, vec![exec, theirs], vec![theirs], 0, None, true),
+                (code(), vec![exec, theirs], vec![theirs], 0, None, true),
+                // Still under way, or closed with none kept whole.
+                (code(), vec![exec, theirs], vec![], 0, None, true),
+                // Its call came after the steps kept.
+                (None, vec![shell], vec![shell], 1, Some("aws"), true),
+                (cut(), vec![shell, asked], vec![shell, asked], 1, Some("aws"), true),
+                // What was lost cannot be read: with nothing given, a doubt.
+                (None, vec![gone_shell, shell], vec![shell], 0, Some("aws"), true),
+                // Every step kept, or the one lost no call of it.
+                (None, vec![shell, asked], vec![shell, asked], 0, Some("aws"), false),
+                (code(), vec![gone_shell, shell], vec![shell], 0, Some("aws"), false),
+                (None, vec![theirs, shell], vec![shell], 0, None, false),
+                (None, vec![theirs], vec![theirs], 1, Some("github"), false),
+            ];
+            let frames = (1u64..).zip(&cases).map(|(seq, (input, said, whole, past, id, _))| {
+                let mut frame = EntryFrame { at: 2_000, ..called(&thread, seq, "codemode", "Ran code", j!({}), "ok") };
+                if let Some(EntryBody::Action { integration, inner_calls, inner_past, .. }) = frame.entry.as_mut() {
+                    (*integration, *inner_calls, *inner_past) = (id.map(str::to_owned), said.iter().copied().map(short).collect(), *past);
+                }
+                frame.detail = Some(ActionDetail { input: input.clone(), code_mode_calls: whole.iter().copied().map(kept).collect(), ..frame.detail.take().unwrap_or_default() });
+                frame
+            });
+            hand(&store, &node, frames.collect()).await;
+            store.flush().await;
+            let none: RetentionMatch = Arc::new(|_: &str, _: Option<&serde_json::Value>| false);
+            let one = RetentionOrder { scope: RetentionScope { integration_id: "aws".into(), profile_id: Some("ipr_work".into()), include_bare: true }, ..order(none, RetentionSpan::default()) };
+            assert_eq!(store.redact_retention(one).await.unwrap().blocks, 0, "none names a profile");
+            assert_eq!(store.redact_retention(whole("gws")).await.unwrap().blocks, 0, "another integration's");
+            store.redact_retention(whole("aws")).await.unwrap();
+            for (seq, (input, said, whole, past, id, taken)) in (1u64..).zip(&cases) {
+                assert_eq!(store.action_detail(&thread, seq).unwrap().is_none(), *taken, "{seq}: {input:?}, {said:?}, kept {whole:?} and {past} past, of {id:?}");
+            }
             let _ = std::fs::remove_dir_all(&dir);
         }
 

@@ -820,6 +820,10 @@ fn a_call_that_names_nothing_it_called_is_told_from_one_that_does() {
         ("pill: tool_run", run(json!({ "name": "integration_exec", "args": { "integration": r } }))),
         ("pill: tool_run", run(json!({ "name": "integration_exec", "args": r }))),
         ("pill: tool_run", run(json!({ "name": r, "args": {} }))),
+        // The name scrubbed however deep it is, spaces around it or not.
+        ("pill: tool_run", run(json!({ "name": format!(" {r} "), "args": {} }))),
+        ("pill: tool_run", run(json!({ "name": "tool_run", "args": { "name": r, "args": { "q": r } } }))),
+        ("tool_run", json!({ "name": "tool_run", "args": { "name": "tool_run", "arguments": { "name": r, "args": {} } } })),
         ("unknown", json!({ "kind": "unknown", "name": "tool_run", "input": { "name": "integration_exec" } })),
         ("unknown", json!({ "kind": "unknown", "name": r, "input": {} })),
         ("integration_exec", json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": { "args": [r] } })),
@@ -827,9 +831,15 @@ fn a_call_that_names_nothing_it_called_is_told_from_one_that_does() {
         ("tool_run", json!({ "name": "integration_exec" })),
         ("pill:tool_run", json!({ "name": "tool_run" })),
         ("integration_exec", json!({ "args": [r] })),
+        // By the tool it ran, given what its `tool_run` was.
+        ("integration_exec", json!({ "name": "integration_exec", "args": {} })),
+        ("integration_exec", json!({ "name": "integration_exec", "args": { "integration": r } })),
+        ("integration_exec", json!({ "name": r, "args": { "integration": "gws" } })),
     ];
+    let entry = entry("gws", &[], bound());
+    let gws = Matcher::new(&entry, None, true, &Catalog::of([entry.clone()]));
     for (tool, input) in nothing {
-        assert!(names_no_call(tool, &input), "{tool}: {input}");
+        assert!(names_no_call(tool, &input) && !gws.matches(tool, Some(&input)), "{tool}: {input}");
     }
     let given = json!({ "integration": "gws", "args": [r] });
     let says = [
@@ -840,12 +850,16 @@ fn a_call_that_names_nothing_it_called_is_told_from_one_that_does() {
         ("integration_exec", json!({ "kind": "mcp", "server": "pill", "tool": "integration_exec", "input": given })),
         ("tool_run", json!({ "name": "integration_exec", "args": given })),
         ("integration_exec", given.clone()),
+        ("integration_exec", json!({ "name": "integration_exec", "args": given })),
+        ("integration_exec", json!({ "name": "tool_run", "args": { "name": "integration_exec", "arguments": given } })),
         ("item_file", json!({ "title": r })),
         ("slack: tool_run", json!({ "kind": "mcp", "server": "slack", "tool": "tool_run", "input": { "name": "integration_exec" } })),
         ("mcp:slack:integration_exec", json!({})),
     ];
     for (tool, input) in says {
         assert!(!names_no_call(tool, &input), "{tool}: {input}");
+        // An `integration_exec` that says is read so by its purge too.
+        assert!(tool != "integration_exec" || gws.matches(tool, Some(&input)), "{tool}: {input}");
     }
 }
 
