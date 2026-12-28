@@ -442,14 +442,19 @@ pub async fn run(options: Options) -> anyhow::Result<Report> {
     let data = options.data.clone().unwrap_or_else(scratch);
     std::fs::create_dir_all(&data)?;
     let data = super::paths::plain(&std::fs::canonicalize(&data)?);
-    let there = |name: PathBuf| std::fs::symlink_metadata(data.join(name)).is_ok();
+    let there = |path: PathBuf| std::fs::symlink_metadata(path).is_ok();
+    let sockets = super::sockets::Sockets::of(&data);
     // (A socket is a link of a kind on Windows: `exists` says it is not there.)
-    if there("node.json".into()) || there("store.sqlite".into()) || there(Path::new("vm").join("exec.sock")) {
+    if there(data.join("node.json")) || there(data.join("store.sqlite")) || there(sockets.exec()) {
         anyhow::bail!("{} looks like a node's folder: the check runs in a folder of its own", data.display());
     }
     let ran = check(&data, &options).await;
     // Its own exec socket goes, so a kept folder can be checked again.
-    let _ = std::fs::remove_file(data.join("vm").join("exec.sock"));
+    let _ = std::fs::remove_file(sockets.exec());
+    // And the folder it is in, where that is not the check's own.
+    if let Err(err) = sockets.remove_all() {
+        tracing::warn!(error = %err, "the check's folder for its sockets could not be removed");
+    }
     let failed = ran.as_ref().map_or(true, |report| !report.problems.is_empty());
     if options.keep || failed {
         eprintln!("pill-node vm check: its folder is kept: {}", data.display());
@@ -865,17 +870,16 @@ async fn examine_network(socket: PathBuf, id: &str, folder: &Path, network: VmNe
 mod tests {
     use super::*;
 
-    /// Every socket the check's VM listens on fits, under the longest name
-    /// its folder can have: Windows' temporary folder of an account whose
-    /// name is as long as Windows lets one be (20).
+    /// Every socket the check's VM listens on fits, there or in the short
+    /// folder: in Windows' temporary folder of an account whose name is as long
+    /// as Windows lets one be (20).
     #[test]
     fn a_checks_own_folder_leaves_room_for_its_sockets() {
         let name = scratch().file_name().unwrap().to_owned();
-        let longest = PathBuf::from(format!(r"C:\Users\{}\AppData\Local\Temp", "a".repeat(20))).as_os_str().len() + 1 + name.len();
-        let id = format!("vm-{}", &uuid::Uuid::now_v7().simple().to_string()[20..]);
-        for socket in [Path::new("vm").join("instances").join(&id).join("guest.sock"), Path::new("vm").join("exec.sock")] {
-            let len = longest + 1 + socket.as_os_str().len();
-            assert!(len <= super::super::driver::SOCKET_PATH_MOST, "{} at {len} bytes", socket.display());
+        for user in 1..=20 {
+            let local = PathBuf::from(format!(r"C:\Users\{}\AppData\Local", "a".repeat(user)));
+            let data = PathBuf::from(format!(r"{}\Temp\{}", local.display(), name.display()));
+            super::super::sockets::Sockets::beside(&data, Some(&local)).fit().unwrap();
         }
     }
 

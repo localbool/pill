@@ -11,9 +11,9 @@
 //!   loads `libkrunfw.dll` (pill-krunfw, `../krunfw`, beside the helper),
 //!   which gives it the image's vmlinux that `PILL_KRUNFW_KERNEL` names.
 //! - The network: `pill-vm-net.exe --unix-stream`, an AF_UNIX stream socket
-//!   beside the network log (libkrun's `krun_net_device_new_unixstream_path`
-//!   connects to it), in a kill-on-close job object so it ends with the
-//!   helper.
+//!   where pill-node names one, else beside the network log (libkrun's
+//!   `krun_net_device_new_unixstream_path` connects to it), in a kill-on-close
+//!   job object so it ends with the helper.
 //! - Confinement (`confine.rs`): `serve` is a supervisor. On `boot` it
 //!   starts pill-vm-net (outside the confinement), then the VMM in a worker
 //!   process (`pill-vm-krun vmm`) made confined: an AppContainer (not
@@ -48,11 +48,8 @@ use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, P
 use windows_sys::Win32::System::Pipes::PeekNamedPipe;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
+use super::net::{egress_socket, net_args, network_socket, socket_path_fits};
 use super::{BOOT_ID, MOST, OUT, STOPPING, Unavailable, confine, control, fail, ffi, kernel_format, log, mac, no, number, read_frame, reach, text, valid_tag, with_ro_shares_cmdline};
-
-/// The longest path an AF_UNIX socket takes on Windows (Winsock's sun_path
-/// is 108 bytes with its NUL).
-pub const SOCKET_PATH_MOST: usize = 107;
 
 /// Ends the process now: no exit handlers, no destructors (like `_exit`).
 pub fn exit_now(code: i32) -> ! {
@@ -353,18 +350,6 @@ pub fn input_closed(input: &File) -> bool {
     (err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED) && waiting == 0
 }
 
-/// An AF_UNIX socket path Windows takes: absolute, no longer than
-/// SOCKET_PATH_MOST bytes.
-pub fn socket_path_fits(what: &str, path: &str) -> Result<(), String> {
-    if !Path::new(path).is_absolute() {
-        return Err(format!("{what} is not a full path: {path}"));
-    }
-    if path.len() > SOCKET_PATH_MOST {
-        return Err(format!("{what} is {} bytes, over the {SOCKET_PATH_MOST} an AF_UNIX socket path may have on Windows: {path}", path.len()));
-    }
-    Ok(())
-}
-
 /// Whether a socket is at `path`: AF_UNIX sockets are reparse points that a
 /// followed stat cannot open, so the link itself is looked at.
 pub fn socket_exists(path: &str) -> bool {
@@ -398,20 +383,15 @@ fn kill_on_close_job() -> Result<HANDLE, String> {
     Ok(job)
 }
 
-/// The arguments pill-vm-net.exe is started with (`--unix-stream`: Windows
-/// has no datagram socketpair). It watches its parent itself.
-pub fn net_args(socket: &str, mac: &str, lan: bool, tailnet: bool, log: &str) -> Vec<String> {
-    vec!["--unix-stream".to_owned(), socket.to_owned(), "--mac".to_owned(), mac.to_owned(), format!("--lan={lan}"), format!("--tailnet={tailnet}"), "--log".to_owned(), log.to_owned()]
-}
-
 /// The only variables pill-vm-net.exe keeps: Winsock and the resolver need
 /// SystemRoot (and WINDIR) to start. Both name Windows' own folder.
 pub const NET_ENV: &[&str] = &["SystemRoot", "WINDIR"];
 
 /// Starts pill-vm-net.exe for the VM's network device: it listens on an
-/// AF_UNIX stream socket beside its log, which libkrun connects to. Returns
-/// the socket's path, once it is there. Run by the supervisor: the confined
-/// VMM starts no program.
+/// AF_UNIX stream socket (`net::network_socket`), which libkrun connects to,
+/// and relays to the egress proxy's (`net::egress_socket`). Returns the
+/// socket's path, once it is there. Run by the supervisor: the confined VMM
+/// starts no program.
 fn start_network(net: &Value) -> Result<String, String> {
     let program = text(net, "program")?;
     if !Path::new(program).is_absolute() || !Path::new(program).is_file() {
@@ -419,15 +399,14 @@ fn start_network(net: &Value) -> Result<String, String> {
     }
     let log = text(net, "log")?;
     let mac = text(net, "mac")?;
-    let socket = Path::new(log).parent().ok_or("the network log has no folder")?.join("net.sock");
-    let socket = socket.to_str().ok_or("the network socket's path is not UTF-8")?.to_owned();
-    socket_path_fits("the network socket", &socket)?;
+    let socket = network_socket(net)?;
+    let egress = egress_socket(net)?;
     if socket_exists(&socket) {
         std::fs::remove_file(&socket).map_err(|e| format!("a stale network socket {socket}: {e}"))?;
     }
     let job = kill_on_close_job()?;
     let mut command = std::process::Command::new(program);
-    command.args(net_args(&socket, mac, net["lan"].as_bool().unwrap_or(true), net["tailnet"].as_bool().unwrap_or(false), log)).env_clear().stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
+    command.args(net_args(&socket, egress, mac, net["lan"].as_bool().unwrap_or(true), net["tailnet"].as_bool().unwrap_or(false), log)).env_clear().stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
     // From Windows, not this process's environment: pill-node leaves it empty.
     let windows = confine::windows_folder()?;
     for name in NET_ENV {

@@ -39,6 +39,9 @@ mod ffi;
 #[cfg(windows)]
 #[path = "ffi_windows.rs"]
 mod ffi;
+#[cfg(any(windows, test))]
+#[cfg_attr(not(windows), allow(dead_code))]
+mod net;
 #[cfg(windows)]
 mod windows;
 
@@ -538,7 +541,8 @@ fn configure(params: &Value) -> Result<(u32, String), String> {
 
 /// What the VM's helper may reach once confined: the image's files, the
 /// overlay, the folders its exec socket and console log are in (the
-/// instance folder) and the shares, each as it was given.
+/// instance folder, but on Windows the socket may have one of its own) and the
+/// shares, each as it was given. No other socket `params` names is among them.
 fn reach(params: &Value) -> confine::Reach {
     let path = |key: &str| params[key].as_str().filter(|s| !s.is_empty()).map(std::path::PathBuf::from);
     let mut reach = confine::Reach::default();
@@ -1249,12 +1253,12 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn an_af_unix_path_is_absolute_and_fits_winsock() {
-        let fits = format!(r"C:\{}", "a".repeat(windows::SOCKET_PATH_MOST - 3));
-        assert_eq!(fits.len(), windows::SOCKET_PATH_MOST);
-        assert!(windows::socket_path_fits("s", &fits).is_ok());
+        let fits = format!(r"C:\{}", "a".repeat(net::SOCKET_PATH_MOST - 3));
+        assert_eq!(fits.len(), net::SOCKET_PATH_MOST);
+        assert!(net::socket_path_fits("s", &fits).is_ok());
         let over = format!("{fits}a");
-        assert!(windows::socket_path_fits("s", &over).unwrap_err().contains("over the 107"));
-        assert!(windows::socket_path_fits("s", r"relative\exec.sock").unwrap_err().contains("not a full path"));
+        assert!(net::socket_path_fits("s", &over).unwrap_err().contains("over the 107"));
+        assert!(net::socket_path_fits("s", r"relative\exec.sock").unwrap_err().contains("not a full path"));
     }
 
     #[cfg(windows)]
@@ -1269,9 +1273,7 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn the_network_process_is_started_on_a_stream_with_only_what_winsock_needs() {
-        let args = windows::net_args(r"C:\vm\net.sock", "02:00:00:00:00:01", true, false, r"C:\vm\net.log");
-        assert_eq!(args, ["--unix-stream", r"C:\vm\net.sock", "--mac", "02:00:00:00:00:01", "--lan=true", "--tailnet=false", "--log", r"C:\vm\net.log"]);
+    fn the_network_process_keeps_only_what_winsock_needs() {
         assert_eq!(windows::NET_ENV, ["SystemRoot", "WINDIR"]);
     }
 }

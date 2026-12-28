@@ -66,6 +66,7 @@ mod windows {
     use std::time::{Duration, Instant};
 
     use futures::FutureExt;
+    use pill_node::vm::sockets::Sockets;
     use pill_node::vm::{exec, image, paths};
     use pill_proto::sandbox_jobs::sh_quote;
     use pill_proto::vm::{Isolation, VmSettings, exec::Request};
@@ -130,6 +131,8 @@ EOF
     struct World {
         hub: Hub,
         node: NodeProcess,
+        /// The node's `%LOCALAPPDATA%`.
+        local: PathBuf,
         ran: PathBuf,
         /// The machine's `claude`.
         claude: String,
@@ -148,6 +151,11 @@ EOF
 
         fn folder(&self, thread: &ThreadId) -> PathBuf {
             self.node.data.join("threads").join(thread.as_str())
+        }
+
+        /// Where the node has its VMs' sockets.
+        fn sockets(&self) -> Sockets {
+            Sockets::beside(&self.node.data, Some(&self.local))
         }
 
         /// The one VM there is, by its folder.
@@ -236,7 +244,7 @@ EOF
         fn in_vm(&self, vm: &str, script: &str) -> String {
             let request = Request { vm: vm.into(), argv: vec!["/bin/bash".into(), "-c".into(), script.into()], cwd: String::new(), env: Default::default() };
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let exit = exec::run(&self.node.data.join("vm").join("exec.sock"), &request, std::io::empty(), &mut out, &mut err).unwrap();
+            let exit = exec::run(&self.sockets().exec(), &request, std::io::empty(), &mut out, &mut err).unwrap();
             assert_eq!(exit.shell_code(), 0, "{}", String::from_utf8_lossy(&err));
             String::from_utf8_lossy(&out).into_owned()
         }
@@ -348,7 +356,7 @@ EOF
         let node = NodeProcess::start(root, &hub.address(), free_port(), &[AS_SHIPPED, ("PILL_VM_AUTO_FETCH", "1"), ("USERPROFILE", &home), ("APPDATA", &home), ("LOCALAPPDATA", &home), ("PATH", &system)]);
         hub.hellos(1, SOON).await;
         let tables = vec![table(include_str!("../../../harnesses/claude-code.json")), table(include_str!("../../../harnesses/codex.json"))];
-        let mut w = World { hub, node, ran: root.join("ran.log"), claude: String::new(), tables, address: model.address.clone(), asked: 0.into() };
+        let mut w = World { hub, node, local: PathBuf::from(&home), ran: root.join("ran.log"), claude: String::new(), tables, address: model.address.clone(), asked: 0.into() };
         assert!(!w.launchers().exists());
         let asked = Instant::now();
         w.set_vms(true).await;
@@ -435,7 +443,7 @@ EOF
                 let refused = w.run(&thread, true).await;
                 assert!(refused.is_err(), "{refused:?}");
                 // (The socket of the node that was ended may still lie there.)
-                assert!(pill_node::vm::af_unix::connect(&w.node.data.join("vm").join("exec.sock")).await.is_err(), "it listens while they are off");
+                assert!(pill_node::vm::af_unix::connect(&w.sockets().exec()).await.is_err(), "it listens while they are off");
                 let since = Instant::now();
                 w.set_vms(true).await;
                 println!("turned on again in {:.1} s", since.elapsed().as_secs_f64());
@@ -480,7 +488,7 @@ EOF
         ];
         let only = std::env::var("PILL_TEST_HARNESSES").unwrap_or_default();
         let tried: Vec<_> = all.into_iter().filter(|(name, ..)| only.is_empty() || only.split(',').any(|one| one == *name)).collect();
-        let mut w = World { hub, node, ran: root.join("ran.log"), claude: String::new(), tables: tried.iter().map(|(_, table, ..)| table.clone()).collect(), address: model.address.clone(), asked: 0.into() };
+        let mut w = World { hub, node, local: PathBuf::from(&home), ran: root.join("ran.log"), claude: String::new(), tables: tried.iter().map(|(_, table, ..)| table.clone()).collect(), address: model.address.clone(), asked: 0.into() };
         let since = Instant::now();
         w.set_vms(true).await;
         let there = |name: &str| w.launchers().join(format!("{name}.exe")).is_file();
@@ -668,7 +676,7 @@ cat > /dev/null
         async fn codex_by_its_launcher(&self, thread: &ThreadId, model: &Model, root: &Path) {
             let vm = self.vm().expect("the thread's VM");
             let at = image::instances_dir(&self.node.data).join(&vm);
-            let proxy = at.join("egress").join("proxy.sock");
+            let proxy = self.sockets().egress(&vm);
             // One run at a time has the VM's proxy: Claude Code, still up between
             // its turns, is ended first.
             self.in_vm(&vm, "pkill claude; true");
@@ -692,7 +700,7 @@ cat > /dev/null
                     .args(args)
                     .current_dir(self.folder(thread))
                     .env("PILL_VM", &vm)
-                    .env("PILL_VM_SOCKET", self.node.data.join("vm").join("exec.sock"))
+                    .env("PILL_VM_SOCKET", self.sockets().exec())
                     .env("PILL_VM_EGRESS", &proxy)
                     .env("PILL_VM_MODE_FILE", &mode)
                     .env("PILL_VM_HARNESS_PATH", layers.join(":"))
@@ -800,7 +808,8 @@ cat > /dev/null
             let node = NodeProcess::start(root, &hub.address(), free_port(), &ON_THE_MACHINE.map(|var| (var, claude.as_str())));
             hub.hellos(1, SOON).await;
             let tables = vec![table(include_str!("../../../harnesses/claude-code.json"))];
-            let w = World { hub, node, ran: real.join("ran.log"), claude, tables, address: "http://127.0.0.1:9".into(), asked: 0.into() };
+            let local = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap());
+            let w = World { hub, node, local, ran: real.join("ran.log"), claude, tables, address: "http://127.0.0.1:9".into(), asked: 0.into() };
             w.set_vms(true).await;
             w
         }

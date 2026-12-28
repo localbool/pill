@@ -2809,7 +2809,7 @@ mod imp {
             let _gone = Litter(vec![], dir.clone());
             let socket = dir.join("net.sock");
             let named = |path: &Path| super::super::plain(path).to_str().unwrap().to_owned();
-            let args = crate::windows::net_args(&named(&socket), "02:00:00:00:00:01", false, false, &named(&dir.join("net.log")));
+            let args = crate::net::net_args(&named(&socket), None, "02:00:00:00:00:01", false, false, &named(&dir.join("net.log")));
             let mut command = std::process::Command::new(program);
             command.args(args).env_clear().stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null());
             for name in crate::windows::NET_ENV {

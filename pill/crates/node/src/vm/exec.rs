@@ -1,4 +1,5 @@
-//! The exec socket (`<node data>/vm/exec.sock`) and `pill-node vm-exec`.
+//! The exec socket (`<node data>/vm/exec.sock`, or where `super::sockets` has
+//! it) and `pill-node vm-exec`.
 //!
 //! An isolated thread's harness runs its commands through the VM's shim,
 //! which runs `pill-node vm-exec`. That sends the request to the node's
@@ -56,6 +57,8 @@ pub fn serve(manager: Arc<VmManager>) -> anyhow::Result<()> {
         super::af_unix::private_dir(&dir.canonicalize()?)?;
         keep_instances_private(&super::image::instances_dir(manager.data()));
     }
+    // (A short folder is looked at from the top down.)
+    manager.sockets.make()?;
     #[cfg(not(unix))]
     super::af_unix::private_dir(dir)?;
     // One a killed run left. What cannot be removed, the bind refuses.
@@ -549,7 +552,7 @@ pub fn run(socket: &Path, request: &Request, mut stdin: impl Read + Send + 'stat
 #[derive(Debug, Default)]
 pub struct HarnessArgs {
     pub harness: bool,
-    /// Where the egress proxy listens (`<instance>/egress/proxy.sock`).
+    /// Where the egress proxy listens (`super::sockets::Sockets::egress`).
     pub egress: Option<std::path::PathBuf>,
     /// Where the isolation the harness got is written.
     pub mode_file: Option<std::path::PathBuf>,

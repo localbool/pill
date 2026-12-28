@@ -806,6 +806,7 @@ exec sleep 3600
         let spec = BootSpec {
             id: "vm-fake".into(),
             instance: instance.clone(),
+            guest_socket: instance.join("guest.sock"),
             kernel: dir.join("vmlinux"),
             kernel_format: None,
             initrd: None,

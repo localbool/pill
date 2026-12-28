@@ -103,7 +103,7 @@ impl MicroVmDriver for DarwinDriver {
 
     async fn boot(&self, spec: &BootSpec) -> anyhow::Result<Box<dyn Running>> {
         let program = self.helper.path().ok_or_else(|| anyhow::anyhow!("{HELPER} is not installed next to pill-node"))?;
-        let socket = spec.instance.join("guest.sock");
+        let socket = spec.guest_socket.clone();
         socket_fits(&socket)?;
         let params = vz_params(spec, &socket, INTEL_MAC, self.can_save()).map_err(anyhow::Error::msg)?;
         // Its helper changes nothing on the machine: there is nothing to sweep.
@@ -144,6 +144,12 @@ pub fn boot_params(spec: &BootSpec, socket: &std::path::Path) -> Value {
     }
     if let Some(net) = &spec.network {
         params["network"] = json!({ "program": net.program, "mac": net.mac, "lan": net.lan, "tailnet": net.tailnet, "log": net.log });
+        // Said only where they are not beside the log.
+        for (name, socket) in [("socket", &net.socket), ("egress_socket", &net.egress_socket)] {
+            if let Some(socket) = socket {
+                params["network"][name] = json!(socket);
+            }
+        }
     }
     params
 }
@@ -163,6 +169,7 @@ mod tests {
         BootSpec {
             id: "vm-1".into(),
             instance: at.join("instance"),
+            guest_socket: at.join("guest.sock"),
             kernel,
             kernel_format: Some("elf".into()),
             initrd: None,
