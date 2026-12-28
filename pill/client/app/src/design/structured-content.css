@@ -198,8 +198,8 @@
   overflow-wrap: normal;
   scrollbar-width: thin;
 }
-/* Wrap and Copy: icon buttons the size of a tap (32, 44 under a finger), inside the header's padding, so the block's
-   rounded edge never cuts a focus ring and the two never meet. */
+/* Wrap and Copy: icon buttons the size of a tap (32, 44 under a finger), inside the header's padding, so the two never
+   meet the block's rounded edge. */
 .pz-w[data-markdown="root"] [data-markdown="code-header"] > .u-code-ctl {
   display: inline-flex;
   align-items: center;
@@ -228,9 +228,14 @@
   background-color: var(--step, var(--control));
   color: var(--text);
 }
+/* The keyboard on either: tinted as under the pointer (no rings in the app, no-focus-outline.css). */
 .pz-w[data-markdown="root"] [data-markdown="code-header"] :is(button.u-wrap, button.u-copy):focus-visible {
-  outline: 2px solid var(--text);
-  outline-offset: -2px;
+  background-color: var(--step, var(--control));
+  color: var(--text);
+}
+/* The keyboard on Wrap while it is on: a step past the fill it already stands on, or nothing would say so. */
+.pz-w[data-markdown="root"] [data-markdown="code-header"] button.u-wrap[aria-pressed="true"]:focus-visible {
+  background-color: color-mix(in srgb, var(--text) 8%, var(--step, var(--control)));
 }
 .phn .pz-w[data-markdown="root"] [data-markdown="code-header"] {
   min-height: 44px;

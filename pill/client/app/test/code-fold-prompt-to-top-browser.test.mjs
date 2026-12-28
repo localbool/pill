@@ -6,7 +6,8 @@
 //   - code right after a line of words, on a desktop: its later lines are in sight, so it stays open;
 //   - the same after nine short paragraphs: only its first lines are in sight, so it is cut;
 //   - a thread's first message, on a tall window: open;
-//   - a phone, under a finger: cut;
+//   - a phone, under a finger: its lines are in sight down into the fade a cut would draw over them (`CUT_FADE`), short of
+//     the cut itself: open; after nine short paragraphs: cut;
 //   - Jump to latest pressed as the reply streams: followed again, so it is cut, the thread at its end.
 //
 // In every one but the last, the message sent stays within 2px of where it landed in every frame drawn, the reply's end
@@ -15,8 +16,9 @@
 //   CHROME=/path/to/chrome node --test test/code-fold-prompt-to-top-browser.test.mjs
 //
 // With PLAYWRIGHT_DIR (as test/code-fold-end-browser.test.mjs) the first two are run in WebKit too.
-// CODE_FOLD_SHOTS=<dir>: 48 and 200 lines right after a line of words, at 1440x900 in Ink and Paper, drawn as the reply
-// has ended and again after Jump to latest, with what was drawn in shots.json.
+// CODE_FOLD_SHOTS=<dir>: 48 and 200 lines right after a line of words, at 1440x900 in Ink and Paper, and 48 at 390x844
+// under a finger, drawn as the reply has ended and again after Jump to latest, with what was drawn in shots.json.
+// CODE_FOLD_DIST=<built app>: another build's app drawn there instead, held to nothing.
 
 import { after, before, describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -29,6 +31,7 @@ const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const PW_DIR = process.env.PLAYWRIGHT_DIR;
 const SHOTS = process.env.CODE_FOLD_SHOTS ? resolve(process.env.CODE_FOLD_SHOTS) : "";
+const DIST = (SHOTS && process.env.CODE_FOLD_DIST) || "";
 
 const DESKTOP = { width: 1440, height: 900 };
 const TALL = { width: 1440, height: 1200 };
@@ -71,7 +74,7 @@ let member;
 // The app outlives `before`: its launch takes a signal of the file's own, aborted by `after` (open-app-signal.test.mjs).
 const stop = new AbortController();
 before(async () => {
-  app = await openApp({ ...DESKTOP, hover: true, room: 40, signal: stop.signal });
+  app = await openApp({ ...DESKTOP, hover: true, room: 40, signal: stop.signal, ...(DIST ? { dist: resolve(DIST) } : {}) });
   await app.until(`!!__pill.the().status?.member`, 30_000);
   member = { kind: "member", member: await app.run(`__pill.the().status.member`) };
 });
@@ -91,7 +94,7 @@ async function open(page, size, mode, title, earlier) {
   await page.size(size, mode);
   await page.run(`(__pill.go({ project: null, screen: { kind: "thread", id: ${J(id)} } }), true)`);
   await page.until(`!!${MSGS} && location.hash.includes(${J(id)}) && !!document.querySelector('.th #msg')?.__api && !(${RUNS(id)})`, 30_000);
-  if (earlier) await page.until(`(() => { const s = ${MSGS}; return s.textContent.includes('Host 40 ') && s.scrollHeight > s.clientHeight * 2 && s.scrollHeight - s.scrollTop - s.clientHeight <= 2; })()`, 30_000);
+  if (earlier) await page.until(`(() => { const s = ${MSGS}; return !!s && s.textContent.includes('Host 40 ') && s.scrollHeight > s.clientHeight * 2 && s.scrollHeight - s.scrollTop - s.clientHeight <= 2; })()`, 30_000);
   // Opened: past the time a thread is held at its end whatever the reader does (`OPEN_MS`).
   await sleep(1_500);
   return id;
@@ -200,9 +203,19 @@ describe("in Chrome", () => {
     assert.ok(left.gap <= 2 && !left.jump && !left.anchor, `at its end: ${J(left)}`);
   });
 
-  test("390x844 under a finger, 48 lines: cut as the reply ends, the message still", async () => {
+  test("390x844 under a finger, 48 lines, in sight down into a cut's fade: open as the reply ends, the message still", async () => {
     const id = await open(page, PHONE, "ink", titled(), true);
     const { left, frames } = await (await send(page, id, 48, false)).ended();
+    still(frames);
+    isOpen(left);
+    // The band itself: short of the cut (448px, board9a.css), within its fade's 56.
+    const seen = left.view - left.preTop;
+    assert.ok(seen > 448 - 56 && seen <= 448, `the lines in sight end in the fade: ${seen}px of ${J(left)}`);
+  });
+
+  test("390x844 under a finger, 48 lines after nine short paragraphs: cut as the reply ends, the message still", async () => {
+    const id = await open(page, PHONE, "ink", titled(), true);
+    const { left, frames } = await (await send(page, id, 48, true)).ended();
     still(frames);
     isCut(left, 48);
   });
@@ -211,22 +224,22 @@ describe("in Chrome", () => {
     mkdirSync(SHOTS, { recursive: true });
     const shots = [];
     for (const [mode, theme] of [["ink", "dark"], ["paper", "light"]]) {
-      for (const lines of [48, 200]) {
-        const id = await open(page, DESKTOP, mode, "Roll out the release", true);
+      for (const [what, size, lines] of [["desktop", DESKTOP, 48], ["desktop", DESKTOP, 200], ["phone", PHONE, 48]]) {
+        const id = await open(page, size, mode, "Roll out the release", true);
         const { left, frames } = await (await send(page, id, lines, false)).ended();
-        const shot = async (what, state) => {
-          const file = `composer-send-${lines}-lines-desktop-1440x900-${theme}-${what}.png`;
+        const shot = async (when, state) => {
+          const file = `composer-send-${lines}-lines-${what}-${size.width}x${size.height}-${theme}-${when}.png`;
           await app.shot(join(SHOTS, file));
           shots.push({ file, ...state });
         };
         await shot("1-reply-ended", left);
-        still(frames);
-        isOpen(left);
+        if (!DIST) still(frames), isOpen(left);
+        else if (!left.jump) continue;
         await page.press(JUMP);
         const end = await page.until(`(() => { const s = ${STATE}; return s.gap <= 2 && !s.jump && s; })()`, 10_000);
         await sleep(600);
         await shot("2-after-jump-to-latest", end);
-        isOpen(end);
+        if (!DIST) isOpen(end);
       }
     }
     writeFileSync(join(SHOTS, "shots.json"), J(shots, null, 2));

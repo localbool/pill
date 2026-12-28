@@ -100,6 +100,11 @@ class El {
   click() {
     for (const f of this.listeners.click ?? []) f();
   }
+  /** What it was told to say, and whether that reaches what it stands in. */
+  dispatchEvent(e) {
+    (this.said ??= []).push([e.type, e.bubbles]);
+    return true;
+  }
   get className() {
     return this.getAttribute("class") ?? "";
   }
@@ -364,6 +369,7 @@ test("however many blocks, the page is laid out once to measure them, once more 
     // All in, the first being read past its cut: kept open, the rest folded as before.
     assert.equal(layouts(() => words.foldCode(root, whole, false, new Map([[0, 60 * LINE]]))), 2, `${many} blocks, all in`);
     assert.deepEqual(all.map((b) => state(b).says), ["Show less", ...first.slice(1).map((s) => s.says)]);
+    assert.ok(all.every((b) => !b.style.minHeight), "every one let go of, the one kept open too");
   }
 });
 
@@ -404,6 +410,49 @@ test("all in, a block whose lines past the cut are being read stays whole, with 
   assert.equal(state(below).says, "Show less");
   more(below).click();
   assert.deepEqual(state(below), { cut: true, whole: false, says: "Show all 90 lines", expanded: "false" });
+});
+
+test("all in, a block read down into the fade of its cut stays whole; read only above the fade, it is cut", () => {
+  // Cut at 480px, its last 56 fading out (thread-reading.css): whole down to 424.
+  const css = readFileSync(new URL("../src/design/thread-reading.css", import.meta.url), "utf8");
+  assert.match(css, /\[data-cut\]>pre\{[^}]*mask-image:linear-gradient\(to bottom,#000 calc\(100% - 56px\),transparent\)/, "the fade foldCode counts (CUT_FADE)");
+  for (const [seen, says] of [[424, "Show all 90 lines"], [425, "Show less"], [480, "Show less"], [481, "Show less"]]) {
+    const root = new El("div");
+    const b = block(90, 24);
+    root.append(b);
+    words.foldCode(root, new Set(), false, new Map([[0, seen]]));
+    assert.equal(state(b).says, says, `${seen}px of it on screen`);
+  }
+});
+
+test("Show less tells the thread the block stands in that it was cut (thread/follow.ts hears it by the same name); Show all does not", () => {
+  const root = new El("div");
+  const b = block(90, 24);
+  root.append(b);
+  words.foldCode(root, new Set());
+  more(b).click();
+  assert.equal(b.said, undefined, "opened: nothing said");
+  more(b).click();
+  assert.equal(state(b).cut, true);
+  assert.deepEqual(b.said, [["pill:folded", true]]);
+  const follow = readFileSync(new URL("../src/thread/follow.ts", import.meta.url), "utf8");
+  assert.match(follow, /el\.addEventListener\("pill:folded", folded\)/);
+  assert.match(follow, /el\.removeEventListener\("pill:folded", folded\)/);
+});
+
+test("Show less on a block that no longer reaches past the cut (Wrap turned off since it was opened): left whole, nothing to press, nothing said", () => {
+  const root = new El("div");
+  const b = block(28, 24);
+  b.rows = 60;
+  root.append(b);
+  words.foldCode(root, new Set());
+  const button = more(b);
+  button.click();
+  assert.equal(state(b).says, "Show less");
+  b.rows = 28;
+  button.click();
+  assert.deepEqual(state(b), { cut: false, whole: true, says: null, expanded: null });
+  assert.equal(b.said, undefined, "no block was cut: the thread is not moved for it");
 });
 
 test("a block in a hidden pane keeps its fold; it is read once it is shown", () => {

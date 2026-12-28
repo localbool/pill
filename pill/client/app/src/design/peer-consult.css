@@ -34,12 +34,17 @@
 .peer :is(.xq,.xa-b)>:is(.cbk,.viz){background:var(--step)}
 .peer :is(.xq,.xa-b)>:first-child{margin-top:0}
 .peer :is(.xq,.xa-b)>:last-child{margin-bottom:0}
-/* what is in such a block steps back to the card's own ground (Wrap, Copy and Run, a cell's code, a table's events), so
-   it still reads against the block's step: the panel on a painted card, the page's ground on a late answer. Never a
-   command's output (.jo), which paints the ground itself and keeps the step its Stop stands on. A fenced block in the
-   words is the same: its Wrap and Copy on the card's own ground. */
-.peer :is(.xq,.xa-b)>:is(.cbk,.viz)>:not(.jo),.peer .pz-w[data-markdown] [data-markdown=code-block]>*{--step:var(--panel)}
-.peer.lt :is(.xq,.xa-b)>:is(.cbk,.viz)>:not(.jo),.peer.lt .pz-w[data-markdown] [data-markdown=code-block]>*{--step:var(--ground)}
+/* a code block's controls (a shell block's Wrap, Copy and Run; a fenced one's Wrap, Copy and Show all) step on from the
+   block, as in a reply and as a chip here does: lighter in Dark, darker in Light. Never back to the card's own tone, a
+   hole in the block, where Wrap on under the keyboard (a step past its fill) would come out the block's own tone. A late
+   answer's block is a reply's, the panel on the page, and so is its step. Never a command's output (.jo), which paints
+   the ground itself and keeps the step its Stop stands on. */
+.peer :is(.xq,.xa-b)>.cbk>:not(.jo),.peer .pz-w[data-markdown] [data-markdown=code-block]>*{--step:color-mix(in srgb,var(--text) 8%,var(--control))}
+.peer.lt :is(.xq,.xa-b)>.cbk>:not(.jo),.peer.lt .pz-w[data-markdown] [data-markdown=code-block]>*{--step:var(--control)}
+/* what a chart or a table fills at rest (a cell's code, its events) stands on the card's own ground: the panel on a
+   painted card, the page's on a late answer */
+.peer :is(.xq,.xa-b)>.viz>:not(.jo){--step:var(--panel)}
+.peer.lt :is(.xq,.xa-b)>.viz>:not(.jo){--step:var(--ground)}
 /* a chip on the card's step, as its code is (the panel's on a question, the ground's on a late answer), so it reads as a
    chip in Dark and Light; in the question at the words' full strength, not the question's quieter grey */
 .peer .pz-w .ech{background:var(--step)}
@@ -113,16 +118,17 @@
 .cns-a>p{margin:0;text-wrap:pretty;white-space:pre-line}
 /* clip, not a scroller, as a question between sessions: hidden first for an older Safari */
 .cns-a[data-clamp]{max-height:120px;overflow:hidden;overflow:clip}
-/* the reply renderer's blocks in an answer, as a question between sessions has them: on the step, flush, their own parts
-   on the panel */
+/* the reply renderer's blocks in an answer, as a question between sessions has them: on the step, flush; a shell block's
+   controls a step on from it, what a chart or a table fills on the panel */
 .cns-a>:is(.cbk,.viz){background:var(--step)}
 .cns-a>:first-child{margin-top:0}
 .cns-a>:last-child{margin-bottom:0}
-.cns-a>:is(.cbk,.viz)>:not(.jo){--step:var(--panel)}
-/* a fenced block in a second opinion's words: on the step, as a question between sessions has it, its Wrap and Copy on
-   the panel */
+.cns-a>.cbk>:not(.jo){--step:color-mix(in srgb,var(--text) 8%,var(--control))}
+.cns-a>.viz>:not(.jo){--step:var(--panel)}
+/* a fenced block in a second opinion's words: on the step, as a question between sessions has it, its Wrap, Copy and
+   Show all a step on from it */
 .cns .pz-w [data-markdown=code-block]{background:var(--step)}
-.cns .pz-w[data-markdown] [data-markdown=code-block]>*{--step:var(--panel)}
+.cns .pz-w[data-markdown] [data-markdown=code-block]>*{--step:color-mix(in srgb,var(--text) 8%,var(--control))}
 /* a table's code and events fill with --control, the step these cards paint their blocks with: the panel, so they show */
 :is(.peer:not(.lt) :is(.xq,.xa-b),.cns-a)>.viz :is(.vtbl td code,.vev){background:var(--panel)}
 /* faded only where it is cut: a short answer is shown whole and plain */

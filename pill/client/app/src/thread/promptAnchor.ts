@@ -208,11 +208,15 @@ export function measure(s: PromptAnchor, m: AnchorMeasure): AnchorStep {
     // turn's live row gone as it ends): the room, sized for the shorter screen, let the end clamp the scroll. Reached
     // to the taller screen's foot and the scroll put back, before the frame is drawn: nothing moves. Never a scroll up
     // of the reader's or a move of the list's own, however small, which leave the end further down.
+    // The same with the screen as tall as it was, the turns' end alone shrunk (a reply parked just past the fold, its live
+    // row gone): only where the scroll cannot stand any more where it stood, which no scroll of the reader's makes so.
     if (!m.hand && m.prevTop != null && m.prevView != null) {
       const grew = view - m.prevView;
       const fell = m.prevTop - m.scrollTop;
-      const clamped = m.scrollTop + view >= Math.max(m.height, s.reach) - 2 * SLOP;
-      if (grew > SLOP && fell > SLOP && clamped) {
+      const end = Math.max(m.height, s.reach);
+      const clamped = m.scrollTop + view >= end - 2 * SLOP;
+      const shrank = Math.abs(grew) <= SLOP && m.prevTop + view > end + SLOP;
+      if ((grew > SLOP || shrank) && fell > SLOP && clamped) {
         const reach = Math.max(s.reach, Math.ceil(m.prevTop + view));
         return { next: reach === s.reach ? s : { ...s, reach }, scrollTo: m.prevTop, parked: false };
       }

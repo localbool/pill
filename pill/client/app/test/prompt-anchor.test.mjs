@@ -299,6 +299,31 @@ test("parked as the turn ends, the screen grown under it (the Desk's running row
   assert.equal(away.scrollTo, null);
 });
 
+test("parked as the turn ends, its live row gone with the screen as tall as before: the clamp put back; a scroll of the reader's or the list's never is", () => {
+  // Parked at 2700 on a 700 screen, the reply ending 2px past the fold; the live row goes and the turns end 7px higher:
+  // the end clamps the scroll to 3395 - 700 = 2695, the screen no taller.
+  const parked = look(live(send(IDLE, "pnd1"), true), { turns: 3402, scrollTop: 2700, promptTop: 2018 }).next;
+  assert.equal(parked.phase, "parked");
+  const done = live(parked, false);
+  const at = (more) => measure(done, { view: VIEW, scrollTop: 2695, height: 3395, promptTop: null, topPad: PAD, prevTop: 2700, prevView: VIEW, ...more });
+  const r = at({});
+  assert.equal(r.scrollTo, 2700, "put back where it was parked");
+  assert.equal(r.next.reach, 3400, "the room holds the screen there");
+  assert.equal(r.parked, false);
+  // Looked at again, there: nothing more to do.
+  const again = measure(r.next, { view: VIEW, scrollTop: 2700, height: 3395, promptTop: null, topPad: PAD, prevTop: 2700, prevView: VIEW });
+  assert.deepEqual([again.scrollTo, again.next.reach], [null, 3400]);
+  // Under the reader's hand: theirs.
+  assert.equal(at({ hand: true }).scrollTo, null);
+  // Gone up past what the end took: the reader's scroll, or the list's own.
+  assert.equal(at({ scrollTop: 2680 }).scrollTo, null);
+  // The end where it was, a scroll up of a few pixels from it: the scroll could still stand where it stood.
+  assert.equal(at({ height: 3400 }).scrollTo, null);
+  // The room still drawn under the screen's foot, a scroll up of 2px from it: never taken for a clamp.
+  const ebb = release(look(send(IDLE, "pnd1"), { turns: 2120, scrollTop: 1420, promptTop: 2018 }).next, "ebb");
+  assert.equal(measure(ebb, { view: VIEW, scrollTop: 1998, height: 2120, promptTop: null, topPad: PAD, prevTop: 2000, prevView: VIEW }).scrollTo, null);
+});
+
 test("the turn's end growing the screen while the end is far below: a small move up is not the end clamping, never put back", () => {
   // Parked at 2700 on a 656 screen, the reply ending 2000px further down; the screen grows 44px as the turn ends.
   const done = live(look(live(send(IDLE, "pnd1"), true), { turns: 5400, scrollTop: 2700, promptTop: 2018, view: 656 }).next, false);
