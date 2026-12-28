@@ -1785,7 +1785,8 @@ pub(crate) fn placing_blocker_named(ctx: &Ctx, item: &Item) -> R<Option<String>>
 /// ([`Sight::sees_thread_row`]), as its reads of an item's row name one.
 /// The member and the hub are told every one; a thread or a routine, none
 /// across a sealed wall, held by the assistant from it, or gone. The one
-/// exception: a helper is told its parent's id, seen or not
+/// exception: a helper claiming or renewing as itself, by name or with
+/// `thread` left out, is told its parent's id, seen or not
 /// ([`covered_by_parent`], [`renew`]), as it renews the claim by naming it.
 fn caller_sees_thread(ctx: &Ctx, thread: &ThreadId) -> R<bool> {
     let sight = Sight::of(ctx, &ctx.actor)?;
@@ -2113,11 +2114,11 @@ pub(crate) fn renew(ctx: &mut Ctx, a: &ItemClaim) -> R<Output> {
         return conflict(unclaimed_for(&item, &renewed));
     };
     if claim.thread != renewed {
-        // A helper that left `thread` out renews its own claim, which it
-        // has not: it names its parent, the claim's holder. Told its id
-        // whether it sees it or not, as [`covered_by_parent`] tells it: it
-        // cannot name it otherwise.
-        if a.thread.is_none() && helps(ctx, &renewed, &claim.thread)? {
+        // A helper that left `thread` out, or named itself, renews its own
+        // claim, which it has not: it names its parent, the claim's holder.
+        // Told its id whether it sees it or not, as [`covered_by_parent`]
+        // tells it: it cannot name it otherwise.
+        if ctx.actor.thread() == Some(&renewed) && helps(ctx, &renewed, &claim.thread)? {
             return conflict(format!("{} holds the claim; a helper renews it by naming it in `thread`", claim.thread));
         }
         return conflict(format!("{} holds the claim", claim_holder_named(ctx, claim)?));

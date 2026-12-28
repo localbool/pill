@@ -585,8 +585,8 @@ fn an_item_the_owners_assistant_owes_is_held_from_threads_of_work() {
 
 /// `#80981` Minor 1: a helper that does not see the thread it helps (the
 /// owner's assistant, helped from a project) is still told its id when it
-/// renews the claim it works under without naming it, as its own claim of
-/// the item is told: naming it is the one way that renews it. A worker that
+/// renews the claim it works under without naming it, `thread` left out or
+/// naming itself (`#82858` Minor 2), as its own claim of the item is told: naming it is the one way that renews it. A worker that
 /// does not help the assistant is told only that a thread holds it.
 #[test]
 fn a_helper_renewing_its_unseen_parents_claim_is_told_which_thread_to_name() {
@@ -606,13 +606,15 @@ fn a_helper_renewing_its_unseen_parents_claim_is_told_which_thread_to_name() {
     let held = w.item(&item).claim.expect("claimed");
     assert_eq!(held.thread, assistant);
 
-    let refused = w.refused(World::agent(&helper), renews(None));
-    assert!(matches!(&refused, Rejected::Conflict { reason } if *reason == format!("{assistant} holds the claim; a helper renews it by naming it in `thread`")), "{refused:?}");
+    for as_itself in [None, Some(&helper)] {
+        let refused = w.refused(World::agent(&helper), renews(as_itself));
+        assert!(matches!(&refused, Rejected::Conflict { reason } if *reason == format!("{assistant} holds the claim; a helper renews it by naming it in `thread`")), "{as_itself:?}: {refused:?}");
+    }
     let refused = w.refused(World::agent(&helper), claims.clone());
     assert!(refused.to_string().contains(&format!("naming `thread: {assistant}`")), "its own claim tells it too: {refused}");
 
     // The premise: work in the project does not see the assistant's thread.
-    for command in [renews(None), claims] {
+    for command in [renews(None), renews(Some(&worker)), claims] {
         let refused = w.refused(World::agent(&worker), command);
         assert!(!format!("{refused} {refused:?}").contains(assistant.as_str()), "{refused:?}");
     }
