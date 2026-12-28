@@ -9,6 +9,7 @@
 //     stores ONE revision; that file, opened by the engine again, holds the marks, the value and two pages, and no
 //     longer holds the redacted words;
 //   - Compare of two revisions fills the stepper from the engine's diff;
+//   - a crash of the PDF engine, or of Office's, leaves its stack in the page's console;
 //   - with `PDF_SHOTS_DIR`, Layer 3 pictures: Desktop 1440x900 (mouse), iPad landscape 1376x1032, tablet portrait
 //     834x1194 and phone 390x844 (finger: coarse, no hover) x Dark and Light, of reading, editing, the signature pad
 //     and Pages.
@@ -56,10 +57,13 @@ async function openChrome(url, flags = []) {
   const waiting = new Map();
   const said = [];
   const requests = [];
+  const logged = [];
   ws.onmessage = (e) => {
     const m = JSON.parse(String(e.data));
     if (m.method === "Runtime.exceptionThrown") said.push(m.params.exceptionDetails?.exception?.description ?? m.params.exceptionDetails?.text ?? "exception");
     if (m.method === "Runtime.consoleAPICalled" && m.params.type === "error") said.push((m.params.args ?? []).map((a) => a.value ?? a.description ?? "").join(" "));
+    // A worker's console reaches the page's own log, never its `Runtime.consoleAPICalled`.
+    if (m.method === "Log.entryAdded") logged.push(m.params.entry.text);
     if (m.method === "Network.requestWillBeSent") requests.push(m.params.request.url);
     const w = waiting.get(m.id);
     if (!w) return;
@@ -76,6 +80,7 @@ async function openChrome(url, flags = []) {
   const { targetId } = await send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   await send("Runtime.enable", {}, sessionId);
+  await send("Log.enable", {}, sessionId);
   await send("Page.enable", {}, sessionId);
   await send("Network.enable", {}, sessionId);
   let viewport = { width: 1440, height: 900 };
@@ -125,7 +130,7 @@ async function openChrome(url, flags = []) {
     await new Promise((r) => setTimeout(r, 200));
     await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch(() => {});
   };
-  return { run, until, drag, click, key, type, shot, size, close, said, requests };
+  return { run, until, drag, click, key, type, shot, size, close, said, logged, requests };
 }
 
 const ENTRY = `import { render } from "@solidjs/web";
@@ -135,6 +140,8 @@ import ${J(resolve(SRC, "deliverables/deliverables.css"))};
 import ${J(resolve(SRC, "deliverables/adapters/adapters.css"))};
 import { DeliverableSurface } from ${J(resolve(SRC, "deliverables/DeliverableSurface.tsx"))};
 import { pdfAdapter } from ${J(resolve(SRC, "deliverables/adapters/PdfAdapter.tsx"))};
+import { PdfEngineClient } from ${J(resolve(SRC, "deliverables/pdf/pdfClient.ts"))};
+import { OfficeWasmClient } from ${J(resolve(SRC, "deliverables/office/wasmClient.ts"))};
 import { mayStart } from ${J(resolve(SRC, "shell/swipeBack.ts"))};
 import sprite from ${J(`${resolve(SRC, "design/sprite.svg")}?raw`)};
 
@@ -211,7 +218,7 @@ function mount(o: any) {
 // The app's icons, in the page as main.tsx puts them: the surface's tools and the PDF's own row are drawn, not blank.
 document.body.insertAdjacentHTML("afterbegin", sprite);
 
-(window as any).__t = { mount, mayStart };
+(window as any).__t = { mount, mayStart, PdfEngineClient, OfficeWasmClient };
 (window as any).__ready = true;
 `;
 
@@ -443,6 +450,28 @@ describe("PDF editor in Chrome", { skip: (!process.env.CHROME && "CHROME is not 
     await page.until(`(() => { const s = document.querySelector(".dlv-stepper"); return s && !/No differences/.test(s.textContent) && /Page/.test(s.textContent); })()`, 30_000);
     await page.run(`window.__m.dispose(); true`);
   });
+
+  for (const { engine, client, method } of [
+    { engine: "PDF", client: "PdfEngineClient", method: "inspect_pdf" },
+    { engine: "Office", client: "OfficeWasmClient", method: "inspect_document" },
+  ]) {
+    test(`a crash of the ${engine} engine leaves its numbered frames in the console, and the next call works`, async () => {
+      const { page } = h;
+      // A document said to be 3 GB: more than the engine can ask for, so it traps making room for it.
+      const said = await page.run(`(async () => {
+        const c = (window.__c = new window.__t.${client}());
+        return c.call(${J(method)}, [{ length: 3e9 }]).then(() => "answered", (e) => e.name + ": " + e.message);
+      })()`);
+      assert.match(said, /CrashedError: The \w+ engine stopped/);
+      const words = `The ${engine} engine stopped`;
+      for (const end = Date.now() + 5_000; !page.logged.some((t) => t.includes(words)) && Date.now() < end; ) await new Promise((r) => setTimeout(r, 50));
+      const logs = page.logged.filter((t) => t.includes(words));
+      assert.equal(logs.length, 1, J(page.logged));
+      assert.match(logs[0], /wasm-function\[\d+\]:0x[0-9a-f]+/);
+      assert.match(await page.run(`window.__c.engineVersion()`), /^\d+\.\d+/);
+      await page.run(`window.__c.destroy(); true`);
+    });
+  }
 
   test("a PDF opened beside a thread, and opened again, draws its words: its fit never swings on the scrollbar (#41781)", async () => {
     const { page } = h;
