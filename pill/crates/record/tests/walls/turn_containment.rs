@@ -3770,14 +3770,15 @@ fn one_left_in_the_vm_stays_as_its_parent_proves_never_to_have_been_in_one() {
 
 /// A helper of one in the VM that the hub says it placed in a cloud sandbox, or
 /// in another machine's VM, asked for what it did before from its parent's: that
-/// one is there yet, made or given its task, whichever is said first.
+/// one is there yet, made or given its task, whichever is said first; and though
+/// its parent waited on it by name, or left that VM, before.
 #[test]
 fn what_a_helper_placed_away_from_its_parents_vm_asked_for_before_is_in_that_vm() {
     for away in ["in a cloud sandbox", "in another machine's VM"] {
         for made in [true, false] {
-            for certain in [false, true] {
+            for parent in ["in the VM", "waiting on it by name", "out of the VM"] {
                 for first in ["what it asked for", "itself"] {
-                    let what = |when: &str| format!("placed {away}, made {made}, marked for certain {certain}, {first} said first: {when}");
+                    let what = |when: &str| format!("placed {away}, made {made}, its parent {parent}, {first} said first: {when}");
                     let mut lab = lab();
                     let (mac, studio) = (lab.mac.clone(), lab.studio());
                     let (top, line) = lab.bare_line(2);
@@ -3792,10 +3793,15 @@ fn what_a_helper_placed_away_from_its_parents_vm_asked_for_before_is_in_that_vm(
                         lab.asks_again(&line[0], &line[1]);
                         (line[0].clone(), line[1].clone())
                     };
-                    if certain {
-                        lab.waits_on(&top, &helps);
+                    match parent {
+                        "waiting on it by name" => lab.waits_on(&top, &helps),
+                        "out of the VM" => {
+                            lab.ends(&top);
+                            lab.moves_to(&top, &mac);
+                        }
+                        _ => {}
                     }
-                    assert_eq!(lab.row(&helps).turn_vm_marked, certain, "{}", what("the premise"));
+                    assert_eq!(lab.row(&helps).turn_vm_marked, parent != "in the VM", "{}", what("the premise: for certain or not"));
                     if first == "what it asked for" {
                         lab.on_mac(&under, false);
                         assert_eq!(lab.row(&under).turn_placed_in_vm, None, "{}", what("the premise: held by its line alone"));
@@ -3814,8 +3820,10 @@ fn what_a_helper_placed_away_from_its_parents_vm_asked_for_before_is_in_that_vm(
                     is_in_the_vm(&mut lab, &under, &what("what it asked for, the word late or again"));
 
                     // Everyone above out of any VM.
-                    lab.ends(&top);
-                    lab.moves_to(&top, &mac);
+                    if parent != "out of the VM" {
+                        lab.ends(&top);
+                        lab.moves_to(&top, &mac);
+                    }
                     lab.ends(&helps);
                     lab.runs_on_mac(&helps);
                     is_in_the_vm(&mut lab, &under, &what("what it asked for, everyone above out of it"));
@@ -3824,6 +3832,53 @@ fn what_a_helper_placed_away_from_its_parents_vm_asked_for_before_is_in_that_vm(
             }
         }
     }
+}
+
+/// Where the hub's word leaves one in the VM it was in, what it asked for there is
+/// held by it as before, not marked: over, that one is on the machine the hub
+/// placed it on. So as the word of a helper comes late, its parent in that VM yet,
+/// and as that of the one in the VM is said again.
+#[test]
+fn what_one_that_stays_in_the_vm_asked_for_is_held_by_it_alone() {
+    for again in [false, true] {
+        let what = |when: &str| format!("said again of the one in the VM {again}: {when}");
+        let mut lab = lab();
+        let (top, line) = lab.bare_line(2);
+        let (up, last) = if again { (&top, &line[0]) } else { (&line[0], &line[1]) };
+        lab.in_the_vm(&top);
+        if !again {
+            lab.asks_again(&top, up);
+        }
+        lab.asks_on_mac(up, last);
+        lab.on_mac(up, again);
+        assert_eq!(lab.row(last).turn_placed_in_vm, None, "{}", what("not marked"));
+        lab.held_on_mac(last, &what("held by its line"));
+        lab.ends(last);
+        lab.on_the_machine(last, &what("its own turn over"));
+    }
+}
+
+/// One whose own harness began its turn in its machine's VM, given a task from
+/// that VM as it runs, is marked as its parent leaves: only a turn the hub placed
+/// in one itself needs none.
+#[test]
+fn a_helper_whose_harness_began_it_in_a_vm_is_marked_as_its_parent_leaves() {
+    let mut lab = lab();
+    let mac = lab.mac.clone();
+    let (top, line) = lab.bare_line(1);
+    let helps = &line[0];
+    begins_on(&mut lab, helps, &mac, true);
+    lab.in_the_vm(&top);
+    lab.asks_again(&top, helps);
+    let row = lab.row(helps);
+    assert!(row.turn_in_vm && row.turn_node.is_none() && !row.turn_vm_marked, "the premise: in one by its harness's word: {row:?}");
+    lab.ends(&top);
+    lab.moves_to(&top, &mac);
+    assert!(lab.row(helps).turn_vm_marked, "for certain");
+    lab.on_mac(helps, false);
+    lab.marked_itself(helps, "the word come late");
+    lab.runs_in_vm_on(helps, &mac, "the word come late");
+    lab.let_go_by_its_next(helps, "its next turn");
 }
 
 /// The hub's word said again of one in a cloud sandbox marks nothing it asked for
