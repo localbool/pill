@@ -581,6 +581,18 @@ test("IM-2 gap: a page shown between the shell's setup and its listening is in u
   }
 });
 
+test("IM-2 gap: started over a page still hidden, nothing said meanwhile, the page shown is in use by its own word", () => {
+  for (const kind of ["ios", "android", "web"]) {
+    const s = shared(kind, { page: "hidden" });
+    assert.deepEqual(stands(s), [false, false, false], `${kind}: put away from the start`);
+    s.see("visible");
+    assert.deepEqual([s.now.focused, s.now.visible, s.inUse()], [true, true, true], kind);
+    const own = rt.surfaceOf(kind);
+    assert.deepEqual(s.said.focus, [[false, own], [true, own]], kind);
+    s.stop();
+  }
+});
+
 test("IM-2 gap: a phone's app put away meanwhile, its page still saying visible, is never told as in use until it is back", () => {
   for (const kind of ["ios", "android"]) {
     const s = shared(kind, { gap: (g) => g.fire.background() });
@@ -633,6 +645,42 @@ test("IM-2 gap: an iOS app back meanwhile over a page still hidden is in use at 
   assert.equal(l.now.focused, false, "locked again");
   assert.deepEqual(l.said.focus, [[false, "mobile"], [true, "mobile"], [false, "mobile"]]);
   l.stop();
+});
+
+test("focus: iOS started over a page still hidden, with no word of whether it is in front, is not in use until its page or the app says so", () => {
+  const says = {
+    page: (s) => ((s.doc.visibilityState = "visible"), s.docEvents.get("visibilitychange")()),
+    app: (s) => s.fire.resume({ fromBackground: true }),
+  };
+  for (const [what, back] of Object.entries(says)) {
+    const s = standIn("ios");
+    s.doc.visibilityState = "hidden";
+    assert.equal("isForeground" in s.deps, false, "the word is left out");
+    const r = rt.startBridgeRuntime(s.deps);
+    assert.equal(r.focused(), false, what);
+    r.refreshFocus();
+    assert.deepEqual(s.said.focus, [[false, "mobile"]], `${what}: its pushes keep coming`);
+    back(s);
+    assert.equal(r.focused(), true, `${what}: back`);
+    r.stop();
+  }
+});
+
+test("App lock: iOS started locked over a page shown is not in use, so a word of coming back from under something is a return, never a glance", async () => {
+  let locked = true;
+  const s = shared("ios", { isLocked: () => locked });
+  assert.deepEqual([s.now.visible, s.now.focused], [true, false], "in front, locked");
+  await settle();
+  const registered = s.said.register.length;
+  s.fire.resume({ fromBackground: false });
+  await settle();
+  assert.equal(s.said.register.length, registered + 1, "a return: the registration is looked at");
+  assert.equal(s.now.focused, false, "still locked");
+  locked = false;
+  s.r.refreshFocus();
+  assert.deepEqual(stands(s), [true, true, true], "opened");
+  assert.deepEqual(s.said.focus, [[false, "mobile"], [true, "mobile"]]);
+  s.stop();
 });
 
 test("IM-2 gap: an Android app back meanwhile over a page still hidden waits for its page (before 1.0.4 it never says it is put away)", async () => {
