@@ -466,6 +466,11 @@ cat >"$root/stubs/file" <<'STUB'
 #!/bin/sh
 echo "$1: ELF 64-bit LSB pie executable"
 STUB
+# Finds the libkrun beside pill-vm-krun, until there is a `no-run-path`.
+cat >"$root/stubs/ldd" <<STUB
+#!/bin/sh
+case "\$1" in */pill-vm-krun) [ -e "$root/no-run-path" ] || echo "	libkrun.so.1 => \${1%/*}/../lib/libkrun.so.1 (0x0)" ;; esac
+STUB
 chmod +x "$root/stubs/"*
 if command -v cpio >/dev/null 2>&1; then
   (cd "$root/repo" && PATH="$root/stubs:$PATH" "$bash_bin" "$here/check-linux-packages.sh" bundle) >"$tmp/linux.out" 2>&1
@@ -494,6 +499,11 @@ if command -v cpio >/dev/null 2>&1; then
   (cd "$root/repo" && PATH="$root/stubs:$PATH" "$bash_bin" "$here/check-linux-packages.sh" bundle) >"$tmp/linux-cua.out" 2>&1
   grep -q "^FAIL .deb puts cua-driver in /usr/bin" "$tmp/linux-cua.out" && ok "linux packages: a cua-driver in /usr/bin fails" || bad "linux packages: a cua-driver in /usr/bin passed"
   sed -i.bak '\#^/usr/bin/cua-driver$#d' "$root/files"; rm -f "$root/tree/usr/bin/cua-driver"
+  # So is a VM helper that finds no libkrun of the AppImage's by itself.
+  : >"$root/no-run-path"
+  (cd "$root/repo" && PATH="$root/stubs:$PATH" "$bash_bin" "$here/check-linux-packages.sh" bundle) >"$tmp/linux-krun.out" 2>&1
+  grep -q "^FAIL .AppImage's pill-vm-krun does not find its own libkrun" "$tmp/linux-krun.out" && ok "linux packages: a pill-vm-krun that finds no libkrun fails" || bad "linux packages: a pill-vm-krun that finds no libkrun passed"
+  rm "$root/no-run-path"
   # A bundle with no .rpm is refused, not passed.
   rm "$root/repo/bundle/rpm/"*.rpm
   exits "linux packages: a bundle with no .rpm" 1 env PATH="$root/stubs:$PATH" "$bash_bin" -c "cd '$root/repo' && '$bash_bin' '$here/check-linux-packages.sh' bundle"

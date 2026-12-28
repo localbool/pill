@@ -84,6 +84,17 @@ pub fn resolved_in(bin: &Path, path: &OsStr) -> PathBuf {
     std::env::split_paths(path).filter(|dir| dir.is_absolute()).map(|dir| dir.join(&name)).find(|at| runnable(at)).unwrap_or_else(|| Path::new(NOWHERE_ELSE).join(&name))
 }
 
+/// One of the system's own programs (`xdg-open`, `gdbus`, `notify-send`):
+/// [`resolved_in`] `path`, given its absolute entries alone, as some are
+/// scripts that start others by their bare names, and standing in `/`, where
+/// nobody else puts files. So nothing in the folder this process stands in is
+/// ever taken for one of them.
+pub fn system_program(name: &str, path: &OsStr) -> Command {
+    let mut command = Command::new(resolved_in(Path::new(name), path));
+    command.env("PATH", absolute_only(path)).current_dir("/");
+    command
+}
+
 /// Whether the system would start the file at `path`, or look on.
 fn runnable(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else { return false };
@@ -151,6 +162,41 @@ mod tests {
                 }
             }
         });
+    }
+
+    /// Neither the program, nor one it starts by its bare name, is taken from
+    /// the folder this process, or the program, stands in.
+    #[test]
+    fn a_system_program_is_never_one_planted_in_the_current_folder() {
+        let dir = std::env::temp_dir().join(format!("pill-system-program-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (host, planted, ran) = (dir.join("host"), dir.join("planted"), dir.join("ran"));
+        crate::testing::write_program(&host.join("opener"), "pill-helper 2>/dev/null; pwd -P; echo \"$PATH\"; printf '%s\\n' \"$@\"");
+        for name in ["opener", "pill-helper"] {
+            crate::testing::write_program(&planted.join(name), &format!(": >'{}'", ran.display()));
+        }
+        let h = host.display();
+        for path in [format!(":{h}:/usr/bin:/bin"), format!(".:{h}:/usr/bin:/bin:"), format!("../planted:{h}:/usr/bin:/bin:./")] {
+            let path = OsStr::new(&path);
+            // By its bare name, in the planted folder, with the list as it was: what this is for.
+            Command::new("opener").env("PATH", path).current_dir(&planted).output().unwrap();
+            assert!(ran.exists(), "{path:?}");
+            std::fs::remove_file(&ran).unwrap();
+            let mut command = system_program("opener", path);
+            assert_eq!(command.get_program(), host.join("opener"));
+            let out = command.args(["a b", "$(id)"]).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout), format!("/\n{h}:/usr/bin:/bin\na b\n$(id)\n"), "{path:?}");
+            // In the planted folder all the same: the list it is given is enough.
+            assert!(system_program("opener", path).current_dir(&planted).status().unwrap().success());
+            assert!(!ran.exists(), "{path:?}");
+        }
+        // In no absolute entry, it is still no bare name.
+        for path in ["", ":", ".", "planted"] {
+            let command = system_program("opener", OsStr::new(path));
+            assert_eq!(command.get_program(), "/usr/bin/opener", "{path:?}");
+            assert!(command.get_envs().any(|(name, value)| name == "PATH" && value == Some(OsStr::new(NO_PATH))), "{path:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

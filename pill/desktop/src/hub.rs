@@ -253,15 +253,26 @@ pub fn say(data: &Path, line: &str) {
     }
 }
 
-fn run_once(program: &Path, args: &[&str], env: &[(String, String)], data: &Path) -> Result<String, String> {
+/// `program` (the hub, or its watchdog) with `env` over this app's own
+/// variables, less what this app's AppImage put there: the hub and its node
+/// start the desktop's own programs, which may fail with the AppImage's
+/// libraries, and agents' shells. Pill's own need none of it: each finds what
+/// it ships with from where it lies itself (`pill-vm-krun` its libkrun by its
+/// rpath), and `env` names the rest by whole paths, in the mount as they are.
+fn own_program(program: &Path, env: &[(String, String)]) -> Command {
     let mut command = Command::new(program);
+    crate::update::drop_mount(&mut command, std::env::vars_os());
+    command.envs(env.iter().map(|(k, v)| (k, v))).env_remove(DEMO_SEATS);
+    command
+}
+
+fn run_once(program: &Path, args: &[&str], env: &[(String, String)], data: &Path) -> Result<String, String> {
+    let mut command = own_program(program, env);
     // No console window flashes up for `init` or `device`.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut command, crate::win_os::CREATE_NO_WINDOW);
     let out = command
         .args(args)
-        .envs(env.iter().map(|(k, v)| (k, v)))
-        .env_remove(DEMO_SEATS)
         .stdin(Stdio::null())
         .stderr(log_file(data)?)
         .output()
@@ -372,7 +383,7 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
         None => {
             let (program, args) = supervised(programs, std::process::id());
             let log = log_file(data)?;
-            let mut command = Command::new(&program);
+            let mut command = own_program(&program, &env);
             // A hidden console of its own, in a process group of its own:
             // the watchdog passes Ctrl+Break on to the hub in it, and is
             // sent one itself to stop ([`stop_child`]).
@@ -380,8 +391,6 @@ pub fn boot(data: &Path, programs: &Programs) -> Result<Running, String> {
             std::os::windows::process::CommandExt::creation_flags(&mut command, crate::win_os::CREATE_NO_WINDOW | crate::win_os::CREATE_NEW_PROCESS_GROUP);
             let child = command
                 .args(&args)
-                .envs(env.iter().map(|(k, v)| (k, v)))
-                .env_remove(DEMO_SEATS)
                 .stdin(Stdio::null())
                 .stdout(log.try_clone().map_err(|e| e.to_string())?)
                 .stderr(log)
@@ -1111,10 +1120,63 @@ mod tests {
         crate::test_programs::write_program(&program, "#!/bin/sh\necho \"seats=${PILL_HUB_DEMO_SEATS-unset} other=${OTHER-unset}\"\n");
         let given = [(DEMO_SEATS.to_owned(), "1".to_owned()), ("OTHER".to_owned(), "2".to_owned())];
         assert_eq!(run_once(&program, &[], &given, &dir).unwrap(), "seats=unset other=2\n");
-        // And where the hub itself is started.
+        // And where the hub itself is started: every program is, by `own_program`.
         let src = include_str!("hub.rs");
         let code = &src[..src.find("#[cfg(test)]\nmod tests").unwrap()];
-        assert_eq!(code.matches(".envs(").count(), code.matches(".env_remove(DEMO_SEATS)").count());
+        assert_eq!(["Command::new(", ".envs(", ".env_remove(DEMO_SEATS)"].map(|part| code.matches(part).count()), [1; 3]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// As `AppRun` starts this app, both ways it starts the hub: nothing of the
+    /// mount is left in what the hub, and so its node, looks for programs and
+    /// libraries in. Its own programs are still named where they lie, in there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_hub_is_started_with_nothing_of_the_appimage() {
+        const MOUNT: &str = "PILL_TEST_HUB_MOUNT";
+        if let Some(mount) = std::env::var_os(MOUNT).map(PathBuf::from) {
+            let programs = Programs::in_dir(&mount.join("usr/bin")).with_resources(Some(&mount.join("usr/lib/Pill")));
+            let why = boot(&mount.with_file_name("data"), &programs).err().unwrap();
+            assert!(why.contains("the hub stopped"), "{why}");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("pill-desktop-hub-mount-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mount = dir.join(".mount_PillAbC");
+        for folder in ["usr/bin", "usr/lib/Pill/app"] {
+            std::fs::create_dir_all(mount.join(folder)).unwrap();
+        }
+        std::fs::write(mount.join("usr/lib/Pill/app/index.html"), "").unwrap();
+        crate::test_programs::write_program(&mount.join("usr/bin/pill-hub"), &format!("#!/bin/sh\nenv >'{}/'\"$1\"\n", dir.display()));
+        crate::test_programs::write_program(&mount.join("usr/bin/pill-node"), "#!/bin/sh\n");
+        let m = mount.display().to_string();
+        // This test again, in a process of its own with what `AppRun` leaves.
+        let (_, module) = module_path!().split_once("::").unwrap();
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("{module}::the_hub_is_started_with_nothing_of_the_appimage"), "--nocapture"])
+            .env(MOUNT, &mount)
+            .env("APPDIR", &m)
+            .env("APPIMAGE", "/home/a/Pill.AppImage")
+            .env("ARGV0", "Pill.AppImage")
+            .env("OWD", "/home/a")
+            .env("PATH", format!("{m}/usr/bin/:{m}/usr/sbin/:/usr/local/bin:/usr/bin:/bin"))
+            .env("LD_LIBRARY_PATH", format!("{m}/usr/lib/:{m}/usr/lib/x86_64-linux-gnu/:"))
+            .env("XDG_DATA_DIRS", format!("{m}/usr/share/:/usr/local/share:/usr/share"))
+            .env("GIO_EXTRA_MODULES", format!("{m}/usr/lib/gio/modules"))
+            .output()
+            .unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{out:?}");
+        for how in ["init", "run"] {
+            let had = std::fs::read_to_string(dir.join(how)).unwrap();
+            let of = |name: &str| had.lines().find_map(|line| line.strip_prefix(name)?.strip_prefix('='));
+            for gone in ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "LD_LIBRARY_PATH", "GIO_EXTRA_MODULES"] {
+                assert_eq!(of(gone), None, "{how}: {gone}");
+            }
+            assert_eq!(of("PATH"), Some("/usr/local/bin:/usr/bin:/bin"), "{how}");
+            assert_eq!(of("XDG_DATA_DIRS"), Some("/usr/local/share:/usr/share"), "{how}");
+            assert_eq!(of("PILL_HUB_LOCAL_NODE"), Some(format!("{m}/usr/bin/pill-node").as_str()), "{how}");
+            assert_eq!(of("PILL_HUB_APP"), Some(format!("{m}/usr/lib/Pill/app").as_str()), "{how}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

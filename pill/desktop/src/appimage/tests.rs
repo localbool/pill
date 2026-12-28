@@ -1104,6 +1104,38 @@ fn nothing_is_read_past_its_bound() {
     assert_eq!(read_whole(Path::new("/proc/self/environ"), 1).unwrap(), None, "though its size is said to be 0");
 }
 
+/// The desktop's `update-desktop-database` is run by its whole path, outside
+/// the mount: never one in the AppImage, nor in the folder Pill or the menu's
+/// file is in.
+#[test]
+fn the_menu_is_read_again_by_the_desktops_own_program_alone() {
+    let home = Home::new("refresh-menu");
+    let service = home.service(&home.image("home/Downloads/Pill.AppImage", "one"), "1.0.0");
+    let name = "update-desktop-database";
+    let (host, mount, beside, wrong, said) = (home.at("host"), home.at("mount"), home.at("home/.local/bin"), home.at("wrong"), home.at("said"));
+    for folder in [&host, &mount.join("usr/bin"), &beside] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    for planted in [&mount.join("usr/bin"), &beside] {
+        write_program(&planted.join(name), &format!("#!/bin/sh\n: >'{}'\n", wrong.display()));
+    }
+    write_program(&host.join(name), &format!("#!/bin/sh\n{{ pwd -P; echo \"$PATH\"; echo \"${{LD_LIBRARY_PATH-none}}\"; printf '%s\\n' \"$@\"; }} >'{}'\n", said.display()));
+    let (h, m) = (host.display(), mount.display());
+    let refresh = |path: String| {
+        let vars = [("APPDIR", m.to_string()), ("PATH", path), ("LD_LIBRARY_PATH", format!("{m}/usr/lib/:"))];
+        service.refresh_menu_as(vars.map(|(name, value)| (name.into(), value.into())));
+    };
+    for path in [format!("{m}/usr/bin:{h}:/usr/bin:/bin"), format!(":{h}:/usr/bin:/bin"), format!(".:{m}/usr/bin/::{h}:/usr/bin:/bin:")] {
+        refresh(path.clone());
+        assert_eq!(std::fs::read_to_string(&said).unwrap(), format!("/\n{h}:/usr/bin:/bin\nnone\n{}\n", home.places().applications().display()), "{path}");
+        std::fs::remove_file(&said).unwrap();
+        assert!(!wrong.exists(), "{path}");
+    }
+    // The desktop has none: nothing is run.
+    refresh(format!("{m}/usr/bin:.:{}", home.at("none").display()));
+    assert!(!wrong.exists() && !said.exists());
+}
+
 /// `$APPDIR` by a link: the mount's own folders are left out by either name.
 #[test]
 fn a_mount_named_by_a_link_is_left_out_too() {

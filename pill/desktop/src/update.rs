@@ -1473,13 +1473,23 @@ pub(crate) fn leave_mount(command: &mut std::process::Command, target: &Path, va
     if this_os() != "linux" {
         return;
     }
+    drop_mount(command, vars);
+    command.current_dir(target.parent().filter(|dir| dir.is_dir()).unwrap_or(Path::new("/")));
+}
+
+/// On Linux, has `command` run with none of the variables or folders this app's
+/// AppImage put in `vars`, this process's own: as [`outside_mount`] says. What
+/// the command is given after this is as it is given.
+pub(crate) fn drop_mount(command: &mut std::process::Command, vars: impl IntoIterator<Item = (OsString, OsString)>) {
+    if this_os() != "linux" {
+        return;
+    }
     for (name, value) in outside_mount(vars) {
         match value {
             Some(value) => command.env(name, value),
             None => command.env_remove(name),
         };
     }
-    command.current_dir(target.parent().filter(|dir| dir.is_dir()).unwrap_or(Path::new("/")));
 }
 
 /// Beside a staged build the swap could not put in place, until Pill has said

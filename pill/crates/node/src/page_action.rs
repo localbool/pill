@@ -107,7 +107,8 @@ impl Keychain for OsKeychain {
             command.args(["find-generic-password", "-s", service, "-w"]);
             command
         } else {
-            let mut command = std::process::Command::new("secret-tool");
+            // Never one of that name in the folder the node stands in: what it says is taken for the secret.
+            let mut command = pill_git_confine::system_program("secret-tool", &std::env::var_os("PATH").unwrap_or_default());
             command.args(["lookup", "service", service]);
             command
         };

@@ -147,12 +147,23 @@ for p in "${cua_progs[@]}"; do
   [ -e "$root/usr/bin/$(basename "$p")" ] && fail ".AppImage puts $(basename "$p") in /usr/bin" || pass ".AppImage keeps $(basename "$p") out of /usr/bin"
 done
 # The desktop's own programs, which say what type a file is and open it, are the
-# system's to bring. The app already passes over the AppImage's own folders on
-# PATH when it looks for them (desktop/src/files_native.rs), so a copy in there
-# would not be run: this only keeps one from being bundled at all.
+# system's to bring. The app passes over the AppImage's own folders on PATH when
+# it looks for them (desktop/src/files_native.rs), so it would run no copy in
+# there. The node does not: its "show in file manager" (crates/files/src/reveal.rs)
+# takes the first on the PATH it is given, and that is free of those folders only
+# as the app starts the hub, and so the node, without them (own_program in
+# desktop/src/hub.rs). For the node this check is the second guard, not a spare.
 for p in xdg-mime xdg-open; do
   if [ -e "$root/usr/bin/$p" ] || [ -L "$root/usr/bin/$p" ]; then fail ".AppImage puts $p in /usr/bin"; else pass ".AppImage keeps $p out of /usr/bin"; fi
 done
+# The app starts the hub, and so the node and its VM helper, without the
+# AppImage's LD_LIBRARY_PATH: the helper has to find the libkrun in here by its
+# own run path, with nothing in the environment to help it.
+libs="$(env -i PATH="$PATH" ldd "$root/usr/bin/pill-vm-krun" 2>/dev/null || true)"
+case "$libs" in
+  *"libkrun.so.1 => $root/"*) pass ".AppImage's pill-vm-krun finds its own libkrun" ;;
+  *) fail ".AppImage's pill-vm-krun does not find its own libkrun without LD_LIBRARY_PATH" ;;
+esac
 # The machine this check runs on (the build host), not the AppImage: whether its
 # own xdg-mime knows a plain text file, the question the app asks before it opens
 # one (with no answer, every file is only shown). Nothing of the AppImage is run

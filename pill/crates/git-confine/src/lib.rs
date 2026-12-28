@@ -73,7 +73,7 @@ pub mod testing;
 pub use folder::Folder;
 use folder::Kind;
 pub use loader::{clean_loader_vars, loader_vars};
-pub use program::{absolute_only, command, program, resolved, resolved_in, search_path};
+pub use program::{absolute_only, command, program, resolved, resolved_in, search_path, system_program};
 
 /// The most of a repository's config that is read.
 const CONFIG_MOST: u64 = 1 << 20;

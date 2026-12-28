@@ -5,6 +5,7 @@
 //! (`dbus-send`, else `gdbus`): no crate. Only the driver can ask for the
 //! portal's grant, from the session it uses ([`Asked::ByDriver`]).
 
+use std::ffi::OsStr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -50,8 +51,9 @@ pub fn portal_of(answers: &[Option<Result<String, String>>]) -> PortalFact {
     if all { PortalFact::Available } else { PortalFact::Missing }
 }
 
-fn run(program: &str, args: &[&str]) -> Option<Result<String, String>> {
-    let mut child = std::process::Command::new(program)
+/// Runs `program`, found in the absolute entries of `search` (a `PATH`) alone.
+fn run(program: &str, args: &[&str], search: &OsStr) -> Option<Result<String, String>> {
+    let mut child = pill_git_confine::system_program(program, search)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -75,13 +77,14 @@ fn run(program: &str, args: &[&str]) -> Option<Result<String, String>> {
     Some(if out.status.success() { Ok(text(&out.stdout)) } else { Err(text(&out.stderr)) })
 }
 
-/// Asks the session bus for one portal interface's version.
-fn portal_interface(interface: &str) -> Option<Result<String, String>> {
+/// Asks the session bus for one portal interface's version, with the tools
+/// `search` (a `PATH`) has.
+fn portal_interface(interface: &str, search: &OsStr) -> Option<Result<String, String>> {
     let dest = "org.freedesktop.portal.Desktop";
     let path = "/org/freedesktop/portal/desktop";
     let string_interface = format!("string:{interface}");
-    run("dbus-send", &["--session", "--print-reply=literal", "--reply-timeout=2000", &format!("--dest={dest}"), path, "org.freedesktop.DBus.Properties.Get", &string_interface, "string:version"])
-        .or_else(|| run("gdbus", &["call", "--session", "--timeout", "2", "--dest", dest, "--object-path", path, "--method", "org.freedesktop.DBus.Properties.Get", interface, "version"]))
+    run("dbus-send", &["--session", "--print-reply=literal", "--reply-timeout=2000", &format!("--dest={dest}"), path, "org.freedesktop.DBus.Properties.Get", &string_interface, "string:version"], search)
+        .or_else(|| run("gdbus", &["call", "--session", "--timeout", "2", "--dest", dest, "--object-path", path, "--method", "org.freedesktop.DBus.Properties.Get", interface, "version"], search))
 }
 
 #[derive(Default)]
@@ -108,7 +111,8 @@ impl LinuxProbe {
         {
             return fact;
         }
-        let fact = portal_of(&[portal_interface("org.freedesktop.portal.ScreenCast"), portal_interface("org.freedesktop.portal.RemoteDesktop")]);
+        let search = std::env::var_os("PATH").unwrap_or_default();
+        let fact = portal_of(&["org.freedesktop.portal.ScreenCast", "org.freedesktop.portal.RemoteDesktop"].map(|interface| portal_interface(interface, &search)));
         self.kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).portal = Some((fact, Instant::now()));
         fact
     }
@@ -171,6 +175,33 @@ mod tests {
         assert_eq!(portal_of(&[Some(Err("Error org.freedesktop.DBus.Error.ServiceUnknown: The name is not activatable".into())), missing()]), PortalFact::Missing);
         assert_eq!(portal_of(&[ok(), Some(Err("timed out".into()))]), PortalFact::Unknown, "a bus that did not answer says nothing");
         assert_eq!(portal_of(&[ok(), None]), PortalFact::Unknown, "no tool to ask with");
+    }
+
+    /// Neither tool is one planted in the folder the node stands in, by a
+    /// `PATH` that has it.
+    #[test]
+    fn the_bus_is_asked_by_no_tool_planted_in_the_current_folder() {
+        use pill_git_confine::testing::write_program;
+        // A folder of this process's own current one, so a relative entry names it.
+        let name = format!("target/pill-portal-planted-{}", std::process::id());
+        let planted = std::env::current_dir().unwrap().join(&name);
+        let host = planted.join("host");
+        for tool in ["dbus-send", "gdbus"] {
+            write_program(&planted.join(tool), "echo planted");
+            write_program(&host.join(tool), &format!("echo {tool} \"$(pwd -P)\" \"$PATH\""));
+        }
+        let h = host.display();
+        let asked = |search: &str| portal_interface("org.freedesktop.portal.ScreenCast", OsStr::new(search)).and_then(Result::ok);
+        for search in [format!("{name}:{h}"), format!("./{name}::{h}:.")] {
+            assert_eq!(asked(&search), Some(format!("dbus-send / {h}\n")), "{search}");
+        }
+        // With no `dbus-send` of the system's, `gdbus`, and still none planted.
+        if !std::path::Path::new("/usr/bin/dbus-send").exists() {
+            std::fs::remove_file(host.join("dbus-send")).unwrap();
+            assert_eq!(asked(&format!("{name}:{h}")), Some(format!("gdbus / {h}\n")));
+        }
+        assert_ne!(asked(&name).as_deref(), Some("planted\n"));
+        std::fs::remove_dir_all(&planted).unwrap();
     }
 
     #[test]
