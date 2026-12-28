@@ -737,8 +737,11 @@ pub struct Device {
     /// the hub began to keep it.
     #[serde(default)]
     pub last_seen: Option<Millis>,
-    /// Whether it has a line to the hub open now. The hub lays it over the
-    /// row as the row is read: never kept true in the record.
+    /// Whether it is connected: it has a line to the hub open, or its last
+    /// one closed less than 4 seconds ago, so a page loaded again never
+    /// shows as gone. Not once it is revoked, and a hub that is stopping
+    /// waits for none. The hub lays it over the row as the row is read:
+    /// never kept true in the record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connected: bool,
     #[serde(default)]
