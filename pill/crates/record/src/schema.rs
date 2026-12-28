@@ -835,6 +835,7 @@ pub(crate) fn create_timed(conn: &Connection, laps: &mut Laps) -> rusqlite::Resu
     mark_folder_access(conn)?;
     create_composer(conn)?;
     create_job_columns(conn)?;
+    ensure_rollback_tables(conn)?;
     #[cfg(feature = "next-schema")]
     create_next(conn)?;
     laps.lap("tables");
@@ -869,6 +870,20 @@ pub(crate) fn mark_sent_folder_nodes(_conn: &Connection) -> rusqlite::Result<()>
 /// untouched.
 pub(crate) fn mark_folder_access(_conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
+}
+
+/// What a hub puts right after its watchdog put the record back to an
+/// earlier copy: the seq each project's board had reached before it
+/// (`board_seq_floor`, read by `board::head`, so no seq lost is given to
+/// another message), and the rollbacks put right already
+/// (`rollback_reconciled`). Made on every open and no step of its own: a
+/// build before reads neither and may open the record all the same, as the
+/// one a rollback puts back must.
+pub(crate) fn ensure_rollback_tables(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS board_seq_floor (project TEXT PRIMARY KEY, seq INTEGER NOT NULL) WITHOUT ROWID;\n\
+         CREATE TABLE IF NOT EXISTS rollback_reconciled (rollback_id TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;",
+    )
 }
 
 /// The upgrade tests' step (schema version 21, the `next-schema` feature):
@@ -1462,6 +1477,8 @@ const CORE_TABLES: &[(&str, &[(&str, &str)])] = &[
         "retention_provenance",
         &[("row_kind", "TEXT"), ("row_id", "TEXT"), ("integration_id", "TEXT"), ("profile_id", "TEXT"), ("at", "INTEGER")],
     ),
+    ("board_seq_floor", &[("project", "TEXT"), ("seq", "INTEGER")]),
+    ("rollback_reconciled", &[("rollback_id", "TEXT"), ("at", "INTEGER")]),
 ];
 
 /// The indexes beside the rows, with their columns.

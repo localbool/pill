@@ -3786,3 +3786,59 @@ fn a_failed_put_back_wake_counts_from_its_put_back_and_names_no_board_it_cannot_
         assert_eq!(head.text, format!("{first}\nStale: this wake waited 1h for a turn{moved}. Read what changed and check the work it names as it is now before acting on it.\n{rest}"));
     }
 }
+
+/// itm_01MAW8W65RAMQF66MD3GM8PD99: a record put back to an earlier copy
+/// has lost its newest messages, and none of their seqs is given again: a
+/// board goes on past its floor, a lost seq names no message, and a floor
+/// never goes down.
+#[test]
+fn a_board_goes_on_past_the_seqs_a_rollback_lost() {
+    let mut w = World::new();
+    let (project, other) = (w.project("Ops"), w.project("Site"));
+    let me = w.thread(Some(&project), "Worker");
+    let me = World::agent(&me);
+    let root = seq_of(&w.ok(me.clone(), post_in("dev/hub", "A plan")));
+    assert_eq!((root, w.store.board_head(&project).unwrap()), (1, 1));
+
+    w.store.advance_board_seq_floors(&[(project.clone(), 4)]).unwrap();
+    let rev = w.store.revision();
+    // Again, lower, and at the least its own newest message.
+    w.store.advance_board_seq_floors(&[(project.clone(), 4), (project.clone(), 2)]).unwrap();
+    assert_eq!((w.store.board_head(&project).unwrap(), w.store.board_head(&other).unwrap()), (4, 0));
+    assert_eq!(w.store.revision(), rev, "no revision moves");
+
+    for lost in [2, 4] {
+        assert_eq!(reason(&w.refused(me.clone(), reply_in(lost, "On it"))), BoardReason::NotFound, "#{lost}");
+    }
+    assert_eq!(seq_of(&w.ok(me.clone(), reply_in(root, "Step one"))), 5);
+    assert_eq!(seq_of(&w.ok(me, post_in("dev/hub", "Another"))), 6);
+    assert_eq!(w.store.board_head(&project).unwrap(), 6, "past its floor, its newest message is its head");
+    w.store.advance_board_seq_floors(&[(project.clone(), 1)]).unwrap();
+    assert_eq!(w.store.board_head(&project).unwrap(), 6);
+}
+
+/// A rollback is noted as put right once, by its own name, and a record of
+/// this schema version from a build before the notes gains them as it is
+/// opened, its version as it was.
+#[test]
+fn a_rollback_is_noted_as_put_right_in_a_record_from_before_the_notes() {
+    let dir = std::env::temp_dir().join(format!("pill-record-rollback-notes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("record.db");
+    drop(pill_record::SqliteStore::open(&path).unwrap());
+    let before = rusqlite::Connection::open(&path).unwrap();
+    before.execute_batch("DROP TABLE board_seq_floor; DROP TABLE rollback_reconciled;").unwrap();
+    drop(before);
+
+    let store = pill_record::SqliteStore::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), pill_record::CURRENT_SCHEMA_VERSION);
+    assert!(!store.rollback_reconciled("r1").unwrap());
+    store.mark_rollback_reconciled("r1", 5).unwrap();
+    store.mark_rollback_reconciled("r1", 9).unwrap();
+    drop(store);
+    let store = pill_record::SqliteStore::open(&path).unwrap();
+    assert!(store.rollback_reconciled("r1").unwrap() && !store.rollback_reconciled("r2").unwrap());
+    drop(store);
+    let _ = std::fs::remove_dir_all(&dir);
+}

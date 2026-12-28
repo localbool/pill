@@ -3499,9 +3499,41 @@ impl SqliteStore {
         refusable(crate::board::read_threads(&self.conn, project, seqs, matcher, after, before, gate))
     }
 
-    /// The newest seq on a project's board.
+    /// The newest seq on a project's board, one lost to a rollback included
+    /// ([`SqliteStore::advance_board_seq_floors`]).
     pub fn board_head(&self, project: &ProjectId) -> Result<u64, StoreError> {
         refusable(crate::board::head(&self.conn, project))
+    }
+
+    /// Never gives a message of these projects' boards a seq at or below the
+    /// one named: what each board had reached before the record was put back
+    /// to an earlier copy. A floor only rises, and is at least the board's
+    /// newest message. All in one transaction, moving no revision and
+    /// telling no event.
+    pub fn advance_board_seq_floors(&self, floors: &[(ProjectId, u64)]) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        for (project, seq) in floors {
+            let seq = crate::board::head(&tx, project).map_err(StoreError::from)?.max(*seq);
+            tx.execute(
+                "INSERT INTO board_seq_floor (project, seq) VALUES (?1, ?2) ON CONFLICT(project) DO UPDATE SET seq = MAX(seq, excluded.seq)",
+                params![project.as_str(), cursor(seq)],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Whether what the rollback `rollback_id` undid was put right already
+    /// ([`SqliteStore::mark_rollback_reconciled`]).
+    pub fn rollback_reconciled(&self, rollback_id: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.prepare_cached("SELECT 1 FROM rollback_reconciled WHERE rollback_id = ?1")?.exists([rollback_id])?)
+    }
+
+    /// Notes that what the rollback `rollback_id` undid was put right at
+    /// `at`: no later start does it again. The first time noted is kept.
+    pub fn mark_rollback_reconciled(&self, rollback_id: &str, at: Millis) -> Result<(), StoreError> {
+        self.conn.execute("INSERT OR IGNORE INTO rollback_reconciled (rollback_id, at) VALUES (?1, ?2)", params![rollback_id, at])?;
+        Ok(())
     }
 
     /// One message, by its seq.

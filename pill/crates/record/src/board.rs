@@ -128,9 +128,15 @@ pub(crate) fn viewer_of(conn: &Connection, actor: &Actor) -> R<Option<Thread>> {
     }
 }
 
-/// The newest seq on a project's board, zero for an empty board.
+/// The newest seq a project's board has given out, zero for an empty board:
+/// its newest message's, or the floor a rollback of the record left
+/// (`schema::ensure_rollback_tables`) where that is past it, so the seq of a
+/// message lost is never another's.
 pub(crate) fn head(conn: &Connection, project: &ProjectId) -> R<u64> {
-    let sql = format!("SELECT COALESCE(MAX(seq), 0) FROM {} WHERE project = ?", schema::table(RowKind::BoardPost));
+    let sql = format!(
+        "SELECT MAX(COALESCE((SELECT MAX(seq) FROM {} WHERE project = ?1), 0), COALESCE((SELECT seq FROM board_seq_floor WHERE project = ?1), 0))",
+        schema::table(RowKind::BoardPost)
+    );
     let n: i64 = conn.prepare_cached(&sql)?.query_row([project.as_str()], |row| row.get(0))?;
     Ok(n.max(0) as u64)
 }

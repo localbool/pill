@@ -1391,8 +1391,9 @@ impl Record {
         }
     }
 
-    /// An index-only write (Memory's curated enrichment): `write` runs on
-    /// the connection that writes, between commands, and changes no row,
+    /// A write beside the rows (Memory's curated enrichment, the boards'
+    /// floors after a rollback): `write` runs on the connection that
+    /// writes, between commands, and changes no row,
     /// appends no event and moves no revision. Refused while the record is
     /// frozen for a move's copy (`RecordError::Stopped`), and never waited
     /// on by a command.
@@ -1406,6 +1407,24 @@ impl Record {
         });
         self.tx.send(Job::Maintain(job)).map_err(|_| RecordError::Stopped)?;
         wait.await.map_err(|_| RecordError::Stopped)?.map_err(RecordError::Store)
+    }
+
+    /// Whether what a rollback undid was put right already
+    /// ([`SqliteStore::rollback_reconciled`]).
+    pub async fn rollback_reconciled(&self, rollback_id: String) -> Result<bool, RecordError> {
+        self.read(move |store| store.rollback_reconciled(&rollback_id)).await
+    }
+
+    /// [`SqliteStore::advance_board_seq_floors`], on the connection that
+    /// writes.
+    pub async fn advance_board_seq_floors(&self, floors: Vec<(ProjectId, u64)>) -> Result<(), RecordError> {
+        self.maintain(move |store| store.advance_board_seq_floors(&floors)).await
+    }
+
+    /// [`SqliteStore::mark_rollback_reconciled`], on the connection that
+    /// writes.
+    pub async fn mark_rollback_reconciled(&self, rollback_id: String, at: pill_proto::Millis) -> Result<(), RecordError> {
+        self.maintain(move |store| store.mark_rollback_reconciled(&rollback_id, at)).await
     }
 
     /// Reads the record. The closure runs on a connection of its own, inside

@@ -153,6 +153,7 @@ pub mod reach;
 pub mod readers;
 pub mod reads;
 pub mod rewinds;
+pub(crate) mod rollback;
 pub mod secret_intake;
 pub mod vault;
 pub mod vault_store;
@@ -590,23 +591,6 @@ impl Hub {
             Err(err) => eprintln!("pill-hub: the removed hidden threads could not be read: {err}"),
         }
         stages.part("hidden_workers");
-        // The hub's tools, every schema made and compacted: pure, and the
-        // costliest part of a start's own work (HC-1E: 240-380 ms), and
-        // megabytes kept. Made from here on, off the runtime, beside the rest
-        // of the start, only where a turn runs as soon as the hub is up (one
-        // cut or let wait by a stop, or a message queued): the runner would
-        // hold every thread while its first turn made them. Else made once a
-        // thread or a call first asks.
-        let build_tools = {
-            let only = config.tools.clone();
-            let withheld = config.withheld_tools();
-            move || tools::Catalog::build(only.as_deref()).withholding(withheld)
-        };
-        let turn_waits = !shadow
-            && (!transcripts.pending_recoveries().is_empty()
-                || !transcripts.open_turns().is_empty()
-                || record.read(|store| Ok(!store.threads_with_queued()?.is_empty() || !store.running_threads()?.is_empty())).await.unwrap_or(true));
-        let built = turn_waits.then(|| tokio::task::spawn_blocking(build_tools.clone()));
         // A move's export a stop cut short on this machine (TEAR-W8-FU1 F2):
         // finished by whether this copy was demoted, before anything reads
         // the folder it goes to. Never on a shadow, whose files are never
@@ -657,6 +641,30 @@ impl Hub {
         }
 
         stages.part("move_token");
+        // What a restore of the databases undid of the record: the boards
+        // moved past every seq given before it, and the threads that wrote
+        // since the copy told. Before anything is served or given a turn, and
+        // only once nothing refuses the start: a copy a move left is not
+        // written. Its notices wait in queues, so before those are looked at.
+        rollback::reconcile(&record, transcripts.last_restore(), &config.data, &config.record_path(), shadow).await;
+        stages.part("rollback");
+        // The hub's tools, every schema made and compacted: pure, and the
+        // costliest part of a start's own work (HC-1E: 240-380 ms), and
+        // megabytes kept. Made from here on, off the runtime, beside the rest
+        // of the start, only where a turn runs as soon as the hub is up (one
+        // cut or let wait by a stop, or a message queued): the runner would
+        // hold every thread while its first turn made them. Else made once a
+        // thread or a call first asks.
+        let build_tools = {
+            let only = config.tools.clone();
+            let withheld = config.withheld_tools();
+            move || tools::Catalog::build(only.as_deref()).withholding(withheld)
+        };
+        let turn_waits = !shadow
+            && (!transcripts.pending_recoveries().is_empty()
+                || !transcripts.open_turns().is_empty()
+                || record.read(|store| Ok(!store.threads_with_queued()?.is_empty() || !store.running_threads()?.is_empty())).await.unwrap_or(true));
+        let built = turn_waits.then(|| tokio::task::spawn_blocking(build_tools.clone()));
         if let Some(defaults) = &config.harnesses {
             seed_harnesses(&record, defaults).await;
         }
