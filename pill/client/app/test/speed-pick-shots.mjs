@@ -275,7 +275,7 @@ for (const d of DEVICES) {
       }
       await app.until(`document.querySelector('.cmp .qs .qh')`, 10_000);
       await app.run(`(document.querySelector('.cmp .qs .qh[aria-expanded=false]')?.click(), true)`);
-      const want = ["OpenCode · Standard", "Codex Fast", "Claude Opus 5.5 Fast", "Low · Standard"];
+      const want = ["OpenCode · Standard", "ChatGPT Fast", "Claude Opus 5.5 Fast", "Low · Standard"];
       // Once the hub has kept a row its chip is the button that moves it (`canRetarget`), until then a plain label.
       await app.until(`document.querySelectorAll('.cmp .ql button.qx').length === ${want.length}`, 15_000);
       const said = await app.run(`[...document.querySelectorAll('.cmp .ql > .qr')].map((r) => {

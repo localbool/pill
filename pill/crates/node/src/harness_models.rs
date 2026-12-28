@@ -298,10 +298,10 @@ async fn model_list(exe: &Path, env: &std::collections::BTreeMap<String, String>
         .stdout(zeron_harness::process::Stdio::piped())
         .stderr(zeron_harness::process::Stdio::null())
         .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|why| format!("Muse Code could not be started: {why}"))?;
+    let mut child = cmd.spawn().map_err(|why| format!("Muse could not be started: {why}"))?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         end(&mut child, None::<zeron_harness::process::ChildStdin>).await;
-        return Err("Muse Code's host has no stdio".to_owned());
+        return Err("Muse's host has no stdio".to_owned());
     };
     let mut stdin = Some(stdin);
     let talk = async {
@@ -322,7 +322,7 @@ async fn model_list(exe: &Path, env: &std::collections::BTreeMap<String, String>
         .await?
         .map_err(|error| refused("initialize", &error))?;
         if initialized["schema"]["version"].as_u64() != Some(SCHEMA_VERSION) {
-            return Err("Muse Code speaks an unsupported protocol version".to_owned());
+            return Err("Muse speaks an unsupported protocol version".to_owned());
         }
         write(stdin, &json!({ "jsonrpc": "2.0", "method": "initialized" })).await?;
         match call(stdin, &mut lines, 2, "account/read", json!({})).await? {
@@ -337,14 +337,14 @@ async fn model_list(exe: &Path, env: &std::collections::BTreeMap<String, String>
     };
     let answer = match tokio::time::timeout(limit, talk).await {
         Ok(answer) => answer,
-        Err(_) => Err(format!("Muse Code did not list its models within {} s", limit.as_secs().max(1))),
+        Err(_) => Err(format!("Muse did not list its models within {} s", limit.as_secs().max(1))),
     };
     end(&mut child, stdin.take()).await;
     answer
 }
 
 /// How Muse Code's host is named in what goes wrong with it.
-const MUSE_CODE: &str = "Muse Code";
+const MUSE_CODE: &str = "Muse";
 
 /// JSON-RPC's `method not found`.
 const METHOD_NOT_FOUND: i64 = -32601;
@@ -355,7 +355,7 @@ pub const MAX_LINE_BYTES: usize = 10 * 1024 * 1024;
 
 fn refused(method: &str, error: &Value) -> String {
     let said = error["message"].as_str().unwrap_or("an error");
-    format!("Muse Code refused {method}: {}", said.chars().take(200).collect::<String>())
+    format!("Muse refused {method}: {}", said.chars().take(200).collect::<String>())
 }
 
 /// Ends the host: its stdin closed, a moment to go, then its group killed
@@ -446,7 +446,7 @@ impl<R: tokio::io::AsyncRead + Unpin> Lines<R> {
 async fn call<R: tokio::io::AsyncRead + Unpin, W: AsyncWrite + Unpin>(stdin: &mut W, lines: &mut Lines<R>, id: u64, method: &str, params: Value) -> Result<Result<Value, Value>, String> {
     write(stdin, &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).await?;
     loop {
-        let Some(line) = lines.next().await? else { return Err(format!("Muse Code's host ended before answering {method}")) };
+        let Some(line) = lines.next().await? else { return Err(format!("Muse's host ended before answering {method}")) };
         let Ok(frame) = serde_json::from_str::<Value>(line.trim()) else { continue };
         if frame.get("method").is_some() || frame["id"].as_u64() != Some(id) {
             continue;
@@ -537,8 +537,8 @@ async fn discover_codex(paths: &Paths, harness: &str, limit: Duration) -> Result
     let read = tokio::task::spawn_blocking(move || codex_cache(&paths, &harness, std::time::SystemTime::now()));
     match tokio::time::timeout(limit, read).await {
         Ok(Ok(listed)) => listed,
-        Ok(Err(why)) => Err(format!("Codex's models cache could not be read: {why}")),
-        Err(_) => Err(format!("Codex's models cache was not read within {} s", limit.as_secs().max(1))),
+        Ok(Err(why)) => Err(format!("ChatGPT's models cache could not be read: {why}")),
+        Err(_) => Err(format!("ChatGPT's models cache was not read within {} s", limit.as_secs().max(1))),
     }
 }
 
@@ -556,13 +556,13 @@ fn codex_cache(paths: &Paths, harness: &str, now: std::time::SystemTime) -> Resu
     // Never a link out of the node's folder. The file is opened where its
     // links lead, and opened through no link itself ([`read_most`]).
     paths.inside(&path)?;
-    let real = std::fs::canonicalize(&path).map_err(|why| format!("Codex's models cache could not be read: {why}"))?;
+    let real = std::fs::canonicalize(&path).map_err(|why| format!("ChatGPT's models cache could not be read: {why}"))?;
     let data = std::fs::canonicalize(&paths.data).map_err(|why| format!("{}: {why}", paths.data.display()))?;
     if !real.starts_with(&data) {
         return Err(format!("{} leads to {}, outside the node's folder", path.display(), real.display()));
     }
-    let bytes = read_most(&real, CODEX_CACHE_MOST).map_err(|why| format!("Codex's models cache could not be read: {why}"))?;
-    let cache: Value = serde_json::from_slice(&bytes).map_err(|_| "Codex's models cache is not JSON".to_owned())?;
+    let bytes = read_most(&real, CODEX_CACHE_MOST).map_err(|why| format!("ChatGPT's models cache could not be read: {why}"))?;
+    let cache: Value = serde_json::from_slice(&bytes).map_err(|_| "ChatGPT's models cache is not JSON".to_owned())?;
     if !codex_cache_fresh(&cache, now) {
         tracing::debug!(harness, cache = %path.display(), "Codex's models cache is stale or says no time it was fetched: not listed");
         return Ok(None);
@@ -785,7 +785,7 @@ fn one_default_first(mut models: Vec<DiscoveredHarnessModel>) -> Vec<DiscoveredH
 // ------------------------------------------------------------ Claude Code
 
 /// How Claude Code's host is named in what goes wrong with it.
-const CLAUDE_CODE: &str = "Claude Code";
+const CLAUDE_CODE: &str = "Claude";
 
 /// Claude Code's sign-in in its config folder, as the hub's grant writes it
 /// (`claudeAiOauth`).
@@ -1056,7 +1056,7 @@ fn look_settings(env: &std::collections::BTreeMap<String, String>, config: &Path
     let mut own = env.clone();
     own.insert("CLAUDE_CONFIG_DIR".to_owned(), config.to_string_lossy().into_owned());
     own.insert(zeron_harness::SCRUB_ENV.to_owned(), dropped.iter().map(|name| name.to_string_lossy()).collect::<Vec<_>>().join("\n"));
-    zeron_harness::claude::LookSettings::new(&own).map_err(|why| format!("Claude Code's settings for a look could not be written: {why}"))
+    zeron_harness::claude::LookSettings::new(&own).map_err(|why| format!("Claude's settings for a look could not be written: {why}"))
 }
 
 /// The answer to `initialize` (the `control_response`'s `response`) from a
@@ -1089,16 +1089,16 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
     if !managed_mcp_config() {
         cmd.arg("--strict-mcp-config");
     }
-    let folder = LookFolder::new().map_err(|why| format!("no folder to start Claude Code in could be made: {why}"))?;
+    let folder = LookFolder::new().map_err(|why| format!("no folder to start Claude in could be made: {why}"))?;
     cmd.current_dir(&folder.0)
         .stdin(zeron_harness::process::Stdio::piped())
         .stdout(zeron_harness::process::Stdio::piped())
         .stderr(zeron_harness::process::Stdio::null())
         .kill_on_drop(true);
-    let mut child = cmd.spawn().map_err(|why| format!("Claude Code could not be started: {why}"))?;
+    let mut child = cmd.spawn().map_err(|why| format!("Claude could not be started: {why}"))?;
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         end_claude(&mut child, None, None, config).await;
-        return Err("Claude Code's host has no stdio".to_owned());
+        return Err("Claude's host has no stdio".to_owned());
     };
     let mut stdin = Some(stdin);
     let mut lines = Lines::of(stdout, MAX_LINE_BYTES, CLAUDE_CODE);
@@ -1107,7 +1107,7 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
         let request = json!({ "type": "control_request", "request_id": CLAUDE_PROBE_ID, "request": { "subtype": "initialize" } });
         write_to(stdin, &request, CLAUDE_CODE).await?;
         loop {
-            let Some(line) = lines.next().await? else { return Err("Claude Code ended before answering initialize".to_owned()) };
+            let Some(line) = lines.next().await? else { return Err("Claude ended before answering initialize".to_owned()) };
             let Ok(frame) = serde_json::from_str::<Value>(line.trim()) else { continue };
             // What it says meanwhile (its own requests, anything else) is
             // passed over.
@@ -1117,14 +1117,14 @@ async fn claude_initialize(exe: &Path, env: &std::collections::BTreeMap<String, 
             let response = &frame["response"];
             if response["subtype"] == "error" {
                 let said = response["error"].as_str().unwrap_or("an error");
-                return Err(format!("Claude Code refused initialize: {}", said.chars().take(200).collect::<String>()));
+                return Err(format!("Claude refused initialize: {}", said.chars().take(200).collect::<String>()));
             }
             return Ok(response.clone());
         }
     };
     let answer = match tokio::time::timeout(limit, talk).await {
         Ok(answer) => answer,
-        Err(_) => Err(format!("Claude Code did not list its models within {} s", limit.as_secs().max(1))),
+        Err(_) => Err(format!("Claude did not list its models within {} s", limit.as_secs().max(1))),
     };
     end_claude(&mut child, stdin.take(), Some(lines), config).await;
     answer

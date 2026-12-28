@@ -1522,7 +1522,7 @@ async fn a_run_whose_credential_the_proxy_cannot_carry_does_not_run_at_all() {
     // None at all; and a harness of an account, not signed in, whatever other
     // credential the run holds.
     refused(&mut harness_cmd(&w.vm, key, &id, &extra, &["sh", "-c", "echo in the VM"]), "no model credential");
-    for (harness, says) in [("claude", "Claude Code is not signed in"), ("codex", "Codex is not signed in")] {
+    for (harness, says) in [("claude", "Claude is not signed in"), ("codex", "ChatGPT is not signed in")] {
         refused(harness_cmd(&w.vm, key, &id, &extra, &[harness, "-p"]).env("TMPDIR", &env["TMPDIR"]).env("GEMINI_API_KEY", "another-makers"), says);
     }
     // The VM has no network, and so no way to the proxy.

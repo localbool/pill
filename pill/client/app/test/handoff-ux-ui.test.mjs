@@ -56,14 +56,14 @@ test("a staged pick queues stamped, a row for another model offers no Send now, 
     assert.equal(await sendNow("plain follow-up"), true, "a plain row is sent now into the turn");
     const facts = async () => J(await app.run(`(() => { const r = __pill.the().row('thread', ${J(id)}); return { model: r?.model, harness: r?.harness, effort: r?.effort, role: r?.role, queued: (r?.queued ?? []).map((m) => ({ text: m.text, target: m.execution_target ?? null })) }; })()`));
     assert.equal(await sendNow("for sonnet"), false, `a row for another model waits for its own turn: ${await facts()}`);
-    assert.match(await app.run(`${rowOf("for sonnet")}.querySelector('.qx')?.getAttribute('title') ?? ''`), /^Switches to Claude Code · Sonnet 5\.5$/);
+    assert.match(await app.run(`${rowOf("for sonnet")}.querySelector('.qx')?.getAttribute('title') ?? ''`), /^Switches to Claude · Sonnet 5\.5$/);
     assert.equal(await app.run(`${rowOf("for sonnet")}.querySelector('.qx .qxl')?.textContent`), "Sonnet 5.5", "the chip says only what changes");
     const starts = await app.run(`[...document.querySelectorAll('.cmp .ql > .qr .qt')].map((t) => t.getBoundingClientRect().left)`);
     assert.equal(new Set(starts).size, 1, `every message starts on one edge, its switch after it: ${J(starts)}`);
 
     // A model picked while the turn runs is staged: Send becomes Queue, and the words go queued, stamped.
     await openPicker(app, chipOf(".cmp"));
-    await pickRow(app, "Haiku 5.5", "Claude Code");
+    await pickRow(app, "Haiku 5.5", "Claude");
     await wait(200);
     if (await app.run(isOpen)) await closePicker(app);
     await app.until(`document.querySelector('.cmp .snd-q')?.textContent.trim() === 'Queue'`, 5_000);

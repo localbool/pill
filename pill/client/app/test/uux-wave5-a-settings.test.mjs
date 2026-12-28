@@ -36,6 +36,14 @@ const fn = (src, name) => {
 const F = await load("settings/findSettings");
 const { LEGAL_LINKS } = await load("home/legal");
 
+test("Settings' search finds a harness by its name and by the one it had before, each once", () => {
+  const found = (q) => F.findSettings(q, false).filter((f) => f.tab === "Harnesses").map((f) => f.words);
+  for (const [name, before] of [["Claude", "Claude Code"], ["ChatGPT", "Codex"], ["Muse", "Muse Code"]]) {
+    assert.deepEqual(found(name), [name], name);
+    assert.deepEqual(found(before), [name], before);
+  }
+});
+
 test("Settings 3: a typed word is found where a word starts, every word typed must be found", () => {
   assert.equal(F.wordsFound("Brand voice", "voice"), true);
   assert.equal(F.wordsFound("Invoice check", "voice"), false, "not inside a word");

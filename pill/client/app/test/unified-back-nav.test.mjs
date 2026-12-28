@@ -437,10 +437,10 @@ test("labels: Back and Forward say where they go, by name, never an id", async (
     // A page of Settings by the title its own bar draws, as Settings names its areas' pages (`nameSettingsPages`):
     // "Claude Code" and "pill-router", never the address's "Claude code" and "Router". An address its area does not
     // know ("Not found"), or a name not known yet, reads as its words; an area's own page keeps the area's name.
-    const titles = { "models/claude-code": "Claude Code", "models/provider/router": "pill-router", "models/provider/add/router": "Connect pill-router", "models/prices": "Model prices", "places/nope": "Not found" };
+    const titles = { "models/claude-code": "Claude", "models/provider/router": "pill-router", "models/provider/add/router": "Connect pill-router", "models/prices": "Model prices", "places/nope": "Not found" };
     L.nameSettingsPages((area, path) => titles[[area, ...path].join("/")] ?? "");
     try {
-      assert.equal(say(R.settingsAt("models", "claude-code")), "Back to Claude Code");
+      assert.equal(say(R.settingsAt("models", "claude-code")), "Back to Claude");
       assert.equal(say(R.settingsAt("models", "provider", "router")), "Back to pill-router");
       assert.equal(say(R.settingsAt("models", "provider", "add", "router")), "Back to Connect pill-router");
       assert.equal(say(R.settingsAt("models", "prices")), "Back to Model prices");

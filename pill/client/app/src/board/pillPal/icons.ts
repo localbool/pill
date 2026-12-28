@@ -42,7 +42,7 @@ export const ICONS: Record<HarnessId, Icon> = {
     halo: { dark: '#FF7448', light: '#FF7448' },
   },
   codex: {
-    name: 'Codex', viewBox: [100, 100, 411, 411],
+    name: 'ChatGPT', viewBox: [100, 100, 411, 411],
     layers: [{ d: OPENAI_D, rule: 'evenodd', fill: { dark: '#F5F7FA', light: '#141517' } }],
     halo: { dark: '#10A37F', light: '#94A3B8' },
   },
@@ -106,7 +106,7 @@ const ALIAS: Record<string, HarnessId> = {
   // Gemini CLI is retired; kept so past threads and usage still show its mark.
   'acp.gemini': 'gemini', 'acp-gemini': 'gemini', 'gemini-cli': 'gemini',
   claudeagent: 'claude', 'claude-code': 'claude', claudecode: 'claude', anthropic: 'claude',
-  openai: 'codex', 'codex-cu': 'codex', codexcu: 'codex',
+  openai: 'codex', chatgpt: 'codex', 'codex-cu': 'codex', codexcu: 'codex',
   codex_security: 'codex-security', codexsecurity: 'codex-security', 'codex security': 'codex-security',
   'muse-code': 'muse', musecode: 'muse', meta: 'muse',
   'open-code': 'opencode',

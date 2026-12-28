@@ -9,7 +9,7 @@ import { Popover, PopoverClose, PopoverContent, PopoverDescription, PopoverTitle
 import type { PopoverController } from "@ui-sdk/solid/popover";
 import { go } from "../route";
 import { the, useRow } from "../sync";
-import { str } from "../ui";
+import { harnessName, str } from "../ui";
 import type { Agent } from "./Row";
 import { useModel } from "../model";
 import { hueColor } from "./RoleBotAvatar";
@@ -76,7 +76,7 @@ function CardBody(props: { project: string; at: CardFor; onOnly: (handle: string
         <dd>{roleName()}</dd>
         <Show when={str(thread()?.harness)}>
           <dt>Harness</dt>
-          <dd>{str(thread()?.harness)}</dd>
+          <dd>{harnessName(str(thread()?.harness))}</dd>
         </Show>
         <Show when={str(thread()?.model)}>
           <dt>Model</dt>

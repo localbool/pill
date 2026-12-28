@@ -6631,7 +6631,7 @@ mod tests {
         let shipped = settings(muse["setup"].clone());
         let refused = unbuilt(&shipped, &order, Some("win32-x86_64")).expect("no build for Windows");
         assert_eq!((refused.id.as_str(), refused.harness.as_str(), refused.state), ("harness:muse:latest", "muse", pill_proto::wire::InstallState::Failed));
-        assert!(refused.error.as_deref().is_some_and(|why| why.contains("Muse Code has no build for")), "{refused:?}");
+        assert!(refused.error.as_deref().is_some_and(|why| why.contains("Muse has no build for")), "{refused:?}");
         assert_eq!(unbuilt(&shipped, &order, Some("darwin-aarch64")), None);
         let mut own = muse["setup"].clone();
         own["install"] = json!({ "run": "my-own-installer muse" });

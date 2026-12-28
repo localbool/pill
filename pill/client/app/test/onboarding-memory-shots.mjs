@@ -201,7 +201,7 @@ async function settings(name, d) {
       }
       if (what === "after") {
         // One imported: its own page, with a path that has a space.
-        await w.app.run(`(document.querySelector('.mmy .mmdt button[aria-label="Import Codex (Orca) from MacBook Pro"]').click(), true)`);
+        await w.app.run(`(document.querySelector('.mmy .mmdt button[aria-label="Import ChatGPT (Orca) from MacBook Pro"]').click(), true)`);
         await w.app.until(`[...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].some((r) => /Orca/.test(r.textContent))`, 15_000);
         await w.app.run(`([...document.querySelectorAll('.mmy section[data-sec-name="Imported"] .us-row')].find((r) => /Orca/.test(r.textContent)).click(), true)`);
         await w.app.until(`/#\\/settings\\/memory\\/source\\//.test(location.hash)`, 10_000);

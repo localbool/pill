@@ -4,6 +4,7 @@
 // naming model. No page and no hub here, so the unit tests read them as they
 // are.
 
+import { knownHarnessName } from "../harnessNames";
 import { plainWords } from "../shell/refusals";
 
 // ------------------------------------------------------------ providers.list
@@ -109,17 +110,8 @@ export const WIRES: Array<{ value: ApiWire; name: string }> = [
 ];
 export const wireName = (w: unknown) => WIRES.find((x) => x.value === w)?.name ?? "";
 
-const HARNESS_NAMES: Record<string, string> = {
-  "claude-code": "Claude Code",
-  claude: "Claude Code",
-  codex: "Codex",
-  "codex-security": "Codex Security",
-  opencode: "OpenCode",
-  antigravity: "Antigravity",
-  pi: "Pi",
-  muse: "Muse Code",
-};
-export const harnessName = (h: string) => HARNESS_NAMES[h] ?? h;
+/** A harness's name as a person reads it; one this client does not know, as it is named. */
+export const harnessName = (h: string) => knownHarnessName(h) ?? h;
 /** Harnesses an API provider can be scoped to, when the preset names none (a custom provider). */
 export const SCOPE_HARNESSES = ["claude-code", "codex", "codex-security", "opencode", "antigravity", "muse"];
 

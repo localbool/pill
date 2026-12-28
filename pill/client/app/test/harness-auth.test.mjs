@@ -40,6 +40,12 @@ test("System Settings has nine tabs, in order, and Accounts (an old link) opens 
 test("a harness's own name, its account's provider, and which have a toggle", () => {
   assert.equal(H.harnessId("Claude Code"), "claude-code");
   assert.equal(H.harnessId("claude_code"), "claude-code");
+  for (const n of ["Claude", "claude@2.1"]) assert.equal(H.harnessId(n), "claude-code", n);
+  for (const n of ["ChatGPT", "chatgpt", "Codex", "codex@0.180.0"]) assert.equal(H.harnessId(n), "codex", n);
+  for (const n of ["Muse", "Muse Code"]) assert.equal(H.harnessId(n), "muse", n);
+  // The sign-in is named for its provider: ChatGPT and Codex Security share it.
+  assert.equal(H.accountLabel({ name: "codex", kind: "sign_in", provider: "openai" }), "OpenAI");
+  assert.equal(H.accountLabel({ name: "claude", kind: "sign_in", provider: "anthropic" }), "Claude");
   assert.equal(H.harnessId("opencode"), "opencode");
   assert.equal(H.accountProviderOf("claude-code"), "claude");
   assert.equal(H.accountProviderOf("codex"), "codex");
@@ -167,7 +173,7 @@ test("Antigravity runs on its account, an OpenAI-compatible or a Gemini API prov
   assert.equal(H.offWords("antigravity", "Antigravity", legacy), "No API provider is set. Choose a provider or switch to Account.");
   // On API with none named (a provider removed, or pill-router disconnected): the same true words, by harness.
   const unrouted = { mode: "api", provider: null, name: "", explicit: true };
-  assert.equal(H.offWords("codex", "Codex", unrouted), "No API provider is set. Choose a provider or switch to Account.");
+  assert.equal(H.offWords("codex", "ChatGPT", unrouted), "No API provider is set. Choose a provider or switch to Account.");
   assert.equal(H.offWords("opencode", "OpenCode", unrouted), "No API provider is set. Choose a provider or switch to Account.");
   assert.equal(H.offWords("pi", "Pi", unrouted), "No API provider is set. Choose a provider.");
   // On its account or a provider it can use: nothing said.
@@ -182,13 +188,13 @@ test("a harness on an API provider that is turned off says so, by its label, wit
   // The route names it: it stays on it, off.
   const codex = H.effectiveAuth("codex", [openRouterOff], { harnesses: { codex: { mode: "api", provider: "openrouter" } } });
   assert.equal(codex.provider, openRouterOff);
-  assert.equal(H.offWords("codex", "Codex", codex), "OpenRouter is off, so Codex can't run. Turn it on, or choose another provider or switch to Account.");
+  assert.equal(H.offWords("codex", "ChatGPT", codex), "OpenRouter is off, so ChatGPT can't run. Turn it on, or choose another provider or switch to Account.");
   // Pi has no account to switch to; and with no route, the only provider that lists it, off, is still its source.
   const pi = H.effectiveAuth("pi", [openRouterOff], null);
   assert.equal(pi.provider, openRouterOff);
   assert.equal(H.offWords("pi", "Pi", pi), "OpenRouter is off, so Pi can't run. Turn it on, or choose another provider.");
   // Turned on again: nothing said.
-  assert.equal(H.offWords("codex", "Codex", { ...codex, provider: { ...openRouterOff, state: "ok" } }), "");
+  assert.equal(H.offWords("codex", "ChatGPT", { ...codex, provider: { ...openRouterOff, state: "ok" } }), "");
 });
 
 test("the off cue names a provider as the picker under it does: `OpenRouter (Acme)` where two share a label", () => {
@@ -199,15 +205,15 @@ test("the off cue names a provider as the picker under it does: `OpenRouter (Acm
   assert.equal(codex.provider, acmeOff);
   // The picker's own words for it, and the cue's: one name.
   assert.equal(H.providerNames(H.apiProvidersFor("codex", accounts)).get("Acme"), "OpenRouter (Acme)");
-  assert.equal(H.offWords("codex", "Codex", codex, null, undefined, accounts), "OpenRouter (Acme) is off, so Codex can't run. Turn it on, or choose another provider or switch to Account.");
+  assert.equal(H.offWords("codex", "ChatGPT", codex, null, undefined, accounts), "OpenRouter (Acme) is off, so ChatGPT can't run. Turn it on, or choose another provider or switch to Account.");
   assert.equal(H.offWords("pi", "Pi", { ...codex }, null, undefined, accounts), "OpenRouter (Acme) is off, so Pi can't run. Turn it on, or choose another provider.");
   // Alone under its label (the other speaks a wire Codex can't, so its picker never lists it): the label alone.
   const other = [{ ...openRouter, api: { ...openRouter.api, wire: "anthropic" } }, acmeOff];
   assert.deepEqual(H.apiProvidersFor("codex", other), [acmeOff]);
   assert.equal(H.providerNames(H.apiProvidersFor("codex", other)).get("Acme"), "OpenRouter");
-  assert.equal(H.offWords("codex", "Codex", codex, null, undefined, other), "OpenRouter is off, so Codex can't run. Turn it on, or choose another provider or switch to Account.");
+  assert.equal(H.offWords("codex", "ChatGPT", codex, null, undefined, other), "OpenRouter is off, so ChatGPT can't run. Turn it on, or choose another provider or switch to Account.");
   // Without the accounts (an older caller): its label, as before.
-  assert.equal(H.offWords("codex", "Codex", codex), "OpenRouter is off, so Codex can't run. Turn it on, or choose another provider or switch to Account.");
+  assert.equal(H.offWords("codex", "ChatGPT", codex), "OpenRouter is off, so ChatGPT can't run. Turn it on, or choose another provider or switch to Account.");
   // Both surfaces hand it the accounts their picker draws from; the picker's names have one home.
   const page = readFileSync(join(SRC, "settings/Harnesses.tsx"), "utf8");
   assert.match(page, /offWords\(props\.harness, props\.label, auth\(\), props\.pillRouter, props\.row\?\.settings, props\.accounts\)/);
@@ -231,7 +237,7 @@ test("a harness's row, its off cue and its picker say one provider name, off and
     // The row: which of the two is off, or runs it. The one named OpenRouter is on, so a bare "OpenRouter: Off" is wrong.
     assert.deepEqual(H.harnessRowWords(codex, null, null, among), state === "off" ? { words: `${picked}: Off`, bad: true } : { words: `API: ${picked}`, bad: false });
     assert.equal(H.authWords(codex, null, null, among).words, `API: ${picked}`);
-    if (state === "off") assert.ok(H.offWords("codex", "Codex", codex, null, undefined, accounts).startsWith(`${picked} is off, `));
+    if (state === "off") assert.ok(H.offWords("codex", "ChatGPT", codex, null, undefined, accounts).startsWith(`${picked} is off, `));
   }
   // The other speaks a wire Codex can't, so its picker never lists it: the label alone, everywhere.
   const accounts = [{ ...openRouter, api: { ...openRouter.api, wire: "anthropic" } }, { ...acme, state: "off" }];
@@ -589,8 +595,8 @@ test("Muse Code runs on its own sign-in or an OpenAI-compatible provider, never 
   // On a provider of another wire (or one gone): stays on API with none, said as for any harness.
   const stranded = H.effectiveAuth("muse", accounts, { harnesses: { muse: { mode: "api", provider: "Anthropic wire" } } });
   assert.deepEqual(stranded, { mode: "api", provider: null, name: "Anthropic wire", explicit: true });
-  assert.equal(H.offWords("muse", "Muse Code", stranded), "Anthropic wire can't run Muse Code. Choose another provider or switch to Account.");
-  assert.equal(H.offWords("muse", "Muse Code", H.effectiveAuth("muse", accounts, { harnesses: { muse: { mode: "api" } } })), "No API provider is set. Choose a provider or switch to Account.");
+  assert.equal(H.offWords("muse", "Muse", stranded), "Anthropic wire can't run Muse. Choose another provider or switch to Account.");
+  assert.equal(H.offWords("muse", "Muse", H.effectiveAuth("muse", accounts, { harnesses: { muse: { mode: "api" } } })), "No API provider is set. Choose a provider or switch to Account.");
   // Back on its account from an API provider or pill-router: one tap, as for Codex.
   for (const mode of ["api", "pill_router"]) {
     const routing = { harnesses: { muse: mode === "api" ? { mode, provider: "Lists Muse" } : { mode } } };
@@ -598,8 +604,8 @@ test("Muse Code runs on its own sign-in or an OpenAI-compatible provider, never 
     assert.deepEqual(H.setAuthArgs("muse", "account"), { harness: "muse", mode: "account" }, mode);
     assert.deepEqual(H.effectiveAuth("muse", accounts, { harnesses: { muse: { mode: "account" } } }), { mode: "account", account: null, explicit: true }, mode);
   }
-  assert.equal(H.offWords("muse", "Muse Code", H.effectiveAuth("muse", accounts, { harnesses: { muse: { mode: "api", provider: "Lists Muse" } } })), "");
-  assert.equal(H.offWords("muse", "Muse Code", { mode: "none" }), "");
+  assert.equal(H.offWords("muse", "Muse", H.effectiveAuth("muse", accounts, { harnesses: { muse: { mode: "api", provider: "Lists Muse" } } })), "");
+  assert.equal(H.offWords("muse", "Muse", { mode: "none" }), "");
   // A harness a member added may go back to its own sign-in too, over a provider that lists it.
   const mine = api("Mine", "anthropic", ["my-harness"]);
   assert.equal(H.effectiveAuth("my-harness", [mine], null).name, "Mine");
@@ -681,7 +687,7 @@ test("no mid-dot, em dash or en dash in the words of a harness's auth, its page 
     H.authWords({ mode: "api", provider: null, name: "x", explicit: true }).words,
     ...[null, { url: "u", enabled: false }, { url: "u", status: { ok: false, data_plane_protected: true } }, { url: "u", status: { ok: false } }].flatMap((pr) => [
       H.authWords({ mode: "pill_router", explicit: true }, pr).words,
-      H.offWords("codex", "Codex", { mode: "pill_router", explicit: true }, pr),
+      H.offWords("codex", "ChatGPT", { mode: "pill_router", explicit: true }, pr),
       H.offWords("pi", "Pi", { mode: "pill_router", explicit: true }, pr),
       H.pillRouterMeta(pr).words,
     ]),
@@ -734,11 +740,11 @@ test("a harness on pill-router runs while it is connected and on, and says so in
   assert.deepEqual(H.authWords(onRouter, { ...PR, enabled: false }), { words: "pill-router: Off", bad: true });
   assert.deepEqual(H.authWords(onRouter, { ...PR, status: { ok: false, data_plane_protected: true } }), { words: "pill-router: Key needed", bad: true });
   assert.deepEqual(H.authWords(onRouter, { ...PR, status: { ok: false } }), { words: "pill-router: Unreachable", bad: true });
-  assert.equal(H.offWords("codex", "Codex", onRouter, PR), "");
-  assert.match(H.offWords("codex", "Codex", onRouter, null), /isn't connected.*switch to Account or an API provider/);
+  assert.equal(H.offWords("codex", "ChatGPT", onRouter, PR), "");
+  assert.match(H.offWords("codex", "ChatGPT", onRouter, null), /isn't connected.*switch to Account or an API provider/);
   assert.match(H.offWords("pi", "Pi", onRouter, { ...PR, enabled: false }), /is off.*choose an API provider/);
-  assert.equal(H.offWords("muse", "Muse Code", onRouter, PR), "", "Muse Code runs on pill-router too");
-  assert.match(H.offWords("muse", "Muse Code", onRouter, null), /isn't connected.*switch to Account or an API provider/);
+  assert.equal(H.offWords("muse", "Muse", onRouter, PR), "", "Muse runs on pill-router too");
+  assert.match(H.offWords("muse", "Muse", onRouter, null), /isn't connected.*switch to Account or an API provider/);
 });
 
 test("pill-router's row says how it stands; a look says what answered", () => {

@@ -265,7 +265,7 @@ test("threadErrorAtEnd: the thread's end says what stopped (its Stuck line, the 
   assert.equal(f({ row: row("   ") }), true, "a blank reason");
   assert.equal(f({ row: row("Second Laptop is offline") }), true, "the same words as the turn's error, trimmed");
   assert.equal(f({ row: row("\tSecond Laptop is offline  ") }), true, "the same words, spaced differently at the ends");
-  assert.equal(f({ row: row("Claude Code's sign-in `work` is switched off") }), false, "a newer refusal in other words: only the Desk says it");
+  assert.equal(f({ row: row("Claude's sign-in `work` is switched off") }), false, "a newer refusal in other words: only the Desk says it");
   assert.equal(f({ row: row("second laptop is offline") }), false, "words that differ in case are other words");
   // A failed turn with no error of its own: only a blank reason matches it.
   assert.equal(f({ last: { ...failed, error: null }, row: row(undefined) }), true, "no error, no reason");

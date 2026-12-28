@@ -1579,7 +1579,7 @@ pub fn codex_gates_unread(name: &str, settings: &BTreeMap<String, String>, shipp
     let Some(switch) = gates_switch(now) else { return Vec::new() };
     let unread = |(key, called): (&str, &str)| {
         let why = codex_setting_gates_off(key, settings.get(key)?, now).err()?;
-        Some(format!("harness codex's {called} could not be checked for its remote feature gates ({why}): Codex has them on unless it says `{switch} = false` under `[features]`"))
+        Some(format!("harness codex's {called} could not be checked for its remote feature gates ({why}): ChatGPT has them on unless it says `{switch} = false` under `[features]`"))
     };
     CODEX_CONFIGS.into_iter().filter_map(unread).collect()
 }

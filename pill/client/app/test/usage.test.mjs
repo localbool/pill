@@ -59,6 +59,10 @@ test("a price is asked for only for the used models the hub found none for, by n
 
 test("usage with no list price is drawn by its tokens and named: Pi, a custom provider's models, a view of nothing but those", () => {
   assert.equal(P.harnessName("pi"), "Pi");
+  for (const n of ["claude-code", "claude", "Claude Code"]) assert.equal(P.harnessName(n), "Claude", n);
+  for (const n of ["codex", "Codex", "ChatGPT"]) assert.equal(P.harnessName(n), "ChatGPT", n);
+  for (const n of ["muse", "Muse Code"]) assert.equal(P.harnessName(n), "Muse", n);
+  assert.equal(P.harnessName("codex-security"), "Codex Security");
   assert.equal(P.harnessName("my-own-harness"), "my-own-harness");
   // [id, events, in, out, read, write, usd, unpricedTokens]
   const priced = [7, 1, 10, 10, 0, 0, 4, 0];

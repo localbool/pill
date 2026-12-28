@@ -714,7 +714,7 @@ async fn a_job_on_a_switched_off_sign_in_is_refused_there_and_runs_on_the_next_h
 
     // Claude Code alone: refused with why, the member told how to fix it.
     let why = started.hub.asker.ask(AskJob { kind: JobKind::Memory, choice: job(JobKind::Memory, None).1, system: "s", prompt: "p", required: &open_work() }).await.unwrap_err();
-    assert!(why.contains("Claude Code's sign-in `Claude Max` is switched off") && why.contains("Settings → Harnesses"), "{why}");
+    assert!(why.contains("Claude's sign-in `Claude Max` is switched off") && why.contains("Settings → Harnesses"), "{why}");
 
     // Asked again with nothing out: no other revoke before the job.
     let pending = ask(&started.hub, (JobKind::Memory, both), "Question: again?");

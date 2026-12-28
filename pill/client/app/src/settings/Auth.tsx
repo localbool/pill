@@ -159,12 +159,12 @@ export const SUBSCRIPTIONS: Sub[] = [
     address: "https://api.anthropic.com",
     harness: ["claude-code", "claude"],
     paste: "Run claude setup-token and paste the token it prints.",
-    shares: "A pasted credentials file shares its sign-in with Claude Code there. Renewing it here signs that one out.",
+    shares: "A pasted credentials file shares its sign-in with the Claude harness there. Renewing it here signs that one out.",
     signIn: "paste",
   },
   {
     id: "codex",
-    name: "OpenAI / Codex",
+    name: "ChatGPT",
     provider: "openai",
     aliases: ["codex", "chatgpt"],
     plans: ["Plus", "Pro"],
@@ -172,7 +172,7 @@ export const SUBSCRIPTIONS: Sub[] = [
     address: "",
     harness: ["codex", "codex-security"],
     paste: "Paste ~/.codex/auth.json.",
-    shares: "Shares its sign-in with Codex and Codex Security on that machine. Renewing it here signs them out.",
+    shares: "Shares its sign-in with the ChatGPT and Codex Security harnesses on that machine. Renewing it here signs them out.",
     signIn: "paste",
   },
   {
@@ -1100,7 +1100,7 @@ function CapsEditor(props: { account: string; model: CatalogEntry; label: string
   );
 }
 
-/** The harness a subscription's models come from, by name: `Claude Code` for a Claude sign-in. */
+/** The harness a subscription's models come from, by name: `Claude` for a Claude sign-in. */
 function fromWords(sub: Sub | undefined): string {
   const h = sub?.harness[0];
   return h ? harnessName(h) : (sub?.name ?? "");

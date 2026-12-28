@@ -66,6 +66,7 @@ const HARNESS_NAMES: Readonly<Record<string, string>> = {
   claude: "claude-code",
   codex: "codex",
   codexcli: "codex",
+  chatgpt: "codex",
   codexsecurity: CODEX_SECURITY,
   antigravity: "antigravity",
   agy: "antigravity",
@@ -75,7 +76,7 @@ const HARNESS_NAMES: Readonly<Record<string, string>> = {
   opencode: "opencode",
 };
 
-/** A harness's id as the hub has it: `Claude Code` and `claude@2.1` are `claude-code`; any other trimmed, in lowercase. */
+/** A harness's id as the hub has it: `Claude`, `Claude Code` and `claude@2.1` are `claude-code`, `ChatGPT` is `codex`; any other trimmed, in lowercase. */
 export function harnessId(name: string): string {
   const bare = name.trim().split("@")[0] ?? "";
   return HARNESS_NAMES[squash(bare)] ?? bare.trim().toLowerCase();
@@ -507,7 +508,7 @@ export function providerNames(list: readonly Row[]): Map<string, string> {
   return new Map(list.map((a) => [str(a.name), (count.get(providerLabel(a)) ?? 0) > 1 && providerLabel(a) !== str(a.name) ? `${providerLabel(a)} (${str(a.name)})` : providerLabel(a)]));
 }
 
-const PROVIDER_LABELS: Readonly<Record<string, string>> = { claude: "Claude", codex: "OpenAI", "google-antigravity": "Antigravity", muse: "Muse Code", opencode: "OpenCode" };
+const PROVIDER_LABELS: Readonly<Record<string, string>> = { claude: "Claude", codex: "OpenAI", "google-antigravity": "Antigravity", muse: "Muse", opencode: "OpenCode" };
 
 /** An account by what a person knows it as: its provider for a sign-in, its label for an API provider, never an id. */
 export function accountLabel(a: Row): string {

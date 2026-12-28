@@ -874,7 +874,7 @@ async fn a_read_only_consult_is_refused_on_an_older_node_or_another_harness() {
     w.client.done("model.add", json!({ "name": "test-model-pi", "names": { "harnesses": [{ "harness": "pi", "name": "test-model-pi" }] }, "accounts": ["Plain"] }));
     let call = w.consult(json!({ "question": "q", "model": "test-model-pi", "read_only": true })).await;
     let why = w.refusal_of(&call).await;
-    assert!(why.contains("supported on Claude Code and Codex") && !why.contains("too old"), "{why}");
+    assert!(why.contains("supported on Claude and ChatGPT") && !why.contains("too old"), "{why}");
     w.node.none("a job for a refused call", Duration::from_secs(1), |frame| matches!(frame, HubFrame::AskHarness(_)).then_some(())).await;
 
     let mut w = World::open("consult-read-only-harness", READING).await;
@@ -883,7 +883,7 @@ async fn a_read_only_consult_is_refused_on_an_older_node_or_another_harness() {
     w.run("Plan the locking").await;
     let call = w.consult(json!({ "question": "q", "model": "test-model-pi", "read_only": true })).await;
     let why = w.refusal_of(&call).await;
-    assert!(why.contains("supported on Claude Code and Codex") && why.contains("`read_only: false`"), "{why}");
+    assert!(why.contains("supported on Claude and ChatGPT") && why.contains("`read_only: false`"), "{why}");
     w.node.none("a job for a refused call", Duration::from_secs(1), |frame| matches!(frame, HubFrame::AskHarness(_)).then_some(())).await;
 }
 
@@ -1017,7 +1017,7 @@ async fn a_supervised_thread_is_never_given_a_codex_read_only_consult() {
     let thread = w.thread.clone();
     let call = w.consult(json!({ "question": "q", "model": "test-model-cx", "read_only": true })).await;
     let why = w.refusal_of(&call).await;
-    assert!(why.contains("asks before everything") && why.contains("outside its folder") && why.contains("Claude Code"), "{why}");
+    assert!(why.contains("asks before everything") && why.contains("outside its folder") && why.contains("a model on Claude,"), "{why}");
     w.node.none("a job for a refused call", Duration::from_secs(1), |frame| matches!(frame, HubFrame::AskHarness(_)).then_some(())).await;
     // Claude Code, held to the folder: runs.
     let call = w.consult(json!({ "question": "q", "model": MODEL, "harness": "claude-code", "read_only": true })).await;
@@ -1060,7 +1060,7 @@ async fn a_reader_that_asks_first_is_never_given_a_codex_read_only_consult() {
     let thread = w.thread.clone();
     let call = w.consult(json!({ "question": "q", "model": "test-model-cx", "read_only": true })).await;
     let why = w.refusal_of(&call).await;
-    assert!(why.contains("only reads") && why.contains("outside its folder") && why.contains("Claude Code"), "{why}");
+    assert!(why.contains("only reads") && why.contains("outside its folder") && why.contains("a model on Claude,"), "{why}");
     w.node.none("a job for a refused call", Duration::from_secs(1), |frame| matches!(frame, HubFrame::AskHarness(_)).then_some(())).await;
     // Claude Code, held to the folder: runs.
     let call = w.consult(json!({ "question": "q", "model": MODEL, "harness": "claude-code", "read_only": true })).await;

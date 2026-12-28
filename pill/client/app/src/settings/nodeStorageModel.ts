@@ -334,7 +334,7 @@ export function workSaid(set: Retention, report: StorageReport | null, at: Reach
   ];
   if (!folders) kept.push({ id: "archived-files", name: "Files in archived thread folders", at: "This machine", body: ["Kept under your current Retention rules. Only empty archived folders are cleared."] });
 
-  const caches = `Local harness caches (Claude Code, Codex, Antigravity, Pi, and others) once idle or archived past ${unsure ? "this machine's" : "your"} Retention rules,`;
+  const caches = `Local harness caches (Claude, ChatGPT, Antigravity, Pi, and others) once idle or archived past ${unsure ? "this machine's" : "your"} Retention rules,`;
   const chosen = set.thread_dir_keep_hours;
   const keep: Said[] = ["To keep them forever, set ", { strong: "Archived thread folders" }, " to ", { strong: "Always keep" }, " in Retention rules."];
   const goes: WorkRow[] = unsure ? [

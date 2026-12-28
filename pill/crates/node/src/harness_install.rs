@@ -1531,11 +1531,11 @@ mod tests {
         assert!(!takes("codex-security", "23.0.0") && takes("codex-security", "26.1.0") && takes("codex", "18.0.0"));
         let muse = no_build_here("muse");
         if cfg!(windows) {
-            assert!(muse.as_deref().is_some_and(|why| why.contains("Muse Code has no build for Windows")), "{muse:?}");
+            assert!(muse.as_deref().is_some_and(|why| why.contains("Muse has no build for Windows")), "{muse:?}");
         } else {
             assert_eq!(muse, None);
         }
-        assert!(no_build_for("muse", Some("win32-x86_64")).is_some_and(|why| why.contains("Muse Code has no build for")));
+        assert!(no_build_for("muse", Some("win32-x86_64")).is_some_and(|why| why.contains("Muse has no build for")));
         assert!(no_build_for("muse", None).is_some(), "a platform Pill has no name for");
         assert_eq!((no_build_for("muse", Some("darwin-aarch64")), no_build_for("codex", Some("win32-x86_64"))), (None, None));
         assert_eq!(no_build_here("codex"), None);

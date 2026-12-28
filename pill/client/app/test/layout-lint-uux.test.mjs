@@ -1800,7 +1800,7 @@ test("the tighter landmarks: Claude Code's page by its title, the asks thread by
   const text = readFileSync(LINT, "utf8");
   const calls = auditCalls(text);
   // Claude Code's page is audited through Models' page(): its landing is that call's last argument.
-  assert.ok(text.includes('"06-sys-3a-harness-account", { hash: UNDER_MODELS, el: ".us-page:has(.hx-page) #us-t", text: /^Claude Code$/ });'));
+  assert.ok(text.includes('"06-sys-3a-harness-account", { hash: UNDER_MODELS, el: ".us-page:has(.hx-page) #us-t", text: /^Claude$/ });'));
   assert.equal(landingOf(calls, "shot && `${shot}-${i}`"), '{ ...AT.thread(id), el: i === 1 ? ".th .msgs > .desk-perched" : ".th #th-title" }');
   assert.match(landingOf(calls, "wikiShot"), /el: "\.asx \.adp:has\(\[data-sec=member-wikis\]\) \.arm \.arw" \}$/);
 });
@@ -1844,8 +1844,8 @@ test("a landing in a page: the address and a shown landmark saying its words, or
     assert.match(threw[0].detail, /the landing threw \(SyntaxError: .*not a valid selector/);
     assert.doesNotMatch(threw[0].detail, /did not answer/);
     // :has() in a landmark (Claude Code's page) is read by the page.
-    assert.equal((await at('<div class="us-page"><h1 id="us-t">Claude Code</h1><div class="hx-page">x</div></div>', "#/settings/models/claude", { hash: /^#\/settings\/models\/./, el: ".us-page:has(.hx-page) #us-t", text: /^Claude Code$/ })).landmark, true);
-    assert.equal((await at('<div class="us-page"><h1 id="us-t">Claude Code</h1></div>', "#/settings/models/claude", { hash: /^#\/settings\/models\/./, el: ".us-page:has(.hx-page) #us-t", text: /^Claude Code$/ })).landmark, false);
+    assert.equal((await at('<div class="us-page"><h1 id="us-t">Claude</h1><div class="hx-page">x</div></div>', "#/settings/models/claude", { hash: /^#\/settings\/models\/./, el: ".us-page:has(.hx-page) #us-t", text: /^Claude$/ })).landmark, true);
+    assert.equal((await at('<div class="us-page"><h1 id="us-t">Claude</h1></div>', "#/settings/models/claude", { hash: /^#\/settings\/models\/./, el: ".us-page:has(.hx-page) #us-t", text: /^Claude$/ })).landmark, false);
     // And auditView on that page: the Queue measured and shot where it is the Queue, a missing view where it is not.
     const dir = mkdtempSync(join(tmpdir(), "pill-lint-shots-"));
     try {

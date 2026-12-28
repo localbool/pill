@@ -725,7 +725,9 @@ impl ReadOnlyHarness {
     }
 }
 
-/// Why a read-only consult on any other harness does not run.
+/// Why a read-only consult on any other harness does not run. A hub reads
+/// these words and says its own: one from before Codex was called ChatGPT
+/// knows only these names, so they stay.
 pub const READ_ONLY_HARNESS_REFUSED: &str = "read-only workspace inspection is supported on Claude Code and Codex only: this harness is never run on a thread's folder";
 
 /// What a read-only consult's Claude Code is denied (`permissions.deny`):
@@ -962,7 +964,7 @@ pub fn claude_read_only_settings() -> Value {
 /// model as a thread's turn would. An empty one where there is none.
 pub fn codex_read_only_config(shared: Option<&str>) -> Result<String, String> {
     let Some(text) = shared else { return Ok(String::new()) };
-    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|err| format!("Codex's settings are not TOML: {err}"))?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|err| format!("ChatGPT's settings are not TOML: {err}"))?;
     for table in CODEX_LEFT_OUT {
         doc.remove(table);
     }
@@ -970,6 +972,7 @@ pub fn codex_read_only_config(shared: Option<&str>) -> Result<String, String> {
 }
 
 /// Why a Codex read-only consult on this machine's own sign-in does not run.
+/// Read by a hub, as [`READ_ONLY_HARNESS_REFUSED`] is: its names stay too.
 pub const CODEX_REFRESH_REFUSED: &str = "a Codex read-only consult never copies this machine's own Codex sign-in (its refresh token) into the job's throwaway home, where a renewal would be lost and sign the machine out: use the hub's Codex sign-in or the gateway, an API key, or Claude Code";
 
 /// Whether a Codex `auth.json` holds a refresh token (in `tokens` or at its

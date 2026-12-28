@@ -2485,9 +2485,9 @@ pub(crate) fn role_words(ctx: &Ctx, was: &Role, will: &Role, placed: bool) -> R<
                 None => "Never".to_owned(),
             },
             "Prompt cache lifetime" => match role.prompt_cache_ttl {
-                Some(PromptCacheTtl::Long1h) => "1 hour (Claude Code)".to_owned(),
-                Some(PromptCacheTtl::Short5m) => "5 minutes (Claude Code)".to_owned(),
-                None => "Claude Code's own".to_owned(),
+                Some(PromptCacheTtl::Long1h) => "1 hour (Claude)".to_owned(),
+                Some(PromptCacheTtl::Short5m) => "5 minutes (Claude)".to_owned(),
+                None => "Claude's own".to_owned(),
             },
             "When to use" => {
                 let text = role.text.split_whitespace().collect::<Vec<_>>().join(" ");

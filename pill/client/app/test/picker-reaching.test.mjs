@@ -88,7 +88,7 @@ const STUBS = {
   "thread/modelHarnesses": `
     export { serves, isOn, modelState, splitKey, pickedRow, findRows, effortHarness } from ${J(join(SRC, "thread/modelHarnesses.ts"))};
     export const pickerRows = (models, added) => models.map((model) => ({ harness: added[0], model }));
-    export const faceRows = (rows) => rows.map(({ harness, model }) => ({ key: harness + "\\u0001" + model.name, harness, model, name: model.name, lower: model.name.toLowerCase(), face: { name: "Claude Code", provider: null }, state: "" }));`,
+    export const faceRows = (rows) => rows.map(({ harness, model }) => ({ key: harness + "\\u0001" + model.name, harness, model, name: model.name, lower: model.name.toLowerCase(), face: { name: "Claude", provider: null }, state: "" }));`,
 };
 
 function stubs() {

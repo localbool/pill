@@ -72,7 +72,7 @@ test("the guide: pill-router folded under Advanced, a way in of each harness onl
   assert.doesNotMatch(step, /[·—–]/);
   // The guide's preview of models: set up, never sign in.
   assert.doesNotMatch(code("onboarding/MiniPreview.tsx"), /Sign in to \$\{/);
-  assert.match(code("onboarding/MiniPreview.tsx"), /`Set up \$\{sh\?\.label \?\? harnessName\(id\)\} to use it`/);
+  assert.match(code("onboarding/MiniPreview.tsx"), /how: stands\(id, sh, ready \? "Ready" : "Not ready"\)/);
   // Agent mode: its sign-in line offers every way in too.
   assert.doesNotMatch(code("onboarding/AgentStep.tsx"), /choice=\{false\}/);
   // Home: set up, never sign in.

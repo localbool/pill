@@ -165,7 +165,7 @@ export function speedWord(s: string | null | undefined): string {
 export function harnessSpeeds(harness: string | null | undefined, offered?: readonly string[] | null): string[] {
   const id = String(harness ?? "").trim().split("@")[0]!.toLowerCase().replace(/[^a-z0-9]/g, "");
   const shown = visibleSpeeds(offered);
-  if (id === "codex" || id === "codexcli" || id === "codexsecurity") return shown;
+  if (id === "codex" || id === "codexcli" || id === "chatgpt" || id === "codexsecurity") return shown;
   if (id === "claude" || id === "claudecode") {
     const out = shown.filter((s) => s !== "ultrafast");
     return out.length < 2 ? [] : out;
@@ -181,7 +181,7 @@ export function harnessApplies(harness: string | null | undefined, speed: string
   const s = pickedSpeed(speed);
   if (!s) return null;
   const id = String(harness ?? "").trim().split("@")[0]!.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (id === "codex" || id === "codexcli" || id === "codexsecurity") return s;
+  if (id === "codex" || id === "codexcli" || id === "chatgpt" || id === "codexsecurity") return s;
   if ((id === "claude" || id === "claudecode") && s === "fast") return s;
   return null;
 }

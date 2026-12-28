@@ -12552,7 +12552,7 @@ mod tests {
         assert!(refused.unwrap_err().contains("already signed in as `Muse`"));
         assert_eq!(super::mint_first_key(&held, "Muse Code", taken, || async { Ok(minted("mk", Some("someone-else"))) }).await.unwrap().api_key, "mk");
         // The mint refused: the sign-in fails with why, and nothing is kept.
-        let failed = super::mint_first_key(&held, "Muse Code", taken, || async { Err(crate::oauth::Unminted::Refused("Muse Code refused the sign-in (401): sign in again".into())) }).await;
+        let failed = super::mint_first_key(&held, "Muse", taken, || async { Err(crate::oauth::Unminted::Refused("Muse refused the sign-in (401): sign in again".into())) }).await;
         assert!(failed.unwrap_err().contains("401"));
         let later = super::mint_first_key(&held, "Muse Code", taken, || async { Err(crate::oauth::Unminted::Later("api.meta.ai answered 503".into())) }).await;
         assert!(later.unwrap_err().contains("503"));

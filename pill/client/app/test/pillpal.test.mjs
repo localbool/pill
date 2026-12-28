@@ -124,7 +124,7 @@ test("harness marks: seven, Antigravity wears Gemini's, an unknown harness wears
   assert.deepEqual([...HARNESS_IDS].sort(), ["claude", "codex", "codex-security", "gemini", "muse", "opencode", "pi"]);
   const want = {
     claude: ["claude", "claude-code", "Claude Code", "claude_code", "claudeAgent", "anthropic"],
-    codex: ["codex", "Codex", "codex-cu", "openai", "gpt-6.1-terra"],
+    codex: ["codex", "Codex", "ChatGPT", "chatgpt", "codex-cu", "openai", "gpt-6.1-terra"],
     "codex-security": ["codex-security", "codex_security", "codexsecurity", "Codex Security", "codex-security@0.13.0"],
     gemini: ["gemini", "antigravity", "Antigravity", "acp.gemini", "ag/gemini-4-neon-high", "google", "gemini-cli"],
     opencode: ["opencode", "OpenCode", "open-code"],

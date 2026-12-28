@@ -51,7 +51,7 @@ const starts = `(() => {
 const at = (...path) => ({ project: null, screen: { kind: "settings-page", area: "models", path } });
 // The pages a Back is checked from: where it was opened, its title there, and the Back it should name.
 const FROM = [
-  { name: "claude-code", path: ["claude-code"], title: "Claude Code", not: "Claude code" },
+  { name: "claude-code", path: ["claude-code"], title: "Claude", not: "Claude code" },
   { name: "opencode", path: ["opencode"], title: "OpenCode", not: "Opencode" },
   { name: "pill-router", path: ["provider", "router"], title: "pill-router", not: "Router" },
 ];

@@ -91,7 +91,7 @@ pub fn specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: HARNESS_SIGN_IN.to_owned(),
-            description: "A harness's own account on the member's machines (Muse Code). `status` reads how it stands on each, never a waiting sign-in's code. `start`, `cancel` or `logout` on one `node` is asked of the member first, unless he asked for it this turn: then a start answers with its address and code, for the member alone, never a contact or a channel.".to_owned(),
+            description: "A harness's own account on the member's machines (Muse). `status` reads how it stands on each, never a waiting sign-in's code. `start`, `cancel` or `logout` on one `node` is asked of the member first, unless he asked for it this turn: then a start answers with its address and code, for the member alone, never a contact or a channel.".to_owned(),
             input: crate::tools::compact_schema(json!({
                 "type": "object",
                 "properties": {

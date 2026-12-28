@@ -66,7 +66,7 @@ const RECORD = `(() => {
 async function openHarnesses(app) {
   await app.run(`window.__pill.openSystem("Harnesses")`);
   await app.until(`${title} === 'Models'`, 15_000);
-  await app.until(`!!${hnRow("Claude Code")}?.querySelector('.u-set-v')`, 15_000);
+  await app.until(`!!${hnRow("Claude")}?.querySelector('.u-set-v')`, 15_000);
 }
 
 for (const [width, height] of [[1440, 900], [390, 844]]) {
@@ -84,14 +84,14 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       // An old link to Accounts opens Models.
       await app.run(`window.__pill.openSystem("Accounts", null, true)`);
       await app.until(`${title} === 'Models'`);
-      await app.until(`!!${hnRow("Claude Code")}?.querySelector('.u-set-v')`, 15_000);
+      await app.until(`!!${hnRow("Claude")}?.querySelector('.u-set-v')`, 15_000);
       // Each row: how it gets in. Claude Code's one sign-in needs signing in; Codex runs on the provider listing it,
       // which the demo switches off (demo/seed.mjs): "{provider}: Off" in the fault colour (7.12, Models; ruling 46).
-      assert.equal(await app.run(hnWords("Claude Code")), "Signed out");
-      assert.equal(await app.run(`!!document.querySelector('li.hx-out > .u-btn[aria-label="Sign in to Claude Code"]')`), true, "its Sign in beside it");
-      assert.equal(await app.run(hnBad("Claude Code")), true);
-      assert.equal(await app.run(hnWords("Codex")), "OpenRouter: Off");
-      assert.equal(await app.run(hnBad("Codex")), true);
+      assert.equal(await app.run(hnWords("Claude")), "Signed out");
+      assert.equal(await app.run(`!!document.querySelector('li.hx-out > .u-btn[aria-label="Sign in to Claude"]')`), true, "its Sign in beside it");
+      assert.equal(await app.run(hnBad("Claude")), true);
+      assert.equal(await app.run(hnWords("ChatGPT")), "OpenRouter: Off");
+      assert.equal(await app.run(hnBad("ChatGPT")), true);
       assert.equal(await app.run(`!!document.querySelector('.us-page ul[aria-label=Providers]')`), true, "the providers on the same page");
       // No pool, no routing across accounts, nothing that is an id.
       const list = await app.run(`${dialog}.textContent`);
@@ -167,8 +167,8 @@ test("Claude Code signs its one account in again; Codex goes from its API provid
     await app.run(RECORD);
     // Claude Code's page: Account chosen, a toggle of two.
     await openHarnesses(app);
-    await app.run(`${hnRow("Claude Code")}.click()`);
-    await app.until(`${title} === 'Claude Code'`, 15_000);
+    await app.run(`${hnRow("Claude")}.click()`);
+    await app.until(`${title} === 'Claude'`, 15_000);
     await app.until(`${segItem("Account")}?.getAttribute('aria-checked') === 'true'`);
     assert.deepEqual(await app.run(`[...${seg}.querySelectorAll('[data-slot=segmented-control-item]')].map((b) => b.textContent.trim())`), ["Account", "API Provider"]);
     assert.equal(await app.run(`${seg}.matches('[role=radiogroup]') || !!${seg}.querySelector('[role=radiogroup]')`), true, "the toggle is a radio group");
@@ -178,7 +178,7 @@ test("Claude Code signs its one account in again; Codex goes from its API provid
     const claude = `document.querySelector('.us-page .acx .acx-acct')`;
     await app.until(`!!${claude}?.querySelector('.acx-state .u-set-v.fault')`, 15_000);
     const act = await app.run(`(() => { const b = ${claude}.querySelector('.acx-state button'); return b && { words: b.textContent.trim(), label: b.getAttribute('aria-label') }; })()`);
-    assert.deepEqual(act, { words: "Sign in", label: "Sign in: Claude Code" });
+    assert.deepEqual(act, { words: "Sign in", label: "Sign in: Claude" });
     await app.run(`${claude}.querySelector('.acx-state button').click()`);
     await app.until(`window.__sent.some((c) => c.name === 'account.sign_in')`, 15_000);
     assert.deepEqual(await app.run(`window.__sent.filter((c) => c.name.startsWith('account.')).map((c) => [c.name, c.args.account ?? c.args.name])`), [["account.sign_in", "Claude Max"]], "signing in again adds nothing");
@@ -188,13 +188,13 @@ test("Claude Code signs its one account in again; Codex goes from its API provid
     await sleep(500);
     assert.equal(await app.run(`location.hash`), `#/settings/models/provider/${encodeURIComponent("Claude Max")}`);
     // Back retraces the way here: to Claude Code's page the link was followed from, then to Models.
-    await back(app, "Claude Code");
+    await back(app, "Claude");
     await back(app, "Models");
-    await app.until(`!!${hnRow("Codex")}`);
+    await app.until(`!!${hnRow("ChatGPT")}`);
 
     // Codex: on its API provider; its page shows the picker on it.
-    await app.run(`${hnRow("Codex")}.click()`);
-    await app.until(`${title} === 'Codex'`);
+    await app.run(`${hnRow("ChatGPT")}.click()`);
+    await app.until(`${title} === 'ChatGPT'`);
     await app.until(`${segItem("API Provider")}?.getAttribute('aria-checked') === 'true'`);
     const select = `document.querySelector('.us-page .hx-api select')`;
     await app.until(`!!${select}`);
@@ -223,7 +223,7 @@ test("Claude Code signs its one account in again; Codex goes from its API provid
     });
     await sleep(500);
     assert.equal(await app.run(`location.hash`), "#/settings/models/codex", "never taken off the harness's page");
-    assert.equal(await app.run(title), "Codex");
+    assert.equal(await app.run(title), "ChatGPT");
     assert.ok(await app.run(`!!${segItem("Account")} && !!${segItem("API Provider")}`), "the toggle stays");
     await app.until(`!!${codex}`, 15_000);
     // Pressed again (Try again or Sign in): still the one account.
@@ -238,9 +238,9 @@ test("Claude Code signs its one account in again; Codex goes from its API provid
 
     // Back to the provider, on Codex's page: picked from the list, sent with its name.
     await back(app, "Models");
-    await app.until(`!!${hnRow("Codex")}`, 15_000);
-    await app.run(`${hnRow("Codex")}.click()`);
-    await app.until(`${title} === 'Codex'`, 15_000);
+    await app.until(`!!${hnRow("ChatGPT")}`, 15_000);
+    await app.run(`${hnRow("ChatGPT")}.click()`);
+    await app.until(`${title} === 'ChatGPT'`, 15_000);
     await app.until(`!!${segItem("API Provider")}`, 15_000);
     await app.run(`${segItem("API Provider")}.click()`);
     await app.until(`!!${select}`);
@@ -276,7 +276,7 @@ test("Behavior: background auto-compact is on by default on Claude Code and Code
   try {
     await app.run(RECORD);
     // On by default on both, with nothing said on their rows; Behavior stands between Models and Installation.
-    for (const [name, label] of [["claude-code", "Claude Code"], ["codex", "Codex"]]) {
+    for (const [name, label] of [["claude-code", "Claude"], ["codex", "ChatGPT"]]) {
       await openPage(name, label);
       await app.until(`!!${sw}`, 15_000);
       assert.equal(await app.run(on), "true", `${label}: on by default`);
@@ -299,7 +299,7 @@ test("Behavior: background auto-compact is on by default on Claude Code and Code
     // Kept across a reload: the page again, from the hub's row.
     await app.renew();
     await app.run(RECORD);
-    await openPage("codex", "Codex");
+    await openPage("codex", "ChatGPT");
     await app.until(`!!${sw}`, 15_000);
     assert.equal(await app.run(on), "false", "off after a reload");
 
@@ -335,9 +335,9 @@ test("Behavior: background auto-compact is on by default on Claude Code and Code
       return true;
     })()`);
     await back(app, "Models");
-    await app.until(`!!${hnRow("Codex")}`, 15_000);
-    await app.run(`${hnRow("Codex")}.click()`);
-    await app.until(`${title} === 'Codex' && !!document.querySelector('.us-page .hx-ver')`, 15_000);
+    await app.until(`!!${hnRow("ChatGPT")}`, 15_000);
+    await app.run(`${hnRow("ChatGPT")}.click()`);
+    await app.until(`${title} === 'ChatGPT' && !!document.querySelector('.us-page .hx-ver')`, 15_000);
     assert.ok((await app.run(`window.__held`)) >= 1, "the page read harness.versions again");
     assert.equal(await app.run(`!!${sw}`), true, "Behavior drawn before the read answers");
     assert.equal(await app.run(on), "false");
@@ -364,8 +364,8 @@ test("the toggle takes one change at a time; Sign in pressed twice at once adds 
   try {
     await app.run(RECORD);
     await openHarnesses(app);
-    await app.run(`${hnRow("Codex")}.click()`);
-    await app.until(`${title} === 'Codex'`);
+    await app.run(`${hnRow("ChatGPT")}.click()`);
+    await app.until(`${title} === 'ChatGPT'`);
     await app.until(`${segItem("API Provider")}?.getAttribute('aria-checked') === 'true'`);
     // Account, then API Provider in the same moment: the second waits on the first, so only the first is sent.
     await app.run(`(() => { ${segItem("Account")}.click(); ${segItem("API Provider")}.click(); return true; })()`);
@@ -394,7 +394,7 @@ test("the toggle takes one change at a time; Sign in pressed twice at once adds 
     await sleep(500);
     assert.equal(await app.run(`location.hash`), "#/settings/models/codex", "never taken off the harness's page");
     assert.ok(await app.run(`!!${segItem("Account")} && !!${segItem("API Provider")}`), "the toggle stays");
-    assert.ok(!(await app.run(`!!document.querySelector('.us-page .acx button[aria-label="Sign out of Codex"]')`)), "Sign out on a first sign-in still waiting");
+    assert.ok(!(await app.run(`!!document.querySelector('.us-page .acx button[aria-label="Sign out of ChatGPT"]')`)), "Sign out on a first sign-in still waiting");
     assert.ok(!(await app.run(`!!document.querySelector('.us-page .acx .acx-acct .acx-models')`)), "Models before it is signed in");
     // Cancel calls that first sign-in off and takes its row with it: nothing is left standing that was never signed in.
     await app.run(`${button(`document.querySelector('.us-page .acx .acx-acct')`, "Cancel")}.click()`);
@@ -403,20 +403,20 @@ test("the toggle takes one change at a time; Sign in pressed twice at once adds 
     // Still on Codex's page, back to Not signed in: never sent to the account's page nor back to Models.
     await app.until(`document.querySelector('.us-page .acx .acx-acct .acx-state .u-set-v')?.textContent === 'Not signed in'`, 15_000);
     assert.equal(await app.run(`location.hash`), "#/settings/models/codex");
-    assert.equal(await app.run(title), "Codex");
+    assert.equal(await app.run(title), "ChatGPT");
 
     // A first sign-in that ended some other way (called off elsewhere, failed, lapsed) offers Remove, asked nothing,
     // never Sign out; Remove takes the row, and Models counts no fault for it before or after.
     const at = await app.run(`(async () => { const p = __pill.the(); const added = await p.send('account.add', { name: 'codex', provider: 'codex', kind: 'sign_in', format: 'responses', address: 'https://chatgpt.com/backend-api/codex', serves: { kind: 'any' }, models: {} }).answer; await p.send('account.sign_in', { account: 'codex' }).answer; const off = await p.send('account.cancel_sign_in', { account: 'codex' }).answer; return { added: added.rev, off: off.rev }; })()`);
     assert.ok(await settle(() => rows(app.hub, "account").some((a) => a.name === "codex" && a.state === "sign_in")));
     await app.run(`location.hash = '#/settings/models/codex'`);
-    await app.until(`${title} === 'Codex' && !!document.querySelector('.us-page .acx .acx-acct')`, 15_000);
+    await app.until(`${title} === 'ChatGPT' && !!document.querySelector('.us-page .acx .acx-acct')`, 15_000);
     // The page draws the row it holds, and the one removed by Cancel above looks the same as the one just added: Remove
     // acts on the new one only once the page holds it (and its sign-in called off), else the hub refuses the old one.
     await app.until(`(__pill.the().row('account', 'codex')?.rev ?? 0) >= ${at.added} && (__pill.the().row('sign_in', 'codex')?.rev ?? 0) >= ${at.off}`, 15_000);
-    const remove = `document.querySelector('.us-page .acx button[aria-label="Remove sign-in: Codex"]')`;
+    const remove = `document.querySelector('.us-page .acx button[aria-label="Remove sign-in: ChatGPT"]')`;
     await app.until(`!!${remove}`, 15_000);
-    assert.ok(!(await app.run(`!!document.querySelector('.us-page .acx button[aria-label="Sign out of Codex"]')`)), "Sign out on a first sign-in that ended");
+    assert.ok(!(await app.run(`!!document.querySelector('.us-page .acx button[aria-label="Sign out of ChatGPT"]')`)), "Sign out on a first sign-in that ended");
     assert.equal(await app.run(`document.querySelector('.us-page .acx .acx-acct .acx-state .u-set-v')?.textContent`), "Not signed in");
     await app.run(`${remove}.click()`);
     assert.ok(await settle(() => !rows(app.hub, "account").some((a) => a.name === "codex")), "Remove takes the row");
@@ -429,7 +429,7 @@ test("the toggle takes one change at a time; Sign in pressed twice at once adds 
     // Sign out asks first, with nothing running on it too, and nothing is sent until it is confirmed: Claude Code's
     // sign-in, kept with its plan, offers it.
     await app.run(`location.hash = '#/settings/models/claude-code'`);
-    await app.until(`${title} === 'Claude Code'`, 15_000);
+    await app.until(`${title} === 'Claude'`, 15_000);
     // Its sign-in is "Claude Max", a name of its own (not its provider's): Sign in there keeps the member on Claude
     // Code's page too, its title and toggle with it, never taken to the account's page.
     const claudeAcct = `document.querySelector('.us-page .acx .acx-acct')`;
@@ -439,17 +439,17 @@ test("the toggle takes one change at a time; Sign in pressed twice at once adds 
     await app.until(`!!document.querySelector('.us-page .acx-acct :is(.acx-open, .acx-dev, form)')`, 15_000).catch(() => null);
     await sleep(1500);
     assert.equal(await app.run(`location.hash`), "#/settings/models/claude-code", "never taken to Claude Max's own page");
-    assert.equal(await app.run(title), "Claude Code");
+    assert.equal(await app.run(title), "Claude");
     assert.ok(await app.run(`!!${segItem("Account")} && !!${segItem("API Provider")}`), "the toggle stays");
     // Called off again: it was signed in before (its plan kept), so its row stays.
     const cancelClaude = button(`document.querySelector('.us-page .acx .acx-acct')`, "Cancel");
     if (await app.run(`!!${cancelClaude}`)) await app.run(`${cancelClaude}.click()`);
     assert.ok(await settle(() => rows(app.hub, "account").some((a) => a.name === "Claude Max")));
-    const signOut = `document.querySelector('.us-page .acx button[aria-label="Sign out of Claude Code"]')`;
+    const signOut = `document.querySelector('.us-page .acx button[aria-label="Sign out of Claude"]')`;
     await app.until(`!!${signOut}`, 15_000);
     await app.run(`${signOut}.click()`);
     await app.until(`!!${confirmBox}`);
-    assert.equal(await app.run(`${confirmBox}.querySelector('h2').textContent`), "Sign out of Claude Code?");
+    assert.equal(await app.run(`${confirmBox}.querySelector('h2').textContent`), "Sign out of Claude?");
     assert.match(await app.run(`${confirmBox}.textContent`), /Its sign-in and models are removed\./);
     assert.equal(await app.run(`window.__sent.filter((c) => c.name === 'account.remove' && c.args.account === 'Claude Max').length`), 0);
     await app.run(`${button(confirmBox, "Cancel")}.click()`);
@@ -483,7 +483,7 @@ test("removing an API provider names the harnesses on it; such a harness is then
     await app.run(`${button(dialog, "Remove OpenRouter")}.click()`);
     await app.until(`!!${confirmBox}`);
     const listed = await app.run(`[...${confirmBox}.querySelectorAll('.stp-g')].find((g) => g.querySelector('h2')?.textContent === 'Harnesses on it')?.textContent ?? ''`);
-    assert.match(listed, /Codex/, "the harnesses on it are named before it goes");
+    assert.match(listed, /ChatGPT/, "the harnesses on it are named before it goes");
     assert.equal(await app.run(`window.__sent.filter((c) => c.name === 'api_provider.remove').length`), 0);
     await app.run(`${button(confirmBox, "Remove")}.click()`);
     assert.ok(await settle(() => !rows(app.hub, "account").some((a) => a.name === "OpenRouter")));
@@ -494,10 +494,10 @@ test("removing an API provider names the harnesses on it; such a harness is then
     // sent on to Models again (N1 of #36130). Then Models again, as the steps below read it.
     await backLeavesModels(app);
     await openHarnesses(app);
-    await app.until(`${hnWords("Codex")} === 'Off'`, 15_000);
-    assert.equal(await app.run(hnBad("Codex")), true);
-    await app.run(`${hnRow("Codex")}.click()`);
-    await app.until(`${title} === 'Codex'`);
+    await app.until(`${hnWords("ChatGPT")} === 'Off'`, 15_000);
+    assert.equal(await app.run(hnBad("ChatGPT")), true);
+    await app.run(`${hnRow("ChatGPT")}.click()`);
+    await app.until(`${title} === 'ChatGPT'`);
     await app.until(`!!document.querySelector('.us-page .hx-off')`, 15_000);
     assert.equal(await app.run(`document.querySelector('.us-page .hx-off').textContent.trim()`), "No API provider is set. Choose a provider or switch to Account.");
     assert.equal(await app.run(`${segItem("API Provider")}?.getAttribute('aria-checked')`), "true");
@@ -750,8 +750,8 @@ for (const [width, height] of [[1440, 900], [390, 844]]) {
       await app.until(`!(${SHEET}) && window.__asked.some((a) => a.action === 'check' && a.node === 'n-box' && a.harness === 'antigravity')`, 10_000);
 
       // Codex where Homebrew owns it: the command, as said, in the one block with its Copy.
-      s = await openRow("codex", "Codex", "n-mac");
-      assert.deepEqual(s.leads, ["This machine updates Codex with its own installer. Run this on Studio Mac."]);
+      s = await openRow("codex", "ChatGPT", "n-mac");
+      assert.deepEqual(s.leads, ["This machine updates ChatGPT with its own installer. Run this on Studio Mac."]);
       assert.match(s.code ?? "", /brew upgrade codex/);
       assert.equal(s.copy, "Copy the command");
       assert.deepEqual(s.foot.map((b) => [b.words, b.quiet]), [["Check again", false]]);

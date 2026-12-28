@@ -130,9 +130,9 @@ test("Option A: Standard-only +0px, the tiers by harness, the chip, a speed per 
     await app.run(`${hs("OpenCode")}.click()`);
     await app.until(`!${SPD} && ${hs("OpenCode")}?.getAttribute('aria-checked') === 'true'`, 5_000);
     assert.equal(await app.run(chipSpeed()), null, "OpenCode: nothing on the chip");
-    await app.run(`${hs("Codex")}.click()`);
-    await app.until(`${hs("Codex")}?.getAttribute('aria-checked') === 'true' && !!${SPD}`, 5_000);
-    assert.deepEqual((await app.run(segs)).map((s) => s[1]), ["true", "false", "false"], "back on Codex at Standard");
+    await app.run(`${hs("ChatGPT")}.click()`);
+    await app.until(`${hs("ChatGPT")}?.getAttribute('aria-checked') === 'true' && !!${SPD}`, 5_000);
+    assert.deepEqual((await app.run(segs)).map((s) => s[1]), ["true", "false", "false"], "back on ChatGPT at Standard");
 
     step("a bar's press on another model picks it at Standard and closes: nothing unseen is carried");
     await app.run(`${seg("Fast")}.click()`);

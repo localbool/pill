@@ -216,7 +216,7 @@ try {
   setup.push(["account.turn_off", "OpenRouter", cmd(app.hub, "account.turn_off", { account: "OpenRouter" })]);
   const off = (name) => rows(app.hub, "account").find((a) => a.name === name)?.state === "off";
   const modeOf = (h) => rows(app.hub, "workspace")[0]?.routing?.harnesses?.[h]?.mode ?? null;
-  check(`Codex's hub never settled: ${J({ added: added(), off: off("OpenRouter"), codex: modeOf("codex") })}`, await settle(() => added().join() === "codex" && off("OpenRouter") && modeOf("codex") === "api"));
+  check(`ChatGPT's hub never settled: ${J({ added: added(), off: off("OpenRouter"), codex: modeOf("codex") })}`, await settle(() => added().join() === "codex" && off("OpenRouter") && modeOf("codex") === "api"));
 
   /** One state: its picture, its numbers now and before, its checks on the numbers now. */
   const record = async (route, state, tag, vp, mode, measure, checks, scrollTo) => {
@@ -340,9 +340,9 @@ try {
       await openRow("my-agent");
       const both = `(() => ({ codex: ${J(codex)}, mine: ${FIRST}(${hrow("my-agent")}), overflow: ${OVERFLOW} }))()`;
       await record(route, "harnesses-single-way", tag, vp, mode, both, (a, b) => [
-        [`Codex opens on its way-in control (${a?.codex?.first})`, a?.codex?.segs === 1],
+        [`ChatGPT opens on its way-in control (${a?.codex?.first})`, a?.codex?.segs === 1],
         [`my-agent has no way-in control, its off cue first (${a?.mine?.first})`, a?.mine?.segs === 0 && /onb-prst/.test(a?.mine?.first ?? "")],
-        [`my-agent's first part as far under its row as Codex's control (${a?.mine?.gap} / ${a?.codex?.gap}; was ${b?.mine?.gap} / ${b?.codex?.gap})`, typeof a?.mine?.gap === "number" && near(a.mine.gap, a.codex.gap, 1)],
+        [`my-agent's first part as far under its row as ChatGPT's control (${a?.mine?.gap} / ${a?.codex?.gap}; was ${b?.mine?.gap} / ${b?.codex?.gap})`, typeof a?.mine?.gap === "number" && near(a.mine.gap, a.codex.gap, 1)],
       ], `${hrow("my-agent")}`);
 
       // 3. Add a provider, from Codex's picker (a fresh page: the before pass took this change's rules out of the last).

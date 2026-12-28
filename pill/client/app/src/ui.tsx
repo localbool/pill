@@ -1,4 +1,5 @@
 import { capsuleArt, capsuleOf } from "./craft/capsules";
+import { knownHarnessName } from "./harnessNames";
 import { createSignal } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import onDark from "./design/pill-dev-lockup-on-dark.svg?raw";
@@ -54,7 +55,7 @@ export function markOf(harness: string | null | undefined): string | null {
   if (h.includes("claude")) return "pg-claude";
   // Codex Security wears its own mark, never Codex's: asked before the `codex` it contains.
   if (/codex[\s_-]?security/.test(h) || bare === "codexsecurity") return "codex-security";
-  if (h.includes("codex")) return "pg-codex";
+  if (h.includes("codex") || bare === "chatgpt") return "pg-codex";
   if (h.includes("opencode")) return "pg-opencode";
   if (h.includes("antigravity") || bare === "agy") return "antigravity";
   if (h.includes("muse")) return "muse";
@@ -290,10 +291,8 @@ export function cap(name: string): string {
   return name ? name.charAt(0).toUpperCase() + name.slice(1) : name;
 }
 
-const HARNESS_NAMES: Record<string, string> = { claudecode: "Claude Code", claude: "Claude Code", codex: "Codex", codexsecurity: "Codex Security", opencode: "OpenCode", antigravity: "Antigravity", acpgemini: "Gemini CLI", geminicli: "Gemini CLI", gemini: "Gemini", pi: "Pi", muse: "Muse Code", musecode: "Muse Code" };
-
-/** A harness's name as a person reads it (`claude-code` is Claude Code); one this client does not know, as it is named. */
+/** A harness's name as a person reads it (`claude-code` is Claude, `codex` ChatGPT); one this client does not know, as it is named. */
 export function harnessName(name: string | null | undefined): string {
   const n = str(name);
-  return HARNESS_NAMES[n.toLowerCase().replace(/[^a-z0-9]/g, "")] ?? n;
+  return knownHarnessName(n) ?? (n.toLowerCase() === "gemini" ? "Gemini" : n);
 }

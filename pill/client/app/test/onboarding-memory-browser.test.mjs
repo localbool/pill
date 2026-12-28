@@ -68,7 +68,7 @@ const memoryAtReady = async (app) => (await ready(app)).find((r) => r[0] === "Me
 
 const NOT_THERE = [
   ["a hub that does not offer it", { features: FLOW }],
-  ["no sessions anywhere", { found: { machines: [machine([{ ...CLAUDE, sessions: folder("~/.claude/projects", 0) }, { harness: "Codex", installed: true, sessions: null }])] } }],
+  ["no sessions anywhere", { found: { machines: [machine([{ ...CLAUDE, sessions: folder("~/.claude/projects", 0) }, { harness: "ChatGPT", installed: true, sessions: null }])] } }],
   ["only on a machine that is offline", { found: { machines: [machine(undefined, { connected: false })] } }],
   ["only of tools Pill cannot import from", { found: { machines: [machine([{ harness: "Devin", sessions: folder("~/.devin", 3) }, { harness: "hermes", usage_only: true, sessions: folder("~/.hermes", 2) }])] } }],
   ["machines that could not be asked", { found: { fails: true } }],
@@ -108,31 +108,31 @@ test("Connect, then this step: a row imported, then the rest, said once each, on
     await at(app, "memory");
     assert.equal(await app.run("document.title"), "Import your past sessions - Set up Pill");
     await focused(app, "Import your past sessions");
-    await listed(app, [["Claude Code", "412 sessions", "Import"], ["Codex", "138 sessions", "Import"], ["OpenCode", "9 sessions", "Import"]]);
+    await listed(app, [["Claude", "412 sessions", "Import"], ["ChatGPT", "138 sessions", "Import"], ["OpenCode", "9 sessions", "Import"]]);
     await doing(app, ["Import all", "Skip for now"]);
     assert.equal(await app.run(`document.querySelector('.ofl-note').textContent.trim()`), "Includes T3 Code and Orca. New ones are added as you work.");
     await capsule(app, "Pill-E");
     await spoken(app);
     await wait(700);
 
-    await press(app, "Import Codex");
-    await listed(app, [["Claude Code", "412 sessions", "Import"], ["Codex", "138 sessions", "Importing"], ["OpenCode", "9 sessions", "Import"]]);
+    await press(app, "Import ChatGPT");
+    await listed(app, [["Claude", "412 sessions", "Import"], ["ChatGPT", "138 sessions", "Importing"], ["OpenCode", "9 sessions", "Import"]]);
     // The keyboard goes on from the button that went, to the next; the way on is there at once, and the step is ticked.
     await focused(app, "Import OpenCode");
     await doing(app, ["Continue"]);
     await app.until(`!!document.querySelector('.ofl-st[aria-current=step] .onb-ic')`, 5_000);
     await capsule(app, "138 sessions");
-    assert.deepEqual(sources(app), [["~/.codex/archived_sessions", "Codex archive", "codex"], ["~/.codex/sessions", "Codex", "codex"]]);
+    assert.deepEqual(sources(app), [["~/.codex/archived_sessions", "ChatGPT archive", "codex"], ["~/.codex/sessions", "ChatGPT", "codex"]]);
     await app.run(`window.__mem.set({ "~/.codex/sessions": "ready", "~/.codex/archived_sessions": "ready" })`);
-    await listed(app, [["Claude Code", "412 sessions", "Import"], ["Codex", "138 sessions", "Imported"], ["OpenCode", "9 sessions", "Import"]]);
+    await listed(app, [["Claude", "412 sessions", "Import"], ["ChatGPT", "138 sessions", "Imported"], ["OpenCode", "9 sessions", "Import"]]);
     await wait(700);
     await press(app, "Import OpenCode");
-    await focused(app, "Import Claude Code");
+    await focused(app, "Import Claude");
     await wait(700);
-    await press(app, "Import Claude Code");
+    await press(app, "Import Claude");
     await focused(app, "Continue");
     await capsule(app, "559 sessions");
-    assert.deepEqual((await app.run("window.__said")).filter((x) => /^Import/.test(x)), ["Importing Codex", "Importing OpenCode", "Importing Claude Code"]);
+    assert.deepEqual((await app.run("window.__said")).filter((x) => /^Import/.test(x)), ["Importing ChatGPT", "Importing OpenCode", "Importing Claude"]);
     await wait(700);
     await press(app, "Continue");
     await at(app, "devices");
@@ -157,7 +157,7 @@ test("Import all: one press takes them, a second at 0.3s does nothing, the keybo
     await spoken(app);
     await app.run(`(window.__on = new Set(), new MutationObserver(() => document.querySelectorAll('.ofl-flat').forEach((x) => /session/.test(x.textContent) && window.__on.add(x.textContent.trim()))).observe(document.querySelector('.ofl-main'), { subtree: true, childList: true, characterData: true }), window.__mem.wait())`);
     await press(app, "Import all");
-    await listed(app, [["Claude Code", "412 sessions", "Importing"], ["Codex", "138 sessions", "Importing"], ["OpenCode", "9 sessions", "Importing"]]);
+    await listed(app, [["Claude", "412 sessions", "Importing"], ["ChatGPT", "138 sessions", "Importing"], ["OpenCode", "9 sessions", "Importing"]]);
     // Until it is in Memory the check's place is kept, and nothing is in it: `Importing` is not said to be done.
     const checks = () => app.run(`[...document.querySelectorAll('.ofl-mem .ok')].map((e) => [getComputedStyle(e.querySelector('.onb-ic')).visibility, Math.round(e.getBoundingClientRect().right)])`);
     const before = await checks();
@@ -177,7 +177,7 @@ test("Import all: one press takes them, a second at 0.3s does nothing, the keybo
     assert.deepEqual((await app.run("window.__said")).filter((x) => /^Import/.test(x)), ["Importing 559 sessions"]);
     assert.equal(sources(app).length, 4);
     await app.run(`window.__mem.set({ "~/.claude/projects": "ready", "~/.codex/sessions": "ready", "~/.codex/archived_sessions": "ready", "~": "ready" })`);
-    await listed(app, [["Claude Code", "412 sessions", "Imported"], ["Codex", "138 sessions", "Imported"], ["OpenCode", "9 sessions", "Imported"]]);
+    await listed(app, [["Claude", "412 sessions", "Imported"], ["ChatGPT", "138 sessions", "Imported"], ["OpenCode", "9 sessions", "Imported"]]);
     assert.deepEqual(await checks(), before.map((x) => ["visible", x[1]]), "in Memory: the check is there, and the row ends where it did");
     await wait(600);
     await press(app, "Continue");
@@ -197,8 +197,8 @@ test("a key held down on a row's button is that row's press alone", async (t) =>
   const app = await open(t, { hash: "#/onboarding/memory" });
   try {
     await on(app);
-    await press(app, "Import Claude Code");
-    await focused(app, "Import Codex");
+    await press(app, "Import Claude");
+    await focused(app, "Import ChatGPT");
     await app.run(`(document.activeElement.click(), true)`);
     await wait(300);
     assert.deepEqual(await sent(app), [["source.add", "~/.claude/projects"]]);
@@ -214,27 +214,27 @@ test("one row: its button is the main one; refused, the first words are back and
   const app = await open(t, { found: { machines: [machine([CLAUDE])] }, hash: "#/onboarding/memory" });
   try {
     await on(app);
-    await listed(app, [["Claude Code", "412 sessions", ""]]);
+    await listed(app, [["Claude", "412 sessions", ""]]);
     await doing(app, ["Import", "Skip for now"]);
     await app.run(`(window.__mem.refuse = ["~/.claude/projects"], true)`);
-    await press(app, "Import Claude Code");
-    await listed(app, [["Claude Code", "Couldn't import", ""]]);
+    await press(app, "Import Claude");
+    await listed(app, [["Claude", "Couldn't import", ""]]);
     assert.equal(await app.run(`document.querySelector('.ofl-mem .onb-fault').getAttribute('role')`), "alert");
     await doing(app, ["Import", "Skip for now"]);
     assert.equal(await app.run(`!!document.querySelector('.ofl-st[aria-current=step] .onb-ic')`), false);
     await capsule(app, "Pill-E");
-    await focused(app, "Import Claude Code");
+    await focused(app, "Import Claude");
     await wait(700);
     // Not even sent: said as a refusal is, and never left on its way.
     await app.run(`(window.__mem.refuse = [], window.__mem.throws = true)`);
-    await press(app, "Import Claude Code");
+    await press(app, "Import Claude");
     await wait(300);
-    await listed(app, [["Claude Code", "Couldn't import", ""]]);
+    await listed(app, [["Claude", "Couldn't import", ""]]);
     await doing(app, ["Import", "Skip for now"]);
     await wait(700);
     await app.run(`(window.__mem.throws = false, true)`);
-    await press(app, "Import Claude Code");
-    await listed(app, [["Claude Code", "412 sessions", "Importing"]]);
+    await press(app, "Import Claude");
+    await listed(app, [["Claude", "412 sessions", "Importing"]]);
     await doing(app, ["Continue"]);
     await capsule(app, "412 sessions");
   } finally {
@@ -246,20 +246,20 @@ test("part of a row in Memory already, or one of its folders refused: the rest i
   const app = await open(t, { found: { machines: [machine([CLAUDE, CODEX])] } });
   try {
     // Imported before, with a slash at the folder's end.
-    cmd(app.hub, "source.add", { node: NODE.studio, path: "~/.codex/sessions/", name: "Codex", format: { kind: "harness", harness: "codex" } });
+    cmd(app.hub, "source.add", { node: NODE.studio, path: "~/.codex/sessions/", name: "ChatGPT", format: { kind: "harness", harness: "codex" } });
     await app.run(`window.__mem.set({ "~/.codex/sessions/": "ready" })`);
     await goTo(app, "memory");
     await on(app);
-    await listed(app, [["Claude Code", "412 sessions", "Import"], ["Codex", "26 more sessions", "Import"]]);
+    await listed(app, [["Claude", "412 sessions", "Import"], ["ChatGPT", "26 more sessions", "Import"]]);
     await doing(app, ["Import all", "Skip for now"]);
     await app.run(`(window.__mem.refuse = ["~/.codex/archived_sessions"], true)`);
-    await press(app, "Import Codex");
-    await listed(app, [["Claude Code", "412 sessions", "Import"], ["Codex", "Couldn't import", "Import"]]);
+    await press(app, "Import ChatGPT");
+    await listed(app, [["Claude", "412 sessions", "Import"], ["ChatGPT", "Couldn't import", "Import"]]);
     assert.deepEqual(await sent(app), [["source.add", "~/.codex/archived_sessions"]], "never the one there already");
     await app.run(`(window.__mem.refuse = [], true)`);
     await wait(700);
     await press(app, "Import all");
-    await listed(app, [["Claude Code", "412 sessions", "Importing"], ["Codex", "138 sessions", "Importing"]]);
+    await listed(app, [["Claude", "412 sessions", "Importing"], ["ChatGPT", "138 sessions", "Importing"]]);
     await capsule(app, "550 sessions");
   } finally {
     await app.close();
@@ -271,10 +271,10 @@ test("another device was first: taken all the same, never a fault", async (t) =>
   try {
     await on(app);
     await app.run("window.__mem.wait()");
-    await press(app, "Import Claude Code");
-    cmd(app.hub, "source.add", { node: NODE.studio, path: "~/.claude/projects", name: "Claude Code", format: { kind: "harness", harness: "claude-code" } });
+    await press(app, "Import Claude");
+    cmd(app.hub, "source.add", { node: NODE.studio, path: "~/.claude/projects", name: "Claude", format: { kind: "harness", harness: "claude-code" } });
     await app.run("window.__mem.through()");
-    await listed(app, [["Claude Code", "412 sessions", "Importing"]]);
+    await listed(app, [["Claude", "412 sessions", "Importing"]]);
     await wait(300);
     assert.equal(await app.run(`!!document.querySelector('.ofl-mem .onb-fault')`), false);
     assert.equal(sources(app).length, 1);
@@ -290,14 +290,14 @@ test("could not be read: Try again reads it again; its machine gone offline: it 
     await press(app, "Import all");
     await app.until("window.__mem.sent.length === 2", 5_000);
     await app.run(`window.__mem.set({ "~/.claude/projects": "failed", "~": "offline" })`);
-    await listed(app, [["Claude Code", "Couldn't be read", "Try again"], ["OpenCode", "9 sessions", "Offline"]]);
+    await listed(app, [["Claude", "Couldn't be read", "Try again"], ["OpenCode", "9 sessions", "Offline"]]);
     await doing(app, ["Continue"]);
-    await press(app, "Try again, Claude Code");
-    await listed(app, [["Claude Code", "412 sessions", "Importing"], ["OpenCode", "9 sessions", "Offline"]]);
+    await press(app, "Try again, Claude");
+    await listed(app, [["Claude", "412 sessions", "Importing"], ["OpenCode", "9 sessions", "Offline"]]);
     assert.deepEqual((await sent(app)).at(-1), ["source.rescan", "~/.claude/projects"]);
     await focused(app, "Continue");
     await app.run(`window.__mem.set({ "~/.claude/projects": "ready", "~": "ready" })`);
-    await listed(app, [["Claude Code", "412 sessions", "Imported"], ["OpenCode", "9 sessions", "Imported"]]);
+    await listed(app, [["Claude", "412 sessions", "Imported"], ["OpenCode", "9 sessions", "Imported"]]);
   } finally {
     await app.close();
   }
@@ -408,7 +408,7 @@ test("which machine is this computer said last: the rows wait for it, and its ow
     assert.equal(await app.run(`!!document.querySelector('.ofl-mem')`), false);
     await app.run("window.__mem.arrive()");
     await at(app, "memory");
-    await listed(app, [["Claude Code", "Studio · 412 sessions", "Import"], ["Codex", "Attic · 138 sessions", "Import"]]);
+    await listed(app, [["Claude", "Studio · 412 sessions", "Import"], ["ChatGPT", "Attic · 138 sessions", "Import"]]);
   } finally {
     await app.close();
   }
@@ -467,7 +467,7 @@ test("listed, it stays with its rows as they were, whatever comes; and Later or 
     await capsule(app, "Pill-E");
     await goTo(app, "memory");
     await at(app, "memory");
-    await listed(app, [["Claude Code", "412 sessions", "Importing"], ["Codex", "138 sessions", "Importing"], ["OpenCode", "9 sessions", "Importing"]]);
+    await listed(app, [["Claude", "412 sessions", "Importing"], ["ChatGPT", "138 sessions", "Importing"], ["OpenCode", "9 sessions", "Importing"]]);
     await press(app, "Later");
     await app.until(`!document.querySelector('.onb')`, 5_000);
     await app.run("window.__mem.through()");
@@ -489,15 +489,15 @@ test("two machines, and homes of their own: each row says whose it is, and so do
   try {
     await on(app);
     await listed(app, [
-      ["Codex", "Attic · 112 sessions", "Import"],
-      ["Codex", "Attic · Orca · 38 sessions", "Import"],
-      ["Claude Code", "Studio · 412 sessions", "Import"],
-      ["Claude Code", "Studio · ~/.claude-work · 57 sessions", "Import"],
+      ["ChatGPT", "Attic · 112 sessions", "Import"],
+      ["ChatGPT", "Attic · Orca · 38 sessions", "Import"],
+      ["Claude", "Studio · 412 sessions", "Import"],
+      ["Claude", "Studio · ~/.claude-work · 57 sessions", "Import"],
     ]);
-    await press(app, "Import Codex, Orca, Attic");
-    await focused(app, "Import Claude Code, Studio");
+    await press(app, "Import ChatGPT, Orca, Attic");
+    await focused(app, "Import Claude, Studio");
     await app.until("window.__mem.sent.length === 1", 5_000);
-    assert.equal(await app.run("window.__mem.sent[0][1].name"), "Codex (Orca) on Attic");
+    assert.equal(await app.run("window.__mem.sent[0][1].name"), "ChatGPT (Orca) on Attic");
   } finally {
     await app.close();
   }
@@ -675,7 +675,7 @@ test("the keyboard on a button of the guide is seen: a step in tone, never a rin
   const app = await open(t, { hash: "#/onboarding/memory" });
   try {
     await on(app);
-    for (const name of ["Import Codex", "Import all", "Skip for now", "Later", "Pill setup, back to the start", "Switch to light theme"]) {
+    for (const name of ["Import ChatGPT", "Import all", "Skip for now", "Later", "Pill setup, back to the start", "Switch to light theme"]) {
       const { was, now } = await tabTo(app, name);
       assert.notEqual(now[0], was[0], name);
       assert.deepEqual([now[1], now[2]], ["none", "none"], `${name}: no ring`);
@@ -683,7 +683,7 @@ test("the keyboard on a button of the guide is seen: a step in tone, never a rin
     // In both themes the button the keyboard is on stands out from its row more than one it is not on. That goes by the
     // app's own tones: were a control paler than its row, a step down would bring it to the row's. On Ready too, which
     // every guide has.
-    for (const [step, name, other] of [["memory", "Import Codex", "Import Claude Code"], ["ready", "Import past sessions", "Add a phone"]])
+    for (const [step, name, other] of [["memory", "Import ChatGPT", "Import Claude"], ["ready", "Import past sessions", "Add a phone"]])
       for (const mode of ["paper", "ink"]) {
         await goTo(app, step);
         await at(app, step);
@@ -728,11 +728,11 @@ test("the keyboard on a button of the guide is seen: a step in tone, never a rin
     await goTo(app, "memory");
     await on(app);
     // by a pointer it is as it was
-    await app.run(`(delete document.documentElement.dataset.kbd, ${button("Import Codex")}.focus(), true)`);
-    const rest = await app.run(`getComputedStyle(${button("Import Claude Code")}).backgroundColor`);
-    assert.equal(await app.run(`getComputedStyle(${button("Import Codex")}).backgroundColor`), rest);
+    await app.run(`(delete document.documentElement.dataset.kbd, ${button("Import ChatGPT")}.focus(), true)`);
+    const rest = await app.run(`getComputedStyle(${button("Import Claude")}).backgroundColor`);
+    assert.equal(await app.run(`getComputedStyle(${button("Import ChatGPT")}).backgroundColor`), rest);
     await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: "dark" }] });
-    for (const name of ["Import Codex", "Import all", "Skip for now", "Later", "Pill setup, back to the start"]) {
+    for (const name of ["Import ChatGPT", "Import all", "Skip for now", "Later", "Pill setup, back to the start"]) {
       const { was, now } = await tabTo(app, name);
       assert.deepEqual([now[0], now[1], was[2], now[2]], [was[0], was[1], "none", "solid"], `${name}, in High Contrast`);
       // the page's own ink, whole on the page: Highlight says a thing is chosen, not where the keyboard is
@@ -752,7 +752,7 @@ test("High Contrast on both grounds: every word, the check and a fault are seen,
     await press(app, "Import all");
     await app.until("window.__mem.sent.length === 4", 5_000);
     await app.run(`window.__mem.set({ "~/.claude/projects": "failed", "~/.codex/sessions": "ready", "~/.codex/archived_sessions": "ready" })`);
-    await listed(app, [["Claude Code", "Couldn't be read", "Try again"], ["Codex", "138 sessions", "Imported"], ["OpenCode", "Couldn't import", "Import"]]);
+    await listed(app, [["Claude", "Couldn't be read", "Try again"], ["ChatGPT", "138 sessions", "Imported"], ["OpenCode", "Couldn't import", "Import"]]);
     for (const ground of ["dark", "light"])
       for (const mode of ["ink", "paper"]) {
         await app.send("Emulation.setEmulatedMedia", { features: [{ name: "forced-colors", value: "active" }, { name: "prefers-color-scheme", value: ground }] });

@@ -859,18 +859,18 @@ async fn a_turn_installs_its_harness_first_says_so_and_begins() {
     assert!(codex.is_file(), "installed by its own install");
     assert_eq!(std::fs::read_to_string(home.join("installs")).unwrap(), "once\n");
     let said = seen.join("\n");
-    assert!(said.contains("Installing Codex in this sandbox"), "the thread is told while it installs: {said}");
+    assert!(said.contains("Installing ChatGPT in this sandbox"), "the thread is told while it installs: {said}");
     assert!(seen.iter().any(|f| carries_installed(f, "codex")), "the hub hears Codex is carried now");
     // Said over in the same place once it is installed: never left open.
-    let notes = hub.install_notes_until(&seen, "Installed Codex in this sandbox.").await;
-    said_over(&notes, "Installing Codex in this sandbox…", "Installed Codex in this sandbox.");
+    let notes = hub.install_notes_until(&seen, "Installed ChatGPT in this sandbox.").await;
+    said_over(&notes, "Installing ChatGPT in this sandbox…", "Installed ChatGPT in this sandbox.");
 
     // The next turn: there already, so nothing installed, nothing said.
     let (turn_id, frame) = turn(&thread, "again").await;
     hub.send(&frame);
     let (applied, seen) = hub.until_answered(&turn_id).await;
     assert!(applied.ok, "{:?}", applied.error);
-    assert!(!seen.join("\n").contains("Installing Codex"), "nothing said for one already there");
+    assert!(!seen.join("\n").contains("Installing ChatGPT"), "nothing said for one already there");
     assert_eq!(std::fs::read_to_string(home.join("installs")).unwrap(), "once\n", "never installed twice");
 }
 
@@ -890,11 +890,11 @@ async fn a_harness_that_cannot_be_installed_fails_its_turn_at_once_saying_so() {
     let (applied, seen) = hub.until_answered(&turn_id).await;
     assert!(!applied.ok, "a turn with no harness never begins");
     let why = applied.error.unwrap_or_default();
-    assert!(why.contains("Codex") && why.contains("install"), "{why}");
+    assert!(why.contains("ChatGPT") && why.contains("install"), "{why}");
     // Still missing after its install: the thread is told so where it was
     // told it installs, never left "Installing …".
-    let notes = hub.install_notes_until(&seen, "Couldn't install Codex in this sandbox.").await;
-    said_over(&notes, "Installing Codex in this sandbox…", "Couldn't install Codex in this sandbox.");
+    let notes = hub.install_notes_until(&seen, "Couldn't install ChatGPT in this sandbox.").await;
+    said_over(&notes, "Installing ChatGPT in this sandbox…", "Couldn't install ChatGPT in this sandbox.");
 }
 
 /// An install that fails fails the turn saying why, and its thread's
@@ -913,10 +913,10 @@ async fn a_failed_install_says_so_in_its_thread_and_fails_the_turn() {
     let (applied, seen) = hub.until_answered(&turn_id).await;
     assert!(!applied.ok, "a turn whose harness failed to install never begins");
     let why = applied.error.unwrap_or_default();
-    assert!(why.contains("Codex") && why.contains("could not be installed"), "the detailed why: {why}");
+    assert!(why.contains("ChatGPT") && why.contains("could not be installed"), "the detailed why: {why}");
     assert!(!seen.iter().any(|f| carries_installed(f, "codex")), "nothing carried that is not there");
-    let notes = hub.install_notes_until(&seen, "Couldn't install Codex in this sandbox.").await;
-    said_over(&notes, "Installing Codex in this sandbox…", "Couldn't install Codex in this sandbox.");
+    let notes = hub.install_notes_until(&seen, "Couldn't install ChatGPT in this sandbox.").await;
+    said_over(&notes, "Installing ChatGPT in this sandbox…", "Couldn't install ChatGPT in this sandbox.");
 }
 
 /// A thread stopped while its sandbox installs its harness: the turn ends
@@ -937,20 +937,20 @@ async fn a_turn_stopped_while_its_harness_installs_still_has_the_install_said_do
     let (turn_id, frame) = turn(&thread, "hello").await;
     hub.send(&frame);
     let installing = hub
-        .wait_for("the install's note", |frame| install_note(frame).filter(|(_, open, said)| *open && said == "Installing Codex in this sandbox…").map(|(block, _, _)| block))
+        .wait_for("the install's note", |frame| install_note(frame).filter(|(_, open, said)| *open && said == "Installing ChatGPT in this sandbox…").map(|(block, _, _)| block))
         .await;
     let stop = format!("interrupt:{thread}:1");
     hub.send(&HubFrame::Interrupt(ThreadOrder { id: stop.clone(), thread: thread.clone() }));
     let (applied, seen) = hub.until_answered(&turn_id).await;
     assert!(!applied.ok && applied.stopped, "stopped before it began: {applied:?}");
     assert!(!codex.exists(), "the turn's wait ended before the install did");
-    assert!(!seen.iter().any(|f| f.contains("Installed Codex")), "not said done before it is");
+    assert!(!seen.iter().any(|f| f.contains("Installed ChatGPT")), "not said done before it is");
     // The install goes on, and says itself done.
     let mut carried = false;
     let closed = hub
         .wait_for("the install said done", |frame| {
             carried |= matches!(frame, NodeFrame::Carries(c) if c.harnesses.iter().any(|h| h.name == "codex" && h.installed));
-            install_note(frame).filter(|(_, _, said)| said == "Installed Codex in this sandbox.").map(|(block, open, _)| (block, open))
+            install_note(frame).filter(|(_, _, said)| said == "Installed ChatGPT in this sandbox.").map(|(block, open, _)| (block, open))
         })
         .await;
     assert_eq!(closed, (installing, false), "in place of \"Installing …\", closed");

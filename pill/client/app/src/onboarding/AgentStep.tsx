@@ -72,7 +72,7 @@ export function AgentStep(props: { s: Setup }): JSX.Element {
   return (
     <Pane
       h="Hand it to your agent"
-      lede="Paste this into Claude Code, Codex, Cursor, or any agent that can run commands on the computer Pill runs on."
+      lede="Paste this into any coding agent on the computer Pill runs on."
       band={<ModeBand agent />}
       acts={
         <button type="button" class={allDone() ? "onb-btn pri" : "onb-btn"} onClick={() => openOnboarding("ready")}>

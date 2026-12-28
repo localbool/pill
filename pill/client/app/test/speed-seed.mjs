@@ -38,7 +38,7 @@ const THREE = ["standard", "fast", "ultrafast"];
 /** The staged models, by role. */
 export const M = { three: "gpt-6.3-astra", two: "claude-opus-5-5", one: "claude-haiku-5-5", eight: "gpt-6.3-astra-lab" };
 /** The harness each staged model's speed control is drawn under (its row's harness name in the picker). */
-export const HARNESS = { [M.three]: "Codex", [M.eight]: "Codex", [M.two]: "Claude Code", [M.one]: "Claude Code" };
+export const HARNESS = { [M.three]: "ChatGPT", [M.eight]: "ChatGPT", [M.two]: "Claude", [M.one]: "Claude" };
 const OPENAI = { wires: ["openai_responses", "openai_chat"], recommended_harnesses: ["codex", "opencode"] };
 const CLAUDE = { wires: ["anthropic"], recommended_harnesses: ["claude-code"] };
 const MODELS = [
@@ -107,7 +107,7 @@ export async function stageModels(hub, extra = []) {
     for (const harness of ON) answers.push(cmd(hub, "harness.set_auth", { harness, mode: "pill_router" }));
     const on = () => ON.every((h) => rows(hub, "workspace")[0]?.routing?.harnesses?.[h]?.mode === "pill_router");
     if (!(await settle(on))) {
-      throw new Error(`Claude Code, Codex and OpenCode never went on pill-router: ${J(answers).slice(0, 600)}`);
+      throw new Error(`Claude, ChatGPT and OpenCode never went on pill-router: ${J(answers).slice(0, 600)}`);
     }
     return { router, ...M };
   } catch (e) {

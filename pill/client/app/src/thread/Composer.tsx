@@ -851,8 +851,8 @@ function SuggestionMark(props: { c: Candidate; project: string | null }): JSX.El
   );
 }
 
-/** What a suggestion is also found by: a role's model, a model's harness and name, a project's state. */
-const keywordsOf = (c: Candidate): string[] => [c.hint, ...(c.mention.kind === "model" ? [str(c.mention.model)] : [])].filter(Boolean);
+/** What a suggestion is also found by: a role's model, a model's harness (by its name and its id) and name, a project's state. */
+const keywordsOf = (c: Candidate): string[] => [c.hint, ...(c.mention.kind === "model" ? [str(c.mention.model), str(c.mention.harness)] : [])].filter(Boolean);
 
 /** What takes keys of its own: a field, a dialog, or a widget moved through with the arrow keys (the thread's own list). */
 export const TAKES_KEYS =

@@ -401,7 +401,7 @@ test("deskStatus: a turn waiting on its cloud sandbox says what is done to it, a
   assert.equal(deskStatus("thinking", undefined, on("starting")), "Starting cloud sandbox");
   for (const odd of [undefined, null, "", "toString", { state: "waking" }]) assert.equal(deskStatus("thinking", undefined, on(odd)), "Thinking", JSON.stringify(odd));
   const lease_wait = { harness: "codex", kind: "quota", reason: "", since: 1, attempt: 1 };
-  assert.equal(deskStatus("thinking", undefined, on("updating", { lease_wait })), "Codex quota limit", "the lease wait first, as the live end");
+  assert.equal(deskStatus("thinking", undefined, on("updating", { lease_wait })), "ChatGPT quota limit", "the lease wait first, as the live end");
   assert.equal(deskStatus("thinking", turn(true, work({ kind: "thought", text: "Reading the spec" })), on("updating")), "Reading the spec");
   assert.equal(deskStatus("tool", undefined, on("updating")), "Working");
 });
@@ -448,8 +448,8 @@ test("deskStatus: an error names what stopped in plain words, else Stopped", () 
   for (const r of ["Second Laptop is offline.", "x — y", "a · b"]) assert.doesNotMatch(deskStatus("error", undefined, failed(r)), BANNED, r);
   // A refusal quoting a name in backticks, as the hub words a switched-off sign-in or provider: said, the marks off.
   assert.equal(
-    deskStatus("error", undefined, failed("Claude Code's sign-in `Claude Max` is switched off: turn it on in Settings → Harnesses, or choose an API provider")),
-    "Claude Code's sign-in Claude Max is switched off: turn it on in Settings → Harnesses, or choose an API provider",
+    deskStatus("error", undefined, failed("Claude's sign-in `Claude Max` is switched off: turn it on in Settings → Harnesses, or choose an API provider")),
+    "Claude's sign-in Claude Max is switched off: turn it on in Settings → Harnesses, or choose an API provider",
   );
   assert.equal(
     deskStatus("error", undefined, failed("Antigravity's broker account `pill-router-antigravity` is switched off: turn it on in Settings → Harnesses, or choose an API provider")),

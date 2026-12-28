@@ -106,8 +106,8 @@ test("the queue says where its line switches target, and nowhere else", () => {
     [false, true, false, true],
   );
   assert.equal(H.switchLabel(plan[1].prev, plan[1].at), "Switches to Pi · Opus 5.5", "the effort kept is not said");
-  assert.equal(H.switchLabel(plan[3].prev, plan[3].at), "Switches to Codex · GPT 6.3 Astra", "nor an effort the same as before");
-  assert.equal(H.switchLabel(CC_OPUS, { ...CC_OPUS, effort: "max" }), "Switches to Claude Code · Opus 5.5 · Max", "an effort that changes is said");
+  assert.equal(H.switchLabel(plan[3].prev, plan[3].at), "Switches to ChatGPT · GPT 6.3 Astra", "nor an effort the same as before");
+  assert.equal(H.switchLabel(CC_OPUS, { ...CC_OPUS, effort: "max" }), "Switches to Claude · Opus 5.5 · Max", "an effort that changes is said");
   // The row's chip says only what changes.
   assert.equal(short(CC_OPUS, { ...CC_OPUS, model: "Sonnet 5.5" }), "Sonnet 5.5");
   assert.equal(short(CC_OPUS, { ...CC_OPUS, model: "Haiku 5.5", effort: "Low" }), "Haiku 5.5 · Low");
@@ -120,16 +120,16 @@ test("the queue says where its line switches target, and nowhere else", () => {
   const cleared = H.applied(CC_OPUS, { effort: "" });
   assert.deepEqual(cleared, { ...CC_OPUS, effort: null });
   assert.equal(short(CC_OPUS, cleared), "Default effort");
-  assert.equal(H.switchLabel(CC_OPUS, cleared), "Switches to Claude Code · Opus 5.5 · Default effort");
+  assert.equal(H.switchLabel(CC_OPUS, cleared), "Switches to Claude · Opus 5.5 · Default effort");
   assert.equal(short({ ...CC_OPUS, harness: null }, { ...CC_OPUS, harness: null, effort: null }), "Default effort");
   assert.equal(H.switchLabel({ ...CC_OPUS, harness: null }, { ...CC_OPUS, harness: null, effort: null }), "Switches to Opus 5.5 · Default effort");
   // A new model with no effort: the model is the change, the effort left to the hub, never said as the default.
   const haiku = H.applied(CC_OPUS, { model: "Haiku 5.5" });
   assert.deepEqual(haiku, { ...CC_OPUS, model: "Haiku 5.5", effort: null });
   assert.equal(short(CC_OPUS, haiku), "Haiku 5.5");
-  assert.equal(H.switchLabel(CC_OPUS, haiku), "Switches to Claude Code · Haiku 5.5");
+  assert.equal(H.switchLabel(CC_OPUS, haiku), "Switches to Claude · Haiku 5.5");
   assert.equal(short(CC_OPUS, { ...PI_OPUS, effort: null }), "Pi", "another harness, its effort left to the hub");
-  assert.equal(short({ ...CC_OPUS, effort: null }, { ...CC_OPUS, effort: null }), "Claude Code · Opus 5.5", "no effort before: nothing cleared");
+  assert.equal(short({ ...CC_OPUS, effort: null }, { ...CC_OPUS, effort: null }), "Claude · Opus 5.5", "no effort before: nothing cleared");
   assert.deepEqual(H.tailTarget(CC_OPUS, items), { harness: "codex", model: "GPT 6.3 Astra", effort: "High" });
   // A harness alone keeps the model; a new model with no effort leaves it to the hub.
   assert.deepEqual(H.applied(CC_OPUS, { harness: "pi" }), { harness: "pi", model: "Opus 5.5", effort: "High" });
@@ -169,11 +169,11 @@ test("token counts and targets are said in the app's own words", () => {
   assert.equal(H.tokens(999_600), "1M", "never 1000K");
   assert.equal(H.tokens(999_400), "999K");
   // The app's own effort word.
-  assert.equal(H.targetLabel({ harness: "codex", model: "GPT 6.3 Astra", effort: "xhigh" }), "Codex · GPT 6.3 Astra · Extra high");
+  assert.equal(H.targetLabel({ harness: "codex", model: "GPT 6.3 Astra", effort: "xhigh" }), "ChatGPT · GPT 6.3 Astra · Extra high");
   // A model kept by its id (pill-router names each so) is said in words, as the composer's own chip says it.
   const byId = { harness: "claude-code", model: "claude-opus-5-5", effort: null };
-  assert.equal(H.targetLabel(byId), "Claude Code · Claude Opus 5.5");
-  assert.equal(H.switchLabel(PI_DS, byId), "Switches to Claude Code · Claude Opus 5.5");
+  assert.equal(H.targetLabel(byId), "Claude · Claude Opus 5.5");
+  assert.equal(H.switchLabel(PI_DS, byId), "Switches to Claude · Claude Opus 5.5");
   assert.equal(short(PI_DS, byId), "Claude Opus 5.5");
   assert.equal(H.wireTarget(byId).model, "claude-opus-5-5", "never on the wire");
 });
@@ -261,9 +261,9 @@ test("the seam folds to one line, where it went and how, and opens on one more",
   assert.equal(H.seamMode(seam({ mode: null })), "");
   const condensed = seam({ from: model("GPT 6.3 Astra", "codex"), to: model("DeepSeek v4.1", "pi"), mode: "compacted", carriedTokens: 64_000, targetWindow: 128_000 });
   assert.equal(H.seamLine(condensed), "Pi DeepSeek v4.1 · Condensed");
-  assert.equal(H.seamLine(seam({ from: model("Opus 5.5", "pi"), to: model("GPT 6.3 Astra", "codex", "high"), mode: "pruned", carriedTokens: 380_000 })), "Codex GPT 6.3 Astra · Pruned");
-  assert.equal(H.seamLine(seam({ from: model("DeepSeek v4.1", "pi"), to: model("Opus 5.5", "claude-code", "high"), mode: "resumed_delta" })), "Claude Code Opus 5.5 · Resumed");
-  assert.equal(H.seamLine(seam({ from: model("Fable 5.2", "claude-code"), to: model("GPT 6.3 Astra", "codex"), state: "failed", mode: "verbatim" })), "Codex GPT 6.3 Astra · Failed");
+  assert.equal(H.seamLine(seam({ from: model("Opus 5.5", "pi"), to: model("GPT 6.3 Astra", "codex", "high"), mode: "pruned", carriedTokens: 380_000 })), "ChatGPT GPT 6.3 Astra · Pruned");
+  assert.equal(H.seamLine(seam({ from: model("DeepSeek v4.1", "pi"), to: model("Opus 5.5", "claude-code", "high"), mode: "resumed_delta" })), "Claude Opus 5.5 · Resumed");
+  assert.equal(H.seamLine(seam({ from: model("Fable 5.2", "claude-code"), to: model("GPT 6.3 Astra", "codex"), state: "failed", mode: "verbatim" })), "ChatGPT GPT 6.3 Astra · Failed");
   // The same harness: the model alone; the same model too: its effort, or `Default effort` where it was cleared.
   assert.equal(H.seamLine(seam({ from: model("Opus 5.5", "claude-code", "high"), to: model("Fable 5.2", "claude-code", "high"), mode: "in_place" })), "Fable 5.2 · In place");
   assert.equal(H.seamLine(seam({ from: model("Opus 5.5", "claude-code", "high"), to: model("Opus 5.5", "claude-code", "low"), mode: "in_place" })), "Opus 5.5 · Low · In place");
@@ -271,9 +271,9 @@ test("the seam folds to one line, where it went and how, and opens on one more",
   assert.equal(H.seamTarget(seam({ from: { kind: "account", account: "acc_x" }, to: { kind: "account", account: "acc_y" } })), "Account switch");
   assert.equal(H.seamTarget(seam({ from: model("Opus 5.5"), to: { kind: "unknown" } })), "Handoff");
   // Opened: where it came from (no middot inside it), the context against the new window, the history where it was cut.
-  assert.deepEqual(H.seamDetail(condensed), ["From Codex GPT 6.3 Astra", "64K / 128K", "Full history kept"]);
-  assert.deepEqual(H.seamDetail(seam({})), ["From Claude Code Opus 5.5 (High)", "412K / 1M"]);
-  assert.deepEqual(H.seamDetail(seam({ mode: "pruned", carriedTokens: 380_000, targetWindow: null })), ["From Claude Code Opus 5.5 (High)", "380K", "Full history kept"]);
+  assert.deepEqual(H.seamDetail(condensed), ["From ChatGPT GPT 6.3 Astra", "64K / 128K", "Full history kept"]);
+  assert.deepEqual(H.seamDetail(seam({})), ["From Claude Opus 5.5 (High)", "412K / 1M"]);
+  assert.deepEqual(H.seamDetail(seam({ mode: "pruned", carriedTokens: 380_000, targetWindow: null })), ["From Claude Opus 5.5 (High)", "380K", "Full history kept"]);
   assert.deepEqual(H.seamDetail(seam({ from: { kind: "account", account: "acc_x" }, to: { kind: "account", account: "acc_y" }, mode: null, carriedTokens: null, targetWindow: null }), { from: { account: "Work" }, to: { account: "Personal" } }), ["From Work → Personal"]);
   for (const mode of ["verbatim", "resumed_delta", "in_place", "recovery"]) assert.ok(!H.seamDetail(seam({ mode })).includes("Full history kept"), mode);
   // Tokens, never sentences: no token ends on a stop, and none holds the line's own divider.

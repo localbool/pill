@@ -20,8 +20,8 @@ test("rows are faced once, and a row that did not change is the same object next
   const b = model("Sonnet 5.5");
   const first = M.faceRows([{ harness: "claude-code", model: a }, { harness: "claude-code", model: b }], [], authOf, stateOf, new Map());
   assert.deepEqual(first.map((r) => [r.key, r.name, r.lower, r.face.name, r.state]), [
-    ["claude-code\u0001Opus 5.5", "Opus 5.5", "opus 5.5", "Claude Code", ""],
-    ["claude-code\u0001Sonnet 5.5", "Sonnet 5.5", "sonnet 5.5", "Claude Code", ""],
+    ["claude-code\u0001Opus 5.5", "Opus 5.5", "opus 5.5", "Claude", ""],
+    ["claude-code\u0001Sonnet 5.5", "Sonnet 5.5", "sonnet 5.5", "Claude", ""],
   ]);
   const kept = new Map(first.map((r) => [r.key, r]));
   // The same models again: the very same rows.

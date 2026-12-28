@@ -2078,8 +2078,8 @@ impl Copied {
     fn name(self) -> &'static str {
         match self {
             Copied::Antigravity => "Antigravity",
-            Copied::Codex => "Codex",
-            Copied::Muse => "Muse Code",
+            Copied::Codex => "ChatGPT",
+            Copied::Muse => "Muse",
         }
     }
 
@@ -3149,7 +3149,8 @@ pub fn muse_key_of(text: &str) -> Option<String> {
 }
 
 /// What Muse Code's turn ends with when its provider refused the key it
-/// ran on (its `authRequired` error, as the engine words it).
+/// ran on (its `authRequired` error, as the engine words it: the engine's
+/// name for it, `Muse Code`, not the one Pill shows).
 const MUSE_AUTH_REQUIRED: &str = "Muse Code isn't signed in.";
 
 /// Whether a turn that ran on `grant` and ended with `error` was refused

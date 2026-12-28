@@ -69,7 +69,7 @@ const READ = `(() => {
 const KINDS = [
   { kind: "needs-pill", harness: "antigravity", label: "Antigravity", node: "n-mac", feet: ["Check again", "Open Updates"], code: false },
   { kind: "prose", harness: "antigravity", label: "Antigravity", node: "n-box", feet: ["Check again"], code: false },
-  { kind: "command", harness: "codex", label: "Codex", node: "n-mac", feet: ["Check again"], code: true },
+  { kind: "command", harness: "codex", label: "ChatGPT", node: "n-mac", feet: ["Check again"], code: true },
 ];
 
 for (const d of DEVICES) {

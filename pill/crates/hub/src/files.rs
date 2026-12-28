@@ -39,7 +39,7 @@ use crate::registry::Machines;
 pub(crate) const SIGNS_IN_ON_NODES: &[&str] = &["muse"];
 /// What a sign-in or sign-out on a machine is told while the hub holds the
 /// harness's account.
-pub const HUB_HOLDS_MUSE: &str = "Muse Code is signed in at the hub. Manage it from the Account section above.";
+pub const HUB_HOLDS_MUSE: &str = "Muse is signed in at the hub. Manage it from the Account section above.";
 
 /// Whether the hub holds an account of `harness` (an id) among `accounts`:
 /// one of its provider, not leased, that names a credential, whatever its

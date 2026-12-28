@@ -56,7 +56,7 @@ import { liveNames, placeLabel } from "../shell/backLabel";
 import { nameSettingsPages } from "../shell/settingsPageNames";
 import { rootBack, rootBackTo, wideBack, wideDetailBack } from "../shell/wideBack";
 import { closeDetail } from "./detail";
-import { signInLinkStays } from "./harnessAuth";
+import { harnessId, signInLinkStays } from "./harnessAuth";
 import { hearCapture, heardLink, lineOpened } from "./accountCapture";
 import type { Place, Screen } from "../route";
 import { ProjectPage } from "./ProjectParts";
@@ -1605,28 +1605,25 @@ function listenForSignIns() {
  * them; one that is not shows once the hub knows it.
  */
 const HARNESS_WORDS: Array<{ name: string; label: string; desc: string; listed: boolean }> = [
-  { name: "claude-code", label: "Claude Code", desc: "Anthropic's coding agent.", listed: true },
-  { name: "codex", label: "Codex", desc: "OpenAI's coding agent.", listed: true },
+  { name: "claude-code", label: "Claude", desc: "Anthropic's coding agent.", listed: true },
+  { name: "codex", label: "ChatGPT", desc: "OpenAI's coding agent.", listed: true },
   { name: "codex-security", label: "Codex Security", desc: "OpenAI's security scanning agent.", listed: true },
   { name: "opencode", label: "OpenCode", desc: "Open source, any provider models.dev lists.", listed: true },
   { name: "antigravity", label: "Antigravity", desc: "Google's coding agent.", listed: true },
   { name: "pi", label: "Pi", desc: "The Pi coding agent, on any provider.", listed: true },
-  { name: "muse", label: "Muse Code", desc: "Meta's Muse Code.", listed: true },
+  { name: "muse", label: "Muse", desc: "Meta's coding agent.", listed: true },
 ];
 
-/** `Claude Code`, `claude-code` and `claude_code` are one harness. */
-const squashName = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
-
-/** Every harness the record has, added or only available, then any listed one it lacks. */
+/** Every harness the record has, added or only available, by any name it goes by, then any listed one it lacks. */
 export function harnessItems(harnesses: Row[]): Array<{ name: string; label: string; desc: string }> {
-  const words = (name: string) => HARNESS_WORDS.find((w) => squashName(w.name) === squashName(name) || squashName(w.label) === squashName(name));
+  const words = (name: string) => HARNESS_WORDS.find((w) => w.name === harnessId(name));
   const items = harnesses.map((h) => {
     const name = str(h.name);
     const w = words(name);
     return { name, label: w?.label ?? name, desc: w?.desc ?? "" };
   });
-  const have = new Set(items.map((i) => squashName(i.label)));
-  return [...items, ...HARNESS_WORDS.filter((w) => w.listed && !have.has(squashName(w.label))).map(({ name, label, desc }) => ({ name, label, desc }))];
+  const have = new Set(items.map((i) => harnessId(i.name)));
+  return [...items, ...HARNESS_WORDS.filter((w) => w.listed && !have.has(w.name)).map(({ name, label, desc }) => ({ name, label, desc }))];
 }
 
 

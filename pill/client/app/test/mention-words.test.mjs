@@ -17,7 +17,7 @@ const source = readFileSync(resolve(HERE, "../src/thread/mentions.ts"), "utf8")
     /import \{ cap, str \} from "\.\.\/ui";/,
     'const str = (v) => (typeof v === "string" ? v : v == null ? "" : String(v)); const cap = (n) => (n ? n.charAt(0).toUpperCase() + n.slice(1) : n);',
   )
-  .replace(/import \{ couldRun \} from "\.\/modelHarnesses";/, "const couldRun = () => [];");
+  .replace(/import \{ couldRun, harnessLabel \} from "\.\/modelHarnesses";/, "const couldRun = () => []; const harnessLabel = (h) => h;");
 assert.ok(!source.includes('from "../ui"'), "the ui import is stood in for");
 assert.ok(!source.includes('from "./modelHarnesses"'), "the harnesses import is stood in for");
 const js = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText;

@@ -155,7 +155,8 @@ impl CodexSecurityHarness {
                 .with_executable(&install.codex)
                 .with_codex_version(install.codex_version.clone())
                 .with_graces(self.interrupt_grace, self.kill_grace)
-                .with_probe_env(self.probe_env(install)),
+                .with_probe_env(self.probe_env(install))
+                .with_asker(NAME),
         );
         *kept = Some((install.codex.clone(), engine.clone()));
         engine
@@ -1134,6 +1135,41 @@ mod tests {
         assert_eq!(params["repository"], json!(f.repo));
         let output = params["outputDirectory"].as_str().unwrap();
         assert!(output.starts_with(&f.data.join("threads/thr_1/codex-security-out").to_string_lossy().into_owned()), "{output}");
+    }
+
+    /// The engine is Codex's, whose approvals say ChatGPT is asking: one of
+    /// Codex Security's names Codex Security.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_approval_says_which_harness_is_asking() {
+        let mut f = fixture();
+        f.install.codex = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/fake-codex.sh");
+        let security = harness(&f, sandbox_probe::Nesting::Available);
+        let codex = CodexHarness::new().with_executable(&f.install.codex).with_codex_version(f.install.codex_version.clone());
+        for (h, name) in [(&security as &dyn Harness, "Codex Security"), (&codex, "ChatGPT")] {
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let asks = asked.clone();
+            let controls = RunControls {
+                realtime: None,
+                execution_lease: None,
+                request_input: Box::new(move |questions| {
+                    let (answer, answers) = tokio::sync::oneshot::channel();
+                    let yes = |q: &zeron_proto::UserInputQuestion| zeron_proto::UserInputAnswer { question_id: q.id.clone(), labels: vec![crate::approval::ALLOW.into()] };
+                    let _ = answer.send(questions.iter().map(yes).collect());
+                    asks.lock().unwrap().extend(questions.into_iter().map(|q| q.question));
+                    answers
+                }),
+                steering: tokio::sync::mpsc::channel(1).1,
+                interrupt: CancellationToken::new(),
+                turn: crate::TurnControl::default(),
+            };
+            let mut request = run_in(&f);
+            request.prompt = "scenario:approve".into();
+            let events: Vec<AgentEvent> = h.run(request, controls).await.unwrap().map(|e| e.unwrap()).collect().await;
+            assert!(matches!(events.last(), Some(AgentEvent::Done { status: DoneStatus::Completed, .. })), "{name}: {events:?}");
+            let wants = [format!("{name} wants to run `rm -rf /tmp/x`. Allow it?"), format!("{name} wants to modify /tmp/a.rs. Allow it?")];
+            assert_eq!(*asked.lock().unwrap(), wants);
+        }
     }
 
     fn h_models() -> Vec<Model> {

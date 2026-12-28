@@ -1848,9 +1848,10 @@ pub fn rules_of(store: &pill_record::SqliteStore, project: &pill_proto::ProjectI
     Ok(Some(body))
 }
 
-/// Words every ask for leave has, that find nothing worth finding.
+/// Words every ask for leave has, that find nothing worth finding: a harness's
+/// name among them, Codex's as a node from before it was ChatGPT says it too.
 const BOILERPLATE: &[&str] = &[
-    "approve", "approved", "approval", "allow", "allowed", "command", "commands", "wants", "want", "claude", "codex", "opencode", "gemini", "cursor", "agent", "harness",
+    "approve", "approved", "approval", "allow", "allowed", "command", "commands", "wants", "want", "claude", "chatgpt", "codex", "muse", "opencode", "gemini", "cursor", "agent", "harness",
     "run", "runs", "running", "tool", "tools", "action", "permission", "permissions", "ask", "asks", "leave", "please", "this", "that", "with", "from", "into", "will",
     "would", "should", "could", "the", "and", "for", "yes", "no", "it", "to", "do", "does", "execute", "bash", "shell", "use", "using", "make", "file", "files",
 ];
@@ -1859,6 +1860,9 @@ const BOILERPLATE: &[&str] = &[
 /// that are not what every ask says, at most a dozen. Empty when none is
 /// left: then Memory says nothing and the owner is asked.
 pub fn memory_words(action: &str, does: &str) -> String {
+    // Its name is two words, and only there is `security` not what is asked about.
+    let does = does.trim_start();
+    let does = does.strip_prefix("Codex Security wants ").unwrap_or(does);
     let mut words: Vec<String> = Vec::new();
     for word in format!("{action} {does}").split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_') {
         let word = word.trim_matches(|c: char| c == '-' || c == '_').to_lowercase();
@@ -2361,6 +2365,10 @@ mod tests {
     fn memory_is_searched_for_what_the_action_is_about() {
         assert_eq!(memory_words("Approve command", "Claude wants to run this command: tidy notes archive. Allow it?"), "tidy notes archive");
         assert_eq!(memory_words("Approve command", "Codex wants permission to run a tool. Allow?"), "");
+        // Who asks is never what it is about, whatever the harness is called.
+        for asker in ["ChatGPT", "Codex", "Codex Security", "Claude", "Muse"] {
+            assert_eq!(memory_words("Approve command", &format!("{asker} wants to run `security scan`. Allow it?")), "security scan", "{asker}");
+        }
     }
 
     #[test]

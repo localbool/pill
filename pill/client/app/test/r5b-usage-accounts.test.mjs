@@ -380,9 +380,9 @@ test("a catalog lists models on first with where they came from and what they ca
   });
   assert.deepEqual(cat.models.map((m) => m.name), ["claude-haiku-5-5", "claude-opus-5-5"]);
   assert.deepEqual(A.capsTags(cat.models[0]), ["Tools", "Reasoning", "Vision", "200K context", "Small"]);
-  assert.equal(A.sourceWords(cat.models[0], "Claude Code", false), "From Claude Code");
+  assert.equal(A.sourceWords(cat.models[0], "Claude", false), "From Claude");
   assert.equal(A.sourceWords({ source: "discovered" }, "", true), "Listed by provider");
-  assert.equal(A.sourceWords({ source: "custom" }, "Claude Code", false), "Custom");
+  assert.equal(A.sourceWords({ source: "custom" }, "Claude", false), "Custom");
   assert.deepEqual(A.discoveryWords(cat.discovery, 1000 + 2 * 60_000), { words: "2 models found 2 min ago", bad: false });
   assert.equal(A.discoveryWords({ at: 0, ok: false, cause: "it is not signed in yet", found: 0 }, 0).words, "It is not signed in yet");
   const old = A.catalogOf({ kind: "key", models: { "Lab Model 7": "lab-7" } });
@@ -425,10 +425,10 @@ test("a hidden model kept only for its refusal is tagged Hidden, not Custom, and
   });
   const learned = cat.models.find((m) => m.name === "gpt-6.1-terra");
   const byHand = cat.models.find((m) => m.name === "by-hand");
-  assert.equal(A.sourceWords(learned, "Codex", false), "Hidden");
+  assert.equal(A.sourceWords(learned, "ChatGPT", false), "Hidden");
   assert.equal(A.addedByHand(learned), false, "no Custom tag, no Remove button");
   assert.equal(A.refusedWords(learned), why, "why is still said beside its switch");
-  assert.equal(A.sourceWords(byHand, "Codex", false), "Custom");
+  assert.equal(A.sourceWords(byHand, "ChatGPT", false), "Custom");
   assert.equal(A.addedByHand(byHand), true);
   // Turned on by a member, the hub clears the mark: a model added by hand like any other.
   assert.equal(A.addedByHand({ source: "custom", learned_hidden: false }), true);
@@ -865,10 +865,10 @@ test("Models: an API provider by preset (fixed base URL, wire, key link), a cust
     await app.until(`!!${back}`);
     await app.run(`${back}.click()`);
     await app.until(`${title} === 'Models'`);
-    const ccRow = `[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent === 'Claude Code')`;
+    const ccRow = `[...document.querySelectorAll('.us-page ul[aria-label=Harnesses] li[data-harness] .u-row')].find((b) => b.querySelector('.u-row-n')?.textContent === 'Claude')`;
     await app.until(`!!${ccRow}`);
     await app.run(`${ccRow}.click()`);
-    await app.until(`${title} === 'Claude Code'`);
+    await app.until(`${title} === 'Claude'`);
     const seg = `document.querySelector('.us-page .hx-seg')`;
     await app.until(`!!${seg}`);
     assert.deepEqual(await app.run(`[...${seg}.querySelectorAll('[data-slot=segmented-control-item]')].map((b) => b.textContent.trim())`), ["Account", "API Provider"]);

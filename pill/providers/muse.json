@@ -5,7 +5,7 @@
     "muse-code",
     "meta"
   ],
-  "name": "Muse Code",
+  "name": "Muse",
   "format": "responses",
   "address": "https://api.meta.ai",
   "sign_in": "oauth",

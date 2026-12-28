@@ -293,7 +293,7 @@ async fn bounded<T, E: std::fmt::Display>(limit: Duration, call: impl std::futur
     match tokio::time::timeout(limit, call).await {
         Ok(Ok(answer)) => Ok(answer),
         Ok(Err(why)) => Err(one_line(why)),
-        Err(_) => Err(format!("Muse Code did not answer within {} s", limit.as_secs().max(1))),
+        Err(_) => Err(format!("Muse did not answer within {} s", limit.as_secs().max(1))),
     }
 }
 
@@ -375,7 +375,7 @@ impl Drop for Healed {
 
 /// What a sign-in or sign-out on this machine is told while it holds the
 /// hub's grant of the harness's account.
-pub const HUB_GRANTED: &str = "Muse Code is signed in at the hub. Manage it from the Account section in Settings.";
+pub const HUB_GRANTED: &str = "Muse is signed in at the hub. Manage it from the Account section in Settings.";
 
 /// Whether this node holds the hub's grant of `harness`'s account: it runs
 /// on the hub's, never a sign-in of its own, until the hub takes it back.
@@ -448,7 +448,7 @@ async fn read_lane(settings: &Settings, paths: &Paths, harness: &str) -> Option<
                 let read = match tokio::time::timeout(LANE_WITHIN, account::read(&exe, &env)).await {
                     Ok(Ok(who)) => LaneRead::State(who.state),
                     Ok(Err(why)) => LaneRead::Failed(one_line(why)),
-                    Err(_) => LaneRead::TimedOut(format!("Muse Code did not answer within {} s", LANE_WITHIN.as_secs().max(1))),
+                    Err(_) => LaneRead::TimedOut(format!("Muse did not answer within {} s", LANE_WITHIN.as_secs().max(1))),
                 };
                 clean.end().await;
                 read
@@ -489,8 +489,8 @@ fn lane_verdict_at(home: &Path, digest: &str, read: LaneRead, now: Instant) -> R
             lane_mark(home, LaneMark::Seen(digest.to_owned()));
             Ok(())
         }
-        LaneRead::State(state) if state == "loggedOut" => Err("Muse Code on this machine reads no sign-in at all, not the key the hub granted: try the turn again, and if it fails again, sign Muse Code in again at the hub".to_owned()),
-        LaneRead::State(state) => Err(format!("Muse Code on this machine reads a sign-in of its own ({state}), not the key the hub granted: sign it out on this machine, then try again")),
+        LaneRead::State(state) if state == "loggedOut" => Err("Muse on this machine reads no sign-in at all, not the key the hub granted: try the turn again, and if it fails again, sign Muse in again at the hub".to_owned()),
+        LaneRead::State(state) => Err(format!("Muse on this machine reads a sign-in of its own ({state}), not the key the hub granted: sign it out on this machine, then try again")),
         LaneRead::TimedOut(why) => {
             tracing::warn!(home = %home.display(), why = %why, skip_s = LANE_SKIP_FOR.as_secs(), "Muse Code did not say in time which sign-in it reads; the turn goes on, on the key the hub just granted, and that key is not asked about again for a while");
             lane_mark(home, LaneMark::SkipUntil { digest: digest.to_owned(), until: now + LANE_SKIP_FOR });
@@ -601,7 +601,7 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
             // dropped with its sign-in (and Muse's process with it).
             if !https_address(&login.verification_url) {
                 drop(login);
-                return failed("Muse Code returned an invalid sign-in address".to_owned());
+                return failed("Muse returned an invalid sign-in address".to_owned());
             }
             let known = (login.verification_url.clone(), login.user_code.clone());
             let (cancel, called_off) = oneshot::channel::<()>();
@@ -659,8 +659,8 @@ pub async fn harness_sign_in(logins: &Arc<Logins>, settings: &Settings, paths: &
             match bounded(limit, account::logout(&exe, &env)).await {
                 Err(why) => failed(why),
                 Ok(who) if who.signed_in() => failed(match &who.label {
-                    Some(label) => format!("Muse Code is still signed in as {label}"),
-                    None => "Muse Code is still signed in".to_owned(),
+                    Some(label) => format!("Muse is still signed in as {label}"),
+                    None => "Muse is still signed in".to_owned(),
                 }),
                 Ok(_) => frame(HARNESS_SIGNED_OUT),
             }
@@ -694,7 +694,7 @@ pub const CLI_HARNESSES: &[&str] = &["muse"];
 
 /// The usage line.
 pub const CLI_USAGE: &str = "usage: pill-node sign-in muse [--status | --logout]\n  \
-Muse Code keeps its sign-in in its own home inside the node's folder: $PILL_NODE_DATA, else ~/.pill/node.";
+Muse keeps its sign-in in its own home inside the node's folder: $PILL_NODE_DATA, else ~/.pill/node.";
 
 /// Whether `sign-in`'s arguments ask for its usage (`-h`, `--help`): said on
 /// standard output, and not an error.
@@ -720,7 +720,7 @@ pub fn cli_args(args: impl IntoIterator<Item = String>) -> anyhow::Result<Cli> {
     let harness = harness.ok_or_else(|| anyhow::anyhow!("name the harness\n{CLI_USAGE}"))?;
     anyhow::ensure!(
         CLI_HARNESSES.contains(&harness.as_str()),
-        "{harness} is not signed in here: Claude Code, Codex and Antigravity sign in from Settings, Harnesses\n{CLI_USAGE}"
+        "{harness} is not signed in here: Claude, ChatGPT and Antigravity sign in from Settings, Harnesses\n{CLI_USAGE}"
     );
     Ok(Cli { harness, action })
 }
@@ -915,7 +915,7 @@ impl CleanConfig {
         let clean = parent.join(format!("{CLEAN_PREFIX}{}", uuid::Uuid::new_v4().simple()));
         // Made first: a root half made is removed again as it drops.
         let mut made = CleanConfig { real: real.clone(), clean: clean.clone(), carried: Vec::new(), done: false };
-        let fail = |why: std::io::Error| format!("Muse Code's clean settings could not be made at {}: {why}", clean.display());
+        let fail = |why: std::io::Error| format!("Muse's clean settings could not be made at {}: {why}", clean.display());
         make_private_dir(&clean).and_then(|()| make_private_dir(&clean.join("muse"))).map_err(fail)?;
         write_private(&clean.join("muse/settings.json"), MUSE_CLEAN_SETTINGS.as_bytes()).map_err(fail)?;
         // Read and written as one of the grants' writes: a login taken back
@@ -963,7 +963,7 @@ impl CleanConfig {
         let (failed, skipped) = crate::grants::with_write_lock(|| self.carry_back());
         let _ = std::fs::remove_dir_all(&self.clean);
         if !failed.is_empty() {
-            return Err(format!("Muse Code's sign-in could not be kept in {}: {}", self.real.join("muse").display(), failed.join("; ")));
+            return Err(format!("Muse's sign-in could not be kept in {}: {}", self.real.join("muse").display(), failed.join("; ")));
         }
         Ok(if skipped.is_empty() { CarryOutcome::Applied } else { CarryOutcome::SkippedConcurrent(skipped) })
     }
@@ -1081,7 +1081,7 @@ impl CleanLook {
         // up is dropped wherever that leaves it.
         tokio::task::spawn_blocking(move || CleanConfig::for_muse(&mut env).map(|clean| (CleanLook(clean), env)))
             .await
-            .map_err(|why| format!("Muse Code's clean settings could not be made: {why}"))?
+            .map_err(|why| format!("Muse's clean settings could not be made: {why}"))?
     }
 
     /// [`CleanConfig::finish`]; nothing to carry back where there was no
@@ -1089,7 +1089,7 @@ impl CleanLook {
     /// all the same, and what came of it is said in the log ([`Carried`]).
     async fn finish(mut self) -> Result<CarryOutcome, String> {
         let Some(clean) = self.0.take() else { return Ok(CarryOutcome::Applied) };
-        tokio::task::spawn_blocking(move || Carried(Some(clean.finish()))).await.map_err(|why| format!("Muse Code's sign-in could not be kept: {why}"))?.told()
+        tokio::task::spawn_blocking(move || Carried(Some(clean.finish()))).await.map_err(|why| format!("Muse's sign-in could not be kept: {why}"))?.told()
     }
 
     /// Ends one for a look that goes on whatever it is told (a model list, a
@@ -1174,7 +1174,7 @@ pub async fn cli(cli: Cli, data: &std::path::Path) -> anyhow::Result<()> {
     // A look at a home never made: not signed in, said without running the
     // harness (which would make its folders) or anything else.
     if cli.action == CliAction::Status && !home.exists() {
-        println!("Muse Code is not signed in (home: {at}). Run `pill-node sign-in muse`.");
+        println!("Muse is not signed in (home: {at}). Run `pill-node sign-in muse`.");
         return Ok(());
     }
     let settings = cli_settings(stored_settings(data), &cli.harness);
@@ -1201,7 +1201,7 @@ pub async fn cli(cli: Cli, data: &std::path::Path) -> anyhow::Result<()> {
     match kept? {
         CarryOutcome::SkippedConcurrent(files) if cli.action != CliAction::Status && files.contains(&"auth.json") => {
             let what = if cli.action == CliAction::Logout { "signed out" } else { "signed in" };
-            anyhow::bail!("Muse Code was {what}, but this was not kept: its login in its home changed meanwhile, or is the hub's to give (a grant held, or one taken back). Run `pill-node sign-in muse --status` to see how it stands (home: {at})");
+            anyhow::bail!("Muse was {what}, but this was not kept: its login in its home changed meanwhile, or is the hub's to give (a grant held, or one taken back). Run `pill-node sign-in muse --status` to see how it stands (home: {at})");
         }
         _ => {}
     }
@@ -1221,26 +1221,26 @@ async fn cli_account(cli: &Cli, exe: &Path, env: &BTreeMap<String, String>, at: 
         CliAction::Status => {
             let who = account::read(exe, env).await?;
             if who.signed_in() {
-                format!("Muse Code is {} (home: {at}).", said(&who))
+                format!("Muse is {} (home: {at}).", said(&who))
             } else {
-                format!("Muse Code is not signed in (home: {at}). Run `pill-node sign-in muse`.")
+                format!("Muse is not signed in (home: {at}). Run `pill-node sign-in muse`.")
             }
         }
         CliAction::Logout => {
             let who = account::logout(exe, env).await?;
-            anyhow::ensure!(!who.signed_in(), "Muse Code is still {} (home: {at})", said(&who));
-            format!("Muse Code is signed out (home: {at}).")
+            anyhow::ensure!(!who.signed_in(), "Muse is still {} (home: {at})", said(&who));
+            format!("Muse is signed out (home: {at}).")
         }
         CliAction::SignIn => {
             let who = account::read(exe, env).await?;
             if who.signed_in() {
-                return Ok(format!("Muse Code is already {} (home: {at}). Sign out first with `pill-node sign-in muse --logout`.", said(&who)));
+                return Ok(format!("Muse is already {} (home: {at}). Sign out first with `pill-node sign-in muse --logout`.", said(&who)));
             }
             let login = account::start_device_login(exe, env).await?;
             println!("Open {} and enter the code {}", login.verification_url, login.user_code);
             println!("Waiting for you to approve it...");
             let who = login.finish().await.map_err(|why| anyhow::anyhow!(why))?;
-            format!("Muse Code is {} (home: {at}).", said(&who))
+            format!("Muse is {} (home: {at}).", said(&who))
         }
     })
 }
@@ -1423,7 +1423,7 @@ mod tests {
     fn a_lane_check_that_timed_out_skips_that_key_for_a_while() {
         let home = std::env::temp_dir().join(format!("pill-lane-skip-{}", uuid::Uuid::new_v4()));
         let now = Instant::now();
-        let hung = || LaneRead::TimedOut("Muse Code did not answer within 20 s".into());
+        let hung = || LaneRead::TimedOut("Muse did not answer within 20 s".into());
         assert!(lane_verdict_at(&home, "d1", hung(), now).is_ok());
         assert!(lane_seen_at(&home, "d1", now));
         assert!(lane_seen_at(&home, "d1", now + LANE_SKIP_FOR - Duration::from_millis(1)));
@@ -1545,7 +1545,7 @@ mod tests {
     /// and before they were told.
     #[test]
     fn a_carry_back_that_fails_is_told_or_logged_and_never_both() {
-        const WHY: &str = "Muse Code's sign-in could not be kept";
+        const WHY: &str = "Muse's sign-in could not be kept";
         let heard = Heard::default();
         let _here = tracing::subscriber::set_default(heard.clone());
         let runtime = heard.runtime();
@@ -1982,7 +1982,7 @@ mod tests {
             app.say(&app.dir.join("bin/verification_url"), page);
             let refused = app.ask(HarnessSignInAction::Start).await;
             assert_eq!(refused.state, HARNESS_SIGN_IN_ERROR, "{page}: {refused:?}");
-            assert_eq!(refused.error.as_deref(), Some("Muse Code returned an invalid sign-in address"));
+            assert_eq!(refused.error.as_deref(), Some("Muse returned an invalid sign-in address"));
             assert_eq!((refused.verification_url, refused.user_code), (None, None));
             assert!(app.logins.waiting(&app.data.join("homes/muse")).is_none(), "{page}: nothing waits");
             assert_eq!(app.ask(HarnessSignInAction::Status).await.state, HARNESS_SIGNED_OUT);

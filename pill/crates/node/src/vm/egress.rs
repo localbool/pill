@@ -489,9 +489,9 @@ enum AccountOf {
 impl AccountOf {
     fn name(self) -> &'static str {
         match self {
-            AccountOf::Claude => "Claude Code",
-            AccountOf::Codex => "Codex",
-            AccountOf::Muse => "Muse Code",
+            AccountOf::Claude => "Claude",
+            AccountOf::Codex => "ChatGPT",
+            AccountOf::Muse => "Muse",
             AccountOf::OpenCode => "OpenCode",
             AccountOf::Antigravity => "Antigravity",
         }
@@ -668,7 +668,7 @@ pub fn plan_for(harness: &str, vars: &BTreeMap<String, String>, endpoint: &str, 
             out.routes.push(made.route);
         }
         // It does hold a key, which it would not read on the machine either.
-        Err(why) if openai_key.is_some() => out.without = Some(format!("{why} (Codex does not read {OPENAI_KEY_VAR} unless its config.toml names it)")),
+        Err(why) if openai_key.is_some() => out.without = Some(format!("{why} (ChatGPT does not read {OPENAI_KEY_VAR} unless its config.toml names it)")),
         Err(why) => out.without = Some(why),
     }
     out
@@ -797,7 +797,7 @@ fn account_route(sign_in: SignIn, vars: &BTreeMap<String, String>, endpoint: &st
             (set("ANTHROPIC_BASE_URL"), "https://api.anthropic.com", env, None)
         }
         AccountOf::Codex => {
-            let homes = codex.ok_or("the VM has no folder for Codex's settings")?;
+            let homes = codex.ok_or("the VM has no folder for ChatGPT's settings")?;
             let (body, named) = codex_account_config(&homes.config, &at)?;
             // The machine's own address of it means nothing in the guest.
             let env = vec![(CODEX_KEY_VAR, placeholder.clone()), ("CODEX_HOME", super::paths::below_in_guest(&homes.root, &[&homes.dir])), ("OPENAI_BASE_URL", at)];
@@ -819,9 +819,9 @@ fn account_route(sign_in: SignIn, vars: &BTreeMap<String, String>, endpoint: &st
 /// tool server, and nothing that has it look for a sign-in. And the address
 /// the machine's own copy gives its account, if one.
 fn codex_account_config(config: &str, at: &str) -> Result<(String, Option<String>), String> {
-    let mut doc: toml_edit::DocumentMut = config.parse().map_err(|err| format!("Codex's config.toml: {err}"))?;
+    let mut doc: toml_edit::DocumentMut = config.parse().map_err(|err| format!("ChatGPT's config.toml: {err}"))?;
     if let Some(other) = doc.get("model_provider").and_then(|v| v.as_str()).filter(|provider| *provider != "openai") {
-        return Err(format!("Codex's config.toml picks the provider {other}, whose credential the VM's proxy does not know"));
+        return Err(format!("ChatGPT's config.toml picks the provider {other}, whose credential the VM's proxy does not know"));
     }
     let named = doc.get("openai_base_url").and_then(|v| v.as_str()).map(|v| v.trim().to_owned()).filter(|v| !v.is_empty());
     for gone in ["mcp_servers", "model_providers", "forced_login_method", "forced_chatgpt_workspace_id", "cli_auth_credentials_store", "chatgpt_base_url", "openai_base_url"] {
