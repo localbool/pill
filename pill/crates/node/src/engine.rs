@@ -574,6 +574,12 @@ impl Engine {
         self.waking.has(chat)
     }
 
+    /// The engine's own row of a chat.
+    #[cfg(test)]
+    pub(crate) fn chat_row(&self, chat: &str) -> Option<zeron_proto::Chat> {
+        self.runtime.core().workspace.chat(chat).unwrap()
+    }
+
     /// The harness, sandbox and access a thread's chat is set to in the
     /// engine, by the engine's own names (`claude-code`, `read-only`,
     /// `full-access`, …). None for a chat the engine does not hold, or one
@@ -652,6 +658,17 @@ impl Engine {
     /// into the fresh session. Only for an idle chat: its queue is empty.
     pub fn purge_chat_doc(&self, chat: &str) {
         self.runtime.core().doc_host.purge_chat(chat);
+    }
+
+    /// Blank the start of a chat's last message on its row, which outlives
+    /// [`Self::purge_chat_doc`]. The row's title stays: a thread's chat is
+    /// named by the node with the thread's own title (a helper's, taken from
+    /// its task, is the hub's name for it too), and the engine would name an
+    /// untitled one after the next message.
+    pub fn forget_message_preview(&self, chat: &str) {
+        if let Err(err) = self.runtime.core().workspace.forget_message_preview(chat) {
+            tracing::warn!(%chat, error = %err, "the start of a chat's last message could not be taken off its row");
+        }
     }
 
     /// Remove the pictures the engine stored for each of `chats` (its tools'

@@ -59,6 +59,10 @@ struct Fake {
     doc_files: Mutex<BTreeMap<String, zeron_doc::ChatMediaPaths>>,
     /// Those of them on disk.
     untagged: Mutex<BTreeSet<String>>,
+    /// The chats whose row in the engine says the start of a last message.
+    previews: Mutex<BTreeSet<String>>,
+    /// Run once chats' pictures were purged.
+    on_images: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// What [`Fake::on_delete`] runs.
@@ -98,7 +102,19 @@ impl Fake {
             live_vms: HashSet::new(),
             doc_files: Mutex::new(BTreeMap::new()),
             untagged: Mutex::new(BTreeSet::new()),
+            previews: Mutex::new(BTreeSet::new()),
+            on_images: None,
         }
+    }
+
+    /// The rows of `chats` say the start of their last message.
+    fn say(&self, chats: &[&String]) {
+        self.previews.lock().unwrap().extend(chats.iter().map(|chat| (*chat).clone()));
+    }
+
+    /// The chats whose rows say it still.
+    fn previews(&self) -> Vec<String> {
+        self.previews.lock().unwrap().iter().cloned().collect()
     }
 
     /// `doc` names a picture and a visual stored with no chat in their names.
@@ -244,6 +260,10 @@ impl Host for Fake {
         self.forget_names(chat);
         self.calls.lock().unwrap().push(format!("purge doc {chat}"));
     }
+    fn forget_message_preview(&self, chat: &str) {
+        assert!(super::GATE.try_lock().is_err(), "a row is blanked under the gate its doc goes under");
+        self.previews.lock().unwrap().remove(chat);
+    }
     fn purge_chats_images(&self, chats: &[&str]) -> BTreeMap<String, PurgedImages> {
         assert!(super::GATE.try_lock().is_err(), "chats' pictures are purged under the gate");
         self.image_looks.fetch_add(1, Ordering::Relaxed);
@@ -261,7 +281,11 @@ impl Host for Fake {
             };
             ((*chat).to_owned(), purged)
         };
-        chats.iter().map(purge).collect()
+        let purged = chats.iter().map(purge).collect();
+        if let Some(hook) = &self.on_images {
+            hook();
+        }
+        purged
     }
     fn doc_untagged_media(&self, doc: &str) -> zeron_doc::ChatMediaPaths {
         assert!(super::GATE.try_lock().is_err(), "a doc is read under the gate it goes under");
@@ -273,6 +297,7 @@ impl Host for Fake {
         }
         self.discard_journal(chat);
         self.forget_names(chat);
+        self.previews.lock().unwrap().remove(chat);
         self.calls.lock().unwrap().push(format!("delete {chat}"));
     }
     fn resume_session(&self, chat: &str) -> Option<String> {
@@ -2472,6 +2497,60 @@ fn stuck_pictures_never_hold_a_doc_back_nor_take_it_twice() {
     assert_eq!(owed_of(&fake), [(idle.clone(), Store::OWED_IMAGES)]);
 }
 
+/// The row the engine keeps of a chat loses the start of its last message
+/// with the chat's doc: the thread's own, and a slot's once it is idle. Not
+/// one another thread runs in, nor one written since by a retry for its
+/// pictures alone.
+#[test]
+fn a_purge_blanks_the_last_message_on_the_rows_it_keeps() {
+    let mut fake = Fake::new("blanked-rows");
+    let mut ids = IdGen::new();
+    let (row, other) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    let (idle, busy) = (uuid::Uuid::new_v4().to_string(), uuid::Uuid::new_v4().to_string());
+    slot(&fake, &row.thread, "codex", &idle, "idle");
+    slot(&fake, &row.thread, "drain-1", &busy, "draining");
+    slot(&fake, &row.thread, "shared", &other.chat, "idle");
+    fake.say(&[&row.chat, &idle, &busy, &other.chat]);
+    fake.busy.insert(row.chat.clone());
+    assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Busy);
+    assert_eq!(fake.previews().len(), 4, "at work: nothing is taken");
+
+    fake.busy = HashSet::from([busy.clone()]);
+    fake.images_stuck.lock().unwrap().insert(row.chat.clone());
+    assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Done);
+    assert_eq!(fake.previews(), sorted(vec![busy.clone(), other.chat.clone()]));
+
+    // A message since, in its own chat, whose pictures alone are owed.
+    fake.say(&[&row.chat]);
+    fake.busy.clear();
+    fake.images_stuck.lock().unwrap().clear();
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!((swept.images_owed, swept.errors), (0, 0));
+    assert_eq!(fake.previews(), sorted(vec![row.chat.clone(), other.chat.clone()]));
+
+    // Its own chat, a slot's of another thread: that one's to say.
+    assert_eq!(purge_sessions(&fake, &other.thread, &other), Purge::Done);
+    assert!(fake.previews().contains(&other.chat));
+}
+
+/// What is owed of a chat a follower reads again keeps its row as it is,
+/// until the follower is done.
+#[test]
+fn a_followed_chats_row_is_blanked_once_its_doc_goes() {
+    let mut fake = Fake::new("blanked-followed");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    fake.store.owe_chat_purge(&row.thread, &row.chat).unwrap();
+    fake.say(&[&row.chat]);
+    fake.followed.insert(row.thread.clone());
+    retry_owed_images(&fake, None, &mut Swept::default());
+    assert_eq!(fake.previews(), std::slice::from_ref(&row.chat));
+    fake.followed.clear();
+    retry_owed_images(&fake, None, &mut Swept::default());
+    assert!(fake.previews().is_empty() && owed_of(&fake).is_empty());
+}
+
 /// Whose a chat is cannot be read: its doc and journal stay with its
 /// pictures, all owed; the thread's own chat's doc goes all the same.
 #[test]
@@ -2652,6 +2731,32 @@ fn names_that_cannot_be_kept_for_a_retry_are_an_error() {
     assert_eq!((swept.images_owed, swept.errors), (1, 2));
     assert!(fake.calls().contains(&format!("delete {}", row.chat)));
     assert_eq!(owed_of(&fake), [(row.chat.clone(), Store::OWED_IMAGES)]);
+}
+
+/// Its pictures failed, and whether a thread runs in it could not be read
+/// after: what the doc of the thread's own chat alone names is kept all the
+/// same, as the purge drops that doc.
+#[test]
+fn files_a_doc_named_are_kept_when_who_runs_in_its_chat_cannot_be_read() {
+    let mut fake = Fake::new("unread-after");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    let named = fake.names_files(&row.chat);
+    fake.images_stuck.lock().unwrap().insert(row.chat.clone());
+    let db = Mutex::new(fake.db());
+    fake.on_images = Some(Box::new(move || db.lock().unwrap().execute_batch("ALTER TABLE thread_harness_sessions RENAME TO away").unwrap()));
+    assert_eq!(purge_sessions(&fake, &row.thread, &row), Purge::Done);
+    fake.on_images = None;
+    fake.db().execute_batch("ALTER TABLE away RENAME TO thread_harness_sessions").unwrap();
+    assert!(fake.doc_files.lock().unwrap().is_empty(), "its doc went");
+    assert_eq!(fake.store.untagged_media(&row.chat).unwrap(), named);
+    assert_eq!(owed_of(&fake), [(row.chat.clone(), Store::OWED_IMAGES)]);
+
+    fake.images_stuck.lock().unwrap().clear();
+    let mut swept = Swept::default();
+    retry_owed_images(&fake, None, &mut swept);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (2, 0, 0));
+    assert!(fake.untagged().is_empty() && fake.store.untagged_media(&row.chat).unwrap().is_empty());
 }
 
 /// A sweep takes what is owed of a chat before it looks at the docs, and
@@ -2979,6 +3084,39 @@ async fn the_engine_forgets_a_chat_left_then_purged_then_removed() {
     let swept = remove_thread(&host, &row.thread, Some(&row), true);
     assert_eq!((swept.images_owed, swept.errors), (0, 0));
     assert!(node.engine.chat_access(&left).is_none(), "its row, with the start of its last message, is gone");
+    node.engine.shutdown().await;
+}
+
+/// The engine keeps the rows of the chats a purged thread runs in still, its
+/// own and a slot's, with their titles and when each last heard a message,
+/// and nothing of what it said: after the purge, and the fresh start that
+/// follows it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_engines_rows_of_chats_in_use_say_nothing_of_a_message_after_a_purge() {
+    use crate::node::test_node::{Place, run_up};
+    let place = Place::new("in-use-purged");
+    let node = place.node().await;
+    keep_threads_pictures(&node);
+    let row = place.thread(node.store(), "in-use", None);
+    let slotted = ThreadRow { chat: uuid::Uuid::new_v4().to_string(), ..row.clone() };
+    node.store().note_slot_turn(&row.thread, "fg:codex", "codex", &slotted.chat, &row.folder, "f", "i", 1).unwrap();
+    let mut before = Vec::new();
+    for row in [&row, &slotted] {
+        run_up(&node, row).await;
+        node.engine.end_processes(&row.chat).await.unwrap();
+        let kept = node.engine.chat_row(&row.chat).unwrap();
+        assert_eq!(kept.last_message_preview.as_deref(), Some("hi"));
+        assert!(kept.last_message_at.is_some());
+        before.push(kept);
+    }
+
+    assert_eq!(purge_one(&node, &row.thread).await.unwrap(), Purge::Done);
+    assert!(node.store().images_owed(None).unwrap().is_empty(), "nothing is left for later");
+    for before in before {
+        let after = node.engine.chat_row(&before.id).expect("its row stays");
+        assert_eq!(after.last_message_preview, None);
+        assert_eq!((after.title, after.last_message_at), (before.title, before.last_message_at));
+    }
     node.engine.shutdown().await;
 }
 

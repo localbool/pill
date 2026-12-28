@@ -513,6 +513,9 @@ pub trait Host {
     /// Drop the engine's own copy of a chat's conversation, its row kept
     /// (`crate::engine::Engine::purge_chat_doc`).
     fn purge_chat_doc(&self, chat: &str);
+    /// Blank the start of the chat's last message on the row the engine
+    /// keeps of it (`crate::engine::Engine::forget_message_preview`).
+    fn forget_message_preview(&self, chat: &str);
     /// Remove the pictures the engine stored for each of `chats`, and what
     /// went by chat (`crate::engine::Engine::purge_chats_images`).
     fn purge_chats_images(&self, chats: &[&str]) -> BTreeMap<String, PurgedImages>;
@@ -593,6 +596,9 @@ impl Host for NodeHost {
     }
     fn purge_chat_doc(&self, chat: &str) {
         self.0.engine.purge_chat_doc(chat);
+    }
+    fn forget_message_preview(&self, chat: &str) {
+        self.0.engine.forget_message_preview(chat);
     }
     fn purge_chats_images(&self, chats: &[&str]) -> BTreeMap<String, PurgedImages> {
         // With what the docs a sweep dropped named ([`prune_doc`]). Of a
@@ -4380,6 +4386,15 @@ fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String, u8)>, busy: Busy
         swept.images += went.files;
         swept.bytes += went.bytes;
         swept.errors += went.errors;
+        // Its doc may go though its pictures did not, here or by the caller,
+        // and though the look below fails: what it alone names is kept for
+        // the retry first.
+        if went.errors != 0
+            && let Err(err) = store.remember_untagged_media(&chat, &host.doc_untagged_media(&chat))
+        {
+            tracing::warn!(%chat, error = %err, "the files a chat's doc alone names could not be kept for the retry");
+            swept.errors += 1;
+        }
         // Looked at as late as can be. A removal's caller deletes it anyway.
         let left = match busy {
             BusyChat::Take => true,
@@ -4393,14 +4408,6 @@ fn take_images(host: &impl Host, wanted: Vec<(ThreadId, String, u8)>, busy: Busy
                 }
             },
         };
-        // The doc goes all the same: what it alone names is kept for the
-        // retry.
-        if went.errors != 0
-            && let Err(err) = store.remember_untagged_media(&chat, &host.doc_untagged_media(&chat))
-        {
-            tracing::warn!(%chat, error = %err, "the files a chat's doc alone names could not be kept for the retry");
-            swept.errors += 1;
-        }
         let doc_asked = threads.iter().any(|(_, what)| what & Store::OWED_DOC != 0);
         if busy == BusyChat::Leave && (doc_asked || (left && went.errors == 0)) {
             take_doc(host, &chat, left, swept);
@@ -4479,13 +4486,15 @@ fn none_runs_in(store: &Store, chat: &str, threads: &[(ThreadId, u8)]) -> anyhow
 /// Take the engine's doc and the journal of an idle chat no other thread
 /// ran in, held by no follower ([`held_for_follow`]). One `left` for good
 /// ([`none_runs_in`]) goes from the engine whole, its row too, which keeps
-/// its title, its session and the start of its last message. Under [`gate`].
+/// its title, its session and the start of its last message. Of any other
+/// the row stays, that start of a message taken off it. Under [`gate`].
 fn take_doc(host: &impl Host, chat: &str, left: bool, swept: &mut Swept) {
     let had_journal = host.journals().is_some_and(|dir| dir.join(format!("{chat}.jsonl")).symlink_metadata().is_ok());
     if left {
         host.delete_chat(chat);
     } else {
         host.purge_chat_doc(chat);
+        host.forget_message_preview(chat);
         host.discard_journal(chat);
     }
     if had_journal {
@@ -4836,7 +4845,8 @@ impl Backoff {
 /// it ran in (a slot's; one it has left goes whole), and the pieces the hub
 /// acknowledged that the node keeps to send again
 /// ([`Store::forget_retained`]). Its row, its
-/// folder and its worktree stay, and so does its chat's row in the engine:
+/// folder and its worktree stay, and so does its chat's row in the engine,
+/// without the start of its last message ([`Host::forget_message_preview`]):
 /// its next run starts a fresh session ([`purge_thread_sessions`] tells the
 /// engine). Never while a turn or live work runs, nor while a follower
 /// still reads its journal for the hub ([`Purge::Busy`]); under [`gate`],
@@ -4901,6 +4911,11 @@ fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept
         swept.errors += 1;
     }
     host.purge_chat_doc(&row.chat);
+    // Its row stays: what it says of the last message goes too, unless that
+    // may be another thread's.
+    if taken.contains(&row.chat) {
+        host.forget_message_preview(&row.chat);
+    }
     // Owed since an earlier purge, when a slot was at work in it: done now,
     // so no later try takes what a fresh session says in it.
     if let Err(err) = store.clear_owed_doc(thread, &row.chat) {
@@ -5366,6 +5381,7 @@ impl Host for OfflineHost {
     }
     fn discard_journal(&self, _chat: &str) {}
     fn purge_chat_doc(&self, _chat: &str) {}
+    fn forget_message_preview(&self, _chat: &str) {}
     fn purge_chats_images(&self, _chats: &[&str]) -> BTreeMap<String, PurgedImages> {
         BTreeMap::new()
     }

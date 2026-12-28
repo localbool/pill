@@ -2438,6 +2438,22 @@ impl RegistryDoc {
         Ok(true)
     }
 
+    /// Forget what the latest message said: the preview alone. When it was
+    /// said stays, which the chat's order and unread mark go by. `false`
+    /// when no such row.
+    pub fn clear_chat_last_message_preview(&mut self, chat_id: &str) -> Result<bool, DocError> {
+        if !self.row_exists(KIND_CHATS, chat_id) {
+            return Ok(false);
+        }
+        self.update_changed(
+            KIND_CHATS,
+            chat_id,
+            fields([("lastMessagePreview", Value::Null)]),
+            same_value,
+        );
+        Ok(true)
+    }
+
     /// Tombstone: delete the chat row (and its session-status row). The
     /// per-chat session doc remains — this removes the index entry only.
     pub fn delete_chat(&mut self, chat_id: &str) -> Result<bool, DocError> {
