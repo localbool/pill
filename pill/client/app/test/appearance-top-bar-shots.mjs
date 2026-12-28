@@ -2,8 +2,9 @@
 // ground, on the real app over the demo's hub: desktop (1440x900, a mouse), tablet (834x1194) and phone (390x844, a
 // finger), Dark and Light, Pill Default and Catppuccin. What a browser draws that bar from is read back from the page
 // (one theme-color, the root's and the body's color), after a palette is chosen and through a reload, where nothing may
-// be another ground on the way. Writes a PNG a frame and audit.json to <out>, and fails on any miss.
+// be another ground on the way. Writes a PNG a frame and an audit to <out>, and fails on any miss.
 //   node test/appearance-top-bar-shots.mjs [out dir]     (a release pill-hub built, CHROME set)
+// APPEARANCE_SHOTS=desktop,tablet,phone picks the frames, so each can run beside the others.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { openApp } from "./browser.mjs";
 
@@ -15,6 +16,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const FRAMES = { desktop: [1440, 900, false], tablet: [834, 1194, true], phone: [390, 844, true] };
 const FINGER = [["pointer", "coarse"], ["hover", "none"], ["any-pointer", "coarse"], ["any-hover", "none"]].map(([name, value]) => ({ name, value }));
 const GROUND = { pill: { dark: "#121311", light: "#f4f4f1" }, catppuccin: { dark: "#1e1e2e", light: "#eff1f5" } };
+const only = (process.env.APPEARANCE_SHOTS ?? "desktop,tablet,phone").split(",").filter((f) => FRAMES[f]);
 const audit = [];
 
 const hex = `((c) => '#' + c.match(/\\d+/g).slice(0, 3).map((n) => Number(n).toString(16).padStart(2, '0')).join(''))`;
@@ -30,7 +32,7 @@ const WATCH = `(() => {
   new MutationObserver(look).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'content'] });
 })()`;
 
-for (const [frame, [width, height, touch]] of Object.entries(FRAMES)) {
+for (const [frame, [width, height, touch]] of only.map((f) => [f, FRAMES[f]])) {
   const app = await openApp({ width, height, hover: !touch });
   try {
     if (touch) {
@@ -73,7 +75,7 @@ for (const [frame, [width, height, touch]] of Object.entries(FRAMES)) {
     await app.close();
   }
 }
-writeFileSync(`${out}/audit.json`, JSON.stringify(audit, null, 2));
+writeFileSync(`${out}/audit-${only.join("-")}.json`, JSON.stringify(audit, null, 2));
 const missed = audit.filter((r) => r.misses.length).length;
 console.log(`${audit.length} frames, ${missed} with a miss`);
-process.exit(missed || audit.length !== 12 ? 1 : 0);
+process.exit(missed || !only.length || audit.length !== only.length * 4 ? 1 : 0);
