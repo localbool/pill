@@ -173,6 +173,9 @@ try {
   await page.until(`!document.getElementById("fault").hidden`);
   assert.match(await text("fault"), /Name the YubiKey first/);
   await look("enroll-unnamed");
+  await page.run(`document.getElementById("device").value = "Stick 2"`);
+  await click("register");
+  await page.until(`/^Only letters/.test(document.getElementById("fault").textContent)`);
   await page.run(`document.getElementById("device").value = "stick-2"`);
   await click("register");
   await page.until(`/passkey/.test(document.getElementById("fault").textContent)`);

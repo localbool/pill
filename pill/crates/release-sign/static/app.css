@@ -62,9 +62,9 @@ code, pre { font: 400 13px/20px var(--mono); font-variant-ligatures: none; }
 
 .panel { background: var(--panel); border-radius: 16px; padding: 20px; }
 .ask { gap: 8px; }
+.ask > * + label { margin-top: 8px; }
 
 /* A field and what it opens, in one capsule. */
-.field + label { margin-top: 8px; }
 .field { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--control); }
 .field:has(input:focus-visible) { outline: 2px solid var(--text); outline-offset: 2px; }
 input {
