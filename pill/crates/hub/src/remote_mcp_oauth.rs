@@ -564,7 +564,8 @@ impl RemoteMcpOauthRegistry {
     ///
     /// Held for the record and the key store alone, never for a vendor or a
     /// machine: lowering a level never waits on either. Where a program's own
-    /// `turn` is held too, that one is taken first.
+    /// `turn` is held too, or a hosted server's renewal's
+    /// ([`crate::mcp_proxy`]), that one is taken first.
     pub(crate) fn level_turn(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut levels = self.levels.lock().unwrap_or_else(PoisonError::into_inner);
         if levels.len() > 1024 {
@@ -1854,7 +1855,7 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
     let after = after_of(way, row.as_ref(), flow).await;
     let stopped = !way.remote_mcp_oauth.holds(id);
     if stopped || after != After::Kept {
-        let gone = let_go_kept(&store, &key, &kept, version);
+        let gone = let_go_kept(way, &store, &key, &kept, version);
         if gone {
             sessions_ended(way, &key);
         }
@@ -1883,7 +1884,7 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
         let wanted = row.id.clone();
         let now_row = way.record.read(move |store| store.find::<IntegrationProfileRow>(wanted.as_str())).await.ok().flatten();
         if now_row.is_some_and(|now_row| !still_names(way, &now_row, flow)) {
-            if let_go_kept(&store, &key, &kept, version) {
+            if let_go_kept(way, &store, &key, &kept, version) {
                 sessions_ended(way, &key);
                 mark_signed_out(way, &row.id, MOVED_REASON).await;
             }
@@ -1899,8 +1900,10 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
 /// Lets the sign-in just kept under `key` go: `kept`, as `version`, or what a
 /// renewal has made of it since. One another sign-in put in its place is left
 /// as it is: false, for that one alone (true where the key store fails, which
-/// is logged: the profile is told all the same).
-fn let_go_kept(store: &RemoteMcpTokenStore, key: &str, kept: &RemoteMcpTokens, mut version: u64) -> bool {
+/// is logged: the profile is told all the same). One that does not read stands
+/// for nobody, and may be this very one renewed: let go too, as
+/// [`take_kept`] does.
+fn let_go_kept(way: &WayIn, store: &RemoteMcpTokenStore, key: &str, kept: &RemoteMcpTokens, mut version: u64) -> bool {
     loop {
         match store.remove_if(key, version) {
             Ok(true) => return true,
@@ -1910,11 +1913,14 @@ fn let_go_kept(store: &RemoteMcpTokenStore, key: &str, kept: &RemoteMcpTokens, m
                 return true;
             }
         }
+        // Before it is read: one that does not is let go only as the version
+        // that did not, never one put in its place in between.
+        let Some(seen) = way.keys.secret_version(key) else { return !store.holds(key) };
         match store.load(key) {
             // A renewal keeps all of these ([`RemoteMcpTokens::renewed`]).
             Some((now, newer)) if (&now.client_id, &now.issuer, &now.resource, &now.signed_in_scopes) == (&kept.client_id, &kept.issuer, &kept.resource, &kept.signed_in_scopes) => version = newer,
             Some(_) => return false,
-            None => return !store.holds(key),
+            None => version = seen,
         }
     }
 }
@@ -2478,8 +2484,8 @@ async fn made_as_sent(way: &WayIn, envelope: &pill_proto::Envelope) -> bool {
 }
 
 /// Lets go of what is kept under `key`: none where nothing was, else the
-/// sign-in, where it read. One renewed between the two (a renewal takes no
-/// turn) is read, and let go, as it is now.
+/// sign-in, where it read. One renewed between the two (a renewal is kept
+/// in no turn) is read, and let go, as it is now.
 fn take_kept(way: &WayIn, store: &RemoteMcpTokenStore, key: &str) -> Result<Option<Option<RemoteMcpTokens>>, String> {
     while let Some(version) = way.keys.secret_version(key) {
         let kept = store.load(key).filter(|(_, read)| *read == version).map(|(tokens, _)| tokens);
@@ -2577,7 +2583,7 @@ pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile:
         None
     };
     #[cfg(test)]
-    let owner = envelope.actor.member().cloned();
+    let owner = envelope.actor.member().cloned().or_else(|| tests::OWNER.parse().ok());
     #[cfg(test)]
     if let Some(member) = &owner {
         tests::meanwhile(way, member, tests::Seam::Narrow).await;
@@ -2601,6 +2607,10 @@ pub(crate) async fn narrow(way: &WayIn, envelope: pill_proto::Envelope, profile:
     // cannot be read.
     let now = if made { Ok(target) } else { level_of(way, &profile).await };
     let stands = how_it_stands(before, &now);
+    #[cfg(test)]
+    if let Some(member) = &owner {
+        tests::meanwhile(way, member, tests::Seam::Stands).await;
+    }
     if stands == Stands::AsBefore {
         #[cfg(test)]
         if let Some(member) = &owner {
@@ -4143,6 +4153,9 @@ pub(crate) mod tests {
         Handed,
         /// Between the sign-in let go by a level changed and the change.
         Narrow,
+        /// Between how a profile stands after a lowering read, or not, and
+        /// what was let go seen to.
+        Stands,
         /// Between a profile found at the level it had and its sign-in kept
         /// again.
         PutBack,
@@ -4594,6 +4607,38 @@ pub(crate) mod tests {
         }
     }
 
+    /// Lowered as its sign-in is kept, what is kept by then not readable: it
+    /// may be that very one renewed, so it is let go and its profile told to
+    /// sign in again, never left said to be signed in.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_that_no_longer_reads_is_let_go_with_the_one_kept() {
+        for (name, unreadable) in [("sealed", "UPDATE secret SET value = substr(value, 1, 20), version = version + 1 WHERE name = ?1"), ("text", "")] {
+            let keeping = Keeping::new(&format!("unread-{name}"), CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+            let (way, key, keys_at, member) = (keeping.hub.way.clone(), keeping.key.clone(), keeping.hub.config.keys_path(), keeping.flow.member.clone());
+            let lower = update(keeping.profile(), json!({ "capability_tier": "read_only" }));
+            at(
+                &keeping.hub.way,
+                Seam::Kept,
+                Meanwhile::Wait(Box::pin(async move {
+                    if unreadable.is_empty() {
+                        way.keys.put_hub_secret(&key, "no sign-in at all", 1).unwrap();
+                    } else {
+                        let raw = rusqlite::Connection::open(keys_at).unwrap();
+                        raw.busy_timeout(Duration::from_secs(10)).unwrap();
+                        assert_eq!(raw.execute(unreadable, [&key]).unwrap(), 1);
+                    }
+                    let store = RemoteMcpTokenStore::new(way.keys.clone());
+                    assert!(store.holds(&key) && store.load(&key).is_none(), "the premise: kept, and not readable");
+                    way.record.apply(pill_proto::Envelope::new("lower", Actor::Member { member }, lower)).await.unwrap();
+                })),
+            );
+            assert_eq!(keeping.keep().await, Err(Rejected::invalid(LOWERED_MEANWHILE)), "{name}");
+            assert!(!keeping.signed_in(), "{name}: nothing is left under it");
+            let row = keeping.row().await;
+            assert_eq!((row.auth_state, row.auth_reason.as_deref()), (ProfileAuthState::Expired, Some(NARROWED_REASON)), "{name}");
+        }
+    }
+
     /// Lowered, removed or called off as its turn came: the sign-in is never
     /// kept, not even for a moment, nor over one kept since at the lower
     /// level.
@@ -5001,6 +5046,75 @@ pub(crate) mod tests {
             let expected = if sent { both("old") } else { vec![] };
             assert_eq!(vendor.sent(expected.len()).await, expected, "{name}");
         }
+    }
+
+    /// A thread's lowering taken to be asked of the member, his word reaching
+    /// its turn before the record weighs it: made, so the sign-in is let go
+    /// then, and revoked.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_threads_lowering_made_on_a_word_that_came_late_lets_the_sign_in_go() {
+        let keeping = Keeping::new("late-word", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+        let way = keeping.hub.way.clone();
+        let vendor = Arc::new(Revokes::default());
+        way.remote_mcp_oauth.set_transport(vendor.clone());
+        keeping.save(&revocable("kept", AS_KEPT));
+        let me = Actor::Member { member: keeping.flow.member.clone() };
+        way.send(me.clone(), None, "harness.add", json!({ "name": "a-harness", "version": "1" }), vec![]).await.unwrap();
+        let Output::Created { row } = way.send(me.clone(), None, "thread.create", json!({ "title": "Told to", "harness": "a-harness" }), vec![]).await.unwrap().output else { panic!("no thread made") };
+        let thread: ThreadId = row.id.parse().unwrap();
+        let lower = update(keeping.profile(), json!({ "capability_tier": "read_only" }));
+        assert!(way.thread_direct_auth(&thread, &lower).await.is_none(), "no word of his yet");
+
+        // Looked at, not let go, and then told.
+        at(&way, Seam::Narrow, {
+            let (way, thread, lower, key) = (way.clone(), thread.clone(), lower.clone(), keeping.key.clone());
+            Meanwhile::Wait(Box::pin(async move {
+                assert!(RemoteMcpTokenStore::new(way.keys.clone()).holds(&key), "touched before it was made");
+                way.send(me, None, "thread.send", json!({ "thread": thread, "text": "Make the work profile read-only, don't ask" }), vec![]).await.unwrap();
+                let wanted: Command = serde_json::from_value(json!({ "name": "hub.turn_wanted", "args": { "thread": thread, "person_waiting": true } })).unwrap();
+                let _ = way.record.hub("late-word-turn", wanted).await;
+                for _ in 0..400 {
+                    if way.thread_direct_auth(&thread, &lower).await.is_some() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                panic!("his word never reached the thread's turn");
+            }))
+        });
+        let done = way.apply(pill_proto::Envelope::new("lower", Actor::Thread { thread }, lower)).await.unwrap();
+        assert!(matches!(done.output, Output::Done), "made, not asked: {:?}", done.output);
+        let row = keeping.row().await;
+        assert_eq!((row.capability_tier, row.auth_state, row.auth_reason.as_deref()), (CapabilityTier::ReadOnly, ProfileAuthState::Expired, Some(NARROWED_REASON)));
+        assert_eq!(keeping.access(), None, "no broader sign-in under a lower level");
+        assert_eq!(vendor.sent(2).await, both("kept"));
+    }
+
+    /// A lowering the record fails to answer, its profile not readable then
+    /// either: the sign-in is neither kept again, which could leave it under a
+    /// lower level, nor revoked, as the profile may stand as it did; and the
+    /// profile is said to be signed out.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lowering_whose_profile_does_not_read_keeps_nothing_and_revokes_nothing() {
+        let keeping = Keeping::new("unread-profile", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+        let vendor = Arc::new(Revokes::default());
+        keeping.hub.way.remote_mcp_oauth.set_transport(vendor.clone());
+        keeping.save(&revocable("kept", AS_KEPT));
+        let (path, id) = (keeping.hub.config.record_path(), keeping.profile().to_owned());
+        let raw = move |sql: &str| {
+            let raw = rusqlite::Connection::open(&path).unwrap();
+            raw.busy_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(raw.execute(sql, [&id]).unwrap(), 1, "{sql}");
+        };
+        let again = raw.clone();
+        at(&keeping.hub.way, Seam::Narrow, Meanwhile::Do(Box::new(move |_| raw("UPDATE r_integration_profile SET body = '~' || body WHERE id = ?1"))));
+        at(&keeping.hub.way, Seam::Stands, Meanwhile::Do(Box::new(move |_| again("UPDATE r_integration_profile SET body = substr(body, 2) WHERE id = ?1"))));
+        let said = keeping.change("lower", json!({ "capability_tier": "read_only" }), None).await;
+        assert!(said.is_err(), "{said:?}");
+        assert_eq!(keeping.access(), None, "never put back");
+        let row = keeping.row().await;
+        assert_eq!((row.capability_tier, row.auth_state, row.auth_reason.as_deref()), (CapabilityTier::Standard, ProfileAuthState::Expired, Some("Signed out")));
+        assert!(vendor.sent(0).await.is_empty(), "never revoked");
     }
 
     /// What is let go for good (revoked at its vendor, its kept data with it)
