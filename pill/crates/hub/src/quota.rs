@@ -365,7 +365,7 @@ pub async fn rediscover(feed: &Feed, clock: &dyn Clock, account: &AccountView, d
             return;
         }
     };
-    if let Err(err) = keep_found(feed.keys(), &account.credential, &found, clock.now()) {
+    if let Err(err) = feed.keys().write(|keys| keep_found(keys, &account.credential, &found, clock.now())).await {
         eprintln!("pill-hub: the Cloud Code project of `{}` could not be kept: {err}", account.name);
     }
 }
@@ -531,7 +531,7 @@ pub async fn write(feed: &Feed, record: &Record, clock: &dyn Clock, account: &Ac
     // through, are settled: no later spend joins one of them.
     if let (true, Some(read)) = (fresh, &resets) {
         for id in redeem::settled_by(&feed.keys().claims_open_of(&account.name), read) {
-            if let Err(err) = feed.keys().claim_settle(&id, "a reading showed it spent", now) {
+            if let Err(err) = feed.keys().write(|keys| keys.claim_settle(&id, "a reading showed it spent", now)).await {
                 eprintln!("pill-hub: a claim of `{}` was seen spent and not kept so: {err}", account.name);
             }
         }
@@ -709,6 +709,10 @@ async fn reconcile(feed: &Feed, record: &Record, accounts: &[(AccountView, Arc<D
 /// again so the record says what the provider does. The claim is kept
 /// before anything that may fail: a token that cannot be had now, or a
 /// network that does not answer, leaves it open, and it is sent again.
+///
+/// Neither kept nor sent while a move copies the hub, nor once it has moved:
+/// the hub it went to finds the spend in its record, or the claim left open,
+/// and sends it itself, never a second one under another id.
 #[allow(clippy::too_many_arguments)]
 pub async fn claim(feed: Arc<Feed>, record: Record, clock: Arc<dyn Clock>, account: AccountView, descriptor: Arc<Descriptor>, reset_id: String, spend: String, left: Option<u32>) {
     use crate::keys::claims::ClaimState;
@@ -721,7 +725,7 @@ pub async fn claim(feed: Arc<Feed>, record: Record, clock: Arc<dyn Clock>, accou
     let Some(quota) = descriptor.quota.clone() else { return };
     // Codex's request id is made from its workspace, kept with its sign-in.
     let workspace = feed.held_of(&account).and_then(|(held, _)| held.account_id);
-    let claim = match redeem::claim_for(feed.keys(), &quota.kind, &account, workspace.as_deref(), &reset_id, &spend, left, clock.now()) {
+    let claim = match feed.keys().write(|keys| redeem::claim_for(keys, &quota.kind, &account, workspace.as_deref(), &reset_id, &spend, left, clock.now())).await {
         Ok(claim) => claim,
         Err(why) => {
             eprintln!("pill-hub: the saved reset `{reset_id}` of `{}` could not be kept to claim, and is tried again: {why}", account.name);
@@ -731,29 +735,29 @@ pub async fn claim(feed: Arc<Feed>, record: Record, clock: Arc<dyn Clock>, accou
     if !claim.state.open() {
         return;
     }
-    let fail = |why: String| {
-        let _ = feed.keys().claim_set(&claim.request_id, ClaimState::Failed, &why, false, clock.now());
+    let fail = async |why: String| {
+        let _ = feed.keys().write(|keys| keys.claim_set(&claim.request_id, ClaimState::Failed, &why, false, clock.now())).await;
         eprintln!("pill-hub: the saved reset `{reset_id}` of `{}` was not claimed: {why}", account.name);
     };
     // Not sent, and to be sent again.
-    let later = |why: String| {
-        let _ = feed.keys().claim_set(&claim.request_id, claim.state, &why, false, clock.now());
+    let later = async |why: String| {
+        let _ = feed.keys().write(|keys| keys.claim_set(&claim.request_id, claim.state, &why, false, clock.now())).await;
         eprintln!("pill-hub: the saved reset `{reset_id}` of `{}` was not claimed yet, and is tried again: {why}", account.name);
     };
     let Some(path) = quota.claim_reset.clone() else {
-        return fail("its provider has no way to claim a saved reset".into());
+        return fail("its provider has no way to claim a saved reset".into()).await;
     };
     let base = redeem::base_of(&quota.kind, &account.address);
     if let Err(why) = crate::signed_in::token_address_among(&base, &descriptor.hosts()) {
-        return fail(why);
+        return fail(why).await;
     }
     let (access, project, workspace) = match redeem::credential_of(&feed, &account).await {
         Ok(found) => found,
-        Err(why) => return later(why),
+        Err(why) => return later(why).await,
     };
     let client = match feed.renewer().client().await {
         Ok(client) => client,
-        Err(why) => return later(why),
+        Err(why) => return later(why).await,
     };
     let target = redeem::Target { kind: &quota.kind, base: &base, path: &path, access: &access, project: project.as_deref(), workspace: workspace.as_deref(), account: &account.name, descriptor: &descriptor };
     let renew = || {
@@ -817,7 +821,7 @@ async fn read_once(feed: &Feed, account: &AccountView, descriptor: &Descriptor, 
         // The plan the read said, kept where it changed: an upgrade to Go,
         // or a Go plan that lapsed, is noticed here.
         if let Some(paid) = paid {
-            if let Err(err) = keep_plan(feed.keys(), &account.credential, paid, now) {
+            if let Err(err) = feed.keys().write(|keys| keep_plan(keys, &account.credential, paid, now)).await {
                 eprintln!("pill-hub: the plan of `{}` could not be kept: {err}", account.name);
             }
         }
@@ -1322,6 +1326,88 @@ mod claim_tests {
         assert_eq!(row.saved_resets.iter().find(|r| r.id == "g-all").map(|r| r.left), Some(1));
         assert!(w.keys.claims_open(0).is_empty());
         assert!(reconcile(&feed, &w.record, &pool, true, NOW + 2 * RETRY_OPEN_AFTER_MS).await.is_empty());
+    }
+
+    /// A saved reset is not claimed while a move copies the hub, nor on the
+    /// copy it left: nothing is sent and nothing kept, so the hub that is
+    /// left standing finds the spend and sends it, once.
+    #[tokio::test]
+    async fn a_reset_is_not_claimed_as_a_move_copies_the_hub() {
+        let w = World::new("moving").await;
+        w.keys.moves_with(&w.record);
+        let record = w.record.clone();
+        let (freezes, tries) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+        let (freeze, sent) = (freezes.clone(), tries.clone());
+        let (base, _) = crate::cloudcode::tests::fake(move |seen| {
+            if seen.path.ends_with("/api/oauth/profile") {
+                return (200, r#"{"organization":{"uuid":"org-moving"}}"#.into());
+            }
+            if seen.path.starts_with("/api/oauth/usage") {
+                return (200, usage(1));
+            }
+            sent.fetch_add(1, Ordering::SeqCst);
+            // The move begins as it is answered.
+            if freeze.load(Ordering::SeqCst) {
+                record.freeze_now(true);
+            }
+            (503, "{}".into())
+        })
+        .await;
+        let name = format!("cl-moving-{}", std::process::id());
+        w.account(&name, "claude", &base).await;
+        let account = view(&name, "claude", &base);
+        w.keys.put_secret(&account.credential, &held("tok"), 1).unwrap();
+        let descriptor = crate::providers::registry().find("claude").unwrap();
+        let feed = w.feed(vec![account.clone()]);
+        let claimed = || claim(feed.clone(), w.record.clone(), w.clock(), account.clone(), descriptor.clone(), "g-all".into(), "event:1".into(), Some(1));
+
+        w.record.freeze(true).await;
+        claimed().await;
+        assert_eq!(tries.load(Ordering::SeqCst), 0, "nothing is sent");
+        assert!(!w.keys.spend_kept(&name, "event:1") && w.keys.claims_open(0).is_empty(), "nor kept");
+        w.record.freeze(false).await;
+
+        // Overtaken between two tries: left open as it was kept, sent no more.
+        freezes.store(true, Ordering::SeqCst);
+        claimed().await;
+        assert_eq!(tries.load(Ordering::SeqCst), 1);
+        let open = w.keys.claims_open(0);
+        assert_eq!(open.iter().map(|claim| (claim.state, claim.tries)).collect::<Vec<_>>(), [(ClaimState::Pending, 0)], "nothing written once it copies");
+    }
+
+    /// A sign-in is not renewed while a move copies the hub: its refresh
+    /// token is good once, and the copy holds it. One renewed as the move
+    /// begins is not written over what is copied.
+    #[tokio::test]
+    async fn a_sign_in_is_not_renewed_as_a_move_copies_the_hub() {
+        use pill_gateway::hub::CredentialError;
+        let w = World::new("renewing").await;
+        w.keys.moves_with(&w.record);
+        let (record, asked) = (w.record.clone(), Arc::new(AtomicUsize::new(0)));
+        let counted = asked.clone();
+        let (base, _) = crate::cloudcode::tests::fake(move |_| {
+            if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                record.freeze_now(true);
+            }
+            (200, r#"{"access_token":"tok-2","refresh_token":"r-2","expires_in":3600}"#.into())
+        })
+        .await;
+        let account = view("cl-renewing", "claude", &base);
+        let beside = crate::signed_in::Beside { refresh_token: Some("r-1".into()), token_url: Some(base), expires_at: Some(NOW - 1), ..Default::default() };
+        let version = w.keys.put_secret(&account.credential, &Held::from_pasted("tok-1", &beside, 0).unwrap().to_secret(), 1).unwrap();
+        let feed = w.feed(vec![account.clone()]);
+        let kept = || w.keys.secret(&account.credential).map(|(value, version)| (Held::from_secret(&value).access, version));
+
+        w.record.freeze(true).await;
+        assert!(matches!(feed.renew_refused(&account).await, Err(CredentialError::Later(why)) if why.contains("being copied")));
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "its provider is not asked");
+        w.record.freeze(false).await;
+
+        assert!(matches!(feed.renew_refused(&account).await, Err(CredentialError::Later(why)) if why.contains("could not be kept")));
+        assert_eq!((asked.load(Ordering::SeqCst), kept()), (1, Some(("tok-1".into(), version))), "asked once, nothing written");
+        w.record.freeze(false).await;
+        assert_eq!(feed.renew_refused(&account).await.unwrap().secret.expose(), "tok-2");
+        assert_eq!(kept(), Some(("tok-2".into(), version + 1)));
     }
 
     /// A claim sent with no answer that said is settled by a reading that

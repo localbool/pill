@@ -683,6 +683,8 @@ impl Hub {
         stages.enter(phase::Phase::Booting { part: "keys" });
         let keys = Arc::new(Keys::open_given(&config.keys_path(), &config.local_key_path(), config.master_key.clone())?);
         keys.unlocks.use_clock(clock.clone());
+        // Before anything is written there: never on a copy a move left.
+        keys.moves_with(&record);
         // Before anything is asked for the key: the gateway's feed below is.
         settle_pill_router_key(&record, &keys).await;
         move_pairings(&record, &keys).await;

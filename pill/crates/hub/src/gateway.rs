@@ -517,6 +517,9 @@ impl Feed {
         if let Some(until) = self.minting.waiting(&account.credential, now) {
             return Err(CredentialError::Later(format!("its key is minted again after a failed mint, in {} s", (until - now + 999) / 1000)));
         }
+        // Never while a move copies the hub: a key minted then would be kept
+        // nowhere, and the one held may end with it.
+        self.keys.stays().map_err(|why| CredentialError::Later(format!("its key is not minted now: {why}")))?;
         let minted = match mint(held.access.clone(), descriptor.clone(), now).await {
             Ok(minted) => minted,
             Err(crate::oauth::Unminted::Later(why)) => {
@@ -539,7 +542,7 @@ impl Feed {
             return Err(CredentialError::SignIn(why));
         }
         held.take_minted(&minted, now);
-        match self.keys.put_secret_if(&account.credential, &held.to_secret(), kept, now) {
+        match self.keys.write(|keys| keys.put_secret_if(&account.credential, &held.to_secret(), kept, now)).await {
             Ok(Some(_)) => {
                 self.minting.forgive(&account.credential);
                 if let Some(told) = self.minting.on_new_key.get() {
@@ -982,6 +985,9 @@ impl Feed {
         if refused && matches!(*last, Some((renewed, at)) if renewed == kept && self.clock.now() - at < RENEWED_LATELY_MS) {
             return Err(CredentialError::SignIn("its provider refused a token it had just renewed: sign in again".into()));
         }
+        // Never while a move copies the hub, nor once it has moved: a refresh
+        // token is good once, and the copy holds this one.
+        self.keys.stays().map_err(|why| CredentialError::Later(format!("its sign-in is not renewed now: {why}")))?;
         let fresh = match self.renewer.renew(&held, self.clock.now()).await {
             Ok(fresh) => fresh,
             Err(Unrenewed::Refused(why)) => {
@@ -997,7 +1003,7 @@ impl Feed {
             Err(Unrenewed::Later(why)) => return Err(CredentialError::Later(format!("its sign-in could not be renewed now: {why}"))),
         };
         let now = self.clock.now();
-        match self.keys.put_secret_if(&account.credential, &fresh.to_secret(), kept, now) {
+        match self.keys.write(|keys| keys.put_secret_if(&account.credential, &fresh.to_secret(), kept, now)).await {
             Ok(Some(newer)) => {
                 *last = Some((newer, now));
                 Ok(Self::held(&fresh, newer))

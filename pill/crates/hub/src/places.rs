@@ -664,7 +664,7 @@ impl Places {
     /// link or the commands it goes with. The hub is stopped when it was
     /// turned off.
     pub(crate) async fn after(&self, command: &Command, minted: Option<Minted>, mut applied: Applied) -> Applied {
-        if let (Command::SandboxProviderAdd(_) | Command::SandboxProviderUpdate(_) | Command::PluginAttach(PluginAttach { kind: PluginAttachKind::Sandbox, .. }), Output::Done) = (command, &applied.output) {
+        if asks_plugins_after(command, &applied.output) {
             // An integrated provider's fields are pill.dev's until its
             // plugin says its own; a changed one is checked again; any
             // added takes the sizes its plugin says (v1.2 `resources`).
@@ -898,6 +898,13 @@ impl Places {
             .map_err(|err| Rejected::Failed { error: err.to_string() })?
             .ok_or_else(|| Rejected::invalid("no workspace"))
     }
+}
+
+/// Whether the hub asks every sandbox provider's plugin about itself, and to
+/// count, once the record took `command` and answered `output`
+/// ([`Places::after`]): each may take its time, or hang.
+pub(crate) fn asks_plugins_after(command: &Command, output: &Output) -> bool {
+    matches!(output, Output::Done) && matches!(command, Command::SandboxProviderAdd(_) | Command::SandboxProviderUpdate(_) | Command::PluginAttach(PluginAttach { kind: PluginAttachKind::Sandbox, .. }))
 }
 
 /// Whether a command needs the hub before the record sees it: a token

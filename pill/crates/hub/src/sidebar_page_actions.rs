@@ -862,7 +862,8 @@ impl Actions {
     /// was given (its name, provider, scope and version), of the same
     /// kind, and checks out; and only over the version it was given, so a
     /// reconnect or a disconnect meanwhile stays as the member left it.
-    fn write_back(&self, member: &MemberId, page: &SidebarPage, given: &[PageActionAuthInput], updates: &[PageActionAuthUpdate]) {
+    /// Not kept while a move copies the hub, nor once it has moved.
+    async fn write_back(&self, member: &MemberId, page: &SidebarPage, given: &[PageActionAuthInput], updates: &[PageActionAuthUpdate]) {
         let now = self.clock.now();
         for update in updates {
             let Some(input) = given.iter().find(|input| input.env == update.env) else {
@@ -884,7 +885,7 @@ impl Actions {
                 continue;
             }
             let Ok(key) = input.scope.key(Some(&page.id)) else { continue };
-            if let Err(why) = self.keys.page_auth_put_if(member, &key, &input.provider, &bundle, input.version, now) {
+            if let Err(why) = self.keys.write(|keys| keys.page_auth_put_if(member, &key, &input.provider, &bundle, input.version, now)).await {
                 eprintln!("pill-hub: view {}'s renewed sign-in `{}` was not kept: {why}", page.id, input.provider);
             }
         }
@@ -928,6 +929,12 @@ impl Actions {
     async fn fly(&self, page: &SidebarPage, action: &SidebarPageAction, node: &NodeId, script: &str, args: Value, by: Option<MemberId>, thread: Option<pill_proto::ThreadId>, scheduled: bool) -> Ran {
         let dataset = action.dataset.clone().unwrap_or_default();
         let signed = !action.auth_refs.is_empty();
+        // A run given a member's sign-in may renew it at its provider, whose
+        // refresh token is good once: none goes while what it renews could not
+        // be kept. Asked again right before it goes.
+        if signed {
+            self.keys.stays()?;
+        }
         match self.link.reach(node) {
             Reach::Unable(why) => return Err(format!("{} cannot run it: {why}", self.node_name(node).await)),
             // A member's sign-in is never held waiting for a machine.
@@ -985,6 +992,9 @@ impl Actions {
         let wait = Duration::from_millis(u64::from(action.timeout())) + ANSWER_GRACE;
         // A machine runs a few at once; the rest wait their turn.
         let _slot = self.slot(node).await;
+        if let Some(Err(why)) = signed.then(|| self.keys.stays()) {
+            return self.failed(page, action, why, Vec::new()).await;
+        }
         // Noted before it goes: which view, action, closure and machine,
         // and for whom. Never a secret.
         if !scheduled || self.note_scheduled(page, action, node) {
@@ -1018,7 +1028,7 @@ impl Actions {
         // none back: the node scrubs what it renewed from its stderr and
         // keeps nothing of it.)
         if let (Some(member), false) = (by.as_ref(), ran.auth_updates.is_empty()) {
-            self.write_back(member, page, &auth_inputs, &ran.auth_updates);
+            self.write_back(member, page, &auth_inputs, &ran.auth_updates).await;
         }
         let data: Value = match serde_json::from_str(ran.stdout.trim()) {
             Ok(data) => data,
@@ -2110,6 +2120,55 @@ mod tests {
         let (node, of) = (s.node.clone(), member.clone());
         let owners = s.record.read(move |store| store.node_owners(&node)).await.unwrap();
         assert!(owners.contains(&s.owner) && owners.contains(&of), "{owners:?}");
+    }
+
+    /// A run given a member's sign-in may renew it, and its refresh token is
+    /// good once: none goes to a machine while a move copies the hub, nor once
+    /// it has moved, nor while its vault takes no write; and what one renewed
+    /// as the move began is not written over what is copied. A run given none
+    /// goes on.
+    #[tokio::test]
+    async fn a_signed_run_never_goes_while_a_move_copies_the_hub() {
+        let s = setup("auth-moving", signed).await;
+        s.keys.moves_with(&s.record);
+        let owner = Asker::Member(s.owner.clone());
+        let page_key = PageAuthScope::Page.key(Some(&s.page)).unwrap();
+        s.keys.page_auth_put(&s.owner, &page_key, "github", &bearer_auth("v1"), 1).unwrap();
+        let run = || s.actions.run(&s.page, "prs", json!({}), owner.clone(), &Machines::Any);
+
+        s.record.freeze(true).await;
+        let why = run().await.unwrap_err();
+        assert!(why.contains("being copied for its move"), "{why}");
+        s.record.freeze(false).await;
+        s.keys.closed_for_copy().await;
+        assert_eq!(run().await.unwrap_err(), crate::record::UNSETTLED);
+        s.keys.opened_after_copy();
+        assert_eq!(s.link.calls(), 0, "nothing reached the machine");
+
+        // Overtaken as the machine runs it.
+        let renewed = PageActionAuthUpdate { env: "GH".into(), provider: "github".into(), scope: PageAuthScope::Page, expected_version: 1, bundle: bearer_auth("v2") };
+        s.link.answers(PageActionResult { auth_updates: vec![renewed], ..ok_with("{}") });
+        let kept = || s.keys.page_auth_get(&s.owner, &page_key, "github").unwrap().unwrap();
+        let held = s.link.hold.acquire_many(1_000).await.unwrap();
+        let running = tokio::spawn({
+            let (actions, page, owner) = (s.actions.clone(), s.page.clone(), owner.clone());
+            async move { actions.run(&page, "prs", json!({}), owner, &Machines::Any).await }
+        });
+        for _ in 0..1_000 {
+            if s.link.calls() == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(s.link.calls(), 1, "the premise: it went before the move");
+        s.record.freeze(true).await;
+        drop(held);
+        running.await.unwrap().expect("its answer is the member's all the same");
+        assert_eq!(kept(), (bearer_auth("v1"), 1), "nothing written");
+        s.record.freeze(false).await;
+        run().await.expect("the copy called off");
+        assert_eq!(kept(), (bearer_auth("v2"), 2));
+        let _ = std::fs::remove_dir_all(&s.dir);
     }
 
     #[tokio::test]

@@ -1794,6 +1794,7 @@ async fn trade(way: &WayIn, flow: &Flow, returned: &str) -> Result<Traded, Rejec
     // that can fail here may come after it.
     let transport = way.remote_mcp_oauth.transport(&way.trusted).map_err(|why| Rejected::Failed { error: why })?;
     let probe_transport = way.remote_mcp_oauth.probe_transport(&way.trusted).map_err(|why| Rejected::Failed { error: why })?;
+    way.keys.not_moving()?;
     let tokens: Tokens = exchange_code(&transport, &flow.token_client, &code, &flow.start.verifier, &flow.start.redirect_uri, &flow.start.resource).await.map_err(|why| failed(why, &hidden))?;
     hidden.extend([Some(tokens.access_token.clone()), tokens.refresh_token.clone()].into_iter().flatten());
     verify_token_audience(&tokens.access_token, &flow.start.resource, &flow.issuer, &flow.token_client.token_audiences, flow.token_client.allow_issuer_subdomain_audiences, flow.token_client.allow_named_audiences, flow.token_client.allow_resource_origin_audiences).map_err(|why| failed(why, &hidden))?;
@@ -1868,6 +1869,8 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
     if flow.thread.is_some() && would_replace(way, flow.profile_id.as_deref(), &key, flow.stood).await {
         return Err(Rejected::not_allowed(THREAD_SIGNED_IN_REFUSED));
     }
+    // Until it is known to be wanted still, or let go again.
+    let writing = way.vault_writing().await?;
     let version = store.save(&key, &kept, now).map_err(|why| Rejected::Failed { error: scrub_text(&why, &hidden) })?;
     #[cfg(test)]
     tests::meanwhile(way, &flow.member, tests::Seam::Kept).await;
@@ -1897,6 +1900,7 @@ async fn keep(way: &WayIn, id: &str, flow: &Flow, traded: Traded) -> Result<u64,
         }
         return Err(Rejected::invalid(after.said()));
     }
+    drop(writing);
     if let Some(row) = &row {
         let checked = Command::HubIntegrationProfileChecked(pill_proto::IntegrationProfileChecked::found(row.id.clone(), ProfileAuthState::Ok, None));
         match way.record.hub(way.command_id("remote-mcp-signed-in", row.id.as_str()), checked).await {
@@ -2770,6 +2774,10 @@ async fn narrow_in_turn(way: Arc<WayIn>, envelope: pill_proto::Envelope, profile
     let first = lowers && made_as_sent(way, &envelope).await;
     // Where its machine keeps it, before a change that may move it as well.
     let held = if lowers { crate::integrations::oauth_pkce::held_at(way, &profile).await } else { None };
+    // Held from before the sign-in goes until the record took the lower level,
+    // or it is kept again: a move that copied the hub in between would leave
+    // the profile signed out there for a change that was refused.
+    let writing = if first { Some(way.vault_writing().await?) } else { None };
     let out = if first {
         set_aside(way, &store, &key).map_err(|err| Rejected::Failed { error: format!("the profile's sign-in could not be let go, so its level was not lowered: {err}") })?
     } else {
@@ -2782,8 +2790,13 @@ async fn narrow_in_turn(way: Arc<WayIn>, envelope: pill_proto::Envelope, profile
     if let Some(member) = &owner {
         tests::meanwhile(way, member, tests::Seam::Narrow).await;
     }
-    let applied = way.apply_now(envelope).await;
-    let made = matches!(&applied, Ok(done) if !done.replayed && matches!(done.output, Output::Done));
+    let (told, mut writing) = way.tell_record(envelope, writing).await;
+    let made = told.as_ref().ok().and_then(crate::way_in::Told::done).is_some_and(|done| !done.replayed && matches!(done.output, Output::Done));
+    if made {
+        writing = None;
+    }
+    // Not made, nothing follows from it that waits on anyone.
+    let applied = way.follow(told).await;
     // A thread's taken to be asked about, made all the same (the member's
     // word reached its turn in between): let go now, never left.
     let mut stuck = false;
@@ -2813,10 +2826,12 @@ async fn narrow_in_turn(way: Arc<WayIn>, envelope: pill_proto::Envelope, profile
         if let Some(kept) = kept {
             put_back(way, &store, &profile, &key, kept, aside).await;
         }
+        drop(writing);
         return applied;
     }
     // Let go for good: it keeps no other from being revoked, nor itself.
     drop(aside);
+    drop(writing);
     let now = now.ok().flatten();
     sessions_ended(way, &key);
     // Revoked at its vendor as one removed is, unless a sign-in of this
@@ -5074,6 +5089,32 @@ pub(crate) mod tests {
         assert_eq!((keeping.access(), keeping.hub.keys.secret_version(&keeping.key)), (kept, version));
         let now = keeping.row().await;
         assert_eq!((now.rev, now.capability_tier, now.auth_state), (row.rev, CapabilityTier::Standard, ProfileAuthState::Ok), "said to be signed in still");
+    }
+
+    /// A lowering a move overtakes is refused, and the sign-in it let go is
+    /// kept again before the hub is copied: never signed out there for a
+    /// change that was not made.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_sign_in_let_go_for_a_lowering_a_move_overtakes_is_kept_again_first() {
+        let keeping = Keeping::new("moving", CapabilityTier::Standard, CapabilityTier::Standard, &[]).await;
+        keeping.save(&keeping.token("at-broad", &["read", "write"]));
+        let (tell, copied) = tokio::sync::oneshot::channel();
+        let (record, keys, key) = (keeping.hub.record.clone(), keeping.hub.keys.clone(), keeping.key.clone());
+        at(&keeping.hub.way, Seam::Narrow, Meanwhile::Wait(Box::pin(async move {
+            assert!(keys.secret(&key).is_none(), "the premise: let go");
+            record.freeze(true).await;
+            // As the move goes on: closed once nothing is to be put back.
+            tokio::spawn(async move {
+                keys.closed_for_copy().await;
+                let _ = tell.send(keys.secret(&key).is_some());
+            });
+        })));
+        let refused = keeping.change("lower", json!({ "capability_tier": "read_only" }), None).await.unwrap_err();
+        assert!(crate::record::is_frozen_out(&refused), "{refused:?}");
+        assert!(copied.await.unwrap(), "in the copy");
+        assert_eq!(keeping.access().as_deref(), Some("at-broad"));
+        keeping.hub.keys.opened_after_copy();
+        keeping.hub.record.freeze(false).await;
     }
 
     /// Its profile removed as a refused lowering keeps the sign-in again:

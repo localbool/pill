@@ -5792,6 +5792,9 @@ impl McpHub {
         }
         // Nothing to renew with: a token about to run out is tried as it is.
         let Some(refresh) = tokens.refresh_token.clone() else { return Ok(tokens) };
+        // Never while a move copies the hub, nor once it has moved: a refresh
+        // token may be good once, and the copy holds this one.
+        self.keys.stays().map_err(Renewal::Away)?;
         // No scope is named: the renewal is for what was granted, which may
         // be less than was asked for (`crate::remote_mcp::refresh_tokens`).
         // The token it gives is held to this server's audience there.
@@ -5825,7 +5828,7 @@ impl McpHub {
     /// ([`McpHub::revoke_unkept`]).
     async fn keep_renewed(&self, store: &RemoteMcpTokenStore, token_key: &str, spent: (&RemoteMcpTokens, u64), kept: RemoteMcpTokens, integration: &str) -> Result<RemoteMcpTokens, Renewal> {
         let (spent, version) = spent;
-        match store.save_if(token_key, &kept, version, now_ms()) {
+        match self.keys.write(|_| store.save_if(token_key, &kept, version, now_ms())).await {
             Ok(Some(_)) => return Ok(kept),
             Ok(None) => {}
             Err(err) => eprintln!("pill-hub: a hosted MCP server's renewed sign-in ({integration}) could not be kept over the one it renewed: {err}; trying once more"),
@@ -5847,7 +5850,7 @@ impl McpHub {
         if !for_same_server(&now_kept, spent) || !crate::integrations::oauth_pkce::same_tokens(&now_kept, spent) {
             return Ok(now_kept);
         }
-        match store.save_if(token_key, &kept, now_version, now_ms()) {
+        match self.keys.write(|_| store.save_if(token_key, &kept, now_version, now_ms())).await {
             Ok(Some(_)) => Ok(kept),
             Ok(None) => now().map(|(newer, _)| newer),
             Err(again) => {
@@ -11120,6 +11123,53 @@ mod tests {
         let sent = bearers(&mid.script);
         assert!(!sent.is_empty() && sent.iter().all(|bearer| bearer.as_deref() == Some("Bearer at-newer")), "{sent:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A hosted server's sign-in is not renewed while a move copies the hub:
+    /// a refresh token may be good once, and the copy holds this one. One
+    /// renewed as the move begins is used for that call, and not written over
+    /// what is copied.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_hosted_sign_in_is_not_renewed_as_a_move_copies_the_hub() {
+        let (dir, hub, _) = crate::remote_mcp_oauth::tests::a_hub("mcp-renew-moving", None).await;
+        let servers = hub.way.mcp().expect("the hub's servers").clone();
+        let mid = Arc::new(SignInMidRenewal::default());
+        servers.set_remote_transport(mid.clone());
+        let (store, transport) = (RemoteMcpTokenStore::new(hub.keys.clone()), servers.transport().unwrap());
+        let key = crate::remote_mcp::token_key("better-stack", None);
+        let version = store.save(&key, &running_out("at-old"), now_ms()).unwrap();
+        let kept = || store.load(&key).map(|(tokens, version)| (tokens.access_token, version));
+
+        hub.record.freeze(true).await;
+        let said = servers.renew_kept(&store, &transport, &key, &running_out("at-old"), "better-stack").await;
+        assert!(matches!(&said, Err(Renewal::Away(why)) if why.contains("being copied")), "{said:?}");
+        assert!(mid.script.seen().is_empty(), "its server is not asked");
+        hub.record.freeze(false).await;
+
+        // Nor while `keys.db` alone takes no write: what it renewed could not
+        // be kept.
+        hub.keys.closed_for_copy().await;
+        assert!(!hub.record.is_frozen() && !hub.record.is_demoted(), "the premise");
+        let said = servers.renew_kept(&store, &transport, &key, &running_out("at-old"), "better-stack").await;
+        assert!(matches!(&said, Err(Renewal::Away(why)) if why.contains(crate::record::UNSETTLED)), "{said:?}");
+        assert!(mid.script.seen().is_empty(), "its server is not asked");
+        for refused in [hub.keys.not_moving().err(), hub.keys.writing().await.err(), hub.way.vault_writing().await.err(), hub.way.vault_password_settable().err()] {
+            assert_eq!(refused, Some(pill_proto::Rejected::not_allowed(crate::record::UNSETTLED)));
+        }
+        hub.keys.opened_after_copy();
+        assert!(hub.keys.stays().is_ok() && hub.way.vault_writing().await.is_ok());
+
+        renews_to_at_new(&mid.script);
+        mid.arm({
+            let record = hub.record.clone();
+            move || record.freeze_now(true)
+        });
+        let said = servers.renew_kept(&store, &transport, &key, &running_out("at-old"), "better-stack").await;
+        assert_eq!(said.map(|tokens| tokens.access_token), Ok("at-new".into()), "good for this call");
+        assert_eq!(kept(), Some(("at-old".into(), version)), "nothing written");
+        hub.record.freeze(false).await;
+        hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A lowering refused while a hosted server's sign-in renews lets it go

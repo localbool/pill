@@ -340,7 +340,7 @@ impl Keys {
             return Err("a secret needs a name and a value".into());
         }
         let refused = |why| Ok(AgentWrote::Refused(why));
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         // A card, whatever asked for it, and a value the hub would read as a
         // sign-in of its own, or a name it keeps for itself.
@@ -439,7 +439,7 @@ impl Keys {
     /// [`Keys::open_vault_secret`] tells it. `infra`: as
     /// [`Keys::put_typed_secret_as`]'s.
     pub(crate) fn restore_secret_version(&self, name: &str, version: u64, vsk: Option<&VaultSecretKey>, infra: Option<&HashSet<String>>, now: Millis) -> Result<Option<(u64, Typed)>, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let row = tx
             .query_row(
@@ -482,7 +482,7 @@ impl Keys {
     /// key by now, or none: whoever may have written over one holds
     /// [`Keys::vault_rekey`] from before the write until it is settled.
     pub(crate) fn undo_write(&self, name: &str, before: &Before) -> Result<bool, String> {
-        let mut conn = self.conn();
+        let mut conn = self.conn_to_write()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let now: Option<i64> = tx.query_row("SELECT version FROM secret WHERE name = ?1", [name], |row| row.get(0)).optional().map_err(failed)?;
         if now != Some(before.written as i64) {
@@ -592,7 +592,7 @@ impl Keys {
     /// already.
     pub(crate) fn set_secret_owner(&self, name: &str, owner: &SecretOwner) -> Result<bool, String> {
         let changed = self
-            .conn()
+            .conn_to_write()?
             .execute(
                 "INSERT INTO secret_meta (name, owner) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM secret WHERE name = ?1) \
                  ON CONFLICT(name) DO UPDATE SET owner = excluded.owner WHERE secret_meta.owner IS NOT excluded.owner",
@@ -708,7 +708,7 @@ mod tests {
     }
 
     fn sealed(keys: &Keys, name: &str) -> Vec<(i64, bool, Vec<u8>)> {
-        let conn = keys.conn();
+        let conn = keys.file();
         let mut stmt = conn.prepare("SELECT version, vault_sealed, value FROM secret_history WHERE name = ?1 ORDER BY version").unwrap();
         let rows = stmt.query_map([name], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? != 0, row.get(2)?))).unwrap();
         rows.collect::<Result<_, _>>().unwrap()
@@ -745,7 +745,7 @@ mod tests {
         // a sign-in.
         for (name, set) in [("S", "source_id = 'vs_a'"), ("H", "held = 1"), ("U", "held = NULL")] {
             write(&keys, name, "one-value", SecretKind::ApiKey, None, false);
-            keys.conn().execute(&format!("UPDATE secret_meta SET {set} WHERE name = ?1"), [name]).unwrap();
+            keys.file().execute(&format!("UPDATE secret_meta SET {set} WHERE name = ?1"), [name]).unwrap();
             refused(write(&keys, name, "two-value", SecretKind::ApiKey, None, true), AgentRefused::NotAgentMade);
         }
         // Nothing refused was written, nor kept as an earlier version.
@@ -926,16 +926,16 @@ mod tests {
         for n in 0..3 {
             write(&keys, "A", &format!("v{n}-value"), SecretKind::ApiKey, None, n > 0);
         }
-        let open = rows_of(&keys.conn(), "secret_history", "A").unwrap();
+        let open = rows_of(&keys.file(), "secret_history", "A").unwrap();
         let (row, vsk) = locked_with(&keys);
-        let stale = rows_of(&keys.conn(), "secret_history", "A").unwrap();
+        let stale = rows_of(&keys.file(), "secret_history", "A").unwrap();
         keys.vault_lock_disable(&row, &vsk, 20).unwrap();
         // Off, by the older hub.
-        put_rows(&keys.conn(), "secret_history", "A", &stale).unwrap();
+        put_rows(&keys.file(), "secret_history", "A", &stale).unwrap();
         let (row, vsk) = locked_with(&keys);
         assert!(versions(&keys, "A").is_empty(), "nothing opens them");
         // Off and on anew, by the older hub, with this one's come back since.
-        put_rows(&keys.conn(), "secret_history", "A", &stale).unwrap();
+        put_rows(&keys.file(), "secret_history", "A", &stale).unwrap();
         keys.vault_lock_disable(&row, &vsk, 30).unwrap();
         assert!(!keys.vault_lock_on() && versions(&keys, "A").is_empty());
         assert_eq!(keys.try_secret_raw("A").unwrap().unwrap().0, "v2-value");
@@ -943,7 +943,7 @@ mod tests {
         // On, by the older hub, which locks the secret alone: the hub's next
         // look locks its earlier versions, and leaves no plainer copy.
         let (row, vsk) = locked_with(&keys);
-        put_rows(&keys.conn(), "secret_history", "A", &open).unwrap();
+        put_rows(&keys.file(), "secret_history", "A", &open).unwrap();
         let blobs: Vec<Vec<u8>> = sealed(&keys, "A").into_iter().map(|(_, _, value)| value).collect();
         assert!(blobs.iter().all(|blob| on_disk(&dir, blob)), "the premise");
         assert_eq!(keys.vault_lock_strays(&Default::default(), 40).unwrap(), 0);
@@ -962,7 +962,7 @@ mod tests {
         for kept in ["", "not-a-project", "prj_", "PRJ_01JD0000000000000000000001"] {
             let name = format!("S{}", kept.len());
             write(&keys, &name, "one-value", SecretKind::ApiKey, Some(&a), false);
-            keys.conn().execute("UPDATE secret_meta SET created_by_project = ?2 WHERE name = ?1", [&name, kept]).unwrap();
+            keys.file().execute("UPDATE secret_meta SET created_by_project = ?2 WHERE name = ?1", [&name, kept]).unwrap();
             for of in [None, Some(&a)] {
                 assert_eq!(write(&keys, &name, "two-value", SecretKind::ApiKey, of, true), AgentWrote::Refused(AgentRefused::AnotherScope), "{kept:?}");
                 assert!(!keys.secret_author(&name).unwrap().made_by(of) && !keys.secret_authors()[&name].made_by(of), "{kept:?}");
@@ -984,7 +984,7 @@ mod tests {
         assert!(!keys.secret_kept("A") && matches!(of("A", true), AgentWrote::Kept { version: 1, .. }));
         assert_eq!(of("A", true), AgentWrote::Refused(AgentRefused::Changed));
         assert_eq!((keys.agent_made("A"), keys.agent_made("B")), (Ok(true), Ok(false)));
-        keys.conn().execute_batch("ALTER TABLE secret_meta RENAME TO gone").unwrap();
+        keys.file().execute_batch("ALTER TABLE secret_meta RENAME TO gone").unwrap();
         assert!(keys.agent_made("A").is_err());
     }
 
@@ -1050,7 +1050,7 @@ mod tests {
         // The first as a hub from before items were padded sealed it.
         let kek = Kek::from_hex(&"01".repeat(32)).unwrap();
         let inner = super::super::vault_lock::seal_item_v1(&row.vpk, b"v1-value", "A", 1);
-        keys.conn().execute("UPDATE secret_history SET value = ?1 WHERE version = 1", [kek.seal(&inner, &seal::secret_aad("A", 1)).unwrap()]).unwrap();
+        keys.file().execute("UPDATE secret_history SET value = ?1 WHERE version = 1", [kek.seal(&inner, &seal::secret_aad("A", 1)).unwrap()]).unwrap();
         let was: Vec<Vec<u8>> = sealed(&keys, "A").into_iter().map(|(_, _, value)| value).collect();
         let author = keys.secret_history("A").unwrap();
 
@@ -1117,7 +1117,7 @@ mod tests {
         assert!(keys.bind_pill_router_key(one).unwrap() && read(one).is_some());
 
         // One that does not open: it, and not the refused one, is there.
-        keys.conn().execute("UPDATE secret SET value = x'00'", []).unwrap();
+        keys.file().execute("UPDATE secret SET value = x'00'", []).unwrap();
         let before = keys.put_pill_router_key_over("refused", two, 6).unwrap();
         assert!(keys.undo_write(name, &before).unwrap());
         assert!(keys.secret_kept(name) && keys.try_secret_raw(name).is_err() && read(two).is_none());
@@ -1132,7 +1132,7 @@ mod tests {
         for n in 0..2 {
             write(&keys, "A", &format!("v{n}-value"), SecretKind::ApiKey, None, n > 0);
         }
-        let open = rows_of(&keys.conn(), "secret_history", "A").unwrap();
+        let open = rows_of(&keys.file(), "secret_history", "A").unwrap();
         let blob = sealed(&keys, "A").remove(0).2;
         let snap = pill_watchdog::snapshot(&dir, "0.2.0").unwrap();
         // Its journal is copied with it, where a row just written still is.
@@ -1141,7 +1141,7 @@ mod tests {
         // On, by a hub from before they were kept, which locks the secret
         // alone, and the backups made again since.
         locked_with(&keys);
-        put_rows(&keys.conn(), "secret_history", "A", &open).unwrap();
+        put_rows(&keys.file(), "secret_history", "A", &open).unwrap();
         keys.forget_vault_backups();
         assert!(keys.vault_backups_refreshed().unwrap() && holds(), "the premise");
         assert_eq!(keys.vault_lock_strays(&Default::default(), 40).unwrap(), 0, "no secret");
@@ -1215,7 +1215,7 @@ mod tests {
         let kept = versions(&keys, "A");
         assert_eq!((kept.len() as u32, kept.last().copied()), (SECRET_HISTORY_MOST, Some(4)));
         {
-            let conn = keys.conn();
+            let conn = keys.file();
             for n in 1..AGENT_SECRETS_MOST {
                 conn.execute("INSERT INTO secret (name, value, version, set_at, vault_sealed) SELECT ?1, value, version, set_at, 0 FROM secret WHERE name = 'A'", [format!("N{n}")]).unwrap();
                 conn.execute("INSERT INTO secret_meta (name, origin, held) VALUES (?1, 'agent', 0)", [format!("N{n}")]).unwrap();

@@ -816,6 +816,11 @@ impl Keys {
     /// [`Keys::while_lock_is`]. A wrong try is counted, in `keys.db`; after
     /// [`FREE_TRIES`] in a row each next one waits, longer each time, however
     /// often the hub is started anew meanwhile.
+    ///
+    /// Refused while a move copies the hub, and once it has moved: a try
+    /// counted here alone would be one more to guess with there. The move is
+    /// held off only as the count is written, never while a password is
+    /// checked.
     pub(crate) async fn vault_open(&self, proof: Proof, now: Millis) -> Result<Opened, NotOpened> {
         let broken = |err: String| NotOpened::Other(failed(err));
         // One at a time: tries sent all at once are each held to the wait
@@ -828,7 +833,10 @@ impl Keys {
         let now = self.unlocks.now().map_or(now, |clock| clock.max(now));
         // Counted before it is checked: a caller gone, or a hub stopped,
         // before it is known to be wrong has had its try.
-        let was = self.vault_try(now).map_err(broken)?.map_err(|ms| NotOpened::Wait { ms })?;
+        let was = {
+            let _writing = self.writing().await.map_err(NotOpened::Other)?;
+            self.vault_try(now).map_err(broken)?.map_err(|ms| NotOpened::Wait { ms })?
+        };
         let recovery = matches!(proof, Proof::Recovery(_));
         #[cfg(test)]
         let held = self.unlocks.held.lock().unwrap().take();
@@ -845,11 +853,13 @@ impl Keys {
         .map_err(broken)?;
         match opened {
             Ok(opened) => {
+                let _writing = self.writing().await.map_err(NotOpened::Other)?;
                 self.vault_tries_are(Tries::default()).map_err(broken)?;
                 Ok(opened)
             }
             Err(OpenFailed::Wrong) => Err(NotOpened::Wrong { recovery }),
             Err(OpenFailed::Broken(why)) => {
+                let _writing = self.writing().await.map_err(NotOpened::Other)?;
                 self.vault_tries_are(was).map_err(broken)?;
                 Err(broken(why))
             }
@@ -1307,7 +1317,11 @@ impl WayIn {
             if !self.vault_notice_told(&key, &text).await {
                 continue;
             }
-            if let Err(why) = self.keys.vault_notice_settled(&key) {
+            let settled = match self.vault_writing().await {
+                Ok(_writing) => self.keys.vault_notice_settled(&key),
+                Err(refused) => Err(crate::secret_intake::said(&refused)),
+            };
+            if let Err(why) = settled {
                 eprintln!("pill-hub: a notice of the Vault password was told and is still marked owed: {why}");
             }
         }
@@ -1374,19 +1388,15 @@ impl WayIn {
     /// as an ask's secret takes it, and never twice over.
     pub(crate) async fn vault_writing(&self) -> Result<tokio::sync::RwLockReadGuard<'_, ()>, Rejected> {
         let writing = self.keys.vault_rekey.read().await;
-        self.not_moving("the hub moved to another machine: this copy's Vault is not changed")?;
+        self.not_moving(crate::keys::MOVED)?;
         Ok(writing)
     }
 
-    /// Refused while the hub is copied for its move, and, with `moved`, after.
+    /// Refused while the hub is copied for its move, and, with `moved`,
+    /// after; and wherever `keys.db` takes no write ([`Keys::not_moving`]).
     fn not_moving(&self, moved: &str) -> Result<(), Rejected> {
-        if self.record.is_frozen() {
-            return Err(crate::record::frozen_out());
-        }
-        if self.record.is_demoted() {
-            return Err(Rejected::not_allowed(moved));
-        }
-        Ok(())
+        self.record.moving().refused(moved)?;
+        self.keys.not_moving()
     }
 
     /// Refused while a Vault password is on unless `token` is the member's
@@ -1491,6 +1501,10 @@ impl WayIn {
             if matches!(stands(&self.record, &id, now).await, Ok(Stands::Gone)) {
                 self.keys.unlocks.revoke(&id);
             }
+        }
+        // The rest is written down, for the hub that is left standing to do.
+        if self.keys.not_moving().is_err() {
+            return;
         }
         self.vault_notices_told().await;
         self.vault_lock_noted().await;
@@ -2792,6 +2806,79 @@ mod tests {
         assert!(sent(&agent, "secret.store", key("acme", "value-four", true)).await.is_err());
         assert_eq!(now(), was);
         hub.stop().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a move would leave behind of the vault's own bookkeeping is not
+    /// written while it copies the hub, nor after: a link made, a password's
+    /// try, a secret staged for an ask that is over. The hub left behind
+    /// starts again with not a row of `keys.db` changed.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn links_tries_and_staged_secrets_are_not_written_as_a_move_copies_the_hub() {
+        const STAGED: &str = "integration-setup:ask_01JD0000000000000000000001:key";
+        let dir = scratch("move-bookkeeping");
+        let clock = Arc::new(crate::ManualClock::at(NOW));
+        let config = || {
+            let mut config = crate::Config::at(dir.join("hub"));
+            config.vault_password_enabled = true;
+            config
+        };
+        std::fs::create_dir_all(dir.join("hub")).unwrap();
+        let owner = crate::record::init(&config().record_path(), "A workspace", "Its owner", clock.as_ref()).unwrap();
+        let hub = crate::Hub::start(config(), clock.clone()).await.unwrap();
+        let by = Actor::Member { member: owner.clone() };
+        let link = || hub.way.send(by.clone(), None, "secret.intake_link", serde_json::json!({ "name": "later", "kind": "api_key" }), vec![]);
+        let wrong = || hub.keys.vault_open(Proof::Password(Zeroizing::new("not the password".into())), NOW);
+        hub.way.send(by.clone(), None, "vault.password_enable", serde_json::json!({ "password": "a vault password" }), vec![]).await.unwrap();
+        assert!(crate::way_in::staged_setup_secret(STAGED), "the premise");
+        hub.keys.put_hub_secret(STAGED, "a staged one", NOW).unwrap();
+        let rows = || crate::keys::all_rows(&rusqlite::Connection::open(dir.join("hub").join("keys.db")).unwrap());
+        let thread = ThreadId::parse("thr_01JD0000000000000000000001").unwrap();
+
+        // Refused as it is copied, with nothing written.
+        hub.record.freeze(true).await;
+        let was = rows();
+        assert!(crate::record::is_frozen_out(&link().await.unwrap_err()));
+        assert!(matches!(wrong().await.err(), Some(NotOpened::Other(refused)) if crate::record::is_frozen_out(&refused)));
+        crate::integrations::drop_ended_staged_secrets_in(&hub.record, &hub.keys).await;
+        hub.way.vault_unlock_tick().await;
+        assert_eq!(rows(), was);
+        hub.record.freeze(false).await;
+        // Overtaken as the password is checked: the try stands counted, and
+        // the right one opens nothing.
+        let (begun, begins) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel();
+        *hub.keys.unlocks.held.lock().unwrap() = Some((begun, finished));
+        let keys = hub.keys.clone();
+        let opening = tokio::spawn(async move { keys.vault_open(Proof::Password(Zeroizing::new("a vault password".into())), NOW).await.err() });
+        begins.await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), hub.keys.vault_rekey.write()).await.map(drop).expect("a move never waits for a password to be checked");
+        hub.record.freeze(true).await;
+        finish.send(()).unwrap();
+        assert!(matches!(opening.await.unwrap(), Some(NotOpened::Other(refused)) if crate::record::is_frozen_out(&refused)));
+        assert_eq!(hub.keys.vault_tries(), 1);
+        hub.record.freeze(false).await;
+        // The copy called off, each is done.
+        link().await.unwrap();
+        assert_eq!(wrong().await.err(), Some(NotOpened::Wrong { recovery: false }));
+        assert_eq!(hub.keys.vault_tries(), 2);
+        crate::integrations::drop_ended_staged_secrets_in(&hub.record, &hub.keys).await;
+        assert!(!hub.keys.secret_kept(STAGED));
+
+        hub.keys.put_hub_secret(STAGED, "a staged one", NOW).unwrap();
+        hub.way.send(by.clone(), None, "workspace.move_hub", serde_json::json!({ "dest": { "kind": "new", "mode": "standalone" } }), vec![]).await.unwrap();
+        moved(&hub, &by, &dir).await;
+        let was = rows();
+        assert!(link().await.is_err() && matches!(wrong().await.err(), Some(NotOpened::Other(_))));
+        crate::integrations::drop_ended_staged_secrets_in(&hub.record, &hub.keys).await;
+        assert!(hub.way.tokens.for_thread(&thread, NOW).unwrap_err().contains("moved to another machine"));
+        assert_eq!(rows(), was);
+        hub.stop().await;
+        // Nor by its next start, which sweeps, binds and makes what is missing.
+        let hub = crate::Hub::start(config(), clock).await.unwrap();
+        assert!(hub.record.is_demoted(), "the premise");
+        hub.stop().await;
+        assert_eq!(rows(), was);
         let _ = std::fs::remove_dir_all(dir);
     }
 

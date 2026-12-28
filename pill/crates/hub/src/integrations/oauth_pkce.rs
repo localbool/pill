@@ -1257,6 +1257,8 @@ async fn traded(way: &WayIn, id: &str, flow: &CliFlow, returned: &str, finishing
     // nothing.
     let params = oauth_broker::params_of(returned, &flow.oauth)?;
     let confidential = flow.confidential.clone().or_else(|| (!params.is_empty()).then(Confidential::default)).map(|kept| Confidential { params, ..kept });
+    // It is good once: never traded for a sign-in a move would keep nowhere.
+    way.keys.stays()?;
     let trade = async {
         match confidential.as_ref().and_then(|kept| kept.broker.as_deref().map(|broker| (broker, &kept.env))) {
             Some((broker, env)) => oauth_broker::trade(way, broker, env, &code, &flow.vendor_redirect).await.map_err(|why| hide(&why, &hidden)),
@@ -1398,7 +1400,7 @@ async fn keep(way: &WayIn, id: &str, flow: &CliFlow, kept: &RemoteMcpTokens, sco
     }
     let store = RemoteMcpTokenStore::new(way.keys.clone());
     let before = store.load(&key).map(|(tokens, _)| tokens);
-    if let Err(why) = store.save(&key, kept, way.clock.now()) {
+    if let Err(why) = way.keys.write(|_| store.save(&key, kept, way.clock.now())).await {
         return Ended::not(why);
     }
     gone.extend(before);
@@ -2062,6 +2064,9 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
     let now = way.clock.now();
     if kept.expires_at_ms.is_some_and(|at| at <= now.saturating_add(REFRESH_AHEAD_MS)) {
         let broker = kept.confidential.as_ref().and_then(|with| with.broker.as_deref().map(|broker| (broker, &with.env)));
+        // Never while a move copies the hub, nor once it has moved: a refresh
+        // token may be good once, and the copy holds this one.
+        way.keys.stays()?;
         // What it was signed in with, never the profile's level now: a
         // renewal asks for no more than was approved.
         let scope = named_again.as_deref().map(|joiner| kept.signed_in_scopes.join(joiner));
@@ -2088,7 +2093,7 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
                 kept.access_token = granted.access_token;
                 kept.refresh_token = granted.refresh_token.or(kept.refresh_token.take());
                 kept.expires_at_ms = granted.expires_in.map(|secs| now.saturating_add(secs.saturating_mul(1000)));
-                let mut stands = match store.save_if(&key, &kept, version, now) {
+                let mut stands = match way.keys.write(|_| store.save_if(&key, &kept, version, now)).await {
                     Ok(saved) => saved.is_some(),
                     Err(err) => {
                         eprintln!("pill-hub: profile {}'s renewed sign-in could not be kept over the one it renewed: {err}; trying once more", row.id);
@@ -2106,7 +2111,10 @@ pub(crate) async fn ensure_fresh(way: &WayIn, entry: &Entry, row: &IntegrationPr
                     // one read and not the next never has the one spent taken
                     // for a newer one.
                     let mut found = store.load(&key);
-                    let again = found.as_ref().filter(|(found, _)| same_tokens(found, &spent)).map(|(_, version)| store.save_if(&key, &kept, *version, now));
+                    let again = match found.as_ref().filter(|(found, _)| same_tokens(found, &spent)).map(|(_, version)| *version) {
+                        Some(version) => Some(way.keys.write(|_| store.save_if(&key, &kept, version, now)).await),
+                        None => None,
+                    };
                     // Changed between the two all the same: what it is now.
                     if matches!(again, Some(Ok(None))) {
                         found = store.load(&key);

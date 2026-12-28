@@ -10558,7 +10558,7 @@ pub async fn drop_ended_staged_secrets_in(record: &crate::record::Record, keys: 
         .await;
     let Ok(waiting) = waiting else { return };
     for name in staged.into_iter().filter(|name| !waiting.contains(name)) {
-        if let Err(error) = keys.drop_secret(&name) {
+        if let Err(error) = keys.write(|keys| keys.drop_secret(&name)).await {
             eprintln!("pill-hub: a profile's staged secret was not dropped: {error}");
         }
     }
