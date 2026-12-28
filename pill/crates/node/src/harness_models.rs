@@ -50,11 +50,12 @@ use crate::signin;
 pub const HARNESSES: &[&str] = pill_proto::api::NODE_MODEL_DISCOVERY_HARNESSES;
 
 /// How long one look may take, its host's start to its end. Claude Code's
-/// answers in a second or two, and in about 17 s where its organization's
+/// answers in a second or two, and in about 18 s where its organization's
 /// settings cannot be had, which it asks for anew each time
-/// ([`look_settings`]); one that takes longer lists nothing new until the
-/// next look, and what the hub has stays.
-pub const LOOK_LASTS: Duration = Duration::from_secs(20);
+/// ([`look_settings`]): so as long as the harness gives its own look at what
+/// it offers. One that takes longer lists nothing new until the next look,
+/// and what the hub has stays.
+pub const LOOK_LASTS: Duration = Duration::from_secs(25);
 
 /// How often a connected node looks again.
 pub const DISCOVER_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
