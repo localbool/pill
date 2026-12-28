@@ -846,9 +846,9 @@ impl TurnFailure {
     pub fn said(&self) -> String {
         let lead = if let Some(quota) = &self.quota {
             let which = match quota.limit_kind.as_str() {
-                "tierLimit" => "plan".to_owned(),
-                "" => "its".to_owned(),
-                other => other.to_owned(),
+                "tierLimit" => "plan ".to_owned(),
+                "" => String::new(),
+                other => format!("{other} "),
             };
             let resets = quota
                 .resets_at_ms
@@ -861,7 +861,7 @@ impl TurnFailure {
                     )
                 })
                 .unwrap_or_default();
-            Some(format!("Muse hit its {which} usage limit{resets}"))
+            Some(format!("Muse hit its {which}usage limit{resets}"))
         } else {
             match self.kind.as_str() {
                 "authRequired" => Some(
@@ -1790,6 +1790,18 @@ mod tests {
         assert_eq!(quota.quota.as_ref().unwrap().limit_kind, "weeklyLimit");
         // A reset time of 0 says none: never "resets at 1970-01-01".
         assert_eq!(quota.said(), "Muse hit its weeklyLimit usage limit");
+        // A limit of no kind, empty or left out, is just the usage limit.
+        for (limit, said) in [
+            (json!({"limitKind":""}), "Muse hit its usage limit"),
+            (
+                json!({"resetsAtMs":1796990400000_i64}),
+                "Muse hit its usage limit; it resets at 2026-12-11T12:00:00Z",
+            ),
+        ] {
+            let quota = TurnFailure::parse(&json!({"kind":"modelError","message":"","retryable":false,
+                "quota":limit})).unwrap();
+            assert_eq!(quota.said(), said);
+        }
         // Sign-in, a full context, a refused replay, a denied request.
         let auth = failed(json!({"kind":"authRequired","message":"no credential","retryable":false})).1.unwrap();
         assert!(auth.starts_with("Muse Code isn't signed in."), "{auth}");

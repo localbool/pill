@@ -3922,7 +3922,7 @@ async fn run_session(session: Session) {
                                         ),
                                         retried_upstream,
                                     ),
-                                    None => held.unwrap_or_else(|| "Turn failed".into()),
+                                    None => held.unwrap_or_else(|| "No reason given".into()),
                                 }),
                                 session_id: Some(thread_id.clone()),
                             },

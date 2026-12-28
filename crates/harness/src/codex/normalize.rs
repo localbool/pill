@@ -394,7 +394,7 @@ pub(crate) fn settle_turn_error(
         }
         Some(error) => (Some(error), None),
         None if failed => (
-            Some(held.unwrap_or_else(|| "Turn failed".to_owned())),
+            Some(held.unwrap_or_else(|| "No reason given".to_owned())),
             None,
         ),
         None => (None, held),
@@ -2456,7 +2456,7 @@ mod tests {
     #[test]
     fn a_bare_final_error_gives_way_to_the_routers_words() {
         let said = format!("unexpected status 502 Bad Gateway: {ROUTER_EMPTY}");
-        for bare in ["exceeded retry limit, last status: 502 Bad Gateway", "502 Bad Gateway", "Turn failed"] {
+        for bare in ["exceeded retry limit, last status: 502 Bad Gateway", "502 Bad Gateway", "No reason given"] {
             assert_eq!(
                 prefer_terminal_upstream_refusal(bare.into(), Some(said.clone())),
                 said,
@@ -2557,7 +2557,7 @@ mod tests {
         );
         assert_eq!(
             settle_turn_error(&bare, None, None),
-            (Some("Turn failed".into()), None)
+            (Some("No reason given".into()), None)
         );
         // A turn that did not fail keeps it as a notice.
         let done = json!({"turn": {"id": "t", "status": "completed"}});
