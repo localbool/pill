@@ -813,7 +813,7 @@ fn file_item_inner(ctx: &mut Ctx, a: &ItemFile, dedup_retry: bool) -> R<(Output,
             let Some(project) = project else {
                 return invalid("an item outside a project names no repository");
             };
-            if !project.settings.repos.iter().any(|r| r.repo.eq_ignore_ascii_case(repo)) {
+            if !project.settings.repos.iter().any(|r| r.repo.trim().eq_ignore_ascii_case(repo)) {
                 // Never said back: nothing has checked it, and it may be a key.
                 let has = repos_told(ctx, &project)?;
                 return invalid(format!("`repo` is not one of {}'s repositories{has}", project.name));
@@ -1211,7 +1211,7 @@ const REPOS_TOLD_MOST: usize = 8;
 /// thread that sees the project's work (a contact's conversation files
 /// nothing): anyone else is told no more than that it is not one of them.
 /// One that reads as holding a key ([`super::git::repo_ok`],
-/// [`crate::redact`]) is counted, not named.
+/// [`crate::redact`]) is counted, not named, also where every one does.
 fn repos_told(ctx: &Ctx, project: &Project) -> R<String> {
     let told = match &ctx.actor {
         Actor::Member { .. } => true,
@@ -1235,7 +1235,7 @@ fn repos_told(ctx: &Ctx, project: &Project) -> R<String> {
         .take(REPOS_TOLD_MOST)
         .collect();
     if named.is_empty() {
-        return Ok(String::new());
+        return Ok(format!("; configured: {}, not named here", all.len()));
     }
     let more = match all.len() - named.len() {
         0 => String::new(),
