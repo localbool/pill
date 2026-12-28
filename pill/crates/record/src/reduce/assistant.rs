@@ -1238,13 +1238,15 @@ fn target_gone(conn: &rusqlite::Connection, target: &RunsAt) -> R<bool> {
 }
 
 /// The pre-approval a waiting request may be, where it is one to confirm: it
-/// is live, still stands for this sender ([`match_stands`]), and they are not
-/// reached as someone already ([`still_reached`]). What a request names beside
-/// that is only kept, and is told to no one as their match.
+/// is live, still stands for this sender ([`match_stands`]), and no contact is
+/// reached at their address already ([`holder`]), as `approve` would refuse it
+/// then: whoever they were let in as, or an SMS in someone's name, held apart
+/// from them. What a request names beside that is only kept, and is told to no
+/// one as their match. The app's `holderOf` must agree.
 pub(crate) fn standing_match(conn: &rusqlite::Connection, request: &AssistantRequest, now: Millis) -> R<Option<Preapproval>> {
     let Some(maybe) = request.maybe.as_ref().filter(|_| request.state == RequestState::Waiting) else { return Ok(None) };
     let Some(pre) = ctx::get::<Preapproval>(conn, maybe.as_str())?.filter(|p| p.live(now)) else { return Ok(None) };
-    Ok(if match_stands(conn, now, &pre, request)? && !still_reached(conn, request)? { Some(pre) } else { None })
+    Ok(if match_stands(conn, now, &pre, request)? && holder(conn, &request.line, &request_address(request), None)?.is_none() { Some(pre) } else { None })
 }
 
 /// Whether where a request's match ([`standing_match`]) runs is gone: it is
@@ -1469,8 +1471,10 @@ const NOT_THEM: [&str; 2] = ["not_them", "not_them_proven"];
 /// answered: a change of the one alone (another handle for a pre-approval,
 /// which lifts it from anyone it was said of) is undone whatever they wrote
 /// since, and leaves the other as it is now. A change of both, both. A match
-/// that change took from them is in neither ([`match_taken`]). (`command`:
-/// what made the change.)
+/// that change took from them is in neither ([`match_taken`]), nor is one it
+/// left as it was: letting someone in for part of what they wrote says nothing
+/// of it, and a change of the pre-approval since may have taken it. Either is
+/// offered again apart ([`match_aside`]). (`command`: what made the change.)
 fn undo_fields(command: &str, row: &UndoRow) -> Option<Vec<&'static str>> {
     let fields = policy_fields(row.row.kind)?;
     let (RowKind::AssistantRequest, Some(before), Some(after)) = (row.row.kind, &row.before, &row.after) else { return Some(fields.to_vec()) };
@@ -1478,12 +1482,17 @@ fn undo_fields(command: &str, row: &UndoRow) -> Option<Vec<&'static str>> {
     if match_taken(command, row).is_some() {
         rest.clear();
     }
-    let changed = |part: &Vec<&str>| part.iter().any(|f| at_path(before, f) != at_path(after, f));
+    let differs = |f: &str| at_path(before, f) != at_path(after, f);
+    rest.retain(|f| *f != "maybe" || differs(f));
+    let changed = |part: &Vec<&str>| part.iter().any(|f| differs(f));
     Some([said, rest].into_iter().filter(changed).flatten().collect())
 }
 
 /// What a change of a pre-approval is audited as.
 const UPDATE_PREAPPROVAL: &str = "assistant.contact.update_preapproval";
+
+/// What Not them is audited as.
+const DISMISS_MATCH: &str = "assistant.request.dismiss_match";
 
 /// The match a changed pre-approval took from a request (`update_preapproval`,
 /// which changes nothing else of how it stands). Never what any other change
@@ -1496,6 +1505,28 @@ fn match_taken(command: &str, row: &UndoRow) -> Option<PreapprovalId> {
     let read = |row: &Option<Value>| row.clone().and_then(|v| serde_json::from_value::<AssistantRequest>(v).ok());
     let (before, after) = (read(&row.before)?, read(&row.after)?);
     before.maybe.filter(|_| after.maybe.is_none())
+}
+
+/// The match a request named before a change whose undo does not put it back
+/// itself ([`undo_fields`]): it is offered again if it still stands
+/// ([`offer_again`]).
+fn match_aside(command: &str, row: &UndoRow) -> Option<PreapprovalId> {
+    if row.row.kind != RowKind::AssistantRequest || undo_fields(command, row)?.contains(&"maybe") {
+        return None;
+    }
+    serde_json::from_value::<AssistantRequest>(row.before.clone()?).ok()?.maybe
+}
+
+/// Whether the match a change left on a request went since by the owner's own
+/// Not them, not undone: his later change to it, undone first. One withdrawn
+/// as the pre-approval changed is none.
+fn dismissed_since(ctx: &Ctx, entry: &AuditEntry, row: &UndoRow, now: &Value) -> R<bool> {
+    let named = |v: &Value| at_path(v, "maybe").is_some_and(|m| !m.is_null());
+    if row.row.kind != RowKind::AssistantRequest || !row.after.as_ref().is_some_and(named) || named(now) {
+        return Ok(false);
+    }
+    let of_it = ctx.list::<AuditEntry>("subject = ?", &[Sql::Text(row.row.id.clone())])?;
+    Ok(of_it.iter().any(|e| e.command == DISMISS_MATCH && e.undone_at.is_none() && e.created_rev > entry.created_rev))
 }
 
 fn at_path<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
@@ -1598,9 +1629,10 @@ fn merged(kind: RowKind, fields: Option<&[&str]>, now: Option<Value>, before: &V
     now
 }
 
-/// Offers a request again the match a change took from it ([`match_taken`]),
-/// that change being undone: unless another was found since, or they were let
-/// in. What no longer stands goes again ([`withdraw_stale_match`]).
+/// Offers a request again the match a change took from it, or left it and a
+/// later one took ([`match_aside`]), that change being undone: unless another
+/// was found since, or they were let in. What no longer stands goes again
+/// ([`withdraw_stale_match`]).
 fn offer_again(ctx: &mut Ctx, request: &str, pre: PreapprovalId) -> R<()> {
     let Some(mut request) = ctx.get::<AssistantRequest>(request)?.filter(|r| r.state == RequestState::Waiting && r.maybe.is_none()) else { return Ok(()) };
     if still_reached(ctx.conn, &request)? {
@@ -1611,10 +1643,9 @@ fn offer_again(ctx: &mut Ctx, request: &str, pre: PreapprovalId) -> R<()> {
 }
 
 /// Whether a waiting request names a match that no longer stands. One left
-/// waiting by a contact reached there keeps it: it is offered to no one, and
-/// taken away it would pass for a later change to the approval that left it,
-/// which could then not be undone. A pre-approval that is gone is no match to
-/// confirm or show.
+/// waiting by a contact reached there keeps it: it is offered to no one, and is
+/// theirs again once that contact is not. A pre-approval that is gone is no
+/// match to confirm or show.
 fn stale_match(ctx: &Ctx, request: &AssistantRequest) -> R<bool> {
     let Some(maybe) = request.maybe.as_ref().filter(|_| request.state == RequestState::Waiting) else { return Ok(false) };
     let Some(pre) = ctx.get::<Preapproval>(maybe.as_str())? else { return Ok(false) };
@@ -1740,7 +1771,7 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
         let moved = match &row.after {
             Some(after) => match row_json(ctx.conn, &row.row)? {
                 Some(now) if kind == RowKind::Contact => touched(kind, fields, &now) != touched(kind, fields, &with_mended_kinds(ctx, after, &now)?),
-                Some(now) => touched(kind, fields, &now) != touched(kind, fields, after),
+                Some(now) => touched(kind, fields, &now) != touched(kind, fields, after) || dismissed_since(ctx, &entry, row, &now)?,
                 None => true,
             },
             // Removed by the change: still removed, at the change's own
@@ -1781,7 +1812,7 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
         put_back(ctx, &entry.command, row)?;
     }
     for row in undo.rows.iter().filter(|r| r.row.kind == RowKind::AssistantRequest) {
-        if let Some(pre) = match_taken(&entry.command, row) {
+        if let Some(pre) = match_aside(&entry.command, row) {
             offer_again(ctx, &row.row.id, pre)?;
         }
         withdraw_stale_match(ctx, &row.row.id)?;
@@ -1886,8 +1917,13 @@ fn holds(contact: &Contact, line: &str, handle: &ChannelAddress) -> bool {
     })
 }
 
+/// The contact reached at a handle on a line, if any, other than `but`.
+fn holder(conn: &rusqlite::Connection, line: &str, handle: &ChannelAddress, but: Option<&ContactId>) -> R<Option<Contact>> {
+    Ok(ctx::list::<Contact>(conn, "1", &[])?.into_iter().find(|c| Some(&c.id) != but && holds(c, line, handle)))
+}
+
 fn handle_taken(ctx: &Ctx, line: &str, handle: &ChannelAddress, but: Option<&ContactId>) -> R<Option<Contact>> {
-    Ok(ctx.list::<Contact>("1", &[])?.into_iter().find(|c| Some(&c.id) != but && holds(c, line, handle)))
+    holder(ctx.conn, line, handle, but)
 }
 
 /// Whose a handle on a line is already, refused in words: yours, a
@@ -3710,8 +3746,8 @@ pub(crate) fn revealed(ctx: &mut Ctx, a: &RequestRevealed) -> R<Output> {
 /// whoever writes from the handle itself may still be them (`gate`). Given
 /// another handle, that pre-approval is not held to it (`update_preapproval`).
 /// Never of someone reached already, whom none is suggested for: what their
-/// request still names belongs to the approval that left it, and taken away it
-/// would keep that approval from being undone ([`stale_match`]).
+/// request still names is only kept ([`stale_match`]), and his word on it would
+/// have to be undone before the approval that left it ([`dismissed_since`]).
 pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output> {
     ctx.member("assistant.request.dismiss_match")?;
     let mut request: AssistantRequest = ctx.need(a.request.as_str())?;
@@ -3753,7 +3789,7 @@ pub(crate) fn dismiss_match(ctx: &mut Ctx, a: &RequestDismissMatch) -> R<Output>
         ctx,
         format!("{name} on {} is not {named}", line_label(&request.line)),
         AuditSubject { kind: "request".into(), id: request.id.to_string(), name },
-        "assistant.request.dismiss_match",
+        DISMISS_MATCH,
         vec![before],
     )?;
     Ok(Output::Audited { audit_id, row: None })
