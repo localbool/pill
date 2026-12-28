@@ -44,8 +44,8 @@ for (const [frame, width, height, finger] of [["desktop", 1440, 900, false], ["p
 
       await app.run(`__pill.go(${J({ project: null, screen: { kind: "needs" } })})`);
       const row = (ask) => `(() => { const e = ${rowOf(ask.id)}; return { text: e.innerText, tick: e.querySelector(${J(TICK)})?.getAttribute('aria-label') ?? null }; })()`;
-      await app.until(rowsShown([asks.add.id, asks.shipyard.id]), 20_000);
-      const [toAdd, toApprove] = [await app.run(row(asks.add)), await app.run(row(asks.shipyard))];
+      // Read as they are found, in one go: while the list still fills in, a row that stands can fold away behind Show more.
+      const [toAdd, toApprove] = await app.until(`${rowsShown([asks.add.id, asks.shipyard.id])} && [${row(asks.add)}, ${row(asks.shipyard)}]`, 20_000);
       assert.match(toApprove.text, /Approve Shipyard[\s\S]*Custom plugin/);
       assert.equal(toApprove.tick, null, "the row to approve ticks nothing");
       assert.equal(toAdd.tick, `Add in test: ${asks.add.title}`, "the row to add keeps its tick");
