@@ -1047,7 +1047,7 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
       await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara.')`);
       assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
       await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.') && !!document.querySelector('.asx .adp .aerr')`);
-      assert.deepEqual(J(await app.run(SAID)), J({ n: 1, said: "Who this may be has changed. Look again.", flag: true, seen: true }), `at ${width}`);
+      assert.deepEqual(J(await app.run(SAID)), J({ n: 1, said: "This could be someone else now. Look again.", flag: true, seen: true }), `at ${width}`);
       assert.ok(await press(app, ".asx .adp .aflag", "Not them"));
       await app.until(`!document.querySelector('.asx .adp .aflag') && !document.querySelector('.asx .adp .aerr')`);
       assert.equal((await lastSent(app)).args.preapproval, asId("apv", 3));
@@ -1087,7 +1087,7 @@ test("the Assistant's edges: a name-only match confirmed in one tap, and where i
     await app.until(`!!document.querySelector('.asx .adp .aflag')`);
     assert.ok(await press(app, ".asx .adp .aflag", "Yes, it's Sara"));
     await app.until(`document.querySelector('.asx .adp .aflag')?.innerText.includes('Could be Sara B.') && !!document.querySelector('.asx .adp .aerr')`);
-    assert.deepEqual(J(await app.run(SAID)), J({ n: 1, said: "Who this may be has changed. Look again.", flag: true, seen: true }));
+    assert.deepEqual(J(await app.run(SAID)), J({ n: 1, said: "This could be someone else now. Look again.", flag: true, seen: true }));
     await fresh(app, { opts: { claim: true, noProviders: true, noVm: true }, tab: "requests", sel: asId("arq", 4) });
     await app.until(`!!document.querySelector('.asx .adp .aflag')`);
     await app.run(`document.querySelector('.asx .adp [data-act="approve"]').click()`);
