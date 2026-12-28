@@ -11968,6 +11968,34 @@ fn unblock_to_check_in(ctx: &mut Ctx, project: &ProjectId, items: &[ItemId]) -> 
     Ok(())
 }
 
+/// Whether placing what `routine`'s run hands back or lets go of may be
+/// delegated to the project's own check-in ([`delegate_routine_placement`]),
+/// whose turn is nobody's run's: a live routine's, or one turned off since
+/// (one that made its last run, its worker still at work). Never one in test
+/// or only proposed, nor one whose row is gone: what those do stays their
+/// run's.
+fn may_delegate_routine_placement(ctx: &Ctx, routine: &RoutineId) -> R<bool> {
+    Ok(ctx.get::<Routine>(routine.as_str())?.is_some_and(|row| matches!(row.state, RoutineState::On | RoutineState::Off)))
+}
+
+/// An item a routine's run handed back to Hive or let go of, for Hive to
+/// place: its placement is delegated to the project's own check-in
+/// ([`unblock_to_check_in`]), never to a worker of that run's, which could
+/// not place it freely (invariant 9) and whose reservation would hide it
+/// from that check-in ([`Placers::being_placed`]). False, and nothing
+/// changed, where no routine's run acts or its routine may not delegate
+/// ([`may_delegate_routine_placement`]): the caller wakes Hive as it would.
+pub(crate) fn delegate_routine_placement(ctx: &mut Ctx, project: &ProjectId, item: &ItemId) -> R<bool> {
+    let Some(mark) = crate::reduce::routine::routine_mark(ctx, &ctx.actor.clone())? else {
+        return Ok(false);
+    };
+    if !may_delegate_routine_placement(ctx, &mark)? {
+        return Ok(false);
+    }
+    unblock_to_check_in(ctx, project, std::slice::from_ref(item))?;
+    Ok(true)
+}
+
 /// What `items` waited for came, so they are news to `project`'s Hive again:
 /// though its last check-in was shown them and left them, and though its
 /// ledger holds them, whose hold still stands, for Hive to judge
@@ -12782,17 +12810,17 @@ fn unclaimed(ctx: &Ctx, project: &ProjectId) -> R<Vec<Item>> {
 }
 
 /// The project's ready, unclaimed items a check-in is told of, in rank
-/// order: ones Hive may place now (held for a role with room, for any
-/// role or for no one), less one the project's work does not see
-/// ([`seen_by_project_work`]: owed by a thread moved behind a sealed wall,
-/// a straddler's, or one of the assistant's conversations held from work),
-/// one an open blocking ask is about and a gated one any open ask is
-/// about (it waits on that ask: [`project_ask_blocked`]), one under a
-/// parked or finished outcome or beneath one ([`outcome_open`]), one a
-/// Hive thread is placing mid-turn or its item's worker is about to
-/// ([`Placers::being_placed`]) and one the hub holds back to start itself. So no
-/// check-in is opened for, shown, or kept as shown (`check_in_shown`) one
-/// it could neither see nor place.
+/// order: ones Hive may place now (held for a role with room, for Hive
+/// itself whatever its room, for any role or for no one), less one the
+/// project's work does not see ([`seen_by_project_work`]: owed by a thread
+/// moved behind a sealed wall, a straddler's, or one of the assistant's
+/// conversations held from work), one an open blocking ask is about and a
+/// gated one any open ask is about (it waits on that ask:
+/// [`project_ask_blocked`]), one under a parked or finished outcome or
+/// beneath one ([`outcome_open`]), one a Hive thread is placing mid-turn or
+/// its item's worker is about to ([`Placers::being_placed`]) and one the
+/// hub holds back to start itself. So no check-in is opened for, shown, or
+/// kept as shown (`check_in_shown`) one it could neither see nor place.
 pub(crate) fn ready_now(ctx: &Ctx, project: &ProjectId) -> R<Vec<Item>> {
     ready_now_with_busy(ctx, project, None)
 }
@@ -12813,6 +12841,7 @@ pub(crate) fn ready_now_with_busy(ctx: &Ctx, project: &ProjectId, shared_busy: O
     let mut placers = Placers::default();
     let mut chains = Chains::default();
     let mut blocked: Option<AskBlocked> = None;
+    let hive = may::project_role(ctx, project, ProjectRole::Hive)?.map(|role| role.id);
     for item in unclaimed(ctx, project)? {
         if !placeable(&item, false) {
             continue;
@@ -12825,8 +12854,10 @@ pub(crate) fn ready_now_with_busy(ctx: &Ctx, project: &ProjectId, shared_busy: O
                 continue;
             }
         }
+        // One held for the project's own Hive is Hive's to place whatever
+        // room Hive has, as a hand-back is weighed ([`item_held`]).
         if let Holder::Agent { role: Some(role) } = &item.holder {
-            if !room.has(ctx, role)? {
+            if hive.as_ref() != Some(role) && !room.has(ctx, role)? {
                 continue;
             }
         }
@@ -12948,7 +12979,8 @@ fn free_capacity(ctx: &Ctx, project: &ProjectId, ready: &[Item]) -> R<Vec<String
     let mut room: Vec<(String, RoleId, String)> = Vec::new();
     for role in roles.into_values() {
         let (free, line) = role_room(ctx, &role)?;
-        // An item held for a role is ready only with room in it; a role
+        // An item held for a role is ready only with room in it (but for
+        // Hive's own, ready without: Hive is then not said); a role
         // named for items held for any role is said only with room.
         if free {
             room.push((role.name.clone(), role.id.clone(), line));
@@ -14708,7 +14740,9 @@ fn item_filed(ctx: &mut Ctx, event: &Event) -> R<()> {
 /// claimed) or that an open ask holds back ([`item_has_blocking_ask`]).
 /// Hive's own room (`at_once`) is no reason to drop it: [`wake_dispatch`]
 /// tells a worker already open, or marks the project to open one as soon
-/// as it may.
+/// as it may. One a routine's run handed back wakes no worker of that
+/// run's: the project's own check-in places it
+/// ([`delegate_routine_placement`]).
 fn item_held(ctx: &mut Ctx, event: &Event) -> R<()> {
     let Some((id, project)) = ctx.get::<Item>(&event.row.id)?.and_then(|item| Some((item.id, item.project?))) else {
         return Ok(());
@@ -14766,6 +14800,10 @@ fn item_held(ctx: &mut Ctx, event: &Event) -> R<()> {
     if !placeable(&item, false) || item_has_blocking_ask(ctx, &item, true, &mut None)? || !seen_by_project_work(ctx, &project, &item, &mut None)? {
         return Ok(());
     }
+    // A routine's run's: the project's own check-in places it.
+    if delegate_routine_placement(ctx, &project, &item.id)? {
+        return Ok(());
+    }
     wake_dispatch(
         ctx,
         &project,
@@ -14780,7 +14818,8 @@ fn item_held(ctx: &mut Ctx, event: &Event) -> R<()> {
 /// to place it, unless Hive let go of it itself, mid-turn (a check-in or a
 /// discussion re-placing it), or the project's work does not see it
 /// ([`seen_by_project_work`]: a straddler's, claimed before its owing
-/// thread moved behind a sealed wall).
+/// thread moved behind a sealed wall). One a routine's run let go of is the
+/// project's own check-in's to place ([`delegate_routine_placement`]).
 fn item_released(ctx: &mut Ctx, event: &Event) -> R<()> {
     let Some(mut item) = ctx.get::<Item>(&event.row.id)? else {
         return Ok(());
@@ -14804,6 +14843,10 @@ fn item_released(ctx: &mut Ctx, event: &Event) -> R<()> {
         return Ok(());
     }
     if !seen_by_project_work(ctx, &project, &item, &mut None)? || !is_ready_for_dispatch(ctx, &item, true)? {
+        return Ok(());
+    }
+    // A routine's run's: the project's own check-in places it.
+    if delegate_routine_placement(ctx, &project, &item.id)? {
         return Ok(());
     }
     wake_dispatch(

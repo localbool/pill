@@ -2492,7 +2492,8 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
     // No item goes round and round between workers: one handed back to the
     // worker's own role (or to the role it was already held for), or handed
     // on once the hub has started it as often as it may, is Hive's to place
-    // from now on, and Hive is told why.
+    // from now on, and Hive is told why (a routine's run's is left to the
+    // project's own check-in: `hub::delegate_routine_placement`).
     if let (Some(role), Holder::Agent { role: Some(to) }) = (&worker, &a.holder) {
         let back = role.as_ref() == Some(to) || matches!(&from, Holder::Agent { role: Some(was) } if was == to);
         let runs = item.round.saturating_add(item.helper_runs).saturating_add(item.auto_dispatches);
@@ -2511,7 +2512,7 @@ pub(crate) fn hold(ctx: &mut Ctx, a: &ItemHold) -> R<Output> {
             // straddler's, whose owing thread moved behind a sealed wall,
             // is turned off all the same but never told by title and id.
             if let Some(project) = item.project.clone() {
-                if hub::seen_by_project_work(ctx, &project, &item, &mut None)? {
+                if hub::seen_by_project_work(ctx, &project, &item, &mut None)? && !hub::delegate_routine_placement(ctx, &project, &item.id)? {
                     hub::tell_hive(ctx, &project, ctx::row_ref(&item), &format!("Handed on, for Hive to place: {} (`{}`): {why}", item.title, item.id))?;
                 }
             }
