@@ -269,7 +269,8 @@ test("styles: the In-app chat's bar and a channel's bar keep one share of the no
   assert.ok(heads.includes('".iac-h"'), `and so does the session chrome (${heads})`);
   const sync = css("shell/sync.css");
   assert.ok(sync.includes(".iac-h>.sy-st+.iac-tools"), "the words take the In-app tools' push");
-  assert.ok(sync.includes(".app.r27 .main.iac>.sy-off.sy-off{grid-row:2;margin-top:-12px;padding-inline:var(--u-gutter,16px)}"), "the offline bar in the In-app pane's second row, flush under its bar (the pane's 12px gap taken back)");
+  assert.match(iac, /\n\.bd \.app\.r27 > \.main\.iac,\n\.bd \.app\.r27\.phn > \.main\.iac \{[^}]*\n {2}gap: 0;/, "the In-app pane's rows meet: none of `.main`'s 12px between them");
+  assert.ok(sync.includes(".app.r27 .main.iac>.sy-off.sy-off{grid-row:2;margin-top:0;padding-inline:var(--u-gutter,16px)}"), "so the offline bar in its second row is flush under its bar with nothing to take back");
 });
 
 test("styles: a phone on its side keeps the wide frame out of the notch, left and right (#24805 N5)", () => {

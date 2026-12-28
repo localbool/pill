@@ -27,6 +27,9 @@ html[data-mode="paper"] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  /* Its rows meet (never `.main`'s 12px): the offline bar's and the search's are mostly empty, and three gaps stacked
+     under the bar. Each part keeps room of its own. */
+  gap: 0;
   height: 100%;
   min-height: 0;
   padding: 0;
@@ -736,7 +739,10 @@ html[data-mode="paper"] {
 .iac-foot {
   grid-row: 5;
   display: grid;
+  /* As wide as the pane, never as its widest part asks: at 604px that put Send past the window's edge. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-width: 0;
   padding: 8px var(--iac-edge) calc(18px + var(--u-safe-b, 0px));
   background: var(--u-ground);
 }
@@ -839,6 +845,7 @@ html[data-u-kb] .phn .iac-foot {
   display: flex;
   align-items: flex-end;
   gap: 10px;
+  min-width: 0;
   margin: 0;
 }
 .iac-plus {
@@ -876,6 +883,8 @@ html[data-u-kb] .phn .iac-foot {
 }
 .iac-field textarea {
   flex: 1;
+  /* The row's share alone, never its 20 columns (as the thread's, screens.css). */
+  width: 0;
   min-width: 0;
   min-height: 30px;
   max-height: 160px;

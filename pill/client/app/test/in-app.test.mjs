@@ -409,6 +409,19 @@ test("the chat never pans sideways: its log scrolls down only, and a finger's la
   assert.match(coarse, /\n {2}\.iac-acts \{\s*display: none;\s*\}/);
 });
 
+test("the pane's rows meet, and the composer is as wide as the pane: a 604px window never puts Send past its edge", () => {
+  const css = source("design/in-app.css");
+  const rule = (name) => css.slice(css.indexOf(`${name} {`), css.indexOf("}", css.indexOf(`${name} {`)));
+  // `.main` spaces its parts 12px apart (board9c.css): with the offline bar's and the search's rows empty, 36px stood
+  // under the bar.
+  assert.match(rule("\n.bd .app.r27 > .main.iac,\n.bd .app.r27.phn > .main.iac"), /\n {2}gap: 0;/);
+  const foot = rule("\n.iac-foot");
+  assert.match(foot, /\n {2}grid-template-columns: minmax\(0, 1fr\);/, "never the widest part's own width");
+  assert.match(foot, /\n {2}min-width: 0;/);
+  assert.match(rule("\n.iac-comp"), /\n {2}min-width: 0;/);
+  assert.match(rule("\n.iac-field textarea"), /\n {2}flex: 1;[^}]*\n {2}width: 0;\n {2}min-width: 0;/, "a textarea asks for its 20 columns unless told its width");
+});
+
 test("P2-2: a link to the assistant's own thread opens the In-app chat while In-app is on; anything else as before", async () => {
   const { inAppLinkHash } = await load("chat/inApp", { "../times": "const hm = () => '';" });
   const A = "thr_assistant";

@@ -11,6 +11,12 @@
 //   home-rtl         Desktop and phone, right to left: the card mirrored, its chevron turned.
 //   home-narrow      Desktop: a 180px sidebar and a long name, cut with an ellipsis inside the card.
 //   in-app           The chat (beside it on a desktop or a tablet, Home's card open, `aria-current`): stamps, runs, a photo, tapbacks, a reply's quote, Read and Delivered, the three dots.
+//   in-app-offline   The same offline: the bar's row flush under the chat's head, the transcript flush under it.
+//   in-app-find      Beside the sidebar: its search open, flush under the head.
+//   fit-*            The narrowest computer's window (`narrow`, 604x900 with a mouse), each left to right and right to
+//                    left (`-rtl`): the chat (`chat`), a reply with files and long words (`busy`), paused, recording,
+//                    offline, its search open. Send stays inside the pane by the composer's edge, nothing in the foot
+//                    runs past its sides, and the pane's rows meet (no strip under the head); 640 and 700 wide measured too.
 //   in-app-react     The desktop's tapback bar over a bubble (a finger: the sheet of the assistant's message the member liked).
 //   in-app-sheet-keys  A finger with a keyboard (an iPad's, a phone's): the sheet's tapbacks walked by Tab and an arrow,
 //                    the focus tinted on a tapback not in force (#37162 P2-B, m-c).
@@ -43,6 +49,8 @@ const DEVICES = [
   { name: "desktop", width: 1440, height: 900, finger: false },
   { name: "tablet", width: 834, height: 1194, finger: true },
   { name: "phone", width: 390, height: 844, finger: true },
+  // The narrowest computer's window: the chat alone (`fit-*`).
+  { name: "narrow", width: 604, height: 900, finger: false, chatOnly: true },
   // A phone on its side: Home's card alone (`home-zero`, `home`), measured as the phone's.
   { name: "phone-land", width: 844, height: 390, finger: true, mobile: true, homeOnly: true },
 ].filter((d) => !ONLY.length || ONLY.includes(d.name));
@@ -109,7 +117,7 @@ async function shot(app, d, mode, scene, check) {
   await wait(500);
   await app.shot(join(out, file));
   // Beside each PNG, a small WebP of the same frame (`webp/`), to hand off from a sandbox that keeps only its output.
-  const g = await app.send("Page.captureScreenshot", { format: "webp", quality: 70, clip: { x: 0, y: 0, width: d.width, height: d.height, scale: Number(process.env.SHOTS_SCALE ?? (isPhone(d) ? 1 : 0.6)) } });
+  const g = await app.send("Page.captureScreenshot", { format: "webp", quality: 70, clip: { x: 0, y: 0, width: d.width, height: d.height, scale: Number(process.env.SHOTS_SCALE ?? (isPhone(d) || d.chatOnly ? 1 : 0.6)) } });
   writeFileSync(join(out, "webp", file.replace(/\.png$/, ".webp")), Buffer.from(g.data, "base64"));
   const found = (await app.run(SIDEWAYS)).map((x) => `sideways: ${x}`);
   const seen = check ? await check(found) : {};
@@ -179,6 +187,98 @@ function entryFound(d, e, found, { count, current = null, rtl = false } = {}) {
   if (rtl !== flipped) found.push(`chevron ${e.chev}`);
 }
 
+/** The In-app chat's pane, measured: its last button's room to the pane's end, what in its foot runs past the foot's
+ *  sides, and the room between its rows (the head, the offline bar, the search, the transcript, the foot). */
+const FIT = `(() => {
+  const pane = document.querySelector('.main.iac'), foot = pane.querySelector('.iac-foot'), pr = pane.getBoundingClientRect(), cs = getComputedStyle(foot);
+  const shown = (e) => !!e && e.getClientRects().length > 0 && e.checkVisibility({ visibilityProperty: true });
+  const rtl = getComputedStyle(pane).direction === 'rtl', r1 = (x) => Math.round(x * 10) / 10;
+  const last = [...foot.querySelectorAll('.iac-field button')].filter(shown).at(-1), lr = last.getBoundingClientRect();
+  const from = pr.left + parseFloat(cs.paddingLeft), to = pr.right - parseFloat(cs.paddingRight);
+  const past = [...foot.querySelectorAll('*')].filter((e) => shown(e) && !e.matches('.sr, .u-sr')).flatMap((e) => { const r = e.getBoundingClientRect(); return r.left < from - 0.5 || r.right > to + 0.5 ? [(e.className?.baseVal ?? e.className ?? e.tagName) + ' ' + r1(r.left) + '..' + r1(r.right) + ' in ' + r1(from) + '..' + r1(to)] : []; });
+  const rows = [':scope > .iac-h', ':scope > .sy-off:not([hidden])', ':scope > .iac-find', ':scope > .iac-log', ':scope > .iac-foot'].map((q) => [q.slice(9), pane.querySelector(q)]).filter(([, e]) => shown(e)).map(([q, e]) => [q, e.getBoundingClientRect()]);
+  return { rtl, pane: [r1(pr.left), r1(pr.right)], last: last.className, lastAt: [r1(lr.left), r1(lr.right)], room: r1(rtl ? lr.left - pr.left : pr.right - lr.right), edge: parseFloat(cs.paddingInlineEnd), past, rows: rows.map(([q]) => q), gaps: rows.slice(1).map(([q, r], i) => [rows[i][0] + ' to ' + q, r1(r.top - rows[i][1].bottom)]) };
+})()`;
+/** What the pane must be on every frame. `rows`: those that must be on screen besides the head, transcript and foot. */
+function fitFound(s, found, { rtl = false, rows = [] } = {}) {
+  if (s.rtl !== rtl) found.push(`the pane reads ${s.rtl ? "right to left" : "left to right"}`);
+  // The field ends on the foot's edge, its last button 5px in.
+  if (s.room < s.edge + 4.5) found.push(`${s.last} ${s.room}px from the pane's end, wanted ${s.edge + 5}: ${J(s.lastAt)} in ${J(s.pane)}`);
+  if (s.past.length) found.push(`past the foot's sides: ${J(s.past.slice(0, 4))}`);
+  for (const want of ["iac-h", ...rows, "iac-log", "iac-foot"]) if (!s.rows.some((q) => q.startsWith(`.${want}`))) found.push(`no ${want} on screen: ${J(s.rows)}`);
+  for (const [between, gap] of s.gaps) if (Math.abs(gap) > 0.5) found.push(`${gap}px from ${between}`);
+}
+const offline = (app, on) => app.run(`__pill.showSync(${on ? J({ phase: "offline", initial: false }) : "null"}).then(() => true)`);
+const OFF_BAR = `!!document.querySelector('.main.iac > .sy-off:not([hidden])')`;
+const FIND = `document.querySelector('.iac-h [aria-label="Search messages"]')`;
+
+/** The narrowest computer's window: the chat's foot and rows in each state, both ways the words read (`fit-*`). */
+async function fitScenes(app, d, mode) {
+  const MIC = `document.querySelector('.iac-field [data-mic]')?.dataset.mic`;
+  const type = (words) => app.run(`(() => { const t = document.querySelector('#iac-msg'); t.value = ${J(words)}; t.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+  const states = [
+    { name: "chat" },
+    {
+      name: "busy",
+      on: async () => {
+        await app.run(`(() => { [...document.querySelectorAll('.iac-run.in .iac-act[aria-label="Reply"]')].at(-1).click(); const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(8)], 'Alserkal table by the window, first light.jpg', { type: 'image/jpeg' })); dt.items.add(new File(['a'], 'Thursday afternoon plan and seating.pdf', { type: 'application/pdf' })); const i = document.querySelector('.iac-comp input[type=file]'); i.files = dt.files; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+        await type("Yes, 16:00 works. Ask whether Sam would rather sit inside: https://example.com/alserkal/tables/by-the-window");
+        await app.until(`!!document.querySelector('.iac-replying') && document.querySelectorAll('.iac-chip').length === 2`, 5_000);
+      },
+      off: async () => {
+        await app.run(`document.querySelector('.iac-replying button').click(); true`);
+        for (let n = 2; n--; ) await app.run(`document.querySelector('.iac-chip button').click(); true`), await wait(100);
+        await type("");
+      },
+    },
+    {
+      name: "paused",
+      on: async () => {
+        await app.run(`__pill.inApp.standIn(${J({ channel: { line: { paused: true } }, feed: feed() })})`);
+        await app.until(`!!document.querySelector('.iac-paused')`, 5_000);
+      },
+      off: () => app.run(`__pill.inApp.standIn(${J({ feed: feed() })})`),
+    },
+    {
+      name: "recording",
+      on: async () => {
+        await app.run(`__pill.dictation.stage('recording', { who: ${MIC}, since: Date.now() - 42000, levels: 'demo' }).then(() => true)`);
+        await app.until(`!!document.querySelector('.iac-field.vcb-rec > .vcb')`, 5_000);
+      },
+      off: () => app.run(`__pill.dictation.stage(null, { who: ${MIC}, levels: null }).then(() => true)`),
+    },
+    { name: "offline", rows: ["sy-off"], on: async () => (await offline(app, true), await app.until(OFF_BAR, 5_000)), off: () => offline(app, false) },
+    { name: "find", rows: ["iac-find"], on: async () => (await app.run(`${FIND}.click(); true`), await app.until(`!!document.querySelector('.iac-find')`, 5_000)), off: () => app.run(`${FIND}.click(); true`) },
+  ];
+  await go(app, { project: null, screen: { kind: "in-app" } });
+  await app.until(`document.querySelectorAll('.iac .iac-b').length >= 6`, 15_000);
+  for (const rtl of [false, true]) {
+    await app.run(`document.documentElement.setAttribute('dir', ${J(rtl ? "rtl" : "ltr")}); true`);
+    for (const s of states) {
+      await s.on?.();
+      await app.run(`(() => { const l = document.querySelector('.iac-log'); l.scrollTop = l.scrollHeight; return true; })()`);
+      await shot(app, d, mode, `fit-${s.name}${rtl ? "-rtl" : ""}`, async (found) => {
+        const fit = await app.run(FIT);
+        fitFound(fit, found, { rtl, rows: s.rows });
+        return { fit };
+      });
+      // The widths between it and a full window: measured, no pictures.
+      for (const width of [640, 700]) {
+        await app.send("Emulation.setDeviceMetricsOverride", { width, height: d.height, deviceScaleFactor: 2, mobile: false });
+        await wait(150);
+        const found = [];
+        const fit = await app.run(FIT);
+        fitFound(fit, found, { rtl, rows: s.rows });
+        screens.push({ file: `${width}-${mode}-fit-${s.name}${rtl ? "-rtl" : ""}`, fit, found });
+        if (found.length) notes.push(`${width} ${mode} fit-${s.name}${rtl ? "-rtl" : ""}: ${found.join("; ")}`);
+      }
+      await setup(app, d);
+      await s.off?.();
+      await wait(200);
+    }
+  }
+  await app.run(`document.documentElement.setAttribute('dir', 'ltr'); true`);
+}
 
 for (const d of DEVICES) {
   const app = await openApp({ width: d.width, height: d.height, hover: !d.finger });
@@ -186,6 +286,11 @@ for (const d of DEVICES) {
     await setup(app, d);
     for (const mode of MODES) {
       try {
+        if (d.chatOnly) {
+          await load(app, d, mode);
+          await fitScenes(app, d, mode);
+          continue;
+        }
         // Home's column (on the phone, Home is the list itself): first with nothing unread, as the owner sees it now.
         await load(app, d, mode, "#/", { zero: true });
         await go(app, { project: null, screen: { kind: "none" } });
@@ -270,8 +375,30 @@ for (const d of DEVICES) {
           if (s.emoji) found.push("an emoji character on screen");
           if (!s.cue.includes("Delivered")) found.push(`cues ${J(s.cue)}`);
           if (!s.typing) found.push("no typing dots");
-          return s;
+          const fit = await app.run(FIT);
+          fitFound(fit, found);
+          return { ...s, fit };
         });
+        // Offline, and (beside the sidebar) its search open: each row flush under the one before.
+        await offline(app, true);
+        await app.until(OFF_BAR, 5_000);
+        await shot(app, d, mode, "in-app-offline", async (found) => {
+          const fit = await app.run(FIT);
+          fitFound(fit, found, { rows: ["sy-off"] });
+          return { fit };
+        });
+        await offline(app, false);
+        if (!isPhone(d)) {
+          await app.run(`${FIND}.click(); true`);
+          await app.until(`!!document.querySelector('.iac-find')`, 5_000);
+          await shot(app, d, mode, "in-app-find", async (found) => {
+            const fit = await app.run(FIT);
+            fitFound(fit, found, { rows: ["iac-find"] });
+            return { fit };
+          });
+          await app.run(`${FIND}.click(); true`);
+          await app.until(`!document.querySelector('.iac-find')`, 5_000);
+        }
 
         // A bubble's tapbacks: the desktop's bar, a finger's sheet.
         if (d.finger) {

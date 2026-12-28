@@ -83,9 +83,9 @@ html[data-u-at="phone"] .u-bar-tools>.sy-st:last-child{margin-inline-end:var(--u
 .s10k:has(>.sy-off:not([hidden]))>.ccwhy.cctop{grid-row:3}
 .s10k:has(>.sy-off:not([hidden])) :is(.ccbody,.ccnone){grid-row:4}
 .app.r27 .main.s10k>.sy-off.sy-off{margin-top:0;padding-inline:var(--u-gutter,16px)}
-/* The In-app chat: the strip in the pane's own second row, flush under its bar (the pane keeps `.main`'s 12px gap,
-   board9c.css, which the strip takes back), its words on the bar's gutter. */
-.app.r27 .main.iac>.sy-off.sy-off{grid-row:2;margin-top:-12px;padding-inline:var(--u-gutter,16px)}
+/* The In-app chat: the strip in the pane's own second row, flush under its bar (its rows meet, in-app.css: no 12px to
+   take back), its words on the bar's gutter. */
+.app.r27 .main.iac>.sy-off.sy-off{grid-row:2;margin-top:0;padding-inline:var(--u-gutter,16px)}
 /* A kit page: a row of its own between its bar and its body. */
 .u-page:not(:where(.tm-page)):has(>.sy-off:not([hidden])){grid-template-rows:auto auto minmax(0,1fr)}
 .u-page:not(:where(.tm-page)):has(>.sy-off:not([hidden])):has(>.u-pfoot){grid-template-rows:auto auto minmax(0,1fr) auto}
