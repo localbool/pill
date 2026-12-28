@@ -432,7 +432,10 @@ if [ -x "$cv_pr" ]; then
   mkdir -p "$cv/real"
   cp "$cv_dmg" "$cv/real/"
   "$cv_pr" sums --dist "$cv/real" && "$cv_pr" root test >"$cv/root.json"
-  check "cask, verified: a release signed here" "$cv_pr" sign v1.2.3 --dist "$cv/real" --seq 1 --test-key primary --no-attestation --commit "$cv_commit" --root "$cv/root.json" --protocol 1..1
+  # From a folder in no source tree: the commit is made up, and a checkout is
+  # asked what it says of the oldest app.
+  cv_sign() { (cd "$cv/real" && "$cv_pr" "$@"); }
+  check "cask, verified: a release signed here" cv_sign sign v1.2.3 --dist "$cv/real" --seq 1 --test-key primary --no-attestation --commit "$cv_commit" --root "$cv/root.json" --protocol 1..1
   cv_real() { cv_run --dmg "$cv/real/Pill-v1.2.3-macos-universal.dmg" --manifest "$cv/real/manifest.json" --sig "$cv/real/manifest.json.sig" --pill-release "$cv_pr" "$@"; }
   check "  ... renders under its root" cv_real --root "$cv/root.json"
   exits "  ... not under the release keys" 1 cv_real; cv_none

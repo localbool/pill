@@ -657,7 +657,7 @@ holds "nothing refused wrote anything" [ ! -e "$tmp/no" ]
 
 # ------------------------------------------------------- what is there already
 o="$tmp/there"
-keep() { env PATH="$v/bin:$PATH" "$bash_bin" "$render" --deb-x86_64 "$dx" --deb-aarch64 "$da" --manifest "$v/manifest.json" --sig "$v/manifest.json.sig" --out-dir "$o"; }
+keep() { env PATH="$v/bin:$PATH" "$bash_bin" "$v/pill/scripts/render-aur-pkgbuild.sh" --deb-x86_64 "$dx" --deb-aarch64 "$da" --manifest "$v/manifest.json" --sig "$v/manifest.json.sig" --out-dir "$o"; }
 mkdir "$o"; echo old >"$o/PKGBUILD"; echo old >"$o/.SRCINFO"; echo old >"$o/pill-bin.install"; echo mine >"$o/.gitignore"
 old_kept() { [ "$(cat "$o/PKGBUILD" "$o/.SRCINFO" "$o/pill-bin.install" "$o/.gitignore")" = "$(printf 'old\nold\nold\nmine')" ] && [ "$(ls -A "$o" | wc -l | tr -d ' ')" = 4 ] && ok "  ... what was there is kept" || bad "  ... $(ls -lA "$o")"; }
 echo aarch64 >"$v/gh-refuses"
@@ -713,7 +713,10 @@ if [ -x "$real_pr" ]; then
   mkdir "$v/real"
   cp "$dx" "$da" "$v/real/"
   "$real_pr" sums --dist "$v/real" && "$real_pr" root test >"$v/root.json"
-  check "a release signed here" "$real_pr" sign v1.2.3 --dist "$v/real" --seq 1 --test-key primary --no-attestation --commit "$commit" --root "$v/root.json" --protocol 1..1
+  # From a folder in no source tree: the commit is made up, and a checkout is
+  # asked what it says of the oldest app.
+  sign_real() { (cd "$v/real" && "$real_pr" "$@"); }
+  check "a release signed here" sign_real sign v1.2.3 --dist "$v/real" --seq 1 --test-key primary --no-attestation --commit "$commit" --root "$v/root.json" --protocol 1..1
   real() { run --deb-x86_64 "$v/real/$x" --deb-aarch64 "$v/real/$a" --manifest "$v/real/manifest.json" --sig "$v/real/manifest.json.sig" --pill-release "$real_pr" "$@"; }
   check "  ... renders under its root" real --root "$v/root.json"
   exits "  ... not under the release keys" 1 real; none
