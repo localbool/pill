@@ -58,7 +58,7 @@ use std::time::Duration;
 use pill_plugin::integration::{ExecutionLocality, FieldType, IntegrationManifest, IntegrationTier, ProfileIsolationStrategy, RunFolderRule, RuntimeMode, TierPins};
 use pill_plugin::integration::ConfigDirScope;
 use pill_proto::integrations_exec::{
-    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
+    arg_id_check, blocked_arg_prefix, blocked_arg_prefix_reason, blocked_subcommand_reason, starts_with_flag, blocked_arg_substring, blocked_arg_substring_reason, blocked_flag, blocked_flag_value_suffix, blocked_flag_value_suffix_reason, normalized_blocked_flag, dotted_flag, dotted_flag_reason, empty_env_ref_reason, escape_reason, proxied_empty_env_ref, proxied_escaping_word_with, spec_empty_env_vars, EscapeOptions, INVALID_ARG, blocked_flag_reason, blocked_flag_reason_at, check_argv, env_name_ok, env_reserved, program_check, tier_allows_offered, BlockedFlagRule, ExtensionPairSpec, HostProof, IntegrationOp, IntegrationResult, IntegrationRunSpec, RunFolder,
     IntegrationTierRules, DEFAULT_PROFILE, EXEC_OUTPUT_ASKED_MOST, EXEC_OUTPUT_DEFAULT, EXEC_OUTPUT_FILE_DEFAULT, EXEC_OUTPUT_FILE_INLINE_MOST, EXEC_OUTPUT_FILE_MOST, EXEC_OUTPUT_MOST, EXEC_OUTPUT_PIECE_MOST, OutputSpool, ExecInputFile, ExecInputPaths, exec_input_allowed, exec_input_rel_path_check, input_spool_token_check, EXEC_INPUT_DEPTH_MOST, EXEC_INPUT_ENTRIES_MOST, EXEC_INPUT_INLINE_MOST, EXEC_INPUT_PIECE_MOST, EXEC_INPUT_STAGE_MOST_MS, EXEC_INPUT_TOTAL_MOST, output_spool_token_check, refused_after_start, EXEC_STDIN_MOST, EXEC_TIMEOUT_DEFAULT_MS, EXEC_TIMEOUT_MOST_MS, ISOLATED_ENV, ISOLATED_HOME, LINK_PATTERN_MOST, PAIR_STEP_MS,
     PROFILE_DIR, SHARED_DIR, TELEMETRY_BASELINE, baseline_equivalent, exec_helper_check, expect_json_check, http_probe_check, owner_step_code_check, owner_step_code_slot, SecretString, mcp_probe_tool_check, network_cidr_check, network_host_check, NETWORK_CIDRS_MOST, output_redaction_check, profile_file_check, profile_subdir_check, ArgBinding, HttpProbe, HttpProbeAlsoOk, HttpProbeHeader, HttpProbeMethod, InstallOrder, InstallStep, McpProbe, ReleaseAsset, SecretMap,
     INSTALL_DIR, normalize_github_api_endpoint, is_interpreter, is_shell, pinned_len, pins_script, secret_config_flag_override, secret_config_flag_override_normalized, secret_config_spec_check, SecretConfigFileSpec, oauth_device_run_check, OauthDeviceRun, AWS_SSO_CREDENTIAL_ENVS, AwsSsoRun, aws_sso_run_check,
@@ -1126,6 +1126,39 @@ fn proxy_clamp_said(entry: &Entry, given: CapabilityTier, granted: CapabilityTie
     )
 }
 
+/// [`plan_run_for_tier`] for a call [`proxy_granted`] may have held down
+/// from its grant (`given`) to `granted`. Refused only for that (its own
+/// grant's level would run it), it says so ([`proxy_clamp_said`]): the
+/// caller may hold the level the refusal names already.
+fn plan_run_held(entry: &Entry, profile: &str, given: CapabilityTier, granted: CapabilityTier, tier: CapabilityTier, argv: &[String]) -> Result<IntegrationRunSpec, String> {
+    plan_run_for_tier(entry, profile, tier, argv).map_err(|why| {
+        let own = effective_tier(entry, given).unwrap_or(given);
+        if granted < given && plan_run_for_tier(entry, profile, own, argv).is_ok() {
+            proxy_clamp_said(entry, given, granted, why)
+        } else {
+            why
+        }
+    })
+}
+
+/// Whether `argv` passes no flag blocked at `tier`, by its exact name or,
+/// where the manifest normalizes them, by another spelling.
+fn flags_pass_at(entry: &Entry, tier: CapabilityTier, fixed: &[String], after: &[String], argv: &[String]) -> bool {
+    let blocked = entry.blocked_flags_for(Some(tier));
+    blocked_flag(&blocked, fixed, after, argv).is_none() && (!entry.manifest.runtime.normalize_blocked_flags() || normalized_blocked_flag(&blocked, fixed, after, argv).is_none())
+}
+
+/// The least level above `held` the integration offers that runs `argv`
+/// with the flags it passes: none when a flag of it is blocked at every
+/// level, or no such level's list names its command.
+fn flags_allowed_at(entry: &Entry, held: CapabilityTier, fixed: &[String], after: &[String], argv: &[String]) -> Option<CapabilityTier> {
+    let (rules, offered) = (entry.tier_rules(), entry.offered_tiers());
+    [CapabilityTier::Standard, CapabilityTier::Admin]
+        .into_iter()
+        .filter(|tier| *tier > held && tier_offered(&offered, *tier))
+        .find(|tier| flags_pass_at(entry, *tier, fixed, after, argv) && tier_allows_offered(&rules, &offered, *tier, CapabilityTier::Admin, argv).is_ok())
+}
+
 /// A flag and its value, as one word when the flag ends in `=`.
 fn flag(words: &mut Vec<String>, flag: &str, value: &str) {
     if flag.ends_with('=') {
@@ -1318,8 +1351,14 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
         return Err(blocked_subcommand_reason(prefix, entry.name(), starts_with_flag(argv)));
     }
     let blocked_flags = entry.blocked_flags_for(tier);
+    // A flag blocked at the caller's level alone names the level that
+    // allows it; one blocked at every level, or its level unknown, none.
+    let flag_refused = |rule: &BlockedFlagRule| match tier.and_then(|held| Some((held, flags_allowed_at(entry, held, &fixed, after, argv)?))) {
+        Some((held, allowed_at)) => blocked_flag_reason_at(rule, entry.name(), held, allowed_at),
+        None => blocked_flag_reason(rule, entry.name()),
+    };
     if let Some(rule) = blocked_flag(&blocked_flags, &fixed, after, argv) {
-        return Err(blocked_flag_reason(rule, entry.name()));
+        return Err(flag_refused(rule));
     }
     // A blocked flag by another spelling (`runtime.normalize_blocked_flags`:
     // `--allowNet` for `--allow-net`, `--L` for `-L`), the plugin runner's
@@ -1327,7 +1366,7 @@ fn plan_program(entry: &Entry, profile: &str, argv: &[String], setup: bool, tier
     let normalize = manifest.runtime.normalize_blocked_flags();
     if normalize {
         if let Some(rule) = normalized_blocked_flag(&blocked_flags, &fixed, after, argv) {
-            return Err(blocked_flag_reason(rule, entry.name()));
+            return Err(flag_refused(rule));
         }
     }
     // A run's secret config file is pill's to name: no call points the tool
@@ -3713,7 +3752,7 @@ async fn exec_inner(way: &WayIn, thread: &ThreadId, args: &Value, run_for: ExecF
     // The blocked flags that hold at the level it runs at, here and on the
     // node: a level's own (Stripe Link's read-only `--include`) too.
     let tier = effective_tier(&entry, granted).unwrap_or(granted);
-    let mut run = plan_profile(&entry, profile.as_ref(), plan_run_for_tier(&entry, &slug, tier, &argv)?)?;
+    let mut run = plan_profile(&entry, profile.as_ref(), plan_run_held(&entry, &slug, access.capability_tier, granted, tier, &argv)?)?;
     // Held to the live manifest's levels too: a connection kept before the
     // record kept them, and a legacy grant past them, run no higher.
     tier_allows_offered(&entry.tier_rules(), &entry.offered_tiers(), granted, own_tier, &argv).map_err(|why| proxy_clamp_said(&entry, access.capability_tier, granted, why))?;
@@ -9484,12 +9523,7 @@ pub fn routine_poll_tier(entry: &Entry, own: CapabilityTier, granted: Capability
     [CapabilityTier::ReadOnly, CapabilityTier::Standard, CapabilityTier::Admin]
         .into_iter()
         .filter(|tier| *tier <= granted)
-        .find(|tier| {
-            let blocked = entry.blocked_flags_for(Some(*tier));
-            tier_allows_offered(&rules, &offered, *tier, own, args).is_ok()
-                && blocked_flag(&blocked, &fixed, after, args).is_none()
-                && (!entry.manifest.runtime.normalize_blocked_flags() || normalized_blocked_flag(&blocked, &fixed, after, args).is_none())
-        })
+        .find(|tier| tier_allows_offered(&rules, &offered, *tier, own, args).is_ok() && flags_pass_at(entry, *tier, &fixed, after, args))
         .unwrap_or(granted)
 }
 
@@ -9511,7 +9545,7 @@ pub fn plan_routine_poll(entry: &Entry, poll: &pill_proto::IntegrationPollSpec, 
     let wanted = routine_poll_tier(entry, own_tier, granted, poll.tier, &poll.args);
     // At the level it asks: a level's own blocked flags hold.
     let tier = effective_tier(entry, wanted).unwrap_or(wanted);
-    let mut run = plan_profile(entry, used.profile.as_ref(), plan_run_for_tier(entry, &slug, tier, &poll.args)?)?;
+    let mut run = plan_profile(entry, used.profile.as_ref(), plan_run_held(entry, &slug, used.access.capability_tier, granted, tier, &poll.args)?)?;
     if wanted > granted {
         let place = if granted < used.access.capability_tier { "a gate on another machine than the one that keeps it may run" } else { "this routine's place is given" };
         return Err(format!("it asks the {} level, and {place} {}", wanted.as_str().replace('_', "-"), granted.as_str().replace('_', "-")));
@@ -12356,6 +12390,54 @@ pub(crate) mod tests {
         let run = plan(asks, CapabilityTier::ReadOnly).unwrap();
         assert_eq!(run.run.argv, v(&["api", "listSiteDeploys", "--data", "{json:body}"]));
         assert!(run.needs_trigger_v3_feature() && run.how.quiet_removed && run.how.json_args.contains_key("body"));
+    }
+
+    /// `itm_01MAWXX8AX63AJXZ1VZ88EYXX2`: a trigger or call refused for a flag
+    /// blocked at its level alone names the level that allows it; one
+    /// refused for a flag blocked at every level never does, alone or
+    /// beside the other.
+    #[test]
+    fn a_flag_blocked_at_a_lower_level_alone_names_the_level_that_allows_it() {
+        use CapabilityTier::{Admin, ReadOnly, Standard};
+        let catalog = bundled();
+        let studio: NodeId = "nod_01ARZ3NDEKTSV4RRFFQ69G5F01".parse().unwrap();
+        for (id, trigger, param, value, flag) in [
+            ("alibaba-cloud", "instances.status_changed", "region", "cn-hangzhou", "the flag `--pager` is blocked for"),
+            ("flyctl", "releases.new", "app", "my-app", "the flag `--json` is blocked for `releases` in"),
+        ] {
+            let entry = catalog.get(id).unwrap_or_else(|| panic!("{id}"));
+            let params = serde_json::from_value(json!({ param: value })).unwrap();
+            let watch = pill_proto::IntegrationTriggerWatch { integration_id: entry.id.clone(), profile_id: "default".into(), trigger_id: trigger.into(), poll_interval_secs: None, debounce_ms: None, coalesce: true, params, match_filter: None };
+            let plan = |tier: CapabilityTier| {
+                let used = RoutineUse { profile: None, access: EffectiveIntegrationAccess { node_id: Some(studio.clone()), capability_tier: tier, ..access() }, owner_proxy: None };
+                plan_trigger(entry, &watch, &used, false, "").map(|_| ())
+            };
+            assert_eq!(plan(ReadOnly).unwrap_err(), format!("{flag} {} at read-only: the standard level allows it", entry.name()));
+            assert_eq!((plan(Standard), plan(Admin)), (Ok(()), Ok(())), "{id}: as the refusal says");
+        }
+
+        let aliyun = catalog.get("alibaba-cloud").unwrap();
+        let name = aliyun.name();
+        let global = aliyun.blocked_flags_for(Some(Admin)).into_iter().find(|rule| rule.subcommand.is_none()).expect("a flag blocked at every level").flag;
+        let refused = |tier: CapabilityTier, flags: &[&str]| plan_run_for_tier(aliyun, "work", tier, &[v(&["ecs", "DescribeInstances"]), v(flags)].concat()).unwrap_err();
+        for tier in [ReadOnly, Standard, Admin] {
+            assert_eq!(refused(tier, &[&global]), format!("the flag `{global}` is blocked for {name}"), "{tier:?}");
+        }
+        assert!(!refused(ReadOnly, &["--pager", &global]).contains("allows it"), "no level runs both");
+        let unknown = plan_run(aliyun, "work", &v(&["ecs", "DescribeInstances", "--pager"])).unwrap_err();
+        assert_eq!(unknown, format!("the flag `--pager` is blocked for {name}"), "no level known, none is named");
+
+        // Held to read-only only for where it was called from, its grant may
+        // be the level named already: said with why. GitLab's is.
+        let gitlab = catalog.get("gitlab").unwrap();
+        let call = v(&["ci", "get", "--with-variables"]);
+        assert_eq!(proxy_granted(gitlab, Standard, true), ReadOnly);
+        let why = plan_run_held(gitlab, "work", Standard, ReadOnly, ReadOnly, &call).unwrap_err();
+        assert!(why.contains("at read-only: the standard level allows it. Called from another machine or a sandbox"), "{why}");
+        let why = plan_run_held(gitlab, "work", ReadOnly, ReadOnly, ReadOnly, &call).unwrap_err();
+        assert!(why.ends_with("at read-only: the standard level allows it"), "{why}");
+        let why = plan_run_held(gitlab, "work", Standard, ReadOnly, ReadOnly, &v(&["update"])).unwrap_err();
+        assert!(!why.contains("Called from"), "blocked wherever it is called from: {why}");
     }
 
     /// `#13499` P2-4: a run names the secrets its way in requires, so the

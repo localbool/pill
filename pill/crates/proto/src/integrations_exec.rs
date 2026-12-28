@@ -7745,6 +7745,16 @@ pub fn blocked_flag_reason(rule: &BlockedFlagRule, integration: &str) -> String 
     }
 }
 
+/// [`blocked_flag_reason`] for a caller held to `held`, where the higher
+/// level `allowed_at` lets the same call pass its flags: says both, so a
+/// flag blocked at a lower level alone is not read as blocked for good.
+/// Only for a level found to let it: a flag blocked at every level is
+/// [`blocked_flag_reason`]'s.
+pub fn blocked_flag_reason_at(rule: &BlockedFlagRule, integration: &str, held: CapabilityTier, allowed_at: CapabilityTier) -> String {
+    let said = |tier: CapabilityTier| tier.as_str().replace('_', "-");
+    format!("{} at {}: the {} level allows it", blocked_flag_reason(rule, integration), said(held), said(allowed_at))
+}
+
 // ------------------------------------------------- secret config files
 
 /// Whether `key` may be one of a secret config file's keys: 1 to
@@ -12450,6 +12460,15 @@ mod tests {
         assert_eq!(blocked_flag(&rules, &none, &v(&["--webhook"]), &v(&["sync"])), None, "a manifest's own flag is never refused");
         assert_eq!(blocked_flag(&rules, &none, &none, &v(&["--webhook-secret"])), None);
         assert!(blocked_flag_reason(&rules[1], "Tool").contains("`sync`"));
+        assert_eq!(blocked_flag_reason(&rules[0], "Tool"), "the flag `--webhook` is blocked for Tool", "blocked at every level: no level is named");
+        assert_eq!(
+            blocked_flag_reason_at(&rules[0], "Tool", CapabilityTier::ReadOnly, CapabilityTier::Standard),
+            "the flag `--webhook` is blocked for Tool at read-only: the standard level allows it"
+        );
+        assert_eq!(
+            blocked_flag_reason_at(&rules[1], "Tool", CapabilityTier::Standard, CapabilityTier::Admin),
+            "the flag `-L` is blocked for `sync` in Tool at standard: the admin level allows it"
+        );
     }
 
     #[test]

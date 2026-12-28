@@ -511,7 +511,7 @@
       "aliyun rds DescribeDBInstances --RegionId cn-hangzhou"
     ],
     "safety_notes": [
-      "Read-only runs a list of Describe, List and Get calls (ECS, VPC, RDS, SLB, ALB, NLB, RAM, DNS, CDN, monitoring and more) and `oss ls`, `oss stat` and `oss du`, with the product and the call as the first two words. Others need Standard: some print a server's user data, a download link or a key. `--pager` needs Standard too: at Read-only, ask for the next page with the call's own --NextToken or --PageNumber.",
+      "Read-only runs a list of Describe, List and Get calls (ECS, VPC, RDS, SLB, ALB, NLB, RAM, DNS, CDN, monitoring and more) and `oss ls`, `oss stat` and `oss du`, with the product and the call as the first two words. Others need Standard: some print a server's user data, a download link or a key. `--pager` needs Standard too: at Read-only, ask for the next page with the call's own paging parameter.",
       "Destructive: ecs DeleteInstance/DeleteInstances/DeleteDisk/DeleteSnapshot, rds DeleteDBInstance, slb DeleteLoadBalancer, vpc DeleteVpc and any other Delete*/Release* API.",
       "oss rm (especially with -r and -f) deletes objects and buckets irreversibly.",
       "ecs StopInstance(s)/RebootInstance(s) and ModifyInstanceSpec interrupt running workloads.",
