@@ -4901,9 +4901,9 @@ fn take_sessions(host: &impl Host, thread: &ThreadId, row: &ThreadRow) -> (Swept
     }
     // The pictures while the docs that name some of them are there.
     let taken = purge_thread_images(host, thread, Some(row), BusyChat::Leave, &mut swept);
-    // Its own chat's left for now (another thread's too, or not known not to
-    // be): the doc goes all the same, and what it alone names is kept for
-    // whoever takes them.
+    // Its own chat's left for now (another thread's too, not known not to be,
+    // or at work since the caller looked): the doc goes all the same, and what
+    // it alone names is kept for whoever takes them.
     if !taken.contains(&row.chat)
         && let Err(err) = store.remember_untagged_media(&row.chat, &host.doc_untagged_media(&row.chat))
     {

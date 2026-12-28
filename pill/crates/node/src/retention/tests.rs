@@ -2237,6 +2237,54 @@ fn files_a_docs_unread_chat_named_go_with_the_retry() {
     assert!(fake.untagged().is_empty() && owed_of(&fake).is_empty() && fake.store.untagged_media(&row.chat).unwrap().is_empty());
 }
 
+/// A purged thread's own chat is at work again once its caller has looked:
+/// its doc goes, and the files it alone names are kept for the retry, which
+/// takes them once it is done.
+#[test]
+fn files_a_busy_own_chats_doc_named_go_once_it_is_idle() {
+    let mut fake = Fake::new("busy-own-names");
+    let mut ids = IdGen::new();
+    let row = fake.thread(&mut ids, "claude-code");
+    let named = fake.names_files(&row.chat);
+    fake.busy.insert(row.chat.clone());
+
+    let swept = taken(&fake, &row);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (0, 1, 0));
+    assert!(fake.image_calls().is_empty(), "at work: none of its files are taken");
+    assert!(fake.calls().contains(&format!("purge doc {}", row.chat)) && fake.doc_files.lock().unwrap().is_empty(), "the doc goes all the same");
+    assert_eq!((fake.untagged().len(), fake.store.untagged_media(&row.chat).unwrap()), (2, named.clone()));
+    assert_eq!(owed_of(&fake), [(row.chat.clone(), Store::OWED_IMAGES)]);
+
+    // At work still: what is kept stays.
+    assert_eq!(retry_owed_images(&fake, None, &mut Swept::default()), 0);
+    assert_eq!((fake.untagged().len(), fake.store.untagged_media(&row.chat).unwrap()), (2, named));
+
+    fake.busy.clear();
+    let mut swept = Swept::default();
+    assert_eq!(retry_owed_images(&fake, None, &mut swept), 1);
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (2, 0, 0));
+    assert!(fake.untagged().is_empty() && owed_of(&fake).is_empty() && fake.store.untagged_media(&row.chat).unwrap().is_empty());
+}
+
+/// What the doc of a purged thread's own chat alone names cannot be kept for
+/// the other thread there: an error of its own, and the doc goes all the
+/// same.
+#[test]
+fn names_a_shared_own_chat_cannot_keep_are_an_error() {
+    let fake = Fake::new("unkept-own-names");
+    let mut ids = IdGen::new();
+    let (row, other) = (fake.thread(&mut ids, "claude-code"), fake.thread(&mut ids, "claude-code"));
+    slot(&fake, &other.thread, "a", &row.chat, "idle");
+    fake.names_files(&row.chat);
+
+    fake.db().execute_batch("ALTER TABLE chat_untagged_media RENAME TO away").unwrap();
+    let swept = taken(&fake, &row);
+    fake.db().execute_batch("ALTER TABLE away RENAME TO chat_untagged_media").unwrap();
+    assert_eq!((swept.images, swept.images_owed, swept.errors), (0, 0, 1), "the names alone failed");
+    assert!(fake.store.untagged_media(&row.chat).unwrap().is_empty());
+    assert!(fake.calls().contains(&format!("purge doc {}", row.chat)) && fake.doc_files.lock().unwrap().is_empty(), "the doc goes all the same");
+}
+
 /// Which chats it has run in cannot be read: all of them are owed.
 #[test]
 fn pictures_are_owed_when_the_threads_chats_cannot_be_read() {
