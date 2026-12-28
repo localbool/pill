@@ -134,7 +134,13 @@ export const ITEMS_PAGE_NO_OUTCOME = "items_page_no_outcome";
  * read again on its timer alone.
  */
 export const DELIVERABLES_WATCH = "deliverables_watch";
-export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH];
+/**
+ * The feature a hub says when it paces a line for a slow link once its client says it is on one (`pace`, and the hello's
+ * `low_bandwidth`): live changes gathered into fewer frames, smaller frames in a catch-up, everything deflated harder.
+ * Either is said only to a hub whose welcome said this.
+ */
+export const SLOW_LINK_TUNING = "slow_link_tuning";
+export const FEATURES: readonly string[] = ["catch_up_parts", "app_version", "notifications_v1", PAGE_WINDOW, MEMBER_STORE_FEATURE, PAGE_AUTH_FEATURE, PIPELINED_UPLOAD, BINARY_BYTES, BINARY_FILES, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, TERMINAL_PTY, PROJECT_PROPOSE_TEAM, SIGN_IN_CODES, REMOTE_COMMANDS_THREADS, INTEGRATION_PR_CARD, DICTATION_CHUNKED_AUDIO, WEB_DEPLOY_ACTIONS, DELIVERABLES_PAGED, NOTICE_REF, EXTENSION_PAIR_NODE, TERMINAL_CLIPBOARD, INTEGRATION_CONNECTED_REDIRECT, OTHER_ITEM_COUNTS, ITEMS_PAGE_NO_OUTCOME, DELIVERABLES_WATCH, SLOW_LINK_TUNING];
 /**
  * The feature a client says when it holds a bounded working set (`WORKING_SET_FEATURE`): a catch-up sends the threads
  * that matter now, their `seen` rows and the latest notices; the rest is read a page at a time (`threads_page`,
@@ -386,6 +392,8 @@ export interface Hello {
   min_version?: number;
   max_version?: number;
   features?: string[];
+  /** The line is on a slow link (`Pace`): said here too, so the catch-up after the hello is paced for it. Only to a hub that said `slow_link_tuning` before. */
+  low_bandwidth?: boolean;
 }
 export interface View { t: "view"; project?: string | null }
 export interface Open { t: "open"; thread: string; have: number }
@@ -581,6 +589,8 @@ export interface UsageDim { id: number; kind: number; name: string; display?: st
 export interface Expect { row: RowRef; rev: Rev }
 export interface Cmd { t: "cmd"; id: string; name: string; args: Json; expect?: Expect[] }
 export interface Ping { t: "ping"; n: number }
+/** Whether the line is on a slow link now, to a hub that said `slow_link_tuning`: never answered. */
+export interface Pace { t: "pace"; low_bandwidth: boolean }
 /**
  * The board on screen (`board.sub`), or none: while it is, the hub pushes the messages that change in `scope`
  * (`*`, `dev/`, `dev/hub`) as `board_frame`s, resuming after the seq `after` and, with `rev` (the revision of the
@@ -615,7 +625,7 @@ export interface RegisterPushFrame {
 }
 /** This device takes no more pushes. */
 export interface UnregisterPushFrame { t: "unregister_push" }
-export type ClientFrame = Hello | View | Open | Close | Page | DetailAsk | Get | Cmd | Ping | BoardWatch | DeliverablesWatch | PairAsk | SecretIntakeAsk | FocusFrame | RegisterPushFrame | UnregisterPushFrame;
+export type ClientFrame = Hello | View | Open | Close | Page | DetailAsk | Get | Cmd | Ping | Pace | BoardWatch | DeliverablesWatch | PairAsk | SecretIntakeAsk | FocusFrame | RegisterPushFrame | UnregisterPushFrame;
 
 // ------------------------------------------------------------------ the hub's
 
@@ -1099,7 +1109,7 @@ export type HubFrame =
 
 /** The fields of each frame, in the order the hub writes them. */
 export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>> = {
-  hello: ["token", "have", "project", "tails", "parts", "version", "min_version", "max_version", "features"],
+  hello: ["token", "have", "project", "tails", "parts", "version", "min_version", "max_version", "features", "low_bandwidth"],
   pair: ["token", "name", "hub_key", "os", "client"],
   secret_intake: ["op", "token", "hub_key", "label", "payload", "deny", "use_recovery_key"],
   view: ["project"],
@@ -1110,6 +1120,7 @@ export const CLIENT_FIELDS: Readonly<Record<ClientFrame["t"], readonly string[]>
   get: ["req", "what", "id", "rate", "seq", "pcm_b64", "place", "project", "since", "threads", "items", "home_only", "bucket", "outcome", "no_outcome", "path", "after", "limit", "offset", "length", "page", "version", "at", "node", "folders", "fresh", "thread", "scope", "base", "name", "args", "range", "tz", "group_by", "filter", "live", "change", "audio_base64", "mime_type", "filename", "skip_cleanup", "harness", "provider", "action", "query", "hidden_hub", "contact", "channel", "routine", "origin_thread", "search_kind", "session_id", "refresh_live_url"],
   cmd: ["id", "name", "args", "expect"],
   ping: ["n"],
+  pace: ["low_bandwidth"],
   board: ["project", "scope", "after", "rev"],
   deliverables: ["watch", "project"],
   focus: ["focused", "surface"],

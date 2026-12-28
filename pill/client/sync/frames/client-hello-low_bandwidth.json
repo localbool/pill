@@ -1,0 +1,1 @@
+{"t":"hello","token":"a-token","have":{"core":1,"open":2,"threads":3},"project":null,"parts":true,"version":1,"min_version":1,"max_version":1,"features":["slow_link_tuning"],"low_bandwidth":true}

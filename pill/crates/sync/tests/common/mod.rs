@@ -21,7 +21,7 @@ use pill_proto::transcript::EntryBody;
 use pill_proto::wire::{ActionDetail, EntryFrame, TurnMark, TurnOutcome};
 use pill_proto::*;
 use pill_record::{RecordStore, SqliteStore};
-use pill_sync::codec::{decode, encode, Packing};
+use pill_sync::codec::{encode, unpack, CodecError, Packing};
 use pill_sync::{Commands, Config, DeviceNotice, Devices, Feed, Fut, Listening, Needs, Pieces, Rows, Since, Who, Whole};
 use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::{mpsc, watch};
@@ -1297,6 +1297,8 @@ pub struct Client {
     pub frames: u64,
     pub bytes: u64,
     pub by_kind: BTreeMap<&'static str, (u64, u64)>,
+    /// The JSON of the last frame read, as the hub made it: how long.
+    pub last_json: usize,
     /// Every rule of the frames it saw broken.
     pub broken: Vec<String>,
     pub keep_changes: bool,
@@ -1457,6 +1459,7 @@ impl Client {
             frames: 0,
             bytes: 0,
             by_kind: BTreeMap::new(),
+            last_json: 0,
             broken: Vec::new(),
             keep_changes: true,
             closed: false,
@@ -1542,7 +1545,11 @@ impl Client {
                 }
                 _ => continue,
             };
-            let frame: FeedFrame = match decode(&bytes, 256 << 20) {
+            let read = unpack(&bytes, 256 << 20).and_then(|json| {
+                self.last_json = json.len();
+                Ok::<FeedFrame, CodecError>(serde_json::from_slice(&json)?)
+            });
+            let frame = match read {
                 Ok(frame) => frame,
                 Err(why) => {
                     self.broken.push(format!("a message did not read: {why}"));

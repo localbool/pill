@@ -442,7 +442,7 @@ test("back from the background: a quick catch-up is kept from the page, a copy s
   const listeners: Array<(e: MessageEvent) => void> = [];
   const port = { postMessage() {}, addEventListener: (_: string, fn: (e: MessageEvent) => void) => void listeners.push(fn) } as unknown as Port;
   const pill = new Pill(port);
-  const up: Status = { line: "open", ready: true, whole: true, caughtUp: true, first: true, writer: true, rev: 6, member: "mem_1", waiting: 0, updateAvailable: null, updating: null };
+  const up: Status = { line: "open", rttMs: null, slowLink: false, lowBandwidth: "auto", ready: true, whole: true, caughtUp: true, first: true, writer: true, rev: 6, member: "mem_1", waiting: 0, updateAvailable: null, updating: null };
   const say = (status: Partial<Status>) => listeners.forEach((fn) => fn({ data: { op: "status", status: { ...up, ...status } } } as MessageEvent));
   say({});
   const told: Status[] = [];

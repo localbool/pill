@@ -10,7 +10,7 @@ import type { Applied, Place } from "./copy.js";
 import type { Delta, Disk, Waiting } from "./disk.js";
 import { FIRST, NoDisk, deltaMost, keptOffDevice } from "./disk.js";
 import { digest } from "./digest.js";
-import { BINARY_BYTES, COLLECTIONS, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
+import { BINARY_BYTES, COLLECTIONS, DELIVERABLES_WATCH, FEATURES, HEALTH_KEY, ITEMS_PAGE_NO_OUTCOME, KINDS, MIN_VERSION, OTHER_ITEM_COUNTS, PAGE_WINDOW, SLOW_LINK_TUNING, THREADS_PAGE_FILTERS, THREADS_PAGE_SCOPES, VERSION, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE, collectionOf, firstOf, heldKind, keyOf } from "./frames.js";
 import type { AnyRow, CaughtUp, ClientFrame, Cmd, Collection, Get, HubFrame, Json, Page, Piece, Pieces, RegisterPushFrame, Rejected, Row, Rows } from "./frames.js";
 import { ID_PREFIX, isItemId, isProjectId, isThreadId, isTypedId } from "./ids.js";
 import { Line } from "./line.js";
@@ -24,7 +24,7 @@ import type { LastRoute, Route } from "./routes.js";
 import { List, pick, specKey } from "./lists.js";
 import { PREDICT } from "./predict.js";
 import type { Edit } from "./predict.js";
-import type { Answer, Picks, PicksDelta, Status, SyncPhase, SyncProgress, ThreadsPageQuery, ToPage, ToWorker, Value, Want, Window } from "./protocol.js";
+import type { Answer, LowBandwidth, Picks, PicksDelta, Status, SyncPhase, SyncProgress, ThreadsPageQuery, ToPage, ToWorker, Value, Want, Window } from "./protocol.js";
 import { BOUNDS, Threads, liveLast } from "./threads.js";
 import type { Bounds, Run } from "./threads.js";
 
@@ -114,6 +114,8 @@ export interface EngineOptions {
    * `https://localhost`, yet its web view lets plain ways to this machine, the local network and the tailnet through).
    */
   pageSecure?: boolean;
+  /** Whether the line is taken as on a slow link (`Engine.setLowBandwidth`): `auto`, as measured, by default. */
+  lowBandwidth?: LowBandwidth;
   /** How the ways are raced and moved between, for tests: `MultiLineOptions` past the ways and the keys. */
   multi?: Omit<MultiLineOptions, "primary" | "routes" | "hubKey" | "e2eKey" | "idle" | "learned" | "keyChanged" | "changed" | "lastRoute" | "won">;
 }
@@ -221,6 +223,18 @@ export function healthzOf(feed: string): string {
   const u = new URL(feed);
   u.protocol = u.protocol === "wss:" ? "https:" : u.protocol === "ws:" ? "http:" : u.protocol;
   return new URL("/healthz", u).href;
+}
+
+/** The smoothed round trip from which a line through a relay is on a slow link, and up to which it no longer is; and the sample that counts toward one. */
+const SLOW_RTT = 500;
+const NEAR_SLOW_RTT = 450;
+const FAST_RTT = 300;
+/** How often a line through a relay is measured, at least, while the page is shown. */
+const MEASURE_EVERY = 15_000;
+
+/** The mode given, or `auto` for anything that is none. */
+function lowBandwidthOf(mode: unknown): LowBandwidth {
+  return mode === "on" || mode === "off" ? mode : "auto";
 }
 
 interface Pending extends Waiting {
@@ -541,6 +555,19 @@ export class Engine {
    * then, and the hub may have gone back to a version that knows no such read.
    */
   private jobsLine = false;
+  /** Whether the line is taken as on a slow link: as measured, or as the person says. */
+  private lowBandwidth: LowBandwidth;
+  /** As measured, the line through a relay is on a slow link (`sawRtt`); and how many samples in a row say slow, or fast. */
+  private slowMeasured = false;
+  private slowSamples = 0;
+  private fastSamples = 0;
+  /** The hub said `slow_link_tuning` in its last welcome; and on this line, once welcomed. */
+  private paces = false;
+  private paceLine = false;
+  /** What the hub was told of this line (`pace`, or the hello's `low_bandwidth`): false until it is. */
+  private paceSaid = false;
+  /** The round trip the last status said. */
+  private rttSaid: number | null = null;
   /**
    * The collections whose rows past a first screen's (`FIRST`) are on the device, not read at the start: a copy too
    * large to (`start`), or one whose second read failed (`readRest`). Not written over, nor counted, until the hub
@@ -843,6 +870,7 @@ export class Engine {
 
   constructor(opts: EngineOptions) {
     this.opts = opts;
+    this.lowBandwidth = lowBandwidthOf(opts.lowBandwidth);
     // Said in every hello, which the hub reads strictly: a project id it cannot read is Home (as `view` takes it).
     this.project = opts.project != null && isProjectId(opts.project) ? opts.project : null;
     this.appVersion = opts.appVersion || null;
@@ -862,6 +890,7 @@ export class Engine {
       frame: (frame, size) => this.frame(frame, size),
       state: (state, why) => this.lineState(state, why),
       signedOut: (reason) => this.signOut(reason),
+      rtt: (sample) => this.sawRtt(sample),
     });
     this.hubKey = isHubKey(opts.hubKey) ? opts.hubKey : null;
     const relayKey = opts.relay?.hubKey;
@@ -901,6 +930,9 @@ export class Engine {
     multi.attach(this.line);
     // Made while the line is open on a socket of its own: that socket is the paired way's, and better ways are tried soon.
     if (this.line.open) multi.adopt();
+    // What was measured of the line before is said to it, as it is from now on.
+    if (this.line.rttMs !== null) multi.sawRtt(this.line.rttMs);
+    multi.setSlow(this.throughRelay() && this.slowLink);
     if (this.signedOut !== null) multi.stop();
     this.fitDial();
     // Its ways said at once: what it said while being made came before `this.multi` was set, so said none.
@@ -1484,6 +1516,11 @@ export class Engine {
     this.jobsLine = false;
     this.deliverablesLine = false;
     this.line.takesBytes = false;
+    this.paceLine = false;
+    // Off the relay: what was measured of it says nothing of this way.
+    if (!this.throughRelay()) this.measuredFast();
+    // The catch-up begins at the hello: a hub known to pace a line is told in it, any other after its welcome.
+    this.paceSaid = this.paces && this.slowLink;
     // A new line: nothing of it is in flight. Reads waiting their turn on the line before (moved off it while open)
     // are offered again below; commands are, as every command not yet answered is.
     const turns = this.pacer.reset(this.throughRelay(), this.lineFragment());
@@ -1500,6 +1537,7 @@ export class Engine {
         min_version: MIN_VERSION,
         max_version: VERSION,
         features: this.opts.workingSet ? [...FEATURES, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE] : [...FEATURES],
+        ...(this.paceSaid ? { low_bandwidth: true } : {}),
       },
     ];
     // Thread rows asked for whole on the line before are asked for again.
@@ -1720,6 +1758,8 @@ export class Engine {
         // A new line knows nothing of this device's focus or push registration: both said again.
         this.sayFocus();
         this.sayPushReg();
+        this.paces = this.paceLine = this.features.includes(SLOW_LINK_TUNING);
+        this.linkChanged();
         this.status();
         break;
       case "behind":
@@ -2336,6 +2376,60 @@ export class Engine {
     if (n !== null) this.line.send({ t: "ping", n });
   }
 
+  /** The line is taken as on a slow link: as the person says, else as measured. */
+  get slowLink(): boolean {
+    return this.lowBandwidth === "auto" ? this.slowMeasured : this.lowBandwidth === "on";
+  }
+
+  /** Whether the line is taken as on a slow link: as measured (`auto`), or always, or never. Kept for the session. */
+  setLowBandwidth(mode: LowBandwidth): void {
+    const next = lowBandwidthOf(mode);
+    if (next === this.lowBandwidth) return;
+    this.lowBandwidth = next;
+    this.linkChanged();
+    this.status();
+  }
+
+  private measuredFast() {
+    this.slowMeasured = false;
+    this.slowSamples = this.fastSamples = 0;
+  }
+
+  /**
+   * A round trip was measured on the line. A line through a relay is on a slow link once its smoothed round trip is
+   * `SLOW_RTT`, or two samples in a row are near it (the smoothed one takes a while to climb); and no more once the
+   * smoothed one was `FAST_RTT` or less for two in a row. Between the two it stays as it was.
+   */
+  private sawRtt(sample: number) {
+    const srtt = this.line.srttMs ?? sample;
+    this.multi?.sawRtt(srtt);
+    const was = this.slowLink;
+    if (!this.throughRelay()) this.measuredFast();
+    else if (this.slowMeasured) {
+      this.fastSamples = srtt <= FAST_RTT ? this.fastSamples + 1 : 0;
+      if (this.fastSamples >= 2) this.measuredFast();
+    } else {
+      this.slowSamples = sample >= NEAR_SLOW_RTT ? this.slowSamples + 1 : 0;
+      if (srtt >= SLOW_RTT || this.slowSamples >= 2) {
+        this.slowMeasured = true;
+        this.slowSamples = this.fastSamples = 0;
+      }
+    }
+    if (was !== this.slowLink) this.linkChanged();
+    // The welcome's own is said with it.
+    if (this.welcomed && (was !== this.slowLink || this.rttSaid === null || Math.abs(srtt - this.rttSaid) >= Math.max(20, this.rttSaid / 10))) this.status();
+  }
+
+  /** The link, or what is taken of it, changed: the hub, the ways and the line's own measuring go by it. */
+  private linkChanged() {
+    const relay = this.throughRelay();
+    this.multi?.setSlow(relay && this.slowLink);
+    // A busy line sends no pings of its own: one through a relay is measured all the same while the page is shown.
+    this.line.measureEvery = relay && this.visible && this.lowBandwidth === "auto" ? MEASURE_EVERY : 0;
+    if (!this.paceLine || !this.line.open || this.paceSaid === this.slowLink) return;
+    if (this.line.send({ t: "pace", low_bandwidth: this.slowLink })) this.paceSaid = this.slowLink;
+  }
+
   /** Whether the line is on a pill.link relay now: the way it won the race by, else the way the device was paired by. */
   private throughRelay(): boolean {
     return this.lineRoute()?.kind === "relay";
@@ -2775,6 +2869,7 @@ export class Engine {
         if (!message.visible && this.visible) this.hiddenAt = now();
         this.visible = message.visible;
         this.multi?.setVisible(message.visible);
+        this.linkChanged();
         // Before the device's copy is read the engine has not dialled, and dials by itself once it has (`start`): a
         // wake then would dial with nothing held, and a save would have nothing to save.
         if (!this.ready) break;
@@ -2786,6 +2881,9 @@ export class Engine {
       case "nudge":
         // The page was never put away: its ways and their pace stay as they are, only the line is asked.
         if (this.ready) this.line.nudge("gentle");
+        break;
+      case "low_bandwidth":
+        this.setLowBandwidth(message.mode);
         break;
       case "trust_hub_key":
         this.trustHubKey();
@@ -4102,8 +4200,13 @@ export class Engine {
     if (this.progressTimer) clearTimeout(this.progressTimer);
     this.progressTimer = null;
     this.lastStatusAt = now();
+    const rtt = this.line.rttMs;
+    this.rttSaid = rtt;
     const status: Status = {
       line: this.line.state,
+      rttMs: rtt === null ? null : Math.round(rtt),
+      slowLink: this.slowLink,
+      lowBandwidth: this.lowBandwidth,
       sync: this.syncProgress(),
       ready: this.ready,
       whole: this.whole && !this.short(),
@@ -4167,7 +4270,7 @@ export class Engine {
   /** A way to the hub answered (`MultiLine`): kept on the device, to be dialled first and at once next time. */
   private wonRoute(route: LastRoute) {
     const last = this.lastRoute;
-    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey) return;
+    if (last && last.id === route.id && last.url === route.url && last.kind === route.kind && last.hubKey === route.hubKey && (last.rttMs === undefined) === (route.rttMs === undefined)) return;
     this.lastRoute = route;
     if (!this.disk.saveRoute) return;
     void this.decided

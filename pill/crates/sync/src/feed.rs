@@ -13,7 +13,7 @@ use futures_util::{SinkExt, StreamExt};
 use pill_proto::client::{
     join, Behind, BoardChanged, BoardFrame, BoardGap, Bye, ByeWhy, CaughtUp, ClientFrame, CommandFrame, DeliverablesChanged, DetailReply, DetailRequest, Done, Failed, FeedFrame, FilesGot, SettingsGot,
     GetRequest, Got, Have, Health, HealthFrame, Hello, PageRead, PageRequest, PictureRead, Part, Piece, Pieces as PiecesFrame, Refused, Wanted, Warm, Welcome,
-    CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, FEED_VERSION, OTHER_ITEM_COUNTS_FEATURE, WORKING_SET_FEATURE,
+    CLIENT_FEATURES, CLIENT_MIN_VERSION, CLIENT_VERSION, FEED_VERSION, OTHER_ITEM_COUNTS_FEATURE, SLOW_LINK_TUNING_FEATURE, WORKING_SET_FEATURE,
 };
 use pill_proto::vault::{guarded_command, told_once_command, wipe_bytes, wipe_json, WipedIntake};
 use pill_proto::version::{intersect_features, negotiate, Range};
@@ -29,7 +29,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::codec::{decode_wiped, encode, encode_binary, encode_wiped, holds_secrets, pack, read_client, CodecError, Packing, Unread};
-use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits};
+use crate::conn::{BoardSub, Conn, Counts, Cursor, DeliverablesSub, Entry, Kind, Limits, Slow};
 use crate::mirror::{
     change_json, collection_of, given_to, index, notice_listed, rows_json_counted, Cut, Fact, Mirror, PageKey, PageOrder, PageOut, SnapKey, Snapshot, Snapshots,
     ThreadsPageFilters, Tier, WorkingSet, WORKING_SET_NOTICES_MOST,
@@ -54,6 +54,13 @@ pub struct Config {
     /// that keeps its own copy): fewer, larger frames, each well within
     /// what a client inflates (16 MiB).
     pub parts_chunk_bytes: usize,
+    /// For a client that says its line is on a slow link
+    /// ([`SLOW_LINK_TUNING_FEATURE`]): how long live changes are gathered
+    /// into one frame, the most JSON in one frame of its catch-up (never
+    /// more than any other client's), and how hard its frames are deflated.
+    pub slow_batch: Duration,
+    pub slow_chunk_bytes: usize,
+    pub slow_level: u32,
     /// A collection in which more rows than this changed or left since
     /// what a client has is sent whole instead of as changes. Each row
     /// counts once however often it changed: never how far the revision
@@ -81,12 +88,14 @@ pub struct Config {
     pub held_most: usize,
     /// A client whose socket takes nothing for this long is behind: what
     /// waits for it live is dropped. Longer than a phone's radio takes to
-    /// change its state, or an app to come back from under Notification
-    /// Center, so such a pause costs no catch-up.
+    /// change its state, an app to come back from under Notification
+    /// Center, or a satellite link to pick up again, so such a pause costs no
+    /// catch-up.
     pub stall: Duration,
     /// And after this much longer its connection is closed.
     pub dead: Duration,
-    /// How long a connection may take to say hello.
+    /// How long a connection may take to say hello: a few round trips of a
+    /// satellite link, some of them lost.
     pub hello_within: Duration,
     /// How often the feed asks a quiet client whether it is there, and how
     /// long it may say nothing at all.
@@ -163,6 +172,9 @@ impl Default for Config {
             packing: Packing::default(),
             chunk_bytes: 256 * 1024,
             parts_chunk_bytes: 768 * 1024,
+            slow_batch: Duration::from_millis(600),
+            slow_chunk_bytes: 128 * 1024,
+            slow_level: 6,
             whole_over: 20_000,
             markers_kept: 1_000_000,
             snapshot_bytes: 64 << 20,
@@ -170,9 +182,9 @@ impl Default for Config {
             queue_frames: 1_024,
             queue_bytes: 8 * 1024 * 1024,
             held_most: 4_096,
-            stall: Duration::from_secs(6),
+            stall: Duration::from_secs(12),
             dead: Duration::from_secs(60),
-            hello_within: Duration::from_secs(10),
+            hello_within: Duration::from_secs(20),
             ping_every: Duration::from_secs(20),
             seen_every: Duration::from_secs(60),
             silent_most: Duration::from_secs(75),
@@ -1008,6 +1020,11 @@ impl Inner {
         encode(frame, self.config.packing)
     }
 
+    /// How a line on a slow link is paced.
+    fn slow(&self) -> Slow {
+        Slow { every: self.config.slow_batch, packing: Packing { level: self.config.slow_level, ..self.config.packing } }
+    }
+
     fn limits(&self) -> Limits {
         Limits {
             frames: self.config.queue_frames.max(1),
@@ -1709,6 +1726,11 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
     // naming it: core; what a first screen draws (the asks, and the threads
     // of the project on screen); the rest of the threads; the rest.
     let chunk = if parts.is_some() { config.parts_chunk_bytes } else { config.chunk_bytes }.max(1);
+    // On a slow link its frames are smaller and deflated harder.
+    let (chunk, packing) = match conn.slow_packing() {
+        Some(packing) => (chunk.min(config.slow_chunk_bytes.max(1)), packing),
+        None => (chunk, config.packing),
+    };
     let (at, steps, mut other_items) = {
         let mirror = locked(&inner.mirror);
         let mut snapshots = locked(&inner.snapshots);
@@ -1781,7 +1803,7 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
             // What the member's own screens alone are given is in open: with
             // any, theirs are sent a snapshot no other member's is.
             let own = (collection == SyncCollection::Open && mirror.keeps_for(&conn.member)).then(|| conn.member.clone());
-            let key = |cut: Cut| SnapKey { n, slim: slim && split, chunk, cut, member: own.clone() };
+            let key = |cut: Cut| SnapKey { n, slim: slim && split, chunk, level: packing.level, cut, member: own.clone() };
             let keys = match (ws_cut, split) {
                 (Some(cut), true) => vec![key(Cut::WsFirst(cut.clone())), key(Cut::WsRest(cut.clone()))],
                 (Some(cut), false) => vec![key(Cut::WsAll(cut.clone()))],
@@ -1870,7 +1892,6 @@ async fn catch_up(inner: Arc<Inner>, conn: Arc<Conn>, mut have: Have, behind: bo
     // How many rows follow, said on the first frame of the catch-up and of
     // each part, so a screen can say how far along it is.
     let count = |lots: &[Lot]| lots.iter().map(Lot::count).sum::<usize>();
-    let packing = config.packing;
     let mut catch_up_total = Some(u32::try_from(steps.iter().map(|step| count(&step.parts)).sum::<usize>()).unwrap_or(u32::MAX));
     for step in steps {
         let mut part_total = Some(u32::try_from(count(&step.parts)).unwrap_or(u32::MAX));
@@ -2193,6 +2214,9 @@ struct Session {
     /// catch-up it is sent, the first and each after it fell behind, is
     /// cut to it.
     working_set: bool,
+    /// What a slow line gathers is seen to by a task of its own, started
+    /// the first time the line is said to be slow.
+    gathering: bool,
     chosen_at: Option<Instant>,
     /// The reads going at once ([`Config::reads_at_once`]).
     reads: Arc<Semaphore>,
@@ -2519,6 +2543,11 @@ where
     let commands = Lanes { ordered, held, setup: Arc::new(Semaphore::new(SETUP_AT_ONCE)), setup_queued: Arc::new(Semaphore::new(SETUP_QUEUED_MOST)) };
     let parts = hello.parts.then(|| hello.project.clone());
     let ws = working_set.then(|| hello.project.clone());
+    // Said before the catch-up is cut into frames, so it is cut for the link.
+    let slow = hello.low_bandwidth && conn.has_feature(SLOW_LINK_TUNING_FEATURE);
+    if slow {
+        conn.pace(Some(inner.slow()));
+    }
     start_catch_up(&inner, &conn, hello.have, false, parts, ws, &mut tasks);
 
     let mut session = Session {
@@ -2527,10 +2556,14 @@ where
         warm: Vec::new(),
         parts: hello.parts,
         working_set,
+        gathering: false,
         chosen_at: None,
         reads: Arc::new(Semaphore::new(config.reads_at_once.max(1))),
         queued: Arc::new(Semaphore::new(READS_QUEUED_MOST.max(config.reads_at_once.max(1)))),
     };
+    if slow {
+        pace(&inner, &conn, &mut session, &mut tasks, true);
+    }
     let mut tick = tokio::time::interval(config.warm_every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut heard = Instant::now();
@@ -2699,6 +2732,27 @@ fn answer_unread(inner: &Inner, conn: &Conn, unread: Unread) {
     conn.push_kept(inner.frame(&frame));
 }
 
+/// Paces a client's line for a slow link, or as any other again. What a
+/// slow line gathers is sent from a task of its own, so it goes on time
+/// whatever the client's line waits on.
+fn pace(inner: &Arc<Inner>, conn: &Arc<Conn>, session: &mut Session, tasks: &mut JoinSet<()>, slow: bool) {
+    if conn.pace(slow.then(|| inner.slow())) {
+        top_up(inner, conn, true);
+    }
+    if !slow || std::mem::replace(&mut session.gathering, true) {
+        return;
+    }
+    let (inner, conn) = (inner.clone(), conn.clone());
+    tasks.spawn(async move {
+        while !conn.is_closed() {
+            conn.gathered().await;
+            if conn.flush_gathered() {
+                top_up(&inner, &conn, true);
+            }
+        }
+    });
+}
+
 /// Acts on one frame from a client. False ends the connection.
 async fn handle(
     inner: &Arc<Inner>,
@@ -2726,6 +2780,9 @@ async fn handle(
         ClientFrame::UnregisterPush => {
             inner.needs.devices.notifications(conn.member.clone(), conn.device.clone(), conn.id, crate::needs::DeviceNotice::UnregisterPush).await;
         }
+        // Only from a line that agreed it: never answered.
+        ClientFrame::Pace(_) if !conn.has_feature(SLOW_LINK_TUNING_FEATURE) => {}
+        ClientFrame::Pace(said) => pace(inner, conn, session, tasks, said.low_bandwidth),
         ClientFrame::Ping(ping) => {
             conn.push_kept(inner.frame(&FeedFrame::Pong(ping)));
         }
@@ -2833,7 +2890,7 @@ async fn handle(
             };
             let (inner, conn) = (inner.clone(), conn.clone());
             tasks.spawn(async move {
-                let bytes = read_page(&inner, page).await;
+                let bytes = read_page(&inner, page, conn.slow_packing()).await;
                 conn.push_wait(bytes).await;
                 drop(leave);
             });
@@ -2844,7 +2901,7 @@ async fn handle(
             };
             let (inner, conn) = (inner.clone(), conn.clone());
             tasks.spawn(async move {
-                let bytes = read_detail(&inner, detail).await;
+                let bytes = read_detail(&inner, detail, conn.slow_packing()).await;
                 conn.push_wait(bytes).await;
                 drop(leave);
             });
@@ -2870,7 +2927,7 @@ async fn handle(
             if let Wanted::UsageDashboard { live, .. } = &get.what {
                 conn.usage_live.store(*live, std::sync::atomic::Ordering::Relaxed);
             }
-            if from_copy(inner, conn, &get) {
+            if from_copy(inner, conn, &get, tasks) {
                 return true;
             }
             // A terminal's typing, resize and unsubscribe: answered here, in
@@ -2908,7 +2965,7 @@ async fn handle(
                     bytes: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE),
                     files: conn.has_feature(pill_proto::client::BINARY_BYTES_FEATURE) && conn.has_feature(pill_proto::client::BINARY_FILES_FEATURE),
                 };
-                let bytes = read_rows_on(&inner, conn.id, &conn.member, get, binary).await;
+                let bytes = read_rows_on(&inner, conn.id, &conn.member, get, binary, conn.slow_packing()).await;
                 conn.push_wait(bytes).await;
                 drop(leave);
                 drop(queued);
@@ -3048,7 +3105,19 @@ fn choose_warm(inner: &Arc<Inner>, conn: &Arc<Conn>, session: &mut Session, now:
     }
 }
 
-async fn read_page(inner: &Inner, page: PageRequest) -> Bytes {
+/// An answer to a read, for a line that may be on a slow link (`slow`: how
+/// its frames are written). Deflated harder there, and off the async threads
+/// when large.
+async fn answer_packed(inner: &Inner, slow: Option<Packing>, frame: &FeedFrame) -> Bytes {
+    if let Some(packing) = slow {
+        if let Some(bytes) = pack_frame(serde_json::to_vec(frame).unwrap_or_else(|_| b"{}".to_vec()), packing).await {
+            return bytes;
+        }
+    }
+    encode(frame, inner.config.packing)
+}
+
+async fn read_page(inner: &Inner, page: PageRequest, slow: Option<Packing>) -> Bytes {
     let limit = (page.limit.unwrap_or(inner.config.screen_pieces as u32) as usize).clamp(1, inner.config.page_most.max(1));
     let read = if let Some(seq) = page.around {
         read_window(inner, &page.thread, seq, limit).await
@@ -3070,7 +3139,7 @@ async fn read_page(inner: &Inner, page: PageRequest) -> Bytes {
         }),
         Err(reason) => FeedFrame::Failed(Failed { req: page.req, thread: None, reason }),
     };
-    encode(&frame, inner.config.packing)
+    answer_packed(inner, slow, &frame).await
 }
 
 /// The highest piece number a store can hold: numbers are kept as `i64`.
@@ -3202,19 +3271,19 @@ async fn read_window(inner: &Inner, thread: &ThreadId, seq: u64, limit: usize) -
     Ok(Paged { after, pieces, has_older, has_newer })
 }
 
-async fn read_detail(inner: &Inner, detail: DetailRequest) -> Bytes {
+async fn read_detail(inner: &Inner, detail: DetailRequest, slow: Option<Packing>) -> Bytes {
     let frame = match inner.needs.pieces.detail(detail.thread.clone(), detail.seq).await {
         Ok(found) => {
             FeedFrame::Detail(DetailReply { req: detail.req, thread: detail.thread, seq: detail.seq, detail: found })
         }
         Err(reason) => FeedFrame::Failed(Failed { req: detail.req, thread: None, reason }),
     };
-    encode(&frame, inner.config.packing)
+    answer_packed(inner, slow, &frame).await
 }
 
 #[cfg(test)]
 async fn read_rows(inner: &Inner, line: u64, member: &MemberId, get: GetRequest) -> Bytes {
-    read_rows_on(inner, line, member, get, Binary::default()).await
+    read_rows_on(inner, line, member, get, Binary::default(), None).await
 }
 
 /// What a line takes as bytes after a frame ([`pill_proto::client::FLAG_BINARY`]):
@@ -3239,7 +3308,9 @@ impl Binary {
 /// (`binary`: it said [`pill_proto::client::BINARY_BYTES_FEATURE`]): a read
 /// in [`BINARY_READS`] whose answer offers its bytes ([`crate::raw::offer`])
 /// is sent with them after its frame ([`encode_binary`]), never as base64.
-async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetRequest, binary: Binary) -> Bytes {
+/// `slow`: how the line's frames are written, on a slow link; what goes
+/// plain (bytes already packed) goes plain there too.
+async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetRequest, binary: Binary, slow: Option<Packing>) -> Bytes {
     let frame = match get.what {
         Wanted::ClosedItems { project, since } => match inner.needs.rows.closed_items(project, since).await {
             Ok(whole) => {
@@ -3275,7 +3346,7 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
             });
             match read {
                 // Packed off the copy's lock, and off the async threads when large.
-                Ok(json) => return pack_frame(json.into_bytes(), inner.config.packing).await.unwrap_or_else(|| encode(&FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "the answer could not be packed".into() }), inner.config.packing)),
+                Ok(json) => return pack_frame(json.into_bytes(), slow.unwrap_or(inner.config.packing)).await.unwrap_or_else(|| encode(&FeedFrame::Failed(Failed { req: get.req, thread: None, reason: "the answer could not be packed".into() }), inner.config.packing)),
                 Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
             }
         }
@@ -3337,7 +3408,7 @@ async fn read_rows_on(inner: &Inner, line: u64, member: &MemberId, get: GetReque
             Err(reason) => FeedFrame::Failed(Failed { req: get.req, thread: None, reason }),
         },
     };
-    encode(&frame, inner.config.packing)
+    answer_packed(inner, slow, &frame).await
 }
 
 /// A folder's page or a file's piece ([`Wanted::Folder`], [`Wanted::File`]),
@@ -3412,6 +3483,15 @@ fn copy_json(mirror: &Mirror, member: &MemberId, req: u64, what: &Wanted, after:
 /// the copy is locked ([`from_copy`]); a larger one goes plain.
 const DEFLATE_LOCKED_MOST: usize = 64 * 1024;
 
+/// On a slow link an answer read from the copy is always deflated, and
+/// harder: past this many bytes, off the copy's lock ([`from_copy`]).
+const DEFLATE_HARD_LOCKED_MOST: usize = 8 * 1024;
+
+/// How many answers read from the copy one slow line has packed off its
+/// lock at once: past it one goes as on any other line, so a client that
+/// asks for many holds no more than its queue's bound and these.
+const PACKED_APART_MOST: u32 = 8;
+
 /// The most threads by id answered on the line itself ([`from_copy`]): a
 /// thread opened, a deep link. A larger batch (a client filling its rows
 /// in) is read in its turn off the line, as any read.
@@ -3426,8 +3506,9 @@ const THREADS_IN_ORDER_MOST: usize = 8;
 /// its turn off the line. The cursor is read before the lock; an answer
 /// over [`DEFLATE_LOCKED_MOST`] goes plain, never deflated under the lock;
 /// and a client whose queue is full is told so rather than queued past
-/// its bound.
-fn from_copy(inner: &Inner, conn: &Conn, get: &GetRequest) -> bool {
+/// its bound. On a slow link a large answer is worth deflating: it is packed
+/// off the lock, and the batches after it wait for it ([`Conn::hold_rows`]).
+fn from_copy(inner: &Inner, conn: &Arc<Conn>, get: &GetRequest, tasks: &mut JoinSet<()>) -> bool {
     let failed = |reason: String| encode(&FeedFrame::Failed(Failed { req: get.req, thread: None, reason }), inner.config.packing);
     // A client with a working set asks for threads by id 200 at a time at
     // most; one without is answered as it always was, whatever it asks.
@@ -3453,14 +3534,44 @@ fn from_copy(inner: &Inner, conn: &Conn, get: &GetRequest) -> bool {
             return true;
         }
     };
+    let slow = conn.slow_packing();
+    let full = failed("this connection's queue is full: read what waits, then ask again".into());
+    // The batches gathered are from before it, and go first: packed before
+    // the copy is locked, but for any that came just then.
+    let turn = conn.flush_first();
     let mirror = locked(&inner.mirror);
-    let bytes = match copy_json(&mirror, &conn.member, get.req, &get.what, after.as_ref()) {
-        Ok(json) if json.len() > DEFLATE_LOCKED_MOST => pack(json.as_bytes(), PLAIN),
-        Ok(json) => pack(json.as_bytes(), inner.config.packing),
-        Err(reason) => failed(reason),
+    let read = copy_json(&mirror, &conn.member, get.req, &get.what, after.as_ref());
+    conn.flush_rest(&turn, DEFLATE_HARD_LOCKED_MOST, DEFLATE_LOCKED_MOST);
+    let bytes = match (read, slow) {
+        (Ok(json), Some(packing)) if json.len() <= DEFLATE_HARD_LOCKED_MOST => pack(json.as_bytes(), packing),
+        (Ok(json), slow) => {
+            if let Some((packing, held)) = slow.and_then(|packing| Some((packing, conn.hold_rows(PACKED_APART_MOST)?))) {
+                drop(mirror);
+                // `held` keeps the batches back from here on.
+                drop(turn);
+                let unpacked = failed("the answer could not be packed".into());
+                let conn = conn.clone();
+                tasks.spawn(async move {
+                    match pack_frame(json.into_bytes(), packing).await {
+                        Some(bytes) => {
+                            if !conn.try_push_kept(bytes) {
+                                conn.push_kept(full);
+                            }
+                        }
+                        None => {
+                            conn.push_kept(unpacked);
+                        }
+                    }
+                    drop(held);
+                });
+                return true;
+            }
+            pack(json.as_bytes(), if json.len() > DEFLATE_LOCKED_MOST { PLAIN } else { inner.config.packing })
+        }
+        (Err(reason), _) => failed(reason),
     };
     if !conn.try_push_kept(bytes) {
-        conn.push_kept(failed("this connection's queue is full: read what waits, then ask again".into()));
+        conn.push_kept(full);
     }
     drop(mirror);
     true
@@ -4702,7 +4813,7 @@ mod picture_tests {
         let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let read = |req, name: &str| GetRequest { req, what: Wanted::Read { name: name.into(), args: serde_json::json!({}) } };
 
-        let binary = read_rows_on(&feed.inner, 0, &member, read(21, "attachment.file"), Binary::ALL).await;
+        let binary = read_rows_on(&feed.inner, 0, &member, read(21, "attachment.file"), Binary::ALL, None).await;
         assert_eq!(binary[1], FLAG_BINARY, "the bytes after the frame, as they are");
         let parts = split_binary(&binary).unwrap();
         assert_eq!(parts.raw, Some(data.as_bytes()));
@@ -4715,14 +4826,14 @@ mod picture_tests {
             other => panic!("not a read: {other:?}"),
         }
         // A line that did not say `binary_bytes` is answered in base64, plain, as before.
-        let plain = read_rows_on(&feed.inner, 0, &member, read(22, "attachment.file"), Binary::default()).await;
+        let plain = read_rows_on(&feed.inner, 0, &member, read(22, "attachment.file"), Binary::default(), None).await;
         assert_eq!(plain[1], 0);
         match decode::<FeedFrame>(&plain, 64 << 20).unwrap() {
             FeedFrame::ReadGot(got) => assert_eq!(got.answer["bytes_b64"].as_str(), Some(data.as_str())),
             other => panic!("not a read: {other:?}"),
         }
         // Only a kept file's piece goes so: a wiki picture's read stays as it was, even on such a line.
-        let wiki = read_rows_on(&feed.inner, 0, &member, read(23, "wiki.asset_read"), Binary::ALL).await;
+        let wiki = read_rows_on(&feed.inner, 0, &member, read(23, "wiki.asset_read"), Binary::ALL, None).await;
         assert_eq!(wiki[1], 0);
         feed.stop();
     }
@@ -4743,7 +4854,7 @@ mod picture_tests {
         let member = MemberId::parse("mem_01ARZ3NDEKTSV4RRFFQ69G5FAV").unwrap();
         let file = |req, path: &str| GetRequest { req, what: Wanted::File { node: None, place: None, project: None, path: path.into(), offset: 0, length: Some(522_240), thread: None } };
 
-        let binary = read_rows_on(&feed.inner, 0, &member, file(31, "~/movie.raw"), Binary::ALL).await;
+        let binary = read_rows_on(&feed.inner, 0, &member, file(31, "~/movie.raw"), Binary::ALL, None).await;
         assert_eq!(binary[1], FLAG_BINARY, "the bytes after the frame, as they are");
         let parts = split_binary(&binary).unwrap();
         assert_eq!(parts.raw, Some(data.as_bytes()));
@@ -4757,35 +4868,35 @@ mod picture_tests {
         }
         // A line that said `binary_bytes` alone (an app from before `binary_files`, which refuses a binary `files`
         // frame) gets the piece in base64, plain, never FLAG_BINARY; an `attachment.file` read still goes binary there.
-        let older = read_rows_on(&feed.inner, 0, &member, file(36, "~/movie.raw"), Binary { bytes: true, files: false }).await;
+        let older = read_rows_on(&feed.inner, 0, &member, file(36, "~/movie.raw"), Binary { bytes: true, files: false }, None).await;
         assert_eq!(older[1], 0, "plain, never binary nor deflated");
         match decode::<FeedFrame>(&older, 64 << 20).unwrap() {
             FeedFrame::Files(got) => assert_eq!((got.req, got.piece.and_then(|p| p.base64)), (36, Some(data.clone()))),
             other => panic!("not a piece: {other:?}"),
         }
-        let kept = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 37, what: Wanted::Read { name: "attachment.file".into(), args: serde_json::json!({}) } }, Binary { bytes: true, files: false }).await;
+        let kept = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 37, what: Wanted::Read { name: "attachment.file".into(), args: serde_json::json!({}) } }, Binary { bytes: true, files: false }, None).await;
         assert_eq!(kept[1], FLAG_BINARY, "a kept file's read answer is binary as before");
         // A line that did not say `binary_bytes` gets the piece in base64, plain, as before.
-        let plain = read_rows_on(&feed.inner, 0, &member, file(32, "~/movie.raw"), Binary::default()).await;
+        let plain = read_rows_on(&feed.inner, 0, &member, file(32, "~/movie.raw"), Binary::default(), None).await;
         assert_eq!(plain[1], 0, "plain, never binary nor deflated");
         match decode::<FeedFrame>(&plain, 64 << 20).unwrap() {
             FeedFrame::Files(got) => assert_eq!((got.req, got.piece.and_then(|p| p.base64)), (32, Some(data.clone()))),
             other => panic!("not a piece: {other:?}"),
         }
         // A piece that failed, a text piece and a folder's page stay as they were on such a line.
-        let gone = read_rows_on(&feed.inner, 0, &member, file(33, "~/movie.gone"), Binary::ALL).await;
+        let gone = read_rows_on(&feed.inner, 0, &member, file(33, "~/movie.gone"), Binary::ALL, None).await;
         assert_ne!(gone[1], FLAG_BINARY);
         match decode::<FeedFrame>(&gone, 64 << 20).unwrap() {
             FeedFrame::Files(got) => assert_eq!(got.piece.and_then(|p| p.error).as_deref(), Some("no such file")),
             other => panic!("not a piece: {other:?}"),
         }
-        let text = read_rows_on(&feed.inner, 0, &member, file(34, "~/notes.txt"), Binary::ALL).await;
+        let text = read_rows_on(&feed.inner, 0, &member, file(34, "~/notes.txt"), Binary::ALL, None).await;
         assert_ne!(text[1], FLAG_BINARY);
         match decode::<FeedFrame>(&text, 64 << 20).unwrap() {
             FeedFrame::Files(got) => assert_eq!(got.piece.and_then(|p| p.text), Some(data.clone())),
             other => panic!("not a piece: {other:?}"),
         }
-        let folder = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 35, what: Wanted::Folder { node: None, place: None, project: None, path: "~".into(), after: None, limit: None } }, Binary::ALL).await;
+        let folder = read_rows_on(&feed.inner, 0, &member, GetRequest { req: 35, what: Wanted::Folder { node: None, place: None, project: None, path: "~".into(), after: None, limit: None } }, Binary::ALL, None).await;
         assert_ne!(folder[1], FLAG_BINARY);
         feed.stop();
     }

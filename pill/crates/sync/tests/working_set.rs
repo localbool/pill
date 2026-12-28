@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use common::*;
 use synth::*;
-use pill_proto::client::{ClientFrame, FeedFrame, GetRequest, Have, Hello, PageGot, Part, ThreadPageBucket, Wanted, ITEMS_PAGE_NO_OUTCOME_FEATURE, OTHER_ITEM_COUNTS_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE};
+use pill_proto::client::{ClientFrame, FeedFrame, GetRequest, Have, Hello, Pace, PageGot, Part, ThreadPageBucket, Wanted, ITEMS_PAGE_NO_OUTCOME_FEATURE, OTHER_ITEM_COUNTS_FEATURE, SLOW_LINK_TUNING_FEATURE, THREADS_PAGE_FILTERS_FEATURE, THREADS_PAGE_SCOPES_FEATURE, WORKING_SET_FEATURE, WORKING_SET_JOBS_FEATURE};
 use pill_proto::client::ThreadPageSearchKind as ThreadSearchKind;
 use pill_proto::*;
 use pill_sync::Config;
@@ -1573,6 +1573,58 @@ async fn a_catch_up_says_how_many_items_are_in_no_outcome_once_and_first() {
     }
     plain.reach(synth.rev()).await;
     assert!(plain.other_said.is_empty() && plain.broken.is_empty(), "{:?} {:?}", plain.other_said, plain.broken);
+    hub.stop();
+}
+
+/// On a slow line batches go gathered, as one frame: the counts any of them
+/// changed go with it, each as the last left it, and what the client makes
+/// of them is what any other line's does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_line_is_told_the_counts_of_the_batches_gathered() {
+    let (synth, member, a, b, t) = with_items();
+    let hub = SynthHub::start(synth.clone(), &member, Config { slow_batch: Duration::from_millis(300), ..quick() }, None).await;
+    hub.level().await;
+    let hello = || {
+        let mut hello = counting(ws_hello(Have::default(), None));
+        hello.features.push(SLOW_LINK_TUNING_FEATURE.into());
+        hello
+    };
+    let mut slow = Client::dial(hub.addr, hello()).await;
+    let mut plain = Client::dial(hub.addr, hello()).await;
+    for client in [&mut slow, &mut plain] {
+        client.catch_up().await;
+        client.settle().await;
+    }
+    slow.send(ClientFrame::Pace(Pace { low_bandwidth: true })).await;
+    slow.settle().await;
+    slow.other_said.clear();
+    plain.other_said.clear();
+
+    // Three filed in `b` one by one, over and over; the last round's stay.
+    for round in 0..10 {
+        for n in 20..23 {
+            synth.put(item_in(&t, n, &b, false));
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        if round < 9 {
+            for n in 20..23 {
+                synth.gone(item_ref(n));
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+    }
+    // One put off for later goes, so `a`'s changes once among `b`'s.
+    synth.gone(item_ref(2));
+    let rev = synth.rev();
+    for client in [&mut slow, &mut plain] {
+        client.reach(rev).await;
+        assert!(client.broken.is_empty(), "{:?}", client.broken);
+        assert_eq!(client.behind, 0, "told by batches, not by a catch-up");
+        assert_eq!(client.other_items, Some(counts(&[(&a, 1), (&b, 3)])));
+        assert!(client.other_said.iter().all(|(on, _)| *on == OtherOn::Batch), "{:?}", client.other_said);
+    }
+    let said = (slow.other_said.len(), plain.other_said.len());
+    assert!(said.0 > 0 && said.0 * 2 < said.1, "gathered: {said:?}");
     hub.stop();
 }
 

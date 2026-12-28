@@ -303,7 +303,7 @@ pub struct Config {
     /// to the hub on `/e2e`, may say nothing before it is closed
     /// (`PILL_HUB_RELAY_UNAUTH_MS`): the WebSocket upgrade (on `/e2e`), the
     /// end-to-end handshake and the first `pair` or `hello`, together, by
-    /// one deadline from when its slot is taken. Left out: 15 seconds.
+    /// one deadline from when its slot is taken. Left out: 30 seconds.
     pub relay_unauth_ms: Option<u64>,
     /// How many screens may be proving themselves through the relay at
     /// once (`PILL_HUB_RELAY_UNAUTH_LIMIT`); more are turned away at once.

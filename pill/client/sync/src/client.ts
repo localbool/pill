@@ -18,7 +18,7 @@ import { rowId, ulid } from "./ids.js";
 import { decode, encode } from "./wire.js";
 import { specKey } from "./lists.js";
 import type { ListSpec } from "./lists.js";
-import type { Answer, FilesAsk, ItemsPageQuery, NoticesPageQuery, PageAuthAsk, PageAuthChange, PageResult, ViewContractChange, ThreadsPageQuery, Picks, SidebarPageStoreChange, Status, ToPage, ToWorker, UsageAsk, Value, Want, Window } from "./protocol.js";
+import type { Answer, FilesAsk, ItemsPageQuery, LowBandwidth, NoticesPageQuery, PageAuthAsk, PageAuthChange, PageResult, ViewContractChange, ThreadsPageQuery, Picks, SidebarPageStoreChange, Status, ToPage, ToWorker, UsageAsk, Value, Want, Window } from "./protocol.js";
 import { foldPicks, isPicksDelta } from "./protocol.js";
 import type { RouteSnapshot } from "./multiline.js";
 import type { PlainWay } from "./plainWay.js";
@@ -87,6 +87,8 @@ export interface StartOptions {
    * tell: in the Android app, whose page is `https://localhost`, it is false.
    */
   pageSecure?: boolean;
+  /** Whether the line is taken as on a slow link from the start (`setLowBandwidth`): `auto`, as measured, by default. The app keeps the choice. */
+  lowBandwidth?: LowBandwidth;
   /** The Android app's bridge to a hub over plain `http` and `ws` (`plainWay.ts`), for the worker's own requests. */
   plainWay?: PlainWay;
   /**
@@ -398,7 +400,7 @@ export class Pill {
   /** What each board is watched with, moved on by each frame and gap delivered: put on screen again, it resumes from there. */
   private boardScope = new Map<string, BoardAt>();
   /** The state of the line and the copy. */
-  status: Status = { line: "offline", ready: false, whole: false, caughtUp: false, first: false, writer: false, rev: 0, member: null, waiting: 0, updateAvailable: null, updating: null };
+  status: Status = { line: "offline", rttMs: null, slowLink: false, lowBandwidth: "auto", ready: false, whole: false, caughtUp: false, first: false, writer: false, rev: 0, member: null, waiting: 0, updateAvailable: null, updating: null };
   /** Values the page was sent, and messages that carried them; messages the page posted, and subscriptions in them. */
   readonly counts = { values: 0, messages: 0, woken: 0, busy: 0, posted: 0, subs: 0 };
   /** Subscriptions made and let go since the last post: they go together, in one message. */
@@ -462,6 +464,7 @@ export class Pill {
       ...(opts.e2eKey ? { e2eKey: opts.e2eKey } : {}),
       ...(opts.workingSet ? { workingSet: true } : {}),
       ...(typeof opts.pageSecure === "boolean" ? { pageSecure: opts.pageSecure } : {}),
+      ...(opts.lowBandwidth ? { lowBandwidth: opts.lowBandwidth } : {}),
       ...(opts.plainWay ? { plainWay: opts.plainWay } : {}),
     });
     pill.watchPage();
@@ -2024,6 +2027,14 @@ export class Pill {
   /** Use only this way, by its id (`null`: every way again, best first). */
   selectRoute(id: string | null): void {
     this.post({ op: "select_route", id });
+  }
+
+  /**
+   * Whether the line is taken as on a slow link (`status.slowLink`): as measured (`auto`), or always or never. Kept for
+   * the session: the app keeps the choice, and gives it back at the next start (`StartOptions.lowBandwidth`).
+   */
+  setLowBandwidth(mode: LowBandwidth): void {
+    this.post({ op: "low_bandwidth", mode });
   }
 
   /** Trusts the key the paired hub says now (`status.hubKeyChanged`): it is pinned in place of the old, and the line dials again. */

@@ -781,7 +781,7 @@ export class MessageOpener {
 // ---------------------------------------------------------------- tunnel
 
 export interface TunnelOptions {
-  /** How long the relay and the hub get to answer the hello (default 15 s). */
+  /** How long the relay and the hub get to answer the hello, each (default 30 s: a satellite link takes seconds for a round trip). */
   handshakeTimeoutMs?: number;
   /** The largest message taken from the hub (default 16 MiB). */
   maxMessage?: number;
@@ -925,7 +925,7 @@ export class PillLinkTunnel {
 
   private static async connectOnce(url: string, hubKey: string, options: TunnelOptions, v2: boolean): Promise<PillLinkTunnel> {
     const WS = options.WebSocket ?? globalThis.WebSocket;
-    const timeoutMs = options.handshakeTimeoutMs ?? 15_000;
+    const timeoutMs = options.handshakeTimeoutMs ?? 30_000;
     const initiator = await Initiator.create(hubKey, undefined, v2 ? { maxFragment: MAX_FRAGMENT_V2 } : {});
     try {
       return await PillLinkTunnel.handshake(url, initiator, options, v2, WS, timeoutMs);

@@ -206,7 +206,7 @@ test("back from under Notification Center, the engine asks the line and leaves i
   const c = await caughtUpClient();
   try {
     const seen: boolean[] = [];
-    (c.engine as unknown as { multi: unknown }).multi = { setVisible: (v: boolean) => seen.push(v), lineState() {}, snapshot: () => ({}), stop() {} };
+    (c.engine as unknown as { multi: unknown }).multi = { setVisible: (v: boolean) => seen.push(v), lineState() {}, setSlow() {}, sawRtt() {}, snapshot: () => ({}), stop() {} };
     // Heard from long enough ago to be asked.
     (c.engine.line as unknown as { heard: number }).heard = Date.now() - 60_000;
     c.pill.resumed({ fromBackground: false });

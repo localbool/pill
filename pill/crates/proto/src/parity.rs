@@ -245,6 +245,7 @@ pub const PHYSICAL_OR_SECURITY_ONLY: &[KernelEntry] = &[
     entry(Surface::ClientFrame, "register_push", ClientTransport, "this device's push token and key, kept sealed: an agent notifies with `notify_user`", &["notify_user"]),
     entry(Surface::ClientFrame, "unregister_push", ClientTransport, "this device takes no more pushes", &[]),
     entry(Surface::ClientFrame, "secret_intake", RawSecret, "a one-use intake link's own form, the secret typed in: no device's line, no agent's", &["secret_intake_link"]),
+    entry(Surface::ClientFrame, "pace", ClientTransport, "whether the screen's line is on a slow link now: how the feed gathers and packs what it sends that screen, never what it may send", &[]),
     entry(Surface::ClientFrame, "unknown", ClientTransport, "a frame from a newer client this hub does not know: ignored, no capability at all", &[]),
     // ------------------------------------------------------ kinds of row
     entry(Surface::RowKind, "integration_session", CoveredAlias, "a metered session as the member's chip and strip show it: a thread asks the integration itself how its own stands", &["integration_exec"]),
@@ -409,6 +410,7 @@ impl ClientFrame {
             ClientFrame::RegisterPush(_) => "register_push",
             ClientFrame::UnregisterPush => "unregister_push",
             ClientFrame::SecretIntake(_) => "secret_intake",
+            ClientFrame::Pace(_) => "pace",
             ClientFrame::Unknown => "unknown",
         }
     }
@@ -433,6 +435,7 @@ pub const CLIENT_FRAME_REACH: &[(&str, Reach)] = &[
     ("register_push", Reach::Kernel),
     ("unregister_push", Reach::Kernel),
     ("secret_intake", Reach::Kernel),
+    ("pace", Reach::Kernel),
     ("unknown", Reach::Kernel),
 ];
 
@@ -658,11 +661,11 @@ mod tests {
     /// of §2's classes, and a covered alias names the tools that cover it.
     #[test]
     fn the_kernel_is_counted_and_every_entry_says_why() {
-        // 125 exactly: 44 record commands (`HUMAN_ONLY_COMMANDS`), 16
-        // unrecorded commands, 33 app reads, 18 `Wanted` frames, 12 client
+        // 126 exactly: 44 record commands (`HUMAN_ONLY_COMMANDS`), 16
+        // unrecorded commands, 33 app reads, 18 `Wanted` frames, 13 client
         // frames that are a screen's own transport and 2 kinds of row. An
         // entry added or dropped changes this, reviewed against §2.
-        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 125, "an entry added to the kernel is reviewed against §2");
+        assert_eq!(PHYSICAL_OR_SECURITY_ONLY.len(), 126, "an entry added to the kernel is reviewed against §2");
         let mut seen = HashSet::new();
         for entry in PHYSICAL_OR_SECURITY_ONLY {
             assert!(seen.insert((entry.surface, entry.name)), "{:?} `{}` twice", entry.surface, entry.name);
