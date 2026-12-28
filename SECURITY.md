@@ -1303,8 +1303,9 @@ these from a caller that shows the local key alone, and takes them only from a s
 - adding or changing an MCP server, or who gets it (`mcp_server.add`, `mcp_server.update`,
   `mcp_server.set_access`, `node.set_mcp_servers`), and trying one on another machine (`mcp_server.test`). A
   secret pasted with a refused change is never kept;
-- opening a card's public link: `card.set_public_links` turned on, and sharing a card or approving a share in
-  the app (`cards.share`, `cards.approve`). Turning public links off is not held;
+- opening a card's public link: `card.set_public_links` turned on, a contact let share public cards again
+  (`contact.update`, or `assistant.audit.undo` of a change that turned it off), and sharing a card or approving a
+  share in the app (`cards.share`, `cards.approve`). Turning public links off is not held;
 - leaving words where you would take them for your own: a `/` snippet (`snippet.save`) or a draft in one of
   your composers (`composer_draft.put`);
 - making or changing a routine whose watcher, gate or script could run on another machine

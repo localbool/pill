@@ -3886,9 +3886,20 @@ async fn a_contacts_public_cards_are_its_own_permission_never_the_blankets() {
     let inside = call(&s, &trusted, "card_create", json!({ "title": "Height", "template": "stat", "data": { "value": 180 } })).await.unwrap();
     assert_eq!(inside["card"]["visibility"], "in_app_only");
     // Back on: public again.
-    apply(&s.hub, me, "contact.update", json!({ "contact": noor, "cards_public_links": true })).await;
+    apply(&s.hub, me.clone(), "contact.update", json!({ "contact": noor, "cards_public_links": true })).await;
     let again = call(&s, &trusted, "card_create", stat("Height")).await.unwrap();
     assert_eq!(again["card"]["visibility"], "public_link", "{again}");
+    // Each turn is in Noor's Changes, and its undo is what the next card goes by.
+    apply(&s.hub, me.clone(), "contact.update", json!({ "contact": noor, "cards_public_links": false })).await;
+    assert_eq!(call(&s, &trusted, "card_create", stat("Height")).await.unwrap_err(), pill_hub::cards::CONTACT_PUBLIC_REFUSED);
+    let about = noor.to_string();
+    let changes = s.hub.record.read(move |store| Ok(store.all::<AuditEntry>()?.into_iter().filter(|e| e.command == "contact.update" && e.subject.id == about).collect::<Vec<_>>())).await.unwrap();
+    assert_eq!(changes.len(), 3, "{changes:?}");
+    let off = changes.into_iter().max_by_key(|e| e.created_rev).unwrap();
+    assert_eq!(off.summary, "Noor: sharing public pill.link cards turned off");
+    apply(&s.hub, me, "assistant.audit.undo", json!({ "entry": off.id })).await;
+    let undone = call(&s, &trusted, "card_create", stat("Height")).await.unwrap();
+    assert_eq!(undone["card"]["visibility"], "public_link", "{undone}");
 }
 
 /// #56268 Minor-1: an approval the member gave a password and then declined,

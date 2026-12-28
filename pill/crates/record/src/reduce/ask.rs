@@ -1286,7 +1286,7 @@ fn tell_assistant(ctx: &mut Ctx, ask: &Ask, from: Option<&ThreadId>, passed: Opt
         } else if installs {
             "It installs or stops software on a machine"
         } else if members_own {
-            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner, or deletes a View for good"
+            "It sets up a key or where it is sent, adds a custom sandbox plugin, changes a sandbox provider's max job size, changes what may notify the owner or who may share public pill.link cards, or deletes a View for good"
         } else {
             "It is the owner's own to approve"
         };
@@ -4099,9 +4099,9 @@ pub const SKILLS_MCP_MEMBERS_OWN: &str = "a change to the workspace's skills or 
 /// pill-router's, or dictation's key, provider or address, or a sandbox
 /// provider's kept key), a custom sandbox plugin added, the most one Linux
 /// heavy job may ask of a sandbox provider, what may
-/// interrupt him (his notifications, a device's pushes, a project's), or a
-/// View deleted for good.
-pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing a sandbox provider's max job size, changing what may notify the owner, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
+/// interrupt him (his notifications, a device's pushes, a project's), who
+/// may share public pill.link cards, or a View deleted for good.
+pub const KEY_SETUP_MEMBERS_OWN: &str = "setting up a key or where it is sent (an account, provider, pill-router, dictation or sandbox provider), adding a custom sandbox plugin, changing a sandbox provider's max job size, changing what may notify the owner or who may share public pill.link cards, or deleting a View for good is the member's own to approve: the owner answers this himself, in the app";
 
 /// `f` run as `member` (the owner's assistant thread answering for him),
 /// so what his answer does (a setting changed, a standing approval, a

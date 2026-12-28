@@ -267,7 +267,7 @@
 .aaud li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;align-items:center;padding:10px 0;border-top:1px solid var(--line)} /* taste-skill-ignore: Changes, an audit list (board --line, existing system) */
 .aaud li:first-child{border-top:0}
 .aaud .aw{text-wrap:balance}
-.aaud .am{display:flex;flex-wrap:wrap;gap:2px 8px;color:var(--text-2)}
+.aaud .am{grid-column:1;display:flex;flex-flow:row wrap;gap:2px 8px;color:var(--text-2)}
 .aaud :is(.btn,.aq){grid-row:1/span 2;grid-column:2}
 .aaud li.aundone .aw{color:var(--text-2);text-decoration:line-through}
 .alocked{display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:12px;background:var(--step)}

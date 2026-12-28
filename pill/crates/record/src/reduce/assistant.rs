@@ -327,6 +327,16 @@ pub(crate) fn undo_lets_sms_in(conn: &rusqlite::Connection, undo: &Undo) -> R<bo
     Ok(false)
 }
 
+/// Whether undoing a change to a contact, left as the change left it (`now`),
+/// would turn their public cards on or off. From a thread, `contact.update`
+/// asks the member for that, so an undo never does it unasked. A row that
+/// cannot be read, or a contact no longer there, is taken for one that would.
+fn undo_sets_public_cards(row: &UndoRow, now: Option<&Contact>) -> bool {
+    // `now` is only ever read for a contact: any other row sets no cards.
+    let (RowKind::Contact, Some(before)) = (row.row.kind, &row.before) else { return false };
+    serde_json::from_value::<Contact>(before.clone()).map_or(true, |was| now.is_none_or(|now| was.may_share_public_cards() != now.may_share_public_cards()))
+}
+
 /// Whether approving a request as asked releases this held message: each
 /// where it names none.
 fn released_by(a: &ContactApprove, message: &HeldMessage) -> bool {
@@ -1676,6 +1686,11 @@ pub(crate) fn audit_undo(ctx: &mut Ctx, a: &AuditUndo) -> R<Output> {
     for row in &undo.rows {
         contacts_was.push(if row.row.kind == RowKind::Contact { ctx.get::<Contact>(&row.row.id)? } else { None });
     }
+    // Read once each row is known to be as the change left it, so an older
+    // change is refused as one changed since, never as this.
+    if undo.rows.iter().zip(&contacts_was).any(|(row, now)| undo_sets_public_cards(row, now.as_ref())) {
+        owner_only(ctx, "undoing a change to who may share public cards")?;
+    }
     // A removed watch comes back as it was: subscriptions keep no one per
     // target (an upsert by id, or a retarget, already makes a second), so
     // none is checked here; handles are (`still_one_per_handle`).
@@ -1946,10 +1961,22 @@ fn settle_waiting(ctx: &mut Ctx, contact: &Contact, added: &[Address]) -> R<Sett
 /// The address book's `contact.add` and `contact.update`, once the contact
 /// is written: a request waiting from a handle it gave them is settled as
 /// when the Assistant adds one, in one audit entry with the contact as it
-/// was (`before`, none for one just made), so undo puts both back.
-pub(crate) fn address_book_added(ctx: &mut Ctx, contact: &Contact, before: Option<&Contact>, added: &[Address], command: &str) -> R<()> {
+/// was (`before`, none for one just made), so undo puts both back. Whether
+/// they may share public cards, turned on or off, is said in that entry too,
+/// or in one of its own.
+pub(crate) fn address_book_changed(ctx: &mut Ctx, contact: &Contact, before: Option<&Contact>, added: &[Address], command: &str) -> R<()> {
     let settled = settle_waiting(ctx, contact, added)?;
+    let on = contact.may_share_public_cards();
+    let cards = before
+        .filter(|was| was.may_share_public_cards() != on)
+        .map(|was| (was, format!("sharing public pill.link cards turned {}", if on { "on" } else { "off" })));
     if settled.changed.is_empty() {
+        // That switch alone is what its undo puts back: a name or a project
+        // sent with it, which the entry does not say, stays.
+        if let Some((was, said)) = cards {
+            let kept = Contact { cards_public_links: was.cards_public_links, ..contact.clone() };
+            audit(ctx, format!("{}: {said}", contact.name), about_contact(contact), command, vec![snap(&kept)])?;
+        }
         return Ok(());
     }
     let mut changed = vec![match before {
@@ -1958,7 +1985,7 @@ pub(crate) fn address_book_added(ctx: &mut Ctx, contact: &Contact, before: Optio
     }];
     // Said as what one undo puts back: the contact added, or changed as a
     // whole, with what it settled.
-    let words = settled.words().join(", ");
+    let words = settled.words().into_iter().chain(cards.map(|(_, said)| said)).collect::<Vec<_>>().join(", ");
     let summary = match before {
         Some(_) => format!("Changed {}: {words}", contact.name),
         None => format!("Added {}, {words}", contact.name),
