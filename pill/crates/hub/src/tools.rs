@@ -12043,7 +12043,7 @@ pub(crate) mod tests {
             .find(|(tool, _)| tool.name == "ask_raise")
             .expect("ask_raise is offered");
         let sent = tool.input.to_string();
-        for wanted in ["Needs: choice(options)", "approve(action,does,where,undo)", "text|file|model(question)", "sign_off(what,proofs)", "connect(connection|account)", "computer_use(what)", "reply_formats, ask_parts", "else `yes`/`no`", "text: words", "option `id` (set one)"] {
+        for wanted in ["Needs: choice(options)", "approve(action,does,where,undo)", "text|file|model(question)", "sign_off(what,proofs)", "connect(connection|account)", "computer_use(what)", "spend(vendor,item,amount,currency,how_often,card?)", "reply_formats, ask_parts", "else `yes`/`no`", "text: words", "option `id` (set one)"] {
             assert!(sent.contains(wanted), "ask_raise as sent lacks {wanted:?}: {sent}");
         }
         for never in ["\"oneOf\"", "\"$ref\"", "\"$defs\"", "\"additionalProperties\""] {
@@ -12051,6 +12051,8 @@ pub(crate) mod tests {
         }
         let kinds: Vec<&str> = pill_proto::ask::PartKind::ALL.iter().map(|kind| kind.as_str()).collect();
         assert_eq!(tool.input["properties"]["parts"]["items"]["properties"]["kind"]["enum"], json!(kinds));
+        // `secret_card_fill` fills only a card its approved spend names.
+        assert_eq!(tool.input["properties"]["parts"]["items"]["properties"]["card"], json!({ "type": "string", "description": "Vault card name; `secret_card_fill` needs it." }));
         // The same on the tiered surface, and compacting again changes nothing.
         assert_eq!(without_refs(&tool.input), tool.input);
         assert_eq!(compact_schema(tool.input.clone()), tool.input);
