@@ -274,6 +274,10 @@ pub struct WayIn {
     /// DocuSign envelopes sent under a pre-flight approval (NI-W6), set once
     /// at start: what `deliverables.signature_status` reads.
     pub(crate) envelopes: OnceLock<Arc<crate::integrations::docusign_envelopes::DocusignEnvelopes>>,
+    /// Connected built-ins kept at their pinned versions: the leader's
+    /// follow owns it (held weakly here, as the node welcome holds it), read
+    /// for `integration.catalog`'s `pinned_installs`.
+    pub(crate) integration_reconciler: OnceLock<std::sync::Weak<crate::integrations::reconcile::IntegrationReconciler>>,
 }
 
 /// What a finished sign-in the hub holds hands on: the account, what to
@@ -572,6 +576,14 @@ impl WayIn {
     /// thread's own files (`channel_send` attachments by path).
     pub fn files(&self) -> Option<&Arc<crate::files::Files>> {
         self.files.get()
+    }
+
+    /// Where each connected built-in's pinned install stands on its
+    /// machines ([`crate::integrations::reconcile::IntegrationReconciler::status`]):
+    /// none where the reconciler is off (`PILL_HUB_INTEGRATION_RECONCILE`),
+    /// on a hub that is not the leader, or once a demotion ended it.
+    pub fn pinned_installs(&self) -> Option<Vec<crate::integrations::reconcile::PinStatus>> {
+        self.integration_reconciler.get().and_then(std::sync::Weak::upgrade).map(|reconciler| reconciler.status())
     }
 
     /// The member's own sign-ins for a View (`pill.auth`, through

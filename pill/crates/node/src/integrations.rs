@@ -442,16 +442,8 @@ pub fn take(node: &Arc<Node>, order: IntegrationOrder) {
             IntegrationOp::PurgeThreadSessions { threads } => crate::retention::purge_thread_sessions(&node, threads).await,
             op => Runner::of(&node).answer(op).await,
         };
-        if let (Some(program), IntegrationResult::Installed { installed: true, .. }) = (&installed_program, &result) {
-            let refreshed = node.shared.mcp.host.refresh_integration_program(program);
-            if refreshed.servers > 0 {
-                tracing::info!(program = %program, servers = refreshed.servers, sessions = refreshed.ended_sessions, "the MCP servers an install backs were started again from it");
-            }
-            // WhatsApp's background syncs it runs, started again from it.
-            let restarted = wacli::refresh_program(&node.shared.config.data, program);
-            if restarted > 0 {
-                tracing::info!(program = %program, syncs = restarted, "the background syncs an install backs were started again from it");
-            }
+        if let Some(program) = &installed_program {
+            refresh_after_install(&node.shared.mcp.host, &node.shared.config.data, program, &result);
         }
         // What ran and how it ended; never what it printed, nor a link. A
         // live sign-in's polls, every few seconds, and a large output's or
@@ -463,6 +455,29 @@ pub fn take(node: &Arc<Node>, order: IntegrationOrder) {
         }
         node.link.send(NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id, result }));
     });
+}
+
+/// After an install of `program` answered: once installed (a pin bumped
+/// turns `<data>/integrations/bin/<program>` to the new version), the MCP
+/// servers it backs here are started again from what is linked now (their
+/// stale sessions ended: the next call opens one on the new program), and
+/// WhatsApp's background syncs it runs too. An install that failed or was
+/// refused touches nothing: what runs keeps running on what was linked.
+/// The servers and sessions refreshed, and the syncs started again.
+pub(crate) fn refresh_after_install(host: &crate::mcp_host::McpHost, data: &Path, program: &str, result: &IntegrationResult) -> (crate::mcp_host::RefreshReport, usize) {
+    if !matches!(result, IntegrationResult::Installed { installed: true, .. }) {
+        return (crate::mcp_host::RefreshReport::default(), 0);
+    }
+    let refreshed = host.refresh_integration_program(program);
+    if refreshed.servers > 0 {
+        tracing::info!(program = %program, servers = refreshed.servers, sessions = refreshed.ended_sessions, "the MCP servers an install backs were started again from it");
+    }
+    // WhatsApp's background syncs it runs, started again from it.
+    let restarted = wacli::refresh_program(data, program);
+    if restarted > 0 {
+        tracing::info!(program = %program, syncs = restarted, "the background syncs an install backs were started again from it");
+    }
+    (refreshed, restarted)
 }
 
 fn kind_of(result: &IntegrationResult) -> &'static str {

@@ -77,6 +77,56 @@ interface CatalogAnswer {
   listsPlugins: boolean;
   /** By machine id, as `integration.catalog` answers it (Track 1, waves/active #13134). */
   capabilities: Record<string, NodeCapabilities>;
+  /**
+   * Each connected built-in's pinned install on its machines (`pinned_installs`): undefined where the hub says nothing
+   * of it (its reconciler off, or a hub from before), never read as "none installed".
+   */
+  pinnedInstalls?: PinnedInstall[];
+}
+
+/** Where a connected built-in's pinned install stands on one machine, as the hub's reconciler says. */
+export type PinState = "current" | "installing" | "retrying" | "held" | "away" | "pending";
+const PIN_STATES: readonly PinState[] = ["current", "installing", "retrying", "held", "away", "pending"];
+
+/**
+ * One row of `integration.catalog`'s `pinned_installs` (itm_01MA86QCQHGGAMRJPJGMTV9AY8): a machine, the plugin folder
+ * and the built-ins that share it, the version this hub pins, what the machine said it installed, and where it stands.
+ * `held` is one Pill stopped trying (its machine answered it failed again and again): Settings' own install is the way on.
+ */
+export interface PinnedInstall {
+  node: string;
+  integrationIds: string[];
+  pluginId: string;
+  pinnedVersion: string;
+  installedVersion?: string;
+  state: PinState;
+  failures: number;
+  retryInSecs?: number;
+}
+
+/** Reads `pinned_installs`: undefined where the answer carries none; rows without a machine, folder or pin are dropped. */
+export function readPinnedInstalls(raw: unknown): PinnedInstall[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const rows: PinnedInstall[] = [];
+  for (const item of raw) {
+    const r = obj(item);
+    const node = str(r.node);
+    const pluginId = str(r.plugin_id);
+    const pinnedVersion = str(r.pinned_version);
+    if (!node || !pluginId || !pinnedVersion) continue;
+    const state = PIN_STATES.find((s) => s === r.state) ?? "pending";
+    rows.push({
+      node,
+      integrationIds: arr(r.integration_ids).map(str).filter(Boolean),
+      pluginId,
+      pinnedVersion,
+      ...(str(r.installed_version) ? { installedVersion: str(r.installed_version) } : {}),
+      state,
+      failures: typeof r.failures === "number" && r.failures >= 0 ? r.failures : 0,
+      ...(typeof r.retry_in_secs === "number" && r.retry_in_secs >= 0 ? { retryInSecs: r.retry_in_secs } : {}),
+    });
+  }
+  return rows;
 }
 
 /**
@@ -254,7 +304,8 @@ export function readCatalogAnswer(raw: unknown): CatalogAnswer {
     const c = obj(caps);
     capabilities[node] = { sandboxes_integrations: c.sandboxes_integrations === true, sandboxes_offline_integrations: (c.sandboxes_offline_integrations ?? c.sandboxes_integrations) === true, profiles_v2: c.profiles_v2 === true, custom_plugins: c.custom_plugins === true, telegram_default_app: c.telegram_default_app === true, telegram_auth: c.telegram_auth !== false, local_signin_adopt: c.local_signin_adopt === true, os: str(c.os), online: c.online === true };
   }
-  return { manifests, plugins, capabilities, listsPlugins: Array.isArray(o.plugins) };
+  const pinnedInstalls = readPinnedInstalls(o.pinned_installs);
+  return { manifests, plugins, capabilities, listsPlugins: Array.isArray(o.plugins), ...(pinnedInstalls ? { pinnedInstalls } : {}) };
 }
 
 /** What a plugin runs, as the hub says it (`PluginExecution`), or undefined where it says nothing of it. */
@@ -562,7 +613,12 @@ const catalogState = shared(() => {
         }
         if (newerCaps) shownCaps = mine;
         const base = newerFull || !prev ? got : prev;
-        setAnswer({ ...base, capabilities: newerCaps ? got.capabilities : (prev?.capabilities ?? got.capabilities) });
+        // Each machine's word and its pinned installs move together: both are said again on a machine's read.
+        const next: CatalogAnswer = { ...base, capabilities: newerCaps ? got.capabilities : (prev?.capabilities ?? got.capabilities) };
+        const pins = newerCaps ? got.pinnedInstalls : (prev?.pinnedInstalls ?? got.pinnedInstalls);
+        if (pins) next.pinnedInstalls = pins;
+        else delete next.pinnedInstalls;
+        setAnswer(next);
         if (newerFull) setWhole(true);
       } catch {
         // An answer that cannot be read is no answer: never kept, as a read that failed.
@@ -707,6 +763,15 @@ export function sandboxesIntegrations(node: string | undefined, offline = false)
   if (!node) return false;
   const caps = catalogState().answer()?.capabilities[node];
   return caps?.sandboxes_integrations === true || (offline && caps?.sandboxes_offline_integrations === true);
+}
+
+/**
+ * A connected built-in's pinned installs, one per machine that keeps it, as the hub's reconciler says (installed against
+ * pinned): undefined where the hub says nothing of them.
+ */
+export function pinnedInstallsOf(integrationId: string): PinnedInstall[] | undefined {
+  const rows = catalogState().answer()?.pinnedInstalls;
+  return rows?.filter((row) => row.integrationIds.includes(integrationId));
 }
 
 /** What the catalog says a machine can do, where it has said. */

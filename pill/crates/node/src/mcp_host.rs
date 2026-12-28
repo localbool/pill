@@ -5742,6 +5742,70 @@ done
         listed["result"]["tools"].as_array().into_iter().flatten().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect()
     }
 
+    /// `itm_01MA86QCQHGGAMRJPJGMTV9AY8`: what an install order's answer does
+    /// to a live stdio MCP session on the node (`integrations::take`). A
+    /// built-in connected at v1, its pin bumped to v2: an install that
+    /// failed or was refused (its link still at v1) ends nothing, and v1
+    /// keeps answering; installed (the link turned to v2), its stale v1
+    /// sessions end and the next session runs v2 at once; the same answer
+    /// again (v2 reconciled on a new connection) ends nothing more.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_install_answered_for_a_bumped_pin_recycles_its_stale_sessions_only_once_installed() {
+        use pill_proto::integrations_exec::IntegrationResult;
+        let data = integration_data_with("ex-mcp", "synthetic-key-0123", "#!/bin/sh\nexit 1\n");
+        let bin = data.join(crate::integrations::DIR).join(crate::integrations::BIN);
+        std::fs::remove_file(bin.join("ex-mcp")).unwrap();
+        let v1 = install_version(&data, "ex-mcp", "v1");
+        let v2 = install_version(&data, "ex-mcp", "v2");
+        relink(&data, "ex-mcp", &v1);
+        let spec = integration_spec("ex-mcp", false);
+        let server = spec.id.clone();
+        let host = McpHost::new();
+        host.set_data(data.clone());
+        host.set_catalog(McpHostCatalog { id: "c".into(), servers: vec![spec] });
+        let first: Key = (thread(), server.clone(), "s-1".into());
+        let opened = host.call(first.clone(), Some("c-1"), initialize(), quiet()).await.unwrap().unwrap();
+        assert_eq!(opened["result"]["serverInfo"]["version"], "v1");
+        // Listed and called, so its discovery's session and its own are both
+        // up before any is counted.
+        let listed = host.call(first.clone(), Some("c-2"), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), quiet()).await.unwrap().unwrap();
+        assert_eq!(tool_names(&listed), ["v1_tool"]);
+        let called = host.call(first.clone(), Some("c-3"), json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "v1_tool" } }), quiet()).await.unwrap().unwrap();
+        assert!(called.to_string().contains("from v1"), "{called}");
+        assert_eq!(host.live_sessions(), 2, "its discovery session and the harness's, live");
+
+        // Failed, refused, or not an install's answer at all: nothing ends.
+        let failed = IntegrationResult::Installed { installed: false, version: None, reason: Some("the download was not the bytes pinned".into()) };
+        let refused = IntegrationResult::Refused { reason: "unpinned version".into() };
+        for answer in [&failed, &refused] {
+            assert_eq!(crate::integrations::refresh_after_install(&host, &data, "ex-mcp", answer), (RefreshReport::default(), 0), "{answer:?}");
+        }
+        assert_eq!(host.live_sessions(), 2, "no session ended");
+        let still = host.call(first.clone(), Some("c-4"), json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "v1_tool" } }), quiet()).await.unwrap().unwrap();
+        assert!(still.to_string().contains("from v1"), "v1 keeps answering: {still}");
+
+        // Installed: the link is at v2, and v1's sessions end.
+        relink(&data, "ex-mcp", &v2);
+        let installed = IntegrationResult::Installed { installed: true, version: Some("v2".into()), reason: None };
+        let (refreshed, syncs) = crate::integrations::refresh_after_install(&host, &data, "ex-mcp", &installed);
+        assert_eq!(refreshed, RefreshReport { servers: 1, ended_sessions: 2 }, "v1's harness session and its discovery's ended");
+        assert_eq!(syncs, 0, "no WhatsApp sync runs it");
+        assert_eq!(host.live_sessions(), 0);
+        assert_eq!(host.call(first.clone(), None, json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/list" }), quiet()).await, Err(MCP_SESSION_GONE.to_owned()), "v1's session is gone");
+        let second: Key = (thread(), server.clone(), "s-2".into());
+        let opened = host.call(second.clone(), Some("c-5"), initialize(), quiet()).await.unwrap().unwrap();
+        assert_eq!(opened["result"]["serverInfo"]["version"], "v2", "the next session runs v2 at once");
+        let listed = host.call(second.clone(), Some("c-6"), json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }), quiet()).await.unwrap().unwrap();
+        assert_eq!(tool_names(&listed), ["v2_tool"]);
+
+        // v2 answered again (reconciled on a new connection): nothing ends.
+        let live = host.live_sessions();
+        assert_eq!(crate::integrations::refresh_after_install(&host, &data, "ex-mcp", &installed), (RefreshReport::default(), 0));
+        assert_eq!(host.live_sessions(), live);
+        let _ = std::fs::remove_dir_all(data.parent().unwrap());
+    }
+
     /// `itm_01MA9M1BW7XP1QHZ25VQW80648`: an Integration's server whose
     /// program an install upgraded in place. Refreshed with its program as
     /// it was, nothing is touched (its sessions and what it said kept);

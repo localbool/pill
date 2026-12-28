@@ -5533,6 +5533,65 @@ async fn a_connected_built_in_is_installed_at_its_pin_once_on_each_connection_of
     assert!(tokio::time::timeout(Duration::from_secs(1), old.until("an install", install_of)).await.is_err());
 }
 
+/// `itm_01MA86QCQHGGAMRJPJGMTV9AY8`, Review 1 P2-1: where each connected
+/// built-in's pinned install stands (`pinned_installs`: what is connected,
+/// and on which machines) is the member's to read, in the whole catalog and
+/// beside `node_capabilities` alone, and never a thread's: not one in an open
+/// project, nor one sealed in a compartment, which
+/// `record.rows` tells of no integration connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_connected_built_ins_pinned_install_is_a_members_to_read_and_never_a_threads() {
+    let features = [INTEGRATION_EXEC_FEATURE, INTEGRATION_PROFILES_V2_FEATURE];
+    let reconciling = |hub: &mut HubProcess, _: &Path, _: &str| {
+        hub.stop();
+        hub.set_env("PILL_HUB_INTEGRATION_RECONCILE", "on");
+        hub.start_again();
+    };
+    let mut w = World::open_full("integrations-pinned-installs", &features, Runs::Laptop, reconciling, Some(false)).await;
+    let studio = w.studio_id.clone();
+    w.client.done("integration.connect", json!({ "integration_id": "github", "default_node": studio }));
+    let order = tokio::time::timeout(QUICK, w.studio.until("the studio's install", install_of)).await.expect("the studio is sent an install");
+    let IntegrationOp::Install { install } = &order.op else { unreachable!() };
+    let pinned = install.version.clone().expect("a pinned version");
+    w.studio.send(&NodeFrame::IntegrationAnswer(IntegrationAnswer { id: order.id.clone(), result: IntegrationResult::Installed { installed: true, version: Some("2.0.0 (as the studio says)".into()), reason: None } })).await;
+
+    // The member: installed against pinned, in both answers.
+    let only = json!({ "name": "integration.catalog", "args": { "only": "node_capabilities" } });
+    let client = &mut w.client;
+    let rows = wait("the studio's install to be said", QUICK, || {
+        let rows = client.get("read", only.clone())["pinned_installs"].clone();
+        (rows[0]["state"] == "current").then_some(rows)
+    });
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    let row = &rows[0];
+    assert_eq!((&row["node"], &row["integration_ids"], &row["pinned_version"], &row["installed_version"]), (&json!(studio), &json!(["github"]), &json!(pinned), &json!("2.0.0 (as the studio says)")), "{row}");
+    let whole = w.client.get("read", json!({ "name": "integration.catalog", "args": {} }));
+    assert_eq!(whole["pinned_installs"], rows);
+
+    // A thread, in an open project and then sealed: none, asked either way.
+    let (project, _) = w.project.clone().unwrap();
+    for sealed in [false, true] {
+        if sealed {
+            // The laptop its turn runs on names the project, so it still
+            // reaches it past the wall and the turn goes on.
+            let places = w.client.get("rows", json!({ "kind": "place" }));
+            let place = places.as_array().unwrap().iter().map(|place| &place["row"]).find(|place| place["node"].as_str() == Some(w.laptop_id.as_str())).and_then(|place| place["id"].as_str()).expect("the laptop's place").to_owned();
+            w.client.done("reach.set", json!({ "target": { "kind": "place", "place": place }, "reach": { "projects": { "kind": "only", "projects": [project] }, "threads": { "kind": "none" } } }));
+            let compartment = w.client.created("compartment.create", json!({ "name": "Client A work", "sealed": true }));
+            w.client.done("project.set_compartment", json!({ "project": project, "compartment": compartment }));
+            let connections = w.answered("record_rows", json!({ "collection": "integration_connections" })).await;
+            assert_eq!(connections["rows"], json!([]), "the wall is up: {connections}");
+        }
+        for args in [json!({ "setup": true, "only": "node_capabilities" }), json!({ "setup": true, "query": "github" }), json!({ "setup": true })] {
+            let told = w.answered("integration_catalog", args.clone()).await;
+            assert!(told["node_capabilities"].is_object(), "sealed={sealed} {args}: {told}");
+            assert!(told.get("pinned_installs").is_none() && !told.to_string().contains("as the studio says"), "sealed={sealed} {args}: {told}");
+        }
+    }
+    // The member still reads it.
+    assert_eq!(w.client.get("read", only)["pinned_installs"], rows);
+}
+
 /// The laptop answers the hub's read of an `output_file`'s version: where
 /// it resolves (`resolved`), absent, the thread's to write; or `refused`.
 async fn laptop_stats(w: &mut World, resolved: &str, refused: Option<&str>) -> pill_proto::wire::FileStatOrder {

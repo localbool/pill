@@ -867,6 +867,7 @@ impl Hub {
             view_offers: Arc::new(view_offers::ViewOffers::open(&config.data)),
             sessions: std::sync::OnceLock::new(),
             envelopes: std::sync::OnceLock::new(),
+            integration_reconciler: std::sync::OnceLock::new(),
         });
         let _ = way.me.set(Arc::downgrade(&way));
         // The record told how the Vault password stands, as `keys.db` has
@@ -2030,6 +2031,7 @@ impl Hub {
         if runs_here {
             if let Some(reconcile) = &reconcile {
                 nodes.set_integration_reconciler(reconcile);
+                let _ = way.integration_reconciler.set(Arc::downgrade(reconcile));
             }
         }
         // What the hub does by itself as the record changes: Git accounts,

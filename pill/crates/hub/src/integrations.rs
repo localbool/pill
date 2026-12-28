@@ -7363,7 +7363,8 @@ pub fn before_connected_redirect(entry: std::borrow::Cow<'_, Entry>) -> std::bor
 /// in its sandbox, whether it runs what Wave A3b-2 and B add, its system,
 /// and whether it is connected now.
 ///
-/// With `only: "node_capabilities"` it answers `node_capabilities` alone,
+/// With `only: "node_capabilities"` it answers `node_capabilities` alone
+/// (for a member, with `pinned_installs`, which a machine coming up moves too),
 /// and says so (`only` given back): what a screen that already holds the
 /// catalog asks again when a machine comes up or the line opens again, never
 /// every manifest and plugin anew. Any other `only` is read as nothing and
@@ -7376,7 +7377,9 @@ pub fn before_connected_redirect(entry: std::borrow::Cow<'_, Entry>) -> std::bor
 pub async fn client_catalog(way: &WayIn, actor: &Actor, args: &Value) -> Result<Value, String> {
     let capabilities = node_capabilities(way, actor).await?;
     if args.get("only").and_then(Value::as_str) == Some(CATALOG_ONLY_CAPABILITIES) {
-        return Ok(json!({ "only": CATALOG_ONLY_CAPABILITIES, "node_capabilities": capabilities }));
+        let mut answer = json!({ "only": CATALOG_ONLY_CAPABILITIES, "node_capabilities": capabilities });
+        with_pinned_installs(way, actor, &mut answer);
+        return Ok(answer);
     }
     // A thread draws nothing: it starts the sign-in with its own tools
     // (`integration_owner_step_start`), and learns its way's id here.
@@ -7407,7 +7410,27 @@ pub async fn client_catalog(way: &WayIn, actor: &Actor, args: &Value) -> Result<
             }
         }
     }
-    Ok(json!({ "entries": entries, "plugins": plugins, "node_capabilities": capabilities }))
+    let mut answer = json!({ "entries": entries, "plugins": plugins, "node_capabilities": capabilities });
+    with_pinned_installs(way, actor, &mut answer);
+    Ok(answer)
+}
+
+/// `integration.catalog`'s `pinned_installs`, where the hub keeps
+/// connected built-ins at their pins: one row per machine and plugin folder
+/// ([`reconcile::PinStatus`]), sorted, for Settings to show installed
+/// against pinned. Left out where the reconciler is off (or not this hub's),
+/// so a screen reads nothing of it, as from a hub from before.
+///
+/// A member's alone: a row says which built-ins are connected and which
+/// machines their profiles name, which [`crate::reads`] keeps from a thread
+/// in a sealed compartment, and from any thread past a moved profile's reach.
+fn with_pinned_installs(way: &WayIn, actor: &Actor, answer: &mut Value) {
+    if !matches!(actor, Actor::Member { .. }) {
+        return;
+    }
+    if let Some(status) = way.pinned_installs() {
+        answer["pinned_installs"] = serde_json::to_value(status).unwrap_or_else(|_| json!([]));
+    }
 }
 
 /// `integration.catalog`'s `only` that asks for `node_capabilities` alone.
