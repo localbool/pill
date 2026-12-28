@@ -13,6 +13,8 @@ import { ago, cap, str } from "../ui";
 import type { Sink } from "../review/Review";
 import { Evidence } from "./AskAttached";
 import { Figures } from "./Figures";
+import { AnswerGlance, type Glance } from "./AnswerGlance";
+import { KeyFigures, isKeyFigures } from "./KeyFigures";
 import { attachmentKeys } from "./attachmentKind";
 import { sectionsOf } from "./ledger";
 import { withoutViewLead } from "./lead";
@@ -54,14 +56,17 @@ export function QuestionIndex(props: { questions: readonly Indexed[]; onJump: (p
 /** The ledger's story: Updated, Why, the questions' index, the parts the agent named. */
 /** `told`: the ask's own part says what its context would (a share's terms, as the hub keeps them), so its words are left out. */
 /** `noteTo`: where notes on a picture in its words go once opened (the ask's open part, or its thread's draft). */
-export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJump: (part: string, by: "pointer" | "key") => void; changesOpen?: boolean; told?: boolean; noteTo?: Sink | string | null }): JSX.Element {
+export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJump: (part: string, by: "pointer" | "key") => void; changesOpen?: boolean; told?: boolean; noteTo?: Sink | string | null; glance?: readonly Glance[]; decided?: boolean; send?: JSX.Element; onGlance?: (seen: boolean) => void }): JSX.Element {
+  /** Its questions and where each stands (`AnswerGlance`): from two on; decided, before everything else. */
+  const glance = () => ((props.glance?.length ?? 0) > 1 ? props.glance! : null);
+  const figures = () => ((props.ask.brief ?? {}) as Row).figures as Row[] | undefined;
   const sections = createMemo(() => props.told ? [] : sectionsOf(withoutViewLead(str(((props.ask.brief ?? {}) as Row).context), props.ask.raised)), { equals: sameContent });
   // The ask's context draws the pictures the hub keeps (`Words` `hubImages`); a wiki's only from the ask's own project.
   const project = () => str(props.ask.project) || undefined;
   const updates = createMemo(() => [...((props.ask.updates as Row[] | undefined) ?? [])].reverse());
   const update = () => updates()[0];
   /** The questions' index: from three on, since two stand in view under each other as they are. */
-  const indexed = () => props.questions.length > 2;
+  const indexed = () => !glance() && props.questions.length > 2;
   const when = (at: unknown) => ((x) => x.charAt(0).toUpperCase() + x.slice(1))(agoSaid(ago(Number(at))));
   // The index comes after Why, so the member knows why before what is asked; with no Why, first.
   const why = () => sections().filter((s) => s.label === "Why");
@@ -75,8 +80,9 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
     </div>
   );
   return (
-    <Show when={update() || sections().length || indexed()}>
+    <Show when={update() || sections().length || indexed() || glance() || isKeyFigures(figures() ?? [])}>
       <dl class="akl" aria-label={t("asks.led.aboutAsk")}>
+        <Show when={props.decided && glance()}>{(g) => row(t("asks.led.decided"), <AnswerGlance rows={g()} onJump={props.onJump} />, "akl-gl")}</Show>
         <Show when={update()}>
           {(u) =>
             row(
@@ -109,6 +115,12 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
           }
         </Show>
         <For each={why()}>{(s, i) => row(partLabel(s.label), <Words text={s.text} id={`${props.id}-why-${i()}`} class="akm akl-w" hubImages project={project()} noteTo={props.noteTo ?? null} />)}</For>
+        {/* Never part of what `told` leaves out, which is the context's words: the backing leaves these to this row. */}
+        <Show when={isKeyFigures(figures() ?? [])}>{row(t("asks.led.measured"), <KeyFigures figures={figures()!} />, "akl-kf")}</Show>
+        <Show when={!props.decided && glance()}>{(g) => row(t("asks.led.questions", { n: g().length }), <>
+              <AnswerGlance rows={g()} onJump={props.onJump} onSeen={props.onGlance} />
+              {props.send}
+            </>, "akl-gl")}</Show>
         <Show when={indexed()}>
           {row(t("asks.led.questions", { n: props.questions.length }), <QuestionIndex questions={props.questions} onJump={props.onJump} />, "akl-ix")}
         </Show>
@@ -121,7 +133,8 @@ export function Ledger(props: { ask: Row; id: string; questions: Indexed[]; onJu
 /** What the ask rests on, as the ledger's second group: Measured, Not checked, Plan, Attached. Only the rows it has. */
 export function Backing(props: { ask: Row; id: string; thread: string | null; onPage: (page: string) => void; to: Sink | string | null }): JSX.Element {
   const brief = () => (props.ask.brief ?? {}) as Row;
-  const figures = () => (brief().figures as Row[] | undefined) ?? [];
+  /** Those read large under Why (`KeyFigures`) are not said again here. */
+  const figures = () => ((all) => (isKeyFigures(all) ? [] : all))((brief().figures as Row[] | undefined) ?? []);
   const plan = () => (brief().plan as Row[] | undefined) ?? [];
   const unmeasured = () => (brief().not_measured as Row[] | undefined) ?? [];
   const attached = () => (props.ask.attachments as Row[] | undefined) ?? [];
@@ -144,7 +157,11 @@ export function Backing(props: { ask: Row; id: string; thread: string | null; on
                 <For each={unmeasured()}>
                   {(u) => (
                     <li>
-                      <b>{UNMEASURED[str(u.kind)] ?? cap(str(u.kind).replace(/_/g, " "))}</b> {str(u.text)}
+                      {/* The row says Not checked already: only what says more has a word of its own. */}
+                      <Show when={str(u.kind) !== "not_checked"}>
+                        <b>{UNMEASURED[str(u.kind)] ?? cap(str(u.kind).replace(/_/g, " "))}</b>{" "}
+                      </Show>
+                      {str(u.text)}
                     </li>
                   )}
                 </For>

@@ -958,7 +958,7 @@ test("the Deliverable Surface: Notes, the tools and Compare at every width they 
       assert.ok(w.ask, "the demo has an ask that pins the workbook");
       await app.send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
       await app.run(`__pill.go({ project: ${J(w.project)}, screen: { kind: "needs", ask: ${J(w.ask)} } })`);
-      const PRIMARY = ".akpin .akp-answers .btn.pri";
+      const PRIMARY = ".main.akv .akp-answers .btn.pri";
       await app.until(`!!document.querySelector(${J(PRIMARY)})`, 30_000);
       await app.until(`!!document.querySelector(".akpin section.dlv .dlv-grid, .akpin section.dlv [role=alert]")`, 30_000).catch(() => null);
       await sleep(500);

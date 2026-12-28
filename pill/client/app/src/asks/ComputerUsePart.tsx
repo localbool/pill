@@ -18,6 +18,7 @@ import { answerFelt } from "./answerFelt";
 import { expectRev } from "./expect";
 import { refusedAsRewritten, release } from "./held";
 import { ANSWER_EARLIER, REWRITTEN, isInactiveRefusal, isRewrittenRefusal } from "./refusal";
+import { InFoot } from "./InFoot";
 import type { BeforeSend, EnsureActive } from "./AskCard";
 import "../cua/cua-access.css";
 import { t } from "../i18n/t";
@@ -48,6 +49,8 @@ export interface ComputerUsePartProps {
   beforeSend?: BeforeSend;
   /** The parts this one waits on, answered first where they are not yet (`EnsureActive`): why not, or null. */
   ensureActive?: EnsureActive;
+  /** The page's foot, once drawn: its answer stands there, where every ask's is (`InFoot`). */
+  foot?: HTMLElement | null;
 }
 
 export function ComputerUsePart(props: ComputerUsePartProps): JSX.Element {
@@ -132,7 +135,7 @@ export function ComputerUsePart(props: ComputerUsePartProps): JSX.Element {
         }
       >
         <CuaAccessPanel id={`${id}-ap`} node={node()} mode="ask" extra={extra()} readOnly={!props.live} here={here()} heading={props.inline ? "h4" : "h3"} />
-        <Show when={props.live || props.trail}>
+        <InFoot foot={props.foot} when={props.live || !!props.trail}>
           <div class="cua-part-acts">
             <Show when={props.live}>
               <button type="button" class="u-btn" data-hold="" aria-busy={busy() ? "true" : undefined} aria-disabled={busy() ? "true" : undefined} onClick={(e) => void notNow(e)}>
@@ -141,7 +144,7 @@ export function ComputerUsePart(props: ComputerUsePartProps): JSX.Element {
             </Show>
             {props.trail}
           </div>
-        </Show>
+        </InFoot>
         <Show when={why()}>
           <p class="cua-part-why" role="alert">
             {why()}

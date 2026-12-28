@@ -599,7 +599,7 @@ test("every kind of part reads on the ask's own screen", async (t) => {
     };
     await has("go", ["Does", "Holds the date.", "Where", "The old hall", "Undo", "Cancel by the 20th."]);
     await has("note", ["Can you confirm the venue?", "To the events team", "We confirm the old hall for Friday."]);
-    await has("pay", ["Vendor", "Northlight Images", "Six press photos", "184.00", "Once"]);
+    await has("pay", ["Northlight Images", "Six press photos", "184.00", "Once"]);
     await has("ok", ["The run sheet is final", "Proofs", "Review passed"]);
     // A rule's change is a diff, drawn in its own shadow root once its highlighter has loaded.
     await app.until(`${deepText(`${view(all)}.querySelector('[data-part="rule"]')`)}.includes('List every finding in one pass.')`, 15_000);

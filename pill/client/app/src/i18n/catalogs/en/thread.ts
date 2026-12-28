@@ -473,6 +473,7 @@ export const thread = english("thread", {
   "pane.subAgentNamed": "Sub-agent: {task}",
   "pane.thought": "Thought",
   "pane.askedYou": "Asked you: {title}",
+  "pane.askedYouAlone": "Asked you",
   "pane.secondOpinion": "Second opinion: {question}",
   "pane.anotherThread": "another thread",
   "pane.peerAsked": "{name} asked",

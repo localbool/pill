@@ -160,7 +160,7 @@ const typeInto = (el, text) => `(() => { const f = ${el}; const set = Object.get
 const click = (scope, sel, text) => `[...${scope}.querySelectorAll(${J(sel)})].find((b) => b.textContent.trim() === ${J(text)}).click()`;
 /** The labels of the answer bar's buttons, the filled one marked: its comment icon (`.akb-cm`, no words) aside. */
 const buttons = (scope) => `[...${scope}.querySelectorAll('.akb .acts > button:not(.akb-cm)')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`;
-const pinButtons = (scope) => `[...${scope}.querySelectorAll('.akpin > .akp-answers > button')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`;
+const pinButtons = (scope) => `[...${scope}.querySelectorAll('.akp-answers > button')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const waitFor = async (what, get, ms = 15_000) => {
   const end = Date.now() + ms;

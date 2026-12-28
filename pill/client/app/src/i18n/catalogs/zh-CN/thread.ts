@@ -474,6 +474,7 @@ export const thread: Translated<typeof en> = {
   "pane.subAgentNamed": "子智能体：{task}",
   "pane.thought": "已思考",
   "pane.askedYou": "向你提问：{title}",
+  "pane.askedYouAlone": "向你提问",
   "pane.secondOpinion": "其他模型的意见：{question}",
   "pane.anotherThread": "其他会话",
   "pane.peerAsked": "{name}提问",

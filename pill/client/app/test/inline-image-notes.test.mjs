@@ -386,7 +386,7 @@ test("every Markdown host of an ask, a page, a notice and a deliverable says whe
   assert.match(src("asks/Questions.tsx"), /noteTo=\{\{ kind: "ask", ask: askId\(\), part: pid\(\) \}\} \/>/);
   assert.match(src("asks/ReviewBlocks.tsx"), /ask=\{props\.at\.ask\} noteTo=\{sinkOf\(props\.at\)\} \/>/);
   assert.equal((src("asks/Ledger.tsx").match(/noteTo=\{props\.noteTo \?\? null\}/g) ?? []).length, 2, "both of the ledger's words");
-  assert.match(src("asks/AskView.tsx"), /changesOpen=\{changesOpen\(\)\} noteTo=\{noteTo\(\)\} \/>/);
+  assert.match(src("asks/AskView.tsx"), /changesOpen=\{changesOpen\(\)\} noteTo=\{noteTo\(\)\} glance=\{glance\(\)\}/);
   assert.match(src("asks/NoticeView.tsx"), /hubImages project=\{str\(n\(\)\.project\) \|\| undefined\} noteTo=\{picturesNoteTo\(\)\} \/>/);
   assert.match(src("asks/NoticeDetailSheet.tsx"), /hubImages project=\{props\.project \|\| undefined\} noteTo=\{picturesNoteTo\(\)\} \/>/);
   // The overlay takes a page's and a deliverable's notes as it takes an ask's and a draft's.

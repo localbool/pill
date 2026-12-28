@@ -580,7 +580,7 @@ test("the phone's Inbox: a root bar with no Back, at Home and in a project, two 
   assert.ok(!src.includes("dlc-crop") && !src.includes("<NoticeCard"), "no file preview in the list");
   assert.ok(!/class="[^"]*(?<![\w-])akr(?![\w-])/.test(src) && !/(?<![\w-])akr: /.test(src), "no .akr row (the desktop's grid)");
   // A plain notice opens the kit's sheet; one with a file opens Notice Focus.
-  assert.match(src, /<Sheet[\s\S]*class=\{!body\(\) && links\(\)\.length === 0 && !\(comment\.open\(\) && from\.opens\(\)\) \? "mbi-sheet mbi-solo" : "mbi-sheet"\}/);
+  assert.match(src, /<Sheet[\s\S]*class=\{!body\(\) && links\(\)\.length === 0 && \(replies\(\) \|\| !\(comment\.open\(\) && from\.opens\(\)\)\) \? "mbi-sheet mbi-solo" : "mbi-sheet"\}/);
   assert.match(src, /const focus = \(\) => go\(inboxPlace\(isHomeScope\(props\.where\) \? props\.where : props\.project \|\| null, \{ notice: id\(\) \}\)\);/, "in the notice's own Inbox, or Home's own from there");
   assert.match(src, /noticePinModel\(\{ pin: pin\(\)! \}\)\.cardWord/, "Delivered, from the notice's own model");
   // Every tick, an ask's and an access request's, is the Inbox's one sweep's (`inboxSweep.ts`): the 400ms guard, the hold

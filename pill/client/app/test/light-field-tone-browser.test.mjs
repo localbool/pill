@@ -91,8 +91,8 @@ test("Request changes on a pull request, in focus and empty, on an ask's page an
   try {
     const w = seedPrDeliverables(app.hub);
     assert.ok(w.ask, "an ask that pins the pull request");
-    // A step on the page, half of it on the card's panel.
-    const PLACES = { page: { root: `.main.akv[data-ask="${w.ask}"]`, screen: { kind: "needs", ask: w.ask }, least: 1.15 }, card: { root: ".th .nip-inl[data-category=pull_request]:has(.fpr-changes)", screen: { kind: "thread", id: w.thread }, least: 1.07 } };
+    // On its question's surface or on the card's panel, half the step it takes on the bare page.
+    const PLACES = { page: { root: `.main.akv[data-ask="${w.ask}"]`, screen: { kind: "needs", ask: w.ask }, least: 1.07 }, card: { root: ".th .nip-inl[data-category=pull_request]:has(.fpr-changes)", screen: { kind: "thread", id: w.thread }, least: 1.07 } };
     for (const mode of ["ink", "paper"]) {
       await setCell(app, DESK, mode);
       for (const [place, { root, screen, least }] of Object.entries(PLACES)) {

@@ -65,6 +65,8 @@ import { vaultLabel } from "../settings/vaultParts";
 import { AskItem } from "../settings/vaultItem";
 import { SKIP, WORDS, fileSendLabel, pickedOf, stagedValue } from "./rowAnswer";
 import { sameContent } from "./sameContent";
+import { chosenHere, sendLabel } from "./AnswerGlance";
+import { Money } from "./Money";
 import type { Value } from "./when";
 import { t } from "../i18n/t";
 import "../i18n/catalogs/en/asks";
@@ -348,7 +350,6 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
   /** The facts a part gives, each under its name. */
   const kv = (rows: () => Array<[string, unknown]>) => createMemo(() => rows().filter(([, v]) => str(v)), { equals: sameContent });
   const approval = kv(() => [[t("asks.does"), s().does], [t("asks.where"), s().where], [t("asks.undoHow"), s().undo]]);
-  const spend = kv(() => [[t("asks.ques.vendor"), s().vendor], [t("asks.ques.for"), s().item], [t("asks.pre.amount"), spendAmount(s().amount, str(s().currency))], [t("asks.ques.often"), cap(str(s().how_often).replace(/_/g, " "))]]);
   const native = () => nativeStructured(props.ask, props.part);
   /** A proposed rule or role: its own card says all of it, read or edited. */
   const card = () => cardKind(props.ask, props.part) !== null;
@@ -422,25 +423,19 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
           <VaultUnlockPart ask={props.ask} part={props.part} live={false} />
         </Match>
         <Match when={k() === "spend"}>
-          <dl class="kv akv-kv">
-            <For each={spend()}>
-              {([t, v]) => (
-                <div>
-                  <dt>{t}</dt>
-                  <dd class="num">{str(v)}</dd>
-                </div>
-              )}
-            </For>
-            {/* The vault card it would pay with (VC-3): its brand, last four and label, never more. */}
-            <Show when={str(s().card)}>
+          {/* The amount and who it goes to lead, as on its card in a thread: never a row among others. */}
+          <Money amount={spendAmount(s().amount, str(s().currency))} to={str(s().vendor)} often={str(s().how_often)} item={str(s().item)} />
+          {/* The vault card it would pay with (VC-3): its brand, last four and label, never more. */}
+          <Show when={str(s().card)}>
+            <dl class="kv akv-kv">
               <div class="vt-spend-r">
                 <dt>{t("asks.ques.card")}</dt>
                 <dd>
                   <AskItem name={str(s().card)} kind="card" />
                 </dd>
               </div>
-            </Show>
-          </dl>
+            </dl>
+          </Show>
         </Match>
         <Match when={k() === "private" && str(s().what)}>
           <Words text={str(s().what)} id={`${props.id}-pv`} class="rp-p akm" />
@@ -457,7 +452,7 @@ export function PartLead(props: { ask: Row; part: Row; id: string; disabled?: bo
 }
 
 /** What is decided by reading a few words and pressing: its question, facts and options stand on a surface of their own. */
-const CARDED = new Set(["choice", "pick", "approve", "sign_off", "spend", "text", "model"]);
+const CARDED = new Set(["choice", "pick", "approve", "sign_off", "spend", "text", "model", "file"]);
 /** Whether a part's question is drawn on that surface: never one that shows something with surfaces of its own (blocks). */
 export const carded = (part: Row): boolean => CARDED.has(str((part.spec as Row | undefined)?.kind)) && !(Array.isArray(part.blocks) && part.blocks.length > 0);
 
@@ -553,7 +548,7 @@ export function Question(props: {
   /** A proposed rule or role: the question is its card's head, and Edit stands at the end of its line. */
   const card = createMemo(() => cardKind(props.ask, props.part) !== null);
   return (
-    <section class={{ "akv-pt": true, akq: true, "akq-new": props.fresh, "akq-card": carded(props.part) }} data-part={pid()} data-rq-opt-target={props.rqOptTarget ? "" : undefined} aria-labelledby={props.under ? `${props.under} ${hid()}` : hid()}>
+    <section class={{ "akv-pt": true, akq: true, "akq-new": props.fresh, "akq-card": carded(props.part) || (card() && props.label === undefined) }} data-part={pid()} data-rq-opt-target={props.rqOptTarget ? "" : undefined} aria-labelledby={props.under ? `${props.under} ${hid()}` : hid()}>
       <h2 class="akq-h" id={hid()} tabindex="-1" aria-level={props.under ? 3 : undefined}>
         <Show when={props.n !== null}>
           <span class="n num">{props.n}</span>
@@ -735,6 +730,13 @@ const clearChip = (chip: HTMLElement) => {
   bringClear(line, chip, { fade: parseFloat(getComputedStyle(line).scrollPaddingInlineStart) || 0, to: "centre", behavior: "instant" });
 };
 
+/** What sending several answers says: that they are the asker's own recommendations, until the member picks any. */
+export function sendWords(ask: string, qs: readonly QState[]): string {
+  const n = qs.filter((q) => q.value).length;
+  const untouched = qs.every((q) => !q.value || (!q.sendsNotes && !!str(q.part.recommended) && !chosenHere(ask, q.part)));
+  return sendLabel(n, untouched);
+}
+
 /** The answer bar, docked at the ask's foot. */
 export function AnswerBar(props: {
   ask: Row;
@@ -814,7 +816,7 @@ export function AnswerBar(props: {
               fallback={
                 <div class="acts akb-acts">
                   <button type="button" class="btn pri" data-hold="" disabled={held()} onClick={(e) => props.onSend(e)}>
-                    {((n) => (n === 1 ? t("asks.ques.send1") : t("asks.bundle.send", { n })))(props.qs.filter((q) => q.value).length)}
+                    {sendWords(askId(), props.qs)}
                   </button>
                   <Refused why={props.why} />
                 </div>

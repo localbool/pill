@@ -141,7 +141,7 @@ test("the wiring: AskView hands the pin its part, AskPin asks first, the bar and
 
 const card = (title) => `[...document.querySelectorAll('.main.akv')].find((v) => v.querySelector('h1')?.textContent.trim() === ${J(title)})`;
 const typeInto = (el, text) => `(() => { const f = ${el}; const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(f), 'value').set; set.call(f, ${J(text)}); f.dispatchEvent(new InputEvent('input', { bubbles: true })); return true; })()`;
-const pinButtons = (scope) => `[...${scope}.querySelectorAll('.akpin > .akp-answers > button')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`;
+const pinButtons = (scope) => `[...${scope}.querySelectorAll('.akp-answers > button')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`;
 const reqButtons = (scope) => `[...${scope}.querySelectorAll('.akp-req-acts > button')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`;
 const barButtons = (scope) => `[...${scope}.querySelectorAll('.akb .acts > button:not(.akb-cm)')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`;
 const clickText = (scope, sel, text) => `([...${scope}.querySelectorAll(${J(sel)})].find((b) => b.textContent.trim() === ${J(text)} && b.getClientRects().length > 0).click(), true)`;
@@ -339,9 +339,9 @@ test("Request changes asks what changes first: pinned inline, Escape and Cancel,
     await openFromList(app, s.project, s.ask);
     const c = card(s.title);
     await app.until(`${J(J(["*Approve", "Request changes"]))} === JSON.stringify(${pinButtons(c)})`, 30_000);
-    await app.run(clickText(c, ".akpin > .akp-answers > button", "Request changes"));
-    await app.until(`!!${c}.querySelector('.akpin > .akp-answers .akp-req textarea')`, 5_000);
-    assert.equal(await app.run(`document.activeElement === ${c}.querySelector('.akpin > .akp-answers .akp-req textarea')`), true, "the caret in What changes?");
+    await app.run(clickText(c, ".akp-answers > button", "Request changes"));
+    await app.until(`!!${c}.querySelector('.akp-answers .akp-req textarea')`, 5_000);
+    assert.equal(await app.run(`document.activeElement === ${c}.querySelector('.akp-answers .akp-req textarea')`), true, "the caret in What changes?");
     assert.equal(await app.run(`${c}.querySelector('.akp-req textarea').getAttribute('aria-label')`), "What changes?");
     assert.deepEqual(await app.run(reqButtons(c)), ["Cancel", "Request changes"], "empty: Request changes not filled");
     assert.deepEqual(await app.run(answersSent), [], "nothing sent on the first press");
@@ -350,7 +350,7 @@ test("Request changes asks what changes first: pinned inline, Escape and Cancel,
     assert.equal(await app.run(`document.activeElement?.textContent.trim()`), "Request changes", "the focus back on Request changes");
     assert.ok(await app.run(`!!${card(s.title)}`), "Escape never left the ask");
     // Cancel drops what was typed: Approve then carries no note.
-    await app.run(clickText(c, ".akpin > .akp-answers > button", "Request changes"));
+    await app.run(clickText(c, ".akp-answers > button", "Request changes"));
     await app.until(`!!${c}.querySelector('.akp-req textarea')`, 5_000);
     await app.run(typeInto(`${c}.querySelector('.akp-req textarea')`, "Dropped words."));
     await app.until(`${J(J(["Cancel", "*Request changes"]))} === JSON.stringify(${reqButtons(c)})`, 5_000);
@@ -358,7 +358,7 @@ test("Request changes asks what changes first: pinned inline, Escape and Cancel,
     await app.until(`!${c}.querySelector('.akp-req')`, 5_000);
     assert.equal(await app.run(`__pill.the() && (${c}.querySelector('.akp-req') === null)`), true);
     // Again, typed, sent.
-    await app.run(clickText(c, ".akpin > .akp-answers > button", "Request changes"));
+    await app.run(clickText(c, ".akp-answers > button", "Request changes"));
     await app.until(`!!${c}.querySelector('.akp-req textarea')`, 5_000);
     assert.equal(await app.run(`${c}.querySelector('.akp-req textarea').value`), "", "Cancel left nothing behind");
     await app.run(typeInto(`${c}.querySelector('.akp-req textarea')`, "Make the headline larger."));
@@ -387,7 +387,7 @@ test("Request changes asks what changes first: pinned inline, Escape and Cancel,
     assert.equal(await app.run(`document.activeElement === ${back}.querySelector('.akp-req textarea')`), true, "A puts the caret in What changes?");
     await app.run(clickText(back, ".akp-req-acts > button", "Cancel"));
     await app.until(`${J(J(["*Approve", "Request changes"]))} === JSON.stringify(${pinButtons(back)})`, 5_000);
-    await app.run(clickText(back, ".akpin > .akp-answers > button", "Approve"));
+    await app.run(clickText(back, ".akp-answers > button", "Approve"));
     const yes = await waitFor("approved", () => rows(app.hub, "ask").find((a) => a.id === s.ask)?.parts?.[0]?.answer ?? null);
     assert.deepEqual(yes.value, { kind: "yes" });
     assert.ok(!yes.note, `Cancel left no words on Approve: ${J(yes.note)}`);
@@ -467,11 +467,11 @@ test("Request changes asks what changes first: pinned inline, Escape and Cancel,
     await go(n1.project, n1.ask);
     const nc1 = card(n1.title);
     await app.until(`${J(J(["*Approve", "Request changes"]))} === JSON.stringify(${pinButtons(nc1)})`, 30_000);
-    await app.run(clickText(nc1, ".akpin > .akp-answers > button", "Request changes"));
+    await app.run(clickText(nc1, ".akp-answers > button", "Request changes"));
     await app.until(`!!${nc1}.querySelector('.akp-req textarea')`, 5_000);
     await notePage(app, nc1, "Say which week.");
     await app.until(`!${nc1}.querySelector('.akp-req') && ${J(J(["*Send notes", "Approve"]))} === JSON.stringify(${pinButtons(nc1)})`, 10_000);
-    await app.run(clickText(nc1, ".akpin > .akp-answers > button", "Send notes"));
+    await app.run(clickText(nc1, ".akp-answers > button", "Send notes"));
     const sn = await answerOf(n1.ask);
     assert.deepEqual(sn.value, { kind: "no" }, "Send notes, one tap");
     assert.ok(!sn.note, `no words with it: ${J(sn.note)}`);
@@ -479,7 +479,7 @@ test("Request changes asks what changes first: pinned inline, Escape and Cancel,
     await go(n2.project, n2.ask);
     const nc2 = card(n2.title);
     await app.until(`${J(J(["*Approve", "Request changes"]))} === JSON.stringify(${pinButtons(nc2)})`, 30_000);
-    await app.run(clickText(nc2, ".akpin > .akp-answers > button", "Request changes"));
+    await app.run(clickText(nc2, ".akp-answers > button", "Request changes"));
     await app.until(`!!${nc2}.querySelector('.akp-req textarea')`, 5_000);
     await app.run(typeInto(`${nc2}.querySelector('.akp-req textarea')`, "Keep these words."));
     await notePage(app, nc2, "And name the week.");
@@ -560,8 +560,8 @@ for (const [width, height] of [
         const c = card(s.title);
         await app.until(`${J(J(["*Approve", "Request changes"]))} === JSON.stringify(${pinButtons(c)})`, 30_000);
         await app.until(`(() => { const i = ${c}.querySelector('.akpin img'); return !i || (i.complete && i.naturalWidth > 0); })()`, 15_000).catch(() => {});
-        await app.run(clickText(c, ".akpin > .akp-answers > button", "Request changes"));
-        await app.until(`!!${c}.querySelector('.akpin > .akp-answers .akp-req textarea')`, 5_000);
+        await app.run(clickText(c, ".akp-answers > button", "Request changes"));
+        await app.until(`!!${c}.querySelector('.akp-answers .akp-req textarea')`, 5_000);
         await app.run(typeInto(`${c}.querySelector('.akp-req textarea')`, "Make the headline larger and swap the sun for the darker sky."));
         await app.run(`(${c}.querySelector('.akp-req').scrollIntoView({ block: 'center' }), true)`);
         await check("pinned, open", c);

@@ -40,6 +40,13 @@ import { AskOrigin, OpenThread } from "./AskOrigin";
 import { Lead, NoteField, NoteToggle, SavedNote, SURFACE as CARD_SURFACE, noting } from "./Note";
 import { commentHeld } from "./commentFold";
 import { shouldPromptForChanges } from "./requestChanges";
+import { currencyCode, minorWords } from "./currency";
+import { Money } from "./Money";
+import { AskReceipt } from "./AskReceipt";
+import { AskFiles } from "./AskFiles";
+import { sameContent } from "./sameContent";
+import { hasFeature } from "../features";
+import { AnswerGlance, chosenHere, saysItAll, sendLabel, type Glance } from "./AnswerGlance";
 import { NoteChips, NoteClip, NotePicker, noteZone } from "./NoteAttach";
 import { PageReview } from "./PageReview";
 import { openNotesOf, revalidatePages } from "./pageCache";
@@ -54,6 +61,7 @@ import "./ask-view.css";
 // The ask's shared parts (its project chip, its answer row, the dismissal's toast) are drawn from the boot chunk too, in
 // a thread, on Home and in a hover card: their sheet comes with them, never only once the Inbox's chunk has loaded.
 import "../design/asks-focus.css";
+import "./ask-stage.css";
 import { categoryOf, jobCommandWords, nativeStructured, pluginAsked, pluginPart, primaryLabel } from "./native";
 import { OpenSource, ProjectTag, opensFrom, useSource } from "./Provenance";
 import { asksMember } from "../model";
@@ -1045,6 +1053,12 @@ export function trackRewrite(ask: () => string, part: () => Row): void {
   );
 }
 
+/** The same watch for a part that is a line of a short card's summary, whose card says "Updated": it is read on the ask before it is sent. */
+function LineWatch(props: { ask: string; part: Row }): JSX.Element {
+  trackRewrite(() => props.ask, () => props.part);
+  return null;
+}
+
 /** Said on a part rewritten since it was read, until its answer is edited, sent or this is dismissed. */
 export function Rewritten(props: { ask: string; part: Row }): JSX.Element {
   const id = () => str(props.part.id);
@@ -1209,7 +1223,8 @@ function FileAnswer(props: { ask: string; part: Row; first: boolean; words: bool
 function Part(props: { ask: string; askRow?: Row; title: string; part: Row; first: boolean; big: boolean; live: boolean; pending?: boolean; always: boolean; words: boolean; note?: boolean; trail?: () => JSX.Element; watch?: () => unknown; thread?: string | null; native?: boolean; placing?: Placing; onTerms?: (told: boolean) => void; ensureActive?: EnsureActive; onEl?: (el: HTMLElement) => void }): JSX.Element {
   const s = () => spec(props.part);
   const id = () => str(props.part.id);
-  const body = () => str(s().what) || str(s().after) || `${str(s().vendor)} ${str(s().item)}`.trim();
+  /** A spend (its lead is `Money`: the amount is never left out) has no words of its own here. */
+  const body = () => str(s().what) || str(s().after);
   // The record's own blocks stand for the part's words (`native.ts`).
   const nat = () => nativeStructured({ record_raised: !!props.native }, props.part);
   /** A proposed rule or role: its own card says all of it, read or edited. */
@@ -1367,6 +1382,10 @@ function Part(props: { ask: string; askRow?: Row; title: string; part: Row; firs
             </Match>
             <Match when={s().kind === "page" && str(s().page)}>
               <PageReview page={str(s().page)} id={`pg-${props.ask}-${id()}`} live watch={props.watch} ask={props.ask} noteTo={{ kind: "ask", ask: props.ask, part: id() }} />
+            </Match>
+            {/* What a yes spends, before who and what for. */}
+            <Match when={s().kind === "spend"}>
+              <Money amount={typeof s().amount === "number" ? minorWords(s().amount as number, currencyCode(s().currency)) : ""} to={str(s().vendor)} often={str(s().how_often)} item={str(s().item)} />
             </Match>
             <Match when={card()}>
               <ProposalCard ask={props.ask} row={props.askRow} part={props.part} id={`pe-${props.ask}-${id()}`} thread={props.thread ?? null} live disabled={!!props.pending} head={4} placing={props.placing} />
@@ -1846,6 +1865,32 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
   const script = createMemo(() => (ask()?.state === "open" ? scriptApproval(ask()) : null), {
     equals: (a, b) => a === b || (!!a && !!b && str(a.part.id) === str(b.part.id) && JSON.stringify(a.routine) === JSON.stringify(b.routine)),
   });
+  /** In a thread, short: several questions as a summary, the files by name, and a receipt once decided. */
+  const shortCard = createMemo(() => !!props.inThread && hasFeature("asks_notices_ux_v2"));
+  // ---- Several questions in a thread: where each stands, and one press for them all. Each is answered on the ask's page ----
+  // Only questions whose answer says it all (an option, words, a model). With one that would do, spend, change or send
+  // something the card is drawn as before, each part with its own buttons: never a yes in the summary's one press.
+  const summed = createMemo(() => shortCard() && !bundled.bundle() && ask()?.state === "open" && parts().length > 1 && parts().every((p) => saysItAll(p)));
+  const glance = createMemo((): Glance[] => {
+    if (!summed()) return [];
+    return parts().map((p, i): Glance => {
+      const of = { part: str(p.id), n: i + 1, question: question(p) || str(ask()?.title) };
+      if (p.answer) return { ...of, answer: decision(p).line, state: "answered" };
+      const q = stagedValue(p, heldOf(props.id, str(p.id)), cardNotes(props.id, ask() ?? undefined, p));
+      if (!q.value && !q.skipped) return { ...of, answer: p.required === false ? t("asks.gl.optional") : t("asks.ques.none"), state: p.required === false ? "optional" : "open" };
+      const v = (q.value ?? {}) as Row;
+      const ids = (v.options as string[] | undefined) ?? [];
+      const said = q.skipped ? t("asks.skipped") : v.kind === "chosen" ? joinList(ids.map((id) => choicesOf(p).find((c) => c.id === id)?.label ?? id)) : v.kind === "text" ? str(v.text) : v.kind === "yes" ? t("asks.w.approve") : v.kind === "no" ? t("asks.w.decline") : t("asks.gl.ready");
+      return { ...of, answer: said, state: chosenHere(props.id, p) || !str(p.recommended) ? "yours" : "recommended" };
+    });
+  }, { equals: sameContent });
+  /** What one press would send: every question's answer, as the Inbox's tick does. None while one still needs the member. */
+  const sendsAll = createMemo(() => {
+    const a = ask();
+    if (!a || !summed() || settlingNow()) return 0;
+    const r = answerOf(a);
+    return r.ok && !r.own ? r.parts.length : 0;
+  });
   const trailPlace = () =>
     canDismiss() ? (lastOpen() ? "row" : "line") : trailAt({ open: ask()?.state === "open", lastOpen: !!lastOpen(), source: !!src() || elsewhere() });
   const trail = () => (
@@ -1857,7 +1902,7 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
     </Show>
   );
   return (
-    <Show when={ask()}>
+    <Show when={ask()} fallback={<Show when={shortCard() && live() === null}><AskReceipt id={props.id} decided={(p) => decision(p).line} at={answeredAt} /></Show>}>
       {(a) => (
         <article ref={(el: HTMLElement) => (articleEl = el)} class={{ ask: true, lga: big(), ans: big() && a().state !== "open" }} aria-label={str(a().title)}>
           <h3>
@@ -1942,6 +1987,10 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
               onMore={() => openAsk(props.id)}
             />
           </Show>
+          {/* What it is asked about, by name: pressed, the ask expanded, the file beside its questions. */}
+          <Show when={shortCard() && a().state !== "withdrawn"}>
+            <AskFiles ask={props.id} count={Number(a().pinned_deliverables_count ?? 0) || undefined} rev={a().pins_rev} />
+          </Show>
           <Show
             when={a().state !== "withdrawn"}
             fallback={
@@ -1974,7 +2023,26 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
                 </div>
               )}
             </Show>
-            <For each={previewed() ? [] : parts()} keyed={(p) => str(p.id)}>
+            <Show when={summed()}>
+              <div class="pt agl-pt">
+                <For each={parts()} keyed={(p) => str(p.id)}>
+                  {(p) => <LineWatch ask={props.id} part={p()} />}
+                </For>
+                <AnswerGlance rows={glance()} onJump={() => openAskExpanded(props.id)} />
+                <div class="acts">
+                  <Show when={sendsAll() > 0}>
+                    <button type="button" class="btn pri" data-hold="" disabled={answeringRows().has(props.id)} onClick={() => void answerRows([a()])}>
+                      {sendLabel(sendsAll(), !glance().some((g) => g.state === "yours"))}
+                    </button>
+                  </Show>
+                  <button type="button" class={sendsAll() > 0 ? "btn" : "btn pri"} onClick={() => openAskExpanded(props.id)}>
+                    {t("asks.review")}
+                  </button>
+                  {trailPlace() === "row" ? trail() : null}
+                </div>
+              </div>
+            </Show>
+            <For each={previewed() || summed() ? [] : parts()} keyed={(p) => str(p.id)}>
               {(p) => (
                 <Show
                   when={!(script() && str(script()!.part.id) === str(p().id))}
@@ -2019,7 +2087,7 @@ export function AskCard(props: { id: string; inThread?: boolean; onClose?: () =>
           <Show when={trailPlace() === "line"}>
             <p class="dsc">{trail()}</p>
           </Show>
-          <Show when={big() && a().state === "open" && !previewed()}>
+          <Show when={big() && a().state === "open" && !previewed() && !summed()}>
             <span class="rdl">
               <button type="button" class="lk" onClick={() => openAsk(props.id)}>
                 {t("asks.readItAll")}

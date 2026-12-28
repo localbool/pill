@@ -16,18 +16,27 @@ import "../i18n/catalogs/en/inbox";
 export const KEPT_MOST = 100;
 
 const kept = new Map<string, Row>();
+/** When each kept ask was read. */
+const readAt = new WeakMap<Row, number>();
 const asking = new Map<string, Promise<Row | null>>();
 
 function keep(id: string, row: Row): void {
   kept.delete(id);
   if (str(row.state) === "open") return;
   kept.set(id, row);
+  readAt.set(row, Date.now());
   while (kept.size > KEPT_MOST) kept.delete(kept.keys().next().value!);
 }
 
 /** A closed ask read before, if it is still kept. */
 export function keptAsk(id: string): Row | undefined {
   return kept.get(id);
+}
+
+/** How long ago, in ms, the kept record of an ask was read: Infinity with none kept. */
+export function keptSince(id: string): number {
+  const row = kept.get(id);
+  return row ? Date.now() - (readAt.get(row) ?? -Infinity) : Infinity;
 }
 
 /** The copy holds the ask (open): what was kept of it is no longer what it is. */
@@ -59,6 +68,8 @@ export function answering<T extends { id?: string; answer: Promise<{ ok: boolean
         if (sent.id) droppedHere(sent.id);
         return;
       }
+      // What was kept of one is from before this answer (taken back and given again): never shown as how it ended.
+      for (const id of new Set(asks)) kept.delete(id);
       for (const id of new Set(asks)) for (const told of [...(taken.get(id) ?? [])]) told();
     },
     () => {},

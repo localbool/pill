@@ -213,8 +213,10 @@ test("the shell, a thread that streams, a queued message and an ask answered", a
     assert.equal(page.rec, "Recommended");
     assert.deepEqual(page.picked, [true, false, false, false], "the recommended option arrives picked");
     for (const l of ["Measured", "Not checked", "Plan", "Attached"]) assert.ok(page.ledger.includes(l), JSON.stringify(page.ledger));
-    assert.deepEqual(await app.run(text(".main.akv .akl .fg th")), ["Observed", "Reserved", "Fits in 18"]);
-    assert.deepEqual(await app.run(text(".main.akv .akl-nm b")), ["Projected", "Not checked"]);
+    assert.deepEqual(await app.run(text(".main.akv .akl .akf-k dt")), ["Observed", "Reserved", "Fits in 18"]);
+    assert.deepEqual(await app.run(text(".main.akv .akl .akf-kv")).then((v) => v.slice(0, 2)), ["34,864 s", "29,400 s"], "each value beside its name");
+    assert.deepEqual(await app.run(text(".main.akv .akl-nm b")), ["Projected"], "the row says Not checked already");
+    assert.equal(await app.run(`document.querySelectorAll(".main.akv .akl-nm > li").length`), 2);
     assert.deepEqual(await app.run(bareControls), [], "a bare control on the ask");
     // A page it brings opens here, read through the hub, and goes back to the ask.
     await app.until(`[...document.querySelectorAll('.main.akv .lge .ln')].some((b) => b.textContent === 'capacity-report.md')`, 15_000);

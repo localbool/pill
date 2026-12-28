@@ -621,9 +621,9 @@ for (const [width, height] of [
           }
         }
         // Ink and Paper alike: the tokens' own colours, never the browser's.
-        const look = await app.run(`(() => { const f = ${rc}.querySelector('.akfu-f'); const d = ${rc}.querySelector('.akfu-drop'); return { chip: getComputedStyle(f).backgroundColor, drop: getComputedStyle(d).borderTopStyle, text: getComputedStyle(d).color }; })()`);
+        const look = await app.run(`(() => { const f = ${rc}.querySelector('.akfu-f'); const d = ${rc}.querySelector('.akfu-drop'); return { chip: getComputedStyle(f).backgroundColor, drop: getComputedStyle(d).borderTopStyle, well: getComputedStyle(d).backgroundColor, on: getComputedStyle(d.closest('.akq-card')).backgroundColor, text: getComputedStyle(d).color }; })()`);
         assert.notEqual(look.chip, "rgba(0, 0, 0, 0)", `${tag}: a chip has its fill`);
-        assert.equal(look.drop, "dashed");
+        assert.ok(look.drop === "none" && look.well !== look.on && look.well !== "rgba(0, 0, 0, 0)", `${tag}: a well on its question's surface, never a box drawn round it: ${J(look)}`);
         await app.run(`__go()`);
         await app.until(`!${rc}.querySelector('.akfu-f[data-state="up"]')`, 15_000);
       }

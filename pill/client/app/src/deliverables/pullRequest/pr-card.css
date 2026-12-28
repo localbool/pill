@@ -317,8 +317,9 @@ a.fpr-chip:focus-visible{background:color-mix(in srgb,var(--u-text) 8%,var(--at)
    Request changes inside it. It grows with its words. Focus deepens the surface's tone. */
 .fpr-compose{display:grid;gap:8px;min-width:0;padding:12px;border-radius:var(--u-r-window);background:var(--u-step)}
 .fpr-compose:focus-within{background:color-mix(in srgb,var(--u-text) 8%,var(--u-step))}
-/* On a panel (an ask's card in a thread) half that step: at 8% its placeholder falls under 4.5:1. */
-.u-on-panel .fpr-compose:focus-within{background:color-mix(in srgb,var(--u-text) 4%,var(--u-step))}
+/* On a panel (an ask's card in a thread, a question's surface on its page) half that step: at 8% its placeholder falls
+   under 4.5:1. */
+:is(.u-on-panel,.akq-card) .fpr-compose:focus-within{background:color-mix(in srgb,var(--u-text) 4%,var(--u-step))}
 .fpr-ta{display:block;box-sizing:border-box;field-sizing:content;width:100%;min-height:72px;max-height:264px;margin:0;padding:4px;border:0;border-radius:0;outline:none;background:transparent;box-shadow:none;color:var(--u-text);font:var(--u-t-read);resize:none}
 @supports not (field-sizing:content){
   .fpr-ta{resize:vertical}

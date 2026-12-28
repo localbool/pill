@@ -85,6 +85,11 @@ export async function typeIn(app, el, text) {
   await app.send("Input.insertText", { text });
 }
 export const comment = (id) => `${part(id, "p1")}.querySelector('.akf textarea')`;
+/** Written as a member writes it: with several questions, a comment is one line to press before there is a field. */
+export async function writeComment(app, id, text) {
+  await app.run(`(${part(id, "p1")}.querySelector('.abn-cm')?.click(), true)`);
+  await typeIn(app, comment(id), text);
+}
 export const field = (root, key) => `${root}?.querySelector(${J(`.vf-f[data-key="${key}"] :is(input, textarea)`)})`;
 export async function fillSecret(app, root) {
   await typeIn(app, field(root, "api_id"), API_ID);

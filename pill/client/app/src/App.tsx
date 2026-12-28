@@ -535,7 +535,7 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   // The Inbox's list and what is open from it, side by side: never a pop-out, one opened from
   // elsewhere (its Back leads there), Inbox History (a page of its own), a Quick review, which is one ask at a time by
   // design, nor an ask expanded (`askExpand.ts`), which has the column until it is put back.
-  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive() || isAskExpanded((shown() as { ask?: string }).ask)));
+  const inboxSplit = () => !pop && !phone() && shown().kind === "needs" && !inboxHistoryActive(shown()) && inboxWide() && !(inboxOpen() && (!underInbox() || isReviewQueueActive() || isAskExpanded((shown() as { ask?: string }).ask ?? (shown() as { notice?: string }).notice)));
   const inboxOpen = () => (shown() as { ask?: string; notice?: string }).ask || (shown() as { notice?: string }).notice;
   createEffect(() => inboxSplit() && !!inboxOpen(), (on) => void setInboxBeside(on));
   // A project's Terminal left before it was there: the next move that names its folder opens a new one, as it says.
@@ -545,7 +545,8 @@ export function App(props: { mode: "ink" | "paper" }): JSX.Element {
   createEffect(
     () => {
       const s = shown();
-      const ask = s.kind === "needs" && !inboxHistoryActive(s) ? (s.ask ?? null) : null;
+      // A notice expands as an ask does.
+      const ask = s.kind === "needs" && !inboxHistoryActive(s) ? (s.ask ?? s.notice ?? null) : null;
       return ask && isReviewQueueActive() && openedFromList() === ask ? null : ask;
     },
     (ask) => {

@@ -8,13 +8,14 @@
 // otherwise (another notice open, the notice left, new words typed) the words are kept for that notice, its Comment
 // opens with them, and a toast says so with Open thread. Refused words are never lost, nor put in another notice's box.
 
-import { Show, createSignal, onCleanup, untrack } from "solid-js";
+import { Show, createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import { isImeComposing } from "../kit/ime";
 import { sendToThread } from "../deliverables/hubBridge";
 import { toast } from "../kit/Toast";
 import { go } from "../route";
 import { the } from "../sync";
+import { Ic } from "../ui";
 import { formatNoticeComment } from "./noticeComment";
 import { VoiceButton } from "../dictation/VoiceButton";
 import { insertAt } from "../dictation/record";
@@ -87,6 +88,8 @@ export function createNoticeComment(): NoticeComment {
 
 /** Words of a comment the hub refused once their field could not take them back, by notice: its next Comment has them. */
 const unsent = new Map<string, { words: string; why: string; spoken: boolean }>();
+/** Bumped as words are kept: a reply line already there, which nothing opens, takes them at once. */
+const [keptAt, setKeptAt] = createSignal(0, { ownedWrite: true });
 
 /** Comment: opens the field. Hidden while the field is open; the field has its own Cancel and Send. */
 export function CommentButton(props: { comment: NoticeComment; class?: string }): JSX.Element {
@@ -115,15 +118,28 @@ export function NoticeCommentBox(props: {
   send?: (thread: string, text: string) => Promise<void>;
   /** The buttons' class, as the buttons around it: `btn` (Notice Focus) or the kit's `u-btn` (the sheet). */
   btn?: "btn" | "u-btn";
+  /**
+   * Always there, one line in the notice's foot: to whom it goes is its own words (`to`), it grows as it is written in, and
+   * Send shows once there is something to send. Nothing opens it and nothing folds it.
+   */
+  line?: boolean;
+  /** Who it goes to, by name: the thread that posted the notice. */
+  to?: string;
 }): JSX.Element {
   const b = () => props.btn ?? "btn";
   const c = props.comment;
+  const line = untrack(() => !!props.line);
   const error = c.error;
   const setError = c.setError;
   // Spoken, the bar takes the field and its buttons' place: the field stays, hidden, with what was typed.
   const voice = useVoiceHost();
   let field: HTMLTextAreaElement | undefined;
   const fold = () => {
+    if (line) {
+      c.setOpen(false);
+      setError("");
+      return field?.blur();
+    }
     c.setOpen(false);
     setError("");
     // The button is drawn again once the field folds: the focus goes back to it then.
@@ -131,7 +147,7 @@ export function NoticeCommentBox(props: {
   };
   const keyOf = () => props.notice || `${props.thread}\u0001${props.title}`;
   // Words this notice's comment had refused while its field was away: back in the field, with why.
-  untrack(() => {
+  const takeKept = () => {
     const kept = unsent.get(keyOf());
     if (!kept) return;
     if (c.draft().trim()) return; // Something new is being written: the kept words wait for the next empty field.
@@ -139,7 +155,26 @@ export function NoticeCommentBox(props: {
     c.setDraft(kept.words);
     c.setDictated(kept.spoken);
     setError(kept.why);
-  });
+  };
+  if (!line) untrack(takeKept);
+  else {
+    // Once what drew it has settled: a sheet that goes on to another notice empties the state as this line is made
+    // (`reset`), and words given back before that would go with it.
+    let here = true;
+    onCleanup(() => void (here = false));
+    createEffect(
+      () => [keptAt(), !c.draft().trim()] as const,
+      () => queueMicrotask(() => here && untrack(takeKept)),
+    );
+    // Spoken into, it is being written, words in it yet or not: what waits on a comment (the sheet going on to a file
+    // pinned meanwhile) waits on this too.
+    createEffect(
+      () => voice.on(),
+      (on) => c.setOpen(on),
+      { defer: true },
+    );
+    onCleanup(() => voice.on() && c.setOpen(false));
+  }
   const submit = () => {
     const typed = c.draft();
     const words = typed.trim();
@@ -169,13 +204,15 @@ export function NoticeCommentBox(props: {
       if (c.alive() && c.epoch() === epoch && !c.draft().trim()) {
         c.setDraft(typed);
         c.setDictated(spoken);
-        c.setOpen(true);
+        // The line is there already: open only while it is spoken into.
+        if (!line) c.setOpen(true);
         setError(why);
         toast({ text: t("asks.not.commentNot"), tone: "fault" });
         return;
       }
       // Anywhere else: kept for that notice (its Comment opens with them), and said, with the way to its thread.
       unsent.set(key, { words: typed, why, spoken });
+      setKeptAt((n) => n + 1);
       const project = (() => {
         try {
           return String(the().row("thread", thread)?.project ?? "") || null;
@@ -206,6 +243,55 @@ export function NoticeCommentBox(props: {
     window.addEventListener("keydown", onEscape, true);
     onCleanup(() => window.removeEventListener("keydown", onEscape, true));
   }
+  const replies = () => (props.to ? t("asks.replyTo", { who: props.to }) : t("asks.reply"));
+  const mic = () => (
+    <VoiceButton
+      id={voice.mic}
+      quiet
+      class="ib nc-mic"
+      onText={(w) => {
+        if (!field) return;
+        c.setDraft(insertAt(field, w));
+        c.setDictated(true);
+        field.focus({ preventScroll: true });
+      }}
+      thread={props.thread}
+      scoped
+    />
+  );
+  if (line)
+    return (
+      <div class={{ "nc-line": true, "nc-box": true, "vcb-rec": voice.on() }} data-voice-phase={voice.on() ? voice.phase() : undefined} data-written={c.draft().trim() ? "" : undefined} role="group" aria-label={t("asks.reply")} ref={(el) => (box = el)}>
+        <div class="nc-row nc-l">
+          <textarea
+            class="nc-lt"
+            aria-label={replies()}
+            placeholder={replies()}
+            rows={1}
+            value={c.draft()}
+            ref={(el) => (field = el)}
+            onInput={(e) => {
+              c.setDraft(e.currentTarget.value);
+              voice.clearNotice();
+            }}
+            onKeyDown={onKey}
+          />
+          {mic()}
+          <Show when={c.draft().trim()}>
+            <button type="button" class="ib nc-go" aria-label={t("asks.w.send")} title={t("asks.w.send")} onClick={() => submit()}>
+              <Ic i="i-up" class="ic s" />
+            </button>
+          </Show>
+        </div>
+        <Show when={error()}>
+          <span class="nc-error" role="alert">
+            {error()}
+          </span>
+        </Show>
+        <VoiceBar host={voice} field={() => field} />
+        <VoiceNotice host={voice} />
+      </div>
+    );
   return (
     <div class={{ "nc-box": true, "vcb-rec": voice.on() }} data-voice-phase={voice.on() ? voice.phase() : undefined} role="group" aria-label={t("asks.comment")} ref={(el) => (box = el)}>
       <textarea
@@ -227,19 +313,7 @@ export function NoticeCommentBox(props: {
             {error()}
           </span>
         </Show>
-        <VoiceButton
-          id={voice.mic}
-          quiet
-          class="ib nc-mic"
-          onText={(w) => {
-            if (!field) return;
-            c.setDraft(insertAt(field, w));
-            c.setDictated(true);
-            field.focus({ preventScroll: true });
-          }}
-          thread={props.thread}
-          scoped
-        />
+        {mic()}
         <span class="nc-acts">
           <button type="button" class={b()} onClick={fold}>
             {t("asks.w.cancel")}

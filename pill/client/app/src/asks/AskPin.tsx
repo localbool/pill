@@ -16,7 +16,10 @@
 // the file's tray, as Notice Focus's Start thread does.
 
 import { For, Show, createEffect, createMemo, createSignal, flush, onCleanup, untrack } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { Portal, type JSX } from "@solidjs/web";
+import { hasFeature } from "../features";
+import { FileTabs } from "./FileTabs";
+import { expandedFile } from "./askExpand";
 import { link, status } from "../sync";
 import { phone } from "../route";
 import { toast } from "../kit/Toast";
@@ -98,6 +101,8 @@ export function AskPin(props: {
    * mic or answer bar code. Left out (with `part`), Request changes sends the no at once.
    */
   composer?: (p: RequestComposerProps) => JSX.Element;
+  /** The page's foot, once drawn: its answers stand there, where every ask's are, never under the file. */
+  foot?: HTMLElement | null;
   /**
    * How many files the ask pins, as its synced row says (`pinsExpected`): over 0, their place is drawn at once while
    * they are read; 0, nothing is; undefined (an older hub, or nothing pinned), only once the read is slow.
@@ -603,6 +608,14 @@ export function AskPin(props: {
     props.onAnswer(e, does === "approve" ? "yes" : "no");
   };
   const answerable = () => props.answerable && props.verdict && !!model();
+  // ---- Several files (`asks_notices_ux_v2`): one in view at a time, by their tabs. Every one is read at once all the same,
+  // out of sight in the same place: the answers speak for the edits and the unsaved words on each, opened or not. Not
+  // offered, they stand under each other ----
+  const tabbed = createMemo(() => pins().length > 1 && hasFeature("asks_notices_ux_v2"));
+  const [tab, setTab] = createSignal<string | null>(null, { ownedWrite: true });
+  /** The file in view: the one open over the window, else the tab picked, else the one pressed on its card, else the first. */
+  const at = createMemo(() => ((ids) => [open()?.deliverable, tab(), expandedFile(props.ask)].find((id) => !!id && ids.includes(id)) ?? ids[0] ?? null)(pins().map((p) => p.deliverable)));
+  const panel = (id: string) => `akp-${props.ask}-${id}`;
   const answers = (oneLine: boolean) => (
     <Show when={answerable() && model()}>
       {(m) => (
@@ -655,7 +668,7 @@ export function AskPin(props: {
         </>
       }
     >
-      <section class="akpin" ref={(el) => (section = el)} aria-label={pins().length > 1 ? t("asks.pin.files") : t("asks.pin.file")}>
+      <section class="akpin" data-tabs={tabbed() ? "" : undefined} ref={(el) => (section = el)} aria-label={pins().length > 1 ? t("asks.pin.files") : t("asks.pin.file")}>
         {/* The cue's place is always drawn, the cue only when there is one: put in ahead of the file, it set off the
             sheets' sibling and `:first-child` rules (`>*+*`, `tr+tr>*`), which mark everything beside it, and the browser
             styled the whole file (a sheet's 1,600 cells) again before the next frame
@@ -667,10 +680,14 @@ export function AskPin(props: {
             </p>
           </Show>
         </div>
+        <Show when={tabbed()}>
+          <FileTabs files={pins().map((p) => ({ id: p.deliverable, name: p.name, media: p.media_type }))} at={at()} label={t("asks.files")} panel={panel} onPick={setTab} />
+        </Show>
         <For each={pins().map((p) => p.deliverable)}>
           {(id) => (
             <Show when={pins().find((p) => p.deliverable === id)}>
               {(p) => (
+                <div class="akp-slot" id={panel(id)} role={tabbed() ? "tabpanel" : undefined} aria-label={tabbed() ? p().name : undefined} data-away={tabbed() && at() !== id ? "" : undefined}>
                 <PinnedFile
                   pin={p()}
                   picked={picked().get(id) ?? null}
@@ -689,11 +706,14 @@ export function AskPin(props: {
                     for (const w of [...headWaits]) if (w.id === id && w.before !== head) w.done();
                   }}
                 />
+                </div>
               )}
             </Show>
           )}
         </For>
-        {answers(false)}
+        <Show when={props.foot} fallback={answers(false)}>
+          {(foot) => <Portal mount={foot()}>{answers(false)}</Portal>}
+        </Show>
       </section>
     </Show>
   );

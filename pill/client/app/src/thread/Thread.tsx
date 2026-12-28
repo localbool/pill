@@ -1289,7 +1289,7 @@ function AskInThread(props: { id: string; parent: Row | null | undefined; runnin
   // Its last title: the copy lets an answered ask go while its card still takes a part answered late (`AskCard`).
   const title = createMemo((was: string = "") => str(ask()?.title) || was);
   return (
-    <MindCard kind="ask" mode={askMode(ask(), props.parent, props.running)} label={t("thread.pane.askedYou", { title: title() })} scope={`ask:${props.id}`} class="mc-ask">
+    <MindCard kind="ask" mode={askMode(ask(), props.parent, props.running)} label={title() ? t("thread.pane.askedYou", { title: title() }) : t("thread.pane.askedYouAlone")} scope={`ask:${props.id}`} class="mc-ask">
       <AskCard id={props.id} inThread />
     </MindCard>
   );

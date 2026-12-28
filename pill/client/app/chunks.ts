@@ -246,6 +246,7 @@ export const AFTER: readonly string[] = [
   "agents/agents.css",
   "asks/ask-bundle.css",
   "asks/ask-expand.css",
+  "asks/ask-stage.css",
   "asks/inbox-history.css",
   "asks/inbox-rows.css",
   "asks/inbox-scope.css",

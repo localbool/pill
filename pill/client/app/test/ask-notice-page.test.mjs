@@ -4,7 +4,7 @@
 //   - the title keeps one line, cut with an ellipsis; pressed it shows whole, pressed again it is one line;
 //   - what is done with it (Open thread, Snooze beside the list, Copy ID, More) stands in the title's row, at its end;
 //   - an ask's menu stays open while the ask syncs under it, and on a phone it is a sheet from the foot;
-//   - the questions' index shows from three questions on, never at two;
+//   - the questions stand at the head with their answers from two questions on;
 //   - the answers and a notice's foot stand in the middle; the phone's dock is away on both;
 //   - on a phone, 390 down to 320, where it came from has a line of its own and its names give way: nothing in it stands
 //     over the stepper, the files or the time, or runs off the screen, whatever its project and task are called;
@@ -46,7 +46,7 @@ const HEAD = (id) => `(() => {
     words: own.map((b) => [...b.querySelectorAll('.akv-al')].some((s) => s.getClientRects().length > 0)),
     boxes: own.map((b) => { const r = b.getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, w: r.width, h: r.height }; }),
     title: { l: tr.left, r: tr.right, t: tr.top, b: tr.bottom }, row: { t: row.top, b: row.bottom }, pane: { l: pane.left, r: pane.right },
-    index: v.querySelectorAll('.akl-qi > li').length, dock: document.documentElement.dataset.uDock ?? 'on',
+    index: v.querySelectorAll('.akl .agl-q').length, dock: document.documentElement.dataset.uDock ?? 'on',
     over: document.scrollingElement.scrollWidth - innerWidth,
   };
 })()`;
@@ -153,7 +153,7 @@ test("an ask and a notice are one kind of page on a desktop, a tablet and a phon
         await app.until(`!document.querySelector('.akd-menu')?.getClientRects().length`, 5_000);
       }
       await beside(two);
-      assert.equal((await app.run(HEAD(two))).index, 0, "two questions stand in view as they are");
+      assert.equal((await app.run(HEAD(two))).index, 2, "two questions, each with its answer");
       await beside(notice);
       const g = await holds(notice, ["Open thread", "Copy notice ID"], `a notice beside the list, ${theme}`);
       assert.ok(Math.abs(g.title.t - f.title.t) <= 1, `one title line, an ask's or a notice's: ${J([f.title, g.title])}`);

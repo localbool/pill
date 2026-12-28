@@ -294,7 +294,7 @@ test("Focus at 1440: rows that print their answer, the open ask on its own, ever
     assert.equal(await app.run(`!!${part(s.venue, "food")}.querySelector('.akf')`), false, "no field before anything is picked");
     assert.equal(await app.run(`${view(s.venue)}.querySelectorAll('.akf').length`), 1, "never one shared field for several questions");
     assert.equal(await app.run(`[...${view(s.venue)}.querySelectorAll('.akq-h .n')].map((n) => n.textContent).join()`), "1,2,3");
-    assert.equal(await app.run(`${view(s.venue)}.querySelector('.akb .btn.pri')?.textContent.trim()`), "Send 1 answer");
+    assert.equal(await app.run(`${view(s.venue)}.querySelector('.akb .btn.pri')?.textContent.trim()`), "Send 1 recommended", "the asker's own pick, said so");
 
     step("a follow-up arrives under the answer that calls for it; a comment stays with its own question");
     await app.run(pickIn(s.venue, "venue", "The park"));
@@ -1037,7 +1037,10 @@ for (const [width, height] of [
         }
         await touch();
         const s = seedLong(app.hub, tag);
+        // The answers at the ask's head stand the bar's chips down while they are in view (asks-notices.test.mjs, and the
+        // Cite suite, hold that): out of the way here, where the chips are what is read.
         const open = async (id) => {
+          await app.run(`(() => { if (!document.getElementById('no-head')) { const s = document.createElement('style'); s.id = 'no-head'; s.textContent = '.main.akv .akl .agl{display:none}'; document.head.append(s); } return true; })()`);
           await app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "needs", ask: ${J(id)} } })`);
           await app.until(`!!${view(id)}?.querySelector('.akb .acts .btn')`, 20_000);
         };
@@ -1240,7 +1243,10 @@ for (const [width, height, name] of [
           await app.send("Emulation.setEmulatedMedia", { features: [{ name: "hover", value: "none" }, { name: "pointer", value: "coarse" }, { name: "any-hover", value: "none" }, { name: "any-pointer", value: "coarse" }] });
         }
         const s = seedEight(app.hub, tag);
+        // The answers at the ask's head stand the bar's chips down while they are in view (asks-notices.test.mjs, and the
+        // Cite suite, hold that): out of the way here, where the chips are what is read.
         const open = async (id, n) => {
+          await app.run(`(() => { if (!document.getElementById('no-head')) { const s = document.createElement('style'); s.id = 'no-head'; s.textContent = '.main.akv .akl .agl{display:none}'; document.head.append(s); } return true; })()`);
           if (name === "ipad") {
             // From its row, so the list stays beside it, as the owner had it.
             await app.run(`__pill.go({ project: ${J(s.project)}, screen: { kind: "needs" } })`);

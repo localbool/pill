@@ -97,14 +97,16 @@ test("one notice sheet for every Inbox: wide on the desktop and the tablet, its 
   const sheet = code(read("asks/NoticeDetailSheet.tsx"));
   assert.match(sheet, /export function NoticeDetailSheet\(/);
   assert.match(sheet, /<Sheet\s+open=\{!!n\(\)\}\s+wide=\{!phone\(\)\}/, "720 wide on the desktop, the phone's own sheet there");
-  // Title-only (no words, no links, no comment box drawn): the sheet closes up on its actions (`mbi-solo`).
-  assert.match(sheet, /class=\{!body\(\) && links\(\)\.length === 0 && !\(comment\.open\(\) && from\.opens\(\)\) \? "mbi-sheet mbi-solo" : "mbi-sheet"\}/);
-  assert.match(sheet, /<Show when=\{comment\.open\(\) && from\.opens\(\)\}>/, "the comment box shows on the same test that lifts mbi-solo");
+  // Title-only (no words, no links, no comment box drawn under them; a reply line stands in the foot): the sheet closes
+  // up on its actions (`mbi-solo`).
+  assert.match(sheet, /class=\{!body\(\) && links\(\)\.length === 0 && \(replies\(\) \|\| !\(comment\.open\(\) && from\.opens\(\)\)\) \? "mbi-sheet mbi-solo" : "mbi-sheet"\}/);
+  assert.match(sheet, /<Show when=\{!replies\(\) && comment\.open\(\) && from\.opens\(\)\}>/, "the comment box shows on the same test that lifts mbi-solo");
   assert.match(sheet, /<Words text=\{body\(\)\} id=\{`mbi-n-\$\{str\(n\(\)\?\.id\)\}`\} class="mbi-words" hubImages project=\{props\.project \|\| undefined\} noteTo=\{picturesNoteTo\(\)\} \/>/);
   assert.match(sheet, />\s*Open thread\s*</);
   // Dismiss while the notice is active and the list can dismiss it; a past one (Inbox History) reads only, with Close.
   assert.match(sheet, /<Show when=\{!past\(\) && props\.onDismiss\} fallback=\{<Btn onClick=\{props\.onClose\}>Close<\/Btn>\}>/);
-  assert.match(sheet, /<Btn kind="pri" onClick=\{\(\) => n\(\) && dismiss\(\)\(str\(n\(\)!\.id\)\)\}>\s*Dismiss\s*</);
+  // Filled, but while a reply is written in the foot's own line: Send is the one filled then.
+  assert.match(sheet, /<Btn kind=\{replies\(\) && comment\.draft\(\)\.trim\(\) \? undefined : "pri"\} onClick=\{\(\) => n\(\) && dismiss\(\)\(str\(n\(\)!\.id\)\)\}>\s*Dismiss\s*</);
   assert.match(sheet, /import "\.\/notice-sheet\.css";/, "its rules load with it, wherever it is drawn");
   assert.match(sheet, /<time class="mbi-at num" datetime=\{isoTime\(at\(\)\)\} title=\{fullTime\(at\(\)\) \|\| undefined\}>\s*<bdi>\{\(finger\(\) \? dayClock : ago\)\(at\(\)\)\}<\/bdi>\s*<\/time>/, "a mouse's time in its list's words, the moment in its tooltip; a finger's (a phone, an iPad) the moment itself");
   const phoneInbox = code(read("asks/MobileInbox.tsx"));

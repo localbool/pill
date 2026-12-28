@@ -270,3 +270,130 @@ for (const [width, height] of [
     }
   });
 }
+
+// Where the hub offers the second layout (`asks_notices_ux_v2`), a thread's card of several plain questions is where each
+// stands and one Send; they are answered on the ask's page, one press away. What the cases above promise holds there too: a
+// follow-up shown only once its option is picked, an update that keeps what was typed and drops a pick no longer offered,
+// and nothing sent while a question still needs the member. An approval keeps its own buttons on either.
+for (const [width, height] of [
+  [1440, 900],
+  [390, 844],
+]) {
+  test(`branches and updates at ${width}, on the short card: it follows what is picked and typed on the ask's page, and an update made meanwhile`, async (t) => {
+    const had = process.env.PILL_DEMO_HUB_ENV;
+    process.env.PILL_DEMO_HUB_ENV = J({ PILL_HUB_FEATURES: "redpill" });
+    let app;
+    try {
+      app = await openApp({ width, height, signal: t.signal });
+    } finally {
+      if (had === undefined) delete process.env.PILL_DEMO_HUB_ENV;
+      else process.env.PILL_DEMO_HUB_ENV = had;
+    }
+    await app.listen();
+    try {
+      const project = app.world.projects[0];
+      const routines = rows(app.hub, "routine");
+      const routine = routines.find((r) => r.scope?.project === project) ?? routines[0];
+      const thread = madeId(cmd(app.hub, "thread.create", { project, title: `Routine run, short card ${width}`, origin: { kind: "routine", routine: routine.id } }));
+      const raise = (title, parts) => {
+        cmd(app.hub, "ask.raise", { thread, title, context: "The spring launch needs this settled by Friday, and the team is waiting on it.", parts });
+        const row = rows(app.hub, "ask").find((a) => a.title === title && a.state === "open");
+        assert.ok(row, title);
+        return row.id;
+      };
+      const TITLE = `Book the launch venue, short ${width}`;
+      const ask = raise(TITLE, [
+        { id: "venue", kind: "choice", question: "Which venue?", options: [{ id: "hall", label: "The old hall", consequence: "Seats 200, booked today." }, { id: "other", label: "Somewhere else", consequence: "You name it." }] },
+        { id: "where", kind: "text", question: "Where, then?", when: { selected: { part: "venue", option: "other" } } },
+        { id: "notes", kind: "text", required: false, question: "Anything the venue should know?" },
+      ]);
+      const c = card(TITLE);
+      const page = `document.querySelector(${J(`.main.akv[data-ask="${ask}"]`)})`;
+      const lines = () => app.run(`[...${c}.querySelectorAll('.agl-r')].map((r) => [r.querySelector('.agl-q').textContent, r.querySelector('.agl-a').textContent])`);
+      const acts = () => app.run(`[...${c}.querySelectorAll('.agl-pt > .acts > .btn')].map((b) => (b.classList.contains('pri') ? '*' : '') + b.textContent.trim())`);
+      const back = async () => {
+        await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id: thread } })}), true)`);
+        await app.until(`!!${c}?.querySelector('.agl')`, 20_000);
+      };
+      const answered = (id) => (rows(app.hub, "ask").find((a) => a.id === id)?.parts ?? []).filter((p) => p.answer).map((p) => p.id);
+
+      step(`${width} short: only what is asked shows, and nothing is sent for the member`);
+      await back();
+      assert.deepEqual(await lines(), [["Which venue?", "No answer yet"], ["Anything the venue should know?", "Optional"]], "the follow-up waits for its option");
+      assert.deepEqual(await acts(), ["*Review"], "no Send while a question needs the member");
+      assert.equal(await app.run(`${c}.querySelectorAll('.aop-o, textarea').length`), 0, "answered on the ask's page, never half here");
+
+      step(`${width} short: Review opens the ask expanded; the option picked there shows its follow-up`);
+      await app.run(`([...${c}.querySelectorAll('.agl-pt .btn')].find((b) => b.textContent.trim() === 'Review').click(), true)`);
+      await app.until(`!!${page}?.querySelector('[data-part="venue"] .aop-o input[value="other"]')`, 20_000);
+      assert.equal(await app.run(`${page}.hasAttribute('data-single-expand')`), true);
+      assert.equal(await app.run(`!!${page}.querySelector('[data-part="where"]')`), false);
+      await app.run(`(${page}.querySelector('[data-part="venue"] .aop-o input[value="other"]').click(), true)`);
+      await app.until(`!!${page}.querySelector('[data-part="where"] textarea, [data-part="where"] input')`, 10_000);
+      await app.run(typeInto(`${page}.querySelector('[data-part="where"] textarea, [data-part="where"] input')`, "The roof terrace, if it is free"));
+      await sleep(200);
+      await back();
+      assert.deepEqual(await lines(), [["Which venue?", "Somewhere else"], ["Where, then?", "The roof terrace, if it is free"], ["Anything the venue should know?", "Optional"]], "the card says what Send would give");
+      assert.deepEqual(answered(ask), [], "nothing sent by picking");
+
+      step(`${width} short: an update adds a question: said on the card, what was typed kept, and no Send`);
+      const updated = cmd(app.hub, "ask.update", { ask, reason: "The caterer needs a head count, so the ask now asks for one.", title: TITLE, add_parts: [{ kind: "text", question: "Roughly how many people?" }] });
+      assert.ok(updated.ok !== false, J(updated).slice(0, 400));
+      await app.until(`!!${c}?.querySelector('.aupd-b') && ${c}.querySelectorAll('.agl-r').length === 4`, 15_000);
+      assert.deepEqual((await lines()).slice(1), [["Where, then?", "The roof terrace, if it is free"], ["Anything the venue should know?", "Optional"], ["Roughly how many people?", "No answer yet"]]);
+      assert.deepEqual(await acts(), ["*Review"]);
+      await app.run(`(${c}.querySelector('.aupd > summary').click(), true)`);
+      assert.match(await app.run(`${c}.querySelector('.aupd ol').innerText`), /The caterer needs a head count/);
+
+      step(`${width} short: a pick of an option no longer offered is dropped, never sent, nor another put in its place: it is picked again on the ask`);
+      const LUNCH = `Order the launch lunch, short ${width}`;
+      const lunch = raise(LUNCH, [
+        { id: "food", kind: "choice", question: "What food?", options: [{ id: "sandwiches", label: "Sandwiches", consequence: "Cold, easy to share." }, { id: "pizza", label: "Pizza", consequence: "Hot, needs plates." }], recommended: "sandwiches" },
+        { id: "when", kind: "choice", question: "When?", options: [{ id: "noon", label: "Noon", consequence: "Before the talk." }, { id: "one", label: "One", consequence: "After it." }], recommended: "noon" },
+      ]);
+      const k = card(LUNCH);
+      const lunchPage = `document.querySelector(${J(`.main.akv[data-ask="${lunch}"]`)})`;
+      const said = () => app.run(`[...${k}.querySelectorAll('.agl-r')].map((r) => [r.querySelector('.agl-a').textContent, r.dataset.state])`);
+      const send = `[...${k}.querySelectorAll('.agl-pt .btn')].find((b) => /^Send/.test(b.textContent.trim()))`;
+      await app.until(`!!${k}?.querySelector('.agl')`, 20_000);
+      assert.deepEqual(await said(), [["Sandwiches", "recommended"], ["Noon", "recommended"]]);
+      assert.equal(await app.run(`${send}.textContent.trim()`), "Send 2 recommended");
+      await app.run(`([...${k}.querySelectorAll('.agl-pt .btn')].find((b) => b.textContent.trim() === 'Review').click(), true)`);
+      await app.until(`!!${lunchPage}?.querySelector('.aop-o input[value="pizza"]')`, 20_000);
+      await app.run(`(${lunchPage}.querySelector('.aop-o input[value="pizza"]').click(), true)`);
+      await sleep(200);
+      await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id: thread } })}), true)`);
+      await app.until(`${k}?.querySelector('.agl-a')?.textContent === 'Pizza'`, 20_000);
+      assert.equal(await app.run(`${send}.textContent.trim()`), "Send 2 answers", "one of them the member's own");
+      const rewrote = cmd(app.hub, "ask.update", { ask: lunch, reason: "The pizza place is closed on Fridays.", replace_parts: [{ id: "food", kind: "choice", question: "What food?", options: [{ id: "sandwiches", label: "Sandwiches", consequence: "Cold, easy to share." }, { id: "salad", label: "Salad bowls", consequence: "Light, one each." }], recommended: "salad" }] });
+      assert.ok(rewrote.ok !== false, J(rewrote).slice(0, 400));
+      await app.until(`${k}?.querySelector('.agl-a')?.textContent === 'No answer yet'`, 15_000);
+      assert.deepEqual(await said(), [["No answer yet", "open"], ["Noon", "recommended"]]);
+      assert.equal(await app.run(`!!${send}`), false, "nothing to send until it is");
+      await app.run(`([...${k}.querySelectorAll('.agl-pt .btn')].find((b) => b.textContent.trim() === 'Review').click(), true)`);
+      await app.until(`!!${lunchPage}?.querySelector('.aop-o input[value="salad"]')`, 20_000);
+      await app.run(`(${lunchPage}.querySelector('.aop-o input[value="salad"]').click(), true)`);
+      await sleep(200);
+      await app.run(`(__pill.go(${J({ project, screen: { kind: "thread", id: thread } })}), true)`);
+      await app.until(`${k}?.querySelector('.agl-a')?.textContent === 'Salad bowls' && !!${send}`, 20_000);
+      await app.run(`(${send}.click(), true)`);
+      const row = await waitFor("lunch answered", () => ((a) => (a?.state === "answered" ? a : null))(rows(app.hub, "ask").find((a) => a.id === lunch)));
+      assert.deepEqual(row.parts.map((p) => p.answer.value.options), [["salad"], ["noon"]], "what the card said is what was sent");
+
+      step(`${width} short: one question that would do something, and each part keeps its own buttons`);
+      const BOTH = `Book the caterer, short ${width}`;
+      raise(BOTH, [
+        { id: "book", kind: "approve", action: "Book the caterer", does: "Books lunch for 40.", where: "The caterer's site", undo: "Cancel by Wednesday." },
+        { id: "extra", kind: "text", required: false, question: "Anything the caterer should know?" },
+      ]);
+      const b = card(BOTH);
+      await app.until(`!!${partWith(b, "Book the caterer?")} && !!${partWith(b, "Anything the caterer should know?")}`, 20_000);
+      assert.deepEqual(await app.run(`[${b}.querySelectorAll('.agl').length, [...${b}.querySelectorAll('.acts button')].some((x) => x.textContent.trim() === 'Approve')]`), [0, true]);
+
+      const errors = app.said.filter((s) => (s.level === "error" && !s.text.startsWith("[network]")) || /PRIMITIVE_IN_EFFECT_CALLBACK|CLEANUP_IN_FORBIDDEN_SCOPE/.test(s.text));
+      assert.deepEqual(errors, [], "no errors on the console");
+    } finally {
+      await app.close();
+    }
+  });
+}

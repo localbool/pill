@@ -8,7 +8,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { openApp } from "./browser.mjs";
 import { load } from "./ts.mjs";
-import { API_HASH, API_ID, COMMENT, J, WHEN, askRow, barSend, cmd, comment, errOf, field, fillSecret, fromList, keep, open, part, partOf, pick, press, raise, rows, save, secretPart, sent, sleep, typeIn, values, view, waitFor } from "./conditional-own-world.mjs";
+import { API_HASH, API_ID, COMMENT, J, WHEN, askRow, barSend, cmd, errOf, field, fillSecret, fromList, keep, open, part, partOf, pick, press, raise, rows, save, secretPart, sent, sleep, typeIn, values, view, waitFor, writeComment } from "./conditional-own-world.mjs";
 
 const step = (what) => console.log(`step: ${what}`);
 const W = await load("asks/when");
@@ -119,7 +119,7 @@ test("Journeys 1 and 4: one press saves the secret and what it waits on; refused
     const id = raise(app.hub, thread, "Telegram sign-in (one press)", [secretPart("tg-one")]);
     await open(app, id);
     const p2 = part(id, "p2");
-    await typeIn(app, comment(id), COMMENT);
+    await writeComment(app, id, COMMENT);
     await fillSecret(app, p2);
     await app.run(`window.__sent = []; window.__slow = 700; true`);
     await press(app, save(p2));

@@ -99,7 +99,7 @@ export const scrollTo = (app, id, end) => app.run(`(() => { const v = ${paneOf(i
  */
 export const measure = (app, id, bar = BAR) =>
   app.run(`(() => {
-    const v = ${paneOf(id)}, b = v.querySelector(${J(bar)}), body = v.querySelector('.akv-a > :is(.akv-b, .akn-words)');
+    const v = ${paneOf(id)}, b = v.querySelector(${J(bar)}), body = v.querySelector('.akv-a :is(.akv-b, .akn-words)');
     const r1 = (n) => Math.round(n * 10) / 10;
     const box = (e) => { const r = e.getBoundingClientRect(); return { l: r1(r.left), r: r1(r.right), t: r1(r.top), b: r1(r.bottom) }; };
     const at = v.getBoundingClientRect(), left = at.left + v.clientLeft, s = getComputedStyle(b), r = b.getBoundingClientRect();

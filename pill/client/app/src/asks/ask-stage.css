@@ -1,0 +1,204 @@
+/* Asks and notices, surface 10 (waves/active #62886): where each question stands (`AnswerGlance`), figures and money read
+   first (`KeyFigures`, `Money`), files one at a time (`FileTabs`) and, with the column to itself, beside the decision; one
+   foot to answer in; a card in a thread (`AskFiles`, `AskReceipt`); a notice's reply. Flat, the app's tokens alone. */
+
+/* ---- Where each question stands: its number, the question, the answer Send would give it, whose it is ---- */
+.bd .akl>.akl-gl>dd{max-width:none;container:agl/inline-size}
+.bd .agl-pt{container:agl/inline-size}
+.agl{display:grid;gap:0;margin:0;padding:4px;border-radius:var(--u-r-window);background:var(--u-panel);list-style:none}
+.agl>li{min-width:0;margin:0}
+.agl-r{box-sizing:border-box;display:grid;grid-template-columns:20px minmax(0,1fr) minmax(0,1fr) 88px;align-items:center;column-gap:8px;width:100%;min-height:40px;padding:6px 12px;border:0;border-radius:calc(var(--u-r-window) - 4px);background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
+.agl-n,.agl-q{color:var(--u-text-2)}
+.agl-q,.agl-a{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agl-a{font:var(--u-t-name)}
+/* What was decided is said whole. */
+.agl-r[data-state=answered]>.agl-a{white-space:normal;overflow-wrap:anywhere}
+.agl-r:is([data-state=open],[data-state=optional],[data-state=below],[data-state=none])>.agl-a{color:var(--u-text-2);font:var(--u-t-ui)}
+.agl-s{position:relative;display:inline-flex;align-items:center;justify-content:flex-end;min-width:16px}
+.agl-s>.ic{width:16px;height:16px}
+.agl-t{color:var(--u-text-2);font:var(--u-t-small)}
+.agl-r:focus-visible{background:var(--u-control)}
+@media (hover:hover) and (pointer:fine){.agl-r:hover{background:var(--u-control)}}
+@media (pointer:coarse){.agl-r{min-height:44px}}
+/* No room for both on a line, a question never cut: the answer under it. */
+@container agl (max-width:599.98px){
+  .agl-r{grid-template-columns:20px minmax(0,1fr) auto;row-gap:0;padding-block:8px}
+  .agl-q,.agl-a{white-space:normal;overflow-wrap:anywhere}
+  .agl-n{align-self:start}
+  .agl-a{grid-column:2;grid-row:2}
+  .agl-s{grid-column:3;grid-row:1/3}
+}
+.bd .agl-send{justify-self:stretch;min-height:44px;margin-top:8px}
+
+/* ---- What was measured, read large on the page itself ---- */
+.bd .akl>.akl-kf>dd{max-width:none;container:akf-k/inline-size}
+.akf-k{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:16px 24px;margin:0}
+.akf-k>div{display:grid;align-content:start;gap:2px;min-width:0}
+.akf-k dt{color:var(--u-text);font:var(--u-t-ui)}
+.akf-k dd{margin:0;overflow-wrap:anywhere}
+.akf-k>div>.akf-kv{order:-1;font:600 24px/32px var(--u-sans);letter-spacing:-.01em}
+.akf-k>div>.akf-kn{color:var(--u-text-2);font:var(--u-t-small)}
+/* A phone's column: a line each, the value at its end. */
+@container akf-k (max-width:439.98px){
+  .akf-k{grid-template-columns:minmax(0,1fr);gap:12px}
+  .akf-k>div{grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:16px}
+  .akf-k>div>.akf-kv{order:0;grid-column:2;grid-row:1/3;font-size:20px;line-height:28px}
+}
+
+/* ---- Money: the amount first, at its own size ---- */
+.amn{display:grid;gap:2px;min-width:0}
+.bd .amn>p{margin:0;overflow-wrap:anywhere}
+.amn-a{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px}
+.bd .amn-a>b{font:600 28px/36px var(--u-sans);letter-spacing:-.015em}
+.amn-o{display:inline-flex;align-items:center;height:24px;padding:0 10px;border-radius:var(--u-r-pill);background:var(--u-control);color:var(--u-text);font:var(--u-t-small)}
+.bd .amn-t{color:var(--u-text);font:var(--u-t-name)}
+.bd .amn-i{color:var(--u-text-2);font:var(--u-t-ui)}
+.bd article.ask .amn-a>b{font-size:24px;line-height:32px}
+
+/* ---- Files, one at a time ---- */
+.aft{display:flex;gap:4px;min-width:0;overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:none}
+.aft::-webkit-scrollbar{display:none}
+/* A tab past the edge fades there while there is more to reach, as the answer bar's chips do (`rail-fade`). */
+@supports (animation-timeline:scroll()){
+  .aft{-webkit-mask-image:linear-gradient(to right,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);mask-image:linear-gradient(to right,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);animation:rail-fade linear both;animation-timeline:scroll(self inline)}
+  .aft:is([dir=rtl],[dir=rtl] *){-webkit-mask-image:linear-gradient(to left,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent);mask-image:linear-gradient(to left,transparent,#000 var(--rail-s),#000 calc(100% - var(--rail-e)),transparent)}
+}
+.aft-t{box-sizing:border-box;display:inline-flex;flex:none;align-items:center;gap:8px;max-width:min(260px,70%);height:var(--u-tap);padding:0 14px 0 12px;border:0;border-radius:var(--u-r-pill);background:none;color:var(--u-text-2);font:var(--u-t-ui);cursor:pointer}
+.aft-t>.ic{flex:none;width:16px;height:16px}
+.aft-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aft-t[aria-selected=true]{background:var(--u-panel);color:var(--u-text)}
+.aft-t:focus-visible{background:var(--u-control);color:var(--u-text)}
+@media (hover:hover) and (pointer:fine){.aft-t:hover{color:var(--u-text)}}
+@media (pointer:coarse){.aft-t{height:44px}}
+/* A phone's line runs to the screen's edges, its first tab on the column. */
+.phn .aft{margin-inline:calc(-1*var(--phx,16px));padding-inline:var(--phx,16px);scroll-padding-inline:var(--phx,16px)}
+.akp-slot{min-width:0}
+/* A file not in view is there all the same, read and measured in the box it will be shown in, never seen, pressed or
+   reached by Tab. */
+.akpin[data-tabs]{position:relative}
+.akp-slot[data-away]{position:absolute;inset-inline:0;top:0;height:100%;overflow:clip;visibility:hidden;pointer-events:none}
+
+/* ---- With the column to itself (expanded, or a Quick review) and room for both: the files on the left, held in view,
+   and what is read and decided on the right ---- */
+@container akv-pane (min-width:1000px){
+  .bd .app.r27:not(.phn)>.main.akv[data-stage]:is([data-single-expand],[data-review-queue])>:is(.akv-nav,.rq-kh,.sy-off),
+  .bd .app.r27:not(.phn)>.main.akv[data-stage]:is([data-single-expand],[data-review-queue])>.akv-a>:not(:is(.akb,.akn-foot)){width:calc(100% - 48px);max-width:1360px}
+  .bd .app.r27:not(.phn)>.main.akv[data-ask][data-stage]:is([data-single-expand],[data-review-queue])>.akv-a>.akv-b{grid-template-columns:minmax(0,1fr) clamp(400px,38%,480px);grid-template-rows:repeat(7,max-content) 1fr;column-gap:32px;row-gap:0}
+  .bd .main.akv[data-ask][data-stage]:is([data-single-expand],[data-review-queue]) .akv-b>*{grid-column:2;margin-bottom:24px}
+  .bd .main.akv[data-ask][data-stage]:is([data-single-expand],[data-review-queue]) .akv-b>:last-child{margin-bottom:0}
+  .bd .main.akv[data-stage]:is([data-single-expand],[data-review-queue]) .akpin.akpin{display:flex;flex-direction:column;position:sticky;top:12px;align-self:start;gap:8px;height:max(360px,calc(var(--app-h,100dvh) - 236px))}
+  .bd .main.akv[data-stage][data-review-queue] .akpin.akpin{height:max(360px,calc(var(--app-h,100dvh) - 272px))}
+  .bd .main.akv[data-ask][data-stage]:is([data-single-expand],[data-review-queue]) .akv-b>.akpin.akpin{grid-column:1;grid-row:1/span 8;margin:0}
+  .bd .main.akv[data-stage]:is([data-single-expand],[data-review-queue]) .akpin>.akp-slot{display:flex;flex:1 1 0;flex-direction:column;min-height:0}
+  .bd .main.akv[data-stage]:is([data-single-expand],[data-review-queue]) .akpin>.akp-slot>.akn-file{display:flex;flex:1 1 0;flex-direction:column;min-height:0}
+  .bd .main.akv[data-stage]:is([data-single-expand],[data-review-queue]) .akpin .akp-file[data-placement="panel"]{flex:1 1 0;height:auto;min-height:0}
+  /* A notice: its words beside its files. */
+  .bd .main.akv[data-notice][data-stage][data-single-expand] .akn-b{grid-template-columns:minmax(0,1fr) clamp(400px,38%,480px);grid-template-rows:repeat(3,max-content) 1fr;column-gap:32px;row-gap:0}
+  .bd .main.akv[data-notice][data-stage][data-single-expand] .akn-b>*{grid-column:2;margin-bottom:24px}
+  .bd .main.akv[data-notice][data-stage][data-single-expand] .akn-b>.akpin.akpin{grid-column:1;grid-row:1/span 4;margin:0}
+}
+.akn-b{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--_akv-gap,24px);min-width:0}
+.akn-b:empty{display:none}
+.bd .akpin.akn-files[data-tabs]{gap:8px}
+/* Its tab names the file, and so the panel (`aria-label`): the viewer's own bar starts with its revision. */
+.akpin[data-tabs] .akp-file[data-placement="panel"] .dlv-title{display:none}
+
+/* ---- The bar says each answer only while the answers themselves are out of view. Only where it is docked over the page: a
+   phone's ends the page, which must not grow as its reader reaches it ---- */
+.bd .app.r27:not(.phn)>.main.akv[data-glanced] .akb>.akb-rb{display:none}
+.bd .app.r27:not(.phn)>.main.akv[data-glanced] .akb>.akb-rb+.akb-acts{margin-top:0}
+
+/* ---- One foot to answer in: a pinned file's verdict and a part's own answers are drawn here ---- */
+.bd .akb.akb-slot:not(:has(button)){display:none}
+.bd .akb-slot :is(.akp-answers,.nip-acts){justify-content:center;margin:0;padding:0}
+/* On the foot a second answer is the foot's own step, as every ask's is. */
+.bd .akb-slot .u-btn:not(.pri,[class*="pri"]){background:var(--step)}
+.akb-slot .od-answers{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;min-width:0}
+.bd .akb-slot .nip-acts>.lk{min-height:var(--u-tap);color:var(--u-text-2)}
+.bd .akb-slot .nip-why{text-align:center}
+
+.bd .akb-slot .cua-part-acts{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:8px;margin:0;padding:0}
+/* A file to upload: a well on the question's surface, as every field there is, never a dashed box. */
+.bd .akq-card .akfu{max-width:none}
+.bd .akq-card .akfu-drop{border:0;border-radius:var(--u-r-panel);background:var(--u-control)}
+@media (hover:hover) and (pointer:fine){.bd .akq-card .akfu-drop:hover:not(:disabled){background:color-mix(in srgb,var(--u-text) 6%,var(--u-control))}}
+.bd .akq-card .akfu[data-drag] .akfu-drop{background:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
+@media (pointer:coarse){.bd .akq .abn-cm{min-height:44px}}
+
+/* A pre-flight approval stands on the question's own surface: its facts are plain rows there, as an approval's. */
+.bd .akq-card>.akq-b>.nip-pf{--u-rule:transparent;padding:0;background:none}
+.bd .akq-card>.akq-b>.nip-pf .nip-kv dt,.bd .akq-card>.akq-b>.nip-pf .nip-kv dd{padding-block:3px}
+.bd .akq-card>.akq-b>.ask.akv-ctl.od-words{padding:0;background:none}
+.bd .akq-card>.akq-b>.ask.akv-ctl.od-words:not(:has(textarea,input)){display:none}
+
+/* ---- On a card in a thread: the files it asks about, by name ---- */
+.afl{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px}
+.afl-f{box-sizing:border-box;display:inline-flex;align-items:center;gap:8px;max-width:100%;height:var(--u-tap);padding:0 14px 0 12px;border:0;border-radius:var(--u-r-pill);background:var(--u-control);color:var(--u-text);font:var(--u-t-ui);cursor:pointer}
+.afl-f>.ic{flex:none;width:16px;height:16px;color:var(--u-text-2)}
+.afl-n{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (hover:hover) and (pointer:fine){.afl-f:hover{background:color-mix(in srgb,var(--u-text) 8%,var(--u-control))}}
+.afl-f:focus-visible{background:color-mix(in srgb,var(--u-text) 12%,var(--u-control))}
+@media (pointer:coarse){.afl-f{height:44px}}
+.bd article.ask .agl{background:var(--u-control)}
+.bd article.ask .agl-r:focus-visible{background:color-mix(in srgb,var(--u-text) 6%,var(--u-control))}
+@media (hover:hover) and (pointer:fine){.bd article.ask .agl-r:hover{background:color-mix(in srgb,var(--u-text) 6%,var(--u-control))}}
+.bd article.ask .agl-pt>.acts{margin-top:12px}
+
+/* ---- A decided ask in its thread: one receipt ---- */
+.arc{box-sizing:border-box;display:grid;grid-template-columns:20px minmax(0,1fr) auto;gap:2px 8px;align-items:baseline;width:100%;margin:0;padding:10px 24px;border:0;border-radius:var(--u-r-window);background:none;color:var(--u-text);font:var(--u-t-ui);text-align:start;cursor:pointer}
+.arc-i{align-self:center;width:16px;height:16px;color:var(--u-text-2)}
+.arc-t{min-width:0;overflow:hidden;color:var(--u-text-2);text-overflow:ellipsis;white-space:nowrap}
+.arc-w{color:var(--u-text-2);font:var(--u-t-small);white-space:nowrap}
+.arc-a{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:2px 16px;min-width:0;font:var(--u-t-name);overflow-wrap:anywhere}
+.arc-s{min-width:0}
+.arc-n{margin-inline-end:6px;color:var(--u-text-2);font:var(--u-t-ui)}
+.arc-q{grid-column:2/-1;min-width:0;color:var(--u-text-2);overflow-wrap:anywhere}
+.arc:focus-visible{background:var(--u-panel)}
+@media (hover:hover) and (pointer:fine){.arc:hover{background:var(--u-panel)}}
+.phn .arc{padding-inline:16px}
+/* Not read yet: nothing to see, but in its own place and as tall as a receipt, since where it stands is what says it is
+   near. Out of the flow it would stand at the thread's top (the list is a grid); with no height, a whole thread's would
+   be near at once. */
+.arc-at{display:block;width:1px;height:62px;pointer-events:none}
+.th .mc:has(>.mc-b>.arc-at:only-child){visibility:hidden}
+
+/* ---- A notice's foot: a reply that is always there, then what is done with the notice ---- */
+.akn-bar{display:flex;align-items:flex-end;gap:8px;min-width:0}
+.akn-bar>.akn-actions{flex:none;flex-wrap:nowrap}
+.akn-bar>.akn-actions:only-child{flex:1 1 auto}
+/* Said last, at the row's end: Dismiss is what ends it. */
+.akn-bar>.nc-line+.akn-actions>.btn:first-child{order:1}
+.nc-line.nc-box{flex:1 1 auto;min-width:0;margin:0}
+.nc-line>.nc-l{display:flex;flex-wrap:nowrap;align-items:flex-end;gap:0;margin:0;padding:0 4px 0 0;border-radius:var(--u-r-window);background:var(--u-panel)}
+html[data-mode="paper"] .nc-line>.nc-l{background:var(--u-ground)}
+.nc-lt{box-sizing:border-box;flex:1 1 auto;min-width:0;min-height:var(--u-tap);max-height:160px;margin:0;padding:6px 4px 6px 14px;border:0;outline:0;background:none;color:var(--u-text);font:var(--u-t-read);line-height:calc(var(--u-tap) - 12px);resize:none;field-sizing:content}
+.nc-line[data-written] .nc-lt{line-height:24px}
+.nc-lt::placeholder{color:var(--u-text-2);text-overflow:ellipsis}
+.nc-line .nc-go{flex:none;align-self:flex-end;width:28px;height:28px;margin:2px;border-radius:var(--u-r-pill);background:var(--u-button);color:var(--u-on-button)}
+.nc-line .nc-go>.ic{width:16px;height:16px;color:inherit}
+@media (pointer:coarse){
+  .nc-lt{min-height:44px;padding-block:10px;line-height:24px}
+  /* 44 to a finger, and drawn within the line. */
+  .nc-line[data-written]>.nc-l{padding:0}
+  .nc-line .nc-go{box-sizing:border-box;width:44px;height:44px;margin:0;border:4px solid transparent;background-clip:padding-box}
+}
+/* A phone, and any pane too narrow for both: the reply over the actions. */
+@container akv-pane (max-width:559.98px){
+  .akn-bar{flex-direction:column;align-items:stretch}
+  .akn-bar>.akn-actions{justify-content:flex-end}
+}
+/* A phone on its side: beside the file's Send, on its line, where both fit (ask-view.css). */
+@media (orientation:landscape){html[data-u-at="phone"] .akn-foot>.akn-bar{order:1;flex:1 1 360px}}
+/* The same line in a plain notice's sheet (`NoticeDetailSheet`): a row of its own over the actions, a step up from the
+   sheet's own tone. A phone's foot is a column from its end up, so the line, first for a reader, is put at its top. */
+.u-sheet.mbi-sheet .u-sheet-f:has(>.nc-line){flex-wrap:wrap}
+.u-sheet.mbi-sheet .u-sheet-f>.nc-line.nc-box{flex:1 1 100%;margin:0 0 4px}
+html[data-u-at="phone"] .u-sheet.mbi-sheet .u-sheet-f>.nc-line.nc-box{flex:none;order:1}
+html .u-sheet.mbi-sheet .nc-line>.nc-l{background:var(--u-control)}
+/* A phone on its side with its keys up: the sheet's foot is one row there (unified.css), the line in it. */
+@media (max-height:500px) and (orientation:landscape){
+  html[data-u-at="phone"][data-u-kb] .u-sheet.mbi-sheet .u-sheet-f:has(>.nc-line){flex-wrap:nowrap}
+  html[data-u-at="phone"][data-u-kb] .u-sheet.mbi-sheet .u-sheet-f>.nc-line.nc-box{flex:1 1 200px;order:0;margin:0}
+}
+/* On a phone they share the row. */
+.phn .akn-bar>.akn-actions>.btn{flex:1 1 0;justify-content:center}

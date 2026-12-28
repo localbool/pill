@@ -5,7 +5,7 @@
 
 import { createSignal } from "solid-js";
 
-type Expanded = { id: string; fromSplit: boolean };
+type Expanded = { id: string; fromSplit: boolean; file?: string };
 
 const [expanded, setExpanded] = createSignal<Expanded | null>(null, { ownedWrite: true });
 
@@ -15,8 +15,11 @@ export const isAskExpanded = (id: string | null | undefined): boolean => !!id &&
 /** It was expanded from beside the Inbox's list, and goes back there. */
 export const expandedFromSplit = (): boolean => expanded()?.fromSplit === true;
 
-export function expandAsk(id: string, how: { fromSplit: boolean }): void {
-  if (id) setExpanded({ id, fromSplit: how.fromSplit });
+/** The pinned file it was expanded on (its name pressed on the ask's card), by deliverable: the tab it opens at. */
+export const expandedFile = (id: string | null | undefined): string | null => (isAskExpanded(id) ? (expanded()?.file ?? null) : null);
+
+export function expandAsk(id: string, how: { fromSplit: boolean; file?: string }): void {
+  if (id) setExpanded({ id, fromSplit: how.fromSplit, ...(how.file ? { file: how.file } : {}) });
 }
 
 export function collapseExpandedAsk(): void {
