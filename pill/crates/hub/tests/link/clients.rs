@@ -1816,6 +1816,7 @@ async fn a_device_linked_to_a_machine_is_told_by_the_later_of_the_two() {
 /// minutes at most, by its heartbeats, and its devices' rows never with it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_machines_time_is_kept_while_it_is_connected() {
+    demo_seats(); // It pairs more than one device over the socket.
     const KEY: &str = "a stand-in's key, of thirty-two characters or more";
     let scratch = Scratch::new("machine-seen");
     let data = scratch.dir.join("hub");
