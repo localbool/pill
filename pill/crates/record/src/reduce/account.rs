@@ -723,14 +723,17 @@ pub(crate) fn antigravity_broker(ctx: &mut Ctx, a: &AntigravityBroker) -> R<Outp
     }
     let catalog_changed = catalog != before.catalog;
     row.catalog = catalog;
+    // Before what each harness wants is read: by base name, as its catalog is.
+    let listed: BTreeMap<String, String> = row.catalog.models.iter().map(|(name, m)| (name.clone(), m.id.clone())).collect();
+    let toggles_moved = fold_legacy_harness_models(ctx, &row.name, &listed, &Default::default())?;
     let mut models = serving.clone();
     models.extend(harness_wanted_models(ctx, &row, &row.catalog)?);
     let models_changed = super::upkeep::sync_account_models(ctx, &mut row, &models)?;
     let_go_of_models(ctx, &before)?;
     seed_efforts(ctx, &row.name, Some(&before), false)?;
     let efforts_changed = broker_efforts(ctx, &row, &before, &serving, &a.efforts)?;
-    let migrated = migrate_legacy_antigravity(ctx, &serving, &Default::default())?;
-    if !made && !models_changed && !catalog_changed && !state_fixed && !efforts_changed && !migrated {
+    let migrated = migrate_legacy_antigravity(ctx, &models, &Default::default())?;
+    if !made && !models_changed && !catalog_changed && !state_fixed && !efforts_changed && !toggles_moved && !migrated {
         return skipped("Antigravity's leased account is as it was");
     }
     if catalog_changed || state_fixed {
@@ -758,8 +761,12 @@ fn legacy_antigravity(name: &str, serving: &BTreeMap<String, String>) -> Option<
     Some((base.to_owned(), pill_proto::catalog::EFFORT_ORDER[rank].to_owned()))
 }
 
-/// Every thread, role, workspace default and routine that names one of
-/// Antigravity's models as it went before models went by base name
+/// Why work naming one of Antigravity's models goes on another name.
+const BY_BASE_NAME: &str = "Antigravity's models go by base name, with the effort beside it";
+
+/// Every thread, message waiting in one's queue, role, workspace default and
+/// routine that names one of Antigravity's models as it went before models
+/// went by base name
 /// (`gemini-4-neon-high`) goes on the base name the broker serves now, with
 /// that effort as its own where it had none (one it had stays). Else each
 /// waits on a model no longer served, held there for good. Run on every
@@ -769,7 +776,7 @@ fn legacy_antigravity(name: &str, serving: &BTreeMap<String, String>) -> Option<
 /// names Antigravity itself leaves it, where `elsewhere` says that may.
 /// Whether anything changed.
 fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>, elsewhere: &ServedElsewhere) -> R<bool> {
-    const WHY: &str = "Antigravity's models go by base name, with the effort beside it";
+    const WHY: &str = BY_BASE_NAME;
     let legacy_antigravity = |name: &str, harness: Option<&str>| legacy_antigravity(name, serving).filter(|_| elsewhere.lets_go(name, harness));
     let offered_by = |ctx: &Ctx, base: &str, effort: String| -> R<Option<String>> {
         let efforts = ctx.get::<Model>(base)?.map(|m| m.efforts).unwrap_or_default();
@@ -778,18 +785,44 @@ fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>,
     let blank = |effort: &Option<String>| effort.as_deref().is_none_or(|e| e.trim().is_empty());
     let mut changed = false;
     for mut row in ctx.list::<Thread>("1", &[])? {
-        let Some((base, effort)) = row.model.as_deref().and_then(|m| legacy_antigravity(m, row.harness.as_deref())) else { continue };
-        let from = json!({ "model": row.model, "harness": row.harness, "effort": row.effort });
-        row.model = Some(base.clone());
-        if blank(&row.effort) {
-            row.effort = offered_by(ctx, &base, effort)?;
+        let mut from = None;
+        if let Some((base, effort)) = row.model.as_deref().and_then(|m| legacy_antigravity(m, row.harness.as_deref())) {
+            from = Some(json!({ "model": row.model, "harness": row.harness, "effort": row.effort }));
+            row.model = Some(base.clone());
+            if blank(&row.effort) {
+                row.effort = offered_by(ctx, &base, effort)?;
+            }
+        }
+        // What waits in its queue to run elsewhere, in the harness it names,
+        // else the thread's: refused as its turn came, it would hold the
+        // queue there for good.
+        let mut requeued = Vec::new();
+        let (harness, waits) = (row.harness.clone(), row.state == ThreadState::Queued);
+        for (at, message) in row.queued.iter_mut().enumerate() {
+            let Some(target) = message.execution_target.as_mut() else { continue };
+            let Some((base, effort)) = target.model.as_deref().and_then(|m| legacy_antigravity(m, target.harness.as_deref().or(harness.as_deref()))) else { continue };
+            if blank(&target.effort) {
+                target.effort = offered_by(ctx, &base, effort)?;
+            }
+            target.model = Some(base);
+            requeued.push((at, message.id.clone()));
+        }
+        if from.is_none() && requeued.is_empty() {
+            continue;
         }
         ctx.put(&mut row)?;
-        ctx.emit(
-            EventKind::ThreadHandedOff,
-            ctx::row_ref(&row),
-            json!({ "from": from, "to": { "model": row.model, "harness": row.harness, "effort": row.effort, "place": row.pinned_place }, "by": ctx.actor, "why": WHY }),
-        );
+        if let Some(from) = from {
+            ctx.emit(
+                EventKind::ThreadHandedOff,
+                ctx::row_ref(&row),
+                json!({ "from": from, "to": { "model": row.model, "harness": row.harness, "effort": row.effort, "place": row.pinned_place }, "by": ctx.actor, "why": WHY }),
+            );
+        }
+        for (at, message) in requeued {
+            ctx.emit(EventKind::ThreadQueuedEdited, ctx::row_ref(&row), json!({ "message": message, "why": WHY }));
+            // Weighed again now, as one a member aimed elsewhere is.
+            ctx.room |= at == 0 && waits;
+        }
         changed = true;
     }
     for mut row in ctx.list::<Role>("1", &[])? {
@@ -854,6 +887,42 @@ fn migrate_legacy_antigravity(ctx: &mut Ctx, serving: &BTreeMap<String, String>,
     Ok(changed)
 }
 
+/// Each harness's own choice of models on `account`, Antigravity's sign-in
+/// ([`Routing::harness_models`], its `account` source), by the base names it
+/// lists (`listed`), as its catalog's are ([`fold_legacy_antigravity`]): a base
+/// name is on where it or any slug of it was turned on, and each slug goes.
+/// What a harness chose on pill-router or an API provider is by that source's
+/// own names, and stays. Whether anything changed.
+fn fold_legacy_harness_models(ctx: &mut Ctx, account: &str, listed: &BTreeMap<String, String>, elsewhere: &ServedElsewhere) -> R<bool> {
+    use pill_proto::api::{harness_id, SOURCE_ACCOUNT};
+    let (_, accounts, _) = toggle_auth(ctx)?;
+    let Some(mut ws) = ctx.get::<Workspace>(WORKSPACE_KEY)? else { return Ok(false) };
+    let before = ws.routing.harness_models.clone();
+    for (harness, sources) in ws.routing.harness_models.iter_mut() {
+        if source_account(&harness_id(harness), SOURCE_ACCOUNT, &accounts).is_none_or(|own| own.name != account) {
+            continue;
+        }
+        let Some(models) = sources.get_mut(SOURCE_ACCOUNT) else { continue };
+        let slugs: Vec<(String, String)> = models
+            .keys()
+            .filter(|name| elsewhere.lets_go(name, Some(harness.as_str())))
+            .filter_map(|name| legacy_antigravity(name, listed).map(|(base, _)| (name.clone(), base)))
+            .collect();
+        for (slug, base) in slugs {
+            let on = models.remove(&slug).unwrap_or(false);
+            *models.entry(base).or_insert(false) |= on;
+        }
+    }
+    if ws.routing.harness_models == before {
+        return Ok(false);
+    }
+    ctx.put(&mut ws)?;
+    let mut said = routing_said(&ws.routing, true);
+    said["why"] = json!(BY_BASE_NAME);
+    ctx.emit(EventKind::WorkspaceRoutingSet, ctx::row_ref(&ws), said);
+    Ok(true)
+}
+
 /// The names Antigravity's models went by ([`legacy_antigravity`]) that are
 /// still models of another source: another account serves them, or
 /// pill-router carries them.
@@ -867,9 +936,15 @@ struct ServedElsewhere {
 
 impl ServedElsewhere {
     /// Whether work naming `name`, in `harness` where it says one, is
-    /// Antigravity's to move to the base name.
+    /// Antigravity's to move to the base name. Never work that says another
+    /// harness (Pi, OpenCode): what serves it there may only be switched off
+    /// for now (pill-router), and serves it by this very name once back.
     fn lets_go(&self, name: &str, harness: Option<&str>) -> bool {
-        !self.names.contains(name.trim()) || (self.antigravity_here && harness.is_some_and(|h| pill_proto::api::harness_id(h) == "antigravity"))
+        let here = !self.names.contains(name.trim());
+        match harness.map(str::trim).filter(|h| !h.is_empty()) {
+            None => here,
+            Some(harness) => pill_proto::api::harness_id(harness) == "antigravity" && (here || self.antigravity_here),
+        }
     }
 }
 
@@ -881,22 +956,39 @@ fn antigravity_sign_in(row: &Account) -> bool {
 }
 
 /// [`migrate_legacy_antigravity`] for the direct sign-in `account`, by the
-/// base names it serves now. A name another source still serves as a model of
-/// its own (an API provider's `gemini-4-neon-high`) keeps the work that runs
-/// it there. Whether anything changed.
+/// base names it serves now, and what each harness chose of its models with it
+/// ([`fold_legacy_harness_models`]). A name another source still serves as a
+/// model of its own (an API provider's `gemini-4-neon-high`) keeps the work
+/// that runs it there. Nor does anything go on a base name that still runs as
+/// one of its slugs (`gemini-4-carbon` as `gemini-4-carbon-medium(medium)`,
+/// from before Cloud Code was asked), at that slug's effort whatever was
+/// asked: it goes once the list has given the base name its own. Whether
+/// anything changed.
 pub(crate) fn migrate_direct_antigravity(ctx: &mut Ctx, account: &str) -> R<bool> {
-    let Some(row) = ctx.get::<Account>(account)?.filter(antigravity_sign_in) else { return Ok(false) };
+    let Some(mut row) = ctx.get::<Account>(account)?.filter(antigravity_sign_in) else { return Ok(false) };
+    let by_own_name = |(name, there): &(String, String)| there.trim().is_empty() || there == name;
+    let serves = |row: &Account| -> BTreeMap<String, String> { row.models.clone().into_iter().filter(by_own_name).collect() };
+    // Those it lists too, though off: a harness may have one on for itself.
+    let mut listed: BTreeMap<String, String> = catalog_of(&row).models.into_iter().map(|(name, m)| (name, m.id)).filter(by_own_name).collect();
+    listed.extend(serves(&row));
     let (routing, accounts, _) = toggle_auth(ctx)?;
     let (pr, on_pr, pr_routing) = pill_router_support(ctx)?;
     let names = ctx
         .list::<Model>("1", &[])?
         .into_iter()
-        .filter(|model| legacy_antigravity(&model.name, &row.models).is_some())
+        .filter(|model| legacy_antigravity(&model.name, &listed).is_some())
         .filter(|model| model.accounts.iter().any(|by| by != account) || crate::derive::pill_router_carries(model, pr.as_ref(), &on_pr, &pr_routing))
         .map(|model| model.name)
         .collect();
     let antigravity_here = pill_proto::api::harness_auth("antigravity", &routing, &accounts).account() == Some(account);
-    migrate_legacy_antigravity(ctx, &row.models, &ServedElsewhere { names, antigravity_here })
+    let elsewhere = ServedElsewhere { names, antigravity_here };
+    let toggles_moved = fold_legacy_harness_models(ctx, account, &listed, &elsewhere)?;
+    if toggles_moved {
+        // One off for everyone and on for a harness is served from now on.
+        resync_harness_models(ctx, account)?;
+        row = ctx.need(account)?;
+    }
+    Ok(migrate_legacy_antigravity(ctx, &serves(&row), &elsewhere)? || toggles_moved)
 }
 
 /// Takes what an Antigravity catalog held from before its models went by

@@ -768,7 +768,7 @@ fn without_effort(display: &str) -> String {
 /// base name with the efforts it lists of each
 /// ([`crate::antigravity_base_models`]): internal ones, other makers' and
 /// those that draw are left out. What it says of a model is taken from its
-/// base name's entry, else from its slugs', the highest effort's first.
+/// base name's own entry, else from its slugs', the highest effort's first.
 pub fn from_cloudcode(answer: &Value, known: &BTreeMap<String, String>) -> Vec<FoundModel> {
     let mut listed: Vec<(String, Value)> = Vec::new();
     match answer.get("models") {
@@ -786,7 +786,12 @@ pub fn from_cloudcode(answer: &Value, known: &BTreeMap<String, String>) -> Vec<F
         }
         for (name, there) in names_of(&id, known) {
             if let Some((base, effort)) = crate::antigravity_base(&name) {
-                said.entry(base).or_default().push((effort.unwrap_or(usize::MAX), info.clone()));
+                // A base name the descriptor maps to one of its slugs
+                // (`gemini-4-carbon`, `gemini-4-carbon-medium(medium)`) says
+                // what that slug does, no more.
+                let effort_in = |name: &str| crate::antigravity_base(name).and_then(|(_, effort)| effort);
+                let rank = effort.or_else(|| effort_in(&there)).or_else(|| effort_in(&id)).unwrap_or(usize::MAX);
+                said.entry(base).or_default().push((rank, info.clone()));
             }
             names.insert(name, there);
         }
@@ -1052,6 +1057,31 @@ mod tests {
         assert_eq!((by("gemini-3.7-flash").max_output_tokens, by("gemini-3.7-flash").efforts.as_slice()), (Some(32_768), ["low", "high"].map(str::to_owned).as_slice()));
         assert_eq!((by("gemini-9-new").max_output_tokens, by("gemini-9-new").efforts.len()), (None, 0));
         assert!(by("gemini-2.5-flash").efforts.is_empty() && !by("gemini-2.5-flash").no_efforts);
+    }
+
+    /// A base name the descriptor maps to its medium slug says what that slug
+    /// does, however Cloud Code lists it: the highest effort's word stands
+    /// over it. One listed as itself, of no effort, stands over them all.
+    #[test]
+    fn a_base_name_run_as_one_slug_says_no_more_than_it() {
+        let known = BTreeMap::from([
+            ("gemini-4-carbon".to_owned(), "gemini-4-carbon-medium(medium)".to_owned()),
+            ("gemini-4-carbon-high".to_owned(), "gemini-4-carbon-high(high)".to_owned()),
+            ("gemini-4-carbon-medium".to_owned(), "gemini-4-carbon-medium(medium)".to_owned()),
+        ]);
+        let info = |display: &str, window: u64, most: u64| json!({ "displayName": display, "maxTokens": window, "outputTokenLimit": most });
+        let said = |models: Value| {
+            let found = from_cloudcode(&json!({ "models": models }), &known);
+            let [one] = found.as_slice() else { panic!("{found:?}") };
+            (one.name.clone(), one.display_name.clone().unwrap(), one.context_window.unwrap(), one.max_output_tokens.unwrap(), one.efforts.join(" "))
+        };
+        let high = ("gemini-4-carbon".to_owned(), "Carbon at its best".to_owned(), 2_000_000, 131_072, "medium high".to_owned());
+        assert_eq!(said(json!({ "gemini-4-carbon-medium": info("Carbon", 1_000_000, 65_536), "gemini-4-carbon-high": info("Carbon at its best (High)", 2_000_000, 131_072) })), high);
+        // Medium's alone where high says nothing of it.
+        assert_eq!(said(json!({ "gemini-4-carbon-medium": info("Carbon", 1_000_000, 65_536), "gemini-4-carbon-high": {} })).1, "Carbon");
+        let none = BTreeMap::new();
+        let found = from_cloudcode(&json!({ "models": { "gemini-4-carbon": info("Carbon itself", 3_000_000, 1_000), "gemini-4-carbon-high": info("Carbon (High)", 2_000_000, 131_072) } }), &none);
+        assert_eq!((found[0].display_name.as_deref(), found[0].context_window), (Some("Carbon itself"), Some(3_000_000)));
     }
 
     /// Everything a live account may list, by the shipped descriptor: only
