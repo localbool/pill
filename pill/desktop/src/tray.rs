@@ -119,9 +119,9 @@ impl Prefs {
         p
     }
 
-    /// The language to open in: English until the page has said one, whatever the system is in (`i18n`).
-    fn opens_in(&self) -> DesktopLocale {
-        self.locale.as_deref().and_then(|name| Choice::parse(Some(name))).map_or(DesktopLocale::En, Choice::locale)
+    /// The language to open in: the one kept, or `unsaid` until the page has been in one (`i18n::unsaid`).
+    fn opens_in(&self, unsaid: DesktopLocale) -> DesktopLocale {
+        self.locale.as_deref().and_then(|name| Choice::parse(Some(name))).map_or(unsaid, Choice::locale)
     }
 
     /// Written whole: a fresh temporary file beside it (never one left there, nor a link put in its place), then
@@ -190,7 +190,7 @@ pub enum HotkeyStatus {
     /// Not a shortcut that can be used.
     Invalid { problem: Problem },
     /// The system keeps it (`owner`), or another app holds it (no owner).
-    Conflict { owner: Option<String> },
+    Conflict { owner: Option<T> },
     /// This system has no global shortcuts here (`wayland`, `windows`, `no_display`, `no_x11`).
     Unsupported { reason: String },
     /// Anything else.
@@ -346,9 +346,14 @@ impl Companion {
     }
 
     /// Keeps `choice` for the next launch, then `set`s it for this one, which happens even when it cannot be kept. One
-    /// at a time, so what is kept and what is shown are the same choice.
-    fn keep_locale<A>(&self, choice: Choice, set: impl FnOnce() -> A) -> A {
+    /// at a time, so what is kept and what is shown are the same choice. None, with nothing kept or set, for English
+    /// while nothing is kept and the shell is in it (`shown`) already: every page is in it before its hub offers
+    /// another, so it says nothing new. A shell opened in the system's language (`i18n::unsaid`) does follow it.
+    fn keep_locale<A>(&self, choice: Choice, shown: impl FnOnce() -> DesktopLocale, set: impl FnOnce() -> A) -> Option<A> {
         let mut p = lock(&self.prefs);
+        if p.locale.is_none() && choice == Choice::Of(DesktopLocale::En) && shown() == DesktopLocale::En {
+            return None;
+        }
         // The page says it at each start: nothing is written for the one kept already.
         if p.locale.as_deref() != Some(choice.name()) {
             let next = Prefs { locale: Some(choice.name().to_owned()), ..p.clone() };
@@ -357,13 +362,14 @@ impl Companion {
                 Err(err) => eprintln!("pill-desktop: the language is not kept: {err}"),
             }
         }
-        set()
+        Some(set())
     }
 }
 
-/// The shell is in `taken` from here on, as `choice` asked: the language it was in.
-pub fn take_locale<R: Runtime>(app: &AppHandle<R>, choice: Choice, taken: DesktopLocale) -> DesktopLocale {
-    app.state::<Companion>().keep_locale(choice, || i18n::set_current(taken))
+/// The shell is in `taken` from here on, as `choice` asked: the language it was in. None: it stays in that one
+/// (`keep_locale`).
+pub fn take_locale<R: Runtime>(app: &AppHandle<R>, choice: Choice, taken: DesktopLocale) -> Option<DesktopLocale> {
+    app.state::<Companion>().keep_locale(choice, i18n::current, || i18n::set_current(taken))
 }
 
 /// On the main thread, as the app is set up: reads the file, and puts the
@@ -375,7 +381,7 @@ pub fn init<R: Runtime>(app: &AppHandle<R>, data: &Path) {
     app.manage(Companion::new(data));
     let c = app.state::<Companion>();
     c.recover_from_crashed_build();
-    let locale = lock(&c.prefs).opens_in();
+    let locale = lock(&c.prefs).opens_in(i18n::unsaid());
     if i18n::set_current(locale) != locale {
         i18n::redraw(app);
     }
@@ -702,8 +708,10 @@ fn tray_menu<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     )
 }
 
-/// The menu and the tooltip of a tray that is up, in the language the shell is in now (`i18n`). On the main thread.
+/// The menu and the tooltip of a tray that is up, in the language the shell is in now (`i18n`), and the state said to
+/// the windows again (who has the shortcut is said in it). On the main thread.
 pub fn redraw<R: Runtime>(app: &AppHandle<R>) {
+    broadcast(app);
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
     if let Err(err) = tray_menu(app).and_then(|menu| tray.set_menu(Some(menu))) {
         eprintln!("pill-desktop: the Menu Bar's menu: {err}");
@@ -1538,7 +1546,7 @@ mod tests {
     }
 
     #[test]
-    fn the_language_is_english_until_the_page_says_one_and_is_kept_from_then_on() {
+    fn the_language_is_the_one_unsaid_until_the_page_is_in_chinese_and_is_kept_from_then_on() {
         let d = dir("locale");
         let f = d.join(FILE);
         // A file from before there was one, and one that is no language of ours: English, whatever the system is in.
@@ -1547,21 +1555,69 @@ mod tests {
             let p = Prefs::load(&f);
             assert!(p.tray_enabled, "{text}: the rest is kept");
             assert_eq!(p.locale.as_deref(), kept, "{text}");
-            assert_eq!(p.opens_in(), if kept.is_some() { DesktopLocale::ZhTw } else { DesktopLocale::En }, "{text}");
+            for unsaid in DesktopLocale::ALL {
+                assert_eq!(p.opens_in(unsaid), if kept.is_some() { DesktopLocale::ZhTw } else { unsaid }, "{text}");
+            }
         }
         std::fs::remove_file(&f).unwrap();
         let c = Companion::new(&d);
-        c.keep_locale(Choice::Of(DesktopLocale::ZhCn), || assert!(f.is_file(), "kept before it is shown"));
-        assert_eq!((Prefs::load(&f).opens_in(), Prefs::load(&f).locale.as_deref()), (DesktopLocale::ZhCn, Some("zh-CN")));
+        let (en, cn) = (|| DesktopLocale::En, || DesktopLocale::ZhCn);
+        // English over a shell in it, as every page is before its hub offers another: no file is made, and nothing is set.
+        assert_eq!(c.keep_locale(Choice::Of(DesktopLocale::En), en, || panic!("set")), None::<()>);
+        assert!(!f.exists());
+        c.keep_locale(Choice::Of(DesktopLocale::ZhCn), en, || assert!(f.is_file(), "kept before it is shown")).unwrap();
+        assert_eq!((Prefs::load(&f).opens_in(DesktopLocale::En), Prefs::load(&f).locale.as_deref()), (DesktopLocale::ZhCn, Some("zh-CN")));
         // Said again, as at each start: not written again.
         std::fs::remove_file(&f).unwrap();
-        c.keep_locale(Choice::Of(DesktopLocale::ZhCn), || ());
+        c.keep_locale(Choice::Of(DesktopLocale::ZhCn), cn, || ());
         assert!(!f.exists());
-        c.keep_locale(Choice::System, || ());
+        c.keep_locale(Choice::System, cn, || ());
         assert_eq!(Prefs::load(&f).locale.as_deref(), Some("auto"));
         // What cannot be kept is still shown.
         std::fs::remove_dir_all(&d).unwrap();
-        assert!(c.keep_locale(Choice::Of(DesktopLocale::ZhTw), || true));
+        assert_eq!(c.keep_locale(Choice::Of(DesktopLocale::ZhTw), cn, || true), Some(true));
+    }
+
+    #[test]
+    fn the_shell_follows_the_page_from_one_language_to_the_next() {
+        use DesktopLocale::{En, ZhCn, ZhTw};
+        let d = dir("locale-live");
+        let c = Companion::new(&d);
+        // The language as `i18n` holds it: the tests share that one, so this has its own.
+        let current = std::cell::Cell::new(En);
+        // What the page says, and what the Menu Bar's tooltip and its first item say once it has.
+        for (page, now, tip, item) in [
+            (En, En, "Pill — 2 running", "Open Pill"),
+            (ZhCn, ZhCn, "Pill：2 个工作中", "打开 Pill"),
+            (ZhTw, ZhTw, "Pill：2 個工作中", "開啟 Pill"),
+            (ZhTw, ZhTw, "Pill：2 個工作中", "開啟 Pill"),
+            // Back in English, or signed out: Chinese is not left behind, now or at the next launch.
+            (En, En, "Pill — 2 running", "Open Pill"),
+        ] {
+            let was = current.get();
+            let took = c.keep_locale(Choice::Of(page), || current.get(), || current.replace(page));
+            assert_eq!(took, (page != En || was != En).then_some(was), "{page:?}");
+            assert_eq!((current.get(), tooltip(current.get(), 2, 0).as_str(), T::OpenPill.of(current.get())), (now, tip, item));
+            assert_eq!(Prefs::load(&d.join(FILE)).opens_in(En), now, "the next launch");
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_shell_opened_in_the_systems_chinese_follows_an_english_page() {
+        use DesktopLocale::{En, ZhCn, ZhTw};
+        for system in [ZhCn, ZhTw] {
+            let d = dir("locale-unsaid");
+            let f = d.join(FILE);
+            let c = Companion::new(&d);
+            // `PILL_I18N_CHINESE=1` with nothing kept: the page is in English, chosen on another device or all its hub offers.
+            let current = std::cell::Cell::new(lock(&c.prefs).opens_in(system));
+            assert_eq!(current.get(), system);
+            assert_eq!(c.keep_locale(Choice::Of(En), || current.get(), || current.replace(En)), Some(system), "it was in Chinese: drawn again");
+            assert_eq!(current.get(), En);
+            assert_eq!((Prefs::load(&f).locale.as_deref(), Prefs::load(&f).opens_in(system)), (Some("en"), En), "and at the next launch");
+            let _ = std::fs::remove_dir_all(&d);
+        }
     }
 
     #[cfg(unix)]
@@ -1606,9 +1662,9 @@ mod tests {
         assert_eq!(planned_status(&on(Some("Alt+Space")), true, mac).unwrap_err(), HotkeyStatus::Paused);
         assert_eq!(planned_status(&on(None), false, mac).unwrap_err(), HotkeyStatus::Invalid { problem: Problem::Empty });
         assert_eq!(planned_status(&on(Some("K")), false, mac).unwrap_err(), HotkeyStatus::Invalid { problem: Problem::NeedsModifier });
-        assert_eq!(planned_status(&on(Some("Cmd+Space")), false, mac).unwrap_err(), HotkeyStatus::Conflict { owner: Some("Spotlight".into()) });
+        assert_eq!(planned_status(&on(Some("Cmd+Space")), false, mac).unwrap_err(), HotkeyStatus::Conflict { owner: Some(T::Spotlight) });
         assert_eq!(planned_status(&on(Some("alt+space")), false, mac).unwrap().canonical(), "Alt+Space");
-        assert_eq!(serde_json::to_value(HotkeyStatus::Conflict { owner: Some("Spotlight".into()) }).unwrap(), serde_json::json!({ "state": "conflict", "owner": "Spotlight" }));
+        assert_eq!(serde_json::to_value(HotkeyStatus::Conflict { owner: Some(T::Spotlight) }).unwrap(), serde_json::json!({ "state": "conflict", "owner": "Spotlight" }));
         assert_eq!(serde_json::to_value(HotkeyStatus::Invalid { problem: Problem::Empty }).unwrap(), serde_json::json!({ "state": "invalid", "problem": { "code": "empty" } }));
         assert_eq!(serde_json::to_value(HotkeyStatus::Active).unwrap(), serde_json::json!({ "state": "active" }));
     }
