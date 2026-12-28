@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::engine::{self, Engine, NotStarted, RunExtras, RunHook, StartAsk, StartGate, ToolServer};
 use crate::helpers::{Helpers, Question};
 use crate::link::Link;
-use crate::store::Store;
+use crate::store::{CachedParent, Store};
 use crate::threads::Threads;
 use crate::tools::Tools;
 use crate::{process, settings};
@@ -1920,6 +1920,30 @@ impl Shared {
         self.isolated_ancestor(thread).map(|above| above.is_some())
     }
 
+    /// [`Shared::isolated_or_under_isolated`] from memory alone, never a wait
+    /// on the store: `Some(true)` too where that is an error for the threads
+    /// noted (one above itself, or too many), and `None`, never
+    /// `Some(false)`, where nothing is noted of `thread` or one above it. Only
+    /// the store can tell then.
+    pub(crate) fn isolated_or_under_isolated_cached(&self, thread: &pill_proto::ThreadId) -> Option<bool> {
+        if self.is_vm_isolated(thread) {
+            return Some(true);
+        }
+        let mut seen = std::collections::HashSet::from([thread.clone()]);
+        let mut at = thread.clone();
+        loop {
+            let above = match self.store.thread_parent_cached(&at) {
+                CachedParent::Unknown => return None,
+                CachedParent::None => return Some(false),
+                CachedParent::Some(above) => above,
+            };
+            if self.is_vm_isolated(&above) || !seen.insert(above.clone()) || seen.len() > MOST_ABOVE + 1 {
+                return Some(true);
+            }
+            at = above;
+        }
+    }
+
     /// Why no run that `asker`'s agent starts in another thread may start, if
     /// so: `asker` runs in an Isolated VM or under a thread that does, or
     /// `target` (a thread the node knows already) would run on this machine
@@ -1966,7 +1990,8 @@ impl Shared {
     }
 }
 
-/// The most threads above one that [`Shared::isolated_ancestor`] looks at.
+/// The most threads above one that [`Shared::isolated_ancestor`] and
+/// [`Shared::isolated_or_under_isolated_cached`] look at.
 const MOST_ABOVE: usize = 64;
 
 /// Why a thread may not drive this machine's own desktop from a cloud
@@ -3837,6 +3862,92 @@ mod tests {
         assert_eq!(shared.isolated_ancestor(&row.thread), Ok(None));
         assert!(shared.before_run("mock", Some(&row.chat)).is_ok());
         refused(&place.thread(&shared.store, "too-deep", Some(&row)), "too many above it");
+    }
+
+    /// Memory alone says what the store does of a thread whose whole line is
+    /// noted, while the store is held by someone else too; and nothing, never
+    /// that it runs on the machine, where any of its line is not: never here,
+    /// forgotten, or not looked at since the node started.
+    #[test]
+    fn what_memory_does_not_know_of_a_thread_is_never_taken_as_not_isolated() {
+        let place = test_node::Place::new("line-memory");
+        let shared = place.shared();
+        let parent = place.thread(&shared.store, "parent", None);
+        let helper = place.thread(&shared.store, "helper", Some(&parent));
+        let deeper = place.thread(&shared.store, "deeper", Some(&helper));
+        let beside = place.thread(&shared.store, "beside", None);
+        let cached = |row: &crate::store::ThreadRow| shared.isolated_or_under_isolated_cached(&row.thread);
+        for row in [&parent, &helper, &deeper, &beside] {
+            assert_eq!(cached(row), Some(false), "{}", row.title);
+        }
+        shared.vm.keep_in(parent.thread.as_str()).unwrap();
+        // On another thread while `db` is held here, let go before that one is
+        // joined: a look that waits shows as a failure, never as a hang.
+        let held = shared.store.hold_db_for_test();
+        let told = std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let look = [&parent, &helper, &deeper, &beside];
+            let cached = &cached;
+            scope.spawn(move || tx.send(look.map(cached)));
+            let told = rx.recv_timeout(std::time::Duration::from_secs(5));
+            drop(held);
+            told
+        });
+        assert_eq!(told, Ok([Some(true), Some(true), Some(true), Some(false)]), "it waited on the store, or told wrong");
+
+        // One above it not noted: nothing is told of it, and the store's own
+        // look, which notes the line again, says it is under one.
+        shared.store.uncache_parent_for_test(&helper.thread);
+        assert_eq!(cached(&deeper), None, "a thread above it not noted");
+        assert_eq!(cached(&helper), None, "itself not noted");
+        assert_eq!(cached(&parent), Some(true), "its own VM is enough");
+        assert_eq!(shared.isolated_or_under_isolated(&deeper.thread), Ok(true));
+        assert_eq!(cached(&deeper), Some(true));
+
+        // Never here, and forgotten: itself, or the one above it.
+        let never: pill_proto::ThreadId = pill_proto::IdGen::new().id(1_700_000_000_000);
+        assert_eq!(shared.isolated_or_under_isolated_cached(&never), None);
+        shared.store.forget_thread(&beside.thread).unwrap();
+        assert_eq!(cached(&beside), None, "forgotten");
+        shared.vm.let_out(parent.thread.as_str()).unwrap();
+        assert_eq!(cached(&deeper), Some(false), "let out");
+        shared.store.forget_thread(&parent.thread).unwrap();
+        assert_eq!(cached(&deeper), None, "the one above it forgotten");
+
+        // Opened again: nothing is noted yet.
+        drop(shared);
+        let shared = place.shared();
+        assert_eq!(shared.isolated_or_under_isolated_cached(&helper.thread), None);
+    }
+
+    /// A line noted in memory that goes round, or on for too long, is taken as
+    /// isolated from memory too.
+    #[test]
+    fn a_line_in_memory_that_cannot_be_told_is_taken_as_isolated() {
+        let place = test_node::Place::new("line-memory-untold");
+        let shared = place.shared();
+        let cached = |row: &crate::store::ThreadRow| shared.isolated_or_under_isolated_cached(&row.thread);
+        let set_parent = |row: &crate::store::ThreadRow, parent: &str| {
+            assert_eq!(shared.store.hold_db_for_test().execute("UPDATE threads SET parent = ?2 WHERE thread = ?1", [row.thread.as_str(), parent]).unwrap(), 1);
+            // Looked at again, so that memory has what the row says now.
+            shared.store.thread_parent(&row.thread).unwrap();
+        };
+        let own = place.thread(&shared.store, "own", None);
+        set_parent(&own, own.thread.as_str());
+        let first = place.thread(&shared.store, "first", None);
+        let second = place.thread(&shared.store, "second", Some(&first));
+        set_parent(&first, second.thread.as_str());
+        let under = place.thread(&shared.store, "under", Some(&second));
+        for row in [&own, &first, &second, &under] {
+            assert_eq!(cached(row), Some(true), "{}", row.title);
+        }
+
+        let mut row = place.thread(&shared.store, "root", None);
+        for n in 0..MOST_ABOVE {
+            row = place.thread(&shared.store, &format!("line-{n}"), Some(&row));
+        }
+        assert_eq!(cached(&row), Some(false), "as many above it as are looked at");
+        assert_eq!(cached(&place.thread(&shared.store, "too-deep", Some(&row))), Some(true), "one more");
     }
 
     /// The engine's door is let past at once only where the thread asked for

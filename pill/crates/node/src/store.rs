@@ -23,6 +23,19 @@ use pill_proto::ThreadId;
 use pill_proto::wire::{AskBefore, TOOL_CATALOG_MISSING, ToolSpec, tool_catalog_hash};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
+/// What memory alone says of a thread's parent
+/// ([`Store::thread_parent_cached`]). Three answers, so that nothing being
+/// known of a thread is never taken for its having no parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CachedParent {
+    /// Nothing is noted of the thread: only its row can tell.
+    Unknown,
+    /// The thread's row names no parent.
+    None,
+    /// The parent the thread's row names.
+    Some(ThreadId),
+}
+
 pub struct Store {
     /// A second connection to the same file, read-only, for the reads that
     /// walk every thread's row (or every session's): a reader of a file in
@@ -48,6 +61,19 @@ pub struct Store {
     /// forgotten. Taken only while `db` is held or alone, never `db` while
     /// this is held.
     folders: std::sync::RwLock<HashMap<ThreadId, String>>,
+    /// The parent each thread's row names (`None`: the row names none), so
+    /// whether a thread is under an Isolated VM can be told without waiting
+    /// for `db`. A thread not in here is one nothing is known of, never one
+    /// with no parent ([`CachedParent::Unknown`]).
+    ///
+    /// Kept as `folders` is: written only while `db` is held, from a row just
+    /// made or read there (never from `scan`, whose read may be older than
+    /// the last write), and emptied of a thread forgotten, not here, or whose
+    /// parent does not read. A row's parent is written once, as the row is
+    /// made: no statement changes it after. One that ever does must change or
+    /// remove the thread's entry here too, before it lets go of `db`, or a
+    /// job could run on the machine under a thread kept in a VM.
+    parents: std::sync::RwLock<HashMap<ThreadId, Option<ThreadId>>>,
     /// Counts the writes of pieces to the spool: a writer that read it
     /// before its last read of the spool and sees it unchanged knows no
     /// piece was kept since, and need not read again. Starts at 1, so a
@@ -1104,6 +1130,7 @@ impl Store {
             db: Mutex::new(db),
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
+            parents: std::sync::RwLock::new(HashMap::new()),
             spool_rev: std::sync::atomic::AtomicU64::new(1),
             held_keys: Default::default(),
             verified: Mutex::new(HashSet::new()),
@@ -1134,6 +1161,7 @@ impl Store {
             db: Mutex::new(db),
             touched: Mutex::new(HashSet::new()),
             folders: std::sync::RwLock::new(HashMap::new()),
+            parents: std::sync::RwLock::new(HashMap::new()),
             spool_rev: std::sync::atomic::AtomicU64::new(1),
             held_keys: Default::default(),
             verified: Mutex::new(HashSet::new()),
@@ -1796,6 +1824,32 @@ impl Store {
         self.folders_mut().entry(thread.clone()).or_insert_with(|| folder.to_owned());
     }
 
+    fn parents(&self) -> std::sync::RwLockReadGuard<'_, HashMap<ThreadId, Option<ThreadId>>> {
+        self.parents.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Only while `db` is held.
+    fn parents_mut(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<ThreadId, Option<ThreadId>>> {
+        self.parents.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Notes the parent a thread's row names, over whatever was noted: only
+    /// while `db` is held, so a thread forgotten meanwhile is never noted.
+    fn note_parent(&self, thread: &ThreadId, parent: Option<&ThreadId>) {
+        if self.parents().get(thread).is_some_and(|noted| noted.as_ref() == parent) {
+            return;
+        }
+        self.parents_mut().insert(thread.clone(), parent.cloned());
+    }
+
+    /// Takes `thread`'s parent out of memory, as it is after a restart: for a
+    /// test that starts cold, or that wrote the row's parent past the store.
+    #[cfg(test)]
+    pub(crate) fn uncache_parent_for_test(&self, thread: &ThreadId) {
+        let _db = self.db();
+        self.parents_mut().remove(thread);
+    }
+
     /// `db` itself, held by a test for as long as it likes: what a busy
     /// file does to everyone else waiting for it.
     #[cfg(test)]
@@ -1953,9 +2007,11 @@ impl Store {
             Self::note_chat(&tx, &row.thread, &row.chat)?;
         }
         tx.commit()?;
-        // Only a row made now: one already here keeps the folder it has.
+        // Only a row made now: one already here keeps the folder and the
+        // parent it has.
         if made > 0 {
             self.folders_mut().insert(row.thread.clone(), row.folder.clone());
+            self.parents_mut().insert(row.thread.clone(), row.parent.clone());
         }
         drop(db);
         Ok(())
@@ -1997,14 +2053,15 @@ impl Store {
         })
     }
 
-    /// A thread's whole row by `column`, its folder noted while `db` is
-    /// still held.
+    /// A thread's whole row by `column`, its folder and parent noted while
+    /// `db` is still held.
     fn thread_where(&self, column: &str, value: &str) -> anyhow::Result<Option<ThreadRow>> {
         let sql = format!("SELECT {} FROM threads WHERE {column} = ?1", Self::THREAD_COLUMNS);
         let db = self.db();
         let row = db.query_row(&sql, [value], Self::read_thread).optional()?;
         if let Some(row) = &row {
             self.note_folder(&row.thread, &row.folder);
+            self.note_parent(&row.thread, row.parent.as_ref());
         }
         drop(db);
         Ok(row)
@@ -2084,17 +2141,38 @@ impl Store {
     /// The parent of `thread`, as [`Store::thread`] reads it, without reading
     /// the rest of its row (nor its list of tools): `None` for a thread not
     /// here and for one with no parent. A parent stored that is no thread id
-    /// is an error, as it is to [`Store::thread`]. On `db`, as
-    /// [`Store::thread_id_of_chat`]; its folder is not noted.
+    /// is an error, as it is to [`Store::thread`]. Always the row itself, on
+    /// `db`, as [`Store::thread_id_of_chat`], never what is noted; its folder
+    /// is not noted. What the row says is noted for
+    /// [`Store::thread_parent_cached`] while `db` is still held, and what was
+    /// noted is dropped where there is no row or it does not read.
     pub fn thread_parent(&self, thread: &ThreadId) -> anyhow::Result<Option<ThreadId>> {
-        let parent = self
-            .db()
+        let db = self.db();
+        let read = db
             .query_row(THREAD_PARENT_SQL, [thread.as_str()], |row| match row.get::<_, Option<String>>(0)? {
                 Some(_) => Self::read_thread_id(row, 0).map(Some),
                 None => Ok(None),
             })
-            .optional()?;
-        Ok(parent.flatten())
+            .optional();
+        match &read {
+            Ok(Some(parent)) => self.note_parent(thread, parent.as_ref()),
+            Ok(None) | Err(_) => {
+                self.parents_mut().remove(thread);
+            }
+        }
+        drop(db);
+        Ok(read?.flatten())
+    }
+
+    /// The parent of `thread`, from memory alone, never a wait on `db`. One
+    /// not noted (yet) is [`CachedParent::Unknown`], which says nothing of
+    /// whether it has a parent: [`Store::thread_parent`] does.
+    pub fn thread_parent_cached(&self, thread: &ThreadId) -> CachedParent {
+        match self.parents().get(thread) {
+            None => CachedParent::Unknown,
+            Some(None) => CachedParent::None,
+            Some(Some(parent)) => CachedParent::Some(parent.clone()),
+        }
     }
 
     /// Every thread's whole row. Reads `effort`, stored after each row's
@@ -2597,8 +2675,10 @@ impl Store {
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{API_MODELS_META}{}", thread.as_str())])?;
         tx.execute("DELETE FROM meta WHERE key = ?1", [format!("{ENDED_WORK_META}{}", thread.as_str())])?;
         tx.commit()?;
-        // Still under `db`: no look at the row can put the folder back.
+        // Still under `db`: no look at the row can put the folder or the
+        // parent back.
         self.folders_mut().remove(thread);
+        self.parents_mut().remove(thread);
         self.held_keys.forget(thread);
         drop(db);
         // Nor is it said again, should a thread of the same id come.
@@ -7572,6 +7652,104 @@ mod tests {
         let err = store.thread_parent(&bad.thread).expect_err("a parent that is not a thread id");
         assert!(format!("{err:#}").contains("not a thread id: not-a-thread"), "{err:#}");
         assert!(store.thread(&bad.thread).is_err(), "as the whole row's look refuses it");
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A thread's parent is in memory from the moment its row is made or read
+    /// on `db`, as the row says it, and is unknown (never none) for a thread
+    /// never here, forgotten, not looked at since the store was opened, or
+    /// whose parent does not read. A row already here keeps its own, a walk on
+    /// the other connection notes nothing, and the look never waits on `db`.
+    #[test]
+    fn a_threads_parent_in_memory_is_its_rows_or_unknown() {
+        let (store, dir) = store();
+        let mut ids = IdGen::new();
+        let unknown = row(&mut ids);
+        assert_eq!(store.thread_parent_cached(&unknown.thread), CachedParent::Unknown, "never here");
+        assert_eq!(store.thread_parent(&unknown.thread).unwrap(), None);
+        assert!(store.thread(&unknown.thread).unwrap().is_none());
+        assert_eq!(store.thread_parent_cached(&unknown.thread), CachedParent::Unknown, "a look that finds no row notes none");
+
+        let top = row(&mut ids);
+        store.add_thread(&top).unwrap();
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None);
+        let helper = ThreadRow { parent: Some(top.thread.clone()), ..row(&mut ids) };
+        store.add_thread(&helper).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+
+        // Added again under another parent, or none: the row stays, and so
+        // does what is noted; nor is anything noted where nothing was.
+        for parent in [None, Some(unknown.thread.clone())] {
+            store.add_thread(&ThreadRow { parent, ..helper.clone() }).unwrap();
+            assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+        }
+        store.uncache_parent_for_test(&helper.thread);
+        store.add_thread(&ThreadRow { parent: None, ..helper.clone() }).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "what was asked for is not what the row says");
+
+        // Each look on `db` notes what the row says; none on the other
+        // connection, nor one that reads no parent, does.
+        assert!(store.thread_for_follow(&helper.thread).unwrap().is_some());
+        assert!(store.threads().unwrap().iter().any(|row| row.thread == helper.thread));
+        store.startup_threads().unwrap();
+        store.thread_folder(&helper.thread).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), Some(top.thread.clone()));
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+        for by_chat in [false, true] {
+            for row in [&helper, &top] {
+                store.uncache_parent_for_test(&row.thread);
+                let read = if by_chat { store.thread_of_chat(&row.chat) } else { store.thread(&row.thread) };
+                assert_eq!(read.unwrap().expect("its row").parent, row.parent);
+            }
+            assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+            assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None);
+        }
+
+        // A row changed past the store: the next look on `db` puts right what
+        // was noted, and drops it where the parent does not read.
+        let set_parent = |parent: Option<&str>| {
+            assert_eq!(store.db().execute("UPDATE threads SET parent = ?2 WHERE thread = ?1", params![helper.thread.as_str(), parent]).unwrap(), 1);
+        };
+        set_parent(None);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), None);
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::None);
+        set_parent(Some(top.thread.as_str()));
+        assert!(store.thread(&helper.thread).unwrap().is_some());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Some(top.thread.clone()));
+        set_parent(Some("not-a-thread"));
+        assert!(store.thread_parent(&helper.thread).is_err());
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a parent that does not read");
+        set_parent(Some(top.thread.as_str()));
+        store.thread_parent(&helper.thread).unwrap();
+
+        // From memory while `db` is held by someone else.
+        let store_ref = &store;
+        let (thread, parent) = (helper.thread.clone(), top.thread.clone());
+        assert!(done_while_held(store.db(), move || {
+            assert_eq!(store_ref.thread_parent_cached(&thread), CachedParent::Some(parent));
+        }));
+
+        // Forgotten: unknown, and so it stays however it is looked for; made
+        // again, it has the parent it is made with.
+        store.forget_thread(&helper.thread).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), None);
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown);
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::None, "only the forgotten thread goes");
+        store.add_thread(&ThreadRow { parent: None, ..helper.clone() }).unwrap();
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::None);
+
+        // A row gone past the store.
+        assert_eq!(store.db().execute("DELETE FROM threads WHERE thread = ?1", [helper.thread.as_str()]).unwrap(), 1);
+        assert_eq!(store.thread_parent(&helper.thread).unwrap(), None);
+        assert_eq!(store.thread_parent_cached(&helper.thread), CachedParent::Unknown, "a row not here");
+
+        // Opened again: nothing is known until it is looked at.
+        drop(store);
+        let store = Store::open(&dir.join("node.sqlite3")).unwrap();
+        assert_eq!(store.thread_parent_cached(&top.thread), CachedParent::Unknown);
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
     }
