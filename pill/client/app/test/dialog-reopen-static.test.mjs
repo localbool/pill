@@ -1,6 +1,6 @@
 // A dialog and what it holds are made together: `Show` round the dialog, never inside it on what opens it. ui-sdk (from
 // 0.1.0-beta.26) can show such a dialog twice in one opening, the second inside the first, and counting how deep it sits
-// then never ends. In the app, opened again: dialog-reopen.test.mjs.
+// then never ends. In the app: dialog-reopen.test.mjs.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";

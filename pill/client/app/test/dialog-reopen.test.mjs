@@ -1,7 +1,7 @@
 // A dialog opened, closed and opened again in the app: drawn whole each time, one deep, with the focus in it. ui-sdk's
-// 0.1.0-beta.26 can nest a dialog in itself where its content comes by the signal that opens it: the setup guide opened a
-// second time by its address (`#/onboarding/welcome`, a link or Back) counted its depth until "Maximum call stack size
-// exceeded", and was left broken. Opened by the app's own call it never did, so both ways are here. How priority works and
+// 0.1.0-beta.26 can nest a dialog in itself where its content comes by the signal that opens it: the setup guide opened
+// from a Settings page, by its address (`#/onboarding/welcome`) or the app's own call, counted its depth until "Maximum
+// call stack size exceeded" and was left broken, from the first opening on. From Home it never did. How priority works and
 // Settings' confirmation had the same shape, though neither was seen to fail. The shape itself: dialog-reopen-static.test.mjs.
 
 import { test } from "node:test";
@@ -21,14 +21,21 @@ test("the guide, How priority works and a confirmation, each opened three times"
     const settings = `(__pill.go({ project: null, screen: { kind: "settings-page", area: "memory" } }), true)`;
     const DIALOGS = [
       {
-        name: "the setup guide by its address",
+        name: "the setup guide from Settings, by its address",
         at: ".onb",
         holds: "#onb-h",
         before: () => app.run(settings),
         open: () => app.run(`(location.hash = "#/onboarding/welcome", true)`),
         shut: () => app.run(settings),
       },
-      { name: "the setup guide by the app's call", at: ".onb", holds: "#onb-h", open: () => app.run(`(__pill.onboarding.open('welcome'), true)`), shut: () => app.run(`(__pill.onboarding.close(), true)`) },
+      {
+        name: "the setup guide from Settings, by the app's call",
+        at: ".onb",
+        holds: "#onb-h",
+        before: () => app.run(settings),
+        open: () => app.run(`(__pill.onboarding.open('welcome'), true)`),
+        shut: () => app.run(`(__pill.onboarding.close(), true)`),
+      },
       {
         name: "How priority works",
         at: ".prd",
@@ -55,14 +62,15 @@ test("the guide, How priority works and a confirmation, each opened three times"
       },
     ];
     for (const d of DIALOGS) {
-      await d.before?.();
       for (const time of [1, 2, 3]) {
+        await d.before?.();
         const what = `${d.name}, opening ${time}`;
         const still = await app.run(`document.querySelectorAll('[inert]').length`);
         await d.open();
         await app.until(`!!document.querySelector(${J(`${d.at} ${d.holds}`)})?.getClientRects().length`, 15_000).catch(() => assert.fail(`${what}: its content was never drawn`));
-        await app.until(`!!document.activeElement?.closest(${J(d.at)})`, 5_000).catch(() => assert.fail(`${what}: the focus is not in it`));
+        const focused = await app.until(`!!document.activeElement?.closest(${J(d.at)})`, 5_000).then(() => true, () => false);
         assert.deepEqual(await app.run(`[...document.querySelectorAll(${J(d.at)})].map((e) => getComputedStyle(e).getPropertyValue('--dialog-stack').trim())`), ["0"], `${what}: one, with none inside it`);
+        assert.ok(focused, `${what}: the focus is not in it`);
         // The last time by the keyboard, which only the newest of what is open answers.
         if (time < 3) await d.shut();
         else for (const type of ["keyDown", "keyUp"]) await app.send("Input.dispatchKeyEvent", { type, key: "Escape", code: "Escape", windowsVirtualKeyCode: 27 });
