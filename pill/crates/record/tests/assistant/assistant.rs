@@ -7636,10 +7636,13 @@ fn a_username_preapproval_whose_place_is_gone_is_confirmed_by_the_username_vouch
             let maya: ContactId = made(&s.w.ok(s.w.member(), confirm(&request.id, Some(&pre))));
             assert_eq!(s.w.store.find::<Contact>(maya.as_str()).unwrap().unwrap().addresses[0].address, "7123456789");
         } else {
-            // The pre-approval is given another username since: not theirs.
+            // The pre-approval is given another username since: not theirs, so
+            // the match goes with the change.
             s.w.ok(s.w.member(), update_preapproval(&pre, Some("@maya_kay"), None, None));
+            assert_eq!(waiting_from(&s.w, "7123456789").maybe, None);
             let refused = s.w.refused(s.w.member(), confirm(&request.id, Some(&pre)));
-            assert!(matches!(&refused, Rejected::Conflict { .. }) && refused.to_string().contains("another handle"), "{refused:?}");
+            assert!(matches!(refused, Rejected::Invalid { .. }), "{refused:?}");
+            assert!(contacts(&s.w).iter().all(|c| c.name != "Maya"));
         }
     }
 }
