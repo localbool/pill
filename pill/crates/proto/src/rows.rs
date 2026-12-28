@@ -6828,10 +6828,10 @@ pub struct Thread {
     /// `node` does not say it: a helper its parent's harness runs in that
     /// parent's VM, on another machine than the one its own row names, or on
     /// none known. None where `node` is that machine, and on a row written before
-    /// it was kept. Read before `node`, whatever `turn_in_vm` says: work it holds
-    /// in a VM of its own (`holds_work`) keeps that as it is given a task from
-    /// another's, and this names the one that task runs in. Gone with that mark
-    /// ([`Thread::placed_vm_host`]).
+    /// it was kept. Read before `node`, whatever `turn_in_vm` says: one in a VM by
+    /// a turn before, or by work it holds there yet (`holds_work`), that is given a
+    /// task from another machine's may be in either, so on none known, until the
+    /// hub places its next turn. Gone with that mark ([`Thread::placed_vm_host`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_vm_host: Option<PlacedVmHost>,
     /// Whether `turn_placed_in_vm` was written of a helper known to run in an
@@ -7054,9 +7054,9 @@ impl Thread {
     /// The machine of the Isolated VM it is in, of one whose running turn, or
     /// its last, was placed in one (`turn_in_vm`, `turn_placed_in_vm`): what
     /// `turn_vm_host` says, none where that is not known; else the one it is on,
-    /// or `set`, the one it is set to run in. Each turn placed or begun in a VM
-    /// writes `turn_vm_host` anew, so one said beside `turn_in_vm` is of a task
-    /// given since, never of that turn.
+    /// or `set`, the one it is set to run in. Each turn the hub places writes
+    /// `turn_vm_host` anew, so one said beside `turn_in_vm` is of what came since,
+    /// or of a VM it may be in besides.
     pub fn placed_vm_host(&self, set: Option<NodeId>) -> Option<NodeId> {
         match &self.turn_vm_host {
             Some(PlacedVmHost::On(host)) => Some(host.clone()),

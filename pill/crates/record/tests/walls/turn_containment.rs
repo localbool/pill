@@ -3047,59 +3047,26 @@ fn a_helper_of_one_just_made_stays_on_its_vms_machine() {
     }
 }
 
-/// An idle helper with work of its own at work yet in one machine's VM, given a
-/// task from another's: begun next by the harness there, it is in that VM, and
-/// so is what it asked for in the turn before, whatever that work's machine; on
-/// no machine known, neither is its own known. So is what one with no such work
-/// asked for, as the hub says its next began in the VM on its own machine.
+/// What a helper asked for in a turn given it from another machine's VM is in that
+/// one yet, as the hub says its next began in the VM on its own machine.
 #[test]
-fn a_helper_with_work_in_a_vm_of_its_own_is_in_the_one_it_was_given_its_task_from() {
-    for case in ["begun there", "its VM's machine not known", "no work of its own"] {
-        let (mut lab, path) = lab_on_disk(&format!("work-of-its-own-{}", case.replace([' ', '\''], "-")));
-        let (mac, studio) = (lab.mac.clone(), lab.studio());
-        let (top, line) = lab.bare_line(2);
-        let (helps, under) = (&line[0], &line[1]);
-        let works = case != "no work of its own";
-        if works {
-            lab.in_vm_of(helps, &studio);
-            lab.works(helps, true, None);
-            lab.ends(helps);
-        } else {
-            lab.lives_on(helps, &studio);
-        }
-        lab.in_the_vm(&top);
-        lab.asks_again(&top, helps);
-        lab.asks_on_mac(helps, under);
-        lab.ends(helps);
-        if case == "its VM's machine not known" {
-            patch(&path, helps, serde_json::json!({ "turn_vm_host": PlacedVmHost::Unknown }));
-        }
-        let host = if case == "its VM's machine not known" { PlacedVmHost::Unknown } else { PlacedVmHost::On(mac.clone()) };
-        let row = lab.row(helps);
-        assert_eq!((row.holds_work, row.turn_in_vm, row.node.as_ref(), &row.turn_vm_host), (works, works, Some(&studio), &Some(host)), "{case}, the premise: {row:?}");
-        assert!(row.turn_placed_in_vm.is_some() && row.turn_placed_in_vm == lab.row(under).helper_of_turn && lab.row(under).turn_placed_in_vm.is_none(), "{case}, the premise: held by that turn alone");
-
-        begins_on(&mut lab, helps, if works { &mac } else { &studio }, !works);
-        lab.marked_itself(under, &format!("{case}: asked for in the turn before"));
-        match case {
-            "begun there" => {
-                assert_eq!(lab.row(helps).turn_vm_host, None, "{case}: its row names that machine");
-                lab.runs_in_vm_on(under, &mac, &format!("{case}: asked for in the turn before"));
-                held_as_its_parent_leaves(&mut lab, &top, helps, &mac, case);
-                lab.let_go_by_its_next(helps, case);
-                lab.runs_in_vm_on(under, &mac, &format!("{case}: running yet as whom it helps is on the machine"));
-            }
-            "its VM's machine not known" => {
-                for (of, what) in [(helps, "itself"), (under, "asked for in the turn before")] {
-                    assert_eq!((&lab.row(of).turn_vm_host, lab.kept(of), lab.runtime(of)), (&Some(PlacedVmHost::Unknown), Some(Kept::Vm), None), "{case}: {what}");
-                }
-            }
-            _ => {
-                lab.runs_in_vm_on(helps, &studio, case);
-                lab.runs_in_vm_on(under, &mac, &format!("{case}: asked for in the turn before"));
-            }
-        }
-    }
+fn what_one_asked_for_in_anothers_vm_is_there_as_its_next_begins_in_its_own_machines() {
+    let mut lab = lab();
+    let (mac, studio) = (lab.mac.clone(), lab.studio());
+    let (top, line) = lab.bare_line(2);
+    let (helps, under) = (&line[0], &line[1]);
+    lab.lives_on(helps, &studio);
+    lab.in_the_vm(&top);
+    lab.asks_again(&top, helps);
+    lab.asks_on_mac(helps, under);
+    lab.ends(helps);
+    let row = lab.row(helps);
+    assert_eq!((row.node.as_ref(), &row.turn_vm_host), (Some(&studio), &Some(PlacedVmHost::On(mac.clone()))), "the premise: {row:?}");
+    assert!(row.turn_placed_in_vm.is_some() && row.turn_placed_in_vm == lab.row(under).helper_of_turn && lab.row(under).turn_placed_in_vm.is_none(), "the premise: held by that turn alone");
+    begins_on(&mut lab, helps, &studio, true);
+    lab.marked_itself(under, "asked for in the turn before");
+    lab.runs_in_vm_on(helps, &studio, "itself");
+    lab.runs_in_vm_on(under, &mac, "asked for in the turn before");
 }
 
 /// The hub's word come late leaves a helper marked by its task alone on its own
@@ -3390,7 +3357,8 @@ fn a_running_helper_stays_in_the_vm_as_whom_it_helps_is_given_a_task_outside() {
 /// One with work of its own in a VM yet, given a task from its parent's, is held
 /// by that task as any is: the hub's word that it placed it on the machine, come
 /// after its parent left, takes that work's word away and not its own. So too
-/// waited on by name first.
+/// waited on by name first. Its work in another machine's than the task came from,
+/// it may be in either.
 #[test]
 fn a_helper_with_work_in_a_vm_of_its_own_stays_as_its_parent_leaves() {
     for on_mac in [true, false] {
@@ -3410,11 +3378,18 @@ fn a_helper_with_work_in_a_vm_of_its_own_stays_as_its_parent_leaves() {
             lab.moves_to(&top, &mac);
             let row = lab.row(helps);
             assert!(row.turn_in_vm && row.turn_node.is_none(), "{}: {row:?}", what("the premise: in one by its work still"));
-            lab.runs_in_vm_on(helps, &mac, &what("before the hub's word"));
+            let is_held = |lab: &mut Lab, when: &str| {
+                if on_mac {
+                    lab.runs_in_vm_on(helps, &mac, &what(when));
+                } else {
+                    lab.in_a_vm_not_known(helps, &what(when));
+                }
+            };
+            is_held(&mut lab, "before the hub's word");
             lab.on_mac(helps, false);
             assert!(!lab.row(helps).turn_in_vm, "{}", what("the premise: that word gone"));
             lab.marked_itself(helps, &what("after it"));
-            lab.runs_in_vm_on(helps, &mac, &what("after it"));
+            is_held(&mut lab, "after it");
         }
     }
 }
@@ -3428,71 +3403,119 @@ fn works_in_the_vm_of(lab: &mut Lab, helps: &ThreadId, node: &NodeId) {
     assert!(row.holds_work && row.turn_in_vm && row.node.as_ref() == Some(node), "the premise: at work there yet: {row:?}");
 }
 
-/// An idle helper at work yet in a VM of its own on one machine, given a task
-/// from another's, runs it in that other, whatever that work says; so does all it
-/// asks for in it, whichever way each comes to be marked. The next turn that
-/// machine's harness begins, everyone above out of the VM, is in it still, never
-/// on the machine itself.
+/// An idle helper at work yet in a VM of its own on one machine, given a task from
+/// another's, may be in either, in none known; and so may all it asks for since,
+/// however deep, and whoever goes where after. So neither machine's harness begins
+/// the next of any on the machine itself, whichever does first, once or again,
+/// until the hub places it. What it asked for before is where its work is.
 #[test]
-fn what_a_helper_at_work_in_its_own_vm_asks_for_is_in_the_one_its_task_came_from() {
-    for path in ["its own machine's harness begins its next", "it starts one", "it is given a second task", "the hub's word come late"] {
-        let what = |when: &str| format!("{path}: {when}");
+fn one_at_work_in_its_own_vm_given_a_task_from_anothers_may_be_in_either() {
+    for path in ["one its helper asks for", "one it asks for, itself said to be on the machine", "one it asks for, itself placed on the machine since", "one it starts from there before", "itself, not placed", "itself, said to be on the machine", "itself, given a second task"] {
+        for begins_first in ["the task's", "its work's"] {
+            for top_leaves in [false, true] {
+                let what = |when: &str| format!("{path}, first begun by {begins_first} machine's harness, its parent leaves first {top_leaves}: {when}");
+                let mut lab = lab();
+                let (mac, studio) = (lab.mac.clone(), lab.studio());
+                let (top, line) = lab.bare_line(3);
+                let (helps, under, grand) = (&line[0], &line[1], &line[2]);
+                lab.in_vm_of(helps, &studio);
+                let older = lab.helper_of(helps);
+                lab.works(helps, true, None);
+                lab.ends(helps);
+                assert!(lab.row(helps).turn_in_vm && lab.row(helps).holds_work, "{}", what("the premise: at work there yet"));
+                lab.in_the_vm(&top);
+                lab.asks_again(&top, helps);
+                assert!(lab.row(helps).turn_in_vm && lab.row(helps).turn_vm_marked, "{}", what("the premise: its row says its work, and for certain"));
+                lab.in_a_vm_not_known(helps, &what("given its task"));
+                lab.runs_in_vm_on(&older, &studio, &what("what it asked for before"));
+                let of = match path {
+                    "one its helper asks for" => {
+                        lab.asks_again(helps, under);
+                        lab.asks_again(under, grand);
+                        grand
+                    }
+                    "one it asks for, itself said to be on the machine" => {
+                        lab.asks_again(helps, under);
+                        lab.on_mac(helps, false);
+                        lab.in_a_vm_not_known(helps, &what("itself, said to be on the machine"));
+                        under
+                    }
+                    "one it asks for, itself placed on the machine since" => {
+                        lab.asks_again(helps, under);
+                        lab.ends(helps);
+                        lab.runs_on_mac(helps);
+                        under
+                    }
+                    "one it starts from there before" => &older,
+                    "itself, not placed" => helps,
+                    "itself, said to be on the machine" => {
+                        lab.on_mac(helps, false);
+                        helps
+                    }
+                    _ => {
+                        lab.ends(helps);
+                        lab.asks_again(&top, helps);
+                        helps
+                    }
+                };
+                if top_leaves {
+                    lab.ends(&top);
+                    lab.moves_to(&top, &mac);
+                }
+                if path == "one it starts from there before" {
+                    lab.marked_itself(of, &what("it runs on"));
+                    lab.runs_in_vm_on(of, &studio, &what("it runs on"));
+                    continue;
+                }
+                lab.in_a_vm_not_known(of, &what("before its next"));
+                let (first, then) = if begins_first == "the task's" { (&mac, &studio) } else { (&studio, &mac) };
+                begun_on_either_it_is_in_a_vm_until_placed_outside(&mut lab, of, [first, then], &what("its next"));
+            }
+        }
+    }
+}
+
+/// Nor is one at work in its own machine's VM known to be in another's by a parent
+/// that is for certain, waited on there by name, though asked from the machine: all
+/// of them on one machine throughout, what it asks for is never begun on it.
+#[test]
+fn one_at_work_in_its_own_vm_is_not_in_the_one_its_parent_was_only_taken_to_be_in() {
+    for first in ["begun", "placed"] {
+        let what = |when: &str| format!("{first} first: {when}");
         let mut lab = lab();
         let (mac, studio) = (lab.mac.clone(), lab.studio());
-        let (top, line) = lab.bare_line(2);
-        let (helps, mut under) = (&line[0], line[1].clone());
-        works_in_the_vm_of(&mut lab, helps, &studio);
-        lab.in_the_vm(&top);
-        lab.asks_again(&top, helps);
-        let row = lab.row(helps);
-        assert!(row.turn_in_vm && row.turn_vm_host == Some(PlacedVmHost::On(mac.clone())), "{}: {row:?}", what("the premise"));
-        lab.runs_in_vm_on(helps, &mac, &what("given its task"));
-        match path {
-            "its own machine's harness begins its next" => {
-                lab.asks_on_mac(helps, &under);
-                lab.ends(helps);
-                begins_on(&mut lab, helps, &studio, false);
-                lab.runs_in_vm_on(helps, &studio, &what("itself, by its work there"));
-            }
-            "it starts one" => {
-                under = lab.helper_of(helps);
-                assert_eq!(lab.row(&under).target, Some(lab.vm()), "{}", what("pinned to that VM"));
-                lab.set(&under, Some(lab.on()));
-            }
-            "it is given a second task" => {
-                lab.asks_on_mac(helps, &under);
-                lab.ends(helps);
-                lab.asks_again(&top, helps);
-                lab.runs_in_vm_on(helps, &mac, &what("given the second"));
-            }
-            _ => {
-                lab.asks_on_mac(helps, &under);
-                lab.on_mac(helps, false);
-                lab.runs_in_vm_on(helps, &mac, &what("itself"));
-            }
-        }
-        lab.runs_in_vm_on(&under, &mac, &what("what it asked for"));
-
-        // Everyone above out of the VM, and at rest there.
+        let (top, line) = lab.bare_line(3);
+        let (middle, helps, under) = (&line[0], &line[1], &line[2]);
+        works_in_the_vm_of(&mut lab, helps, &mac);
+        lab.only_set_to_the_vm(&top);
+        let other = lab.vm_on(&studio);
+        lab.set(&top, Some(other));
+        lab.asks_again(&top, middle);
         lab.ends(&top);
-        lab.moves_to(&top, &mac);
-        if path != "its own machine's harness begins its next" {
-            lab.marked_itself(helps, &what("itself, its parent out of it"));
-            lab.runs_in_vm_on(helps, &mac, &what("itself, its parent out of it"));
+        lab.in_vm_of(&top, &studio);
+        lab.waits_on(&top, middle);
+        assert!(lab.row(middle).turn_vm_marked, "{}", what("the premise: for certain"));
+        lab.runs_in_vm_on(middle, &studio, &what("the premise: taken to be in the other's"));
+        lab.asks_again(middle, helps);
+        lab.in_a_vm_not_known(helps, &what("given its task"));
+        lab.asks_again(helps, under);
+        lab.in_a_vm_not_known(under, &what("what it asked for"));
+        if first == "placed" {
             lab.ends(helps);
-            begins_on(&mut lab, helps, &mac, false);
-            lab.marked_itself(helps, &what("itself, begun again"));
-            lab.runs_in_vm_on(helps, &mac, &what("itself, begun again"));
+            lab.runs_on_mac(helps);
         }
-        lab.works(helps, false, None);
-        lab.ends(helps);
-        lab.moves_to(helps, &mac);
-        lab.marked_itself(&under, &what("everyone above out of it"));
-        lab.runs_in_vm_on(&under, &mac, &what("everyone above out of it"));
-        begun_again_it_is_there_until_placed_outside(&mut lab, &under, &what("what it asked for"));
-        lab.ends(helps);
-        lab.runs_on_mac(helps);
-        lab.on_the_machine(helps, &what("itself, placed on the machine"));
+        lab.ends(under);
+        if lab.row(under).state == ThreadState::Running {
+            lab.ends(under);
+        }
+        begins_on(&mut lab, under, &mac, false);
+        lab.in_a_vm_not_known(under, &what("begun by its machine's harness"));
+        if first == "begun" {
+            lab.ends(helps);
+            lab.runs_on_mac(helps);
+            lab.in_a_vm_not_known(under, &what("whom it helps on the machine"));
+        }
+        begun_on_either_it_is_in_a_vm_until_placed_outside(&mut lab, under, [&mac, &studio], &what("its next"));
     }
 }
 
@@ -3827,17 +3850,19 @@ fn one_left_in_the_vm_is_so_for_certain_though_its_task_changes_nothing_else() {
     }
 }
 
-/// `of`, in a VM on no machine known, is in it yet as the harness on either
-/// machine begins its next, whoever it helps on the machine by then; and is let
-/// go of by the next the hub places.
-fn begun_on_either_it_is_in_a_vm_until_placed_outside(lab: &mut Lab, of: &ThreadId, studio: &NodeId, what: &str) {
-    for node in [lab.mac.clone(), studio.clone(), lab.mac.clone()] {
+/// `of`, in a VM on no machine known, is in it yet as the harness on `either`
+/// machine begins its next, the first's, the other's and the first's again, in
+/// its VM or not, whoever it helps on the machine by then; and is let go of by
+/// the next the hub places.
+fn begun_on_either_it_is_in_a_vm_until_placed_outside(lab: &mut Lab, of: &ThreadId, either: [&NodeId; 2], what: &str) {
+    let [first, other] = either;
+    for (node, in_vm) in [(first, false), (other, false), (first, true), (other, false), (first, false)] {
         lab.ends(of);
         if lab.row(of).state == ThreadState::Running {
             lab.ends(of);
         }
-        begins_on(lab, of, &node, false);
-        lab.in_a_vm_not_known(of, &format!("{what}: begun on {node}"));
+        begins_on(lab, of, node, in_vm);
+        lab.in_a_vm_not_known(of, &format!("{what}: begun on {node}, in its VM {in_vm}"));
     }
     lab.let_go_by_its_next(of, what);
 }
@@ -3898,8 +3923,8 @@ fn one_left_in_a_vm_given_a_task_from_anothers_may_be_in_either() {
                 }
                 lab.marked_itself(&older, &what("what it asked for before, running on"));
                 lab.runs_in_vm_on(&older, &mac, &what("what it asked for before, running on"));
-                begun_on_either_it_is_in_a_vm_until_placed_outside(&mut lab, helps, &studio, &what("itself"));
-                begun_on_either_it_is_in_a_vm_until_placed_outside(&mut lab, under, &studio, &what("what it asked for"));
+                begun_on_either_it_is_in_a_vm_until_placed_outside(&mut lab, helps, [&mac, &studio], &what("itself"));
+                begun_on_either_it_is_in_a_vm_until_placed_outside(&mut lab, under, [&mac, &studio], &what("what it asked for"));
             }
         }
     }
@@ -3953,44 +3978,6 @@ fn one_left_in_a_vm_stays_there_as_the_top_of_its_line_is_set_to_anothers() {
         lab.runs_on_mac(helps);
         begun_again_it_is_there_until_placed_outside(&mut lab, under, &what("what it asked for"));
     }
-}
-
-/// One with work of its own in a VM yet, given a task by a parent only marked as
-/// in another's, may be in either as any is; by one known to be in it, it is in
-/// that one, its work's row saying the other. Then the harness where that work is
-/// begins the next of what it asked for in the VM there, not on the machine.
-#[test]
-fn a_helper_at_work_in_its_own_vm_is_known_to_be_in_another_only_by_a_parent_known_to_be() {
-    let mut lab = lab();
-    let studio = lab.studio();
-    let (top, line) = lab.bare_line(2);
-    let (middle, helps) = (&line[0], &line[1]);
-    works_in_the_vm_of(&mut lab, helps, &studio);
-    lab.only_set_to_the_vm(&top);
-    lab.asks_again(&top, middle);
-    lab.asks_again(middle, helps);
-    lab.in_a_vm_not_known(helps, "its parent marked by its task alone");
-    lab.on_mac(middle, false);
-    lab.on_mac(helps, false);
-    lab.in_a_vm_not_known(helps, "its parent never in one");
-
-    let mut lab = self::lab();
-    let (mac, studio) = (lab.mac.clone(), lab.studio());
-    let (top, line) = lab.bare_line(2);
-    let (helps, under) = (&line[0], &line[1]);
-    works_in_the_vm_of(&mut lab, helps, &studio);
-    lab.in_the_vm(&top);
-    lab.asks_again(&top, helps);
-    lab.runs_in_vm_on(helps, &mac, "its parent in one");
-    lab.asks_again(helps, under);
-    lab.runs_in_vm_on(under, &mac, "what it asked for");
-    lab.ends(under);
-    if lab.row(under).state == ThreadState::Running {
-        lab.ends(under);
-    }
-    begins_on(&mut lab, under, &studio, false);
-    lab.marked_itself(under, "what it asked for, begun where that work is");
-    lab.runs_in_vm_on(under, &studio, "what it asked for, begun where that work is");
 }
 
 /// A helper of one in the VM that the hub says it placed in a cloud sandbox, or
