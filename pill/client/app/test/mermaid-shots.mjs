@@ -194,7 +194,8 @@ try {
       for (const { slug, title, names, whole } of DOCS) {
         await size(f);
         await app.run(`__pill.go({ project: ${J(project)}, screen: { kind: "wiki", slug: ${J(slug)} } })`);
-        await app.until(`document.querySelector('.wk .wk-doc h2')?.textContent === ${J(title)} && (${states}).length === ${names.length} && !(${states}).includes('wait')`, 60_000);
+        // The doc's title: in the doc, or on a phone in the bar.
+        await app.until(`document.getElementById('wk-dt')?.textContent.trim() === ${J(title)} && (${states}).length === ${names.length} && !(${states}).includes('wait')`, 60_000);
         const drawn = await app.run(states);
         manifest.states[`${at}-${slug}`] = drawn;
         if (!drawn.every((s) => s === "ok")) throw new Error(`${at} ${slug}: ${J(drawn)}`);
