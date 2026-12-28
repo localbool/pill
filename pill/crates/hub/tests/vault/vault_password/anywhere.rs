@@ -606,7 +606,7 @@ async fn an_unlock_asked_again_under_its_id_is_the_same_ask_whatever_kind_its_it
     let h = start_hub("va-kind-again").await;
     let (project, thread) = h.project_and_thread();
     h.stocked(&project).await;
-    h.enable().await;
+    let (_, token) = h.enable().await;
     let actor = Actor::Thread { thread: ThreadId::parse(&thread).unwrap() };
     let id = format!("idem:{thread}:ask.raise:the-deploy-key");
     let send = |secret: &str| {
@@ -619,7 +619,7 @@ async fn an_unlock_asked_again_under_its_id_is_the_same_ask_whatever_kind_its_it
     assert!(!first.replayed);
     assert_eq!(stamped(&h, &ask).await, [Some(SecretKind::ApiKey)]);
 
-    h.send("secret.save", json!({ "name": "DEPLOY_KEY", "kind": "generic", "value": API_KEY, "replace": true })).await.expect("another kind");
+    h.send("secret.save", json!({ "name": "DEPLOY_KEY", "kind": "generic", "value": API_KEY, "replace": true, "settings_token": token })).await.expect("another kind");
     let again = send("DEPLOY_KEY").await.expect("the same ask");
     assert_eq!((again.replayed, ask_of(&again), again.revision), (true, ask.clone(), first.revision));
     assert_eq!(h.hub.record.read(|store| store.all::<pill_proto::Ask>()).await.unwrap().len(), 1, "no second ask");
