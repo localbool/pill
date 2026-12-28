@@ -139,10 +139,14 @@ pub(crate) fn left_off_machines(row: &Thread) -> bool {
 /// (`run::helper_wanted`, `run::helper_again`): that parent's harness runs it
 /// there, and goes on though the parent's next turn is placed elsewhere
 /// meanwhile. Marked with the parent's turn as it is made, with its own as its
-/// first run ends or once a later task gives it one, and with each its own
-/// harness begins by itself (`run::run_begun`); a helper of its own that runs
-/// on from the turn it was marked with before is marked itself then
-/// (`run::marked_anew`).
+/// first run ends or once a later task gives it one, with each its own harness
+/// begins by itself (`run::run_begun`), and with any other as it ends, where the
+/// hub said nowhere it placed it (`run::unplaced_vm_turn_over`).
+///
+/// Or whether it was held by a turn of its parent's in one ([`runs_in_vm_of`])
+/// that says so no more while it runs on: that parent, in the VM still, is
+/// marked with another turn, by any of those or as the hub places its next there
+/// (`run::marked_anew`); or waits on it by name (`run::thread_wait_helpers`).
 pub fn left_in_vm(row: &Thread) -> bool {
     row.turn_placed_in_vm.is_some()
 }
@@ -186,7 +190,8 @@ pub(crate) fn helps_in_vm_by<L: FindRow>(look: &L, row: &Thread) -> Result<Helps
     }
     let (line, whole) = helped_line(look, row, ROOT_DEPTH, |at| placed_on_its_node(at) || runs_off_machines(at))?;
     for up in &line[1..] {
-        let set = super::integrations::vm_host(look, up)?;
+        // Off every machine, where it is set to run is its next turn's.
+        let set = if runs_off_machines(up) { None } else { super::integrations::vm_host(look, up)? };
         if up.turn_in_vm || left_in_vm(up) || set.is_some() {
             let on = if up.turn_in_vm || left_in_vm(up) { up.node.clone().or(set) } else { set };
             return Ok(on.map_or(HelpsInVm::Unknown, HelpsInVm::On));
@@ -277,7 +282,8 @@ fn most_with_helped(ctx: &Ctx, row: &Thread, held: impl Fn(&Thread) -> R<Option<
 /// ([`runs_in_vm_of`]), or of one further up. And whether they are all of
 /// them: not where one that may run `row` is not there, or there are more than
 /// `limit`. One the hub placed, asked for in a turn (`helper_of_turn`) of a
-/// thread not there, may be in that turn's VM: whether it was cannot be read.
+/// thread not there, may be in that turn's VM: whether it was cannot be read,
+/// and matters not to one in a cloud sandbox.
 ///
 /// Further up: the thread that asked for a placed one, at work on that very
 /// turn ([`at_work`]), may say nothing of a VM itself and be in one by whom it
@@ -285,8 +291,9 @@ fn most_with_helped(ctx: &Ctx, row: &Thread, held: impl Fn(&Thread) -> R<Option<
 /// (`cut`) unless one above proves to be in a VM: the next, by
 /// [`runs_in_vm_of`], where the hub placed the one below it, else by its own
 /// row or where it is set to run, as `helps_in_vm_by` reads it. Never past one
-/// in a cloud sandbox of its own ([`runs_off_machines`]): what that one asked
-/// for is in no VM above it.
+/// in a cloud sandbox of its own ([`runs_off_machines`]) that `placed` says so
+/// of, or that is looked past: neither it nor what it asked for is in a VM
+/// above it.
 pub(crate) fn helped_line<L: FindRow>(look: &L, row: &Thread, limit: usize, placed: impl Fn(&Thread) -> bool) -> Result<(Vec<Thread>, bool), L::Error> {
     // Not known whole, it is left as long as it was looked at.
     let ends = |mut line: Vec<Thread>, whole: bool, cut: Option<usize>| {
@@ -312,12 +319,12 @@ pub(crate) fn helped_line<L: FindRow>(look: &L, row: &Thread, limit: usize, plac
             }
         };
         let Some(up) = up else {
-            let whole = on_its_own && at.helper_of_turn.is_none();
+            let whole = on_its_own && (off_machines || at.helper_of_turn.is_none());
             line.push(at);
             return ends(line, whole, cut);
         };
         if on_its_own {
-            let in_vm = runs_in_vm_of(&at, &up);
+            let in_vm = !off_machines && !runs_off_machines(&up) && runs_in_vm_of(&at, &up);
             let past = !off_machines && at.helper_of_turn.as_ref().is_some_and(|turn| at_work(&up, turn));
             line.push(at);
             if in_vm {

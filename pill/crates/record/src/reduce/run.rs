@@ -3584,12 +3584,21 @@ pub(crate) fn thread_wait_helpers(ctx: &mut Ctx, a: &ThreadWaitHelpers) -> R<Out
         }
     }
     // Named, a helper is waited on whenever it ends: even within the turn
-    // it was asked for in.
+    // it was asked for in. One the hub said it placed on the host of the VM
+    // that turn runs in was held there by naming it alone, so it is marked
+    // itself first ([`marked_in_vm`]).
     for id in &running {
         let mut helper: Thread = ctx.need(id.as_str())?;
-        if helper.helper_of_turn.take().is_some() {
-            ctx.put(&mut helper)?;
+        if helper.helper_of_turn.is_none() {
+            continue;
         }
+        let by_turn_alone = super::containment::placed_on_its_node(&helper) && !super::containment::left_in_vm(&helper) && !super::containment::runs_off_machines(&helper);
+        let in_vm = by_turn_alone && super::targets::helps_in_vm(ctx, &helper)?;
+        let of_turn = helper.helper_of_turn.take();
+        if let Some(of_turn) = of_turn.filter(|_| in_vm) {
+            marked_in_vm(&mut helper, of_turn);
+        }
+        ctx.put(&mut helper)?;
     }
     let mut tell: Vec<ThreadId> = Vec::new();
     if a.clear {
@@ -4415,10 +4424,11 @@ pub(crate) fn cancel_queued_turn_wait(ctx: &mut Ctx, row: &mut Thread, why: &str
         ctx.remove(RowKind::QueueEntry, &who.key())?;
         ctx.emit(EventKind::QueueCancelled, RowRef::new(RowKind::QueueEntry, who.key()), turn_routine_detail(routine.as_ref(), json!({ "who": who, "why": why })));
     }
-    turn_gone(row, ctx.now, why);
+    let marked = turn_gone(row, ctx.now, why);
     row.state = if row.last_turn.is_some() { ThreadState::Warm } else { ThreadState::Asleep };
     row.queued.clear();
-    ctx.put(row)
+    ctx.put(row)?;
+    marked_anew(ctx, row, marked.as_ref())
 }
 
 /// `who`'s place in the queue, whatever it waited for, let go of: said once,
@@ -4592,7 +4602,7 @@ pub(crate) fn thread_archive(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
         });
     }
     let_go(ctx, &row.id, "its thread was archived")?;
-    turn_gone(&mut row, ctx.now, "its thread was archived");
+    let marked = turn_gone(&mut row, ctx.now, "its thread was archived");
     row.state = ThreadState::Archived;
     row.waiting_on = None;
     row.holds_work = false;
@@ -4605,6 +4615,7 @@ pub(crate) fn thread_archive(ctx: &mut Ctx, a: &OnThread) -> R<Output> {
     row.helper_answers_pending_directed.clear();
     let unanswered = take_peer_questions(&mut row, false);
     ctx.put(&mut row)?;
+    marked_anew(ctx, &row, marked.as_ref())?;
     ctx.emit(EventKind::ThreadArchived, ctx::row_ref(&row), json!({}));
     peers_come_back(ctx, &row.id, unanswered, "it was archived")?;
     // Its board watches and schedules end with it, at once (HM-1), as when
@@ -6582,7 +6593,6 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
     // paired node began is on that node, whatever sandbox is named with it.
     row.turn_off_machines = begun.sandbox_provider.filter(|_| begun.node.is_none()).and(row.turn.clone());
     row.turn_placed_in_vm = if row.turn_in_vm || in_parents_vm.is_some() { row.turn.clone().or(in_parents_vm) } else { None };
-    marked_anew(ctx, row, marked.as_ref())?;
     row.turn_in_sandbox = false;
     row.turn_sandbox_provider = None;
     row.turn_sandbox_workspace = None;
@@ -6611,7 +6621,8 @@ fn run_begun(ctx: &mut Ctx, row: &mut Thread, place: Option<PlaceId>, runs: &hub
             Err(why) => return invalid(format!("{TURN_PLACEMENT_REFUSED}: {why}")),
         }
     }
-    ctx.put(row)
+    ctx.put(row)?;
+    marked_anew(ctx, row, marked.as_ref())
 }
 
 /// What a turn's start says of it: `over_room` only when it was let in
@@ -8578,40 +8589,60 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     Ok(out)
 }
 
-/// `row`'s running `turn` is about to end. A helper started in its
-/// parent's Isolated VM is marked with that one's turn as it is made
-/// ([`helper_wanted`]), and nothing marks it anew in its first run: said by
-/// its own from here, for what it started in it, which may go on there
-/// (`containment::runs_in_vm_of`). Later runs are marked as they begin.
-fn first_run_over(row: &mut Thread, turn: &TurnId) {
-    if row.last_turn.is_none() && super::containment::left_in_vm(row) {
-        row.turn_placed_in_vm = Some(turn.clone());
+/// `row`'s running `turn` is about to end, in an Isolated VM `row` is marked
+/// as in by another: its parent's as it was made ([`helper_wanted`]) or kept
+/// out of a turn ([`helper_again`]), or one of its own before a turn the hub
+/// never said where it placed. Said by `turn` from here, for what `row` started
+/// in it, which may go on there (`containment::runs_in_vm_of`). The mark it had,
+/// for [`marked_anew`] once `row` is written; none where nothing changed.
+fn unplaced_vm_turn_over(row: &mut Thread, turn: &TurnId) -> Option<TurnId> {
+    if row.turn_placed_in_vm.as_ref()? == turn {
+        return None;
     }
+    row.turn_placed_in_vm.replace(turn.clone())
 }
 
-/// `row`, in an Isolated VM still, says so by another turn than `was`, the one
-/// it said it by: a helper it started in that one, running yet, was held by
-/// that word alone (`containment::runs_in_vm_of`). So it is said on that
-/// helper's own row from here, as on one given a task from a VM
-/// ([`helper_again`]), and let go of as that is.
-fn marked_anew(ctx: &mut Ctx, row: &Thread, was: Option<&TurnId>) -> R<()> {
+/// `helper`, running in an Isolated VM by whom it helps alone, is marked as in
+/// it on its own row, by its own turn (`of_turn`, its parent's, with none), as
+/// one given a task from a VM is ([`helper_again`]), and let go of as that is.
+/// The hub's word of where it placed it goes: that named only the VM's host,
+/// and would let go of it as its harness begins its next ([`run_begun`]).
+fn marked_in_vm(helper: &mut Thread, of_turn: TurnId) {
+    helper.turn_placed_in_vm = helper.turn.clone().or(Some(of_turn));
+    helper.turn_node = None;
+}
+
+/// `row`, just written, is in an Isolated VM still, by another turn than `was`,
+/// the one it was marked with: a helper it started in that one, running yet,
+/// was held by that mark alone (`containment::runs_in_vm_of`), so it is marked
+/// itself ([`marked_in_vm`]). Nothing where `row` is marked no more: placed
+/// outside, it lets go of them. Reads nothing unless the mark moved.
+pub(crate) fn marked_anew(ctx: &mut Ctx, row: &Thread, was: Option<&TurnId>) -> R<()> {
     let Some(was) = was.filter(|was| row.turn_placed_in_vm.as_ref().is_some_and(|now| now != *was)) else { return Ok(()) };
-    for mut helper in children_of(ctx, &row.id)? {
-        let helps = helper.parent.as_ref().is_some_and(|p| p.parent_as == ParentAs::Helper);
-        if helps && helper.helper_of_turn.as_ref() == Some(was) && helper.turn_placed_in_vm.is_none() && !super::containment::runs_off_machines(&helper) {
-            helper.turn_placed_in_vm = helper.turn.clone().or_else(|| Some(was.clone()));
+    for mut helper in ctx.list::<Thread>(HELPERS_OF_TURN, &[Sql::Text(row.id.to_string()), Sql::Text(was.to_string())])? {
+        if !super::containment::left_in_vm(&helper) && !super::containment::runs_off_machines(&helper) {
+            marked_in_vm(&mut helper, was.clone());
             ctx.put(&mut helper)?;
         }
     }
     Ok(())
 }
 
+/// [`marked_anew`]'s read: a parent's helpers asked for in one turn of it, the
+/// parent and the turn bound to `?`, found through the index on a thread's
+/// parent (`schema::THREAD_PARENT`, written exactly so).
+pub(crate) const HELPERS_OF_TURN: &str =
+    "json_extract(body, '$.parent.thread') = ? AND json_extract(body, '$.parent.as') = 'helper' AND json_extract(body, '$.helper_of_turn') = ?";
+
 /// A thread's turn is over without its node saying so: a running turn is
-/// interrupted with the reason, and a turn that only waited is let go.
-pub(crate) fn turn_gone(row: &mut Thread, now: Millis, why: &str) {
+/// interrupted with the reason, and a turn that only waited is let go. For a
+/// running one, the mark [`unplaced_vm_turn_over`] says it had: the caller
+/// gives it to [`marked_anew`] once `row` is written. None for any other.
+pub(crate) fn turn_gone(row: &mut Thread, now: Millis, why: &str) -> Option<TurnId> {
+    let mut marked = None;
     if let Some(turn) = row.turn.take() {
         if row.state == ThreadState::Running {
-            first_run_over(row, &turn);
+            marked = unplaced_vm_turn_over(row, &turn);
             row.last_turn = Some(TurnOver {
                 turn,
                 how: HowEnded::Interrupted,
@@ -8625,6 +8656,7 @@ pub(crate) fn turn_gone(row: &mut Thread, now: Millis, why: &str) {
     row.cut_for = None;
     row.helper_of_turn = None;
     row.directed_by = None;
+    marked
 }
 
 /// A `thread.turn_started`'s or a `thread.queued`'s detail, or a
@@ -8809,8 +8841,9 @@ fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<Strin
     // its own turn ends; [`helper_ended`] still reads it below.
     let of_turn = row.helper_of_turn.take();
     let unanswered = take_peer_questions(row, true);
+    let mut marked = None;
     if let Some(turn) = &turn {
-        first_run_over(row, turn);
+        marked = unplaced_vm_turn_over(row, turn);
         row.last_turn = Some(TurnOver {
             turn: turn.clone(),
             how,
@@ -8825,6 +8858,7 @@ fn end_turn(ctx: &mut Ctx, row: &mut Thread, how: HowEnded, reason: Option<Strin
         }
     }
     ctx.put(row)?;
+    marked_anew(ctx, row, marked.as_ref())?;
     let mut detail = json!({ "place": row.place, "turn": turn, "how": how, "reason": reason });
     // A hidden worker's end says so: one a lasting watch, schedule or
     // routine shows just after (`show_lasting_worker`) is still a check-in's own end to
@@ -9107,12 +9141,13 @@ pub(crate) fn peer_askers_sql() -> String {
 /// ([`check_in_holds`]) and that only the hub wrote what waits in it.
 pub(crate) fn archive_idle_check_in(ctx: &mut Ctx, mut row: Thread, why: &str) -> R<()> {
     let_go(ctx, &row.id, why)?;
-    turn_gone(&mut row, ctx.now, why);
+    let marked = turn_gone(&mut row, ctx.now, why);
     let unanswered = take_peer_questions(&mut row, false);
     let waited = std::mem::take(&mut row.queued).len();
     row.state = ThreadState::Archived;
     row.waiting_on = None;
     ctx.put(&mut row)?;
+    marked_anew(ctx, &row, marked.as_ref())?;
     ctx.emit(
         EventKind::ThreadArchived,
         ctx::row_ref(&row),
@@ -9139,7 +9174,7 @@ pub(crate) const AUTO_SETTLED_WITH_PARENT: &str = "auto-settled with its parent"
 pub(crate) fn archive_auto_settled(ctx: &mut Ctx, mut row: Thread, reason: &str) -> R<()> {
     let why = "its thread was auto-settled after inactivity";
     let_go(ctx, &row.id, why)?;
-    turn_gone(&mut row, ctx.now, why);
+    let marked = turn_gone(&mut row, ctx.now, why);
     row.state = ThreadState::Archived;
     row.waiting_on = None;
     row.holds_work = false;
@@ -9148,6 +9183,7 @@ pub(crate) fn archive_auto_settled(ctx: &mut Ctx, mut row: Thread, reason: &str)
     // left go back to their askers.
     let unanswered = take_peer_questions(&mut row, false);
     ctx.put(&mut row)?;
+    marked_anew(ctx, &row, marked.as_ref())?;
     ctx.emit(
         EventKind::ThreadArchived,
         ctx::row_ref(&row),
@@ -9642,6 +9678,7 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     // And in its node's Isolated VM, as the hub says it sent it: fixed for
     // the turn as well, though its target names one no more.
     row.turn_in_vm = a.in_vm;
+    let marked = row.turn_placed_in_vm.take();
     row.turn_placed_in_vm = a.in_vm.then(|| a.turn.clone());
     // And on no machine at all, said so by the hub: in a cloud sandbox,
     // though its target allows none any more. A provider named says so
@@ -9674,6 +9711,9 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     row.rotation.session_started_at.get_or_insert(ctx.now);
     strand_over(ctx, &row.id)?;
     ctx.put(&mut row)?;
+    // Placed in the VM again, a helper of its turn before may run on there.
+    // Placed outside it, that one is let go of with it.
+    marked_anew(ctx, &row, marked.as_ref())?;
     ctx.emit(
         EventKind::TurnRunning,
         ctx::row_ref(&row),

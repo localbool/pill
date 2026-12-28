@@ -6723,8 +6723,10 @@ pub struct Thread {
     /// given a task, by a parent held to an Isolated VM too, whose harness runs
     /// it there, and the hub places it nowhere: its own turn, once it is given
     /// one by a later task or its harness begins one, for what it starts in
-    /// that turn; its parent's (or none known, all zeros) as it is made, until
-    /// its first run is over, and while it has none of its own.
+    /// that turn, and any other as it ends; its parent's (or none known, all
+    /// zeros) as it is made, until its first run is over, and while it has none
+    /// of its own. And on one the hub placed on that VM's host, as the parent's
+    /// turn that held it there says so no more: its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_placed_in_vm: Option<TurnId>,
     /// The node the hub said it placed the turn running now, or the last
