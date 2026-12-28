@@ -6837,8 +6837,9 @@ pub struct Thread {
     /// Whether `turn_placed_in_vm` was written of a helper known to run in an
     /// Isolated VM, as the thread it helps stopped saying so for it: a word of
     /// the hub's that it placed that very turn on a machine, come only since,
-    /// does not take it out. Never of one marked as it was given its task alone,
-    /// whose parent may only be set to run in a VM next. Gone with that mark.
+    /// does not take it out. Or of one a turn before left in one, given a task by
+    /// a parent in one. Never of one marked as it was given its task alone, whose
+    /// parent may only be set to run in a VM next. Gone with that mark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub turn_vm_marked: bool,
     /// The node the hub said it placed the turn running now, or the last

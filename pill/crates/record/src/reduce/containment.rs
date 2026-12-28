@@ -139,7 +139,8 @@ pub(crate) fn left_off_machines(row: &Thread) -> bool {
 /// (`run::helper_wanted`, `run::helper_again`): that parent's harness runs it
 /// there, and goes on though the parent's next turn is placed elsewhere
 /// meanwhile. Marked with the parent's turn as it is made, with its own as its
-/// first run ends or once a later task gives it one, with each its own harness
+/// first run ends or once a later task gives it one (but one a turn before left
+/// there keeps that turn's mark, its parent only set to run in one), with each its own harness
 /// begins by itself (`run::run_begun`), and with any other as it ends, where the
 /// hub said nowhere it placed it (`run::unplaced_vm_turn_over`).
 ///

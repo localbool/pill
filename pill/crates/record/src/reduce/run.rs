@@ -8638,19 +8638,33 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     if stamps {
         helper.turn_placed_in_vm = Some(helper.turn.clone().or_else(|| of_turn.clone()).unwrap_or_else(no_turn_known));
     }
+    // Whether its mark is of a turn before the task it is at: left in a VM by that
+    // one, not marked by a task alone, this one's or one it still waits with.
+    let left_before = !stamps && helper.turn_placed_in_vm.as_ref().is_some_and(|by| helper.turn.as_ref() != Some(by) && helper.helper_of_turn.as_ref() != Some(by) && *by != no_turn_known());
+    let parents_vm = parent_active_vm_host(ctx, parent)?;
     // On that parent's VM's machine, whichever its own row names, and by this
     // task alone (`Thread::turn_vm_marked`). But one that runs yet goes on in the
     // VM it is marked as in, for certain or not, or that the hub placed its turn
     // in. What it asked for in the turn it was marked with, or in the one it
     // has, and runs yet, goes on where that turn was.
+    //
+    // And one marked already stays as it is where that parent is only set to run
+    // in a VM: that says nothing of where this one was left. Its mark of a turn
+    // before is what tells the hub's first word of its next one ([`turn_started`])
+    // that something of it is in there yet, and may ask for helpers meanwhile.
     let runs_in_one = helper.state == ThreadState::Running && (helper.turn_in_vm || !stamps);
     let its_turn = helper.turn.clone();
-    if parent_in_vm && !runs_in_one {
+    if parent_in_vm && !runs_in_one && (stamps || parents_vm.is_some()) {
         let was_in = if stamps { None } else { Some(current_placed_vm_host(ctx, &helper)?) };
         let host = caller_vm_host(ctx, parent)?;
         left_behind = left_behind.or(helper.turn_placed_in_vm.clone().zip(was_in.filter(|was| *was != host)));
         helper.turn_vm_host = placed_vm_host_for(helper.node.as_ref(), host);
-        helper.turn_vm_marked = false;
+    }
+    // Marked by this task from here (below), one left in a VM before is in one
+    // whatever its parent turns out to be in: for certain, as that mark goes.
+    let restamps = parent_in_vm && (!left_before || parents_vm.is_some());
+    if restamps && left_before {
+        helper.turn_vm_marked = true;
     }
     if (parent_in_vm && !runs_in_one) || stamps || leaves || helper.turn_reply_on != on || helper.helper_of_turn != of_turn || helper.directed_by != directed || helper.turn_node.is_some() {
         helper.turn_reply_on = on;
@@ -8677,7 +8691,7 @@ fn helper_again(ctx: &mut Ctx, a: &HelperWanted, parent: &Thread, helper: Thread
     // By its own turn once it has one, running or waiting for room: what it
     // starts in that turn names it, never its parent's
     // (`containment::runs_in_vm_of`). Kept out with none, it stays as said above.
-    if parent_in_vm {
+    if restamps {
         let mut after: Thread = ctx.need(id.as_str())?;
         if after.turn.is_some() && after.turn_placed_in_vm != after.turn {
             let marked = after.turn_placed_in_vm.take();
@@ -9778,6 +9792,8 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
     let was_in = super::containment::left_in_vm(&row).then(|| current_placed_vm_host(ctx, &row)).transpose()?;
     let was_certain = row.turn_vm_marked;
     let was_in_vm = row.turn_in_vm;
+    // And whether the hub said already that this very turn is on no machine.
+    let was_off = row.turn_off_machines.as_ref() == Some(&a.turn);
     if let Some(node) = &a.node {
         row.node = Some(node.clone());
         // Placed on a machine its place is not on (it moved there, Thread
@@ -10010,15 +10026,22 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
             (super::containment::helps_in_vm_by(ctx, &row)?, &was_in),
             (super::containment::HelpsInVm::On(line), Some(PlacedVmHost::On(was))) if line == *was
         );
+    // Whom it helps, if it is there to say, and the VM that one is in now.
+    let helps = match row.parent.as_ref().filter(|p| p.parent_as == ParentAs::Helper && was_in.is_some()) {
+        Some(up) => Some(ctx.get::<Thread>(up.thread.as_str())?),
+        None => None,
+    };
+    let parents_vm = match &helps {
+        Some(Some(up)) => parent_active_vm_host(ctx, up)?,
+        // Not there to say: held, as one whose line is not known.
+        Some(None) => Some(PlacedVmHost::Unknown),
+        None => None,
+    };
     if late && !same_host {
-        let held = match row.parent.as_ref().filter(|p| p.parent_as == ParentAs::Helper) {
+        let held = match &helps {
             _ if was_certain => was_in.clone(),
-            Some(up) => match ctx.get::<Thread>(up.thread.as_str())? {
-                Some(up) => parent_active_vm_host(ctx, &up)?.and(was_in.clone()),
-                // Not there to say: held, as one whose line is not known.
-                None => Some(PlacedVmHost::Unknown),
-            },
-            None => None,
+            Some(None) => parents_vm.clone(),
+            _ => parents_vm.clone().and(was_in.clone()),
         };
         if let Some(host) = held {
             marked_in_vm(&mut row, a.turn.clone(), host);
@@ -10026,20 +10049,27 @@ pub(crate) fn turn_started(ctx: &mut Ctx, a: &TurnStart) -> R<Output> {
         }
     }
     // Placed in the VM again or outside it, a helper of its turn before may run
-    // on in there. But one let go of just now was marked by its task alone, by
-    // this very turn: it was never in the VM, nor is what it asked for in it.
-    let never_there = marked.as_ref() == Some(&a.turn) && !was_certain && !was_in_vm;
-    // So may one asked for in this turn before the hub said where it is: each
-    // word of a turn's place writes its mark, so one of a turn before is there
-    // only until the first. The hub sends nothing of a turn before it says so:
-    // what asked was left in the VM of that turn before. Not where the mark is of
-    // the very task this turn is at ([`helper_wanted`]): what it asked for is
-    // where it is, held with it or never there.
-    let at_its_task = by_its_task && row.parent.as_ref().is_some_and(|p| p.parent_as == ParentAs::Helper);
-    if let (Some(host), false) = (&was_in, at_its_task || marked.as_ref() == Some(&a.turn)) {
+    // on in there. So may one asked for in this turn before the hub said where it
+    // is. Each word of a turn's place writes its mark, so one of a turn before is
+    // there only until the first; and the hub sends nothing of a turn before it
+    // says so: what asked was left in the VM of that turn before.
+    //
+    // Marked by the very task this turn is at ([`helper_wanted`],
+    // [`helper_again`]), it asked from its parent's VM, and what it asked for is
+    // there yet though this word puts it elsewhere: in a cloud sandbox, past which
+    // its line is not read, or in another machine's VM, which its row says from
+    // here. Where it stays in the VM it was in, or is held there, so is that one,
+    // by it. But it was never there itself where nothing but that task says so:
+    // its parent, in no VM now, was only set to run in one, or it would be marked
+    // for certain. Nor where it was in a sandbox by the hub's word already.
+    let at_its_task = by_its_task && helps.is_some();
+    let never_there = at_its_task && !was_certain && !was_in_vm && (parents_vm.is_none() || was_off);
+    let stays = same_host || (super::containment::left_in_vm(&row) && Some(current_placed_vm_host(ctx, &row)?) == was_in);
+    let by_this_turn = marked.as_ref() == Some(&a.turn);
+    if let Some(host) = was_in.as_ref().filter(|_| !never_there && !(stays && (at_its_task || by_this_turn))) {
         mark_helpers_of_turn(ctx, &row.id, &a.turn, host)?;
     }
-    if !never_there {
+    if !by_this_turn {
         marked_anew(ctx, &row, marked.as_ref(), was_in)?;
     }
     ctx.emit(
